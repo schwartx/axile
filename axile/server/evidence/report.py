@@ -18,7 +18,6 @@ from axile.server.evidence.records import normalize_result_records
 from axile.server.evidence.timing import context_time_known, counter_time_evidence, selection_time_evidence
 
 _TASK_LABELS = {
-    "QUEUED": "排队中",
     "RUNNING": "运行中",
     "TERMINATING": "终止中",
     "TERMINATED": "已终止",
@@ -93,9 +92,10 @@ def reconciliation(item: ExecutionEvidence, result: dict[str, Any]) -> tuple[dic
 
 def _coverage(item: ExecutionEvidence, task_status: str) -> dict[str, Any]:
     types = {a["artifact_type"] for a in item.artifacts}
-    pending = task_status in {"QUEUED", "RUNNING", "TERMINATING"}
+    pending = task_status in {"RUNNING", "TERMINATING"}
     expected = {"environment_snapshot"}
-    if task_status != "QUEUED":
+    preparing = pending and not (item.intent or {}).get("started_at")
+    if not preparing:
         expected.add("account_snapshot_before")
         if (item.intent or {}).get("kind") == "rebalance":
             expected.update({"standard_input", "target_snapshot", "trade_rules_snapshot"})
@@ -107,7 +107,7 @@ def _coverage(item: ExecutionEvidence, task_status: str) -> dict[str, Any]:
         issues.append("intent_unavailable")
     if not pending and item.record is None:
         issues.append("result_record_unavailable")
-    if not item.events and task_status != "QUEUED":
+    if not item.events and not preparing:
         issues.append("execution_events_unavailable")
     if any(s.get("status") != "closed" for s in item.sessions):
         issues.append("control_session_not_cleanly_finished")

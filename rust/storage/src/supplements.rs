@@ -581,7 +581,9 @@ fn unstarted(connection: &Connection, step: &Value) -> Result<bool, AnalysisErro
         .map(|id| crate::receipts::get(connection, id))
         .transpose()?
         .flatten();
-    Ok(row.as_ref().map_or(true, |row| row["status"] == "QUEUED"))
+    Ok(row.as_ref().map_or(true, |row| {
+        row["started_at"].is_null() && row["outcome"].is_null()
+    }))
 }
 
 pub fn expire_group(path: &str, request: &Value) -> Result<Value, AnalysisError> {

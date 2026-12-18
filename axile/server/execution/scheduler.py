@@ -113,18 +113,18 @@ async def execute_scheduled_rebalance(account_id: int, scheduled_at: str | None 
         return
 
     from axile.server.account_runtime import account_pb2 as pb
-    from axile.server.account_runtime.transport import encode, submit_execution
-    from axile.server.db.models.base import new_execution_id
+    from axile.server.account_runtime.transport import Busy, encode, submit_execution
 
     request = pb.ExecuteRequest(
-        execution_id=new_execution_id(),
+        kind=pb.ExecuteRequest.REBALANCE,
         trigger_source="scheduler",
         session_json=encode(gm_session_context(to_payload(sessions or GMSessionSettings()), triggered_at))
         if str(channel) == "gm"
         else b"",
     )
-    result = await submit_execution(account_id, request)
-    if result.outcome == pb.ExecutionAccepted.BUSY:
+    try:
+        await submit_execution(account_id, request)
+    except Busy:
         try:
             await _record_schedule_skip(account_id, channel, triggered_at, decision, "BUSY")
         except Exception:  # noqa: BLE001 - 审计写入失败不能改变 busy 决策

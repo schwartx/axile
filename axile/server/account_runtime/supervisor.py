@@ -129,30 +129,35 @@ class AccountSupervisor:
         self._streams = streams
         self._closed = False
 
-    def _lock(self, account_id):
+    def lifecycle(self, account_id: int) -> asyncio.Lock:
+        """同一账户的创建、配置对齐和退出共用生命周期锁。"""
         return self._locks.setdefault(account_id, asyncio.Lock())
 
     async def get(self, account_id: int, *, for_execution: bool = False) -> AccountProcess:
         """按需创建，配置变更时先确认旧实例退出。"""
         if account_id <= 0:
             raise LookupError("账户不存在")
-        async with self._lock(account_id):
-            if self._closed:
-                raise RuntimeError("账户主管已关闭")
-            account = await get_account_snapshot(account_id)
-            current = self.processes.get(account_id)
-            if account is None or account.archived_at:
-                await self._stop(account_id)
-                raise LookupError("账户不存在")
-            if account.trade_channel == SIGNAL_CHANNEL:
-                raise ValueError("调仓信号账户没有交易进程")
-            key = connection_config_key(account.trade_channel, account.account_config)
-            if not current or not current.alive() or key != current.binding.config_key:
-                await self._stop(account_id)
-                current = await self._start(account_id, key)
-            if for_execution:
-                configure_source(current, account.is_started, now_str())
-            return current
+        async with self.lifecycle(account_id):
+            return await self.get_locked(account_id, for_execution=for_execution)
+
+    async def get_locked(self, account_id: int, *, for_execution: bool = False) -> AccountProcess:
+        """复用调用方持有的生命周期锁。"""
+        if self._closed:
+            raise RuntimeError("账户主管已关闭")
+        account = await get_account_snapshot(account_id)
+        current = self.processes.get(account_id)
+        if account is None or account.archived_at:
+            await self.stop_locked(account_id)
+            raise LookupError("账户不存在")
+        if account.trade_channel == SIGNAL_CHANNEL:
+            raise ValueError("调仓信号账户没有交易进程")
+        key = connection_config_key(account.trade_channel, account.account_config)
+        if not current or not current.alive() or key != current.binding.config_key:
+            await self.stop_locked(account_id)
+            current = await self._start(account_id, key)
+        if for_execution:
+            configure_source(current, account.is_started, now_str())
+        return current
 
     async def _start(self, account_id, key):
         process = await asyncio.create_subprocess_exec(
@@ -192,7 +197,7 @@ class AccountSupervisor:
             await asyncio.shield(old.stopped)
             if old.process.returncode != 75:
                 return
-            async with self._lock(account_id):
+            async with self.lifecycle(account_id):
                 if self._closed or self.processes.get(account_id) is not old:
                     return
                 account = await get_account_snapshot(account_id)
@@ -201,7 +206,7 @@ class AccountSupervisor:
                 key = connection_config_key(account.trade_channel, account.account_config)
                 if key != old.binding.config_key:
                     return
-                await self._stop(account_id)
+                await self.stop_locked(account_id)
                 handle = await self._start(account_id, key)
                 configure_source(handle, True, now_str())
             if not handle.binding.manually_disconnected:
@@ -211,10 +216,11 @@ class AccountSupervisor:
 
     async def stop(self, account_id: int):
         """有在途任务时由账户拒绝主动关闭。"""
-        async with self._lock(account_id):
-            await self._stop(account_id)
+        async with self.lifecycle(account_id):
+            await self.stop_locked(account_id)
 
-    async def _stop(self, account_id):
+    async def stop_locked(self, account_id: int):
+        """调用方已持有该账户的生命周期锁。"""
         handle = self.processes.get(account_id)
         if not handle:
             return

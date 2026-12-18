@@ -1102,27 +1102,23 @@ pub fn account_update_backtest(path: &str, request: &Value) -> Result<Value, Ana
     })
 }
 
-pub fn account_stop_for_clear(path: &str, request: &Value) -> Result<Value, AnalysisError> {
-    let account_id = id(request)?;
-    let now = now(request)?;
-    let connection = writer_scope::open_writer(Path::new(path))?;
-    writer_scope::immediate(&connection, || {
-        require_on(&connection, account_id)?;
-        ensure_current_on(&connection, account_id)?;
-        crate::supplements::cancel_groups_in_connection(
-            &connection,
-            account_id,
-            "account_stopped",
-            None,
-            now,
-        )?;
-        patch_on(
-            &connection,
-            account_id,
-            json!({"is_started": false}).as_object().unwrap(),
-            now,
-        )?;
-        snapshot_on(&connection, account_id)?
-            .ok_or_else(|| AnalysisError::new("ACCOUNT_NOT_FOUND", "账户不存在"))
-    })
+pub(crate) fn stop_for_clear(
+    connection: &Connection,
+    account_id: i64,
+    now: &str,
+) -> Result<(), AnalysisError> {
+    ensure_current_on(connection, account_id)?;
+    crate::supplements::cancel_groups_in_connection(
+        connection,
+        account_id,
+        "account_stopped",
+        None,
+        now,
+    )?;
+    patch_on(
+        connection,
+        account_id,
+        json!({"is_started": false}).as_object().unwrap(),
+        now,
+    )
 }

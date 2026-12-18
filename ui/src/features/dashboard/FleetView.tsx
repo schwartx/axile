@@ -22,7 +22,7 @@ import { PerformanceCurveLink } from '@/features/history/PerformanceCurveLink'
 import { portfolioMarketDescriptor, portfolioQuantityUnit } from '@/features/portfolio/portfolioMarkets'
 import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
 import { INTEGRITY_ICON, INTEGRITY_TEXT_CLASS, INTEGRITY_ORDER, channelLabel } from '@/features/dashboard/display'
-import { isExecutingStatus, phaseLabel, runVerb } from '@/features/dashboard/execProgress'
+import { phaseLabel, runVerb } from '@/features/dashboard/execProgress'
 import { integrityOf, needsAdjustmentAttention, gateOf, stateVerdict, formatMoney, type Integrity } from '@/lib/derive'
 import { displayCurrencyUnit, withCurrency } from '@/lib/format'
 import { useRunning } from '@/stores/liveExec'
@@ -89,9 +89,7 @@ function FleetCard({
         {item.trade_channel !== SIGNAL_CHANNEL && <AccountConnectionStatus accountId={item.account_id} />}
         {live ? (
           <span className="ml-auto inline-flex items-center gap-1.5 text-[14.5px] font-semibold text-accent">
-            {isExecutingStatus(live.status)
-              ? `⟳ 正在${runVerb(live.kind)} · ${phaseLabel(live.phase)}${live.pendingExecutionId ? ' · 结束后再调一次' : ''}`
-              : '等待执行'}
+            {`⟳ 正在${runVerb(live.kind)} · ${phaseLabel(live.phase)}`}
           </span>
         ) : state.text !== gate.label ? (
           <span className={`ml-auto inline-flex items-center gap-1.5 text-[14.5px] font-semibold ${gate.gate === 'paused' ? 'text-ink-3' : INTEGRITY_TEXT_CLASS[state.integrity]}`}>

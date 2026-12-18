@@ -12,7 +12,7 @@ export interface BatchResult {
 export function batchResultStatus(result: BatchResult): string {
   if (result.pending) return '正在提交'
   if (!result.trigger) return '受理失败'
-  return result.trigger.accepted === 'coalesced' ? '已合并受理' : '已受理'
+  return '已受理'
 }
 
 /** 打开时转换为字符串快照，逐账户保留受理响应与完整错误。 */

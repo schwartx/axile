@@ -1,4 +1,4 @@
-"""每账户独立受理、执行和排队。RPC 生命周期不控制交易。"""
+"""每账户只允许一笔在途执行。RPC 生命周期不控制交易。"""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ from axile.server.channel_capabilities import missing_packages
 from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.core.log_config import execution_log_context
 from axile.server.db.models import now_str
+from axile.server.db.models.base import new_execution_id
 from axile.server.error_details import exception_details
 from axile.server.execution import receipts, records, supplements
 from axile.server.execution.inputs import clear_algorithm, execution_policy, recovery_facts
@@ -33,24 +34,20 @@ from axile.server.target_weight_snapshots import append_target_weight_snapshot
 
 
 class CancelledBeforeStart(Exception):
-    """准备期间被替换、取消或失去补发需求。"""
+    """准备期间被取消或失去补发需求。"""
 
 
-def request_kind(request):
-    """按提交消息区分调仓与清仓。"""
-    return ExecutionKind.CLEAR_POSITIONS if isinstance(request, pb.ClearPositionsRequest) else ExecutionKind.REBALANCE
-
-
-async def _save_acceptance(runtime, request, queued, merge):
-    clear = isinstance(request, pb.ClearPositionsRequest)
+async def _save_acceptance(runtime, request, execution_id, kind):
+    clear = kind == ExecutionKind.CLEAR_POSITIONS
     step = None if clear else request.supplement_step_id or None
     account = runtime.config
     now = now_str()
     data = {
         "account_id": runtime.account_id,
         "instance_id": runtime.state.binding.instance_id,
-        "execution_id": queued.execution_id if merge else request.execution_id,
-        "kind": request_kind(request),
+        "execution_id": execution_id,
+        "command_id": request.command_id,
+        "kind": kind,
         "created_at": now,
         "channel": account.trade_channel,
         "trigger_source": "empty_positions" if clear else request.trigger_source,
@@ -62,112 +59,78 @@ async def _save_acceptance(runtime, request, queued, merge):
                 str(account.trade_channel), GMSessionSettings.from_channel_options(account.channel_options)
             )
         )
-    if merge:
-        data["merged_id"] = request.execution_id
+    if clear:
+        data["algorithm"] = str(clear_algorithm(account).get("method", "SINGLE-MAKER"))
     else:
-        if clear:
-            data["algorithm"] = str(clear_algorithm(account).get("method", "SINGLE-MAKER"))
-        else:
-            from axile.server.execution.rebalance import admission_algorithm
+        from axile.server.execution.rebalance import admission_algorithm
 
-            data["algorithm"] = admission_algorithm(account, request)
-        if queued:
-            data["replacement"] = records.cancelled_record(
-                queued, "superseded_by_clear", ExecutionTerminateMode.GRACEFUL, now
-            )
+        data["algorithm"] = admission_algorithm(account, request)
     return await native_operation("execution_accepted", data)
 
 
-def _launch(runtime, request):
-    runtime.command = request
-    runtime.state.begin(request.execution_id, request_kind(request))
-    runtime.task = asyncio.create_task(_run(runtime, request))
-
-
-async def accept(runtime: Account, request):
-    """账户内决定冲突和合并。受理证据提交后才返回，等待任务只保留原始请求。"""
-    async with runtime.admission:
-        if runtime.closing or runtime.retired:
-            raise Busy("账户正在退出")
-        previous = await receipts.receipt(request.execution_id, runtime.account_id)
+async def accept(runtime: Account, request: pb.ExecuteRequest):
+    """只受理空闲账户；重复请求查原凭据，不产生下一笔交易。"""
+    if request.kind not in (pb.ExecuteRequest.REBALANCE, pb.ExecuteRequest.CLEAR_POSITIONS) or not request.command_id:
+        raise ValueError("缺少执行类型或请求标识")
+    kind = ExecutionKind(pb.ExecuteRequest.Kind.Name(request.kind).lower())
+    if kind == ExecutionKind.CLEAR_POSITIONS and (request.supplement_step_id or request.trigger_source != "manual"):
+        raise ValueError("清仓只允许手动发起")
+    occupied = runtime.task is not None
+    if not occupied and (runtime.closing or runtime.retired or runtime.terminating or runtime.slot.locked()):
+        raise Busy("账户正在执行操作")
+    # 首次 await 前占位；忙时只查原请求回执，绝不等空闲后补跑。
+    owner = asyncio.current_task()
+    if not occupied:
+        runtime.task = owner
+    try:
+        previous = await receipts.receipt(request.command_id, runtime.account_id)
         if previous:
-            if previous.account_id != runtime.account_id or previous.kind != request_kind(request):
+            if previous.account_id != runtime.account_id or previous.kind != kind:
                 raise ValueError("执行身份冲突")
-            return pb.ExecutionAccepted(
-                execution_id=previous.execution_id,
-                outcome=pb.ExecutionAccepted.CREATED
-                if previous.execution_id == request.execution_id
-                else pb.ExecutionAccepted.COALESCED,
-            )
+            return pb.ExecutionAccepted(execution_id=previous.execution_id)
+        if occupied:
+            raise Busy("账户已有执行")
         await runtime.current()
-        clear = ExecutionKind.CLEAR_POSITIONS
-        kind = request_kind(request)
-        current = runtime.command
-        started = current and runtime.state.progress.status in ("RUNNING", "TERMINATING")
-        if started and (kind == clear or request_kind(current) == clear):
-            return pb.ExecutionAccepted(outcome=pb.ExecutionAccepted.BUSY)
-        while True:
-            waiting = runtime.pending or (current if not started else None)
-            queued = await _waiting(runtime, waiting)
-            if queued and queued.kind == clear and kind != clear:
-                return pb.ExecutionAccepted(outcome=pb.ExecutionAccepted.BUSY)
-            merge = queued is not None and queued.kind == kind
-            try:
-                if await _save_acceptance(runtime, request, queued, merge):
-                    break
-            except _core.NativeError as exc:
-                if exc.args[:1] == ("SUPPLEMENT_NOT_RUNNABLE",):
-                    return pb.ExecutionAccepted(outcome=pb.ExecutionAccepted.EXPIRED)
-                raise
-            # 仅补发任务可能在受理事务前被主进程撤销，重新核实后决定。
-        if merge and queued is not None:
-            return pb.ExecutionAccepted(execution_id=queued.execution_id, outcome=pb.ExecutionAccepted.COALESCED)
-        if runtime.task:
-            runtime.pending = request
-            runtime.state.changed.set()
-        else:
-            _launch(runtime, request)
-        return pb.ExecutionAccepted(execution_id=request.execution_id)
-
-
-async def _waiting(runtime, waiting):
-    if waiting is None:
-        return None
-    queued = await receipts.receipt(waiting.execution_id)
-    if queued and queued.status == Status.QUEUED:
-        return queued
-    if waiting is runtime.pending:
-        runtime.pending = None
-    return None
+        key = new_execution_id()
+        try:
+            if not await _save_acceptance(runtime, request, key, kind):
+                raise Busy("账户已有未收尾执行")
+        except _core.NativeError as exc:
+            if exc.args[0] in ("SUPPLEMENT_NOT_RUNNABLE", "SCHEDULE_STOPPED"):
+                raise Busy("调度请求已失效") from exc
+            raise
+        runtime.state.begin(key, kind)
+        runtime.task = asyncio.create_task(_run(runtime, request, key))
+        return pb.ExecutionAccepted(execution_id=key)
+    finally:
+        if not occupied and runtime.task is owner:
+            runtime.task = None
 
 
 async def begin(runtime, execution_id, *, algorithm=None):
     """组合准备期间仍可取消。实际交易前核验当前实例和补发步骤。"""
-    async with runtime.admission:
-        if runtime.command.execution_id != execution_id or runtime.closing or not runtime.ready:
-            raise AccountConnectionUnavailable("账户未就绪")
-        context = (
-            supplements.calendar_context(
-                str(runtime.config.trade_channel),
-                GMSessionSettings.from_channel_options(runtime.config.channel_options),
-            )
-            if runtime.config.supplement
-            else supplements.calendar_context(None)
+    if runtime.state.progress.execution_id != execution_id or runtime.closing or not runtime.ready:
+        raise AccountConnectionUnavailable("账户未就绪")
+    context = (
+        supplements.calendar_context(
+            str(runtime.config.trade_channel),
+            GMSessionSettings.from_channel_options(runtime.config.channel_options),
         )
-        if not await native_operation(
-            "execution_started",
-            {
-                "execution_id": execution_id,
-                "account_id": runtime.account_id,
-                "instance_id": runtime.state.binding.instance_id,
-                "algorithm": algorithm,
-                "started_at": now_str(),
-                **context,
-            },
-        ):
-            raise CancelledBeforeStart
-        runtime.state.progress.status = Status.RUNNING.value
-        runtime.state.changed.set()
+        if runtime.config.supplement
+        else supplements.calendar_context(None)
+    )
+    if not await native_operation(
+        "execution_started",
+        {
+            "execution_id": execution_id,
+            "account_id": runtime.account_id,
+            "instance_id": runtime.state.binding.instance_id,
+            "algorithm": algorithm,
+            "started_at": now_str(),
+            **context,
+        },
+    ):
+        raise CancelledBeforeStart
 
 
 async def _record_failure(runtime, key, facts, action, exc):
@@ -175,7 +138,7 @@ async def _record_failure(runtime, key, facts, action, exc):
 
     try:
         row = await receipts.receipt(key)
-        if row and row.status not in (Status.QUEUED, Status.RUNNING, Status.TERMINATING):
+        if row and row.status not in (Status.RUNNING, Status.TERMINATING):
             return
         original = (
             exc.__cause__
@@ -196,14 +159,13 @@ async def _record_failure(runtime, key, facts, action, exc):
         logger.exception("执行事务未能收尾 execution_id={}", key)
 
 
-async def _run(runtime, request):
+async def _run(runtime, request, key):
     from axile.server.execution import rebalance
 
-    key = request.execution_id
     facts = None
     evidence = {}
     snapshot = None
-    clear = isinstance(request, pb.ClearPositionsRequest)
+    clear = request.kind == pb.ExecuteRequest.CLEAR_POSITIONS
     action = "清仓" if clear else "调仓"
     try:
         await asyncio.wait_for(runtime.quota.wait_ready(), 10)
@@ -215,7 +177,7 @@ async def _run(runtime, request):
             row = await receipts.receipt(key)
             if row is None:
                 raise RuntimeError("找不到已受理的执行")
-            if row.status != Status.QUEUED:
+            if row.status != Status.RUNNING or row.started_at is not None:
                 return
             executor = runtime.broker
             runtime.controller = ExecutionTerminationController()
@@ -238,7 +200,7 @@ async def _run(runtime, request):
                             evidence["server_notification"] = True
                     else:
                         target, snapshot, raw = await rebalance.calculate_target(runtime, account, key)
-                        policy, evidence = await rebalance.prepare_rebalance(account, request, raw)
+                        policy, evidence = await rebalance.prepare_rebalance(account, request, raw, key)
                         if snapshot:
                             evidence["require_portfolio_positions"] = True
                     evidence.update({k: v for k, v in (await recovery_facts(account)).items() if v})
@@ -292,21 +254,17 @@ async def _run(runtime, request):
             ) | facts
         await _record_failure(runtime, key, facts, action, exc)
     finally:
-        await _release(runtime, key)
+        _release(runtime, key)
 
 
-async def _release(runtime, key):
-    """在同一把准入锁内清理本次执行并启动等待命令。"""
-    async with runtime.admission:
-        if runtime.termination_timer:
-            runtime.termination_timer.cancel()
-            runtime.termination_timer = None
-        runtime.controller = None
-        runtime.command = runtime.task = None
-        runtime.state.finish(key)
-        if runtime.pending and not runtime.retired and not runtime.closing:
-            pending, runtime.pending = runtime.pending, None
-            _launch(runtime, pending)
+def _release(runtime, key):
+    """执行收尾后释放唯一执行位置。"""
+    if runtime.termination_timer:
+        runtime.termination_timer.cancel()
+        runtime.termination_timer = None
+    runtime.controller = None
+    runtime.task = None
+    runtime.state.finish(key)
 
 
 async def terminate(runtime: Account, request):
@@ -315,24 +273,28 @@ async def terminate(runtime: Account, request):
     reason = request.reason if request.HasField("reason") else None
     cancelled = False
     primary = None
-    async with runtime.admission:
+    if runtime.terminating:
+        raise Busy("正在终止账户执行")
+    runtime.terminating = asyncio.current_task()
+    try:
+        # 只等待已占位的受理写入，不等待交易任务结束。
+        if runtime.task and not runtime.state.progress.execution_id:
+            await asyncio.gather(asyncio.shield(runtime.task), return_exceptions=True)
         if request.HasField("execution_id"):
             row = await receipts.receipt(request.execution_id, runtime.account_id)
             if not row or row.account_id != runtime.account_id:
                 raise LookupError("账户没有此执行")
             selected = [row]
         else:
-            cancelled = await supplements.cancel_groups_locked(runtime.account_id, reason or "terminated")
-            selected = await receipts.active_slots(runtime.account_id)
+            cancelled = await supplements.cancel_groups(runtime.account_id, reason or "terminated")
+            selected = await receipts.open_receipts(runtime.account_id)
         for row in selected:
-            if row is None:
-                continue
             state = await records.cancel_receipt(row, reason, mode)
-            if runtime.pending and runtime.pending.execution_id == state.execution_id:
-                runtime.pending = None
             if state.status == Status.TERMINATING:
                 _interrupt(runtime, state)
             primary = primary or state
+    finally:
+        runtime.terminating = None
     runtime.state.changed.set()
     return pb.Termination(
         execution_id=primary.execution_id if primary else None,

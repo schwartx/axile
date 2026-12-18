@@ -75,7 +75,7 @@ export function CopyAccountDialog({ accountId, name, isStarted, isBusy, open, on
         <label className="mt-4 block text-sm text-ink-2" htmlFor={`copy-account-name-${accountId}`}>新账户名称</label>
         <input id={`copy-account-name-${accountId}`} className="mt-1 w-full rounded-lg border border-line bg-field px-3 py-2 text-ink-1" disabled={copying || createdId != null} value={copyName} onChange={(event) => setCopyName(event.target.value)} />
         {isStarted && <p className="mt-3 text-sm text-warn">请先暂停旧账户的自动调度。</p>}
-        {isBusy && <p className="mt-3 text-sm text-warn">请等待当前执行及排队任务结束。</p>}
+        {isBusy && <p className="mt-3 text-sm text-warn">请等待当前执行结束。</p>}
         {createdId != null && archiveOriginal && !copying && <p className="mt-3 text-sm text-ink-2">新账户已创建，原账户归档尚未确认。重试只归档原账户，不会重复创建。</p>}
         <ErrorNotice intent="mutation" title={createdId != null && archiveOriginal ? '归档原账户失败' : '复制账户失败'} error={error} embedded onRetry={() => submit(archiveOriginal)} contextKey={accountId} />
         <div className="mt-5 flex flex-wrap justify-end gap-3">

@@ -93,10 +93,8 @@ class Account:
         self._commands = {}
         self._inflight = {}
         self.execution: Execution | None = None
-        self.task: asyncio.Task[None] | None = None
-        self.admission = asyncio.Lock()
-        self.command = None
-        self.pending = None
+        self.task: asyncio.Task | None = None
+        self.terminating: asyncio.Task | None = None
         self.controller: ExecutionTerminationController | None = None
         self.termination_timer: asyncio.TimerHandle | None = None
         self.closing = False
@@ -188,7 +186,7 @@ class Account:
 
     async def require_idle(self):
         """拒绝与在途执行或渠道操作争用账户。"""
-        if self.task or self.pending or self.slot.locked() or await busy(self.account_id):
+        if await busy(self.account_id) or self.task or self.terminating or self.slot.locked():
             raise Busy("账户正在执行或查询")
 
     async def connect(self, request):
@@ -203,15 +201,12 @@ class Account:
         return await self._once("disconnect", self._change_connection, None)
 
     async def _change_connection(self, request):
-        if self.admission.locked():
-            raise Busy("账户正在切换连接或受理执行")
-        async with self.admission:
-            await self.require_idle()
-            if request is None:
-                await self._disconnect()
-            else:
-                await self.ensure_connected(request.force, request.expected_trading_day, request.connect_account)
-            return self.state.connection(self, diagnostics=False)
+        await self.require_idle()
+        if request is None:
+            await self._disconnect()
+        else:
+            await self.ensure_connected(request.force, request.expected_trading_day, request.connect_account)
+        return self.state.connection(self, diagnostics=False)
 
     async def ensure_connected(self, force=False, expected="", connect_account=False):
         """只有显式连接可以解除主动断开，查询从不自动重连。"""
@@ -231,9 +226,9 @@ class Account:
             await bounded(connection.connect, self, force, expected, seconds=60, progress=lambda: self.catalog.updated)
 
     async def _disconnect(self):
-        """调用方持有受理锁，断开只释放本代柜台资源。"""
+        """断开只释放本代柜台资源。"""
         async with self.slot:
-            if self.task or self.pending:
+            if self.task or self.terminating:
                 raise Busy("执行期间无法断开账户")
             await self.current()
             await bounded(connection.disconnect, self, seconds=60)
@@ -279,8 +274,7 @@ class Account:
         if (
             self.policy is None
             or self.execution is not None
-            or self.command is None
-            or self.command.execution_id != execution_id
+            or self.state.progress.execution_id != execution_id
             or row.kind.value != self.state.progress.kind
         ):
             raise RuntimeError("执行与已受理命令不匹配")
@@ -544,7 +538,7 @@ class Account:
                 except Exception:
                     logger.exception("后台额度提交失败，停止受理新请求")
                     self.retired = True
-            if self.retired and not self.slot.locked() and not self.task and not self.admission.locked():
+            if self.retired and not self.slot.locked() and not self.task and not self.terminating:
                 return
             if self.disconnected or not self.connection_attempted or self.retired or self.closing:
                 continue
@@ -554,7 +548,7 @@ class Account:
                     if not self.slot.locked() and not self.task:
                         await self.ensure_connected()
             except connection.RestartRequired:
-                if not (self.task or self.admission.locked() or self.retired or self.closing):
+                if not (self.task or self.terminating or self.retired or self.closing):
                     self.closing = True
                     return True
             except Exception:

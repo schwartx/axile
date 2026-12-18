@@ -18,7 +18,6 @@ class ExecutionReasonFamily(str, Enum):
 class ExecutionTaskStatus(str, Enum):
     """服务端后台任务生命周期状态."""
 
-    QUEUED = "QUEUED"
     RUNNING = "RUNNING"
     TERMINATING = "TERMINATING"
     TERMINATED = "TERMINATED"

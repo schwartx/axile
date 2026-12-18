@@ -92,7 +92,7 @@ class AccountState:
             execution_id=execution_id,
             phase="triggered",
             changed_at=now_str(),
-            status="QUEUED",
+            status="RUNNING",
             kind=kind.value,
         )
         self.changed.set()
@@ -229,14 +229,9 @@ class AccountState:
             except TimeoutError:
                 pass
 
-    def _execution_frame(self, runtime):
-        from axile.server.account_runtime.execution import request_kind
-
+    def _execution_frame(self):
         frame = pb.Progress()
         frame.CopyFrom(self.progress)
-        if runtime.pending:
-            frame.pending_execution_id = runtime.pending.execution_id
-            frame.pending_kind = request_kind(runtime.pending).value
         frame.sampled_at_ms = clock_now_ms()
         return frame
 
@@ -265,7 +260,7 @@ class AccountState:
                 revision = self.revision
                 frame.connection.CopyFrom(self.connection(runtime, since=sequence, diagnostics=diagnostics))
                 sequence = frame.connection.sequence
-                frame.execution.CopyFrom(self._execution_frame(runtime))
+                frame.execution.CopyFrom(self._execution_frame())
                 if diagnostics:
                     if orders is not self.orders:
                         orders = self.orders

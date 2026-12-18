@@ -166,14 +166,14 @@ def _termination(
 
 
 def cancelled_record(row: Receipt, reason: str | None, mode: ExecutionTerminateMode, now: str):
-    """排队取消或清仓替换时，跟随受理事务写入，不单独提交。"""
+    """交易前取消时与终止意图一起写入。"""
     result = _termination(row, reason, mode.value, now)
     return _record(row.account_id, row.execution_id, result, False, now)
 
 
 async def cancel_receipt(row, reason, mode):
-    """排队取消和终止记录同事务。开跑后的终态由交易线程提交。"""
-    if row.status not in (Status.QUEUED, Status.RUNNING):
+    """准备期取消和终止记录同事务。开跑后的终态由交易线程提交。"""
+    if row.status != Status.RUNNING:
         return row
     now = now_str()
     result = await native_operation(
@@ -183,7 +183,7 @@ async def cancel_receipt(row, reason, mode):
             "now": now,
             "reason": reason,
             "mode": mode.value,
-            "record": cancelled_record(row, reason, mode, now) if row.status == Status.QUEUED else None,
+            "record": cancelled_record(row, reason, mode, now) if row.started_at is None else None,
         },
     )
     return from_payload(Receipt, result)

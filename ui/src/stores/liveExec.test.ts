@@ -7,8 +7,8 @@ test('SSE 上一张票的终态不会抹掉下一张票', () => {
     account_id: 8,
     execution_id: 'e-next',
     kind: 'rebalance',
-    phase: 'queued',
-    status: 'queued',
+    phase: 'triggered',
+    status: 'running',
   })
   useLiveExecStore.getState().applyEvent({
     account_id: 8,
@@ -19,7 +19,7 @@ test('SSE 上一张票的终态不会抹掉下一张票', () => {
   })
   const entry = useLiveExecStore.getState().running.get(8)
   expect(entry?.executionId).toBe('e-next')
-  expect(entry?.status).toBe('queued')
+  expect(entry?.status).toBe('running')
 })
 
 test('running 轮询推进阶段，迟到 SSE 和旧轮询均不能回退', () => {

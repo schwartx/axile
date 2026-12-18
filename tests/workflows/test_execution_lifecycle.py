@@ -42,7 +42,7 @@ async def runtime(native_database, monkeypatch):
 
 
 def _command(key):
-    return pb.ExecuteRequest(execution_id=key, trigger_source="manual")
+    return pb.ExecuteRequest(command_id=key, kind=pb.ExecuteRequest.REBALANCE, trigger_source="manual")
 
 
 async def _bind_second_account_during_busy_check(account_id):
@@ -108,9 +108,9 @@ async def test_manual_cancel_reaches_current_account_once(runtime, monkeypatch):
 async def test_timeout_alert_recovers_as_unknown_without_repeating(runtime, native_database, monkeypatch):
     monkeypatch.setattr(settings, "system_execution_notification_mode", "function")
     monkeypatch.setattr(notification_outbox, "recovering", True)
-    await execution.accept(runtime, _command("timeout"))
-    await execution.begin(runtime, "timeout")
-    row = await receipts.receipt("timeout")
+    key = (await execution.accept(runtime, _command("timeout"))).execution_id
+    await execution.begin(runtime, key)
+    row = await receipts.receipt(key)
     assert row is not None
     timeout = ExecutionTerminated(reason="超时", mode="graceful", trigger=TERMINATION_TRIGGER_TIMEOUT)
 
@@ -122,31 +122,30 @@ async def test_timeout_alert_recovers_as_unknown_without_repeating(runtime, nati
     (event,) = rows(native_database, "notification_event")
     assert (event["event_type"], event["status"]) == ("execution_timeout", "unknown")
     (summary,) = rows(native_database, "system_notification_state")
-    assert summary["execution_id"] == "timeout"
+    assert summary["execution_id"] == key
     assert not rows(native_database, "account_notification_state")
 
 
 @pytest.mark.anyio
-async def test_coalesces_rebalances_while_execution_is_running(runtime):
-    await execution.accept(runtime, _command("first"))
-    await execution.begin(runtime, "first")
-    second = await execution.accept(runtime, _command("second"))
-    duplicate = await execution.accept(runtime, _command("duplicate"))
-    assert duplicate.outcome == pb.ExecutionAccepted.COALESCED
-    assert runtime.pending.execution_id == duplicate.execution_id == second.execution_id
-    alias = await receipts.receipt("duplicate", 1)
-    assert alias is not None
-    assert alias.execution_id == "second"
+async def test_busy_account_never_queues_or_replaces_execution(runtime):
+    first = await execution.accept(runtime, _command("first"))
+    assert first.execution_id != "first"
+    clear = pb.ExecuteRequest(command_id="clear", kind=pb.ExecuteRequest.CLEAR_POSITIONS, trigger_source="manual")
+    with pytest.raises(execution.Busy):
+        await execution.accept(runtime, clear)
+    assert (await get_account_snapshot(1)).is_started
+    await execution.begin(runtime, first.execution_id)
+    with pytest.raises(execution.Busy):
+        await execution.accept(runtime, _command("second"))
+    assert await execution.accept(runtime, _command("first")) == first
+    assert [r.execution_id for r in await receipts.open_receipts(1)] == [first.execution_id]
 
 
 @pytest.mark.anyio
-async def test_replaced_command_cannot_restart(runtime):
-    await execution.accept(runtime, _command("first"))
-    await execution.accept(runtime, pb.ClearPositionsRequest(execution_id="clear"))
+async def test_terminate_during_preparation_prevents_trading(runtime):
+    first = await execution.accept(runtime, _command("first"))
+    assert (await receipts.receipt(first.execution_id)).status.value == "RUNNING"
+    await execution.terminate(runtime, pb.TerminateRequest(execution_id=first.execution_id))
     with pytest.raises(execution.CancelledBeforeStart):
-        await execution.begin(runtime, "first")
-    await execution.accept(runtime, _command("first"))
-    assert runtime.pending.execution_id == "clear"
-    original = await receipts.receipt("first")
-    assert original is not None
-    assert original.status.value == "TERMINATED"
+        await execution.begin(runtime, first.execution_id)
+    assert (await receipts.receipt(first.execution_id)).status.value == "TERMINATED"

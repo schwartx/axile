@@ -29,10 +29,8 @@ pub(crate) fn project(mut row: Value) -> Value {
         row["outcome"].clone()
     } else if !row["cancel_requested_at"].is_null() {
         json!("TERMINATING")
-    } else if !row["started_at"].is_null() {
-        json!("RUNNING")
     } else {
-        json!("QUEUED")
+        json!("RUNNING")
     };
     row
 }
@@ -95,7 +93,7 @@ fn check_owner(db: &Connection, r: &Value, starting: bool) -> Result<i64> {
     Ok(account)
 }
 
-/// 只记录已由账户决定的结果。被替换的排队交易与清仓凭据一起提交。
+/// 每户只允许一笔未收尾执行。清仓停调度与受理同事务。
 pub fn accept(path: &str, r: &Value) -> Result<Value> {
     let db = open_writer(Path::new(path))?;
     immediate(&db, || {
@@ -103,24 +101,29 @@ pub fn accept(path: &str, r: &Value) -> Result<Value> {
         let key = text(r, "execution_id")?;
         let kind = text(r, "kind")?;
         let step = r["supplement_step_id"].as_str();
-        if let Some(command) = r["merged_id"].as_str() {
-            let n=db.execute("UPDATE execution_receipt SET merged_ids=json_insert(coalesce(merged_ids,'[]'),'$[#]',?1),independent_request=independent_request OR ?2 WHERE execution_id=?3 AND account_id=?4 AND kind=?5 AND started_at_us IS NULL AND outcome IS NULL",
-                params![command,step.is_none(),key,account,kind]).map_err(sql)?;
-            if n == 0 {
-                return Ok(Value::Bool(false));
-            }
-        } else {
-            if let Some(replacement) = r.get("replacement").filter(|v| v.is_object()) {
-                let old = text(replacement, "execution_id")?;
-                let n=db.execute("UPDATE execution_receipt SET cancel_requested_at_us=?,cancel_reason='superseded_by_clear',terminate_mode='graceful' WHERE execution_id=? AND account_id=? AND kind='rebalance' AND outcome IS NULL AND started_at_us IS NULL",params![moment(r,"created_at")?,old,account]).map_err(sql)?;
-                if n == 0 {
-                    return Ok(Value::Bool(false));
-                }
-                crate::execution_ops::persist_in(&db, replacement)?;
-            }
-            db.execute("INSERT INTO execution_receipt(execution_id,account_id,kind,trigger_source,channel,algorithm,created_at_us,independent_request) VALUES(?,?,?,?,?,?,?,?)",
-                params![key,account,kind,text(r,"trigger_source")?,r["channel"].as_str(),r["algorithm"].as_str(),moment(r,"created_at")?,step.is_none()]).map_err(sql)?;
+        let busy: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM execution_receipt WHERE account_id=? AND outcome IS NULL)",
+            [account], |row| row.get(0),
+        ).map_err(sql)?;
+        if busy {
+            return Ok(Value::Bool(false));
         }
+        let source = text(r, "trigger_source")?;
+        if kind == "clear_positions" {
+            crate::accounts::stop_for_clear(&db, account, text(r, "created_at")?)?;
+        } else if source == "scheduler" {
+            let enabled: bool = db.query_row(
+                "SELECT coalesce(json_extract(schedule,'$.is_started'),0) FROM account_settings WHERE account_id=?",
+                [account], |row| row.get(0),
+            ).map_err(sql)?;
+            if !enabled {
+                return Err(AnalysisError::new("SCHEDULE_STOPPED", "账户调度已停止"));
+            }
+        }
+        // 复用历史请求别名列，仅供回包丢失后按请求标识查证，不合并执行。
+        let aliases = r["command_id"].as_str().map(|id| json!([id]).to_string());
+        db.execute("INSERT INTO execution_receipt(execution_id,account_id,kind,trigger_source,channel,algorithm,created_at_us,independent_request,merged_ids) VALUES(?,?,?,?,?,?,?,?,?)",
+            params![key,account,kind,source,r["channel"].as_str(),r["algorithm"].as_str(),moment(r,"created_at")?,step.is_none(),aliases]).map_err(sql)?;
         if step.is_some() {
             crate::supplements::attach_step(&db, key, step, r)?;
         }
@@ -135,7 +138,7 @@ pub fn start(path: &str, r: &Value) -> Result<Value> {
         let account = check_owner(&db, r, true)?;
         let key = text(r, "execution_id")?;
         let waiting: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM execution_receipt WHERE execution_id=? AND account_id=? AND started_at_us IS NULL AND outcome IS NULL)",
+            "SELECT EXISTS(SELECT 1 FROM execution_receipt WHERE execution_id=? AND account_id=? AND started_at_us IS NULL AND cancel_requested_at_us IS NULL AND outcome IS NULL)",
             params![key,account],|row|row.get(0)).map_err(sql)?;
         if !waiting || !crate::supplements::validate_on(&db, r)? {
             return Ok(Value::Bool(false));
@@ -150,8 +153,12 @@ pub fn cancel(path: &str, r: &Value) -> Result<Value> {
     let db = open_writer(Path::new(path))?;
     immediate(&db, || {
         let key = text(r, "execution_id")?;
-        db.execute("UPDATE execution_receipt SET cancel_requested_at_us=?,cancel_reason=?,terminate_mode=? WHERE execution_id=? AND outcome IS NULL AND cancel_requested_at_us IS NULL",params![moment(r,"now")?,r["reason"].as_str(),text(r,"mode")?,key]).map_err(sql)?;
-        if r["record"].is_object() {
+        let changed = db.execute("UPDATE execution_receipt SET cancel_requested_at_us=?,cancel_reason=?,terminate_mode=? WHERE execution_id=? AND outcome IS NULL AND cancel_requested_at_us IS NULL",params![moment(r,"now")?,r["reason"].as_str(),text(r,"mode")?,key]).map_err(sql)?;
+        // 读取凭据后交易线程可能已启动；只有事务内仍未开跑才允许直接写终态。
+        if changed == 1
+            && r["record"].is_object()
+            && get(&db, key)?.is_some_and(|row| row["started_at"].is_null())
+        {
             crate::execution_ops::persist_in(&db, &r["record"])?;
         }
         Ok(get(&db, key)?.unwrap_or_default())

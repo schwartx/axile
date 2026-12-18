@@ -101,7 +101,7 @@ def test_terminal_transition_supplement_and_outbox_are_atomic(database: Path, st
     seed_execution(database, execution_id, _NOW, supplement=True)
     # 迟到的唤醒不能撤销其他回调已认领、即将结算的步骤。
     step_id = _rows(database, "supplement_step")[0]["id"]
-    assert not asyncio.run(supplements.cancel_groups_locked(1, "schedule_interrupted", pending_step=step_id))
+    assert not asyncio.run(supplements.cancel_groups(1, "schedule_interrupted", pending_step=step_id))
     table, event = {
         "outbox_insert": ("notification_event", "INSERT"),
         "group_settlement": ("supplement_group", "UPDATE OF status"),
@@ -132,7 +132,11 @@ def test_failed_recovery_terminal_commit_remains_recoverable(database, monkeypat
     seed_execution(database, "interrupted", _NOW, supplement=True)
     if interrupted_status == "TERMINATING":
         _sql(database, "UPDATE execution_receipt SET cancel_requested_at_us=started_at_us,terminate_mode='graceful'")
-    seed_execution(database, "waiting", _NOW)
+    # 旧库可能同时遗留两笔未收尾凭据；升级后仍应全部收尾。
+    _sql(
+        database,
+        "INSERT INTO execution_receipt(execution_id,account_id,kind,trigger_source,created_at_us) VALUES('waiting',1,'rebalance','manual',1)",
+    )
     monkeypatch.setattr(notification_outbox, "wake_notifications", lambda _: None)
     _sql(
         database,
@@ -145,7 +149,7 @@ def test_failed_recovery_terminal_commit_remains_recoverable(database, monkeypat
     assert _snapshot(database) == before
     _sql(database, "DROP TRIGGER fail_recovery")
     asyncio.run(recovery.recover_executions_on_startup())
-    assert asyncio.run(receipts.active_slots(1)) == (None, None)
+    assert asyncio.run(receipts.open_receipts(1)) == []
     assert {row["execution_id"] for row in _rows(database, "executerecord")} == {"interrupted", "waiting"}
     committed = _snapshot(database)
     asyncio.run(recovery.recover_executions_on_startup())

@@ -57,17 +57,13 @@ class AccountService(AccountServiceServicer):
 
     async def Shutdown(self, request, context):
         """已受理执行保有槽位，不能直接销毁。"""
-        if self.runtime.task or self.runtime.slot.locked() or self.runtime.admission.locked():
+        if self.runtime.task or self.runtime.slot.locked() or self.runtime.terminating:
             raise Busy("账户正在执行操作")
         self.runtime.closing = True
         context.add_done_callback(lambda _: self.shutdown.set())
         return pb.Empty()
 
     async def Execute(self, request, context):
-        """调仓受理与执行任务分离。"""
-        return await asyncio.shield(accept(self.runtime, request))
-
-    async def ClearPositions(self, request, context):
         """清仓与调仓共用账户准入。"""
         return await asyncio.shield(accept(self.runtime, request))
 
@@ -75,8 +71,7 @@ class AccountService(AccountServiceServicer):
         """仅返回当前账户已受理的执行。"""
         from axile.server.execution.receipts import receipt
 
-        async with self.runtime.admission:
-            row = await receipt(request.execution_id, self.runtime.account_id)
+        row = await receipt(request.execution_id, self.runtime.account_id)
         if not row or row.account_id != self.runtime.account_id:
             raise LookupError("未受理该执行")
         return pb.ExecutionStatus(execution_id=row.execution_id, status=row.status.value, kind=row.kind.value)

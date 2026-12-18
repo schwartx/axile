@@ -102,6 +102,10 @@ async def _serve(account_id, handshake, output, lost, register):
                 task.result()
             restart = tasks[0] in completed and tasks[0].result()
             runtime.closing = True
+            if lost.is_set() and runtime.task and not runtime.state.progress.execution_id:
+                await asyncio.gather(asyncio.shield(runtime.task), return_exceptions=True)
+            if lost.is_set() and runtime.terminating:
+                await asyncio.gather(asyncio.shield(runtime.terminating), return_exceptions=True)
             if lost.is_set() and runtime.task and runtime.state.progress.execution_id:
                 from axile.server.account_runtime import account_pb2 as pb
 

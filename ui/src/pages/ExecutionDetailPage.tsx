@@ -628,12 +628,11 @@ export function ExecutionDetailPage() {
   const liveStatus = isLive && executionStreamConnected ? running.status.toUpperCase() : undefined
   const progressStatus = active ? liveStatus ?? taskStatus : taskStatus
   const terminalEvent = rawEvents.some(e => ['execution_completed', 'execution_failed', 'execution_terminated'].includes(e.event_type))
-  const queued = progressStatus === 'QUEUED'
   const knownPhase = phaseIndex(phase) >= 0
-  const pulse = !queued && knownPhase && !progressStale
+  const pulse = knownPhase && !progressStale
   const progress = isActiveExecution(progressStatus) && !terminalEvent && (
     <SpineRow live dot={pulse ? 'bg-accent motion-safe:animate-pulse' : 'bg-border-strong'}>
-      {queued ? '已受理，等待开跑' : progressStale ? `进度更新中断 · ${phaseLabel(phase)}` : knownPhase ? `当前阶段 · ${phaseLabel(phase)}` : '进度待同步'}
+      {progressStale ? `进度更新中断 · ${phaseLabel(phase)}` : knownPhase ? `当前阶段 · ${phaseLabel(phase)}` : '进度待同步'}
     </SpineRow>
   )
   const conclusionState = model?.conclusion.state
@@ -664,7 +663,7 @@ export function ExecutionDetailPage() {
         {executionId && <div className="ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap">
           <Link to={`/accounts/${accountId}/executions/${executionId}/replay`} state={{ replayReturn: { to: location.pathname, state: fromPerformance ? { performanceReturn: performancePath } : { journalReturn } } }} className="inline-flex min-h-9 items-center justify-center rounded-lg border border-line px-3 py-1.5 text-[13px] text-accent hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent">查看回放</Link>
           <EvidenceExportButton target={{ kind: 'execution', accountId, executionId }} accountName={item?.name}
-            isRunning={isLive || ['QUEUED', 'RUNNING', 'TERMINATING'].includes(status.data?.status ?? '')}
+            isRunning={isLive || ['RUNNING', 'TERMINATING'].includes(status.data?.status ?? '')}
             disabled={status.data != null && status.data.account_id !== accountId} />
         </div>}
       </div>

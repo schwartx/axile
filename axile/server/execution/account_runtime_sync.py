@@ -22,7 +22,6 @@ from axile.server.core.scheduler import Scheduler
 from axile.server.db.models.account import AccountSnapshot
 from axile.server.db.models.base import now_str
 from axile.server.error_details import exception_details
-from axile.server.execution.runtime_locks import account_runtime_lock
 from axile.server.native_store import native_operation
 
 
@@ -111,19 +110,19 @@ async def _prepare_runtime_target(
     key = account.id
     assert key is not None
     if account.archived_at is not None or account.trade_channel == SIGNAL_CHANNEL:
-        await supervisor.stop(key)
+        await supervisor.stop_locked(key)
         forget_session(key)
         return "synchronized", None
     if target.reset_worker or mode in {"day", "night"}:
         try:
-            await supervisor.stop(key)
+            await supervisor.stop_locked(key)
         except grpc.aio.AioRpcError as exc:
             if exc.code() == grpc.StatusCode.ABORTED:
                 return "pending", "账户正在执行操作，待空闲后重新对齐"
             raise
     if not account.is_started and key not in supervisor.processes:
         return "synchronized", None
-    handle = await supervisor.get(key)
+    handle = await supervisor.get_locked(key)
     configure_source(handle, account.is_started, target.last_execution)
     await rpc(handle.stub.ConfigureReplay, pb.Empty(), timeout=5)
     if not account.is_started or (await rpc(handle.stub.Identify, pb.Empty(), timeout=3)).manually_disconnected:
@@ -166,7 +165,7 @@ async def _reconcile_locked(
 
 async def reconcile_account_runtime(account_id: int, sched: Scheduler) -> dict[str, Any]:
     """串行对齐并收敛到最新版本；取消及柜台未初始化保留 pending，交由既有入口重试。"""
-    async with account_runtime_lock(account_id):
+    async with get_supervisor().lifecycle(account_id):
         return await _reconcile_locked(account_id, sched)
 
 
@@ -176,7 +175,7 @@ async def reconcile_scheduled_account(
     mode: Literal["startup", "day", "night"],
 ) -> dict[str, Any] | None:
     """盘前准备复用完整对齐，锁内重新验证候选，空闲账户盘前重连。"""
-    async with account_runtime_lock(account_id):
+    async with get_supervisor().lifecycle(account_id):
         try:
             return await _reconcile_locked(account_id, sched, mode)
         except _ScheduledAccountSkipped:

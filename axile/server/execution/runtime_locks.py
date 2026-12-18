@@ -1,21 +1,6 @@
-"""单服务端进程内的账户运行态互斥；等待锁时不得持有数据库事务。"""
-
-import asyncio
-from weakref import WeakValueDictionary
+"""主服务中账户资产和组合刷新占位。"""
 
 from axile.server.execution.receipts import busy
-
-_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
-
-
-def account_runtime_lock(account_id: int) -> asyncio.Lock:
-    """串行化同一账户的对齐、盘前准备与删除，空闲锁自动回收。"""
-    lock = _locks.get(account_id)
-    if lock is None:
-        lock = asyncio.Lock()
-        _locks[account_id] = lock
-    return lock
-
 
 # 只保护主服务中的并发刷新。交易端使用账户进程的 Executor 锁。
 _accounts: set[int] = set()

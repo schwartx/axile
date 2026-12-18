@@ -171,7 +171,6 @@ export interface ExecutionDetailModel {
 export function executionHeadline(
   model: ExecutionDetailModel,
 ): { level: 'neutral' | 'warn'; text: string } {
-  if (model.task?.status === 'QUEUED') return { level: 'neutral', text: '等待执行' }
   if (model.task?.status === 'RUNNING') return { level: 'neutral', text: '执行中' }
   if (model.task?.status === 'TERMINATING') return { level: 'neutral', text: '正在终止' }
   const pending = model.symbols.some(symbol => symbol.positionPending)

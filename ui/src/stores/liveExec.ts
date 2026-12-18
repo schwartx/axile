@@ -18,12 +18,10 @@ import type { AccountDashboardItem } from '@/types/api'
 export interface RunEntry {
   executionId: string
   kind: string | null
-  /** 阶段键（见 execProgress.PHASES）；queued 时为 `queued`。 */
+  /** 阶段键（见 execProgress.PHASES）。 */
   phase: string
-  /** queued | running | terminating | done | failed | terminated。 */
+  /** running | terminating | done | failed | terminated。 */
   status: string
-  pendingExecutionId: string | null
-  pendingKind: string | null
   /** 本地最近更新时刻（ms），供对账 STALE 守卫。 */
   updatedAt: number
   progressStale?: boolean
@@ -37,8 +35,6 @@ export interface RunFrame {
   phase: string
   progress_stale?: boolean
   status: string
-  pending_execution_id?: string | null
-  pending_kind?: string | null
 }
 
 /** 终态标记：命中即视为「已结束」，从运行集移除。 */
@@ -48,7 +44,6 @@ const TERMINAL = new Set(['done', 'failed', 'terminated'])
 const STALE_MS = 6500
 
 const ACTIVE_STATUS_ORDER: Record<string, number> = {
-  queued: 0,
   running: 1,
   terminating: 2,
 }
@@ -69,26 +64,13 @@ interface LiveExecState {
   reconcile: (accounts: AccountDashboardItem[]) => void
 }
 
-function pendingOf(
-  incoming: { pending_execution_id?: string | null; pending_kind?: string | null },
-  prev?: RunEntry,
-): { id: string | null; kind: string | null } {
-  if ('pending_execution_id' in incoming) {
-    return { id: incoming.pending_execution_id ?? null, kind: incoming.pending_kind ?? null }
-  }
-  return { id: prev?.pendingExecutionId ?? null, kind: prev?.pendingKind ?? null }
-}
-
 function toEntry(frame: RunFrame, updatedAt: number, prev?: RunEntry): RunEntry {
-  const pending = pendingOf(frame, prev)
   return {
     executionId: frame.execution_id,
     kind: frame.kind ?? (prev?.executionId === frame.execution_id ? prev.kind : null),
     phase: prev?.executionId === frame.execution_id ? laterPhase(prev.phase, frame.phase) : frame.phase,
     progressStale: frame.progress_stale ?? false,
     status: frame.status,
-    pendingExecutionId: pending.id,
-    pendingKind: pending.kind,
     updatedAt,
   }
 }
@@ -137,10 +119,8 @@ export const useLiveExecStore = create<LiveExecState>((set) => ({
             next.set(a.account_id, {
               executionId: a.running_execution_id,
               kind: a.running_kind ?? null,
-              phase: a.running_phase ?? (status === 'queued' ? 'queued' : ''),
+              phase: a.running_phase ?? 'triggered',
               status,
-              pendingExecutionId: a.pending_execution_id ?? null,
-              pendingKind: a.pending_kind ?? null,
               updatedAt: now,
             })
           } else {
@@ -148,10 +128,8 @@ export const useLiveExecStore = create<LiveExecState>((set) => ({
             next.set(a.account_id, {
               ...existing,
               kind: existing.kind ?? a.running_kind ?? null,
-              phase: status === 'queued' ? existing.phase : laterPhase(existing.phase, a.running_phase),
+              phase: laterPhase(existing.phase, a.running_phase),
               status: advancesStatus ? status : existing.status,
-              pendingExecutionId: pendingOf(a, existing).id,
-              pendingKind: pendingOf(a, existing).kind,
             })
           }
         } else if (existing && now - existing.updatedAt > STALE_MS) {

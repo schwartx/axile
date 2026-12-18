@@ -1,6 +1,5 @@
 """补发的日历判断、调度与提交后副作用；持久化由原生业务事务完成。"""
 
-import asyncio
 import hashlib
 import json
 from datetime import datetime
@@ -16,13 +15,6 @@ from axile.server.db.models.base import new_execution_id
 from axile.server.native_store import native_operation
 from axile.server.repositories import get_account_snapshot
 from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
-
-_locks: dict[int, asyncio.Lock] = {}
-
-
-def account_lock(account_id: int) -> asyncio.Lock:
-    """串行化账户控制面；数据库唯一键负责最终去重。"""
-    return _locks.setdefault(account_id, asyncio.Lock())
 
 
 def fingerprint(account: AccountSnapshot) -> str:
@@ -53,41 +45,40 @@ async def create_group(account_id: int, base: datetime) -> None:
     from axile.server.cron import combine_cron_triggers, effective_triggers, is_blank_cron_expr
     from axile.server.supplement_plan import plan_supplements
 
-    async with account_lock(account_id):
-        account = await get_account_snapshot(account_id)
-        if account is None or not account.is_started or not account.supplement or not account.portfolio_id:
-            return
-        if is_blank_cron_expr(account.cron_expr):
-            return
-        channel = (
-            signal_market_descriptor(account.market).channel
-            if account.trade_channel == SIGNAL_CHANNEL
-            else account.trade_channel
-        )
-        sessions = GMSessionSettings.from_channel_options(account.channel_options)
-        trigger = combine_cron_triggers(effective_triggers(account.cron_expr, channel, sessions))
-        if trigger.get_next_fire_time(None, base) != base:
-            return
-        planned, expires = plan_supplements(channel, account.cron_expr, account.supplement, base, sessions)
-        group = {
-            "id": new_execution_id(),
-            "account_id": account_id,
-            "fingerprint": fingerprint(account),
-            "base_scheduled_at": base.isoformat(),
-            "expires_at": expires.isoformat(),
-            "configured_count": account.supplement.count,
-            "effective_count": len(planned) - 1,
-        }
-        steps = [
-            {"id": new_execution_id(), "group_id": group["id"], "index": index, "scheduled_at": when.isoformat()}
-            for index, when in enumerate(planned)
-        ]
-        created = await native_operation(
-            "supplement_create_group", {"account_id": account_id, "group": group, "steps": steps}
-        )
-        if created is None:
-            return
-        group, steps = created["group"], created["steps"]
+    account = await get_account_snapshot(account_id)
+    if account is None or not account.is_started or not account.supplement or not account.portfolio_id:
+        return
+    if is_blank_cron_expr(account.cron_expr):
+        return
+    channel = (
+        signal_market_descriptor(account.market).channel
+        if account.trade_channel == SIGNAL_CHANNEL
+        else account.trade_channel
+    )
+    sessions = GMSessionSettings.from_channel_options(account.channel_options)
+    trigger = combine_cron_triggers(effective_triggers(account.cron_expr, channel, sessions))
+    if trigger.get_next_fire_time(None, base) != base:
+        return
+    planned, expires = plan_supplements(channel, account.cron_expr, account.supplement, base, sessions)
+    group = {
+        "id": new_execution_id(),
+        "account_id": account_id,
+        "fingerprint": fingerprint(account),
+        "base_scheduled_at": base.isoformat(),
+        "expires_at": expires.isoformat(),
+        "configured_count": account.supplement.count,
+        "effective_count": len(planned) - 1,
+    }
+    steps = [
+        {"id": new_execution_id(), "group_id": group["id"], "index": index, "scheduled_at": when.isoformat()}
+        for index, when in enumerate(planned)
+    ]
+    created = await native_operation(
+        "supplement_create_group", {"account_id": account_id, "group": group, "steps": steps}
+    )
+    if created is None:
+        return
+    group, steps = created["group"], created["steps"]
 
     schedule_expiration(group)
     for step in steps[1:]:
@@ -135,7 +126,7 @@ def schedule_step(step: dict[str, Any]) -> None:
 async def fire_step(step_id: str) -> None:
     """日历在事务外判断，关联执行时原子校验步骤仍然有效。"""
     from axile.server.account_runtime import account_pb2 as pb
-    from axile.server.account_runtime.transport import submit_execution
+    from axile.server.account_runtime.transport import Busy, submit_execution
 
     snapshot = await native_operation(
         "supplement_step", {"step_id": step_id, "now": clock_now(tz=SCHEDULER_TIMEZONE).isoformat()}
@@ -156,9 +147,12 @@ async def fire_step(step_id: str) -> None:
         await fire_signal_step(step_id, account_id, snapshot["scheduled_at"], context)
         return
 
-    request = pb.ExecuteRequest(execution_id=new_execution_id(), trigger_source="scheduler", supplement_step_id=step_id)
-    result = await submit_execution(account_id, request)
-    if result.outcome in (pb.ExecutionAccepted.BUSY, pb.ExecutionAccepted.EXPIRED):
+    request = pb.ExecuteRequest(
+        kind=pb.ExecuteRequest.REBALANCE, trigger_source="scheduler", supplement_step_id=step_id
+    )
+    try:
+        await submit_execution(account_id, request)
+    except Busy:
         await _interrupt_step(account_id, step_id)
 
 
@@ -182,11 +176,10 @@ async def fire_signal_step(step_id: str, account_id: int, scheduled_at: str, con
 
 async def _interrupt_step(account_id: int, step_id: str) -> None:
     """只中断尚未被其他唤醒认领的步骤所在组。"""
-    async with account_lock(account_id):
-        await cancel_groups_locked(account_id, "schedule_interrupted", pending_step=step_id)
+    await cancel_groups(account_id, "schedule_interrupted", pending_step=step_id)
 
 
-async def cancel_groups_locked(account_id: int, reason: str, *, pending_step: str | None = None) -> bool:
+async def cancel_groups(account_id: int, reason: str, *, pending_step: str | None = None) -> bool:
     """人工终止覆盖账户全部补发组，调度中断由写事务复核触发步骤。"""
     changed = await native_operation(
         "supplement_cancel_groups",

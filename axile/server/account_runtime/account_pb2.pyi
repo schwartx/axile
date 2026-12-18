@@ -109,40 +109,32 @@ class ConnectionSession(_message.Message):
     def __init__(self, status: _Optional[str] = ..., observed_at: _Optional[str] = ..., message: _Optional[str] = ..., label: _Optional[str] = ..., kind: _Optional[str] = ..., error_json: _Optional[bytes] = ..., presentation_json: _Optional[bytes] = ...) -> None: ...
 
 class ExecuteRequest(_message.Message):
-    __slots__ = ("execution_id", "trigger_source", "supplement_step_id", "session_json")
-    EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
+    __slots__ = ("trigger_source", "supplement_step_id", "session_json", "kind", "command_id")
+    class Kind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+        __slots__ = ()
+        UNSPECIFIED: _ClassVar[ExecuteRequest.Kind]
+        REBALANCE: _ClassVar[ExecuteRequest.Kind]
+        CLEAR_POSITIONS: _ClassVar[ExecuteRequest.Kind]
+    UNSPECIFIED: ExecuteRequest.Kind
+    REBALANCE: ExecuteRequest.Kind
+    CLEAR_POSITIONS: ExecuteRequest.Kind
     TRIGGER_SOURCE_FIELD_NUMBER: _ClassVar[int]
     SUPPLEMENT_STEP_ID_FIELD_NUMBER: _ClassVar[int]
     SESSION_JSON_FIELD_NUMBER: _ClassVar[int]
-    execution_id: str
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    COMMAND_ID_FIELD_NUMBER: _ClassVar[int]
     trigger_source: str
     supplement_step_id: str
     session_json: bytes
-    def __init__(self, execution_id: _Optional[str] = ..., trigger_source: _Optional[str] = ..., supplement_step_id: _Optional[str] = ..., session_json: _Optional[bytes] = ...) -> None: ...
+    kind: ExecuteRequest.Kind
+    command_id: str
+    def __init__(self, trigger_source: _Optional[str] = ..., supplement_step_id: _Optional[str] = ..., session_json: _Optional[bytes] = ..., kind: _Optional[_Union[ExecuteRequest.Kind, str]] = ..., command_id: _Optional[str] = ...) -> None: ...
 
-class ClearPositionsRequest(_message.Message):
+class ExecutionAccepted(_message.Message):
     __slots__ = ("execution_id",)
     EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
     execution_id: str
     def __init__(self, execution_id: _Optional[str] = ...) -> None: ...
-
-class ExecutionAccepted(_message.Message):
-    __slots__ = ("execution_id", "outcome")
-    class Outcome(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
-        __slots__ = ()
-        CREATED: _ClassVar[ExecutionAccepted.Outcome]
-        COALESCED: _ClassVar[ExecutionAccepted.Outcome]
-        BUSY: _ClassVar[ExecutionAccepted.Outcome]
-        EXPIRED: _ClassVar[ExecutionAccepted.Outcome]
-    CREATED: ExecutionAccepted.Outcome
-    COALESCED: ExecutionAccepted.Outcome
-    BUSY: ExecutionAccepted.Outcome
-    EXPIRED: ExecutionAccepted.Outcome
-    EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
-    OUTCOME_FIELD_NUMBER: _ClassVar[int]
-    execution_id: str
-    outcome: ExecutionAccepted.Outcome
-    def __init__(self, execution_id: _Optional[str] = ..., outcome: _Optional[_Union[ExecutionAccepted.Outcome, str]] = ...) -> None: ...
 
 class ExecutionQuery(_message.Message):
     __slots__ = ("execution_id",)
@@ -519,24 +511,20 @@ class CommandResult(_message.Message):
     def __init__(self, result_json: _Optional[bytes] = ...) -> None: ...
 
 class Progress(_message.Message):
-    __slots__ = ("execution_id", "phase", "changed_at", "sampled_at_ms", "status", "kind", "pending_execution_id", "pending_kind")
+    __slots__ = ("execution_id", "phase", "changed_at", "sampled_at_ms", "status", "kind")
     EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
     PHASE_FIELD_NUMBER: _ClassVar[int]
     CHANGED_AT_FIELD_NUMBER: _ClassVar[int]
     SAMPLED_AT_MS_FIELD_NUMBER: _ClassVar[int]
     STATUS_FIELD_NUMBER: _ClassVar[int]
     KIND_FIELD_NUMBER: _ClassVar[int]
-    PENDING_EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
-    PENDING_KIND_FIELD_NUMBER: _ClassVar[int]
     execution_id: str
     phase: str
     changed_at: str
     sampled_at_ms: int
     status: str
     kind: str
-    pending_execution_id: str
-    pending_kind: str
-    def __init__(self, execution_id: _Optional[str] = ..., phase: _Optional[str] = ..., changed_at: _Optional[str] = ..., sampled_at_ms: _Optional[int] = ..., status: _Optional[str] = ..., kind: _Optional[str] = ..., pending_execution_id: _Optional[str] = ..., pending_kind: _Optional[str] = ...) -> None: ...
+    def __init__(self, execution_id: _Optional[str] = ..., phase: _Optional[str] = ..., changed_at: _Optional[str] = ..., sampled_at_ms: _Optional[int] = ..., status: _Optional[str] = ..., kind: _Optional[str] = ...) -> None: ...
 
 class OrderUpdate(_message.Message):
     __slots__ = ("sampled_at_ms", "generation", "version", "snapshot", "unavailable")

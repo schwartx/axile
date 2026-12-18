@@ -17,7 +17,6 @@ service AccountService {
   rpc Shutdown(Empty) returns (Empty);
 
   rpc Execute(ExecuteRequest) returns (ExecutionAccepted);
-  rpc ClearPositions(ClearPositionsRequest) returns (ExecutionAccepted);
   rpc GetExecution(ExecutionQuery) returns (ExecutionStatus);
   rpc Terminate(TerminateRequest) returns (Termination);
 
@@ -87,20 +86,17 @@ message ConnectionSession {
   optional bytes presentation_json = 7;
 }
 message ExecuteRequest {
-  string execution_id = 1;
+  enum Kind { UNSPECIFIED = 0; REBALANCE = 1; CLEAR_POSITIONS = 2; }
+  reserved 1, 5, 6;
   string trigger_source = 2;
   optional string supplement_step_id = 3;
   bytes session_json = 4;
-  reserved 5, 6;
-}
-message ClearPositionsRequest {
-  string execution_id = 1;
-  reserved 2;
+  Kind kind = 7;
+  string command_id = 8; // Receipt lookup only; execution identity belongs to the account.
 }
 message ExecutionAccepted {
-  enum Outcome { CREATED = 0; COALESCED = 1; BUSY = 2; EXPIRED = 3; }
   string execution_id = 1;
-  Outcome outcome = 2;
+  reserved 2;
 }
 message ExecutionQuery { string execution_id = 1; }
 message ExecutionStatus {
@@ -112,7 +108,7 @@ message TerminateRequest {
   enum Mode { GRACEFUL = 0; CANCEL_PENDING = 1; }
   Mode mode = 1;
   optional string reason = 2;
-  // Empty selects the whole account, including queued work and supplements.
+  // Empty selects the whole account, including supplements.
   optional string execution_id = 3;
 }
 message Termination {
@@ -262,8 +258,7 @@ message Progress {
   int64 sampled_at_ms = 4;
   string status = 5;
   string kind = 6;
-  optional string pending_execution_id = 7;
-  optional string pending_kind = 8;
+  reserved 7, 8;
 }
 message OrderUpdate {
   int64 sampled_at_ms = 1;

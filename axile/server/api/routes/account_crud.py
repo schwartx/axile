@@ -42,7 +42,6 @@ from axile.server.execution import receipts
 from axile.server.execution.account_runtime_sync import reconcile_account_runtime
 from axile.server.execution.live import progress_for
 from axile.server.execution.runtime_locks import (
-    account_runtime_lock,
     clear_account_asset_refresh,
     try_register_account_asset_refresh,
 )
@@ -364,7 +363,7 @@ async def copy_account(
     response: Response,
 ) -> dict[str, Any]:
     """在来源账户完全暂停后复制配置与初始组合绑定。"""
-    async with account_runtime_lock(account_id):
+    async with get_supervisor().lifecycle(account_id):
         if not request.name.strip():
             raise HTTPException(status_code=422, detail="新账户名称不能为空")
         source = await _get_account_or_404(account_id)
@@ -373,7 +372,7 @@ async def copy_account(
         if sched.get_job(str(account_id)) is not None:  # type: ignore[no-untyped-call]
             raise HTTPException(status_code=409, detail="来源账户的调度任务尚未移除，请稍后重试")
         if await receipts.busy(account_id):
-            raise HTTPException(status_code=409, detail="来源账户仍有执行中或排队中的任务，请等待结束")
+            raise HTTPException(status_code=409, detail="来源账户仍有未结束的执行，请等待结束")
 
         try:
             payload = parse_input(
@@ -452,10 +451,7 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
     两者之比为 ``live_daily_return``。
     执行记录、资产、目标与绩效均批量读取，避免逐账户查询。
     """
-    running_by_account, queued_by_account = {}, {}
-    for receipt in await receipts.open_receipts():
-        slots = queued_by_account if receipt.status == receipts.ExecutionTaskStatus.QUEUED else running_by_account
-        slots[receipt.account_id] = receipt
+    running_by_account = {row.account_id: row for row in await receipts.open_receipts()}
     context = await _account_operation(
         "account_dashboard_context",
         {"live_sessions": public_session_views(), "archived": archived, "include_archived": include_archived},
@@ -493,19 +489,14 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
         job = sched.get_job(str(account_id))  # type: ignore[no-untyped-call]
         next_run = getattr(job, "next_run_time", None) if job is not None else None
 
-        running = running_by_account.get(account_id)
-        queued = queued_by_account.get(account_id)
-        current = running or queued
-        pending = queued if running else None
+        current = running_by_account.get(account_id)
         running_execution_id = current.execution_id if current else None
         running_kind = current.kind.value if current else None
         running_status = current.status.value.lower() if current else None
         progress = progress_for(account_id)
-        running_phase = "queued" if queued and not running else None
-        if running and progress and progress.get("execution_id") == running_execution_id:
+        running_phase = None
+        if current and progress and progress.get("execution_id") == running_execution_id:
             running_phase = progress.get("phase")
-        pending_execution_id = pending.execution_id if pending else None
-        pending_kind = pending.kind.value if pending else None
 
         last_output_status = None if latest is None else latest["display_status"]
         performance = persisted["performance"]
@@ -587,8 +578,6 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
                 "running_kind": running_kind,
                 "running_phase": running_phase,
                 "running_status": running_status,
-                "pending_execution_id": pending_execution_id,
-                "pending_kind": pending_kind,
             }
         )
 
@@ -599,7 +588,7 @@ async def _set_account_archived(
     sched: SchedDep, account_id: int, response: Response, *, archived: bool
 ) -> dict[str, Any]:
     """持久化归档意愿后复用运行态同步；同步失败仍保留禁止运行的真源。"""
-    async with account_runtime_lock(account_id):
+    async with get_supervisor().lifecycle(account_id):
         if not await try_register_account_asset_refresh(account_id):
             raise HTTPException(409, detail="账户正在执行或刷新，请结束后再归档或恢复")
         try:
@@ -632,10 +621,10 @@ async def restore_account(sched: SchedDep, account_id: int, response: Response) 
 async def delete_account(sched: SchedDep, account_id: int) -> dict[str, Any]:
     """删除账户."""
     # 先等锁再读库，避免删除期间旧的对齐任务重新启动账户进程。
-    async with account_runtime_lock(account_id):
+    async with get_supervisor().lifecycle(account_id):
         await _account_operation("account_delete", {"account_id": account_id})
         delete_job(sched, account_id)
-        await get_supervisor().stop(account_id)
+        await get_supervisor().stop_locked(account_id)
         from axile.server.connection_runtime import forget_session
 
         forget_session(account_id)
@@ -746,28 +735,6 @@ async def update_account(
     sched: SchedDep,
     account_id: int,
     account: Annotated[AccountUpdate, Depends(json_body(AccountUpdate))],
-    response: Response,
-) -> dict[str, Any]:
-    """更新账户."""
-    from axile.server.execution.supplements import account_lock
-
-    async with account_lock(account_id):
-        return await _update_account(sched, account_id, account, response)
-
-
-async def _configure_replay_response(account: dict[str, Any], response: Response) -> None:
-    """保存配置后交付录制意愿，未确认时返回待生效而不改交易同步状态。"""
-    from axile.server.account_runtime.replay import recording_status
-
-    replay_status = await recording_status(from_payload(Account, account), update=True)
-    if replay_status["effective_version"] != replay_status["config_version"]:
-        response.status_code = status.HTTP_202_ACCEPTED
-
-
-async def _update_account(
-    sched: SchedDep,
-    account_id: int,
-    account: AccountUpdate,
     response: Response,
 ) -> dict[str, Any]:
     """更新账户."""
@@ -891,6 +858,15 @@ async def _update_account(
     if sync["status"] != "synchronized":
         response.status_code = status.HTTP_202_ACCEPTED
     return await _account_response(db_account, sync)
+
+
+async def _configure_replay_response(account: dict[str, Any], response: Response) -> None:
+    """保存配置后交付录制意愿，未确认时返回待生效而不改交易同步状态。"""
+    from axile.server.account_runtime.replay import recording_status
+
+    replay_status = await recording_status(from_payload(Account, account), update=True)
+    if replay_status["effective_version"] != replay_status["config_version"]:
+        response.status_code = status.HTTP_202_ACCEPTED
 
 
 @router.get("/{account_id}/runtime-sync", response_model=None)

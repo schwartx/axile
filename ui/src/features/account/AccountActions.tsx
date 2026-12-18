@@ -16,8 +16,6 @@ interface AccountActionsProps {
   isStarted: boolean
   running: boolean
   hasPendingSupplement?: boolean
-  /** 真正在下单：禁用清仓。queued 时仍可清仓。 */
-  executing?: boolean
   /** 终止请求在途：按钮切「终止中…」并禁用，防连点；由 useTerminateAction 驱动。 */
   terminating?: boolean
   onExec: () => void
@@ -99,7 +97,7 @@ export function AccountActions(props: AccountActionsProps) {
   const terminateTip = (
     <div className="flex flex-col gap-0.5">
       <span>停下正在进行的调仓。</span>
-      <span className="text-ink-2">已成交的部分不会回滚。排队里的下一次也会取消。</span>
+      <span className="text-ink-2">已成交的部分不会回滚。</span>
     </div>
   )
 
@@ -158,8 +156,8 @@ export function AccountActions(props: AccountActionsProps) {
         </button>
       </Tooltip>
 
-      {onClear && <Tooltip content={props.executing ? '执行中，无法清仓' : clearTip} delay={ACTION_TIP_MS} arrow>
-        <span className="inline-flex rounded-lg focus-visible:outline-2 focus-visible:outline-accent" tabIndex={props.executing ? 0 : undefined}>
+      {onClear && <Tooltip content={props.running ? '执行中，无法清仓' : clearTip} delay={ACTION_TIP_MS} arrow>
+        <span className="inline-flex rounded-lg focus-visible:outline-2 focus-visible:outline-accent" tabIndex={props.running ? 0 : undefined}>
           <button
             className={`${BTN} border-line text-ink-2 hover:border-ink-3/40 hover:bg-fill hover:text-ink-1 disabled:pointer-events-none disabled:opacity-40`}
             onClick={() => setConfirm({
@@ -170,7 +168,7 @@ export function AccountActions(props: AccountActionsProps) {
               primary: true,
               onConfirm: onClear,
             })}
-            disabled={props.executing}
+            disabled={props.running}
           >
             一键清仓
           </button>

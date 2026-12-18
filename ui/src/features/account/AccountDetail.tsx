@@ -52,7 +52,7 @@ import {
   positionValueLabelOf,
   STATUS_TEXT_CLASS,
 } from '@/features/dashboard/display'
-import { isExecutingStatus, phaseLabel, runVerb } from '@/features/dashboard/execProgress'
+import { phaseLabel, runVerb } from '@/features/dashboard/execProgress'
 import { executionJustSettled, useRunning } from '@/stores/liveExec'
 import { useDomainStore } from '@/stores/domain'
 import { algorithmRefOf, describeAlgorithmRef } from '@/features/setup/algorithms'
@@ -228,14 +228,12 @@ export function AccountDetail({
   )
   const state = stateVerdict({ ...item, is_started: isStarted }, false)
   const gate = gateOf({ ...item, is_started: isStarted })
-  // 执行态：服务端 live 优先，runner 仅首帧前乐观。queued ≠ 正在下单。
+  // 执行态：服务端 live 优先，runner 仅首帧前乐观。
   const isBusy = !!(live || runner.running)
   // 终止动作 + 防连点：点后乐观进「终止中…」并禁用按钮，执行离开运行态即复位。
   const { terminating, terminate } = useTerminateAction(accountId, isBusy || !!account.data?.has_pending_supplement, () => { activity.refresh(); account.refresh() })
-  const isExecuting = live != null && isExecutingStatus(live.status)
   const isTerminating = terminating || live?.status === 'terminating'
   const isActivelyExecuting = live?.status === 'running'
-  const isQueued = isBusy && !isExecuting
   const runKind = live?.kind ?? (runner.kind === 'clear' ? 'clear' : 'rebalance')
   const pausedWhileExecuting = !isStarted && isActivelyExecuting && !isTerminating
   const activeExecutionName = runKind === 'clear_positions' || runKind === 'clear' ? '清仓' : '调仓'
@@ -251,11 +249,9 @@ export function AccountDetail({
     : gate.gate === 'paused' ? 'text-ink-3' : INTEGRITY_TEXT_CLASS[state.integrity]
   const statusHeadline = runner.queryError ? '状态待确认' : isTerminating
     ? `正在终止${runVerb(runKind)}`
-    : isExecuting
+    : isBusy
       ? `正在${runVerb(runKind)}`
-      : isQueued
-        ? '等待执行'
-        : latestOutcome?.text ?? `${gate.gate === 'paused' ? '' : `${INTEGRITY_ICON[state.integrity]} `}${state.text}`
+      : latestOutcome?.text ?? `${gate.gate === 'paused' ? '' : `${INTEGRITY_ICON[state.integrity]} `}${state.text}`
   const latestExecId = !isBusy ? latestRecord?.execution_id ?? null : null
   const statusNavId = runningExecId ?? latestExecId
   const goStatusNav = statusNavId
@@ -384,8 +380,8 @@ export function AccountDetail({
       recalculating={weights.recalculating}
       error={weights.recalculateError}
       readError={weights.error}
-      disabled={!ledger?.ready || isExecuting || portfolioId == null}
-      disabledReason={!ledger?.ready ? '连接账户后可重新计算' : isExecuting ? '账户正在执行，结束后可重新计算' : portfolioId == null ? '账户未绑定组合' : undefined}
+      disabled={!ledger?.ready || isBusy || portfolioId == null}
+      disabledReason={!ledger?.ready ? '连接账户后可重新计算' : isBusy ? '账户正在执行，结束后可重新计算' : portfolioId == null ? '账户未绑定组合' : undefined}
       variant="compact"
       onRecalculate={() => weights.recalculate().then(() => Promise.all([refreshComparison(), account.refresh()]))}
     />
@@ -411,7 +407,6 @@ export function AccountDetail({
             isStarted={isStarted}
             running={isBusy}
             hasPendingSupplement={!!account.data?.has_pending_supplement}
-            executing={isExecuting}
             terminating={terminating}
             onExec={() => runner.start('exec')}
             onClear={() => runner.start('clear')}
@@ -530,9 +525,6 @@ export function AccountDetail({
                 </span>
               </span>
             )}
-            {isActivelyExecuting && live?.pendingExecutionId ? (
-              <span className="text-[16px] font-medium text-ink-2">· 结束后再调一次</span>
-            ) : null}
             {/* 可点暗示：执行中用生命体征箭头；失败「需要看看」用静止 →，色随父级琥珀。
                 箭头纯 inline、只跟随 reflow（不再挂 transform-FLIP）：上游全走 CSS 布局过渡
                 （槽宽 + 圆点 padding），箭头随之连续挪——单一范式，无采样、无自激。

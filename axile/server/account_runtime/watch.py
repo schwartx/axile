@@ -44,7 +44,7 @@ async def _execution(latest, progress, reset):
     from axile.server.execution.receipts import sync_account_live
 
     latest.process.trace.observe(progress.execution_id, progress.changed_at)
-    slots = progress.execution_id, progress.status, progress.pending_execution_id
+    slots = progress.execution_id, progress.status
     if reset or latest.watched_slots != slots:
         await sync_account_live(latest.process.binding.account_id)
         latest.watched_slots = slots

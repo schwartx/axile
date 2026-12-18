@@ -41,11 +41,6 @@ class AccountServiceStub(object):
                 request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ExecuteRequest.SerializeToString,
                 response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ExecutionAccepted.FromString,
                 )
-        self.ClearPositions = channel.unary_unary(
-                '/axile.account.v1.AccountService/ClearPositions',
-                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ClearPositionsRequest.SerializeToString,
-                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ExecutionAccepted.FromString,
-                )
         self.GetExecution = channel.unary_unary(
                 '/axile.account.v1.AccountService/GetExecution',
                 request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ExecutionQuery.SerializeToString,
@@ -183,12 +178,6 @@ class AccountServiceServicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def Execute(self, request, context):
-        """Missing associated documentation comment in .proto file."""
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details('Method not implemented!')
-        raise NotImplementedError('Method not implemented!')
-
-    def ClearPositions(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -346,11 +335,6 @@ def add_AccountServiceServicer_to_server(servicer, server):
             'Execute': grpc.unary_unary_rpc_method_handler(
                     servicer.Execute,
                     request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ExecuteRequest.FromString,
-                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ExecutionAccepted.SerializeToString,
-            ),
-            'ClearPositions': grpc.unary_unary_rpc_method_handler(
-                    servicer.ClearPositions,
-                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ClearPositionsRequest.FromString,
                     response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ExecutionAccepted.SerializeToString,
             ),
             'GetExecution': grpc.unary_unary_rpc_method_handler(
@@ -551,23 +535,6 @@ class AccountService(object):
             metadata=None):
         return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/Execute',
             axile_dot_server_dot_account__runtime_dot_account__pb2.ExecuteRequest.SerializeToString,
-            axile_dot_server_dot_account__runtime_dot_account__pb2.ExecutionAccepted.FromString,
-            options, channel_credentials,
-            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
-
-    @staticmethod
-    def ClearPositions(request,
-            target,
-            options=(),
-            channel_credentials=None,
-            call_credentials=None,
-            insecure=False,
-            compression=None,
-            wait_for_ready=None,
-            timeout=None,
-            metadata=None):
-        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/ClearPositions',
-            axile_dot_server_dot_account__runtime_dot_account__pb2.ClearPositionsRequest.SerializeToString,
             axile_dot_server_dot_account__runtime_dot_account__pb2.ExecutionAccepted.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)

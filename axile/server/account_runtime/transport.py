@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import secrets
 from collections.abc import Awaitable
+from uuid import uuid4
 
 import grpc
 from google.protobuf.descriptor_pb2 import MethodOptions
@@ -15,7 +16,7 @@ from axile.server.account_runtime import account_pb2 as pb
 from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.error_details import exception_details
 
-PROTOCOL_VERSION = 15
+PROTOCOL_VERSION = 16
 # protobuf 3.20 的纯 Python 运行时不会自动注册自定义选项。
 if hasattr(MethodOptions, "RegisterExtension"):
     MethodOptions.RegisterExtension(pb.grpc_web)
@@ -59,17 +60,14 @@ class AccountRPCError(RuntimeError):
         super().__init__(self.execution_error)
 
 
-async def submit_execution(
-    account_id: int, request: pb.ExecuteRequest | pb.ClearPositionsRequest
-) -> pb.ExecutionAccepted:
-    """同一账户串行提交；回包丢失时只核对原始 ID，绝不重发。"""
+async def submit_execution(account_id: int, request: pb.ExecuteRequest) -> pb.ExecutionAccepted:
+    """唯一请求标识只供丢包查证，不作为执行标识。"""
     from axile.server.account_runtime.supervisor import get_supervisor
-    from axile.server.execution.supplements import account_lock
 
-    async with account_lock(account_id):
-        handle = await get_supervisor().get(account_id, for_execution=True)
-        method = handle.stub.ClearPositions if isinstance(request, pb.ClearPositionsRequest) else handle.stub.Execute
-        return await confirm_execution(account_id, request.execution_id, method(request, timeout=15))
+    handle = await get_supervisor().get(account_id, for_execution=True)
+    if not request.command_id:
+        request.command_id = uuid4().hex
+    return await confirm_execution(account_id, request.command_id, handle.stub.Execute(request, timeout=15))
 
 
 async def confirm_execution(account_id: int, key: str, call: Awaitable[pb.ExecutionAccepted]) -> pb.ExecutionAccepted:
@@ -79,19 +77,17 @@ async def confirm_execution(account_id: int, key: str, call: Awaitable[pb.Execut
     try:
         accepted = await call
     except grpc.aio.AioRpcError as error:
+        if error.code() == grpc.StatusCode.ABORTED:
+            raise Busy(error.details()) from error
         known = await receipt(key, account_id)
         if not known or known.account_id != account_id:
-            logger.error("执行受理未确认，禁止自动重发 account_id={} execution_id={}", account_id, key)
-            raise RuntimeError(f"执行受理未确认，请核对执行 {key}，请勿重复提交") from error
-        accepted = pb.ExecutionAccepted(
-            execution_id=known.execution_id,
-            outcome=pb.ExecutionAccepted.CREATED if key == known.execution_id else pb.ExecutionAccepted.COALESCED,
-        )
-    if accepted.outcome in (pb.ExecutionAccepted.CREATED, pb.ExecutionAccepted.COALESCED):
-        try:
-            await sync_account_live(account_id)
-        except Exception:
-            logger.exception("受理后更新执行投影失败 account_id={}", account_id)
+            logger.error("执行受理未确认，禁止自动重发 account_id={} command_id={}", account_id, key)
+            raise RuntimeError(f"执行受理未确认，请核对请求 {key}，请勿重复提交") from error
+        accepted = pb.ExecutionAccepted(execution_id=known.execution_id)
+    try:
+        await sync_account_live(account_id)
+    except Exception:
+        logger.exception("受理后更新执行投影失败 account_id={}", account_id)
     return accepted
 
 

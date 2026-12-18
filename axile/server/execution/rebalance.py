@@ -186,9 +186,8 @@ async def calculate_target(runtime, account: AccountContext, execution_id):
     return target, snapshot_data, curr_target
 
 
-async def prepare_rebalance(account: AccountContext, request, curr_target):
+async def prepare_rebalance(account: AccountContext, request, curr_target, execution_id):
     """按实际交易时刻选择策略与通知依据，不重新计算目标。"""
-    execution_id = request.execution_id
     trigger_source = request.trigger_source
     last_target = await _load_last_target_snapshot(account) or {}
     gm_session = (

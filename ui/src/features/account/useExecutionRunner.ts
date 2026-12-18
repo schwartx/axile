@@ -66,7 +66,7 @@ export function useExecutionRunner(accountId: number, onSettled?: () => void) {
       const trigger = await (kind === 'exec' ? triggerExecute : triggerEmptyPositions)(accountId)
       if (request !== generation.current) return
       setState({ ...initial, running: true, kind, executionId: trigger.execution_id })
-      toast(trigger.accepted === 'coalesced' ? '已与等待中的执行合并' : kind === 'exec' ? '已触发执行…' : '已触发清仓…')
+      toast(kind === 'exec' ? '已触发执行…' : '已触发清仓…')
     } catch (cause) {
       if (request !== generation.current) return
       runningRef.current = false

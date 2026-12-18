@@ -10,9 +10,8 @@ PHASE_ORDER = ("triggered", "snapshot", "planning", "executing", "settling")
 execution_hub = ConnectionEventHub("execution_sampled")
 
 
-def publish_slots(latest, running, queued):
-    """受理、替换、取消和收尾时同步槽位，重复通知不能延长阶段有效期。"""
-    current = running or queued
+def publish_execution(latest, current):
+    """受理、取消和收尾时同步槽位，重复通知不能延长阶段有效期。"""
     previous = latest.execution
     if current is None:
         if not previous.execution_id:
@@ -30,15 +29,12 @@ def publish_slots(latest, running, queued):
     else:
         latest.completed = None
         same = previous.execution_id == current.execution_id
-        pending = queued if running else None
         value = pb.Progress(
             execution_id=current.execution_id,
             kind=current.kind.value,
             status=current.status.value.lower(),
-            phase=(previous.phase if same and previous.phase in PHASE_ORDER else "triggered") if running else "queued",
+            phase=previous.phase if same and previous.phase in PHASE_ORDER else "triggered",
             changed_at=previous.changed_at if same else now_str(),
-            pending_execution_id=pending.execution_id if pending else None,
-            pending_kind=pending.kind.value if pending else None,
         )
         if not same:
             latest.execution_sampled = clock_monotonic()
@@ -82,8 +78,6 @@ def progress_for(account_id: int, *, include_done=False):
         kind=value.kind,
         phase=value.phase,
         status=value.status,
-        pending_execution_id=value.pending_execution_id or None,
-        pending_kind=value.pending_kind or None,
         ts=value.changed_at,
         progress_stale=value.status != "done" and clock_monotonic() - latest.execution_sampled > 5,
     )

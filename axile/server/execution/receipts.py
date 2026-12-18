@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from axile.common.serialization import from_payload
 from axile.domain.execution import ExecutionKind, ExecutionTaskStatus, ExecutionTerminateMode
 from axile.server.connection_runtime import accounts
-from axile.server.execution.live import publish_slots
+from axile.server.execution.live import publish_execution
 from axile.server.native_store import native_operation
 
 
@@ -20,13 +20,14 @@ class Receipt:
     kind: ExecutionKind
     trigger_source: str
     status: ExecutionTaskStatus
+    started_at: str | None
     cancel_requested_at: str | None
     cancel_reason: str | None
     terminate_mode: ExecutionTerminateMode | None
 
 
 async def receipt(execution_id: str, account_id: int | None = None) -> Receipt | None:
-    """按受理身份查询，合并请求返回原执行身份。"""
+    """按执行标识或原始请求标识查询受理凭据。"""
     row = await native_operation("execution_receipt", {"execution_id": execution_id, "account_id": account_id})
     return from_payload(Receipt, row)
 
@@ -35,17 +36,6 @@ async def open_receipts(account_id: int | None = None) -> list[Receipt]:
     """取得未收尾的受理证据。"""
     rows = await native_operation("execution_receipts", {"account_id": account_id})
     return [from_payload(Receipt, row) for row in rows]
-
-
-async def active_slots(account_id: int) -> tuple[Receipt | None, Receipt | None]:
-    """将受理和开跑时间投影到 API 的运行、等待位置。"""
-    running = queued = None
-    for row in await open_receipts(account_id):
-        if row.status == ExecutionTaskStatus.QUEUED:
-            queued = row
-        else:
-            running = row
-    return running, queued
 
 
 async def get_execution_status(execution_id: str):
@@ -64,6 +54,6 @@ async def sync_account_live(account_id: int):
     if latest is None:
         return
     async with latest.slot_lock:
-        running, queued = await active_slots(account_id)
+        rows = await open_receipts(account_id)
         if latest is accounts.get(account_id):
-            publish_slots(latest, running, queued)
+            publish_execution(latest, rows[0] if rows else None)
