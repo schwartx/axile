@@ -44,14 +44,6 @@ export function replayCommandPresentation(data: ReplayData): { failed: boolean; 
   return { failed, text }
 }
 
-export function replayStream(context: ReplayContext, symbol: string, name: string) {
-  const actual = context.streams?.[symbol]?.[name]
-  if (actual) return actual
-  const declared = context.stream_defaults?.[name]
-  return declared ? { ...declared, availability: declared.availability === 'unavailable' ? 'unavailable' as const : 'partial' as const,
-    reason: declared.reason ?? '仅有渠道能力声明，具体覆盖以记录为准' } : undefined
-}
-
 export function replayInstrument(context: ReplayContext, symbol: string): ReplayInstrument {
   return { quantity_label: context.units?.quantity_label, quantity_decimals: context.units?.quantity_max_decimals,
     price_label: context.units?.price_label, ...context.instrument?.[symbol] }
@@ -86,18 +78,6 @@ export function replaySymbols(source: ReplayRecording | ReplayWindow, known: rea
   return [...symbols].filter(Boolean)
 }
 
-export function rememberReplaySymbols(previous: Record<string, string[]>, window: ReplayWindow): Record<string, string[]> {
-  const known = Object.hasOwn(previous, window.recording_id) ? previous[window.recording_id] : []
-  const symbols = replaySymbols(window, known)
-  return symbols.length === known.length ? previous : { ...previous, [window.recording_id]: symbols }
-}
-
-export function replayWindowRequest(recording: ReplayRecording, range: ReplayRange, symbol: string) {
-  return { ...range, recording_id: recording.recording_id,
-    ...(recording.symbols_complete === true && symbol ? { symbols: [symbol] } : {}) }
-}
-
-/** 全程时间轴保留真实缺口，不把缺口变成可用覆盖。 */
 export function replayExecutionTimeline(coverage: readonly ReplayRange[], start?: number | null, end?: number | null): { range: ReplayRange; gaps: ReplayGap[] } | null {
   if (!coverage.length) return null
   const first = coverage[0].start_us, last = coverage[coverage.length - 1].end_us
@@ -126,39 +106,6 @@ export function replayExecutionPlan(manifest: { recordings: ReplayRecording[]; e
     return start_us < end_us ? [{ recording, range: { start_us, end_us } }] : []
   })).toSorted((a, b) => a.range.start_us - b.range.start_us || a.range.end_us - b.range.end_us)
   return { ...timeline, segments }
-}
-
-/** 只取同一已覆盖段，跨缺口时另选窗口，不将 UTC 拼成一条连续录制。 */
-export function replayRange(coverage: ReplayRange[], start?: number, durationUs = 20_000_000): ReplayRange | null {
-  const range = start == null ? coverage[0] : coverage.find(item => start >= item.start_us && start < item.end_us)
-  if (!range) return null
-  const from = start ?? range.start_us
-  return { start_us: from, end_us: Math.min(range.end_us, from + durationUs) }
-}
-
-/** 优先定位本次执行开始后的覆盖段，保留选择其他历史时段的能力。 */
-export function replayExecutionRange(coverage: ReplayRange[], startUs: number | null | undefined, durationUs: number): ReplayRange | null {
-  if (startUs == null) return replayRange(coverage, undefined, durationUs)
-  const range = coverage.find(item => item.end_us > startUs)
-  return range ? replayRange(coverage, Math.max(range.start_us, startUs), durationUs) : null
-}
-
-export function replayWindowDuration(value: string): number {
-  const seconds = Number(value)
-  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1_000_000 : 10_000_000
-}
-
-/** 缩小时保留用户要定位的时刻；单个微秒不能继续缩小。 */
-export function smallerReplayRange(range: ReplayRange, target?: number | null): ReplayRange | null {
-  const duration = Math.floor((range.end_us - range.start_us) / 2)
-  if (duration < 1) return null
-  const anchor = target != null && target >= range.start_us && target < range.end_us ? target : range.start_us
-  const start = Math.min(anchor, range.end_us - duration)
-  return { start_us: start, end_us: start + duration }
-}
-
-export function replayGapAt(gaps: ReplayGap[], timeUs: number, symbol?: string): ReplayGap | undefined {
-  return gaps.find(gap => timeUs >= gap.start_us && timeUs < gap.end_us && (!gap.symbol || !symbol || gap.symbol === symbol))
 }
 
 export const replayStatusLabels: Record<string, string> = { pending: '请求中', working: '已受理', partially_filled: '部分成交', pending_cancel: '撤单待确认', filled: '已成交', canceled: '已撤销', rejected: '已拒绝', expired: '已过期', unknown: '状态未知', trigger_wait: '等待触发', activated: '已激活，待确认场内状态' }

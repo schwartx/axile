@@ -169,12 +169,3 @@ class ValidateCustomCalcRequest:
             return
         if self.simulation_channel is None or not self.simulation_channel.strip():
             raise ValueError("请选择真实账户或模拟渠道")
-
-
-@dataclass(kw_only=True)
-class RunAndSavePortfolioRequest:
-    """试跑成功后保存代码和原始目标快照。"""
-
-    name: Annotated[str, Meta(min_length=1)]
-    custom_calc_py_code: str
-    account_id: Optional[int] = None
