@@ -70,6 +70,13 @@ class AccountService(AccountServiceServicer):
 
     async def Execute(self, request, context):
         """清仓与调仓共用账户准入。"""
+        if is_web(context.invocation_metadata()) and (
+            request.trigger_source != "manual"
+            or request.HasField("supplement_step_id")
+            or request.session_json
+            or not re.fullmatch("[0-9a-f]{32}", request.command_id)
+        ):
+            raise ValueError("浏览器仅允许手动执行")
         return await asyncio.shield(accept(self.runtime, request))
 
     async def GetExecution(self, request, context):
@@ -83,6 +90,13 @@ class AccountService(AccountServiceServicer):
 
     async def Terminate(self, request, context):
         """明确终止一笔或账户全部执行。"""
+        if is_web(context.invocation_metadata()):
+            if request.HasField("execution_id") or request.mode not in (
+                pb.TerminateRequest.GRACEFUL,
+                pb.TerminateRequest.CANCEL_PENDING,
+            ):
+                raise ValueError("终止账户执行参数无效")
+            await self.runtime.current()
         return await asyncio.shield(terminate(self.runtime, request))
 
     async def GetAssets(self, request, context):

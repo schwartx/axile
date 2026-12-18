@@ -27,7 +27,9 @@ from axile.server._native._trading import PriceData
 from axile.server.account_assets import refresh_signal_assets
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import _get_account_or_404, ensure_account_current
+from axile.server.db.models import ExecutionTerminateRequest
 from axile.server.error_details import exception_details
+from axile.server.execution.supplements import cancel_groups
 from axile.server.native_store import native_operation
 from axile.server.signal_runner import _read_channel_quotes, run_signal_account_test, run_signal_quote_test
 from axile.server.signal_service import publish_account_signal, signal_notification_sample
@@ -284,3 +286,17 @@ async def list_signal_records(
             if change["delta"] and symbol in prices
         }
     return page
+
+
+@router.post("/{account_id}/signal/cancel-supplements", response_model=None)
+async def cancel_signal_supplements(
+    account_id: int, payload: Annotated[ExecutionTerminateRequest, Depends(json_body(ExecutionTerminateRequest))]
+):
+    """信号账户没有交易进程，只能取消剩余补发。"""
+    account = await _get_account_or_404(account_id)
+    ensure_account_current(account)
+    if account.trade_channel != SIGNAL_CHANNEL:
+        raise HTTPException(422, detail="仅支持调仓信号账户")
+    if not await cancel_groups(account_id, payload.reason or "terminated"):
+        raise HTTPException(409, detail="账户当前没有活跃执行")
+    return {"message": "已取消剩余补发"}

@@ -51,8 +51,7 @@ export function useTerminateAction(accountId: number, isRunning: boolean, onRequ
     pendingRef.current = true
     setTerminating(true)
     try {
-      const result = await terminateExecution(accountId, { mode })
-      toast(result.message)
+      toast(await terminateExecution(accountId, mode))
       requestedRef.current?.()
     } catch (err) {
       // 请求失败回滚 pending，允许重试（后端幂等，重试无副作用）。

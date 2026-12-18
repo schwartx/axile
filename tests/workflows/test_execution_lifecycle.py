@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import HTTPException
@@ -122,8 +122,17 @@ async def test_timeout_alert_recovers_as_unknown_without_repeating(runtime, nati
 
 @pytest.mark.anyio
 async def test_busy_account_never_queues_or_replaces_execution(runtime):
-    first = await execution.accept(runtime, _command("first"))
-    assert first.execution_id != "first"
+    service = AccountService(runtime)
+    web = Mock()
+    web.invocation_metadata.return_value = (("x-axile-transport", "grpc-web"),)
+    request = _command("a" * 32)
+    request.trigger_source = "scheduler"
+    with pytest.raises(ValueError):
+        await service.Execute(request, web)
+    request.trigger_source = "manual"
+    first = await service.Execute(request, web)
+    known = await service.GetExecution(pb.ExecutionQuery(execution_id=request.command_id), web)
+    assert known.execution_id == first.execution_id != request.command_id
     clear = pb.ExecuteRequest(command_id="clear", kind=pb.ExecuteRequest.CLEAR_POSITIONS, trigger_source="manual")
     with pytest.raises(execution.Busy):
         await execution.accept(runtime, clear)
@@ -131,7 +140,7 @@ async def test_busy_account_never_queues_or_replaces_execution(runtime):
     await execution.begin(runtime, first.execution_id)
     with pytest.raises(execution.Busy):
         await execution.accept(runtime, _command("second"))
-    assert await execution.accept(runtime, _command("first")) == first
+    assert await service.Execute(request, web) == first
     assert [r.execution_id for r in await receipts.open_receipts(1)] == [first.execution_id]
 
 

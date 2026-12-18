@@ -973,14 +973,6 @@ export interface ExecutionStatus {
   terminate_mode: string | null
 }
 
-/** 终止执行响应，对应 `ExecutionTerminateResponse`。 */
-export interface ExecutionTerminate {
-  message: string
-  account_id: number
-  execution_id: string | null
-  status: ExecutionTaskStatus | null
-}
-
 /** 执行事件，对应 `ExecutionEventPublic`（保留常用字段，其余容错）。 */
 export interface ExecutionEvent {
   id: number | null
