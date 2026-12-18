@@ -6,6 +6,22 @@ from datetime import date, datetime, time, timedelta
 from axile.common.china_futures import ProductSession, is_regular_night_session_transition
 
 
+def resolve_market_time(
+    native_time: str,
+    trading_day: str,
+    sessions: Sequence[ProductSession],
+    calendar_is_open: Callable[[date], bool | None],
+) -> tuple[str, str, str, str]:
+    """先修正交易日，再据此解析行情时刻、状态和原因。"""
+    day = resolve_quote_trading_day(native_time, trading_day, sessions, calendar_is_open)
+    return day, *resolve_quote_time(native_time, day, sessions, calendar_is_open)
+
+
+def quote_timestamp_ms(value: str) -> int:
+    """空时间沿用行情缺失标记。"""
+    return int(datetime.fromisoformat(value).timestamp() * 1000) if value else 0
+
+
 def resolve_quote_trading_day(
     native_time: str,
     trading_day: str,

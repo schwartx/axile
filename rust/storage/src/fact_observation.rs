@@ -26,6 +26,21 @@ pub(crate) struct ObservationReader<'a> {
     sizing: SizingReader<'a>,
 }
 
+fn read_quotes(
+    statement: &mut Statement<'_>,
+    record: i64,
+    mut insert: impl FnMut(String, f64),
+) -> Result<(), String> {
+    let mut rows = statement.query([record]).map_err(|e| e.to_string())?;
+    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        let symbol = row.get(0).map_err(|e| e.to_string())?;
+        let price = row.get(1).map_err(|e| e.to_string())?;
+        if let Some(price) = positive(Some(price)) {
+            insert(symbol, price);
+        }
+    }
+    Ok(())
+}
 impl<'a> ObservationReader<'a> {
     pub(crate) fn new(connection: &'a Connection) -> rusqlite::Result<Self> {
         Ok(Self {
@@ -183,18 +198,11 @@ impl<'a> ObservationReader<'a> {
         }
         let mut position_quotes = BTreeMap::new();
         if quantity_target && !session_closed && !terminated {
-            let quotes = self
-                .position_quotes
-                .query_map([record], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?))
-                })
-                .map_err(|error| error.to_string())?;
-            for quote in quotes {
-                let (symbol, price) = quote.map_err(|error| error.to_string())?;
-                if !closed_symbols.contains(&symbol) && positive(Some(price)).is_some() {
+            read_quotes(&mut self.position_quotes, record, |symbol, price| {
+                if !closed_symbols.contains(&symbol) {
                     position_quotes.insert(symbol, price);
                 }
-            }
+            })?;
         }
         let mut prices: BTreeMap<_, _> = self
             .ticks
@@ -204,17 +212,9 @@ impl<'a> ObservationReader<'a> {
             .filter_map(|(symbol, prices)| prices.replay.map(|price| (symbol, price)))
             .collect();
         for statement in [&mut self.sizing_quotes, &mut self.reference_quotes] {
-            for quote in statement
-                .query_map([record], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?))
-                })
-                .map_err(|e| e.to_string())?
-            {
-                let (symbol, price) = quote.map_err(|e| e.to_string())?;
-                if positive(Some(price)).is_some() {
-                    prices.entry(symbol).or_insert(price);
-                }
-            }
+            read_quotes(statement, record, |symbol, price| {
+                prices.entry(symbol).or_insert(price);
+            })?;
         }
         for (symbol, price) in position_quotes {
             prices.entry(symbol).or_insert(price);
@@ -289,8 +289,7 @@ impl<'a> ObservationReader<'a> {
                 execution_id,
                 time: created_at,
                 asset: asset.filter(|value| value.is_finite()),
-                carry_forward: held
-                    || (failed_before_input && target.is_none() && target_weight.is_none()),
+                carry_forward: held || (failed_before_input && target.is_none()),
                 target,
                 target_weight,
                 target_units,
@@ -325,9 +324,9 @@ pub(crate) fn scan_with_reader(
 ) -> Result<(), String> {
     let mut statement = connection
         .prepare(
-            "WITH times AS MATERIALIZED (
-                 SELECT id,created_at_us AS time FROM executerecord WHERE account_id=?1 AND result_staged=0
-             ) SELECT max(id) FROM times WHERE time>=?2 GROUP BY time ORDER BY time",
+            "SELECT max(id) FROM executerecord
+             WHERE account_id=?1 AND result_staged=0 AND created_at_us>=?2
+             GROUP BY created_at_us ORDER BY created_at_us",
         )
         .map_err(|error| error.to_string())?;
     let mut rows = statement

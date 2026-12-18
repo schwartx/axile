@@ -34,7 +34,10 @@ impl<'a> PositionReader<'a> {
         let Some((asset, kind, count, source)) = root else {
             return Ok(None);
         };
-        if kind != "array" || matches!(source.as_deref(), Some("assumed" | "error" | "unavailable"))
+        if kind != "array"
+            || source
+                .as_deref()
+                .is_some_and(crate::business_facts_ops::encode::degraded_source)
         {
             return Ok(None);
         }

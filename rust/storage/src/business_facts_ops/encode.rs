@@ -283,8 +283,54 @@ pub(crate) fn audit_value(value: &Value) -> Value {
     }
 }
 
+pub(crate) const fn field_names<const N: usize>(
+    fields: &[(&'static str, &str)],
+) -> [&'static str; N] {
+    let mut names = [""; N];
+    let mut i = 0;
+    while i < N {
+        names[i] = fields[i].0;
+        i += 1;
+    }
+    names
+}
+
 pub(crate) fn join_pointer(path: &str, key: &str) -> String {
     format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"))
+}
+
+pub(super) fn identity_state(
+    payload: Option<&Map<String, Value>>,
+    columns: &Map<String, Value>,
+    key: &str,
+) -> &'static str {
+    match payload.and_then(|payload| payload.get(key)) {
+        None => "absent",
+        Some(Value::Null) => "null",
+        Some(_) if columns[key].is_null() => "invalid",
+        _ => "value",
+    }
+}
+
+pub(super) fn result_scopes(
+    payload: &Map<String, Value>,
+) -> impl Iterator<Item = (String, usize, Option<&str>, &Map<String, Value>)> {
+    let symbols = payload
+        .get("symbol_results")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(ordinal, (key, value))| {
+            let group = value.as_object()?;
+            Some((
+                join_pointer("/symbol_results", key),
+                ordinal,
+                Some(key.as_str()),
+                group,
+            ))
+        });
+    std::iter::once((String::new(), 0, None, payload)).chain(symbols)
 }
 
 pub(crate) type StoreResult = Result<(Map<String, Value>, Map<String, Value>), String>;
@@ -293,6 +339,14 @@ pub(crate) fn store_columns(
     payload: &Map<String, Value>,
     specs: &[(&str, &str)],
     child_keys: &[&str],
+) -> StoreResult {
+    encode_columns(payload, specs, Some((child_keys, &[])))
+}
+
+pub(super) fn encode_columns(
+    payload: &Map<String, Value>,
+    specs: &[(&str, &str)],
+    excluded: Option<(&[&str], &[&str])>,
 ) -> StoreResult {
     let mut columns = Map::new();
     let mut invalid_fields = Map::new();
@@ -313,10 +367,16 @@ pub(crate) fn store_columns(
         }
     }
     let mut unknown = Map::new();
-    for (key, value) in payload {
-        let spec_name = specs.iter().any(|(name, _)| name == key);
-        if !spec_name && !child_keys.contains(&key.as_str()) && key != "audit_evidence" {
-            unknown.insert(key.clone(), audit_value(value));
+    if let Some((child_keys, facts)) = excluded {
+        for (key, value) in payload {
+            let spec_name = specs.iter().any(|(name, _)| name == key);
+            if !spec_name
+                && !child_keys.contains(&key.as_str())
+                && !facts.contains(&key.as_str())
+                && key != "audit_evidence"
+            {
+                unknown.insert(key.clone(), audit_value(value));
+            }
         }
     }
     let base = payload.get("audit_evidence").and_then(Value::as_object);
@@ -330,31 +390,26 @@ pub(crate) fn store_columns(
     if !null_fields.is_empty() {
         evidence.insert("explicit_null_fields".into(), Value::Array(null_fields));
     }
-    if !invalid_fields.is_empty() {
-        let mut previous = match evidence.get("invalid_fields") {
-            None => Map::new(),
-            Some(value) => value
-                .as_object()
-                .cloned()
-                .ok_or("Invalid audit evidence fields")?,
-        };
-        for (key, value) in invalid_fields {
-            previous.insert(key, value);
+    for (key, values, error) in [
+        (
+            "invalid_fields",
+            invalid_fields,
+            "Invalid audit evidence fields",
+        ),
+        (
+            "unrecognized_fields",
+            unknown,
+            "Invalid unrecognized audit fields",
+        ),
+    ] {
+        if !values.is_empty() {
+            evidence
+                .entry(key)
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .ok_or(error)?
+                .extend(values);
         }
-        evidence.insert("invalid_fields".into(), Value::Object(previous));
-    }
-    if !unknown.is_empty() {
-        let mut previous = match evidence.get("unrecognized_fields") {
-            None => Map::new(),
-            Some(value) => value
-                .as_object()
-                .cloned()
-                .ok_or("Invalid unrecognized audit fields")?,
-        };
-        for (key, value) in unknown {
-            previous.insert(key, value);
-        }
-        evidence.insert("unrecognized_fields".into(), Value::Object(previous));
     }
     Ok((columns, evidence))
 }
@@ -396,27 +451,38 @@ pub(crate) fn sanitize_payload(payload: &Value) -> Result<Value, String> {
 /// 字段别名归入业务角色,冲突值单独保留。
 pub(crate) fn normalize_targets(payload: &Value) -> Map<String, Value> {
     let mut result = payload.as_object().cloned().unwrap_or_default();
+    merge_aliases(
+        &mut result,
+        TARGET_ALIASES.iter().copied(),
+        "target_conflicts",
+    );
+    normalize_plan_input(&mut result);
+    result
+}
+
+fn merge_aliases<'a>(
+    result: &mut Map<String, Value>,
+    aliases: impl Iterator<Item = (&'a str, &'a str)>,
+    evidence_key: &str,
+) {
     let mut conflicts = Map::new();
-    for (alias, role) in TARGET_ALIASES {
-        let Some(value) = result.get(*alias).cloned() else {
+    for (alias, role) in aliases {
+        let Some(value) = result.remove(alias) else {
             continue;
         };
-        result.remove(*alias);
-        match result.get(*role) {
+        match result.get(role) {
             None => {
-                result.insert((*role).into(), value);
+                result.insert(role.into(), value);
             }
             Some(existing) if !py_eq(existing, &value) => {
-                conflicts.insert((*alias).into(), value);
+                conflicts.insert(alias.into(), value);
             }
             _ => {}
         }
     }
     if !conflicts.is_empty() {
-        result.insert("target_conflicts".into(), Value::Object(conflicts));
+        result.insert(evidence_key.into(), Value::Object(conflicts));
     }
-    normalize_plan_input(&mut result);
-    result
 }
 
 /// 历史附件按原字段名投影，别名值仍来自规范事实或已有冲突证据。
@@ -433,51 +499,31 @@ pub(crate) fn target_field<'a>(payload: &'a Map<String, Value>, key: &str) -> Op
 }
 
 fn normalize_plan_input(result: &mut Map<String, Value>) {
-    let has_plan = result.contains_key("plan");
-    let plan = result.remove("plan");
-    let plan_object = plan.as_ref().is_some_and(|plan| plan.is_object());
-    if has_plan && !plan_object {
-        result.insert("plan_evidence".into(), plan.expect("checked"));
-    } else if let Some(plan_map) = plan.as_ref().and_then(Value::as_object) {
-        let mut remainder = Map::new();
-        for (key, value) in plan_map {
-            if !["quantities", "units", "availability"].contains(&key.as_str()) {
-                remainder.insert(key.clone(), value.clone());
+    match result.remove("plan") {
+        Some(Value::Object(mut plan)) => {
+            let quantities = plan.shift_remove("quantities");
+            let units = plan.shift_remove("units");
+            plan.shift_remove("availability");
+            if !plan.is_empty() {
+                result.insert("plan_evidence".into(), Value::Object(plan));
+            }
+            if let Some(value) = quantities {
+                result.entry("quantities").or_insert(value);
+            }
+            if let Some(value) = units {
+                result.entry("target_units").or_insert(value);
             }
         }
-        if !remainder.is_empty() {
-            result.insert("plan_evidence".into(), Value::Object(remainder));
+        Some(value) => {
+            result.insert("plan_evidence".into(), value);
         }
-        if let Some(quantities) = plan_map.get("quantities") {
-            result
-                .entry("quantities".to_owned())
-                .or_insert_with(|| quantities.clone());
-        }
-        if let Some(units) = plan_map.get("units") {
-            result
-                .entry("target_units".to_owned())
-                .or_insert_with(|| units.clone());
-        }
+        None => {}
     }
-    let mut conflicts = Map::new();
-    for alias in QUANTITY_ALIASES {
-        let Some(value) = result.get(*alias).cloned() else {
-            continue;
-        };
-        result.remove(*alias);
-        match result.get("quantities") {
-            None => {
-                result.insert("quantities".into(), value);
-            }
-            Some(existing) if !py_eq(existing, &value) => {
-                conflicts.insert((*alias).into(), value);
-            }
-            _ => {}
-        }
-    }
-    if !conflicts.is_empty() {
-        result.insert("quantity_conflicts".into(), Value::Object(conflicts));
-    }
+    merge_aliases(
+        result,
+        QUANTITY_ALIASES.iter().map(|&alias| (alias, "quantities")),
+        "quantity_conflicts",
+    );
 }
 
 fn collection_state(body: &Map<String, Value>, key: &str, expects_object: bool) -> &'static str {
@@ -511,6 +557,16 @@ fn collection_state(body: &Map<String, Value>, key: &str, expects_object: bool) 
 // 输入编码 (inputs.py encode_inputs)
 // ---------------------------------------------------------------------------
 
+pub(super) fn input_owner<'a>(
+    execution: Option<&'a str>,
+    owner: Option<&'a str>,
+) -> Result<Option<&'a str>, String> {
+    if execution.is_some() && owner.is_some() && execution != owner {
+        return Err("Execution input primary identity and owner differ".into());
+    }
+    Ok(owner.or(execution))
+}
+
 /// 直接映射冻结配置、业务目标和风险名单,不保存字段排列和数值表示。
 pub(crate) fn encode_inputs(
     input_id: &str,
@@ -521,11 +577,7 @@ pub(crate) fn encode_inputs(
     owner_execution_id: Option<&str>,
 ) -> Result<InputRows, String> {
     let payload = sanitize_payload(payload)?;
-    if execution_id.is_some() && owner_execution_id.is_some() && execution_id != owner_execution_id
-    {
-        return Err("Execution input primary identity and owner differ".into());
-    }
-    let owner_execution_id = owner_execution_id.or(execution_id);
+    let owner_execution_id = input_owner(execution_id, owner_execution_id)?;
     let mut body = if payload.is_object() {
         normalize_targets(&payload)
     } else {
@@ -736,8 +788,9 @@ fn encode_plan(
     root: &mut Map<String, Value>,
     evidence: &mut Map<String, Value>,
 ) -> Result<Vec<Map<String, Value>>, String> {
-    let mut quantities: Map<String, Value> = Map::new();
-    let mut units: Map<String, Value> = Map::new();
+    let empty = Map::new();
+    let mut quantities = &empty;
+    let mut units = &empty;
     for role in PLAN_FIELDS {
         let state = collection_state(body, role, true);
         root.insert(format!("{role}_state"), json!(state));
@@ -755,24 +808,16 @@ fn encode_plan(
             &mut units
         };
         if state == "value" {
-            *target = value
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
+            *target = value.and_then(Value::as_object).unwrap_or(&empty);
         }
         if state == "invalid" {
-            let mut issues = match evidence.get("invalid_collections") {
-                None => Map::new(),
-                Some(value) => value
-                    .as_object()
-                    .cloned()
-                    .ok_or("Invalid input collection evidence")?,
-            };
-            let value = value.cloned().unwrap_or(Value::Null);
-            if !issues.contains_key(*role) {
-                issues.insert((*role).into(), audit_value(&value));
-            }
-            evidence.insert("invalid_collections".into(), Value::Object(issues));
+            evidence
+                .entry("invalid_collections")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .ok_or("Invalid input collection evidence")?
+                .entry(*role)
+                .or_insert_with(|| audit_value(value.unwrap_or(&Value::Null)));
         }
     }
 
@@ -791,12 +836,9 @@ fn encode_plan(
         if let Some(existing) = evidence
             .get("invalid_plan_values")
             .and_then(Value::as_object)
-            .filter(|values| values.contains_key(symbol))
+            .and_then(|values| values.get(symbol))
         {
-            payload.insert(
-                "audit_evidence".into(),
-                existing.get(symbol).cloned().expect("checked"),
-            );
+            payload.insert("audit_evidence".into(), existing.clone());
         }
         let (columns, issues) = store_columns(
             &payload,
@@ -804,21 +846,14 @@ fn encode_plan(
             &[],
         )?;
         if !issues.is_empty() {
-            let mut invalid = match evidence.get("invalid_plan_values") {
-                None => Map::new(),
-                Some(value) => value
-                    .as_object()
-                    .cloned()
-                    .ok_or("Invalid quantity plan evidence")?,
-            };
-            invalid.insert(symbol.clone(), Value::Object(issues.clone()));
-            evidence.insert("invalid_plan_values".into(), Value::Object(invalid));
+            evidence
+                .entry("invalid_plan_values")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .ok_or("Invalid quantity plan evidence")?
+                .insert(symbol.clone(), Value::Object(issues.clone()));
         }
-        let invalid_names = issues
-            .get("invalid_fields")
-            .and_then(Value::as_object)
-            .map(|fields| fields.keys().cloned().collect::<Vec<_>>())
-            .unwrap_or_default();
+        let invalid_names = issues.get("invalid_fields").and_then(Value::as_object);
         let mut row = Map::new();
         row.insert("input_id".into(), json!(input_id));
         row.insert("symbol".into(), json!(symbol));
@@ -826,7 +861,7 @@ fn encode_plan(
             row.insert(key.into(), columns.get(key).cloned().unwrap_or(Value::Null));
             let state = if !payload.contains_key(key) {
                 "absent"
-            } else if invalid_names.iter().any(|name| name == key) {
+            } else if invalid_names.is_some_and(|fields| fields.contains_key(key)) {
                 "invalid"
             } else if payload.get(key).is_some_and(Value::is_null) {
                 "null"
@@ -845,10 +880,6 @@ fn encode_plan(
 
 /// 比较冻结输入使用同一业务口径:编码后立即按读端口径解码。
 pub(crate) fn canonical_input(payload: &Value) -> Result<Value, String> {
-    encode_decode(payload)
-}
-
-fn encode_decode(payload: &Value) -> Result<Value, String> {
     let (head, targets, symbols, plans) = encode_inputs("", payload, 0, None, "", None)?;
     business_detail::decode_input(&head, &targets, &symbols, &plans)
 }
@@ -857,7 +888,7 @@ fn encode_decode(payload: &Value) -> Result<Value, String> {
 // 资产观测编码 (assets.py)
 // ---------------------------------------------------------------------------
 
-fn kind_of(value: &Value) -> &'static str {
+pub(super) fn kind_of(value: &Value) -> &'static str {
     if value.is_object() {
         "object"
     } else if value.is_null() {
@@ -867,29 +898,20 @@ fn kind_of(value: &Value) -> &'static str {
     }
 }
 
+pub(super) fn availability(payload: &Map<String, Value>, label: &str) -> Option<&'static str> {
+    let state = payload.get("availability")?.get(label)?.as_str()?;
+    ["absent", "null", "value", "invalid"]
+        .into_iter()
+        .find(|valid| *valid == state)
+}
 fn amount_state(
     payload: &Map<String, Value>,
     key: &str,
     columns: &Map<String, Value>,
     label: &str,
 ) -> &'static str {
-    if let Some(state) = payload
-        .get("availability")
-        .and_then(Value::as_object)
-        .and_then(|availability| availability.get(label))
-        .and_then(Value::as_str)
-    {
-        if let Some(state) = ["absent", "null", "value", "invalid"]
-            .iter()
-            .find(|valid| **valid == state)
-        {
-            return match *state {
-                "absent" => "absent",
-                "null" => "null",
-                "value" => "value",
-                _ => "invalid",
-            };
-        }
+    if let Some(state) = availability(payload, label) {
+        return state;
     }
     let Some(value) = payload.get(key) else {
         return "absent";
@@ -904,7 +926,9 @@ fn amount_state(
     }
 }
 
-const DEGRADED_SOURCES: &[&str] = &["assumed", "error", "unavailable"];
+pub(crate) fn degraded_source(source: &str) -> bool {
+    matches!(source, "assumed" | "error" | "unavailable")
+}
 
 fn worker_placeholder(result: &Map<String, Value>) -> bool {
     let inputs_ok = match result.get("inputs") {
@@ -967,7 +991,7 @@ pub(crate) fn is_asset_observation(
     let degraded = assets
         .get("source")
         .and_then(Value::as_str)
-        .is_some_and(|source| DEGRADED_SOURCES.contains(&source));
+        .is_some_and(degraded_source);
     if degraded {
         return false;
     }
@@ -988,7 +1012,7 @@ pub(crate) fn store_facts(
     children: &[&str],
     facts: &[&str],
 ) -> StoreResult {
-    let (mut columns, evidence) = store_columns(payload, specs, &[children, facts].concat())?;
+    let (mut columns, evidence) = encode_columns(payload, specs, Some((children, facts)))?;
     for &key in facts {
         if let Some(value) = payload.get(key).filter(|value| !value.is_null()) {
             if columns["extra"].is_null() {
@@ -1151,6 +1175,9 @@ pub(crate) fn encode_input_assets(input_id: &str, assets: &Value) -> Result<Obse
     )
 }
 
+pub(super) fn after_asset_id(input_id: &str) -> String {
+    format!("input:{input_id}:/after_account_assets")
+}
 /// 在 worker 返回前保存执行后观测,终态记录随后只绑定同一事实。
 pub(crate) fn encode_input_after_assets(
     input_id: &str,
@@ -1161,7 +1188,7 @@ pub(crate) fn encode_input_after_assets(
     };
     let observation = encode_observation(
         assets,
-        &format!("input:{input_id}:/after_account_assets"),
+        &after_asset_id(input_id),
         "/after_account_assets",
         "after_pending",
         Some(input_id),

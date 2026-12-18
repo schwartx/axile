@@ -14,8 +14,11 @@ def session_end(
     channel: TradeChannel | str, base: datetime, gm_sessions: GMSessionSettings | None = None
 ) -> datetime | None:
     """返回基础触发所在的交易窗右端点；连续交易返回空。"""
+    return _session_end(base, schedule_windows(channel, gm_sessions))
+
+
+def _session_end(base: datetime, windows: tuple[tuple[str, str], ...]) -> datetime | None:
     local = base.astimezone(SCHEDULER_TIMEZONE)
-    windows = schedule_windows(channel, gm_sessions)
     for start_text, end_text in windows:
         start, end = parse_hhmm(start_text), parse_hhmm(end_text)
         if window_contains(start, end, local.time()):
@@ -36,14 +39,15 @@ def plan_supplements(
     """裁掉跨交易窗及撞上下一基础触发的步骤，同时返回需求有效期。"""
     trigger = combine_cron_triggers(effective_triggers(cron_expr, channel, gm_sessions))
     next_base = trigger.get_next_fire_time(base, base)
-    boundaries = [value for value in (next_base, session_end(channel, base, gm_sessions)) if value is not None]
+    windows = schedule_windows(channel, gm_sessions)
+    boundaries = [value for value in (next_base, _session_end(base, windows)) if value is not None]
     expires = min(boundaries) if boundaries else base + timedelta(days=1)
     planned = [base]
     for index in range(1, supplement.count + 1):
         current = base + timedelta(minutes=index * supplement.interval_minutes)
         if current >= expires:
             break
-        decision = evaluate_channel_calendar_moment(channel, current, windows=schedule_windows(channel, gm_sessions))
+        decision = evaluate_channel_calendar_moment(channel, current, windows=windows)
         if decision.status in {CalendarDecisionStatus.AVAILABLE_CLOSED, CalendarDecisionStatus.UNAVAILABLE}:
             break
         planned.append(current)

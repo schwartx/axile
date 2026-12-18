@@ -20,10 +20,9 @@ def _identity_text(value: Any) -> str:
     return ""
 
 
-def _record_identity(row: dict[str, Any], identity_field: str) -> RecordIdentity | None:
+def _record_identity(row: dict[str, Any], record_id: str) -> RecordIdentity | None:
     """在执行范围内，以实际合约、原生编号及已有的交易所和交易日隔离身份。"""
-    record_id = _identity_text(row.get(identity_field))
-    symbol = _identity_text(row.get("symbol"))
+    symbol = row["symbol"]
     if not record_id or not symbol:
         return None
     extra = row.get("extra")
@@ -85,7 +84,9 @@ class RecordRows:
         # 导出定位字段不是柜台快照的一部分；不因同一记录来自不同结构而制造差异。
         row.pop("source_path", None)
         row.pop("source_record_id", None)
-        identity = _record_identity(row, self.identity_field)
+        native_id = raw.get(self.identity_field)
+        record_id = _identity_text(native_id)
+        identity = _record_identity(row, record_id)
         if identity is None:
             self.unidentified += 1
         else:
@@ -94,8 +95,7 @@ class RecordRows:
             if not self._observe_snapshot(identity, fingerprint):
                 return
         row["source_path"] = source
-        native_id = raw.get(self.identity_field)
-        row["source_record_id"] = native_id if _identity_text(native_id) else index
+        row["source_record_id"] = native_id if record_id else index
         self.rows.append(row)
 
 

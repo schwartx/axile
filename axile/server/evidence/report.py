@@ -8,6 +8,7 @@ import io
 import json
 import re
 from collections import Counter
+from collections.abc import Sequence
 from typing import Any
 
 from axile.executor.asset_observations import is_degraded_snapshot_source
@@ -56,7 +57,8 @@ def csv_bytes(rows: list[dict[str, Any]], fields: list[str]) -> bytes:
     writer.writeheader()
     for row in rows:
         safe = {}
-        for key, value in row.items():
+        for key in fields:
+            value = row.get(key)
             if isinstance(value, (dict, list)):
                 value = json.dumps(value, ensure_ascii=False, sort_keys=True)
             if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
@@ -76,22 +78,48 @@ def result_payload(item: ExecutionEvidence) -> tuple[dict[str, Any], str]:
     return {}, "unavailable"
 
 
-def _artifact(item: ExecutionEvidence, kind: str) -> dict[str, Any]:
-    return next((as_dict(a.get("content")) for a in item.artifacts if a["artifact_type"] == kind), {})
+def _artifacts(item: ExecutionEvidence) -> dict[str, dict]:
+    artifacts = {}
+    for artifact in item.artifacts:
+        artifacts.setdefault(artifact["artifact_type"], as_dict(artifact.get("content")))
+    return artifacts
 
 
 def reconciliation(item: ExecutionEvidence, result: dict[str, Any]) -> tuple[dict[str, Any], str]:
     """从归档同一快照中的冻结事实临时计算对账。"""
-    if item.record is None or not result:
+    if item.record is None:
         return {}, "unavailable"
-    before = as_dict(_artifact(item, "account_snapshot_before").get("account_assets")) or None
+    return _reconciliation(_artifacts(item), result)
+
+
+def _reconciliation(artifacts: dict[str, dict], result: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    if not result:
+        return {}, "unavailable"
+    before = as_dict(artifacts.get("account_snapshot_before", {}).get("account_assets")) or None
     request = json.dumps({"result": result, "before_account_assets": before}, ensure_ascii=False)
     view = _core.execution_result_view(request)
     return as_dict(view["reconciliation"]), "record.json#/result (derived)"
 
 
-def _coverage(item: ExecutionEvidence, task_status: str) -> dict[str, Any]:
-    types = {a["artifact_type"] for a in item.artifacts}
+def _control_coverage(
+    item: ExecutionEvidence, *, preceding: Sequence[str] = (), snapshots: Sequence[str] = ()
+) -> dict[str, Any]:
+    issues = list(preceding)
+    if any(s.get("status") != "closed" for s in item.sessions):
+        issues.append("control_session_not_cleanly_finished")
+    issues.extend(snapshots)
+    known_time = context_time_known(item)
+    if item.counters and not known_time:
+        issues.append("control_counter_activity_time_unknown")
+    return {
+        "issues": issues,
+        "context_time": "known" if known_time else "unknown",
+        "selection_time": selection_time_evidence(item),
+        "counter_time": counter_time_evidence(item),
+    }
+
+
+def _coverage(item: ExecutionEvidence, task_status: str, artifacts: dict[str, dict]) -> dict[str, Any]:
     pending = task_status in {"RUNNING", "TERMINATING"}
     expected = {"environment_snapshot"}
     preparing = pending and not (item.intent or {}).get("started_at")
@@ -101,7 +129,7 @@ def _coverage(item: ExecutionEvidence, task_status: str) -> dict[str, Any]:
             expected.update({"standard_input", "target_snapshot", "trade_rules_snapshot"})
     if not pending:
         expected.add("account_snapshot")
-    missing = sorted(expected - types)
+    missing = sorted(expected - artifacts.keys())
     issues = []
     if item.intent is None:
         issues.append("intent_unavailable")
@@ -109,28 +137,21 @@ def _coverage(item: ExecutionEvidence, task_status: str) -> dict[str, Any]:
         issues.append("result_record_unavailable")
     if not item.events and not preparing:
         issues.append("execution_events_unavailable")
-    if any(s.get("status") != "closed" for s in item.sessions):
-        issues.append("control_session_not_cleanly_finished")
+    snapshot_issues = []
     for kind in ("account_snapshot_before", "account_snapshot"):
-        content = _artifact(item, kind)
+        content = artifacts.get(kind)
         if not content:
             continue
         assets = as_dict(content.get("account_assets"))
         source = content.get("source") or assets.get("source")
         if is_degraded_snapshot_source(source) or not isinstance(assets.get("positions"), list):
-            issues.append(f"{kind}_unavailable")
-    known_time = context_time_known(item)
-    counter_time = counter_time_evidence(item)
-    if item.counters and not known_time:
-        issues.append("control_counter_activity_time_unknown")
+            snapshot_issues.append(f"{kind}_unavailable")
+    control = _control_coverage(item, preceding=issues, snapshots=snapshot_issues)
     return {
         "read_complete": True,
-        "coverage": "provisional" if pending else "incomplete" if missing or issues else "available",
+        "coverage": "provisional" if pending else "incomplete" if missing or control["issues"] else "available",
         "missing_artifacts": missing,
-        "issues": issues,
-        "context_time": "known" if known_time else "unknown",
-        "selection_time": selection_time_evidence(item),
-        "counter_time": counter_time,
+        **control,
         "audit_delivery": "best_effort; absence_of_missing_items_does_not_prove_all_callbacks_were_persisted",
     }
 
@@ -174,7 +195,8 @@ def _problems(item: ExecutionEvidence) -> list[dict[str, Any]]:
 def execution_report(item: ExecutionEvidence) -> tuple[dict[str, Any], list[dict], list[dict], list[dict]]:
     """将任务、业务结论、持仓核对和证据覆盖情况分开输出。"""
     result, source = result_payload(item)
-    recon, recon_source = reconciliation(item, result)
+    artifacts = _artifacts(item)
+    recon, recon_source = _reconciliation(artifacts, result)
     order_records, trade_records = normalize_result_records(result, source)
     orders, trades = order_records.rows, trade_records.rows
     task_status = (item.intent or {}).get("status") or result.get("task_status") or "UNKNOWN"
@@ -186,7 +208,7 @@ def execution_report(item: ExecutionEvidence) -> tuple[dict[str, Any], list[dict
         for o in orders
         if o.get("status") not in OrderStatus.ACTIVE_STATUSES + OrderStatus.COMPLETED_STATUSES
     ]
-    environment = _artifact(item, "environment_snapshot") or None
+    environment = artifacts.get("environment_snapshot") or None
     report = {
         "key": item.key,
         "execution_id": item.execution_id,
@@ -213,7 +235,7 @@ def execution_report(item: ExecutionEvidence) -> tuple[dict[str, Any], list[dict
         "execution_environment": environment,
         "account_snapshot_sources": as_dict(recon.get("account")),
         "problems": _problems(item),
-        "coverage": _coverage(item, task_status),
+        "coverage": _coverage(item, task_status, artifacts),
     }
     return report, orders, trades, [{**row, "source_path": recon_source} for row in rows if isinstance(row, dict)]
 
@@ -331,12 +353,6 @@ def control_summary(counts: Counter) -> list[dict[str, Any]]:
 
 def account_operation_report(item: ExecutionEvidence) -> dict[str, Any]:
     """账户操作只报告控制事实，不套用成交结论和执行附件覆盖规则。"""
-    issues = []
-    if any(row.get("status") != "closed" for row in item.sessions):
-        issues.append("control_session_not_cleanly_finished")
-    known_time = context_time_known(item)
-    if item.counters and not known_time:
-        issues.append("control_counter_activity_time_unknown")
     return {
         "context_id": item.key,
         "context_kind": item.context_kind,
@@ -347,10 +363,7 @@ def account_operation_report(item: ExecutionEvidence) -> dict[str, Any]:
         "sessions": len(item.sessions),
         "coverage": {
             "read_complete": True,
-            "issues": issues,
-            "context_time": "known" if known_time else "unknown",
-            "selection_time": selection_time_evidence(item),
-            "counter_time": counter_time_evidence(item),
+            **_control_coverage(item),
             "audit_delivery": "best_effort",
         },
     }

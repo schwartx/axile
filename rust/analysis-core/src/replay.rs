@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 #[path = "replay_derive.rs"]
 mod derive;
 pub use derive::Derivation;
@@ -78,19 +79,42 @@ fn known(data: &Value, field: &str) -> bool {
             | "available_quantity"
             | "frozen_quantity"
     );
-    !data[field].is_null()
-        && (!numeric || data[field].as_f64().is_some_and(f64::is_finite))
-        && !matches!(
-            data["field_quality"][field].as_str(),
-            Some("missing" | "invalid")
-        )
+    if numeric {
+        number(data, field).is_some()
+    } else {
+        !data[field].is_null() && usable(data, field)
+    }
+}
+fn usable(data: &Value, field: &str) -> bool {
+    !matches!(
+        data["field_quality"][field].as_str(),
+        Some("missing" | "invalid")
+    )
 }
 fn number(data: &Value, field: &str) -> Option<f64> {
-    known(data, field)
-        .then(|| data[field].as_f64())
-        .flatten()
-        .filter(|n| n.is_finite())
+    data[field]
+        .as_f64()
+        .filter(|n| n.is_finite() && usable(data, field))
 }
+
+pub(crate) fn skip_trade(trade: &Value) -> bool {
+    trade["first_seq"] == 0 || trade["resolved_seq"].as_u64().unwrap_or(0) > 0
+}
+
+pub(crate) fn scope_contains(data: &Value, symbol: Option<&str>) -> bool {
+    let scope = &data["scope"];
+    scope["kind"] == "account"
+        || symbol.is_some_and(|s| data["symbol"] == s)
+        || scope
+            .as_array()
+            .or_else(|| scope["symbols"].as_array())
+            .is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|s| s == "*" || symbol.is_some_and(|name| s == name))
+            })
+}
+
 pub(crate) fn connection_unavailable(data: &Value) -> bool {
     ["connected", "ready", "available", "synchronized"]
         .iter()
@@ -182,11 +206,11 @@ pub struct Fold {
     history: Vec<Value>,
 }
 
-impl Fold {
-    pub fn new(subject: Subject) -> Result<Self, String> {
-        if subject.key.len() > 4096
+impl Subject {
+    fn validate(&self) -> Result<(), String> {
+        if self.key.len() > 4096
             || !matches!(
-                subject.kind.as_str(),
+                self.kind.as_str(),
                 "trade"
                     | "weak_trade"
                     | "market_trade"
@@ -199,9 +223,24 @@ impl Fold {
         {
             return Err("REPLAY_SUBJECT".into());
         }
-        if !subject.aux.is_null() && subject.aux.to_string().len() > 32 * 1024 {
+        if !self.aux.is_null() && self.aux.to_string().len() > 32 * 1024 {
             return Err("REPLAY_SUBJECT_BUDGET".into());
         }
+        Ok(())
+    }
+}
+
+fn position_matches(data: &Value, symbol: &str, side: &str, seq: u64, row: i64) -> bool {
+    data["symbol"] == symbol
+        && match data["position_side"].as_str() {
+            Some(value) => value.to_ascii_lowercase() == side,
+            None => format!("observation:{seq}:{row}") == side,
+        }
+}
+
+impl Fold {
+    pub fn new(subject: Subject) -> Result<Self, String> {
+        subject.validate()?;
         Ok(Self {
             subject,
             data: json!({"field_quality":{}}),
@@ -231,10 +270,16 @@ impl Fold {
         self.global_generation = self.global_generation.max(generation);
     }
     fn identity(&self) -> Option<(String, String)> {
-        let value: Value = serde_json::from_str(&self.subject.key).ok()?;
-        Some((value[0].as_str()?.into(), value[1].as_str()?.into()))
+        let Value::Array(items) = serde_json::from_str(&self.subject.key).ok()? else {
+            return None;
+        };
+        let mut items = items.into_iter();
+        match (items.next()?, items.next()?) {
+            (Value::String(symbol), Value::String(id)) => Some((symbol, id)),
+            _ => None,
+        }
     }
-    fn matches(&self, data: &Value, seq: u64, row: i64) -> bool {
+    fn matches(&self, data: &Value, seq: u64) -> bool {
         match self.subject.kind.as_str() {
             "trade" | "market_trade" => {
                 data["identity_quality"] == "stable"
@@ -258,17 +303,12 @@ impl Fold {
                     && data["order_id"]
                         .as_str()
                         .map(str::to_owned)
-                        .unwrap_or_else(|| format!("observation:{seq}:{row}"))
+                        .unwrap_or_else(|| format!("observation:{seq}:-1"))
                         == id
             }),
-            "position" => self.identity().is_some_and(|(symbol, side)| {
-                data["symbol"] == symbol
-                    && data["position_side"]
-                        .as_str()
-                        .map(str::to_ascii_lowercase)
-                        .unwrap_or_else(|| format!("observation:{seq}:{row}"))
-                        == side
-            }),
+            "position" => self
+                .identity()
+                .is_some_and(|(symbol, side)| position_matches(data, &symbol, &side, seq, -1)),
             _ => false,
         }
     }
@@ -276,12 +316,7 @@ impl Fold {
         let Some((symbol, _)) = self.identity() else {
             return false;
         };
-        data["scope"]["kind"] == "account"
-            || data["scope"]["symbols"]
-                .as_array()
-                .or_else(|| data["scope"].as_array())
-                .is_some_and(|items| items.iter().any(|s| s == &symbol || s == "*"))
-            || data["symbol"] == symbol
+        scope_contains(data, Some(&symbol))
     }
     fn generation(&mut self, data: &Value) -> bool {
         let generation = data["sync_generation"].as_u64();
@@ -391,21 +426,13 @@ impl Fold {
         }
     }
     pub fn apply(&mut self, event: &Value, recording: &str) -> Result<(), String> {
-        self.apply_cached(event, recording, &Value::Null)
-    }
-    fn apply_cached(
-        &mut self,
-        event: &Value,
-        recording: &str,
-        proofs: &Value,
-    ) -> Result<(), String> {
-        self.apply_source(event, recording, proofs, false)
+        self.apply_source(event, recording, &mut BTreeMap::new(), false)
     }
     fn apply_source(
         &mut self,
         event: &Value,
         recording: &str,
-        proofs: &Value,
+        proofs: &mut BTreeMap<i64, Value>,
         linked: bool,
     ) -> Result<(), String> {
         let seq = event["capture_seq"]
@@ -466,7 +493,7 @@ impl Fold {
             _ => "",
         };
         if !(topic == expected || expected == "/market_trade/" && topic.starts_with(expected))
-            || !linked && !self.matches(data, seq, -1)
+            || !linked && !self.matches(data, seq)
         {
             return Ok(());
         }
@@ -586,11 +613,7 @@ impl Fold {
         {
             return Ok(());
         }
-        let account = data["scope"]["kind"] == "account"
-            || data["scope"]
-                .as_array()
-                .or_else(|| data["scope"]["symbols"].as_array())
-                .is_some_and(|a| a.iter().any(|s| s == "*"));
+        let account = scope_contains(data, None);
         if generation < self.generation.unwrap_or(0) {
             return Ok(());
         }
@@ -602,7 +625,10 @@ impl Fold {
             self.account_set_revision = revision;
             self.account_set_seq = seq;
         }
-        if !self.applies_scope(data)
+        let Some((symbol, id)) = self.identity() else {
+            return Ok(());
+        };
+        if !scope_contains(data, Some(&symbol))
             || self.subject.aux["symbol_first_seq"]
                 .as_u64()
                 .is_some_and(|first| first > seq)
@@ -619,7 +645,10 @@ impl Fold {
             return Ok(());
         };
         if self.change_seq.max(facts) <= start {
-            if let Some(row) = rows.iter().find(|r| self.matches(r, seq, -1)) {
+            if let Some(row) = rows
+                .iter()
+                .find(|r| r["symbol"] == symbol && r["order_id"] == id)
+            {
                 self.order_row(row, seq, time, true)?;
             } else if self.first_seq > 0 {
                 self.data["confirmed_book"] = json!(false);
@@ -635,16 +664,19 @@ impl Fold {
         data: &Value,
         seq: u64,
         time: u64,
-        proofs: &Value,
+        proofs: &mut BTreeMap<i64, Value>,
     ) -> Result<(), String> {
-        if !self.applies_scope(data) {
+        let Some((symbol, side)) = self.identity() else {
+            return Ok(());
+        };
+        if !scope_contains(data, Some(&symbol)) {
             return Ok(());
         }
         let rows = data["positions"].as_array().ok_or("REPLAY_POSITION_ROWS")?;
         if let Some((row, item)) = rows
             .iter()
             .enumerate()
-            .find(|(row, item)| self.matches(item, seq, *row as i64))
+            .find(|(row, item)| position_matches(item, &symbol, &side, seq, *row as i64))
         {
             merge(&mut self.data, item, false)?;
             let (basis, path) = if let Some(basis) = item.get("position_basis") {
@@ -653,9 +685,8 @@ impl Fold {
                 (&data["position_basis"], -1)
             };
             let descriptor = proofs
-                .get(path.to_string())
-                .cloned()
-                .unwrap_or_else(|| proof_descriptor(basis, seq, path));
+                .entry(path)
+                .or_insert_with(|| proof_descriptor(basis, seq, path));
             for field in POSITION_FIELDS {
                 if item.get(*field).is_some_and(|value| !value.is_null())
                     || item["field_quality"].get(*field).is_some()
@@ -667,9 +698,8 @@ impl Fold {
             self.observed(seq, time);
         } else if data["scope_complete"] == true && self.first_seq > 0 {
             let descriptor = proofs
-                .get("-1")
-                .cloned()
-                .unwrap_or_else(|| proof_descriptor(&data["position_basis"], seq, -1));
+                .entry(-1)
+                .or_insert_with(|| proof_descriptor(&data["position_basis"], seq, -1));
             for field in POSITION_FIELDS {
                 if self.data.get(*field).is_some() {
                     self.data[*field] = json!(0);
@@ -835,25 +865,26 @@ impl Batch {
                 return Err("REPLAY_BATCH_IDENTITY".into());
             }
         }
-        let mut folds = std::mem::take(&mut request.subjects)
-            .into_iter()
-            .map(Fold::new)
-            .collect::<Result<Vec<_>, _>>()?;
-        if !request.states.is_empty() {
-            if request.states.len() != folds.len()
-                || request.states.iter().zip(&folds).any(|(a, b)| {
-                    a.subject.id != b.subject.id
-                        || a.subject.key != b.subject.key
-                        || a.subject.kind != b.subject.kind
+        let subjects = std::mem::take(&mut request.subjects);
+        let folds = if request.states.is_empty() {
+            subjects
+                .into_iter()
+                .map(Fold::new)
+                .collect::<Result<Vec<_>, _>>()?
+        } else {
+            subjects.iter().try_for_each(Subject::validate)?;
+            if request.states.len() != subjects.len()
+                || request.states.iter().zip(&subjects).any(|(a, b)| {
+                    a.subject.id != b.id || a.subject.key != b.key || a.subject.kind != b.kind
                 })
             {
                 return Err("REPLAY_BATCH_RESUME".into());
             }
-            for (old, new) in request.states.iter_mut().zip(&folds) {
-                old.subject.aux = new.subject.aux.clone();
+            for (old, new) in request.states.iter_mut().zip(subjects) {
+                old.subject.aux = new.aux;
             }
-            folds = std::mem::take(&mut request.states);
-        }
+            std::mem::take(&mut request.states)
+        };
         let state_sizes = if folds.len() > SLOTS {
             folds
                 .iter()
@@ -906,36 +937,10 @@ impl Batch {
             Some("/connection" | "/order" | "/order_set")
         ) {
             if let Some(generation) = event["data"]["sync_generation"].as_u64() {
-                for fold in &mut self.folds {
-                    fold.version(generation);
-                }
+                self.version(generation);
             }
         }
-        let mut proofs = json!({});
-        if event["topic"] == "/account_observation"
-            && self.folds.iter().any(|f| f.subject.kind == "position")
-        {
-            proofs["-1"] = proof_descriptor(&event["data"]["position_basis"], seq, -1);
-            if let Some(rows) = event["data"]["positions"].as_array() {
-                for fold in &self.folds {
-                    if fold.subject.kind != "position" {
-                        continue;
-                    }
-                    if let Some((row, item)) = rows
-                        .iter()
-                        .enumerate()
-                        .find(|(row, item)| fold.matches(item, seq, *row as i64))
-                    {
-                        if item.get("position_basis").is_some()
-                            && proofs.get(row.to_string()).is_none()
-                        {
-                            proofs[row.to_string()] =
-                                proof_descriptor(&item["position_basis"], seq, row as i64);
-                        }
-                    }
-                }
-            }
-        }
+        let mut proofs = BTreeMap::new();
         let wide = self.folds.len() > SLOTS;
         for (i, fold) in self.folds.iter_mut().enumerate() {
             let link = if self.links_seq == seq {
@@ -946,7 +951,7 @@ impl Batch {
             if link.is_some_and(|(_, conflict)| *conflict) {
                 fold.conflict = true;
             }
-            fold.apply_source(event, &self.request.recording, &proofs, link.is_some())?;
+            fold.apply_source(event, &self.request.recording, &mut proofs, link.is_some())?;
             if wide && fold.seq == seq {
                 let size = serde_json::to_vec(fold)
                     .map_err(|_| "REPLAY_BATCH_STATE")?

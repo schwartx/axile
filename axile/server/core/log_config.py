@@ -70,7 +70,9 @@ SUPPRESSED_INFO_LOGGERS = {
 
 def setup_loguru_logging_intercept(level: int = logging.DEBUG) -> None:
     """让选定的标准库 logger 走统一的 Loguru sink."""
-    logging.basicConfig(handlers=[InterceptHandler()], level=level)  # noqa
+    root = logging.getLogger()
+    if not root.handlers:
+        root.setLevel(level)
     for logger_name in LOGGING_MODULES:
         mod_logger = logging.getLogger(logger_name)
         mod_logger.handlers = [InterceptHandler(level=level)]
@@ -94,9 +96,6 @@ _COMPONENT_PREFIXES: tuple[tuple[str, LogComponent], ...] = (
     ("axile.server.error_notifications", LogComponent.NOTIFICATION),
     ("axile.executor.feishu_notifications", LogComponent.NOTIFICATION),
     ("axile.server.execution", LogComponent.EXECUTION),
-    ("axile.executor.abstract_executor", LogComponent.EXECUTION),
-    ("axile.executor.execution_", LogComponent.EXECUTION),
-    ("axile.server", LogComponent.SYSTEM),
     ("axile.executor", LogComponent.EXECUTION),
     ("sqlalchemy", LogComponent.DATABASE),
     ("aiosqlite", LogComponent.DATABASE),

@@ -44,11 +44,15 @@ def _quote_time(value: object) -> tuple[str, int]:
         return "", 0
 
 
+def _native_symbol(row: object, *, quote: bool = False) -> tuple[str, str]:
+    exchange = str(_value(row, "exchange_id", "") or "")
+    local = str(_value(row, "instrument_id", "") or (_value(row, "symbol", "") if quote else ""))
+    return exchange, f"{exchange}.{local}" if exchange and "." not in local else local
+
+
 def to_price_data(row: object, resolver: TQSymbolResolver) -> PriceData:
     """转换天勤行情快照."""
-    local = str(_value(row, "instrument_id", "") or _value(row, "symbol", ""))
-    exchange = str(_value(row, "exchange_id", "") or "")
-    full_symbol = f"{exchange}.{local}" if exchange and "." not in local else local
+    exchange, full_symbol = _native_symbol(row, quote=True)
     timestamp_nano = _value(row, "datetime", 0)
     update_time, timestamp = _quote_time(timestamp_nano)
     last = _float(row, "last_price")
@@ -73,27 +77,22 @@ def to_price_data(row: object, resolver: TQSymbolResolver) -> PriceData:
         volume_is_cumulative=True,
         volume_known=volume is not None,
         native_symbol=full_symbol,
-        exchange_id=str(_value(row, "exchange_id", "") or ""),
+        exchange_id=exchange,
         price_tick=_float(row, "price_tick"),
         volume_multiple=_float(row, "volume_multiple"),
     )
 
 
-def _order_status(row: object) -> str:
-    if _value(row, "is_error", None) is True:
+def _order_status(status: str, volume: float, left: float, filled: float, is_error: object, message: str) -> str:
+    if is_error is True:
         return OrderStatus.REJECTED
-    status = str(_value(row, "status", "") or "")
-    volume = _float(row, "volume_orign")
-    left = _float(row, "volume_left")
-    filled = max(0.0, volume - left)
     if status == "ALIVE":
         return OrderStatus.PARTIALLY_FILLED if filled else OrderStatus.PENDING
     if status != "FINISHED":
         return OrderStatus.UNKNOWN
     if left <= 0 and volume > 0:
         return OrderStatus.FILLED
-    message = str(_value(row, "last_msg", "") or "")
-    if _value(row, "is_error", None) is None and any(word in message for word in ("拒绝", "失败", "错误", "不合法")):
+    if is_error is None and any(word in message for word in ("拒绝", "失败", "错误", "不合法")):
         return OrderStatus.REJECTED
     return OrderStatus.CANCELED
 
@@ -109,12 +108,17 @@ def _trade_symbol(exchange: str, full_symbol: str, resolver: TQSymbolResolver) -
 
 def to_order(row: object, resolver: TQSymbolResolver) -> Order:
     """转换天勤订单快照."""
-    exchange = str(_value(row, "exchange_id", "") or "")
-    local = str(_value(row, "instrument_id", "") or "")
-    full_symbol = f"{exchange}.{local}" if exchange and "." not in local else local
+    exchange, full_symbol = _native_symbol(row)
     symbol = _trade_symbol(exchange, full_symbol, resolver)
     volume = _float(row, "volume_orign")
     left = _float(row, "volume_left")
+    filled = max(0.0, volume - left)
+    message = str(_value(row, "last_msg", "") or "")
+    raw = {
+        key: _value(row, key, None)
+        for key in ("time_condition", "volume_condition", "offset_leg2", "is_online", "is_dead", "is_error")
+    }
+    status = str(_value(row, "status", "") or "")
     return Order(
         order_id=str(_value(row, "order_id", "") or ""),
         symbol=symbol,
@@ -122,29 +126,22 @@ def to_order(row: object, resolver: TQSymbolResolver) -> Order:
         order_type=OrderType.MARKET.value if _value(row, "price_type") == "ANY" else OrderType.LIMIT.value,
         volume=volume,
         price=_float(row, "limit_price"),
-        status=_order_status(row),
-        filled_volume=max(0.0, volume - left),
+        status=_order_status(status, volume, left, filled, raw["is_error"], message),
+        filled_volume=filled,
         avg_price=_float(row, "trade_price"),
         create_time=_iso_from_nano(_value(row, "insert_date_time", 0)),
         exchange_id=exchange,
         offset=str(_value(row, "offset", "") or ""),
-        last_msg=str(_value(row, "last_msg", "") or ""),
+        last_msg=message,
         exchange_order_id=str(_value(row, "exchange_order_id", "") or ""),
         native_symbol=full_symbol,
-        raw=encode_fields(
-            {
-                key: _value(row, key, None)
-                for key in ("time_condition", "volume_condition", "offset_leg2", "is_online", "is_dead", "is_error")
-            }
-        ),
+        raw=encode_fields(raw),
     )
 
 
 def to_trade(row: object, resolver: TQSymbolResolver) -> Trade:
     """转换天勤成交快照."""
-    exchange = str(_value(row, "exchange_id", "") or "")
-    local = str(_value(row, "instrument_id", "") or "")
-    full_symbol = f"{exchange}.{local}" if exchange and "." not in local else local
+    exchange, full_symbol = _native_symbol(row)
     return Trade(
         trade_id=str(_value(row, "trade_id", "") or _value(row, "exchange_trade_id", "")),
         symbol=_trade_symbol(exchange, full_symbol, resolver),
@@ -172,9 +169,9 @@ def to_account_assets(
     for full_symbol, row in position_rows.items():
         symbol = resolver.to_axile(str(full_symbol))
         quote = quotes.get(full_symbol)
-        price = _positive_number(_value(quote, "last_price", None)) if quote is not None else None
-        multiplier = _positive_number(_value(quote, "volume_multiple", None)) if quote is not None else None
-        quote_time = _value(quote, "datetime", None) if quote is not None else None
+        price = _positive_number(_value(quote, "last_price", None))
+        multiplier = _positive_number(_value(quote, "volume_multiple", None))
+        quote_time = _value(quote, "datetime", None)
         reason = (
             "missing_quote"
             if quote is None

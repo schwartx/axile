@@ -18,7 +18,6 @@ from axile.channels.rebalance_signal import (
 )
 from axile.common.serialization import copy_data, parse_input, to_payload
 from axile.executor.algorithms.utils.clock import clock_now_iso
-from axile.executor.constants.trading import PositionDirection
 from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.server._native._trading import AccountAssets, Position
 from axile.server.asset_snapshots import latest_asset_snapshot
@@ -30,23 +29,13 @@ from axile.server.execution.inputs import resolve_account_leverages
 from axile.server.execution.notification_outbox import wake_notifications
 from axile.server.native_store import native_operation
 from axile.server.repositories import get_account
-from axile.server.signal_runner import SignalCalculation, run_signal
+from axile.server.signal_runner import SignalCalculation, _follow_position, _net_positions, run_signal
 from axile.server.signal_sources import signal_contract_reader, signal_market_config
 from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
 
 
 def _followed_positions(targets: dict[str, float]) -> list[Position]:
-    return [
-        Position(
-            symbol=symbol,
-            direction=PositionDirection.LONG if quantity > 0 else PositionDirection.SHORT,
-            volume=abs(quantity),
-            available_volume=0,
-            market_value=None,
-        )
-        for symbol, quantity in targets.items()
-        if quantity
-    ]
+    return [_follow_position(symbol, quantity) for symbol, quantity in targets.items() if quantity]
 
 
 async def _latest_signal_record(
@@ -127,10 +116,7 @@ def _adjustment(
     )
     if not assets.positions_known:
         return {"status": "unknown", **order_info}
-    actual: dict[str, float] = {}
-    for position in assets.positions:
-        sign = -1 if position.direction == PositionDirection.SHORT else 1
-        actual[position.symbol] = actual.get(position.symbol, 0.0) + sign * position.volume
+    actual = _net_positions(assets.positions)
     if stock_orders and any(quantity < 0 for quantity in (*actual.values(), *targets.values())):
         return {"status": "unsupported", **order_info}
     return {"status": "compared", "changes": _changes(actual, targets), **order_info}
@@ -150,7 +136,7 @@ async def calculate_signal(
     config = parse_input(SignalAccountConfig, account.account_config)
     state = None
     follow_prices = None
-    if config.follow_target and config.manual_assets is not None and account.id is not None:
+    if config.follow_target and account.id is not None:
         stock = signal_market_descriptor(account.market).market == "ashare"
         if not stock:
             snapshot = await latest_asset_snapshot(account.id, follow_only=True)
@@ -165,7 +151,9 @@ async def calculate_signal(
                 }
                 if ledger:
                     updates.update(available_cash=ledger["cash"], total_asset=ledger["equity"])
-                    follow_prices = previous["settlement_prices"]
+                    if not stock:
+                        follow_prices = previous["settlement_prices"]
+                assert config.manual_assets is not None
                 config = copy_data(config, update={"manual_assets": copy_data(config.manual_assets, update=updates)})
     long_leverage, short_leverage = resolve_account_leverages(account)
     overrides = leverage_overrides or {}
@@ -349,8 +337,9 @@ async def publish_account_signal(
         if failure is not None:
             context["error_details"] = exception_details(failure)
         message = "信号已生成"
-        assets = result.assets if result is not None else None
-        if result is not None and assets is not None:
+        assets = None
+        if result is not None:
+            assets = result.assets
             targets = result.target_quantities()
             if result.sizing_prices is not None:
                 context["sizing_prices"] = result.sizing_prices

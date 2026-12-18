@@ -3,7 +3,7 @@
 import re
 from datetime import datetime
 from math import isfinite
-from typing import Any
+from typing import Any, TypeGuard
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -22,10 +22,13 @@ def read_tushare_quotes(
 ) -> dict[str, PriceData]:
     """按股票、沪市 ETF 和深市 ETF 分批查询，保留请求标识。"""
     batches: dict[tuple[str, str | None], list[str]] = {}
+    requested = {}
     for symbol in symbols:
         code = symbol.upper()
         if re.fullmatch(r"[0-9]{6}\.(?:SH|SZ|BJ)", code) is None:
             raise ValueError(f"Tushare 实时报价需要股票或 ETF 代码（含交易所后缀）：{symbol}")
+        requested[symbol] = code
+    for code in dict.fromkeys(requested.values()):
         if code.startswith("5") and code.endswith(".SH"):
             endpoint = ("rt_etf_k", "HQ_FND_TICK")
         elif code.startswith("15") and code.endswith(".SZ"):
@@ -49,7 +52,7 @@ def read_tushare_quotes(
                         continue
                     raise MarketDataUnavailable(f"Tushare 暂无行情：{code}")
                 quotes[code] = _snapshot(code, by_code[code])
-    return {symbol: quotes[symbol.upper()] for symbol in symbols if symbol.upper() in quotes}
+    return {symbol: quotes[code] for symbol, code in requested.items() if code in quotes}
 
 
 def _query(
@@ -84,22 +87,25 @@ def _query(
     names, items = data.get("fields"), data.get("items")
     if not isinstance(names, list) or not all(isinstance(name, str) for name in names) or not isinstance(items, list):
         raise MarketDataUnavailable("Tushare 行情响应的字段与数据格式无效")
-    if any(not isinstance(item, list) or len(item) != len(names) for item in items):
-        raise MarketDataUnavailable("Tushare 行情响应的字段与数据列数不匹配")
-    return [dict(zip(names, item, strict=True)) for item in items]
+    rows = []
+    try:
+        for item in items:
+            if not isinstance(item, list):
+                raise ValueError
+            rows.append(dict(zip(names, item, strict=True)))
+    except ValueError:
+        raise MarketDataUnavailable("Tushare 行情响应的字段与数据列数不匹配") from None
+    return rows
+
+
+def _is_number(value: object) -> TypeGuard[int | float]:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _level(price: object, size: object) -> list[tuple[float, float]]:
-    if (
-        isinstance(price, (int, float))
-        and isinstance(size, (int, float))
-        and not isinstance(price, bool)
-        and not isinstance(size, bool)
-        and isfinite(price)
-        and isfinite(size)
-        and price > 0
-        and size > 0
-    ):
+    if not _is_number(price) or not _is_number(size):
+        return []
+    if isfinite(price) and isfinite(size) and price > 0 and size > 0:
         return [(float(price), float(size))]
     return []
 

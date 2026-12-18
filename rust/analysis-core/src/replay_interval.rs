@@ -11,13 +11,14 @@ fn known(data: &Value, field: &str) -> bool {
         && !data[field].is_null()
 }
 fn applies(data: &Value, symbol: &str) -> bool {
-    data["scope"]["kind"] == "account"
-        || data["symbol"] == symbol
+    crate::replay::scope_contains(data, Some(symbol))
         || data["scope"].is_null() && data["symbol"].is_null()
-        || data["scope"]
-            .as_array()
-            .or_else(|| data["scope"]["symbols"].as_array())
-            .is_some_and(|a| a.iter().any(|s| s == symbol || s == "*"))
+}
+
+fn level(row: &Value) -> Option<(f64, f64)> {
+    let p = row["price"].as_f64().or_else(|| row[0].as_f64())?;
+    let q = row["quantity"].as_f64().or_else(|| row[1].as_f64())?;
+    (p.is_finite() && q.is_finite() && q >= 0.0).then_some((p, q))
 }
 
 #[derive(Clone, Copy, Default)]
@@ -76,12 +77,14 @@ impl Trades {
     }
     fn feed(&mut self, row: &Value, own: bool, request: &Interval) -> Result<(), String> {
         let phase = request.second;
-        row.to_string().hash(if phase {
-            &mut self.second_hash
-        } else {
-            &mut self.first_hash
-        });
-        if row["first_seq"] == 0 || row["resolved_seq"].as_u64().unwrap_or(0) > 0 {
+        if request.distribution {
+            row.to_string().hash(if phase {
+                &mut self.second_hash
+            } else {
+                &mut self.first_hash
+            });
+        }
+        if crate::replay::skip_trade(row) {
             return Ok(());
         }
         let d = &row["data"];
@@ -113,9 +116,7 @@ impl Trades {
             }
         }
         let stable = matches!(row["kind"].as_str(), Some("trade" | "market_trade"));
-        let bucket = (((observed - request.start) as u128 * 128)
-            / (request.end - request.start) as u128)
-            .min(127) as usize;
+        let bucket = request.time_bucket(observed);
         if !phase {
             if stable {
                 self.count += 1
@@ -233,6 +234,10 @@ pub struct Interval {
     own_time: u64,
 }
 impl Interval {
+    fn time_bucket(&self, time: u64) -> usize {
+        (time.saturating_sub(self.start) as u128 * 128 / (self.end - self.start) as u128) as usize
+    }
+
     pub fn new(request: &Value) -> Result<Self, String> {
         let recording = request["recording"]
             .as_str()
@@ -449,7 +454,8 @@ impl Interval {
                 self.quote = None;
             }
         }
-        if topic == format!("/quote/{}", self.symbol) {
+        let quote = topic == format!("/quote/{}", self.symbol);
+        if quote {
             self.clip_quotes(time);
             self.quote = None;
             if known(d, "book_valid")
@@ -464,16 +470,7 @@ impl Interval {
                 && known(d, "bids")
                 && known(d, "asks")
             {
-                let level = |side: &str| -> Option<(f64, f64)> {
-                    let row = d[side].as_array()?.first()?;
-                    let p = row["price"].as_f64().or_else(|| row[0].as_f64())?;
-                    let q = row["quantity"].as_f64().or_else(|| row[1].as_f64())?;
-                    if p.is_finite() && q.is_finite() && q >= 0.0 {
-                        Some((p, q))
-                    } else {
-                        None
-                    }
-                };
+                let first = |side: &str| level(d[side].as_array()?.first()?);
                 let expiry = if known(d, "valid_until_us") {
                     d["valid_until_us"].as_u64()
                 } else if self.point
@@ -486,7 +483,7 @@ impl Interval {
                     None
                 };
                 if let (Some((bid, bq)), Some((ask, aq)), Some(expiry)) =
-                    (level("bids"), level("asks"), expiry)
+                    (first("bids"), first("asks"), expiry)
                 {
                     if ask >= bid && expiry > time {
                         self.generation = self.generation.or(d["sync_generation"].as_u64());
@@ -503,21 +500,16 @@ impl Interval {
                 }
             }
         }
-        if self.viewport && topic == format!("/quote/{}", self.symbol) && time < self.end {
-            let index = (((time.saturating_sub(self.start)) as u128 * 128)
-                / (self.end - self.start) as u128)
-                .min(127) as usize;
+        if self.viewport && quote && time < self.end {
+            let index = self.time_bucket(time);
             let levels = |side: &str| {
                 d[side]
                     .as_array()
                     .into_iter()
                     .flatten()
                     .take(8)
-                    .filter_map(|v| {
-                        let p = v["price"].as_f64().or_else(|| v[0].as_f64())?;
-                        let q = v["quantity"].as_f64().or_else(|| v[1].as_f64())?;
-                        (p.is_finite() && q.is_finite() && q >= 0.0).then(|| json!([p, q]))
-                    })
+                    .filter_map(level)
+                    .map(|(p, q)| json!([p, q]))
                     .collect::<Vec<_>>()
             };
             let until = if self.connected && self.quote_capture {

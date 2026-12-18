@@ -8,6 +8,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from loguru import logger
+from msgspec import UNSET, UnsetType
 
 from axile.channels import get_channel
 from axile.channels.rebalance_signal import SIGNAL_CHANNEL
@@ -45,13 +46,13 @@ router = APIRouter()
 
 
 async def _read_account_comparison_target(
-    account_id: int, account: Account, portfolio_id: int, assets_snapshot: dict[str, Any] | None = None
+    account_id: int, account: Account, portfolio_id: int, assets_snapshot: dict[str, Any] | None | UnsetType = UNSET
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """全休市结果保留审计用途，页面比较沿用同组合最近完整的执行目标。"""
     snapshot = await get_latest_account_target_snapshot(account_id, portfolio_id)
     if snapshot is None or snapshot.get("normalized_weights") != {} or not snapshot.get("portfolio_closed_symbols"):
         return snapshot, None
-    if assets_snapshot is None:
+    if assets_snapshot is UNSET:
         assets_snapshot = await latest_asset_snapshot(account_id)
     positions = None if assets_snapshot is None else assets_snapshot["assets"].get("positions")
     canonicalize = get_channel(account.trade_channel).canonicalize_symbol
@@ -159,10 +160,15 @@ async def account_rebalance_plan(account_id: int) -> dict[str, Any]:
     }
 
 
-async def _submit(account_id: int, kind: int) -> dict[str, Any]:
+async def _trading_account(account_id: int) -> Account:
     account = await _get_account_or_404(account_id)
     ensure_account_current(account)
     ensure_trading_account(account)
+    return account
+
+
+async def _submit(account_id: int, kind: int) -> dict[str, Any]:
+    await _trading_account(account_id)
     request = pb.ExecuteRequest(kind=kind, trigger_source="manual")
     clear = kind == pb.ExecuteRequest.CLEAR_POSITIONS
     try:
@@ -188,9 +194,7 @@ async def _submit(account_id: int, kind: int) -> dict[str, Any]:
 @router.post("/{account_id}/rebalance_preview", response_model=None)
 async def preview_rebalance(account_id: int) -> dict[str, Any]:
     """按当前绑定实时试算，不替换目标快照或历史持仓对照。"""
-    account = await _get_account_or_404(account_id)
-    ensure_account_current(account)
-    ensure_trading_account(account)
+    account = await _trading_account(account_id)
     try:
         result = await rpc(existing(account).stub.PlanRebalance, pb.PortfolioRequest(), timeout=65)
     except (AccountRPCError, ConnectionError, TimeoutError) as exc:

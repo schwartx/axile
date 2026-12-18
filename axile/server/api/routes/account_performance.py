@@ -2,11 +2,12 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, Response
 
 from axile.common.serialization import to_payload
 from axile.server._native import _core
 from axile.server.api.inputs import json_body
+from axile.server.api.responses import account_error
 from axile.server.db.models.base import now_str
 from axile.server.db.models.performance import PerformanceSettings
 from axile.server.native_store import native_operation
@@ -26,5 +27,4 @@ async def save_performance_settings(
         )
         return Response(result, media_type="application/json")
     except _core.NativeError as error:
-        status = {"ACCOUNT_NOT_FOUND": 404, "ACCOUNT_CONFLICT": 409}.get(error.args[0], 503)
-        raise HTTPException(status, detail={"code": error.args[0], "message": error.args[1]}) from error
+        raise account_error(error) from error

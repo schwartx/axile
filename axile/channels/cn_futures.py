@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 # 期货 TA2701；期权 TA2701C5000（郑商所无 -C- 分隔符）。
 _CZCE_CONTRACT = re.compile(r"^(?:CZCE\.)?(?P<product>[A-Za-z]+)(?P<year>\d{2})(?P<month>\d{2})(?P<option>[CP]\d+)?$")
-_CZCE_NATIVE_OPTION = re.compile(r"^[A-Za-z]+\d{3}[CP]\d+$")
+_CZCE_NATIVE_OPTION = re.compile(r"^(?P<product>[A-Za-z]+)\d{3}[CP]\d+$")
 _CZCE_PRODUCTS = frozenset(product for exchange, product in PRODUCT_SESSIONS if exchange == "CZCE")
 
 
@@ -26,10 +26,7 @@ def czce_is_option_instrument(symbol: str) -> bool:
     """判断已压缩的郑商所代码是否为期权（``TA701C5000``）."""
     local = symbol.split(".", 1)[-1]
     match = _CZCE_NATIVE_OPTION.fullmatch(local)
-    if match is None:
-        return False
-    product = re.match(r"[A-Za-z]+", local)
-    return bool(product and product.group(0) in _CZCE_PRODUCTS)
+    return match is not None and match["product"] in _CZCE_PRODUCTS
 
 
 def canonicalize_cn_futures_symbol(symbol: str, *, reference_year: int | None = None) -> str:

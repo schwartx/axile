@@ -169,39 +169,31 @@ impl Resident {
                 vec![],
             ));
         }
+        let degraded = refresh.is_some() && self.account.settled(None);
+        let mut by_symbol: HashMap<_, Vec<_>> = HashMap::new();
+        for (key, owner) in &self.session.execution.owned {
+            by_symbol.entry(&key.0).or_default().push((key, owner.seq));
+        }
         for job in &d.jobs {
-            let mut owned: Vec<_> = self
-                .session
-                .execution
-                .owned
-                .iter()
-                .filter(|(k, _)| k.0 == job.symbol)
-                .collect();
-            owned.sort_unstable_by_key(|(_, o)| o.seq);
-            let mut orders = Vec::new();
+            let mut owned = by_symbol.remove(&job.symbol).unwrap_or_default();
+            owned.sort_unstable_by_key(|(_, seq)| *seq);
             let mut evidence = Vec::new();
-            for (key, _) in &owned {
-                if let Some(o) = self.account.orders.get(*key) {
+            let mut orders = Vec::new();
+            let mut keys = Vec::with_capacity(owned.len());
+            for (key, _) in owned {
+                if let Some(o) = self.account.orders.get(key) {
+                    keys.push(key);
                     let o = o.read();
                     orders.push(o.row(key));
                     evidence.push(o.evidence(key));
                 }
             }
             self.session.activity.enrich(&mut orders, &self.account)?;
-            let trades = self.trade_rows(
-                owned
-                    .into_iter()
-                    .map(|(k, _)| k)
-                    .filter(|k| self.account.orders.contains_key(*k)),
-            );
+            let trades = self.trade_rows(keys.into_iter());
             let task = self.session.execution.symbols.get(&job.symbol);
             let start = task.map(|t| t.baseline);
             let target = job.opening.or_else(|| task.and_then(|t| t.goal()));
-            let (net, outcome) = self.settlement(
-                &job.symbol,
-                &evidence,
-                refresh.is_some() && self.account.settled(None),
-            );
+            let (net, outcome) = self.settlement(&job.symbol, &evidence, degraded);
             let (expected, confirmed, terminal, progress, rejected, reached) = outcome;
             let actual = (net.is_finite() && confirmed != Some(false)).then_some(net);
             let mut failure = job.error.clone();
@@ -219,7 +211,7 @@ impl Resident {
                 } else if job.option {
                     (!job.leg.exercise_done && target.is_some_and(|v| v > 0.))
                         .then(|| Failure::failed("期权指令未确认"))
-                } else if confirmed == Some(false) || actual.is_none() {
+                } else if actual.is_none() {
                     Some(refresh.cloned().unwrap_or_else(|| {
                         Failure::blocked("COMMON.POSITION.UNCONFIRMED", "最终持仓尚未确认")
                     }))
@@ -262,16 +254,26 @@ impl Resident {
                 trades,
             ));
         }
+        let resolved = self.resolved_positions();
+        let clear = d.clearing && refresh.is_none();
+        let mut first = HashMap::new();
+        if clear || !d.unresolved.is_empty() || !resolved.is_empty() {
+            for (i, row) in rows.iter().enumerate() {
+                first.entry(row.0.clone()).or_insert(i);
+            }
+        }
         for (symbol, qty) in &d.unresolved {
             let issue = Some((
                 "COMMON.POSITION.UNCONFIRMED".to_owned(),
                 format!("前次执行预期持仓 {qty} 尚未确认"),
             ));
-            if let Some(row) = rows.iter_mut().find(|r| r.0 == *symbol) {
+            if let Some(&i) = first.get(symbol) {
+                let row = &mut rows[i];
                 row.1 = "BLOCKED";
                 row.3 = issue;
                 row.2 .2 = None;
             } else {
+                first.insert(symbol.clone(), rows.len());
                 rows.push((
                     symbol.clone(),
                     "BLOCKED",
@@ -282,11 +284,11 @@ impl Resident {
                 ));
             }
         }
-        if d.clearing && refresh.is_none() {
+        if clear {
             let mut remaining: Vec<_> = self
                 .held_symbols()?
                 .into_iter()
-                .filter(|s| !d.targets.excluded(s) && !rows.iter().any(|r| &r.0 == s))
+                .filter(|s| !d.targets.excluded(s) && !first.contains_key(s))
                 .collect();
             remaining.sort_unstable();
             for s in remaining {
@@ -294,6 +296,7 @@ impl Resident {
                     "COMMON.TARGET.NOT_REACHED".to_owned(),
                     "清仓收尾时发现未纳入计划的持仓".to_owned(),
                 ));
+                first.insert(s.clone(), rows.len());
                 rows.push((
                     s,
                     "FAILED",
@@ -304,8 +307,9 @@ impl Resident {
                 ));
             }
         }
-        for (symbol, qty) in self.resolved_positions() {
-            if let Some(row) = rows.iter_mut().find(|r| r.0 == symbol) {
+        for (symbol, qty) in resolved {
+            if let Some(&i) = first.get(&symbol) {
+                let row = &mut rows[i];
                 if row.4.is_empty() {
                     row.2 .2 = Some(qty);
                     row.2 .3 = Some(qty);
@@ -323,7 +327,7 @@ impl Resident {
             }
         }
         let (status, error, code) = summarize(&rows, refresh);
-        let empty_clear = d.clearing && rows.is_empty() && refresh.is_none();
+        let empty_clear = clear && rows.is_empty();
         let outcome = crate::conclusion::outcome_from_status(status);
         let skipped = if crate::conclusion::success(status) {
             rows.iter().filter(|r| skipped(r)).count()

@@ -36,7 +36,7 @@ from loguru import logger
 
 from axile.channels.gm_sessions import check_gm_operation
 from axile.channels.market_data import MarketDataStatus
-from axile.common.china_stock import SHANGHAI, stock_phase
+from axile.common.china_stock import AUCTION_PHASES, SHANGHAI, stock_phase
 from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
 from axile.common.trade_channel import TradeChannel
 from axile.common.trading_calendar import is_trading_day
@@ -153,7 +153,6 @@ class GMExecutor(Broker, CallbackClient):
 
     def __init__(self, account_config: GMAccountConfig, *, connect: bool = True) -> None:
         """初始化GM执行器."""
-        self.account_id: str | None = None
         self.just_started = False
 
         # 回调组件
@@ -162,18 +161,15 @@ class GMExecutor(Broker, CallbackClient):
         self._callback_monitoring = False
         self._connection_lock = threading.RLock()
 
-        # 保存配置用于启动回调
-        self._gm_config: GMAccountConfig | None = None
-
         # 订阅的行情标的列表
         self._subscribe_symbols: list[str] = []
 
         super().__init__(TradeChannel("gm"))
         self.account_config = account_config
-        self._gm_config = account_config
-        self.account_id = account_config.account_id
         if connect:
             self._initialize_connection(account_config)
+        else:
+            self._bind_account(account_config)
         dispatcher = self._callback_dispatcher
         dispatcher.register_order_observer(self._accept_order)
 
@@ -191,14 +187,15 @@ class GMExecutor(Broker, CallbackClient):
 
     # ==================== 连接管理方法 ====================
 
+    def _bind_account(self, account_config: GMAccountConfig) -> None:
+        self._gm_config = account_config
+        self.account_id = account_config.account_id
+
     def _initialize_connection(self, account_config: AccountConfig) -> None:
         """初始化并建立GM连接."""
         if not isinstance(account_config, GMAccountConfig):
             raise TypeError("GMExecutor 需要 GMAccountConfig 类型的账户配置")
-
-        self._gm_config = account_config
-        self.account_id = account_config.account_id
-
+        self._bind_account(account_config)
         connection_monitor(self).step("environment", "running")
         if account_config.connection_mode == "service":
             self.just_started = False
@@ -219,7 +216,7 @@ class GMExecutor(Broker, CallbackClient):
     def _verify_connection(self) -> bool:
         """只读取运行时和交易账户就绪状态，不登录、不订阅、不重建连接。"""
         bridge = self._strategy_bridge
-        return bridge is not None and bridge.is_running() and bridge.is_ready()
+        return bridge is not None and bridge.is_ready()
 
     def market_data_status(self) -> MarketDataStatus:
         """读取行情通道回调，不用交易账户状态推断行情。"""
@@ -302,10 +299,10 @@ class GMExecutor(Broker, CallbackClient):
         -----
         如果回调监控已经启动，会尝试通过当前 bridge 动态补订阅新增标的。
         """
-        self._subscribe_symbols = [self._normalize_symbol(symbol) for symbol in self._subscribe_symbols]
         normalized_symbols = [self._normalize_symbol(symbol) for symbol in symbols if symbol]
-        new_symbols = [symbol for symbol in normalized_symbols if symbol not in self._subscribe_symbols]
-        self._subscribe_symbols = list(dict.fromkeys(self._subscribe_symbols + normalized_symbols))
+        existing = set(self._subscribe_symbols)
+        new_symbols = [symbol for symbol in dict.fromkeys(normalized_symbols) if symbol not in existing]
+        self._subscribe_symbols.extend(new_symbols)
 
         if new_symbols and self._strategy_bridge is not None and self._strategy_bridge.is_running():
             self._strategy_bridge.request_symbols([GM_SYMBOL_RESOLVER.to_gm(symbol) for symbol in new_symbols])
@@ -354,7 +351,6 @@ class GMExecutor(Broker, CallbackClient):
 
     def _start_strategy_bridge(self, *, timeout: float, subscribe_symbols: list[str] | None) -> GMStrategyBridge:
         """在连接锁内复用或启动一个 bridge。"""
-        self._subscribe_symbols = [self._normalize_symbol(symbol) for symbol in self._subscribe_symbols]
         all_symbols = list(
             dict.fromkeys(
                 self._subscribe_symbols
@@ -467,9 +463,7 @@ class GMExecutor(Broker, CallbackClient):
         if getattr(self, "_gm_config", None) is None:
             raise RuntimeError("GMExecutor 尚未初始化连接配置，无法调用 GM bridge")
         bridge = self._strategy_bridge
-        if bridge is None or not (
-            bridge.is_running() if operation in GM_MARKET_OPERATIONS else self._verify_connection()
-        ):
+        if bridge is None or not (bridge.is_running() if operation in GM_MARKET_OPERATIONS else bridge.is_ready()):
             raise ConnectionError("GM 交易连接不可用，请通过账户连接入口恢复；本次请求未提交")
         # GM 对无效账户也可能返回空列表；空持仓/订单不能证明账户有效。
         if operation == "get_cash" and kwargs.get("account_id") in {None, self.account_id}:
@@ -714,9 +708,9 @@ class GMExecutor(Broker, CallbackClient):
         quoted = datetime.fromtimestamp(quote.timestamp / 1000, SHANGHAI)
         if quoted.date() != current.date():
             return "行情不属于当前交易日"
-        if stock_phase(current) in {"opening_cancelable", "opening_locked", "closing_auction"}:
-            if stock_phase(quoted) != stock_phase(current):
-                return "行情不属于当前竞价阶段"
+        phase = stock_phase(current)
+        if phase in AUCTION_PHASES and stock_phase(quoted) != phase:
+            return "行情不属于当前竞价阶段"
         return None
 
     def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:
@@ -752,50 +746,23 @@ class GMExecutor(Broker, CallbackClient):
 
         return market_data
 
-    def _query_unfinished_order_records(self, account_id: str | None = None) -> list[Order]:
-        """获取账户级 unfinished-order 统一订单快照，不处理账户控制."""
-        query_account_id = account_id or self.account_id
-        if not query_account_id:
+    def _query_trade_records(self, *, timeout: float = 10.0) -> list[Trade]:
+        """读取桥接层按账户筛选的成交回报。"""
+        account_id = self.account_id
+        if not account_id:
             return []
-        return [
-            self._identify(from_gm_order(order))
-            for order in cast(
-                "list[dict[str, Any]]",
-                self._call_bridge(
-                    "get_unfinished_orders", account_id=self.account_id, timeout=cleanup_timeout() or 10.0
-                ),
-            )
-            if order.get("account_id") == query_account_id
-        ]
+        rows = self._call_bridge("get_execution_reports", account_id=account_id, timeout=timeout)
+        return [self._identify(trade) for row in rows if (trade := convert_gm_trade_to_trade_record(row)) is not None]
 
-    def _query_trade_records(self, account_id: str | None = None, *, timeout: float = 10.0) -> list[Trade]:
-        """获取账户级 execution reports 统一成交快照，不处理账户控制."""
-        query_account_id = account_id or self.account_id
-        if not query_account_id:
+    def _query_order_records(self, *, unfinished: bool = False, timeout: float = 10.0) -> list[Order]:
+        """读取桥接层按账户筛选的委托。"""
+        account_id = self.account_id
+        if not account_id:
             return []
-        return [
-            self._identify(converted)
-            for trade in cast(
-                "list[dict[str, Any]]",
-                self._call_bridge("get_execution_reports", account_id=self.account_id, timeout=timeout),
-            )
-            if trade.get("account_id") == query_account_id
-            and (converted := convert_gm_trade_to_trade_record(trade)) is not None
-        ]
-
-    def _query_order_records(self, account_id: str | None = None, *, timeout: float = 10.0) -> list[Order]:
-        """获取账户级 all-orders 统一订单快照，不处理账户控制."""
-        query_account_id = account_id or self.account_id
-        if not query_account_id:
-            return []
-        return [
-            self._identify(from_gm_order(order))
-            for order in cast(
-                "list[dict[str, Any]]",
-                self._call_bridge("get_orders", account_id=self.account_id, timeout=timeout),
-            )
-            if order.get("account_id") == query_account_id
-        ]
+        rows = self._call_bridge(
+            "get_unfinished_orders" if unfinished else "get_orders", account_id=account_id, timeout=timeout
+        )
+        return [self._identify(from_gm_order(row)) for row in rows]
 
     def _query_recent_orders_impl(self, symbol: str | None = None) -> list[Order]:
         """读取 GM 当前可查询的账户委托。"""
@@ -887,7 +854,7 @@ class GMExecutor(Broker, CallbackClient):
         side = OrderSide_Buy if direction == OrderDirection.BUY else OrderSide_Sell
         position_effect = PositionEffect_Open if direction == OrderDirection.BUY else PositionEffect_Close
         gm_order_type = OrderType_Limit if order_type == OrderType.LIMIT else OrderType_Market
-        order_price = price if order_type == OrderType.LIMIT and price > 0 else 0
+        order_price = price if order_type == OrderType.LIMIT else 0
         gm_volume = int(volume)
         check_sell = side == OrderSide_Sell and _is_gm_ashare_symbol(symbol)
         broker = None
@@ -940,7 +907,6 @@ class GMExecutor(Broker, CallbackClient):
 
     def _get_available_long_volume(self, symbol: str) -> float:
         """获取指定标的当前可平的多头数量."""
-        symbol = self._normalize_symbol(symbol)
         if not self.account_id:
             return 0.0
 
@@ -968,20 +934,17 @@ class GMExecutor(Broker, CallbackClient):
         """获取未完成订单."""
         if symbol is not None:
             symbol = self._normalize_symbol(symbol)
-        return [order for order in self._query_unfinished_order_records() if symbol is None or order.symbol == symbol]
+        orders = self._query_order_records(unfinished=True, timeout=cleanup_timeout() or 10.0)
+        return [order for order in orders if symbol is None or order.symbol == symbol]
 
     @override
     def get_tick_size(self, symbol: str) -> float | None:
         """获取品种的最小价格变动单位."""
         try:
             symbol = self._normalize_symbol(symbol)
-            code_parts = symbol.split(".")
-            code = code_parts[0] if code_parts else symbol
-
-            is_stock_market = any(suffix in symbol.upper() for suffix in [".SH", ".SZ", ".SHSE", ".SZSE"])
-
-            if is_stock_market:
-                if code.startswith(("5", "12")) or (symbol.endswith(".SZ") and code.startswith(("158", "159"))):
+            code, _, exchange = symbol.partition(".")
+            if exchange in {"SH", "SZ"}:
+                if code.startswith(("5", "12")) or (exchange == "SZ" and code.startswith(("158", "159"))):
                     return 0.001
                 return 0.01
 

@@ -1,6 +1,7 @@
 """指数成交强度下，比较本方、改善一跳和对手价的预计成本。"""
 
 from dataclasses import dataclass
+from functools import partial
 from math import exp, expm1
 from typing import Annotated
 
@@ -27,11 +28,12 @@ def choose_price(quote: Quote, buy: bool, tick: float, seconds: float, params: F
     sign = 1 if buy else -1
     spread = round(sign * (opposite[0] - own[0]) / tick)
     best_price, best_saving = opposite[0], 0.0
-    for distance in sorted({spread, spread - 1}):
+    thin = own[1] <= opposite[1]
+    for distance in (spread - 1, spread):
         if distance <= 0:
             continue
         rate = params.touch_rate * exp(-params.decay * (distance - 1))
-        if own[1] <= opposite[1]:
+        if thin:
             rate *= params.thin_factor
         probability = -expm1(-rate * seconds)
         saving = probability * distance - (1 - probability) * params.miss_cost_ticks
@@ -49,9 +51,4 @@ def choose_price(quote: Quote, buy: bool, tick: float, seconds: float, params: F
 )
 async def fill_probability(ctx: AlgorithmContext) -> None:
     """以成交概率选择首笔限价，截止前按价格保护补量。"""
-    params: FillProbabilityParams = ctx.params
-
-    def price(quote: Quote, buy: bool, tick: float, wait: float) -> float:
-        return choose_price(quote, buy, tick, wait, params)
-
-    await run_limits(ctx, price)
+    await run_limits(ctx, partial(choose_price, params=ctx.params))

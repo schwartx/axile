@@ -38,7 +38,7 @@ fn source(assets: &Value) -> &str {
 }
 
 fn degraded(assets: &Value) -> bool {
-    matches!(source(assets), "assumed" | "error" | "unavailable")
+    crate::business_facts_ops::encode::degraded_source(source(assets))
 }
 
 fn equity(assets: &Value) -> Option<f64> {
@@ -151,10 +151,21 @@ fn order_id(value: &Value) -> String {
     }
 }
 
-fn orders_tree(result: &Value, prices: OrderPrices) -> Vec<Value> {
+#[derive(Default)]
+struct OrderTotals<'a> {
+    ordered: f64,
+    filled: f64,
+    fees: f64,
+    fee_asset: Option<&'a str>,
+}
+
+fn orders_tree(result: &Value, prices: OrderPrices) -> (Vec<Value>, OrderTotals<'_>) {
+    let mut totals = OrderTotals::default();
     let mut by_order: HashMap<String, Vec<Value>> = HashMap::new();
     for trade in array(&result["trades"]).iter().filter(|t| t.is_object()) {
         let (fee, asset) = fee(trade);
+        totals.fees += fee;
+        totals.fee_asset = totals.fee_asset.or(asset);
         let native = number(&trade["trade_value"]);
         let conversion = &trade["value_conversion"];
         by_order.entry(order_id(trade)).or_default().push(json!({
@@ -164,7 +175,7 @@ fn orders_tree(result: &Value, prices: OrderPrices) -> Vec<Value> {
             "time":trade["trade_time"],"fee":fee,"fee_asset":asset
         }));
     }
-    array(&result["orders"])
+    let orders = array(&result["orders"])
         .iter()
         .filter(|o| o.is_object())
         .map(|order| {
@@ -176,17 +187,22 @@ fn orders_tree(result: &Value, prices: OrderPrices) -> Vec<Value> {
                 }
                 OrderPrices::Legacy => number(&order["avg_price"]),
             };
+            let volume = number(&order["volume"]);
+            let filled = number(&order["filled_volume"]);
+            totals.ordered += volume.unwrap_or(0.0).abs();
+            totals.filled += filled.unwrap_or(0.0).abs();
             json!({
                 "order_id":id,"side":side(&order["direction"]),
                 "order_type":text(&order["order_type"]).rsplit('.').next().unwrap_or(""),
                 "price":number(&order["price"]),"avg_price":average,
-                "value_conversion":order["value_conversion"],"volume":number(&order["volume"]),
-                "filled_volume":number(&order["filled_volume"]),"status":text(&order["status"]),
+                "value_conversion":order["value_conversion"],"volume":volume,
+                "filled_volume":filled,"status":text(&order["status"]),
                 "client_order_id":order["extra"]["client_order_id"].as_str(),
                 "trades":trades
             })
         })
-        .collect()
+        .collect();
+    (orders, totals)
 }
 
 fn liquidity(
@@ -214,7 +230,7 @@ fn liquidity(
     }
 }
 
-fn tca(result: &Value, average: Option<f64>, sell: bool) -> Value {
+fn tca(result: &Value, average: Option<f64>, sell: bool, totals: OrderTotals<'_>) -> Value {
     let orders = array(&result["orders"]);
     let trades = array(&result["trades"]);
     let tick = &result["first_tick"];
@@ -229,20 +245,9 @@ fn tca(result: &Value, average: Option<f64>, sell: bool) -> Value {
         .zip(mid)
         .filter(|(_, m)| *m > 0.0)
         .map(|(a, m)| (a - m) / m * 1e4 * if sell { 1.0 } else { -1.0 });
-    let (mut ordered, mut filled) = (0.0, 0.0);
-    for order in orders.iter().filter(|o| o.is_object()) {
-        ordered += number(&order["volume"]).unwrap_or(0.0).abs();
-        filled += number(&order["filled_volume"]).unwrap_or(0.0).abs();
-    }
-    let (mut fees, mut asset) = (0.0, None);
-    for trade in trades.iter().filter(|t| t.is_object()) {
-        let (amount, currency) = fee(trade);
-        fees += amount;
-        asset = asset.or(currency);
-    }
     json!({"n_orders":orders.len(),"n_trades":trades.len(),"arrival_bid":bid,"arrival_ask":ask,
         "arrival_mid":mid,"slippage_bps":slippage,"liquidity":liquidity(average,bid,ask,sell),
-        "fill_ratio":(ordered>EPS).then(|| filled/ordered),"fee":fees,"fee_asset":asset})
+        "fill_ratio":(totals.ordered>EPS).then(|| totals.filled/totals.ordered),"fee":totals.fees,"fee_asset":totals.fee_asset})
 }
 
 fn symbol_row(
@@ -254,7 +259,7 @@ fn symbol_row(
     prices: OrderPrices,
 ) -> Value {
     let target = number(&result["target_volume"]);
-    let orders = orders_tree(result, prices);
+    let (orders, totals) = orders_tree(result, prices);
     let (filled, value, native, average) = filled(&orders, prices);
     let moved = after.zip(before).map(|(a, b)| a - b);
     let (ratio, reached) = match target.zip(after) {
@@ -283,7 +288,7 @@ fn symbol_row(
         "target":target,"filled":filled,"filled_value":value,"value_currency":currency_or("value_currency"),
         "filled_native_value":native,"native_currency":currency_or("price_currency"),"avg_price":average,
         "before":before,"after":after,"moved":moved,"drift":moved.map(|m|m-filled),
-        "attained_ratio":ratio,"reached":reached,"sizing":sizing,"tca":tca(result,average,filled<0.0),
+        "attained_ratio":ratio,"reached":reached,"sizing":sizing,"tca":tca(result,average,filled<0.0,totals),
         "orders":orders})
 }
 
@@ -297,10 +302,11 @@ fn reconciliation(result: &Value, before: &Value, prices: OrderPrices) -> Value 
             let before_qty = observed(before, &before_positions, symbol);
             let pending = value["position_confirmed"] == false
                 || value["reason_code"] == "COMMON.POSITION.UNCONFIRMED";
+            let position_observed = observed(after, &after_positions, symbol);
             let after_qty = if pending {
                 None
             } else {
-                observed(after, &after_positions, symbol).or_else(|| number(&value["final_volume"]))
+                position_observed.or_else(|| number(&value["final_volume"]))
             };
             let mut row = symbol_row(
                 symbol,
@@ -310,7 +316,7 @@ fn reconciliation(result: &Value, before: &Value, prices: OrderPrices) -> Value 
                 &after["currency"],
                 prices,
             );
-            row["position_observed"] = json!(observed(after, &after_positions, symbol));
+            row["position_observed"] = json!(position_observed);
             symbols.push(row);
         }
     }
@@ -367,7 +373,11 @@ pub(crate) fn build(result: &Value, before: &Value, prices: OrderPrices) -> Valu
         view["summary"] = json!({"symbols_total":symbols.len(),"symbols_succeeded":symbols.len()-failed,"symbols_failed":failed,"symbols_noop":noop});
         view["outcome_symbols"] = json!(symbols
             .iter()
-            .filter(|(_, v)| matches!(text(&v["outcome"]), "not_reached" | "blocked"))
+            .filter(
+                |(_, v)| crate::business_facts_ops::result_symbols::needs_attention(
+                    v["outcome"].as_str()
+                )
+            )
             .map(|(k, _)| k)
             .collect::<Vec<_>>());
     }

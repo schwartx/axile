@@ -29,7 +29,12 @@ impl Order {
     fn status(&self) -> Status {
         if !self.reported {
             Status::Pending
-        } else if self.fields.4 == crate::activity::CANCELED {
+        } else {
+            self.reported_status()
+        }
+    }
+    fn reported_status(&self) -> Status {
+        if self.fields.4 == crate::activity::CANCELED {
             Status::Canceled
         } else if self.terminal() {
             Status::Closed
@@ -122,7 +127,7 @@ impl Account {
         self.valid_live().filter(|_| !self.reconciling())
     }
 
-    fn readable_live(&self, symbol: Option<&str>) -> Option<&LiveLedger> {
+    pub(crate) fn readable_live(&self, symbol: Option<&str>) -> Option<&LiveLedger> {
         self.ready_live().filter(|_| self.settled(symbol))
     }
 
@@ -214,9 +219,7 @@ impl Account {
         old: &OrderKey,
         key: &OrderKey,
     ) -> crate::resident::LedgerResult<()> {
-        if old == key {
-            return Ok(());
-        }
+        debug_assert_ne!(old, key);
         if self.unbound.contains_key(old) {
             self.entity(old);
         }
@@ -293,13 +296,7 @@ impl Account {
     ) -> bool {
         let volume = next.fields.2;
         let filled = next.fields.5;
-        let status = if next.fields.4 == crate::activity::CANCELED {
-            Status::Canceled
-        } else if next.terminal() {
-            Status::Closed
-        } else {
-            Status::Active
-        };
+        let status = next.reported_status();
         let entity = self.entity(key);
         let mut order = entity.write();
         if order.reported
@@ -320,12 +317,13 @@ impl Account {
             }
             return false;
         }
-        if (order.status() == status || order.terminal())
+        let previous = order.status();
+        if (previous == status || order.terminal())
             && order.fields.5 == filled
             && order.fields.2 == volume
             && (order.close.is_some() || close.is_none())
         {
-            if order.status() != status {
+            if previous != status {
                 return false;
             }
             order.update(next);
@@ -376,6 +374,7 @@ impl Account {
     ) -> bool {
         let mut receipts = HashSet::with_capacity(fills.len());
         let mut totals = HashMap::<OrderKey, f64>::new();
+        let check_positions = traded.is_none() && self.live.is_some();
         let mut changes = HashMap::<(String, bool), f64>::new();
         for ((key, fields, ..), (long, opening)) in &fills {
             let qty = fields.2;
@@ -387,7 +386,7 @@ impl Account {
                 if stored.fields.0 != fields.0 || !same(stored.fields.2, qty) {
                     return false;
                 }
-            } else {
+            } else if check_positions {
                 *changes.entry((key.0.clone(), *long)).or_default() +=
                     if *opening { qty } else { -qty };
             }
@@ -399,7 +398,7 @@ impl Account {
         if !self.trades.keys().all(|id| receipts.contains(id))
             || !self.confirm_totals(traded, &totals)
             // CTP 在采纳前已按合约、方向、开平和量额核对。
-            || (traded.is_none() && !self.confirm_positions(book, changes))
+            || (check_positions && !self.confirm_positions(book, changes))
         {
             return false;
         }

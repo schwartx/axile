@@ -127,18 +127,13 @@ fn begin_on(connection: &Connection, input: &Begin) -> Result<Value, AnalysisErr
         return Ok(Value::Null);
     }
     let now_us = crate::time_us::parse(&input.now).map_err(AnalysisError::from)?;
-    connection
-        .execute(
-            "INSERT INTO accountruntimesync
-             (account_id,revision,status,reset_worker,attempts,requested_at_us)
-             VALUES (?1,1,'pending',0,0,?2) ON CONFLICT(account_id) DO NOTHING",
-            params![input.account_id, now_us],
-        )
-        .map_err(database)?;
     let (revision, reset_worker, portfolio_id, last_execution) = connection
         .query_row(
-            "UPDATE accountruntimesync SET attempts=attempts+1,last_attempt_at_us=?2,
-             status='pending',last_error=NULL,synchronized_at_us=NULL WHERE account_id=?1
+            "INSERT INTO accountruntimesync
+             (account_id,revision,status,reset_worker,attempts,requested_at_us,last_attempt_at_us)
+             VALUES (?1,1,'pending',0,1,?2,?2)
+             ON CONFLICT(account_id) DO UPDATE SET attempts=attempts+1,last_attempt_at_us=?2,
+             status='pending',last_error=NULL,synchronized_at_us=NULL
              RETURNING revision,reset_worker,
              (SELECT portfolio_id FROM portfolioaccount WHERE account_id=?1 ORDER BY id DESC LIMIT 1),
              (SELECT created_at_us FROM executerecord WHERE account_id=?1 AND result_staged=0 ORDER BY id DESC LIMIT 1)",
@@ -300,11 +295,20 @@ pub fn scheduler_account(path: &str, value: &Value) -> Result<Value, AnalysisErr
     let connection = open_reader(Path::new(path))?;
     let row = connection
         .query_row(
-            "SELECT a.trade_channel,s.schedule,a.market,
-             (SELECT portfolio_id FROM portfolioaccount WHERE account_id=a.id ORDER BY id DESC LIMIT 1)
+            &format!(
+                "SELECT a.trade_channel,s.schedule,a.market,{}
              FROM account a JOIN account_settings s ON s.account_id=a.id WHERE a.id=?1",
+                crate::accounts::CURRENT_PORTFOLIO
+            ),
             [input.account_id],
-            |row| Ok((row.get::<_, String>(0)?,row.get::<_, String>(1)?,row.get::<_, String>(2)?,row.get::<_, Option<i64>>(3)?)),
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                ))
+            },
         )
         .optional()
         .map_err(database)?;

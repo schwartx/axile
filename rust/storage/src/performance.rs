@@ -361,13 +361,8 @@ impl RangeState {
         Ok(())
     }
 
-    fn push(
-        &mut self,
-        item: &Observation,
-        time: i64,
-        include_backtest: bool,
-    ) -> Result<(), String> {
-        if time < self.start {
+    fn push(&mut self, item: &Observation, include_backtest: bool) -> Result<(), String> {
+        if item.time < self.start {
             return Ok(());
         }
         self.count += 1;
@@ -422,17 +417,14 @@ impl RangeState {
         Ok(())
     }
 
-    fn finish(
-        self,
-        settings: &Value,
-        record_count: i64,
-        include_backtest: bool,
+    fn finish_points(
+        &mut self,
         previous: Option<&Point>,
-    ) -> Result<Range, String> {
+    ) -> Result<(Vec<Point>, Option<String>, Option<String>), String> {
         let executable_start = self.executable.start;
         let target_start = self.target.start;
-        let executable_daily = self.executable.ledger.map(ReplayLedger::finish);
-        let target_daily = self.target.ledger.map(ReplayLedger::finish);
+        let executable_daily = self.executable.ledger.take().map(ReplayLedger::finish);
+        let target_daily = self.target.ledger.take().map(ReplayLedger::finish);
         let points = merge_daily(
             self.baseline.as_ref(),
             &self.days,
@@ -447,13 +439,24 @@ impl RangeState {
             .first()
             .map(|point| display_time(point.observed_at))
             .transpose()?;
+        let end = self.end.map(display_time).transpose()?;
+        Ok((points, baseline, end))
+    }
+
+    fn finish(
+        mut self,
+        settings: &Value,
+        record_count: i64,
+        include_backtest: bool,
+    ) -> Result<Range, String> {
+        let (points, baseline, end) = self.finish_points(None)?;
         let header = json!({
             "settings": settings,
             "backtest_included": include_backtest,
             "engine_version": ENGINE_VERSION,
             "range": self.key,
             "baseline": baseline,
-            "end": self.end.map(display_time).transpose()?,
+            "end": end,
             "record_count": record_count,
             "observation_count": self.count,
             "used_record_count": if include_backtest { self.executable.used } else { 0 },
@@ -493,6 +496,33 @@ fn replay_close(
     })))
 }
 
+pub(crate) fn baseline_point(
+    time: i64,
+    record_id: Option<i64>,
+    execution_id: Option<String>,
+    base_asset: f64,
+    from_backtest: bool,
+    from_target: bool,
+) -> Result<Point, String> {
+    Ok(Point {
+        date: parse_time(time)?
+            .format("%Y-%m-%dT%H:%M:%S%.6f")
+            .to_string(),
+        observed_at: time,
+        record_id,
+        execution_id,
+        account_return: Some(0.0),
+        account_equity: Some(base_asset),
+        portfolio_return: from_backtest.then_some(0.0),
+        account_daily_return: None,
+        portfolio_daily_return: None,
+        target_portfolio_return: from_target.then_some(0.0),
+        target_portfolio_daily_return: None,
+        sizing_fallback: false,
+        difference: from_backtest.then_some(0.0),
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn merge_daily(
     baseline: Option<&Sample>,
@@ -510,23 +540,14 @@ fn merge_daily(
     let base_asset = base.asset.expect("positive baseline");
     let from_backtest = daily.is_some() && start.is_some_and(|when| when <= base.time);
     let from_target = target_daily.is_some() && target_start.is_some_and(|when| when <= base.time);
-    let mut points = vec![Point {
-        date: parse_time(base.time)?
-            .format("%Y-%m-%dT%H:%M:%S%.6f")
-            .to_string(),
-        observed_at: base.time,
-        record_id: base.id,
-        execution_id: base.execution_id.clone(),
-        account_return: Some(0.0),
-        account_equity: Some(base_asset),
-        portfolio_return: from_backtest.then_some(0.0),
-        account_daily_return: None,
-        portfolio_daily_return: None,
-        target_portfolio_return: from_target.then_some(0.0),
-        target_portfolio_daily_return: None,
-        sizing_fallback: false,
-        difference: from_backtest.then_some(0.0),
-    }];
+    let mut points = vec![baseline_point(
+        base.time,
+        base.id,
+        base.execution_id.clone(),
+        base_asset,
+        from_backtest,
+        from_target,
+    )?];
     let mut previous_asset = previous.map_or(Some(base_asset), |p| p.account_equity);
     let (mut portfolio, mut target_portfolio) = previous.map_or((Some(0.0), Some(0.0)), |p| {
         (p.portfolio_return, p.target_portfolio_return)
@@ -569,16 +590,6 @@ fn merge_daily(
     Ok(points)
 }
 
-/// Group a joined cursor into one owned observation, releasing it after use.
-fn scan(
-    connection: &Connection,
-    account_id: i64,
-    start: i64,
-    mut consume: impl FnMut(&Observation) -> Result<(), String>,
-) -> Result<(), String> {
-    crate::fact_observation::scan(connection, account_id, start, |item| consume(&item))
-}
-
 fn check_source_version(
     connection: &Connection,
     account_id: i64,
@@ -601,11 +612,6 @@ fn check_source_version(
         );
     }
     Ok(())
-}
-
-/// Verify the replay snapshot is complete without reading raw JSON payloads.
-fn check_observation_facts(connection: &Connection, account_id: i64) -> Result<(), String> {
-    crate::fact_integrity::validate(connection, account_id)
 }
 
 /// 读路径性能计算的领域入参:账户、可选区间与回测语义。
@@ -654,7 +660,7 @@ pub(crate) fn calculate(
     states
         .into_iter()
         .map(|state| {
-            let mut range = state.finish(&settings, count, request.include_backtest, None)?;
+            let mut range = state.finish(&settings, count, request.include_backtest)?;
             let mut points = serde_json::to_value(&range.points).map_err(|e| e.to_string())?;
             let adjustment = crate::cash_flows::adjust(
                 connection,
@@ -682,7 +688,7 @@ fn calculate_states(
     let account_id = request.account_id;
     check_source_version(connection, account_id, request.expected_source_version)?;
     if request.require_observation_facts {
-        check_observation_facts(connection, account_id)?;
+        crate::fact_integrity::validate(connection, account_id)?;
     }
     let fee = request.backtest_fee_rate;
     if !fee.is_finite() || !(0.0..1.0).contains(&fee) {
@@ -699,10 +705,8 @@ fn calculate_states(
         .map_err(database_error)?;
     let (first, last) = bounds(connection, account_id).map_err(database_error)?;
     let range_keys: &[&str] = match request.range {
-        None => &["30", "90", "all"],
-        Some("30") => &["30"],
-        Some("90") => &["90"],
-        Some("all") => &["all"],
+        None => &crate::analysis::RANGES,
+        Some(ref key) if crate::analysis::RANGES.contains(key) => std::slice::from_ref(key),
         Some(_) => return Err("range must be 30, 90 or all".to_owned()),
     };
     let mut baselines = Vec::new();
@@ -772,10 +776,9 @@ fn calculate_states(
         });
     }
     if let Some(start) = states.iter().map(|state| state.start).min() {
-        scan(connection, account_id, start, |item| {
-            let time = item.time;
+        crate::fact_observation::scan(connection, account_id, start, |item| {
             for state in &mut states {
-                state.push(item, time, include_backtest)?;
+                state.push(&item, include_backtest)?;
             }
             Ok(())
         })?;

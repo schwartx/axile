@@ -1,7 +1,7 @@
 //! Current contribution balances; current-day marking is reversible without replaying its fills.
 use super::{self as store, failure, sql, State};
 use crate::{
-    contributions::{self, Fill},
+    contributions::{self, Fill, FILLS, FILL_ORDER},
     error::AnalysisError,
     result_reader::Point,
 };
@@ -112,11 +112,12 @@ pub(crate) fn advance(
         s.contribution_time = s.baseline_time;
         s.contribution_day = None;
     }
-    let bounded = contributions::FILLS.replace(
-        "ORDER BY r.created_at_us,r.id,t.ordinal",
-        "AND r.created_at_us<=?3 ORDER BY r.created_at_us,r.id,t.ordinal",
+    let bounded = format!("{FILLS} AND r.created_at_us<=?3 {FILL_ORDER}");
+    let first = format!(
+        "{FILLS} AND COALESCE(NULLIF(t.symbol,''),'[unknown]')=?3 AND t.trade_id=?4
+         AND COALESCE(json_extract(t.extra,'$.trading_day'),'')=?5
+         AND COALESCE(json_extract(t.extra,'$.exchange_id'),'')=?6 {FILL_ORDER} LIMIT 1"
     );
-    let first=contributions::FILLS.replace("ORDER BY r.created_at_us,r.id,t.ordinal","AND COALESCE(NULLIF(t.symbol,''),'[unknown]')=?3 AND t.trade_id=?4 AND COALESCE(json_extract(t.extra,'$.trading_day'),'')=?5 AND COALESCE(json_extract(t.extra,'$.exchange_id'),'')=?6 ORDER BY r.created_at_us,r.id,t.ordinal LIMIT 1");
     let mut query = source.prepare(&bounded).map_err(sql)?;
     let mut first = source.prepare(&first).map_err(sql)?;
     for point in points {
@@ -246,36 +247,35 @@ fn apply_fills(
                         t.exchange_id
                     ],
                     |r| {
-                        Ok((
-                            r.get::<_, i64>(14)?,
-                            r.get::<_, String>(15)?,
-                            contributions::fill(r, &s.trade_channel)?,
-                        ))
+                        let record = r.get::<_, i64>(14)?;
+                        let path = r.get::<_, String>(15)?;
+                        if record == row.get::<_, i64>(14)? && path == row.get::<_, String>(15)? {
+                            Ok(None)
+                        } else {
+                            contributions::fill(r, &s.trade_channel).map(Some)
+                        }
                     },
                 )
                 .optional()
-                .map_err(sql)?;
-            if let Some((record, path, prior)) = original {
-                if record != row.get::<_, i64>(14).map_err(sql)?
-                    || path != row.get::<_, String>(15).map_err(sql)?
-                {
-                    if (
-                        t.quantity,
-                        t.amount,
-                        t.fee,
-                        &t.currency,
-                        &t.converted_currency,
-                    ) != (
-                        prior.quantity,
-                        prior.amount,
-                        prior.fee,
-                        &prior.currency,
-                        &prior.converted_currency,
-                    ) {
-                        b.issues += 1;
-                    }
-                    continue;
+                .map_err(sql)?
+                .flatten();
+            if let Some(prior) = original {
+                if (
+                    t.quantity,
+                    t.amount,
+                    t.fee,
+                    &t.currency,
+                    &t.converted_currency,
+                ) != (
+                    prior.quantity,
+                    prior.amount,
+                    prior.fee,
+                    &prior.currency,
+                    &prior.converted_currency,
+                ) {
+                    b.issues += 1;
                 }
+                continue;
             }
         } else {
             b.issues += 1;

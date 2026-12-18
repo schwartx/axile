@@ -12,7 +12,7 @@ from uuid import uuid4
 from axile.executor.algorithms.utils.clock import RealClock, clock_monotonic, clock_now_us, get_default_clock
 from axile.executor.replay import set_replay_observer
 from axile.server._native._trading import ReplayCapture
-from axile.server.execution_replay.contracts import encode_json, freeze_data, freeze_json
+from axile.server.execution_replay.contracts import MAX_SAFE_INTEGER, encode_json, freeze_data, freeze_json
 
 MAX_IDENTITIES = 4_096
 
@@ -151,11 +151,7 @@ class ReplayRecorder:
             )
             if changed:
                 self._unbind_hook_locked()
-                previous = self._owner
-                if previous is not None and getattr(previous, "_replay_recorder", None) is self:
-                    for name in ("_replay_recorder", "_replay_account_id", "_replay_sync_generation"):
-                        if hasattr(previous, name):
-                            delattr(previous, name)
+                self._detach_owner_locked()
                 self._stop_locked()
                 self._owner = executor
                 self._sync_generation += 1
@@ -168,6 +164,13 @@ class ReplayRecorder:
                 setattr(executor, "_replay_sync_generation", self._sync_generation)
             self._start_locked()
             return self._status_locked()
+
+    def _detach_owner_locked(self) -> None:
+        previous = self._owner
+        if previous is not None and getattr(previous, "_replay_recorder", None) is self:
+            for name in ("_replay_recorder", "_replay_account_id", "_replay_sync_generation"):
+                if hasattr(previous, name):
+                    delattr(previous, name)
 
     def _unbind_hook_locked(self) -> None:
         if self._owner is not None and getattr(self._owner, "_replay_recorder", None) is self:
@@ -246,11 +249,7 @@ class ReplayRecorder:
             if session is None or session.stopping or not self._desired:
                 return
             try:
-                timestamp = self._now_us()
-                if type(timestamp) is not int or not 0 <= timestamp <= 2**53 - 1:
-                    raise ValueError("replay_invalid_clock")
-                if session.last_time_us is not None and timestamp < session.last_time_us:
-                    raise ValueError("replay_clock_rollback")
+                timestamp = self._checked_time_us(session)
                 if topic.startswith(("/quote/", "/market_trade/")):
                     symbol = str(data.get("symbol") or topic.rsplit("/", 1)[-1])
                     if not session.capture.relevant(symbol, timestamp):
@@ -308,7 +307,7 @@ class ReplayRecorder:
             if (
                 basis.get("recording_id") == session.recording_id
                 and generation == self._sync_generation
-                and all(type(v) is int and 0 <= v <= 2**53 - 1 for v in (generation, revision, start))
+                and all(type(v) is int and 0 <= v <= MAX_SAFE_INTEGER for v in (generation, revision, start))
             ):
                 session.capture.finish_query(session.recording_id, generation, revision, start)
 
@@ -407,9 +406,12 @@ class ReplayRecorder:
                     self._effective_version = self._config_version
             return writer
 
-    def _seed_context_metadata(self, session: _Session) -> None:
+    def _seed_owner(self, session: _Session) -> object | None:
         with self._condition:
-            owner = self._owner if self._session is session and not session.stopping else None
+            return self._owner if self._session is session and not session.stopping else None
+
+    def _seed_context_metadata(self, session: _Session) -> None:
+        owner = self._seed_owner(session)
         hook = getattr(owner, "replay_context_metadata", None)
         environment = "unknown"
         account_mode = None
@@ -433,8 +435,7 @@ class ReplayRecorder:
                     session.context["account_mode"] = account_mode
 
     def _seed_cached_observations(self, session: _Session) -> None:
-        with self._condition:
-            owner = self._owner if self._session is session and not session.stopping else None
+        owner = self._seed_owner(session)
         seed: Callable[[], Iterable[tuple[str, Mapping[str, object]]]] | None = getattr(
             owner, "replay_seed_observations", None
         )
@@ -444,8 +445,7 @@ class ReplayRecorder:
             self.observe(topic, data)
 
     def _seed_interest(self, session: _Session) -> None:
-        with self._condition:
-            owner = self._owner if self._session is session and not session.stopping else None
+        owner = self._seed_owner(session)
         seed = getattr(owner, "replay_interest_symbols", None)
         if not callable(seed):
             return
@@ -463,15 +463,19 @@ class ReplayRecorder:
                 if self._session is session and not session.stopping:
                     session.capture.seed(list(values))
 
+    def _checked_time_us(self, session: _Session) -> int:
+        timestamp = self._now_us()
+        if type(timestamp) is not int or not 0 <= timestamp <= MAX_SAFE_INTEGER:
+            raise ValueError("replay_invalid_clock")
+        if session.last_time_us is not None and timestamp < session.last_time_us:
+            raise ValueError("replay_clock_rollback")
+        return timestamp
+
     def _queue_poll_locked(self, session: _Session) -> None:
         now = clock_monotonic()
         if session.stopping or now < session.next_poll:
             return
-        timestamp = self._now_us()
-        if type(timestamp) is not int or not 0 <= timestamp <= 2**53 - 1:
-            raise ValueError("replay_invalid_clock")
-        if session.last_time_us is not None and timestamp < session.last_time_us:
-            raise ValueError("replay_clock_rollback")
+        timestamp = self._checked_time_us(session)
         session.capture.poll(timestamp)
         session.last_time_us = timestamp
         session.next_poll = now + 0.1
@@ -484,10 +488,7 @@ class ReplayRecorder:
             self._closed = True
             self._desired = False
             self._unbind_hook_locked()
-            if self._owner is not None and getattr(self._owner, "_replay_recorder", None) is self:
-                for name in ("_replay_recorder", "_replay_account_id", "_replay_sync_generation"):
-                    if hasattr(self._owner, name):
-                        delattr(self._owner, name)
+            self._detach_owner_locked()
             self._owner = None
             self._stop_locked()
             session = self._session

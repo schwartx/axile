@@ -329,6 +329,31 @@ pub(crate) fn enqueue_quota_warnings_on(
     Ok(json!({"queued_accounts":queued}))
 }
 
+fn session_signature(sessions: &[Value]) -> Value {
+    Value::Array(
+        sessions
+            .iter()
+            .map(|session| json!([session["instance_id"], session["status"]]))
+            .collect(),
+    )
+}
+
+fn project_event(mut value: Value) -> Value {
+    value.as_object_mut().unwrap().retain(|key, _| {
+        matches!(
+            key.as_str(),
+            "event_uid"
+                | "occurred_at_ms"
+                | "operation"
+                | "symbol"
+                | "decision"
+                | "outcome"
+                | "metadata"
+        )
+    });
+    value
+}
+
 fn history_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
     let mut history = json!(crate::control_store::load_baseline_on(connection, request)?);
     let mut statement = connection
@@ -341,20 +366,7 @@ fn history_on(connection: &Connection, request: &Value) -> Result<Value, Analysi
         .map_err(database)?;
     let mut records = Vec::new();
     while let Some(row) = rows.next().map_err(database)? {
-        let mut value = event(row)?;
-        value.as_object_mut().unwrap().retain(|key, _| {
-            matches!(
-                key.as_str(),
-                "event_uid"
-                    | "occurred_at_ms"
-                    | "operation"
-                    | "symbol"
-                    | "decision"
-                    | "outcome"
-                    | "metadata"
-            )
-        });
-        records.push(value);
+        records.push(project_event(event(row)?));
     }
     history["records"] = json!(records);
     Ok(history)
@@ -424,13 +436,9 @@ fn refresh_on(connection: &Connection, requests: &[Value]) -> Result<Value, Anal
             crate::control_store::update_event_outcomes_on(connection, &json!(outcomes))?
         };
         updated_uids.extend(updated["updated_uids"].as_array().unwrap().iter().cloned());
-        let signature: Vec<Value> = sessions
-            .iter()
-            .map(|session| json!([session["instance_id"], session["status"]]))
-            .collect();
         let history = if request["read_history"] == true
             || updated["updated"].as_u64().unwrap_or(0) != 0
-            || request["history_sessions"] != json!(signature)
+            || request["history_sessions"] != session_signature(&sessions)
         {
             history_on(connection, request)?
         } else {
@@ -449,12 +457,19 @@ fn refresh_on(connection: &Connection, requests: &[Value]) -> Result<Value, Anal
             let end = integer(request, "end_ms")?;
             let day = text(request, "control_date")?;
             let timezone = text(request, "timezone")?;
-            state["order_submissions"] =
-                crate::submissions::summary(connection, account_id, start, end)
-                    .map_err(AnalysisError::from)?;
-            state["submission_monitor"] =
-                crate::submissions::monitor(connection, account_id, day, timezone, start, end, now)
-                    .map_err(AnalysisError::from)?;
+            let counts = crate::submissions::summary(connection, account_id, start, end)
+                .map_err(AnalysisError::from)?;
+            let monitor = crate::submissions::monitor_with_summary(
+                connection,
+                account_id,
+                day,
+                timezone,
+                now,
+                || Ok(counts.clone()),
+            )
+            .map_err(AnalysisError::from)?;
+            state["order_submissions"] = counts;
+            state["submission_monitor"] = monitor;
         }
         for source in request["warning_sources"].as_array().into_iter().flatten() {
             let Some(instance) = source["instance_id"].as_str() else {

@@ -1,5 +1,5 @@
 //! Fixed-size business reducers. Only scalar contributions survive an identity batch.
-use super::{known, lower, number, text, DEPENDENCY_SLOTS, POSITION_FIELDS, SLOTS};
+use super::{known, lower, number, skip_trade, text, DEPENDENCY_SLOTS, POSITION_FIELDS, SLOTS};
 use serde_json::{json, Value};
 
 pub fn order_facts(trades: &[Value], orders: &[Value]) -> Vec<Value> {
@@ -12,7 +12,7 @@ pub fn order_facts(trades: &[Value], orders: &[Value]) -> Vec<Value> {
             let mut last = 0;
             let mut complete = true;
             for trade in trades {
-                if trade["first_seq"] == 0 || trade["resolved_seq"].as_u64().unwrap_or(0) > 0 {
+                if skip_trade(trade) {
                     continue;
                 }
                 let d = &trade["data"];
@@ -78,8 +78,9 @@ impl Derivation {
         {
             return Err("REPLAY_STATS_SCOPE".into());
         }
+        let cutoffs = request["cutoffs"].as_array();
         if mode == "fences"
-            && request["cutoffs"].as_array().is_none_or(|a| {
+            && cutoffs.is_none_or(|a| {
                 a.is_empty()
                     || a.len() > 128
                     || a.iter()
@@ -95,10 +96,11 @@ impl Derivation {
                 let mut fields=json!({});
                 for field in POSITION_FIELDS {
                     let p=&t["proofs"][*field];
-                    fields[*field]=json!({"value":number(&t["data"],field),"complete":p["valid"]==true && number(&t["data"],field).is_some(),"changed":false,"delta":0.0,"compensation":0.0});
+                    let value = number(&t["data"], field);
+                    fields[*field]=json!({"value":value,"complete":p["valid"]==true && value.is_some(),"changed":false,"delta":0.0,"compensation":0.0});
                 } fields
             },
-            "fences"=>json!(request["cutoffs"].as_array().unwrap_or(&Vec::new()).iter().map(|seq|json!({"seq":seq,"quantity":0.0,"last_fact_seq":0,"complete":true})).collect::<Vec<_>>()),
+            "fences"=>json!(cutoffs.expect("validated fences").iter().map(|seq|json!({"seq":seq,"quantity":0.0,"last_fact_seq":0,"complete":true})).collect::<Vec<_>>()),
             _=>json!({}),
         }).collect();
         Ok(Self {
@@ -130,11 +132,6 @@ impl Derivation {
                 }
                 for (i, out) in self.values.iter_mut().enumerate() {
                     let out = out.as_array_mut().ok_or("REPLAY_FENCES_STATE")?;
-                    if out.is_empty() {
-                        for f in fences {
-                            out.push(json!({"seq":f["seq"],"quantity":0.0,"last_fact_seq":0,"complete":true}));
-                        }
-                    }
                     if out.len() != fences.len() {
                         return Err("REPLAY_FENCES_CONTEXT".into());
                     }
@@ -234,7 +231,7 @@ impl Derivation {
             let symbol = text(&target["data"], "symbol");
             let side = lower(&target["data"], "position_side");
             for (j, trade) in trades.iter().enumerate() {
-                if trade["first_seq"] == 0 || trade["resolved_seq"].as_u64().unwrap_or(0) > 0 {
+                if skip_trade(trade) {
                     continue;
                 }
                 let d = &trade["data"];
@@ -361,7 +358,7 @@ impl Derivation {
     }
     fn statistics(&mut self, trades: &[Value]) {
         for trade in trades {
-            if trade["first_seq"] == 0 || trade["resolved_seq"].as_u64().unwrap_or(0) > 0 {
+            if skip_trade(trade) {
                 continue;
             }
             let d = &trade["data"];

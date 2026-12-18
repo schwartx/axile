@@ -66,13 +66,16 @@ async def run_limits(ctx: AlgorithmContext, first_price: FirstPrice) -> None:
     details = ctx.memory.setdefault("slice_details", [])
     for phase in range(2):
         wait = deadline - ctx.now
-        if wait <= 0 or ctx.finished:
+        if wait <= 0:
+            return
+        progress = ctx.progress()
+        if progress.finished:
             return
         quote = ctx.quote if phase else first
-        if not quote.book_valid:
+        if phase and not quote.book_valid:
             raise ValueError("限价执行需要有效双边盘口")
         price, quantity, wait = _stage_order(
-            quote, ctx.buy, tick, mid, ctx.available, wait, params, None if phase else first_price
+            quote, ctx.buy, tick, mid, progress.available, wait, params, None if phase else first_price
         )
         detail = await execute_slice(ctx, quantity, price, min(deadline, ctx.now + wait))
         details.append(detail)

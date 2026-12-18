@@ -29,15 +29,13 @@ def public_order(order: Order) -> dict[str, Any]:
     if order.ctp_key:
         front, session, ref, sys_id, _ = order.ctp_key
         identity.update(front_id=str(front), session_id=str(session), order_ref=ref, order_sys_id=sys_id)
+    average = order.avg_price
+    priced = order.filled_volume > 0 and isfinite(average) and average > 0
     return {
         "raw": order.raw,
         "position_side": order.position_side or None,
-        "avg_price": order.avg_price
-        if order.filled_volume > 0 and isfinite(order.avg_price) and (order.avg_price > 0)
-        else None,
-        "avg_price_source": ("trades" if order.avg_from_trades else "native")
-        if order.filled_volume > 0 and isfinite(order.avg_price) and (order.avg_price > 0)
-        else None,
+        "avg_price": average if priced else None,
+        "avg_price_source": ("trades" if order.avg_from_trades else "native") if priced else None,
         "order_id": order.order_id,
         "symbol": order.symbol,
         "direction": order.direction.value,
@@ -101,12 +99,18 @@ def cancellation_failures(executor: Any, tracked: list, *, persist: bool = True)
     """仅读取本轮跟踪订单的失败回报，显式核对时更新持久化结果。"""
     observations = getattr(executor, "_manual_cancel_observations", {})
     events, failures = [], []
+    by_guard: dict[int, dict[str, dict]] = {}
     for symbol, order_id in tracked:
         observation = observations.get((symbol, order_id))
         if observation is None:
             continue
         guard, uid = observation
-        event = next((event for event in guard.monitor_snapshot()["records"] if event["event_uid"] == uid), None)
+        # 一轮按额度会话读取一次；同一事件沿用快照中首次出现的记录。
+        if id(guard) not in by_guard:
+            records = by_guard[id(guard)] = {}
+            for row in guard.monitor_snapshot()["records"]:
+                records.setdefault(row["event_uid"], row)
+        event = by_guard[id(guard)].get(uid)
         if event is None or event["outcome"] not in {
             "broker_rejected",
             "broker_sync_rejected",
@@ -168,7 +172,7 @@ def query_orders(runtime, executor, tracked: list[tuple[str, str]]) -> pb.Orders
     return orders_message(runtime, snapshot, cancellation_failures(executor, tracked))
 
 
-def cancel_order(executor, request: pb.CancelRequest) -> pb.Cancellation:
+def cancel_order(executor, request: pb.CancelRequest) -> dict[str, Any]:
     """仅对已确认活跃的委托报撤，柜台受理不等于订单已撤销。"""
     key = request.order.symbol, request.order.order_id
     book = executor.account_orders
@@ -190,12 +194,13 @@ def cancel_order(executor, request: pb.CancelRequest) -> pb.Cancellation:
             _observe_cancellation(executor, *key)
         state = "submitted" if submitted else "failed"
         message = "撤单请求已提交，等待实际回报" if submitted else "撤单请求未提交成功"
-    return pb.Cancellation(
-        command_id=request.command_id,
-        state=state,
-        message=message,
-        order_json=encode(public_order(order)) if order else None,
-    )
+    result: dict[str, Any] = {"state": state, "message": message}
+    if order:
+        # 内部回执不再经过 JSON 往返，仍拒绝非有限数量和价格。
+        if not all(map(isfinite, (order.price, order.volume, order.filled_volume, order.remaining_volume))):
+            raise ValueError("Out of range float values are not JSON compliant")
+        result["order"] = public_order(order)
+    return result
 
 
 def order_snapshot(binding, value):

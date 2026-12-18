@@ -10,6 +10,7 @@ from pathlib import Path
 async def _run(args):
     from axile.server.account_runtime import account_pb2 as pb
     from axile.server.account_runtime import account_services
+    from axile.server.account_runtime.transport import PROTOCOL_VERSION
     from axile.server.core.db import initialize_database
     from axile.server.core.log_config import setup_logging
     from axile.server.native_store import native_call
@@ -24,21 +25,22 @@ async def _run(args):
     await native_call(initialize_database)
     async with account_services() as supervisor:
         handle = await supervisor.get(args.account_id)
-        identity = await handle.stub.Identify(pb.Empty(), timeout=3)
         result = {
-            "account_id": identity.account_id,
-            "instance_id": identity.instance_id,
-            "protocol": identity.protocol,
+            "account_id": handle.binding.account_id,
+            "instance_id": handle.binding.instance_id,
+            "protocol": PROTOCOL_VERSION,
             "pid": handle.process.pid,
-            "manually_disconnected": identity.manually_disconnected,
         }
         if args.connect:
             connection = await handle.stub.Connect(pb.ConnectRequest(force=True))
             result.update(
+                manually_disconnected=connection.manually_disconnected,
                 ready=connection.ready,
                 trading_day=connection.trading_day,
-                manually_disconnected=connection.manually_disconnected,
             )
+        else:
+            identity = await handle.stub.Identify(pb.Empty(), timeout=3)
+            result["manually_disconnected"] = identity.manually_disconnected
         print(json.dumps(result))
 
 

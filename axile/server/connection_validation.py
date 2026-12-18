@@ -50,7 +50,6 @@ class ValidationService:
     def __init__(self, *, timeout: float = 180, retention: float = 600) -> None:
         self.jobs: dict[str, ValidationJob] = {}
         self.tasks: dict[str, asyncio.Task[None]] = {}
-        self.tables: dict[str, dict[str, ConnectionTable]] = {}
         self.trackers: dict[str, ConnectionProgressTracker] = {}
         self.expires: dict[str, float] = {}
         self.timeout = timeout
@@ -62,8 +61,7 @@ class ValidationService:
             plugin = get_channel(channel)
         except KeyError as exc:
             raise ValidationRejected(422, "渠道不支持连接验证") from exc
-        declaration = plugin.descriptor.connection_validation
-        if declaration is None or plugin.validate_connection is None:
+        if plugin.descriptor.connection_validation is None:
             raise ValidationRejected(422, "渠道不支持连接验证")
         try:
             validated = parse_input(plugin.account_config_model, config)
@@ -101,7 +99,6 @@ class ValidationService:
         for key, deadline in list(self.expires.items()):
             if now >= deadline:
                 self.jobs.pop(key, None)
-                self.tables.pop(key, None)
                 self.trackers.pop(key, None)
                 self.expires.pop(key, None)
 
@@ -116,9 +113,7 @@ class ValidationService:
     def _tracker(self, job: ValidationJob) -> ConnectionProgressTracker:
         """任务使用公共记录器，完整表格单独保留供按需读取。"""
         if job.validation_id not in self.trackers:
-            tracker = ConnectionProgressTracker(job.channel, "validation", run=job)
-            tracker.tables = self.tables.setdefault(job.validation_id, {})
-            self.trackers[job.validation_id] = tracker
+            self.trackers[job.validation_id] = ConnectionProgressTracker(job.channel, "validation", run=job)
         return self.trackers[job.validation_id]
 
     def _finish(self, job: ValidationJob, status: Literal["succeeded", "failed", "cancelled"]) -> None:
@@ -163,7 +158,8 @@ class ValidationService:
     def get_table(self, validation_id: str, step_id: str) -> ConnectionTable:
         """读取已有快照；完成、失败或取消后仍在任务保留期内可查。"""
         self.get(validation_id)
-        table = self.tables.get(validation_id, {}).get(step_id)
+        tracker = self.trackers.get(validation_id)
+        table = tracker.tables.get(step_id) if tracker is not None else None
         if table is None:
             raise ValidationRejected(404, "该检查项尚无记录表格")
         return table
@@ -216,8 +212,6 @@ class ValidationService:
                     await self._monitor(job, process, parent)
                 finally:
                     await asyncio.to_thread(_release_process, process)
-        except asyncio.CancelledError:
-            raise
         except Exception as exc:  # noqa: BLE001 - 进程边界保留失败证据
             if job.status in {"queued", "running"}:
                 self.fail(
@@ -230,15 +224,14 @@ class ValidationService:
         finally:
             parent.close()
             child.close()
-            self.tasks.pop(job.validation_id, None)
 
     async def _monitor(self, job: ValidationJob, process, connection) -> None:
         deadline = get_default_clock().time() + self.timeout
         while job.status in {"queued", "running"}:
             while connection.poll():
                 self.apply_event(job, connection.recv())
-            if job.status not in {"queued", "running"}:
-                return
+                if job.status not in {"queued", "running"}:
+                    return
             if not process.is_alive():
                 self.fail(job, "CONNECTION.WORKER_FAILED", "验证进程异常退出，请检查 SDK 和运行环境")
                 return

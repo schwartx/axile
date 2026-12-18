@@ -29,7 +29,7 @@ from typing import Any, Protocol, TypeAlias
 from loguru import logger
 
 from axile.executor import replay as recording
-from axile.executor.algorithms.utils.clock import clock_monotonic, get_default_clock
+from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now, get_default_clock
 from axile.executor.connection_state import CONNECTION_ERROR_SCOPE, ConnectionMonitor, preserve_connection_failure
 from axile.executor.gm.common import AccConnectionState
 from axile.executor.gm.connection import (
@@ -44,13 +44,17 @@ from axile.executor.gm.core.api_bridge import (
     GMSdkOperation,
 )
 from axile.executor.gm.core.bridge_context import (
-    GMStartupHistoryEntry,
     GMStartupStateValue,
     GMStrategyRuntimeContext,
     clear_gm_strategy_runtime_context,
     install_gm_strategy_runtime_context,
+    record_startup_phase,
+    request_runtime_stop,
 )
 from axile.server._native._trading import Order, PriceData, Trade
+
+_SHUTDOWN_TIMEOUT = 5.0
+_SHUTDOWN_GRACE = 2.0
 
 GMBridgeScalar: TypeAlias = str | int | float | bool | None
 GMBridgeResultMapping: TypeAlias = dict[str, GMBridgeScalar]
@@ -240,7 +244,7 @@ class GMStrategyBridge:
         }
         self._startup_state: dict[str, GMStartupStateValue] = {
             "phase": "initialized",
-            "history": [{"phase": "initialized", "ts": time.time()}],
+            "history": [{"phase": "initialized", "ts": clock_now().timestamp()}],
         }
 
         logger.info(f"StrategyBridge 初始化: strategy_id={self._strategy_id}")
@@ -278,17 +282,9 @@ class GMStrategyBridge:
         self._thread.start()
 
         # 小步等待可同时观察 ready 与后台线程异常，避免线程早已退出却仍等满 30 秒。
-        self._wait_for_startup(timeout)
-
-        if self._ready_event.is_set() and self._startup_error is None:
-            self._running = True
+        if self._wait_for_startup(timeout):
             logger.success("StrategyBridge 启动成功")
             return True
-
-        if self._startup_error is not None:
-            startup_error = _normalize_startup_error(self._startup_error)
-            self.stop()
-            raise startup_error from self._startup_error
 
         grace_timeout = self._compute_startup_grace_timeout(timeout)
         thread_alive = self._thread is not None and self._thread.is_alive()
@@ -296,17 +292,12 @@ class GMStrategyBridge:
             logger.warning(
                 f"StrategyBridge 启动在 {timeout} 秒内未就绪，但线程仍存活；继续等待 {grace_timeout} 秒宽限窗口"
             )
-            self._wait_for_startup(grace_timeout)
-            if self._startup_error is not None:
-                startup_error = _normalize_startup_error(self._startup_error)
-                self.stop()
-                raise startup_error from self._startup_error
-            if self._ready_event.is_set():
-                self._running = True
+            if self._wait_for_startup(grace_timeout):
                 logger.success("StrategyBridge 在宽限窗口内启动成功")
                 return True
 
-        logger.error(f"StrategyBridge 启动超时 ({timeout}秒), {self._build_startup_timeout_summary()}")
+        detail = self._build_startup_timeout_summary()
+        logger.error(f"StrategyBridge 启动超时 ({timeout}秒), {detail}")
         account_state = self._startup_state.get("account_state")
         summary = "GM 策略桥在启动及宽限等待结束后仍未就绪。"
         if isinstance(account_state, int) and account_state in {
@@ -316,7 +307,7 @@ class GMStrategyBridge:
             summary = f"交易账户登录等待超时，最后状态为{AccConnectionState(account_state)}；SDK 未提供明确失败原因。"
         error = TimeoutError(summary)
         error.execution_error = summary  # type: ignore[attr-defined]
-        error.technical_detail = self._build_startup_timeout_summary()  # type: ignore[attr-defined]
+        error.technical_detail = detail  # type: ignore[attr-defined]
         report_gm_failure(
             self.connection_monitor,
             error,
@@ -334,13 +325,23 @@ class GMStrategyBridge:
         self.stop()
         return False
 
-    def _wait_for_startup(self, timeout: float) -> None:
+    def _wait_for_startup(self, timeout: float) -> bool:
         deadline = clock_monotonic() + max(timeout, 0.0)
         while not self._ready_event.is_set() and self._startup_error is None:
             remaining = deadline - clock_monotonic()
             if remaining <= 0:
                 break
             get_default_clock().event_wait(self._ready_event, min(0.05, remaining))
+
+        ready = self._ready_event.is_set()
+        if self._startup_error is not None:
+            startup_error = _normalize_startup_error(self._startup_error)
+            self.stop()
+            raise startup_error from self._startup_error
+        if not ready:
+            return False
+        self._running = True
+        return True
 
     def _account_startup_failed(self, error: Exception) -> None:
         self._startup_error = error
@@ -351,13 +352,6 @@ class GMStrategyBridge:
         if timeout <= 0:
             return 0.0
         return min(5.0, max(0.05, timeout * 0.5))
-
-    @staticmethod
-    def _compute_shutdown_grace_timeout(timeout: float) -> float:
-        """返回停止等待后的额外宽限时间."""
-        if timeout <= 0:
-            return 0.0
-        return min(2.0, max(0.05, timeout * 0.4))
 
     def stop(self) -> None:
         """停止策略框架."""
@@ -376,15 +370,12 @@ class GMStrategyBridge:
 
         # 等待线程结束
         if self._thread and self._thread.is_alive():
-            join_timeout = 5.0
-            self._thread.join(timeout=join_timeout)
+            self._thread.join(timeout=_SHUTDOWN_TIMEOUT)
             if self._thread.is_alive():
-                grace_timeout = self._compute_shutdown_grace_timeout(join_timeout)
-                if grace_timeout > 0:
-                    self._thread.join(timeout=grace_timeout)
+                self._thread.join(timeout=_SHUTDOWN_GRACE)
                 if self._thread.is_alive():
                     logger.warning(
-                        f"StrategyBridge 线程未能在 {join_timeout + grace_timeout:.1f} 秒内结束; "
+                        f"StrategyBridge 线程未能在 {_SHUTDOWN_TIMEOUT + _SHUTDOWN_GRACE:.1f} 秒内结束; "
                         f"{self._build_thread_debug_summary(self._thread)}"
                     )
 
@@ -400,28 +391,14 @@ class GMStrategyBridge:
             return
 
         try:
-            with self._runtime_stop_lock:
-                first_request = not self._runtime_stop_requested.is_set()
-                self._runtime_stop_requested.set()
-
-                unsubscribe_all = getattr(gm_basic, "_py_gmi_unsubscribe_all", None)
-                if first_request and callable(unsubscribe_all):
-                    unsubscribe_all()
-            setattr(gm_basic, "running", False)
+            request_runtime_stop(gm_basic, self._runtime_stop_requested, self._runtime_stop_lock)
             logger.debug("已请求 GM runtime 软停止")
         except Exception as exc:
             logger.warning(f"请求 GM runtime 停止失败: {exc}")
 
     def _update_startup_state(self, phase: str, **details: GMStartupStateValue) -> None:
         """记录 bridge 启动阶段."""
-        entry: GMStartupHistoryEntry = {"phase": phase, "ts": time.time()}
-        if details:
-            entry.update(details)
-        history = self._startup_state.setdefault("history", [])
-        if isinstance(history, list):
-            history.append(entry)
-        self._startup_state["phase"] = phase
-        self._startup_state["last"] = entry
+        record_startup_phase(self._startup_state, phase, **details)
 
     def _build_startup_timeout_summary(self) -> str:
         """构建启动超时时的诊断摘要."""

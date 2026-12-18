@@ -280,17 +280,38 @@ impl Validate for AccountControlRule {
     }
 }
 
+fn validate_rules<T: Validate>(
+    per_minute: &Option<T>,
+    per_day: &Option<T>,
+    min_interval_ms: &Option<T>,
+) -> Result<(), ConfigError> {
+    for (key, rule) in [
+        ("per_minute", per_minute),
+        ("per_day", per_day),
+        ("min_interval_ms", min_interval_ms),
+    ] {
+        if let Some(rule) = rule {
+            rule.validate().map_err(|error| error.at(key))?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_interval(value: Option<i64>) -> Result<(), ConfigError> {
+    if value == Some(0) {
+        return Err(ConfigError::new(
+            "CONTROL_CONFIG_OUT_OF_RANGE",
+            "min_interval_ms.limit 必须大于 0",
+        )
+        .at("limit")
+        .at("min_interval_ms"));
+    }
+    Ok(())
+}
+
 impl Validate for AccountControlScopeOverride {
     fn validate(&self) -> Result<(), ConfigError> {
-        for (key, rule) in [
-            ("per_minute", &self.per_minute),
-            ("per_day", &self.per_day),
-            ("min_interval_ms", &self.min_interval_ms),
-        ] {
-            if let Some(rule) = rule {
-                rule.validate().map_err(|error| error.at(key))?;
-            }
-        }
+        validate_rules(&self.per_minute, &self.per_day, &self.min_interval_ms)?;
         if let Some(rule) = &self.min_interval_ms {
             if rule.unlimited {
                 return Err(ConfigError::new(
@@ -300,14 +321,7 @@ impl Validate for AccountControlScopeOverride {
                 .at("unlimited")
                 .at("min_interval_ms"));
             }
-            if rule.limit.is_some_and(|value| value <= 0) {
-                return Err(ConfigError::new(
-                    "CONTROL_CONFIG_OUT_OF_RANGE",
-                    "min_interval_ms.limit 必须大于 0",
-                )
-                .at("limit")
-                .at("min_interval_ms"));
-            }
+            validate_interval(rule.limit)?;
         }
         Ok(())
     }
@@ -315,28 +329,8 @@ impl Validate for AccountControlScopeOverride {
 
 impl Validate for AccountControlScopePolicy {
     fn validate(&self) -> Result<(), ConfigError> {
-        for (key, rule) in [
-            ("per_minute", &self.per_minute),
-            ("per_day", &self.per_day),
-            ("min_interval_ms", &self.min_interval_ms),
-        ] {
-            if let Some(rule) = rule {
-                rule.validate().map_err(|error| error.at(key))?;
-            }
-        }
-        if self
-            .min_interval_ms
-            .as_ref()
-            .is_some_and(|rule| rule.limit <= 0)
-        {
-            return Err(ConfigError::new(
-                "CONTROL_CONFIG_OUT_OF_RANGE",
-                "min_interval_ms.limit 必须大于 0",
-            )
-            .at("limit")
-            .at("min_interval_ms"));
-        }
-        Ok(())
+        validate_rules(&self.per_minute, &self.per_day, &self.min_interval_ms)?;
+        validate_interval(self.min_interval_ms.as_ref().map(|rule| rule.limit))
     }
 }
 
@@ -397,17 +391,9 @@ impl Validate for AccountControlOverride {
         if let Some(value) = &self.timezone {
             timezone(value)?;
         }
-        for (key, operation) in &self.operations {
-            operation_key(key, operation.daily_warning_percent)
-                .and_then(|_| operation.validate())
-                .map_err(|error| error.at(key).at("operations"))?;
-        }
-        for (key, scope) in &self.groups {
-            group_key(key)
-                .and_then(|_| scope.validate())
-                .map_err(|error| error.at(key).at("groups"))?;
-        }
-        Ok(())
+        validate_members(&self.operations, &self.groups, |op| {
+            op.daily_warning_percent
+        })
     }
 }
 
@@ -417,8 +403,16 @@ fn validate_policy(
     groups: &BTreeMap<String, AccountControlScopePolicy>,
 ) -> Result<(), ConfigError> {
     timezone(timezone_name)?;
+    validate_members(operations, groups, |op| op.daily_warning_percent)
+}
+
+fn validate_members<O: Validate, G: Validate>(
+    operations: &BTreeMap<String, O>,
+    groups: &BTreeMap<String, G>,
+    warning_percent: impl Fn(&O) -> Option<i64>,
+) -> Result<(), ConfigError> {
     for (key, operation) in operations {
-        operation_key(key, operation.daily_warning_percent)
+        operation_key(key, warning_percent(operation))
             .and_then(|_| operation.validate())
             .map_err(|error| error.at(key).at("operations"))?;
     }

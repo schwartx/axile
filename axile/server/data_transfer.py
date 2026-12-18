@@ -116,12 +116,12 @@ def _operation(action: str, **request: object) -> dict:
         raise
 
 
+def _plan_scope(plan: TransferPlan) -> dict:
+    return to_payload(plan, mode="json", include={"start", "end", "execution_days", "replay_days"})
+
+
 def _plan_request(plan: TransferPlan) -> dict:
-    """向数据层传递范围和保留规则。"""
-    return {
-        "source_id": settings()["source_id"],
-        "plan": to_payload(plan, mode="json", include={"start", "end", "execution_days", "replay_days"}),
-    }
+    return {"source_id": settings()["source_id"], "plan": _plan_scope(plan)}
 
 
 def _algorithm_directories() -> list[str]:
@@ -175,10 +175,9 @@ def acknowledge(receipt: dict, plan: TransferPlan) -> dict:
 
 def prepare_package(plan: TransferPlan, requester: str) -> Path:
     """复用来源端未确认的批次，清理中断时先完成已有确认。"""
-    key = hashlib.sha256(
-        json.dumps({"requester": requester, **_plan_request(plan)}, sort_keys=True).encode()
-    ).hexdigest()
-    request = {"key": key, "algorithm_directories": _algorithm_directories(), **_plan_request(plan)}
+    scope = _plan_request(plan)
+    key = hashlib.sha256(json.dumps({"requester": requester, **scope}, sort_keys=True).encode()).hexdigest()
+    request = {"key": key, "algorithm_directories": _algorithm_directories(), **scope}
     batch = _operation("prepare_package", **request)
     if batch["receipt"] is not None:
         acknowledge(batch["receipt"], plan)
@@ -186,14 +185,47 @@ def prepare_package(plan: TransferPlan, requester: str) -> Path:
     return Path(batch["package"])
 
 
-async def check_source(source_url: str) -> dict:
-    """只检查来源端身份与连接，不生成数据包或触发清理。"""
+def _source_address(source_url: str) -> str:
     if not source_url:
         raise ValueError("请填写来源端地址")
+    return source_url.rstrip("/")
+
+
+async def _identity(client: httpx.AsyncClient, source: str) -> httpx.Response:
+    response = await client.get(source + "/api/v1/transfer/identity")
+    response.raise_for_status()
+    return response
+
+
+def _requester(source_id: str) -> str:
+    requester = settings()["source_id"]
+    if source_id == requester:
+        raise ValueError("来源端不能是本机")
+    return requester
+
+
+async def _transfer_request(client: httpx.AsyncClient, plan: TransferPlan) -> tuple[str, str, str, dict]:
+    source = _source_address(plan.source_url)
+    peer = await _identity(client, source)
+    source_id = peer.json()["source_id"]
+    return source, source_id, _requester(source_id), _plan_scope(plan)
+
+
+async def _confirm(client: httpx.AsyncClient, delivery: dict) -> dict:
+    response = await client.post(
+        delivery["source_url"] + "/api/v1/transfer/acknowledge",
+        json={"receipt": delivery["receipt"], "plan": delivery["plan"]},
+    )
+    response.raise_for_status()
+    return {"batch": delivery["receipt"]["batch"], **response.json()}
+
+
+async def check_source(source_url: str) -> dict:
+    """只检查来源端身份与连接，不生成数据包或触发清理。"""
+    source = _source_address(source_url)
     try:
         async with httpx.AsyncClient(timeout=5, follow_redirects=False) as client:
-            response = await client.get(source_url.rstrip("/") + "/api/v1/transfer/identity")
-            response.raise_for_status()
+            response = await _identity(client, source)
     except httpx.TimeoutException:
         raise ValueError("检测超时，请检查来源端地址和网络") from None
     except httpx.HTTPStatusError as exc:
@@ -207,8 +239,7 @@ async def check_source(source_url: str) -> dict:
     source_id = value.get("source_id") if isinstance(value, dict) else None
     if not isinstance(source_id, str) or not source_id.strip():
         raise ValueError("来源端未提供有效的数据传送身份，请检查地址和服务版本")
-    if source_id == settings()["source_id"]:
-        raise ValueError("来源端不能是本机")
+    _requester(source_id)
     return {"source_id": source_id}
 
 
@@ -220,21 +251,13 @@ async def pull(plan: TransferPlan) -> dict:
             if pending.exists():
                 delivery = json.loads(pending.read_text(encoding="utf-8"))
             else:
-                if not plan.source_url:
-                    raise ValueError("请填写来源端地址")
-                source = plan.source_url.rstrip("/")
-                peer = await client.get(source + "/api/v1/transfer/identity")
-                peer.raise_for_status()
-                requester = settings()["source_id"]
-                if peer.json()["source_id"] == requester:
-                    raise ValueError("来源端不能是本机")
-                remote_plan = _plan_request(plan)["plan"]
+                source, _, requester, remote_plan = await _transfer_request(client, plan)
                 with tempfile.TemporaryDirectory(dir=root(), prefix="pull-") as temporary:
                     package = Path(temporary) / "data.axile"
                     async with client.stream(
                         "POST",
                         source + "/api/v1/transfer/export",
-                        params={"requester": settings()["source_id"]},
+                        params={"requester": requester},
                         json=remote_plan,
                     ) as response:
                         response.raise_for_status()
@@ -248,12 +271,7 @@ async def pull(plan: TransferPlan) -> dict:
                     receipt = await native_call(import_package, package)
                 delivery = {"source_url": source, "plan": remote_plan, "receipt": receipt}
                 write_json(pending, delivery)
-            response = await client.post(
-                delivery["source_url"] + "/api/v1/transfer/acknowledge",
-                json={"receipt": delivery["receipt"], "plan": delivery["plan"]},
-            )
-            response.raise_for_status()
-            result = {"batch": delivery["receipt"]["batch"], **response.json()}
+            result = await _confirm(client, delivery)
             pending.unlink()
             return result
 
@@ -322,16 +340,9 @@ async def move(plan: TransferPlan) -> dict:
         async with httpx.AsyncClient(timeout=120, follow_redirects=False) as client:
             if state.exists():
                 delivery = json.loads(state.read_text(encoding="utf-8"))
+                entries = None
             else:
-                if not plan.source_url:
-                    raise ValueError("请填写来源端地址")
-                source = plan.source_url.rstrip("/")
-                peer = await client.get(source + "/api/v1/transfer/identity")
-                peer.raise_for_status()
-                requester = settings()["source_id"]
-                if peer.json()["source_id"] == requester:
-                    raise ValueError("来源端不能是本机")
-                remote_plan = _plan_request(plan)["plan"]
+                source, source_id, requester, remote_plan = await _transfer_request(client, plan)
                 response = await client.post(
                     source + "/api/v1/transfer/move", params={"requester": requester}, json=remote_plan
                 )
@@ -341,9 +352,9 @@ async def move(plan: TransferPlan) -> dict:
                 if manifest is None:
                     shutil.rmtree(staging)
                     return {"batch": None, "removed_executions": 0, "removed_recordings": 0, "cleanup_pending": False}
-                if manifest["source_id"] != peer.json()["source_id"]:
+                if manifest["source_id"] != source_id:
                     raise ValueError("迁移清单来源不符")
-                list(_direct_entries(manifest))
+                entries = list(_direct_entries(manifest))
                 data = base64.b64decode(report["database"], validate=True)
                 if hashlib.sha256(data).hexdigest() != manifest["files"]["database.sqlite3"]["sha256"]:
                     raise ValueError("业务数据校验失败")
@@ -360,7 +371,7 @@ async def move(plan: TransferPlan) -> dict:
                     # A restart can occur after installation persisted the receipt.
                     delivery["receipt"] = json.loads(receipt_path.read_text(encoding="utf-8"))
                 else:
-                    for name, size in _direct_entries(manifest):
+                    for name, size in entries if entries is not None else _direct_entries(manifest):
                         if name != "database.sqlite3":
                             await _receive_recording(
                                 client,
@@ -370,12 +381,7 @@ async def move(plan: TransferPlan) -> dict:
                             )
                     delivery["receipt"] = await native_call(_install_direct, staging, manifest)
                 write_json(state, delivery)
-            response = await client.post(
-                delivery["source_url"] + "/api/v1/transfer/acknowledge",
-                json={"receipt": delivery["receipt"], "plan": delivery["plan"]},
-            )
-            response.raise_for_status()
-            result = {"batch": delivery["receipt"]["batch"], **response.json()}
+            result = await _confirm(client, delivery)
             shutil.rmtree(staging)
             return result
 

@@ -46,21 +46,21 @@ pub(super) fn inputs(
         "fees" => InputKind::Fees,
         _ => return Err(failure("INVALID_REQUEST", "invalid analysis input kind")),
     };
-    let selection: Value = ["day", "start", "end", "record_id"]
+    let selection = ["day", "start", "end", "record_id"]
         .into_iter()
         .filter_map(|key| {
             q.get(key)
                 .filter(|value| !value.is_null())
                 .map(|value| (key.into(), value.clone()))
         })
-        .collect::<serde_json::Map<_, _>>()
-        .into();
-    if kind == InputKind::Fees && selection.as_object().is_some_and(|s| !s.is_empty()) {
+        .collect::<serde_json::Map<_, _>>();
+    if kind == InputKind::Fees && !selection.is_empty() {
         return Err(failure(
             "INVALID_REQUEST",
             "fee inputs require the complete window",
         ));
     }
+    let selection = Value::Object(selection);
     let window = read::window(q)?;
     let candidates = if let Some(day) = q["day"].as_str() {
         let midnight = crate::time_us::parse(&format!("{day}T00:00:00"))
@@ -137,7 +137,7 @@ pub(super) fn inputs(
         let id: i64 = row.get(0).map_err(sql)?;
         let time: i64 = row.get(1).map_err(sql)?;
         let canonical: bool = row.get(2).map_err(sql)?;
-        let observation = if canonical && time >= state.start {
+        let observation = if canonical {
             Some(
                 observations
                     .as_mut()
@@ -148,7 +148,7 @@ pub(super) fn inputs(
         } else {
             None
         };
-        let raw = if kind == InputKind::Costs && time >= state.baseline_time.unwrap_or(i64::MIN) {
+        let raw = if kind == InputKind::Costs {
             trades
                 .as_mut()
                 .expect("cost reader")

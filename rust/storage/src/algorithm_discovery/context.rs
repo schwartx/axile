@@ -1,5 +1,4 @@
 //! Bounded skipping of the exact ASCII events needed by the declaration scanner.
-use super::EVENTS;
 
 pub(crate) struct Class {
     table: [bool; 256],
@@ -40,7 +39,7 @@ impl Class {
     }
 }
 
-pub(crate) const CODE: Class = Class::from_table(EVENTS);
+pub(crate) const CODE: Class = Class::new(b"\n\r#'\"\\()[]{}");
 pub(crate) const COMMENT: Class = Class::new(b"\n");
 pub(crate) const SINGLE: Class = Class::new(b"'\\\r\n");
 pub(crate) const DOUBLE: Class = Class::new(b"\"\\\r\n");

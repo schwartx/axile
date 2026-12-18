@@ -179,32 +179,35 @@ fn business_request(stage: &str, request_json: &str) -> Result<Value, AnalysisEr
     }
 }
 
-#[pyfunction]
-fn execution_result_view(py: Python<'_>, request_json: &str) -> PyResult<Py<PyAny>> {
+fn historical_view(
+    py: Python<'_>,
+    request_json: &str,
+    build: impl FnOnce(&Value) -> Result<Value, AnalysisError> + Send,
+) -> PyResult<Py<PyAny>> {
     let result = py
         .detach(|| {
             let request = crate::json_codec::parse(request_json)
                 .map_err(|error| AnalysisError::new("INVALID_REQUEST", error))?;
-            Ok(crate::execution_view::build(
-                &request["result"],
-                &request["before_account_assets"],
-                crate::execution_view::OrderPrices::Confirmed,
-            ))
+            build(&request)
         })
         .map_err(raise)?;
     json_to_py(py, &result)
 }
 
 #[pyfunction]
+fn execution_result_view(py: Python<'_>, request_json: &str) -> PyResult<Py<PyAny>> {
+    historical_view(py, request_json, |request| {
+        Ok(crate::execution_view::build(
+            &request["result"],
+            &request["before_account_assets"],
+            crate::execution_view::OrderPrices::Confirmed,
+        ))
+    })
+}
+
+#[pyfunction]
 fn execution_notification_context(py: Python<'_>, request_json: &str) -> PyResult<Py<PyAny>> {
-    let result = py
-        .detach(|| {
-            let request = crate::json_codec::parse(request_json)
-                .map_err(|error| AnalysisError::new("INVALID_REQUEST", error))?;
-            crate::notification_context::build(&request)
-        })
-        .map_err(raise)?;
-    json_to_py(py, &result)
+    historical_view(py, request_json, crate::notification_context::build)
 }
 
 #[pyfunction]
@@ -398,7 +401,7 @@ fn business_result<T: Send>(
     path: &str,
     stage: &str,
     request_json: &str,
-    operation: fn(&str, &Value) -> Result<T, AnalysisError>,
+    operation: impl FnOnce(&str, &Value) -> Result<T, AnalysisError> + Send,
 ) -> PyResult<T> {
     py.detach(|| {
         let request = business_request(stage, request_json)?;
@@ -433,16 +436,11 @@ fn account_dashboard_context(
     canonicalize: Option<Py<PyAny>>,
 ) -> PyResult<Py<PyAny>> {
     let stage = "account_dashboard_context";
-    let result = py
-        .detach(|| {
-            let request = business_request(stage, request_json)?;
-            crate::logging::operation(stage, &request, || {
-                with_target_canonicalizer(canonicalize.as_ref(), |aliases| {
-                    crate::accounts::account_dashboard_context(path, &request, aliases)
-                })
-            })
+    let result = business_result(py, path, stage, request_json, |path, request| {
+        with_target_canonicalizer(canonicalize.as_ref(), |aliases| {
+            crate::accounts::account_dashboard_context(path, request, aliases)
         })
-        .map_err(raise)?;
+    })?;
     json_to_py(py, &result)
 }
 
@@ -518,12 +516,7 @@ fn business_bytes_operation(
     request_json: &str,
     operation: impl FnOnce(&str, &Value) -> Result<Vec<u8>, AnalysisError> + Send,
 ) -> PyResult<Py<PyBytes>> {
-    let result = py
-        .detach(|| {
-            let request = business_request(stage, request_json)?;
-            crate::logging::operation(stage, &request, || operation(path, &request))
-        })
-        .map_err(raise)?;
+    let result = business_result(py, path, stage, request_json, operation)?;
     Ok(PyBytes::new(py, &result).unbind())
 }
 

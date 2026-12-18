@@ -8,7 +8,7 @@ use super::result_orders::CONVERSION_FIELDS;
 use super::{facts_error, sql};
 use crate::error::AnalysisError;
 
-const SYMBOL_FIELDS: &[(&str, &str)] = &[
+pub(crate) const SYMBOL_FIELDS: &[(&str, &str)] = &[
     ("symbol", "text"),
     ("algorithm", "text"),
     ("status", "text"),
@@ -22,7 +22,7 @@ const SYMBOL_FIELDS: &[(&str, &str)] = &[
     ("success", "boolean"),
     ("memory", "json"),
 ];
-const SIZING_FIELDS: &[(&str, &str)] = &[
+pub(crate) const SIZING_FIELDS: &[(&str, &str)] = &[
     ("symbol", "text"),
     ("sizing_mode", "text"),
     ("status", "text"),
@@ -40,7 +40,7 @@ const SIZING_FIELDS: &[(&str, &str)] = &[
     ("min_quantity", "number"),
     ("min_notional", "number"),
 ];
-const TICK_FIELDS: &[(&str, &str)] = &[
+pub(crate) const TICK_FIELDS: &[(&str, &str)] = &[
     ("symbol", "text"),
     ("last_price", "number"),
     ("bids", "json"),
@@ -67,19 +67,8 @@ fn volume_state(value: &Value, key: &str) -> &'static str {
     let Some(payload) = value.as_object() else {
         return "absent";
     };
-    if let Some(state) = payload
-        .get("availability")
-        .and_then(Value::as_object)
-        .and_then(|states| states.get(key))
-        .and_then(Value::as_str)
-    {
-        match state {
-            "absent" => return "absent",
-            "null" => return "null",
-            "value" => return "value",
-            "invalid" => return "invalid",
-            _ => {}
-        }
+    if let Some(state) = super::encode::availability(payload, key) {
+        return state;
     }
     match payload.get(key) {
         None => "absent",
@@ -138,6 +127,8 @@ fn encode_object(
     if let Some(payload) = object {
         let (columns, evidence) = if specs == TICK_FIELDS {
             super::encode::store_facts(payload, specs, child_keys, super::encode::TICK_FACTS)
+        } else if specs.is_empty() {
+            super::encode::encode_columns(payload, specs, None)
         } else {
             store_columns(payload, specs, child_keys)
         }
@@ -171,10 +162,6 @@ pub(crate) fn encode_symbols(
             continue;
         };
         let path = join_pointer("", name);
-        let keys = collection
-            .as_object()
-            .map(|members| members.keys().map(String::as_str).collect::<Vec<_>>())
-            .unwrap_or_default();
         collections.push(encode_object(
             record_id,
             &path,
@@ -182,7 +169,7 @@ pub(crate) fn encode_symbols(
             None,
             collection,
             &[],
-            &keys,
+            &[],
         )?);
         let Some(members) = collection.as_object() else {
             continue;
@@ -418,10 +405,7 @@ fn decode_object(row: &Map<String, Value>, specs: &[(&str, &str)]) -> Result<Val
     }
     let mut value = Map::new();
     for (key, _) in specs {
-        if let Some(field) = row
-            .get(*key)
-            .filter(|value| !value.is_null() || specs.len() == 1)
-        {
+        if let Some(field) = row.get(*key).filter(|value| !value.is_null()) {
             value.insert((*key).into(), field.clone());
         }
     }
@@ -429,6 +413,10 @@ fn decode_object(row: &Map<String, Value>, specs: &[(&str, &str)]) -> Result<Val
         value.insert("audit_evidence".into(), Value::Object(evidence.clone()));
     }
     Ok(Value::Object(value))
+}
+
+pub(crate) fn needs_attention(outcome: Option<&str>) -> bool {
+    matches!(outcome, Some("not_reached" | "blocked"))
 }
 
 /// 只读取状态和结论,不展开逐品种的订单、成交、memory 或行情。
@@ -440,19 +428,26 @@ pub(crate) fn read_outcome_symbols(
     let mut cursor = statement.query([record_id]).map_err(sql)?;
     let mut result = Vec::new();
     while let Some(row) = cursor.next().map_err(sql)? {
-        let row =
-            crate::business_detail::decode(row, "execution_symbol_result").map_err(facts_error)?;
-        if row.get("node_kind").and_then(Value::as_str) != Some("object") {
-            continue;
-        }
-        if matches!(
-            row.get("outcome").and_then(Value::as_str),
-            Some("not_reached" | "blocked")
-        ) {
-            let key = row.get("map_key").and_then(Value::as_str).ok_or_else(|| {
+        let text = |index: usize| -> Result<Option<&str>, AnalysisError> {
+            match row.get_ref(index).map_err(sql)? {
+                rusqlite::types::ValueRef::Text(bytes) => std::str::from_utf8(bytes)
+                    .map(Some)
+                    .map_err(|error| facts_error(format!("INVALID_DATA: {error}"))),
+                rusqlite::types::ValueRef::Blob(_) => {
+                    Err(facts_error("INVALID_DATA: unexpected fact blob"))
+                }
+                rusqlite::types::ValueRef::Real(n) if !n.is_finite() => {
+                    Err(facts_error("INVALID_DATA: nonfinite column"))
+                }
+                _ => Ok(None),
+            }
+        };
+        let (path, key, kind, outcome) = (text(0)?, text(1)?, text(2)?, text(3)?);
+        if kind == Some("object") && needs_attention(outcome) {
+            let key = key.ok_or_else(|| {
                 facts_error(format!(
                     "Invalid symbol map key at {}",
-                    row.get("path").and_then(Value::as_str).unwrap_or("")
+                    path.unwrap_or_default()
                 ))
             })?;
             result.push(json!(key));

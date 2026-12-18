@@ -1,11 +1,8 @@
 //! Final symbol/side transaction rows derived from this execution's fills.
 
-use crate::analysis::sql as sql_error;
+use crate::analysis::{finite, sql as sql_error};
 use crate::error::AnalysisError;
 use crate::fact_trades::Trade;
-fn finite(v: Option<f64>) -> Option<f64> {
-    v.filter(|v| v.is_finite())
-}
 use rusqlite::{Connection, Statement};
 use std::collections::BTreeMap;
 
@@ -31,48 +28,42 @@ impl<'a> TransactionReader<'a> {
             .map_err(sql_error)?
             .collect::<Result<_, _>>()
             .map_err(sql_error)?;
+        let mut indices = BTreeMap::new();
         let mut groups: Vec<(&str, &str, Vec<&Trade>)> = Vec::new();
         for trade in fills.iter().filter(|trade| trade.quantity.is_some()) {
-            if let Some(group) = groups
-                .iter_mut()
-                .find(|group| group.0 == trade.symbol && group.1 == trade.side)
-            {
-                group.2.push(trade);
-            } else {
-                groups.push((&trade.symbol, &trade.side, vec![trade]));
-            }
+            let key = (trade.symbol.as_str(), trade.side.as_str());
+            let index = indices.entry(key).or_insert_with(|| {
+                groups.push((key.0, key.1, Vec::new()));
+                groups.len() - 1
+            });
+            groups[*index].2.push(trade);
         }
         let mut output = Vec::new();
         for (symbol, side, trades) in groups {
-            let quantity: f64 = trades.iter().map(|trade| trade.quantity.unwrap()).sum();
-            let price = trades.iter().all(|trade| trade.price.is_some()).then(|| {
-                trades
-                    .iter()
-                    .map(|trade| trade.price.unwrap() * trade.quantity.unwrap())
-                    .sum::<f64>()
-                    / quantity
-            });
-            let reference = trades
-                .iter()
-                .all(|trade| trade.reference == trades[0].reference)
-                .then_some(trades[0].reference)
-                .flatten();
-            let time = trades
-                .iter()
-                .map(|trade| trade.time)
-                .min()
-                .expect("nonempty trade group");
-            let end = trades
-                .iter()
-                .map(|trade| trade.time)
-                .max()
-                .expect("nonempty trade group");
+            let mut quantity = -0.0;
+            let mut amount = Some(-0.0);
+            let mut reference = trades[0].reference;
+            let mut time = trades[0].time;
+            let mut end = time;
+            let mut estimated = false;
             let mut summary = crate::cost_summary::Summary::empty();
-            for trade in &trades {
-                summary.push(*trade);
+            for &trade in &trades {
+                let size = trade.quantity.unwrap();
+                quantity += size;
+                amount = amount
+                    .zip(trade.price)
+                    .map(|(sum, price)| sum + price * size);
+                if trade.reference != reference {
+                    reference = None;
+                }
+                time = time.min(trade.time);
+                end = end.max(trade.time);
+                estimated |= trade.estimated;
+                summary.push(trade);
             }
+            let price = amount.map(|sum| sum / quantity);
             let (before, target_quantity) = sizing.get(symbol).copied().unwrap_or_default();
-            output.push(serde_json::json!({"symbol":symbol,"side":side,"quantity":quantity,"price":finite(price),"reference":finite(reference),"referenceSource":trades[0].reference_source,"time":time as f64 / 1000.0,"endTime":end as f64 / 1000.0,"timeEstimated":trades.iter().any(|t|t.estimated),"before":before,"target":target_quantity,"summary":summary.output()}));
+            output.push(serde_json::json!({"symbol":symbol,"side":side,"quantity":quantity,"price":finite(price),"reference":finite(reference),"referenceSource":trades[0].reference_source,"time":time as f64 / 1000.0,"endTime":end as f64 / 1000.0,"timeEstimated":estimated,"before":before,"target":target_quantity,"summary":summary.output()}));
         }
         Ok(output)
     }

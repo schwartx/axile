@@ -7,7 +7,7 @@ use super::encode::{audit_value, is_truthy, store_columns};
 use super::facts_error;
 use crate::error::AnalysisError;
 
-const HEAD_FIELDS: &[(&str, &str)] = &[
+pub(crate) const HEAD_FIELDS: &[(&str, &str)] = &[
     ("symbol", "text"),
     ("technical_detail", "text"),
     ("status", "text"),
@@ -22,7 +22,9 @@ const HEAD_FIELDS: &[(&str, &str)] = &[
     ("execution_time", "number"),
     ("success", "boolean"),
 ];
-const TERMINATION_FIELDS: &[(&str, &str)] = &[
+pub(crate) const HEAD_NAMES: &[&str] =
+    &super::encode::field_names::<{ HEAD_FIELDS.len() }>(HEAD_FIELDS);
+pub(crate) const TERMINATION_FIELDS: &[(&str, &str)] = &[
     ("reason", "text"),
     ("mode", "text"),
     ("trigger", "text"),
@@ -90,14 +92,12 @@ pub(crate) fn execution_head_values(
 ) -> Result<Map<String, Value>, AnalysisError> {
     let empty = Map::new();
     let payload = payload.as_object().unwrap_or(&empty);
-    let children = payload.keys().map(String::as_str).collect::<Vec<_>>();
     let (mut values, evidence) =
-        store_columns(payload, HEAD_FIELDS, &children).map_err(facts_error)?;
-    let normalized = payload;
+        super::encode::encode_columns(payload, HEAD_FIELDS, None).map_err(facts_error)?;
     for name in ["status", "error", "outcome", "outcome_reason"] {
         values.insert(
             format!("display_{name}"),
-            normalized
+            payload
                 .get(name)
                 .filter(|value| value.is_string())
                 .cloned()

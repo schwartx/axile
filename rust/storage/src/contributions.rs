@@ -1,9 +1,6 @@
 //! Frozen cash-flow P&L at the same observations as the account curve.
-use crate::analysis::sql as sql_error;
+use crate::analysis::{finite, sql as sql_error};
 use crate::error::AnalysisError;
-fn finite(v: Option<f64>) -> Option<f64> {
-    v.filter(|v| v.is_finite())
-}
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -57,11 +54,7 @@ pub(crate) fn positions(
 ) -> Result<(Option<String>, Option<BTreeMap<String, Position>>), AnalysisError> {
     let root = connection.query_row(
         &format!("SELECT a.asset_id,a.currency,a.positions_kind,a.positions_count,a.observation_valid,a.source
-         FROM business_asset_snapshot a WHERE a.asset_id=CASE WHEN ?2 IS NOT NULL THEN (
-           SELECT asset_id FROM business_asset_binding WHERE record_id=?2 AND path='/account_assets'
-         ) ELSE (
-           SELECT s.asset_fact_id {} AND s.created_at_us=?3 ORDER BY s.id DESC LIMIT 1
-         ) END", crate::performance::MANUAL_ASSETS),
+         FROM business_asset_snapshot a WHERE a.asset_id={}", asset_id_sql()),
          rusqlite::params![account,record,at], |r| Ok((
             r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,String>(2)?,
             r.get::<_,Option<usize>>(3)?,r.get::<_,bool>(4)?,r.get::<_,Option<String>>(5)?)))
@@ -213,6 +206,19 @@ pub(crate) fn fill(row: &rusqlite::Row<'_>, channel: &str) -> rusqlite::Result<F
     })
 }
 
+// Bind account, optional execution record and snapshot time, in that order.
+pub(crate) fn asset_id_sql() -> String {
+    format!(
+        "CASE WHEN ?2 IS NOT NULL THEN (
+           SELECT asset_id FROM business_asset_binding WHERE record_id=?2 AND path='/account_assets'
+         ) ELSE (
+           SELECT s.asset_fact_id {} AND s.created_at_us=?3 ORDER BY s.id DESC LIMIT 1
+         ) END",
+        crate::performance::MANUAL_ASSETS
+    )
+}
+
+pub(crate) const FILL_ORDER: &str = "ORDER BY r.created_at_us,r.id,t.ordinal";
 pub(crate) const FILLS:&str="SELECT r.created_at_us,COALESCE(NULLIF(t.symbol,''),'[unknown]'),t.trade_id,t.trade_volume,t.trade_price,
         COALESCE(z.unit_multiplier,(
             SELECT previous.unit_multiplier FROM execution_symbol_sizing previous
@@ -231,4 +237,4 @@ pub(crate) const FILLS:&str="SELECT r.created_at_us,COALESCE(NULLIF(t.symbol,'')
         LEFT JOIN execution_symbol_sizing z ON z.record_id=t.record_id AND z.path=substr(t.collection_path,1,length(t.collection_path)-7) || '/sizing'
         LEFT JOIN account_income_adjustment f ON f.record_id=t.record_id AND f.trade_path=t.path AND f.account_id=r.account_id
         LEFT JOIN business_trade_conversion v ON v.record_id=t.record_id AND v.trade_path=t.path
-        WHERE r.account_id=?1 AND r.result_staged=0 AND r.created_at_us>?2 ORDER BY r.created_at_us,r.id,t.ordinal";
+        WHERE r.account_id=?1 AND r.result_staged=0 AND r.created_at_us>?2";

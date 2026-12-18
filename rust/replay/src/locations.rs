@@ -6,6 +6,9 @@ use sha2::{Digest, Sha256};
 pub const PAGE_ROWS: usize = 256;
 pub const BLOCK_ROWS: usize = 1024;
 pub const COMMIT_ROWS: usize = 32_768;
+const CHECKSUM_BYTES: usize = 16;
+// Maximum varint widths: time delta (8), zigzag block delta (5), line (2).
+pub const PAGE_BYTES: usize = PAGE_ROWS * (8 + 5 + 2) + CHECKSUM_BYTES;
 
 pub struct Location {
     pub seq: u64,
@@ -24,7 +27,7 @@ fn varint(output: &mut Vec<u8>, mut value: u64) {
 
 fn seal(bytes: &mut Vec<u8>) {
     let hash = Sha256::digest(&bytes);
-    bytes.extend_from_slice(&hash[..16]);
+    bytes.extend_from_slice(&hash[..CHECKSUM_BYTES]);
 }
 
 pub fn block_positions(rows: &[(u64, u64)]) -> ReplayResult<Vec<u8>> {
@@ -57,9 +60,11 @@ pub fn publish(
     db: &Connection,
     recording: &str,
     rows: &mut [Location],
+    market: &mut Vec<crate::market::Pending>,
     through: u64,
     watermark: u64,
 ) -> ReplayResult<()> {
+    crate::market::publish(db, recording, market)?;
     if rows.len() > COMMIT_ROWS {
         return Err(failure("BUDGET", "raw commit location count"));
     }
@@ -71,6 +76,7 @@ pub fn publish(
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .map_err(io_error)?;
+    crate::index::finish_links(db, recording, sequence)?;
     if watermark < time || watermark > JS_SAFE || through > JS_SAFE {
         return Err(failure("CORRUPT", "raw location watermark"));
     }

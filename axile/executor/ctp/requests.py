@@ -63,36 +63,31 @@ def build_logout(config: CTPAccountConfig) -> object:
     return req
 
 
-def build_settlement_confirm(config: CTPAccountConfig) -> object:
-    """构造结算确认请求。"""
+def _investor_request(config: CTPAccountConfig, request_type: type):
     validate_config(config)
-    req = td.CThostFtdcSettlementInfoConfirmField()
+    req = request_type()
     req.BrokerID, req.InvestorID = config.broker_id, config.investor_id
     return req
+
+
+def build_settlement_confirm(config: CTPAccountConfig) -> object:
+    """构造结算确认请求。"""
+    return _investor_request(config, td.CThostFtdcSettlementInfoConfirmField)
 
 
 def build_query_settlement_confirm(config: CTPAccountConfig) -> object:
     """构造结算确认状态查询请求。"""
-    validate_config(config)
-    req = td.CThostFtdcQrySettlementInfoConfirmField()
-    req.BrokerID, req.InvestorID = config.broker_id, config.investor_id
-    return req
+    return _investor_request(config, td.CThostFtdcQrySettlementInfoConfirmField)
 
 
 def build_query_account(config: CTPAccountConfig) -> object:
     """构造资金查询请求。"""
-    validate_config(config)
-    req = td.CThostFtdcQryTradingAccountField()
-    req.BrokerID, req.InvestorID = config.broker_id, config.investor_id
-    return req
+    return _investor_request(config, td.CThostFtdcQryTradingAccountField)
 
 
 def build_query_positions(config: CTPAccountConfig) -> object:
     """构造持仓查询请求。"""
-    validate_config(config)
-    req = td.CThostFtdcQryInvestorPositionField()
-    req.BrokerID, req.InvestorID = config.broker_id, config.investor_id
-    return req
+    return _investor_request(config, td.CThostFtdcQryInvestorPositionField)
 
 
 def build_query_depth_market_data(symbol: str, exchange_id: str) -> object:

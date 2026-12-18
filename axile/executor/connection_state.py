@@ -25,17 +25,26 @@ CONNECTION_ERROR_SCOPE = "account_connection"
 type ConnectionStatus = Literal["ok", "error", "connecting", "recovering", "cooldown", "disconnected"]
 
 
-def connection_error_scope(error: BaseException) -> str | None:
-    """沿显式异常链保留归属，不解释异常文本。"""
+def _exception_chain(
+    error: BaseException | None, *, context: Literal["all", "visible", "none"]
+) -> Iterator[BaseException]:
     seen: set[int] = set()
-    while id(error) not in seen:
+    while error is not None and id(error) not in seen:
         seen.add(id(error))
-        if getattr(error, "error_scope", None) == CONNECTION_ERROR_SCOPE:
+        yield error
+        if context == "none":
+            error = error.__cause__
+        elif context == "visible" and error.__suppress_context__:
+            error = error.__cause__ or None
+        else:
+            error = error.__cause__ or error.__context__
+
+
+def connection_error_scope(error: BaseException) -> str | None:
+    """沿异常链保留归属，不解释异常文本。"""
+    for cause in _exception_chain(error, context="all"):
+        if getattr(cause, "error_scope", None) == CONNECTION_ERROR_SCOPE:
             return CONNECTION_ERROR_SCOPE
-        cause = error.__cause__ or error.__context__
-        if cause is None:
-            break
-        error = cause
     return None
 
 
@@ -69,15 +78,10 @@ class ConnectionObservation:
 
 def _failure_observation(error: BaseException) -> ConnectionObservation | None:
     """只沿同一异常及显式 cause 查找，不继承 monitor 的历史结果。"""
-    seen: set[int] = set()
-    while id(error) not in seen:
-        seen.add(id(error))
-        observation = getattr(error, "_connection_observation", None)
+    for cause in _exception_chain(error, context="none"):
+        observation = getattr(cause, "_connection_observation", None)
         if isinstance(observation, ConnectionObservation):
             return observation
-        if error.__cause__ is None:
-            break
-        error = error.__cause__
     return None
 
 
@@ -102,25 +106,16 @@ def _with_propagation_traceback(observation: ConnectionObservation, error: BaseE
 
 def _has_exception_frames(error: BaseException) -> bool:
     """检查实际参与格式化的异常链，避免把异常摘要当成调用栈。"""
-    seen: set[int] = set()
-    while id(error) not in seen:
-        seen.add(id(error))
-        if error.__traceback__ is not None:
-            return True
-        cause = error.__cause__ or (None if error.__suppress_context__ else error.__context__)
-        if cause is None:
-            break
-        error = cause
-    return False
+    return any(cause.__traceback__ is not None for cause in _exception_chain(error, context="visible"))
 
 
-def _failure_evidence(error: BaseException, message: str, raw: str) -> dict[str, object]:
+def _failure_evidence(error: BaseException, message: str, raw: str, trace: str | None) -> dict[str, object]:
     """保存原始证据；未抛出的回调异常另存上报现场，不伪造异常栈。"""
     formatted = getattr(error, "formatted_traceback", None)
     details: dict[str, object] = {
         "message": message,
         "technical_detail": raw,
-        "traceback": formatted or "".join(traceback.format_exception(error)),
+        "traceback": formatted or trace or "".join(traceback.format_exception(error)),
         "exception_type": type(error).__name__,
         "error_scope": CONNECTION_ERROR_SCOPE,
     }
@@ -232,8 +227,11 @@ class ConnectionMonitor:
         """连接故障发生处标记归属并固定完整异常链。"""
         if not self._active:
             return
+        trace = None
         if self.progress is not None:
-            self.progress.finish("failed", connection_step_error(error))
+            step_error = connection_step_error(error)
+            trace = step_error.traceback
+            self.progress.finish("failed", step_error)
         error.error_scope = CONNECTION_ERROR_SCOPE  # type: ignore[attr-defined]
         previous = _failure_observation(error)
         if previous is not None:
@@ -244,7 +242,7 @@ class ConnectionMonitor:
             return
         raw = str(getattr(error, "technical_detail", None) or error)
         message = str(getattr(error, "execution_error", None) or raw or type(error).__name__)
-        details = _failure_evidence(error, message, raw)
+        details = _failure_evidence(error, message, raw, trace)
         observation = ConnectionObservation(
             "error", clock_now_iso(), message, details, label, presentation_snapshot(presentation)
         )

@@ -86,6 +86,10 @@ fn views<T, V: From<T>>(rows: Vec<T>) -> Vec<V> {
     rows.into_iter().map(V::from).collect()
 }
 
+fn require_session(session: Option<&mut ControlSession>) -> PyResult<&mut ControlSession> {
+    session.ok_or_else(|| PyRuntimeError::new_err("流控会话已结束"))
+}
+
 pub(super) fn error(e: Error) -> PyErr {
     match e {
         Error::Invalid(s) => PyValueError::new_err(s),
@@ -339,10 +343,7 @@ impl PyLedger {
     }
     fn confirm_operation(&mut self, id: &str, index: usize, ms: i64, now: f64) -> PyResult<()> {
         let b = &mut self.0;
-        let session = b
-            .controls
-            .get_mut(id)
-            .ok_or_else(|| PyRuntimeError::new_err("流控会话已结束"))?;
+        let session = require_session(b.controls.get_mut(id))?;
         b.quota.confirm(session, index, ms, now).map_err(error)
     }
     fn effects(&mut self, py: Python<'_>, before: (u64, u64, bool)) -> Effects {
@@ -486,11 +487,7 @@ impl PyLedger {
         Ok(wait_info(&row.0))
     }
     fn control_pin(&mut self, id: &str, indices: Vec<usize>, active: bool) -> PyResult<()> {
-        let session = self
-            .0
-            .controls
-            .get_mut(id)
-            .ok_or_else(|| PyRuntimeError::new_err("流控会话已结束"))?;
+        let session = require_session(self.0.controls.get_mut(id))?;
         for index in indices {
             session.pin(index, active);
         }
@@ -506,11 +503,7 @@ impl PyLedger {
         self.update_for(io, index, outcome, metadata)
     }
     fn control_outcome(&mut self, id: &str, index: usize, outcome: String) -> PyResult<()> {
-        self.0
-            .controls
-            .get_mut(id)
-            .ok_or_else(|| PyRuntimeError::new_err("流控会话已结束"))?
-            .outcome(index, outcome);
+        require_session(self.0.controls.get_mut(id))?.outcome(index, outcome);
         Ok(())
     }
     // 只在队列取得许可后调用 SDK；阻塞、重入回调和结果投递期间不借用账本。
@@ -587,11 +580,7 @@ impl PyLedger {
             if op == "place_order" && !result.is_none() {
                 let order = result.getattr("order_id")?.extract::<String>()?;
                 let mut book = slf.try_borrow_mut()?;
-                let session = book
-                    .0
-                    .controls
-                    .get_mut(&id)
-                    .ok_or_else(|| PyRuntimeError::new_err("流控会话已结束"))?;
+                let session = require_session(book.0.controls.get_mut(&id))?;
                 session
                     .events
                     .get_mut(&index)
@@ -701,13 +690,7 @@ impl PyLedger {
         };
         Ok((
             status,
-            super::output::symbols(
-                summary,
-                strategies,
-                &mut Default::default(),
-                inputs,
-                &assets,
-            )?,
+            super::output::symbols(summary, strategies, inputs, &assets)?,
         ))
     }
     #[allow(clippy::too_many_arguments)]
@@ -938,7 +921,7 @@ impl PyLedger {
         cash: (f64, f64),
         update: assets::CashUpdate<String>,
     ) -> PyResult<Option<PyAssets>> {
-        self.capture(py, None, |c| c.cash(cash, revision));
+        self.capture(py, None, |c| Some(c.cash(cash, revision)));
         let (stamp, raw, day, fee, currency, balance) = update;
         self.0
             .refresh_cash(
@@ -970,15 +953,14 @@ impl PyLedger {
     fn order_snapshot(&self) -> PyResult<OrderView<PyOrder, PyOrder>> {
         let (active, resolved, complete, issue, version, sampled) =
             self.0.order_snapshot().map_err(error)?;
-        let active = active
-            .into_iter()
-            .map(|(row, execution)| {
-                let mut order = PyOrder::from(row);
-                order.execution_id = execution;
-                order
-            })
-            .collect();
-        Ok((active, views(resolved), complete, issue, version, sampled))
+        Ok((
+            views(active),
+            views(resolved),
+            complete,
+            issue,
+            version,
+            sampled,
+        ))
     }
     fn expire_orders(&mut self) {
         self.0.expire_orders()
@@ -1310,10 +1292,9 @@ impl PyLedger {
         match &mut fact {
             ClientReport::Order(order) => {
                 if changed {
-                    let mut row = order.get().row.clone();
-                    row.0 .1 = canonical;
-                    let execution_id = order.get().execution_id.clone();
-                    *order = Py::new(py, PyOrder { row, execution_id })?;
+                    let mut snapshot = order.get().snapshot();
+                    snapshot.row.0 .1 = canonical;
+                    *order = Py::new(py, snapshot)?;
                 }
                 if let Some(time) = sampled {
                     self.0

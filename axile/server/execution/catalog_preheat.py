@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from loguru import logger
@@ -11,7 +11,6 @@ from axile.channels import get_channel
 from axile.channels.schedule_clock import (
     CN_FUTURES_DAY_PREPARE,
     CN_FUTURES_NIGHT_PREPARE,
-    is_overnight_window,
     parse_hhmm,
 )
 from axile.common.trade_channel import TradeChannel
@@ -26,8 +25,12 @@ def preheat_window(current: datetime | None = None) -> tuple[str, float] | None:
     now = current or clock_now(tz=_SHANGHAI)
     now = now.astimezone(_SHANGHAI) if now.tzinfo else now.replace(tzinfo=_SHANGHAI)
     windows = get_channel(TradeChannel("ctp")).descriptor.schedule.windows
-    day = [parse_hhmm(w.start) for w in windows if not is_overnight_window(w.start, w.end)]
-    night = [parse_hhmm(w.start) for w in windows if is_overnight_window(w.start, w.end)]
+    day: list[time] = []
+    night: list[time] = []
+    for window in windows:
+        start = parse_hhmm(window.start)
+        opens = night if start >= parse_hhmm(window.end) else day
+        opens.append(start)
     for name, prepared, opens in (("day", CN_FUTURES_DAY_PREPARE, day), ("night", CN_FUTURES_NIGHT_PREPARE, night)):
         if not opens:
             continue

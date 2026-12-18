@@ -282,7 +282,9 @@ pub(super) struct PyAssets {
 }
 
 impl PyAssets {
-    pub(super) fn empty(&self) -> bool { self.positions.is_empty() }
+    pub(super) fn empty(&self) -> bool {
+        self.positions.is_empty()
+    }
     fn with_positions(&self, py: Python<'_>, positions: Vec<Py<PyPosition>>) -> Self {
         let mut next = Self {
             row: self.row.clone(),
@@ -437,7 +439,7 @@ snapshot! { PyAssets {
                 funds,
             ),
             positions: positions.unwrap_or_default(),
-            contract: contract_state.map(|d| super::copy_fields(py, Some(d))).transpose()?,
+            contract: contract_state.map(super::copy_fields).transpose()?,
         })
     }
     #[staticmethod]
@@ -515,7 +517,7 @@ snapshot! { PyAssets {
     fn contract_state(&self, py: Python<'_>) -> PyResult<Option<Py<PyDict>>> {
         self.contract
             .as_ref()
-            .map(|d| super::copy_fields(py, Some(d.bind(py))))
+            .map(|d| super::copy_fields(d.bind(py)))
             .transpose()
     }
     #[getter]
@@ -578,21 +580,20 @@ snapshot! { PyAssets {
         py: Python<'_>,
         values: HashMap<String, f64>,
     ) -> PyResult<Py<Self>> {
-        let mut positions = slf.get().positions(py);
-        let mut changed = false;
-        for position in &mut positions {
+        let mut positions = None;
+        for (index, position) in slf.get().positions.iter().enumerate() {
             let pos = position.get();
             if let Some(unit) = values.get(&pos.row.0).filter(|_| pos.row.4.is_none()) {
                 let mut row = pos.row.clone();
                 row.4 = Some(row.2 * unit);
-                *position = pos.with_detail(py, row)?;
-                changed = true;
+                let updated = positions.get_or_insert_with(|| slf.get().positions(py));
+                updated[index] = pos.with_detail(py, row)?;
             }
         }
-        if !changed {
-            return Ok(slf);
+        match positions {
+            Some(positions) => Py::new(py, slf.get().with_positions(py, positions)),
+            None => Ok(slf),
         }
-        Py::new(py, slf.get().with_positions(py, positions))
     }
     fn get_total_position_value(&self) -> Option<f64> {
         self.positions.iter().map(|p| p.get().row.4).sum()

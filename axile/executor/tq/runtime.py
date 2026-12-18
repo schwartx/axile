@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import Literal, TypeVar, cast
 
 from axile.executor import replay as recording
-from axile.executor.algorithms.utils.clock import clock_monotonic, get_default_clock
+from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now, get_default_clock
 from axile.executor.connection_state import ConnectionMonitor
 from axile.executor.instrument_catalog_records import EXCHANGES, Instrument, normalize_catalog_symbol
 from axile.executor.market_data_validation import MarketDataUnavailableError
@@ -23,6 +23,11 @@ from axile.executor.tq.connection import report_tq_failure
 from axile.executor.tq.symbols import TQInstrument, TQSymbolResolver
 
 T = TypeVar("T")
+
+_DISCONNECT_CODES = frozenset({2019112911, 2019112910})
+_RESET_CODE = 2019112902
+_RECOVERY_CODES = frozenset({2019112901, _RESET_CODE})
+_CONNECTION_CODES = _DISCONNECT_CODES | _RECOVERY_CODES
 
 
 @dataclass(slots=True)
@@ -131,7 +136,6 @@ class TQRuntime:
         self._startup_error: BaseException | None = None
         self._runtime_error: BaseException | None = None
         self._close_error: BaseException | None = None
-        self._api: object | None = None
         self._resolver: TQSymbolResolver | None = None
         # condition 保护订阅登记、快照与等待状态；SDK entity / task 仅由 owner 使用。
         self._subscriptions: dict[str, _QuoteSubscription] = {}
@@ -188,7 +192,7 @@ class TQRuntime:
         """在 owner thread 执行命令，只读查询可在截止时放弃等待。"""
         if self._stopped.is_set():
             if self._runtime_error is not None:
-                raise RuntimeError(f"TqSdk 运行时异常停止: {self._runtime_error}") from self._runtime_error
+                raise self._stopped_error() from self._runtime_error
             raise RuntimeError("TqSdk 运行时已关闭")
         command = _Command(cast("Callable[[object], object]", operation))
         self._commands.put(command)
@@ -263,7 +267,9 @@ class TQRuntime:
         if not self.market_synchronized:
             return
         receipt = recording.capture_receipt(self.replay_owner)
-        snapshot = cast(dict[str, object], _quote_value_snapshot(snapshot_entity(state.entity)))
+        entity = state.entity
+        fields = entity if isinstance(entity, Mapping) else snapshot_entity(entity)
+        snapshot = cast(dict[str, object], _quote_value_snapshot(fields))
         with self._quote_condition:
             state.snapshot = snapshot
             self._quote_condition.notify_all()
@@ -330,21 +336,15 @@ class TQRuntime:
         if self._close_error is not None:
             raise RuntimeError(f"TqSdk 运行时关闭失败: {self._close_error}") from self._close_error
 
-    def _build_catalog(self, api: object) -> TQSymbolResolver:
-        return TQSymbolResolver([], loader=self._load_symbol)
-
     def _load_symbol(self, symbol: str) -> list[TQInstrument]:
-        if "." in symbol and symbol.split(".", 1)[0] not in EXCHANGES:
-            exchange, local = symbol.split(".", 1)
-            return [TQInstrument(symbol, local, exchange, "QUOTE_ONLY")]
+        if (item := TQInstrument.quote_only(symbol)) is not None:
+            return [item]
         rows = self.query_catalog([symbol], 5.0)
-        return [TQInstrument(r.key, r.symbol, r.exchange, r.kind) for r in rows]
+        return [TQInstrument.from_record(r) for r in rows]
 
     def install_catalog(self, rows: list[Instrument], loader: Callable[[str], list[TQInstrument]]) -> None:
         """原子替换执行器的解析器副本，不读取实时行情规格。"""
-        self._resolver = TQSymbolResolver(
-            [TQInstrument(r.key, r.symbol, r.exchange, r.kind) for r in rows], loader=loader
-        )
+        self._resolver = TQSymbolResolver([TQInstrument.from_record(r) for r in rows], loader=loader)
 
     def query_catalog(self, symbols: list[str] | None, timeout: float | None) -> list[Instrument]:
         """在 owner 协程内查询基础资料，调用线程只等待有界结果。"""
@@ -452,15 +452,10 @@ class TQRuntime:
             if str(key) not in current_ids or str(key) in self._notifications:
                 continue
             code, connection_id = row.get("code"), str(row.get("conn_id", row.get("url", "default")))
-            if (self._market_only or connection_id == "md") and code in {
-                2019112911,
-                2019112910,
-                2019112901,
-                2019112902,
-            }:
+            if (self._market_only or connection_id == "md") and code in _CONNECTION_CODES:
                 market_reset = self._update_market_connection(connection_id, code) or market_reset
                 continue
-            if code in {2019112911, 2019112910}:
+            if code in _DISCONNECT_CODES:
                 if connection_id not in self._disconnected_connections:
                     self.connection_revision += 1
                     self._disconnected_connections.add(connection_id)
@@ -468,11 +463,11 @@ class TQRuntime:
                     self._connection.failed(ConnectionError("天勤交易连接已断开，等待交易数据补齐"))
                     self._connection.begin_recovery()
                     self._emit("connection", {"ready": False})
-            elif code in {2019112901, 2019112902}:
+            elif code in _RECOVERY_CODES:
                 self._disconnected_connections.discard(connection_id)
                 if not self._disconnected_connections:
                     self.synchronized = True
-                    reset = reset or code == 2019112902
+                    reset = reset or code == _RESET_CODE
                     self._connection.succeeded()
                     self._emit("connection", {"ready": True})
             else:
@@ -482,7 +477,7 @@ class TQRuntime:
 
     def _update_market_connection(self, connection_id: str, code: int) -> bool:
         """只有行情链路故障才废弃行情快照；订单同步由交易链路单独控制。"""
-        if code in {2019112911, 2019112910}:
+        if code in _DISCONNECT_CODES:
             self._disconnected_market_connections.add(connection_id)
             if self.market_synchronized:
                 with self._quote_condition:
@@ -497,7 +492,7 @@ class TQRuntime:
         if not self.market_synchronized:
             self.market_synchronized = True
             self._emit("market_connection", {"ready": True})
-        return code == 2019112902
+        return code == _RESET_CODE
 
     def _pump_changes(self, api: object) -> None:
         reset, market_reset = self._connection_changes(api)
@@ -557,25 +552,25 @@ class TQRuntime:
             recording.finish_query(self.replay_owner, token)
 
     def _run(self) -> None:
+        api = None
         try:
             try:
-                api = self._api_factory()
+                created = self._api_factory()
             except BaseException as exc:
                 report_tq_failure(self._connection, exc, "天勤连接失败", "API 工厂初始化")
                 raise
             self._connection.step("api_connection", "passed")
             self._connection.step("event_pump", "running")
             self._connection.succeeded()
-            self._api = api
-            self._resolver = self._build_catalog(api)
+            api = created
+            self._resolver = TQSymbolResolver([], loader=self._load_symbol)
         except BaseException as exc:  # noqa: BLE001 - 必须把 owner thread 初始化错误交给调用方
             self._startup_error = exc
-            if self._api is not None:
+            if api is not None:
                 try:
-                    getattr(self._api, "close")()
+                    getattr(api, "close")()
                 except Exception:
                     pass
-                self._api = None
             self._ready.set()
             self._stopped.set()
             return
@@ -597,12 +592,9 @@ class TQRuntime:
                             command.finish(error=exc)
                         else:
                             command.finish(result=result)
-                try:
-                    wait_update = getattr(api, "wait_update")
-                    wait_update(deadline=time.time() + 0.05)
-                    self._pump_changes(api)
-                except BaseException:  # noqa: BLE001 - 终止失效事件泵并让后续调用看到异常
-                    raise
+                wait_update = getattr(api, "wait_update")
+                wait_update(deadline=clock_now().timestamp() + 0.05)
+                self._pump_changes(api)
         except BaseException as exc:  # noqa: BLE001 - 保存事件泵异常供同步调用方读取
             self._runtime_error = exc
             self.synchronized = False
@@ -631,8 +623,6 @@ class TQRuntime:
             getattr(api, "close")()
         except BaseException as exc:  # noqa: BLE001 - close 错误必须跨线程传播
             self._close_error = exc
-        finally:
-            self._api = None
 
 
 __all__ = ["TQRuntime", "snapshot_entity"]

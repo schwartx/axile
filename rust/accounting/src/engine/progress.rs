@@ -86,6 +86,15 @@ impl Sweep {
     }
 }
 
+impl Queue {
+    fn completed(self) -> Self {
+        match self {
+            Self::Reduce(true) => Self::Open,
+            _ => Self::Finished,
+        }
+    }
+}
+
 #[axile_trace::trace_impl(MAP_4)]
 impl Driver {
     fn load_plans(
@@ -99,6 +108,14 @@ impl Driver {
             self.jobs.clear();
             self.rejections = std::mem::take(&mut rejected);
             book.session.execution.symbols.clear();
+        }
+        let mut pending = HashMap::new();
+        if opening {
+            for (i, job) in self.jobs.iter().enumerate() {
+                if job.queue == Queue::Open {
+                    pending.insert(job.symbol.clone(), i);
+                }
+            }
         }
         for (
             Plan {
@@ -115,11 +132,10 @@ impl Driver {
                 return Err(invalid("执行目标无效"));
             }
             if opening {
-                let job = self
-                    .jobs
-                    .iter_mut()
-                    .find(|j| j.symbol == symbol && j.queue == Queue::Open)
+                let index = pending
+                    .remove(&symbol)
                     .ok_or_else(|| invalid("重算结果不属于待开仓任务"))?;
+                let job = &mut self.jobs[index];
                 // 权益变化只更新本轮尚未执行的开仓目标，整轮成交基准不重置。
                 let current = position.net();
                 if !job.rules.managed() && current * (target - current) < 0. {
@@ -137,9 +153,6 @@ impl Driver {
                     book.begin_phase(&symbol, target);
                 }
                 continue;
-            }
-            if self.jobs.iter().any(|j| j.symbol == symbol) {
-                return Err(invalid("重复品种任务"));
             }
             let mut job = Job {
                 symbol: symbol.clone(),
@@ -181,11 +194,10 @@ impl Driver {
             self.jobs.push(job);
         }
         for (symbol, _, code, message, blocked) in rejected {
-            let job = self
-                .jobs
-                .iter_mut()
-                .find(|j| j.symbol == symbol && j.queue == Queue::Open)
+            let index = pending
+                .remove(&symbol)
                 .ok_or_else(|| invalid("开仓重算拒绝不属于待开仓任务"))?;
+            let job = &mut self.jobs[index];
             // 保留平仓阶段生成的整轮订单与成交证据。
             job.fail(Failure {
                 code,
@@ -280,12 +292,9 @@ impl Driver {
                 let planning = book.planning(inputs.keys().map(|&symbol| symbol.as_str()));
                 let mut sized = Vec::with_capacity(plans.len());
                 for mut plan in plans {
-                    let (_, weight, risk, closed, _) = inputs
+                    let (_, weight, risk, ..) = inputs
                         .remove(&plan.symbol)
                         .ok_or_else(|| invalid("换算品种不属于本阶段"))?;
-                    if *closed {
-                        return Err(invalid("组合关闭的品种不能参与下单"));
-                    }
                     let rules = &mut plan.rules;
                     rules.clear = self.clearing || *risk;
                     let position = planning.position(&plan.symbol, !opening && rules.managed())?;
@@ -518,10 +527,7 @@ impl Driver {
                 }
                 capacity += 1;
                 job.leg.id = 0;
-                job.queue = match job.queue {
-                    Queue::Reduce(true) => Queue::Open,
-                    _ => Queue::Finished,
-                };
+                job.queue = job.queue.completed();
             }
         }
         if capacity > 0 && self.jobs.iter().any(|j| j.run(self.stage) && j.leg.id == 0) {
@@ -627,13 +633,7 @@ impl Job {
         } else if matches!(self.queue, Queue::Reduce(_)) && !(self.rules.dual && self.rules.clear) {
             match book.reduction(symbol, target)? {
                 "send" => {}
-                "done" => {
-                    self.queue = if self.queue == Queue::Reduce(true) {
-                        Queue::Open
-                    } else {
-                        Queue::Finished
-                    }
-                }
+                "done" => self.queue = self.queue.completed(),
                 "frozen" => self.fail(Failure::blocked(
                     "COMMON.NO_AVAILABLE_POSITION",
                     "当前可平数量为 0，跳过平仓",

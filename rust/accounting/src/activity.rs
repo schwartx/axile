@@ -395,8 +395,8 @@ impl Activity {
             }
         }
         let previous = self.trades.get(&key);
-        if let Some(old) = previous {
-            let mut old = old.write();
+        if let Some(entity) = previous {
+            let mut old = entity.write();
             if historical {
                 return false;
             }
@@ -432,9 +432,7 @@ impl Activity {
             if old.version != 0
                 && old.fields == fields
                 && old.info == info
-                && booked
-                    .as_ref()
-                    .is_none_or(|t| previous.is_some_and(|p| p.same(t)))
+                && booked.as_ref().is_none_or(|t| entity.same(t))
             {
                 old.raw.refresh(raw);
                 return false;
@@ -442,17 +440,7 @@ impl Activity {
         }
         self.version += 1;
         let version = if historical { 0 } else { self.version };
-        let entity = booked.or_else(|| previous.cloned()).unwrap_or_else(|| {
-            Shared::new(Trade {
-                fields: fields.clone(),
-                info: info.clone(),
-                raw: RawPayload::default(),
-                version,
-                booked: None,
-                delivered: false,
-            })
-        });
-        {
+        let entity = if let Some(entity) = booked.or_else(|| previous.cloned()) {
             let mut t = entity.write();
             if t.booked.is_some() && (!historical || t.version == 0) {
                 // 身份和数量由记账入口确定，活动记录仅补齐明细。
@@ -469,7 +457,18 @@ impl Activity {
                 t.raw.refresh(raw);
                 t.version = version;
             }
-        }
+            drop(t);
+            entity
+        } else {
+            Shared::new(Trade {
+                fields,
+                info,
+                raw,
+                version,
+                booked: None,
+                delivered: false,
+            })
+        };
         self.dropped |= self.trades.put(key, entity, LIMIT);
         true
     }

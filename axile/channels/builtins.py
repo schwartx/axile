@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import replace
+from functools import partial
 
 from axile.channels.algorithm_scopes import (
     FUTURES_SCOPE_PATTERN,
@@ -60,6 +61,20 @@ from axile.executor.futures_close_policy import close_capability
 from axile.executor.models.account_config import BaseAccountConfig, CTPAccountConfig, GMAccountConfig, TQAccountConfig
 
 
+def _replay_streams(delivery: str) -> dict[str, dict[str, object]]:
+    streams: dict[str, dict[str, object]] = {
+        kind: {
+            "availability": "partial",
+            "reason": "waiting_observation",
+            "delivery": "query" if kind == "position" else delivery,
+            "intermediate_states": "observed_only",
+        }
+        for kind in ("depth", "own_order", "own_trade", "position")
+    }
+    streams["market_trade"] = {"availability": "unavailable", "reason": "source_not_provided"}
+    return streams
+
+
 def _ctp_replay_capability() -> ChannelReplayCapability:
     """声明原生期货观察能力，实际档数和覆盖由录制确认。"""
     offsets = {"0": "开仓", "1": "平仓", "2": "强平", "3": "平今", "4": "平昨", "5": "强减", "6": "本地强平"}
@@ -88,21 +103,7 @@ def _ctp_replay_capability() -> ChannelReplayCapability:
         supported=True,
         account_source="ledger",
         adapter_version="3",
-        streams={
-            kind: {
-                "availability": "partial",
-                "reason": "waiting_observation",
-                "delivery": delivery,
-                "intermediate_states": "observed_only",
-            }
-            for kind, delivery in (
-                ("depth", "callback"),
-                ("own_order", "callback"),
-                ("own_trade", "callback"),
-                ("position", "query"),
-            )
-        }
-        | {"market_trade": {"availability": "unavailable", "reason": "source_not_provided"}},
+        streams=_replay_streams("callback"),
         attributes={
             "order": attributes,
             "command": attributes,
@@ -212,16 +213,7 @@ def _gm_replay_capability() -> ChannelReplayCapability:
         supported=True,
         account_source="ledger",
         adapter_version="2",
-        streams={
-            kind: {
-                "availability": "partial",
-                "reason": "waiting_observation",
-                "delivery": "query" if kind == "position" else "callback_and_query",
-                "intermediate_states": "observed_only",
-            }
-            for kind in ("depth", "own_order", "own_trade", "position")
-        }
-        | {"market_trade": {"availability": "unavailable", "reason": "source_not_provided"}},
+        streams=_replay_streams("callback_and_query"),
         attributes={kind: attributes for kind in kinds},
         native_identity={kind: ["cl_ord_id", "order_id", "ex_ord_id", "exec_id"] for kind in kinds},
         display={
@@ -251,16 +243,7 @@ def _tq_replay_capability() -> ChannelReplayCapability:
         supported=True,
         account_source="ledger",
         adapter_version="2",
-        streams={
-            kind: {
-                "availability": "partial",
-                "reason": "waiting_observation",
-                "delivery": "snapshot_diff" if kind != "position" else "query",
-                "intermediate_states": "observed_only",
-            }
-            for kind in ("depth", "own_order", "own_trade", "position")
-        }
-        | {"market_trade": {"availability": "unavailable", "reason": "source_not_provided"}},
+        streams=_replay_streams("snapshot_diff"),
         attributes={
             "order": [
                 "native_status",
@@ -297,7 +280,6 @@ def _tq_replay_capability() -> ChannelReplayCapability:
 
 
 _LEVERAGE = ChannelLeverage(min=0, max=125, step=0.1)
-_SINGLE_MAKER = AlgorithmReference(method="SINGLE-MAKER", params={})
 _CN_STOCK_SESSION_WINDOWS = tuple(ChannelSessionWindow(start=start, end=end) for start, end in CN_STOCK_WINDOWS)
 _CN_FUTURES_SESSION_WINDOWS = tuple(ChannelSessionWindow(start=start, end=end) for start, end in CN_FUTURES_WINDOWS)
 _CN_FUTURES_NIGHT_WINDOWS = overnight_windows(CN_FUTURES_WINDOWS)
@@ -310,6 +292,26 @@ _CHINA_FUTURES_NIGHT = ChannelNightSchedule(
 )
 
 
+_FUTURES_SCOPE = ChannelAlgorithmScope(
+    pattern=FUTURES_SCOPE_PATTERN,
+    example="ag",
+    description="只需品种代码，如 ag；自动识别交易所，适用于所有月份期货合约。",
+)
+_FUTURES_SCHEDULE = ChannelSchedule(
+    kind="cn_futures",
+    night=_CHINA_FUTURES_NIGHT,
+    windows=_CN_FUTURES_SESSION_WINDOWS,
+)
+_FUTURES_UNITS = ChannelUnits(
+    quantity_kind="contract",
+    quantity_label="手",
+    quantity_max_decimals=0,
+)
+_FUTURES_PORTFOLIO = ChannelPortfolioPreset(market_label="期货", example_symbols=("rb2610", "ag2612"))
+_CONNECTION_NOTICE = "使用当前配置建立临时会话并核对账户；不保存配置、不下单。"
+_CTP_FRONT_CONSTRAINTS = ChannelAccountFieldConstraints(
+    endpoint=ChannelEndpointConstraints(scheme="required", allowed_schemes=("tcp",))
+)
 _CTP_STEPS = tuple(
     ConnectionStepDefinition(id=key, label=label)
     for key, label in (
@@ -338,18 +340,11 @@ _TQ_STEPS = tuple(
 )
 
 
-def _validate_gm_connection(config: BaseAccountConfig, report: ConnectionProgress) -> None:
-    """在临时会话中复用 GM 工厂及真实账户核对。"""
+def _validate_connection(channel: str, config: BaseAccountConfig, report: ConnectionProgress) -> None:
+    """延迟加载临时会话验证器。"""
     from axile.executor.connection_validation import validate_channel_connection
 
-    validate_channel_connection("gm", config, report)
-
-
-def _validate_tq_connection(config: BaseAccountConfig, report: ConnectionProgress) -> None:
-    """在临时会话中复用 TQ 工厂及真实账户核对。"""
-    from axile.executor.connection_validation import validate_channel_connection
-
-    validate_channel_connection("tq", config, report)
+    validate_channel_connection(channel, config, report)
 
 
 def _create_ctp_executor(config: BaseAccountConfig):
@@ -409,6 +404,19 @@ def _create_tq_executor(config: BaseAccountConfig):
     return TQExecutor(config)
 
 
+def _channel_defaults(*, ctp: bool = False) -> ChannelDefaults:
+    return ChannelDefaults(
+        account_control_preset="ctp" if ctp else "default",
+        long_leverage=1,
+        short_leverage=1,
+        execution_timeout=180,
+        trade_algorithm=AlgorithmReference(method="SINGLE-MAKER", params={}),
+        empty_positions_algorithm=AlgorithmReference(
+            method="SINGLE-MAKER", params={"max_wait_seconds": 10} if ctp else {}
+        ),
+    )
+
+
 def _ctp_plugin() -> ChannelPlugin:
     """构造 CTP 内置渠道插件."""
     return ChannelPlugin(
@@ -427,27 +435,15 @@ def _ctp_plugin() -> ChannelPlugin:
                 "执行期间继续更新，估值仅供展示。"
             ),
             cash_flow_sync=True,
-            algorithm_scope=ChannelAlgorithmScope(
-                pattern=FUTURES_SCOPE_PATTERN,
-                example="ag",
-                description="只需品种代码，如 ag；自动识别交易所，适用于所有月份期货合约。",
-            ),
+            algorithm_scope=_FUTURES_SCOPE,
             futures_close=close_capability(),
             label="CTP",
             description="通过期货公司柜台连接国内期货市场",
             icon="chart-candlestick",
             market="ctp",
-            schedule=ChannelSchedule(
-                kind="cn_futures",
-                night=_CHINA_FUTURES_NIGHT,
-                windows=_CN_FUTURES_SESSION_WINDOWS,
-            ),
+            schedule=_FUTURES_SCHEDULE,
             currency="CNY",
-            units=ChannelUnits(
-                quantity_kind="contract",
-                quantity_label="手",
-                quantity_max_decimals=0,
-            ),
+            units=_FUTURES_UNITS,
             ui=ChannelUi(
                 position_value_label="货值",
                 account_connect_lead="填写凭据后可验证账户连接；验证通过仅代表本次接入成功。",
@@ -473,16 +469,9 @@ def _ctp_plugin() -> ChannelPlugin:
                     )
                 ),
             ),
-            defaults=ChannelDefaults(
-                account_control_preset="ctp",
-                long_leverage=1,
-                short_leverage=1,
-                execution_timeout=180,
-                trade_algorithm=_SINGLE_MAKER,
-                empty_positions_algorithm=AlgorithmReference(method="SINGLE-MAKER", params={"max_wait_seconds": 10}),
-            ),
+            defaults=_channel_defaults(ctp=True),
             leverage=_LEVERAGE,
-            portfolio=ChannelPortfolioPreset(market_label="期货", example_symbols=("rb2610", "ag2612")),
+            portfolio=_FUTURES_PORTFOLIO,
             account_form=ChannelAccountForm(
                 fields=(
                     ChannelAccountField(
@@ -501,11 +490,7 @@ def _ctp_plugin() -> ChannelPlugin:
                         kind="endpoint",
                         width="full",
                         placeholder="tcp://...",
-                        constraints=ChannelAccountFieldConstraints(
-                            endpoint=ChannelEndpointConstraints(
-                                scheme="required", allowed_schemes=("tcp",), port="required"
-                            )
-                        ),
+                        constraints=_CTP_FRONT_CONSTRAINTS,
                         clipboard=ChannelAccountFieldClipboard(role="trading", group="ctp-fronts"),
                     ),
                     ChannelAccountField(
@@ -514,11 +499,7 @@ def _ctp_plugin() -> ChannelPlugin:
                         kind="endpoint",
                         width="full",
                         placeholder="tcp://...",
-                        constraints=ChannelAccountFieldConstraints(
-                            endpoint=ChannelEndpointConstraints(
-                                scheme="required", allowed_schemes=("tcp",), port="required"
-                            )
-                        ),
+                        constraints=_CTP_FRONT_CONSTRAINTS,
                         clipboard=ChannelAccountFieldClipboard(role="market-data", group="ctp-fronts"),
                     ),
                     ChannelAccountField(name="app_id", label="应用 ID", kind="identifier", width="half"),
@@ -531,7 +512,6 @@ def _ctp_plugin() -> ChannelPlugin:
         create_executor=_create_ctp_executor,
         configure_market_data=_configure_ctp_market_data,
         validate_connection=_validate_ctp_connection,
-        execution_backend="process",
         required_modules=("openctp_ctp",),
         install_extra="ctp",
         max_parallel_symbols=None,
@@ -556,12 +536,10 @@ def _gm_plugin() -> ChannelPlugin:
         algorithm_scope_key=gm_algorithm_scope,
         connect_account=_connect_gm_account,
         schedule_settings_model=GMSessionSettings,
-        validate_connection=_validate_gm_connection,
+        validate_connection=partial(_validate_connection, "gm"),
         descriptor=ChannelDescriptor(
             connection_steps=_GM_STEPS,
-            connection_validation=ChannelConnectionValidation(
-                steps=_GM_STEPS, notice="使用当前配置建立临时会话并核对账户；不保存配置、不下单。"
-            ),
+            connection_validation=ChannelConnectionValidation(steps=_GM_STEPS, notice=_CONNECTION_NOTICE),
             channel="gm",
             algorithm_scope=ChannelAlgorithmScope(
                 pattern=GM_SCOPE_PATTERN,
@@ -592,14 +570,7 @@ def _gm_plugin() -> ChannelPlugin:
                 show_short_leverage=False,
                 position_value_label="市值",
             ),
-            defaults=ChannelDefaults(
-                account_control_preset="default",
-                long_leverage=1,
-                short_leverage=1,
-                execution_timeout=180,
-                trade_algorithm=_SINGLE_MAKER,
-                empty_positions_algorithm=_SINGLE_MAKER,
-            ),
+            defaults=_channel_defaults(),
             leverage=_LEVERAGE,
             portfolio=ChannelPortfolioPreset(
                 market_label="A股",
@@ -663,7 +634,6 @@ def _gm_plugin() -> ChannelPlugin:
         account_config_model=GMAccountConfig,
         create_executor=_create_gm_executor,
         configure_market_data=_configure_gm_market_data,
-        execution_backend="process",
         required_modules=("gm",),
         install_extra="gm",
         requires_pre_connect_guard=True,
@@ -678,54 +648,33 @@ def _tq_plugin() -> ChannelPlugin:
     sim = ChannelAccountFieldCondition(field="account_mode", equals="sim")
     return ChannelPlugin(
         algorithm_scope_key=futures_algorithm_scope,
-        validate_connection=_validate_tq_connection,
+        validate_connection=partial(_validate_connection, "tq"),
         descriptor=ChannelDescriptor(
             connection_steps=_TQ_STEPS,
-            connection_validation=ChannelConnectionValidation(
-                steps=_TQ_STEPS, notice="使用当前配置建立临时会话并核对账户；不保存配置、不下单。"
-            ),
+            connection_validation=ChannelConnectionValidation(steps=_TQ_STEPS, notice=_CONNECTION_NOTICE),
             channel="tq",
             realtime_equity=True,
             equity_help=(
                 "按天勤账户快照、逐笔成交和已订阅的最新价估算持仓与权益。"
                 "缺少行情时沿用快照价格，可用资金沿用查询值。执行期间继续更新，估值仅供展示。"
             ),
-            algorithm_scope=ChannelAlgorithmScope(
-                pattern=FUTURES_SCOPE_PATTERN,
-                example="ag",
-                description="只需品种代码，如 ag；自动识别交易所，适用于所有月份期货合约。",
-            ),
+            algorithm_scope=_FUTURES_SCOPE,
             replay=_tq_replay_capability(),
             futures_close=close_capability(),
             label="天勤",
             description="通过天勤连接国内期货、期权与组合市场",
             icon="radio-tower",
             market="ctp",
-            schedule=ChannelSchedule(
-                kind="cn_futures",
-                night=_CHINA_FUTURES_NIGHT,
-                windows=_CN_FUTURES_SESSION_WINDOWS,
-            ),
+            schedule=_FUTURES_SCHEDULE,
             currency="CNY",
-            units=ChannelUnits(
-                quantity_kind="contract",
-                quantity_label="手",
-                quantity_max_decimals=0,
-            ),
+            units=_FUTURES_UNITS,
             ui=ChannelUi(
                 account_connect_lead="选择账户模式后填写对应凭据。",
                 position_value_label="货值",
             ),
-            defaults=ChannelDefaults(
-                account_control_preset="default",
-                long_leverage=1,
-                short_leverage=1,
-                execution_timeout=180,
-                trade_algorithm=_SINGLE_MAKER,
-                empty_positions_algorithm=_SINGLE_MAKER,
-            ),
+            defaults=_channel_defaults(),
             leverage=_LEVERAGE,
-            portfolio=ChannelPortfolioPreset(market_label="期货", example_symbols=("rb2610", "ag2612")),
+            portfolio=_FUTURES_PORTFOLIO,
             account_form=ChannelAccountForm(
                 fields=(
                     ChannelAccountField(
@@ -790,7 +739,6 @@ def _tq_plugin() -> ChannelPlugin:
         account_config_model=TQAccountConfig,
         create_executor=_create_tq_executor,
         configure_market_data=_configure_tq_market_data,
-        execution_backend="process",
         required_modules=("tqsdk",),
         install_extra="tqsdk",
         max_parallel_symbols=None,

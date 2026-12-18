@@ -130,9 +130,9 @@ def plan_executable_target(
         if lots is None:
             return ExecutableTarget(weights, quantities, None)
         cur_lots[symbol] = cur_lots.get(symbol, 0.0) + lots
-        market_value = position.get("market_value")
-        previous_value = cur_mv.get(symbol, 0.0)
         if target_mode == "weight":
+            market_value = position.get("market_value")
+            previous_value = cur_mv.get(symbol, 0.0)
             if previous_value is None or not isinstance(market_value, (int, float)):
                 cur_mv[symbol] = None
             else:
@@ -147,15 +147,11 @@ def plan_executable_target(
         target = quantities.get(symbol, 0.0)
         aligned = abs(current - target) <= _QTY_EPS
         action, side = _action(current, target, aligned)
-        market_value = cur_mv.get(symbol, 0.0)
+        market_value = None if target_mode == "quantity" else cur_mv.get(symbol, 0.0)
         rows.append(
             ExecutableTargetRow(
                 symbol,
-                None
-                if target_mode == "quantity" or market_value is None
-                else market_value / equity
-                if equity > 0
-                else 0.0,
+                None if market_value is None else market_value / equity if equity > 0 else 0.0,
                 None if target_mode == "quantity" else weights.get(symbol, 0.0),
                 current,
                 target,

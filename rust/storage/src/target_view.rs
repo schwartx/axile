@@ -171,10 +171,14 @@ fn rows(
     evidence: &Value,
     snapshot: &Value,
     aliases: &HashMap<String, String>,
+    targets: &Map<String, Value>,
 ) -> Map<String, Value> {
-    let strategy = weights(&snapshot["raw_weights"], aliases);
-    let targets = weights(&snapshot["normalized_weights"], aliases);
     let kind = mode(snapshot);
+    let strategy = if kind == "quantity" {
+        Map::new()
+    } else {
+        weights(&snapshot["raw_weights"], aliases)
+    };
     let mut rows = Map::new();
     for (key, raw) in fields(&evidence["sizings"]) {
         let Some(mut row) = row(raw, kind) else {
@@ -219,7 +223,20 @@ struct Sizing {
     inflight: bool,
 }
 
-fn sizing(snapshot: &Value, evidence: &Value, aliases: &HashMap<String, String>) -> Sizing {
+pub(crate) fn inflight(evidence: &Value) -> bool {
+    evidence["record_id"].is_null()
+        && (!evidence["input_id"].is_null()
+            || evidence["artifact_versions"]["target_snapshot"]
+                .as_i64()
+                .is_some_and(|version| version >= 2))
+}
+
+fn sizing(
+    snapshot: &Value,
+    evidence: &Value,
+    aliases: &HashMap<String, String>,
+    required: &Map<String, Value>,
+) -> Sizing {
     let mut result = Sizing {
         status: if snapshot["source"] == "manual" || snapshot["execution_id"].is_null() {
             "pending_execution"
@@ -235,10 +252,7 @@ fn sizing(snapshot: &Value, evidence: &Value, aliases: &HashMap<String, String>)
         return result;
     }
     if evidence["record_id"].is_null() {
-        result.inflight = !evidence["input_id"].is_null()
-            || evidence["artifact_versions"]["target_snapshot"]
-                .as_i64()
-                .is_some_and(|v| v >= 2);
+        result.inflight = inflight(evidence);
         result.status = if result.inflight {
             "pending_execution"
         } else {
@@ -246,8 +260,7 @@ fn sizing(snapshot: &Value, evidence: &Value, aliases: &HashMap<String, String>)
         };
         return result;
     }
-    result.rows = rows(evidence, snapshot, aliases);
-    let required = weights(&snapshot["normalized_weights"], aliases);
+    result.rows = rows(evidence, snapshot, aliases, required);
     let quantities: Map<String, Value> = result
         .rows
         .iter()
@@ -327,14 +340,16 @@ pub(crate) fn project(
     }
     if channel == crate::accounts::SIGNAL_CHANNEL {
         let targets = &snapshot["normalized_weights"];
-        let quantities = if mode(snapshot) == "quantity" {
+        let quantity_mode = mode(snapshot) == "quantity";
+        let quantities = if quantity_mode {
             targets
         } else {
             &snapshot["signal_quantities"]
         };
         let ready = valid_targets(targets)
-            && valid_targets(quantities)
-            && fields(targets).all(|(key, _)| quantities.get(key).is_some());
+            && (quantity_mode
+                || valid_targets(quantities)
+                    && fields(targets).all(|(key, _)| quantities.get(key).is_some()));
         return Ok(public(
             snapshot,
             targets.clone(),
@@ -372,7 +387,7 @@ pub(crate) fn project(
         sizing_keys(snapshot, &current),
     )?;
     let normalized = weights(&snapshot["normalized_weights"], &aliases);
-    let mut projection = sizing(snapshot, &current, &aliases);
+    let mut projection = sizing(snapshot, &current, &aliases, &normalized);
     let mut used_execution = &snapshot["execution_id"];
     let mut used_at = &snapshot["calculated_at"];
     let history;
@@ -401,9 +416,11 @@ pub(crate) fn project(
                 canonicalize,
                 sizing_keys(prior, &evidence),
             )?;
-            let mut candidate = sizing(prior, &evidence, &aliases);
+            let required = weights(&prior["normalized_weights"], &aliases);
+            let mut candidate = sizing(prior, &evidence, &aliases, &required);
             if candidate.quantities.is_some() {
-                candidate.rows = rows(&evidence, snapshot, &aliases);
+                let targets = weights(&snapshot["normalized_weights"], &aliases);
+                candidate.rows = rows(&evidence, snapshot, &aliases, &targets);
                 projection = candidate;
                 used_execution = &prior["execution_id"];
                 used_at = &prior["calculated_at"];

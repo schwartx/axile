@@ -23,17 +23,10 @@ def load_default_algorithms() -> None:
 
     导入包时会通过装饰器触发算法注册。
     """
-    # 获取算法包名称（从当前包名中移除 '.core'）
-    if __package__ is not None:
-        algorithms_pkg_name = __package__.rsplit(".", 1)[0]
-    else:
-        # 回退方案：从 __name__ 中移除最后两个组件（例如 '.core.loader'）
-        algorithms_pkg_name = __name__.rsplit(".", 2)[0]
-    defaults_pkg_name = f"{algorithms_pkg_name}.defaults"
-    defaults_pkg = importlib.import_module(defaults_pkg_name)
+    from axile.executor.algorithms import defaults
 
     modules = sorted(
-        pkgutil.iter_modules(defaults_pkg.__path__, prefix=f"{defaults_pkg_name}."),
+        pkgutil.iter_modules(defaults.__path__, prefix=f"{defaults.__name__}."),
         key=lambda m: m.name,
     )
 
@@ -71,10 +64,7 @@ def load_entrypoint_algorithms(group: str = "axile.algorithms", *, strict: bool 
     - 模块（导入时会触发注册），或
     - 可调用对象（加载后会被调用一次）。
     """
-    eps = metadata.entry_points()
-    selected = eps.select(group=group)
-
-    for ep in selected:
+    for ep in metadata.entry_points(group=group):
         try:
             loaded = ep.load()
             if callable(loaded):
@@ -82,8 +72,4 @@ def load_entrypoint_algorithms(group: str = "axile.algorithms", *, strict: bool 
         except Exception:
             if strict:
                 raise
-            logger.exception(
-                "加载算法入口点失败 %s=%s",
-                getattr(ep, "name", "<unknown>"),
-                getattr(ep, "value", "<unknown>"),
-            )
+            logger.exception("加载算法入口点失败 %s=%s", ep.name, ep.value)

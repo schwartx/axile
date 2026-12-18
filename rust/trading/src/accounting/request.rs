@@ -131,6 +131,22 @@ fn products(py: Python<'_>, channel: &str, controlled: bool) -> PyResult<Vec<(St
         .extract()
 }
 
+type Controls = (HashSet<String>, HashSet<String>, Vec<(String, String)>);
+
+fn controls(
+    py: Python<'_>,
+    channel: &str,
+    forbidden: Vec<String>,
+    risk: Vec<String>,
+) -> PyResult<Controls> {
+    let products = products(py, channel, !forbidden.is_empty() || !risk.is_empty())?;
+    Ok((
+        forbidden.into_iter().collect(),
+        risk.into_iter().collect(),
+        products,
+    ))
+}
+
 #[pyfunction]
 #[pyo3(signature=(target,held,forbidden_symbols,risk_symbols,channel=""))]
 pub(super) fn position_targets<'py>(
@@ -141,20 +157,9 @@ pub(super) fn position_targets<'py>(
     risk_symbols: Vec<String>,
     channel: &str,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let products = products(
-        py,
-        channel,
-        !forbidden_symbols.is_empty() || !risk_symbols.is_empty(),
-    )?;
+    let (forbidden, risk, products) = controls(py, channel, forbidden_symbols, risk_symbols)?;
     let current = target.map(targets).transpose()?.unwrap_or_default();
-    let plan = engine::Targets::from((
-        current,
-        vec![],
-        HashSet::new(),
-        forbidden_symbols.into_iter().collect(),
-        risk_symbols.into_iter().collect(),
-        products,
-    ));
+    let plan = engine::Targets::from((current, vec![], HashSet::new(), forbidden, risk, products));
     let result = PyDict::new(py);
     for (symbol, weight, ..) in plan.candidates(&held, |_| true) {
         result.set_item(symbol, weight)?;
@@ -197,10 +202,11 @@ pub(super) fn start(request: &Bound<'_, PyAny>) -> PyResult<engine::Start> {
     let policy = request.getattr("policy")?;
     let forbidden: Vec<String> = request.getattr("forbidden_symbols")?.extract()?;
     let risk: Vec<String> = request.getattr("risk_symbols")?.extract()?;
-    let products = products(
+    let (forbidden, risk, products) = controls(
         request.py(),
         &policy.getattr("channel_type")?.extract::<String>()?,
-        !forbidden.is_empty() || !risk.is_empty(),
+        forbidden,
+        risk,
     )?;
     let current = targets(target.getattr("targets")?.cast::<PyDict>()?)?;
     let previous = request
@@ -226,8 +232,8 @@ pub(super) fn start(request: &Bound<'_, PyAny>) -> PyResult<engine::Start> {
         current,
         previous,
         closed.into_iter().collect(),
-        forbidden.into_iter().collect(),
-        risk.into_iter().collect(),
+        forbidden,
+        risk,
         products,
     );
     Ok(engine::Start {

@@ -24,6 +24,7 @@ from axile.executor.market_data_validation import (
     MarketDataPurpose,
     MarketDataUnavailableError,
     market_data_error,
+    validate_quote,
 )
 from axile.executor.models.account_config import AccountConfig
 from axile.executor.models.cash_flow import ChannelCashFlow, IncomeEntry
@@ -32,11 +33,12 @@ from axile.executor.models.execution_result import (
     TargetSizingStatus,
 )
 from axile.executor.models.value_conversion import PriceValueConversion
-from axile.executor.order_cancellation import CancelNotAllowedError
+from axile.executor.order_cancellation import CANCEL_FAILED, CancelNotAllowedError
 from axile.executor.order_input_validation import normalize_order_enums
 from axile.executor.order_submission_context import (
     get_order_submission_context,
     get_order_submission_validator,
+    order_rejected,
     order_submission_context,
 )
 from axile.executor.pricing import Pricing
@@ -237,7 +239,7 @@ class Executor:
     ) -> str | None:
         """复用追价的默认时效；具体渠道可补充交易日和盘口约束。"""
         # 无账户连接的回放执行器按回放时间校验，防止使用未来行情。
-        live_account = getattr(self, "account_config", None) is not None
+        live_account = self.account_config is not None
         return market_data_error(
             quote,
             now=self.market_data_now() if now is None else now,
@@ -376,10 +378,6 @@ class Executor:
                         else:
                             self.ledger.check_submission(normalized_symbol)
 
-                    with order_submission_context(get_order_submission_context() or {}, validate=at_send):
-                        order = self._place_order_impl(
-                            normalized_symbol, direction, order_type, volume, price, **kwargs
-                        )
                 else:
                     query_symbol, quote_symbol = self._market_data_order_symbols(normalized_symbol)
                     quote = self.get_market_data([query_symbol]).get(quote_symbol)
@@ -387,36 +385,23 @@ class Executor:
 
                     def validate() -> None:
                         self.ledger.check_submission(normalized_symbol)
-                        error = (
-                            "行情品种不匹配"
-                            if quote is not None
-                            and not self._market_data_matches_order_symbol(normalized_symbol, quote)
-                            else self.market_data_error(quote, purpose=purpose)
-                        )
-                        if error is not None:
-                            raise MarketDataUnavailableError(normalized_symbol, error)
+                        validate_quote(self, normalized_symbol, quote, purpose, channel_match=True)
 
                     validate()
 
-                    def direct_send():
+                    def at_send() -> None:
                         validate()
                         confirm()
 
-                    with order_submission_context(get_order_submission_context() or {}, validate=direct_send):
-                        order = self._place_order_impl(
-                            normalized_symbol, direction, order_type, volume, price, **kwargs
-                        )
+                with order_submission_context(get_order_submission_context() or {}, validate=at_send):
+                    order = self._place_order_impl(normalized_symbol, direction, order_type, volume, price, **kwargs)
                 if _conversion is not None:
                     order = order.with_conversion(_conversion)
                 self.account_orders.submitted(normalized_symbol, reservation, order)
             except Exception as exc:
                 unknown = not isinstance(exc, MarketDataUnavailableError)
                 if reservation is not None:
-                    unknown = self.ledger.fail_send(
-                        normalized_symbol,
-                        reservation,
-                        getattr(exc, "return_code", None) is not None or getattr(exc, "order_rejected", False),
-                    )
+                    unknown = self.ledger.fail_send(normalized_symbol, reservation, order_rejected(exc))
                 self.account_orders.record_failure(
                     "place_order",
                     normalized_symbol,
@@ -482,7 +467,7 @@ class Executor:
                 try:
                     if cmd.kind == "cancel":
                         if not self.cancel_order(*cmd.key):
-                            issue = ("COMMON.CANCEL.FAILED", "撤单失败，订单终态尚未确认", True, None)
+                            issue = (*CANCEL_FAILED, True, None)
                     elif cmd.kind == "reconcile":
                         self.reconcile_terminal_order(*cmd.key)
                     else:
@@ -498,7 +483,9 @@ class Executor:
         if pending is not None:
             restricted, details = pending
             message = f"旧委托尚未确认结束，停止新增委托: {details}"
-            error = CancelNotAllowedError(message) if restricted else RuntimeError(message)
+            if restricted:
+                raise CancelNotAllowedError(message)
+            error = RuntimeError(message)
             setattr(error, "execution_error", message)
             raise error
         return deltas

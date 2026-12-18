@@ -105,18 +105,16 @@ pub(crate) fn confirmed_position<'a>(
             || !volume.is_finite()
             || !filled.is_finite()
             || *filled < 0.
-            || (filled > volume && !same_fill(*filled, *volume))
             || !crate::activity::terminal(status)
             || (status == crate::activity::REJECTED && *filled != 0.)
-            || (status == crate::activity::FILLED && !same_fill(*filled, *volume))
         {
             return None;
         }
-        let qty = if same_fill(*filled, *volume) {
-            *volume
-        } else {
-            *filled
-        };
+        let full = same_fill(*filled, *volume);
+        if !full && (filled > volume || status == crate::activity::FILLED) {
+            return None;
+        }
+        let qty = if full { *volume } else { *filled };
         expected += match direction.as_str() {
             crate::activity::BUY => qty,
             crate::activity::SELL => -qty,
@@ -325,8 +323,8 @@ impl Resident {
         }
         Ok(())
     }
-    pub(crate) fn check_reservation(&self, symbol: &str, token: u64) -> LedgerResult<Reservation> {
-        self.check_submission(symbol)?;
+    // 调用者必须在同次借用中先完成该品种的 check_submission。
+    pub(crate) fn reserved_order(&self, symbol: &str, token: u64) -> LedgerResult<Reservation> {
         let order = self
             .session
             .execution
@@ -343,7 +341,8 @@ impl Resident {
     }
 
     pub fn sending(&mut self, symbol: &str, token: u64) -> LedgerResult<()> {
-        let order = self.check_reservation(symbol, token)?;
+        self.check_submission(symbol)?;
+        let order = self.reserved_order(symbol, token)?;
         if let Some((id, expected)) = self.replacement_basis(symbol) {
             let key = (symbol.to_owned(), id);
             let (filled, remaining) = self
@@ -477,25 +476,24 @@ impl Resident {
     }
 
     pub fn ready_for_opening(&self) -> bool {
-        self.interruption().is_none()
-            && self.session.idle()
-            && self.account.readable(None)
-            && self.session.basis.as_ref().is_some_and(|b| !b.degraded)
+        if self.interruption().is_some() || !self.session.idle() {
+            return false;
+        }
+        let Some(live) = self.account.readable_live(None) else {
+            return false;
+        };
+        self.session.basis.as_ref().is_some_and(|b| !b.degraded)
             && self.session.execution.symbols.iter().all(|(symbol, task)| {
-                task.goal().is_none_or(|goal| {
-                    self.position_quantities(symbol)
-                        .is_ok_and(|p| same(p.0, goal) && task.sides_reached(p))
-                })
+                task.reservation.is_none()
+                    && task.goal().is_none_or(|goal| {
+                        let legs = live.indices(symbol).iter().map(|&i| &live.book().legs[i]);
+                        let p = Self::sum_positions(legs);
+                        same(p.0, goal) && task.sides_reached(p)
+                    })
             })
             && self.recovery.pending.is_empty()
             && self.recovery.unknown.is_empty()
             && !self.channels.blocked()
-            && self
-                .session
-                .execution
-                .symbols
-                .values()
-                .all(|task| task.reservation.is_none())
     }
 }
 

@@ -80,6 +80,10 @@ impl LiveLedger {
         index
     }
 
+    pub(crate) fn indexed_symbols(&self) -> impl Iterator<Item = &str> {
+        self.by_symbol.keys().map(String::as_str)
+    }
+
     pub(crate) fn indices(&self, symbol: &str) -> &[usize] {
         self.by_symbol.get(symbol).map_or(&[], Vec::as_slice)
     }

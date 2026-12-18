@@ -26,7 +26,9 @@ from axile.server._native import _core
 from axile.server._native._trading import PriceData
 from axile.server.account_assets import refresh_signal_assets
 from axile.server.api.inputs import json_body
+from axile.server.api.responses import notification_result
 from axile.server.api.routes.account_support import _get_account_or_404, ensure_account_current
+from axile.server.db.models import Account
 from axile.server.error_details import exception_details
 from axile.server.native_store import native_operation
 from axile.server.signal_runner import _read_channel_quotes, run_signal_account_test, run_signal_quote_test
@@ -185,21 +187,24 @@ async def test_signal_notification(
             return {"ok": False, "message": str(exc).replace(draft, "[已隐藏]")}
         return {"ok": True, "message": "测试卡片已发送，请到飞书群确认。"}
     result = await asyncio.to_thread(run_notification_function, payload.draft, context, feishu_key=payload.feishu_key)
-    return {
-        "ok": result.ok,
-        "message": "函数已试跑完成。" if result.ok else result.error or "运行失败",
-        "error_line": result.error_line,
-        "traceback": result.traceback,
-        "output": result.output,
-    }
+    return notification_result(result, "函数已试跑完成。")
+
+
+async def _signal_account(account_id: int, *, write: bool) -> Account:
+    account = await _get_account_or_404(account_id)
+    if write:
+        ensure_account_current(account)
+    if account.trade_channel != SIGNAL_CHANNEL:
+        if write:
+            raise HTTPException(409, detail="该账户不支持调仓信号")
+        raise HTTPException(404, detail="该账户不是调仓信号账户")
+    return account
 
 
 @router.get("/{account_id}/signal-config", response_model=None)
 async def signal_config(account_id: int) -> dict[str, Any]:
     """读取调仓信号编辑页需要的函数和手动快照配置。"""
-    account = await _get_account_or_404(account_id)
-    if account.trade_channel != SIGNAL_CHANNEL:
-        raise HTTPException(404, detail="该账户不是调仓信号账户")
+    account = await _signal_account(account_id, write=False)
     config = parse_input(SignalAccountConfig, account.account_config)
     return {"account_config": to_payload(config, mode="json", exclude={"channel_type"})}
 
@@ -207,10 +212,7 @@ async def signal_config(account_id: int) -> dict[str, Any]:
 @router.post("/{account_id}/signal/assets/refresh", status_code=204)
 async def refresh_signal_snapshot(account_id: int) -> None:
     """仅重新计算并保存信号账户快照，不触发交易账户查询。"""
-    account = await _get_account_or_404(account_id)
-    ensure_account_current(account)
-    if account.trade_channel != SIGNAL_CHANNEL:
-        raise HTTPException(409, detail="该账户不支持调仓信号")
+    account = await _signal_account(account_id, write=True)
     try:
         if not await refresh_signal_assets(account):
             raise HTTPException(409, detail="账户正在计算或刷新")
@@ -225,10 +227,7 @@ async def refresh_signal_snapshot(account_id: int) -> None:
 @router.post("/{account_id}/signal/run", response_model=None)
 async def run_signal_now(account_id: int) -> dict[str, str]:
     """手动生成并提交调仓信号，包括暂停定时计算的账户。"""
-    account = await _get_account_or_404(account_id)
-    ensure_account_current(account)
-    if account.trade_channel != SIGNAL_CHANNEL:
-        raise HTTPException(409, detail="该账户不支持调仓信号")
+    account = await _signal_account(account_id, write=True)
     if account.portfolio_id is None:
         raise HTTPException(409, detail="请先绑定组合")
     try:
@@ -256,9 +255,7 @@ async def list_signal_records(
     include_daily_pnl: bool = True,
 ) -> dict[str, Any]:
     """分页读取账户已保存的调仓信号。"""
-    account = await _get_account_or_404(account_id)
-    if account.trade_channel != SIGNAL_CHANNEL:
-        raise HTTPException(404, detail="该账户不是调仓信号账户")
+    await _signal_account(account_id, write=False)
     since = (clock_now() - timedelta(days=days)).isoformat() if days is not None else None
     page = await native_operation(
         "signal_records",

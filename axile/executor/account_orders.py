@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from copy import deepcopy
-from datetime import UTC, datetime
+from datetime import UTC
 from threading import Event, RLock
 from typing import Any
 from uuid import uuid4
@@ -13,7 +13,7 @@ from uuid import uuid4
 from loguru import logger
 
 from axile.executor import order_recovery
-from axile.executor.algorithms.utils.clock import clock_now_iso
+from axile.executor.algorithms.utils.clock import clock_now, clock_now_iso
 from axile.server._native._trading import AccountAssets, Order, Trade
 
 
@@ -109,10 +109,14 @@ class LedgerAdapter:
     def disconnect(self, message: str) -> None:
         """清除连接级数据，保留跨连接恢复约束。"""
         self.ledger.disconnect(message, clock_now_iso(tz=UTC))
+        self.wake_control()
+        self.notify(False)
+
+    def wake_control(self) -> None:
+        """唤醒账户账本的所有额度等待者。"""
         with self.control_lock:
             for event in self.control_signals.values():
                 event.set()
-        self.notify(False)
 
     def trade(
         self,
@@ -166,9 +170,9 @@ class LedgerAdapter:
         raw: str = "",
     ) -> AccountAssets:
         """资金与对应的核对字段按同一账户版本更新。"""
-        stamp = clock_now_iso(tz=UTC)
+        stamp = clock_now(tz=UTC)
         update = (
-            (stamp, datetime.fromisoformat(stamp).timestamp() * 1000),
+            (stamp.isoformat(), stamp.timestamp() * 1000),
             raw,
             trading_day,
             commission,

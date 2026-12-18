@@ -30,8 +30,9 @@ class TimeCheckSettings:
 
     def validate_settings(self) -> "TimeCheckSettings":
         """禁用时也校验排程，使下次开启行为确定。"""
-        if not self.cron_expr.strip() or not parse_cron_expr(self.cron_expr):
+        if not self.cron_expr.strip():
             raise ValueError("请设置有效的检查排程")
+        parse_cron_expr(self.cron_expr)
         host = self.custom_host.strip()
         if host:
             try:

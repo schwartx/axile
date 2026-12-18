@@ -156,6 +156,7 @@ def order(row: object, *, source: str = "gm.order_return") -> dict[str, object]:
     data = _base(f, source)
     status = f.enum("status", _STATUS) or "unknown"
     quantity, filled = f.number("volume"), f.number("filled_volume")
+    stop_price = f.number("stop_price")
     data.update(
         symbol=_symbol(f),
         order_id=f.text("cl_ord_id") or f.text("order_id"),
@@ -171,14 +172,14 @@ def order(row: object, *, source: str = "gm.order_return") -> dict[str, object]:
         confirmed_book=(
             status in {"working", "partially_filled"}
             and f.text("order_type") == "1"
-            and f.number("stop_price") in {None, 0}
+            and stop_price in {None, 0}
             and f.quality.get("stop_price") != "invalid"
         )
         if status != "unknown"
         else None,
         source_time_us=_time(f, "updated_at"),
         create_time_us=_time(f, "created_at"),
-        trigger_price=f.number("stop_price"),
+        trigger_price=stop_price,
     )
     _canonical_quality(data, "order_id")
     return data
@@ -229,19 +230,21 @@ def command(
 ) -> dict[str, object]:
     """只保存实际报撤参数的允许字段，不复制账户、token 或 SDK 对象。"""
     data = order(kwargs, source="gm.native_request")
+    fields = Fields(kwargs)
     params = {
         key: value
         for key in ("symbol", "volume", "side", "order_type", "position_effect", "price")
-        if (value := Fields(kwargs).scalar(key)) is not None
+        if (value := fields.scalar(key)) is not None
     }
     cancel_rows = kwargs.get("wait_cancel_orders")
     if isinstance(cancel_rows, list):
-        params["wait_cancel_orders"] = [
-            {key: value for key in ("cl_ord_id", "order_id") if (value := Fields(row).text(key)) is not None}
-            for row in cancel_rows
-        ]
-        if len(cancel_rows) == 1:
-            data["order_id"] = Fields(cancel_rows[0]).text("cl_ord_id") or Fields(cancel_rows[0]).text("order_id")
+        orders = []
+        for row in cancel_rows:
+            fields = Fields(row)
+            orders.append({key: value for key in ("cl_ord_id", "order_id") if (value := fields.text(key)) is not None})
+        params["wait_cancel_orders"] = orders
+        if len(orders) == 1:
+            data["order_id"] = orders[0].get("cl_ord_id") or orders[0].get("order_id")
     data.update(
         operation="place_order" if operation == "order_volume" else "cancel_order",
         phase=phase,

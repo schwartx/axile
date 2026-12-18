@@ -42,6 +42,12 @@ class ContextSettings:
     weight_precision: float = 0.01
 
 
+def _annotate_conversions(inputs: list[tuple[str, float, Pricing]], rows: dict[str, TargetSizingDecision]) -> None:
+    for symbol, _, spec in inputs:
+        if isinstance(spec, ConvertedPricing):
+            spec.annotate(rows[symbol])
+
+
 class Context:
     """向组合函数提供执行设置，并按需查询所选账户.
 
@@ -100,12 +106,10 @@ class Context:
         direction: PositionDirection | str | None = None,
     ) -> list[Position]:
         """按标的和方向筛选统一持仓."""
-        direction_value = direction.value if isinstance(direction, PositionDirection) else direction
         return [
             position
             for position in self.positions
-            if (symbol is None or position.symbol == symbol)
-            and (direction_value is None or position.direction == direction_value)
+            if (symbol is None or position.symbol == symbol) and (direction is None or position.direction == direction)
         ]
 
     def skip_if_session_closed(self, symbol: str) -> bool:
@@ -148,10 +152,11 @@ class Context:
             raise ValueError("按账户权重换算数量需要已连接的交易账户")
         weights = PortfolioTarget.validate_targets(weights)
         assets = self.account
-        missing = [s for s, w in weights.items() if w and (s, False) not in self._quotes]
-        if missing and not self._use_reference_quotes:
-            for symbol, quote in owner.get_market_data(missing).items():
-                self._quotes[symbol, False] = quote
+        if not self._use_reference_quotes:
+            missing = [s for s, w in weights.items() if w and (s, False) not in self._quotes]
+            if missing:
+                for symbol, quote in owner.get_market_data(missing).items():
+                    self._quotes[symbol, False] = quote
         inputs: list[tuple[str, float, Pricing]] = []
         for symbol, weight in weights.items():
             quote = (
@@ -162,9 +167,7 @@ class Context:
                 raise ValueError(f"{symbol} 无法换算账户权重，{spec.reason_code}")
             inputs.append((symbol, weight, spec))
         rows = owner.ledger.preview_weights(inputs)
-        for symbol, _, spec in inputs:
-            if isinstance(spec, ConvertedPricing):
-                spec.annotate(rows[symbol])
+        _annotate_conversions(inputs, rows)
         return rows
 
     @property

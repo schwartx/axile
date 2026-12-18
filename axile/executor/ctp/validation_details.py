@@ -225,22 +225,21 @@ def trade_details(trades: list[object]) -> dict[str, object]:
 
 def position_details(positions: list[object]) -> dict[str, object]:
     """保留今昨、投保等原始分行维度，不把原始条数称作合约数。"""
+    columns = (
+        ("InstrumentID", "合约", "text"),
+        ("ExchangeID", "交易所", "text"),
+        ("PosiDirection", "方向", "text"),
+        ("PositionDate", "持仓日期", "text"),
+        ("HedgeFlag", "投保标志", "text"),
+        ("Position", "持仓手数", "number"),
+        ("TodayPosition", "今仓", "number"),
+        ("RemainingYesterday", "剩余昨仓", "number"),
+        ("LongFrozen", "多头冻结", "number"),
+        ("ShortFrozen", "空头冻结", "number"),
+    )
     rows = []
     for position in positions:
-        row = {
-            field: _value(position, field)
-            for field in (
-                "InstrumentID",
-                "ExchangeID",
-                "PosiDirection",
-                "PositionDate",
-                "HedgeFlag",
-                "Position",
-                "TodayPosition",
-                "LongFrozen",
-                "ShortFrozen",
-            )
-        }
+        row = {key: _value(position, key) for key, _, _ in columns if key != "RemainingYesterday"}
         volume, today = row["Position"], row["TodayPosition"]
         if (
             isinstance(volume, (int, float))
@@ -255,18 +254,7 @@ def position_details(positions: list[object]) -> dict[str, object]:
         rows.append(row)
     return _table(
         "持仓查询记录",
-        (
-            ("InstrumentID", "合约", "text"),
-            ("ExchangeID", "交易所", "text"),
-            ("PosiDirection", "方向", "text"),
-            ("PositionDate", "持仓日期", "text"),
-            ("HedgeFlag", "投保标志", "text"),
-            ("Position", "持仓手数", "number"),
-            ("TodayPosition", "今仓", "number"),
-            ("RemainingYesterday", "剩余昨仓", "number"),
-            ("LongFrozen", "多头冻结", "number"),
-            ("ShortFrozen", "空头冻结", "number"),
-        ),
+        columns,
         rows,
         summary=f"{len(positions)} 条持仓记录",
         translations={

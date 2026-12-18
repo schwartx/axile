@@ -99,6 +99,13 @@ impl Session {
         }
     }
 
+    pub(crate) fn started(version: u64, error: Option<String>, started: Option<String>) -> Self {
+        let mut session = Self::new(version, error);
+        session.sampled = started.unwrap_or_default();
+        session.activity.started.clone_from(&session.sampled);
+        session
+    }
+
     pub fn reference(&self, key: &Key) -> Option<Shared<Order>> {
         self.reports.get(key).map(|r| r.order.clone())
     }

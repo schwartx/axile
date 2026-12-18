@@ -10,6 +10,13 @@ from axile.server.connection_runtime import matches_session
 router = APIRouter()
 
 
+def _grpc_web_media(request: Request) -> str:
+    media = request.headers.get("content-type", "").partition(";")[0].strip().lower()
+    if media not in {"application/grpc-web", "application/grpc-web+proto"}:
+        raise HTTPException(415)
+    return media
+
+
 def _frame(flag: int, payload: bytes) -> bytes:
     return bytes([flag]) + len(payload).to_bytes(4, "big") + payload
 
@@ -61,9 +68,7 @@ async def proxy(account_id: int, method: str, request: Request) -> StreamingResp
     """只接收单帧未压缩请求，不转发浏览器元数据。"""
     if not method.isascii() or not method.isidentifier():
         raise HTTPException(404)
-    media = request.headers.get("content-type", "").partition(";")[0].strip().lower()
-    if media not in {"application/grpc-web", "application/grpc-web+proto"}:
-        raise HTTPException(415)
+    media = _grpc_web_media(request)
     return StreamingResponse(
         _response(account_id, method, await _request(request)),
         media_type=media,

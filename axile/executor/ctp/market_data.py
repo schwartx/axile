@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime
-from math import isfinite
 from tempfile import TemporaryDirectory
 from threading import Condition, Lock
 
@@ -16,7 +14,7 @@ from axile.common.serialization import copy_data
 from axile.common.trading_calendar import is_trading_day
 from axile.executor.algorithms.utils.clock import clock_monotonic, get_default_clock
 from axile.executor.ctp.converters import to_price_data
-from axile.executor.ctp.quote_time import resolve_quote_time, resolve_quote_trading_day
+from axile.executor.ctp.quote_time import quote_timestamp_ms, resolve_market_time
 from axile.executor.ctp_input_validation import validate_instrument
 from axile.executor.ctp_market_data import CtpMarketDataConfig as CtpMarketDataConfig
 from axile.executor.instrument_catalog_records import EXCHANGES, normalize_catalog_symbol
@@ -148,13 +146,14 @@ class CtpMarketData(md.CThostFtdcMdSpi):
         try:
             code = api.SubscribeMarketData(encoded, len(encoded))
         except Exception:
-            with self._state:
-                self._subscriptions.difference_update(symbols)
-            raise MarketDataUnavailable("CTP 行情订阅发送失败") from None
-        if code:
-            with self._state:
-                self._subscriptions.difference_update(symbols)
-            raise MarketDataUnavailable(f"CTP 行情订阅未受理（{code}）")
+            message = "CTP 行情订阅发送失败"
+        else:
+            if not code:
+                return
+            message = f"CTP 行情订阅未受理（{code}）"
+        with self._state:
+            self._subscriptions.difference_update(symbols)
+        raise MarketDataUnavailable(message) from None
 
     def _release(self) -> None:
         api, self._api = self._api, None
@@ -249,7 +248,7 @@ class CtpMarketData(md.CThostFtdcMdSpi):
                 return
             generation = self._generation
         quote = to_price_data(row)
-        if not quote.symbol or not isfinite(quote.last_price) or quote.last_price <= 0:
+        if not quote.symbol or quote.last_price <= 0:
             return
         previous = getattr(row, "PreSettlementPrice", 0)
         if previous and 0 < previous < 1.7976931348623157e308:
@@ -272,11 +271,12 @@ class CtpMarketData(md.CThostFtdcMdSpi):
                 exchange = matches.pop()
         sessions = get_product_sessions(exchange, product) or get_product_sessions(exchange, product.upper())
         native_day = quote.trading_day
-        trading_day = resolve_quote_trading_day(quote.update_time, native_day, sessions, is_trading_day)
-        normalized, status, reason = resolve_quote_time(quote.update_time, trading_day, sessions, is_trading_day)
+        trading_day, normalized, status, reason = resolve_market_time(
+            quote.update_time, native_day, sessions, is_trading_day
+        )
         return quote.updated(
             update_time=normalized,
-            timestamp=int(datetime.fromisoformat(normalized).timestamp() * 1000) if normalized else 0,
+            timestamp=quote_timestamp_ms(normalized),
             exchange_id=exchange,
             raw_trading_day=native_day,
             trading_day=trading_day,

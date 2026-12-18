@@ -12,8 +12,9 @@ from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.executor.models.cash_flow import CashFlowInput
 from axile.server._native import _core
-from axile.server.api.inputs import json_body
-from axile.server.api.routes.account_support import _get_account_or_404
+from axile.server.api.inputs import PageLimit, json_body
+from axile.server.api.responses import account_error
+from axile.server.api.routes.account_support import _get_account_or_404, signal_currency
 from axile.server.asset_snapshots import latest_asset_snapshot
 from axile.server.native_store import native_operation
 
@@ -47,21 +48,11 @@ async def operation(account_id: int, op: str, **body):
             "cash_flow_operation", {"account_id": account_id, "op": op, "now": clock_now_iso(), **body}
         )
     except _core.NativeError as error:
-        code, message = error.args[:2]
-        status = {
-            "ACCOUNT_NOT_FOUND": 404,
-            "CASH_FLOW_NOT_FOUND": 404,
-            "ACCOUNT_CONFLICT": 409,
-            "CASH_FLOW_CHANGED": 409,
-            "INVALID_REQUEST": 422,
-        }.get(code, 503)
-        raise HTTPException(status, detail={"code": code, "message": message}) from error
+        raise account_error(error, CASH_FLOW_NOT_FOUND=404, CASH_FLOW_CHANGED=409, INVALID_REQUEST=422) from error
 
 
 @router.get("/{account_id}/cash-flows", response_model=None)
-async def list_cash_flows(
-    account_id: AccountId, limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0, le=2**63 - 1)
-):
+async def list_cash_flows(account_id: AccountId, limit: PageLimit = 100, offset: int = Query(0, ge=0, le=2**63 - 1)):
     """按账户读取流水，币种与同步能力从该账户渠道继承。"""
     account = await _get_account_or_404(account_id)
     descriptor = get_channel(str(account.trade_channel)).descriptor
@@ -69,9 +60,7 @@ async def list_cash_flows(
     currency = descriptor.currency
     if account.trade_channel == SIGNAL_CHANNEL:
         snapshot = await latest_asset_snapshot(account_id)
-        currency = (snapshot or {}).get("assets", {}).get("currency") or (
-            account.account_config.get("manual_assets") or {}
-        ).get("currency", "")
+        currency = signal_currency((snapshot or {}).get("assets", {}), account.account_config)
     return {**result, "currency": currency, "sync_supported": descriptor.cash_flow_sync}
 
 

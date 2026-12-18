@@ -75,6 +75,15 @@ fn row_bytes(row: &Value) -> usize {
     serde_json::to_vec(row).expect("index row serializes").len() + fields * 2 - 1
 }
 
+fn member_page(rows: impl Iterator<Item = Value>) -> impl Iterator<Item = Value> {
+    let mut size = 0;
+    rows.take_while(move |row| {
+        let first = size == 0;
+        size += row_bytes(row);
+        first || size <= MEMBER_BYTES
+    })
+}
+
 struct Source<'a> {
     db: &'a Connection,
     recording: &'a str,
@@ -243,12 +252,7 @@ impl Source<'_> {
         let rows = self.rows("identities", params)?;
         let total = rows.len();
         let mut page = Vec::new();
-        let mut size = 0;
-        for mut row in rows.into_iter().take(limit) {
-            size += row_bytes(&row);
-            if !page.is_empty() && size > MEMBER_BYTES {
-                break;
-            }
+        for mut row in member_page(rows.into_iter().take(limit)) {
             if kind == "order" {
                 let symbol = key_part(&row, 0)?;
                 let start = self.one("symbol_start", [json!(symbol)])?;
@@ -260,7 +264,7 @@ impl Source<'_> {
             let last = page.last().expect("nonempty page");
             json!([last["first_seq"], last["id"]])
         });
-        if limit > PAGE && trade {
+        if limit > PAGE {
             let ids: Vec<_> = page
                 .iter()
                 .map(|row| json!([row["first_seq"], row["id"]]))
@@ -345,14 +349,9 @@ impl Source<'_> {
             .filter(|id| seen.insert(*id))
             .collect();
         let mut page = Vec::new();
-        let mut size = 0;
         let mut included = BTreeSet::new();
         if !selected.is_empty() {
-            for row in self.subject_rows(&selected)? {
-                size += row_bytes(&row);
-                if !page.is_empty() && size > MEMBER_BYTES {
-                    break;
-                }
+            for row in member_page(self.subject_rows(&selected)?.into_iter()) {
                 included.insert(index_integer(&row, "id")?);
                 page.push(row);
             }

@@ -32,16 +32,17 @@ def cleanup_query_allowed(owner: object) -> bool:
     scope = _scope.get()
     if scope is None or scope.owner is not owner:
         return False
-    if clock_monotonic() >= scope.deadline:
-        raise TimeoutError("终止清理超过时间预算")
+    _remaining(scope)
     return True
 
 
 def cleanup_timeout() -> float | None:
     """读取当前清理命令的剩余预算，渠道原生调用不得延长清理期。"""
     scope = _scope.get()
-    if scope is None:
-        return None
+    return None if scope is None else _remaining(scope)
+
+
+def _remaining(scope: _CleanupScope) -> float:
     left = scope.deadline - clock_monotonic()
     if left <= 0:
         raise TimeoutError("终止清理超过时间预算")

@@ -34,7 +34,7 @@ def decode_sample(packet: bytes, sent: bytes, t1: float, t4: float, elapsed: flo
         raise ValueError("NTP 响应模式或版本无效")
     if packet[1] == 0:
         raise PermissionError(f"NTP 服务器拒绝请求：{packet[12:16].decode('ascii', errors='replace')}")
-    if packet[0] >> 6 == 3 or not 1 <= packet[1] <= 15:
+    if packet[0] >> 6 == 3 or packet[1] > 15:
         raise ValueError("NTP 服务器尚未同步")
     if packet[24:32] != sent or packet[32:40] == bytes(8) or packet[40:48] == bytes(8):
         raise ValueError("NTP 响应时间戳无效或不属于本次请求")
@@ -88,11 +88,11 @@ async def ntp_probe(
                         samples.append(await _sample(address, family, clock, monotonic))
                 except PermissionError:
                     raise
-                except (OSError, TimeoutError, ValueError) as exc:
+                except (OSError, ValueError) as exc:
                     errors.append(str(exc) or "NTP 请求超时")
                 if index < 2:
                     await asyncio.sleep(1)
-    except (OSError, TimeoutError, ValueError, PermissionError) as exc:
+    except (OSError, ValueError) as exc:
         errors.append(str(exc) or "NTP 检查超时")
     if not samples or any("跳变" in error or "拒绝" in error for error in errors):
         return {"status": "error", "error": "; ".join(errors) or "没有有效 NTP 样本"}

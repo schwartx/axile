@@ -10,7 +10,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 
-def _quality(header: str, encoding: str) -> float:
+def _qualities(header: str) -> dict[str, float]:
     qualities = {}
     for entry in header.lower().split(","):
         name, *parameters = entry.strip().split(";")
@@ -23,12 +23,15 @@ def _quality(header: str, encoding: str) -> float:
                 except ValueError:
                     quality = 0.0
         qualities[name] = quality if 0 <= quality <= 1 else 0.0
-    return qualities.get(encoding, qualities.get("*", 0.0))
+    return qualities
 
 
 def preferred_encoding(accept: str) -> bytes:
     """选择客户端接受的压缩算法，质量相同时优先 Zstd。"""
-    zstd_quality, gzip_quality = _quality(accept, "zstd"), _quality(accept, "gzip")
+    qualities = _qualities(accept)
+    wildcard = qualities.get("*", 0.0)
+    zstd_quality = qualities.get("zstd", wildcard)
+    gzip_quality = qualities.get("gzip", wildcard)
     if zstd_quality > 0 and zstd_quality >= gzip_quality:
         return b"zstd"
     return b"gzip" if gzip_quality > 0 else b"identity"
@@ -85,10 +88,7 @@ class CompressionMiddleware:
                             headers["Content-Encoding"] = "zstd"
                             headers["Content-Length"] = str(len(encoded))
                             message = {**message, "body": encoded}
-                await send(start)
-                start = {}
-                passthrough = True
-            elif start:
+            if start:
                 await send(start)
                 start = {}
             await send(message)

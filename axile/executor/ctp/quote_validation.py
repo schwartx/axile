@@ -17,35 +17,24 @@ def quote_error(
     """要求同交易日、新鲜双边盘口及有效涨跌停；缺一侧时保守阻断。"""
     if quote is None:
         return "missing_quote"
-    if quote.trading_day != trading_day:
-        return "trading_day_mismatch"
-    received = quote.received_at
-    if not isinstance(received, (int, float)) or not math.isfinite(received):
-        return "invalid_receive_time"
-    if quote_time_error(quote.timestamp, now=now, max_age=max_age) is not None:
-        return "stale_exchange_time"
-    if received <= 0 or not 0 <= now - received <= max_age:
-        return "stale_receive_time"
-    if (
-        not quote.book_valid
-        or (quote.bids[0][1] if quote.bids else 0.0) <= 0
-        or (quote.asks[0][1] if quote.asks else 0.0) <= 0
-    ):
+    if error := quote_freshness_error(quote, now=now, trading_day=trading_day, max_age=max_age):
+        return error
+    if not quote.book_valid:
         return "missing_two_sided_book"
+    bids, asks = quote.bids, quote.asks
+    if not bids or not asks or bids[0][1] <= 0 or asks[0][1] <= 0:
+        return "missing_two_sided_book"
+    bid, ask = bids[0][0], asks[0][0]
     lower = quote.lower_limit_price
     upper = quote.upper_limit_price
     if not all(isinstance(value, (int, float)) and math.isfinite(value) for value in (lower, upper, tick)):
         return "invalid_price_limits"
     if not 0 < lower <= upper or tick <= 0:
         return "missing_price_limits_or_tick"
-    for price in (
-        quote.last_price,
-        (quote.bids[0][0] if quote.bids else 0.0),
-        (quote.asks[0][0] if quote.asks else 0.0),
-    ):
-        if not price_in_bounds(price, tick=tick, lower=lower, upper=upper):
+    for price in (quote.last_price, bid, ask):
+        if not _aligned_price(price, tick, lower, upper):
             return "invalid_book_price"
-    if (quote.bids[0][0] if quote.bids else 0.0) > (quote.asks[0][0] if quote.asks else 0.0):
+    if bid > ask:
         return "crossed_book"
     return None
 
@@ -70,6 +59,11 @@ def fresh_valuation_quote_error(
     error = valuation_quote_error(quote)
     if error or quote is None:
         return error
+    return quote_freshness_error(quote, now=now, trading_day=trading_day, max_age=max_age)
+
+
+def quote_freshness_error(quote: PriceData, *, now: float, trading_day: str, max_age: float) -> str | None:
+    """检查交易日、交易所时间及本地接收时效，不判断价格。"""
     if quote.trading_day != trading_day:
         return "trading_day_mismatch"
     received = quote.received_at
@@ -86,7 +80,11 @@ def price_in_bounds(price: float, *, tick: float, lower: float, upper: float) ->
     """仅接受有限、正值、符合 tick 且在涨跌停范围内的价格。"""
     if not all(math.isfinite(value) for value in (price, tick, lower, upper)):
         return False
-    if tick <= 0 or not 0 < lower <= price <= upper:
+    return tick > 0 and lower > 0 and _aligned_price(price, tick, lower, upper)
+
+
+def _aligned_price(price: float, tick: float, lower: float, upper: float) -> bool:
+    if not lower <= price <= upper:
         return False
     units = price / tick
     return math.isfinite(units) and math.isclose(units, round(units), rel_tol=0, abs_tol=1e-7)

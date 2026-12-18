@@ -123,8 +123,10 @@ impl<'a> TradeReader<'a> {
             let price = positive(price);
             let quantity = positive(quantity);
             let multiplier = positive(multiplier);
-            let reference = prices.get(&symbol).and_then(|prices| prices.cost);
-            let reference_source = prices.get(&symbol).and_then(|prices| prices.cost_source);
+            let (reference, reference_source) = prices
+                .get(&symbol)
+                .map(|prices| (prices.cost, prices.cost_source))
+                .unwrap_or_default();
             let (value, cost, loss_bp) =
                 axile_analysis_core::trade_value(price, quantity, multiplier, reference, &side);
             let parsed_time = raw_time.and_then(timestamp);

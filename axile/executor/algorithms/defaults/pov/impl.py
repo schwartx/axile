@@ -1,12 +1,19 @@
 """按市场累计成交量控制参与率。"""
 
 from dataclasses import dataclass, field
-from typing import Annotated, Literal
+from typing import Annotated
 
 from msgspec import Meta
 
 from axile.executor.algorithms.common.limits import best, execute_slice
-from axile.executor.algorithms.common.params import BaseAlgorithmParams
+from axile.executor.algorithms.common.params import (
+    DEFAULT_MAX_WAIT_SECONDS,
+    DEFAULT_PRICE_STRATEGY,
+    BaseAlgorithmParams,
+    SlicePriceStrategy,
+    max_wait_meta,
+    price_strategy_meta,
+)
 from axile.executor.algorithms.core.base import ALL_ORDER_PARAM_MODELS, register_algorithm
 from axile.executor.algorithms.core.context import AlgorithmContext
 
@@ -35,14 +42,8 @@ class PovParams(BaseAlgorithmParams):
 
     max_wait_seconds: Annotated[
         int,
-        Meta(
-            ge=1,
-            le=3600,
-            title="单笔最大等待",
-            description="实际取此值与下单间隔中的较小值。",
-            extra_json_schema={"x-order": 60, "x-unit": "秒", "x-control": "stepper"},
-        ),
-    ] = field(default=60)
+        max_wait_meta("单笔最大等待", "实际取此值与下单间隔中的较小值。", order=60),
+    ] = DEFAULT_MAX_WAIT_SECONDS
 
     participation_rate: Annotated[
         float,
@@ -85,17 +86,9 @@ class PovParams(BaseAlgorithmParams):
         ),
     ] = field(default=600)
     price_strategy: Annotated[
-        Literal["ACTIVE", "PASSIVE"],
-        Meta(
-            title="报价方式",
-            description="每笔使用本方价或对手价，主动报价也可能剩量。",
-            extra_json_schema={
-                "x-order": 40,
-                "x-control": "choice",
-                "x-enum-labels": {"PASSIVE": "本方挂单", "ACTIVE": "对手价"},
-            },
-        ),
-    ] = field(default="ACTIVE")
+        SlicePriceStrategy,
+        price_strategy_meta("每笔使用本方价或对手价，主动报价也可能剩量。", order=40),
+    ] = DEFAULT_PRICE_STRATEGY
     complete_on_timeout: Annotated[
         bool,
         Meta(
@@ -104,27 +97,6 @@ class PovParams(BaseAlgorithmParams):
             extra_json_schema={"x-order": 50},
         ),
     ] = field(default=True)
-
-    def _validate_duration(self) -> "PovParams":
-        """
-        校验时间上限至少容纳一个轮询间隔.
-
-        Returns
-        -------
-        PovParams
-            通过校验的参数对象。
-
-        Raises
-        ------
-        ValueError
-            ``max_duration`` 小于 ``interval_seconds`` 时抛出。
-        """
-        if self.max_duration < self.interval_seconds:
-            raise ValueError(
-                f"max_duration（{self.max_duration}秒）不应小于 interval_seconds"
-                f"（{self.interval_seconds}秒），否则无法完成一个轮询。"
-            )
-        return self
 
     def __str__(self) -> str:
         """便于记录日志的字符串表示."""
@@ -139,7 +111,11 @@ class PovParams(BaseAlgorithmParams):
 
     def validate(self) -> None:
         """在输入入口检查本对象的业务约束。"""
-        self._validate_duration()
+        if self.max_duration < self.interval_seconds:
+            raise ValueError(
+                f"max_duration（{self.max_duration}秒）不应小于 interval_seconds"
+                f"（{self.interval_seconds}秒），否则无法完成一个轮询。"
+            )
 
 
 def compute_participation_want(
@@ -205,11 +181,13 @@ async def pov(ctx: AlgorithmContext) -> None:
         if want > 0 and state.available > 0:
             price = best(ctx.quote, ctx.buy, params.price_strategy == "PASSIVE")
             row = await execute_slice(ctx, min(want, state.available), price, min(ctx.now + wait, deadline))
-            details.append(dict(row, market_seen=seen))
+            row["market_seen"] = seen
+            details.append(row)
             if ctx.finished:
                 break
     ctx.memory["market_volume_seen"] = ctx.market_volume
-    if params.complete_on_timeout and ctx.available > 0:
+    if params.complete_on_timeout and (available := ctx.available) > 0:
         price = best(ctx.quote, ctx.buy, params.price_strategy == "PASSIVE")
-        row = await execute_slice(ctx, ctx.available, price, ctx.now + wait)
-        details.append(dict(row, completion=True))
+        row = await execute_slice(ctx, available, price, ctx.now + wait)
+        row["completion"] = True
+        details.append(row)

@@ -11,25 +11,21 @@ fn database(error: rusqlite::Error) -> AnalysisError {
     AnalysisError::new("DATABASE_QUEUE", error.to_string())
 }
 
-fn open(path: &str, write: bool) -> Result<ConnectionLease, AnalysisError> {
+fn open(path: &str) -> Result<ConnectionLease, AnalysisError> {
     if path.is_empty() || path == ":memory:" {
         return Err(AnalysisError::new(
             "DATABASE_OPEN",
             "Queue requires a file-backed SQLite database",
         ));
     }
-    if write {
-        crate::storage_connection::open_writer(Path::new(path), true)
-    } else {
-        crate::storage_connection::open_reader(Path::new(path))
-    }
+    crate::storage_connection::open_writer(Path::new(path), true)
 }
 
 fn write<T>(
     path: &str,
     task: impl FnOnce(&Connection) -> rusqlite::Result<T>,
 ) -> Result<T, AnalysisError> {
-    let mut connection = open(path, true)?;
+    let mut connection = open(path)?;
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(database)?;

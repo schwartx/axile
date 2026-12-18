@@ -11,7 +11,7 @@ from axile.common.china_futures import get_product_sessions
 from axile.common.trading_calendar import is_trading_day
 from axile.executor import replay as recording
 from axile.executor.ctp.converters import _time, stable_order_id
-from axile.executor.ctp.quote_time import resolve_quote_time, resolve_quote_trading_day
+from axile.executor.ctp.quote_time import resolve_market_time
 from axile.executor.market_data_validation import DEFAULT_QUOTE_MAX_AGE_SECONDS
 from axile.executor.quote_quality import quote_observation
 
@@ -122,16 +122,14 @@ def _base(fields: Fields, source: str) -> dict[str, object]:
     }
 
 
-def _source_time(fields: Fields, day: str, clock: str, *, millis: str | None = None) -> dict[str, object]:
+def _native_time(fields: Fields, day: str, clock: str, *, millis: str | None = None) -> tuple[str, dict[str, object]]:
     native_day, native_clock = fields.text(day), fields.text(clock)
     fraction = fields.number(millis) if millis else 0
     if fraction is not None and (not float(fraction).is_integer() or not 0 <= fraction <= 999):
         fields.quality[millis] = "invalid"
         fraction = None
     parsed = _time(native_day or "", native_clock or "", int(fraction) if fraction is not None else -1)
-    timestamp = _unix_us(parsed)
-    return {
-        "source_time_us": timestamp,
+    return parsed, {
         "source_precision": "millisecond" if millis else "second",
         "source_times": {
             "date": native_day,
@@ -154,30 +152,14 @@ def _unix_us(value: str) -> int | None:
 
 def _quote_time(owner: object, f: Fields) -> dict[str, object]:
     """复用夜盘纯解析规则，不改交易行情缓存或日志水位。"""
-    result = _source_time(f, "ActionDay", "UpdateTime", millis="UpdateMillisec")
+    value, result = _native_time(f, "ActionDay", "UpdateTime", millis="UpdateMillisec")
     symbol = f.text("InstrumentID")
     instrument = getattr(owner, "_instruments", {}).get(symbol)
     sessions = ()
     if getattr(instrument, "ProductClass", None) == "1":
         sessions = get_product_sessions(getattr(instrument, "ExchangeID", ""), getattr(instrument, "ProductID", ""))
     native = result["source_times"]
-    value = _time(
-        native["date"] or "",
-        native["clock"] or "",
-        int(native["millisecond"]) if native["millisecond"] is not None else -1,
-    )
-    trading_day = resolve_quote_trading_day(
-        value,
-        f.text("TradingDay") or "",
-        sessions,
-        is_trading_day,
-    )
-    value, status, reason = resolve_quote_time(
-        value,
-        trading_day,
-        sessions,
-        is_trading_day,
-    )
+    _, value, status, reason = resolve_market_time(value, f.text("TradingDay") or "", sessions, is_trading_day)
     result.update(source_time_us=_unix_us(value), source_time_quality=status)
     result["source_times"] = {**native, "resolved_time": value or None, "resolution": reason or status}
     return result
@@ -211,7 +193,8 @@ def order(row: object, *, source: str = "ctp.order_return") -> dict[str, object]
         remaining_quantity=max(0.0, quantity - filled) if quantity is not None and filled is not None else None,
         confirmed_book=status in {"working", "partially_filled"} if status != "unknown" else None,
     )
-    data.update(_source_time(f, "InsertDate", "InsertTime"))
+    value, evidence = _native_time(f, "InsertDate", "InsertTime")
+    data.update(source_time_us=_unix_us(value), **evidence)
     data["attributes"].update(
         {
             key: value

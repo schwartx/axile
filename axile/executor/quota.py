@@ -217,9 +217,7 @@ class Quota:
     def wake(self):
         """唤醒账户账本的所有等待者。"""
         if self.port is not None:
-            with self.port.control_lock:
-                for event in self.port.control_signals.values():
-                    event.set()
+            self.port.wake_control()
 
     def _listen(self, ticket):
         event = getattr(self.wait_clock, "event", Event)()

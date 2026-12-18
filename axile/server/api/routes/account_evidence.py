@@ -13,7 +13,6 @@ from msgspec import Meta
 from starlette.types import Receive, Scope, Send
 
 from axile.common.config import settings
-from axile.common.serialization import provided_fields
 from axile.server.api.inputs import json_body
 from axile.server.evidence.archive import EvidenceArchive, build_archive
 from axile.server.evidence.collect import collect_evidence
@@ -39,19 +38,13 @@ class EvidenceExecutionSelection:
 
     execution_ids: Annotated[list[str], Meta(min_length=1, max_length=100)]
 
-    @classmethod
-    def validate_ids(cls, values: list[str]) -> list[str]:
-        """拒绝重复、空白及过长标识，不修改历史标识。"""
-        if any(not value.strip() or len(value) > 256 for value in values) or len(set(values)) != len(values):
-            raise ValueError("execution_ids 须为不重复的非空标识，每项最多 256 字符")
-        return values
-
     __forbid_unknown__ = True
 
     def validate(self) -> None:
-        """在输入入口检查本对象的业务约束。"""
-        if "execution_ids" in provided_fields(self):
-            object.__setattr__(self, "execution_ids", self.validate_ids(self.execution_ids))
+        """拒绝重复、空白及过长标识，不修改历史标识。"""
+        values = self.execution_ids
+        if any(not value.strip() or len(value) > 256 for value in values) or len(set(values)) != len(values):
+            raise ValueError("execution_ids 须为不重复的非空标识，每项最多 256 字符")
 
 
 class EvidenceFileResponse(FileResponse):

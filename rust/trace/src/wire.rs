@@ -94,13 +94,11 @@ pub fn visit(
                 PANIC => status = "PANIC",
                 _ => {
                     let id = if token == UNWIND || token == FIELD {
-                        number(&mut row)?
+                        u32::try_from(number(&mut row)?).map_err(|_| invalid())?
                     } else {
-                        u64::from(token)
+                        token
                     };
-                    let site = sites
-                        .get(&u32::try_from(id).map_err(|_| invalid())?)
-                        .ok_or_else(invalid)?;
+                    let site = sites.get(&id).ok_or_else(invalid)?;
                     if token == FIELD {
                         let len = usize::try_from(number(&mut row)? - 1).map_err(|_| invalid())?;
                         let (text, rest) = row.split_at_checked(len).ok_or_else(invalid)?;

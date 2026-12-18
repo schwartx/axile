@@ -1,6 +1,6 @@
 """Bounded quote ranges and control prefixes for browser interval integration."""
 
-from axile.server.execution_replay.raw_index import _stream_ids, integer
+from axile.server.execution_replay.raw_index import _stream_ids, block_page, integer
 from axile.server.execution_replay.reader import ReadError
 
 
@@ -22,18 +22,27 @@ def display_blocks(db, request):
     sources = db.rows("recording_streams", [recording, through])
     if len(sources) > 128:
         raise ReadError("REPLAY_DEPENDENCY_WORKING_SET", 413)
+
+    def selected_streams():
+        for source in sources:
+            if source["id"] < stream:
+                continue
+            topic = source["topic"]
+            if symbols and topic.startswith(("/quote/", "/market_trade/")) and topic.split("/", 2)[2] not in symbols:
+                continue
+            yield source["id"]
+
+    return _business_page(db, recording, selected_streams(), stream, sequence, through)
+
+
+def _business_page(db, recording, sources, stream, sequence, through):
     rows = []
     for source in sources:
-        if source["id"] < stream:
-            continue
-        topic = source["topic"]
-        if symbols and topic.startswith(("/quote/", "/market_trade/")) and topic.split("/", 2)[2] not in symbols:
-            continue
         rows.extend(
             dict(row)
             for row in db.rows(
                 "business_blocks",
-                [recording, source["id"], sequence if source["id"] == stream else 0, through, 129 - len(rows)],
+                [recording, source, sequence if source == stream else 0, through, 129 - len(rows)],
             )
         )
         if len(rows) == 129:
@@ -52,18 +61,7 @@ def locations(db, request, work):
         stream = integer(after[0], maximum=65535)
         sequence = integer(after[1], maximum=cutoff)
         sources = [r[0] for r in db.rows("business_streams", [recording, stream])]
-        rows = []
-        for source in sources:
-            rows.extend(
-                dict(r)
-                for r in db.rows(
-                    "business_blocks", [recording, source, sequence if source == stream else 0, cutoff, 129 - len(rows)]
-                )
-            )
-            if len(rows) == 129:
-                break
-        page = rows[:128]
-        return {"blocks": page, "next": [page[-1]["stream"], page[-1]["first_seq"]] if len(rows) > 128 else None}
+        return _business_page(db, recording, sources, stream, sequence, cutoff)
     symbol = request.get("scope_symbol")
     if not isinstance(symbol, str) or not 1 <= len(symbol.encode()) <= 1024:
         raise ReadError("REPLAY_SCOPE_INVALID", 422)
@@ -100,7 +98,7 @@ def locations(db, request, work):
                 **_page(
                     db,
                     {**request, "stream": stream, "after_block": 0, "page_bytes": 1024 * 1024 // len(streams)},
-                    max(1, 128 // len(streams)),
+                    128 // len(streams),
                     work,
                 ),
             }
@@ -125,9 +123,7 @@ def _page(db, request, limit, work):
 
         start = integer(request.get("interval_start_us"))
         selected, _ = locate(db, recording, request["through_seq"], start, 0, stream, work)
-        low = selected["seq"] if selected else 0
-        if selected:
-            low = db.one("block_start", [recording, selected["block"]])[0]
+        low = db.one("block_start", [recording, selected["block"]])[0] if selected else 0
         if after:
             previous = db.one("stream_block_start", [recording, after, stream])
             if previous is None:
@@ -141,12 +137,4 @@ def _page(db, request, limit, work):
             )
     else:
         raise ReadError("REPLAY_STREAM_INVALID", 422)
-    result, size = [], 0
-    budget = integer(request.get("page_bytes", 1024 * 1024), minimum=1, maximum=1024 * 1024)
-    for identity in sorted(ids)[:limit]:
-        row = db.one("block", [recording, identity])
-        if result and size + row["length"] > budget:
-            break
-        result.append(dict(row))
-        size += row["length"]
-    return {"blocks": result, "next": result[-1]["id"] if result and len(ids) > len(result) else None}
+    return block_page(db, request, ids, limit)

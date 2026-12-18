@@ -5,14 +5,34 @@ from __future__ import annotations
 import json
 
 from axile.server._native import _core
+from axile.server.execution_replay.contracts import MAX_SAFE_INTEGER
 from axile.server.execution_replay.reader import ReadError
 
 
-def integer(value, *, maximum=9_007_199_254_740_991, minimum=0):
+def integer(value, *, maximum=MAX_SAFE_INTEGER, minimum=0):
     """拒绝布尔值、大整数和跨边界游标。"""
     if type(value) is not int or not minimum <= value <= maximum:
         raise ReadError("REPLAY_CURSOR_INVALID", 422)
     return value
+
+
+def block_page(db, request, ids, limit, *, market_range=None):
+    """按候选块分页；行情块可能不在当前区间内，首块始终放行。"""
+    recording = request["recording"]
+    result, size = [], 0
+    budget = integer(request.get("page_bytes", 1024 * 1024), minimum=1, maximum=1024 * 1024)
+    for identity in sorted(ids)[:limit]:
+        if market_range is None:
+            row = db.one("block", [recording, identity])
+        else:
+            row = db.one("market_block", [recording, identity, *market_range])
+            if row is None:
+                continue
+        if result and size + row["length"] > budget:
+            break
+        result.append(dict(row))
+        size += row["length"]
+    return {"blocks": result, "next": result[-1]["id"] if result and len(ids) > len(result) else None}
 
 
 def _stream_ids(db, statement, values, cutoff):

@@ -103,12 +103,14 @@ pub fn freeze_execution_after_assets(path: &str, request: &Value) -> Result<Valu
         if !payload.contains_key("account_assets") {
             return Ok(Value::Null);
         }
-        let asset_id = format!("input:{input_id}:/after_account_assets");
         if let Some(existing) = matching_after_asset(&connection, &input_id, payload)? {
             return Ok(json!({"input_id": input_id, "asset_id": existing}));
         }
         let batch = encode_input_after_assets(&input_id, payload).map_err(facts_error)?;
         crate::asset_ops::write_observation(&connection, batch.as_ref())?;
+        let asset_id = batch
+            .as_ref()
+            .map(|observation| &observation.root["asset_id"]);
         Ok(json!({"input_id": input_id, "asset_id": asset_id}))
     })
 }
@@ -122,14 +124,7 @@ pub(crate) fn persist_input(
     created_at: &str,
     owner_execution_id: Option<&str>,
 ) -> Result<String, AnalysisError> {
-    if let (Some(execution), Some(owner)) = (execution_id, owner_execution_id) {
-        if execution != owner {
-            return Err(facts_error(
-                "Execution input primary identity and owner differ",
-            ));
-        }
-    }
-    let owner = owner_execution_id.or(execution_id);
+    let owner = encode::input_owner(execution_id, owner_execution_id).map_err(facts_error)?;
     if let Some(execution) = execution_id {
         if let Some(existing) = find_execution_input(connection, account_id, execution)? {
             if !replay_matches(connection, &existing, payload)? {
@@ -160,6 +155,16 @@ pub(crate) fn find_execution_input(
     account_id: i64,
     execution_id: &str,
 ) -> Result<Option<String>, AnalysisError> {
+    lookup_execution_input(connection, account_id, execution_id, sql, facts_error)
+}
+
+pub(crate) fn lookup_execution_input(
+    connection: &Connection,
+    account_id: i64,
+    execution_id: &str,
+    database: impl FnOnce(rusqlite::Error) -> AnalysisError,
+    conflict: impl Fn(&'static str) -> AnalysisError,
+) -> Result<Option<String>, AnalysisError> {
     let found = connection
         .query_row(
             "SELECT id, account_id, owner_execution_id FROM execution_input WHERE execution_id=?1",
@@ -173,14 +178,14 @@ pub(crate) fn find_execution_input(
             },
         )
         .optional()
-        .map_err(sql)?;
+        .map_err(database)?;
     found
         .map(|(id, stored_account, owner)| {
             if stored_account != account_id {
-                return Err(facts_error("Execution input belongs to another account"));
+                return Err(conflict("Execution input belongs to another account"));
             }
             if owner.as_deref().unwrap_or(execution_id) != execution_id {
-                return Err(facts_error("执行输入属于其他执行"));
+                return Err(conflict("执行输入属于其他执行"));
             }
             Ok(id)
         })
@@ -247,7 +252,7 @@ pub(crate) fn matching_after_asset(
     input_id: &str,
     payload: &Map<String, Value>,
 ) -> Result<Option<String>, AnalysisError> {
-    let asset_id = format!("input:{input_id}:/after_account_assets");
+    let asset_id = encode::after_asset_id(input_id);
     let id = json!(asset_id.clone());
     let roots =
         crate::business_detail::load(connection, "business_asset_snapshot", "asset_id", &id)

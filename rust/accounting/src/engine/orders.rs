@@ -14,6 +14,21 @@ pub type OrderView = (Vec<String>, &'static str, f64, f64, f64, f64, f64);
 type OrderOwnership = (u64, u64, Option<(String, f64)>);
 pub type QuoteRequest = (Option<f64>, f64, bool, bool);
 
+fn accumulate_order(
+    order: &Order,
+    filled: &mut f64,
+    pending: &mut f64,
+    terminal: &mut bool,
+) -> bool {
+    let fill = order.fill_state();
+    *filled += fill.effective;
+    if !order.terminal() {
+        *pending += fill.remaining;
+        *terminal = false;
+    }
+    fill.aligned
+}
+
 fn repair_fill(key: &Key, order: &Order) -> Option<Action> {
     match order.gap()? {
         Gap::Trades => Some(Action::Trades(key.clone())),
@@ -212,15 +227,9 @@ impl Resident {
             if owner.parent.is_none() {
                 quantity += order.fields.2
             }
-            let fill = order.fill_state();
-            filled += fill.effective;
-            if !order.terminal() {
-                pending += fill.remaining;
-                terminal = false;
-            }
+            aligned &= accumulate_order(&order, &mut filled, &mut pending, &mut terminal);
             rejected |= order.fields.4 == crate::activity::REJECTED;
             sent |= !order.reported || order.fields.4 == crate::activity::SUBMITTED;
-            aligned &= fill.aligned;
         }
         if !found {
             return Err(runtime("委托不属于当前执行"));
@@ -464,12 +473,7 @@ impl Job {
             .filter(|(_, o)| o.leg == leg.id)
         {
             let order = book.account.orders[k].read();
-            let fill = order.fill_state();
-            filled += fill.effective;
-            if !order.terminal() {
-                terminal = false;
-                pending += fill.remaining;
-            }
+            accumulate_order(&order, &mut filled, &mut pending, &mut terminal);
         }
         if let Some(order) = book.session.execution.symbols[&self.symbol].reservation {
             if order.state != crate::execution::SendState::Registered {
@@ -845,8 +849,10 @@ impl Job {
             op.pieces = Some(pieces);
         }
         let pieces = op.pieces.as_mut().unwrap();
-        if !book.readable(Some(&self.symbol)) && self.repair_action(book).is_some() {
-            return Ok(self.repair(book, now, batch));
+        if !book.readable(Some(&self.symbol)) {
+            if let Some(action) = self.repair_action(book) {
+                return Ok(self.schedule_repair(action, now, batch));
+            }
         }
         let piece = pieces.pop_front().unwrap();
         op.replacing = piece.parent.clone();
@@ -988,11 +994,7 @@ impl Job {
             })
     }
 
-    fn repair(&mut self, book: &Resident, now: f64, batch: &mut Batch) -> Option<Action> {
-        let Some(request) = self.repair_action(book) else {
-            self.leg.next_check = None;
-            return None;
-        };
+    fn schedule_repair(&mut self, request: Action, now: f64, batch: &mut Batch) -> Option<Action> {
         let next = *self.leg.next_check.get_or_insert(now + 0.5);
         if now >= next {
             return Some(request);
@@ -1124,7 +1126,11 @@ impl Job {
                 continue;
             }
             if !self.leg.returned && !book.account.invalid {
-                if let Some(action) = self.repair(book, now, batch) {
+                let Some(request) = self.repair_action(book) else {
+                    self.leg.next_check = None;
+                    return Ok(false);
+                };
+                if let Some(action) = self.schedule_repair(request, now, batch) {
                     self.send(action, book, batch)?;
                 }
                 return Ok(false);

@@ -35,6 +35,7 @@ from axile.common.notification_function import run_notification_function
 from axile.executor.algorithms.utils.clock import clock_now, get_default_clock
 from axile.server.algorithm_discovery import require_algorithm_directory
 from axile.server.api.inputs import json_body
+from axile.server.api.responses import notification_result
 from axile.server.error_notifications import build_system_notification_context, build_test_card
 from axile.server.native_store import native_operation
 
@@ -256,6 +257,21 @@ async def test_feishu(payload: Annotated[FeishuTestRequest, Depends(json_body(Fe
     return {"ok": False, "message": f"飞书返回失败：{detail}"}
 
 
+def _alert_settings(payload: ExecutionAlertUpdateRequest | InitSaveRequest, mode: str) -> tuple[str, str]:
+    """未提供代码或密钥时沿用现值，显式空串仍表示清空。"""
+    code = (
+        settings.system_execution_notification_code
+        if payload.system_execution_notification_code is None
+        else payload.system_execution_notification_code
+    )
+    try:
+        validate_notification_config(mode, code)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    feishu_key = payload.exe_err_feishu_key if payload.exe_err_feishu_key is not None else settings.exe_err_feishu_key
+    return code, feishu_key
+
+
 @router.patch("/execution-alert", response_model=None)
 def update_execution_alert(
     payload: Annotated[ExecutionAlertUpdateRequest, Depends(json_body(ExecutionAlertUpdateRequest))],
@@ -289,16 +305,8 @@ def update_execution_alert(
             detail="系统尚未完成初始化，请先完成初始化配置",
         )
 
-    code = (
-        settings.system_execution_notification_code
-        if payload.system_execution_notification_code is None
-        else payload.system_execution_notification_code
-    )
+    code, next_feishu_key = _alert_settings(payload, payload.system_execution_notification_mode)
     try:
-        validate_notification_config(payload.system_execution_notification_mode, code)
-        next_feishu_key = (
-            settings.exe_err_feishu_key if payload.exe_err_feishu_key is None else payload.exe_err_feishu_key
-        )
         update_config_toml_values(
             {
                 "exe_err_feishu_key": next_feishu_key,
@@ -358,13 +366,7 @@ async def test_system_notification_function(
         }
     key = settings.exe_err_feishu_key if payload.key is None else payload.key
     result = await asyncio.to_thread(run_notification_function, payload.code, context, system_feishu_key=key)
-    return {
-        "ok": result.ok,
-        "message": "样例函数运行成功" if result.ok else result.error or "运行失败",
-        "error_line": result.error_line,
-        "traceback": getattr(result, "traceback", None),
-        "output": result.output,
-    }
+    return notification_result(result, "样例函数运行成功")
 
 
 def _restart_process() -> None:
@@ -401,21 +403,12 @@ def init_save(
         数据库地址不合法时返回 422；写入文件失败时返回 500。
     """
     mode = payload.system_execution_notification_mode or settings.system_execution_notification_mode
-    code = (
-        settings.system_execution_notification_code
-        if payload.system_execution_notification_code is None
-        else payload.system_execution_notification_code
-    )
-    try:
-        validate_notification_config(mode, code)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    code, feishu_key = _alert_settings(payload, mode)
     database_uri = (
         payload.sqlalchemy_database_uri
         if payload.sqlalchemy_database_uri is not None
         else str(settings.sqlalchemy_database_uri)
     )
-    feishu_key = payload.exe_err_feishu_key if payload.exe_err_feishu_key is not None else settings.exe_err_feishu_key
     try:
         validate_sqlite_dsn(database_uri)
     except ValueError as exc:

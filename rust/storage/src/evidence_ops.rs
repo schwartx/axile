@@ -75,9 +75,15 @@ fn too_many_executions() -> AnalysisError {
         "执行数量超过导出上限，请按执行清单分批导出",
     )
 }
-fn add_count(counts: &mut Map<String, Value>, table: &str, rows: u64) {
-    let count = counts.entry(table.to_owned()).or_insert(json!(0));
-    *count = json!(count.as_u64().unwrap_or(0) + rows);
+
+type Counts = Vec<(&'static str, u64)>;
+
+fn add_count(counts: &mut Counts, table: &'static str, rows: u64) {
+    if let Some((_, count)) = counts.iter_mut().find(|(name, _)| *name == table) {
+        *count += rows;
+    } else {
+        counts.push((table, rows));
+    }
 }
 fn text<'a>(row: &'a Value, key: &str) -> Result<&'a str, AnalysisError> {
     row.get(key)
@@ -262,11 +268,11 @@ fn pages(
 
 fn preflight(
     connection: &Connection,
-    table: &str,
+    table: &'static str,
     predicate: &str,
     arguments: &[SqlValue],
     budget: &mut Budget,
-    counts: &mut Map<String, Value>,
+    counts: &mut Counts,
 ) -> Result<(), AnalysisError> {
     budget.check(0, 0)?;
     let size = raw_size(connection, table)?;
@@ -380,7 +386,7 @@ struct Snapshot {
     account: Value,
     executions: Map<String, Value>,
     operations: Map<String, Value>,
-    counts: Map<String, Value>,
+    counts: Counts,
 }
 impl Snapshot {
     fn new(account: Value) -> Self {
@@ -388,10 +394,7 @@ impl Snapshot {
             account,
             executions: Map::new(),
             operations: Map::new(),
-            counts: SOURCES
-                .iter()
-                .map(|(table, _)| ((*table).to_owned(), json!(0)))
-                .collect(),
+            counts: SOURCES.iter().map(|&(table, _)| (table, 0)).collect(),
         }
     }
     fn select(
@@ -831,15 +834,13 @@ fn hydrate(
                 }
             }
         } else if let Some(execution_id) = item["execution_id"].as_str() {
-            let found=connection.query_row("SELECT id,account_id,owner_execution_id FROM execution_input WHERE execution_id=?1",
-                [execution_id],|row|Ok((row.get::<_,String>(0)?,row.get::<_,i64>(1)?,row.get::<_,Option<String>>(2)?)))
-                .optional().map_err(sql)?;
-            if let Some((id, owner, execution)) = found {
-                if owner != account_id
-                    || execution.as_deref().unwrap_or(execution_id) != execution_id
-                {
-                    return Err(invalid("input owner"));
-                }
+            if let Some(id) = crate::business_facts_ops::lookup_execution_input(
+                connection,
+                account_id,
+                execution_id,
+                sql,
+                invalid,
+            )? {
                 item["input_id"] = json!(id);
                 input_ids.insert(id);
             }
@@ -914,13 +915,16 @@ fn hydrate(
             .as_array_mut()
             .ok_or_else(|| invalid("artifacts"))?
         {
-            if summary_refs::parse_artifact_reference(&artifact["content"])
-                .map_err(invalid)?
-                .is_some()
+            if let Some(reference) =
+                summary_refs::parse_artifact_reference(&artifact["content"]).map_err(invalid)?
             {
-                artifact["content"] =
-                    summary_refs::resolve_artifact_content(connection, artifact, Some(account_id))
-                        .map_err(invalid)?;
+                artifact["content"] = summary_refs::expand_artifact(
+                    connection,
+                    artifact.as_object().ok_or_else(|| invalid("artifact"))?,
+                    reference,
+                    Some(account_id),
+                )
+                .map_err(invalid)?;
                 budget.assembled(&artifact["content"])?;
             }
         }
@@ -928,17 +932,12 @@ fn hydrate(
             .as_array_mut()
             .ok_or_else(|| invalid("events"))?
         {
-            let resolved = summary_refs::resolve_event_details(connection, event, Some(account_id))
-                .map_err(invalid)?;
-            if summary_refs::parse_artifact_reference(
-                event["details"].get("decision").unwrap_or(&Value::Null),
-            )
-            .map_err(invalid)?
-            .is_some()
+            if let Some(resolved) =
+                summary_refs::expand_event(connection, event, Some(account_id)).map_err(invalid)?
             {
                 budget.assembled(&resolved)?;
+                event["details"] = resolved;
             }
-            event["details"] = resolved;
         }
     }
     snapshot.classify(budget)
@@ -1063,9 +1062,14 @@ pub fn collect_evidence_with_control(
     control?;
     let snapshot = result?;
     rollback?;
+    let counts: Map<String, Value> = snapshot
+        .counts
+        .into_iter()
+        .map(|(table, count)| (table.to_owned(), Value::from(count)))
+        .collect();
     Ok(
         json!({"account":snapshot.account,"executions":snapshot.executions,
-        "account_operations":snapshot.operations,"source_counts":snapshot.counts,
+        "account_operations":snapshot.operations,"source_counts":counts,
         "rows":budget.rows,"bytes":budget.bytes}),
     )
 }

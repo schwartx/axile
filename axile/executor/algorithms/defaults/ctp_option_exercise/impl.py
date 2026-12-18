@@ -6,7 +6,7 @@ from typing import Annotated
 from msgspec import Meta
 
 from axile.common.trade_channel import TradeChannel
-from axile.executor.algorithms.common.params import BaseAlgorithmParams
+from axile.executor.algorithms.common.params import DEFAULT_MAX_WAIT_SECONDS, BaseAlgorithmParams, max_wait_meta
 from axile.executor.algorithms.core.base import register_algorithm
 from axile.executor.algorithms.core.context import AlgorithmContext
 
@@ -17,14 +17,8 @@ class CTPOptionExerciseParams(BaseAlgorithmParams):
 
     max_wait_seconds: Annotated[
         int,
-        Meta(
-            ge=1,
-            le=3600,
-            title="最大等待",
-            description="等待指令终态的上限；等待结束不等于指令完成。",
-            extra_json_schema={"x-order": 40, "x-unit": "秒", "x-control": "stepper"},
-        ),
-    ] = field(default=60)
+        max_wait_meta("最大等待", "等待指令终态的上限；等待结束不等于指令完成。", order=40),
+    ] = DEFAULT_MAX_WAIT_SECONDS
 
     action: Annotated[
         str,

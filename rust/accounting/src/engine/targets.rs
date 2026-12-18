@@ -99,12 +99,15 @@ impl Targets {
 
 impl Driver {
     pub(super) fn plan(&mut self, book: &mut Resident, batch: &mut Batch) -> LedgerResult<()> {
-        let opening = (self.stage == Stage::Reprice).then_some(self.jobs.as_slice());
+        let opening = (self.stage == Stage::Reprice).then(|| {
+            self.jobs
+                .iter()
+                .filter(|j| j.queue == Queue::Open)
+                .map(|j| j.symbol.as_str())
+                .collect::<HashSet<_>>()
+        });
         let rows = self.targets.candidates(&book.held_symbols()?, |symbol| {
-            opening.is_none_or(|jobs| {
-                jobs.iter()
-                    .any(|j| j.symbol == symbol && j.queue == Queue::Open)
-            })
+            opening.as_ref().is_none_or(|jobs| jobs.contains(symbol))
         });
         if book.session.basis.as_ref().is_none_or(|b| b.degraded) {
             let issue = Failure::failed("账户起始持仓不可用，已阻断本次下单");

@@ -42,8 +42,11 @@ fn range_start(c: &Connection, state: &State) -> Result<i64, AnalysisError> {
 }
 
 pub(super) fn gaps(c: &Connection, state: &State) -> Result<Vec<Gap>, AnalysisError> {
+    gaps_since(c, state, range_start(c, state)?)
+}
+
+fn gaps_since(c: &Connection, state: &State, start: i64) -> Result<Vec<Gap>, AnalysisError> {
     let mut gaps = Vec::new();
-    let start = range_start(c, state)?;
     if state.missing_price == 0 && state.target_missing_price == 0 && start == state.start {
         return Ok(gaps);
     }
@@ -124,11 +127,10 @@ struct Repair {
 }
 
 // Read original observations only when the editor opens. The chart stays lightweight.
-fn rows(c: &Connection, state: &State) -> Result<Vec<Repair>, AnalysisError> {
-    let start = range_start(c, state)?;
+fn rows(c: &Connection, state: &State, start: i64) -> Result<Vec<Repair>, AnalysisError> {
     let uncollected = uncollected_assets(c, state, start)?;
     let mut prices = BTreeMap::<i64, BTreeSet<String>>::new();
-    for gap in gaps(c, state)? {
+    for gap in gaps_since(c, state, start)? {
         prices.entry(gap.record_id).or_default().insert(gap.symbol);
     }
     let mut saved = BTreeMap::<i64, BTreeMap<Option<String>, f64>>::new();
@@ -183,8 +185,9 @@ fn rows(c: &Connection, state: &State) -> Result<Vec<Repair>, AnalysisError> {
 }
 
 pub(super) fn repairs(c: &Connection, state: &State) -> Result<Value, AnalysisError> {
-    let mut rows = json!(rows(c, state)?);
-    for (record_id, time, fee) in fee_rows(c, state)? {
+    let start = range_start(c, state)?;
+    let mut rows = json!(rows(c, state, start)?);
+    for (record_id, time, fee) in fee_rows(c, state, start)? {
         let mut row = json!(fee);
         row["record_id"] = json!(record_id);
         row["time"] = json!(time_us::format(time).map_err(|e| failure("ANALYSIS_FACTS", e))?);
@@ -200,7 +203,7 @@ pub(super) fn repairs(c: &Connection, state: &State) -> Result<Value, AnalysisEr
     } else {
         None
     };
-    let start = time_us::local_datetime(range_start(c, state)?)
+    let start = time_us::local_datetime(start)
         .map_err(|e| failure("ANALYSIS_TIME", e))?
         .date();
     Ok(json!({"rows":rows,"trades":trades,"settlement_start":start,"channel":state.trade_channel}))
@@ -209,14 +212,11 @@ pub(super) fn repairs(c: &Connection, state: &State) -> Result<Value, AnalysisEr
 fn fee_rows(
     c: &Connection,
     state: &State,
+    start: i64,
 ) -> Result<Vec<(i64, i64, crate::ctp_fees::Fee)>, AnalysisError> {
     let mut stmt=c.prepare("SELECT e.id,e.created_at_us FROM executerecord e WHERE e.account_id=?1 AND e.channel_type='ctp' AND e.result_staged=0 AND e.created_at_us BETWEEN ?2 AND ?3 AND EXISTS (SELECT 1 FROM business_trade t WHERE t.record_id=e.id) ORDER BY e.created_at_us,e.id").map_err(sql)?;
     let mut cursor = stmt
-        .query(params![
-            state.account_id,
-            range_start(c, state)?,
-            state.last_time
-        ])
+        .query(params![state.account_id, start, state.last_time])
         .map_err(sql)?;
     let mut result = Vec::new();
     while let Some(row) = cursor.next().map_err(sql)? {
@@ -238,7 +238,7 @@ fn fee_changes(c: &Connection, state: &State, q: &Value) -> Result<Vec<FeeEdit>,
     let Some(edits) = q["fees"].as_array().filter(|e| !e.is_empty()) else {
         return Ok(Vec::new());
     };
-    let mut allowed = fee_rows(c, state)?
+    let mut allowed = fee_rows(c, state, range_start(c, state)?)?
         .into_iter()
         .map(|(id, _, fee)| ((id, fee.fee_key), fee.corrected))
         .collect::<BTreeMap<_, _>>();
@@ -283,7 +283,7 @@ fn changes(c: &Connection, state: &State, q: &Value) -> Result<Vec<Change>, Anal
             .map(|r| ((r.time, Some(r.symbol)), None))
             .collect::<BTreeMap<_, _>>()
     } else {
-        rows(c, state)?
+        rows(c, state, range_start(c, state)?)?
             .into_iter()
             .map(|r| ((r.time, r.symbol), r.corrected))
             .collect()
@@ -386,7 +386,7 @@ pub(crate) fn save(path: &str, q: &Value) -> Result<Value, AnalysisError> {
                 (None,None) => c.execute("DELETE FROM account_manual_asset WHERE account_id=?1 AND observed_at_us=?2",params![account,t]),
             }.map_err(sql)?;
         }
-        c.execute("UPDATE account_analysis SET source_version=source_version+1,dirty_record=0,requested=1,failures=0,retry_at_us=0,error=NULL WHERE account_id=?1",[account]).map_err(sql)?;
+        super::invalidate(&c, account)?;
         Ok(json!({"status":"pending"}))
     })
 }

@@ -56,7 +56,7 @@ impl<'a> TickReader<'a> {
                 ))
             })?
             .collect::<rusqlite::Result<_>>()?;
-        let children: BTreeMap<String, Prices> = self
+        let children: Vec<_> = self
             .statement
             .query_map([record_id], |row| {
                 let bid = row.get(1)?;

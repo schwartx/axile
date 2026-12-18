@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import json
 
-from axile.server.execution_replay.raw_index import _stream_ids, integer
+from axile.server.execution_replay.contracts import MAX_SAFE_INTEGER
+from axile.server.execution_replay.raw_index import _stream_ids, block_page, integer
 from axile.server.execution_replay.reader import ReadError
-
-SAFE = 9_007_199_254_740_991
 
 
 def _subjects(db, rec, request):
@@ -19,10 +18,17 @@ def _subjects(db, rec, request):
     ):
         raise ReadError("REPLAY_OBJECT_BUDGET", 422)
 
-    rows = list(db.rows("market_subjects", [rec, *ids, request["cutoff_seq"]]))
+    rows = db.rows("market_subjects", [rec, *ids, request["cutoff_seq"]])
     if len(rows) != len(ids):
         raise ReadError("REPLAY_OBJECT_INVALID")
     return rows
+
+
+def _cursor(request):
+    after = request.get("after", [0, 0])
+    if not isinstance(after, list) or len(after) != 2:
+        raise ReadError("REPLAY_CURSOR_INVALID", 422)
+    return integer(after[0]), integer(after[1])
 
 
 def locations(db, request):
@@ -36,16 +42,13 @@ def locations(db, request):
         kind = request.get("kind")
         if kind not in {"market_trade", "weak_market_trade"}:
             raise ReadError("REPLAY_OBJECT_KIND", 422)
-        after = request.get("after", [0, 0])
-        if not isinstance(after, list) or len(after) != 2:
-            raise ReadError("REPLAY_CURSOR_INVALID", 422)
-        ns, seq = [integer(v) for v in after]
+        ns, seq = _cursor(request)
         symbol = request.get("scope_symbol")
         if not isinstance(symbol, str) or not 1 <= len(symbol.encode()) <= 1024:
             raise ReadError("REPLAY_SCOPE_INVALID", 422)
         result, size = [], 0
         for _ in range(32):
-            current = db.one("market_namespace", [owner[0], ns]) if ns and seq < SAFE else None
+            current = db.one("market_namespace", [owner[0], ns]) if ns and seq < MAX_SAFE_INTEGER else None
             if current is None:
                 current = db.one("next_market_namespace", [owner[0], ns, symbol, cutoff])
                 seq = 0
@@ -64,7 +67,7 @@ def locations(db, request):
                 result.append(subject)
                 size += amount
                 seq = row["first_seq"]
-            seq = SAFE
+            seq = MAX_SAFE_INTEGER
         return {"subjects": result, "next": [ns, seq]}
     if owner is None:
         raise ReadError("REPLAY_OBJECT_INVALID")
@@ -79,10 +82,7 @@ def locations(db, request):
     if operation == "market-links":
         if not any(s["linked"] for s in subjects):
             return {"links": [], "next": None}
-        after = request.get("after", [0, 0])
-        if not isinstance(after, list) or len(after) != 2:
-            raise ReadError("REPLAY_CURSOR_INVALID", 422)
-        seq, identity = [integer(v) for v in after]
+        seq, identity = _cursor(request)
         rows = [dict(r) for r in db.rows("market_links", [cutoff, rec, *ids, seq, identity, start, cutoff])]
         page = rows[:128]
         for row in page:
@@ -112,11 +112,12 @@ def locations(db, request):
                 "stream": s,
                 **_blocks(
                     db,
-                    recording,
                     rec,
                     subjects,
+                    ids,
+                    start,
                     {**request, "stream": s, "after_block": 0, "page_bytes": 1024 * 1024 // len(streams)},
-                    max(1, 128 // len(streams)),
+                    128 // len(streams),
                 ),
             }
             for s in streams
@@ -124,14 +125,13 @@ def locations(db, request):
         return {"streams": streams, "initial": initial}
     if operation != "market-blocks":
         raise ReadError("REPLAY_OPERATION", 422)
-    return _blocks(db, recording, rec, subjects, request, 128)
+    return _blocks(db, rec, subjects, ids, start, request, 128)
 
 
-def _blocks(db, recording, rec, subjects, request, limit):
+def _blocks(db, rec, subjects, ids, start, request, limit):
     stream = integer(request.get("stream"), maximum=65535)
     after = integer(request.get("after_block", 0))
-    start, cutoff = integer(request.get("after_seq", 0)), request["cutoff_seq"]
-    ids = [s["first_seq"] for s in subjects]
+    recording, cutoff = request["recording"], request["cutoff_seq"]
 
     if start:
         first = db.one("quote_block_seed_id", [recording, stream, start])
@@ -150,15 +150,4 @@ def _blocks(db, recording, rec, subjects, request, limit):
         blocks.update(
             r[0] for r in db.rows("linked_market_blocks", [rec, *ids, stream, after, start, cutoff, limit + 1])
         )
-    selected = sorted(blocks)[:limit]
-    output, size = [], 0
-    budget = integer(request.get("page_bytes", 1024 * 1024), minimum=1, maximum=1024 * 1024)
-    for identity in selected:
-        row = db.one("market_block", [recording, identity, start, cutoff])
-        if row is None:
-            continue
-        if output and size + row["length"] > budget:
-            break
-        output.append(dict(row))
-        size += row["length"]
-    return {"blocks": output, "next": output[-1]["id"] if output and len(blocks) > len(output) else None}
+    return block_page(db, request, blocks, limit, market_range=(start, cutoff))

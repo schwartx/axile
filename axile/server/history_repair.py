@@ -100,9 +100,9 @@ async def supplement_rates(account: AccountContext, items: list[dict], currency:
         if item.pop("needs_rate", False):
             pending[item["currency"]].append(item)
     for source, entries in pending.items():
-        prices = await _prices(account, source, {_close(item["time_us"]) for item in entries}, currency)
-        for item in entries:
-            at = _close(item["time_us"])
+        timed = [(_close(item["time_us"]), item) for item in entries]
+        prices = await _prices(account, source, {at for at, _ in timed}, currency)
+        for at, item in timed:
             rate = prices.get(at)
             if rate and isfinite(rate * item["amount"]):
                 item.update(rate=rate, rate_at_us=at * 1000, status="可采用", selectable=True, conflict=False)

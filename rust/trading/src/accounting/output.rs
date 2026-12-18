@@ -93,7 +93,6 @@ type Quotes = HashMap<String, Py<PyPrice>>;
 pub(super) fn symbols(
     summary: axile_accounting::engine::Summary,
     strategies: &Bound<'_, PyDict>,
-    quotes: &mut Quotes,
     inputs: Option<&Bound<'_, PyAny>>,
     assets: &Py<PyAssets>,
 ) -> PyResult<Py<PyDict>> {
@@ -135,7 +134,7 @@ pub(super) fn symbols(
             &fields,
             &symbol,
             strategies,
-            quotes,
+            None,
             inputs,
             decision.confirmation,
             sizing.as_ref(),
@@ -163,17 +162,12 @@ fn strategy_fields(
     fields: &Bound<'_, PyDict>,
     symbol: &str,
     strategies: &Bound<'_, PyDict>,
-    quotes: &mut Quotes,
+    quotes: Option<&mut Quotes>,
     inputs: Option<&Bound<'_, PyAny>>,
     confirmation: bool,
     sizing: Option<&axile_accounting::sizing::Sizing>,
 ) -> PyResult<()> {
     let py = strategies.py();
-    fields.set_item("algorithm", "")?;
-    fields.set_item("first_tick", py.None())?;
-    fields.set_item("memory", PyDict::new(py))?;
-    fields.set_item("sizing", py.None())?;
-
     let strategy = strategies.get_item(symbol)?;
     if confirmation && inputs.is_some() {
         fields.set_item("algorithm", "POSITION-CONFIRMATION")?;
@@ -181,30 +175,34 @@ fn strategy_fields(
         fields.set_item("algorithm", s.getattr("name")?)?;
     } else if let Some(input) = inputs {
         fields.set_item("algorithm", input.call1((symbol,))?)?;
+    } else {
+        fields.set_item("algorithm", "")?;
     }
     if let Some(s) = strategy {
         let tick = s.getattr("initial")?;
-        if !quotes.is_empty()
-            && !tick.is_none()
-            && tick.extract::<Py<PyPrice>>()?.get().book_valid()
-        {
-            quotes.remove(symbol);
+        if let Some(quotes) = quotes.filter(|q| !q.is_empty()) {
+            if !tick.is_none() && tick.extract::<Py<PyPrice>>()?.get().book_valid() {
+                quotes.remove(symbol);
+            }
         }
         fields.set_item("first_tick", tick)?;
         fields.set_item("memory", s.getattr("memory")?)?;
         let rejected = s.getattr("rejection")?;
         if !rejected.is_none() {
-            fields.set_item("sizing", rejected)?;
+            return fields.set_item("sizing", rejected);
         } else if let Some(size) = sizing {
             let sizing = super::engine::sizing_model(py, symbol, size)?;
             let pricing = s.getattr("pricing")?;
             if !pricing.is_none() {
                 pricing.call_method1("annotate", (&sizing,))?;
             }
-            fields.set_item("sizing", sizing)?;
+            return fields.set_item("sizing", sizing);
         }
+    } else {
+        fields.set_item("first_tick", py.None())?;
+        fields.set_item("memory", PyDict::new(py))?;
     }
-    Ok(())
+    fields.set_item("sizing", py.None())
 }
 
 // 只读取渠道与算法提供的动态字段，不经过整份执行结果的 JSON 往返。
@@ -300,7 +298,7 @@ pub(super) fn stage_summary(
             &fields,
             &symbol,
             strategies,
-            &mut quotes,
+            Some(&mut quotes),
             Some(inputs),
             decision.confirmation,
             sizing.as_ref(),
@@ -422,16 +420,16 @@ pub(super) fn stage_closed(
     head["outcome_reason"] = json!(issue.unwrap_or(conclusion::CLOSED_MESSAGE));
     head["memory"]["message"] = json!(conclusion::CLOSED_MESSAGE);
     let mut groups = HashMap::<String, Vec<Value>>::new();
-    for (row, execution) in rows {
-        let orders = groups.entry(row.0 .0.clone()).or_default();
-        let mut order = PyOrder::from(row);
-        order.execution_id = execution;
+    for order in rows {
+        let order = PyOrder::from(order);
+        let orders = groups.entry(order.row.0 .0.clone()).or_default();
         orders.push(order.record());
     }
     let mut symbols = serde_json::Map::new();
+    const PENDING_ORDERS: &str = "非交易时段，仍有未决委托";
     for (symbol, orders) in groups {
         let mut row = json!({"symbol":symbol,"trades":[],"status":"BLOCKED","outcome":"blocked",
-        "reason_code":CLOSED,"error":"非交易时段，仍有未决委托","outcome_reason":"非交易时段，仍有未决委托"});
+        "reason_code":CLOSED,"error":PENDING_ORDERS,"outcome_reason":PENDING_ORDERS});
         row["orders"] = Value::Array(orders);
         symbols.insert(symbol, row);
     }

@@ -131,7 +131,6 @@ _DYNAMIC_MAPS = {
     "groups",
     "operation_groups",
 }
-_SAFE_NORMALIZED = {re.sub(r"[^a-z0-9]", "", key.lower()) for key in _SAFE_KEYS}
 _PAIR = re.compile(
     r"(?i)\b(password|passwd|api[_-]?key|secret[_-]?key|api[_-]?secret|access[_-]?token|token|"
     r"authorization|auth[_-]?code)\b(\s*['\"]?\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|[^\s,;&}\]]+)"
@@ -143,6 +142,9 @@ _PATH = re.compile(r"(?<!\w)(?:/[A-Za-z0-9_.~-]+){2,}|[A-Za-z]:\\(?:[^\s\\]+\\)*
 
 def _key(value: str) -> str:
     return re.sub(r"[^a-z0-9]", "", value.lower())
+
+
+_SAFE_NORMALIZED = {_key(key) for key in _SAFE_KEYS}
 
 
 @dataclass
@@ -162,10 +164,7 @@ class EvidenceRedactor:
     def _drop(self, path: str, reason: str) -> None:
         self.changes[path] = reason
 
-    def _reason(self, key: str, *, dynamic: bool) -> str | None:
-        normalized = _key(key)
-        if dynamic:
-            return None
+    def _reason(self, normalized: str) -> str | None:
         if normalized in {"pwd", "code", "script", "stack", "stacktrace"} or any(
             part in normalized for part in _SECRET_PARTS
         ):
@@ -176,7 +175,7 @@ class EvidenceRedactor:
             return "identity_or_address"
         if normalized in _FREE_TEXT_KEYS:
             return "unstructured_text"
-        if not dynamic and key not in _SAFE_KEYS and normalized not in _SAFE_NORMALIZED:
+        if normalized not in _SAFE_NORMALIZED:
             return "unregistered_field"
         return None
 
@@ -219,11 +218,12 @@ class EvidenceRedactor:
             ):
                 self._drop(child, "identity_or_address")
                 continue
-            reason = self._reason(key, dynamic=dynamic)
+            normalized = _key(key)
+            reason = None if dynamic else self._reason(normalized)
             if reason:
                 self._drop(child, reason)
                 continue
-            if not dynamic and _key(key) == "accountid" and self.profile is EvidenceProfile.SHAREABLE:
+            if not dynamic and normalized == "accountid" and self.profile is EvidenceProfile.SHAREABLE:
                 result[key] = (
                     None
                     if item is None

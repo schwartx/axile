@@ -87,12 +87,7 @@ fn trade_row(
     };
     row.extend(columns);
     for key in ["trade_id", "order_id"] {
-        let state = match payload.and_then(|payload| payload.get(key)) {
-            None => "absent",
-            Some(Value::Null) => "null",
-            Some(_) if row[key].is_null() => "invalid",
-            _ => "value",
-        };
+        let state = super::encode::identity_state(payload, &row, key);
         row.insert(format!("{key}_state"), json!(state));
     }
     Ok(row)
@@ -147,31 +142,17 @@ pub(crate) fn encode_trades(
     let mut collections = Vec::new();
     let mut trades = Vec::new();
     let mut conversions = Vec::new();
-    append_collection(
-        &mut collections,
-        &mut trades,
-        &mut conversions,
-        record_id,
-        "",
-        0,
-        None,
-        payload,
-    )?;
-    if let Some(symbols) = payload.get("symbol_results").and_then(Value::as_object) {
-        for (ordinal, (key, value)) in symbols.iter().enumerate() {
-            if let Some(group) = value.as_object() {
-                append_collection(
-                    &mut collections,
-                    &mut trades,
-                    &mut conversions,
-                    record_id,
-                    &join_pointer("/symbol_results", key),
-                    ordinal,
-                    Some(key),
-                    group,
-                )?;
-            }
-        }
+    for (scope, ordinal, key, group) in super::encode::result_scopes(payload) {
+        append_collection(
+            &mut collections,
+            &mut trades,
+            &mut conversions,
+            record_id,
+            &scope,
+            ordinal,
+            key,
+            group,
+        )?;
     }
     Ok((collections, trades, conversions))
 }

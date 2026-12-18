@@ -5,8 +5,6 @@ import re
 from datetime import datetime
 from typing import Any, cast
 
-import loguru
-
 from axile.channels.gm_sessions import GMSessionSettings, check_gm_operation, gm_session_context
 from axile.common.china_futures import SessionStatus, decide_product_session, get_product_sessions
 from axile.common.china_stock import AUCTION_PHASES, SHANGHAI, stock_phase
@@ -40,8 +38,10 @@ def admission_algorithm(account, request) -> str | None:
             or request.trigger_source == "scheduler"
             or (phase in AUCTION_PHASES and getattr(sessions, phase).enabled)
         ):
-            context = context or gm_session_context(to_payload(sessions), now)
-            check_gm_operation(now, context=context)
+            if context:
+                check_gm_operation(now, context=context)
+            else:
+                context = gm_session_context(to_payload(sessions), now)
             request.session_json = encode(context)
     if account.algorithm_schedule or account.product_algorithms:
         return None
@@ -105,13 +105,8 @@ def _normalize_rebalance_target(
 
 async def _load_last_target_snapshot(account: AccountContext) -> dict[str, object]:
     """加载上一次成功调仓记录中的目标快照."""
-    try:
-        evidence = await native_operation("execution_read", {"op": "last_target", "account_id": account.id})
-    except Exception as e:
-        loguru.logger.opt(exception=e).error("{}", e)
-        raise
-
-    return cast("dict[str, object]", evidence["target"]) if evidence["present"] else {}
+    evidence = await native_operation("execution_read", {"op": "last_target", "account_id": account.id})
+    return (evidence["target"] or {}) if evidence["present"] else {}
 
 
 def _outside_ctp_hours(symbol: str, now: datetime) -> bool:
@@ -161,15 +156,15 @@ async def calculate_target(runtime, account: AccountContext, execution_id):
         curr_target = snapshot["raw_weights"]
         normalized_target = snapshot["normalized_weights"]
         portfolio_id = None
-        closed_symbols = snapshot.get("portfolio_closed_symbols")
+        closed_symbols = snapshot.get("portfolio_closed_symbols") or []
     else:
         portfolio_id, target = await _portfolio_target(runtime, account, execution_id)
         curr_target = target.targets
         target_mode = target.mode
         normalized_target = _normalize_rebalance_target(account, curr_target, target_mode=target_mode)
-        closed_symbols = target.closed_symbols or None
+        closed_symbols = target.closed_symbols
     target = PortfolioTarget.from_result(
-        PortfolioTarget(mode=target_mode, targets=normalized_target, closed_symbols=closed_symbols or [])
+        PortfolioTarget(mode=target_mode, targets=normalized_target, closed_symbols=closed_symbols)
     )
     snapshot_data = None
     if portfolio_id is not None:
@@ -189,7 +184,7 @@ async def calculate_target(runtime, account: AccountContext, execution_id):
 async def prepare_rebalance(account: AccountContext, request, curr_target, execution_id):
     """按实际交易时刻选择策略与通知依据，不重新计算目标。"""
     trigger_source = request.trigger_source
-    last_target = await _load_last_target_snapshot(account) or {}
+    last_target = await _load_last_target_snapshot(account)
     gm_session = (
         json.loads(request.session_json) if str(account.trade_channel) == "gm" and request.session_json else None
     )

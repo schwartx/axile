@@ -1,7 +1,8 @@
 //! Reconcile a missing CTP observation against the next broker snapshot.
 //! Keep this derived equity out of execution facts and the live account.
 use super::{
-    adjacent, execution, external_position, reconcile, snapshot, Execution, Leg, Snapshot, Totals,
+    adjacent, execution, external_position, is_open, reconcile_present, snapshot, Execution, Leg,
+    Snapshot, Totals,
 };
 use crate::analysis::external;
 use axile_accounting::{AccountLedger, Leg as LedgerLeg, Offset, Position, Quote};
@@ -75,18 +76,17 @@ fn include_external(fills: &mut Execution, after: &Snapshot, trades: Vec<externa
         if trade.settlement_day.is_some() {
             continue;
         }
-        let opening = trade.offset == "0";
+        let Some(opening) = is_open(&trade.offset) else {
+            return false;
+        };
         let Some(key) = external_position(after, &trade, opening) else {
             return false;
         };
-        if trade.key.split(':').nth(1) != Some(after.day.as_str())
-            || !matches!(trade.offset.as_str(), "0" | "1" | "3" | "4")
-        {
+        if trade.key.split(':').nth(1) != Some(after.day.as_str()) {
             return false;
         }
         let leg = fills.legs.entry((key, opening)).or_default();
-        leg.quantity += trade.volume;
-        leg.turnover += trade.volume * trade.price;
+        leg.add_fill(trade.volume, trade.price);
     }
     true
 }
@@ -129,24 +129,14 @@ fn replay(
     let mut ledger = AccountLedger::new(b.equity? - fee, Vec::with_capacity(a.positions.len()));
     let empty = Leg::default();
     for (key, row) in &a.positions {
-        let previous = b
-            .positions
-            .get(key)
-            .copied()
-            .unwrap_or_else(|| Some(Totals::default()))?;
+        let previous = b.previous(key)?;
         let current = (*row)?;
         let open = fills.legs.get(&(key.clone(), true)).unwrap_or(&empty);
         let close = fills.legs.get(&(key.clone(), false)).unwrap_or(&empty);
-        if !reconcile(b, a, key, open, close).0 {
-            return None;
-        }
+        let (unit, _) = reconcile_present(&previous, &current, open, close)?;
         if previous.volume == 0. && open.quantity == 0. {
             continue;
         }
-        let unit = current
-            .multiplier
-            .or(previous.multiplier)
-            .filter(|n| *n > 0.)?;
         let sign = if key.long { 1 } else { -1 };
         let (at_execution, at_snapshot) = if current.volume == 0. {
             (0., 0.)

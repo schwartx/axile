@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::Path;
 pub(crate) const LOGIC_VERSION: &str = "41";
+pub(crate) const RANGES: [&str; 3] = ["30", "90", "all"];
 pub(crate) const TABLES: [&str; 5] = [
     "analysis_state",
     "analysis_replay_position",
@@ -20,6 +21,9 @@ pub(crate) const TABLES: [&str; 5] = [
     "analysis_day",
     "analysis_contribution_day",
 ];
+pub(crate) fn finite(v: Option<f64>) -> Option<f64> {
+    v.filter(|v| v.is_finite())
+}
 pub(crate) fn sql(e: rusqlite::Error) -> AnalysisError {
     AnalysisError::caused_by("ANALYSIS_DATABASE", e)
 }
@@ -160,6 +164,38 @@ pub(crate) fn rows(
     }
     Ok(out)
 }
+impl State {
+    // The baseline equity already includes entries through that instant.
+    fn in_window(&self, at: i64) -> bool {
+        matches!((self.baseline_time, self.last_time), (Some(start), Some(end)) if start < at && at <= end)
+    }
+}
+
+fn invalidate(c: &Connection, account: i64) -> Result<(), AnalysisError> {
+    c.execute("UPDATE account_analysis SET source_version=source_version+1,dirty_record=0,requested=1,failures=0,retry_at_us=0,error=NULL WHERE account_id=?1",[account]).map_err(sql)?;
+    Ok(())
+}
+
+pub(crate) fn account_settings<T: rusqlite::types::FromSql>(
+    c: &Connection,
+    account: i64,
+) -> rusqlite::Result<(T, Option<String>)> {
+    c.query_row(
+        "SELECT a.trade_channel,s.backtest FROM account a
+         LEFT JOIN account_settings s ON s.account_id=a.id WHERE a.id=?1",
+        [account],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+}
+
+pub(crate) fn dirty_record(c: &Connection, account: i64) -> rusqlite::Result<Option<i64>> {
+    c.query_row(
+        "SELECT dirty_record FROM account_analysis WHERE account_id=?1",
+        [account],
+        |r| r.get(0),
+    )
+}
+
 pub(crate) fn state(
     c: &Connection,
     account: i64,
@@ -212,15 +248,8 @@ pub(crate) fn update(path: &str, request: &Value) -> Result<Value, AnalysisError
         if current != version {
             return Ok(false);
         }
-        for range in ["30", "90", "all"] {
-            let (rebuild, count) = crate::performance::incremental::compute(
-                source, &stage, account, range, version, now,
-            )?;
-            if rebuild {
-                rebuilt.push(range);
-            }
-            processed += count;
-        }
+        (rebuilt, processed) =
+            crate::performance::incremental::compute(source, &stage, account, version, now)?;
         Ok(true)
     })?;
     let writer = crate::storage_connection::open_writer(Path::new(path), false)?;
@@ -233,18 +262,13 @@ pub(crate) fn update(path: &str, request: &Value) -> Result<Value, AnalysisError
         {
             return Ok(json!({"updated":false,"version":version,"account_id":account}));
         }
-        for range in rebuilt {
-            for table in TABLES {
-                writer
-                    .execute(
-                        &format!("DELETE FROM {table} WHERE account_id=?1 AND range_key=?2"),
-                        params![account, range],
-                    )
-                    .map_err(sql)?;
-            }
-        }
-        for range in ["30", "90", "all"] {
-            for table in ["analysis_replay_position", "analysis_contribution_state"] {
+        for range in RANGES {
+            let tables: &[&str] = if rebuilt.contains(&range) {
+                &TABLES
+            } else {
+                &["analysis_replay_position", "analysis_contribution_state"]
+            };
+            for table in tables {
                 writer
                     .execute(
                         &format!("DELETE FROM {table} WHERE account_id=?1 AND range_key=?2"),
@@ -271,7 +295,7 @@ pub(crate) fn query(path: &str, q: &Value) -> Result<Value, AnalysisError> {
         .filter(|v| *v > 0)
         .ok_or_else(|| failure("INVALID_REQUEST", "account_id must be positive"))?;
     let key = q["range"].as_str().unwrap_or("all");
-    if !["30", "90", "all"].contains(&key) {
+    if !RANGES.contains(&key) {
         return Err(failure("INVALID_REQUEST", "invalid analysis range"));
     }
     let command = q["command"]

@@ -169,11 +169,12 @@ impl Resident {
     }
     pub fn estimate_wallet(&mut self, now: i64, age: u64) -> LedgerResult<Option<WalletView<'_>>> {
         let marks = &self.channels.marks;
-        if !self.valid()
-            || self
-                .symbols()
-                .iter()
-                .any(|s| marks.get(*s).is_none_or(|p| now.abs_diff(p.1) > age))
+        let Some(live) = self.account.valid_live() else {
+            return Ok(None);
+        };
+        if live
+            .indexed_symbols()
+            .any(|s| marks.get(s).is_none_or(|p| now.abs_diff(p.1) > age))
         {
             return Ok(None);
         }

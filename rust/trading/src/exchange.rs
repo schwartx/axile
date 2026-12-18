@@ -1,4 +1,7 @@
-use crate::{market::sweep, Quote, Side, SCALE};
+use crate::{
+    market::{sweep, MAX_SAFE_INTEGER},
+    Quote, Side, SCALE,
+};
 use anyhow::{ensure, Context, Result};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -56,7 +59,7 @@ impl Exchange {
         ensure!(
             [tick, step, cash, position]
                 .into_iter()
-                .all(|v| v <= 9_007_199_254_740_991),
+                .all(|v| v <= MAX_SAFE_INTEGER),
             "配置数值超出安全整数范围"
         );
         Ok(Self {
@@ -102,7 +105,7 @@ impl Exchange {
             .values()
             .try_fold(0i128, |sum, o| -> Result<i128> {
                 let v = value(o.price, o.remaining)?;
-                Ok(sum + i128::from(v) + i128::from(fee(v, self.fee_ppm)?))
+                Ok(sum + cost_with_fee(v, self.fee_ppm)?)
             })?;
         Ok((i128::from(self.cash) - reserved).max(0) as i64)
     }
@@ -119,7 +122,7 @@ impl Exchange {
             "委托数量不符合步长"
         );
         ensure!(
-            price > 0 && price <= 9_007_199_254_740_991 && price % self.tick == 0,
+            price > 0 && price <= MAX_SAFE_INTEGER && price % self.tick == 0,
             "委托价格不符合精度或范围"
         );
         self.next_order += 1;
@@ -141,8 +144,7 @@ impl Exchange {
         } else if self.side == Side::Sell && quantity > self.available_position() {
             Some("可平持仓不足")
         } else if self.side == Side::Buy
-            && i128::from(cost) + i128::from(fee(cost, self.fee_ppm)?)
-                > i128::from(self.available_cash()?)
+            && cost_with_fee(cost, self.fee_ppm)? > i128::from(self.available_cash()?)
         {
             Some("可用现金不足")
         } else {
@@ -218,8 +220,8 @@ impl Exchange {
                 ensure!(
                     self.cash >= 0
                         && self.position >= 0
-                        && self.cash <= 9_007_199_254_740_991
-                        && self.position <= 9_007_199_254_740_991,
+                        && self.cash <= MAX_SAFE_INTEGER
+                        && self.position <= MAX_SAFE_INTEGER,
                     "现金账户或安全整数约束失败"
                 );
                 level[1] -= quantity;
@@ -261,7 +263,7 @@ fn affordable(price: i64, lots: i64, step: i64, ppm: u32, cash_budget: i64) -> R
     while low < high {
         let middle = low + (high - low + 1) / 2;
         let amount = value(price, middle * step)?;
-        if i128::from(amount) + i128::from(fee(amount, ppm)?) <= i128::from(cash_budget) {
+        if cost_with_fee(amount, ppm)? <= i128::from(cash_budget) {
             low = middle;
         } else {
             high = middle - 1;
@@ -274,6 +276,9 @@ pub(crate) fn value(price: i64, quantity: i64) -> Result<i64> {
     Ok(i64::try_from(
         i128::from(price) * i128::from(quantity) / i128::from(SCALE),
     )?)
+}
+fn cost_with_fee(amount: i64, ppm: u32) -> Result<i128> {
+    Ok(i128::from(amount) + i128::from(fee(amount, ppm)?))
 }
 fn fee(amount: i64, ppm: u32) -> Result<i64> {
     Ok(i64::try_from(

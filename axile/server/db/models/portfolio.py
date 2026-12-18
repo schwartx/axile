@@ -11,11 +11,10 @@ from axile.common.serialization import provided_fields
 from axile.server.db.models.base import now_str
 
 
-def _validate_custom_calc_py_code(value: str) -> str:
+def _validate_custom_calc_py_code(value: str) -> None:
     """拒绝空白的组合计算函数，同时保留源码原始格式."""
     if not value.strip():
         raise ValueError("自定义组合计算函数不能为空 - at `$.custom_calc_py_code`")
-    return value
 
 
 @dataclass(kw_only=True)
@@ -42,8 +41,7 @@ class PortfolioBase:
 
     def validate(self) -> None:
         """在输入入口检查本对象的业务约束。"""
-        if "custom_calc_py_code" in provided_fields(self):
-            object.__setattr__(self, "custom_calc_py_code", _validate_custom_calc_py_code(self.custom_calc_py_code))
+        _validate_custom_calc_py_code(self.custom_calc_py_code)
 
 
 @dataclass(kw_only=True)
@@ -54,10 +52,6 @@ class Portfolio(PortfolioBase):
     archived_at: str | None = None
     updated_at: str = field(default_factory=now_str)
     created_at: str = field(default_factory=now_str)
-
-    def validate(self) -> None:
-        """在输入入口检查本对象的业务约束。"""
-        super().validate()
 
 
 @dataclass(kw_only=True)
@@ -71,34 +65,18 @@ class PortfolioUpdate:
     status: Optional[str] | UnsetType = UNSET
     tag: Optional[str] | UnsetType = UNSET
 
-    @classmethod
-    def validate_required_text(cls, value: str | None) -> str:
-        """更新名称和交易市场时拒绝空值；省略字段保持原值。"""
-        if value is None:
-            raise ValueError("组合名称和交易市场不可清空")
-        return value
-
-    @classmethod
-    def validate_custom_calc_py_code(cls, value: str | None) -> str | None:
-        """更新函数时拒绝空值和空白源码."""
-        if value is None:
-            raise ValueError("自定义组合计算函数不可清空 - at `$.custom_calc_py_code`")
-        return _validate_custom_calc_py_code(value)
-
     __forbid_unknown__ = True
 
     def validate(self) -> None:
         """在输入入口检查本对象的业务约束。"""
-        if "name" in provided_fields(self):
-            if self.name is None:
-                raise ValueError("组合名称和交易市场不可清空 - at `$.name`")
-            object.__setattr__(self, "name", self.validate_required_text(self.name))
-        if "market" in provided_fields(self):
-            if self.market is None:
-                raise ValueError("组合名称和交易市场不可清空 - at `$.market`")
-            object.__setattr__(self, "market", self.validate_required_text(self.market))
-        if "custom_calc_py_code" in provided_fields(self):
-            object.__setattr__(self, "custom_calc_py_code", self.validate_custom_calc_py_code(self.custom_calc_py_code))
+        fields = provided_fields(self)
+        for name in ("name", "market"):
+            if name in fields and getattr(self, name) is None:
+                raise ValueError(f"组合名称和交易市场不可清空 - at `$.{name}`")
+        if "custom_calc_py_code" in fields:
+            if self.custom_calc_py_code is None:
+                raise ValueError("自定义组合计算函数不可清空 - at `$.custom_calc_py_code`")
+            _validate_custom_calc_py_code(self.custom_calc_py_code)
 
 
 @dataclass(kw_only=True)
@@ -106,10 +84,6 @@ class PortfolioCreate(PortfolioBase):
     """创建组合时使用的载荷."""
 
     __forbid_unknown__ = True
-
-    def validate(self) -> None:
-        """在输入入口检查本对象的业务约束。"""
-        super().validate()
 
 
 @dataclass(kw_only=True)
@@ -123,18 +97,10 @@ class TrialLeverageOverrides:
 
     def validate(self) -> None:
         """在输入入口检查本对象的业务约束。"""
-        if (
-            "long_leverage" in provided_fields(self)
-            and self.long_leverage is not None
-            and not isfinite(self.long_leverage)
-        ):
-            raise ValueError("long_leverage 必须是有限数值")
-        if (
-            "short_leverage" in provided_fields(self)
-            and self.short_leverage is not None
-            and not isfinite(self.short_leverage)
-        ):
-            raise ValueError("short_leverage 必须是有限数值")
+        for name in ("long_leverage", "short_leverage"):
+            value = getattr(self, name)
+            if value is not None and not isfinite(value):
+                raise ValueError(f"{name} 必须是有限数值")
 
 
 @dataclass(kw_only=True)

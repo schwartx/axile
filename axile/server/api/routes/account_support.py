@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import cast
+from typing import Any, cast
 
 from fastapi import HTTPException, status
 
@@ -35,6 +35,11 @@ async def _get_account_snapshot_or_404(account_id: int) -> AccountContext:
     if account is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="账户不存在")
     return account
+
+
+def signal_currency(assets: dict[str, Any], config: dict[str, Any]) -> str:
+    """信号账户优先展示快照币种，缺失时回退到手动资产。"""
+    return assets.get("currency") or (config.get("manual_assets") or {}).get("currency", "")
 
 
 def ensure_trading_account(account: AccountContext) -> None:

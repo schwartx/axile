@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator
 from enum import StrEnum
 from typing import Any, Literal, cast, override
 from uuid import uuid4
@@ -66,30 +65,31 @@ _SHANGHAI = ZoneInfo("Asia/Shanghai")
 _UNSUPPORTED_PRODUCTS = {("GFEX", "pd"), ("GFEX", "pt")}
 
 
+def _has_position(row: object) -> bool:
+    return any(
+        float(getattr(row, name, 0) or 0) != 0
+        for name in ("pos_long_today", "pos_long_his", "pos_short_today", "pos_short_his")
+    )
+
+
+def _quote_symbol(runtime: TQRuntime, symbol: str) -> str:
+    return normalize_catalog_symbol(symbol) if "." in symbol else runtime.resolver.to_tq(symbol)
+
+
 class TQTradingTimeStatus(StrEnum):
     OPEN = "OPEN"
     CLOSED = "CLOSED"
     QUOTE_TRADING_TIME_UNAVAILABLE = "QUOTE_TRADING_TIME_UNAVAILABLE"
     CALENDAR_UNAVAILABLE = "CALENDAR_UNAVAILABLE"
 
-
-@dataclass(frozen=True, slots=True)
-class TQTradingTimeCheck:
-    status: TQTradingTimeStatus
-
     @property
-    def error(self) -> str | None:
-        return None if self.status is TQTradingTimeStatus.OPEN else self.status.value
-
-    @property
-    def message(self) -> str | None:
-        """返回面向用户的时段检查说明，机器码保留在 status 中。"""
+    def message(self) -> str:
+        """返回阻断状态的用户提示；开放时段不产生阻断。"""
         return {
-            TQTradingTimeStatus.OPEN: None,
-            TQTradingTimeStatus.CLOSED: "非交易时段",
+            TQTradingTimeStatus.CLOSED: SESSION_CLOSED_MESSAGE,
             TQTradingTimeStatus.CALENDAR_UNAVAILABLE: "交易日历不可用",
             TQTradingTimeStatus.QUOTE_TRADING_TIME_UNAVAILABLE: "无法获取品种交易时段",
-        }[self.status]
+        }[self]
 
 
 class TQExecutor(CatalogExecutionMixin, Broker):
@@ -154,29 +154,19 @@ class TQExecutor(CatalogExecutionMixin, Broker):
         return dispatch(self, "query_instruments", lambda: self._require_runtime().query_catalog(symbols, timeout))
 
     def _resolve_catalog_symbol(self, symbol: str) -> list[TQInstrument]:
-        from axile.executor.instrument_catalog_records import EXCHANGES
-
-        if "." in symbol and symbol.split(".", 1)[0] not in EXCHANGES:
-            exchange, local = symbol.split(".", 1)
-            return [TQInstrument(symbol, local, exchange, "QUOTE_ONLY")]
+        if (item := TQInstrument.quote_only(symbol)) is not None:
+            return [item]
         self._ensure_instrument_symbols([symbol])
         row = self._catalog_record(symbol)
         if row is None:
             raise ValueError(f"缺少合约资料: {symbol}")
-        return [TQInstrument(row.key, row.symbol, row.exchange, row.kind)]
+        return [TQInstrument.from_record(row)]
 
     def _catalog_related_symbols(self) -> list[str]:
         def collect(api):
             positions = getattr(api, "get_position")()
             orders = getattr(api, "get_order")()
-            symbols = [
-                str(symbol)
-                for symbol, row in positions.items()
-                if any(
-                    float(getattr(row, name, 0) or 0) != 0
-                    for name in ("pos_long_today", "pos_long_his", "pos_short_today", "pos_short_his")
-                )
-            ]
+            symbols = [str(symbol) for symbol, row in positions.items() if _has_position(row)]
             symbols.extend(
                 f"{row.exchange_id}.{row.instrument_id}"
                 for row in orders.values()
@@ -227,11 +217,11 @@ class TQExecutor(CatalogExecutionMixin, Broker):
         return () if key in _UNSUPPORTED_PRODUCTS else get_product_sessions(*key)
 
     @staticmethod
-    def _check_session(sessions: tuple[ProductSession, ...]) -> TQTradingTimeCheck:
+    def _check_session(sessions: tuple[ProductSession, ...]) -> TQTradingTimeStatus:
         status = decide_product_session(sessions, now=clock_now(tz=_SHANGHAI), calendar_is_open=is_trading_day)
         if status is SessionStatus.NO_SESSION_TABLE:
-            return TQTradingTimeCheck(TQTradingTimeStatus.QUOTE_TRADING_TIME_UNAVAILABLE)
-        return TQTradingTimeCheck(TQTradingTimeStatus(status.value))
+            return TQTradingTimeStatus.QUOTE_TRADING_TIME_UNAVAILABLE
+        return TQTradingTimeStatus(status.value)
 
     def _resolve_trade_symbol(self, symbol):
         resolver = self._require_runtime().resolver
@@ -242,14 +232,14 @@ class TQExecutor(CatalogExecutionMixin, Broker):
         try:
             tq_symbol = resolver.to_tq(symbol, for_trade=True)
         except (ValueError, RuntimeError, TimeoutError):
-            check = TQTradingTimeCheck(TQTradingTimeStatus.QUOTE_TRADING_TIME_UNAVAILABLE)
+            check = TQTradingTimeStatus.QUOTE_TRADING_TIME_UNAVAILABLE
         else:
             check = self._check_session(self._trading_sessions(tq_symbol))
-        if check.status is TQTradingTimeStatus.CLOSED:
+        if check is TQTradingTimeStatus.CLOSED:
             return COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
-        if check.error is None:
+        if check is TQTradingTimeStatus.OPEN:
             return None
-        return check.error, check.message or "无法确认品种交易时段"
+        return check.value, check.message
 
     def estimate_equity(self, *, subscribed: bool = True) -> dict[str, object] | None:
         """只采样已订阅的行情，不从监控线程调用 SDK。"""
@@ -283,7 +273,6 @@ class TQExecutor(CatalogExecutionMixin, Broker):
     def _get_account_assets(self, *, valuation_cache_only: bool) -> AccountAssets:
         execution = self.account_execution_id
         runtime = self._require_runtime()
-        recording.capture_receipt(self)
 
         def query(api: object):
             if not runtime.synchronized:
@@ -307,12 +296,7 @@ class TQExecutor(CatalogExecutionMixin, Broker):
                 ]
             account = snapshot_entity(native_account)
             positions = {
-                str(symbol): snapshot_entity(row)
-                for symbol, row in native_positions.items()
-                if any(
-                    float(getattr(row, name, 0) or 0) != 0
-                    for name in ("pos_long_today", "pos_long_his", "pos_short_today", "pos_short_his")
-                )
+                str(symbol): snapshot_entity(row) for symbol, row in native_positions.items() if _has_position(row)
             }
             return account, positions, fills, self.ledger.revision
 
@@ -329,8 +313,7 @@ class TQExecutor(CatalogExecutionMixin, Broker):
 
     def _quote_snapshot(self, symbol: str) -> dict[str, object]:
         runtime = self._require_runtime()
-        tq_symbol = normalize_catalog_symbol(symbol) if "." in symbol else runtime.resolver.to_tq(symbol)
-        return runtime.quote_snapshot(tq_symbol)
+        return runtime.quote_snapshot(_quote_symbol(runtime, symbol))
 
     @override
     def _market_data_order_symbols(self, symbol: str) -> tuple[str, str]:
@@ -364,9 +347,7 @@ class TQExecutor(CatalogExecutionMixin, Broker):
     def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:
         """按需读取当前虚拟盘口。"""
         runtime = self._require_runtime()
-        tq_symbols = [
-            normalize_catalog_symbol(symbol) if "." in symbol else runtime.resolver.to_tq(symbol) for symbol in symbols
-        ]
+        tq_symbols = [_quote_symbol(runtime, symbol) for symbol in symbols]
         rows = runtime.quote_snapshots(tq_symbols)
         result: dict[str, PriceData] = {}
         for row in rows.values():
@@ -420,10 +401,10 @@ class TQExecutor(CatalogExecutionMixin, Broker):
         execution_context = get_order_submission_context() or self.execution_context
         validate = get_order_submission_validator()
 
-        def submit(api: object) -> TQTradingTimeCheck | dict[str, object]:
+        def submit(api: object) -> TQTradingTimeStatus | dict[str, object]:
             self._require_order_transport(symbol, runtime)
             check = self._check_session(sessions)
-            if check.error is not None:
+            if check is not TQTradingTimeStatus.OPEN:
                 return check
             insert_order = getattr(api, "insert_order")
             arguments: dict[str, object] = {
@@ -441,17 +422,17 @@ class TQExecutor(CatalogExecutionMixin, Broker):
                 self.account_orders.register_terminal(symbol, order_id, execution_context)
                 return insert_order(**arguments)
 
-            native_order = replay.command(self, receipt, command_id, "place_order", arguments, send)
+            native_order = replay.command(receipt, command_id, "place_order", arguments, send)
             row = snapshot_entity(native_order)
             row["order_id"] = order_id
 
             return row
 
         result = runtime.call(submit)
-        if isinstance(result, TQTradingTimeCheck):
+        if isinstance(result, TQTradingTimeStatus):
             raise AccountControlBlockedError(
-                result.message or "非交易时段",
-                reason_code=result.error,
+                result.message,
+                reason_code=result.value,
                 account_id=None,
                 execution_id=None,
                 channel=TradeChannel("tq"),
@@ -485,7 +466,6 @@ class TQExecutor(CatalogExecutionMixin, Broker):
                 return getattr(api, "cancel_order")(order_id)
 
             return replay.command(
-                self,
                 receipt,
                 command_id,
                 "cancel_order",
@@ -496,7 +476,7 @@ class TQExecutor(CatalogExecutionMixin, Broker):
         runtime.call(cancel)
         return True
 
-    def _query_order_rows(self, *, timeout: float | None = None) -> list[dict[str, object]]:
+    def _iter_orders(self, *, timeout: float | None = None) -> Iterator[Order]:
         """复用正常账户查询，完整性证明在 owner 冻结快照前取得。"""
         runtime = self._require_runtime()
         receipt = recording.capture_receipt(self)
@@ -516,22 +496,21 @@ class TQExecutor(CatalogExecutionMixin, Broker):
             finally:
                 recording.finish_query(self, token)
 
-        return runtime.call(query) if timeout is None else runtime.call(query, timeout=timeout, read_only=True)
+        rows = runtime.call(query) if timeout is None else runtime.call(query, timeout=timeout, read_only=True)
+        return (to_order(row, runtime.resolver) for row in rows)
 
-    def _query_trade_rows(self) -> list[dict[str, object]]:
+    def _iter_trades(self, runtime: TQRuntime) -> Iterator[Trade]:
         """仅转换业务查询使用的快照；已交付的成交由账本观察。"""
 
         def query(api):
             return [snapshot_entity(row) for row in getattr(api, "get_trade")().values()]
 
-        return self._require_runtime().call(query)
+        return (to_trade(row, runtime.resolver) for row in runtime.call(query))
 
     @override
     def _get_pending_orders_impl(self, symbol: str | None = None, *, timeout: float | None = None) -> list[Order]:
-        runtime = self._require_runtime()
         symbol = normalize_catalog_symbol(symbol) if symbol is not None else None
-        rows = self._query_order_rows(timeout=cleanup_timeout() if timeout is None else timeout)
-        orders = [to_order(row, runtime.resolver) for row in rows]
+        orders = self._iter_orders(timeout=cleanup_timeout() if timeout is None else timeout)
         return [
             order
             for order in orders
@@ -542,10 +521,7 @@ class TQExecutor(CatalogExecutionMixin, Broker):
         self, symbol: str, order_id: str, *, timeout: float | None = None
     ) -> Order | None:
         """读取 SDK 订单真实终态；缺失订单保持未知。"""
-        runtime = self._require_runtime()
-        rows = self._query_order_rows(timeout=cleanup_timeout() if timeout is None else timeout)
-        for row in rows:
-            order = to_order(row, runtime.resolver)
+        for order in self._iter_orders(timeout=cleanup_timeout() if timeout is None else timeout):
             if order.order_id == order_id and order.symbol == symbol:
                 return order
         return None
@@ -554,22 +530,17 @@ class TQExecutor(CatalogExecutionMixin, Broker):
     def _query_trades_impl(self, symbol: str, order_id: str) -> list[Trade]:
         runtime = self._require_runtime()
         runtime.resolver.to_tq(symbol)
-        rows = self._query_trade_rows()
-        trades = [to_trade(row, runtime.resolver) for row in rows]
+        trades = self._iter_trades(runtime)
         return [trade for trade in trades if trade.order_id == order_id and trade.symbol == symbol]
 
     def _query_recent_orders_impl(self, symbol: str | None = None) -> list[Order]:
         """读取天勤当前同步的账户委托集合。"""
-        runtime = self._require_runtime()
-        rows = self._query_order_rows()
-        orders = [to_order(row, runtime.resolver) for row in rows]
-        return [order for order in orders if symbol is None or order.symbol == symbol]
+        return [order for order in self._iter_orders() if symbol is None or order.symbol == symbol]
 
     def _query_recent_trades_impl(self, symbol: str | None = None) -> list[Trade]:
         """读取天勤当前交易日的账户成交集合。"""
         runtime = self._require_runtime()
-        rows = self._query_trade_rows()
-        trades = [to_trade(row, runtime.resolver) for row in rows]
+        trades = self._iter_trades(runtime)
         return [trade for trade in trades if symbol is None or trade.symbol == symbol]
 
     def get_order_volume_bounds(
@@ -617,12 +588,7 @@ class TQExecutor(CatalogExecutionMixin, Broker):
     def initialize_websocket(self, symbols: list[str] | None = None) -> None:
         if symbols:
             runtime = self._require_runtime()
-            runtime.subscribe(
-                [
-                    normalize_catalog_symbol(symbol) if "." in symbol else runtime.resolver.to_tq(symbol)
-                    for symbol in symbols
-                ]
-            )
+            runtime.subscribe([_quote_symbol(runtime, symbol) for symbol in symbols])
             self._monitoring = True
 
     @override

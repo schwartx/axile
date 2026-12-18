@@ -15,6 +15,7 @@ from axile.executor.algorithms.utils.clock import clock_now, clock_now_iso
 from axile.server._native import _core
 from axile.server.account_orders import query_repair_trades
 from axile.server.api.inputs import json_body, query_params
+from axile.server.api.responses import account_error
 from axile.server.api.routes.account_ctp_tools import local_statement_days, query_settlement_statement
 from axile.server.api.routes.account_support import _get_account_snapshot_or_404, ensure_account_current
 from axile.server.connection_state import connection_config_key
@@ -56,16 +57,11 @@ class InputsQuery(AnalysisQuery, CostSelection):
     cursor: Annotated[str, Meta(max_length=1024)] | None = field(default=None)
     kind: Literal["costs", "fees"] = "costs"
 
-    def fee_window(self):
+    def validate(self) -> None:
         """费率重放不能使用局部事实。"""
+        super().validate()
         if self.kind == "fees" and any(value is not None for value in (self.day, self.start, self.end, self.record_id)):
             raise ValueError("fee inputs require the complete window")
-        return self
-
-    def validate(self) -> None:
-        """在输入入口检查本对象的业务约束。"""
-        super().validate()
-        self.fee_window()
 
 
 async def _query(account_id: int, command: str, **query):
@@ -75,17 +71,14 @@ async def _query(account_id: int, command: str, **query):
             {"account_id": account_id, "command": command, **query},
         )
     except _core.NativeError as error:
-        code, message = error.args[:2]
-        status = {
-            "ACCOUNT_NOT_FOUND": 404,
-            "EXECUTION_NOT_FOUND": 404,
-            "ANALYSIS_VERSION_CHANGED": 409,
-            "ACCOUNT_CONFLICT": 409,
-            "ANALYSIS_PENDING": 409,
-            "INVALID_REQUEST": 422,
-            "ANALYSIS_INPUT_LIMIT": 413,
-        }.get(code, 503)
-        raise HTTPException(status, detail={"code": code, "message": message}) from error
+        raise account_error(
+            error,
+            EXECUTION_NOT_FOUND=404,
+            ANALYSIS_VERSION_CHANGED=409,
+            ANALYSIS_PENDING=409,
+            INVALID_REQUEST=422,
+            ANALYSIS_INPUT_LIMIT=413,
+        ) from error
 
 
 @router.get("/analysis/{account_id}/status", response_model=None)

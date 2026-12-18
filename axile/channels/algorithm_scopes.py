@@ -47,11 +47,13 @@ def uppercase_algorithm_scope(symbol: str) -> str:
 def normalize_algorithm_scopes(plugin: ChannelPlugin, values: dict[str, _Value]) -> dict[str, _Value]:
     """按渠道描述校验配置键，并拒绝不同写法指向同一品种。"""
     capability = plugin.descriptor.algorithm_scope
-    if values and capability is None:
+    if not values:
+        return {}
+    if capability is None:
         raise ValueError(f"{plugin.descriptor.label} 尚未声明品种算法代码格式")
     result = {}
     for raw, value in values.items():
-        if capability is None or len(raw) > 80 or re.fullmatch(capability.pattern, raw.strip(), re.IGNORECASE) is None:
+        if len(raw) > 80 or re.fullmatch(capability.pattern, raw.strip(), re.IGNORECASE) is None:
             raise ValueError(f"品种代码格式不符合 {plugin.descriptor.label} 渠道: {raw}")
         key = plugin.algorithm_scope_key(raw)
         if key in result:

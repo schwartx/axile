@@ -245,14 +245,15 @@ snapshot! { PyPrice {
         raw_trading_day: Option<String>,
         normalized_date: Option<String>,
     ) -> Self {
+        let previous = self.clone();
         Self {
             timestamp: timestamp.unwrap_or(self.timestamp),
-            update_time: update_time.unwrap_or_else(|| self.update_time.clone()),
+            update_time: update_time.unwrap_or(previous.update_time),
             volume_known: volume_known.unwrap_or(self.volume_known),
-            source: source.unwrap_or_else(|| self.source.clone()),
-            time_basis: time_basis.unwrap_or_else(|| self.time_basis.clone()),
-            exchange_id: exchange_id.unwrap_or_else(|| self.exchange_id.clone()),
-            trading_day: trading_day.unwrap_or_else(|| self.trading_day.clone()),
+            source: source.unwrap_or(previous.source),
+            time_basis: time_basis.unwrap_or(previous.time_basis),
+            exchange_id: exchange_id.unwrap_or(previous.exchange_id),
+            trading_day: trading_day.unwrap_or(previous.trading_day),
             received_at: received_at.unwrap_or(self.received_at),
             lower_limit_price: lower_limit_price.unwrap_or(self.lower_limit_price),
             upper_limit_price: upper_limit_price.unwrap_or(self.upper_limit_price),
@@ -260,12 +261,12 @@ snapshot! { PyPrice {
             volume_multiple: volume_multiple.or(self.volume_multiple),
             price_tick: price_tick.or(self.price_tick),
             valuation_reference: valuation_reference.unwrap_or(self.valuation_reference),
-            valuation_source: valuation_source.or_else(|| self.valuation_source.clone()),
-            event_time_status: event_time_status.unwrap_or_else(|| self.event_time_status.clone()),
-            event_time_reason: event_time_reason.unwrap_or_else(|| self.event_time_reason.clone()),
-            raw_trading_day: raw_trading_day.unwrap_or_else(|| self.raw_trading_day.clone()),
-            normalized_date: normalized_date.unwrap_or_else(|| self.normalized_date.clone()),
-            ..self.clone()
+            valuation_source: valuation_source.or(previous.valuation_source),
+            event_time_status: event_time_status.unwrap_or(previous.event_time_status),
+            event_time_reason: event_time_reason.unwrap_or(previous.event_time_reason),
+            raw_trading_day: raw_trading_day.unwrap_or(previous.raw_trading_day),
+            normalized_date: normalized_date.unwrap_or(previous.normalized_date),
+            ..previous
         }
     }
 

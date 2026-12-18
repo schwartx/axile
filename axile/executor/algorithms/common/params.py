@@ -5,9 +5,37 @@
 """
 
 from dataclasses import dataclass, field
-from typing import Annotated
+from typing import Annotated, Literal
 
 from msgspec import Meta
+
+DEFAULT_MAX_WAIT_SECONDS = 60
+DEFAULT_PRICE_STRATEGY = "ACTIVE"
+SlicePriceStrategy = Literal["ACTIVE", "PASSIVE"]
+
+
+def max_wait_meta(title: str, description: str, *, order: int) -> Meta:
+    """等待秒数的公共范围和控件，具体等待对象由策略说明。"""
+    return Meta(
+        ge=1,
+        le=3600,
+        title=title,
+        description=description,
+        extra_json_schema={"x-order": order, "x-unit": "秒", "x-control": "stepper"},
+    )
+
+
+def price_strategy_meta(description: str, *, order: int) -> Meta:
+    """为每个策略单独生成报价方式的展示信息。"""
+    return Meta(
+        title="报价方式",
+        description=description,
+        extra_json_schema={
+            "x-order": order,
+            "x-control": "choice",
+            "x-enum-labels": {"PASSIVE": "本方挂单", "ACTIVE": "对手价"},
+        },
+    )
 
 
 @dataclass(kw_only=True)
@@ -23,14 +51,8 @@ class BaseAlgorithmParams:
 
     max_wait_seconds: Annotated[
         int,
-        Meta(
-            ge=1,
-            le=3600,
-            title="最大等待",
-            description="本轮等待成交的上限，不保证到时完成。",
-            extra_json_schema={"x-order": 20, "x-unit": "秒", "x-control": "stepper"},
-        ),
-    ] = field(default=60)
+        max_wait_meta("最大等待", "本轮等待成交的上限，不保证到时完成。", order=20),
+    ] = DEFAULT_MAX_WAIT_SECONDS
 
     def __str__(self) -> str:
         """便于记录日志的字符串表示."""

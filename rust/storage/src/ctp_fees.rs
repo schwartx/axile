@@ -205,6 +205,21 @@ struct Leg {
     settled: Vec<f64>,
 }
 
+impl Leg {
+    fn add_fill(&mut self, quantity: f64, price: f64) {
+        self.quantity += quantity;
+        self.turnover += quantity * price;
+    }
+}
+
+fn is_open(offset: &str) -> Option<bool> {
+    match offset {
+        "0" => Some(true),
+        "1" | "3" | "4" => Some(false),
+        _ => None,
+    }
+}
+
 #[derive(Serialize)]
 pub(crate) struct Fee {
     pub fee_key: String,
@@ -258,6 +273,15 @@ fn close(a: f64, b: f64) -> bool {
     (a - b).abs() < 0.00001
 }
 
+impl Snapshot {
+    fn previous(&self, key: &Position) -> Option<Totals> {
+        self.positions
+            .get(key)
+            .copied()
+            .unwrap_or_else(|| self.complete.then(Totals::default))
+    }
+}
+
 // An absent starting position only qualifies when all opening and closing
 // counters and turnover are explained by the new fills. A missing end row
 // cannot establish a zero commission.
@@ -268,38 +292,39 @@ fn reconcile(
     opened: &Leg,
     closed: &Leg,
 ) -> (bool, Option<f64>) {
-    let Some(b) = before
-        .positions
-        .get(key)
-        .copied()
-        .unwrap_or_else(|| before.complete.then(Totals::default))
-    else {
+    let Some(b) = before.previous(key) else {
         return (false, None);
     };
-    let delta = opened.quantity - closed.quantity;
     let Some(a) = after.positions.get(key) else {
+        let delta = opened.quantity - closed.quantity;
         return (
             after.complete && opened.quantity == 0.0 && close(b.volume + delta, 0.0),
             None,
         );
     };
     let Some(a) = a else { return (false, None) };
-    let Some(mult) = a.multiplier.or(b.multiplier).filter(|m| *m > 0.0) else {
-        return (false, None);
-    };
+    match reconcile_present(&b, a, opened, closed) {
+        Some((_, fee)) => (true, Some(fee)),
+        None => (false, None),
+    }
+}
+
+fn reconcile_present(b: &Totals, a: &Totals, opened: &Leg, closed: &Leg) -> Option<(f64, f64)> {
+    let mult = a.multiplier.or(b.multiplier).filter(|m| *m > 0.0)?;
+    let delta = opened.quantity - closed.quantity;
     if !close(a.volume - b.volume, delta)
         || !close(a.opened - b.opened, opened.quantity)
         || !close(a.closed - b.closed, closed.quantity)
         || !close(a.open_amount - b.open_amount, opened.turnover * mult)
         || !close(a.close_amount - b.close_amount, closed.turnover * mult)
     {
-        return (false, None);
+        return None;
     }
     let fee = a.fee - b.fee - opened.recorded - closed.recorded;
     if !fee.is_finite() || fee < 0.0 {
-        return (false, None);
+        return None;
     }
-    (true, Some(fee))
+    Some((mult, fee))
 }
 
 #[derive(Default)]
@@ -347,8 +372,7 @@ fn execution(c: &Connection, record: i64) -> rusqlite::Result<Option<Execution>>
         let trade_id = serde_json::from_str::<String>(&id).unwrap_or_default();
         let trade_key = format!("{}:{td}:{}:{}", key.exchange, key.symbol, trade_id.trim());
         let group = execution.legs.entry((key, opening)).or_default();
-        group.quantity += qty;
-        group.turnover += qty * price;
+        group.add_fill(qty, price);
         match row.get::<_, String>(6)?.as_str() {
             "value" => {
                 let Some((fee, unit)) = row
@@ -486,11 +510,7 @@ pub(crate) fn resolve(c: &Connection, record: i64) -> rusqlite::Result<Vec<Fee>>
 }
 
 fn identity<'a>(v: &'a Value, symbol: &str) -> Option<(Position, bool, &'a str)> {
-    let opening = match text(v, "offset_flag")? {
-        "0" => true,
-        "1" | "3" | "4" => false,
-        _ => return None,
-    };
+    let opening = is_open(text(v, "offset_flag")?)?;
     let buy = match text(v, "direction")? {
         "0" => true,
         "1" => false,
@@ -581,10 +601,8 @@ pub(crate) fn exclude_baseline_fills(
     let mut query = c.prepare_cached(&format!("SELECT asset_id,currency,update_time_us,extra,total_asset
         FROM business_asset_snapshot WHERE source='real' AND observation_valid=1 AND positions_kind='array'
         AND update_time_us IS NOT NULL AND currency IS NOT NULL AND extra IS NOT NULL
-        AND asset_id=CASE WHEN ?2 IS NOT NULL THEN (
-            SELECT asset_id FROM business_asset_binding WHERE record_id=?2 AND path='/account_assets'
-        ) ELSE (SELECT s.asset_fact_id {} AND s.created_at_us=?3 ORDER BY s.id DESC LIMIT 1) END",
-        crate::performance::MANUAL_ASSETS))?;
+        AND asset_id={}",
+        crate::contributions::asset_id_sql()))?;
     let Some(base) = read_snapshot(c, &mut query, (state.account_id, state.baseline_id, at))?
     else {
         return Ok(());
@@ -682,10 +700,8 @@ pub(crate) fn external_fees(
             {
                 continue;
             }
-            let opening = match trade.offset.as_str() {
-                "0" => true,
-                "1" | "3" | "4" => false,
-                _ => continue,
+            let Some(opening) = is_open(&trade.offset) else {
+                continue;
             };
             let Some(key) = external_position(a, trade, opening) else {
                 continue;
@@ -696,8 +712,7 @@ pub(crate) fn external_fees(
             } else {
                 &mut group.closed
             };
-            leg.quantity += trade.volume;
-            leg.turnover += trade.volume * trade.price;
+            leg.add_fill(trade.volume, trade.price);
             group.count += 1;
             group.has_settlement |= amount.is_some();
         }

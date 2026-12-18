@@ -5,7 +5,7 @@ from __future__ import annotations
 import ipaddress
 import re
 from dataclasses import dataclass, field
-from typing import Annotated, Literal, override
+from typing import Annotated, ClassVar, Literal, override
 from urllib.parse import urlsplit
 
 from msgspec import Meta
@@ -31,7 +31,7 @@ def _validate_single_line(value: str, label: str) -> str:
 
 def _valid_endpoint_host(host: str) -> bool:
     """判断地址主机部分是否为合法 IP 或域名。"""
-    if not host or any(character.isspace() for character in host) or _CONTROL_CHARACTERS.search(host):
+    if any(character.isspace() for character in host):
         return False
     try:
         ipaddress.ip_address(host)
@@ -62,7 +62,7 @@ def validate_connection_endpoint(
         parsed = urlsplit(value if has_scheme else f"//{value}")
         parsed_port = parsed.port
     except ValueError as exc:
-        if "Port out of range" in str(exc) or "port" in str(exc).lower():
+        if "port" in str(exc).lower():
             raise ValueError("端口必须是 1–65535 的整数") from None
         raise ValueError("主机地址格式不正确") from None
 
@@ -74,9 +74,7 @@ def validate_connection_endpoint(
         and "]:" in raw_authority
         or (not raw_authority.startswith("[") and ":" in raw_authority)
     )
-    if has_port_marker and parsed_port is None:
-        raise ValueError("端口必须是 1–65535 的整数")
-    if parsed_port is not None and not 1 <= parsed_port <= 65535:
+    if parsed_port == 0 or (has_port_marker and parsed_port is None):
         raise ValueError("端口必须是 1–65535 的整数")
     if (port == "required" or not has_scheme) and parsed_port is None:
         raise ValueError("地址必须包含端口")
@@ -129,8 +127,26 @@ class BaseAccountConfig:
     __forbid_unknown__ = True
 
 
+class _ChannelConfig(BaseAccountConfig):
+    _channel: ClassVar[str]
+
+    @classmethod
+    def prepare(cls, value):
+        """在输入入口归一化当前渠道的配置。"""
+        return cls.set_channel_type(value)
+
+    @classmethod
+    def set_channel_type(cls, data: dict[str, object] | BaseAccountConfig) -> dict[str, object] | BaseAccountConfig:
+        """复制原始字典并强制使用当前渠道。"""
+        if not isinstance(data, dict):
+            return data
+        normalized = dict(data)
+        normalized["channel_type"] = TradeChannel(cls._channel)
+        return normalized
+
+
 @dataclass(kw_only=True)
-class CTPAccountConfig(BaseAccountConfig):
+class CTPAccountConfig(_ChannelConfig):
     """
     CTP 期货账户配置.
 
@@ -144,7 +160,8 @@ class CTPAccountConfig(BaseAccountConfig):
         登录密码。
     """
 
-    channel_type: TradeChannel = TradeChannel("ctp")
+    _channel = "ctp"
+    channel_type: TradeChannel = TradeChannel(_channel)
 
     broker_id: Annotated[str, Meta(description="经纪公司代码")]
     investor_id: Annotated[str, Meta(description="投资者代码")]
@@ -174,53 +191,20 @@ class CTPAccountConfig(BaseAccountConfig):
             port="required",
         )
 
-    @classmethod
-    def set_channel_type(cls, data: dict[str, object] | BaseAccountConfig) -> dict[str, object] | BaseAccountConfig:
-        """
-        在预校验阶段补齐渠道类型.
-
-        Parameters
-        ----------
-        data : dict[str, object] | BaseAccountConfig
-            原始账户配置数据或已构造的账户对象。
-
-        Returns
-        -------
-        dict[str, object] | BaseAccountConfig
-            补齐 ``channel_type`` 后的数据对象。
-        """
-        if not isinstance(data, dict):
-            return data
-        normalized = dict(data)
-        normalized["channel_type"] = TradeChannel("ctp")
-        return normalized
-
     def validate(self) -> None:
         """在输入入口检查本对象的业务约束。"""
-        if "broker_id" in provided_fields(self):
-            object.__setattr__(self, "broker_id", self.validate_required_field(self.broker_id, "broker_id"))
-        if "investor_id" in provided_fields(self):
-            object.__setattr__(self, "investor_id", self.validate_required_field(self.investor_id, "investor_id"))
-        if "password" in provided_fields(self):
-            object.__setattr__(self, "password", self.validate_required_field(self.password, "password"))
-        if "auth_code" in provided_fields(self):
-            object.__setattr__(self, "auth_code", self.validate_required_field(self.auth_code, "auth_code"))
-        if "app_id" in provided_fields(self):
-            object.__setattr__(self, "app_id", self.validate_required_field(self.app_id, "app_id"))
-        if "td_front" in provided_fields(self):
+        provided = provided_fields(self)
+        for name in ("broker_id", "investor_id", "password", "auth_code", "app_id"):
+            if name in provided:
+                object.__setattr__(self, name, self.validate_required_field(getattr(self, name), name))
+        if "td_front" in provided:
             object.__setattr__(self, "td_front", self.validate_front(self.td_front))
-        if "md_front" in provided_fields(self):
+        if "md_front" in provided:
             object.__setattr__(self, "md_front", self.validate_front(self.md_front))
-
-    @classmethod
-    def prepare(cls, value):
-        """在输入入口归一化历史字段和渠道标识。"""
-        value = cls.set_channel_type(value)
-        return value
 
 
 @dataclass(kw_only=True)
-class GMAccountConfig(BaseAccountConfig):
+class GMAccountConfig(_ChannelConfig):
     """
     掘金账户配置.
 
@@ -236,7 +220,8 @@ class GMAccountConfig(BaseAccountConfig):
         远程服务地址。
     """
 
-    channel_type: TradeChannel = TradeChannel("gm")
+    _channel = "gm"
+    channel_type: TradeChannel = TradeChannel(_channel)
 
     connection_mode: Literal["terminal", "service"]
     account_id: Annotated[str, Meta(description="掘金账户ID")]
@@ -268,23 +253,10 @@ class GMAccountConfig(BaseAccountConfig):
 
     @classmethod
     def set_channel_type(cls, data: dict[str, object] | BaseAccountConfig) -> dict[str, object] | BaseAccountConfig:
-        """
-        在预校验阶段补齐渠道类型.
-
-        Parameters
-        ----------
-        data : dict[str, object] | BaseAccountConfig
-            原始账户配置数据或已构造的账户对象。
-
-        Returns
-        -------
-        dict[str, object] | BaseAccountConfig
-            补齐 ``channel_type`` 后的数据对象。
-        """
-        if not isinstance(data, dict):
-            return data
-        normalized = dict(data)
-        normalized["channel_type"] = TradeChannel("gm")
+        """补齐渠道并移除非当前模式字段。"""
+        normalized = super().set_channel_type(data)
+        if not isinstance(normalized, dict):
+            return normalized
         mode = normalized.get("connection_mode")
         if mode == "terminal":
             normalized.pop("serv_addr", None)
@@ -313,28 +285,23 @@ class GMAccountConfig(BaseAccountConfig):
 
     def validate(self) -> None:
         """在输入入口检查本对象的业务约束。"""
-        if "account_id" in provided_fields(self):
-            object.__setattr__(self, "account_id", self.validate_required_field(self.account_id, "account_id"))
-        if "token" in provided_fields(self):
-            object.__setattr__(self, "token", self.validate_required_field(self.token, "token"))
-        if "terminal_path" in provided_fields(self):
+        provided = provided_fields(self)
+        for name in ("account_id", "token"):
+            if name in provided:
+                object.__setattr__(self, name, self.validate_required_field(getattr(self, name), name))
+        if "terminal_path" in provided:
             object.__setattr__(self, "terminal_path", self.validate_terminal_path(self.terminal_path))
-        if "serv_addr" in provided_fields(self):
+        if "serv_addr" in provided:
             object.__setattr__(self, "serv_addr", self.validate_service_address(self.serv_addr))
         self.validate_connection_target()
 
-    @classmethod
-    def prepare(cls, value):
-        """在输入入口归一化历史字段和渠道标识。"""
-        value = cls.set_channel_type(value)
-        return value
-
 
 @dataclass(kw_only=True)
-class TQAccountConfig(BaseAccountConfig):
+class TQAccountConfig(_ChannelConfig):
     """天勤 TqSdk 账户配置."""
 
-    channel_type: TradeChannel = TradeChannel("tq")
+    _channel = "tq"
+    channel_type: TradeChannel = TradeChannel(_channel)
     account_mode: Literal["live", "kq", "sim"]
     tq_username: Annotated[str, Meta(min_length=1, description="天勤账号")]
     tq_password: Annotated[str, Meta(min_length=1, description="天勤密码")]
@@ -357,11 +324,10 @@ class TQAccountConfig(BaseAccountConfig):
 
     @classmethod
     def set_channel_type(cls, data: dict[str, object] | BaseAccountConfig) -> dict[str, object] | BaseAccountConfig:
-        """补齐 TqSdk 渠道类型并移除非当前模式字段."""
-        if not isinstance(data, dict):
-            return data
-        normalized = dict(data)
-        normalized["channel_type"] = TradeChannel("tq")
+        """补齐渠道并移除非当前模式字段。"""
+        normalized = super().set_channel_type(data)
+        if not isinstance(normalized, dict):
+            return normalized
         mode = normalized.get("account_mode")
         if mode != "live":
             for key in ("broker_name", "account_id", "account_password"):
@@ -380,25 +346,14 @@ class TQAccountConfig(BaseAccountConfig):
 
     def validate(self) -> None:
         """在输入入口检查本对象的业务约束。"""
-        if "tq_username" in provided_fields(self):
-            object.__setattr__(self, "tq_username", self.validate_tq_credential(self.tq_username, "tq_username"))
-        if "tq_password" in provided_fields(self):
-            object.__setattr__(self, "tq_password", self.validate_tq_credential(self.tq_password, "tq_password"))
-        if "broker_name" in provided_fields(self):
-            object.__setattr__(self, "broker_name", self.validate_live_credential(self.broker_name, "broker_name"))
-        if "account_id" in provided_fields(self):
-            object.__setattr__(self, "account_id", self.validate_live_credential(self.account_id, "account_id"))
-        if "account_password" in provided_fields(self):
-            object.__setattr__(
-                self, "account_password", self.validate_live_credential(self.account_password, "account_password")
-            )
+        provided = provided_fields(self)
+        for name in ("tq_username", "tq_password"):
+            if name in provided:
+                object.__setattr__(self, name, self.validate_tq_credential(getattr(self, name), name))
+        for name in ("broker_name", "account_id", "account_password"):
+            if name in provided:
+                object.__setattr__(self, name, self.validate_live_credential(getattr(self, name), name))
         self.validate_mode_fields()
-
-    @classmethod
-    def prepare(cls, value):
-        """在输入入口归一化历史字段和渠道标识。"""
-        value = cls.set_channel_type(value)
-        return value
 
 
 AccountConfig = BaseAccountConfig

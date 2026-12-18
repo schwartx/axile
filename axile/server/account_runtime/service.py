@@ -62,7 +62,7 @@ class AccountService(AccountServiceServicer):
 
     async def Shutdown(self, request, context):
         """已受理执行保有槽位，不能直接销毁。"""
-        if self.runtime.task or self.runtime.slot.locked() or self.runtime.terminating:
+        if self.runtime.local_busy:
             raise Busy("账户正在执行操作")
         self.runtime.closing = True
         context.add_done_callback(lambda _: self.shutdown.set())
@@ -117,7 +117,7 @@ class AccountService(AccountServiceServicer):
             raise NotImplementedError("渠道不支持合约参数")
         await self.runtime.require_idle()
         # 费率可能按合约逐笔查询，不与单次 SDK 调用共用一个硬超时。
-        values = await self.runtime.read(lambda broker: provider(broker, list(request.symbols)), seconds=60)
+        values = await self.runtime.read(lambda broker: provider(broker, list(request.symbols)))
         return pb.SignalParameters(parameters_json=encode(values))
 
     async def GetRepairTrades(self, request, context):
@@ -158,7 +158,6 @@ class AccountService(AccountServiceServicer):
                     self.runtime.read_sync,
                     account,
                     lambda owner: plan_rebalance(owner, account, portfolio, request),
-                    seconds=30,
                 )
                 result.rows_json = encode(rows)
             except (ValueError, RuntimeError, ConnectionError, TimeoutError) as exc:

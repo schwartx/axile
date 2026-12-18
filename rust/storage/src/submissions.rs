@@ -228,7 +228,7 @@ pub fn page(
     end: i64,
     limit: i64,
 ) -> Result<Value, String> {
-    if !(1..=500).contains(&limit) {
+    if !crate::accounts::valid_page_limit(limit) {
         return Err("INVALID_REQUEST: limit must be 1 through 500".into());
     }
     let summary = summary(connection, account_id, start, end)?;
@@ -352,7 +352,17 @@ pub(crate) fn effective_window(now: i64, timezone: &str) -> Result<(String, i64,
     ))
 }
 
-fn metric(name: &str, value: i64, unknown: i64, limit: Option<i64>) -> Value {
+fn call_limits(counts: &Value, config: &Settings) -> [(&'static str, i64, Option<i64>); 2] {
+    let count = |key: &str| counts[key].as_i64().unwrap();
+    let orders = count("sync_accepted") + count("sync_rejected");
+    let combined = orders + count("cancel_sync_accepted") + count("cancel_sync_rejected");
+    [
+        ("order_calls", orders, config.order_limit),
+        ("combined_calls", combined, config.combined_limit),
+    ]
+}
+
+fn metric((name, value, limit): (&str, i64, Option<i64>), unknown: i64) -> Value {
     let state = match limit {
         None => "disabled",
         Some(limit) if value >= limit => "reached",
@@ -371,19 +381,43 @@ pub fn monitor(
     end: i64,
     now: i64,
 ) -> Result<Value, String> {
+    monitor_with_summary(connection, account_id, day, timezone, now, || {
+        summary(connection, account_id, start, end)
+    })
+}
+
+pub(crate) fn monitor_with_summary(
+    connection: &Connection,
+    account_id: i64,
+    day: &str,
+    timezone: &str,
+    now: i64,
+    same_window: impl FnOnce() -> Result<Value, String>,
+) -> Result<Value, String> {
     let config = stored_settings(connection, account_id)?.unwrap_or_else(|| Settings {
         timezone: timezone.into(),
         ..Settings::default()
     });
-    let (day, start, end) = if config.timezone != timezone {
-        effective_window(now, &config.timezone)?
+    let (day, counts) = if config.timezone != timezone {
+        let (day, start, end) = effective_window(now, &config.timezone)?;
+        (day, summary(connection, account_id, start, end)?)
     } else {
-        (day.to_owned(), start, end)
+        (day.to_owned(), same_window()?)
     };
-    let counts = summary(connection, account_id, start, end)?;
-    let count = |key: &str| counts[key].as_i64().unwrap();
-    let orders = count("sync_accepted") + count("sync_rejected");
-    let combined = orders + count("cancel_sync_accepted") + count("cancel_sync_rejected");
+    monitor_view(connection, account_id, &day, now, &config, &counts)
+}
+
+fn monitor_view(
+    connection: &Connection,
+    account_id: i64,
+    day: &str,
+    now: i64,
+    config: &Settings,
+    counts: &Value,
+) -> Result<Value, String> {
+    let unknown = counts["unknown"].as_i64().unwrap();
+    let combined_unknown = unknown + counts["cancel_unknown"].as_i64().unwrap();
+    let [orders, combined] = call_limits(counts, config);
     let mut statement = connection
         .prepare(
             "SELECT data FROM order_submission_warning WHERE account_id=?1
@@ -406,8 +440,7 @@ pub fn monitor(
     warnings.sort_by(|a, b| a.metric.cmp(&b.metric));
     Ok(
         json!({"settings":config,"control_date":day,"scope":"instrumented_ctp_calls","sampled_at_ms":now,
-        "metrics":[metric("order_calls",orders,count("unknown"),config.order_limit),
-        metric("combined_calls",combined,count("unknown")+count("cancel_unknown"),config.combined_limit)],"warnings":warnings}),
+        "metrics":[metric(orders,unknown),metric(combined,combined_unknown)],"warnings":warnings}),
     )
 }
 
@@ -497,16 +530,19 @@ fn record_warnings(
         }
     }
     let counts = summary(connection, account_id, start, end)?;
-    let count = |key: &str| counts[key].as_i64().unwrap();
-    let orders = count("sync_accepted") + count("sync_rejected");
-    for (metric, value, limit) in [
-        ("order_calls", orders, config.order_limit),
-        (
-            "combined_calls",
-            orders + count("cancel_sync_accepted") + count("cancel_sync_rejected"),
-            config.combined_limit,
-        ),
-    ] {
+    write_warnings(connection, account_id, &day, now, config, fact, &counts)
+}
+
+fn write_warnings(
+    connection: &Connection,
+    account_id: i64,
+    day: &str,
+    now: i64,
+    config: &Settings,
+    fact: Option<&Fact>,
+    counts: &Value,
+) -> Result<(), String> {
+    for (metric, value, limit) in call_limits(counts, config) {
         let Some(limit) = limit.filter(|limit| value >= *limit) else {
             continue;
         };
@@ -516,7 +552,7 @@ fn record_warnings(
             metric: metric.into(),
             value,
             limit,
-            control_date: day.clone(),
+            control_date: day.to_owned(),
             timezone: config.timezone.clone(),
             occurred_at_ms: now,
             revision: config.revision,
@@ -604,23 +640,26 @@ pub fn save_submission_monitor(path: &str, request: &Value) -> Result<Value, Ana
                     ],
                 )
                 .map_err(database)?;
-            record_warnings(
+        }
+        let counts = summary(&connection, request.account_id, start, end)?;
+        if changed {
+            write_warnings(
                 &connection,
                 request.account_id,
-                request.now_ms,
+                &day,
                 request.now_ms,
                 &current,
                 None,
+                &counts,
             )?;
         }
-        let view = monitor(
+        let view = monitor_view(
             &connection,
             request.account_id,
             &day,
-            &request.timezone,
-            start,
-            end,
             request.now_ms,
+            &current,
+            &counts,
         )?;
         Ok(json!({"changed":changed,"previous":previous,"current":current,"monitor":view}))
     })

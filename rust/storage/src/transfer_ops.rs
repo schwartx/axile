@@ -104,7 +104,12 @@ pub fn transfer(path: &str, request: &Value) -> Result<Value, AnalysisError> {
         "prepare_package" => state::prepare(path, request),
         "prune_recordings" => state::prune_recordings_request(path, request),
         "export" => export_snapshot(path, request),
-        "import" => import_snapshot(path, request),
+        "import" => import_snapshot(
+            path,
+            text(request, "source_id")?,
+            request["snapshot"].as_str(),
+            true,
+        ),
         "prune" => prune_history(path, request),
         _ => Err(err("未知传送操作")),
     }
@@ -112,7 +117,7 @@ pub fn transfer(path: &str, request: &Value) -> Result<Value, AnalysisError> {
 
 fn snapshot_file(source: &Path, target: &Path) -> Result<(), AnalysisError> {
     if target.exists() {
-        return Err(err("快照文件已存在"));
+        return Err(err("快照已存在"));
     }
     let source = Connection::open_with_flags(source, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(err)?;
@@ -129,9 +134,6 @@ fn snapshot_file(source: &Path, target: &Path) -> Result<(), AnalysisError> {
 
 fn export_snapshot(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let target = Path::new(text(request, "snapshot")?);
-    if target.exists() {
-        return Err(err("快照已存在"));
-    }
     snapshot_file(Path::new(path), target)?;
     let c = Connection::open(target).map_err(err)?;
     // 原文可能属于已删除的账户，清除快照中的正文和残留页，保留已采用的账户事实。
@@ -277,8 +279,18 @@ fn merge_table(c: &Connection, t: &str, defer_asset_link: bool) -> Result<(), An
     Ok(())
 }
 
-fn import_snapshot(path: &str, request: &Value) -> Result<Value, AnalysisError> {
-    let source = text(request, "source_id")?;
+fn import_staged(path: &str, staging: &Path, source: &str) -> Result<(), AnalysisError> {
+    let snapshot = staging.join("database.sqlite3");
+    import_snapshot(path, source, snapshot.to_str(), false)?;
+    Ok(())
+}
+
+fn import_snapshot(
+    path: &str,
+    source: &str,
+    snapshot: Option<&str>,
+    include_executions: bool,
+) -> Result<Value, AnalysisError> {
     let c = Connection::open(path).map_err(err)?;
     c.create_scalar_function(
         "transfer_hash",
@@ -307,7 +319,7 @@ fn import_snapshot(path: &str, request: &Value) -> Result<Value, AnalysisError> 
     }
     c.execute(
         "ATTACH DATABASE ?1 AS incoming",
-        [text(request, "snapshot")?],
+        [snapshot.ok_or_else(|| err("缺少 snapshot"))?],
     )
     .map_err(err)?;
     let mut dest = tables(&c, "main")?;
@@ -386,7 +398,7 @@ fn import_snapshot(path: &str, request: &Value) -> Result<Value, AnalysisError> 
     // the final row only after both owners are present, within the same transaction.
     merge_table(c, "account_asset_snapshot", false)?;
     // 只有显式快照导入接口返回全部执行 ID，在线和文件传送使用清单回执。
-    let result = if request["action"] == "import" {
+    let result = if include_executions {
         json!({"source_id":source,"executions":records(c)?})
     } else {
         Value::Null

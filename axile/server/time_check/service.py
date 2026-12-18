@@ -166,7 +166,7 @@ class TimeCheckService:
         """返回当前任务状态；关闭浏览器不取消后端任务。"""
         async with self.lock:
             if not self.task or self.task.done():
-                config = copy_data(self.settings, deep=True)
+                config = copy_data(self.settings)
                 self.state = {
                     **self.state,
                     "running": True,
@@ -210,8 +210,6 @@ class TimeCheckService:
                 logger.info("系统时间检查告警已恢复")
                 self.last_warning = None
 
-        except asyncio.CancelledError:
-            raise
         except Exception:
             logger.exception("系统时间检查失败")
             self.state = {

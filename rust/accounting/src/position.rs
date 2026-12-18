@@ -189,7 +189,8 @@ impl Position {
     }
 
     fn remove(&mut self, qty: f64, today: f64) -> Option<Cost> {
-        let old = self.qty - self.today?;
+        let held_today = self.today?;
+        let old = self.qty - held_today;
         let yesterday = self.yesterday?;
         let cost = self.cost?;
         let remaining_old = if old > 0. {
@@ -198,10 +199,10 @@ impl Position {
             yesterday
         };
         let mut remaining = remaining_old;
-        if self.today? > 0. {
+        if held_today > 0. {
             let current = cost
                 .less(yesterday)
-                .fraction((self.today? - today) / self.today?);
+                .fraction((held_today - today) / held_today);
             remaining.amount += current.amount;
             remaining.lots += current.lots;
         }

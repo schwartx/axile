@@ -1,7 +1,7 @@
 """自定义函数投资组合路由。"""
 
 import asyncio
-from typing import Annotated, Any
+from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from loguru import logger
@@ -244,11 +244,10 @@ async def _run_custom_calc_validation(
     *,
     leverage_overrides: dict[str, float] | None = None,
     simulation_account: SimulationAccount | None = None,
-    trial: bool = False,
 ) -> dict[str, Any]:
     """在给定上下文中试跑自定义组合函数并返回结构化结果."""
     output: dict[str, str] = {}
-    preview = {} if trial and account is not None and account.trade_channel != SIGNAL_CHANNEL else None
+    preview = {} if account is not None and account.trade_channel != SIGNAL_CHANNEL else None
     try:
         if account is None:
             target = await asyncio.to_thread(
@@ -263,7 +262,7 @@ async def _run_custom_calc_validation(
                 account,
                 custom_calc_py_code,
                 leverage_overrides=leverage_overrides,
-                trial=trial,
+                trial=True,
                 output=output,
                 preview=preview,
             )
@@ -311,15 +310,10 @@ async def validate_custom_calc(
     payload: Annotated[ValidateCustomCalcRequest, Depends(json_body(ValidateCustomCalcRequest))],
 ) -> dict[str, Any]:
     """使用显式模拟账户或真实账户上下文试跑自定义组合函数。"""
-    try:
-        payload.validate()
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    account = None
     overrides = to_payload(payload.leverage_overrides, exclude_none=True) if payload.leverage_overrides else {}
     if payload.account_id is None:
         try:
-            descriptor = get_channel(payload.simulation_channel or "").descriptor
+            descriptor = get_channel(cast(str, payload.simulation_channel)).descriptor
             simulation = copy_data(payload.simulation_account or descriptor.simulation_account, deep=True)
             if simulation is None:
                 raise ValueError("该渠道未提供模拟账户预设")
@@ -345,7 +339,7 @@ async def validate_custom_calc(
         raise HTTPException(409, detail="账户正在执行或刷新，请稍后再试")
     try:
         return await _run_custom_calc_validation(
-            account, payload.custom_calc_py_code, leverage_overrides=overrides or None, trial=True
+            account, payload.custom_calc_py_code, leverage_overrides=overrides or None
         )
     finally:
         clear_account_asset_refresh(payload.account_id)

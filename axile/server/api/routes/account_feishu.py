@@ -31,6 +31,7 @@ from axile.server._native import _core
 from axile.server._native._trading import AccountAssets, Order, Trade
 from axile.server.account_assets import query_account_assets
 from axile.server.api.inputs import json_body
+from axile.server.api.responses import notification_result
 from axile.server.api.routes.account_support import _get_account_or_404
 from axile.server.db.models.account import AccountContext
 from axile.server.error_details import exception_details
@@ -367,10 +368,4 @@ async def test_account_notification_function(
     result = await asyncio.to_thread(
         run_account_notification, payload.code, context, account_id=account_id, feishu_key=key
     )
-    return {
-        "ok": result.ok,
-        "message": "已使用最近一次执行快照试跑成功" if result.ok else result.error or "运行失败",
-        "error_line": getattr(result, "error_line", None),
-        "traceback": getattr(result, "traceback", None),
-        "output": result.output,
-    }
+    return notification_result(result, "已使用最近一次执行快照试跑成功")

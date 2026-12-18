@@ -19,12 +19,7 @@ pub fn trace_module(args: TokenStream, input: TokenStream) -> TokenStream {
             Err(e) => return e.to_compile_error().into(),
         }
     };
-    let mut gen = Gen {
-        locals: vec![],
-        sites: vec![],
-        module_id,
-        name: String::new(),
-    };
+    let mut gen = Gen::new(module_id, Vec::new());
     let Some((_, items)) = &mut module.content else {
         return syn::Error::new_spanned(module, "expected inline module")
             .to_compile_error()
@@ -34,10 +29,13 @@ pub fn trace_module(args: TokenStream, input: TokenStream) -> TokenStream {
         gen.visit_item_mut(item)
     }
     let sites = gen.sites;
-    if sites.len() > 65531 {
-        return syn::Error::new_spanned(module.ident, "trace module exceeds 65531 sites")
-            .to_compile_error()
-            .into();
+    if sites.len() > MAX_SITES {
+        return syn::Error::new_spanned(
+            module.ident,
+            format!("trace module exceeds {MAX_SITES} sites"),
+        )
+        .to_compile_error()
+        .into();
     }
     items.push(parse_quote!(pub const TRACE_MODULE:u16=#module_id;));
     items.push(parse_quote!(
@@ -45,6 +43,8 @@ pub fn trace_module(args: TokenStream, input: TokenStream) -> TokenStream {
     ));
     quote!(#module).into()
 }
+const MAX_SITES: usize = 65_531;
+
 struct Gen {
     locals: Vec<syn::Ident>,
     module_id: u16,
@@ -52,6 +52,15 @@ struct Gen {
     name: String,
 }
 impl Gen {
+    fn new(module_id: u16, locals: Vec<syn::Ident>) -> Self {
+        Self {
+            module_id,
+            locals,
+            sites: Vec::new(),
+            name: String::new(),
+        }
+    }
+
     fn site(&mut self, span: Span, kind: &str) -> u32 {
         let id = (u32::from(self.module_id) << 16) | (self.sites.len() as u32 + 5);
         let name = &self.name;
@@ -222,15 +231,10 @@ pub fn trace_impl(args: TokenStream, input: TokenStream) -> TokenStream {
             .into_compile_error()
             .into();
     };
-    let mut gen = Gen {
-        module_id,
-        sites: vec![],
-        name: String::new(),
-        locals: args.collect(),
-    };
+    let mut gen = Gen::new(module_id, args.collect());
     gen.visit_item_impl_mut(&mut item);
     let sites = gen.sites;
-    if sites.len() > 65531 {
+    if sites.len() > MAX_SITES {
         return syn::Error::new_spanned(map, "too many sites")
             .into_compile_error()
             .into();

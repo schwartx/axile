@@ -482,13 +482,26 @@ impl Resident {
         place_wait: Option<f64>,
     ) -> Result<bool, Failure> {
         let d = self.driver(run)?;
+        self.check_intent(d, leg, ticket, now, cancel, place_wait)
+            .map(|(allowed, _)| allowed)
+    }
+
+    fn check_intent<'a>(
+        &self,
+        d: &'a Driver,
+        leg: u64,
+        ticket: u64,
+        now: f64,
+        cancel: Option<&Key>,
+        place_wait: Option<f64>,
+    ) -> Result<(bool, Option<&'a str>), Failure> {
         let limit = d.deadline.unwrap_or(f64::INFINITY);
         if let Some(key) = cancel {
             if self.session.is_terminal(key) {
-                return Ok(false);
+                return Ok((false, None));
             }
             if leg == 0 && d.pending == Some(ticket) && d.stop.is_none() {
-                return Self::budget(limit, now).map(|_| true);
+                return Self::budget(limit, now).map(|_| (true, None));
             }
         }
         let job = d.job(leg)?;
@@ -525,8 +538,9 @@ impl Resident {
                 }
             }
             self.check_submission(&job.symbol)?;
+            return Ok((true, Some(&job.symbol)));
         }
-        Ok(true)
+        Ok((true, None))
     }
     fn budget(deadline: f64, now: f64) -> Result<f64, Failure> {
         if now >= deadline {

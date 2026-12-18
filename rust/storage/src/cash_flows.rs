@@ -153,14 +153,30 @@ pub(crate) fn apply_statement(
     Ok(())
 }
 
-fn manual_status(
+enum Source {
+    Manual,
+    Channel,
+}
+
+fn initial_status(
     c: &Connection,
     account: i64,
     direction: &str,
     amount: f64,
     time: i64,
+    source: Source,
 ) -> Result<&'static str, AnalysisError> {
-    let duplicate: bool=c.query_row("SELECT EXISTS(SELECT 1 FROM account_cash_flow WHERE account_id=?1 AND source='channel' AND external_id NOT LIKE 'ctp-settlement:%' AND status='active' AND direction=?2 AND amount=?3)",params![account,direction,amount],|r|r.get(0)).map_err(analysis::sql)?;
+    let counterpart = match source {
+        Source::Manual => "source='channel' AND external_id NOT LIKE 'ctp-settlement:%'",
+        Source::Channel => "source='manual'",
+    };
+    let duplicate: bool = c
+        .query_row(
+            &format!("SELECT EXISTS(SELECT 1 FROM account_cash_flow WHERE account_id=?1 AND {counterpart} AND status='active' AND direction=?2 AND amount=?3)"),
+            params![account, direction, amount],
+            |row| row.get(0),
+        )
+        .map_err(analysis::sql)?;
     Ok(if duplicate || statement_active(c, account, time)? {
         "pending"
     } else {
@@ -174,7 +190,7 @@ pub(crate) fn create(
     now: i64,
 ) -> Result<Value, AnalysisError> {
     let (direction, amount, time, note) = checked(r, now)?;
-    let status = manual_status(c, account, direction, amount, time)?;
+    let status = initial_status(c, account, direction, amount, time, Source::Manual)?;
     c.execute("INSERT INTO account_cash_flow(account_id,direction,amount,occurred_at_us,source,status,note,created_at_us,updated_at_us) VALUES(?1,?2,?3,?4,'manual',?7,?5,?6,?6)", params![account,direction,amount,time,note,now,status]).map_err(analysis::sql)?;
     let result = row(c, account, c.last_insert_rowid())?;
     changed(c, account)?;
@@ -188,7 +204,7 @@ fn edit(c: &Connection, account: i64, r: &Value, now: i64) -> Result<Value, Anal
         return Err(invalid("只能修改有效的手工流水"));
     }
     let (direction, amount, time, note) = checked(r, now)?;
-    let status = manual_status(c, account, direction, amount, time)?;
+    let status = initial_status(c, account, direction, amount, time, Source::Manual)?;
     audit(c, &before, now)?;
     c.execute("UPDATE account_cash_flow SET direction=?2,amount=?3,occurred_at_us=?4,note=?5,status=?7,revision=revision+1,updated_at_us=?6 WHERE id=?1", params![id,direction,amount,time,note,now,status]).map_err(analysis::sql)?;
     changed(c, account)?;
@@ -252,13 +268,13 @@ pub(crate) fn sync_one(
         _ => return Err(invalid("无效的渠道撤销标志")),
     };
     if let Some(before) = previous {
-        if cancelled && before["status"] != "void" {
+        if before["status"] == "void" {
+            return Ok(false);
+        }
+        if cancelled {
             audit(c, &before, now)?;
             c.execute("UPDATE account_cash_flow SET status='void',revision=revision+1,updated_at_us=?2 WHERE id=?1",params![before["id"].as_i64(),now]).map_err(analysis::sql)?;
             return Ok(true);
-        }
-        if before["status"] == "void" {
-            return Ok(false);
         }
         if before["amount"].as_f64() == Some(amount)
             && before["direction"] == direction
@@ -271,22 +287,22 @@ pub(crate) fn sync_one(
         c.execute("UPDATE account_cash_flow SET direction=?2,amount=?3,occurred_at_us=?4,status='pending',revision=revision+1,updated_at_us=?5 WHERE id=?1",params![before["id"].as_i64(),direction,amount,time,now]).map_err(analysis::sql)?;
         return Ok(true);
     }
-    let duplicate: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM account_cash_flow WHERE account_id=?1 AND source='manual' AND status='active' AND direction=?2 AND amount=?3)",params![account,direction,amount],|row|row.get(0)).map_err(analysis::sql)?;
-    c.execute("INSERT INTO account_cash_flow(account_id,direction,amount,occurred_at_us,source,external_id,status,note,created_at_us,updated_at_us) VALUES(?1,?2,?3,?4,'channel',?5,?6,?7,?8,?8)",params![account,direction,amount,time,external,if cancelled {"void"} else if duplicate || statement_active(c,account,time)? {"pending"} else {"active"},note,now]).map_err(analysis::sql)?;
+    let status = if cancelled {
+        "void"
+    } else {
+        initial_status(c, account, direction, amount, time, Source::Channel)?
+    };
+    c.execute("INSERT INTO account_cash_flow(account_id,direction,amount,occurred_at_us,source,external_id,status,note,created_at_us,updated_at_us) VALUES(?1,?2,?3,?4,'channel',?5,?6,?7,?8,?8)",params![account,direction,amount,time,external,status,note,now]).map_err(analysis::sql)?;
     Ok(true)
 }
+fn archived(c: &Connection, account: i64) -> Result<bool, AnalysisError> {
+    crate::accounts::archived_on(c, account)
+        .map_err(analysis::sql)?
+        .ok_or_else(|| AnalysisError::new("ACCOUNT_NOT_FOUND", "账户不存在"))
+}
+
 fn write(c: &Connection, account: i64, r: &Value) -> Result<Value, AnalysisError> {
-    let exists: bool = c
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM account WHERE id=?1)",
-            [account],
-            |r| r.get(0),
-        )
-        .map_err(analysis::sql)?;
-    if !exists {
-        return Err(AnalysisError::new("ACCOUNT_NOT_FOUND", "账户不存在"));
-    }
-    crate::accounts::ensure_current_on(c, account)?;
+    crate::accounts::check_archived(archived(c, account)?)?;
     let now = timestamp(r, "now")?;
     match text(r, "op")? {
         "create" => create(c, account, r, now),
@@ -317,23 +333,20 @@ fn write(c: &Connection, account: i64, r: &Value) -> Result<Value, AnalysisError
         _ => Err(invalid("不支持的流水操作")),
     }
 }
+fn format_time(row: &mut Value, from: &str, to: &str) -> Result<(), AnalysisError> {
+    row[to] = json!(time_us::format(row[from].as_i64().unwrap()).map_err(invalid)?);
+    row.as_object_mut().unwrap().remove(from);
+    Ok(())
+}
+
 pub fn operation(path: &str, r: &Value) -> Result<Value, AnalysisError> {
     let account = integer(r, "account_id")?;
     if r["op"] == "list" {
         return crate::with_read_snapshot(Path::new(path), |c| {
-            let exists: bool = c
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM account WHERE id=?1)",
-                    [account],
-                    |r| r.get(0),
-                )
-                .map_err(analysis::sql)?;
-            if !exists {
-                return Err(AnalysisError::new("ACCOUNT_NOT_FOUND", "账户不存在"));
-            }
+            archived(c, account)?;
             let limit = r.get("limit").and_then(Value::as_i64).unwrap_or(100);
             let offset = r.get("offset").and_then(Value::as_i64).unwrap_or(0);
-            if !(1..=500).contains(&limit) || offset < 0 {
+            if !crate::accounts::valid_page_limit(limit) || offset < 0 {
                 return Err(invalid("无效分页"));
             }
             let total: i64 = c
@@ -344,27 +357,30 @@ pub fn operation(path: &str, r: &Value) -> Result<Value, AnalysisError> {
                 )
                 .map_err(analysis::sql)?;
             let mut rows = analysis::rows(c,"SELECT * FROM account_cash_flow WHERE account_id=?1 ORDER BY (status='pending') DESC,occurred_at_us DESC,id DESC LIMIT ?2 OFFSET ?3", &[&account,&limit,&offset])?;
+            let mut cache = HashMap::new();
             for r in &mut rows {
                 if r["status"] == "pending" && r["source"] == "channel" {
                     let direction = r["direction"].as_str().unwrap();
                     let amount = r["amount"].as_f64().unwrap();
-                    let mut candidates=analysis::rows(c,"SELECT id,revision,occurred_at_us FROM account_cash_flow WHERE account_id=?1 AND source='manual' AND status='active' AND direction=?2 AND amount=?3 ORDER BY occurred_at_us DESC LIMIT 100",&[&account,&direction,&amount])?;
-                    for candidate in &mut candidates {
-                        candidate["occurred_at"] = json!(time_us::format(
-                            candidate["occurred_at_us"].as_i64().unwrap()
-                        )
-                        .map_err(invalid)?);
-                        candidate.as_object_mut().unwrap().remove("occurred_at_us");
-                    }
-                    r["manual_candidates"] = json!(candidates);
+                    let entry = cache.entry((direction.to_owned(), amount.to_bits()));
+                    let candidates = match entry {
+                        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                        std::collections::hash_map::Entry::Vacant(entry) => {
+                            let mut candidates = analysis::rows(c,"SELECT id,revision,occurred_at_us FROM account_cash_flow WHERE account_id=?1 AND source='manual' AND status='active' AND direction=?2 AND amount=?3 ORDER BY occurred_at_us DESC LIMIT 100",&[&account,&direction,&amount])?;
+                            for candidate in &mut candidates {
+                                format_time(candidate, "occurred_at_us", "occurred_at")?;
+                            }
+                            entry.insert(Value::Array(candidates))
+                        }
+                    };
+                    r["manual_candidates"] = candidates.clone();
                 }
                 for (from, to) in [
                     ("occurred_at_us", "occurred_at"),
                     ("created_at_us", "created_at"),
                     ("updated_at_us", "updated_at"),
                 ] {
-                    r[to] = json!(time_us::format(r[from].as_i64().unwrap()).map_err(invalid)?);
-                    r.as_object_mut().unwrap().remove(from);
+                    format_time(r, from, to)?;
                 }
             }
             Ok(json!({"data":rows,"total":total}))
@@ -634,14 +650,14 @@ pub(crate) fn adjust(
     )
 }
 fn adjust_curve(flows: &[Flow], points: &mut [Value]) -> Result<(), AnalysisError> {
-    let Some(base) = points.first() else {
+    let Some((base, tail)) = points.split_first_mut() else {
         return Ok(());
     };
     let mut previous_time = timestamp(base, "observed_at")?;
     let mut previous_equity = base["account_equity"].as_f64();
     let mut factor = Some(1.0);
     let mut adjacent_valid = previous_equity.is_some();
-    for p in points.iter_mut().skip(1) {
+    for p in tail {
         let time = timestamp(p, "observed_at")?;
         let equity = p["account_equity"].as_f64();
         let ret = match (previous_equity, equity) {

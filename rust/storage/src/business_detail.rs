@@ -1,6 +1,13 @@
 //! Frozen execution facts. No model defaults or legacy payload fallback.
 
-use crate::business_facts_ops::encode::{INPUT_FACTS, ORDER_FACTS, TICK_FACTS, TRADE_FACTS};
+use std::collections::HashMap;
+
+use crate::business_facts_ops::encode::{
+    field_names, join_pointer, INPUT_FACTS, ORDER_FACTS, TICK_FACTS, TRADE_FACTS,
+};
+use crate::business_facts_ops::result_head::{HEAD_NAMES, TERMINATION_FIELDS};
+use crate::business_facts_ops::result_orders::{CONVERSION_FIELDS, ORDER_FIELDS};
+use crate::business_facts_ops::result_symbols::{SIZING_FIELDS, SYMBOL_FIELDS, TICK_FIELDS};
 use rusqlite::{types::ValueRef, Connection, Row};
 use serde_json::{json, Map, Value};
 
@@ -103,11 +110,19 @@ fn number_wire(n: &serde_json::Number) -> Result<String, String> {
 
 /// Read one authorized record inside the caller's Store snapshot.
 pub fn read(conn: &Connection, account_id: i64, record_id: i64) -> Result<Value, String> {
+    read_map(conn, account_id, record_id).map(Value::Object)
+}
+
+pub(crate) fn read_map(
+    conn: &Connection,
+    account_id: i64,
+    record_id: i64,
+) -> Result<Object, String> {
     let (input, result) = read_detail(conn, account_id, record_id, true, true)?;
     let mut detail = Object::new();
     detail.insert("input".into(), input);
     detail.insert("result".into(), result);
-    Ok(Value::Object(detail))
+    Ok(detail)
 }
 
 /// 只组装结果，主输入仅校验归属，避免通知和摘要读取物化无关输入。
@@ -149,20 +164,33 @@ fn read_detail(
     if validate_owners && get(head, "facts_complete")? != &json!(true) {
         return Err(invalid("execution facts are not complete"));
     }
-    let primary = if !validate_owners || get(head, "input_id")?.is_null() {
-        Value::Null
-    } else if include_input {
-        input(conn, get(head, "input_id")?, head)?
+    let primary_head = if validate_owners && !get(head, "input_id")?.is_null() {
+        Some(input_header(conn, get(head, "input_id")?, head)?)
     } else {
-        input_header(conn, get(head, "input_id")?, head)?;
-        Value::Null
+        None
+    };
+    let primary = match &primary_head {
+        Some(header) if include_input => decode_input_value(conn, get(head, "input_id")?, header)?,
+        _ => Value::Null,
     };
     let extensions = load(conn, "execution_extension", "record_id", &id)?;
     let extension = one(&extensions)?;
     let kind = text(extension, "root_kind")?;
     // Resolve references even for malformed result roots, as the Python repository does.
     let result_input = match text(head, "result_input_kind")? {
-        "value" if validate_owners => Some(input(conn, get(head, "result_input_id")?, head)?),
+        "value" if validate_owners => {
+            let id = get(head, "result_input_id")?;
+            Some(match &primary_head {
+                Some(header) if id == get(head, "input_id")? => {
+                    if include_input {
+                        primary.clone()
+                    } else {
+                        decode_input_value(conn, id, header)?
+                    }
+                }
+                _ => input(conn, id, head)?,
+            })
+        }
         "value" => {
             let id = get(head, "result_input_id")?;
             let rows = load(conn, "execution_input", "id", id)?;
@@ -199,7 +227,7 @@ fn read_detail(
         }
         value.clone()
     } else {
-        let mut result = fields(head, HEAD)?;
+        let mut result = fields(head, HEAD_NAMES)?;
         match text(head, "termination_kind")? {
             "absent" => {}
             "null" => {
@@ -233,26 +261,27 @@ fn read_detail(
                         );
                     }
                     "value" => {
+                        let failures = load(
+                            conn,
+                            "execution_termination_cancel_failure",
+                            "record_id",
+                            &id,
+                        )?;
                         let rows = ordered(
-                            load(
-                                conn,
-                                "execution_termination_cancel_failure",
-                                "record_id",
-                                &id,
-                            )?,
+                            failures.iter().collect(),
                             get(head, "termination_cancel_count")?,
                         )?;
                         let mut values = Vec::new();
                         let mut invalid_ids = Object::new();
                         for row in rows {
-                            values.push(get(&row, "order_id")?.clone());
-                            if let Some(value) = object(get(&row, "audit_evidence")?)?
+                            values.push(get(row, "order_id")?.clone());
+                            if let Some(value) = object(get(row, "audit_evidence")?)?
                                 .get("invalid_fields")
                                 .and_then(Value::as_object)
                                 .and_then(|m| m.get("order_id"))
                             {
                                 invalid_ids
-                                    .insert(number(&row, "ordinal")?.to_string(), value.clone());
+                                    .insert(number(row, "ordinal")?.to_string(), value.clone());
                             }
                         }
                         term.insert("cancel_failed_order_ids".into(), Value::Array(values));
@@ -487,7 +516,7 @@ pub(crate) fn columns(row: &Object, fields: &[&str], evidence: &Value) -> Result
 fn fields(row: &Object, names: &[&str]) -> Result<Object, String> {
     columns(row, names, get(row, "audit_evidence")?)
 }
-fn ordered(mut rows: Rows, count: &Value) -> Result<Rows, String> {
+fn ordered<'a>(mut rows: Vec<&'a Object>, count: &Value) -> Result<Vec<&'a Object>, String> {
     rows.sort_by_key(|r| r.get("ordinal").and_then(Value::as_i64).unwrap_or(-1));
     if count.as_i64() != Some(rows.len() as i64) {
         return Err(invalid("incomplete collection facts"));
@@ -498,9 +527,6 @@ fn ordered(mut rows: Rows, count: &Value) -> Result<Rows, String> {
         }
     }
     Ok(rows)
-}
-fn pointer(path: &str, key: &str) -> String {
-    format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"))
 }
 fn merge(target: &mut Object, fragment: Object) -> Result<(), String> {
     for (key, value) in fragment {
@@ -531,19 +557,15 @@ fn put(result: &mut Object, path: &str, value: Value) -> Result<(), String> {
             Ok(s.replace("~1", "/").replace("~0", "~"))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    if !(parts.len() == 1 || parts.len() == 3 && parts[0] == "symbol_results") {
-        return Err(invalid("unsupported fact path"));
-    }
-    let mut fragment = value;
-    for part in parts.iter().rev() {
-        let mut map = Object::new();
-        map.insert(part.clone(), fragment);
-        fragment = Value::Object(map);
-    }
-    let Value::Object(fragment) = fragment else {
-        return Err(invalid("expected object"));
+    let mut parts = parts.into_iter();
+    let root = match parts.next() {
+        Some(root) if parts.len() == 0 || parts.len() == 2 && root == "symbol_results" => root,
+        _ => return Err(invalid("unsupported fact path")),
     };
-    merge(result, fragment)
+    let fragment = parts.rev().fold(value, |child, part| {
+        Value::Object(Object::from_iter([(part, child)]))
+    });
+    merge(result, Object::from_iter([(root, fragment)]))
 }
 fn assets_with_ownership(
     conn: &Connection,
@@ -557,10 +579,16 @@ fn assets_with_ownership(
         bindings = load(conn, "business_asset_snapshot", "record_id", id)?;
     }
     bindings.sort_by_key(|r| r.get("ordinal").and_then(Value::as_i64).unwrap_or(-1));
+    if bindings.is_empty() {
+        return Ok(());
+    }
+    let mut statement = conn
+        .prepare("SELECT * FROM business_asset_snapshot WHERE asset_id=?1")
+        .map_err(db)?;
+    let mut positions_statement = conn
+        .prepare("SELECT * FROM business_asset_position WHERE asset_id=?1 ORDER BY ordinal")
+        .map_err(db)?;
     for binding in bindings {
-        let mut statement = conn
-            .prepare("SELECT * FROM business_asset_snapshot WHERE asset_id=?1")
-            .map_err(db)?;
         let mut root_cursor = statement.query([text(&binding, "asset_id")?]).map_err(db)?;
         let root_row = root_cursor
             .next()
@@ -608,10 +636,7 @@ fn assets_with_ownership(
             }
         }
         let asset_id = text(root, "asset_id")?;
-        let mut statement = conn
-            .prepare("SELECT * FROM business_asset_position WHERE asset_id=?1 ORDER BY ordinal")
-            .map_err(db)?;
-        let mut cursor = statement.query([asset_id]).map_err(db)?;
+        let mut cursor = positions_statement.query([asset_id]).map_err(db)?;
         let mut positions = Vec::new();
         while let Some(row) = cursor.next().map_err(db)? {
             positions.push((
@@ -631,8 +656,8 @@ fn assets_with_ownership(
         if scope == "symbol" {
             put(
                 result,
-                &pointer(
-                    &pointer("/symbol_results", text(&binding, "map_key")?),
+                &join_pointer(
+                    &join_pointer("/symbol_results", text(&binding, "map_key")?),
                     "account_assets",
                 ),
                 value,
@@ -764,7 +789,6 @@ pub(crate) fn decode_input(
                     symbols
                         .iter()
                         .filter(|r| r.get("role") == Some(&json!(role)))
-                        .cloned()
                         .collect(),
                     get(head, &format!("{role}_count"))?,
                 )?
@@ -818,82 +842,13 @@ pub(crate) fn decode_input(
     }
     Ok(Value::Object(result))
 }
-const HEAD: &[&str] = &[
-    "symbol",
-    "technical_detail",
-    "status",
-    "task_status",
-    "error",
-    "outcome",
-    "outcome_reason",
-    "reason_code",
-    "msg",
-    "execution_kind",
-    "channel_type",
-    "execution_time",
-    "success",
-];
-const TERM: &[&str] = &[
-    "reason",
-    "mode",
-    "trigger",
-    "requested_at",
-    "acked_at",
-    "finished_at",
-    "cancel_attempted",
-    "forced",
-    "cancel_unconfirmed",
-];
-const SYMBOL: &[&str] = &[
-    "symbol",
-    "algorithm",
-    "status",
-    "error",
-    "technical_detail",
-    "reason_code",
-    "outcome",
-    "outcome_reason",
-    "target_volume",
-    "final_volume",
-    "success",
-    "memory",
-];
-const SIZING: &[&str] = &[
-    "symbol",
-    "sizing_mode",
-    "status",
-    "reason_code",
-    "account_weight",
-    "equity",
-    "reference_price",
-    "unit_multiplier",
-    "unit_notional",
-    "target_notional",
-    "raw_quantity",
-    "target_quantity",
-    "current_quantity",
-    "quantity_step",
-    "min_quantity",
-    "min_notional",
-];
-const CONVERSION: &[&str] = &["price_currency", "value_currency", "rate", "reference"];
-const ORDER: &[&str] = &[
-    "order_id",
-    "symbol",
-    "direction",
-    "order_type",
-    "volume",
-    "price",
-    "status",
-    "filled_volume",
-    "avg_price",
-    "create_time",
-    "update_time",
-    "update_timestamp",
-    "remaining_volume",
-    "filled_ratio",
-    "extra",
-];
+
+const TERM: &[&str] = &field_names::<{ TERMINATION_FIELDS.len() }>(TERMINATION_FIELDS);
+const SYMBOL: &[&str] = &field_names::<{ SYMBOL_FIELDS.len() }>(SYMBOL_FIELDS);
+const SIZING: &[&str] = &field_names::<{ SIZING_FIELDS.len() }>(SIZING_FIELDS);
+const CONVERSION: &[&str] = &field_names::<{ CONVERSION_FIELDS.len() }>(CONVERSION_FIELDS);
+const ORDER: &[&str] = &field_names::<{ ORDER_FIELDS.len() }>(ORDER_FIELDS);
+const TICK: &[&str] = &field_names::<{ TICK_FIELDS.len() }>(TICK_FIELDS);
 const TRADE: &[&str] = &[
     "trade_id",
     "order_id",
@@ -927,17 +882,15 @@ fn node(row: &Object, specs: &[&str]) -> Result<Value, String> {
         _ => Err(invalid("invalid node kind")),
     }
 }
-fn find<'a>(rows: &'a Rows, key: &str, value: &str) -> Result<Option<&'a Object>, String> {
-    let mut matches = rows
-        .iter()
-        .filter(|r| r.get(key).and_then(Value::as_str) == Some(value));
-    let found = matches.next();
-    if matches.next().is_some() {
-        return Err(invalid("duplicate fact path"));
+fn symbol_index(rows: &Rows) -> Result<HashMap<&str, &Object>, String> {
+    let mut paths = HashMap::with_capacity(rows.len());
+    for row in rows {
+        if paths.insert(text(row, "path")?, row).is_some() {
+            return Err(invalid("duplicate symbol fact path"));
+        }
     }
-    Ok(found)
+    Ok(paths)
 }
-
 fn symbols(conn: &Connection, id: &Value, result: &mut Object) -> Result<(), String> {
     let collections = load(conn, "execution_symbol_collection", "record_id", id)?;
     let results = load(conn, "execution_symbol_result", "record_id", id)?;
@@ -945,44 +898,15 @@ fn symbols(conn: &Connection, id: &Value, result: &mut Object) -> Result<(), Str
     let conversions = load(conn, "execution_symbol_conversion", "record_id", id)?;
     let ticks = load(conn, "execution_symbol_tick", "record_id", id)?;
     let targets = load(conn, "execution_symbol_target", "record_id", id)?;
-    for rows in [
-        &collections,
-        &results,
-        &sizings,
-        &conversions,
-        &ticks,
-        &targets,
-    ] {
-        let mut paths = std::collections::HashSet::new();
-        for row in rows {
-            if !paths.insert(text(row, "path")?) {
-                return Err(invalid("duplicate symbol fact path"));
-            }
-        }
-    }
-    let mut tick_names = vec![
-        "symbol".to_string(),
-        "last_price".into(),
-        "bids".into(),
-        "asks".into(),
-    ];
-    tick_names.extend(
-        [
-            "volume",
-            "turnover",
-            "timestamp",
-            "update_time",
-            "timestamp_datetime",
-            "book_valid",
-            "extra",
-        ]
-        .iter()
-        .map(|s| s.to_string()),
-    );
-    let tick_refs = tick_names.iter().map(String::as_str).collect::<Vec<_>>();
+    let collections = symbol_index(&collections)?;
+    symbol_index(&results)?;
+    let sizings = symbol_index(&sizings)?;
+    let conversions = symbol_index(&conversions)?;
+    let tick_index = symbol_index(&ticks)?;
+    symbol_index(&targets)?;
     for name in ["symbol_results", "first_ticks", "target_volume"] {
         let path = format!("/{name}");
-        let Some(root) = find(&collections, "path", &path)? else {
+        let Some(&root) = collections.get(path.as_str()) else {
             continue;
         };
         let mut value = node(root, &[])?;
@@ -994,29 +918,29 @@ fn symbols(conn: &Connection, id: &Value, result: &mut Object) -> Result<(), Str
             } else {
                 &targets
             };
+            let prefix = format!("{path}/");
             let members = ordered(
                 source
                     .iter()
                     .filter(|r| {
                         r.get("path")
                             .and_then(Value::as_str)
-                            .is_some_and(|p| p.starts_with(&format!("{path}/")))
+                            .is_some_and(|p| p.starts_with(&prefix))
                     })
-                    .cloned()
                     .collect(),
                 get(root, "member_count")?,
             )?;
             for row in members {
-                let key = text(&row, "map_key")?;
-                let child = text(&row, "path")?;
-                if child != pointer(&path, key) {
+                let key = text(row, "map_key")?;
+                let child = text(row, "path")?;
+                if child != join_pointer(&path, key) {
                     return Err(invalid("invalid symbol occurrence"));
                 }
                 let mut item = if name == "first_ticks" {
-                    node(&row, &tick_refs)?
+                    node(row, TICK)?
                 } else {
                     node(
-                        &row,
+                        row,
                         if name == "symbol_results" {
                             SYMBOL
                         } else {
@@ -1038,13 +962,13 @@ fn symbols(conn: &Connection, id: &Value, result: &mut Object) -> Result<(), Str
                                 view.insert(key.into(), value.clone());
                             }
                         }
-                        availability(view, &row, &["target_volume", "final_volume"])?;
+                        availability(view, row, &["target_volume", "final_volume"])?;
                         for (field, source, specs, flag) in [
                             ("sizing", &sizings, SIZING, "sizing_recorded"),
-                            ("first_tick", &ticks, tick_refs.as_slice(), "tick_recorded"),
+                            ("first_tick", &tick_index, TICK, "tick_recorded"),
                         ] {
-                            let nested = pointer(child, field);
-                            if let Some(saved) = find(source, "path", &nested)? {
+                            let nested = join_pointer(child, field);
+                            if let Some(&saved) = source.get(nested.as_str()) {
                                 let mut decoded = node(saved, specs)?;
                                 if field == "first_tick" {
                                     if let Some(tick) = decoded.as_object_mut() {
@@ -1052,9 +976,10 @@ fn symbols(conn: &Connection, id: &Value, result: &mut Object) -> Result<(), Str
                                     }
                                 } else if field == "sizing" {
                                     if let Some(sizing) = decoded.as_object_mut() {
-                                        let conversion_path = pointer(&nested, "value_conversion");
-                                        if let Some(conversion) =
-                                            find(&conversions, "path", &conversion_path)?
+                                        let conversion_path =
+                                            join_pointer(&nested, "value_conversion");
+                                        if let Some(&conversion) =
+                                            conversions.get(conversion_path.as_str())
                                         {
                                             sizing.insert(
                                                 "value_conversion".into(),
@@ -1067,7 +992,7 @@ fn symbols(conn: &Connection, id: &Value, result: &mut Object) -> Result<(), Str
                                     }
                                 }
                                 view.insert(field.into(), decoded);
-                            } else if get(&row, flag)? == &json!(true) {
+                            } else if get(row, flag)? == &json!(true) {
                                 return Err(invalid("missing nested symbol fact"));
                             }
                         }
@@ -1125,31 +1050,42 @@ pub(crate) fn collections(
     } else {
         Vec::new()
     };
+    let mut by_path: HashMap<&str, Vec<&Object>> = HashMap::new();
+    for item in &items {
+        if let Some(path) = item.get(path_field).and_then(Value::as_str) {
+            by_path.entry(path).or_default().push(item);
+        }
+    }
+    let mut by_trade = HashMap::new();
+    for conversion in &conversions {
+        if let Some(path) = conversion.get("trade_path").and_then(Value::as_str) {
+            by_trade
+                .entry(path)
+                .and_modify(|row| *row = None)
+                .or_insert(Some(conversion));
+        }
+    }
     let mut consumed = 0;
     for root in roots {
         let path = text(&root, "path")?;
         let state = text(&root, state_field)?;
         let value = if state == "array" {
             let members = ordered(
-                items
-                    .iter()
-                    .filter(|r| r.get(path_field).and_then(Value::as_str) == Some(path))
-                    .cloned()
-                    .collect(),
+                by_path.get(path).cloned().unwrap_or_default(),
                 get(&root, count_field)?,
             )?;
             consumed += members.len();
             let mut values = Vec::new();
             for row in members {
-                let state = text(&row, state_field)?;
+                let state = text(row, state_field)?;
                 if state != "object" {
                     if !invalid_states.contains(&state) {
                         return Err(invalid("unknown item state"));
                     }
-                    values.push(get(&row, invalid_field)?.clone());
+                    values.push(get(row, invalid_field)?.clone());
                     continue;
                 }
-                let mut view = fields(&row, specs)?;
+                let mut view = fields(row, specs)?;
                 restore_facts(&mut view, if trade { TRADE_FACTS } else { ORDER_FACTS });
                 if trade && view.contains_key("offset_flag") {
                     match view.get("direction").and_then(Value::as_str) {
@@ -1158,10 +1094,10 @@ pub(crate) fn collections(
                         _ => {}
                     }
                 }
-                availability(&mut view, &row, ids)?;
+                availability(&mut view, row, ids)?;
                 if trade {
-                    let conversion = find(&conversions, "trade_path", text(&row, "path")?)?;
-                    if let Some(saved) = conversion {
+                    if let Some(saved) = by_trade.get(text(row, "path")?) {
+                        let saved = saved.ok_or_else(|| invalid("duplicate fact path"))?;
                         view.insert(
                             "value_conversion".into(),
                             if text(saved, "state")? == "object" {
@@ -1170,18 +1106,18 @@ pub(crate) fn collections(
                                 get(saved, "malformed_value")?.clone()
                             },
                         );
-                    } else if get(&row, "conversion_recorded")? == &json!(true) {
+                    } else if get(row, "conversion_recorded")? == &json!(true) {
                         return Err(invalid("missing trade conversion"));
                     }
                 } else {
-                    match get(&row, "conversion_kind")? {
+                    match get(row, "conversion_kind")? {
                         Value::Null => {}
                         Value::String(kind) if kind == "object" => {
                             let mut typed = Object::new();
                             for &field in CONVERSION {
                                 typed.insert(
                                     field.into(),
-                                    get(&row, &format!("conversion_{field}"))?.clone(),
+                                    get(row, &format!("conversion_{field}"))?.clone(),
                                 );
                             }
                             view.insert(
@@ -1189,14 +1125,14 @@ pub(crate) fn collections(
                                 Value::Object(columns(
                                     &typed,
                                     CONVERSION,
-                                    get(&row, "conversion_evidence")?,
+                                    get(row, "conversion_evidence")?,
                                 )?),
                             );
                         }
                         Value::String(kind) if ["null", "invalid"].contains(&kind.as_str()) => {
                             view.insert(
                                 "value_conversion".into(),
-                                get(&row, "conversion_invalid_value")?.clone(),
+                                get(row, "conversion_invalid_value")?.clone(),
                             );
                         }
                         _ => return Err(invalid("unknown order conversion kind")),
@@ -1213,7 +1149,7 @@ pub(crate) fn collections(
         if trade {
             let target = match get(&root, "map_key")? {
                 Value::Null => "/trades".into(),
-                Value::String(key) => pointer(&pointer("/symbol_results", key), "trades"),
+                Value::String(key) => join_pointer(&join_pointer("/symbol_results", key), "trades"),
                 _ => return Err(invalid("invalid trade map key")),
             };
             put(result, &target, value)?;

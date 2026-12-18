@@ -47,6 +47,14 @@ pub(crate) fn build(request: &Value) -> Result<Value, AnalysisError> {
     Ok(context)
 }
 
+pub(crate) fn frozen(context: &Value) -> bool {
+    context.as_object().is_some_and(|value| !value.is_empty())
+}
+
+fn execution_inputs(detail: &Value) -> &Value {
+    detail["result"].get("inputs").unwrap_or(&detail["input"])
+}
+
 /// 历史展示直接使用持久化字段，不构造会添加当前时间的执行模型。
 pub(crate) fn preview(
     detail: &Value,
@@ -55,10 +63,7 @@ pub(crate) fn preview(
     created_at: &str,
 ) -> Result<Value, AnalysisError> {
     let captured = &detail["result"]["extra"]["server_notification_context"];
-    if captured
-        .as_object()
-        .is_some_and(|context| !context.is_empty())
-    {
+    if frozen(captured) {
         return Ok(captured.clone());
     }
     let mut result = detail["result"].clone();
@@ -68,8 +73,7 @@ pub(crate) fn preview(
             "invalid execution notification result",
         ));
     }
-    let inputs = result.get("inputs").unwrap_or(&detail["input"]).clone();
-    result["inputs"] = inputs;
+    result["inputs"] = execution_inputs(detail).clone();
     let mut request = json!({"account_mark":account_mark,"now":now,"is_test":true,"trade_operations":[],"result":null});
     request["result"] = result;
     let mut context = build(&request)?;
@@ -231,12 +235,10 @@ fn ratio(value: &Value, total: Option<f64>) -> Value {
 
 fn asset_context(result: &Value, inputs: &Value, target: &Value) -> (Value, Value) {
     let asset = &result["account_assets"];
-    let usable = asset.is_object()
-        && !matches!(
-            asset["source"].as_str(),
-            Some("assumed" | "error" | "unavailable")
-        );
-    if !usable {
+    if matches!(
+        asset["source"].as_str(),
+        Some("assumed" | "error" | "unavailable")
+    ) {
         return (
             json!({"total_assets":null,"available_cash":null,"market_value":null,"currency":null,"update_time":null,"source":"unavailable","cash_rate":null,"position_rate":null}),
             Value::Null,
@@ -475,11 +477,7 @@ pub(crate) fn execution_context(
     let captured = detail
         .as_mut()
         .and_then(|detail| detail.pointer_mut("/result/extra/server_notification_context"))
-        .filter(|context| {
-            context
-                .as_object()
-                .is_some_and(|context| !context.is_empty())
-        });
+        .filter(|context| frozen(context));
     let mut context = captured
         .map(Value::take)
         .or_else(|| {
@@ -488,7 +486,7 @@ pub(crate) fn execution_context(
                     now,
                     account,
                     &detail["result"],
-                    detail["result"].get("inputs").unwrap_or(&detail["input"]),
+                    execution_inputs(detail),
                     &[],
                 )
             })

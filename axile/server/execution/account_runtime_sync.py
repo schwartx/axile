@@ -25,10 +25,6 @@ from axile.server.error_details import exception_details
 from axile.server.native_store import native_operation
 
 
-class _ScheduledAccountSkipped(Exception):
-    """盘前候选在取得锁后已删除、停用或切换渠道。"""
-
-
 @dataclass(frozen=True)
 class _RuntimeTarget:
     """一次对齐使用的独立快照，不携带数据库会话或懒加载关系。"""
@@ -38,14 +34,14 @@ class _RuntimeTarget:
     reset_worker: bool
     portfolio_id: int | None
     attempt_id: int
-    last_execution: str = ""
+    last_execution: str
 
 
 async def _begin_attempt(
     account_id: int,
     *,
     scheduled: bool = False,
-) -> _RuntimeTarget:
+) -> _RuntimeTarget | None:
     """一次原生短事务取得独立快照并提交尝试，返回后才接触外部运行态。"""
     try:
         value = await native_operation(
@@ -56,7 +52,7 @@ async def _begin_attempt(
             raise LookupError(f"账户不存在: {account_id}") from exc
         raise
     if value is None:
-        raise _ScheduledAccountSkipped
+        return None
     return _RuntimeTarget(
         account=from_payload(AccountSnapshot, value["account"]),
         revision=value["revision"],
@@ -76,7 +72,7 @@ async def _finish_attempt(
     status: Literal["pending", "synchronized", "failed"],
 ) -> dict[str, Any]:
     """审计每次尝试；成功与失败都只能更新自己对应的目标版本。"""
-    value = await native_operation(
+    return await native_operation(
         "runtime_sync_finish_attempt",
         {
             "account_id": account_id,
@@ -87,7 +83,6 @@ async def _finish_attempt(
             "now": now_str(),
         },
     )
-    return value
 
 
 def _runtime_error_text(exc: Exception) -> str:
@@ -101,7 +96,7 @@ def _runtime_error_text(exc: Exception) -> str:
 async def _prepare_runtime_target(
     target: _RuntimeTarget,
     mode: Literal["startup", "day", "night"] | None,
-) -> tuple[Literal["pending", "synchronized", "failed"], str | None]:
+) -> tuple[Literal["pending", "synchronized"], str | None]:
     """仅在渠道准备边界识别明确的柜台未初始化；scheduler 错误不能降级。"""
     account = target.account
     supervisor = get_supervisor()
@@ -144,17 +139,22 @@ async def _reconcile_locked(
     account_id: int,
     sched: Scheduler,
     mode: Literal["startup", "day", "night"] | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any] | None:
     """锁内收敛最新目标；外部调用前关闭事务，回写仅影响对应 revision。"""
     while True:
         target = await _begin_attempt(account_id, scheduled=mode is not None)
+        if target is None:
+            return None
+        status: Literal["pending", "synchronized", "failed"]
         try:
             _apply_account_job(sched, target.account, target.portfolio_id)
             status, error = await _prepare_runtime_target(target, mode)
         except Exception as exc:  # noqa: BLE001 - 外部状态失败不能回滚账户真源
             status = "failed"
             error = _runtime_error_text(exc)
-            logger.exception("账户运行态对齐失败 account_id={} revision={}", account_id, target.revision)
+            logger.bind(account_name=target.account.name, channel=target.account.trade_channel).exception(
+                "账户运行态对齐失败 account_id={} revision={}", account_id, target.revision
+            )
         sync = await _finish_attempt(account_id, target.revision, target.attempt_id, error, status=status)
         if sync["revision"] == target.revision:
             return sync
@@ -163,7 +163,9 @@ async def _reconcile_locked(
 async def reconcile_account_runtime(account_id: int, sched: Scheduler) -> dict[str, Any]:
     """串行对齐并收敛到最新版本；取消及柜台未初始化保留 pending，交由既有入口重试。"""
     async with get_supervisor().lifecycle(account_id):
-        return await _reconcile_locked(account_id, sched)
+        sync = await _reconcile_locked(account_id, sched)
+        assert sync is not None  # 仅盘前候选可能在锁内失效。
+        return sync
 
 
 async def reconcile_scheduled_account(
@@ -173,10 +175,7 @@ async def reconcile_scheduled_account(
 ) -> dict[str, Any] | None:
     """盘前准备复用完整对齐，锁内重新验证候选，空闲账户盘前重连。"""
     async with get_supervisor().lifecycle(account_id):
-        try:
-            return await _reconcile_locked(account_id, sched, mode)
-        except _ScheduledAccountSkipped:
-            return None
+        return await _reconcile_locked(account_id, sched, mode)
 
 
 async def recover_account_runtime_on_startup(sched: Scheduler) -> None:

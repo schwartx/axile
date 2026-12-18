@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from axile.executor.channel_fields import field_value
 from axile.executor.constants.trading import OrderType
 
 
@@ -16,7 +17,7 @@ def _as_positive_int(value: object, *, field: str) -> int | None:
         return None
     if isinstance(value, bool):
         raise ValueError(f"{field}: 数量限制不能是布尔值")
-    if isinstance(value, float) and (not value.is_integer() or value != value):  # noqa: PLR0124
+    if isinstance(value, float) and not value.is_integer():
         raise ValueError(f"{field}: 数量限制必须是正整数")
     try:
         number = int(value)  # type: ignore[arg-type]
@@ -25,12 +26,6 @@ def _as_positive_int(value: object, *, field: str) -> int | None:
     if number <= 0:
         return None
     return number
-
-
-def _instrument_field(instrument: object, name: str) -> object:
-    if isinstance(instrument, dict):
-        return instrument.get(name)
-    return getattr(instrument, name, None)
 
 
 def contract_volume_bounds(instrument: object | None, order_type: OrderType | str) -> tuple[int | None, int | None]:
@@ -43,13 +38,12 @@ def contract_volume_bounds(instrument: object | None, order_type: OrderType | st
     """
     if instrument is None:
         return None, None
-    kind = order_type.value if isinstance(order_type, OrderType) else str(order_type)
-    if kind == OrderType.MARKET.value:
+    if order_type == OrderType.MARKET:
         min_name, max_name = "MinMarketOrderVolume", "MaxMarketOrderVolume"
     else:
         min_name, max_name = "MinLimitOrderVolume", "MaxLimitOrderVolume"
-    minimum = _as_positive_int(_instrument_field(instrument, min_name), field=min_name)
-    maximum = _as_positive_int(_instrument_field(instrument, max_name), field=max_name)
+    minimum = _as_positive_int(field_value(instrument, min_name, None), field=min_name)
+    maximum = _as_positive_int(field_value(instrument, max_name, None), field=max_name)
     if minimum is not None and maximum is not None and minimum > maximum:
         raise ValueError(f"合约数量限制冲突: {min_name}={minimum} > {max_name}={maximum}")
     return minimum, maximum

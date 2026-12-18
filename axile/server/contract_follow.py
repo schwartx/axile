@@ -208,6 +208,9 @@ class ContractSimulation:
             },
         )
 
+    def _event_counts(self) -> dict[str, int]:
+        return {symbol: len(c.get("events", ())) for symbol, c in self.contracts.items()}
+
     def mark(self, *, settle_follow: bool) -> None:
         """逐次重放持仓事件，组合收到的是估值后的账户。"""
         by_symbol = {leg["symbol"]: leg for leg in self.state["legs"].values()}
@@ -217,7 +220,7 @@ class ContractSimulation:
         from axile.server._native import _trading
 
         valuation, session = _trading.mark_contracts(self.state, self.contracts, self.config.follow_hedge)
-        self._coverage = {symbol: len(c.get("events", ())) for symbol, c in self.contracts.items()}
+        self._coverage = self._event_counts()
         valuation["report"]["coverage"] = self._coverage
         if valuation["report"]["liquidated"]:
             self.liquidation = valuation
@@ -241,10 +244,7 @@ class ContractSimulation:
         data = self.liquidation
         if data is None:
             data = self._session.settle(targets, self.contracts)
-            data["report"]["coverage"] = {
-                **self._coverage,
-                **{symbol: len(c.get("events", ())) for symbol, c in self.contracts.items()},
-            }
+            data["report"]["coverage"] = {**self._coverage, **self._event_counts()}
         result.follow_assets = self._assets(data)
         result.settlement_prices = {
             symbol: c["mark"] for contracts in (self._marked, self.contracts) for symbol, c in contracts.items()

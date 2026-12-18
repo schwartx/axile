@@ -10,7 +10,6 @@ from typing import Annotated, Any, cast
 from fastapi import APIRouter, Depends, Header, HTTPException, Response, status
 from loguru import logger
 from msgspec import UNSET, Meta
-from starlette.concurrency import run_in_threadpool
 
 from axile.channels import get_channel, list_channels
 from axile.channels.algorithm_scopes import normalize_algorithm_scopes
@@ -30,9 +29,9 @@ from axile.server._native import _core
 from axile.server.account_runtime.supervisor import get_supervisor
 from axile.server.api.deps import HistoryPaginationDep, SchedDep
 from axile.server.api.inputs import json_body
-from axile.server.api.routes.account_support import _get_account_or_404
+from axile.server.api.responses import analysis_json
+from axile.server.api.routes.account_support import _get_account_or_404, signal_currency
 from axile.server.connection_runtime import public_session_views
-from axile.server.core.db import analysis_store
 from axile.server.cron import SCHEDULER_TIMEZONE
 from axile.server.db.models import Account, AccountCreate, AccountUpdate
 from axile.server.db.models.account import AccountControlConfigError
@@ -64,11 +63,31 @@ class AccountCopyRequest:
     __forbid_unknown__ = True
 
 
+def _set_sync_status(response: Response, sync: dict[str, Any]) -> None:
+    if sync["status"] != "synchronized":
+        response.status_code = status.HTTP_202_ACCEPTED
+
+
+async def _replay_response(account: dict[str, Any], response: Response) -> dict[str, Any]:
+    sync = account["runtime_sync"]
+    _set_sync_status(response, sync)
+    return await _account_response(account, sync)
+
+
 async def _account_response(account: dict[str, Any], sync: dict[str, Any]) -> dict[str, Any]:
     """对本次已提交快照复用原生展示规则，保留提交后运行态。"""
     return await _account_operation(
         "account_public", {"account": account, "runtime_sync": sync, **_account_read_request()}
     )
+
+
+def _validate_algorithms(channel: str, algorithm: Any, empty_algorithm: Any) -> None:
+    _check_algorithm_channel_compat(algorithm, channel, "下单算法")
+    _check_algorithm_channel_compat(empty_algorithm, channel, "清仓算法")
+
+
+def _notification_code(code: str | None) -> str | None:
+    return code if code and code.strip() else None
 
 
 def _validate_gm_schedule(channel: TradeChannel | str, market: str, options: dict[str, Any]) -> None:
@@ -154,25 +173,25 @@ def _next_job_execution_times(
     result: list[str] = []
     first_day = current.astimezone(SCHEDULER_TIMEZONE).date()
     last_day = first_day + timedelta(days=400)
+    windows = schedule_windows(channel, gm_sessions)
     while current is not None and len(result) < limit:
         local_time = current.astimezone(SCHEDULER_TIMEZONE)
         calendar_day = local_time.date()
         if calendar_day > last_day:
             break
-        decision = evaluate_channel_calendar_moment(channel, local_time, windows=schedule_windows(channel, gm_sessions))
-        if decision.status not in {CalendarDecisionStatus.AVAILABLE_CLOSED, CalendarDecisionStatus.UNAVAILABLE}:
+        decision = evaluate_channel_calendar_moment(channel, local_time, windows=windows)
+        executable = decision.status not in {
+            CalendarDecisionStatus.AVAILABLE_CLOSED,
+            CalendarDecisionStatus.UNAVAILABLE,
+        }
+        if executable:
             result.append(current.isoformat())
-            if trigger is None:
-                break
-            current = trigger.get_next_fire_time(current, current)
-            continue
         if trigger is None:
             break
-        if decision.reason_code == "CALENDAR.SESSION_CLOSED":
-            current = trigger.get_next_fire_time(current, current)
-            continue
-        next_day = datetime.combine(calendar_day + timedelta(days=1), time.min, tzinfo=SCHEDULER_TIMEZONE)
-        current = trigger.get_next_fire_time(current, next_day)
+        advance_to = current
+        if not executable and decision.reason_code != "CALENDAR.SESSION_CLOSED":
+            advance_to = datetime.combine(calendar_day + timedelta(days=1), time.min, tzinfo=SCHEDULER_TIMEZONE)
+        current = trigger.get_next_fire_time(current, advance_to)
     return result
 
 
@@ -287,23 +306,17 @@ async def create_account(
         if idempotency_key:
             existing = await _account_operation("account_create_replay", {"idempotency_key": idempotency_key})
             if existing is not None:
-                sync = existing["runtime_sync"]
-                if sync["status"] != "synchronized":
-                    response.status_code = status.HTTP_202_ACCEPTED
-                return await _account_response(existing, sync)
+                return await _replay_response(existing, response)
         _core.ensure_account_control_preset_compatible(account.account_control_preset, account.trade_channel)
         _validate_gm_schedule(account.trade_channel, account.market, account.channel_options)
         config: dict[str, object] = account.account_config
         if account.trade_channel == SIGNAL_CHANNEL and "follow_target" not in config:
             config = {**config, "follow_target": config.get("account_code") is None}
         account_config = await _validate_channel_account_config(account.trade_channel, config, account.market)
-        _check_algorithm_channel_compat(account.algorithm, str(account.trade_channel), "下单算法")
-        _check_algorithm_channel_compat(account.empty_positions_algorithm, str(account.trade_channel), "清仓算法")
-        if account.execution_notification_code and account.execution_notification_code.strip():
-            validate_notification_function(account.execution_notification_code)
-        code = account.execution_notification_code
-        if code is not None and not code.strip():
-            code = None
+        _validate_algorithms(str(account.trade_channel), account.algorithm, account.empty_positions_algorithm)
+        code = _notification_code(account.execution_notification_code)
+        if code:
+            validate_notification_function(code)
         if code is None and account.feishu_key and "execution_notification_code" not in provided_fields(account):
             code = DEFAULT_ACCOUNT_NOTIFICATION_CODE
         account_data = to_payload(account, mode="json")
@@ -322,10 +335,7 @@ async def create_account(
         )
         db_account = saved["account"]
         if saved["replayed"]:
-            sync = saved["account"]["runtime_sync"]
-            if sync["status"] != "synchronized":
-                response.status_code = status.HTTP_202_ACCEPTED
-            return await _account_response(db_account, sync)
+            return await _replay_response(db_account, response)
     except (AccountControlConfigError, ValueError) as exc:
         logger.exception(f"创建账户失败: {exc}")
         raise HTTPException(
@@ -344,8 +354,7 @@ async def create_account(
 
     wake_notifications(db_account["id"])
     sync = await _reconcile_committed_runtime(sched, db_account["id"])
-    if sync["status"] != "synchronized":
-        response.status_code = status.HTTP_202_ACCEPTED
+    _set_sync_status(response, sync)
     return await _account_response(db_account, sync)
 
 
@@ -358,7 +367,8 @@ async def copy_account(
 ) -> dict[str, Any]:
     """在来源账户完全暂停后复制配置与初始组合绑定。"""
     async with get_supervisor().lifecycle(account_id):
-        if not request.name.strip():
+        name = request.name.strip()
+        if not name:
             raise HTTPException(status_code=422, detail="新账户名称不能为空")
         source = await _get_account_or_404(account_id)
         if source.is_started:
@@ -372,19 +382,18 @@ async def copy_account(
             payload = parse_input(
                 AccountCreate,
                 to_payload(source, include={item.name for item in fields(AccountCreate)})
-                | {"name": request.name.strip(), "is_started": False, "replay_recording_enabled": False},
+                | {"name": name, "is_started": False, "replay_recording_enabled": False},
             )
             _core.ensure_account_control_preset_compatible(payload.account_control_preset, payload.trade_channel)
             config = await _validate_channel_account_config(
                 payload.trade_channel, payload.account_config, payload.market
             )
-            _check_algorithm_channel_compat(payload.algorithm, str(payload.trade_channel), "下单算法")
-            _check_algorithm_channel_compat(payload.empty_positions_algorithm, str(payload.trade_channel), "清仓算法")
+            _validate_algorithms(str(payload.trade_channel), payload.algorithm, payload.empty_positions_algorithm)
             copied = await _account_operation(
                 "account_copy",
                 {
                     "account_id": account_id,
-                    "name": request.name.strip(),
+                    "name": name,
                     "account_config": config,
                     "expected_revision": source.runtime_sync.revision if source.runtime_sync is not None else None,
                     "now": now_str(),
@@ -396,8 +405,7 @@ async def copy_account(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     sync = await _reconcile_committed_runtime(sched, copied["id"])
-    if sync["status"] != "synchronized":
-        response.status_code = status.HTTP_202_ACCEPTED
+    _set_sync_status(response, sync)
     return await _account_response(copied, sync)
 
 
@@ -457,9 +465,10 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
         latest = persisted["latest"]
         assets = latest_snapshot["assets"] if latest_snapshot is not None else {}
         raw_positions = assets.get("positions")
-        positions: list[Any] = raw_positions if isinstance(raw_positions, list) else []
-        holdings_count = len(positions) if isinstance(raw_positions, list) else None
-        valuation_complete = isinstance(raw_positions, list) and all(
+        has_positions = isinstance(raw_positions, list)
+        positions: list[Any] = raw_positions if has_positions else []
+        holdings_count = len(positions) if has_positions else None
+        valuation_complete = has_positions and all(
             isinstance(pos, dict) and isinstance(pos.get("market_value"), (int, float)) for pos in positions
         )
         position_weights = (
@@ -471,9 +480,7 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
         currency = plugin.descriptor.currency
         is_signal = account["trade_channel"] == SIGNAL_CHANNEL
         if is_signal:
-            currency = assets.get("currency") or (account["account_config"].get("manual_assets") or {}).get(
-                "currency", ""
-            )
+            currency = signal_currency(assets, account["account_config"])
             if not assets.get("positions_known"):
                 holdings_count = None
 
@@ -484,7 +491,6 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
         running_execution_id = current.execution_id if current else None
         running_kind = current.kind.value if current else None
         running_status = current.status.value.lower() if current else None
-        running_phase = None
 
         last_output_status = None if latest is None else latest["display_status"]
         performance = persisted["performance"]
@@ -495,10 +501,10 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
         )
         target = persisted["target"]
         target_mode = target["target_mode"]
+        total_asset = _safe_total_asset(assets)
         off_symbol_count = None
         if (
-            latest_snapshot is not None
-            and isinstance(raw_positions, list)
+            has_positions
             and (holdings_count is not None if is_signal else valuation_complete or target_mode == "quantity")
             and target["quantities"] is not None
         ):
@@ -506,7 +512,7 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
                 positions,
                 target["weights"],
                 target["quantities"],
-                _safe_total_asset(assets),
+                total_asset,
                 target_mode=target_mode,
                 canonicalize_symbol=plugin.canonicalize_symbol,
                 closed_symbols=target.get("portfolio_closed_symbols", ()),
@@ -533,7 +539,7 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
                 "portfolio_id": persisted["portfolio_id"],
                 "is_scheduled": job is not None,
                 "next_run_time": next_run.isoformat() if next_run is not None else None,
-                "total_asset": _safe_total_asset(assets),
+                "total_asset": total_asset,
                 "available_cash": assets.get("available_cash"),
                 "currency": str(currency),
                 "holdings_count": holdings_count,
@@ -564,7 +570,7 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
                 "signal_reconciliation_pending": signal_reconciliation_pending,
                 "running_execution_id": running_execution_id,
                 "running_kind": running_kind,
-                "running_phase": running_phase,
+                "running_phase": None,
                 "running_status": running_status,
             }
         )
@@ -588,8 +594,7 @@ async def _set_account_archived(
     sync = result.get("runtime_sync")
     if sync is None or sync["status"] != "synchronized":
         sync = await reconcile_account_runtime(account_id, sched)
-    if sync["status"] != "synchronized":
-        response.status_code = status.HTTP_202_ACCEPTED
+    _set_sync_status(response, sync)
     return await _account_response(result, sync)
 
 
@@ -670,16 +675,9 @@ async def account_next_run_time(
         if job is not None and account.trade_channel == SIGNAL_CHANNEL
         else account.trade_channel
     )
-    next_execution_times = (
-        _next_job_execution_times(
-            job,
-            schedule_channel,
-            gm_sessions=GMSessionSettings.from_channel_options(account.channel_options),
-        )
-        if job is not None
-        else []
-    )
-    if account.supplement and job is not None:
+    if job is None:
+        next_execution_times = []
+    elif account.supplement:
         from axile.server.api.routes.account_schedule import SchedulePreviewRequest, schedule_preview
 
         preview = await schedule_preview(
@@ -697,12 +695,13 @@ async def account_next_run_time(
             for item in preview["items"]
             if item["action"] == "execute" and (item["base_scheduled_at"] is None or item["base_scheduled_at"] >= now)
         }
-        times.update(
-            datetime.fromisoformat(scheduled_at)
-            for scheduled_at in context["pending_scheduled_at"]
-            if datetime.fromisoformat(scheduled_at) > now
-        )
+        pending = map(datetime.fromisoformat, context["pending_scheduled_at"])
+        times.update(point for point in pending if point > now)
         next_execution_times = [value.isoformat() for value in sorted(times)[:3]]
+    else:
+        next_execution_times = _next_job_execution_times(
+            job, schedule_channel, gm_sessions=GMSessionSettings.from_channel_options(account.channel_options)
+        )
     return {
         "account_id": account_id,
         "is_scheduled": job is not None,
@@ -758,18 +757,15 @@ async def update_account(
             if account.empty_positions_algorithm is not None and account.empty_positions_algorithm is not UNSET
             else db_account.empty_positions_algorithm
         )
-        _check_algorithm_channel_compat(next_algorithm, str(next_trade_channel), "下单算法")
-        _check_algorithm_channel_compat(next_empty_algorithm, str(next_trade_channel), "清仓算法")
+        _validate_algorithms(str(next_trade_channel), next_algorithm, next_empty_algorithm)
 
         data = _build_account_update_data(account)
         _normalize_futures_controls(data, next_trade_channel, db_account)
         if "supplement" in data and data["supplement"] is not None and "cron_expr" not in data:
             raise ValueError("启用或修改补发时必须同时提交基础 cron_expr")
-        if (
-            isinstance(data.get("execution_notification_code"), str)
-            and not str(data["execution_notification_code"]).strip()
-        ):
-            data["execution_notification_code"] = None
+        code = data.get("execution_notification_code")
+        if isinstance(code, str):
+            data["execution_notification_code"] = _notification_code(code)
         if (
             data.get("feishu_key")
             and not db_account.feishu_key
@@ -834,8 +830,7 @@ async def update_account(
     sync = await _reconcile_committed_runtime(sched, db_account["id"])
     if "replay_recording_enabled" in data:
         await _configure_replay_response(db_account, response)
-    if sync["status"] != "synchronized":
-        response.status_code = status.HTTP_202_ACCEPTED
+    _set_sync_status(response, sync)
     return await _account_response(db_account, sync)
 
 
@@ -865,8 +860,7 @@ async def retry_account_runtime_sync(
 ) -> dict[str, Any]:
     """手动重试账户调度和账户进程的运行状态同步。"""
     sync = await _reconcile_committed_runtime(sched, account_id)
-    if sync["status"] != "synchronized":
-        response.status_code = status.HTTP_202_ACCEPTED
+    _set_sync_status(response, sync)
     return {
         "status": sync["status"],
         "revision": sync["revision"],
@@ -893,35 +887,15 @@ async def list_execute_records(
     record_id: int | None = None,
 ) -> Response:
     """直接返回原生执行摘要页，不读取完整执行证据。"""
-    try:
-        content = await run_in_threadpool(
-            _core.execution_records,
-            analysis_store(),
-            account_id,
-            pagination.skip,
-            pagination.limit,
-            execution_id,
-            record_id,
-        )
-        return Response(content=content, media_type="application/json")
-    except _core.NativeError as error:
-        if error.args[0] == "ACCOUNT_NOT_FOUND":
-            raise HTTPException(404, detail="账户不存在") from error
-        raise HTTPException(503, detail={"code": error.args[0], "message": error.args[1]}) from error
+    return await analysis_json(
+        _core.execution_records, account_id, pagination.skip, pagination.limit, execution_id, record_id
+    )
 
 
 @router.get("/execute_records/{account_id}/{record_id}", response_model=None)
 async def execute_record_detail(account_id: int, record_id: int) -> Response:
     """从同一原生读快照返回账户内执行的完整业务证据。"""
-    try:
-        content = await run_in_threadpool(_core.execution_record_detail, analysis_store(), account_id, record_id)
-        return Response(content=content, media_type="application/json")
-    except _core.NativeError as error:
-        if error.args[0] == "ACCOUNT_NOT_FOUND":
-            raise HTTPException(404, detail="账户不存在") from error
-        if error.args[0] == "RECORD_NOT_FOUND":
-            raise HTTPException(404, detail="执行记录不存在") from error
-        raise HTTPException(503, detail={"code": error.args[0], "message": error.args[1]}) from error
+    return await analysis_json(_core.execution_record_detail, account_id, record_id, record_detail=True)
 
 
 @router.get("/portfolio_records/{account_id}", response_model=None)

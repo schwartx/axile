@@ -13,9 +13,13 @@ from loguru import logger
 from axile.common.config import settings
 from axile.executor.algorithms.core.base import list_algorithms_metadata
 from axile.executor.algorithms.core.loader import load_algorithm_modules
-from axile.server.algorithm_discovery import discover_directory
+from axile.server.algorithm_discovery import check_discovery_issues, discover_directory
 
 ALGORITHM_DIRECTORIES_ENV = "AXILE_ALGORITHM_DIRECTORIES"
+
+
+def _expand_directories(directories: Iterable[Path | str]) -> list[Path]:
+    return [Path(item).expanduser() for item in directories if str(item).strip()]
 
 
 def _initial_algorithm_directories() -> list[Path]:
@@ -35,11 +39,11 @@ def _initial_algorithm_directories() -> list[Path]:
     ``config.toml`` 的 ``algorithm_directories``，进程重启后经此读回。
     """
     raw = os.getenv(ALGORITHM_DIRECTORIES_ENV, "")
-    env_directories = [Path(item).expanduser() for item in raw.split(os.pathsep) if item.strip()]
+    env_directories = _expand_directories(raw.split(os.pathsep))
     if env_directories:
         return env_directories
 
-    configured = [Path(item).expanduser() for item in settings.algorithm_directories if item.strip()]
+    configured = _expand_directories(settings.algorithm_directories)
     return configured or [Path("user_algorithms")]
 
 
@@ -61,7 +65,7 @@ def set_algorithm_directories(directories: Iterable[Path | str]) -> None:
     再根据命令行参数覆写这份启动配置。
     """
     global _algorithm_directories
-    _algorithm_directories = [Path(directory).expanduser() for directory in directories if str(directory).strip()]
+    _algorithm_directories = _expand_directories(directories)
 
 
 def get_algorithm_directories() -> list[Path]:
@@ -101,9 +105,7 @@ def get_directory_algorithm_modules(directory: Path) -> list[str]:
 
 def directory_modules(preview: dict[str, Any]) -> list[str]:
     """只加载当前层声明了算法的文件，辅助模块由脚本自己的 import 负责。"""
-    if preview["discovery"]["issues"]:
-        issue = preview["discovery"]["issues"][0]
-        raise ValueError(f"算法目录 {preview['path']} / {issue['file']}：{issue['message']}")
+    check_discovery_issues(preview)
     if not preview["discovery"]["can_use"]:
         return []
     directory = Path(preview["path"])
@@ -134,17 +136,16 @@ def load_configured_algorithm_directories() -> list[str]:
         # Resolve builtins/entry points first so they cannot overwrite directory registrations later.
         list_algorithms_metadata()
         load_algorithm_modules(modules)
-        registered = {meta.name: meta for meta in list_algorithms_metadata()}
+        registered = list_algorithms_metadata()
         for declaration in preview["discovery"]["algorithms"]:
             expected = Path(preview["path"]) / declaration["file"]
-            matches = []
-            for meta in registered.values():
+            for meta in registered:
                 module = sys.modules.get(getattr(meta.func, "__module__", ""))
                 origin = getattr(module, "__file__", None)
                 if origin and Path(origin).resolve() == expected and meta.func.__name__ == declaration["function"]:
                     if not declaration["name"] or meta.name == declaration["name"]:
-                        matches.append(meta)
-            if not matches:
+                        break
+            else:
                 raise ValueError(
                     f"算法 {declaration['name'] or declaration['function']} 未由 {preview['path']} / {declaration['file']} 成功注册"
                 )
@@ -168,13 +169,10 @@ def load_configured_algorithm_modules() -> list[str]:
     for module in modules:
         try:
             load_algorithm_modules([module])
-        except ModuleNotFoundError as exc:
-            if exc.name == module:
+        except Exception as exc:
+            if isinstance(exc, ModuleNotFoundError) and exc.name == module:
                 logger.info("用户算法模块不存在，跳过加载: {}", module)
                 continue
-            logger.exception("加载用户算法模块失败: {}", module)
-            raise
-        except Exception:
             logger.exception("加载用户算法模块失败: {}", module)
             raise
         else:

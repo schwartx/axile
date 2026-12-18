@@ -37,22 +37,14 @@ pub fn capture(
     }
     let seq = event["capture_seq"].as_u64().unwrap();
     let data = &event["data"];
-    let stable = data["identity_quality"] == "stable"
-        && data["trade_key"].as_str().is_some_and(|s| !s.is_empty());
-    let related = data["related_capture_seq"]
-        .as_u64()
-        .filter(|n| *n > 0 && *n < seq);
-    let key = if stable {
-        data["trade_key"].as_str().unwrap().to_owned()
-    } else {
-        related.unwrap_or(seq).to_string()
-    };
+    let (stable, related) = crate::index::trade_identity(data, seq);
+    let key = stable.map_or_else(|| related.unwrap_or(seq).to_string(), str::to_owned);
     if key.len() > 4096 {
         return Err(failure("BUDGET", "market identity length"));
     }
     Ok(Some(Pending {
         seq,
-        stable,
+        stable: stable.is_some(),
         key,
         related,
         symbol: data["symbol"].as_str().unwrap_or("").into(),
@@ -66,12 +58,17 @@ pub fn publish(db: &Connection, recording: &str, rows: &mut Vec<Pending>) -> Rep
         return Err(failure("BUDGET", "market commit identities"));
     }
     rows.sort_unstable_by_key(|r| r.seq);
-    for row in rows.drain(..) {
-        observation(db, recording, row)?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let rows = rows.drain(..);
+    let rec: i64 = db.query_row("INSERT INTO recording_keys(recording) VALUES (?1) ON CONFLICT(recording) DO UPDATE SET recording=excluded.recording RETURNING id", [recording], |r|r.get(0)).map_err(io_error)?;
+    for row in rows {
+        observation(db, rec, row)?;
     }
     Ok(())
 }
-fn observation(db: &Connection, recording: &str, row: Pending) -> ReplayResult<()> {
+fn observation(db: &Connection, rec: i64, row: Pending) -> ReplayResult<()> {
     let Pending {
         seq,
         stable,
@@ -82,10 +79,6 @@ fn observation(db: &Connection, recording: &str, row: Pending) -> ReplayResult<(
         line,
         stream,
     } = row;
-    let rec: i64 = db.query_row("INSERT INTO recording_keys(recording) VALUES (?1) ON CONFLICT(recording) DO UPDATE SET recording=excluded.recording RETURNING id", [recording], |r|r.get(0)).map_err(io_error)?;
-    if key.len() > 4096 {
-        return Err(failure("BUDGET", "market identity length"));
-    }
     let (prefix, suffix) = key_parts(&key);
     let ns:i64=db.query_row("INSERT INTO market_namespaces(recording,prefix) VALUES (?1,?2) ON CONFLICT(recording,prefix) DO UPDATE SET prefix=excluded.prefix RETURNING id",params![rec,prefix],|r|r.get(0)).map_err(io_error)?;
     db.execute(

@@ -42,10 +42,11 @@ def step_details(executor: CTPExecutor, step: str) -> dict[str, object] | None:
     if step == "settlement" and executor.settlement_confirmation is not None:
         return settlement_details(executor.settlement_confirmation)
     if step == "instruments":
+        sample = executor._validation_catalog is not None
         return instrument_details(
             executor._instruments,
-            queried=executor._catalog_queried,
-            scope="螺纹钢（SHFE · rb）" if executor._validation_catalog else "账户相关合约",
+            queried=sample,
+            scope="螺纹钢（SHFE · rb）" if sample else "账户相关合约",
         )
     builders = {
         "trader_login": login_details,

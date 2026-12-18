@@ -54,13 +54,9 @@ pub(crate) fn write_manual_snapshot(
     created_at: &str,
     request: &Value,
 ) -> Result<Value, AnalysisError> {
-    let exists: bool = connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM account WHERE id=?1)",
-            [account_id],
-            |row| row.get(0),
-        )
-        .map_err(sql)?;
+    let exists = crate::accounts::archived_on(connection, account_id)
+        .map_err(sql)?
+        .is_some();
     if !exists {
         return Err(AnalysisError::new("ACCOUNT_NOT_FOUND", "账户不存在"));
     }

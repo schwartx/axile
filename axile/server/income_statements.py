@@ -2,6 +2,7 @@
 
 from bisect import bisect_right
 from collections import Counter, defaultdict
+from collections.abc import Sequence
 from datetime import datetime
 from math import isfinite
 from zoneinfo import ZoneInfo
@@ -90,7 +91,7 @@ async def preview_income(
     }
 
 
-def _trade_status(item: dict, matches: list[dict], duplicate: bool) -> str | None:
+def _trade_status(item: dict, matches: Sequence[dict], duplicate: bool) -> str | None:
     if len(matches) != 1 or duplicate:
         return "成交无法唯一匹配"
     fill = matches[0]
@@ -117,7 +118,7 @@ def _trade_status(item: dict, matches: list[dict], duplicate: bool) -> str | Non
 
 
 def _status(
-    item: dict, known: dict | None, matches: list[dict], duplicate: bool, rates: list[tuple[int, float]]
+    item: dict, known: dict | None, matches: Sequence[dict], duplicate: bool, rates: Sequence[tuple[int, float]]
 ) -> str | None:
     kind = item["entry_type"]
     if known:
@@ -173,7 +174,11 @@ def compare_income(data: dict, currency: str, day: str) -> list[dict]:
         }
         key = (row["symbol"], row["trade_id"])
         status = _status(
-            item, known.get(item["key"]), fills[key], counts[row["kind"], *key] > 1, rates[row["currency"]]
+            item,
+            known.get(item["key"]),
+            fills.get(key, ()),
+            counts[row["kind"], *key] > 1,
+            rates.get(row["currency"], ()),
         )
         if status is None and not (item["rate"] and item["rate"] > 0 and isfinite(item["rate"] * item["amount"])):
             status = "缺少有效汇率"

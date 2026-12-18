@@ -7,6 +7,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Write};
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
@@ -37,22 +38,24 @@ pub fn operation<T>(
     if current().is_none() {
         return task();
     }
-    let saved = CONTEXT.with(|context| context.borrow().clone());
-    let mut context = saved
-        .get("context")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
+    let (mut context, mut parents) = CONTEXT.with(|context| {
+        let saved = context.borrow();
+        let context = saved
+            .get("context")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        let parents = saved
+            .get("spans")
+            .and_then(|value| Vec::<Span>::deserialize(value).ok())
+            .unwrap_or_default();
+        (context, parents)
+    });
     for key in ["account_id", "execution_id", "symbol", "channel"] {
         if let Some(value) = request.get(key).filter(|value| !value.is_null()) {
             context.insert(key.into(), value.clone());
         }
     }
-    let mut parents: Vec<Span> = saved
-        .get("spans")
-        .cloned()
-        .and_then(|value| serde_json::from_value(value).ok())
-        .unwrap_or_default();
     let own = span(
         name.into(),
         parents.last().map(|parent| parent.id),
@@ -120,7 +123,6 @@ impl Event {
         if self.fields.len() != self.args.len()
             || self.fields.iter().any(String::is_empty)
             || self.fields.iter().collect::<HashSet<_>>().len() != self.fields.len()
-            || level(&self.level).is_none()
             || !valid_template(&self.template, &self.fields)
             || self.metadata.get("kind").is_some_and(|kind| {
                 !matches!(kind.as_str(), Some("event" | "span_start" | "span_end"))
@@ -213,21 +215,17 @@ enum DropReason {
     Invalid,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, Serialize)]
 struct DropCounts {
+    #[serde(rename = "queue_full")]
     full: u64,
     unavailable: u64,
     invalid: u64,
 }
 
 impl DropCounts {
-    fn from_stats(stats: &Value) -> Self {
-        let reasons = &stats["dropped_by_reason"];
-        Self {
-            full: reasons["queue_full"].as_u64().unwrap_or(0),
-            unavailable: reasons["unavailable"].as_u64().unwrap_or(0),
-            invalid: reasons["invalid"].as_u64().unwrap_or(0),
-        }
+    fn total(self) -> u64 {
+        self.full + self.unavailable + self.invalid
     }
 
     fn add_to(self, counters: &Counters) {
@@ -275,12 +273,19 @@ struct Counters {
 }
 
 impl Counters {
-    fn snapshot(&self) -> Value {
+    fn drops(&self) -> DropCounts {
+        DropCounts {
+            full: self.full.load(Ordering::Relaxed),
+            unavailable: self.unavailable.load(Ordering::Relaxed),
+            invalid: self.invalid.load(Ordering::Relaxed),
+        }
+    }
+
+    fn snapshot(&self, reasons: DropCounts) -> Value {
         let get = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
-        let reasons = json!({"queue_full": get(&self.full), "unavailable": get(&self.unavailable), "invalid": get(&self.invalid)});
         json!({
             "accepted_total": get(&self.accepted), "written_total": get(&self.written),
-            "dropped_total": reasons.as_object().into_iter().flatten().map(|(_, n)| n.as_u64().unwrap_or(0)).sum::<u64>(),
+            "dropped_total": reasons.total(),
             "dropped_by_reason": reasons, "write_errors_total": get(&self.write_errors),
             "unconfirmed_total": get(&self.unconfirmed), "console_dropped_total": get(&self.console_dropped),
             "archive_errors_total": get(&self.archive_errors),
@@ -307,18 +312,10 @@ impl Logger {
         directory: &Path,
         capacity: usize,
         max_bytes: u64,
-        rotation_seconds: u64,
-        minimum: &str,
+        period_us: NonZeroU64,
+        minimum_level: u8,
         rotation_json: Option<&str>,
     ) -> Result<Arc<Self>, String> {
-        let minimum_level = level(minimum).ok_or("unknown logging level")?;
-        if capacity == 0
-            || max_bytes == 0
-            || rotation_seconds == 0
-            || rotation_seconds > u64::MAX / 1_000_000
-        {
-            return Err("logging capacity and rotation limits must be positive".into());
-        }
         let base_us = now_us();
         let run_id = format!(
             "{:x}-{:x}-{:x}",
@@ -326,7 +323,7 @@ impl Logger {
             std::process::id(),
             NEXT_SPAN.fetch_add(1, Ordering::Relaxed)
         );
-        let rotation = Rotation::new(rotation_json, rotation_seconds, base_us)?;
+        let rotation = Rotation::new(rotation_json, period_us, base_us)?;
         let writer = Writer::open(directory, &run_id, base_us, max_bytes, rotation)
             .map_err(|error| error.to_string())?;
         let (sender, receiver) = mpsc::sync_channel(capacity);
@@ -365,11 +362,12 @@ impl Logger {
         Ok(logger)
     }
 
-    fn emit(&self, event: Event) -> bool {
-        if level(&event.level).is_some_and(|severity| severity < self.minimum_level) {
+    fn emit(&self, severity: Option<u8>, build: impl FnOnce() -> Event) -> bool {
+        if severity.is_some_and(|severity| severity < self.minimum_level) {
             return true;
         }
-        if !event.validate() {
+        let event = build();
+        if severity.is_none() || !event.validate() {
             self.record_drop(DropReason::Invalid);
             return false;
         }
@@ -398,16 +396,17 @@ impl Logger {
         }
     }
 
-    fn stats(&self) -> Value {
+    fn stats(&self) -> (Value, DropCounts) {
         let recovered = lock(&self.recovered);
         if !*recovered {
             std::mem::take(&mut *lock(&PENDING_DROPS)).add_to(&self.counters);
         }
-        let mut stats = self.counters.snapshot();
+        let drops = self.counters.drops();
+        let mut stats = self.counters.snapshot(drops);
         stats["run_id"] = json!(self.run_id);
         stats["time_base"] = json!(iso_time(self.base_us));
         stats["stopped"] = json!(self.stopped.load(Ordering::Acquire));
-        stats
+        (stats, drops)
     }
 
     fn record_drop(&self, reason: DropReason) {
@@ -426,7 +425,7 @@ impl Logger {
     fn recover_drops(&self, saved: DropCounts) {
         let mut recovered = lock(&self.recovered);
         if !*recovered {
-            let outstanding = DropCounts::from_stats(&self.counters.snapshot()).unsaved(saved);
+            let outstanding = self.counters.drops().unsaved(saved);
             lock(&PENDING_DROPS).add(outstanding);
             *recovered = true;
         }
@@ -449,14 +448,15 @@ pub fn start(
     minimum: &str,
     rotation_json: Option<&str>,
 ) -> Result<(), String> {
-    if capacity == 0
-        || max_bytes == 0
-        || rotation_seconds == 0
-        || rotation_seconds > u64::MAX / 1_000_000
-        || level(minimum).is_none()
-    {
-        return Err("invalid logging configuration".into());
+    const INVALID: &str = "invalid logging configuration";
+    if capacity == 0 || max_bytes == 0 {
+        return Err(INVALID.into());
     }
+    let period_us = rotation_seconds
+        .checked_mul(1_000_000)
+        .and_then(NonZeroU64::new)
+        .ok_or(INVALID)?;
+    let minimum_level = level(minimum).ok_or(INVALID)?;
     if current().is_some_and(|logger| {
         !logger.stopped.load(Ordering::Acquire) && logger.directory == Path::new(directory)
     }) {
@@ -467,8 +467,8 @@ pub fn start(
         Path::new(directory),
         capacity,
         max_bytes,
-        rotation_seconds,
-        minimum,
+        period_us,
+        minimum_level,
         rotation_json,
     )?;
     *lock(&CURRENT) = Some(logger);
@@ -481,7 +481,7 @@ pub fn emit_json(payload: &str) -> bool {
         return false;
     };
     match serde_json::from_str::<Event>(payload) {
-        Ok(event) => logger.emit(event),
+        Ok(event) => logger.emit(level(&event.level), || event),
         Err(_) => {
             logger.record_drop(DropReason::Invalid);
             false
@@ -513,12 +513,9 @@ pub fn archive_failed(run_id: Option<&str>) {
     }
 }
 pub fn stats() -> Value {
-    current().map(|logger| logger.stats()).unwrap_or_else(
-        || {
-            let pending = lock(&PENDING_DROPS);
-            json!({"dropped_total": pending.full + pending.unavailable + pending.invalid, "stopped": true})
-        },
-    )
+    current()
+        .map(|logger| logger.stats().0)
+        .unwrap_or_else(|| json!({"dropped_total": lock(&PENDING_DROPS).total(), "stopped": true}))
 }
 pub fn console(run_id: Option<&str>) -> Option<String> {
     current_for(run_id).and_then(|logger| lock(&logger.console).try_recv().ok())
@@ -559,23 +556,37 @@ pub fn native_event(
     error: Option<String>,
 ) {
     if let Some(logger) = current() {
-        if level(severity).is_some_and(|severity| severity < logger.minimum_level) {
-            return;
-        }
-        let (template, mut fields, mut args, kind) = match outcome {
-            Some(value) => (
-                format!("{name}完成"),
-                vec!["outcome".into()],
-                vec![json!(value)],
-                "span_end",
-            ),
-            None => (format!("{name}开始"), vec![], vec![], "span_start"),
-        };
-        if let Some(error) = error {
-            fields.push("error".into());
-            args.push(json!(error));
-        }
-        logger.emit(Event { level: severity.into(), template, fields, args, metadata: json!({"component":"数据库", "kind":kind, "source":{"name":"axile.native", "function":name}}).as_object().cloned().unwrap_or_default(), context, spans: spans.to_vec() });
+        logger.emit(level(severity), || {
+            let (template, mut fields, mut args, kind) = match outcome {
+                Some(value) => (
+                    format!("{name}完成"),
+                    vec!["outcome".into()],
+                    vec![json!(value)],
+                    "span_end",
+                ),
+                None => (format!("{name}开始"), vec![], vec![], "span_start"),
+            };
+            if let Some(error) = error {
+                fields.push("error".into());
+                args.push(json!(error));
+            }
+            Event {
+                level: severity.into(),
+                template,
+                fields,
+                args,
+                metadata: Map::from_iter([
+                    ("component".into(), json!("数据库")),
+                    ("kind".into(), json!(kind)),
+                    (
+                        "source".into(),
+                        json!({"name":"axile.native", "function":name}),
+                    ),
+                ]),
+                context,
+                spans: spans.to_vec(),
+            }
+        });
     }
 }
 
@@ -589,10 +600,10 @@ fn run(
     let mut last_stats = Value::Null;
     let mut saved_drops = DropCounts::default();
     loop {
-        let event = match receiver.recv_timeout(Duration::from_millis(100)) {
-            Ok(event) => Some(event),
-            Err(mpsc::RecvTimeoutError::Timeout) => None,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        let (event, exiting) = match receiver.recv_timeout(Duration::from_millis(100)) {
+            Ok(event) => (Some(event), false),
+            Err(mpsc::RecvTimeoutError::Timeout) => (None, false),
+            Err(mpsc::RecvTimeoutError::Disconnected) => (None, true),
         };
         if let Some(event) = event {
             for event in std::iter::once(event).chain(receiver.try_iter().take(255)) {
@@ -619,9 +630,10 @@ fn run(
             }
         }
         let snapshot = logger.stats();
-        if snapshot != last_stats
-            && (writer.last_sync.elapsed() >= Duration::from_secs(1)
-                || logger.stopped.load(Ordering::Acquire))
+        if exiting
+            || (snapshot.0 != last_stats
+                && (writer.last_sync.elapsed() >= Duration::from_secs(1)
+                    || logger.stopped.load(Ordering::Acquire)))
         {
             if writer
                 .checkpoint(
@@ -636,21 +648,11 @@ fn run(
                 fail_writer(&receiver, logger, writer.unsynced_records);
                 return saved_drops;
             }
-            last_stats = snapshot;
+            if exiting {
+                break;
+            }
+            last_stats = snapshot.0;
         }
-    }
-    let snapshot = logger.stats();
-    if writer
-        .checkpoint(
-            &snapshot,
-            &mut saved_drops,
-            &console,
-            &archives,
-            &logger.counters,
-        )
-        .is_err()
-    {
-        fail_writer(&receiver, logger, writer.unsynced_records);
     }
     saved_drops
 }
@@ -845,6 +847,21 @@ impl Writer {
                 ]))?;
             }
         }
+        self.event_line(now, template, context, event)?;
+        let record = json!({"run_id":self.run_id,"seq":self.sequence,"timestamp":iso_time(self.base_us+self.last_time),"level":event.level,"template":event.template,"fields":event.fields,"args":event.args,"metadata":event.metadata,"context":event.context,"span_id":event.spans.last().map(|span|span.id)});
+        if console.try_send(record.to_string()).is_err() {
+            counters.console_dropped.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    fn event_line(
+        &mut self,
+        now: u64,
+        template: u64,
+        context: u64,
+        event: &Event,
+    ) -> io::Result<()> {
         self.last_time = self.last_time.max(now.saturating_sub(self.base_us));
         self.sequence += 1;
         self.line(&json!([
@@ -855,34 +872,29 @@ impl Writer {
             context,
             event.spans.last().map(|span| span.id),
             event.args
-        ]))?;
-        let record = json!({"run_id":self.run_id,"seq":self.sequence,"timestamp":iso_time(self.base_us+self.last_time),"level":event.level,"template":event.template,"fields":event.fields,"args":event.args,"metadata":event.metadata,"context":event.context,"span_id":event.spans.last().map(|span|span.id)});
-        if console.try_send(record.to_string()).is_err() {
-            counters.console_dropped.fetch_add(1, Ordering::Relaxed);
-        }
-        Ok(())
+        ]))
     }
 
     fn checkpoint(
         &mut self,
-        stats: &Value,
+        (stats, drops): &(Value, DropCounts),
         saved_drops: &mut DropCounts,
         console: &SyncSender<String>,
         archives: &SyncSender<PathBuf>,
         counters: &Counters,
     ) -> io::Result<()> {
-        let dropped = stats["dropped_total"].as_u64().unwrap_or(0);
-        let previous = saved_drops.full + saved_drops.unavailable + saved_drops.invalid;
+        let dropped = drops.total();
+        let previous = saved_drops.total();
         if dropped > previous {
             let warning = Event {
                 level: "WARNING".into(),
                 template: "日志丢弃 {delta} 条，累计 {total} 条".into(),
                 fields: vec!["delta".into(), "total".into()],
                 args: vec![json!(dropped - previous), json!(dropped)],
-                metadata: json!({"component":"系统","kind":"event"})
-                    .as_object()
-                    .cloned()
-                    .unwrap_or_default(),
+                metadata: Map::from_iter([
+                    ("component".into(), json!("系统")),
+                    ("kind".into(), json!("event")),
+                ]),
                 context: Map::new(),
                 spans: vec![],
             };
@@ -893,28 +905,19 @@ impl Writer {
             template: "日志统计 {stats}".into(),
             fields: vec!["stats".into()],
             args: vec![stats.clone()],
-            metadata: json!({"component":"系统","kind":"event","log_stats":true})
-                .as_object()
-                .cloned()
-                .unwrap_or_default(),
+            metadata: Map::from_iter([
+                ("component".into(), json!("系统")),
+                ("kind".into(), json!("event")),
+                ("log_stats".into(), json!(true)),
+            ]),
             context: Map::new(),
             spans: vec![],
         };
         let template = self.template(&event)?;
-        self.sequence += 1;
-        self.last_time = self.last_time.max(now_us().saturating_sub(self.base_us));
-        self.line(&json!([
-            "E",
-            self.sequence,
-            self.last_time,
-            template,
-            0,
-            null,
-            event.args
-        ]))?;
+        self.event_line(now_us(), template, 0, &event)?;
         self.file.flush()?;
         // A readable checkpoint must not be counted again if its later sync fails.
-        *saved_drops = DropCounts::from_stats(stats);
+        *saved_drops = *drops;
         self.file.get_ref().sync_data()?;
         self.unsynced_records = 0;
         self.last_sync = std::time::Instant::now();

@@ -161,36 +161,42 @@ async def read_message(reader: asyncio.StreamReader) -> str:
     return (await reader.readexactly(length)).decode()
 
 
-def validate_message(message: dict, uri: str, previews: SourcePreviews) -> None:
-    """草稿可编辑；受限源码仅允许只读语言服务请求."""
-    method = message.get("method", "")
-    allowed = {
-        "initialize",
-        "initialized",
-        "shutdown",
-        "exit",
-        "$/cancelRequest",
+_READONLY_METHODS = frozenset(
+    {
         "textDocument/didOpen",
-        "textDocument/didChange",
         "textDocument/didClose",
         "textDocument/completion",
-        "completionItem/resolve",
         "textDocument/hover",
         "textDocument/signatureHelp",
         "textDocument/diagnostic",
         "textDocument/definition",
         "textDocument/references",
-        "textDocument/rename",
-        "textDocument/prepareRename",
-        "textDocument/codeAction",
-        "codeAction/resolve",
         "textDocument/semanticTokens/full",
         "textDocument/inlayHint",
-        "inlayHint/resolve",
         "textDocument/foldingRange",
         "textDocument/documentSymbol",
     }
-    if not isinstance(method, str) or (method and method not in allowed):
+)
+_ALLOWED_METHODS = _READONLY_METHODS | {
+    "initialize",
+    "initialized",
+    "shutdown",
+    "exit",
+    "$/cancelRequest",
+    "textDocument/didChange",
+    "completionItem/resolve",
+    "textDocument/rename",
+    "textDocument/prepareRename",
+    "textDocument/codeAction",
+    "codeAction/resolve",
+    "inlayHint/resolve",
+}
+
+
+def validate_message(message: dict, uri: str, previews: SourcePreviews) -> None:
+    """草稿可编辑；受限源码仅允许只读语言服务请求."""
+    method = message.get("method", "")
+    if not isinstance(method, str) or (method and method not in _ALLOWED_METHODS):
         raise ValueError("不支持的编辑器操作")
     params = message.get("params", {})
     if not isinstance(params, dict):
@@ -201,21 +207,7 @@ def validate_message(message: dict, uri: str, previews: SourcePreviews) -> None:
     document_uri = document.get("uri") if isinstance(document, dict) else None
     if document_uri == uri:
         return
-    readonly_methods = {
-        "textDocument/didOpen",
-        "textDocument/didClose",
-        "textDocument/completion",
-        "textDocument/hover",
-        "textDocument/signatureHelp",
-        "textDocument/diagnostic",
-        "textDocument/definition",
-        "textDocument/references",
-        "textDocument/semanticTokens/full",
-        "textDocument/inlayHint",
-        "textDocument/foldingRange",
-        "textDocument/documentSymbol",
-    }
-    if not isinstance(document_uri, str) or method not in readonly_methods or document_uri not in previews.sent:
+    if not isinstance(document_uri, str) or method not in _READONLY_METHODS or document_uri not in previews.sent:
         raise ValueError("文档不属于当前编辑会话")
     if method == "textDocument/didOpen":
         text = document.get("text")

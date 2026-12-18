@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import hashlib
 
+from axile.server.execution_replay.contracts import MAX_SAFE_INTEGER
 from axile.server.execution_replay.reader import ReadError
 
-SAFE = 9_007_199_254_740_991
 PAGE_ROWS = 256
 BLOCK_ROWS = 1024
 PAGE_BYTES = PAGE_ROWS * 15 + 16
@@ -18,11 +18,12 @@ class _Ints:
         if not isinstance(data, bytes) or not 16 < len(data) <= maximum:
             raise ReadError("REPLAY_INDEX_LOCATIONS")
         work(len(data), len(data))
-        if hashlib.sha256(data[:-16]).digest()[:16] != data[-16:]:
+        payload = data[:-16]
+        if hashlib.sha256(payload).digest()[:16] != data[-16:]:
             raise ReadError("REPLAY_INDEX_LOCATIONS")
-        self.data, self.offset = data[:-16], 0
+        self.data, self.offset = payload, 0
 
-    def read(self, maximum=SAFE):
+    def read(self, maximum=MAX_SAFE_INTEGER):
         value = 0
         for shift in range(0, 64, 7):
             if self.offset >= len(self.data):
@@ -45,8 +46,8 @@ def _page(row, work):
     count = row["last_seq"] - row["first_seq"] + 1
     if (
         not 1 <= count <= PAGE_ROWS
-        or not 1 <= row["first_seq"] <= row["last_seq"] <= SAFE
-        or not 0 <= row["first_time"] <= row["last_time"] <= SAFE
+        or not 1 <= row["first_seq"] <= row["last_seq"] <= MAX_SAFE_INTEGER
+        or not 0 <= row["first_time"] <= row["last_time"] <= MAX_SAFE_INTEGER
     ):
         raise ReadError("REPLAY_INDEX_LOCATIONS")
     source = _Ints(row["positions"], PAGE_BYTES, work)
@@ -61,7 +62,7 @@ def _page(row, work):
         encoded = source.read(2 * 0xFFFFFFFF)
         block += (encoded >> 1) ^ -(encoded & 1)
         line = source.read(BLOCK_ROWS - 1)
-        if time > SAFE or not 1 <= block <= 0xFFFFFFFF:
+        if time > MAX_SAFE_INTEGER or not 1 <= block <= 0xFFFFFFFF:
             raise ReadError("REPLAY_INDEX_LOCATIONS")
         result.append({"seq": row["first_seq"] + index, "time": time, "block": block, "line": line})
         if index % 16 == 0:
@@ -93,7 +94,7 @@ def _selected(db, recording, stream, cutoff, bound, evidence, work):
             raise ReadError("REPLAY_INDEX_LOCATIONS")
         sequence += delta
         time += elapsed
-        if time > SAFE or sequence > SAFE:
+        if time > MAX_SAFE_INTEGER or sequence > MAX_SAFE_INTEGER:
             raise ReadError("REPLAY_INDEX_LOCATIONS")
         if (time, sequence) <= bound and sequence <= cutoff:
             selected = {"seq": sequence, "time": time, "block": block["id"], "line": line}

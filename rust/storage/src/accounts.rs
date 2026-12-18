@@ -149,7 +149,14 @@ pub(crate) fn normalize_schedule(values: &mut Map<String, Value>) -> Result<(), 
     Ok(())
 }
 
-fn account_row(row: &Row<'_>, states: bool) -> Result<Value, AnalysisError> {
+#[derive(Clone, Copy)]
+enum AccountRead {
+    Snapshot,
+    Full,
+    Current,
+}
+
+fn account_row(row: &Row<'_>, read: AccountRead) -> Result<Value, AnalysisError> {
     let mut data = Map::new();
     for (index, name) in IDENTITY.iter().enumerate() {
         data.insert(
@@ -163,6 +170,7 @@ fn account_row(row: &Row<'_>, states: bool) -> Result<Value, AnalysisError> {
             },
         );
     }
+    let archived = !data["archived_at"].is_null();
     let connection: String = row.get(IDENTITY.len()).map_err(sql)?;
     data.insert("account_config".into(), Value::Object(object(&connection)?));
     for offset in 1..=GROUPS.len() {
@@ -187,7 +195,7 @@ fn account_row(row: &Row<'_>, states: bool) -> Result<Value, AnalysisError> {
     data.entry("replay_recording_enabled")
         .or_insert(json!(false));
     validate_replay_recording(data.get("replay_recording_enabled"), "ACCOUNT_DATA")?;
-    if states {
+    if !matches!(read, AccountRead::Snapshot) {
         for (offset, name, boolean, table) in [
             (
                 0,
@@ -221,14 +229,18 @@ fn account_row(row: &Row<'_>, states: bool) -> Result<Value, AnalysisError> {
             json!(row.get::<_, bool>(IDENTITY.len() + 8).map_err(sql)?),
         );
     }
+    if matches!(read, AccountRead::Current) {
+        check_archived(archived)?;
+    }
     Ok(Value::Object(data))
 }
 
 fn select_accounts(
     connection: &Connection,
     account_id: Option<i64>,
-    states: bool,
+    read: AccountRead,
 ) -> Result<Vec<Value>, AnalysisError> {
+    let states = !matches!(read, AccountRead::Snapshot);
     let query = format!(
         "{ACCOUNT_SELECT}{}{ACCOUNT_FROM}{} WHERE (?1 IS NULL OR a.id=?1) ORDER BY a.id",
         if states { STATE_SELECT } else { "" },
@@ -238,7 +250,7 @@ fn select_accounts(
     let mut rows = statement.query([account_id]).map_err(sql)?;
     let mut result = Vec::new();
     while let Some(row) = rows.next().map_err(sql)? {
-        result.push(account_row(row, states)?);
+        result.push(account_row(row, read)?);
     }
     Ok(result)
 }
@@ -247,7 +259,7 @@ pub(crate) fn snapshot_on(
     connection: &Connection,
     account_id: i64,
 ) -> Result<Option<Value>, AnalysisError> {
-    let mut account = select_accounts(connection, Some(account_id), false)?.pop();
+    let mut account = select_accounts(connection, Some(account_id), AccountRead::Snapshot)?.pop();
     if let Some(account) = account.as_mut() {
         let revision = connection
             .query_row(
@@ -267,26 +279,42 @@ pub(crate) fn load_on(
     connection: &Connection,
     account_id: i64,
 ) -> Result<Option<Value>, AnalysisError> {
-    Ok(select_accounts(connection, Some(account_id), true)?.pop())
+    Ok(select_accounts(connection, Some(account_id), AccountRead::Full)?.pop())
 }
 
 pub(crate) fn list_on(connection: &Connection) -> Result<Vec<Value>, AnalysisError> {
-    select_accounts(connection, None, true)
+    select_accounts(connection, None, AccountRead::Full)
 }
 
 pub(crate) fn ensure_current_on(
     connection: &Connection,
     account_id: i64,
 ) -> Result<(), AnalysisError> {
-    let archived: bool = connection
+    check_archived(
+        archived_on(connection, account_id)
+            .map_err(sql)?
+            .unwrap_or(false),
+    )
+}
+
+pub(crate) fn valid_page_limit(limit: i64) -> bool {
+    (1..=500).contains(&limit)
+}
+
+pub(crate) fn archived_on(
+    connection: &Connection,
+    account_id: i64,
+) -> rusqlite::Result<Option<bool>> {
+    connection
         .query_row(
             "SELECT archived_at_us IS NOT NULL FROM account WHERE id=?1",
             [account_id],
             |row| row.get(0),
         )
         .optional()
-        .map_err(sql)?
-        .unwrap_or(false);
+}
+
+pub(crate) fn check_archived(archived: bool) -> Result<(), AnalysisError> {
     if archived {
         return Err(AnalysisError::new(
             "ACCOUNT_CONFLICT",
@@ -294,6 +322,12 @@ pub(crate) fn ensure_current_on(
         ));
     }
     Ok(())
+}
+
+fn require_current_on(connection: &Connection, account_id: i64) -> Result<Value, AnalysisError> {
+    select_accounts(connection, Some(account_id), AccountRead::Current)?
+        .pop()
+        .ok_or_else(|| AnalysisError::new("ACCOUNT_NOT_FOUND", "账户不存在"))
 }
 
 fn require_on(connection: &Connection, account_id: i64) -> Result<Value, AnalysisError> {
@@ -316,6 +350,9 @@ fn check_revision(account: &Value, request: &Value) -> Result<(), AnalysisError>
     }
     Ok(())
 }
+
+pub(crate) const CURRENT_PORTFOLIO: &str =
+    "(SELECT portfolio_id FROM portfolioaccount WHERE account_id=a.id ORDER BY id DESC LIMIT 1)";
 
 pub(crate) fn latest_portfolio_on(
     connection: &Connection,
@@ -617,24 +654,27 @@ pub fn account_portfolio_records_json(
     json_bytes(&account_portfolio_records(path, request)?)
 }
 
+fn replay_on(connection: &Connection, key: &str) -> Result<Option<Value>, AnalysisError> {
+    let account_id: Option<i64> = connection
+        .query_row(
+            "SELECT account_id FROM accountruntimesync WHERE create_request_key=?1",
+            [key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql)?;
+    account_id
+        .map(|account_id| require_on(connection, account_id))
+        .transpose()
+}
+
 pub fn account_create_replay(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let key = request
         .get("idempotency_key")
         .and_then(Value::as_str)
         .ok_or_else(|| invalid("缺少创建请求键"))?;
     crate::with_read_snapshot(Path::new(path), |connection| {
-        let account_id: Option<i64> = connection
-            .query_row(
-                "SELECT account_id FROM accountruntimesync WHERE create_request_key=?1",
-                [key],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(sql)?;
-        account_id
-            .map(|account_id| require_on(connection, account_id))
-            .transpose()
-            .map(|account| account.unwrap_or(Value::Null))
+        replay_on(connection, key).map(|account| account.unwrap_or(Value::Null))
     })
 }
 
@@ -647,18 +687,8 @@ pub fn account_create(path: &str, request: &Value) -> Result<Value, AnalysisErro
             .and_then(Value::as_str)
             .filter(|key| !key.is_empty());
         if let Some(key) = key {
-            let existing: Option<i64> = connection
-                .query_row(
-                    "SELECT account_id FROM accountruntimesync WHERE create_request_key=?1",
-                    [key],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(sql)?;
-            if let Some(account_id) = existing {
-                return Ok(
-                    json!({"account": require_on(&connection, account_id)?, "replayed": true}),
-                );
+            if let Some(account) = replay_on(&connection, key)? {
+                return Ok(json!({"account": account, "replayed": true}));
             }
         }
         let data = request
@@ -690,8 +720,7 @@ pub fn account_copy(path: &str, request: &Value) -> Result<Value, AnalysisError>
     let now = now(request)?;
     let connection = writer_scope::open_writer(Path::new(path))?;
     writer_scope::immediate(&connection, || {
-        let mut source = require_on(&connection, source_id)?;
-        ensure_current_on(&connection, source_id)?;
+        let mut source = require_current_on(&connection, source_id)?;
         check_revision(&source, request)?;
         if source["is_started"] == true {
             return Err(AnalysisError::new(
@@ -789,8 +818,9 @@ fn patch_on(
         if *group == "schedule" {
             normalize_schedule(&mut values)?;
         }
+        let options_changed = *group == "schedule" && changes.contains_key("channel_options");
         values.extend(changes);
-        if *group == "schedule" {
+        if options_changed {
             normalize_schedule(&mut values)?;
         }
         connection
@@ -812,8 +842,7 @@ pub fn account_update(path: &str, request: &Value) -> Result<Value, AnalysisErro
         .ok_or_else(|| invalid("缺少账户更新配置"))?;
     let connection = writer_scope::open_writer(Path::new(path))?;
     writer_scope::immediate(&connection, || {
-        let previous = require_on(&connection, account_id)?;
-        ensure_current_on(&connection, account_id)?;
+        let previous = require_current_on(&connection, account_id)?;
         check_revision(&previous, request)?;
         let (override_, code) = match data.get("account_control_override") {
             Some(value) => (value, "ACCOUNT_INPUT"),
@@ -821,26 +850,22 @@ pub fn account_update(path: &str, request: &Value) -> Result<Value, AnalysisErro
         };
         crate::control_policy::parse_override(override_.clone())
             .map_err(|error| AnalysisError::caused_by(code, error))?;
-        let runtime_changed = ["account_config", "trade_channel"].iter().any(|name| {
-            data.get(*name)
-                .is_some_and(|value| value != &previous[*name])
-        });
-        let schedule_changed = [
-            "cron_expr",
-            "supplement",
-            "channel_options",
-            "trade_channel",
-            "portfolio_id",
-        ]
-        .iter()
-        .any(|name| {
-            data.get(*name)
-                .is_some_and(|value| value != &previous[*name])
-        });
+        let changed = |name: &str| data.get(name).is_some_and(|value| value != &previous[name]);
+        let channel_changed = changed("trade_channel");
+        let runtime_changed = channel_changed || changed("account_config");
+        let changed_binding = data
+            .get("portfolio_id")
+            .filter(|id| *id != &previous["portfolio_id"]);
+        let schedule_changed = channel_changed
+            || changed_binding.is_some()
+            || ["cron_expr", "supplement", "channel_options"]
+                .into_iter()
+                .any(changed);
+        let stopped = data.get("is_started") == Some(&Value::Bool(false));
         if (!previous["supplement"].is_null() || previous["has_pending_supplement"] == true)
-            && (schedule_changed || data.get("is_started") == Some(&json!(false)))
+            && (schedule_changed || stopped)
         {
-            let reason = if data.get("is_started") == Some(&json!(false)) {
+            let reason = if stopped {
                 "account_stopped"
             } else {
                 "configuration_changed"
@@ -854,23 +879,15 @@ pub fn account_update(path: &str, request: &Value) -> Result<Value, AnalysisErro
             )?;
         }
         let is_signal = previous["trade_channel"] == SIGNAL_CHANNEL;
-        let becomes_signal = data
+        let channel = data
             .get("trade_channel")
-            .unwrap_or(&previous["trade_channel"])
-            == SIGNAL_CHANNEL;
-        if is_signal != becomes_signal {
+            .unwrap_or(&previous["trade_channel"]);
+        if is_signal != (channel == SIGNAL_CHANNEL) {
             return Err(invalid("调仓信号账户与交易账户不能互换渠道"));
         }
-        if is_signal
-            && data
-                .get("market")
-                .is_some_and(|market| market != &previous["market"])
-        {
+        if is_signal && changed("market") {
             return Err(invalid("调仓信号账户创建后不可更改市场"));
         }
-        let changed_binding = data
-            .get("portfolio_id")
-            .filter(|id| *id != &previous["portfolio_id"]);
         if is_signal || data.get("is_started") == Some(&json!(true)) || changed_binding.is_some() {
             validate_portfolio_on(
                 &connection,
@@ -885,9 +902,7 @@ pub fn account_update(path: &str, request: &Value) -> Result<Value, AnalysisErro
         }
         patch_on(&connection, account_id, data, now)?;
         if runtime_changed {
-            let channel = data
-                .get("trade_channel")
-                .unwrap_or(&previous["trade_channel"])
+            let channel = channel
                 .as_str()
                 .ok_or_else(|| invalid("交易渠道不能为空"))?;
             let config = data
@@ -931,11 +946,10 @@ pub fn account_archive(path: &str, request: &Value) -> Result<Value, AnalysisErr
         }
         if archive {
             let busy: bool = connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM execution_receipt WHERE account_id=?1 AND outcome IS NULL)
-                 OR EXISTS(SELECT 1 FROM supplement_group WHERE account_id=?1 AND status IN ('active','cancelling'))",
+                "SELECT EXISTS(SELECT 1 FROM execution_receipt WHERE account_id=?1 AND outcome IS NULL)",
                 [account_id], |row| row.get(0),
             ).map_err(sql)?;
-            if account["is_started"] == true || busy {
+            if account["is_started"] == true || account["has_pending_supplement"] == true || busy {
                 return Err(AnalysisError::new(
                     "ACCOUNT_CONFLICT",
                     "请先暂停账户并处理完执行中、排队中和补单任务，再归档",
@@ -1091,8 +1105,7 @@ pub fn account_update_backtest(path: &str, request: &Value) -> Result<Value, Ana
     }
     let connection = writer_scope::open_writer(Path::new(path))?;
     writer_scope::immediate(&connection, || {
-        require_on(&connection, account_id)?;
-        ensure_current_on(&connection, account_id)?;
+        require_current_on(&connection, account_id)?;
         patch_on(&connection, account_id, patch, now)?;
         connection.query_row(
             "SELECT json_extract(backtest,'$.backtest_fee_rate') FROM account_settings WHERE account_id=?1",

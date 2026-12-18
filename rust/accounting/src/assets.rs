@@ -186,7 +186,7 @@ impl Resident {
         quotes: HashMap<String, Quote>,
         window: QuoteWindow,
     ) -> LedgerResult<Option<Estimate<'_>>> {
-        let Some(basis) = self.session.basis.as_ref().filter(|_| self.valid()) else {
+        let Some((basis, live)) = self.session.basis.as_ref().zip(self.account.valid_live()) else {
             return Ok(None);
         };
         let (base, time) = basis.observation();
@@ -195,7 +195,7 @@ impl Resident {
         let (now, max_age, future) = window;
         let mut inputs = HashMap::new();
         let mut selected = HashMap::new();
-        for symbol in self.symbols() {
+        for symbol in live.indexed_symbols() {
             let mut price = basis
                 .symbols
                 .get(symbol)
@@ -229,7 +229,7 @@ impl Resident {
             inputs.insert(symbol.to_owned(), (price, unit, closed, true));
             selected.insert(symbol.to_owned(), (price, stamp));
         }
-        let available = self.cash().unwrap().1;
+        let available = live.cash.1;
         let reconciling = self.reconciling() || !self.settled();
         Ok(Some((
             base,
@@ -263,8 +263,8 @@ impl Resident {
                     if long { value / total } else { -value / total };
             }
         }
-        for (symbol, _, qty, .., available, _) in view.2 {
-            if qty > 0. && (include_frozen || available > 0.) {
+        for (symbol, .., available, _) in view.2 {
+            if include_frozen || available > 0. {
                 targets.insert(symbol.into(), 0.);
             }
         }

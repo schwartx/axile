@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 from axile.executor.models.portfolio_target import TargetMode
 from axile.server.db.models.base import now_str
@@ -80,40 +80,34 @@ def target_snapshot_public(
     snapshot: dict[str, Any] | None,
     *,
     weight_kind: Literal["raw", "normalized"],
-    weights: dict[str, float] | None = None,
-    quantities: dict[str, float] | None = None,
-    strategy_weights: dict[str, float] | None = None,
-    account_weights: dict[str, float] | None = None,
-    sizing: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """将显式加载的快照转换为稳定的页面响应。"""
-    if snapshot is None:
-        return {
-            "weights": {},
-            "target_mode": "weight",
-            "raw_targets": {},
-            "quantities": None,
-            "strategy_weights": None,
-            "account_weights": None,
-            "sizing": None,
-            "calculated_at": None,
-            "source": None,
-            "execution_id": None,
-            "context_account_id": None,
-        }
-    stored = snapshot.get("raw_weights") if weight_kind == "raw" else snapshot.get("normalized_weights")
-    mode = snapshot.get("target_mode", "weight")
-    return {
-        "weights": (weights if weights is not None else stored or {}) if mode == "weight" else {},
-        "target_mode": mode,
-        "raw_targets": snapshot.get("raw_weights") or {},
-        "quantities": quantities,
-        "strategy_weights": strategy_weights if mode == "weight" else None,
-        "account_weights": account_weights if mode == "weight" else None,
-        "sizing": sizing,
-        **({"sizing_prices": snapshot["sizing_prices"]} if "sizing_prices" in snapshot else {}),
-        "calculated_at": snapshot["calculated_at"],
-        "source": cast(Literal["manual", "execution", "signal"], snapshot["source"]),
-        "execution_id": snapshot["execution_id"],
-        "context_account_id": snapshot["account_id"],
+    result: dict[str, Any] = {
+        "weights": {},
+        "target_mode": "weight",
+        "raw_targets": {},
+        "quantities": None,
+        "strategy_weights": None,
+        "account_weights": None,
+        "sizing": None,
+        "calculated_at": None,
+        "source": None,
+        "execution_id": None,
+        "context_account_id": None,
     }
+    if snapshot is None:
+        return result
+    mode = snapshot.get("target_mode", "weight")
+    result.update(
+        target_mode=mode,
+        raw_targets=snapshot.get("raw_weights") or {},
+        calculated_at=snapshot["calculated_at"],
+        source=snapshot["source"],
+        execution_id=snapshot["execution_id"],
+        context_account_id=snapshot["account_id"],
+    )
+    if mode == "weight":
+        result["weights"] = snapshot.get(f"{weight_kind}_weights") or {}
+    if "sizing_prices" in snapshot:
+        result["sizing_prices"] = snapshot["sizing_prices"]
+    return result

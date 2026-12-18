@@ -37,6 +37,12 @@ class CancelledBeforeStart(Exception):
     """准备期间被取消或失去补发需求。"""
 
 
+def _calendar_context(account):
+    return supplements.calendar_context(
+        str(account.trade_channel), GMSessionSettings.from_channel_options(account.channel_options)
+    )
+
+
 async def _save_acceptance(runtime, request, execution_id, kind):
     clear = kind == ExecutionKind.CLEAR_POSITIONS
     step = None if clear else request.supplement_step_id or None
@@ -54,11 +60,7 @@ async def _save_acceptance(runtime, request, execution_id, kind):
         "supplement_step_id": step,
     }
     if step:
-        data.update(
-            supplements.calendar_context(
-                str(account.trade_channel), GMSessionSettings.from_channel_options(account.channel_options)
-            )
-        )
+        data.update(_calendar_context(account))
     if clear:
         data["algorithm"] = str(clear_algorithm(account).get("method", "SINGLE-MAKER"))
     else:
@@ -112,16 +114,9 @@ async def accept(runtime: Account, request: pb.ExecuteRequest):
 
 async def begin(runtime, execution_id, *, algorithm=None):
     """组合准备期间仍可取消。实际交易前核验当前实例和补发步骤。"""
-    if runtime.state.progress.execution_id != execution_id or runtime.closing or not runtime.ready:
+    if runtime.state.progress.execution_id != execution_id or not runtime.ready:
         raise AccountConnectionUnavailable("账户未就绪")
-    context = (
-        supplements.calendar_context(
-            str(runtime.config.trade_channel),
-            GMSessionSettings.from_channel_options(runtime.config.channel_options),
-        )
-        if runtime.config.supplement
-        else supplements.calendar_context(None)
-    )
+    context = _calendar_context(runtime.config) if runtime.config.supplement else supplements.calendar_context(None)
     if not await native_operation(
         "execution_started",
         {
@@ -270,6 +265,12 @@ def _release(runtime, key):
     runtime.state.finish(key)
 
 
+async def wait_for_acceptance(runtime: Account) -> None:
+    """只等待已占位的受理写入，不等待交易任务结束。"""
+    if runtime.task and not runtime.state.progress.execution_id:
+        await asyncio.gather(asyncio.shield(runtime.task), return_exceptions=True)
+
+
 async def terminate(runtime: Account, request):
     """先提交终止请求再触发同步交易线程。"""
     mode = ExecutionTerminateMode(pb.TerminateRequest.Mode.Name(request.mode).lower())
@@ -280,9 +281,7 @@ async def terminate(runtime: Account, request):
         raise Busy("正在终止账户执行")
     runtime.terminating = asyncio.current_task()
     try:
-        # 只等待已占位的受理写入，不等待交易任务结束。
-        if runtime.task and not runtime.state.progress.execution_id:
-            await asyncio.gather(asyncio.shield(runtime.task), return_exceptions=True)
+        await wait_for_acceptance(runtime)
         if request.HasField("execution_id"):
             row = await receipts.receipt(request.execution_id, runtime.account_id)
             if not row or row.account_id != runtime.account_id:

@@ -1,6 +1,12 @@
 //! Fixed, read-only raw replay lookup catalog. Callers cannot supply SQL.
 
 pub(super) fn query(operation: &str, count: usize) -> Result<String, &'static str> {
+    let location = |seek: &str| {
+        if count != 1 + seek.matches('?').count() {
+            return Err("REPLAY_INDEX_PARAMETERS");
+        }
+        Ok(format!("SELECT first_seq,last_seq,first_time,last_time,CASE WHEN length(positions)<={} THEN positions END AS positions FROM location_pages WHERE recording=? AND {seek} LIMIT 1", crate::locations::PAGE_BYTES))
+    };
     let sql = match operation {
         "block" => "SELECT id,stream,offset,length,raw_length,sha256,first_seq,last_seq FROM blocks WHERE recording=? AND id=?",
         "block_positions" => "SELECT CASE WHEN length(positions)<=16410 THEN positions END FROM blocks WHERE recording=? AND id=?",
@@ -26,10 +32,10 @@ pub(super) fn query(operation: &str, count: usize) -> Result<String, &'static st
         "layout" => "SELECT value FROM meta WHERE key='layout'",
         "linked_market_blocks" => "SELECT DISTINCT w.block FROM market_links l JOIN market_objects w ON w.recording=l.recording AND w.first_seq=l.seq AND w.kind=1 WHERE l.recording=? AND l.object IN ({ids}) AND w.stream=? AND w.block>? AND l.seq>? AND l.known_seq<=? ORDER BY w.block LIMIT ?",
         "linked_market_streams" => "SELECT DISTINCT w.stream FROM market_links l JOIN market_objects w ON w.recording=l.recording AND w.first_seq=l.seq AND w.kind=1 WHERE l.recording=? AND l.object IN ({ids}) AND l.known_seq<=? LIMIT 17",
-        "location_before" => "SELECT first_seq,last_seq,first_time,last_time,CASE WHEN length(positions)<=3856 THEN positions END AS positions FROM location_pages WHERE recording=? AND first_seq<? ORDER BY first_seq DESC LIMIT 1",
+        "location_before" => return location("first_seq<? ORDER BY first_seq DESC"),
+        "location_sequence" => return location("first_seq<=? ORDER BY first_seq DESC"),
+        "location_time" => return location("(first_time,first_seq)<=(?,?) ORDER BY first_time DESC,first_seq DESC"),
         "location_end" => "SELECT last_seq,last_time FROM location_pages WHERE recording=? AND first_seq<=? ORDER BY first_seq DESC LIMIT 1",
-        "location_sequence" => "SELECT first_seq,last_seq,first_time,last_time,CASE WHEN length(positions)<=3856 THEN positions END AS positions FROM location_pages WHERE recording=? AND first_seq<=? ORDER BY first_seq DESC LIMIT 1",
-        "location_time" => "SELECT first_seq,last_seq,first_time,last_time,CASE WHEN length(positions)<=3856 THEN positions END AS positions FROM location_pages WHERE recording=? AND (first_time,first_seq)<=(?,?) ORDER BY first_time DESC,first_seq DESC LIMIT 1",
         "market_block" => "SELECT id,stream,offset,length,raw_length,sha256,first_seq,last_seq FROM blocks WHERE recording=? AND id=? AND last_seq>? AND first_seq<=?",
         "market_identities" => "SELECT first_seq,suffix FROM market_objects INDEXED BY market_page WHERE recording=? AND kind=? AND namespace=? AND first_seq>? AND first_seq<=? ORDER BY first_seq LIMIT ?",
         "market_links" => "SELECT l.seq,l.object,EXISTS(SELECT 1 FROM market_links x WHERE x.recording=l.recording AND x.seq=l.seq AND x.object!=l.object AND x.known_seq<=?) AS conflict FROM market_links l WHERE l.recording=? AND l.object IN ({ids}) AND (l.seq,l.object)>(?,?) AND l.seq>? AND l.known_seq<=? ORDER BY l.seq,l.object LIMIT 129",

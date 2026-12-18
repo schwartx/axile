@@ -66,17 +66,23 @@ def close_market_data() -> None:
             logger.warning("独立行情源关闭失败")
 
 
-async def _fill_ctp_contract_specs(account: AccountContext, quotes: dict[str, PriceData], *, timeout: float) -> None:
-    """优先用缓存，缺项时通过所选账户的交易会话精确查询。"""
+def _apply_ctp_specs(quotes: dict[str, PriceData], *, signal: bool = False) -> dict[str, list[str]]:
     missing: dict[str, list[str]] = {}
+    signal_lookup = get_catalog().cached_signal_specs if signal else None
     for key, quote in quotes.items():
         if exchange := quote.exchange_id:
             symbol = f"{exchange}.{quote.symbol}"
-            instrument = get_catalog().cached(symbol)
+            instrument = signal_lookup(symbol) if signal_lookup else get_catalog().cached(symbol)
             if instrument is not None and instrument.has_specs:
                 quotes[key] = quote.updated(volume_multiple=instrument.multiplier, price_tick=instrument.tick)
-            else:
+            elif not signal:
                 missing.setdefault(symbol, []).append(key)
+    return missing
+
+
+async def _fill_ctp_contract_specs(account: AccountContext, quotes: dict[str, PriceData], *, timeout: float) -> None:
+    """优先用缓存，缺项时通过所选账户的交易会话精确查询。"""
+    missing = _apply_ctp_specs(quotes)
     if not missing:
         return
     try:

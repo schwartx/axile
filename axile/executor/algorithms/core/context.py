@@ -138,8 +138,11 @@ class OrderHandle:
 
     async def cancel(self, *, timeout: float = 10) -> str:
         """等到撤单核清或已成交。未确认时抛出 ExecutionError 并保留占用。"""
+        return (await self._cancel_snapshot(timeout=timeout)).status
+
+    async def _cancel_snapshot(self, *, timeout: float = 10) -> OrderState:
         await self._ctx._intent("cancel", self._handle, deadline=self._ctx.now + timeout)
-        return self.status
+        return self.snapshot()
 
     async def replace(
         self, *, price: float | None = None, market: bool = False, quantity: float | None = None, timeout: float = 10

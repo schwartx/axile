@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -33,9 +34,10 @@ async def runtime(native_database, monkeypatch):
     monkeypatch.setattr(execution, "_run", AsyncMock())
     binding = begin_connection_instance(account)
     assert binding is not None
-    monkeypatch.setattr(Account, "ready", property(lambda runtime: runtime.reconciled))
     runtime = Account(account, binding)
+    runtime.broker = SimpleNamespace(ledger=SimpleNamespace(error=None))
     runtime.reconciled = True
+    assert runtime.ready
     return runtime
 
 
@@ -84,7 +86,7 @@ async def test_not_ready_frame_revokes_trusted_orders_despite_sdk_login(runtime,
 @pytest.mark.anyio
 async def test_manual_cancel_reaches_current_account_once(runtime, monkeypatch):
     service = AccountService(runtime)
-    operation = AsyncMock(return_value=pb.Cancellation(state="terminal", command_id="cancel"))
+    operation = AsyncMock(return_value={"state": "terminal", "message": "订单已结束，未提交撤单"})
     monkeypatch.setattr(runtime, "order_operation", operation)
     request = pb.CancelRequest(
         instance_id=runtime.order_instance,

@@ -93,6 +93,12 @@ impl Manifest {
         Ok(manifest)
     }
 }
+pub(super) fn recording_id(name: &str) -> Option<&str> {
+    name.strip_prefix("raw-")?
+        .strip_suffix(".mcap")
+        .filter(|id| axile_replay::identifier(id).is_ok())
+}
+
 pub(super) fn validate_name(name: &str) -> Result<()> {
     let parts = name.split('/').collect::<Vec<_>>();
     if name.contains('\\')
@@ -104,19 +110,13 @@ pub(super) fn validate_name(name: &str) -> Result<()> {
         return Err(invalid("无效数据包路径"));
     }
     let valid = name == "database.sqlite3"
-        || (parts.len() >= 3
-            && parts[0] == "code"
-            && !parts[1].is_empty()
-            && parts[1].bytes().all(|b| b.is_ascii_digit()))
+        || (parts.len() >= 3 && parts[0] == "code" && parts[1].bytes().all(|b| b.is_ascii_digit()))
         || (parts.len() == 3
             && parts[0] == "replay"
             && parts[1]
                 .strip_prefix("account-")
                 .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
-            && parts[2]
-                .strip_prefix("raw-")
-                .and_then(|s| s.strip_suffix(".mcap"))
-                .is_some_and(|s| axile_replay::identifier(s).is_ok()));
+            && recording_id(parts[2]).is_some());
     if !valid {
         return Err(invalid("无效数据包路径"));
     }
@@ -185,12 +185,8 @@ fn collect(
     for (number, value) in directories.iter().enumerate() {
         let path = Path::new(value.as_str().ok_or_else(|| invalid("算法目录无效"))?);
         if path.exists() {
-            code_files(
-                &path.canonicalize().map_err(invalid)?,
-                &path.canonicalize().map_err(invalid)?,
-                &number.to_string(),
-                &mut files,
-            )?;
+            let path = path.canonicalize().map_err(invalid)?;
+            code_files(&path, &path, &number.to_string(), &mut files)?;
         }
     }
     Ok(files)
@@ -241,20 +237,24 @@ pub(super) fn export(database: &str, request: &Value) -> Result<Value> {
         .end
         .unwrap_or(Utc.timestamp_micros(end).unwrap().fixed_offset());
     let paths = collect(&base, directory, &plan, end_time, request)?;
+    if paths.len() > MAX_FILES {
+        return Err(invalid("数据包超过预算，请缩短范围"));
+    }
     let mut entries = BTreeMap::new();
     let mut size = 0u64;
     for (name, path) in &paths {
         validate_name(name)?;
+        let length = fs::metadata(path).map_err(invalid)?.len();
         size = size
-            .checked_add(fs::metadata(path).map_err(invalid)?.len())
+            .checked_add(length)
             .ok_or_else(|| invalid("数据包超过预算"))?;
-        if size > MAX_BYTES || paths.len() > MAX_FILES {
+        if size > MAX_BYTES {
             return Err(invalid("数据包超过预算，请缩短范围"));
         }
         entries.insert(
             name.clone(),
             Entry {
-                size: fs::metadata(path).map_err(invalid)?.len(),
+                size: length,
                 sha256: files::digest(path)?,
             },
         );
@@ -392,16 +392,6 @@ fn unpack(package: &Path, directory: &Path) -> Result<(Value, Manifest)> {
     }
     Ok((value, manifest))
 }
-fn destination(base: &Path, root: &Path, manifest: &Manifest, name: &str) -> PathBuf {
-    match name.strip_prefix("code/") {
-        Some(relative) => root
-            .join("algorithms")
-            .join(&manifest.source_id)
-            .join(&manifest.batch)
-            .join(relative),
-        None => base.join(name),
-    }
-}
 pub(super) fn import(database: &str, request: &Value) -> Result<Value> {
     let root = files::root(database)?;
     let temporary = tempfile::Builder::new()
@@ -423,40 +413,32 @@ pub(super) fn install(
 ) -> Result<Value> {
     let root = files::root(database)?;
     let base = files::base(database)?;
+    let algorithms = root
+        .join("algorithms")
+        .join(&manifest.source_id)
+        .join(&manifest.batch);
+    let mut code = Vec::new();
+    let mut code_roots = BTreeSet::new();
     for (name, entry) in &manifest.files {
-        if name == "database.sqlite3" || name.starts_with("replay/") {
+        let Some(relative) = name.strip_prefix("code/") else {
             continue;
-        }
-        let target = destination(&base, &root, &manifest, name);
+        };
+        let target = algorithms.join(relative);
         files::reject_links(&target)?;
         if target.exists() && files::digest(&target)? != entry.sha256 {
             return Err(invalid("同名录制内容冲突"));
         }
+        code_roots.insert(algorithms.join(relative.split('/').next().unwrap()));
+        code.push((name, target));
     }
     super::raw::validate(staging, &manifest)?;
     super::raw::check_destination(&base, staging, &manifest)?;
-    super::import_snapshot(
-        database,
-        &json!({"source_id":manifest.source_id,"snapshot":staging.join("database.sqlite3")}),
-    )?;
-    let mut code_roots = BTreeSet::new();
-    for name in manifest.files.keys() {
-        if name == "database.sqlite3" || name.starts_with("replay/") {
-            continue;
-        }
-        let target = destination(&base, &root, &manifest, name);
+    super::import_staged(database, staging, &manifest.source_id)?;
+    for (name, target) in code {
         files::mkdir(target.parent().unwrap())?;
         if !target.exists() {
             fs::rename(staging.join(name), &target).map_err(invalid)?;
             files::sync_directory(target.parent().unwrap())?;
-        }
-        if name.starts_with("code/") {
-            code_roots.insert(
-                root.join("algorithms")
-                    .join(&manifest.source_id)
-                    .join(&manifest.batch)
-                    .join(name.split('/').nth(1).unwrap()),
-            );
         }
     }
     super::raw::install(&base, staging, &manifest)?;

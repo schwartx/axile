@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Annotated
 
 from loguru import logger
@@ -13,13 +13,15 @@ from axile.executor.algorithms.utils.clock import clock_now_ms
 from axile.server.native_store import native_operation
 from axile.server.order_submissions import submission_database
 
+_SubmissionLimit = Annotated[int, Meta(ge=1, le=1_000_000_000)] | None
+
 
 @dataclass(kw_only=True)
 class SubmissionMonitorUpdate:
     """两个自然日调用阈值；空值禁用，正整数启用。"""
 
-    order_limit: Annotated[int, Meta(ge=1, le=1000000000)] | None = field(default=None)
-    combined_limit: Annotated[int, Meta(ge=1, le=1000000000)] | None = field(default=None)
+    order_limit: _SubmissionLimit = None
+    combined_limit: _SubmissionLimit = None
 
     __forbid_unknown__ = True
 

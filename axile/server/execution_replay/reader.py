@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from uuid import uuid4
 
+from axile.server.execution_replay.contracts import MAX_SAFE_INTEGER
+
 WINDOW = 10.0
 WINDOW_BYTES = 32 * 1024 * 1024
 ROOT_BYTES = 8 * 1024 * 1024
@@ -74,7 +76,6 @@ class ReadSession:
     ack: int = 0
     root: Root | None = None
     total_bytes: int = 0
-    total_index_steps: int = 0
     total_index_bytes: int = 0
     raw_bytes: int = 0
 
@@ -87,10 +88,8 @@ class Account:
     buckets: dict[int, int] = field(default_factory=dict)
     step_buckets: dict[int, int] = field(default_factory=dict)
     control_buckets: dict[int, int] = field(default_factory=dict)
-    total_controls: int = 0
     active: int = 0
     total_bytes: int = 0
-    total_index_steps: int = 0
     total_index_bytes: int = 0
     raw_bytes: int = 0
 
@@ -204,7 +203,7 @@ class Readers:
                         or type(steps) is not int
                         or not 0 <= steps <= root.step_limit
                         or type(total) is not int
-                        or not spent <= total <= 9_007_199_254_740_991
+                        or not spent <= total <= MAX_SAFE_INTEGER
                     ):
                         raise ReadError("REPLAY_RECOVERY_BUDGET", 422)
                     if previous:
@@ -218,12 +217,9 @@ class Readers:
                         root.raw_bytes, root.index_bytes = prior.raw_bytes, prior.index_bytes
                         self.sessions[sid].raw_bytes = previous.raw_bytes
                         self.sessions[sid].total_index_bytes = previous.total_index_bytes
-                        self.sessions[sid].total_index_steps = previous.total_index_steps
                         prior.sealed = True
                         prior.pins.clear()
                         del self.sessions[resume["session"]]
-                    else:
-                        self.sessions[sid].total_index_steps = steps
                     root.started -= elapsed / 1000
                     root.bytes, root.index_steps = spent, steps
                     root.attempt = root.canceled_through = attempt - 1
@@ -301,7 +297,7 @@ class Readers:
 
     def root(self, session: ReadSession, sequence: int) -> Root:
         """只准入 ACK 水位之后紧邻的一个根任务。"""
-        if type(sequence) is not int or sequence <= session.ack or sequence != session.ack + 1:
+        if type(sequence) is not int or sequence != session.ack + 1:
             raise ReadError("REPLAY_ROOT_RETIRED")
         if session.root is None:
             session.root = Root(sequence, self.now())
@@ -336,8 +332,7 @@ class Readers:
                     raise ReadError("REPLAY_CONTROL_RATE", 429)
                 slot = int(self.now())
                 owner.control_buckets[slot] = owner.control_buckets.get(slot, 0) + 1
-                owner.total_controls += 1
-            if request.get("reader_epoch") == self.epoch and request.get("session") not in self.sessions:
+            if request.get("session") not in self.sessions:
                 self.old(account, execution, request)
                 return {"state": "retired", "estimated": True}
             session = self.session(account, execution, request, control=True)
@@ -379,7 +374,7 @@ class Readers:
                 "session_raw_bytes": session.raw_bytes,
                 "account_raw_bytes": self.accounts[account].raw_bytes,
             }
-            if operation == "ack" and root.sealed and stopped:
+            if operation == "ack" and stopped:
                 root.pins.clear()
                 session.ack, session.root = seq, None
             return result
@@ -460,8 +455,6 @@ class Readers:
             session.total_index_bytes += index_bytes
             owner.total_index_bytes += index_bytes
             root.index_steps += steps
-            session.total_index_steps += steps
-            owner.total_index_steps += steps
             root.raw_bytes += raw_bytes
             session.raw_bytes += raw_bytes
             owner.raw_bytes += raw_bytes
@@ -515,6 +508,14 @@ def index(root: str | Path, account: int, cancel):
             db.close()
 
 
+def _valid_recording(recording: object) -> bool:
+    return (
+        isinstance(recording, str)
+        and 1 <= len(recording) <= 128
+        and all(c.isascii() and (c.isalnum() or c in "_-") for c in recording)
+    )
+
+
 def metadata(db, request: dict, work=lambda amount, read_bytes=0: None, *, account_id: int | None = None):
     """仅返回直接位置和有限目录，不解释原始业务载荷。"""
     if db is None:
@@ -538,7 +539,7 @@ def metadata(db, request: dict, work=lambda amount, read_bytes=0: None, *, accou
             recordings.append(
                 {
                     **{key: row[key] for key in row.keys() if key != "context"},
-                    "context": json.loads(row["context"]) if "context" in row.keys() else {},
+                    "context": json.loads(row["context"]),
                     "start_us": start[0] if start else None,
                     "streams": streams,
                     "symbols": symbols[:128],
@@ -552,11 +553,7 @@ def metadata(db, request: dict, work=lambda amount, read_bytes=0: None, *, accou
     if generation != request.get("index_generation"):
         raise ReadError("REPLAY_INDEX_GENERATION")
     recording, through = request.get("recording"), request.get("through_seq")
-    if (
-        not isinstance(recording, str)
-        or not 1 <= len(recording) <= 128
-        or not all(c in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for c in recording)
-    ):
+    if not _valid_recording(recording):
         raise ReadError("REPLAY_SOURCE_VIEW", 422)
     row = db.one("execution_recording", [recording, recording, request["execution_id"]])
     if row is None or type(through) is not int or not 0 <= through <= row["seq"]:
@@ -568,36 +565,24 @@ def metadata(db, request: dict, work=lambda amount, read_bytes=0: None, *, accou
     if frozen is None or through != frozen["seq"]:
         raise ReadError("REPLAY_SOURCE_COMMIT")
     row = frozen
+    context = {
+        "index_generation": generation,
+        "recording_id": recording,
+        "through_seq": through,
+        "commit_id": commit,
+    }
     if request.get("operation") == "display-blocks":
         from axile.server.execution_replay.raw_range import display_blocks
 
-        return {
-            **display_blocks(db, request),
-            "recording_id": recording,
-            "through_seq": through,
-            "commit_id": commit,
-            "index_generation": generation,
-        }
+        return {**display_blocks(db, request), **context}
     if request.get("operation") in {"range-blocks", "business-blocks"}:
         from axile.server.execution_replay.raw_range import locations
 
-        return {
-            **locations(db, request, work),
-            "index_generation": generation,
-            "recording_id": recording,
-            "through_seq": through,
-            "commit_id": commit,
-        }
+        return {**locations(db, request, work), **context}
     if request.get("operation", "").startswith("market-"):
         from axile.server.execution_replay.raw_market import locations
 
-        return {
-            **locations(db, request),
-            "index_generation": generation,
-            "recording_id": recording,
-            "through_seq": through,
-            "commit_id": commit,
-        }
+        return {**locations(db, request), **context}
     if request.get("operation") in {
         "objects",
         "object-streams",
@@ -611,23 +596,17 @@ def metadata(db, request: dict, work=lambda amount, read_bytes=0: None, *, accou
     }:
         from axile.server.execution_replay.raw_index import locations
 
-        context = {
-            "index_generation": generation,
-            "recording_id": recording,
-            "through_seq": through,
-            "commit_id": commit,
-        }
         if account_id is not None:
             context.update(account_id=account_id, execution_id=request["execution_id"])
         return locations(db, request, context=context, encoded=account_id is not None)
     if request.get("operation") == "plan":
-        target, cutoff = request.get("time_us"), request.get("capture_seq", 9_007_199_254_740_991)
+        target, cutoff = request.get("time_us"), request.get("capture_seq", MAX_SAFE_INTEGER)
         stream = request.get("stream")
         if (
             type(target) is not int
             or not 0 <= target <= row["watermark"]
             or type(cutoff) is not int
-            or not 0 <= cutoff <= 9_007_199_254_740_991
+            or not 0 <= cutoff <= MAX_SAFE_INTEGER
             or type(stream) is not int
             or not 0 <= stream <= 65535
         ):
@@ -647,15 +626,12 @@ def metadata(db, request: dict, work=lambda amount, read_bytes=0: None, *, accou
             retained = {r["block"] for r in evidence} | ({selected["block"]} if selected else set())
             blocks = [b for b in blocks if b["id"] in retained]
         return {
-            "index_generation": generation,
-            "recording_id": recording,
-            "through_seq": through,
-            "commit_id": commit,
+            **context,
             "cutoff_seq": cutoff_seq,
             "previous": previous,
             "next": following,
             "selected": dict(selected) if selected else None,
-            "evidence": [dict(r) for r in evidence],
+            "evidence": evidence,
             "blocks": blocks,
             "planned_bytes": sum(b["length"] for b in blocks),
             "target_us": target,
@@ -680,7 +656,7 @@ def metadata(db, request: dict, work=lambda amount, read_bytes=0: None, *, accou
             raise ReadError("REPLAY_BLOCK_BATCH", 413)
         return ordered
     block_id = request.get("block")
-    if type(block_id) is not int or not 1 <= block_id <= 9_007_199_254_740_991:
+    if type(block_id) is not int or not 1 <= block_id <= MAX_SAFE_INTEGER:
         raise ReadError("REPLAY_BLOCK_INVALID", 422)
     block = db.one("frozen_block", [recording, block_id, through])
     if block is None:
@@ -716,15 +692,21 @@ def read(root_path: str | Path, account: int, execution: str, request: dict, *, 
             if steps[0] + 100 > root.reserved_steps:
                 raise ReadError("REPLAY_INDEX_BUDGET", 413)
 
+        def handoff(value):
+            nonlocal held
+            check.usage = lambda: {
+                "bytes": root.bytes - credit + actual + index_bytes,
+                "index_steps": root.index_steps + steps[0] + 100,
+                "session_bytes": session.total_bytes - credit + actual + index_bytes,
+            }
+            held = True
+            return value, release, check
+
         if manager._owner is None or str(Path(root_path).resolve()) != manager._owner_root:
             raise ReadError("REPLAY_READ_OWNER_REQUIRED", 503)
         recording = request.get("recording")
         if recording is not None:
-            if (
-                not isinstance(recording, str)
-                or not 1 <= len(recording) <= 128
-                or not all(c.isascii() and (c.isalnum() or c in "_-") for c in recording)
-            ):
+            if not _valid_recording(recording):
                 raise ReadError("REPLAY_SOURCE_VIEW", 422)
             with manager.lock:
                 if recording not in root.pins:
@@ -756,25 +738,14 @@ def read(root_path: str | Path, account: int, execution: str, request: dict, *, 
             actual = len(body)
             if actual + index_bytes > METADATA_CREDIT:
                 raise ReadError("REPLAY_METADATA_BUDGET", 413)
-            held = True
-            check.usage = lambda: {
-                "bytes": root.bytes - credit + actual + index_bytes,
-                "index_steps": root.index_steps + steps[0] + 100,
-                "session_bytes": session.total_bytes - credit + actual + index_bytes,
-            }
-            return body if encode_json else result, release, check
+            return handoff(body if encode_json else result)
         rows = result if is_batch else [result]
         for row in rows:
             if not 0 < row["length"] <= MAX_BLOCK or not 0 < row["raw_length"] <= MAX_RAW:
                 raise ReadError("REPLAY_BLOCK_BUDGET", 413)
         # Only server-constructed names and indexed offsets reach the file boundary.
         recording = request["recording"]
-        if (
-            not isinstance(recording, str)
-            or not recording
-            or len(recording) > 128
-            or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for c in recording)
-        ):
+        if not _valid_recording(recording):
             raise ReadError("REPLAY_RECORDING_INVALID", 422)
         path = directory / f"raw-{recording}.mcap"
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
@@ -794,13 +765,7 @@ def read(root_path: str | Path, account: int, execution: str, request: dict, *, 
                 payload.extend(part)
         finally:
             os.close(fd)
-        held = True
-        check.usage = lambda: {
-            "bytes": root.bytes - credit + actual + index_bytes,
-            "index_steps": root.index_steps + steps[0] + 100,
-            "session_bytes": session.total_bytes - credit + actual + index_bytes,
-        }
-        return bytes(payload), release, check
+        return handoff(bytes(payload))
     finally:
         if not held:
             release()

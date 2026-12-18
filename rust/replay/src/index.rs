@@ -44,8 +44,8 @@ pub fn finish_links(db: &Connection, recording: &str, after: u64) -> ReplayResul
     Ok(())
 }
 
-fn key(value: &Value) -> Option<String> {
-    value.as_str().filter(|v| !v.is_empty()).map(str::to_owned)
+fn key(value: &Value) -> Option<&str> {
+    value.as_str().filter(|v| !v.is_empty())
 }
 
 fn object(
@@ -58,14 +58,8 @@ fn object(
     if key.len() > 4096 {
         return Err(failure("BUDGET", "raw identity length"));
     }
-    db.execute("INSERT INTO objects(recording,kind,key,first_seq) VALUES (?1,?2,?3,?4) ON CONFLICT(recording,kind,key) DO UPDATE SET first_seq=CASE WHEN objects.first_seq IS NULL THEN excluded.first_seq WHEN excluded.first_seq IS NULL THEN objects.first_seq ELSE min(objects.first_seq,excluded.first_seq) END",
-        params![recording,kind,key,sequence]).map_err(io_error)?;
-    db.query_row(
-        "SELECT id FROM objects WHERE recording=?1 AND kind=?2 AND key=?3",
-        params![recording, kind, key],
-        |r| r.get(0),
-    )
-    .map_err(io_error)
+    db.query_row("INSERT INTO objects(recording,kind,key,first_seq) VALUES (?1,?2,?3,?4) ON CONFLICT(recording,kind,key) DO UPDATE SET first_seq=CASE WHEN objects.first_seq IS NULL THEN excluded.first_seq WHEN excluded.first_seq IS NULL THEN objects.first_seq ELSE min(objects.first_seq,excluded.first_seq) END RETURNING id",
+        params![recording,kind,key,sequence], |r| r.get(0)).map_err(io_error)
 }
 
 fn reference(db: &Connection, recording: &str, id: i64, seq: u64, row: i64) -> ReplayResult<()> {
@@ -140,6 +134,14 @@ fn proof(db: &Connection, recording: &str, seq: u64, row: i64, basis: &Value) ->
     Ok(())
 }
 
+pub fn trade_identity(data: &Value, seq: u64) -> (Option<&str>, Option<u64>) {
+    let stable = key(&data["trade_key"]).filter(|_| data["identity_quality"] == "stable");
+    let related = data["related_capture_seq"]
+        .as_u64()
+        .filter(|n| *n > 0 && *n < seq);
+    (stable, related)
+}
+
 fn row(
     db: &Connection,
     recording: &str,
@@ -149,27 +151,22 @@ fn row(
     position: i64,
 ) -> ReplayResult<()> {
     let symbol = data["symbol"].as_str().unwrap_or("");
-    let order = key(&data["order_id"]).filter(|_| !symbol.is_empty());
-    let order_id = order
-        .as_ref()
-        .map(|key| {
-            object(
-                db,
-                recording,
-                "order",
-                &json!([symbol, key]).to_string(),
-                Some(seq),
-            )
-        })
+    let primary = |kind: &str, key: &str| -> ReplayResult<i64> {
+        let id = object(db, recording, kind, key, Some(seq))?;
+        reference(db, recording, id, seq, position)?;
+        Ok(id)
+    };
+    let order_id = key(&data["order_id"])
+        .filter(|_| !symbol.is_empty())
+        .map(|key| primary("order", &json!([symbol, key]).to_string()))
         .transpose()?;
-    if let Some(order) = order_id {
-        reference(db, recording, order, seq, position)?;
-    }
-    let execution_id = key(&data["execution_id"])
-        .map(|key| object(db, recording, "execution", &key, None))
+    let execution = key(&data["execution_id"]);
+    let execution_seq = (topic == "/execution").then_some(seq);
+    let execution_id = execution
+        .map(|key| object(db, recording, "execution", key, execution_seq))
         .transpose()?;
     if position >= 0 {
-        if let Some(execution) = key(&data["execution_id"]) {
+        if let Some(execution) = execution {
             db.execute(
                 "INSERT OR IGNORE INTO executions VALUES (?1,?2)",
                 params![recording, execution],
@@ -177,104 +174,76 @@ fn row(
             .map_err(io_error)?;
         }
     }
-    let selected = match topic {
-        "/execution" => key(&data["execution_id"]).map(|key| ("execution", key)),
-        "/command" => Some((
-            "command",
-            key(&data["command_id"]).unwrap_or_else(|| format!("observation:{seq}")),
-        )),
-        "/order" | "/order_set" => Some((
-            "order",
-            order
-                .as_ref()
-                .map(|key| json!([symbol, key]).to_string())
-                .unwrap_or_else(|| {
-                    json!([symbol, format!("observation:{seq}:{position}")]).to_string()
-                }),
-        )),
-        "/account_observation" => Some((
-            "position",
-            json!([
-                symbol,
-                data["position_side"]
-                    .as_str()
-                    .map(str::to_ascii_lowercase)
-                    .unwrap_or_else(|| format!("observation:{seq}:{position}"))
-            ])
-            .to_string(),
-        )),
-        "/trade" => Some(
-            if data["identity_quality"] == "stable" && key(&data["trade_key"]).is_some() {
-                ("trade", key(&data["trade_key"]).unwrap())
-            } else {
-                (
-                    "weak_trade",
-                    data["related_capture_seq"]
-                        .as_u64()
-                        .filter(|n| *n > 0 && *n < seq)
-                        .unwrap_or(seq)
-                        .to_string(),
-                )
-            },
-        ),
-        _ if topic.starts_with("/market_trade/") => Some(
-            if data["identity_quality"] == "stable" && key(&data["trade_key"]).is_some() {
-                ("market_trade", key(&data["trade_key"]).unwrap())
-            } else {
-                (
-                    "weak_market_trade",
-                    data["related_capture_seq"]
-                        .as_u64()
-                        .filter(|n| *n > 0 && *n < seq)
-                        .unwrap_or(seq)
-                        .to_string(),
-                )
-            },
-        ),
-        _ => None,
-    };
-    if let Some((kind, key)) = selected {
-        let id = object(db, recording, kind, &key, Some(seq))?;
-        reference(db, recording, id, seq, position)?;
-        if matches!(kind, "command" | "trade" | "weak_trade") {
-            if let Some(order) = data["order_id"].as_str().filter(|s| !s.is_empty()) {
-                db.execute("INSERT INTO order_mentions VALUES (?1,?2,?3,?4,?5) ON CONFLICT(recording,kind,order_id,object) DO UPDATE SET first_seq=min(order_mentions.first_seq,excluded.first_seq)",params![recording,kind,order,id,seq]).map_err(io_error)?;
+    let (kind, id, related) = match topic {
+        "/execution" => {
+            let Some(id) = execution_id else {
+                return Ok(());
+            };
+            reference(db, recording, id, seq, position)?;
+            ("execution", id, None)
+        }
+        "/command" => {
+            let id = match key(&data["command_id"]) {
+                Some(key) => primary("command", key)?,
+                None => primary("command", &format!("observation:{seq}"))?,
+            };
+            ("command", id, None)
+        }
+        "/order" | "/order_set" => {
+            let id = match order_id {
+                Some(id) => id,
+                None => primary(
+                    "order",
+                    &json!([symbol, format!("observation:{seq}:{position}")]).to_string(),
+                )?,
+            };
+            ("order", id, None)
+        }
+        "/account_observation" => {
+            let side = data["position_side"]
+                .as_str()
+                .map(str::to_ascii_lowercase)
+                .unwrap_or_else(|| format!("observation:{seq}:{position}"));
+            let id = primary("position", &json!([symbol, side]).to_string())?;
+            ("position", id, None)
+        }
+        "/trade" => {
+            let (stable, related) = trade_identity(data, seq);
+            match stable {
+                Some(key) => ("trade", primary("trade", key)?, related),
+                None => {
+                    let id = primary("weak_trade", &related.unwrap_or(seq).to_string())?;
+                    ("weak_trade", id, related)
+                }
             }
         }
-        if let Some(order) = order_id {
-            relation(db, recording, id, order, seq, "order")?;
+        _ => return Ok(()),
+    };
+    if matches!(kind, "command" | "trade" | "weak_trade") {
+        if let Some(order) = data["order_id"].as_str().filter(|s| !s.is_empty()) {
+            db.execute("INSERT INTO order_mentions VALUES (?1,?2,?3,?4,?5) ON CONFLICT(recording,kind,order_id,object) DO UPDATE SET first_seq=min(order_mentions.first_seq,excluded.first_seq)",params![recording,kind,order,id,seq]).map_err(io_error)?;
         }
-        if let Some(execution) = execution_id {
-            relation(db, recording, id, execution, seq, "execution")?;
-        }
-        if let Some(related) = data["related_capture_seq"]
-            .as_u64()
-            .filter(|related| kind.contains("trade") && *related > 0 && *related < seq)
-        {
-            let weak = object(
-                db,
-                recording,
-                if kind.starts_with("market") {
-                    "weak_market_trade"
-                } else {
-                    "weak_trade"
-                },
-                &related.to_string(),
-                None,
-            )?;
-            relation(db, recording, id, weak, seq, "related_capture_seq")?;
-            reference(db, recording, weak, seq, position)?;
-            db.execute("INSERT OR IGNORE INTO object_blocks SELECT recording,?3,stream,block,first_seq,last_seq FROM object_blocks WHERE recording=?1 AND object=?2 AND first_seq<=?4", params![recording,weak,id,related]).map_err(io_error)?;
-        }
-        if topic == "/account_observation" {
-            proof(
-                db,
-                recording,
-                seq,
-                position,
-                data.get("position_basis").unwrap_or(&Value::Null),
-            )?;
-        }
+    }
+    if let Some(order) = order_id {
+        relation(db, recording, id, order, seq, "order")?;
+    }
+    if let Some(execution) = execution_id {
+        relation(db, recording, id, execution, seq, "execution")?;
+    }
+    if let Some(related) = related {
+        let weak = object(db, recording, "weak_trade", &related.to_string(), None)?;
+        relation(db, recording, id, weak, seq, "related_capture_seq")?;
+        reference(db, recording, weak, seq, position)?;
+        db.execute("INSERT OR IGNORE INTO object_blocks SELECT recording,?3,stream,block,first_seq,last_seq FROM object_blocks WHERE recording=?1 AND object=?2 AND first_seq<=?4", params![recording,weak,id,related]).map_err(io_error)?;
+    }
+    if topic == "/account_observation" {
+        proof(
+            db,
+            recording,
+            seq,
+            position,
+            data.get("position_basis").unwrap_or(&Value::Null),
+        )?;
     }
     Ok(())
 }
@@ -285,7 +254,12 @@ pub fn observation(
     value: &Value,
     stream: u16,
     block: u64,
+    line: usize,
+    market: &mut Vec<crate::market::Pending>,
 ) -> ReplayResult<()> {
+    if let Some(row) = crate::market::capture(value, block, line, stream)? {
+        market.push(row);
+    }
     let seq = value["capture_seq"]
         .as_u64()
         .ok_or_else(|| failure("SCHEMA", "sequence required"))?;
@@ -314,10 +288,8 @@ pub fn observation(
     if let Some(symbol) = data["symbol"].as_str() {
         symbols.push(symbol);
     }
-    for name in ["symbols"] {
-        if let Some(items) = data[name].as_array() {
-            symbols.extend(items.iter().filter_map(Value::as_str));
-        }
+    if let Some(items) = data["symbols"].as_array() {
+        symbols.extend(items.iter().filter_map(Value::as_str));
     }
     if let Some(items) = data["scope"]["symbols"].as_array() {
         symbols.extend(items.iter().filter_map(Value::as_str));
@@ -336,10 +308,7 @@ pub fn observation(
             .execute(params![recording, execution])
             .map_err(io_error)?;
     }
-    if topic.starts_with("/market_trade/") {
-        return Ok(());
-    }
-    if topic.starts_with("/quote/") {
+    if topic.starts_with("/market_trade/") || topic.starts_with("/quote/") {
         return Ok(());
     }
     match topic {
@@ -364,8 +333,32 @@ pub fn observation(
     }
     db.execute("INSERT INTO object_blocks SELECT r.recording,r.object,?3,?4,?2,?2 FROM object_refs r WHERE r.recording=?1 AND r.seq=?2 GROUP BY r.object ON CONFLICT(recording,object,stream,block) DO UPDATE SET first_seq=min(object_blocks.first_seq,excluded.first_seq),last_seq=max(object_blocks.last_seq,excluded.last_seq)",params![recording,seq,stream,block]).map_err(io_error)?;
     db.execute("INSERT INTO scope_blocks SELECT recording,kind,symbol,?3,?4,seq,seq FROM scope_refs WHERE recording=?1 AND seq=?2 ON CONFLICT(recording,kind,symbol,stream,block) DO UPDATE SET first_seq=min(scope_blocks.first_seq,excluded.first_seq),last_seq=max(scope_blocks.last_seq,excluded.last_seq)",params![recording,seq,stream,block]).map_err(io_error)?;
-    if !topic.starts_with("/market_trade/") && !topic.starts_with("/quote/") {
-        db.execute("INSERT OR IGNORE INTO business_changes SELECT r.recording,o.kind,r.seq,r.object FROM object_refs r JOIN objects o ON o.id=r.object WHERE r.recording=?1 AND r.seq=?2",params![recording,seq]).map_err(io_error)?;
-    }
+    db.execute("INSERT OR IGNORE INTO business_changes SELECT r.recording,o.kind,r.seq,r.object FROM object_refs r JOIN objects o ON o.id=r.object WHERE r.recording=?1 AND r.seq=?2",params![recording,seq]).map_err(io_error)?;
+    Ok(())
+}
+
+pub fn commit_id(recording: &str, offset: u64, receipt: &str) -> String {
+    crate::common::digest(format!("{recording}:{offset}:{receipt}").as_bytes())
+}
+
+pub fn record_commit(
+    db: &Connection,
+    recording: &str,
+    id: &str,
+    offset: u64,
+    sequence: u64,
+    watermark: u64,
+    block: u64,
+) -> ReplayResult<()> {
+    db.execute(
+        "UPDATE recordings SET seq=?2,watermark=?3,commit_id=?4 WHERE id=?1",
+        params![recording, sequence, watermark, id],
+    )
+    .map_err(io_error)?;
+    db.execute(
+        "INSERT INTO commits VALUES (?1,?2,?3,?4,?5,?6)",
+        params![recording, id, offset, sequence, watermark, block],
+    )
+    .map_err(io_error)?;
     Ok(())
 }

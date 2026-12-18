@@ -45,13 +45,11 @@ def _query_orders(*, unfinished: bool, account_id: str | None) -> list[dict[str,
 
     method = py_gmi_get_unfinished_orders if unfinished else py_gmi_get_orders
     request_type = GetUnfinishedOrdersReq if unfinished else GetOrdersReq
-    accounts = tuple(context.accounts.values())
-    if not accounts or account_id is not None and not any(account.id == account_id for account in accounts):
+    accounts = [account for account in context.accounts.values() if account_id is None or account.id == account_id]
+    if not accounts:
         raise RuntimeError("GM 账户查询范围无法确认，未生成完整委托集合")
     rows = []
     for account in accounts:
-        if account_id is not None and account.id != account_id:
-            continue
         request = request_type()
         request.account_id = account.id
         status, payload = method(request.SerializeToString())

@@ -82,9 +82,9 @@ def detect_configured_workers() -> int | None:
 
     该函数只做探测、不抛异常，便于调用方决定告警还是拒绝启动。
     """
-    for frame_info in inspect.stack():
+    for frame_info in inspect.stack(context=0):
         config = frame_info.frame.f_locals.get("config")
-        if config is None or type(config).__name__ != "Config":
+        if type(config).__name__ != "Config":
             continue
         workers = getattr(config, "workers", None)
         if isinstance(workers, int):

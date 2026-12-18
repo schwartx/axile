@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 from uuid import uuid4
 
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso, get_default_clock
@@ -33,6 +33,40 @@ class CatalogError(RuntimeError):
         self.reason_code = reason_code
         self.execution_error = message
         self.causes = list(causes or [])
+
+
+def _cached_record(
+    records: Mapping[str, Instrument], key: str, symbol: str, *, uppercase: bool = False
+) -> Instrument | None:
+    if "." in key:
+        row = records.get(key)
+        return row if row is not None and not row.expired() else None
+    match = None
+    for row in records.values():
+        if (row.symbol.upper() if uppercase else row.symbol) != key or row.expired():
+            continue
+        if match is not None:
+            raise CatalogError(f"合约代码存在交易所歧义: {symbol}", "CATALOG.AMBIGUOUS")
+        match = row
+    return match
+
+
+def _match_rows(rows: list[Instrument], symbols: list[str]) -> dict[str, Instrument]:
+    """同一批资料只建一次索引，保留原请求顺序和同名歧义。"""
+    index: dict[str, Instrument | None] = {}
+    for row in rows:
+        for key in (row.key, row.symbol):
+            index[key] = None if key in index else row
+    result = {}
+    for symbol in symbols:
+        key = normalize_catalog_symbol(symbol)
+        if key not in index:
+            raise CatalogError(f"合约资料不存在: {symbol}", "CATALOG.NOT_FOUND")
+        row = index[key]
+        if row is None:
+            raise CatalogError(f"合约代码存在交易所歧义: {symbol}", "CATALOG.AMBIGUOUS")
+        result[symbol] = row
+    return result
 
 
 _query_deadline: ContextVar[float | None] = ContextVar("catalog_query_deadline", default=None)
@@ -86,7 +120,7 @@ class CatalogLimits:
         return cls(source=source, refresh=refresh)
 
 
-@dataclass
+@dataclass(eq=False)
 class _Attempt:
     deadline: float | None = None
     done: threading.Event = field(default_factory=threading.Event)
@@ -167,13 +201,7 @@ class InstrumentCatalog:
         """只读取已保存的规格，无交易所前缀时要求代码唯一。"""
         key = _signal_spec_key(symbol)
         with self._lock:
-            if "." not in key:
-                rows = [row for row in self._signal_specs.values() if row.symbol.upper() == key and not row.expired()]
-                if len(rows) > 1:
-                    raise CatalogError(f"合约代码存在交易所歧义: {symbol}", "CATALOG.AMBIGUOUS")
-                return rows[0] if rows else None
-            row = self._signal_specs.get(key)
-            return row if row is not None and not row.expired() else None
+            return _cached_record(self._signal_specs, key, symbol, uppercase=True)
 
     def search_saved_futures(self, prefix: str) -> list[Instrument]:
         """按代码前缀读取已保存的在市期货。"""
@@ -212,13 +240,7 @@ class InstrumentCatalog:
 
     def _find(self, symbol: str) -> Instrument | None:
         symbol = normalize_catalog_symbol(symbol)
-        if "." in symbol:
-            row = self._rows.get(symbol)
-            return row if row is not None and not row.expired() else None
-        matches = [row for row in self._rows.values() if row.symbol == symbol and not row.expired()]
-        if len(matches) > 1:
-            raise CatalogError(f"合约代码存在交易所歧义: {symbol}", "CATALOG.AMBIGUOUS")
-        return matches[0] if matches else None
+        return _cached_record(self._rows, symbol, symbol)
 
     def _pending_attempt(self, symbol: str, require_specs: bool) -> _Attempt | None:
         attempt = self._pending.get((require_specs, symbol))
@@ -268,24 +290,27 @@ class InstrumentCatalog:
         while True:
             with self._lock:
                 current = {raw: self._find(raw) for raw in symbols}
-                if require_specs:
-                    current = {raw: row if row is not None and row.has_specs else None for raw, row in current.items()}
-                if all(row is not None for row in current.values()):
-                    return {raw: row for raw, row in current.items() if row is not None}, waited_for_fill
                 missing = list(
-                    dict.fromkeys(normalize_catalog_symbol(raw) for raw, row in current.items() if row is None)
+                    dict.fromkeys(
+                        normalize_catalog_symbol(raw)
+                        for raw, row in current.items()
+                        if row is None or (require_specs and not row.has_specs)
+                    )
                 )
+                if not missing:
+                    return cast("dict[str, Instrument]", current), waited_for_fill
                 if cache_only:
                     raise CatalogError(f"共享目录缺少合约资料: {', '.join(missing)}", "CATALOG.NOT_FOUND")
                 waited_for_fill = True
-                fresh, waits = [], []
+                fresh = []
+                waits: dict[_Attempt, None] = {}
                 batch = _Attempt(deadline=deadline)
                 for symbol in missing:
                     attempt = self._pending_attempt(symbol, require_specs)
                     if attempt is None:
                         self._pending[require_specs, symbol] = attempt = batch
                         fresh.append(symbol)
-                    waits.append(attempt)
+                    waits[attempt] = None
                 if fresh:
                     threading.Thread(
                         target=self._fill,
@@ -315,12 +340,9 @@ class InstrumentCatalog:
         """有界查询指定原会话，跳过共享缓存和补齐任务，不改写缓存。"""
         deadline = catalog_deadline(timeout)
         with catalog_query_scope(deadline):
-            rows, _ = self._load(symbols, deadline, require_specs=require_specs, source_name=source_name)
+            _, _, matches = self._load(symbols, deadline, require_specs=require_specs, source_name=source_name)
             catalog_remaining(deadline)
-        return {
-            symbol: next(row for row in rows if normalize_catalog_symbol(symbol) in {row.key, row.symbol})
-            for symbol in symbols
-        }
+        return matches
 
     def _call(self, query: Query, symbols: list[str] | None, timeout: float | None) -> list[Instrument]:
         attempt = _Attempt()
@@ -355,7 +377,7 @@ class InstrumentCatalog:
         *,
         require_specs: bool = False,
         source_name: str | None = None,
-    ) -> tuple[list[Instrument], str]:
+    ) -> tuple[list[Instrument], str, dict[str, Instrument]]:
         errors = []
         tried: set[str] = set()
         while True:
@@ -402,14 +424,8 @@ class InstrumentCatalog:
                     raise CatalogError("合约查询返回空结果或合约已下市", "CATALOG.NOT_FOUND")
                 for row in rows:
                     row.validate(require_specs=require_specs or source.channel == "ctp")
-                if symbols is not None:
-                    for symbol in symbols:
-                        matches = [r for r in rows if normalize_catalog_symbol(symbol) in {r.key, r.symbol}]
-                        if not matches:
-                            raise CatalogError(f"合约资料不存在: {symbol}", "CATALOG.NOT_FOUND")
-                        if len(matches) > 1:
-                            raise CatalogError(f"合约代码存在交易所歧义: {symbol}", "CATALOG.AMBIGUOUS")
-                return rows, source.channel
+                matches = _match_rows(rows, symbols) if symbols else {}
+                return rows, source.channel, matches
             except Exception as exc:
                 errors.append(
                     {
@@ -441,7 +457,7 @@ class InstrumentCatalog:
     ) -> None:
         try:
             with catalog_query_scope(deadline):
-                rows, channel = self._load(symbols, deadline, require_specs=require_specs, source_name=source_name)
+                rows, channel, _ = self._load(symbols, deadline, require_specs=require_specs, source_name=source_name)
             with self._lock:
                 if not self._closed:
                     catalog_remaining(deadline)
@@ -449,7 +465,6 @@ class InstrumentCatalog:
                         current = self._rows.get(row.key)
                         if row.has_specs or current is None or not current.has_specs:
                             self._rows[row.key] = row
-            attempt.rows = rows
             if channel == "ctp" and self._save_signal_specs is not None:
                 self.save_signal_specs(rows, channel)
         except Exception as exc:
@@ -495,7 +510,7 @@ class InstrumentCatalog:
 
     def _refresh(self, task: dict[str, Any]) -> None:
         try:
-            rows, channel = self._load(None, clock_monotonic() + self.limits.refresh, task)
+            rows, channel, _ = self._load(None, clock_monotonic() + self.limits.refresh, task)
             with self._lock:
                 if self._closed:
                     raise CatalogError("合约目录已关闭")
@@ -527,7 +542,7 @@ class InstrumentCatalog:
         """返回内存目录状态，不包含凭据或版本号。"""
         with self._lock:
             return {
-                "records": len(self.snapshot()),
+                "records": sum(not row.expired() for row in self._rows.values()),
                 "last_success_at": self._last_success,
                 "last_error": self._last_error,
                 "sources": sum(source.enabled for source in self._sources.values()),

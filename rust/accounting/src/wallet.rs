@@ -152,9 +152,6 @@ impl LiveLedger {
         balance: f64,
         cash: (f64, f64),
     ) -> LedgerResult<()> {
-        if !balance.is_finite() || !cash.1.is_finite() {
-            return Err(invalid("钱包观测无效"));
-        }
         let mismatch = || invalid("资金观测中的持仓与实时账本不一致");
         if self.book.legs.len() != rows.len() {
             return Err(mismatch());

@@ -10,6 +10,11 @@ _FEISHU_HOOK_BASE: Final = "https://open.feishu.cn/open-apis/bot/v2/hook/"
 _FEISHU_TIMEOUT_SECONDS: Final = 15
 
 
+def encode_feishu_card(card: dict[str, object]) -> bytes:
+    """以发送时的转义和数值规则编码交互卡片请求体。"""
+    return json.dumps({"msg_type": "interactive", "card": card}, allow_nan=False).encode()
+
+
 def push_feishu_card(card: dict[str, object], key: str, *, timeout: float = _FEISHU_TIMEOUT_SECONDS) -> None:
     """向飞书自定义机器人发送交互卡片.
 
@@ -29,7 +34,7 @@ def push_feishu_card(card: dict[str, object], key: str, *, timeout: float = _FEI
     """
     request = Request(
         f"{_FEISHU_HOOK_BASE}{key}",
-        data=json.dumps({"msg_type": "interactive", "card": card}, allow_nan=False).encode(),
+        data=encode_feishu_card(card),
         headers={"Content-Type": "application/json"},
         method="POST",
     )

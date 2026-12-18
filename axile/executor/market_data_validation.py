@@ -22,6 +22,19 @@ class MarketDataUnavailableError(ValueError):
         super().__init__(self.execution_error)
 
 
+def validate_quote(
+    owner, symbol: str, quote: PriceData | None, purpose: MarketDataPurpose, *, channel_match: bool = False
+) -> None:
+    """直报允许渠道别名，策略只能使用当前品种的行情。"""
+    if quote is not None:
+        matches = owner._market_data_matches_order_symbol(symbol, quote) if channel_match else quote.symbol == symbol
+        if not matches:
+            raise MarketDataUnavailableError(symbol, "行情品种不匹配")
+    error = owner.market_data_error(quote, purpose=purpose)
+    if error is not None:
+        raise MarketDataUnavailableError(symbol, error)
+
+
 def quote_time_error(
     timestamp_ms: int,
     *,
@@ -55,7 +68,7 @@ def market_data_error(
     if time_error is not None:
         return time_error
     if purpose == "sizing":
-        return None if math.isfinite(quote.last_price) and quote.last_price > 0 else "参考价格无效"
+        return None if quote.reference_price > 0 else "参考价格无效"
     if not quote.book_valid:
         return "缺少真实盘口"
     return None

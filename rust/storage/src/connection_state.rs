@@ -371,13 +371,27 @@ fn enqueue_connection_failure_on(
     Ok(Some(failure))
 }
 
-fn observe_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
+fn parse_binding(request: &Value) -> Result<(i64, &str, &str), AnalysisError> {
     let binding = request
         .get("binding")
         .ok_or_else(|| invalid("binding is required"))?;
     let account_id = account_id(binding)?;
     let key = text(binding, "config_key")?;
     let instance = text(binding, "instance_id")?;
+    Ok((account_id, key, instance))
+}
+
+fn binding_matches(
+    connection: &Connection,
+    account_id: i64,
+    key: &str,
+    instance: &str,
+) -> Result<bool, AnalysisError> {
+    Ok(!instance.is_empty() && saved_key(connection, account_id)?.as_deref() == Some(key))
+}
+
+fn observe_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
+    let (account_id, key, instance) = parse_binding(request)?;
     let sequence = request
         .get("sequence")
         .and_then(Value::as_i64)
@@ -420,7 +434,7 @@ fn observe_on(connection: &Connection, request: &Value) -> Result<Value, Analysi
         ("session", "ok" | "connecting" | "recovering") => Some(false),
         _ => None,
     };
-    if instance.is_empty() || saved_key(connection, account_id)?.as_deref() != Some(key) {
+    if !binding_matches(connection, account_id, key, instance)? {
         return Ok(json!({"applied": false}));
     }
     let observed_at_us = crate::time_us::parse(observed_at).map_err(invalid)?;
@@ -483,16 +497,11 @@ pub fn connection_observe(database: &str, request: &Value) -> Result<Value, Anal
 }
 
 pub fn connection_end(database: &str, request: &Value) -> Result<Value, AnalysisError> {
-    let binding = request
-        .get("binding")
-        .ok_or_else(|| invalid("binding is required"))?;
-    let account_id = account_id(binding)?;
-    let key = text(binding, "config_key")?;
-    let instance = text(binding, "instance_id")?;
+    let (account_id, key, instance) = parse_binding(request)?;
     let failure = optional_object(request, "last_failure")?;
     let connection = open_writer(Path::new(database))?;
     immediate(&connection, || {
-        if instance.is_empty() || saved_key(&connection, account_id)?.as_deref() != Some(key) {
+        if !binding_matches(&connection, account_id, key, instance)? {
             return Ok(json!({"applied": false}));
         }
         let changed = connection

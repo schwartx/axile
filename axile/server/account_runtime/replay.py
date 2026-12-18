@@ -58,6 +58,12 @@ def replay_config(account: AccountContext) -> ReplayConfig:
     )
 
 
+def _inactive_status(desired: bool, version: int, supported: bool) -> tuple[str, int]:
+    if not desired:
+        return "disabled", version
+    return ("waiting_connection" if supported else "unsupported"), 0
+
+
 def replay_status(state: Any) -> pb.ReplayStatus:
     """读取录制状态，不访问连接或文件系统。"""
     config = state.replay_config
@@ -66,16 +72,15 @@ def replay_status(state: Any) -> pb.ReplayStatus:
             return pb.ReplayStatus(**state.replay_recorder.status())
         except Exception:
             state.replay_error = "录制状态读取失败，交易继续运行"
-    desired = config.enabled if config is not None else False
-    status = "error" if state.replay_error else "disabled"
-    if config is not None and desired and not state.replay_error:
-        status = "waiting_connection" if config.supported else "unsupported"
-    version = config.config_version if config is not None else 0
+    if state.replay_error:
+        status, effective = "error", 0
+    else:
+        status, effective = _inactive_status(config.enabled, config.config_version, config.supported)
     return pb.ReplayStatus(
-        desired=desired,
+        desired=config.enabled,
         state=status,
-        config_version=version,
-        effective_version=version if not desired and not state.replay_error else 0,
+        config_version=config.config_version,
+        effective_version=effective,
         error=state.replay_error,
     )
 
@@ -101,7 +106,7 @@ def sync_replay_connection(state: Any, ready: bool | None = None) -> None:
     with state.replay_lock:
         if ready is not None:
             state.replay_connection_ready = ready
-        if state.replay_recorder is None or state.replay_config is None:
+        if state.replay_recorder is None:
             return
         try:
             connected = state.replay_connection_ready and not state.disconnected
@@ -142,12 +147,12 @@ def configure_replay(state: Any, config: ReplayConfig) -> pb.ReplayStatus:
         return replay_status(state)
 
 
-def begin_replay_execution(state: Any, execution_id: str | None, symbols: tuple[str, ...]) -> None:
+def begin_replay_execution(state: Any, execution_id: str, symbols: tuple[str, ...]) -> None:
     """登记当前执行，让半途启用从已知执行上下文开始。"""
     with state.replay_lock:
         state.replay_execution_id = execution_id
         state.replay_execution_symbols = symbols
-        if execution_id is not None and state.replay_recorder is not None:
+        if state.replay_recorder is not None:
             try:
                 state.replay_recorder.begin_execution(execution_id, symbols)
             except Exception:
@@ -188,10 +193,8 @@ async def recording_status(account: AccountContext, *, update: bool = False) -> 
     version = account.replay_config_version
     base: dict[str, object] = dict(desired=desired, config_version=version, recording_id=None, error=None)
     if not handle or not handle.alive():
-        if not desired:
-            return base | dict(state="disabled", effective_version=version)
-        state = "waiting_connection" if replay_config(account).supported else "unsupported"
-        return base | dict(state=state, effective_version=0)
+        state, effective = _inactive_status(desired, version, desired and replay_config(account).supported)
+        return base | dict(state=state, effective_version=effective)
     try:
         async with asyncio.timeout(0.5):
             if not update:

@@ -163,13 +163,15 @@ impl ReplayLedger {
 
         // Compute the complete transition before replacing state, so a missing
         // price or invalid weight transition never partially advances a ledger.
+        let frozen = |symbol: &str| {
+            item.closed_symbols.contains(symbol)
+                || item.quantity_target && !item.prices.contains_key(symbol)
+        };
         let mut equity = self.equity;
         if self.initialized {
             let mut pnl = 0.0;
             for (symbol, holding) in &self.positions {
-                if !item.closed_symbols.contains(symbol)
-                    && !(item.quantity_target && !item.prices.contains_key(symbol))
-                {
+                if !frozen(symbol) {
                     pnl += holding.units * (price(item, symbol)? - holding.mark);
                 }
             }
@@ -185,9 +187,7 @@ impl ReplayLedger {
         if self.initialized {
             let mut total_turnover = 0.0;
             for (symbol, old) in &self.positions {
-                if item.closed_symbols.contains(symbol)
-                    || (item.quantity_target && !item.prices.contains_key(symbol))
-                {
+                if frozen(symbol) {
                     target.insert(symbol.clone(), *old);
                     continue;
                 }

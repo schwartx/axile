@@ -13,6 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, TypeAlias
 
+from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.connection_state import ConnectionMonitor
 from axile.executor.gm.equity import GMEquity
 
@@ -21,6 +22,27 @@ if TYPE_CHECKING:
 
 GMStartupHistoryEntry: TypeAlias = dict[str, object]
 GMStartupStateValue: TypeAlias = str | int | float | bool | None | GMStartupHistoryEntry | list[GMStartupHistoryEntry]
+
+
+def record_startup_phase(state: dict[str, GMStartupStateValue], phase: str, **details: GMStartupStateValue) -> None:
+    """在两个线程共享的启动记录中保留阶段历史和最近一次详情。"""
+    entry: GMStartupHistoryEntry = {"phase": phase, "ts": clock_now().timestamp(), **details}
+    history = state.setdefault("history", [])
+    if isinstance(history, list):
+        history.append(entry)
+    state["phase"] = phase
+    state["last"] = entry
+
+
+def request_runtime_stop(basic: object, requested: threading.Event, lock: threading.Lock) -> None:
+    """只退订一次，并软停止主循环；SDK stop 会退出整个进程。"""
+    with lock:
+        first_request = not requested.is_set()
+        requested.set()
+        unsubscribe_all = getattr(basic, "_py_gmi_unsubscribe_all", None)
+        if first_request and callable(unsubscribe_all):
+            unsubscribe_all()
+    setattr(basic, "running", False)
 
 
 @dataclass(slots=True)

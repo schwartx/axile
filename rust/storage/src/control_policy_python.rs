@@ -146,6 +146,17 @@ fn input_at(value: &Bound<'_, PyAny>, path: &mut Vec<String>) -> PyResult<Value>
 }
 
 macro_rules! model {
+    (policy $name:ident, {$($methods:tt)*}) => {
+        model!($name, {
+            fn operation(&self, key: &str) -> Option<AccountControlOperationPolicy> {
+                self.operations.get(key).cloned()
+            }
+            fn group(&self, key: &str) -> Option<AccountControlScopePolicy> {
+                self.groups.get(key).cloned()
+            }
+            $($methods)*
+        });
+    };
     ($name:ident, {$($methods:tt)*}) => {
         #[pymethods]
         impl $name {
@@ -230,15 +241,9 @@ fn control_input(
         BTreeMap::new(),
     )
 }
-model!(AccountControlPolicy, {
+model!(policy AccountControlPolicy, {
     fn flow_input(&self) -> Policy {
         control_input(&self.timezone, &self.operations, &self.groups)
-    }
-    fn operation(&self, key: &str) -> Option<AccountControlOperationPolicy> {
-        self.operations.get(key).cloned()
-    }
-    fn group(&self, key: &str) -> Option<AccountControlScopePolicy> {
-        self.groups.get(key).cloned()
     }
     fn groups_for(&self, _operation: &str) -> Vec<String> {
         Vec::new()
@@ -247,17 +252,11 @@ model!(AccountControlPolicy, {
         Vec::new()
     }
 });
-model!(EffectiveAccountControlPolicy, {
+model!(policy EffectiveAccountControlPolicy, {
     fn flow_input(&self) -> Policy {
         let mut policy = control_input(&self.timezone, &self.operations, &self.groups);
         policy.3.clone_from(&self.operation_groups);
         policy
-    }
-    fn operation(&self, key: &str) -> Option<AccountControlOperationPolicy> {
-        self.operations.get(key).cloned()
-    }
-    fn group(&self, key: &str) -> Option<AccountControlScopePolicy> {
-        self.groups.get(key).cloned()
     }
     fn groups_for(&self, operation: &str) -> Vec<String> {
         self.operation_groups

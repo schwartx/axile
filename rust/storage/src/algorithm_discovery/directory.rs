@@ -1,5 +1,5 @@
 //! A single current-directory snapshot. Reading declarations never executes Python.
-use super::{checked_source, discover};
+use super::discover;
 use serde::Serialize;
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -43,14 +43,14 @@ pub struct Preview {
 fn scan_file(path: &Path, buffer: &mut Vec<u8>, output: &mut Discovery) -> io::Result<()> {
     buffer.clear();
     File::open(path)?.read_to_end(buffer)?;
-    let source = checked_source(buffer, true)
+    let source = simdutf8::basic::from_utf8(buffer)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "脚本需要使用 UTF-8 编码"))?;
     let file = path
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "脚本文件名不是有效 UTF-8"))?;
     let found = discover(source);
-    if !found.unsupported.is_empty() {
+    if found.unsupported {
         output.issues.push(Issue {
             file: file.to_owned(),
             message: "算法名称需要直接写成字符串，例如 @register_algorithm(\"名称\")".to_owned(),

@@ -204,7 +204,6 @@ fn views(connection: &Connection, heads: Vec<Value>) -> Result<Vec<Value>, Analy
             Ok((
                 snapshot_id,
                 json!({
-                    "snapshot_id": snapshot_id,
                     "role": row.get::<_, String>(1)?,
                     "map_key": row.get::<_, String>(2)?,
                     "value": row.get::<_, Option<f64>>(3)?,
@@ -255,14 +254,14 @@ pub(crate) fn append_target_snapshot(
     let id = connection.last_insert_rowid();
     let mut statement = connection.prepare_cached("INSERT INTO target_weight_snapshot_weight(snapshot_id,role,map_key,value,audit_evidence) VALUES (?1,?2,?3,?4,?5)").map_err(sql)?;
     for row in &mut rows {
-        row["snapshot_id"] = json!(id);
-        row["value"] = json!(row["value"].as_f64());
+        let value = row["value"].as_f64();
+        row["value"] = json!(value);
         statement
             .execute(params![
                 id,
                 text(row, "role")?,
                 text(row, "map_key")?,
-                row["value"].as_f64(),
+                value,
                 row["audit_evidence"].to_string()
             ])
             .map_err(sql)?;
@@ -353,9 +352,6 @@ fn sizing_complete(snapshot: &Value, evidence: &Value) -> bool {
     let Some(rows) = evidence["sizings"].as_object() else {
         return false;
     };
-    if rows.is_empty() && !weights.is_empty() {
-        return false;
-    }
     let mode = snapshot["target_mode"].as_str().unwrap_or("weight");
     weights
         .iter()
@@ -406,12 +402,8 @@ fn account_bundle(connection: &Connection, snapshot: Value) -> Result<Value, Ana
     if let Some(execution_id) = snapshot["execution_id"].as_str() {
         let evidence =
             crate::execution_reads::target_sizing_on(connection, execution_id, Some(account_id))?;
-        let inflight = evidence["record_id"].is_null()
-            && (!evidence["input_id"].is_null()
-                || evidence["artifact_versions"]["target_snapshot"]
-                    .as_i64()
-                    .is_some_and(|version| version >= 2));
-        load_history = !inflight && !sizing_complete(&snapshot, &evidence);
+        load_history =
+            !crate::target_view::inflight(&evidence) && !sizing_complete(&snapshot, &evidence);
         executions.insert(execution_id.into(), evidence);
     }
     let candidates = if load_history {
@@ -484,10 +476,12 @@ fn map_account_targets(
         .as_array()
         .ok_or_else(|| invalid("pairs 必须是数组"))?;
     let mut seen = std::collections::HashSet::new();
+    let mut requests = Vec::with_capacity(pairs.len());
     for pair in pairs {
         let account_id = integer(pair, "account_id")?;
-        integer(pair, "portfolio_id")?;
-        optional_integer(pair, "snapshot_id")?;
+        let portfolio_id = integer(pair, "portfolio_id")?;
+        let snapshot_id = optional_integer(pair, "snapshot_id")?;
+        requests.push((account_id, portfolio_id, snapshot_id));
         if !seen.insert(account_id) {
             return Err(invalid("pairs 包含重复账户"));
         }
@@ -508,25 +502,27 @@ fn map_account_targets(
         .collect::<Result<_, _>>()
         .map_err(sql)?;
     let snapshots = views(connection, heads)?;
+    let mut by_pair = HashMap::new();
+    let mut by_id = HashMap::new();
+    for snapshot in &snapshots {
+        let Some(account) = snapshot["account_id"].as_i64() else {
+            continue;
+        };
+        let pair = (account, integer(snapshot, "portfolio_id")?);
+        by_pair.entry(pair).or_insert(snapshot);
+        by_id.insert((pair, integer(snapshot, "id")?), snapshot);
+    }
     let mut result = Map::new();
-    for pair in pairs {
-        let selected = match optional_integer(pair, "snapshot_id")? {
+    for (account_id, portfolio_id, snapshot_id) in requests {
+        let pair = (account_id, portfolio_id);
+        let selected = match snapshot_id {
             Some(id) => Some(
-                snapshots
-                    .iter()
-                    .find(|snapshot| snapshot["id"] == id)
-                    .filter(|snapshot| {
-                        snapshot["account_id"] == pair["account_id"]
-                            && snapshot["portfolio_id"] == pair["portfolio_id"]
-                    })
+                *by_id
+                    .get(&(pair, id))
                     .ok_or_else(|| invalid("目标快照不存在或不属于请求账户及组合"))?,
             ),
-            None => snapshots.iter().find(|snapshot| {
-                snapshot["account_id"] == pair["account_id"]
-                    && snapshot["portfolio_id"] == pair["portfolio_id"]
-            }),
+            None => by_pair.get(&pair).copied(),
         };
-        let account_id = integer(pair, "account_id")?;
         result.insert(
             account_id.to_string(),
             project(account_id, selected.unwrap_or(&Value::Null))?,

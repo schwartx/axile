@@ -52,7 +52,8 @@ def freeze_input(row: Receipt, facts: dict, assets: dict) -> None:
     try:
         native_operation_sync("freeze_execution_input", request)
     except _core.NativeError as error:
-        raise ValueError(str(error.args[1]) if len(error.args) > 1 else str(error)) from None
+        _, message = error.args
+        raise ValueError(message) from None
 
 
 def _record(account_id, execution_id, result, success, created_at):
@@ -96,16 +97,17 @@ async def _commit(request: dict[str, Any]) -> dict[str, Any]:
             stored = await native_operation("persist_execution_state", request)
             break
         except _core.NativeError as error:
-            if error.args[:1] in {("BUSINESS_FACTS",), ("BUSINESS_FACTS_REFERENCE",)}:
-                raise ValueError(error.args[1]) from None
-            if error.args[:1] != ("EXECUTION_WRITE_BUSY",):
+            code, message = error.args
+            if code in {"BUSINESS_FACTS", "BUSINESS_FACTS_REFERENCE"}:
+                raise ValueError(message) from None
+            if code != "EXECUTION_WRITE_BUSY":
                 raise
             if not retrying:
                 logger.warning(
                     "执行结果写入被 SQLite 锁阻塞，将重试 account_id={} execution_id={}：{}",
                     request["account_id"],
                     request["execution_id"],
-                    error.args[1],
+                    message,
                 )
                 retrying = True
             await clock_async_sleep(1.0)

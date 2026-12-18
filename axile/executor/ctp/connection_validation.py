@@ -20,7 +20,6 @@ def _load_sample(executor: CTPExecutor) -> dict[str, InstrumentRecord]:
     """连接诊断始终真实查询螺纹钢样本，不经过共享缓存。"""
     request = td.CThostFtdcQryInstrumentField()
     request.ExchangeID, request.ProductID = "SHFE", "rb"
-    executor._catalog_queried = True
     rows = executor._query("ReqQryInstrument", request)
     catalog = {
         str(row.InstrumentID): InstrumentRecord(MappingProxyType(vars(row)))

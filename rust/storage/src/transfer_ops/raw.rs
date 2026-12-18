@@ -242,6 +242,35 @@ impl DirectAccount {
     }
 }
 
+fn recording_id(path: &Path) -> Result<&str> {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .and_then(super::package::recording_id)
+        .ok_or_else(|| invalid("无效数据包路径"))
+}
+
+fn check_references(db: &Connection, recording: Option<&str>) -> Result<()> {
+    let scope = if recording.is_some() {
+        "r.recording=?1 AND "
+    } else {
+        ""
+    };
+    let missing: bool = db
+        .query_row(
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM content_refs r WHERE {scope}
+                 NOT EXISTS(SELECT 1 FROM commits c WHERE c.recording=r.target AND c.id=r.commit_id))"
+            ),
+            rusqlite::params_from_iter(recording),
+            |row| row.get(0),
+        )
+        .map_err(invalid)?;
+    if missing {
+        return Err(invalid("数据包缺少被引用的原始提交前缀"));
+    }
+    Ok(())
+}
+
 pub(super) fn install_direct(
     database: &str,
     base: &Path,
@@ -267,13 +296,7 @@ pub(super) fn install_direct(
             accounts.insert(account.to_owned(), install);
         }
         let db = &accounts[account].db;
-        let recording = target
-            .file_stem()
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .strip_prefix("raw-")
-            .unwrap();
+        let recording = recording_id(&target)?;
         let state: Option<String> = db
             .query_row(
                 "SELECT state FROM recordings WHERE id=?1",
@@ -319,22 +342,10 @@ pub(super) fn install_direct(
             return Err(invalid("在线迁移需要已封口的录制"));
         }
         // The direct sender only selects independently readable recordings.
-        let missing: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM content_refs r WHERE r.recording=?1
-             AND NOT EXISTS(SELECT 1 FROM commits c WHERE c.recording=r.target AND c.id=r.commit_id))",
-            [recording], |row| row.get(0)
-        ).map_err(invalid)?;
-        if missing {
-            return Err(invalid("数据包缺少被引用的原始提交前缀"));
-        }
+        check_references(db, Some(recording))?;
         recordings.push((source, target, pin));
     }
-    super::import_snapshot(
-        database,
-        &serde_json::json!({
-            "source_id":manifest.source_id, "snapshot":staging.join("database.sqlite3")
-        }),
-    )?;
+    super::import_staged(database, staging, &manifest.source_id)?;
     for (source, target, _) in &recordings {
         if !target.exists() {
             // Persist the same inode before publishing its index, leaving a retryable source until receipt.
@@ -359,15 +370,7 @@ pub(super) fn install(base: &Path, staging: &Path, manifest: &Manifest) -> Resul
         let target = base.join(name);
         files::reject_links(&target)?;
         files::mkdir(target.parent().unwrap())?;
-        let recording = target
-            .file_name()
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .strip_prefix("raw-")
-            .unwrap()
-            .strip_suffix(".mcap")
-            .unwrap();
+        let recording = recording_id(&target)?;
         let _pin = pin(target.parent().unwrap(), recording, true)?;
         let account = target.parent().unwrap();
         let pending = account.join(".raw-import-pending");
@@ -437,10 +440,7 @@ pub(super) fn validate(staging: &Path, manifest: &Manifest) -> Result<()> {
     for account in accounts {
         axile_replay::rebuild(&staging.join("replay"), account).map_err(invalid)?;
         let db = database(&staging.join("replay").join(format!("account-{account}")))?;
-        let missing: bool=db.query_row("SELECT EXISTS(SELECT 1 FROM content_refs r WHERE NOT EXISTS(SELECT 1 FROM commits c WHERE c.recording=r.target AND c.id=r.commit_id))",[],|r|r.get(0)).map_err(invalid)?;
-        if missing {
-            return Err(invalid("数据包缺少被引用的原始提交前缀"));
-        }
+        check_references(&db, None)?;
     }
     Ok(())
 }
@@ -495,6 +495,21 @@ fn same_prefix(left: &Path, right: &Path, mut length: u64) -> Result<bool> {
     }
     Ok(true)
 }
+fn matches_entry(path: &Path, entry: &Entry) -> Result<bool> {
+    Ok(fs::metadata(path).map_err(invalid)?.len() == entry.size
+        && files::digest(path)? == entry.sha256)
+}
+
+fn safe_to_prune(db: &Connection, recording: &str, cutoff: i64) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM recordings WHERE id=?1 AND state='closed' AND watermark<?2)
+         AND NOT EXISTS(SELECT 1 FROM content_refs WHERE target=?1 AND recording<>?1)",
+        params![recording, cutoff],
+        |row| row.get(0),
+    )
+    .map_err(invalid)
+}
+
 pub(super) fn prune(base: &Path, name: &str, entry: &Entry, cutoff: i64) -> Result<bool> {
     let path = base.join(name);
     let tombstone = path.with_extension("mcap.deleted");
@@ -512,15 +527,7 @@ pub(super) fn prune(base: &Path, name: &str, entry: &Entry, cutoff: i64) -> Resu
     if fs2::FileExt::try_lock_exclusive(&writer).is_err() {
         return Ok(false);
     }
-    let recording = path
-        .file_name()
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .strip_prefix("raw-")
-        .unwrap()
-        .strip_suffix(".mcap")
-        .unwrap();
+    let recording = recording_id(&path)?;
     let Ok(_pin) = pin(account, recording, true) else {
         return Ok(false);
     };
@@ -552,15 +559,12 @@ pub(super) fn prune(base: &Path, name: &str, entry: &Entry, cutoff: i64) -> Resu
             return Ok(true);
         }
     }
-    if fs::metadata(&path).map_err(invalid)?.len() != entry.size
-        || files::digest(&path)? != entry.sha256
-    {
+    if !matches_entry(&path, entry)? {
         return Ok(false);
     }
     db.execute_batch("PRAGMA busy_timeout=100; BEGIN IMMEDIATE")
         .map_err(invalid)?;
-    let safe: bool=db.query_row("SELECT EXISTS(SELECT 1 FROM recordings WHERE id=?1 AND state='closed' AND watermark<?2) AND NOT EXISTS(SELECT 1 FROM content_refs WHERE target=?1 AND recording<>?1)", params![recording,cutoff],|r|r.get(0)).map_err(invalid)?;
-    if !safe {
+    if !safe_to_prune(&db, recording, cutoff)? {
         return Ok(false);
     }
     // Rename under the lease; a crash leaves a recoverable tombstone, never a live index to partial bytes.
@@ -581,15 +585,7 @@ pub(super) fn prune_live(
     let path = base.join(name);
     let tombstone = path.with_extension("mcap.deleted");
     let account = path.parent().unwrap();
-    let recording = path
-        .file_name()
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .strip_prefix("raw-")
-        .unwrap()
-        .strip_suffix(".mcap")
-        .unwrap();
+    let recording = recording_id(&path)?;
     let maintenance = account.join(".raw-index-maintenance.lock");
     for path in [&path, &tombstone, &maintenance] {
         files::reject_links(path)?;
@@ -625,20 +621,13 @@ pub(super) fn prune_live(
     let mut removed = false;
     if !retired && (path.exists() || tombstone.exists()) {
         let source = if path.exists() { &path } else { &tombstone };
-        if fs::metadata(source).map_err(invalid)?.len() != entry.size
-            || files::digest(source)? != entry.sha256
-        {
+        if !matches_entry(source, entry)? {
             return Ok((false, true));
         }
         let tx =
             rusqlite::Transaction::new_unchecked(&db, rusqlite::TransactionBehavior::Immediate)
                 .map_err(invalid)?;
-        let safe: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM recordings WHERE id=?1 AND state='closed' AND watermark<?2)
-             AND NOT EXISTS(SELECT 1 FROM content_refs WHERE target=?1 AND recording<>?1)",
-            params![recording,cutoff], |row| row.get(0)
-        ).map_err(invalid)?;
-        if !safe {
+        if !safe_to_prune(&tx, recording, cutoff)? {
             return Ok((false, true));
         }
         if source == &path {

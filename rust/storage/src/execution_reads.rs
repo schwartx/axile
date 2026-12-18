@@ -33,13 +33,11 @@ fn integer(request: &Value, key: &str) -> Result<i64, AnalysisError> {
 fn record_on(
     connection: &Connection,
     execution_id: &str,
-    account_id: Option<i64>,
 ) -> Result<Option<Map<String, Value>>, AnalysisError> {
     connection
         .query_row(
-            "SELECT * FROM executerecord WHERE execution_id=?1
-             AND (?2 IS NULL OR account_id=?2) ORDER BY id DESC LIMIT 1",
-            params![execution_id, account_id],
+            "SELECT * FROM executerecord WHERE execution_id=?1 ORDER BY id DESC LIMIT 1",
+            [execution_id],
             |row| Ok(business_detail::decode(row, "executerecord")),
         )
         .optional()
@@ -100,7 +98,7 @@ fn persisted_status(connection: &Connection, request: &Value) -> Result<Value, A
     let record = if active {
         None
     } else {
-        record_on(connection, id, None)?
+        record_on(connection, id)?
     };
     let Some(record) = record else {
         return Ok(receipt.map(|value| json!({
@@ -524,23 +522,22 @@ fn read_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisEr
             pending_recovery(connection, account)
         }
         "detail" => {
-            let Some(record) = record_on(
-                connection,
-                text(request, "execution_id")?,
-                Some(integer(request, "account_id")?),
-            )?
+            let execution_id = text(request, "execution_id")?;
+            let account_id = integer(request, "account_id")?;
+            let Some(record_id) = connection
+                .query_row(
+                    "SELECT id FROM executerecord WHERE execution_id=?1 AND account_id=?2 ORDER BY id DESC LIMIT 1",
+                    params![execution_id, account_id],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()
+                .map_err(sql)?
             else {
                 return Ok(Value::Null);
             };
-            let mut detail = crate::executions::detail(
-                connection,
-                integer(request, "account_id")?,
-                record["id"]
-                    .as_i64()
-                    .ok_or_else(|| invalid("invalid record id"))?,
-            )
-            .map_err(invalid)?;
-            let artifact = connection.query_row("SELECT content FROM execution_artifact WHERE execution_id=?1 AND upper(artifact_type)='ACCOUNT_SNAPSHOT_BEFORE'", [text(request,"execution_id")?], |r| r.get::<_,String>(0)).optional().map_err(sql)?;
+            let mut detail =
+                crate::executions::detail(connection, account_id, record_id).map_err(invalid)?;
+            let artifact = connection.query_row("SELECT content FROM execution_artifact WHERE execution_id=?1 AND upper(artifact_type)='ACCOUNT_SNAPSHOT_BEFORE'", [execution_id], |r| r.get::<_,String>(0)).optional().map_err(sql)?;
             if let Some(content) = artifact {
                 let content: Value =
                     serde_json::from_str(&content).map_err(|e| invalid(e.to_string()))?;
@@ -548,10 +545,10 @@ fn read_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisEr
                 detail["before_account_assets"] = summary_refs::resolve_artifact_content(
                     connection,
                     &artifact,
-                    Some(integer(request, "account_id")?),
+                    Some(account_id),
                 )?["account_assets"]
                     .clone();
-            } else if let Some(input) = record["input_id"].as_str() {
+            } else if let Some(input) = detail["input_id"].as_str() {
                 let observations =
                     crate::asset_ops::read_input_asset_observations(connection, input)?;
                 if let Some(before) = observations

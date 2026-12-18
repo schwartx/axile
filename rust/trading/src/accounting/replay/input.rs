@@ -168,7 +168,7 @@ impl Snapshot<'_> {
             price: f.3,
             status: status(&f.4),
             filled_quantity: f.5,
-            remaining_quantity: (f.2 - f.5).max(0.),
+            remaining_quantity: o.remaining_volume(),
             average_price: f.6,
             offset: self.text(&info.offset)?,
             position_side: self.text(&info.position_side)?,
@@ -291,32 +291,16 @@ impl Snapshot<'_> {
                 frozen_quantity: p.9 .4,
             });
         }
-        Some(Input::Account {
+        Some(Input::account(
             positions,
-            scope_complete: true,
-            assets: Funds {
-                available_cash: Some(header.1),
-            },
-            details: Balances {
-                total_asset: Some(header.0),
-                balances: vec![],
-                revision: None,
-            },
-        })
+            true,
+            Some((header.0, header.1)),
+            vec![],
+            None,
+        ))
     }
-    pub fn cash(&mut self, cash: (f64, f64), revision: u64) -> Option<Input> {
-        Some(Input::Account {
-            positions: vec![],
-            scope_complete: false,
-            assets: Funds {
-                available_cash: Some(cash.1),
-            },
-            details: Balances {
-                total_asset: Some(cash.0),
-                balances: vec![],
-                revision: Some(revision),
-            },
-        })
+    pub fn cash(&mut self, cash: (f64, f64), revision: u64) -> Input {
+        Input::account(vec![], false, Some(cash), vec![], Some(revision))
     }
     pub fn wallet<'a>(
         &mut self,
@@ -345,21 +329,30 @@ impl Snapshot<'_> {
         for (asset, value) in updates {
             balances.push((self.text(asset)?, *value));
         }
-        Some(Input::Account {
+        Some(Input::account(positions, false, funds, balances, None))
+    }
+}
+impl Input {
+    fn account(
+        positions: Vec<Position>,
+        scope_complete: bool,
+        funds: Option<(f64, f64)>,
+        balances: Vec<(String, f64)>,
+        revision: Option<u64>,
+    ) -> Self {
+        Self::Account {
             positions,
-            scope_complete: false,
+            scope_complete,
             assets: Funds {
                 available_cash: funds.map(|f| f.1),
             },
             details: Balances {
                 total_asset: funds.map(|f| f.0),
                 balances,
-                revision: None,
+                revision,
             },
-        })
+        }
     }
-}
-impl Input {
     pub fn topic(&self) -> &'static str {
         match self {
             Self::Order(_) | Self::Missing { .. } => "/order",

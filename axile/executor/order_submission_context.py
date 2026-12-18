@@ -37,3 +37,8 @@ def validate_order_submission() -> None:
 def get_order_submission_context() -> dict[str, object] | None:
     """读取当前下单调用的会话审计上下文。"""
     return _order_context.get()
+
+
+def order_rejected(exc: Exception) -> bool:
+    """柜台返回码（包括零）或显式拒单标识代表结果已知。"""
+    return getattr(exc, "return_code", None) is not None or getattr(exc, "order_rejected", False)

@@ -25,6 +25,14 @@ def fingerprint(account: AccountSnapshot) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
+def schedule_context(
+    channel: str, market: str | None, options: dict[str, Any] | None
+) -> tuple[str, GMSessionSettings | None]:
+    """从当前账户配置解析排程使用的实际日历渠道和交易阶段。"""
+    calendar_channel = signal_market_descriptor(market).channel if channel == SIGNAL_CHANNEL else channel
+    return calendar_channel, GMSessionSettings.from_channel_options(options)
+
+
 def calendar_context(channel: str | None, gm_sessions: GMSessionSettings | None = None) -> dict[str, Any]:
     """在事务外读取日历；原生准入仍重验当前账户配置。"""
     now = clock_now(tz=SCHEDULER_TIMEZONE)
@@ -50,12 +58,7 @@ async def create_group(account_id: int, base: datetime) -> None:
         return
     if is_blank_cron_expr(account.cron_expr):
         return
-    channel = (
-        signal_market_descriptor(account.market).channel
-        if account.trade_channel == SIGNAL_CHANNEL
-        else account.trade_channel
-    )
-    sessions = GMSessionSettings.from_channel_options(account.channel_options)
+    channel, sessions = schedule_context(account.trade_channel, account.market, account.channel_options)
     trigger = combine_cron_triggers(effective_triggers(account.cron_expr, channel, sessions))
     if trigger.get_next_fire_time(None, base) != base:
         return
@@ -80,10 +83,14 @@ async def create_group(account_id: int, base: datetime) -> None:
         return
     group, steps = created["group"], created["steps"]
 
-    schedule_expiration(group)
-    for step in steps[1:]:
-        schedule_step(step)
+    _schedule_group(group, steps[1:])
     await fire_step(steps[0]["id"])
+
+
+def _schedule_group(group: dict[str, Any], steps: list[dict[str, Any]]) -> None:
+    schedule_expiration(group)
+    for step in steps:
+        schedule_step(step)
 
 
 def schedule_expiration(group: dict[str, Any]) -> None:
@@ -105,7 +112,7 @@ async def expire_group(group_id: str) -> None:
     """仍有未执行步骤时结束旧组，提交后才处理内存及通知。"""
     result = await native_operation("supplement_expire_group", {"group_id": group_id, "now": clock_now().isoformat()})
     if result is not None:
-        await _after_cancel(result["account_id"])
+        _after_cancel(result["account_id"])
 
 
 def schedule_step(step: dict[str, Any]) -> None:
@@ -135,9 +142,9 @@ async def fire_step(step_id: str) -> None:
     if snapshot is None:
         return
     account_id = snapshot["account_id"]
-    sessions = GMSessionSettings.from_channel_options(snapshot["channel_options"])
     channel = snapshot["channel"]
-    calendar_channel = signal_market_descriptor(snapshot["market"]).channel if channel == SIGNAL_CHANNEL else channel
+    market = snapshot["market"] if channel == SIGNAL_CHANNEL else None
+    calendar_channel, sessions = schedule_context(channel, market, snapshot["channel_options"])
     context = calendar_context(calendar_channel, sessions)
     status = context["calendar_status_by_channel"].get(calendar_channel)
     if status in {CalendarDecisionStatus.AVAILABLE_CLOSED, CalendarDecisionStatus.UNAVAILABLE}:
@@ -172,7 +179,7 @@ async def fire_signal_step(step_id: str, account_id: int, scheduled_at: str, con
         if not published and await native_operation(
             "supplement_signal_step", {"step_id": step_id, "cancel": True, "now": clock_now().isoformat()}
         ):
-            await _after_cancel(account_id)
+            _after_cancel(account_id)
 
 
 async def _interrupt_step(account_id: int, step_id: str) -> None:
@@ -191,11 +198,11 @@ async def cancel_groups(account_id: int, reason: str, *, pending_step: str | Non
             "now": clock_now(tz=SCHEDULER_TIMEZONE).isoformat(),
         },
     )
-    await _after_cancel(account_id)
+    _after_cancel(account_id)
     return changed
 
 
-async def _after_cancel(account_id: int) -> None:
+def _after_cancel(account_id: int) -> None:
     """持久化提交成功后才允许消费通知与更新执行投影。"""
     from axile.server.execution.notification_outbox import wake_notifications
 
@@ -206,8 +213,6 @@ async def recover_supplements() -> None:
     """原子跳过错过的步骤，提交后只恢复未来唤醒。"""
     result = await native_operation("supplement_recover", {"now": clock_now(tz=SCHEDULER_TIMEZONE).isoformat()})
     for item in result["groups"]:
-        schedule_expiration(item["group"])
-        for step in item["steps"]:
-            schedule_step(step)
+        _schedule_group(item["group"], item["steps"])
     for account_id in result["account_ids"]:
-        await _after_cancel(account_id)
+        _after_cancel(account_id)

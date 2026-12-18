@@ -7,10 +7,28 @@ from typing import Annotated, Literal
 
 from msgspec import Meta
 
-from axile.executor.algorithms.common.limits import best, follow, reprice
-from axile.executor.algorithms.common.params import BaseAlgorithmParams, ChaseParamsMixin
+from axile.executor.algorithms.common.limits import best_if_valid, follow, reprice
+from axile.executor.algorithms.common.params import (
+    DEFAULT_PRICE_STRATEGY,
+    BaseAlgorithmParams,
+    ChaseParamsMixin,
+    price_strategy_meta,
+)
 from axile.executor.algorithms.core.base import ALL_ORDER_PARAM_MODELS, register_algorithm
 from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError, OrderHandle, OrderState
+
+_OrderType = Literal["LIMIT", "MARKET"]
+
+
+def _order_type_meta(title: str, *, order: int) -> Meta:
+    return Meta(
+        title=title,
+        extra_json_schema={
+            "x-order": order,
+            "x-control": "choice",
+            "x-enum-labels": {"LIMIT": "限价", "MARKET": "市价"},
+        },
+    )
 
 
 @dataclass(kw_only=True)
@@ -19,38 +37,11 @@ class SingleMakerParams(BaseAlgorithmParams, ChaseParamsMixin):
 
     price_strategy: Annotated[
         Literal["PASSIVE", "ACTIVE"],
-        Meta(
-            title="报价方式",
-            description="本方挂单等成交；对手价优先成交并承担点差。",
-            extra_json_schema={
-                "x-order": 10,
-                "x-control": "choice",
-                "x-enum-labels": {"PASSIVE": "本方挂单", "ACTIVE": "对手价"},
-            },
-        ),
-    ] = field(default="ACTIVE")
-    close_order_type: Annotated[
-        Literal["LIMIT", "MARKET"],
-        Meta(
-            title="平仓订单",
-            extra_json_schema={
-                "x-order": 11,
-                "x-control": "choice",
-                "x-enum-labels": {"LIMIT": "限价", "MARKET": "市价"},
-            },
-        ),
-    ] = "LIMIT"
-    open_order_type: Annotated[
-        Literal["LIMIT", "MARKET"],
-        Meta(
-            title="开仓订单",
-            extra_json_schema={
-                "x-order": 12,
-                "x-control": "choice",
-                "x-enum-labels": {"LIMIT": "限价", "MARKET": "市价"},
-            },
-        ),
-    ] = "LIMIT"
+        price_strategy_meta("本方挂单等成交；对手价优先成交并承担点差。", order=10),
+    ] = DEFAULT_PRICE_STRATEGY
+    close_order_type: Annotated[_OrderType, _order_type_meta("平仓订单", order=11)] = "LIMIT"
+    open_order_type: Annotated[_OrderType, _order_type_meta("开仓订单", order=12)] = "LIMIT"
+
     on_missing_book: Annotated[
         Literal["skip", "last", "market"],
         Meta(
@@ -117,8 +108,9 @@ def _price(ctx: AlgorithmContext, params: SingleMakerParams, passive: bool) -> f
     if (params.close_order_type if ctx.closing else params.open_order_type) == "MARKET":
         return None
     quote = ctx.quote
-    if quote.book_valid:
-        return best(quote, ctx.buy, passive)
+    price = best_if_valid(quote, ctx.buy, passive)
+    if price is not None:
+        return price
     if params.on_missing_book == "market":
         return None
     if params.on_missing_book == "last":
@@ -132,16 +124,18 @@ def _price(ctx: AlgorithmContext, params: SingleMakerParams, passive: bool) -> f
 async def _last_quote(ctx: AlgorithmContext, order: OrderHandle, deadline: float, state: OrderState) -> None:
     params = ctx.params
     tick = ctx.tick_size
-    if not tick or not isfinite(tick) or tick <= 0:
+    if tick is None or not isfinite(tick) or tick <= 0:
         return
+    tick_decimal = Decimal(str(tick))
     while ctx.now < deadline and state.pending:
         quote = ctx.quote
         if quote.book_valid:
-            bid, ask = Decimal(str(quote.bid)), Decimal(str(quote.ask))
+            bid_price, ask_price = quote.bid, quote.ask
+            bid, ask = Decimal(str(bid_price)), Decimal(str(ask_price))
             initial = Decimal(str(state.initial_price))
             cost = ask - initial if ctx.buy else initial - bid
-            if ask - bid == Decimal(str(tick)) and cost <= params.max_slippage_ticks * Decimal(str(tick)):
-                if await reprice(ctx, order, deadline, best(quote, ctx.buy, False)):
+            if ask - bid == tick_decimal and cost <= params.max_slippage_ticks * tick_decimal:
+                if await reprice(ctx, order, deadline, ask_price if ctx.buy else bid_price):
                     return
                 state = order.snapshot()
                 continue

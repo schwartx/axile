@@ -7,9 +7,8 @@ from axile.common.serialization import to_payload
 from axile.executor.catalog_execution import resolve_plan_symbols
 from axile.executor.models.execution_result import TargetSizingDecision
 from axile.executor.models.portfolio_target import PortfolioTarget, normalize_target_weights
-from axile.executor.pricing import ConvertedPricing
 from axile.server._native._trading import position_targets
-from axile.server.context import Context
+from axile.server.context import Context, _annotate_conversions
 from axile.server.execution.inputs import execution_policy, resolve_account_leverages
 
 
@@ -63,9 +62,7 @@ def _rows(owner, assets, target, policy, forbidden, risk):
     decisions.update(owner.ledger.preview_weights(inputs))
     if held != owner.ledger.held_symbols():
         raise ValueError("预览期间持仓品种发生变化，请重新预览")
-    for symbol, _, spec in inputs:
-        if isinstance(spec, ConvertedPricing):
-            spec.annotate(decisions[symbol])
+    _annotate_conversions(inputs, decisions)
     rows = [_row(s, decisions.get(s), blocks[s], policy.channel_type) for s in values]
     for symbol in sorted((held | target.targets.keys() | set(target.closed_symbols)) - values.keys()):
         reason = "休市，保留原仓" if symbol in target.closed_symbols else "禁止交易，保留原仓"

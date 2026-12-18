@@ -90,11 +90,14 @@ class AccountControlMonitor:
             {"account_id": f["account_id"], "sampled_at_ms": f["sampled_at_ms"], "stale": f["stale"]}
             for f in self.frames.values()
         ]
+        recovery = None
         for queue in self.subscribers:
             if queue.full():
                 while not queue.empty():
                     queue.get_nowait()
-                queue.put_nowait(self.snapshot())
+                if recovery is None:
+                    recovery = self.snapshot()
+                queue.put_nowait(recovery)
             else:
                 queue.put_nowait(frame)
 

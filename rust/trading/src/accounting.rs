@@ -57,10 +57,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<ledger::PyLedger>()
 }
 
-fn copy_fields(py: Python<'_>, fields: Option<&Bound<'_, PyDict>>) -> PyResult<Py<PyDict>> {
-    let Some(fields) = fields else {
-        return Ok(PyDict::new(py).unbind());
-    };
+fn copy_fields(fields: &Bound<'_, PyDict>) -> PyResult<Py<PyDict>> {
     if fields.iter().all(|(_, v)| {
         v.is_none()
             || v.is_exact_instance_of::<pyo3::types::PyString>()
@@ -70,7 +67,9 @@ fn copy_fields(py: Python<'_>, fields: Option<&Bound<'_, PyDict>>) -> PyResult<P
     }) {
         return Ok(fields.copy()?.unbind());
     }
-    py.import("copy")?
+    fields
+        .py()
+        .import("copy")?
         .call_method1("deepcopy", (fields,))?
         .extract()
         .map_err(Into::into)

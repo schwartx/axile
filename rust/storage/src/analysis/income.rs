@@ -33,11 +33,6 @@ fn entry_time(item: &Value) -> Result<i64, AnalysisError> {
     time_us::parse(item["occurred_at"].as_str().unwrap_or_default()).map_err(invalid)
 }
 
-// The baseline equity already includes entries through that instant.
-fn in_window(s: &State, at: i64) -> bool {
-    matches!((s.baseline_time, s.last_time), (Some(start), Some(end)) if start < at && at <= end)
-}
-
 fn preview(c: &Connection, account: i64, key: &str, q: &Value) -> Result<Value, AnalysisError> {
     let state = guard(c, account, key, q)?;
     let day = q["day"].as_str().unwrap_or_default();
@@ -60,7 +55,7 @@ fn preview(c: &Connection, account: i64, key: &str, q: &Value) -> Result<Value, 
     let mut entries = Vec::new();
     for mut item in archive {
         let at = entry_time(&item)?;
-        if in_window(&state, at) {
+        if state.in_window(at) {
             item["time_us"] = json!(at);
             entries.push(item);
         }
@@ -165,7 +160,7 @@ pub(super) fn apply(
     let mut checked = BTreeSet::new();
     for item in items {
         let at = entry_time(item)?;
-        if !in_window(s, at) {
+        if !s.in_window(at) {
             return Err(invalid("损益流水不在当前绩效范围"));
         }
         let day = item["day"].as_str().ok_or_else(|| invalid("缺少日期"))?;

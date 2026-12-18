@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from axile.channels.cn_futures import canonicalize_cn_futures_symbol, czce_is_option_instrument
 from axile.executor.algorithms.utils.clock import clock_now
+from axile.executor.instrument_catalog_records import EXCHANGES, Instrument
 
 _TRADE_CLASSES = frozenset({"FUTURE", "OPTION", "COMBINE"})
 _TRADE_EXCHANGES = frozenset({"CFFEX", "SHFE", "DCE", "CZCE", "INE", "GFEX"})
@@ -21,6 +22,19 @@ class TQInstrument:
     exchange_id: str
     ins_class: str
     expired: bool = False
+
+    @classmethod
+    def from_record(cls, row: Instrument) -> TQInstrument:
+        """从合约目录提取天勤解析所需的字段。"""
+        return cls(row.key, row.symbol, row.exchange, row.kind)
+
+    @classmethod
+    def quote_only(cls, symbol: str) -> TQInstrument | None:
+        """未知交易所的完整代码只允许行情查询。"""
+        exchange, separator, local = symbol.partition(".")
+        if separator and exchange not in EXCHANGES:
+            return cls(symbol, local, exchange, "QUOTE_ONLY")
+        return None
 
     @property
     def tradable(self) -> bool:
@@ -76,6 +90,8 @@ class TQSymbolResolver:
     def _select(symbol: str, candidates: list[TQInstrument]) -> TQInstrument:
         if not candidates:
             raise ValueError(f"天勤合约目录中不存在品种: {symbol}")
+        if len(candidates) == 1:
+            return candidates[0]
         live = [item for item in candidates if not item.expired]
         selected = live or candidates
         if len(selected) != 1:
@@ -85,25 +101,24 @@ class TQSymbolResolver:
 
     def to_tq(self, symbol: str, *, for_trade: bool = False) -> str:
         """将通用 symbol 转换为 TqSdk 完整代码."""
-        if symbol not in self._by_full and symbol not in self._by_local and not self._czce_alias_candidates(symbol):
+        candidates = self._candidates(symbol)
+        if not candidates and symbol not in self._by_full and symbol not in self._by_local and self._loader is not None:
             self._load_missing(symbol)
-        if "." in symbol:
-            item = self._by_full.get(symbol)
-            if item is None:
-                aliases = self._czce_alias_candidates(symbol)
-                item = self._select(symbol, aliases) if aliases else None
-            if item is None:
-                if for_trade:
-                    raise ValueError(f"品种 {symbol} 不属于当前 TqSdk 账户可交易的国内衍生品")
-                return symbol
-            if for_trade and not item.tradable:
-                raise ValueError(f"品种 {item.symbol} 仅支持行情查询，不能下单")
-            return item.symbol
-        candidates = self._by_local.get(symbol, []) or self._czce_alias_candidates(symbol)
+            candidates = self._candidates(symbol)
+        if not candidates and "." in symbol:
+            if for_trade:
+                raise ValueError(f"品种 {symbol} 不属于当前 TqSdk 账户可交易的国内衍生品")
+            return symbol
         item = self._select(symbol, candidates)
         if for_trade and not item.tradable:
             raise ValueError(f"品种 {item.symbol} 仅支持行情查询，不能下单")
         return item.symbol
+
+    def _candidates(self, symbol: str) -> list[TQInstrument]:
+        if "." in symbol:
+            item = self._by_full.get(symbol)
+            return [item] if item is not None else self._czce_alias_candidates(symbol)
+        return self._by_local.get(symbol) or self._czce_alias_candidates(symbol)
 
     def to_axile(self, symbol: str) -> str:
         """将 TqSdk 完整代码转换为通用代码；非衍生品保留完整代码."""

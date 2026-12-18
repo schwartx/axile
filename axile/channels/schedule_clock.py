@@ -75,7 +75,10 @@ def is_within_schedule_windows(now: datetime, windows: Sequence[ClockWindow]) ->
     if not windows:
         return True
     local = now.astimezone(SCHEDULER_TIMEZONE) if now.tzinfo is not None else now.replace(tzinfo=SCHEDULER_TIMEZONE)
-    clock = local.time()
+    return _in_windows(local.time(), windows)
+
+
+def _in_windows(clock: time, windows: Sequence[ClockWindow]) -> bool:
     return any(window_contains(parse_hhmm(start), parse_hhmm(end), clock) for start, end in windows)
 
 
@@ -118,9 +121,7 @@ def bar_windows(kind: str, windows: Sequence[ClockWindow]) -> tuple[ClockWindow,
 
 def last_tradable_hhmm(start: str, end: str) -> str:
     """窗口内最后一分钟（右开端点的前一分钟）."""
-    begin = parse_hhmm(start)
-    span = window_span_minutes(begin, parse_hhmm(end))
-    return _from_minutes(_as_minutes(begin) + span - 1)
+    return close_lead_hhmm(start, end, 1)
 
 
 def close_lead_hhmm(start: str, end: str, lead_minutes: int = 5) -> str:
@@ -136,8 +137,7 @@ def hhmm_in_windows(label: str, windows: Sequence[ClockWindow]) -> bool:
     """判断一个 ``HH:MM`` 是否落在可报单窗内."""
     if not windows:
         return True
-    clock = parse_hhmm(label)
-    return any(window_contains(parse_hhmm(start), parse_hhmm(end), clock) for start, end in windows)
+    return _in_windows(parse_hhmm(label), windows)
 
 
 def rhythm_hhmm(
@@ -156,30 +156,22 @@ def rhythm_hhmm(
     if freq_minutes <= 0:
         raise ValueError("freq_minutes 必须为正")
     clock = tuple(clock_windows) if clock_windows is not None else tuple(windows)
-    seen: list[str] = []
-    known: set[str] = set()
+    seen: dict[str, None] = {}
     for start_text, end_text in windows:
         begin = parse_hhmm(start_text)
+        start = _as_minutes(begin)
         span = window_span_minutes(begin, parse_hhmm(end_text))
-        bases: list[int] = []
-        step = 0
-        while step < span:
-            bases.append(step)
-            step += freq_minutes
-        if step == span:
-            boundary = _from_minutes(_as_minutes(begin) + span)
-            bases.append(span if hhmm_in_windows(boundary, clock) else span - 1)
-        for base in bases:
+        for base in range(0, span + 1, freq_minutes):
+            if base == span and not hhmm_in_windows(_from_minutes(start + span), clock):
+                base -= 1
             for offset in offsets:
                 total = base + offset
                 if total < 0:
                     continue
-                label = _from_minutes(_as_minutes(begin) + total)
-                if not hhmm_in_windows(label, clock) or label in known:
-                    continue
-                known.add(label)
-                seen.append(label)
-    return seen
+                label = _from_minutes(start + total)
+                if hhmm_in_windows(label, clock):
+                    seen[label] = None
+    return list(seen)
 
 
 __all__ = [

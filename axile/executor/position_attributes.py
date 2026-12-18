@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from datetime import date, datetime
+from typing import cast
 
 
 def native_value(row: object, field: str) -> object:
@@ -47,7 +48,7 @@ def sum_native_position_attributes(rows: list[dict[str, float | str]], keys: tup
     for key in keys:
         values = [row.get(key) for row in rows]
         if values and all(isinstance(value, float) for value in values):
-            total = sum(value for value in values if isinstance(value, float))
+            total = sum(cast("list[float]", values))
             if math.isfinite(total):
                 result[key] = total
     return result

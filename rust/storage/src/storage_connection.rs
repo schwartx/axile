@@ -259,12 +259,6 @@ fn config(error: rusqlite::Error) -> AnalysisError {
 }
 
 fn open(database: &Path, flags: OpenFlags) -> Result<Connection, AnalysisError> {
-    if database.as_os_str().is_empty() || database == Path::new(":memory:") {
-        return Err(AnalysisError::new(
-            "DATABASE_OPEN",
-            "A file-backed SQLite database is required",
-        ));
-    }
     // 不传 CREATE，路径错误不能悄悄生成空业务库。
     let connection = Connection::open_with_flags(database, flags | OpenFlags::SQLITE_OPEN_NO_MUTEX)
         .map_err(|error| AnalysisError::caused_by("DATABASE_OPEN", error))?;
@@ -340,9 +334,7 @@ impl Registry {
         let session = state
             .idle
             .iter()
-            .position(|session| {
-                session.database == database && session.mode == mode && session.epoch == epoch
-            })
+            .position(|session| session.database == database && session.mode == mode)
             .map(|index| state.idle.swap_remove(index));
         drop(state);
         let session = match session {

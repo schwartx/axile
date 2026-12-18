@@ -5,10 +5,17 @@ from __future__ import annotations
 import re
 from typing import Annotated, Any
 
-from fastapi import Body, Request
+from fastapi import Body, Query, Request
 from fastapi.exceptions import RequestValidationError
 
 from axile.common.serialization import parse_input
+
+PageLimit = Annotated[int, Query(ge=1, le=500)]
+
+
+def valid_symbols(symbols: list[str]) -> bool:
+    """合约代码必须唯一且非空，不自动修剪首尾空白。"""
+    return len(set(symbols)) == len(symbols) and all(code and code == code.strip() for code in symbols)
 
 
 def _parse(cls: type, value: Any, source: str):

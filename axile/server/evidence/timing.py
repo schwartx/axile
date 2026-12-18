@@ -62,14 +62,12 @@ def _event_times(item: ExecutionEvidence) -> dict[tuple, list[int]]:
     return times
 
 
-def _bucket_bounds(item: ExecutionEvidence, raw_start: object, bucket: str) -> tuple[float, float] | None:
+def _bucket_bounds(zone: ZoneInfo | None, raw_start: object, bucket: str) -> tuple[float, float] | None:
     """本地桶必须有会话时区依据；自然日用该时区计算夏令时边界。"""
     if not isinstance(raw_start, str):
         return None
     try:
         start = datetime.fromisoformat(raw_start)
-        zones = {row.get("timezone") for row in item.sessions if row.get("timezone")}
-        zone = ZoneInfo(next(iter(zones))) if len(zones) == 1 else None
         if start.tzinfo is None:
             if zone is None:
                 return None
@@ -99,10 +97,15 @@ def counter_time_evidence(item: ExecutionEvidence) -> dict[str, Any]:
         )
         counts[key] += row.get("delta_count", 0)
     times = _event_times(item)
+    try:
+        zones = {row.get("timezone") for row in item.sessions if row.get("timezone")}
+        zone = ZoneInfo(next(iter(zones))) if len(zones) == 1 else None
+    except (ValueError, TypeError, ZoneInfoNotFoundError, OverflowError, OSError):
+        return {"status": "unknown", "basis": "persisted_control_events", "unmatched_buckets": len(counts)}
     unmatched = 0
     for key, count in counts.items():
         base, bucket, raw_start = key[:5], key[5], key[6]
-        bounds = _bucket_bounds(item, raw_start, bucket)
+        bounds = _bucket_bounds(zone, raw_start, bucket)
         if bounds is None or bucket not in {"day", "minute"} or base[3] not in {"account", "symbol"}:
             unmatched += 1
             continue

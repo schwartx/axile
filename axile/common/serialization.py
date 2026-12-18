@@ -117,6 +117,12 @@ def _union_payload(types: tuple[Any, ...], value: Any) -> Any:
     return value
 
 
+def _omitted_keys(exclude: Any) -> set[Any]:
+    if isinstance(exclude, dict):
+        return {key for key in exclude if exclude[key] is True or exclude[key] is Ellipsis}
+    return set() if exclude is None else set(exclude)
+
+
 def to_payload(
     value: Any, *, mode: str = "python", include=None, exclude=None, exclude_none=False, exclude_unset=False
 ) -> Any:
@@ -127,15 +133,7 @@ def to_payload(
         return None if mode == "json" and not isfinite(value) else value
     if hasattr(type(value), "__snapshot_fields__") or (is_dataclass(value) and not isinstance(value, type)):
         selected = None if include is None else set(include)
-        omitted = (
-            set()
-            if exclude is None
-            else {
-                key
-                for key in exclude
-                if not isinstance(exclude, dict) or exclude[key] is True or exclude[key] is Ellipsis
-            }
-        )
+        omitted = _omitted_keys(exclude)
         provided = provided_fields(value) if exclude_unset and is_dataclass(value) else None
         result = {}
         for name in _export_fields(type(value)):
@@ -159,15 +157,7 @@ def to_payload(
             )
         return result
     if isinstance(value, dict):
-        omitted = (
-            set()
-            if exclude is None
-            else {
-                key
-                for key in exclude
-                if not isinstance(exclude, dict) or exclude[key] is True or exclude[key] is Ellipsis
-            }
-        )
+        omitted = _omitted_keys(exclude)
         return {
             key: to_payload(
                 item,
@@ -221,22 +211,19 @@ def copy_data(value: Any, *, update: Mapping[str, Any] | None = None, deep: bool
 
 def provided_fields(value: Any) -> frozenset[str]:
     """区分请求中省略的字段与显式提供的空值。"""
-    return getattr(
-        value,
-        "_provided_fields",
-        frozenset(field.name for field in fields(value) if getattr(value, field.name) is not msgspec.UNSET),
-    )
+    provided = getattr(value, "_provided_fields", msgspec.UNSET)
+    if provided is not msgspec.UNSET:
+        return provided
+    return frozenset(field.name for field in fields(value) if getattr(value, field.name) is not msgspec.UNSET)
 
 
 def validate_input(value: Any) -> Any:
     """只在配置保存或执行入口检查嵌套对象的业务约束。"""
-    if is_dataclass(value) and not isinstance(value, type):
-        for field in fields(value):
-            validate_input(getattr(value, field.name))
-        validator = getattr(value, "validate", None)
-        if validator is not None:
-            validator()
-    elif hasattr(type(value), "__snapshot_fields__"):
+    data_object = is_dataclass(value) and not isinstance(value, type)
+    if data_object or hasattr(type(value), "__snapshot_fields__"):
+        if data_object:
+            for field in fields(value):
+                validate_input(getattr(value, field.name))
         validator = getattr(value, "validate", None)
         if validator is not None:
             validator()

@@ -83,14 +83,21 @@ impl Resident {
         if !market.is_finite() {
             return Err(invalid("钱包估值无效"));
         }
+        if !balance.is_finite() {
+            return Err(invalid("钱包观测无效"));
+        }
         if refresh {
             // 执行中的资金刷新不重建持仓、冻结与委托归属。整户数量必须先与实时账本对齐。
             let live = self.account.live.as_mut().unwrap();
             live.confirm_wallet(&rows, times, balance, cash)?;
-            self.account.revision += 1;
         } else {
-            self.sync_wallet(balance, rows, Some((cash, times)), None)?;
+            if !self.account.sync_wallet(cash, &rows, times) {
+                return Err(invalid("钱包快照早于已确认的成交"));
+            }
+            let live = self.account.live.as_mut().unwrap();
+            live.update_wallet(balance, rows, None);
         }
+        self.account.revision += 1;
         let live = self.account.live.as_mut().unwrap();
         live.wallet.rates = rates;
         live.wallet.balances = wallet;
@@ -196,8 +203,18 @@ impl Resident {
         if accepted.is_empty() && changes.is_empty() {
             return Ok(false);
         }
-        self.sync_wallet(balance, changes, None, Some((time, order)))?;
+        if !balance.is_finite()
+            || changes.iter().any(|(_, side, amount, price, _)| {
+                !amount.is_finite()
+                    || (*amount != 0. && side.is_some_and(|long| long != (*amount > 0.)))
+                    || (*amount != 0. && price.is_some_and(|v| !v.is_finite() || v <= 0.))
+            })
+        {
+            return Err(invalid("钱包观测无效"));
+        }
         let live = self.account.live.as_mut().unwrap();
+        live.update_wallet(balance, changes, Some((time, order)));
+        self.account.revision += 1;
         for (asset, value) in accepted {
             live.wallet
                 .unsettled

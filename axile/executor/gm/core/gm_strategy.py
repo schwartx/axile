@@ -9,7 +9,6 @@ Axile GM Callback Bridge Strategy.
 # pyright: reportAttributeAccessIssue=false, reportUndefinedVariable=false, reportCallIssue=false, reportArgumentType=false
 
 import queue
-import time
 from datetime import datetime
 from typing import Any, TypeAlias
 
@@ -23,9 +22,10 @@ from axile.executor import replay as recording
 from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.gm import replay
 from axile.executor.gm.common import (
+    GM_ORDER_RAW_FIELDS,
     AccConnectionState,
     convert_gm_trade_to_trade_record,
-    from_gm_price,
+    from_gm_levels,
 )
 from axile.executor.gm.connection import (
     GMAccountNotFoundError,
@@ -35,17 +35,18 @@ from axile.executor.gm.connection import (
     report_runtime_failure,
 )
 from axile.executor.gm.core.api_bridge import GM_MARKET_OPERATIONS, GMApiBridge, GMBridgeOperation
-from axile.executor.gm.core.bridge_context import GMStrategyRuntimeContext, get_gm_strategy_runtime_context
-from axile.executor.gm.core.callback_dispatcher import GMRuntimeLogLevel
+from axile.executor.gm.core.bridge_context import (
+    GMStrategyRuntimeContext,
+    record_startup_phase,
+    request_runtime_stop,
+)
+from axile.executor.gm.core.bridge_context import (
+    get_gm_strategy_runtime_context as _get_bridge_context,
+)
 from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.server._native._trading import Order, PriceData, Trade
 
 _StartupDetailValue: TypeAlias = str | int | float | bool | None
-
-
-def _get_bridge_context() -> GMStrategyRuntimeContext | None:
-    """返回当前 GM bridge 已注册的运行时上下文."""
-    return get_gm_strategy_runtime_context()
 
 
 def _capture_replay_receipt() -> tuple[object | None, recording.ReplayReceipt | None]:
@@ -123,17 +124,7 @@ def _update_startup_phase(phase: str, **details: _StartupDetailValue) -> None:
     context = _get_bridge_context()
     if context is None:
         return
-    state = context.startup_state
-
-    entry: dict[str, _StartupDetailValue] = {"phase": phase, "ts": time.time()}
-    if details:
-        entry.update(details)
-
-    history = state.setdefault("history", [])
-    if isinstance(history, list):
-        history.append(entry)
-    state["phase"] = phase
-    state["last"] = entry
+    record_startup_phase(context.startup_state, phase, **details)
 
 
 def _increment_error_stat() -> None:
@@ -143,24 +134,8 @@ def _increment_error_stat() -> None:
         stats["errors"] += 1
 
 
-def _emit_runtime_log(level: GMRuntimeLogLevel, message: str) -> None:
-    """
-    输出 GM runtime 日志.
-
-    Parameters
-    ----------
-    level : GMRuntimeLogLevel
-        日志级别。
-    message : str
-        日志正文。
-
-    Notes
-    -----
-    仅 ``error`` 级别保留 ``print`` 输出；其余级别静默，
-    与旧分发器可用时的可观测行为一致。
-    """
-    if level == "error":
-        print(message, flush=True)
+def _emit_runtime_error(message: str) -> None:
+    print(message, flush=True)
 
 
 def _convert_order(order: DictLikeOrder) -> Order:
@@ -170,7 +145,6 @@ def _convert_order(order: DictLikeOrder) -> Order:
     fields = (
         "cl_ord_id",
         "order_id",
-        "ex_ord_id",
         "symbol",
         "side",
         "order_type",
@@ -179,25 +153,12 @@ def _convert_order(order: DictLikeOrder) -> Order:
         "status",
         "filled_volume",
         "filled_vwap",
-        "filled_amount",
         "created_at",
         "updated_at",
         "account_id",
-        "order_style",
-        "order_business",
         "position_effect",
         "position_side",
-        "ord_rej_reason",
-        "ord_rej_reason_detail",
-        "order_duration",
-        "order_qualifier",
-        "stop_price",
-        "value",
-        "percent",
-        "target_volume",
-        "target_value",
-        "target_percent",
-        "algo_order_id",
+        *GM_ORDER_RAW_FIELDS,
     )
     raw = (
         dict(order)
@@ -210,8 +171,8 @@ def _convert_order(order: DictLikeOrder) -> Order:
 def _convert_execrpt_to_trade(execrpt: DictLikeExecRpt) -> Trade | None:
     """将GM执行回报转换为统一成交记录."""
     trade_time = execrpt.created_at
-    if isinstance(trade_time, datetime):
-        trade_time = trade_time.isoformat()
+    if not isinstance(trade_time, datetime):
+        trade_time = str(trade_time) if trade_time else ""
 
     return convert_gm_trade_to_trade_record(
         {
@@ -220,7 +181,7 @@ def _convert_execrpt_to_trade(execrpt: DictLikeExecRpt) -> Trade | None:
             "cl_ord_id": getattr(execrpt, "cl_ord_id", None),
             "order_id": getattr(execrpt, "order_id", None),
             "symbol": str(getattr(execrpt, "symbol", "") or ""),
-            "created_at": str(trade_time) if trade_time else "",
+            "created_at": trade_time,
             "exec_type": getattr(execrpt, "exec_type", None),
             "commission": getattr(execrpt, "commission", None),
             "side": getattr(execrpt, "side", None),
@@ -235,10 +196,8 @@ def _convert_execrpt_to_trade(execrpt: DictLikeExecRpt) -> Trade | None:
 def _convert_tick(tick: TickLikeDict2) -> PriceData:
     """将GM tick数据转换为统一价格数据."""
     quotes = getattr(tick, "quotes", []) or []
-    bid_prices: list[float] = [q.bid_p for q in quotes if hasattr(q, "bid_p") and q.bid_p > 0]
-    ask_prices: list[float] = [q.ask_p for q in quotes if hasattr(q, "ask_p") and q.ask_p > 0]
-    bid_volumes: list[float] = [q.bid_v for q in quotes if hasattr(q, "bid_p") and q.bid_p > 0]
-    ask_volumes: list[float] = [q.ask_v for q in quotes if hasattr(q, "ask_p") and q.ask_p > 0]
+    bids = [(q.bid_p, q.bid_v) for q in quotes if getattr(q, "bid_p", 0) > 0]
+    asks = [(q.ask_p, q.ask_v) for q in quotes if getattr(q, "ask_p", 0) > 0]
 
     created_at = getattr(tick, "created_at", None)
     if isinstance(created_at, datetime):
@@ -248,18 +207,16 @@ def _convert_tick(tick: TickLikeDict2) -> PriceData:
         dt_str = str(created_at) if created_at else ""
         timestamp_ms = 0
 
-    return from_gm_price(
+    return from_gm_levels(
         {
             "symbol": str(getattr(tick, "symbol", "")),
             "price": float(getattr(tick, "price", 0)),
-            "bid_price": bid_prices,
-            "ask_price": ask_prices,
-            "bid_volume": bid_volumes,
-            "ask_volume": ask_volumes,
             "volume": getattr(tick, "last_volume", None),
             "timestamp": timestamp_ms,
             "dt": dt_str,
         },
+        bids,
+        asks,
     )
 
 
@@ -278,11 +235,8 @@ def init(_context: Context) -> None:
 
     # 订阅行情（如果有配置）
     subscribe_symbols = [] if context is None else list(context.subscribe_symbols)
-    if subscribe_symbols:
-        for symbol in subscribe_symbols:
-            subscribe(symbols=symbol, frequency="tick")  # noqa: F405
-            _emit_runtime_log("info", f"订阅行情: {symbol}")
-    _update_startup_phase("subscriptions_ready", subscribed_count=len(subscribe_symbols or []))
+    _subscribe_ticks(subscribe_symbols)
+    _update_startup_phase("subscriptions_ready", subscribed_count=len(subscribe_symbols))
 
     # init 回调可能发生在 SDK 账户加载之前；在事件泵的首次定时回调中验证账户。
     if context is not None:
@@ -293,7 +247,6 @@ def init(_context: Context) -> None:
         _update_startup_phase("account_validation_pending")
 
     # 记录初始化
-    _emit_runtime_log("info", "策略初始化完成，等待交易账户登录确认")
 
 
 def _apply_account_startup_status(context: GMStrategyRuntimeContext, status: dict) -> None:
@@ -313,13 +266,13 @@ def _apply_account_startup_status(context: GMStrategyRuntimeContext, status: dic
             context.ready_event.set()
             _update_startup_phase("ready_signaled", account_state=state)
     elif state == AccConnectionState.DISCONNECTED:
-        disconnected_at = getattr(context, "account_disconnected_at", None)
+        disconnected_at = context.account_disconnected_at
         if disconnected_at is None:
             context.account_disconnected_at = clock_monotonic()
         elif clock_monotonic() - disconnected_at >= 2.0:
             error = GMAccountStartupError(context.account_id, status)
             error.execution_error = "GM 交易账户未连接，请先连接交易账户"
-            capability = getattr(context, "can_connect_account", None)
+            capability = context.can_connect_account
             if context.connection_monitor is not None:
                 report_account_status(
                     context.connection_monitor,
@@ -344,7 +297,7 @@ def _fail_account_startup(context: GMStrategyRuntimeContext, error: Exception) -
     _update_startup_phase("account_validation_failed", error=str(error))
     if context.startup_failure_handler is not None:
         context.startup_failure_handler(error)
-    _emit_runtime_log("error", str(error))
+    _emit_runtime_error(str(error))
     _stop_bridge_timer()
     _request_soft_runtime_stop()
 
@@ -358,7 +311,7 @@ def _check_account_startup(context: GMStrategyRuntimeContext) -> bool:
     if not context.strategy_initialized:
         return False
     if context.account_checked:
-        disconnected_at = getattr(context, "account_disconnected_at", None)
+        disconnected_at = context.account_disconnected_at
         if disconnected_at is None or clock_monotonic() - disconnected_at < 2.0:
             return False
     context.account_checked = True
@@ -416,10 +369,8 @@ def on_tick(_context: Context, tick: TickLikeDict2) -> None:
                 context.equity.tick(price_data)
 
     except Exception as e:
-        _emit_runtime_log("error", f"处理 tick 回调出错: {e}")
-        stats = _get_bridge_stats()
-        if stats:
-            stats["errors"] += 1
+        _emit_runtime_error(f"处理 tick 回调出错: {e}")
+        _increment_error_stat()
 
 
 def on_order_status(_context: Context, order: DictLikeOrder) -> None:
@@ -446,10 +397,8 @@ def on_order_status(_context: Context, order: DictLikeOrder) -> None:
                 dispatcher.dispatch_order_update(order_snapshot)
 
     except Exception as e:
-        _emit_runtime_log("error", f"处理订单状态回调出错: {e}")
-        stats = _get_bridge_stats()
-        if stats:
-            stats["errors"] += 1
+        _emit_runtime_error(f"处理订单状态回调出错: {e}")
+        _increment_error_stat()
 
 
 def on_execution_report(_context: Context, execrpt: DictLikeExecRpt) -> None:
@@ -478,10 +427,14 @@ def on_execution_report(_context: Context, execrpt: DictLikeExecRpt) -> None:
                 dispatcher.dispatch_trade_record(trade_record)
 
     except Exception as e:
-        _emit_runtime_log("error", f"处理成交回报出错: {e}")
-        stats = _get_bridge_stats()
-        if stats:
-            stats["errors"] += 1
+        _emit_runtime_error(f"处理成交回报出错: {e}")
+        _increment_error_stat()
+
+
+def _revoke_ready(context: GMStrategyRuntimeContext) -> None:
+    if context.ready_event.is_set():
+        context.stats["connection_revision"] = context.stats.get("connection_revision", 0) + 1
+    context.ready_event.clear()
 
 
 def on_account_status(_context: Context, account: DictLikeAccountStatus) -> None:
@@ -489,18 +442,13 @@ def on_account_status(_context: Context, account: DictLikeAccountStatus) -> None
     owner, receipt = _capture_replay_receipt()
     if _is_stopped():
         return
-    _emit_runtime_log("info", f"账户状态更新: {account}")
     context = _get_bridge_context()
     if context is None or context.connection_monitor is None or account.get("account_id") != context.account_id:
         return
-    if getattr(context, "startup_failed", False):
+    if context.startup_failed:
         return
     status = account.get("status") or {}
-    if (
-        getattr(context, "strategy_initialized", False)
-        and not context.ready_event.is_set()
-        and not context.account_was_ready
-    ):
+    if context.strategy_initialized and not context.ready_event.is_set() and not context.account_was_ready:
         try:
             _apply_account_startup_status(context, status)
         except Exception as error:
@@ -514,9 +462,7 @@ def on_account_status(_context: Context, account: DictLikeAccountStatus) -> None
             context.ready_event.set()
         context.connection_monitor.succeeded()
     elif state in {AccConnectionState.ERROR, AccConnectionState.DISCONNECTED}:
-        if context.ready_event.is_set():
-            context.stats["connection_revision"] = context.stats.get("connection_revision", 0) + 1
-        context.ready_event.clear()
+        _revoke_ready(context)
         if owner is not None:
             owner.trading_disconnected("GM 账户连接已断开")
         report_account_status(
@@ -526,7 +472,7 @@ def on_account_status(_context: Context, account: DictLikeAccountStatus) -> None
             status,
             can_connect=bool(
                 state == AccConnectionState.DISCONNECTED
-                and getattr(context, "can_connect_account", None)
+                and context.can_connect_account
                 and context.can_connect_account()
             ),
         )
@@ -537,7 +483,7 @@ def on_error(_context: Context, code: str, info: str | bytes) -> None:
     _, receipt = _capture_replay_receipt()
     if _is_stopped():
         return
-    _emit_runtime_log("error", f"错误: code={code}, info={info}")
+    _emit_runtime_error(f"错误: code={code}, info={info}")
     _increment_error_stat()
     try:
         status = int(code)
@@ -556,9 +502,7 @@ def on_error(_context: Context, code: str, info: str | bytes) -> None:
     if not context.account_was_ready:
         _fail_account_startup(context, error)
         return
-    if context.ready_event.is_set():
-        context.stats["connection_revision"] = context.stats.get("connection_revision", 0) + 1
-    context.ready_event.clear()
+    _revoke_ready(context)
 
 
 def on_trade_data_connected(_context: Context) -> None:
@@ -568,7 +512,6 @@ def on_trade_data_connected(_context: Context) -> None:
         return
     _observe_replay_connection(receipt, "trade_transport_connected", True)
     _update_startup_phase("trade_connected")
-    _emit_runtime_log("info", "交易通道已连接")
     context = _get_bridge_context()
     if context is not None and context.account_was_ready:
         context.equity.frame = None
@@ -583,13 +526,10 @@ def on_trade_data_disconnected(_context: Context) -> None:
     if _is_stopped():
         return
     _observe_replay_connection(receipt, "trade_transport_disconnected", False)
-    _emit_runtime_log("warning", "交易通道已断开")
     context = _get_bridge_context()
     if context is None:
         return
-    if context.ready_event.is_set():
-        context.stats["connection_revision"] = context.stats.get("connection_revision", 0) + 1
-    context.ready_event.clear()
+    _revoke_ready(context)
     if owner is not None:
         owner.trading_disconnected("GM 交易通道已断开")
     if context.connection_monitor is not None:
@@ -652,7 +592,7 @@ def _process_bridge_requests(_context: Context) -> None:
                         context.stats.get("market_connected") != 0,
                     )
                 except Exception as exc:
-                    _emit_runtime_log("error", f"GM 估值失败: {exc}")
+                    _emit_runtime_error(f"GM 估值失败: {exc}")
             return
 
         # 原子地把 Future 从 PENDING 推进到 RUNNING：已被调用方取消时返回 False
@@ -671,11 +611,11 @@ def _process_bridge_requests(_context: Context) -> None:
 
         operation = request.operation
         if operation not in GM_MARKET_OPERATIONS and (
-            not trade_ready or getattr(context, "account_id", "") and not context.ready_event.is_set()
+            not trade_ready or context.account_id and not context.ready_event.is_set()
         ):
             request.future.set_exception(ConnectionError("掘金交易会话尚未就绪"))
             continue
-        if operation in {"order_volume", "current"} and getattr(context, "stats", {}).get("market_connected") == 0:
+        if operation in {"order_volume", "current"} and context.stats.get("market_connected") == 0:
             request.future.set_exception(
                 MarketDataUnavailableError(str(request.kwargs.get("symbol", "")), "掘金行情通道已断开")
             )
@@ -692,11 +632,18 @@ def _process_bridge_requests(_context: Context) -> None:
             request.future.set_result(result)
 
 
+def _subscribe_ticks(symbols: list[str]) -> None:
+    for symbol in symbols:
+        subscribe(symbols=symbol, frequency="tick")  # noqa: F405
+
+
+def _clean_symbols(symbols: list[str]) -> list[str]:
+    return [clean for symbol in symbols if (clean := str(symbol or "").strip())]
+
+
 def _subscribe_runtime_symbols(symbols: list[str]) -> list[str]:
     """在当前 GM runtime 中补充订阅新的 tick 标的."""
-    requested_symbols = list(
-        dict.fromkeys(str(symbol or "").strip() for symbol in symbols if str(symbol or "").strip())
-    )
+    requested_symbols = dict.fromkeys(_clean_symbols(symbols))
     if not requested_symbols:
         return []
 
@@ -704,15 +651,13 @@ def _subscribe_runtime_symbols(symbols: list[str]) -> list[str]:
     if context is None:
         return []
 
-    existing_symbols = [str(symbol or "").strip() for symbol in context.subscribe_symbols if str(symbol or "").strip()]
+    existing_symbols = _clean_symbols(context.subscribe_symbols)
     existing_symbol_set = set(existing_symbols)
     new_symbols = [symbol for symbol in requested_symbols if symbol not in existing_symbol_set]
     if not new_symbols:
         return []
 
-    for symbol in new_symbols:
-        subscribe(symbols=symbol, frequency="tick")  # noqa: F405
-        _emit_runtime_log("info", f"动态订阅行情: {symbol}")
+    _subscribe_ticks(new_symbols)
 
     context.subscribe_symbols[:] = existing_symbols + new_symbols
     return new_symbols
@@ -728,11 +673,10 @@ def _dispatch_bridge_request(operation: GMBridgeOperation, kwargs: dict[str, Any
 def _stop_bridge_timer() -> None:
     """停止 bridge 请求定时器."""
     context = _get_bridge_context()
-    timer_id = 0 if context is None else context.timer_id
-    if timer_id:
-        timer_stop(timer_id)  # noqa: F405
-        if context is not None:
-            context.timer_id = 0
+    if context is None or not context.timer_id:
+        return
+    timer_stop(context.timer_id)  # noqa: F405
+    context.timer_id = 0
 
 
 def _request_soft_runtime_stop() -> None:
@@ -743,19 +687,12 @@ def _request_soft_runtime_stop() -> None:
         return
 
     context = _get_bridge_context()
-    stop_requested = None if context is None else context.runtime_stop_requested
-    stop_lock = None if context is None else context.runtime_stop_lock
-
+    if context is not None:
+        request_runtime_stop(gm_basic, context.runtime_stop_requested, context.runtime_stop_lock)
+        return
     unsubscribe_all = getattr(gm_basic, "_py_gmi_unsubscribe_all", None)
-    if stop_requested is not None and stop_lock is not None:
-        with stop_lock:
-            first_request = not bool(stop_requested.is_set())
-            stop_requested.set()
-            if first_request and callable(unsubscribe_all):
-                unsubscribe_all()
-    elif callable(unsubscribe_all):
+    if callable(unsubscribe_all):
         unsubscribe_all()
-
     setattr(gm_basic, "running", False)
 
 
@@ -764,8 +701,3 @@ def _is_stopped() -> bool:
     context = _get_bridge_context()
     stop_event = None if context is None else context.stop_event
     return stop_event is not None and stop_event.is_set()
-
-
-if __name__ == "__main__":
-    # 此文件由 GMStrategyBridge 调用
-    pass

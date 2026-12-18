@@ -7,11 +7,19 @@ from axile.executor.algorithms.common.params import ChaseParamsMixin
 from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError, OrderHandle, Quote
 
 
+def best_if_valid(quote: Quote, buy: bool, passive: bool) -> float | None:
+    """盘口有效时按方向取本方或对手一档。"""
+    if not quote.book_valid:
+        return None
+    return quote.bid if buy == passive else quote.ask
+
+
 def best(quote: Quote, buy: bool, passive: bool) -> float:
     """按方向取本方或对手一档。"""
-    if not quote.book_valid:
+    price = best_if_valid(quote, buy, passive)
+    if price is None:
         raise ExecutionError("COMMON.MARKET_DATA.UNAVAILABLE", "缺少有效双边盘口", True)
-    return quote.bid if buy == passive else quote.ask
+    return price
 
 
 async def execute_slice(ctx: AlgorithmContext, quantity: float, price: float, deadline: float) -> dict:
@@ -25,14 +33,16 @@ async def execute_slice(ctx: AlgorithmContext, quantity: float, price: float, de
             raise
         return {"skipped": True, "reason": str(exc)}
     if await order.wait(timeout=deadline - ctx.now) == "timeout":
-        await order.cancel()
-    state = order.snapshot()
-    return {"price": price, "volume": state.quantity, "order_ids": state.ids, "order_id": state.ids[0]}
+        state = await order._cancel_snapshot()
+    else:
+        state = order.snapshot()
+    ids = state.ids
+    return {"price": price, "volume": state.quantity, "order_ids": ids, "order_id": ids[0]}
 
 
 def _improves(ctx: AlgorithmContext, price: float, current: float, ticks: int) -> bool:
     tick = ctx.tick_size
-    if not tick or not isfinite(tick) or tick <= 0:
+    if tick is None or not isfinite(tick) or tick <= 0:
         raise ExecutionError("COMMON.MARKET_DATA.UNAVAILABLE", "追单需要合约最小价位", True)
     change = Decimal(str(price)) - Decimal(str(current))
     return (change if ctx.buy else -change) >= ticks * Decimal(str(tick))
@@ -50,21 +60,21 @@ async def reprice(ctx: AlgorithmContext, order: OrderHandle, deadline: float, pr
     return True
 
 
-async def follow(ctx: AlgorithmContext, order: OrderHandle, params: ChaseParamsMixin, passive: bool, deadline: float) -> None:
+async def follow(
+    ctx: AlgorithmContext, order: OrderHandle, params: ChaseParamsMixin, passive: bool, deadline: float
+) -> None:
     """到达最小追价间隔后，仅在新盘口或委托终态时恢复。"""
     count = 0
     while params.chase_enabled and count < params.max_chase_count and ctx.now < deadline:
         if await order.wait(min(params.chase_interval, deadline - ctx.now)) != "timeout":
             return
         while ctx.now < deadline and (state := order.snapshot()).pending:
-            quote = ctx.quote
-            if quote.book_valid:
-                price = best(quote, ctx.buy, passive)
-                if _improves(ctx, price, state.price, params.chase_ticks):
-                    if await reprice(ctx, order, deadline, price):
-                        count += 1
-                        break
-                    continue
+            price = best_if_valid(ctx.quote, ctx.buy, passive)
+            if price is not None and _improves(ctx, price, state.price, params.chase_ticks):
+                if await reprice(ctx, order, deadline, price):
+                    count += 1
+                    break
+                continue
             if await order.wait(deadline - ctx.now, or_quote=True) != "quote":
                 return
     if params.chase_enabled and params.market_fallback_enabled and count == params.max_chase_count:
@@ -77,11 +87,10 @@ async def _market_finish(ctx: AlgorithmContext, order: OrderHandle, deadline: fl
     if ctx.now < deadline - 30 and await order.wait(deadline - 30 - ctx.now) != "timeout":
         return
     while ctx.now < deadline and (state := order.snapshot()).pending:
-        quote = ctx.quote
-        if not quote.book_valid:
+        price = best_if_valid(ctx.quote, ctx.buy, False)
+        if price is None:
             return
         original = state.initial_price
-        price = best(quote, ctx.buy, False)
         adverse = price - original if ctx.buy else original - price
         if not (original > 0 and adverse / original <= 0.005):
             return

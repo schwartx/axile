@@ -1,12 +1,19 @@
 """按累计时间进度切片，片间核清未成交委托。"""
 
 from dataclasses import dataclass, field
-from typing import Annotated, Literal
+from typing import Annotated
 
 from msgspec import Meta
 
 from axile.executor.algorithms.common.limits import best, execute_slice
-from axile.executor.algorithms.common.params import BaseAlgorithmParams
+from axile.executor.algorithms.common.params import (
+    DEFAULT_MAX_WAIT_SECONDS,
+    DEFAULT_PRICE_STRATEGY,
+    BaseAlgorithmParams,
+    SlicePriceStrategy,
+    max_wait_meta,
+    price_strategy_meta,
+)
 from axile.executor.algorithms.core.base import ALL_ORDER_PARAM_MODELS, register_algorithm
 from axile.executor.algorithms.core.context import AlgorithmContext
 
@@ -31,14 +38,8 @@ class TwapParams(BaseAlgorithmParams):
 
     max_wait_seconds: Annotated[
         int,
-        Meta(
-            ge=1,
-            le=3600,
-            title="单片最大等待",
-            description="实际取此值与切片间隔中的较小值。",
-            extra_json_schema={"x-order": 40, "x-unit": "秒", "x-control": "stepper"},
-        ),
-    ] = field(default=60)
+        max_wait_meta("单片最大等待", "实际取此值与切片间隔中的较小值。", order=40),
+    ] = DEFAULT_MAX_WAIT_SECONDS
 
     total_duration: Annotated[
         int,
@@ -66,17 +67,9 @@ class TwapParams(BaseAlgorithmParams):
         ),
     ] = field(default=10)
     price_strategy: Annotated[
-        Literal["ACTIVE", "PASSIVE"],
-        Meta(
-            title="报价方式",
-            description="每片使用本方价或对手价；前片欠量滚入后片。",
-            extra_json_schema={
-                "x-order": 30,
-                "x-control": "choice",
-                "x-enum-labels": {"PASSIVE": "本方挂单", "ACTIVE": "对手价"},
-            },
-        ),
-    ] = field(default="ACTIVE")
+        SlicePriceStrategy,
+        price_strategy_meta("每片使用本方价或对手价；前片欠量滚入后片。", order=30),
+    ] = DEFAULT_PRICE_STRATEGY
 
     @property
     def interval_seconds(self) -> float:
@@ -90,27 +83,6 @@ class TwapParams(BaseAlgorithmParams):
         """
         return self.total_duration / self.slices
 
-    def _validate_interval(self) -> "TwapParams":
-        """
-        校验单片间隔不至于过密.
-
-        Returns
-        -------
-        TwapParams
-            通过校验的参数对象。
-
-        Raises
-        ------
-        ValueError
-            单片间隔小于 0.1 秒时抛出，避免触发交易所限频。
-        """
-        if self.interval_seconds < 0.1:
-            raise ValueError(
-                f"单片间隔（total_duration / slices = {self.interval_seconds:.4f}秒）过密，"
-                f"不应小于 0.1 秒。请减少 slices 或增加 total_duration。"
-            )
-        return self
-
     def __str__(self) -> str:
         """便于记录日志的字符串表示."""
         return (
@@ -122,7 +94,11 @@ class TwapParams(BaseAlgorithmParams):
 
     def validate(self) -> None:
         """在输入入口检查本对象的业务约束。"""
-        self._validate_interval()
+        if self.interval_seconds < 0.1:
+            raise ValueError(
+                f"单片间隔（total_duration / slices = {self.interval_seconds:.4f}秒）过密，"
+                f"不应小于 0.1 秒。请减少 slices 或增加 total_duration。"
+            )
 
 
 def compute_slice_quantity(
@@ -190,4 +166,5 @@ async def twap(ctx: AlgorithmContext) -> None:
         price = best(ctx.quote, ctx.buy, params.price_strategy == "PASSIVE")
         end = min(start + interval, ctx.now + params.max_wait_seconds)
         detail = await execute_slice(ctx, quantity, price, end)
-        details.append(dict(detail, slice_index=index))
+        detail["slice_index"] = index
+        details.append(detail)

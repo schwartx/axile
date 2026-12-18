@@ -1,5 +1,4 @@
 //! Fixed-format declaration discovery only: no Python import or evaluation.
-use serde::Serialize;
 
 mod context;
 mod directory;
@@ -10,43 +9,18 @@ pub fn block_backend() -> &'static str {
     marker::backend()
 }
 
-pub fn checked_source(bytes: &[u8], simd: bool) -> Result<&str, std::str::Utf8Error> {
-    if simd {
-        if let Ok(source) = simdutf8::basic::from_utf8(bytes) {
-            return Ok(source);
-        }
-    }
-    // Preserve standard error offsets and lengths on the invalid-input path.
-    std::str::from_utf8(bytes)
-}
-
 const MARKER: &[u8] = b"@register_algorithm";
-const EVENTS: [bool; 256] = {
-    let mut table = [false; 256];
-    let bytes = b"\n\r#'\"\\()[]{}";
-    let mut i = 0;
-    while i < bytes.len() {
-        table[bytes[i] as usize] = true;
-        i += 1;
-    }
-    table
-};
-#[derive(Debug, PartialEq, Eq, Serialize)]
+
+#[derive(Debug, PartialEq, Eq)]
 pub struct Algorithm {
     pub name: String,
     pub function: String,
-    pub offset: usize,
 }
 
-#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Discovery {
     pub algorithms: Vec<Algorithm>,
-    pub unsupported: Vec<usize>,
-}
-
-struct Pending {
-    name: String,
-    offset: usize,
+    pub unsupported: bool,
 }
 
 fn identifier(b: u8) -> bool {
@@ -57,23 +31,21 @@ fn identifier(b: u8) -> bool {
 // shortcut: Python 3.12 f-string expression grammar is not implemented; validate
 // that grammar separately before promoting this experiment to a production scanner.
 #[inline(always)]
-fn quoted<const FAST: bool>(b: &[u8], start: usize) -> Option<usize> {
+fn quoted(b: &[u8], start: usize) -> Option<usize> {
     let quote = b[start];
     let triple = b.get(start..start + 3) == Some(&[quote, quote, quote]);
     let width = if triple { 3 } else { 1 };
     let mut i = start + width;
+    let class = match (quote, triple) {
+        (b'\'', false) => &context::SINGLE,
+        (b'"', false) => &context::DOUBLE,
+        (b'\'', true) => &context::TRIPLE_SINGLE,
+        _ => &context::TRIPLE_DOUBLE,
+    };
     while i < b.len() {
-        if FAST {
-            let class = match (quote, triple) {
-                (b'\'', false) => &context::SINGLE,
-                (b'"', false) => &context::DOUBLE,
-                (b'\'', true) => &context::TRIPLE_SINGLE,
-                _ => &context::TRIPLE_DOUBLE,
-            };
-            i = context::next(b, i, b.len(), class);
-            if i == b.len() {
-                return None;
-            }
+        i = context::next(b, i, b.len(), class);
+        if i == b.len() {
+            return None;
         }
         match b[i] {
             b'\\' => i = (i + 2).min(b.len()),
@@ -90,7 +62,7 @@ fn quoted<const FAST: bool>(b: &[u8], start: usize) -> Option<usize> {
     None
 }
 
-fn whitespace<const FAST: bool>(b: &[u8], mut i: usize) -> usize {
+fn whitespace(b: &[u8], mut i: usize) -> usize {
     loop {
         while b.get(i).is_some_and(u8::is_ascii_whitespace) {
             i += 1;
@@ -98,18 +70,12 @@ fn whitespace<const FAST: bool>(b: &[u8], mut i: usize) -> usize {
         if b.get(i) != Some(&b'#') {
             return i;
         }
-        if FAST {
-            i = context::next(b, i, b.len(), &context::COMMENT);
-        } else {
-            while i < b.len() && b[i] != b'\n' {
-                i += 1;
-            }
-        }
+        i = context::next(b, i, b.len(), &context::COMMENT);
     }
 }
 
-fn literal_name<const FAST: bool>(b: &[u8], mut i: usize) -> Result<(String, usize), ()> {
-    i = whitespace::<FAST>(b, i);
+fn literal_name(b: &[u8], mut i: usize) -> Result<(String, usize), ()> {
+    i = whitespace(b, i);
     if !matches!(b.get(i), Some(b'\'' | b'"')) {
         return Err(());
     }
@@ -128,14 +94,14 @@ fn literal_name<const FAST: bool>(b: &[u8], mut i: usize) -> Result<(String, usi
     let name = std::str::from_utf8(&b[start..i])
         .map_err(|_| ())?
         .to_owned();
-    i = whitespace::<FAST>(b, i + 1);
+    i = whitespace(b, i + 1);
     if !matches!(b.get(i), Some(b',' | b')')) {
         return Err(());
     }
     Ok((name, i))
 }
 
-fn registration<const FAST: bool>(b: &[u8], offset: usize) -> Result<Option<(String, usize)>, ()> {
+fn registration(b: &[u8], offset: usize) -> Result<Option<(String, usize)>, ()> {
     let after = offset + MARKER.len();
     if b.get(after).is_some_and(|v| identifier(*v)) {
         return Ok(None);
@@ -147,11 +113,11 @@ fn registration<const FAST: bool>(b: &[u8], offset: usize) -> Result<Option<(Str
     if b.get(i) != Some(&b'(') {
         return Err(());
     }
-    let (name, mut i) = literal_name::<FAST>(b, i + 1).unwrap_or_else(|_| (String::new(), i + 1));
+    let (name, mut i) = literal_name(b, i + 1).unwrap_or_else(|_| (String::new(), i + 1));
     let mut depth = 1usize;
     while i < b.len() {
         match b[i] {
-            b'\'' | b'"' => i = quoted::<FAST>(b, i).ok_or(())?,
+            b'\'' | b'"' => i = quoted(b, i).ok_or(())?,
             b'#' => i = context::next(b, i, b.len(), &context::COMMENT),
             b'(' => {
                 depth += 1;
@@ -170,16 +136,16 @@ fn registration<const FAST: bool>(b: &[u8], offset: usize) -> Result<Option<(Str
     Err(())
 }
 
-struct Scanner<'a, const FAST: bool> {
+struct Scanner<'a> {
     bytes: &'a [u8],
     pos: usize,
     bol: bool,
     depth: usize,
-    pending: Vec<Pending>,
+    pending: Vec<String>,
     result: Discovery,
 }
 
-impl<'a, const FAST: bool> Scanner<'a, FAST> {
+impl<'a> Scanner<'a> {
     fn new(source: &'a str) -> Self {
         Self {
             bytes: source.as_bytes(),
@@ -218,11 +184,10 @@ impl<'a, const FAST: bool> Scanner<'a, FAST> {
                     j += 1;
                 }
                 if b.get(j) == Some(&b'(') {
-                    for pending in self.pending.drain(..) {
+                    for name in self.pending.drain(..) {
                         self.result.algorithms.push(Algorithm {
-                            name: pending.name,
+                            name,
                             function: std::str::from_utf8(&b[start..end]).unwrap().to_owned(),
-                            offset: pending.offset,
                         });
                     }
                 }
@@ -241,14 +206,14 @@ impl<'a, const FAST: bool> Scanner<'a, FAST> {
         }
         if c == b'@' {
             if discover && b[i..].starts_with(MARKER) {
-                match registration::<FAST>(b, i) {
+                match registration(b, i) {
                     Ok(Some((name, end))) => {
-                        self.pending.push(Pending { name, offset: i });
+                        self.pending.push(name);
                         self.pos = end;
                         self.bol = false;
                         return true;
                     }
-                    Err(()) => self.result.unsupported.push(i),
+                    Err(()) => self.result.unsupported = true,
                     Ok(None) => (),
                 }
             }
@@ -276,7 +241,7 @@ impl<'a, const FAST: bool> Scanner<'a, FAST> {
                 self.pos = context::next(b, self.pos, b.len(), &context::COMMENT);
             }
             b'\'' | b'"' => {
-                self.pos = quoted::<FAST>(b, i).unwrap_or(b.len());
+                self.pos = quoted(b, i).unwrap_or(b.len());
                 self.bol = false;
             }
             b'\\' if b.get(i + 1) == Some(&b'\n') => {
@@ -305,28 +270,22 @@ impl<'a, const FAST: bool> Scanner<'a, FAST> {
     }
 
     #[inline(always)]
-    fn advance(&mut self, target: usize, discover: bool) {
+    fn advance(&mut self, target: usize) {
         while self.pos < target && self.pos < self.bytes.len() {
             // Ordinary bytes cannot change lexical context between line starts.
             // Keep this hot loop independent of the larger transition handler.
             if !self.bol {
-                if FAST {
-                    self.pos = context::next(self.bytes, self.pos, target, &context::CODE);
-                } else {
-                    while self.pos < target && !EVENTS[self.bytes[self.pos] as usize] {
-                        self.pos += 1;
-                    }
-                }
+                self.pos = context::next(self.bytes, self.pos, target, &context::CODE);
                 if self.pos == target {
                     break;
                 }
             }
-            self.step(discover);
+            self.step(false);
         }
     }
 
     fn candidate(&mut self, offset: usize) {
-        self.advance(offset, false);
+        self.advance(offset);
         if self.pos == offset {
             self.step(true);
         }
@@ -342,16 +301,12 @@ impl<'a, const FAST: bool> Scanner<'a, FAST> {
     }
 }
 
-fn block<const FAST: bool>(source: &str) -> Discovery {
-    let mut scanner = Scanner::<FAST>::new(source);
+pub fn discover(source: &str) -> Discovery {
+    let mut scanner = Scanner::new(source);
     let mut cursor = 0;
     while let Some(offset) = marker::next(source.as_bytes(), cursor) {
         scanner.candidate(offset);
         cursor = scanner.pos.max(offset + MARKER.len());
     }
     scanner.finish()
-}
-
-pub fn discover(source: &str) -> Discovery {
-    block::<true>(source)
 }

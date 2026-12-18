@@ -148,21 +148,35 @@ pub(crate) fn observation(row: &Row<'_>, positions: &[(i64, Value)]) -> Result<V
     observation_with(
         |name| cell(row, name),
         |count| {
-            if count != Some(positions.len() as i64) {
-                return Err(invalid("incomplete position facts"));
-            }
-            positions
-                .iter()
-                .enumerate()
-                .map(|(ordinal, (index, item))| {
-                    if *index != ordinal as i64 {
-                        return Err(invalid("invalid position occurrence sequence"));
-                    }
-                    Ok(item.clone())
-                })
-                .collect()
+            ordered_positions(
+                count,
+                positions,
+                |(index, _)| Some(*index),
+                |(_, item)| Ok(item.clone()),
+            )
         },
     )
+}
+
+fn ordered_positions<T>(
+    count: Option<i64>,
+    positions: &[T],
+    index: impl Fn(&T) -> Option<i64>,
+    decode: impl Fn(&T) -> Result<Value, String>,
+) -> Result<Vec<Value>, String> {
+    if count != Some(positions.len() as i64) {
+        return Err(invalid("incomplete position facts"));
+    }
+    positions
+        .iter()
+        .enumerate()
+        .map(|(ordinal, item)| {
+            if index(item) != Some(ordinal as i64) {
+                return Err(invalid("invalid position occurrence sequence"));
+            }
+            decode(item)
+        })
+        .collect()
 }
 
 fn map_cell(row: &Map<String, Value>, name: &str) -> Result<Value, String> {
@@ -221,24 +235,18 @@ pub(crate) fn observation_value(
     root: &Map<String, Value>,
     positions: &[Map<String, Value>],
 ) -> Result<Value, String> {
+    if root.get("payload_kind").and_then(Value::as_str) != Some("object") {
+        return map_cell(root, "payload_value");
+    }
     observation_with(
         |name| map_cell(root, name),
         |count| {
-            if count != Some(positions.len() as i64) {
-                return Err(invalid("incomplete position facts"));
-            }
+            let index = |row: &&Map<String, Value>| row.get("ordinal").and_then(Value::as_i64);
             let mut sorted: Vec<_> = positions.iter().collect();
-            sorted.sort_by_key(|row| row.get("ordinal").and_then(Value::as_i64).unwrap_or(-1));
-            sorted
-                .into_iter()
-                .enumerate()
-                .map(|(ordinal, row)| {
-                    if row.get("ordinal").and_then(Value::as_i64) != Some(ordinal as i64) {
-                        return Err(invalid("invalid position occurrence sequence"));
-                    }
-                    position_value(|name| map_cell(row, name))
-                })
-                .collect()
+            sorted.sort_by_key(|row| index(row).unwrap_or(-1));
+            ordered_positions(count, &sorted, index, |row| {
+                position_value(|name| map_cell(row, name))
+            })
         },
     )
 }
@@ -247,9 +255,6 @@ fn observation_with(
     read: impl Fn(&str) -> Result<Value, String>,
     positions: impl FnOnce(Option<i64>) -> Result<Vec<Value>, String>,
 ) -> Result<Value, String> {
-    if read("payload_kind")?.as_str() != Some("object") {
-        return read("payload_value");
-    }
     let mut view = columns(&read, ASSET_FIELDS)?;
     availability(
         &mut view,
@@ -332,18 +337,14 @@ fn read_page(
     limit: i64,
     follow_only: bool,
 ) -> Result<Vec<Value>, String> {
-    if skip < 0 || !(1..=500).contains(&limit) {
+    if skip < 0 || !crate::accounts::valid_page_limit(limit) {
         return Err(
             "INVALID_REQUEST: skip must be nonnegative and limit must be 1 through 500".into(),
         );
     }
-    let exists: bool = connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM account WHERE id=?1)",
-            [account_id],
-            |row| row.get(0),
-        )
-        .map_err(database)?;
+    let exists = crate::accounts::archived_on(connection, account_id)
+        .map_err(database)?
+        .is_some();
     if !exists {
         return Err("ACCOUNT_NOT_FOUND: account does not exist".into());
     }

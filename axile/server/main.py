@@ -123,14 +123,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _get_reload_dirs(algorithm_dir: Path, reload_dirs: list[Path] | None) -> list[Path]:
+def _get_reload_dirs(algorithm_directories: list[Path], reload_dirs: list[Path] | None) -> list[Path]:
     """
     生成 Uvicorn 热重载监听目录.
 
     Parameters
     ----------
-    algorithm_dir : Path
-        当前用户算法目录。
+    algorithm_directories : list[Path]
+        启动器及用户配置的算法目录。
     reload_dirs : list[Path] | None
         CLI 显式传入的额外监听目录。
 
@@ -139,7 +139,7 @@ def _get_reload_dirs(algorithm_dir: Path, reload_dirs: list[Path] | None) -> lis
     list[Path]
         去重后的监听目录列表，顺序稳定。
     """
-    ordered: list[Path] = [Path("axile"), algorithm_dir]
+    ordered: list[Path] = [Path("axile"), *algorithm_directories]
     if reload_dirs:
         ordered.extend(reload_dirs)
 
@@ -229,11 +229,7 @@ def run_server(
         reload=reload,
         # SSE 不会自行结束；限时排空连接后进入 lifespan 清理。
         timeout_graceful_shutdown=5,
-        reload_dirs=[
-            str(path) for path in _get_reload_dirs(algorithm_dir, [*algorithm_directories, *(reload_dirs or [])])
-        ]
-        if reload
-        else None,
+        reload_dirs=[str(path) for path in _get_reload_dirs(algorithm_directories, reload_dirs)] if reload else None,
     )
 
     # Uvicorn 会在 Config 构造阶段准备自己的日志对象；自定义日志桥接若提前安装，
@@ -255,8 +251,6 @@ def run_server(
         pass  # pragma: full coverage
     finally:
         shutdown_logging()
-        if uvicorn_config.uds and os.path.exists(uvicorn_config.uds):
-            os.remove(uvicorn_config.uds)  # pragma: py-win32
 
 
 def main() -> None:

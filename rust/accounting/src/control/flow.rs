@@ -146,6 +146,40 @@ impl ControlSession {
         }
     }
 
+    fn scopes<'a>(
+        &'a self,
+        op: &'a String,
+        symbol: Option<&'a str>,
+        policy: &'a Operation,
+    ) -> impl Iterator<Item = Scope<'a>> {
+        let members = std::slice::from_ref(op);
+        let account = Scope {
+            name: "account",
+            key: op,
+            symbol: None,
+            members,
+            rules: policy.1,
+        };
+        let local = symbol.zip(policy.2).map(|(symbol, rules)| Scope {
+            name: "symbol",
+            key: op,
+            symbol: Some(symbol),
+            members,
+            rules,
+        });
+        let groups = policy.4.iter().filter_map(move |group| {
+            let (rules, members) = self.groups.get(group)?;
+            Some(Scope {
+                name: "group",
+                key: group,
+                symbol: None,
+                members,
+                rules: *rules,
+            })
+        });
+        std::iter::once(account).chain(local).chain(groups)
+    }
+
     pub fn groups_for(&self, op: &str) -> Vec<String> {
         self.operations
             .get(op)
@@ -252,40 +286,12 @@ impl Quota {
         symbol: Option<&str>,
         w: &Window,
     ) -> Option<Hit> {
-        let members = [op.to_owned()];
-        let mut scopes = Vec::new();
-        if let Some((_, account, local, _, groups)) = usage.operations.get(op) {
-            scopes.push(Scope {
-                name: "account",
-                key: op,
-                symbol: None,
-                members: &members,
-                rules: *account,
-            });
-            if let (Some(symbol), Some(rules)) = (symbol, local) {
-                scopes.push(Scope {
-                    name: "symbol",
-                    key: op,
-                    symbol: Some(symbol),
-                    members: &members,
-                    rules: *rules,
-                });
-            }
-            for group in groups {
-                if let Some((rules, ops)) = usage.groups.get(group) {
-                    scopes.push(Scope {
-                        name: "group",
-                        key: group,
-                        symbol: None,
-                        members: ops,
-                        rules: *rules,
-                    });
-                }
-            }
-        }
-        let hit = self.decide(scopes.into_iter(), w);
+        let hit = usage
+            .operations
+            .get_key_value(op)
+            .and_then(|(name, policy)| self.decide(usage.scopes(name, symbol, policy), w));
         let delay = self.cooldown(usage, op, w.3);
-        if delay > 0 && hit.as_ref().is_none_or(|h| !h.2 .3 && h.2 .4 < delay) {
+        if delay > 0 && Self::outranks(hit.as_ref(), false, delay) {
             return Some(("account", op.to_owned(), ("broker", delay, 0, false, delay)));
         }
         hit
@@ -336,20 +342,10 @@ impl Quota {
         }
         // 排队后发生的 SDK 调度延迟不能缩短下一次实际发送间隔。
         if let Some(policy) = session.operations.get(op) {
-            let mut intervals = Vec::new();
-            intervals.push((vec![op.clone()], None, policy.1[2]));
-            if let (Some(s), Some(rules)) = (symbol, policy.2) {
-                intervals.push((vec![op.clone()], Some(s.as_str()), rules[2]));
-            }
-            for group in &policy.4 {
-                if let Some((rules, ops)) = session.groups.get(group) {
-                    intervals.push((ops.clone(), None, rules[2]));
-                }
-            }
-            for (ops, sym, rule) in intervals {
-                if let Some((interval, _)) = rule {
+            for scope in session.scopes(op, symbol.as_deref(), policy) {
+                if let Some((interval, _)) = scope.rules[2] {
                     if self
-                        .last(&ops, sym)
+                        .last(scope.members, scope.symbol)
                         .is_some_and(|t| t > receipt.1 && ms - t < interval)
                     {
                         return Err(invalid("已有更新的发送占用，最小发送间隔未满足"));
@@ -400,10 +396,7 @@ impl Quota {
         // CTP 公开撤单及前置请求分别记账，先预判前置是否可发，避免提前占用撤单额度。
         if op == "cancel_order" && self.identity.as_ref().is_some_and(|id| id.1 == "ctp") {
             if let Some(native) = self.evaluate(usage, "cancel_order_ctp", symbol.as_deref(), w) {
-                if hit
-                    .as_ref()
-                    .is_none_or(|h| !h.2 .3 && (native.2 .3 || native.2 .4 > h.2 .4))
-                {
+                if Self::outranks(hit.as_ref(), native.2 .3, native.2 .4) {
                     hit = Some(native)
                 }
             }

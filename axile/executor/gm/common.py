@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from collections.abc import Iterable
 from datetime import datetime
 from enum import IntEnum
 from typing import Any
@@ -25,24 +26,59 @@ from axile.executor.ledger_codec import encode_fields
 from axile.executor.position_attributes import native_number
 from axile.server._native._trading import Order, PriceData, Trade
 
+GM_ORDER_RAW_FIELDS = (
+    "ex_ord_id",
+    "order_business",
+    "order_style",
+    "order_duration",
+    "order_qualifier",
+    "ord_rej_reason",
+    "ord_rej_reason_detail",
+    "algo_order_id",
+    "filled_amount",
+    "value",
+    "percent",
+    "target_volume",
+    "target_value",
+    "target_percent",
+)
+
 
 def from_gm_price(tick: dict[str, Any]) -> PriceData:
     """竞价时买卖一一致才采用虚拟匹配价，单独保留最新成交价。"""
-    bid_prices: list[Any] = tick["bid_price"] if tick["bid_price"] else []
-    ask_prices: list[Any] = tick["ask_price"] if tick["ask_price"] else []
-    bid_volumes: list[Any] = tick["bid_volume"] if tick["bid_volume"] else []
-    ask_volumes: list[Any] = tick["ask_volume"] if tick["ask_volume"] else []
+    bid_prices, ask_prices = tick["bid_price"] or [], tick["ask_price"] or []
+    return from_gm_levels(
+        tick,
+        zip(bid_prices, tick["bid_volume"] or []),
+        zip(ask_prices, tick["ask_volume"] or []),
+        bid_prices=bid_prices,
+        ask_prices=ask_prices,
+    )
+
+
+def from_gm_levels(
+    tick: dict[str, Any],
+    bids: Iterable[tuple[Any, Any]],
+    asks: Iterable[tuple[Any, Any]],
+    *,
+    bid_prices: list[Any] | None = None,
+    ask_prices: list[Any] | None = None,
+) -> PriceData:
+    """用原生价量对组装盘口，保留竞价匹配价与最新成交价的区别。"""
     gm_symbol = str(tick["symbol"])
     price_basis = ""
     last_trade_price = None
     volume = native_number(tick.get("volume"))
     last_price = float(tick["price"])
+    bid_levels = [(p, float(qty)) for price, qty in bids if (p := float(price)) > 0]
+    ask_levels = [(p, float(qty)) for price, qty in asks if (p := float(price)) > 0]
     if (
         tick["timestamp"] > 0
         and stock_phase(datetime.fromtimestamp(tick["timestamp"] / 1000, SHANGHAI)) in AUCTION_PHASES
     ):
-        bid = float(bid_prices[0]) if bid_prices else 0.0
-        ask = float(ask_prices[0]) if ask_prices else 0.0
+        # 数组入口缺量或首档无效时，仍按原始买卖一判断匹配价。
+        bid = float(bid_prices[0]) if bid_prices else bid_levels[0][0] if bid_levels else 0.0
+        ask = float(ask_prices[0]) if ask_prices else ask_levels[0][0] if ask_levels else 0.0
         last_trade_price = last_price
         price_basis = "auction_indicative"
         # 未成交时 price 无效；没有明确匹配价则留零，让定量校验阻断。
@@ -51,8 +87,8 @@ def from_gm_price(tick: dict[str, Any]) -> PriceData:
     return PriceData(
         symbol=GM_SYMBOL_RESOLVER.to_axile(gm_symbol),
         last_price=last_price,
-        bids=[(float(price), float(quantity)) for price, quantity in zip(bid_prices, bid_volumes) if float(price) > 0],
-        asks=[(float(price), float(quantity)) for price, quantity in zip(ask_prices, ask_volumes) if float(price) > 0],
+        bids=bid_levels,
+        asks=ask_levels,
         volume=volume if volume is not None else 0.0,
         turnover=0.0,
         timestamp=tick["timestamp"],
@@ -75,13 +111,11 @@ def from_gm_current(tick: dict[str, Any]) -> PriceData:
         "price": tick["price"],
         "volume": tick.get("last_volume"),
     }
-    for side in ("bid", "ask"):
-        levels = [(quote[f"{side}_p"], quote.get(f"{side}_v", 0)) for quote in quotes if quote.get(f"{side}_p", 0) > 0]
-        data[f"{side}_price"] = [price for price, _ in levels]
-        data[f"{side}_volume"] = [volume for _, volume in levels]
-    result = from_gm_price(data)
-    result = result.updated(source="gm.current", time_basis="exchange")
-    return result
+
+    def levels(side: str) -> list[tuple[Any, Any]]:
+        return [(q[f"{side}_p"], q.get(f"{side}_v", 0)) for q in quotes if q.get(f"{side}_p", 0) > 0]
+
+    return from_gm_levels(data, levels("bid"), levels("ask")).updated(source="gm.current", time_basis="exchange")
 
 
 def convert_gm_side_to_direction(side: int) -> OrderDirection:
@@ -196,7 +230,7 @@ def convert_gm_trade_to_trade_record(trade: dict[str, Any]) -> Trade | None:
             trade_price=trade_price,
         ),
         symbol=GM_SYMBOL_RESOLVER.to_axile(gm_symbol),
-        order_id=str(trade.get("cl_ord_id") or trade.get("order_id") or ""),
+        order_id=_get_gm_actionable_order_id(trade),
         trade_time=trade_time or "",
         trade_volume=trade_volume,
         trade_price=trade_price,
@@ -242,26 +276,7 @@ def from_gm_order(order: dict[str, Any]) -> Order:
         ),
         native_symbol=gm_symbol,
         raw=encode_fields(
-            {
-                key: order[key]
-                for key in (
-                    "ex_ord_id",
-                    "order_business",
-                    "order_style",
-                    "order_duration",
-                    "order_qualifier",
-                    "ord_rej_reason",
-                    "ord_rej_reason_detail",
-                    "algo_order_id",
-                    "filled_amount",
-                    "value",
-                    "percent",
-                    "target_volume",
-                    "target_value",
-                    "target_percent",
-                )
-                if isinstance(order.get(key), (str, int, float, bool))
-            }
+            {key: order[key] for key in GM_ORDER_RAW_FIELDS if isinstance(order.get(key), (str, int, float, bool))}
         ),
     )
 
@@ -285,7 +300,7 @@ class AccConnectionState(IntEnum):
             AccConnectionState.DISCONNECTING: "断开中",
             AccConnectionState.DISCONNECTED: "已断开",
             AccConnectionState.ERROR: "错误",
-        }.get(self, "未知")
+        }[self]
 
 
 class AccountStatusError(Exception):

@@ -16,11 +16,12 @@ from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionEr
 from axile.executor.algorithms.exceptions import execution_error_message
 from axile.executor.algorithms.utils.clock import get_default_clock
 from axile.executor.catalog_execution import resolve_symbols
-from axile.executor.commands import perform, validate_quote
-from axile.executor.market_data_validation import MarketDataUnavailableError
+from axile.executor.commands import perform
+from axile.executor.market_data_validation import MarketDataUnavailableError, validate_quote
 from axile.executor.models.execution_result import TargetSizingDecision
 from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.executor.order_cancellation import CancelNotAllowedError
+from axile.executor.order_submission_context import order_rejected
 from axile.executor.pricing import ConvertedPricing
 from axile.executor.quota import AccountControlBlockedError, account_control_scope, control_command
 from axile.executor.termination import ExecutionTerminated
@@ -42,9 +43,13 @@ def failure(exc: Exception) -> Failure:
         return exc.reason_code, str(exc), True, None
     if isinstance(exc, AccountControlBlockedError):
         return exc.reason_code or "COMMON.ACCOUNT_CONTROL.BLOCKED", exc.execution_error, True, None
-    if getattr(exc, "return_code", None) is not None or getattr(exc, "order_rejected", False):
+    if order_rejected(exc):
         return "COMMON.ORDER.REJECTED", execution_error_message(exc, "报单"), False, None
     return "COMMON.EXECUTION.ERROR", execution_error_message(exc), False, None
+
+
+def _failure_reply(exc: Exception) -> tuple[Failure, None, None, list, None]:
+    return failure(exc), None, None, [], None
 
 
 @dataclass(slots=True)
@@ -275,7 +280,7 @@ class ExecutionLoop:
             self.book.stop_engine(self.execution_id, exc.mode == "cancel_pending")
             if cmd.kind == "launch":
                 return
-            reply = (failure(exc), None, None, [], None)
+            reply = _failure_reply(exc)
         except Exception as exc:
             if (
                 isinstance(exc, MemoryError)
@@ -283,7 +288,7 @@ class ExecutionLoop:
                 or cmd.kind in {"launch", "plan", "check_orders", "query_orders", "subscribe", "stop"}
             ):
                 raise
-            reply = (failure(exc), None, None, [], None)
+            reply = _failure_reply(exc)
             if reply[0][0] in {"COMMON.ACCOUNT_CONTROL.REPLACE_DEFERRED", "COMMON.EXECUTION.CANCELLED"}:
                 self.owner.logger.info("执行操作 {} {} 未发送，{}", cmd.symbol, cmd.kind, reply[0][1])
             else:

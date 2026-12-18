@@ -133,13 +133,7 @@ pub(crate) fn read_owned_input(
             .cloned()
             .ok_or_else(|| invalid("执行输入根值缺失"));
     }
-    let targets =
-        business_detail::load(conn, "execution_input_target", "input_id", &id).map_err(invalid)?;
-    let symbols =
-        business_detail::load(conn, "execution_input_symbol", "input_id", &id).map_err(invalid)?;
-    let plans =
-        business_detail::load(conn, "execution_input_plan", "input_id", &id).map_err(invalid)?;
-    business_detail::decode_input(head, &targets, &symbols, &plans).map_err(invalid)
+    business_detail::load_input_children(conn, &id, head).map_err(invalid)
 }
 
 fn read_owned_asset(
@@ -277,6 +271,15 @@ pub(crate) fn resolve_artifact_content(
     let Some(reference) = parse_artifact_reference(content)? else {
         return Ok(content.clone());
     };
+    expand_artifact(conn, artifact, reference, account_id)
+}
+
+pub(crate) fn expand_artifact(
+    conn: &Connection,
+    artifact: &Map<String, Value>,
+    reference: &Map<String, Value>,
+    account_id: Option<i64>,
+) -> Result<Value, AnalysisError> {
     let view = reference["view"].as_str().expect("validated view");
     if !artifact
         .get("artifact_type")
@@ -287,7 +290,7 @@ pub(crate) fn resolve_artifact_content(
     }
     resolve_content(
         conn,
-        content,
+        &artifact["content"],
         reference,
         artifact.get("execution_id").unwrap_or(&Value::Null),
         account_id,
@@ -299,13 +302,21 @@ pub(crate) fn resolve_event_details(
     event: &Value,
     account_id: Option<i64>,
 ) -> Result<Value, AnalysisError> {
+    Ok(expand_event(conn, event, account_id)?.unwrap_or_else(|| event["details"].clone()))
+}
+
+pub(crate) fn expand_event(
+    conn: &Connection,
+    event: &Value,
+    account_id: Option<i64>,
+) -> Result<Option<Value>, AnalysisError> {
     let event = object(event)?;
     let details = event.get("details").unwrap_or(&Value::Null);
     let Some(decision) = details.get("decision").filter(|value| value.is_object()) else {
-        return Ok(details.clone());
+        return Ok(None);
     };
     let Some(reference) = parse_artifact_reference(decision)? else {
-        return Ok(details.clone());
+        return Ok(None);
     };
     if reference["view"] != "targets"
         || !reference.contains_key("select_fields")
@@ -325,7 +336,7 @@ pub(crate) fn resolve_event_details(
     )?;
     let mut details = object(details)?.clone();
     details.insert("decision".into(), resolved);
-    Ok(Value::Object(details))
+    Ok(Some(Value::Object(details)))
 }
 
 pub(crate) fn read_artifact_input_id(

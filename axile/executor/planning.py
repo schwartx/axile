@@ -24,11 +24,13 @@ def plan(pump, cmd: Any) -> tuple:
     """提交渠道时段与合约规格，按账本的清单获取报价。"""
     quantity = pump.target.mode == "quantity"
     candidates = cmd.planning_inputs(quantity and pump.owner.order_param_model == OrderParamModel.OFFSET)
-    rules = {symbol: dict(rule) for symbol, rule in pump.policy.trade_rules.items()}
+    rules: dict[str, TradeRule] = {}
     sessions = {}
     facts = {}
     for symbol, weight, probe in candidates:
-        rule = rules.setdefault(symbol, {})
+        if symbol not in rules:
+            rules[symbol] = dict(pump.policy.trade_rules.get(symbol, ()))
+        rule = rules[symbol]
         if quantity:
             rule["sizing_mode"] = "quantity"
         session = sessions[symbol] = pump.owner._symbol_session_block(symbol)
@@ -59,19 +61,21 @@ def plan(pump, cmd: Any) -> tuple:
         if active or (strategy.function is None and quote is not None):
             strategy.initial = quote
         strategy.pricing = spec if isinstance(spec, ConvertedPricing) else None
-        strategy.rejection = spec if isinstance(spec, TargetSizingDecision) else None
         if isinstance(spec, TargetSizingDecision):
+            strategy.rejection = spec
             error = None
             if session is None:
                 error = pump.owner.market_data_error(quote, purpose="sizing") if quote else "缺少行情数据"
             errors.append((symbol, spec.reason_code, spec.sizing_mode, error, session))
         else:
-            commands.append(_strategy(pump, symbol, rule, config.get("params"), spec, session))
+            strategy.rejection = None
+            commands.append(_strategy(pump, strategy, symbol, rule, config.get("params"), spec, session))
     return answer(plans=commands, errors=errors)
 
 
 def _strategy(
     pump,
+    strategy: Strategy,
     symbol: str,
     rule: TradeRule,
     params: Any,
@@ -83,7 +87,6 @@ def _strategy(
     dual = model == OrderParamModel.POSITION_SIDE
     settings = pump.policy.futures_close_policy
     protect = offset and _trading.futures_product(symbol) in settings.avoid_close_today
-    strategy = pump.strategies[symbol]
     name = strategy.name
     option = name == "CTP_OPTION_EXERCISE"
     tick = None

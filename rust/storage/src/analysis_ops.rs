@@ -31,18 +31,7 @@ fn text<'a>(request: &'a Value, key: &str) -> Result<&'a str, AnalysisError> {
 }
 
 fn read_context(connection: &Connection, account: i64) -> Result<Value, AnalysisError> {
-    let metadata = connection
-        .query_row(
-            "SELECT a.trade_channel,s.backtest FROM account a
-             LEFT JOIN account_settings s ON s.account_id=a.id WHERE a.id=?1",
-            [account],
-            |row| {
-                Ok((
-                    row.get::<_, Option<String>>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                ))
-            },
-        )
+    let metadata = crate::analysis::account_settings::<Option<String>>(connection, account)
         .optional()
         .map_err(database_error)?;
     let Some((channel, settings)) = metadata else {
@@ -59,13 +48,7 @@ fn read_context(connection: &Connection, account: i64) -> Result<Value, Analysis
     let mut first = first.map(day).transpose().map_err(AnalysisError::from)?;
     let last = last.map(day).transpose().map_err(AnalysisError::from)?;
     if let Some(state) = crate::analysis::state(connection, account, "all")? {
-        let dirty: Option<i64> = connection
-            .query_row(
-                "SELECT dirty_record FROM account_analysis WHERE account_id=?1",
-                [account],
-                |r| r.get(0),
-            )
-            .map_err(database_error)?;
+        let dirty = crate::analysis::dirty_record(connection, account).map_err(database_error)?;
         if dirty.is_none_or(|id| id > state.max_id) {
             if let Some(day) = state.current_day {
                 first = Some(

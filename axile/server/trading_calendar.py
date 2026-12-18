@@ -74,32 +74,24 @@ def evaluate_channel_calendar_day(
     declaration = get_channel(channel_name).descriptor.calendar
     if declaration is None:
         return CalendarDayDecision(channel=channel_name, day=day, status=CalendarDecisionStatus.NOT_REQUIRED)
+    reason = None
     try:
         is_open = is_trading_day(day) if declaration.calendar_id == CHINA_CALENDAR_ID else None
     except Exception:  # noqa: BLE001 - 由调用方按 fail-open 契约决定是否执行
-        return CalendarDayDecision(
-            channel=channel_name,
-            day=day,
-            calendar_id=declaration.calendar_id,
-            label=declaration.label,
-            status=CalendarDecisionStatus.UNAVAILABLE,
-            unavailable_reason=CalendarUnavailableReason.READ_FAILED,
-        )
+        is_open = None
+        reason = CalendarUnavailableReason.READ_FAILED
     if is_open is None:
-        return CalendarDayDecision(
-            channel=channel_name,
-            day=day,
-            calendar_id=declaration.calendar_id,
-            label=declaration.label,
-            status=CalendarDecisionStatus.UNAVAILABLE,
-            unavailable_reason=CalendarUnavailableReason.UNCOVERED,
-        )
+        status = CalendarDecisionStatus.UNAVAILABLE
+        reason = reason or CalendarUnavailableReason.UNCOVERED
+    else:
+        status = CalendarDecisionStatus.AVAILABLE_OPEN if is_open else CalendarDecisionStatus.AVAILABLE_CLOSED
     return CalendarDayDecision(
         channel=channel_name,
         day=day,
         calendar_id=declaration.calendar_id,
         label=declaration.label,
-        status=(CalendarDecisionStatus.AVAILABLE_OPEN if is_open else CalendarDecisionStatus.AVAILABLE_CLOSED),
+        status=status,
+        unavailable_reason=reason,
         effective_is_open=is_open,
     )
 
@@ -142,9 +134,7 @@ def evaluate_channel_calendar_moment(
 
     nominal_day = session_start + timedelta(days=1)
     start_decision = evaluate_channel_calendar_day(channel, session_start)
-    if start_decision.status is CalendarDecisionStatus.NOT_REQUIRED:
-        return copy_data(start_decision, update={"day": nominal_day})
-    if start_decision.status is CalendarDecisionStatus.UNAVAILABLE:
+    if start_decision.status in {CalendarDecisionStatus.NOT_REQUIRED, CalendarDecisionStatus.UNAVAILABLE}:
         return copy_data(start_decision, update={"day": nominal_day})
     if start_decision.status is CalendarDecisionStatus.AVAILABLE_CLOSED:
         return copy_data(start_decision, update={"reason_code": "CALENDAR.NO_NIGHT_SESSION"})

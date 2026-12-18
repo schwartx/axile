@@ -64,29 +64,22 @@ async def prepare_china_channel_accounts(
 
 def register_china_channel_jobs(scheduler: Scheduler) -> None:
     """注册国内常驻渠道的夜盘前与日盘前准备任务."""
-    common = {
-        "trigger": "cron",
-        "replace_existing": True,
-        "max_instances": 1,
-        "coalesce": True,
-        "misfire_grace_time": 1800,
-    }
-    _ = scheduler.add_job(
-        prepare_china_channel_accounts,
-        hour=CN_FUTURES_NIGHT_PREPARE.hour,
-        minute=CN_FUTURES_NIGHT_PREPARE.minute,
-        id=CHINA_NIGHT_PREPARE_JOB_ID,
-        args=["night"],
-        **common,
-    )
-    _ = scheduler.add_job(
-        prepare_china_channel_accounts,
-        hour=CN_FUTURES_DAY_PREPARE.hour,
-        minute=CN_FUTURES_DAY_PREPARE.minute,
-        id=CHINA_DAY_PREPARE_JOB_ID,
-        args=["day"],
-        **common,
-    )
+    for mode, prepared, job_id in (
+        ("night", CN_FUTURES_NIGHT_PREPARE, CHINA_NIGHT_PREPARE_JOB_ID),
+        ("day", CN_FUTURES_DAY_PREPARE, CHINA_DAY_PREPARE_JOB_ID),
+    ):
+        scheduler.add_job(
+            prepare_china_channel_accounts,
+            trigger="cron",
+            hour=prepared.hour,
+            minute=prepared.minute,
+            id=job_id,
+            args=[mode],
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=1800,
+        )
 
 
 __all__ = [

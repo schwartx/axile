@@ -218,9 +218,6 @@ pub(crate) fn scan(
                 .map_err(io_error)?;
                 let mut block_rows = Vec::new();
                 for (line, bytes) in raw[..raw.len() - 1].split(|b| *b == b'\n').enumerate() {
-                    if bytes.len() > EVENT_LIMIT {
-                        return Err(failure("BUDGET", "raw event length"));
-                    }
                     let event: Value = serde_json::from_slice(bytes).map_err(io_error)?;
                     let seq = event["capture_seq"]
                         .as_u64()
@@ -254,12 +251,15 @@ pub(crate) fn scan(
                         line,
                     });
                     block_rows.push((seq, observed));
-                    if let Some(row) =
-                        crate::market::capture(&event, block, line, header.channel_id)?
-                    {
-                        market.push(row);
-                    }
-                    raw_index::observation(db, recording, &event, header.channel_id, block)?;
+                    raw_index::observation(
+                        db,
+                        recording,
+                        &event,
+                        header.channel_id,
+                        block,
+                        line,
+                        &mut market,
+                    )?;
                 }
                 db.execute(
                     "UPDATE blocks SET first_seq=?3,last_seq=?4,positions=?5 WHERE recording=?1 AND id=?2",
@@ -316,23 +316,27 @@ pub(crate) fn scan(
                         return Err(failure("CORRUPT", "raw commit checksum or position"));
                     }
                 }
-                crate::market::publish(db, recording, &mut market)?;
-                raw_index::finish_links(db, recording, sequence)?;
-                locator::publish(db, recording, &mut observations, next, next_watermark)?;
+                locator::publish(
+                    db,
+                    recording,
+                    &mut observations,
+                    &mut market,
+                    next,
+                    next_watermark,
+                )?;
                 commit_bytes = 0;
                 observations.clear();
                 sequence = next;
-                let id = digest(format!("{recording}:{offset}:{text}").as_bytes());
-                db.execute(
-                    "UPDATE recordings SET seq=?2,watermark=?3,commit_id=?4 WHERE id=?1",
-                    params![recording, sequence, next_watermark, id],
-                )
-                .map_err(io_error)?;
-                db.execute(
-                    "INSERT INTO commits VALUES (?1,?2,?3,?4,?5,?6)",
-                    params![recording, id, offset, sequence, next_watermark, block],
-                )
-                .map_err(io_error)?;
+                let id = raw_index::commit_id(recording, offset, text);
+                raw_index::record_commit(
+                    db,
+                    recording,
+                    &id,
+                    offset,
+                    sequence,
+                    next_watermark,
+                    block,
+                )?;
                 db.execute_batch(checkpoint).map_err(io_error)?;
                 watermark = next_watermark;
                 committed_block = block;

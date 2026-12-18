@@ -42,7 +42,7 @@ async def _serve(account_id, handshake, output, lost, register):
     from axile.channels.rebalance_signal import SIGNAL_CHANNEL
     from axile.executor.algorithms.utils.clock import clock_now_ms
     from axile.server.account_runtime.account_pb2_grpc import add_AccountServiceServicer_to_server
-    from axile.server.account_runtime.execution import terminate
+    from axile.server.account_runtime.execution import terminate, wait_for_acceptance
     from axile.server.account_runtime.recovery import recover_interrupted
     from axile.server.account_runtime.runtime import Account
     from axile.server.account_runtime.service import AccountService
@@ -115,23 +115,23 @@ async def _serve(account_id, handshake, output, lost, register):
                 task.result()
             restart = tasks[0] in completed and tasks[0].result()
             runtime.closing = True
-            if lost.is_set() and runtime.task and not runtime.state.progress.execution_id:
-                await asyncio.gather(asyncio.shield(runtime.task), return_exceptions=True)
-            if lost.is_set() and runtime.terminating:
-                await asyncio.gather(asyncio.shield(runtime.terminating), return_exceptions=True)
-            if lost.is_set() and runtime.task and runtime.state.progress.execution_id:
-                from axile.server.account_runtime import account_pb2 as pb
+            if lost.is_set():
+                await wait_for_acceptance(runtime)
+                if runtime.terminating:
+                    await asyncio.gather(asyncio.shield(runtime.terminating), return_exceptions=True)
+                if runtime.task and runtime.state.progress.execution_id:
+                    from axile.server.account_runtime import account_pb2 as pb
 
-                await terminate(
-                    runtime,
-                    pb.TerminateRequest(
-                        execution_id=runtime.state.progress.execution_id,
-                        reason="主进程已退出",
-                        mode=pb.TerminateRequest.CANCEL_PENDING,
-                    ),
-                )
-                if runtime.task:
-                    await runtime.task
+                    await terminate(
+                        runtime,
+                        pb.TerminateRequest(
+                            execution_id=runtime.state.progress.execution_id,
+                            reason="主进程已退出",
+                            mode=pb.TerminateRequest.CANCEL_PENDING,
+                        ),
+                    )
+                    if runtime.task:
+                        await runtime.task
         finally:
             runtime.closing = True
             for task in tasks:

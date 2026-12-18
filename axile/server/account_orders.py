@@ -11,6 +11,8 @@ from axile.server.account_runtime.transport import rpc
 from axile.server.db.models.account import AccountContext
 from axile.server.native_store import native_operation
 
+FINAL_CANCEL_STATES = frozenset({"terminal", "failed"})
+
 
 async def query_repair_trades(account: AccountContext) -> list[dict]:
     """仅用户主动核对时请求成交，不连带刷新资产。"""
@@ -26,7 +28,7 @@ def merge_snapshot(result: dict[str, Any], receipts: dict | None = None) -> dict
     failures = {(row["symbol"], row["order_id"]): row["message"] for row in result.get("cancel_failures", [])}
     complete = result.get("complete", True) and all(not order["uncertain"] for order in orders.values())
     for receipt in receipts.values():
-        if receipt["state"] in {"terminal", "failed"}:
+        if receipt["state"] in FINAL_CANCEL_STATES:
             continue
         key = receipt["symbol"], receipt["order_id"]
         terminal = resolved.get(key)
@@ -36,9 +38,9 @@ def merge_snapshot(result: dict[str, Any], receipts: dict | None = None) -> dict
             receipt["message"] = f"订单实际状态：{terminal['status']}"
         elif current is not None:
             receipt["order"] = current
-            if (receipt["symbol"], receipt["order_id"]) in failures:
+            if key in failures:
                 receipt["state"] = "failed"
-                receipt["message"] = failures[receipt["symbol"], receipt["order_id"]]
+                receipt["message"] = failures[key]
         else:
             # 挂单列表缺失只证明本次未查询到；保留最后已知数量，等待真实终态。
             complete = False

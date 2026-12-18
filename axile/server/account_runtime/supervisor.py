@@ -6,6 +6,7 @@ import asyncio
 import json
 import secrets
 import sys
+from collections import defaultdict
 from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import cache
@@ -125,13 +126,13 @@ class AccountSupervisor:
     def __init__(self, *streams):
         self.processes: dict[int, AccountProcess] = {}
         self.listeners = set()
-        self._locks = {}
+        self._locks: defaultdict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._streams = streams
         self._closed = False
 
     def lifecycle(self, account_id: int) -> asyncio.Lock:
         """同一账户的创建、配置对齐和退出共用生命周期锁。"""
-        return self._locks.setdefault(account_id, asyncio.Lock())
+        return self._locks[account_id]
 
     async def get(self, account_id: int, *, wait: bool = True) -> AccountProcess:
         """按需创建，存活实例直接复用。"""

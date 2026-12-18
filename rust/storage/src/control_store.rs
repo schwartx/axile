@@ -29,6 +29,14 @@ fn number(row: &Value, field: &str) -> Result<i64, AnalysisError> {
         .ok_or_else(|| invalid(field))
 }
 
+fn at_least(row: &Value, field: &str, min: i64, section: &str) -> Result<i64, AnalysisError> {
+    let value = number(row, field)?;
+    if value < min {
+        return Err(invalid(section));
+    }
+    Ok(value)
+}
+
 fn micros(row: &Value, field: &str) -> Result<i64, AnalysisError> {
     crate::time_us::from_millis(number(row, field)?).map_err(|_| invalid(field))
 }
@@ -306,14 +314,15 @@ fn flush_records_on(connection: &Connection, request: &Value) -> Result<Value, A
            AND excluded.delta_count>account_control_counter_delta.delta_count",
     ).map_err(sql)?;
     for row in array(request, "counter_deltas")? {
-        let delta = number(row, "delta_count")?;
-        if delta < 1 || number(row, "account_id")? < 1 || text(row, "operation")?.trim().is_empty()
-        {
+        let delta = at_least(row, "delta_count", 1, "counter_deltas")?;
+        let account_id = at_least(row, "account_id", 1, "counter_deltas")?;
+        let operation = text(row, "operation")?;
+        if operation.trim().is_empty() {
             return Err(invalid("counter_deltas"));
         }
         delta_statement
             .execute(params![
-                number(row, "account_id")?,
+                account_id,
                 text(row, "execution_id")?,
                 text(row, "context_kind")?,
                 text(row, "source")?,
@@ -326,7 +335,7 @@ fn flush_records_on(connection: &Connection, request: &Value) -> Result<Value, A
                     &[("account", "ACCOUNT"), ("symbol", "SYMBOL")]
                 )?,
                 optional_text(row, "symbol")?,
-                text(row, "operation")?,
+                operation,
                 delta,
                 text(row, "delta_uid")?,
                 micros(row, "last_allowed_ms")?,
@@ -357,23 +366,23 @@ fn insert_events(connection: &Connection, events: &[Value]) -> Result<(), Analys
             .get("counted")
             .and_then(Value::as_bool)
             .ok_or_else(|| invalid("counted"))?;
-        if number(row, "account_id")? < 1
-            || number(row, "seq")? < 0
-            || number(row, "occurred_at_ms")? < 0
-            || text(row, "operation")?.trim().is_empty()
-        {
+        let account_id = at_least(row, "account_id", 1, "events")?;
+        let seq = at_least(row, "seq", 0, "events")?;
+        let occurred_at = at_least(row, "occurred_at_ms", 0, "events")?;
+        let operation = text(row, "operation")?;
+        if operation.trim().is_empty() {
             return Err(invalid("events"));
         }
         event_statement
             .execute(params![
-                number(row, "account_id")?,
+                account_id,
                 text(row, "execution_id")?,
                 text(row, "context_kind")?,
                 text(row, "source")?,
                 text(row, "control_date")?,
-                number(row, "seq")?,
+                seq,
                 text(row, "channel")?,
-                text(row, "operation")?,
+                operation,
                 optional_text(row, "symbol")?,
                 metadata(row)?,
                 stored_enum(
@@ -386,7 +395,7 @@ fn insert_events(connection: &Connection, events: &[Value]) -> Result<(), Analys
                 text(row, "event_uid")?,
                 crate::time_us::parse(text(row, "created_at")?)
                     .map_err(|_| invalid("created_at"))?,
-                micros(row, "occurred_at_ms")?,
+                crate::time_us::from_millis(occurred_at).map_err(|_| invalid("occurred_at_ms"))?,
             ])
             .map_err(sql)?;
     }
@@ -415,23 +424,18 @@ pub(crate) fn update_event_outcomes_on(
             .map(|_| number(row, "account_id"))
             .transpose()?;
         let uid = text(row, "event_uid")?;
+        let outcome = text(row, "outcome")?;
         let updated = statement
-            .execute(params![
-                text(row, "outcome")?,
-                metadata(row)?,
-                uid,
-                account_id,
-            ])
+            .execute(params![outcome, metadata(row)?, uid, account_id])
             .map_err(sql)?;
-        if updated == 0
-            && matches!(
-                text(row, "outcome")?,
+        if updated == 0 {
+            if !matches!(
+                outcome,
                 "broker_rejected" | "broker_sync_rejected" | "downstream_error" | "policy_blocked"
-            )
-        {
+            ) {
+                continue;
+            }
             insert_events(connection, std::slice::from_ref(row))?;
-        } else if updated == 0 {
-            continue;
         }
         updated_uids.push(uid);
     }

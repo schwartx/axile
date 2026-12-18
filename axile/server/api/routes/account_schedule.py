@@ -9,7 +9,6 @@ from typing import Annotated, Any
 from apscheduler.triggers.cron import CronTrigger  # type: ignore[import-not-found]
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from msgspec import Meta
-from starlette.concurrency import run_in_threadpool
 
 from axile.channels import get_channel
 from axile.channels.gm_sessions import GMSessionSettings
@@ -20,8 +19,8 @@ from axile.common.trade_channel import TradeChannel
 from axile.common.trading_calendar import SHINNY_COVERAGE_START, shinny_coverage_end
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.server._native import _core
-from axile.server.api.inputs import json_body
-from axile.server.core.db import analysis_store
+from axile.server.api.inputs import PageLimit, json_body
+from axile.server.api.responses import analysis_json
 from axile.server.cron import SCHEDULER_TIMEZONE, effective_triggers, is_blank_cron_expr
 from axile.server.db.models.account_settings import SupplementSettings
 from axile.server.supplement_plan import plan_supplements
@@ -126,43 +125,6 @@ def _phase_label(channel: TradeChannel, moment: datetime) -> str | None:
     return STOCK_SPECIAL_WINDOWS[phase][2] if phase in STOCK_SPECIAL_WINDOWS else None
 
 
-def _selected_base_preview(payload: SchedulePreviewRequest, base: datetime) -> dict[str, Any]:
-    """只重算已有基础触发的补发摘要，保持原时间点及日历动作。"""
-    local_time = base.astimezone(SCHEDULER_TIMEZONE)
-    decision = evaluate_channel_calendar_moment(
-        payload.trade_channel,
-        local_time,
-        windows=schedule_windows(
-            payload.trade_channel, GMSessionSettings.from_channel_options(payload.channel_options)
-        ),
-    )
-    skipped = decision.status in {CalendarDecisionStatus.AVAILABLE_CLOSED, CalendarDecisionStatus.UNAVAILABLE}
-    points = [local_time]
-    if payload.supplement is not None and not skipped:
-        points, _ = plan_supplements(
-            payload.trade_channel,
-            payload.cron_expr,
-            payload.supplement,
-            local_time,
-            GMSessionSettings.from_channel_options(payload.channel_options),
-        )
-    return {
-        "scheduled_at": local_time,
-        "base_scheduled_at": local_time,
-        "index": 0,
-        "effective_count": len(points) - 1,
-        "is_last": len(points) == 1,
-        "calendar_day": decision.day,
-        "calendar_status": decision.status,
-        "action": "skip" if skipped else "execute",
-        "unavailable_reason": decision.unavailable_reason,
-        "calendar_id": decision.calendar_id,
-        "label": decision.label,
-        "reason_code": decision.reason_code,
-        "phase_label": _phase_label(payload.trade_channel, local_time),
-    }
-
-
 @router.post("/schedule-preview", response_model=None)
 async def schedule_preview(
     payload: Annotated[SchedulePreviewRequest, Depends(json_body(SchedulePreviewRequest))],
@@ -170,7 +132,8 @@ async def schedule_preview(
     """按时间游标只读预览未来 Cron 触发点及其交易日历动作。"""
     try:
         get_channel(str(payload.trade_channel))
-        schedule_windows(payload.trade_channel, GMSessionSettings.from_channel_options(payload.channel_options))
+        sessions = GMSessionSettings.from_channel_options(payload.channel_options)
+        windows = schedule_windows(payload.trade_channel, sessions)
     except (KeyError, ValueError) as exc:
         raise _field_error("trade_channel", str(exc)) from exc
 
@@ -186,32 +149,52 @@ async def schedule_preview(
             "has_more": False,
         }
     try:
-        triggers = effective_triggers(
-            payload.cron_expr,
-            payload.trade_channel,
-            GMSessionSettings.from_channel_options(payload.channel_options),
-        )
+        triggers = effective_triggers(payload.cron_expr, payload.trade_channel, sessions)
     except ValueError as exc:
         raise _field_error("cron_expr", str(exc)) from exc
 
+    skipped_statuses = {CalendarDecisionStatus.AVAILABLE_CLOSED, CalendarDecisionStatus.UNAVAILABLE}
+
+    def expand_base(base: datetime) -> tuple[list[datetime], Any]:
+        decision = evaluate_channel_calendar_moment(payload.trade_channel, base, windows=windows)
+        if payload.supplement is None or decision.status in skipped_statuses:
+            return [base], decision
+        points, _ = plan_supplements(payload.trade_channel, payload.cron_expr, payload.supplement, base, sessions)
+        return points, decision
+
+    def preview_item(moment: datetime, decision: Any, *, base_count: int | None = None) -> dict[str, Any]:
+        return {
+            "scheduled_at": moment,
+            "base_scheduled_at": moment if base_count is not None else None,
+            "index": 0,
+            "effective_count": base_count or 0,
+            "is_last": not base_count,
+            "calendar_day": decision.day,
+            "calendar_status": decision.status,
+            "action": "skip" if decision.status in skipped_statuses else "execute",
+            "unavailable_reason": decision.unavailable_reason,
+            "calendar_id": decision.calendar_id,
+            "label": decision.label,
+            "reason_code": decision.reason_code,
+            "phase_label": _phase_label(payload.trade_channel, moment),
+        }
+
+    items = []
     if payload.scheduled_ats is not None:
         bases = sorted({value.astimezone(SCHEDULER_TIMEZONE) for value in payload.scheduled_ats})
+        for base in bases:
+            points, decision = expand_base(base)
+            items.append(preview_item(base, decision, base_count=len(points) - 1))
         return {
             "timezone": "Asia/Shanghai",
             "evaluated_at": evaluated_at,
             "calendar": calendar,
-            "items": [_selected_base_preview(payload, base) for base in bases],
+            "items": items,
             "next_cursor": None,
             "has_more": False,
         }
 
     start = payload.after.astimezone(SCHEDULER_TIMEZONE) if payload.after is not None else evaluated_at
-    scheduled = _next_schedule_times(
-        triggers,
-        start=start,
-        limit=payload.limit + 1,
-        exclusive=payload.after is not None,
-    )
     metadata = {}
     if payload.supplement:
         # 包含游标所在旧组的未来补发，再合并基础触发；旧组不从 cron 反推。
@@ -223,22 +206,7 @@ async def schedule_preview(
         )
         expanded = []
         for base in bases:
-            decision = evaluate_channel_calendar_moment(
-                payload.trade_channel,
-                base,
-                windows=schedule_windows(
-                    payload.trade_channel, GMSessionSettings.from_channel_options(payload.channel_options)
-                ),
-            )
-            points = [base]
-            if decision.status not in {CalendarDecisionStatus.AVAILABLE_CLOSED, CalendarDecisionStatus.UNAVAILABLE}:
-                points, _ = plan_supplements(
-                    payload.trade_channel,
-                    payload.cron_expr,
-                    payload.supplement,
-                    base,
-                    GMSessionSettings.from_channel_options(payload.channel_options),
-                )
+            points, _ = expand_base(base)
             for index, point in enumerate(points):
                 if point > start or (payload.after is None and point == start):
                     expanded.append(point)
@@ -249,38 +217,16 @@ async def schedule_preview(
                         "is_last": index == len(points) - 1,
                     }
         scheduled = sorted(set(expanded))[: payload.limit + 1]
+    else:
+        scheduled = _next_schedule_times(
+            triggers, start=start, limit=payload.limit + 1, exclusive=payload.after is not None
+        )
     has_more = len(scheduled) > payload.limit
     page = scheduled[: payload.limit]
-    items = []
     for scheduled_at in page:
         local_time = scheduled_at.astimezone(SCHEDULER_TIMEZONE)
-        decision = evaluate_channel_calendar_moment(
-            payload.trade_channel,
-            local_time,
-            windows=schedule_windows(
-                payload.trade_channel, GMSessionSettings.from_channel_options(payload.channel_options)
-            ),
-        )
-        items.append(
-            {
-                "scheduled_at": local_time,
-                "base_scheduled_at": None,
-                "index": 0,
-                "effective_count": 0,
-                "is_last": True,
-                "calendar_day": decision.day,
-                "calendar_status": decision.status,
-                "action": "skip"
-                if decision.status in {CalendarDecisionStatus.AVAILABLE_CLOSED, CalendarDecisionStatus.UNAVAILABLE}
-                else "execute",
-                "unavailable_reason": decision.unavailable_reason,
-                "calendar_id": decision.calendar_id,
-                "label": decision.label,
-                "reason_code": decision.reason_code,
-                "phase_label": _phase_label(payload.trade_channel, local_time),
-                **metadata.get(scheduled_at, {}),
-            }
-        )
+        decision = evaluate_channel_calendar_moment(payload.trade_channel, local_time, windows=windows)
+        items.append({**preview_item(local_time, decision), **metadata.get(scheduled_at, {})})
     return {
         "timezone": "Asia/Shanghai",
         "evaluated_at": evaluated_at,
@@ -299,33 +245,19 @@ async def account_activity_symbols(
     symbol: Annotated[str | None, Query()] = None,
 ) -> Response:
     """从原生读快照返回品种汇总及所选品种成交。"""
-    try:
-        content = await run_in_threadpool(
-            _core.activity_symbols, analysis_store(), account_id, since, until, symbol or None
-        )
-        return Response(content=content, media_type="application/json")
-    except _core.NativeError as error:
-        if error.args[0] == "ACCOUNT_NOT_FOUND":
-            raise HTTPException(404, detail="账户不存在") from error
-        raise HTTPException(503, detail={"code": error.args[0], "message": error.args[1]}) from error
+    return await analysis_json(_core.activity_symbols, account_id, since, until, symbol or None)
 
 
 @router.get("/{account_id}/activity", response_model=None)
 async def account_activity(
     account_id: int,
     skip: int = Query(0, ge=0, le=2**63 - 1),
-    limit: int = Query(100, ge=1, le=500),
+    limit: PageLimit = 100,
     since: Annotated[str | None, Query()] = None,
     until: Annotated[str | None, Query()] = None,
 ) -> Response:
     """从同一原生读快照返回执行与休市混排页。"""
-    try:
-        content = await run_in_threadpool(_core.journal, analysis_store(), account_id, skip, limit, since, until)
-        return Response(content=content, media_type="application/json")
-    except _core.NativeError as error:
-        if error.args[0] == "ACCOUNT_NOT_FOUND":
-            raise HTTPException(404, detail="账户不存在") from error
-        raise HTTPException(503, detail={"code": error.args[0], "message": error.args[1]}) from error
+    return await analysis_json(_core.journal, account_id, skip, limit, since, until)
 
 
 __all__ = ["SchedulePreviewRequest", "account_activity", "account_activity_symbols", "router"]

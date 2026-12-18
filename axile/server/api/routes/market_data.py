@@ -9,7 +9,7 @@ from msgspec import Meta
 from axile.channels.market_data import MarketDataUnavailable
 from axile.common.serialization import to_payload
 from axile.server.account_runtime.transport import AccountRPCError
-from axile.server.api.inputs import json_body
+from axile.server.api.inputs import json_body, valid_symbols
 from axile.server.api.routes.account_support import _get_account_snapshot_or_404, ensure_account_current
 from axile.server.market_data import account_quotes
 
@@ -28,9 +28,7 @@ class MarketDataRequest:
 
     def validate(self) -> None:
         """拒绝重复和包含首尾空白的代码。"""
-        if len(set(self.symbols)) != len(self.symbols) or any(
-            not code.strip() or code.strip() != code for code in self.symbols
-        ):
+        if not valid_symbols(self.symbols):
             raise ValueError("合约代码须非空、不重复，并且不能带首尾空白")
 
 

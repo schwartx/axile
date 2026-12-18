@@ -3,9 +3,7 @@ use crate::activity::{Failure, Order, OrderRow, Query, TradeRow, LIMIT};
 use crate::assets::{Basis, BasisRow, Detail, Header};
 use crate::futures::TargetPlan;
 use crate::session::{self, OrderMetadata, Session};
-use crate::{
-    Account, AccountLedger, Holding, Leg, Mark, Market, Offset, Snapshot, WalletKey, WalletRow,
-};
+use crate::{Account, AccountLedger, Holding, Leg, Mark, Market, Offset, Snapshot};
 #[derive(Debug)]
 pub enum Error {
     Invalid(String),
@@ -161,9 +159,7 @@ pub(crate) fn marked(leg: &Leg<Holding>, mark: Mark) -> Marked<'_> {
 
 impl Resident {
     pub fn new(started: Option<String>) -> Self {
-        let mut session = Session::new(0, Some("账户委托尚未同步".into()));
-        session.sampled = started.unwrap_or_default();
-        session.activity.started.clone_from(&session.sampled);
+        let session = Session::started(0, Some("账户委托尚未同步".into()), started);
         Self {
             quota: Default::default(),
             controls: Default::default(),
@@ -194,37 +190,6 @@ impl Resident {
             .futures(symbol, None)
             .and_then(|p| p.validate_order(sell, volume, close, protect_today))
             .map_err(|error| invalid(format!("{symbol}: {error}")))
-    }
-
-    /// 整份 REST 快照带资金；用户流只替换变化行，不给可用资金补猜测值。
-    pub(crate) fn sync_wallet(
-        &mut self,
-        balance: f64,
-        rows: Vec<WalletRow>,
-        snapshot: Option<((f64, f64), std::collections::HashMap<WalletKey, i64>)>,
-        update: Option<(i64, bool)>,
-    ) -> LedgerResult<()> {
-        if !balance.is_finite()
-            || snapshot
-                .as_ref()
-                .is_some_and(|((total, available), _)| !total.is_finite() || !available.is_finite())
-            || rows.iter().any(|(_, side, amount, price, _)| {
-                !amount.is_finite()
-                    || (*amount != 0. && side.is_some_and(|long| long != (*amount > 0.)))
-                    || (*amount != 0. && price.is_some_and(|v| !v.is_finite() || v <= 0.))
-            })
-        {
-            return Err(invalid("钱包观测无效"));
-        }
-        if let Some((cash, times)) = snapshot {
-            if !self.account.sync_wallet(cash, &rows, times) {
-                return Err(invalid("钱包快照早于已确认的成交"));
-            }
-        }
-        let live = self.account.live.as_mut().unwrap();
-        live.update_wallet(balance, rows, update);
-        self.account.revision += 1;
-        Ok(())
     }
 
     // 无法计量的原始回报仅供审计，不占用成交编号。后续完整逐笔仍须记账。
@@ -298,12 +263,7 @@ impl Resident {
         self.channels = Default::default();
         let version = self.session.version + 1;
         let activity_version = self.session.activity.version + 1;
-        self.session = Session::new(version, message);
-        self.session.sampled = started.unwrap_or_default();
-        self.session
-            .activity
-            .started
-            .clone_from(&self.session.sampled);
+        self.session = Session::started(version, message, started);
         self.session.activity.version = activity_version;
     }
 
@@ -482,7 +442,7 @@ impl Resident {
         if self.execution() != execution {
             return Err(runtime("账户执行已切换，禁止继续使用旧会话"));
         }
-        self.require_run(execution)
+        self.require_run(None)
     }
 
     pub fn check_submission(&self, symbol: &str) -> LedgerResult<()> {
@@ -571,14 +531,15 @@ impl Resident {
         if let Some((day, prices, limit)) = market {
             self.ctp_basis(day, prices, limit);
         }
-        self.install_basis(basis, execution)
+        self.install_basis(basis, execution)?;
+        Ok(true)
     }
 
     pub(crate) fn install_basis(
         &mut self,
         basis: BasisRow,
         execution: Option<String>,
-    ) -> LedgerResult<bool> {
+    ) -> LedgerResult<()> {
         if !self.readable(None) {
             return Err(runtime("账户账本尚未核清，无法使用本次快照"));
         }
@@ -588,7 +549,7 @@ impl Resident {
         }
         self.session.basis = Some(basis);
         self.set_execution(execution);
-        Ok(true)
+        Ok(())
     }
 
     pub fn basis_current(&self) -> bool {
@@ -937,30 +898,26 @@ impl Resident {
     }
 
     pub fn submit(&mut self, key: Key, volume: f64) -> bool {
-        if !self.account.submit(key.clone(), volume) {
+        let registered = self.account.submit(key.clone(), volume);
+        let state = if registered {
+            crate::execution::SendState::Registered
+        } else {
             self.release_replacement(&key.0, volume);
-            if let Some(order) = self
-                .session
-                .execution
-                .symbols
-                .get_mut(&key.0)
-                .and_then(|s| s.reservation.as_mut())
-            {
-                order.state = crate::execution::SendState::Reserved;
-            }
-            return false;
-        }
-        if let Some(r) = self
+            crate::execution::SendState::Reserved
+        };
+        if let Some(order) = self
             .session
             .execution
             .symbols
             .get_mut(&key.0)
-            .and_then(|t| t.reservation.as_mut())
+            .and_then(|s| s.reservation.as_mut())
         {
-            r.state = crate::execution::SendState::Registered;
+            order.state = state;
         }
-        self.register_submission(key);
-        true
+        if registered {
+            self.register_submission(key);
+        }
+        registered
     }
 
     pub fn not_sent(&mut self, key: Key) {
@@ -1051,6 +1008,12 @@ impl Resident {
             .account
             .readable_legs(Some(symbol))
             .ok_or_else(|| runtime(format!("{symbol}: 账户持仓与成交尚未核清")))?;
+        Ok(Self::sum_positions(legs))
+    }
+
+    pub(crate) fn sum_positions<'a>(
+        legs: impl Iterator<Item = &'a Leg<Holding>>,
+    ) -> PositionQuantities {
         let (mut long, mut short, mut free_long, mut free_short) = (0., 0., 0., 0.);
         for leg in legs {
             if leg.position.qty == 0. {
@@ -1066,7 +1029,7 @@ impl Resident {
                 free_short += available;
             }
         }
-        Ok((long - short, long, short, free_long, free_short))
+        (long - short, long, short, free_long, free_short)
     }
 
     pub fn held_symbols(&self) -> LedgerResult<std::collections::HashSet<String>> {

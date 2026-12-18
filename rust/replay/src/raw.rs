@@ -326,10 +326,15 @@ impl RawWriter {
             .enumerate()
         {
             let value: Value = serde_json::from_slice(bytes).map_err(io_error)?;
-            if let Some(row) = crate::market::capture(&value, self.block, line, channel)? {
-                market.push(row);
-            }
-            raw_index::observation(&self.db, &self.recording, &value, channel, self.block)?;
+            raw_index::observation(
+                &self.db,
+                &self.recording,
+                &value,
+                channel,
+                self.block,
+                line,
+                market,
+            )?;
             if observations.len() >= locator::COMMIT_ROWS {
                 return Err(failure("BUDGET", "raw commit location count"));
             }
@@ -373,20 +378,11 @@ impl RawWriter {
                 )?);
             }
         }
-        crate::market::publish(&self.db, &self.recording, &mut market)?;
-        let previous = self
-            .db
-            .query_row(
-                "SELECT seq FROM recordings WHERE id=?1",
-                [&self.recording],
-                |r| r.get(0),
-            )
-            .map_err(io_error)?;
-        raw_index::finish_links(&self.db, &self.recording, previous)?;
         locator::publish(
             &self.db,
             &self.recording,
             &mut observations,
+            &mut market,
             self.sequence,
             watermark,
         )?;
@@ -394,7 +390,7 @@ impl RawWriter {
             json!({"sequence":self.sequence,"watermark":watermark,"blocks":locations}).to_string();
         self.writer.flush().map_err(io_error)?;
         let commit_offset = self.file.stream_position().map_err(io_error)?;
-        let commit_id = digest(format!("{}:{commit_offset}:{receipt}", self.recording).as_bytes());
+        let commit_id = raw_index::commit_id(&self.recording, commit_offset, &receipt);
         self.writer
             .write_metadata(&mcap::records::Metadata {
                 name: "axile.raw.commit.v2".into(),
@@ -403,25 +399,15 @@ impl RawWriter {
             .map_err(io_error)?;
         self.writer.flush().map_err(io_error)?;
         self.file.sync_all().map_err(io_error)?;
-        self.db
-            .execute(
-                "UPDATE recordings SET seq=?2,watermark=?3,commit_id=?4 WHERE id=?1",
-                params![self.recording, self.sequence, watermark, commit_id],
-            )
-            .map_err(io_error)?;
-        self.db
-            .execute(
-                "INSERT INTO commits VALUES (?1,?2,?3,?4,?5,?6)",
-                params![
-                    self.recording,
-                    commit_id,
-                    commit_offset,
-                    self.sequence,
-                    watermark,
-                    self.block
-                ],
-            )
-            .map_err(io_error)?;
+        raw_index::record_commit(
+            &self.db,
+            &self.recording,
+            &commit_id,
+            commit_offset,
+            self.sequence,
+            watermark,
+            self.block,
+        )?;
         self.db.execute_batch("COMMIT").map_err(io_error)?;
         self.buffered = 0;
         self.watermark = watermark;

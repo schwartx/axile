@@ -101,8 +101,14 @@ impl From<OrderRow> for PyOrder {
     }
 }
 
+impl From<(OrderRow, Option<String>)> for PyOrder {
+    fn from((row, execution_id): (OrderRow, Option<String>)) -> Self {
+        Self { row, execution_id }
+    }
+}
+
 impl PyOrder {
-    fn snapshot(&self) -> Self {
+    pub(super) fn snapshot(&self) -> Self {
         Self {
             row: self.row.clone(),
             execution_id: self.execution_id.clone(),
@@ -115,10 +121,36 @@ macro_rules! fact {
     ($class:ident {
         $($name:ident : $ty:ty = ($($index:tt),+),)*
     } $($rest:tt)*) => {
-        snapshot! { $class { $($name: $ty = ($($index),+),)* } $($rest)* }
+        snapshot! { $class { $($name: $ty = ($($index),+),)* } $($rest)*
+            #[classmethod]
+            #[pyo3(signature = (*args, **kwargs))]
+            fn create<'py>(
+                cls: &Bound<'py, PyType>,
+                args: &Bound<'py, PyTuple>,
+                kwargs: Option<&Bound<'py, PyDict>>,
+            ) -> PyResult<Bound<'py, PyAny>> {
+                cls.call(args, kwargs)
+            }
+            // 仅比较入账事实。
+            fn __eq__(&self, other: &Self) -> bool {
+                self.row.0 == other.row.0 && self.row.1 == other.row.1 && self.row.2 == other.row.2
+            }
+            #[getter]
+            fn raw(&self) -> &str {
+                self.row.3.for_display()
+            }
+            #[getter]
+            fn value_conversion(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+                evidence(py, &self.row.2.conversion)
+            }
+        }
         impl $class {
             fn fields(&self) -> serde_json::Value {
-                serde_json::json!({$(stringify!($name): self.$name(),)*})
+                serde_json::json!({
+                    $(stringify!($name): self.$name(),)*
+                    "value_conversion": self.row.2.conversion.as_ref().map(conversion_fields),
+                    "raw": self.raw(),
+                })
             }
         }
     };
@@ -150,8 +182,6 @@ impl PyOrder {
         row["direction"] = json!(self.row.1 .0);
         row["order_type"] = json!(self.row.1 .1);
         row["execution_id"] = json!(self.execution_id);
-        row["value_conversion"] = json!(self.row.2.conversion.as_ref().map(conversion_fields));
-        row["raw"] = json!(self.raw());
         row["remaining_volume"] = json!(self.remaining_volume());
         row["filled_ratio"] = json!(self.filled_ratio());
         row
@@ -160,11 +190,7 @@ impl PyOrder {
 
 impl PyTrade {
     pub(super) fn record(&self) -> serde_json::Value {
-        use serde_json::json;
-        let mut row = self.fields();
-        row["value_conversion"] = json!(self.row.2.conversion.as_ref().map(conversion_fields));
-        row["raw"] = json!(self.raw());
-        row
+        self.fields()
     }
 }
 
@@ -275,19 +301,6 @@ fact! { PyOrder {
         })
     }
 
-    #[classmethod]
-    #[pyo3(signature = (*args, **kwargs))]
-    fn create<'py>(
-        cls: &Bound<'py, PyType>,
-        args: &Bound<'py, PyTuple>,
-        kwargs: Option<&Bound<'py, PyDict>>,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        cls.call(args, kwargs)
-    }
-    // 仅比较入账事实。
-    fn __eq__(&self, other: &Self) -> bool {
-        self.row.0 == other.row.0 && self.row.1 == other.row.1 && self.row.2 == other.row.2
-    }
     fn with_conversion(&self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Self> {
         let mut next = self.snapshot();
         next.row.2.conversion = conversion(py, Some(value))?;
@@ -302,15 +315,7 @@ fact! { PyOrder {
         enumeration(py, "OrderType", &self.row.1 .1)
     }
     #[getter]
-    fn raw(&self) -> &str {
-        self.row.3.for_display()
-    }
-    #[getter]
-    fn value_conversion(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
-        evidence(py, &self.row.2.conversion)
-    }
-    #[getter]
-    fn remaining_volume(&self) -> f64 {
+    pub(super) fn remaining_volume(&self) -> f64 {
         (self.row.1 .2 - self.row.1 .5).max(0.)
     }
     #[getter]
@@ -446,27 +451,6 @@ fact! { PyTrade {
         })
     }
 
-    #[classmethod]
-    #[pyo3(signature = (*args, **kwargs))]
-    fn create<'py>(
-        cls: &Bound<'py, PyType>,
-        args: &Bound<'py, PyTuple>,
-        kwargs: Option<&Bound<'py, PyDict>>,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        cls.call(args, kwargs)
-    }
-    // 仅比较入账事实。
-    fn __eq__(&self, other: &Self) -> bool {
-        self.row.0 == other.row.0 && self.row.1 == other.row.1 && self.row.2 == other.row.2
-    }
-    #[getter]
-    fn raw(&self) -> &str {
-        self.row.3.for_display()
-    }
-    #[getter]
-    fn value_conversion(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
-        evidence(py, &self.row.2.conversion)
-    }
     fn __repr__(&self) -> String {
         let ((symbol, _, _, id), (order, _, qty, price, _), ..) = &self.row;
         format!("Trade(id={id}, symbol={symbol}, order_id={order}, volume={qty}, price={price})")

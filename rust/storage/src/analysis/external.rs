@@ -191,7 +191,6 @@ fn validate_history(
     h: &HistoryFill,
     time: i64,
 ) -> Result<(), AnalysisError> {
-    let in_window = matches!((state.baseline_time,state.last_time),(Some(start),Some(end)) if start<time && time<=end);
     let positive = t.volume > 0.0 && t.price > 0.0 && t.multiplier > 0.0 && h.rate > 0.0;
     let order = history_orders(c, state, Some(h.record_id))?
         .iter()
@@ -204,7 +203,7 @@ fn validate_history(
                 && o["value_currency"] == h.value_currency
                 && o["volume"].as_f64().is_some_and(|q| t.volume <= q)
         });
-    if !in_window || !positive || h.trade_id.is_empty() || !order {
+    if !state.in_window(time) || !positive || h.trade_id.is_empty() || !order {
         return Err(failure("INVALID_REQUEST", "成交与历史委托不符"));
     }
     Ok(())

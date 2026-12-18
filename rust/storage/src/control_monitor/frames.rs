@@ -49,17 +49,6 @@ fn warning_key(source: &Value, row: &Value) -> Result<(String, String), Analysis
     Ok((text(source, "instance_id")?.to_owned(), warning.event_id()))
 }
 
-fn signature(sessions: &Value) -> Value {
-    Value::Array(
-        sessions
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|s| json!([s["instance_id"], s["status"]]))
-            .collect(),
-    )
-}
-
 impl Cache {
     fn request(
         &self,
@@ -274,22 +263,8 @@ impl Cache {
             .as_array()
             .into_iter()
             .flatten()
-            .map(|row| {
-                let mut record = row.clone();
-                record.as_object_mut().unwrap().retain(|k, _| {
-                    matches!(
-                        k.as_str(),
-                        "event_uid"
-                            | "occurred_at_ms"
-                            | "operation"
-                            | "symbol"
-                            | "decision"
-                            | "outcome"
-                            | "metadata"
-                    )
-                });
-                record
-            })
+            .cloned()
+            .map(project_event)
             .collect();
         frame.as_object_mut().unwrap().retain(|key, _| {
             matches!(
@@ -395,7 +370,7 @@ impl QuotaMonitor {
             cache.acknowledge(request, &receipt).map_err(raise)?;
             if !state["history"].is_null() {
                 cache.history = state["history"].clone();
-                cache.signature = signature(&state["sessions"]);
+                cache.signature = session_signature(state["sessions"].as_array().unwrap());
                 cache.window = request["window"].clone();
             }
             if !display {

@@ -73,14 +73,7 @@ pub fn save_order_recovery(path: &str, request: &Value) -> Result<Value, Analysi
 }
 
 fn require_account(connection: &Connection, account_id: i64) -> Result<(), AnalysisError> {
-    let exists: bool = connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM account WHERE id=?1)",
-            [account_id],
-            |row| row.get(0),
-        )
-        .map_err(sql)?;
-    if exists {
+    if crate::executions::account_exists(connection, account_id).map_err(sql)? {
         Ok(())
     } else {
         Err(AnalysisError::new("ACCOUNT_NOT_FOUND", "账户不存在"))
@@ -148,7 +141,7 @@ pub fn persist_execution_state(path: &str, request: &Value) -> Result<Value, Ana
 }
 
 pub(crate) fn persist_in(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
-    let record = if let Some(id) = request.get("staged_id") {
+    let mut record = if let Some(id) = request.get("staged_id") {
         let id = id.as_i64().ok_or_else(|| facts_error("无效暂存记录"))?;
         let row = record_row(connection, id)?;
         if row.get("execution_id") != request.get("execution_id")
@@ -169,10 +162,9 @@ pub(crate) fn persist_in(connection: &Connection, request: &Value) -> Result<Val
     if request["stage_only"] == true {
         return Ok(record);
     }
-    if request.get("staged_id").is_none() {
-        finalize_staged_result(connection, &record, request)?;
+    if request.get("staged_id").is_some() || finalize_staged_result(connection, &record, request)? {
+        record = Value::Object(record_row(connection, record["id"].as_i64().unwrap())?);
     }
-    let record = Value::Object(record_row(connection, record["id"].as_i64().unwrap())?);
     if let Some(execution_id) = record["execution_id"].as_str() {
         let status = record["task_status"]
             .as_str()
@@ -223,14 +215,7 @@ fn execution_write_error(mut error: AnalysisError) -> AnalysisError {
     error
 }
 
-fn finalize_staged_result(
-    connection: &Connection,
-    record: &Value,
-    request: &Value,
-) -> Result<(), AnalysisError> {
-    if record["result_staged"] != true && record["result_staged"] != 1 {
-        return Ok(());
-    }
+fn validated_inputs(request: &Value) -> Result<(i64, Option<&Value>), AnalysisError> {
     let is_success = integer(request, "is_success")?;
     if !matches!(is_success, 0 | 1) {
         return Err(facts_error("执行成功标识必须为 0 或 1"));
@@ -239,9 +224,29 @@ fn finalize_staged_result(
     if raw_input.is_some_and(|value| !value.is_object()) {
         return Err(facts_error("执行输入必须是对象"));
     }
+    Ok((is_success, raw_input))
+}
+
+fn finalize_staged_result(
+    connection: &Connection,
+    record: &Value,
+    request: &Value,
+) -> Result<bool, AnalysisError> {
+    if record["result_staged"] != 1 {
+        return Ok(false);
+    }
+    let (is_success, raw_input) = validated_inputs(request)?;
     let record_id = record["id"].as_i64().unwrap();
     let raw_result = &request["raw_result"];
-    attach_inputs(connection, request, record_id, raw_input, raw_result)?;
+    attach_inputs(
+        connection,
+        request,
+        record_id,
+        raw_input,
+        integer(request, "account_id")?,
+        optional_text(request, "execution_id")?,
+        text(request, "created_at")?,
+    )?;
 
     // 只更新终态字段，保留交易线程已冻结的事实。
     let mut fields = result_head::execution_head_values(raw_result, Some(is_success))?;
@@ -282,7 +287,7 @@ fn finalize_staged_result(
         )
         .map_err(sql)?;
     result_head::write_result_cancellations(connection, record_id, raw_result)?;
-    Ok(())
+    Ok(true)
 }
 
 fn persist_execute_record_in(
@@ -301,15 +306,8 @@ fn persist_execute_record_in(
     }
     require_account(connection, account_id)?;
     let created_at = text(request, "created_at")?;
-    let is_success = integer(request, "is_success")?;
-    if !matches!(is_success, 0 | 1) {
-        return Err(facts_error("执行成功标识必须为 0 或 1"));
-    }
-    let raw_result = request.get("raw_result").unwrap_or(&Value::Null);
-    let raw_input = request.get("raw_input").filter(|value| !value.is_null());
-    if raw_input.is_some_and(|value| !value.is_object()) {
-        return Err(facts_error("执行输入必须是对象"));
-    }
+    let (is_success, raw_input) = validated_inputs(request)?;
+    let raw_result = &request["raw_result"];
     let mut head = result_head::execution_head_values(raw_result, Some(is_success))?;
     head.insert("account_id".into(), json!(account_id));
     head.insert("execution_id".into(), json!(execution_id));
@@ -327,7 +325,15 @@ fn persist_execute_record_in(
             )
             .map_err(sql)?;
     }
-    let input_id = attach_inputs(connection, request, record_id, raw_input, raw_result)?;
+    let input_id = attach_inputs(
+        connection,
+        request,
+        record_id,
+        raw_input,
+        account_id,
+        execution_id,
+        created_at,
+    )?;
     let root_asset_id = match (input_id, raw_result.as_object()) {
         (Some(input_id), Some(payload))
             if payload.contains_key("account_assets") || is_success == 1 =>
@@ -383,11 +389,11 @@ fn attach_inputs(
     request: &Value,
     record_id: i64,
     raw_input: Option<&Value>,
-    raw_result: &Value,
+    account_id: i64,
+    execution_id: Option<&str>,
+    created_at: &str,
 ) -> Result<Option<String>, AnalysisError> {
-    let account_id = integer(request, "account_id")?;
-    let execution_id = optional_text(request, "execution_id")?;
-    let created_at = text(request, "created_at")?;
+    let raw_result = &request["raw_result"];
     let mut input_id = match execution_id {
         Some(execution_id) => facts::find_execution_input(connection, account_id, execution_id)?,
         None => None,

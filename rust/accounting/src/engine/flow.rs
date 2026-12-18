@@ -2,6 +2,34 @@
 use super::*;
 use crate::control::{Admission, ControlSession};
 
+impl Driver {
+    fn command_deadline(&self, cmd: &Command) -> LedgerResult<Option<f64>> {
+        if let Action::Cleanup(_, until) = &cmd.action {
+            return Ok(Some(*until));
+        }
+        if matches!(&cmd.action, Action::Stop(..)) {
+            return Ok(None);
+        }
+        let mut until = self.deadline.unwrap_or(f64::INFINITY);
+        if cmd.leg != 0 {
+            if let Some(op) = self.job(cmd.leg)?.leg.operations.front() {
+                until = until.min(op.deadline);
+            }
+        }
+        Ok(until.is_finite().then_some(until))
+    }
+}
+
+impl Command {
+    fn dispatch_order(&self) -> (Option<&String>, bool) {
+        match &self.action {
+            Action::Cancel(k, replace) => (Some(&k.1), *replace),
+            Action::Trades(k) | Action::Reconcile(k) => (Some(&k.1), false),
+            _ => (None, false),
+        }
+    }
+}
+
 #[axile_trace::trace_impl(MAP_5)]
 impl Resident {
     pub fn operation_key(
@@ -88,7 +116,8 @@ impl Resident {
                 wait = self.place_wait(session, &k.0, &session.window(wall)?);
             }
         }
-        self.check_command(run, leg, ticket, now, cancel, wait)
+        self.check_intent(d, leg, ticket, now, cancel, wait)
+            .map(|(allowed, _)| allowed)
     }
     fn place_wait(
         &self,
@@ -140,26 +169,10 @@ impl Resident {
         if driver.stop.is_some() && !cleanup {
             return Err(invalid("执行已中断"));
         }
-        if let Some(until) = self.command_deadline(run, cmd)? {
+        if let Some(until) = driver.command_deadline(cmd)? {
             limit = Some(limit.map_or(until, |t| t.min(until)));
         }
         Ok((limit, cleanup))
-    }
-    fn command_deadline(&self, run: &str, cmd: &Command) -> LedgerResult<Option<f64>> {
-        if let Action::Cleanup(_, until) = &cmd.action {
-            return Ok(Some(*until));
-        }
-        if matches!(&cmd.action, Action::Stop(..)) {
-            return Ok(None);
-        }
-        let driver = self.driver(run)?;
-        let mut until = driver.deadline.unwrap_or(f64::INFINITY);
-        if cmd.leg != 0 {
-            if let Some(op) = driver.job(cmd.leg)?.leg.operations.front() {
-                until = until.min(op.deadline);
-            }
-        }
-        Ok(until.is_finite().then_some(until))
     }
     fn eligible(
         &self,
@@ -171,10 +184,11 @@ impl Resident {
     ) -> Result<bool, Failure> {
         match &cmd.action {
             Action::QueryOrders | Action::Trades(_) | Action::Reconcile(_) => {
-                if self.driver(run)?.stop.is_some() {
+                let driver = self.driver(run)?;
+                if driver.stop.is_some() {
                     return Ok(false);
                 }
-                if let Some(deadline) = self.command_deadline(run, cmd)? {
+                if let Some(deadline) = driver.command_deadline(cmd)? {
                     Self::budget(deadline, now)?;
                 }
                 Ok(match &cmd.action {
@@ -198,8 +212,12 @@ impl Resident {
                 self.check_command(run, cmd.leg, cmd.ticket, now, Some(key), wait)
             }
             Action::Submit(_) => {
-                self.check_command(run, cmd.leg, cmd.ticket, now, None, None)?;
-                self.check_reservation(&cmd.symbol, cmd.ticket)?;
+                let d = self.driver(run)?;
+                let (_, checked) = self.check_intent(d, cmd.leg, cmd.ticket, now, None, None)?;
+                if checked != Some(cmd.symbol.as_str()) {
+                    self.check_submission(&cmd.symbol)?;
+                }
+                self.reserved_order(&cmd.symbol, cmd.ticket)?;
                 Ok(true)
             }
             _ => unreachable!(),
@@ -254,7 +272,7 @@ impl Resident {
                         if let Some(ms) = wait {
                             batch.by(now + ms as f64 / 1000.)
                         }
-                        if let Some(until) = self.command_deadline(run, &cmd)? {
+                        if let Some(until) = self.driver(run)?.command_deadline(&cmd)? {
                             batch.by(until)
                         }
                         let d = self.session.execution.driver.as_mut().unwrap();
@@ -262,31 +280,22 @@ impl Resident {
                         continue;
                     }
                     Admission::Ready => {
-                        let (order, replace) = match &cmd.action {
-                            Action::Cancel(k, replace) => (Some(k.1.clone()), *replace),
-                            Action::Trades(k) | Action::Reconcile(k) => (Some(k.1.clone()), false),
-                            _ => (None, false),
-                        };
+                        let (order, replace) = cmd.dispatch_order();
                         self.session
                             .execution
                             .driver
                             .as_mut()
                             .unwrap()
                             .dispatching
-                            .insert(cmd.ticket, (key, order, replace));
+                            .insert(cmd.ticket, (key, order.cloned(), replace));
                         batch.commands.push(cmd);
                         continue;
                     }
                     Admission::Done(receipt) => {
-                        let order = match &cmd.action {
-                            Action::Cancel(k, _) | Action::Trades(k) | Action::Reconcile(k) => {
-                                Some(k.1.clone())
-                            }
-                            _ => None,
-                        };
+                        let (order, _) = cmd.dispatch_order();
                         let hit = receipt.3.as_ref().unwrap();
                         let message = format!("账户流控阻断 {}.{}", hit.1, hit.2 .0);
-                        usage.record(receipt, &source, order, None);
+                        usage.record(receipt, &source, order.cloned(), None);
                         Some(Failure::blocked("COMMON.ACCOUNT_CONTROL.BLOCKED", message))
                     }
                 }

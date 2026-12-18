@@ -1,14 +1,12 @@
 """账户执行任务的调度辅助函数."""
 
 from datetime import datetime
-from typing import Union
 
 import loguru
-from apscheduler.job import Job  # type: ignore[import-not-found]
 from apscheduler.triggers.cron import CronTrigger  # type: ignore[import-not-found]
 
 from axile.channels.gm_sessions import GMSessionSettings, gm_session_context
-from axile.channels.rebalance_signal import SIGNAL_CHANNEL, signal_market_descriptor
+from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.common.china_stock import stock_phase
 from axile.common.serialization import copy_data, to_payload
 from axile.executor.algorithms.utils.clock import clock_now
@@ -33,18 +31,27 @@ async def _record_schedule_skip(
     reason_code: str,
 ) -> None:
     """日历判断完成后以独立短事务保存跳过原因。"""
-    await native_operation(
-        "runtime_sync_record_schedule_skip",
-        {
-            "account_id": account_id,
-            "channel": channel,
-            "triggered_at": triggered_at.isoformat(),
-            "calendar_id": decision.calendar_id if decision else "",
-            "calendar_day": (decision.day if decision else triggered_at.date()).isoformat(),
-            "calendar_label": decision.label if decision and decision.label else "",
-            "reason_code": reason_code,
-        },
-    )
+    context = {
+        "account_id": account_id,
+        "channel": str(channel),
+        "calendar_id": decision.calendar_id if decision else None,
+        "calendar_day": (decision.day if decision else triggered_at.date()).isoformat(),
+    }
+    account_logger = loguru.logger.bind(**context)
+    try:
+        await native_operation(
+            "runtime_sync_record_schedule_skip",
+            {
+                **context,
+                "triggered_at": triggered_at.isoformat(),
+                "calendar_id": context["calendar_id"] if decision else "",
+                "calendar_label": decision.label if decision and decision.label else "",
+                "reason_code": reason_code,
+            },
+        )
+    except Exception:  # noqa: BLE001 - 审计写入失败不能改变跳过决策
+        account_logger.exception("排程跳过记录写入失败", reason_code=reason_code)
+    account_logger.info("排程跳过", reason_code=reason_code)
 
 
 async def reconcile_stopped_job(account_id: int) -> None:
@@ -68,10 +75,12 @@ async def execute_scheduled_rebalance(account_id: int, scheduled_at: str | None 
     account = await native_operation("runtime_sync_scheduler_account", {"account_id": account_id})
     if account is None or not account["is_started"] or is_blank_cron_expr(account["cron_expr"]):
         return
+    from axile.server.execution.supplements import schedule_context
+
     channel = account["trade_channel"]
     try:
-        calendar_channel = signal_market_descriptor(account["market"]).channel if channel == SIGNAL_CHANNEL else channel
-        sessions = GMSessionSettings.from_channel_options(account["channel_options"])
+        market = account["market"] if channel == SIGNAL_CHANNEL else None
+        calendar_channel, sessions = schedule_context(channel, market, account["channel_options"])
         decision = evaluate_channel_calendar_moment(
             calendar_channel, triggered_at, windows=schedule_windows(calendar_channel, sessions)
         )
@@ -92,13 +101,6 @@ async def execute_scheduled_rebalance(account_id: int, scheduled_at: str | None 
                 update={"status": CalendarDecisionStatus.AVAILABLE_CLOSED, "reason_code": "CALENDAR.SESSION_CLOSED"},
             )
 
-    context = {
-        "account_id": account_id,
-        "channel": str(channel),
-        "calendar_id": decision.calendar_id if decision else None,
-        "calendar_day": (decision.day if decision else triggered_at.date()).isoformat(),
-    }
-    account_logger = loguru.logger.bind(**context)
     if decision is None or decision.status in {
         CalendarDecisionStatus.AVAILABLE_CLOSED,
         CalendarDecisionStatus.UNAVAILABLE,
@@ -108,11 +110,7 @@ async def execute_scheduled_rebalance(account_id: int, scheduled_at: str | None 
             if decision is not None and decision.status is CalendarDecisionStatus.AVAILABLE_CLOSED
             else "CALENDAR.UNAVAILABLE"
         )
-        try:
-            await _record_schedule_skip(account_id, channel, triggered_at, decision, reason_code)
-        except Exception:  # noqa: BLE001 - 审计写入失败不能改变休市决策
-            account_logger.exception("休市跳过记录写入失败")
-        account_logger.info("排程跳过", reason_code=reason_code)
+        await _record_schedule_skip(account_id, channel, triggered_at, decision, reason_code)
         return
 
     if account["supplement"] is not None:
@@ -141,12 +139,7 @@ async def execute_scheduled_rebalance(account_id: int, scheduled_at: str | None 
     try:
         await submit_execution(account_id, request)
     except Busy:
-        try:
-            await _record_schedule_skip(account_id, channel, triggered_at, decision, "BUSY")
-        except Exception:  # noqa: BLE001 - 审计写入失败不能改变 busy 决策
-            account_logger.exception("BUSY 跳过记录写入失败")
-        account_logger.info("排程因已有执行在途跳过")
-        return
+        await _record_schedule_skip(account_id, channel, triggered_at, decision, "BUSY")
 
 
 async def _scheduled_signal(account_id: int) -> None:
@@ -183,61 +176,30 @@ def create_job(
         )
     )
 
-    try:
-        if getattr(account, "supplement", None) or account.trade_channel in {"gm", SIGNAL_CHANNEL}:
-            _install_supplement_listener(sched)
-        trigger = combine_cron_triggers(triggers)
-        next_run_time = trigger.get_next_fire_time(None, clock_now(tz=SCHEDULER_TIMEZONE))  # type: ignore[no-untyped-call]
-        sched.add_job(  # type: ignore[no-untyped-call]
-            func=_scheduled_signal
-            if (getattr(account, "supplement", None) or account.trade_channel in {"gm", SIGNAL_CHANNEL})
-            else execute_scheduled_rebalance,
-            args=[account.id],
-            trigger=trigger,
-            id=str(account.id),
-            name=f"{account.name}#{account.id}",
-            next_run_time=next_run_time,
-            max_instances=1,
-        )
+    use_submitted_time = bool(account.supplement) or account.trade_channel in {"gm", SIGNAL_CHANNEL}
+    if use_submitted_time:
+        _install_supplement_listener(sched)
+    trigger = combine_cron_triggers(triggers)
+    next_run_time = trigger.get_next_fire_time(None, clock_now(tz=SCHEDULER_TIMEZONE))  # type: ignore[no-untyped-call]
+    sched.add_job(  # type: ignore[no-untyped-call]
+        func=_scheduled_signal if use_submitted_time else execute_scheduled_rebalance,
+        args=[account.id],
+        trigger=trigger,
+        id=str(account.id),
+        name=f"{account.name}#{account.id}",
+        next_run_time=next_run_time,
+        max_instances=1,
+    )
 
-        acc_logger.info(f"定时任务创建成功 CRON={account.cron_expr}")
-    except Exception as e:
-        acc_logger.error(
-            f"账户定时任务初始化失败 | 错误原因={str(e)}",
-            exc_info=True,
-        )
-        raise
+    acc_logger.info(f"定时任务创建成功 CRON={account.cron_expr}")
 
 
-def delete_job(
-    sched: Scheduler,
-    account_id: int,
-    logger: "loguru.Logger | None" = None,
-) -> None:
-    """
-    在账户存在调度任务时删除它.
-
-    Parameters
-    ----------
-    sched : Scheduler
-        当前服务使用的调度器实例。
-    account_id : int
-        目标账户 ID。
-    logger : loguru.Logger | None, optional
-        用于输出日志的 logger；未提供时使用全局 logger。
-
-    Returns
-    -------
-    None
-        该函数仅删除调度任务，不返回结果。
-    """
-    if logger is None:
-        logger = loguru.logger
-
-    job: Union[Job, None] = sched.get_job(str(account_id))  # type: ignore[no-untyped-call]
+def delete_job(sched: Scheduler, account_id: int) -> None:
+    """在账户存在调度任务时删除它。"""
+    job = sched.get_job(str(account_id))  # type: ignore[no-untyped-call]
     if job is not None:
         job.remove()  # type: ignore[no-untyped-call]
-        logger.bind(**execution_log_context(account_id=account_id)).info("定时任务删除成功")
+        loguru.logger.bind(**execution_log_context(account_id=account_id)).info("定时任务删除成功")
 
 
 def _install_supplement_listener(sched: Scheduler) -> None:

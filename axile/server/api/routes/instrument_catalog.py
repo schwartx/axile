@@ -7,7 +7,6 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from msgspec import Meta
 
-from axile.common.serialization import provided_fields
 from axile.executor.instrument_catalog import CatalogError
 from axile.executor.instrument_catalog_records import EXCHANGES, Instrument
 from axile.executor.tq.market_data import TQMarketDataConfig
@@ -16,7 +15,7 @@ from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.catalog import get_catalog, instrument
 from axile.server.account_runtime.supervisor import existing
 from axile.server.account_runtime.transport import AccountRPCError, rpc
-from axile.server.api.inputs import json_body
+from axile.server.api.inputs import json_body, valid_symbols
 from axile.server.api.routes.account_support import ensure_account_current
 from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.db.models import AccountSnapshot
@@ -131,21 +130,12 @@ class InstrumentQuery:
     require_specs: bool = False
     use_cache: bool = True
 
-    @classmethod
-    def validate_symbols(cls, values: list[str]) -> list[str]:
-        """只接受明确单个代码，拒绝空白、重复或过长输入。"""
-        if any(not value.strip() or value != value.strip() or len(value) > 96 for value in values) or len(
-            set(values)
-        ) != len(values):
-            raise ValueError("symbols 须为不重复的非空合约代码，每项最多 96 字符")
-        return values
-
     __forbid_unknown__ = True
 
     def validate(self) -> None:
-        """在输入入口检查本对象的业务约束。"""
-        if "symbols" in provided_fields(self):
-            object.__setattr__(self, "symbols", self.validate_symbols(self.symbols))
+        """只接受明确单个代码，拒绝空白、重复或过长输入。"""
+        if not valid_symbols(self.symbols) or any(len(value) > 96 for value in self.symbols):
+            raise ValueError("symbols 须为不重复的非空合约代码，每项最多 96 字符")
 
 
 @router.post("/query", response_model=None)

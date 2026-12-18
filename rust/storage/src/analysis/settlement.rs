@@ -36,23 +36,24 @@ pub(crate) fn register_trade_key(c: &Connection) -> rusqlite::Result<()> {
 }
 
 fn stored_fee(c: &Connection, account: i64, key: &str) -> rusqlite::Result<Option<(String, f64)>> {
-    let query = if key.starts_with("SHFE:") {
-        "SELECT trade_key,amount FROM account_settlement_fee WHERE account_id=?1
-         AND trade_key GLOB ?3 AND ctp_trade_key(trade_key)=?2 ORDER BY trade_key LIMIT 1"
-    } else {
-        "SELECT trade_key,amount FROM account_settlement_fee WHERE account_id=?1 AND trade_key=?2"
-    };
-    let mut stmt = c.prepare_cached(query)?;
     let read = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?));
     if key.starts_with("SHFE:") {
         let prefix = key.rsplit_once(':').unwrap().0;
-        stmt.query_row(
+        c.prepare_cached(
+            "SELECT trade_key,amount FROM account_settlement_fee WHERE account_id=?1
+             AND trade_key GLOB ?3 AND ctp_trade_key(trade_key)=?2 ORDER BY trade_key LIMIT 1",
+        )?
+        .query_row(
             params![account, trade_key(key), format!("{prefix}:*")],
             read,
         )
         .optional()
     } else {
-        stmt.query_row((account, key), read).optional()
+        c.prepare_cached(
+            "SELECT trade_key,amount FROM account_settlement_fee WHERE account_id=?1 AND trade_key=?2",
+        )?
+        .query_row((account, key), read)
+        .optional()
     }
 }
 
@@ -160,7 +161,7 @@ fn reconcile(
         updated += write_fee(c, account, key, *value)?;
     }
     if updated > 0 {
-        c.execute("UPDATE account_analysis SET source_version=source_version+1,dirty_record=0,requested=1,failures=0,retry_at_us=0,error=NULL WHERE account_id=?1",[account]).map_err(sql)?;
+        super::invalidate(c, account)?;
     }
     Ok(
         json!({"trading_day":day,"matched":matched.len(),"updated":updated,"unmatched":total-matched.len(),"statement_only":fees.len()-matched.len()}),
@@ -264,9 +265,8 @@ pub(super) fn apply(
     q: &Value,
 ) -> Result<(), AnalysisError> {
     let account = s.account_id;
-    if s.trade_channel != "ctp" {
-        return Err(failure("INVALID_REQUEST", "账户配置已变化，请重新查询"));
-    }
+    debug_assert_eq!(s.trade_channel, "ctp");
+    let mut flow_time = None;
     let mut trades = Vec::new();
     let archive = crate::ctp_statements::Archive::open(c, q)?;
     let mut verified = std::collections::HashSet::new();
@@ -277,17 +277,22 @@ pub(super) fn apply(
             archive.verify(c, day, version)?;
         }
         if item["kind"] == "flow" {
-            let now = crate::time_us::parse(q["now"].as_str().unwrap_or_default())
-                .map_err(|e| failure("INVALID_REQUEST", e))?;
+            let now = match flow_time {
+                Some(now) => now,
+                None => *flow_time.insert(
+                    crate::time_us::parse(q["now"].as_str().unwrap_or_default())
+                        .map_err(|e| failure("INVALID_REQUEST", e))?,
+                ),
+            };
             crate::cash_flows::apply_statement(c, account, item, now)?;
             continue;
         }
         let key = item["key"].as_str().unwrap();
         let value = item["amount"].as_f64().unwrap();
         // 15:15 is a daily accounting boundary, never a broker-reported execution time.
-        let cutoff = format!("{day}T15:15:00+08:00");
+        let cutoff = || format!("{day}T15:15:00+08:00");
         if item["kind"] == "asset" {
-            let at = crate::time_us::parse(&cutoff).map_err(|e| failure("INVALID_REQUEST", e))?;
+            let at = crate::time_us::parse(&cutoff()).map_err(|e| failure("INVALID_REQUEST", e))?;
             c.execute(
                 "INSERT INTO account_settlement_equity VALUES(?1,?2,?3,?4)
             ON CONFLICT(account_id,day) DO UPDATE SET equity=excluded.equity",
@@ -299,7 +304,7 @@ pub(super) fn apply(
         if item["kind"] == "trade" {
             let mut fields = key.split(':');
             trades.push(json!({"key":key,"exchange":fields.next(),"symbol":fields.nth(1),
-              "settlement_day":day,"time":cutoff,"price":item["price"],"volume":item["volume"],
+              "settlement_day":day,"time":cutoff(),"price":item["price"],"volume":item["volume"],
               "direction":if item["direction"]=="0" {"BUY"}else{"SELL"},"offset":item["offset"],"multiplier":item["multiplier"]}));
         }
         write_fee(c, account, key, value)?;

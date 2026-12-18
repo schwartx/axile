@@ -119,12 +119,16 @@ fn update_on(connection: &Connection, request: &Value) -> Result<Value, Analysis
         .get("market")
         .is_some_and(|market| market != &existing["market"])
     {
-        let bound_signal: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM account a WHERE a.trade_channel=?2 AND
-             (SELECT b.portfolio_id FROM portfolioaccount b WHERE b.account_id=a.id ORDER BY b.id DESC LIMIT 1)=?1)",
-            params![id, accounts::SIGNAL_CHANNEL],
-            |row| row.get(0),
-        ).map_err(sql)?;
+        let bound_signal: bool = connection
+            .query_row(
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM account a WHERE a.trade_channel=?2 AND {}=?1)",
+                    accounts::CURRENT_PORTFOLIO
+                ),
+                params![id, accounts::SIGNAL_CHANNEL],
+                |row| row.get(0),
+            )
+            .map_err(sql)?;
         if bound_signal {
             return Err(invalid("已绑定调仓信号账户的组合不可更改市场"));
         }
@@ -184,8 +188,7 @@ fn archive_on(
     }
     if archive {
         let bound: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM account a WHERE a.archived_at_us IS NULL AND
-             (SELECT b.portfolio_id FROM portfolioaccount b WHERE b.account_id=a.id ORDER BY b.id DESC LIMIT 1)=?1)",
+            &format!("SELECT EXISTS(SELECT 1 FROM account a WHERE a.archived_at_us IS NULL AND {}=?1)", accounts::CURRENT_PORTFOLIO),
             [id], |row| row.get(0),
         ).map_err(sql)?;
         if bound {
@@ -214,9 +217,7 @@ fn context_on(connection: &Connection, request: &Value) -> Result<Value, Analysi
         Some(Value::Null) => None,
         Some(_) => Some(integer(request, "account_id")?),
         None => connection.query_row(
-            "SELECT a.id FROM account a WHERE a.archived_at_us IS NULL AND
-             (SELECT portfolio_id FROM portfolioaccount WHERE account_id=a.id ORDER BY id DESC LIMIT 1)=?1
-             ORDER BY a.id DESC LIMIT 1", [id], |row| row.get(0),
+            &format!("SELECT a.id FROM account a WHERE a.archived_at_us IS NULL AND {}=?1 ORDER BY a.id DESC LIMIT 1", accounts::CURRENT_PORTFOLIO), [id], |row| row.get(0),
         ).optional().map_err(sql)?,
     };
     let account = match account_id {
@@ -232,7 +233,7 @@ fn context_on(connection: &Connection, request: &Value) -> Result<Value, Analysi
             )
         })?,
     };
-    if let Some(id) = account_id {
+    if let Some(id) = account_id.filter(|_| explicit.is_some()) {
         accounts::ensure_current_on(connection, id)?;
     }
     Ok(json!({"portfolio": portfolio, "account_id": account_id, "account": account}))
@@ -254,8 +255,9 @@ fn bound_context_on(connection: &Connection, request: &Value) -> Result<Value, A
 }
 
 fn target_public(snapshot: Option<Value>) -> Result<Value, AnalysisError> {
-    let has_snapshot = snapshot.is_some();
-    let snapshot = snapshot.unwrap_or(Value::Null);
+    let Some(snapshot) = snapshot else {
+        return Ok(crate::target_view::empty());
+    };
     let weights = match &snapshot["raw_weights"] {
         Value::Object(weights) if weights.values().all(Value::is_number) => json!(weights),
         Value::Null | Value::Bool(false) => json!({}),
@@ -264,12 +266,10 @@ fn target_public(snapshot: Option<Value>) -> Result<Value, AnalysisError> {
         Value::Number(value) if value.as_f64() == Some(0.0) => json!({}),
         _ => return Err(AnalysisError::new("TARGET_INVALID", "组合目标快照权重无效")),
     };
-    if has_snapshot
-        && !matches!(
-            snapshot["source"].as_str(),
-            Some("manual" | "execution" | "signal")
-        )
-    {
+    if !matches!(
+        snapshot["source"].as_str(),
+        Some("manual" | "execution" | "signal")
+    ) {
         return Err(AnalysisError::new("TARGET_INVALID", "组合目标快照来源无效"));
     }
     let mode = snapshot

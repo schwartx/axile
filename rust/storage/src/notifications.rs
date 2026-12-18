@@ -92,30 +92,25 @@ pub(crate) fn enqueue_in_connection(
     if !request["context"].is_object() {
         return Err(invalid("context must be an object"));
     }
-    let existing = event(connection, "id", event_id)?;
-    if let Some(existing) = existing {
-        if existing["account_id"] != account_id || existing["event_type"] != event_type {
-            return Err(invalid(
-                "notification identity conflicts with the existing event",
-            ));
-        }
-        return Ok(existing);
-    }
-    connection
-        .execute(
-            "INSERT INTO notification_event(id,account_id,created_at_us,event_type,context,status) \
-         VALUES (?1,?2,?3,?4,?5,'pending') ON CONFLICT(id) DO NOTHING",
-            params![
-                event_id,
-                account_id,
-                created_at,
-                event_type,
-                request["context"].to_string()
-            ],
-        )
-        .map_err(database)?;
-    let existing = event(connection, "id", event_id)?
-        .ok_or_else(|| database(rusqlite::Error::QueryReturnedNoRows))?;
+    let existing = if let Some(existing) = event(connection, "id", event_id)? {
+        existing
+    } else {
+        connection
+            .execute(
+                "INSERT INTO notification_event(id,account_id,created_at_us,event_type,context,status) \
+             VALUES (?1,?2,?3,?4,?5,'pending') ON CONFLICT(id) DO NOTHING",
+                params![
+                    event_id,
+                    account_id,
+                    created_at,
+                    event_type,
+                    request["context"].to_string()
+                ],
+            )
+            .map_err(database)?;
+        event(connection, "id", event_id)?
+            .ok_or_else(|| database(rusqlite::Error::QueryReturnedNoRows))?
+    };
     if existing["account_id"] != account_id || existing["event_type"] != event_type {
         return Err(invalid(
             "notification identity conflicts with the existing event",
@@ -406,10 +401,9 @@ pub(crate) fn execution_detail(
 ) -> Result<Value, AnalysisError> {
     let result = crate::business_detail::read_result(connection, account_id, record_id)
         .map_err(AnalysisError::from)?;
-    let needs_input = !result["extra"]["server_notification_context"]
-        .as_object()
-        .is_some_and(|context| !context.is_empty())
-        && result.get("inputs").is_none();
+    let captured = &result["extra"]["server_notification_context"];
+    let needs_input =
+        !crate::notification_context::frozen(captured) && result.get("inputs").is_none();
     let mut detail = Map::new();
     detail.insert("result".into(), result);
     let input = if needs_input {

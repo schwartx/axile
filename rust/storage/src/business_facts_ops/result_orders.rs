@@ -7,7 +7,7 @@ use super::encode::{audit_value, join_pointer, store_columns, Rows};
 use super::facts_error;
 use crate::error::AnalysisError;
 
-const ORDER_FIELDS: &[(&str, &str)] = &[
+pub(crate) const ORDER_FIELDS: &[(&str, &str)] = &[
     ("order_id", "identity"),
     ("symbol", "text"),
     ("direction", "text"),
@@ -24,22 +24,12 @@ const ORDER_FIELDS: &[(&str, &str)] = &[
     ("filled_ratio", "number"),
     ("extra", "json"),
 ];
-pub(super) const CONVERSION_FIELDS: &[(&str, &str)] = &[
+pub(crate) const CONVERSION_FIELDS: &[(&str, &str)] = &[
     ("price_currency", "text"),
     ("value_currency", "text"),
     ("rate", "number"),
     ("reference", "json"),
 ];
-
-fn object_kind(value: &Value) -> &'static str {
-    if value.is_null() {
-        "null"
-    } else if value.is_object() {
-        "object"
-    } else {
-        "invalid"
-    }
-}
 
 fn order_row(
     record_id: i64,
@@ -57,14 +47,9 @@ fn order_row(
     )?;
     let Value::Object(mut row) = json!({
         "record_id": record_id, "path": path, "map_key": map_key,
-        "ordinal": ordinal, "kind": object_kind(value),
+        "ordinal": ordinal, "kind": super::encode::kind_of(value),
         "invalid_value": if payload.is_some() { Value::Null } else { audit_value(value) },
-        "order_id_state": match payload.and_then(|payload| payload.get("order_id")) {
-            None => "absent",
-            Some(Value::Null) => "null",
-            Some(_) if columns["order_id"].is_null() => "invalid",
-            _ => "value",
-        },
+        "order_id_state": super::encode::identity_state(payload, &columns, "order_id"),
         "audit_evidence": evidence,
         "conversion_kind": null, "conversion_invalid_value": null,
         "conversion_evidence": null
@@ -76,7 +61,10 @@ fn order_row(
         row.insert(format!("conversion_{name}"), Value::Null);
     }
     if let Some(conversion) = payload.and_then(|payload| payload.get("value_conversion")) {
-        row.insert("conversion_kind".into(), json!(object_kind(conversion)));
+        row.insert(
+            "conversion_kind".into(),
+            json!(super::encode::kind_of(conversion)),
+        );
         let (columns, evidence) = store_columns(
             conversion.as_object().unwrap_or(&Map::new()),
             CONVERSION_FIELDS,
@@ -133,29 +121,16 @@ pub(crate) fn encode_orders(
 ) -> Result<(Rows, Rows), String> {
     let mut collections = Vec::new();
     let mut orders = Vec::new();
-    append_collection(
-        &mut collections,
-        &mut orders,
-        record_id,
-        "",
-        None,
-        0,
-        payload,
-    )?;
-    if let Some(symbols) = payload.get("symbol_results").and_then(Value::as_object) {
-        for (ordinal, (key, value)) in symbols.iter().enumerate() {
-            if let Some(group) = value.as_object() {
-                append_collection(
-                    &mut collections,
-                    &mut orders,
-                    record_id,
-                    &join_pointer("/symbol_results", key),
-                    Some(key),
-                    ordinal,
-                    group,
-                )?;
-            }
-        }
+    for (scope, ordinal, key, group) in super::encode::result_scopes(payload) {
+        append_collection(
+            &mut collections,
+            &mut orders,
+            record_id,
+            &scope,
+            key,
+            ordinal,
+            group,
+        )?;
     }
     Ok((collections, orders))
 }

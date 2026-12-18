@@ -97,27 +97,10 @@ class AccountBase:
     ] = field(default=DEFAULT_EXECUTION_TIMEOUT_SECONDS)
 
     @classmethod
-    def _check_leverage_fields(cls, value: Optional[float]) -> Optional[float]:
-        """校验多空杠杆取值范围."""
-        return _validate_leverage(value)
-
-    @classmethod
-    def _check_cron_expr(cls, value: Optional[str]) -> Optional[str]:
-        """校验定时表达式可解析；空串（仅手动触发）放行."""
-        return _validate_cron_expr(value)
-
-    @classmethod
-    def _check_algorithm_field(cls, value: Dict[str, Any]) -> Dict[str, Any]:
+    def _check_algorithm_field(cls, value: Dict[str, Any]) -> None:
         """按注册表校验下单算法参数是否越界."""
-        validated = _validate_algorithm_config(value, "下单算法")
-        if validated is None:
+        if _validate_algorithm_config(value, "下单算法") is None:
             raise ValueError("下单算法不能为空")
-        return validated
-
-    @classmethod
-    def _check_empty_positions_algorithm_field(cls, value: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-        """按注册表校验清仓算法参数是否越界."""
-        return _validate_algorithm_config(value, "清仓算法")
 
     def validate_scheduled_algorithm_channels(self) -> "AccountBase":
         """创建、复制和局部更新后的完整账户统一校验时段算法渠道。"""
@@ -139,27 +122,15 @@ class AccountBase:
 
     def validate(self) -> None:
         """在输入入口检查本对象的业务约束。"""
-        if "channel_options" in provided_fields(self):
-            object.__setattr__(self, "channel_options", validate_schedule_options(self.channel_options))
-        if "weight_precision" in provided_fields(self):
-            object.__setattr__(self, "weight_precision", _validate_weight_precision(self.weight_precision))
-        if "long_leverage" in provided_fields(self):
-            object.__setattr__(self, "long_leverage", self._check_leverage_fields(self.long_leverage))
-        if "short_leverage" in provided_fields(self):
-            object.__setattr__(self, "short_leverage", self._check_leverage_fields(self.short_leverage))
-        if "cron_expr" in provided_fields(self):
-            object.__setattr__(self, "cron_expr", self._check_cron_expr(self.cron_expr))
+        fields = provided_fields(self)
+        _validate_account_fields(self, fields)
         if self.trade_channel == SIGNAL_CHANNEL:
             if self.algorithm or self.empty_positions_algorithm or self.algorithm_schedule or self.product_algorithms:
                 raise ValueError("调仓信号账户不支持配置交易算法")
-        elif "algorithm" in provided_fields(self):
-            object.__setattr__(self, "algorithm", self._check_algorithm_field(self.algorithm))
-        if "empty_positions_algorithm" in provided_fields(self):
-            object.__setattr__(
-                self,
-                "empty_positions_algorithm",
-                self._check_empty_positions_algorithm_field(self.empty_positions_algorithm),
-            )
+        elif "algorithm" in fields:
+            self._check_algorithm_field(self.algorithm)
+        if "empty_positions_algorithm" in fields:
+            _validate_algorithm_config(self.empty_positions_algorithm, "清仓算法")
         validate_algorithm_schedule(self.algorithm_schedule)
         self.validate_scheduled_algorithm_channels()
 
@@ -194,22 +165,12 @@ class AccountSnapshot(AccountBase):
     replay_config_version: Annotated[int, Meta(ge=0)] = field(default=0)
 
     @classmethod
-    def _replay_configuration_version(cls, value: Any) -> Any:
+    def prepare(cls, value: Any) -> Any:
         """从同步状态提取录制配置版本，供账户进程拒绝旧更新。"""
         if isinstance(value, dict) and "replay_config_version" not in value:
             sync = value.get("runtime_sync")
             revision = sync.get("revision", 0) if isinstance(sync, dict) else getattr(sync, "revision", 0)
             return {**value, "replay_config_version": revision}
-        return value
-
-    def validate(self) -> None:
-        """在输入入口检查本对象的业务约束。"""
-        super().validate()
-
-    @classmethod
-    def prepare(cls, value):
-        """在输入入口归一化历史字段和渠道标识。"""
-        value = cls._replay_configuration_version(value)
         return value
 
 
@@ -234,15 +195,10 @@ class Account(AccountSnapshot):
     runtime_sync: AccountRuntimeSyncState | None = field(default=None, metadata={"exclude": True})
 
     @classmethod
-    def _check_algorithm_field(cls, value: dict[str, Any]) -> dict[str, Any]:
+    def _check_algorithm_field(cls, value: dict[str, Any]) -> None:
         """允许历史未配置账户的空算法，已配置算法保留参数校验。"""
-        return super()._check_algorithm_field(value) if value else value
-
-    def validate(self) -> None:
-        """在输入入口检查本对象的业务约束。"""
-        super().validate()
-        if "algorithm" in provided_fields(self):
-            object.__setattr__(self, "algorithm", self._check_algorithm_field(self.algorithm))
+        if value:
+            super()._check_algorithm_field(value)
 
 
 type AccountContext = AccountSnapshot
@@ -283,50 +239,32 @@ class AccountUpdate:
     replay_recording_enabled: bool | UnsetType = UNSET
     execution_timeout: Annotated[int, Meta(ge=1)] | None | UnsetType = UNSET
 
-    @classmethod
-    def _check_leverage_fields(cls, value: Optional[float]) -> Optional[float]:
-        """校验多空杠杆取值范围."""
-        return _validate_leverage(value)
-
-    @classmethod
-    def _check_cron_expr(cls, value: Optional[str]) -> Optional[str]:
-        """校验定时表达式可解析；空串（仅手动触发）放行."""
-        return _validate_cron_expr(value)
-
-    @classmethod
-    def _check_algorithm_field(cls, value: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-        """按注册表校验下单算法参数是否越界."""
-        return _validate_algorithm_config(value, "下单算法")
-
-    @classmethod
-    def _check_empty_positions_algorithm_field(cls, value: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-        """按注册表校验清仓算法参数是否越界."""
-        return _validate_algorithm_config(value, "清仓算法")
-
     __forbid_unknown__ = True
 
     def validate(self) -> None:
         """在输入入口检查本对象的业务约束。"""
-        if "algorithm_schedule" in provided_fields(self):
+        fields = provided_fields(self)
+        if "algorithm_schedule" in fields:
             validate_algorithm_schedule(self.algorithm_schedule)
-        if "channel_options" in provided_fields(self):
-            object.__setattr__(self, "channel_options", validate_schedule_options(self.channel_options))
-        if "weight_precision" in provided_fields(self):
-            object.__setattr__(self, "weight_precision", _validate_weight_precision(self.weight_precision))
-        if "long_leverage" in provided_fields(self):
-            object.__setattr__(self, "long_leverage", self._check_leverage_fields(self.long_leverage))
-        if "short_leverage" in provided_fields(self):
-            object.__setattr__(self, "short_leverage", self._check_leverage_fields(self.short_leverage))
-        if "cron_expr" in provided_fields(self):
-            object.__setattr__(self, "cron_expr", self._check_cron_expr(self.cron_expr))
-        if "algorithm" in provided_fields(self):
-            object.__setattr__(self, "algorithm", self._check_algorithm_field(self.algorithm))
-        if "empty_positions_algorithm" in provided_fields(self):
-            object.__setattr__(
-                self,
-                "empty_positions_algorithm",
-                self._check_empty_positions_algorithm_field(self.empty_positions_algorithm),
-            )
+        _validate_account_fields(self, fields)
+        if "algorithm" in fields:
+            _validate_algorithm_config(self.algorithm, "下单算法")
+        if "empty_positions_algorithm" in fields:
+            _validate_algorithm_config(self.empty_positions_algorithm, "清仓算法")
+
+
+def _validate_account_fields(account: AccountBase | AccountUpdate, fields: set[str]) -> None:
+    """完整账户与局部更新按相同顺序检查已提交字段，算法约束由各入口处理。"""
+    if "channel_options" in fields:
+        account.channel_options = validate_schedule_options(account.channel_options)
+    if "weight_precision" in fields:
+        _validate_weight_precision(account.weight_precision)
+    if "long_leverage" in fields:
+        _validate_leverage(account.long_leverage)
+    if "short_leverage" in fields:
+        _validate_leverage(account.short_leverage)
+    if "cron_expr" in fields:
+        _validate_cron_expr(account.cron_expr)
 
 
 @dataclass(kw_only=True)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from importlib import metadata
 from threading import RLock
 
@@ -64,6 +66,18 @@ def register_channel(plugin: ChannelPlugin) -> ChannelPlugin:
     return plugin
 
 
+@contextmanager
+def _registration_batch() -> Iterator[None]:
+    """在注册表锁内仅回滚本批次新增的插件。"""
+    snapshot = dict(_registry)
+    try:
+        yield
+    except Exception:
+        _registry.clear()
+        _registry.update(snapshot)
+        raise
+
+
 def _load_builtins() -> None:
     """按稳定顺序加载公开包内置渠道."""
     global _builtins_loaded
@@ -72,30 +86,22 @@ def _load_builtins() -> None:
 
     from axile.channels.builtins import builtin_channel_plugins
 
-    snapshot = dict(_registry)
-    try:
+    with _registration_batch():
         for plugin in builtin_channel_plugins():
             _register_unchecked(plugin, source="公开内置渠道")
-    except Exception:
-        _registry.clear()
-        _registry.update(snapshot)
-        raise
     _builtins_loaded = True
 
 
 def _consume_entry_point_result(result: object, *, source: str) -> ChannelPlugin | None:
     """消费入口点加载结果并按约定完成注册."""
-    if isinstance(result, ChannelPlugin):
-        _register_unchecked(result, source=source)
-        return result
-    if callable(result):
-        returned = result()
-        if returned is None:
+    if not isinstance(result, ChannelPlugin) and callable(result):
+        result = result()
+        if result is None:
             return None
-        if isinstance(returned, ChannelPlugin):
-            _register_unchecked(returned, source=source)
-            return returned
-    raise TypeError("入口点必须导出 ChannelPlugin，或导出返回 ChannelPlugin/None 的无参函数")
+    if not isinstance(result, ChannelPlugin):
+        raise TypeError("入口点必须导出 ChannelPlugin，或导出返回 ChannelPlugin/None 的无参函数")
+    _register_unchecked(result, source=source)
+    return result
 
 
 def _load_entry_points() -> None:
@@ -106,9 +112,8 @@ def _load_entry_points() -> None:
 
     entry_points = metadata.entry_points().select(group=ENTRY_POINT_GROUP)
     ordered = sorted(entry_points, key=lambda item: (item.name, item.value))
-    snapshot = dict(_registry)
     origins: dict[str, metadata.EntryPoint] = {}
-    try:
+    with _registration_batch():
         for entry_point in ordered:
             source = f"entry point {entry_point.name}={entry_point.value}"
             try:
@@ -119,10 +124,6 @@ def _load_entry_points() -> None:
                 raise
             except Exception as exc:
                 raise ChannelPluginLoadError(f"加载渠道插件失败：{source}：{exc}") from exc
-    except Exception:
-        _registry.clear()
-        _registry.update(snapshot)
-        raise
     _registered_entry_points.update(origins)
     _entry_points_loaded = True
 

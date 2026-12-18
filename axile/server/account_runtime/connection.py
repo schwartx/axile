@@ -161,10 +161,13 @@ def _observe(runtime: Account, status: ConnectionStatus, message: str | None = N
     }
     evidence = None
     source = getattr(runtime.connection_error, "_connection_observation", None)
-    presentation = source.presentation if isinstance(source, ConnectionObservation) else None
-    label = source.label if isinstance(source, ConnectionObservation) and source.label else labels.get(status)
+    if isinstance(source, ConnectionObservation):
+        presentation, label, error = source.presentation, source.label, source.error
+    else:
+        presentation = label = error = None
+    label = label or labels.get(status)
     if status == "cooldown" and runtime.connection_error is not None:
-        evidence = dict(source.error or {}) if isinstance(source, ConnectionObservation) else {}
+        evidence = dict(error or {})
         trace = "".join(traceback.format_exception(runtime.connection_error))
         evidence.setdefault("technical_detail", str(runtime.connection_error))
         evidence.setdefault("traceback", trace)

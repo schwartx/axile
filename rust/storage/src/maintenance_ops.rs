@@ -116,7 +116,11 @@ pub fn replay_observe(path: &str, request: &Value) -> Result<Value, AnalysisErro
     })
 }
 
-fn execution_report(connection: &Connection, account: Option<i64>) -> Result<Value, AnalysisError> {
+fn execution_report(
+    connection: &Connection,
+    account: Option<i64>,
+    report: &mut Map<String, Value>,
+) -> Result<(), AnalysisError> {
     let span = connection.query_row(
         "SELECT MIN(created_at_us),MAX(created_at_us) FROM executerecord WHERE (?1 IS NULL OR account_id=?1)",
         [account], |row| Ok(json!([crate::time_us::read_optional(row,0)?,crate::time_us::read_optional(row,1)?]))).map_err(sql)?;
@@ -147,7 +151,10 @@ fn execution_report(connection: &Connection, account: Option<i64>) -> Result<Val
         };
         *statuses.entry(status).or_default() += row.get::<_, i64>(1).map_err(sql)?;
     }
-    Ok(json!({"executerecord_span":span,"target_symbols":symbols,"execution_status":statuses}))
+    report.insert("executerecord_span".into(), span);
+    report.insert("target_symbols".into(), json!(symbols));
+    report.insert("execution_status".into(), json!(statuses));
+    Ok(())
 }
 
 /// 报告只读取标量事实；未知值原样保留，历史文档不作为回退。
@@ -179,25 +186,11 @@ pub fn replay_report(path: &str, request: &Value) -> Result<Value, AnalysisError
             counts.insert(table, json!(count));
         }
         let mut report = Map::new();
-        if counts
-            .get("executerecord")
-            .and_then(Value::as_i64)
-            .unwrap_or(0)
-            > 0
-        {
-            report.extend(
-                execution_report(connection, account)?
-                    .as_object()
-                    .expect("report object")
-                    .clone(),
-            );
+        let has_rows = |table: &str| counts.get(table).and_then(Value::as_i64).unwrap_or(0) > 0;
+        if has_rows("executerecord") {
+            execution_report(connection, account, &mut report)?;
         }
-        if counts
-            .get("execution_event")
-            .and_then(Value::as_i64)
-            .unwrap_or(0)
-            > 0
-        {
+        if has_rows("execution_event") {
             let mut statement = connection.prepare("SELECT event_type,COUNT(*) FROM execution_event WHERE (?1 IS NULL OR account_id=?1) GROUP BY event_type ORDER BY 2 DESC").map_err(sql)?;
             let pairs = statement
                 .query_map([account], |row| {
@@ -213,12 +206,7 @@ pub fn replay_report(path: &str, request: &Value) -> Result<Value, AnalysisError
                 ),
             );
         }
-        if counts
-            .get("account_asset_snapshot")
-            .and_then(Value::as_i64)
-            .unwrap_or(0)
-            > 0
-        {
+        if has_rows("account_asset_snapshot") {
             let span = connection.query_row("SELECT MIN(created_at_us),MAX(created_at_us) FROM account_asset_snapshot WHERE (?1 IS NULL OR account_id=?1)",[account], |row|Ok(json!([crate::time_us::read_optional(row,0)?,crate::time_us::read_optional(row,1)?]))).map_err(sql)?;
             report.insert("asset_snapshot_span".into(), span);
         }

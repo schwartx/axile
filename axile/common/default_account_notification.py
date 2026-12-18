@@ -1,11 +1,13 @@
 """账户默认飞书通知函数的可编辑源码。"""
 
 import html
-import json
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
+from itertools import islice
 from typing import Any
 from zoneinfo import ZoneInfo
+
+from axile.common.feishu import encode_feishu_card
 
 DEFAULT_ACCOUNT_NOTIFICATION_CODE = '''import os
 
@@ -163,7 +165,7 @@ def _comparison_panel(label: str, comparison: dict, unit: str, limit: int) -> di
     if changes:
         elements = [
             _line(f"{symbol}  {_quantity(change['before'], unit)} → {_quantity(change['after'], unit)}")
-            for symbol, change in list(changes.items())[:limit]
+            for symbol, change in islice(changes.items(), limit)
         ]
         _overflow(elements, len(changes), limit)
     else:
@@ -181,6 +183,9 @@ def _signal_elements(
     error: str | None,
     lots: bool,
     adjustment: dict | None,
+    order_status: str | None,
+    orders: dict[str, float],
+    other_targets: list[tuple[str, float]],
     node_change: dict | None,
     ledger: dict | None,
     prices: dict[str, float],
@@ -190,16 +195,9 @@ def _signal_elements(
         return [_line(error)]
     elements = [_ledger_line(ledger, lots)] if ledger else []
     targets_by_symbol = targets or {}
-    adjustment = adjustment or {}
-    is_order = adjustment.get("kind") == "order"
-    orders = (
-        {symbol: change["delta"] for symbol, change in (adjustment.get("changes") or {}).items() if change["delta"]}
-        if is_order and adjustment["status"] == "compared"
-        else {}
-    )
     if orders:
         details: list[dict[str, Any]] = []
-        for symbol, delta in list(orders.items())[:limit]:
+        for symbol, delta in islice(orders.items(), limit):
             if details:
                 details.append({"tag": "hr"})
             details.extend(
@@ -216,7 +214,6 @@ def _signal_elements(
         _overflow(details, len(orders), limit)
         elements.append(_panel(f"调仓明细 · {len(orders)} 项", details, expanded=True))
 
-    other_targets = [(symbol, value) for symbol, value in targets_by_symbol.items() if value and symbol not in orders]
     if other_targets:
         details = [_line(f"{symbol} · {_quantity(value, unit, lots=lots)}") for symbol, value in other_targets[:limit]]
         _overflow(details, len(other_targets), limit)
@@ -225,17 +222,17 @@ def _signal_elements(
     elif not orders:
         elements.append(_line("尚未计算目标持仓" if targets is None else "目标空仓"))
 
-    if is_order and adjustment["status"] != "compared":
-        reason = "持仓未知" if adjustment["status"] == "unknown" else "持仓或目标含空头"
+    if order_status is not None and order_status != "compared":
+        reason = "持仓未知" if order_status == "unknown" else "持仓或目标含空头"
         elements.append(_line(f"{reason}，无法生成下单指示"))
-    elif adjustment and not is_order:
+    elif adjustment and order_status is None:
         elements.append(_comparison_panel("待调整", adjustment, unit, limit))
     if node_change:
         elements.append(_comparison_panel("较上一节点", node_change, unit, limit))
     return elements
 
 
-def _signal_status(error: str | None, adjustment: dict | None, ledger: dict | None) -> tuple[str, str]:
+def _signal_status(error: str | None, no_orders: bool, ledger: dict | None) -> tuple[str, str]:
     if error:
         return "信号生成失败", "orange"
     if ledger and ledger["status"] != "settled":
@@ -247,9 +244,8 @@ def _signal_status(error: str | None, adjustment: dict | None, ledger: dict | No
             "liquidating": "模拟强平未完成",
             "liquidated": "模拟已强平",
         }[ledger["status"]], "orange"
-    if adjustment and adjustment.get("kind") == "order" and adjustment["status"] == "compared":
-        if not any(change["delta"] for change in adjustment["changes"].values()):
-            return "无需调仓", "grey"
+    if no_orders:
+        return "无需调仓", "grey"
     return ("信号持仓已更新" if ledger else "信号已生成"), "blue"
 
 
@@ -269,7 +265,20 @@ def build_signal_feishu_card(
     settlement_prices: dict[str, float] | None = None,
 ) -> dict[str, object]:
     """生成正式推送与测试共用的调仓信号简报。"""
-    status, color = _signal_status(error, adjustment, follow_ledger)
+    order_status = None
+    orders: dict[str, float] = {}
+    other_targets = []
+    if not error:
+        if adjustment and adjustment.get("kind") == "order":
+            order_status = adjustment["status"] or ""
+            if order_status == "compared":
+                if follow_ledger and follow_ledger["status"] != "settled":
+                    changes = adjustment.get("changes") or {}
+                else:
+                    changes = adjustment["changes"]
+                orders = {symbol: change["delta"] for symbol, change in changes.items() if change["delta"]}
+        other_targets = [(symbol, value) for symbol, value in (targets or {}).items() if value and symbol not in orders]
+    status, color = _signal_status(error, order_status == "compared" and not orders, follow_ledger)
     title = f"{'【测试】' if is_test else ''}{account[:48]} · 调仓信号"
     timestamp = datetime.fromisoformat(at).astimezone(ZoneInfo("Asia/Shanghai")).strftime("%m-%d %H:%M") if at else ""
     trigger = {"manual": "手动生成", "scheduler": "定时生成"}.get(trigger_source)
@@ -281,6 +290,9 @@ def build_signal_feishu_card(
             error=error,
             lots=market == "A股",
             adjustment=adjustment,
+            order_status=order_status,
+            orders=orders,
+            other_targets=other_targets,
             node_change=node_change,
             ledger=follow_ledger,
             prices=settlement_prices or {},
@@ -292,8 +304,7 @@ def build_signal_feishu_card(
             "header": {"title": _plain(title), "subtitle": _plain(subtitle), "template": color},
             "body": {"padding": "8px 12px", "vertical_spacing": "8px", "elements": elements},
         }
-        # 与 push_feishu_card 使用相同的 JSON 转义方式检查请求体。
-        if len(json.dumps({"msg_type": "interactive", "card": card}).encode()) <= 19_000:
+        if len(encode_feishu_card(card)) <= 19_000:
             return card
     raise ValueError("调仓信号卡片超过飞书消息体积限制")
 

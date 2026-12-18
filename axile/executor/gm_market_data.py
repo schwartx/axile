@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from math import isfinite
 from multiprocessing import get_context
 from multiprocessing.connection import Connection
 from multiprocessing.context import SpawnContext, SpawnProcess
@@ -72,7 +71,7 @@ def _gm_quotes_worker(pipe: Connection, config: GMMarketDataConfig) -> None:
             for row in rows or ():
                 try:
                     quote = from_gm_current(dict(row))
-                    if isfinite(quote.last_price) and quote.last_price > 0 and quote.timestamp > 0:
+                    if quote.reference_price > 0:
                         quotes[str(quote.native_symbol)] = quote
                 except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
                     continue

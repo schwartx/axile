@@ -27,7 +27,7 @@ from axile.executor.models.portfolio_target import PortfolioTarget, normalize_ta
 from axile.server._native._trading import AccountAssets, Order, Position, PriceData, Trade
 from axile.server.context import Context, ContextSettings
 from axile.server.contract_follow import ContractSimulation, target_symbol
-from axile.server.market_data import read_configured_market_data
+from axile.server.market_data import _apply_ctp_specs, read_configured_market_data
 from axile.server.portfolio_function import PortfolioFunctionError, _error_from_exception, calculate_portfolio_target
 from axile.server.portfolio_runner import (
     QUERY_BATCH_SIZE,
@@ -178,6 +178,17 @@ class _SignalContext(Context):
         return self.account.positions
 
 
+def _matches_currency(assets: AccountAssets, currency: str) -> bool:
+    return not currency or assets.currency.strip().upper() == currency.upper()
+
+
+def _required_quote(quotes: dict[str, PriceData], symbol: str, reason: str) -> PriceData:
+    quote = quotes.get(symbol)
+    if quote is None or not isfinite(quote.last_price) or quote.last_price <= 0:
+        raise ValueError(f"{symbol} {reason}")
+    return quote
+
+
 def _size_weight_target(
     market: str, targets: dict[str, float], settings: ContextSettings, queries: _SignalQueries
 ) -> tuple[dict[str, float], dict[str, float], dict[str, float]]:
@@ -201,21 +212,18 @@ def _size_weight_target(
     assets = queries.assets
     if assets.total_asset < 0:
         raise ValueError("账户总权益为负，无法按权重换算目标数量")
-    if descriptor.currency and assets.currency.strip().upper() != descriptor.currency.upper():
+    if not _matches_currency(assets, descriptor.currency):
         raise ValueError(f"{market} 的目标换算需要以 {descriptor.currency} 计价的账户权益")
     symbols = {key: target_symbol(key, hedge) for key in active}
-    missing = list(dict.fromkeys(symbol for symbol in symbols.values() if symbol not in queries.quotes))
+    unique = list(dict.fromkeys(symbols.values()))
     if simulation:
-        simulation.prepare(list(dict.fromkeys(symbols.values())))
-    elif missing:
+        simulation.prepare(unique)
+    elif missing := [symbol for symbol in unique if symbol not in queries.quotes]:
         queries.get_market_data(missing)
     channel = get_channel(descriptor.channel)
     for key, symbol in symbols.items():
-        quote = queries.quotes.get(symbol)
-        if quote is None or not isfinite(quote.last_price) or quote.last_price <= 0:
-            raise ValueError(f"{symbol} 缺少有效价格，无法换算目标数量")
-        prices[key] = quote.last_price
-        unit_value = quote.last_price
+        quote = _required_quote(queries.quotes, symbol, "缺少有效价格，无法换算目标数量")
+        prices[key] = unit_value = quote.last_price
         if simulation:
             unit_value *= simulation.contract(symbol)["unit"]
             quantities[key] = simulation.size(symbol, assets.total_asset * weights[key] / unit_value)
@@ -231,6 +239,24 @@ def _size_weight_target(
     return weights, PortfolioTarget.validate_targets(quantities), prices
 
 
+def _net_positions(positions: list[Position]) -> dict[str, float]:
+    net: dict[str, float] = {}
+    for position in positions:
+        signed = -position.volume if position.direction == PositionDirection.SHORT else position.volume
+        net[position.symbol] = net.get(position.symbol, 0.0) + signed
+    return net
+
+
+def _follow_position(symbol: str, quantity: float, market_value: float | None = None) -> Position:
+    return Position(
+        symbol=symbol,
+        direction=PositionDirection.LONG if quantity > 0 else PositionDirection.SHORT,
+        volume=abs(quantity),
+        available_volume=0,
+        market_value=market_value,
+    )
+
+
 def _stock_assets(
     queries: _SignalQueries,
     market: str,
@@ -242,35 +268,22 @@ def _stock_assets(
 
     descriptor = signal_market_descriptor(market)
     assets = queries.assets
-    if descriptor.currency and assets.currency.strip().upper() != descriptor.currency.upper():
+    if not _matches_currency(assets, descriptor.currency):
         raise ValueError(f"{market} 跟随账本需要以 {descriptor.currency} 计价")
-    previous: dict[str, float] = {}
-    for position in assets.positions:
-        signed = -position.volume if position.direction == PositionDirection.SHORT else position.volume
-        previous[position.symbol] = previous.get(position.symbol, 0) + signed
+    previous = _net_positions(assets.positions)
     targets = result.target_quantities() if result else previous
     symbols = [symbol for symbol in previous | targets if previous.get(symbol) or targets.get(symbol)]
     if symbols:
         queries.get_market_data(symbols)
-    prices = {}
-    for symbol in symbols:
-        quote = queries.quotes.get(symbol)
-        if quote is None or not isfinite(quote.last_price) or quote.last_price <= 0:
-            raise ValueError(f"{symbol} 缺少可用于跟随记账的行情")
-        prices[symbol] = quote.last_price
-    del symbols
+    prices = {
+        symbol: _required_quote(queries.quotes, symbol, "缺少可用于跟随记账的行情").last_price for symbol in symbols
+    }
     status, equity, cash, fee, market_value, values = _trading.settle_follow(
         assets.total_asset, assets.available_cash, fee_bps, previous, targets, prices
     )
     if status == "settled":
         positions = [
-            Position(
-                symbol=symbol,
-                direction=PositionDirection.LONG if quantity > 0 else PositionDirection.SHORT,
-                volume=abs(quantity),
-                available_volume=0,
-                market_value=value,
-            )
+            _follow_position(symbol, quantity, value)
             for symbol, value in zip(prices, values, strict=True)
             if (quantity := targets.get(symbol))
         ]
@@ -304,7 +317,6 @@ def _stock_assets(
 def _run_child(
     pipe: Connection,
     config: SignalAccountConfig,
-    quote_code: str | None,
     metadata: SignalAccountContext,
     code: str | None,
     settings: ContextSettings | None = None,
@@ -317,6 +329,8 @@ def _run_child(
     output: dict[str, str] | None = {} if capture_output else None
     payload: object
     try:
+        source = config.quote_source
+        quote_code = source.code if source.kind == "custom" else None
         assets = _account_assets(config.manual_assets, config.account_code, metadata)
         queries = _SignalQueries(assets, quote_code, pipe, reuse_quotes=config.follow_target)
         if config.follow_target:
@@ -386,16 +400,7 @@ def _read_channel_quotes(
                     trading_day=calendar.trading_day(local.replace(tzinfo=None)).strftime("%Y%m%d")
                 )
         if source.kind == "ctp":
-            from axile.server.account_runtime.catalog import get_catalog
-
-            catalog = get_catalog()
-            for key, quote in rows.items():
-                if (
-                    (exchange := quote.exchange_id)
-                    and (instrument := catalog.cached_signal_specs(f"{exchange}.{quote.symbol}"))
-                    and instrument.has_specs
-                ):
-                    rows[key] = quote.updated(volume_multiple=instrument.multiplier, price_tick=instrument.tick)
+            _apply_ctp_specs(rows, signal=True)
         return rows
     return read_tushare_quotes(source.url, source.token, symbols, timeout)
 
@@ -442,7 +447,6 @@ def run_signal(
 ) -> SignalCalculation:
     """用与组合试跑相同的进程隔离策略，超时后终止计算。"""
     source = config.quote_source
-    quote_code = source.code if source.kind == "custom" else None
     starts = (
         {leg["symbol"]: leg["time"] for leg in contract_state["legs"].values()}
         if contract_state and source.kind == "channel"
@@ -455,7 +459,6 @@ def run_signal(
     )
     args = (
         config,
-        quote_code,
         metadata,
         code,
         settings,

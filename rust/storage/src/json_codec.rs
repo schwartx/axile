@@ -6,10 +6,6 @@ use serde_json::Value;
 
 type Result<T> = std::result::Result<T, String>;
 
-fn error(message: impl Into<String>) -> String {
-    message.into()
-}
-
 pub fn number_value(value: f64) -> Value {
     if value.is_finite() {
         return Value::from(value);
@@ -61,9 +57,9 @@ pub(crate) fn parse_bytes(source: &[u8]) -> Result<Value> {
     } else {
         (source, 1, false)
     };
-    let invalid = || error("Invalid historical JSON encoding");
+    let invalid = || "Invalid historical JSON encoding".to_owned();
     let text = match width {
-        1 => std::str::from_utf8(body).map_err(|_| invalid())?.to_owned(),
+        1 => return parse(std::str::from_utf8(body).map_err(|_| invalid())?),
         2 => {
             if body.len() % 2 != 0 {
                 return Err(invalid());
@@ -100,6 +96,12 @@ pub(crate) fn parse_bytes(source: &[u8]) -> Result<Value> {
 }
 
 pub(crate) fn parse(source: &str) -> Result<Value> {
+    if !source.contains("NaN") && !source.contains("Infinity") {
+        if let Ok(value) = serde_json::from_str(source) {
+            return Ok(value);
+        }
+        // Fall through to preserve the historical string error classification.
+    }
     let bytes = source.as_bytes();
     let mut pieces = Vec::new();
     let mut strings = BTreeSet::new();
@@ -121,26 +123,22 @@ pub(crate) fn parse(source: &str) -> Result<Value> {
             }
             let encoded = source
                 .get(begin..index)
-                .ok_or_else(|| error("Invalid historical JSON string"))?;
+                .ok_or_else(|| "Invalid historical JSON string".to_owned())?;
             strings.insert(
                 serde_json::from_str::<String>(encoded)
-                    .map_err(|_| error("Invalid historical JSON string"))?,
+                    .map_err(|_| "Invalid historical JSON string".to_owned())?,
             );
             continue;
         }
-        let token = [
-            ("-Infinity", "-Infinity"),
-            ("Infinity", "Infinity"),
-            ("NaN", "NaN"),
-        ]
-        .into_iter()
-        .find(|(token, _)| source[index..].starts_with(token));
-        if let Some((token, number)) = token {
+        if let Some(token) = ["-Infinity", "Infinity", "NaN"]
+            .into_iter()
+            .find(|token| source[index..].starts_with(*token))
+        {
             if source[index + token.len()..].trim_start().starts_with(':') {
-                return Err(error("Invalid historical JSON object key"));
+                return Err("Invalid historical JSON object key".to_owned());
             }
             pieces.push(Piece::Source(&source[start..index]));
-            pieces.push(Piece::Number(number));
+            pieces.push(Piece::Number(token));
             index += token.len();
             start = index;
         } else {
@@ -151,7 +149,7 @@ pub(crate) fn parse(source: &str) -> Result<Value> {
         }
     }
     if pieces.is_empty() {
-        return serde_json::from_str(source).map_err(|_| error("Invalid historical JSON"));
+        return serde_json::from_str(source).map_err(|_| "Invalid historical JSON".to_owned());
     }
     pieces.push(Piece::Source(&source[start..]));
     let mut markers = BTreeMap::new();
@@ -169,15 +167,14 @@ pub(crate) fn parse(source: &str) -> Result<Value> {
                     }
                 };
                 result.push_str(
-                    &serde_json::to_string(&marker)
-                        .map_err(|failure| error(failure.to_string()))?,
+                    &serde_json::to_string(&marker).map_err(|failure| failure.to_string())?,
                 );
                 markers.insert(marker, number);
             }
         }
     }
     let mut value: Value =
-        serde_json::from_str(&result).map_err(|_| error("Invalid historical JSON"))?;
+        serde_json::from_str(&result).map_err(|_| "Invalid historical JSON".to_owned())?;
     restore_numbers(&mut value, &markers);
     Ok(value)
 }

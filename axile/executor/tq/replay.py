@@ -232,7 +232,6 @@ def order_set(
 
 
 def command(
-    owner: object,
     receipt: recording.ReplayReceipt | None,
     command_id: str | None,
     operation: str,
@@ -240,6 +239,8 @@ def command(
     invoke: Callable[[], object],
 ) -> object:
     """原生动作复用排队前的命令身份，返回不冒充交易所确认。"""
+    if receipt is None:
+        return invoke()
     base = {
         "source": "tq.native_request",
         "command_id": command_id,

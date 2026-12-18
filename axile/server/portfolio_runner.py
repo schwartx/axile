@@ -325,7 +325,9 @@ async def calculate_portfolio(
             settings=settings,
             reference_quote_reader=reference,
             use_reference_quotes=reference is not None and not trial and not preview,
-            session_closed_symbol=ctp.closed_portfolio_symbol if ctp is not None and (execution_id or preview) else None,
+            session_closed_symbol=ctp.closed_portfolio_symbol
+            if ctp is not None and (execution_id or preview)
+            else None,
         )
         if execution_id:
             _ = context.account
@@ -336,12 +338,12 @@ async def calculate_portfolio(
         return target
 
     if not execution_id:
-        return await bounded(runtime.read_sync, account, calculate, seconds=PORTFOLIO_FUNCTION_TIMEOUT_SECONDS)
+        return await bounded(runtime.read_sync, account, calculate)
 
     def run():
         return calculate(runtime.bind_execution(account, execution_id, trigger_source="portfolio_calculation"))
 
-    return await bounded(run, seconds=PORTFOLIO_FUNCTION_TIMEOUT_SECONDS)
+    return await bounded(run)
 
 
 __all__ = [

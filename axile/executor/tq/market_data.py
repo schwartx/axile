@@ -91,7 +91,7 @@ class TQMarketData:
         bare = [symbol for symbol in symbols if not symbol.partition(".")[0].isalpha() or "." not in symbol]
         try:
             records = runtime.query_catalog(bare, self._remaining(deadline)) if bare else []
-            resolver = TQSymbolResolver([TQInstrument(row.key, row.symbol, row.exchange, row.kind) for row in records])
+            resolver = TQSymbolResolver([TQInstrument.from_record(row) for row in records])
             native = {
                 symbol: resolver.to_tq(symbol) if symbol in bare else normalize_catalog_symbol(symbol)
                 for symbol in symbols

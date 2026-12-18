@@ -146,14 +146,16 @@ def write_config_toml(values: dict[str, Any]) -> None:
     document = tomlkit.document()
     document.add(tomlkit.comment(" 本文件由 axile 初始化向导生成并维护，请勿手工编辑。"))
     document.add(tomlkit.comment(" 如需修改配置，请通过 Web 初始化向导重新保存。"))
-    for key, value in values.items():
-        document[key] = value
-    CONFIG_TOML_PATH.write_text(tomlkit.dumps(document), encoding="utf-8")
+    _write_config_values(document, values)
 
 
 def update_config_toml_values(values: dict[str, Any]) -> None:
     """将一组运行期配置一起写入配置文件。"""
     document = tomlkit.parse(CONFIG_TOML_PATH.read_text(encoding="utf-8"))
+    _write_config_values(document, values)
+
+
+def _write_config_values(document: tomlkit.TOMLDocument, values: dict[str, Any]) -> None:
     for key, value in values.items():
         document[key] = value
     CONFIG_TOML_PATH.write_text(tomlkit.dumps(document), encoding="utf-8")

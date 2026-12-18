@@ -180,11 +180,8 @@ pub fn dashboard_inputs(connection: &Connection, account_ids: &[i64]) -> Result<
         };
         let target = targets.remove(&id);
         let observation = observations.remove(&id).unwrap_or(Value::Null);
-        let summary = performance
-            .get(id.to_string())
-            .cloned()
-            .unwrap_or(Value::Null);
-        let pnl = crate::cash_flows::live_pnl(connection, id, &observation, &summary)
+        let summary = &performance[id.to_string()];
+        let pnl = crate::cash_flows::live_pnl(connection, id, &observation, summary)
             .map_err(|e| e.to_string())?;
         result.insert(
             id.to_string(),
@@ -196,10 +193,7 @@ pub fn dashboard_inputs(connection: &Connection, account_ids: &[i64]) -> Result<
                 "sizing_quantities":target.as_ref().and_then(|target| target.get("sizing")).cloned(),
                 "target_mode":target.as_ref().map(|target| target["mode"].clone()).unwrap_or(json!("weight")),
                 "target_quantities":target.as_ref().filter(|target| target["mode"] == "quantity").map(|target| target["targets"].clone()),
-                "performance":performance.get(id.to_string()).cloned().unwrap_or_else(|| json!({
-                    "version":null,"status":"empty","computed_at":null,"observed_at":null,
-                    "account_equity":null,"account_daily_return":null,"points":[]
-                }))
+                "performance":summary
             }),
         );
     }

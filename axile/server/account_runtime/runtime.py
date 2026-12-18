@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import re
 import threading
@@ -24,7 +23,7 @@ from axile.executor.feishu_notifications import notification_fields
 from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.executor.request import ExecutionPolicy
 from axile.executor.termination import ExecutionTerminated, ExecutionTerminationController
-from axile.server.account_orders import merge_snapshot
+from axile.server.account_orders import FINAL_CANCEL_STATES, merge_snapshot
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import connection, replay
 from axile.server.account_runtime.activity import sync_activity
@@ -44,7 +43,7 @@ from axile.server.native_store import native_call, native_operation
 from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
 
 
-async def bounded(call, *args, seconds, progress=None):
+async def bounded(call, *args, seconds=0, progress=None):
     """同步调用持有账户槽直到线程收尾；软超时只结束 RPC 等待。"""
     with watch_deadline(seconds, progress):
         return await native_call(call, *args)
@@ -148,9 +147,14 @@ class Account:
         self.catalog.enabled = account.is_started
         return account
 
+    @property
+    def local_busy(self) -> bool:
+        """仅检查本进程的任务和槽位，不读取持久化回执。"""
+        return bool(self.task or self.terminating or self.slot.locked())
+
     async def require_idle(self):
         """拒绝与在途执行或渠道操作争用账户。"""
-        if await busy(self.account_id) or self.task or self.terminating or self.slot.locked():
+        if await busy(self.account_id) or self.local_busy:
             raise Busy("账户正在执行或查询")
 
     async def connect(self, force=False, expected="", connect_account=False):
@@ -168,16 +172,16 @@ class Account:
                 if plugin.connect_account is None:
                     raise NotImplementedError("当前渠道不支持连接交易账户")
                 config = from_payload(plugin.account_config_model, self.config.account_config)
-                await bounded(plugin.connect_account, config, seconds=60)
+                await bounded(plugin.connect_account, config)
             self.catalog.updated = self.catalog.loop.time()
-            await bounded(connection.connect, self, force, expected, seconds=60, progress=lambda: self.catalog.updated)
+            await bounded(connection.connect, self, force, expected, progress=lambda: self.catalog.updated)
 
     async def disconnect(self):
         """断开只释放本代柜台资源。"""
         async with self.slot:
             await self.current()
             if not self.disconnected or self.broker is not None:
-                await bounded(connection.disconnect, self, seconds=60)
+                await bounded(connection.disconnect, self)
             value = await native_operation("account_get", {"account_id": self.account_id})
             if not (value.get("connection_state") or {}).get("manually_disconnected"):
                 raise AccountConnectionUnavailable("主动断开意愿未能保存")
@@ -279,10 +283,10 @@ class Account:
         with self.risk.operation(account, "account_assets"):
             return query(executor)
 
-    async def read(self, query, *, seconds=30):
+    async def read(self, query):
         """普通查询与执行互斥，gRPC 取消后仍等同步操作收尾。"""
         async with self.slot:
-            return await bounded(self.read_sync, await self.current(), query, seconds=seconds)
+            return await bounded(self.read_sync, await self.current(), query)
 
     async def order_operation(self, account, operation, *, cancel_instance: str | None = None):
         """人工操作可与交易并行，借用期间禁止结束额度会话。"""
@@ -310,17 +314,13 @@ class Account:
             if pb.CASH_FLOWS in facts and not get_channel(str(account.trade_channel)).descriptor.cash_flow_sync:
                 raise NotImplementedError("该渠道暂不支持流水同步，请手工录入")
             if pb.ASSETS in facts:
-                observation = await bounded(
-                    self.read_sync, account, lambda broker: broker.get_account_assets(), seconds=30
-                )
+                observation = await bounded(self.read_sync, account, lambda broker: broker.get_account_assets())
                 await save_manual_asset_snapshot(self.account_id, to_payload(observation, mode="json"))
                 self.state.changed.set()
             if pb.CASH_FLOWS not in facts:
                 return ""
             try:
-                rows = await bounded(
-                    self.read_sync, account, lambda broker: broker.get_account_cash_flows(), seconds=30
-                )
+                rows = await bounded(self.read_sync, account, lambda broker: broker.get_account_cash_flows())
                 await save_cash_flows(account, rows)
                 return "updated"
             except Exception:
@@ -334,7 +334,7 @@ class Account:
         tracked = [
             (item["symbol"], item["order_id"])
             for item in self.receipts.values()
-            if item["state"] not in {"terminal", "failed"}
+            if item["state"] not in FINAL_CANCEL_STATES
         ]
         instance = self.order_instance
 
@@ -404,7 +404,7 @@ class Account:
             for receipt in receipts.values():
                 if (receipt["symbol"], receipt["order_id"]) == (payload.symbol, payload.order_id) and receipt[
                     "state"
-                ] not in {"terminal", "failed"}:
+                ] not in FINAL_CANCEL_STATES:
                     self._commands[key] = request, receipt
                     return receipt
             receipt = {
@@ -421,19 +421,17 @@ class Account:
                 reply = await self.order_operation(
                     account, lambda executor: cancel_order(executor, request), cancel_instance=request.instance_id
                 )
-                if receipt["state"] not in {"terminal", "failed"}:
-                    receipt.update(state=reply.state, message=reply.message)
-                    if reply.HasField("order_json"):
-                        receipt["order"] = json.loads(reply.order_json)
+                if receipt["state"] not in FINAL_CANCEL_STATES:
+                    receipt.update(reply)
             except (asyncio.CancelledError, Exception) as exc:
-                if receipt["state"] not in {"terminal", "failed"}:
+                if receipt["state"] not in FINAL_CANCEL_STATES:
                     receipt.update(state="unknown", message="撤单结果待确认，未自动重发")
                 if isinstance(exc, asyncio.CancelledError):
                     raise
                 logger.exception("撤单结果待确认，未自动重发")
             finally:
                 self.state.changed.set()
-            ended = [k for k, v in receipts.items() if v["state"] in {"terminal", "failed"}]
+            ended = [k for k, v in receipts.items() if v["state"] in FINAL_CANCEL_STATES]
             for old in ended[:-50]:
                 receipts.pop(old)
             return receipt
@@ -479,7 +477,7 @@ class Account:
                 except Exception:
                     logger.exception("后台额度提交失败，停止受理新请求")
                     self.retired = True
-            if self.retired and not self.slot.locked() and not self.task and not self.terminating:
+            if self.retired and not self.local_busy:
                 return
             if self.disconnected or not self.connection_attempted or self.retired or self.closing:
                 continue

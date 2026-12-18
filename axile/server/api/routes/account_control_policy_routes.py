@@ -52,12 +52,11 @@ _GROUP_META = {
 
 def _compatible_presets(trade_channel: object) -> list[dict]:
     result: list[dict] = []
-    for key in _PRESET_META:
+    for key, (name, description) in _PRESET_META.items():
         try:
             _core.ensure_account_control_preset_compatible(key, trade_channel)  # type: ignore[arg-type]
         except AccountControlConfigError:
             continue
-        name, description = _PRESET_META.get(key, ("扩展方案", "渠道提供的流控预设方案"))
         result.append(dict(key=key, display_name=name, description=description))
     return result
 
@@ -79,9 +78,11 @@ async def get_account_control_policy(
         )
         raise HTTPException(status_code=code, detail=exc.details) from exc
 
-    raw_override = account.account_control_override
-    override = None if raw_override is None else from_payload(_core.AccountControlOverride, raw_override)
-    effective_policy = _core.resolve_control_policy(selected_key, override)
+    override = from_payload(_core.AccountControlOverride, account.account_control_override)
+    effective_policy = preset_policy if override is None else _core.resolve_control_policy(selected_key, override)
+    exclude = {"preset_key", "operation_groups"}
+    preset_view = to_payload(preset_policy, mode="json", exclude=exclude)
+    effective_view = preset_view if override is None else to_payload(effective_policy, mode="json", exclude=exclude)
 
     operations: list[dict] = []
     for index, operation in enumerate(effective_policy.operations, start=1):
@@ -115,9 +116,9 @@ async def get_account_control_policy(
         timezone_display_name=(
             "中国标准时间（UTC+8）" if effective_policy.timezone == "Asia/Shanghai" else "账户配置时区"
         ),
-        override=None if override is None else to_payload(override, mode="json"),
-        preset_policy=to_payload(preset_policy, mode="json", exclude={"preset_key", "operation_groups"}),
-        effective_policy=to_payload(effective_policy, mode="json", exclude={"preset_key", "operation_groups"}),
+        override=to_payload(override, mode="json"),
+        preset_policy=preset_view,
+        effective_policy=effective_view,
         operations=operations,
         groups=groups,
     )

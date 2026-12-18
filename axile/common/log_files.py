@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from itertools import chain
 from pathlib import Path
 from string import Formatter
-from typing import Any, Iterable
+from typing import Any, Iterable, TypeGuard
 
 
 class LogDecodeError(ValueError):
@@ -25,7 +25,7 @@ def decode_json(line: bytes) -> object:
     return json.loads(line, parse_constant=invalid)
 
 
-def _integer(value: object, *, minimum: int = 0) -> bool:
+def _integer(value: object, *, minimum: int = 0) -> TypeGuard[int]:
     return type(value) is int and value >= minimum
 
 
@@ -38,17 +38,17 @@ def template_fields(template: str, fields: list[str]) -> set[str]:
     """检查模板只引用显式声明的字段，不允许属性或下标访问。"""
     try:
         parts = list(Formatter().parse(template))
-        used = {name for _, name, _, conversion in parts if name is not None}
-        _require(used <= set(fields), "template references undeclared fields")
-        for _, name, spec, conversion in parts:
-            _require(not spec and conversion is None, "template format specifications are not supported")
-            _require(
-                name is None or (name in fields and not name.isnumeric() and not any(char in name for char in ".[]")),
-                "invalid template field",
-            )
-        return used
     except ValueError as error:
         raise LogDecodeError(str(error)) from error
+    used = {name for _, name, _, _ in parts if name is not None}
+    _require(used <= set(fields), "template references undeclared fields")
+    for _, name, spec, conversion in parts:
+        _require(not spec and conversion is None, "template format specifications are not supported")
+        _require(
+            name is None or (not name.isnumeric() and not any(char in name for char in ".[]")),
+            "invalid template field",
+        )
+    return used
 
 
 def _check_message_size(template: str, values: dict[str, str], extras: list[str], maximum: int) -> None:
@@ -336,7 +336,7 @@ def iter_file(path: Path, definitions: dict[tuple, object] | None = None) -> Ite
                     record = decoder.feed(decode_json(line))
                     if record is not None:
                         yield record
-                except (ValueError, TypeError, UnicodeDecodeError) as error:
+                except (ValueError, TypeError) as error:
                     raise LogDecodeError(f"{path.name}:{number}: {error}") from error
     except (OSError, EOFError, zlib.error) as error:
         raise LogDecodeError(f"{path.name}: {error}") from error
@@ -364,7 +364,7 @@ def format_logs(paths: Iterable[Path], mode: str = "timeline", *, color: bool = 
         return json.dumps(stats, ensure_ascii=False, indent=2)
     times: dict[datetime, str] = {}
     if mode == "tree":
-        return _render_tree(records, set(), times)
+        return _render_tree(records, prepared=True, times=times)
     if mode != "timeline":
         raise ValueError("unknown log display mode")
     return "\n".join(
@@ -384,7 +384,7 @@ def _sequence_gaps(records: Iterable[dict[str, Any]]) -> list[str]:
     sequences: dict[str, set[int]] = {}
     for record in records:
         run, seq = record.get("run_id"), record.get("seq")
-        if isinstance(run, str) and isinstance(seq, int) and _integer(seq, minimum=1):
+        if isinstance(run, str) and _integer(seq, minimum=1):
             sequences.setdefault(run, set()).add(seq)
     issues = []
     # shortcut: 仅检测输入事件之间的缺口，确认运行首尾完整需要运行清单。
@@ -487,10 +487,10 @@ def _span_text(node: dict, nodes: dict[tuple, dict]) -> str:
 
 def render_tree(records: Iterable[dict[str, Any]]) -> str:
     """按运行及过程标识迭代输出，避免递归复制子树文本。"""
-    return _render_tree(records, None, {})
+    return _render_tree(records, prepared=False, times={})
 
 
-def _render_tree(records: Iterable[dict[str, Any]], unprepared: set[int] | None, times: dict[datetime, str]) -> str:
+def _render_tree(records: Iterable[dict[str, Any]], *, prepared: bool, times: dict[datetime, str]) -> str:
     """树结构和排序保持一致，只在受控批量调用中复用正文。"""
     records = list(records)
     roots, nodes = _tree(records)
@@ -499,8 +499,7 @@ def _render_tree(records: Iterable[dict[str, Any]], unprepared: set[int] | None,
     while pending:
         item, depth = pending.pop()
         if "span" not in item:
-            expanded = unprepared is not None and id(item) not in unprepared
-            output.append("  " * depth + _render_record(item, prepared=expanded, times=times))
+            output.append("  " * depth + _render_record(item, prepared=prepared, times=times))
             continue
         output.append("  " * depth + _span_text(item, nodes))
         children = chain(

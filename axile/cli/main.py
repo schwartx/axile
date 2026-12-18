@@ -9,19 +9,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import Annotated, NotRequired, Optional, TypedDict
+from typing import Annotated, Optional
 
 import typer
-
-
-class _ServerOptions(TypedDict):
-    host: str
-    port: int
-    algorithm_dir: Path
-    workers: int | None
-    reload: bool
-    reload_dirs: list[Path]
-    migration_runner: NotRequired[Callable[[], None]]
 
 
 def create_app(migration_runner: Callable[[], None] | None = None) -> typer.Typer:
@@ -44,17 +34,15 @@ def create_app(migration_runner: Callable[[], None] | None = None) -> typer.Type
         if ctx.invoked_subcommand is None:
             from axile.server.main import run_server
 
-            kwargs = _ServerOptions(
+            run_server(
                 host=host,
                 port=port,
                 algorithm_dir=algorithm_dir,
                 workers=workers,
                 reload=reload,
-                reload_dirs=reload_dir or [],
+                reload_dirs=reload_dir,
+                migration_runner=migration_runner,
             )
-            if migration_runner is not None:
-                kwargs["migration_runner"] = migration_runner
-            run_server(**kwargs)
 
     @app.command("logs")
     def logs(

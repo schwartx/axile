@@ -515,14 +515,13 @@ impl Request {
             .ledger
             .legs
             .iter()
-            .map(|l| l.data.key.clone())
+            .map(|leg| {
+                let cost = self.contracts[&leg.symbol].maintenance(leg);
+                (leg.data.key.clone(), cost)
+            })
             .collect();
-        let cost = |k: &String| {
-            let leg = self.state.get(k).unwrap();
-            self.contracts[&leg.symbol].maintenance(leg)
-        };
-        keys.sort_by(|a, b| cost(b).total_cmp(&cost(a)));
-        for key in keys {
+        keys.sort_by(|a, b| b.1.total_cmp(&a.1));
+        for (key, _) in keys {
             self.reduce_risk(&key);
         }
         None

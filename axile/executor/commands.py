@@ -9,11 +9,12 @@ from axile.executor import order_recovery
 from axile.executor.algorithms.core.context import ExecutionError
 from axile.executor.algorithms.exceptions import execution_error_message
 from axile.executor.constants.trading import OrderDirection, OrderType
-from axile.executor.market_data_validation import MarketDataPurpose, MarketDataUnavailableError
+from axile.executor.market_data_validation import validate_quote
+from axile.executor.order_cancellation import CANCEL_FAILED
 from axile.executor.order_submission_context import order_submission_context
 from axile.executor.termination import ExecutionTerminated
 from axile.executor.termination_cleanup import termination_cleanup_scope
-from axile.server._native._trading import AccountAssets, PriceData
+from axile.server._native._trading import AccountAssets
 
 
 def answer(
@@ -90,7 +91,7 @@ def _cancel(pump, cmd):
         return
     with order_submission_context({}, validate=validate_cancel):
         if not pump.owner.cancel_order(*cmd.key, _reservation=cmd.ticket):
-            raise ExecutionError("COMMON.CANCEL.FAILED", "撤单失败，订单终态尚未确认")
+            raise ExecutionError(*CANCEL_FAILED)
 
 
 def _cleanup(owner, cmd):
@@ -100,20 +101,9 @@ def _cleanup(owner, cmd):
             owner.refresh_pending_orders(symbol)
         elif cmd.kind == "cleanup_cancel":
             if not owner.cancel_order(symbol, order_id):
-                raise ExecutionError("COMMON.CANCEL.FAILED", "撤单失败，订单终态尚未确认")
+                raise ExecutionError(*CANCEL_FAILED)
         else:
             owner.reconcile_terminal_order(symbol, order_id)
-
-
-def validate_quote(owner, symbol: str, quote: PriceData | None, purpose: MarketDataPurpose) -> None:
-    """在行情消费和实际发送边界校验品种与有效期。"""
-    error = (
-        "行情品种不匹配"
-        if quote is not None and quote.symbol != symbol
-        else owner.market_data_error(quote, purpose=purpose)
-    )
-    if error is not None:
-        raise MarketDataUnavailableError(symbol, error)
 
 
 def _authorize(pump, cmd: Any, valuable: bool | None = None) -> bool:

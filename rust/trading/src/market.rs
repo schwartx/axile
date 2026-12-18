@@ -1,6 +1,7 @@
 use crate::exchange::value;
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
+pub(crate) const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 pub const SCALE: i64 = 1_000_000;
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -42,8 +43,8 @@ impl Quote {
         ensure!(
             self.bids.iter().chain(&self.asks).all(|p| p[0] > 0
                 && p[1] >= 0
-                && p[0] <= 9_007_199_254_740_991
-                && p[1] <= 9_007_199_254_740_991),
+                && p[0] <= MAX_SAFE_INTEGER
+                && p[1] <= MAX_SAFE_INTEGER),
             "无效盘口价量"
         );
         ensure!(
@@ -54,10 +55,10 @@ impl Quote {
         ensure!(self.bids[0][0] < self.asks[0][0], "盘口交叉或锁定");
         ensure!(
             self.last_price_units
-                .is_none_or(|v| (1..=9_007_199_254_740_991).contains(&v))
+                .is_none_or(|v| (1..=MAX_SAFE_INTEGER).contains(&v))
                 && self
                     .turnover_units
-                    .is_none_or(|v| (0..=9_007_199_254_740_991).contains(&v)),
+                    .is_none_or(|v| (0..=MAX_SAFE_INTEGER).contains(&v)),
             "成交价或成交额无效"
         );
         ensure!(
@@ -66,7 +67,7 @@ impl Quote {
         );
         ensure!(
             self.volume_units
-                .is_none_or(|v| (0..=9_007_199_254_740_991).contains(&v)),
+                .is_none_or(|v| (0..=MAX_SAFE_INTEGER).contains(&v)),
             "成交量无效"
         );
         Ok(())
