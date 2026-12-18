@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import tempfile
 import threading
@@ -249,6 +250,45 @@ def _session_block_message(reason_code: str) -> str:
     }.get(reason_code, "交易时段尚未确认")
 
 
+def _prior_gfd_group(group: dict[str, Any], day: str) -> bool:
+    # build_order_insert 只发 GFD；仅提交记录也使用柜台交易日生成的稳定 ID。
+    ids = set(group["pending"])
+    for source in (group, group.get("recorded_position") or {}):
+        for order in source.get("orders") or []:
+            condition = order.get("time_condition") or (order.get("extra") or {}).get("time_condition")
+            if condition and condition != td.THOST_FTDC_TC_GFD:
+                return False
+            ids.add(order["order_id"])
+    for oid in ids:
+        if not isinstance(oid, str) or not re.fullmatch(r"[0-9]{8}:-?[0-9]+:-?[0-9]+:[0-9]+", oid):
+            return False
+        try:
+            if date.fromisoformat(oid[:8]) >= date.fromisoformat(day):
+                return False
+        except ValueError:
+            return False
+    return bool(ids)
+
+
+def _current_recovery(extra: dict[str, Any], day: str) -> dict[str, Any]:
+    groups = extra.get("pending_order_terminals") or []
+    if not groups or not re.fullmatch(r"[0-9]{8}", day or ""):
+        return extra
+    current = [group for group in groups if not _prior_gfd_group(group, day)]
+    if len(current) == len(groups):
+        return extra
+    expired = {(g["symbol"], g["execution_id"]) for g in groups if g.get("execution_id")}
+    expired.difference_update((g["symbol"], g["execution_id"]) for g in current)
+    result = {**extra, "pending_order_terminals": current}
+    origins = extra.get("position_origins", {})
+    result["pending_positions"] = {
+        symbol: volume
+        for symbol, volume in extra.get("pending_positions", {}).items()
+        if (symbol, origins.get(symbol)) not in expired
+    }
+    return result
+
+
 class CtpExecutionEngine(ExecutionEngine):
     """CTP 的品种时段筛选与 scoped cancel 编排器。"""
 
@@ -296,6 +336,12 @@ class CtpExecutionEngine(ExecutionEngine):
     @override
     def _run_symbol_algorithms(self, standard_input):
         try:
+            if isinstance(self._owner, CTPExecutor):
+                extra = _current_recovery(standard_input.extra, self._owner._trading_day)
+                self._refresh_after_rollover = extra is not standard_input.extra
+                if self._refresh_after_rollover:
+                    self._owner._last_observation = None
+                    standard_input = copy_data(standard_input, update={"extra": extra})
             return super()._run_symbol_algorithms(standard_input)
         finally:
             if isinstance(self._owner, CTPExecutor):
@@ -320,6 +366,7 @@ class CtpExecutionEngine(ExecutionEngine):
             for row in results
         )
 
+    _refresh_after_rollover = False
     _checking_reduction = False
 
     @override
@@ -356,6 +403,8 @@ class CtpExecutionEngine(ExecutionEngine):
             else owner._get_account_assets(extend_catalog="allow_fill" if initial else "cache_only")
         )
         if initial:
+            if self._refresh_after_rollover and is_degraded_snapshot_source(assets.source):
+                raise CtpRequestError("跨交易日恢复需要完整柜台持仓，已阻断本次下单")
             self._planning_positions = None
             if (
                 version is not None

@@ -33,7 +33,7 @@ from axile.server.execution.execution_algorithms import (
     resolve_execution_algorithm_name,
     select_rebalance_algorithm,
 )
-from axile.server.execution.input_persistence import sanitize_execution_input
+from axile.server.execution.input_persistence import load_pending_positions, sanitize_execution_input
 from axile.server.execution.notification_assets import load_notification_snapshot
 from axile.server.execution.notification_data import requires_notification_data
 from axile.server.execution.records import (
@@ -514,9 +514,7 @@ async def trade(
         "pending_order_terminals": await native_operation(
             "execution_read", {"op": "pending_order_terminals", "account_id": account.id}
         ),
-        "pending_positions": await native_operation(
-            "execution_read", {"op": "pending_positions", "account_id": account.id}
-        ),
+        **await load_pending_positions(account.id, str(account.trade_channel)),
     }
     if is_supplement_step or (execution_id and requires_notification_data(account.execution_notification_code)):
         standard_input.execution_notification_code = None
