@@ -484,7 +484,6 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
         running_execution_id = current.execution_id if current else None
         running_kind = current.kind.value if current else None
         running_status = current.status.value.lower() if current else None
-        running_phase = None
 
         last_output_status = None if latest is None else latest["display_status"]
         performance = persisted["performance"]
@@ -564,7 +563,7 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
                 "signal_reconciliation_pending": signal_reconciliation_pending,
                 "running_execution_id": running_execution_id,
                 "running_kind": running_kind,
-                "running_phase": running_phase,
+                "running_phase": None,
                 "running_status": running_status,
             }
         )

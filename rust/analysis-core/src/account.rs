@@ -230,7 +230,7 @@ impl Account {
     }
 
     fn preview(&mut self, fee: f64) -> Result<Value, String> {
-        if !fee.is_finite() || !(0.0..1.0).contains(&fee) {
+        if !(0.0..1.0).contains(&fee) {
             return Err("费率须大于等于 0 且小于 10000 BP".into());
         }
         let key = fee.to_bits();

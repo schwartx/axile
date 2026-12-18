@@ -112,7 +112,7 @@ async def accept(runtime: Account, request: pb.ExecuteRequest):
 
 async def begin(runtime, execution_id, *, algorithm=None):
     """组合准备期间仍可取消。实际交易前核验当前实例和补发步骤。"""
-    if runtime.state.progress.execution_id != execution_id or runtime.closing or not runtime.ready:
+    if runtime.state.progress.execution_id != execution_id or not runtime.ready:
         raise AccountConnectionUnavailable("账户未就绪")
     context = (
         supplements.calendar_context(

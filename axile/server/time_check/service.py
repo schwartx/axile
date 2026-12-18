@@ -210,8 +210,6 @@ class TimeCheckService:
                 logger.info("系统时间检查告警已恢复")
                 self.last_warning = None
 
-        except asyncio.CancelledError:
-            raise
         except Exception:
             logger.exception("系统时间检查失败")
             self.state = {

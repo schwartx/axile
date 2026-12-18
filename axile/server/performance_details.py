@@ -58,7 +58,3 @@ class CostQuery(CostSelection):
     side: Literal["buy", "sell", "none"] | None = None
     limit: Annotated[int, Meta(ge=1, le=100)] = field(default=20)
     cursor: Annotated[str, Meta(max_length=1024)] | None = field(default=None)
-
-    def validate(self) -> None:
-        """在输入入口检查本对象的业务约束。"""
-        super().validate()
