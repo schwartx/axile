@@ -22,7 +22,25 @@ function displaySnapshot(snapshot: CurrentOrdersSnapshot) {
   return { ...snapshot, data: snapshot.data.map(displayOrder) }
 }
 
-/** 委托随账户连接维护，只接收聚合 SSE。 */
+let publish: ((ids: number[]) => void) | undefined
+const listeners = new Map<number, number>()
+
+export function bindOrderStream(send?: (ids: number[]) => void) {
+  publish = send
+  publish?.([...listeners.keys()])
+}
+
+export function subscribeOrders(id: number) {
+  listeners.set(id, (listeners.get(id) ?? 0) + 1)
+  publish?.([...listeners.keys()])
+  return () => {
+    const count = (listeners.get(id) ?? 1) - 1
+    if (count) listeners.set(id, count)
+    else listeners.delete(id)
+    publish?.([...listeners.keys()])
+  }
+}
+
 export const useLiveOrders = create<State>((set) => ({
   frames: {}, streamId: null, version: -1, connected: false,
   apply: (message) => set((state) => {

@@ -14,7 +14,7 @@ from axile.server.account_runtime import account_pb2 as pb
 from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.error_details import exception_details
 
-PROTOCOL_VERSION = 17
+PROTOCOL_VERSION = 18
 # protobuf 3.20 的纯 Python 运行时不会自动注册自定义选项。
 if hasattr(MethodOptions, "RegisterExtension"):
     MethodOptions.RegisterExtension(pb.grpc_web)

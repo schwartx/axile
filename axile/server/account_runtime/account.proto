@@ -245,6 +245,8 @@ message WatchRequest {
   optional string activity_symbol = 3;
   uint32 activity_limit = 4;
   reserved 5, 6;
+  bool summary = 7;
+  bool orders = 8;
 }
 message CommandResult { bytes result_json = 1; }
 message Progress {
@@ -268,6 +270,8 @@ message Equity { int64 sampled_at_ms = 1; optional bytes estimate_json = 2; }
 message Quota { int64 sampled_at_ms = 1; optional bytes control_json = 2; }
 message AccountUpdate {
   int64 account_id = 14;
+  string subscription = 15;
+  bool watch_unavailable = 16;
   string instance_id = 1;
   uint64 revision = 2;
   bool reset = 3;
@@ -325,5 +329,12 @@ message QuotaMessage {
 // Browser fan-in only. Never registered on an account process.
 service FleetService {
   rpc Watch(FleetRequest) returns (stream AccountUpdate);
+  rpc Select(FleetRequest) returns (Empty);
 }
-message FleetRequest { repeated int64 equity_accounts = 1; }
+message FleetRequest {
+  repeated int64 equity_accounts = 1;
+  repeated int64 order_accounts = 2;
+  string subscription = 3;
+  // Empty means all active accounts (global connection alerts).
+  repeated int64 accounts = 4;
+}

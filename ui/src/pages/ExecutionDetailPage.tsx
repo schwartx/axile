@@ -7,7 +7,7 @@ import { isDegradedSnapshotSource } from '@/features/account/accountSnapshot'
 import { lossClass } from '@/features/history/costs'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { executionEventPhase, isActiveExecution, laterPhase, phaseIndex, phaseLabel } from '@/features/dashboard/execProgress'
-import { useLiveOrders } from '@/stores/liveOrders'
+import { subscribeOrders, useLiveOrders } from '@/stores/liveOrders'
 import { useLocation, useParams } from 'react-router'
 import { ActionChip, ExecutionActionsTable } from '@/features/history/ExecutionEvidence'
 import { Card } from '@/components/ui/Card'
@@ -611,6 +611,7 @@ export function ExecutionDetailPage() {
   const loading = status.loading && events.loading && artifacts.loading
   const rawEvents = events.data?.data ?? []
   const hasAnyData = status.data != null || events.data != null || artifacts.data != null
+  useEffect(() => active && accountId > 0 ? subscribeOrders(accountId) : undefined, [active, accountId])
   const orderSnapshot = useLiveOrders(s => s.frames[accountId])
   const orderStreamConnected = useLiveOrders(s => s.connected)
   const liveOrders = orderSnapshot?.data.filter(order => order.execution_id === executionId) ?? []

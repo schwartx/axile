@@ -239,8 +239,7 @@ class AccountService(AccountServiceServicer):
 
     async def CancelOrder(self, request, context):
         """命令回执不包含渠道原始报文。"""
-        task = self.runtime.cancel_task(self.runtime.cancel(request))
-        receipt = await asyncio.shield(task)
+        receipt = await self.runtime.cancel(request)
         return pb.CommandResult(result_json=encode(display_fields(receipt)))
 
 

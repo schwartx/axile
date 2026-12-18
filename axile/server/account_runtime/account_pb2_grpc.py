@@ -945,6 +945,11 @@ class FleetServiceStub(object):
                 request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.FleetRequest.SerializeToString,
                 response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.AccountUpdate.FromString,
                 )
+        self.Select = channel.unary_unary(
+                '/axile.account.v1.FleetService/Select',
+                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.FleetRequest.SerializeToString,
+                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
+                )
 
 
 class FleetServiceServicer(object):
@@ -957,6 +962,12 @@ class FleetServiceServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def Select(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_FleetServiceServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -964,6 +975,11 @@ def add_FleetServiceServicer_to_server(servicer, server):
                     servicer.Watch,
                     request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.FleetRequest.FromString,
                     response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.AccountUpdate.SerializeToString,
+            ),
+            'Select': grpc.unary_unary_rpc_method_handler(
+                    servicer.Select,
+                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.FleetRequest.FromString,
+                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -990,5 +1006,22 @@ class FleetService(object):
         return grpc.experimental.unary_stream(request, target, '/axile.account.v1.FleetService/Watch',
             axile_dot_server_dot_account__runtime_dot_account__pb2.FleetRequest.SerializeToString,
             axile_dot_server_dot_account__runtime_dot_account__pb2.AccountUpdate.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def Select(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.FleetService/Select',
+            axile_dot_server_dot_account__runtime_dot_account__pb2.FleetRequest.SerializeToString,
+            axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)

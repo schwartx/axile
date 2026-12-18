@@ -244,7 +244,6 @@ class AccountState:
         if equity:
             self.equity_readers += 1
         revision = 0
-        quota = estimate = None
         try:
             while not runtime.closing:
                 if revision == self.revision:
@@ -258,15 +257,15 @@ class AccountState:
                 )
                 revision = self.revision
                 frame.execution.CopyFrom(self._execution_frame())
-                if quota is not self.quota:
-                    quota = self.quota
-                    frame.quota.CopyFrom(quota)
-                if equity and estimate is not self.equity:
-                    estimate = self.equity
-                    frame.equity.CopyFrom(estimate)
+                # 每帧自包含，慢订阅者可安全跳过中间版本。
+                if not request.summary:
+                    frame.quota.CopyFrom(self.quota)
+                if equity:
+                    frame.equity.CopyFrom(self.equity)
                 if include_ledger:
                     frame.connection.CopyFrom(self.connection(runtime))
-                    await self._attach_ledger(runtime, frame, request)
+                    if not request.summary or request.orders:
+                        await self._attach_ledger(runtime, frame, request)
                 yield frame
         finally:
             if equity:

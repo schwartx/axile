@@ -58,6 +58,14 @@ export function createAccountWatch() {
       useLiveExecStore.setState({ connected: true, error: null })
       return
     }
+    if (update.watchUnavailable) {
+      clear(id)
+      active.set(id, update.instanceId)
+      useLiveConnection.setState(s => ({ frames: { ...s.frames, [id]: {
+        status: 'unknown', observed_at: null, message: '账户订阅不可用', error: null,
+      } } }))
+      return
+    }
     const value = update.connection
     if (!value) {
       if (active.get(id) !== update.instanceId) return

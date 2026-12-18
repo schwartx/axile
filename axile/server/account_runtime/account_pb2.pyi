@@ -481,16 +481,20 @@ class ConnectionTable(_message.Message):
     def __init__(self, table_json: _Optional[bytes] = ...) -> None: ...
 
 class WatchRequest(_message.Message):
-    __slots__ = ("equity", "assets", "activity_symbol", "activity_limit")
+    __slots__ = ("equity", "assets", "activity_symbol", "activity_limit", "summary", "orders")
     EQUITY_FIELD_NUMBER: _ClassVar[int]
     ASSETS_FIELD_NUMBER: _ClassVar[int]
     ACTIVITY_SYMBOL_FIELD_NUMBER: _ClassVar[int]
     ACTIVITY_LIMIT_FIELD_NUMBER: _ClassVar[int]
+    SUMMARY_FIELD_NUMBER: _ClassVar[int]
+    ORDERS_FIELD_NUMBER: _ClassVar[int]
     equity: bool
     assets: bool
     activity_symbol: str
     activity_limit: int
-    def __init__(self, equity: bool = ..., assets: bool = ..., activity_symbol: _Optional[str] = ..., activity_limit: _Optional[int] = ...) -> None: ...
+    summary: bool
+    orders: bool
+    def __init__(self, equity: bool = ..., assets: bool = ..., activity_symbol: _Optional[str] = ..., activity_limit: _Optional[int] = ..., summary: bool = ..., orders: bool = ...) -> None: ...
 
 class CommandResult(_message.Message):
     __slots__ = ("result_json",)
@@ -545,8 +549,10 @@ class Quota(_message.Message):
     def __init__(self, sampled_at_ms: _Optional[int] = ..., control_json: _Optional[bytes] = ...) -> None: ...
 
 class AccountUpdate(_message.Message):
-    __slots__ = ("account_id", "instance_id", "revision", "reset", "connection", "execution", "orders", "equity", "quota", "assets_json", "activity_json", "current_orders_json")
+    __slots__ = ("account_id", "subscription", "watch_unavailable", "instance_id", "revision", "reset", "connection", "execution", "orders", "equity", "quota", "assets_json", "activity_json", "current_orders_json")
     ACCOUNT_ID_FIELD_NUMBER: _ClassVar[int]
+    SUBSCRIPTION_FIELD_NUMBER: _ClassVar[int]
+    WATCH_UNAVAILABLE_FIELD_NUMBER: _ClassVar[int]
     INSTANCE_ID_FIELD_NUMBER: _ClassVar[int]
     REVISION_FIELD_NUMBER: _ClassVar[int]
     RESET_FIELD_NUMBER: _ClassVar[int]
@@ -559,6 +565,8 @@ class AccountUpdate(_message.Message):
     ACTIVITY_JSON_FIELD_NUMBER: _ClassVar[int]
     CURRENT_ORDERS_JSON_FIELD_NUMBER: _ClassVar[int]
     account_id: int
+    subscription: str
+    watch_unavailable: bool
     instance_id: str
     revision: int
     reset: bool
@@ -570,7 +578,7 @@ class AccountUpdate(_message.Message):
     assets_json: bytes
     activity_json: bytes
     current_orders_json: bytes
-    def __init__(self, account_id: _Optional[int] = ..., instance_id: _Optional[str] = ..., revision: _Optional[int] = ..., reset: bool = ..., connection: _Optional[_Union[Connection, _Mapping]] = ..., execution: _Optional[_Union[Progress, _Mapping]] = ..., orders: _Optional[_Union[OrderUpdate, _Mapping]] = ..., equity: _Optional[_Union[Equity, _Mapping]] = ..., quota: _Optional[_Union[Quota, _Mapping]] = ..., assets_json: _Optional[bytes] = ..., activity_json: _Optional[bytes] = ..., current_orders_json: _Optional[bytes] = ...) -> None: ...
+    def __init__(self, account_id: _Optional[int] = ..., subscription: _Optional[str] = ..., watch_unavailable: bool = ..., instance_id: _Optional[str] = ..., revision: _Optional[int] = ..., reset: bool = ..., connection: _Optional[_Union[Connection, _Mapping]] = ..., execution: _Optional[_Union[Progress, _Mapping]] = ..., orders: _Optional[_Union[OrderUpdate, _Mapping]] = ..., equity: _Optional[_Union[Equity, _Mapping]] = ..., quota: _Optional[_Union[Quota, _Mapping]] = ..., assets_json: _Optional[bytes] = ..., activity_json: _Optional[bytes] = ..., current_orders_json: _Optional[bytes] = ...) -> None: ...
 
 class QuotaAck(_message.Message):
     __slots__ = ("account_id", "instance_id", "session_id", "epoch", "sequence")
@@ -654,7 +662,13 @@ class QuotaMessage(_message.Message):
     def __init__(self, identity: _Optional[_Union[QuotaAck, _Mapping]] = ..., deltas: _Optional[_Iterable[_Union[QuotaDelta, _Mapping]]] = ..., committed: _Optional[_Mapping[str, int]] = ..., warning_event_json: _Optional[bytes] = ..., opened: _Optional[_Union[QuotaSession, _Mapping]] = ..., closed: bool = ...) -> None: ...
 
 class FleetRequest(_message.Message):
-    __slots__ = ("equity_accounts",)
+    __slots__ = ("equity_accounts", "order_accounts", "subscription", "accounts")
     EQUITY_ACCOUNTS_FIELD_NUMBER: _ClassVar[int]
+    ORDER_ACCOUNTS_FIELD_NUMBER: _ClassVar[int]
+    SUBSCRIPTION_FIELD_NUMBER: _ClassVar[int]
+    ACCOUNTS_FIELD_NUMBER: _ClassVar[int]
     equity_accounts: _containers.RepeatedScalarFieldContainer[int]
-    def __init__(self, equity_accounts: _Optional[_Iterable[int]] = ...) -> None: ...
+    order_accounts: _containers.RepeatedScalarFieldContainer[int]
+    subscription: str
+    accounts: _containers.RepeatedScalarFieldContainer[int]
+    def __init__(self, equity_accounts: _Optional[_Iterable[int]] = ..., order_accounts: _Optional[_Iterable[int]] = ..., subscription: _Optional[str] = ..., accounts: _Optional[_Iterable[int]] = ...) -> None: ...

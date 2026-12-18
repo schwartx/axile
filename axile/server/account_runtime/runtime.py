@@ -90,7 +90,6 @@ class Account:
         self.order_lock = asyncio.Lock()
         self.receipts = {}
         self._commands = {}
-        self._cancel_tasks = set()
         self.execution: Execution | None = None
         self.task: asyncio.Task | None = None
         self.terminating: asyncio.Task | None = None
@@ -342,21 +341,25 @@ class Account:
                 logger.exception("资产已刷新，但账户流水同步失败 account_id={}", account.id)
                 return "failed"
 
-    async def verify_orders(self, order=None):
-        """全量核对追踪未确认回执；撤单后只核实指定委托。"""
-        tracked = (
-            [order]
-            if order
-            else [
+    async def verify_orders(self, tracked=None):
+        """全量核对追踪未确认回执；撤单后只核实到期委托。"""
+        refresh = tracked is None
+        if refresh:
+            tracked = [
                 (item["symbol"], item["order_id"])
                 for item in self.receipts.values()
                 if item["state"] not in {"terminal", "failed"}
             ]
-        )
-        reply = await self.order_operation(
-            await self.current(),
-            lambda executor: query_orders(self, executor, tracked, refresh=order is None),
-        )
+        instance = self.order_instance
+
+        def query(executor):
+            if instance != self.order_instance:
+                raise ValueError("委托会话已变化")
+            return query_orders(self, executor, tracked, refresh=refresh)
+
+        reply = await self.order_operation(await self.current(), query)
+        if instance != self.order_instance:
+            return
         merge_snapshot(order_snapshot(self.state.binding, reply), self.receipts)
 
     async def sync(self, request):
@@ -386,13 +389,6 @@ class Account:
                     result.errors.extend(errors)
         return result
 
-    def cancel_task(self, coroutine):
-        """保留撤单及终态核实任务，直到完成。"""
-        task = asyncio.create_task(coroutine)
-        self._cancel_tasks.add(task)
-        task.add_done_callback(self._cancel_tasks.discard)
-        return task
-
     async def cancel(self, request):
         """登记回执后只发送一次，客户端重试复用回执。"""
         account = await self.current()
@@ -414,7 +410,7 @@ class Account:
             key = request.command_id
             previous = self._commands.get(key)
             if previous:
-                original, receipt = previous
+                original, receipt, _ = previous
                 if original != request:
                     raise ValueError("同一请求标识不能用于不同订单或代际")
                 return receipt
@@ -423,7 +419,7 @@ class Account:
                 if (receipt["symbol"], receipt["order_id"]) == (payload.symbol, payload.order_id) and receipt[
                     "state"
                 ] not in {"terminal", "failed"}:
-                    self._commands[key] = request, receipt
+                    self._commands[key] = request, receipt, None
                     return receipt
             receipt = {
                 **to_payload(payload),
@@ -433,7 +429,7 @@ class Account:
                 "order": None,
             }
             # 在 SDK 调用前占用命令标识；请求断开、发送超时都不能导致重发。
-            self._commands[key] = request, receipt
+            self._commands[key] = request, receipt, None
             receipts[key] = receipt
             try:
                 reply = await self.order_operation(
@@ -443,29 +439,43 @@ class Account:
                     receipt.update(state=reply.state, message=reply.message)
                     if reply.HasField("order_json"):
                         receipt["order"] = json.loads(reply.order_json)
-            except Exception:
-                logger.exception("撤单结果待确认，未自动重发")
+            except (asyncio.CancelledError, Exception) as exc:
                 if receipt["state"] not in {"terminal", "failed"}:
                     receipt.update(state="unknown", message="撤单结果待确认，未自动重发")
-            if receipt["state"] in {"submitted", "unknown"}:
-                self.cancel_task(self._verify_cancel(receipt, request.instance_id))
+                if isinstance(exc, asyncio.CancelledError):
+                    raise
+                logger.exception("撤单结果待确认，未自动重发")
+            finally:
+                if receipt["state"] in {"submitted", "unknown"}:
+                    self._commands[key] = request, receipt, clock_monotonic() + 3
+                self.state.changed.set()
             ended = [k for k, v in receipts.items() if v["state"] in {"terminal", "failed"}]
             for old in ended[:-50]:
                 receipts.pop(old)
-            self.state.changed.set()
             return receipt
 
-    async def _verify_cancel(self, receipt, instance):
-        await clock_async_sleep(3)
+    async def _verify_cancels(self):
+        if not self.receipts or self.order_lock.locked():
+            return
         async with self.order_lock:
-            if receipt["state"] in {"terminal", "failed"} or instance != self.order_instance:
+            now = clock_monotonic()
+            due = []
+            for key, receipt in self.receipts.items():
+                request, _, deadline = self._commands[key]
+                if deadline is None or now < deadline:
+                    continue
+                self._commands[key] = request, receipt, None
+                if request.instance_id == self.order_instance and receipt["state"] in {"submitted", "unknown"}:
+                    due.append(receipt)
+            if not due:
                 return
             try:
-                await self.verify_orders((receipt["symbol"], receipt["order_id"]))
+                await self.verify_orders([(item["symbol"], item["order_id"]) for item in due])
             except Exception:
                 logger.exception("撤单终态核实未完成")
-            if receipt["state"] not in {"terminal", "failed"}:
-                receipt.update(state="unknown", message="撤单终态尚未确认，请核对委托；未自动重发")
+            for receipt in due:
+                if receipt["state"] not in {"terminal", "failed"}:
+                    receipt.update(state="unknown", message="撤单终态尚未确认，请核对委托；未自动重发")
             self.state.changed.set()
 
     def _recovery_due(self):
@@ -514,6 +524,7 @@ class Account:
             if self.disconnected or not self.connection_attempted or self.retired or self.closing:
                 continue
             try:
+                await self._verify_cancels()
                 if clock_monotonic() >= retry_at and await asyncio.to_thread(self._recovery_due):
                     retry_at = clock_monotonic() + 30
                     if not self.slot.locked() and not self.task:

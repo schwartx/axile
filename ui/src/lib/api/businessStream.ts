@@ -1,4 +1,5 @@
 import { attachPage, topics, type HubEvent, type PageRequest } from '@/lib/api/streamHub'
+import { bindOrderStream } from '@/stores/liveOrders'
 import { bindEquityStream } from '@/features/account/equityStream'
 import { displayAccountNotification, startAccountNotifications, startAlertNotifications } from '@/features/notification/browserNotifications'
 import { useTimeCheck } from '@/stores/timeCheck'
@@ -86,11 +87,13 @@ export function startBusinessStream(): () => void {
     if (port) return
     port = openPort()
     port.onmessage = receive
+    bindOrderStream(ids => send({ type: 'orders', ids }))
     bindEquityStream(ids => send({ type: 'equity', ids }))
     stopNotifications = startAccountNotifications(query => send({ type: 'notifications', query }))
   }
   function stop() {
     stopNotifications?.()
+    bindOrderStream()
     bindEquityStream()
     send({ type: 'leave' })
     port?.close()

@@ -124,7 +124,7 @@ class AccountSupervisor:
 
     def __init__(self, *streams):
         self.processes: dict[int, AccountProcess] = {}
-        self.started = asyncio.Event()
+        self.listeners = set()
         self._locks = {}
         self._streams = streams
         self._closed = False
@@ -184,13 +184,17 @@ class AccountSupervisor:
             await process.wait()
             raise
         self.processes[account_id] = handle
-        self.started.set()
-        self.started = asyncio.Event()
         handle.stopped = asyncio.create_task(_reap(handle))
+        handle.stopped.add_done_callback(self._notify)
+        self._notify()
         handle.recovery = asyncio.create_task(self._recover(handle))
         handle.streams.append(asyncio.create_task(handle.mirror.watch(handle)))
         handle.streams.extend(asyncio.create_task(stream(handle)) for stream in self._streams)
         return handle
+
+    def _notify(self, _task=None):
+        for notify in self.listeners:
+            notify()
 
     async def _recover(self, old):
         account_id = old.binding.account_id
