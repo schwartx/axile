@@ -43,7 +43,7 @@ function SegDetail({ row, turnover }: { row: RebalanceRow; turnover: number }) {
 /**
  * 按各品种「要成交幅度」|Δ| 渲染换手条，条长带绝对刻度、逐段可悬起.
  *
- * 与当前分布条（``ExposureBar``）的区别：段宽取 ``|cur-tgt|`` 而非当前占比。
+ * 段宽取 ``|cur-tgt|`` 而非当前占比。
  * 关键口径：填充总宽 = ``min(FULL_SCALE, Σ|Δ|)``，即「本次调仓要动用的名义 ÷ 权益」，
  * 故条**越长＝总换手越大**（挪 8% 只填 8%，全书重建≈填满），留出的空槽即「未动用容量」。
  * 填充内部按各段 ``amount`` 相对细分，仍一眼看出谁占大头。
@@ -52,7 +52,7 @@ function SegDetail({ row, turnover }: { row: RebalanceRow; turnover: number }) {
  *
  * 交互：光标压到哪段，哪段就从扁条里**向上长起**（``items-end`` 使抬升朝上）、点亮为实琥珀
  * 并投影浮出，其余段 ``group-has`` 压暗做 focus+context；该段头顶弹带箭头的通用悬浮卡，只讲
- * 这一只（与明细抽屉同口径，均出自 ``rebalancePlan``）。段可 Tab 聚焦，键盘同样可唤出卡。
+ * 这一只（与明细同口径，均取服务端调仓计划）。段可 Tab 聚焦，键盘同样可唤出卡。
  */
 export function DriftBar({ rows }: { rows: RebalanceRow[] }) {
   const segs = rows.filter((r) => r.action !== 'aligned')
