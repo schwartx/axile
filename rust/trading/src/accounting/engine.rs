@@ -116,16 +116,17 @@ type BrokerSubmission = (
 );
 pub(super) type ErrorRow = (String, String, bool, Option<f64>);
 pub(super) type Bounds = (Option<u64>, Option<u64>);
-type PolicyRow = (String, HashMap<String, String>, String);
+type PolicyRow = (String, HashMap<String, String>, String, Vec<String>);
 pub(super) type PlanRow = (
     String,
     axile_accounting::sizing::Specification,
-    (bool, bool, bool, bool),
+    String,
+    String,
     Option<f64>,
     Bounds,
     Bounds,
+    Option<u64>,
     Option<PolicyRow>,
-    Option<(String, String)>,
 );
 pub(super) type Answer = (
     Option<ErrorRow>,
@@ -142,28 +143,44 @@ pub(super) type Notification = (
     Option<super::facts::PyTrade>,
 );
 
+#[pyfunction]
+pub(super) fn volume_bounds(bounds: Bounds, cap: Option<u64>) -> PyResult<Bounds> {
+    let (min, max) = bounds;
+    let max = max.into_iter().chain(cap).min();
+    if let (Some(low), Some(high)) = (min, max) {
+        if low > high {
+            return Err(PyValueError::new_err(format!(
+                "有效数量限制冲突: 最小 {low} > 最大 {high}"
+            )));
+        }
+    }
+    Ok((min, max))
+}
+
 fn plan(
-    (symbol, pricing, (offset, dual, protect, option), tick, limit, market, policy, session): PlanRow,
-) -> Plan {
-    let close = policy.map(|(exchange, overrides, fallback)| {
+    (symbol, pricing, model, method, tick, limit, market, cap, policy): PlanRow,
+) -> PyResult<Plan> {
+    let offset = model == "offset";
+    let mut protect = false;
+    let close = policy.map(|(exchange, overrides, fallback, avoid)| {
+        protect = axile_accounting::futures::product(&symbol).is_some_and(|p| avoid.contains(&p));
         crate::futures_close::policy(&symbol, &exchange, &overrides, fallback)
     });
-    Plan {
+    Ok(Plan {
         symbol,
         pricing,
-        session,
-        option,
+        option: method == "CTP_OPTION_EXERCISE",
         rules: Rules {
             offset,
-            dual,
+            dual: model == "position_side",
             protect,
             tick,
-            limit,
-            market,
+            limit: volume_bounds(limit, cap)?,
+            market: volume_bounds(market, cap)?,
             close,
             ..Rules::default()
         },
-    }
+    })
 }
 
 pub(super) fn failure((code, message, blocked, retry_after): ErrorRow) -> engine::Failure {
@@ -174,17 +191,19 @@ pub(super) fn failure((code, message, blocked, retry_after): ErrorRow) -> engine
         retry_after,
     }
 }
-pub(super) fn answer((issue, id, plans, rejections, exercise_status): Answer) -> Reply {
-    Reply {
+pub(super) fn answer((issue, id, plans, rejections, exercise_status): Answer) -> PyResult<Reply> {
+    Ok(Reply {
         failure: issue.map(failure),
         id,
-        plans: plans.map(|p| p.into_iter().map(plan).collect()),
+        plans: plans
+            .map(|p| p.into_iter().map(plan).collect::<PyResult<_>>())
+            .transpose()?,
         rejections: rejections
             .into_iter()
             .map(engine::pricing_rejection)
             .collect(),
         exercise_status,
-    }
+    })
 }
 pub(super) fn condition(kind: &str, ref_id: u64, ready: bool) -> PyResult<Condition> {
     Ok(match kind {

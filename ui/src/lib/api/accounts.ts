@@ -5,7 +5,6 @@ import { apiGet, apiSend } from '@/lib/api/client'
 import type { CostSummary, CostTrade } from '@/features/history/costs'
 import type {
   Account,
-  AccountRebalancePlan,
   RebalancePreview,
   AccountNextRun,
   AccountControlPolicyEditorModel,
@@ -150,11 +149,6 @@ export function setAccountArchived(id: number, archived: boolean): Promise<Accou
   return apiSend<Account>('POST', `/account/${id}/${archived ? 'archive' : 'restore'}`)
 }
 
-/** 当前资产与目标快照下、由服务端按渠道规则计算的可执行持仓对照。 */
-export function getAccountRebalancePlan(id: number, signal?: AbortSignal): Promise<AccountRebalancePlan> {
-  return apiGet<AccountRebalancePlan>(`/account/${id}/rebalance_plan`, signal)
-}
-
 /** 立即生成调仓信号，保存目标与资产快照并登记待发通知。 */
 export function runAccountSignal(id: number): Promise<Message & { event_id: string }> {
   return apiSend('POST', `/account/${id}/signal/run`)
@@ -244,11 +238,6 @@ export function getActivitySymbols(
   signal?: AbortSignal,
 ): Promise<ActivitySymbolList> {
   return apiGet<ActivitySymbolList>(`/account/${id}/activity/symbols${queryString(params)}`, signal)
-}
-
-/** 只读账户当前组合下最近一次成功计算的执行器口径目标快照。 */
-export function getAccountTargetSnapshot(id: number, signal?: AbortSignal): Promise<TargetWeightSnapshot> {
-  return apiGet<TargetWeightSnapshot>(`/account/${id}/target_snapshot`, signal)
 }
 
 /** 使用真实账户上下文主动重新计算并保存目标快照。 */

@@ -16,9 +16,9 @@ TOPICS = {
     "account_analysis": (Topic.PERFORMANCE,),
     "account_cash_flow": (Topic.PERFORMANCE, Topic.FLOWS),
     "execution_event": (Topic.JOURNAL,),
-    "account_asset_snapshot": (Topic.OBSERVATION, Topic.PERFORMANCE, Topic.RECONCILIATION),
-    "target_weight_snapshot": (Topic.RECONCILIATION,),
-    "executerecord": (Topic.RESULT, Topic.ACTIVITY, Topic.ORDERS),
+    "account_asset_snapshot": (Topic.OBSERVATION, Topic.PERFORMANCE),
+    "target_weight_snapshot": (Topic.TARGET,),
+    "executerecord": (Topic.RESULT, Topic.ACTIVITY, Topic.ORDERS, Topic.TARGET),
 }
 
 

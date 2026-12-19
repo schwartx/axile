@@ -8,7 +8,7 @@ use super::{
     facts::{PyOrder, PyTrade},
 };
 use axile_accounting::channels::{
-    BalanceUpdate, Identity, TerminalContext, WalletDetail, WalletFunds, WalletSnapshot,
+    BalanceUpdate, TerminalContext, WalletDetail, WalletFunds, WalletSnapshot,
 };
 use axile_accounting::control::{
     AuditRow, Bucket, ControlSession, Hit, Progress, QueueRow, Quota, Window,
@@ -366,7 +366,58 @@ impl PyLedger {
             .ok_or_else(|| PyRuntimeError::new_err("流控会话已结束"))?;
         b.quota.confirm(session, index, ms, now).map_err(error)
     }
-    fn effects(&mut self, py: Python<'_>, before: (u64, u64, bool)) -> Effects {
+    fn identify_stock(&mut self, py: Python<'_>, mut fact: ClientReport) -> PyResult<ClientReport> {
+        let (symbol, id, client, exchange) = match &fact {
+            ClientReport::Order(o) => {
+                let (key, _, info, _) = &o.get().row;
+                (
+                    &key.0,
+                    &key.1,
+                    &info.client_order_id,
+                    &info.exchange_order_id,
+                )
+            }
+            ClientReport::Trade(t) => {
+                let (key, fill, info, _) = &t.get().row;
+                (
+                    &key.0,
+                    &fill.0,
+                    &info.client_order_id,
+                    &info.exchange_order_id,
+                )
+            }
+        };
+        let canonical = if client.is_empty() && exchange.is_empty() {
+            id.clone()
+        } else {
+            self.0
+                .client_order_id(symbol.clone(), client.clone(), exchange.clone())
+                .map_err(error)?
+        };
+        let changed = canonical != *id;
+        match &mut fact {
+            ClientReport::Order(order) => {
+                if changed {
+                    let mut row = order.get().row.clone();
+                    row.0 .1 = canonical;
+                    let execution_id = order.get().execution_id.clone();
+                    *order = Py::new(py, PyOrder { row, execution_id })?;
+                }
+            }
+            ClientReport::Trade(trade) => {
+                if changed {
+                    let mut row = trade.get().row.clone();
+                    row.1 .0 = canonical;
+                    *trade = Py::new(py, PyTrade::from(row))?;
+                }
+            }
+        }
+        Ok(fact)
+    }
+    fn effects(&mut self, py: Python<'_>, before: (u64, u64, bool, usize)) -> Effects {
+        for row in &self.0.session.trade_events[before.3..] {
+            self.capture(py, None, |c| c.trade(row, None));
+        }
         let wake = self.0.changed_since(before);
         let ready = &mut self.0.delivery.ready;
         let events = (!ready.is_empty()).then(|| {
@@ -682,7 +733,7 @@ impl PyLedger {
     }
     fn respond(&mut self, run: &str, cmd: &PyCommand, reply: Answer, now: f64) -> PyResult<()> {
         self.0
-            .respond(run, &cmd.0, answer(reply), now)
+            .respond(run, &cmd.0, answer(reply)?, now)
             .map_err(error)
     }
     fn strategy_finished(&mut self, run: &str, leg: u64, issue: Option<ErrorRow>) -> PyResult<()> {
@@ -921,12 +972,16 @@ impl PyLedger {
                 *limit,
             )
         });
+        let start = self.0.session.trade_events.len();
         let installed = self
             .0
             .install_assets(basis, session, confirmed, market)
             .map_err(error)?;
         if installed {
             self.capture_assets(py);
+            for row in &self.0.session.trade_events[start..] {
+                self.capture(py, None, |c| c.trade(row, None));
+            }
         }
         Ok(installed)
     }
@@ -1224,8 +1279,8 @@ impl PyLedger {
             let changed = paired
                 .filter(|_| book.0.order_version() != version)
                 .and_then(|order| book.current_order(order));
-            if delivered {
-                book.capture(py, changed.as_ref(), |c| c.trade(row, paired));
+            if delivered && !row.row.1 .0.is_empty() {
+                book.capture(py, changed.as_ref(), |c| c.trade(&row.row, paired));
             } else if let Some(order) = changed {
                 book.capture(py, None, |c| c.order(&order, "report"));
             }
@@ -1325,47 +1380,14 @@ impl PyLedger {
     fn stock_report(
         &mut self,
         py: Python<'_>,
-        mut fact: ClientReport,
+        fact: ClientReport,
         sampled: Option<String>,
     ) -> PyResult<(Option<ClientReport>, Effects)> {
         let before = self.0.change_cursor();
-        let (symbol, id, client, exchange) = match &fact {
-            ClientReport::Order(o) => {
-                let (key, _, info, _) = &o.get().row;
-                (
-                    &key.0,
-                    &key.1,
-                    &info.client_order_id,
-                    &info.exchange_order_id,
-                )
-            }
-            ClientReport::Trade(t) => {
-                let (key, fill, info, _) = &t.get().row;
-                (
-                    &key.0,
-                    &fill.0,
-                    &info.client_order_id,
-                    &info.exchange_order_id,
-                )
-            }
-        };
-        let canonical = if client.is_empty() && exchange.is_empty() {
-            id.clone()
-        } else {
-            self.0
-                .client_order_id(symbol.clone(), client.clone(), exchange.clone())
-                .map_err(error)?
-        };
-        let changed = canonical != *id;
+        let fact = self.identify_stock(py, fact)?;
         let mut deliver = true;
-        match &mut fact {
+        match &fact {
             ClientReport::Order(order) => {
-                if changed {
-                    let mut row = order.get().row.clone();
-                    row.0 .1 = canonical;
-                    let execution_id = order.get().execution_id.clone();
-                    *order = Py::new(py, PyOrder { row, execution_id })?;
-                }
                 if let Some(time) = sampled {
                     if self
                         .0
@@ -1377,11 +1399,6 @@ impl PyLedger {
                 }
             }
             ClientReport::Trade(trade) => {
-                if changed {
-                    let mut row = trade.get().row.clone();
-                    row.1 .0 = canonical;
-                    *trade = Py::new(py, PyTrade::from(row))?;
-                }
                 if sampled.is_some() {
                     deliver = self
                         .0
@@ -1396,7 +1413,7 @@ impl PyLedger {
                         )
                         .map_err(error)?;
                     if deliver {
-                        self.capture(py, None, |c| c.trade(trade.get(), None));
+                        self.capture(py, None, |c| c.trade(&trade.get().row, None));
                     }
                 }
             }
@@ -1404,15 +1421,26 @@ impl PyLedger {
         Ok((deliver.then_some(fact), self.effects(py, before)))
     }
 
-    fn client_order_id(
+    #[pyo3(signature = (rows, key=None))]
+    fn stock_reports(
         &mut self,
-        symbol: String,
-        client: String,
-        exchange: String,
-    ) -> PyResult<String> {
-        self.0
-            .client_order_id(symbol, client, exchange)
-            .map_err(error)
+        py: Python<'_>,
+        rows: Vec<ClientReport>,
+        key: Option<Key>,
+    ) -> PyResult<(Vec<ClientReport>, Effects)> {
+        let before = self.0.change_cursor();
+        let mut facts = rows
+            .into_iter()
+            .map(|row| self.identify_stock(py, row))
+            .collect::<PyResult<Vec<_>>>()?;
+        if let Some((symbol, id)) = key {
+            let canonical = self
+                .0
+                .client_order_id(symbol.clone(), String::new(), id)
+                .map_err(error)?;
+            facts.retain(|fact| matches!(fact, ClientReport::Trade(t) if t.get().row.0.0 == symbol && t.get().row.1.0 == canonical));
+        }
+        Ok((facts, self.effects(py, before)))
     }
     fn sell_requires_query(&self) -> bool {
         self.0.sell_requires_query()
@@ -1447,45 +1475,45 @@ impl PyLedger {
     fn clear_stock_ticks(&mut self) {
         self.0.channels.stock_ticks.clear()
     }
-    fn index_order_identities(&mut self, rows: Vec<Py<PyOrder>>) -> PyResult<()> {
+    fn index_order_identities(
+        &mut self,
+        py: Python<'_>,
+        rows: Vec<Py<PyOrder>>,
+    ) -> PyResult<Effects> {
+        let before = self.0.change_cursor();
         for order in rows {
             let row = &order.get().row;
             self.0
-                .channels
-                .associate_order(&row.2, &row.0 .1)
+                .session
+                .associate_order(&row.0, &row.2)
                 .map_err(error)?;
         }
-        Ok(())
+        self.0.settle_trades().map_err(error)?;
+        Ok(self.effects(py, before))
     }
-    fn missing_order_identities(&self, identities: Vec<Identity>) -> bool {
-        identities
+    fn missing_order_identities(&self, trades: Vec<Py<PyTrade>>) -> bool {
+        trades
             .iter()
-            .any(|k| self.0.channels.resolve(k).0.is_none())
+            .any(|trade| self.0.trade_order(&trade.get().row).is_none())
     }
-    fn ctp_resolve(&self, key: Identity) -> (Option<String>, bool) {
-        self.0.channels.resolve(&key)
+    fn identify_trade(&self, trade: &PyTrade) -> PyResult<PyTrade> {
+        let mut row = trade.row.clone();
+        row.0 .3 = row.0 .3.trim().to_owned();
+        row.1 .0 = self
+            .0
+            .trade_order(&row)
+            .ok_or_else(|| error(runtime("成交缺少唯一可验证的订单关联")))?;
+        Ok(row.into())
     }
-    fn ctp_blocked(&self) -> bool {
-        self.0.channels.blocked()
+    fn orders_blocked(&self) -> bool {
+        self.0.blocked()
     }
-    fn ctp_hold(
-        &mut self,
-        key: axile_accounting::session::FillKey,
-        order: Identity,
-        payload: Py<PyAny>,
-    ) {
-        self.0.channels.hold(key, order, Box::new(payload));
-    }
-    fn ctp_ready_trades(&self, py: Python<'_>, day: &str) -> Vec<(Py<PyAny>, String)> {
+    fn take_trade_events(&mut self) -> Vec<PyTrade> {
         self.0
-            .channels
-            .ready_trades(day)
-            .map(|(v, id)| {
-                (
-                    v.downcast_ref::<Py<PyAny>>().unwrap().clone_ref(py),
-                    id.clone(),
-                )
-            })
+            .session
+            .trade_events
+            .drain(..)
+            .map(PyTrade::from)
             .collect()
     }
     #[allow(clippy::too_many_arguments)]

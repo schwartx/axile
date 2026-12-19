@@ -25,7 +25,7 @@ spec = importlib.util.spec_from_file_location(name, sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 if name == '_trading':
-    if not all(callable(getattr(module, entry, None)) for entry in ('mark_contracts', 'settle_follow', 'AccountLedger', 'ReplayCapture')):
+    if not all(callable(getattr(module, entry, None)) for entry in ('mark_contracts', 'settle_follow', 'AccountLedger', 'ReplayCapture', 'prepare_execution', 'product_deadlines', 'volume_bounds')):
         raise RuntimeError('Missing trading functions')
     if not module.futures_close_presets(True) or not module.futures_close_presets(False):
         raise RuntimeError('Missing futures close presets')

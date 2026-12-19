@@ -2,7 +2,7 @@
 use crate::activity::{Activity, Order, Shared, Trade, TradeRow};
 use crate::session::FillKey;
 use crate::{AccountLedger, Holding, Leg, LiveLedger, Offset};
-use std::collections::{hash_map::Entry, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 type OrderKey = (String, String);
 /// 快照与实时回报使用同一逐笔身份，额外的方向和开平只用于核对持仓变化。
@@ -90,6 +90,7 @@ pub struct Account {
     // 快照先于委托时只保留成交索引，不能凭一笔历史成交虚构待报单。
     unbound: HashMap<OrderKey, Vec<FillKey>>,
     pub(crate) trades: HashMap<FillKey, Shared<Trade>>,
+    booked_count: usize,
     // 柜台已返回更高的当日累计量，但无法取得覆盖明细时仍要拒绝后续旧快照。
     high_water: Option<f64>,
     pub invalid: bool,
@@ -377,17 +378,17 @@ impl Account {
         let mut receipts = HashSet::with_capacity(fills.len());
         let mut totals = HashMap::<OrderKey, f64>::new();
         let mut changes = HashMap::<(String, bool), f64>::new();
-        for ((key, fields, ..), (long, opening)) in &fills {
+        for (row, (long, opening)) in &fills {
+            let (key, fields, ..) = row;
             let qty = fields.2;
             if key.3.is_empty() || fields.0.is_empty() || !crate::activity::valid_fill(fields) {
                 return false;
             }
-            if let Some(old) = self.trades.get(key) {
-                let stored = old.read();
-                if stored.fields.0 != fields.0 || !same(stored.fields.2, qty) {
-                    return false;
-                }
-            } else {
+            let stored = self.trades.get(key).map(|t| t.read());
+            if stored.as_ref().is_some_and(|t| !t.agrees(&row.1, &row.2)) {
+                return false;
+            }
+            if stored.as_ref().is_none_or(|t| t.booked.is_none()) {
                 *changes.entry((key.0.clone(), *long)).or_default() +=
                     if *opening { qty } else { -qty };
             }
@@ -404,33 +405,24 @@ impl Account {
             return false;
         }
         // 整份核对通过后才接纳新增逐笔。历史先到时原地转为已记账实体。
-        for ((id, fields, info, raw), _) in fills {
-            let seq = self.trades.len();
-            let Entry::Vacant(slot) = self.trades.entry(id.clone()) else {
+        for (row, _) in fills {
+            let id = row.0.clone();
+            let key = (id.0.clone(), row.1 .0.clone());
+            if !self.trades.contains_key(&id) {
+                if let Some(old) = activity.trades.get(&id) {
+                    *old.write() = Trade::from_row(&row);
+                    activity.version += 1;
+                    self.trades.insert(id.clone(), old.clone());
+                }
+            }
+            let Some(entity) = self.book_fill(&row, false) else {
                 continue;
-            };
-            let key = (id.0.clone(), fields.0.clone());
-            let trade = Trade {
-                fields,
-                info,
-                raw,
-                version: 0,
-                booked: Some(seq),
-                delivered: false,
-            };
-            let entity = if let Some(old) = activity.trades.get(&id) {
-                *old.write() = trade;
-                activity.version += 1;
-                old.clone()
-            } else {
-                Shared::new(trade)
             };
             if let Some(order) = self.orders.get(&key) {
                 order.write().attach(id, entity.clone());
             } else {
                 self.unbound.entry(key).or_default().push(id);
             }
-            slot.insert(entity);
         }
         true
     }
@@ -526,32 +518,34 @@ impl Account {
         }
     }
 
-    // 只有首次到达且尚未被快照覆盖的成交需要改仓。其余返回是否仍需向上交付。
+    // 校准和实时入账都在同一实体上完成，待归属时 booked 为空。
+    fn book_fill(&mut self, row: &TradeRow, delivered: bool) -> Option<Shared<Trade>> {
+        let entity = self
+            .trades
+            .entry(row.0.clone())
+            .or_insert_with(|| Shared::new(Trade::from_row(row)));
+        let mut t = entity.write();
+        if t.info.exchange_order_id.is_empty() {
+            t.info
+                .exchange_order_id
+                .clone_from(&row.2.exchange_order_id);
+        }
+        if t.booked.is_some() {
+            return None;
+        }
+        t.fields.0.clone_from(&row.1 .0);
+        t.booked = Some(self.booked_count);
+        self.booked_count += 1;
+        t.delivered = delivered;
+        Some(entity.clone())
+    }
+
     fn record(&mut self, key: &OrderKey, row: &TradeRow) -> Result<&mut LiveLedger, bool> {
-        let (id, fields, info, raw) = row;
-        let qty = fields.2;
-        let seq = self.trades.len();
-        let t = match self.trades.entry(id.clone()) {
-            Entry::Occupied(entry) => {
-                let mut old = entry.get().write();
-                if old.fields.0 != key.1 || !same(old.fields.2, qty) {
-                    self.invalid = true;
-                    self.revision += 1;
-                } else {
-                    old.raw.refresh(raw.clone());
-                }
-                return Err(!std::mem::replace(&mut old.delivered, true));
-            }
-            Entry::Vacant(entry) => entry
-                .insert(Shared::new(Trade {
-                    fields: fields.clone(),
-                    info: info.clone(),
-                    raw: raw.clone(),
-                    version: 0,
-                    booked: Some(seq),
-                    delivered: true,
-                }))
-                .clone(),
+        let id = &row.0;
+        let Some(t) = self.book_fill(row, true) else {
+            let mut old = self.trades[id].write();
+            old.raw.refresh(row.3.clone());
+            return Err(!std::mem::replace(&mut old.delivered, true));
         };
         self.revision += 1;
         let entity = self.entity(key);

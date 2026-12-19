@@ -17,8 +17,8 @@ pub use orders::{position_side, Condition, Intent, OrderView, PositionView, Subm
 pub use results::{EvidenceView, ResultRow, Summary};
 use std::collections::{HashMap, HashSet, VecDeque};
 pub use targets::{
-    futures_scope, pricing_rejection, Candidate, Input, PricingIssue, QuoteFacts, QuoteRequests,
-    Targets,
+    futures_scope, pricing_rejection, session_end, Candidate, Deadlines, Input, PricingIssue,
+    QuoteFacts, QuoteRequests, Targets,
 };
 #[derive(Default)]
 struct PlanEvidence {
@@ -69,7 +69,6 @@ pub struct Rules {
 pub struct Plan {
     pub symbol: String,
     pub pricing: crate::sizing::Specification,
-    pub session: Option<(String, String)>,
     pub rules: Rules,
     pub option: bool,
 }

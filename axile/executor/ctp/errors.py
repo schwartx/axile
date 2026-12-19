@@ -36,10 +36,6 @@ class CtpRequestError(RuntimeError):
         self.reason_code = reason_code
 
 
-class _TradeAssociationPending(CtpRequestError):
-    """同交易日成交暂缺订单映射，可由后到订单补关联。"""
-
-
 class CtpSessionRecoveryRequired(CtpRequestError):
     """当前 CTP 会话失效，必须由宿主重建并重新核对。"""
 

@@ -238,7 +238,7 @@ class AccountRuntime:
                 await native_call(replay.configure_replay, self)
             self.state.notify(pb.WatchRequest.BASIC)
             if changes.keys() & {"portfolio_id", "market", "account_config"}:
-                self.state.notify(pb.WatchRequest.RECONCILIATION, pb.WatchRequest.PERFORMANCE)
+                self.state.notify(pb.WatchRequest.TARGET, pb.WatchRequest.PERFORMANCE)
             if "is_started" in changes:
                 self.state.maintenance.set()
         except Exception:
@@ -338,6 +338,8 @@ class AccountRuntime:
             facts = records.input_facts(
                 account, evidence, pump.target, pump.last_target, clear=pump.close_all_positions
             )
+            if skipped := executor._prepared_execution.closed_symbols:
+                facts["portfolio_closed_symbols"] = skipped
             facts.update(
                 trade_rules=pump.trade_rules, forbidden_symbols=pump.forbidden_symbols, risk_symbols=pump.risk_symbols
             )

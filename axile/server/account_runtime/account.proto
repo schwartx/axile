@@ -278,7 +278,9 @@ message WatchRequest {
     OBSERVATION = 10;
     PERFORMANCE = 11;
     RESULT = 12;
-    RECONCILIATION = 13;
+    reserved 13;
+    reserved "RECONCILIATION";
+    TARGET = 18;
     RECORDING = 14;
     REPAIR = 15;
     JOURNAL = 16;
@@ -318,12 +320,6 @@ message AccountSchedule {
   bool is_scheduled = 2;
   optional string next_run_time = 3;
 }
-message Reconciliation {
-  optional uint32 off_symbol_count = 1;
-  optional string pending = 2;
-  optional string target_calculated_at = 3;
-  optional int64 observation_id = 4;
-}
 message Equity { int64 sampled_at_ms = 1; optional bytes estimate_json = 2; }
 message Quota { int64 sampled_at_ms = 1; optional bytes control_json = 2; }
 message AccountUpdate {
@@ -345,7 +341,8 @@ message AccountUpdate {
   optional bytes observation_json = 19;
   optional bytes performance_json = 20;
   optional bytes result_json = 21;
-  Reconciliation reconciliation = 22;
+  reserved 22;
+  optional bytes target_json = 28;
   uint64 generation = 23;
   ReplayStatus recording = 24;
   RepairProgress repair = 25;

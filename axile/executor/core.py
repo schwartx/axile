@@ -286,7 +286,7 @@ class Executor:
     ) -> None:
         """初始化渠道连接与常驻账本。"""
         self.broker: Broker | None = None
-        self._order_deadlines = None
+        self._prepared_execution = None
         self._read_income = None
         self._instrument_provider = None
         self._catalog_frozen = False
@@ -634,7 +634,7 @@ class Executor:
 
     def _release_execution(self) -> None:
         """清除本轮准备状态，保留连接和柜台合约资料。"""
-        self._order_deadlines = None
+        self._prepared_execution = None
         self._catalog_frozen = False
         self._futures_close_policy = FuturesClosePolicy()
 
@@ -645,7 +645,7 @@ class Executor:
         if self.broker is not None and self.channel_type in ("tq", "ctp"):
             from axile.executor.pricing import futures_pricing
 
-            return futures_pricing(self.broker, self.channel_type, symbol, weight, price, assets, rule)
+            return futures_pricing(self.broker, self.channel_type, symbol, price, rule)
         if self.broker is not None and self._linear_pricing is not None:
             return self._linear_pricing(self._live, symbol, weight, price, assets, rule)
         if self.broker is not None and self.channel_type == "gm":
@@ -1224,7 +1224,7 @@ class Executor:
             (order, clock_now_iso(tz=UTC)) if order is not None else None,
         )
         self.deliver_effects(effects)
-        if delivered:
+        if delivered and trade.order_id:
             self.account_changed(AccountEvent.TRADE)
         return delivered
 

@@ -10,6 +10,7 @@ from hashlib import blake2b
 
 from loguru import logger
 
+from axile.channels import get_channel
 from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now_ms, get_default_clock
 from axile.executor.connection_state import ConnectionObservation
@@ -17,7 +18,7 @@ from axile.server.account_orders import link_executions, merge_snapshot
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.activity import read_activity
 from axile.server.account_runtime.orders import cancellation_failures, order_snapshot, orders_message
-from axile.server.account_runtime.topics import Topic, read_topic
+from axile.server.account_runtime.topics import Topic, position_fields, read_topic
 from axile.server.account_runtime.transport import encode
 from axile.server.connection_state import ConnectionBinding, record_connection_observation
 from axile.server.db.models import now_str
@@ -293,7 +294,11 @@ class AccountState:
                 assets = executor.ledger.read_assets(None, execution=None)
             except RuntimeError:
                 return  # 未核清不能用旧快照补齐。
-            frame.assets_json = encode(display_fields(to_payload(assets, mode="json")))
+            payload = display_fields(to_payload(assets, mode="json"))
+            canonicalize = get_channel(runtime.config.trade_channel).canonicalize_symbol
+            for position in payload.get("positions") or []:
+                position.update(position_fields(position, canonicalize))
+            frame.assets_json = encode(payload)
         elif request.topic == pb.WatchRequest.ACTIVITY:
             activity = read_activity(runtime, executor, request.activity_symbol or None, request.activity_limit or 100)
             await link_executions(runtime.config, activity["orders"] + activity["ended_orders"])

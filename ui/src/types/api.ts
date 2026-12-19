@@ -483,7 +483,9 @@ export type AccountLink = Pick<AccountOverview, 'account_id' | 'name' | 'trade_c
 export interface AccountOverview {
   updated_at: string
   observation_id: number | null
-  target_calculated_at: string | null
+  target: TargetWeightSnapshot
+  comparison: AccountRebalancePlan | null
+  ledger?: { instanceId: string; generation: bigint; assets?: AccountAssets }
   account_id: number
   name: string
   remark: string | null
@@ -532,7 +534,7 @@ export interface PerformanceSummary {
   points: PerformancePoint[]
 }
 
-/** 服务端计算的账户持仓与目标对照。 */
+/** 前端按净持仓数量计算的偏离。 */
 export interface AccountRebalancePlanRow {
   symbol: string
   current_weight: number | null
@@ -652,6 +654,12 @@ export interface TargetSizing {
 export type TargetMode = 'weight' | 'quantity'
 
 export interface TargetWeightSnapshot {
+  portfolio_id?: number | null
+  symbols?: Record<string, string>
+  reference_quote_times?: Record<string, string>
+  strategy_quantity?: boolean
+  previous?: TargetWeightSnapshot
+  closed_calculation?: AccountRebalancePlan['closed_calculation']
   /** 因休市从这份计算中跳过的合约。 */
   portfolio_closed_symbols?: string[]
   target_mode?: TargetMode
@@ -724,6 +732,8 @@ export interface AccountAssetSnapshotList {
 
 /** 单个持仓（字段随渠道而异，容错处理）。 */
 export interface Position {
+  canonical_symbol?: string
+  net_position?: number
   raw?: string
   symbol?: string
   /** 持仓市值（幅度，恒非负；方向由 `direction` 表达）。 */

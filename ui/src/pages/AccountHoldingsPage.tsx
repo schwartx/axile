@@ -4,7 +4,7 @@ import { useEquityEstimate } from '@/features/account/useEquityEstimate'
 import { useAccountConnection } from '@/stores/liveConnection'
 import { useConnectedAssets } from '@/features/account/useConnectedAssets'
 import { useServiceDisconnected } from '@/lib/errorPresentation'
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback } from 'react'
 import { AccountConnectionStatus } from '@/features/account/AccountConnectionStatus'
 import { AccountConnectionContext } from '@/lib/accountConnection'
 import { Skeleton, SkeletonLines } from '@/components/ui/Skeleton'
@@ -16,14 +16,14 @@ import { HoldingsView } from '@/features/account/HoldingsView'
 import { closedComparisonText } from '@/features/account/holdingPreview'
 import { accountAssetTerms } from '@/features/dashboard/display'
 import { TargetSnapshotControl } from '@/features/portfolio/TargetSnapshotControl'
-import { getAccount, getAccountAssetSnapshots, getAccountRebalancePlan, getAccountTargetSnapshot, refreshAccountTargetSnapshot } from '@/lib/api/accounts'
+import { getAccount, getAccountAssetSnapshots } from '@/lib/api/accounts'
 import { useRead } from '@/lib/hooks/useRead'
-import { useTargetSnapshot } from '@/lib/hooks/useTargetSnapshot'
+import { useHoldingComparison } from '@/lib/hooks/useTargetSnapshot'
 import { currencyOf, observedTotalAsset, positionsOfAssets } from '@/lib/derive'
 import { useDomainStore } from '@/stores/domain'
 import { useChannelDescriptor } from '@/stores/channels'
 import { isExecutingStatus } from '@/features/dashboard/execProgress'
-import { executionJustSettled, useRunning } from '@/stores/liveExec'
+import { useRunning } from '@/stores/liveExec'
 
 function useHoldingsSnapshot(accountId: number, revision?: number | null) {
   return useRead(
@@ -66,49 +66,17 @@ function ActiveHoldings({ accountId }: { accountId: number }) {
     queryKey: `account:${accountId}`,
     revision: item?.updated_at,
   })
-  const snapshots = useHoldingsSnapshot(accountId, item?.observation_id)
-  // 目标改取账户级「执行器口径」权重（后端已叠加杠杆与精度），与含杠杆的真实持仓同尺。
-  const weights = useTargetSnapshot(
-    useCallback((s: AbortSignal) => getAccountTargetSnapshot(accountId, s), [accountId]),
-    useCallback(() => refreshAccountTargetSnapshot(accountId), [accountId]),
-    `account:${accountId}:target-snapshot`, true, item?.target_calculated_at,
-  )
-  const comparison = useRead(
-    useCallback((s: AbortSignal) => getAccountRebalancePlan(accountId, s), [accountId]),
-    { queryKey: `account:${accountId}:rebalance-plan`, revision: [item?.observation_id, item?.target_calculated_at, item?.updated_at].join() },
-  )
-
-  const latestAssets = snapshots.data?.data[0]?.assets
-  const positions = positionsOfAssets(latestAssets)
-  const target = weights.data?.weights ?? {}
-  const equity = observedTotalAsset(latestAssets, item?.total_asset)
-  const previousLiveRef = useRef(running)
-  const refreshSnapshots = snapshots.refresh
-  const reloadTargetSnapshot = weights.reloadSnapshot
-  const refreshComparison = comparison.refresh
   const tradeChannel = item?.trade_channel ?? account.data?.trade_channel
   const descriptor = useChannelDescriptor(tradeChannel)
   const { estimate, toggle, estimateEnabled } = useEquityEstimate(accountId, descriptor, connection.status === 'ready')
-  const connectedAssets = useConnectedAssets(accountId, tradeChannel, () => {
-    void refreshSnapshots()
-    void refreshComparison()
-    void account.refresh()
-  })
-  useEffect(() => {
-    if (executionJustSettled(previousLiveRef.current, running)) {
-      void refreshSnapshots()
-      void reloadTargetSnapshot()
-      void refreshComparison()
-    }
-    previousLiveRef.current = running
-  }, [running, refreshSnapshots, reloadTargetSnapshot, refreshComparison])
+  const latestAssets = item?.ledger?.assets
+  const { weights, comparison } = useHoldingComparison(accountId, item, latestAssets)
+  const target = weights.data?.weights ?? {}
+  const equity = observedTotalAsset(latestAssets, item?.total_asset)
+  const connectedAssets = useConnectedAssets(accountId, tradeChannel, account.refresh)
   const portfolioId = item?.portfolio_id ?? account.data?.portfolio_id ?? null
-  // 快照缺失但实时口径（dashboard.holdings_count）显示有持仓：资产观测未返回有效持仓明细，
-  // 逐只对照会把「实际持有」误判为空仓并给出「买入建仓」的危险建议。此时降级为「待刷新」，
-  // 不展示可能翻倍的调仓计划（对齐 derive.ts 头部「不能确定的不编」原则）。
-  const holdingsCount = item?.holdings_count ?? 0
-  const holdingsStale = !Array.isArray(latestAssets?.positions) || (positions.length === 0 && holdingsCount > 0)
-  const closedComparison = closedComparisonText(comparison.data)
+  const holdingsStale = latestAssets?.positions_known === false || !Array.isArray(latestAssets?.positions)
+  const closedComparison = closedComparisonText(comparison)
 
   return (
     <AccountConnectionContext.Provider value={{ accountId, handled: !disconnected && !account.error && connection.status === 'unavailable' }}><section>
@@ -122,7 +90,7 @@ function ActiveHoldings({ accountId }: { accountId: number }) {
         disabled={connection.status !== 'ready' || isExecutingStatus(running?.status) || portfolioId == null} />
       {estimateEnabled && <EstimatedHoldings estimate={estimate} currency={currencyOf(item?.currency)} />}
       <div className="mt-3 min-w-0">
-        {estimateEnabled && <h4 className="mb-2 text-sm font-semibold">持仓与目标 · 按上次快照</h4>}
+        {estimateEnabled && <h4 className="mb-2 text-sm font-semibold">持仓与目标</h4>}
         <div className="mb-3 border-b border-line pb-3">
           <TargetSnapshotControl
             evidence={accountEvidence}
@@ -131,13 +99,12 @@ function ActiveHoldings({ accountId }: { accountId: number }) {
             loading={weights.loading}
             recalculating={weights.recalculating}
             error={weights.recalculateError}
-            readError={weights.error}
             disabled={connection.status !== 'ready' || isExecutingStatus(running?.status) || portfolioId == null}
             disabledReason={connection.status !== 'ready' ? '连接账户后可重新计算' : isExecutingStatus(running?.status) ? '账户正在执行，结束后可重新计算' : portfolioId == null ? '账户未绑定组合' : undefined}
-            onRecalculate={() => void weights.recalculate().then(() => Promise.all([refreshComparison(), account.refresh()]))}
+            onRecalculate={() => void weights.recalculate().then(() => account.refresh())}
           />
         </div>
-        {(!snapshots.data || !weights.data || !comparison.data) && (snapshots.loading || weights.loading || comparison.loading) ? (
+        {weights.loading ? (
           <div aria-label="正在加载持仓与目标" aria-busy="true">
             <div className="flex items-center justify-between border-b border-line pb-3">
               <Skeleton className="h-4 w-28" />
@@ -145,21 +112,18 @@ function ActiveHoldings({ accountId }: { accountId: number }) {
             </div>
             <SkeletonLines rows={6} className="mt-3" />
           </div>
-        ) : (!snapshots.data && snapshots.error) || (!weights.data && weights.error) || (!comparison.data && comparison.error) ? null : !weights.data?.calculated_at ? (
+        ) : !weights.data?.calculated_at ? (
           <div className="text-[15px] text-ink-3">尚无目标权重，点击刷新按钮计算后再查看持仓对照。</div>
         ) : holdingsStale ? (
           <div className="text-[15px] leading-relaxed text-warn">
-            {!latestAssets ? '尚未查询账户资产。' : !Array.isArray(latestAssets.positions)
-              ? '持仓数据待刷新：资产观测未返回有效持仓明细。'
-              : `持仓数据待刷新：当前持有 ${holdingsCount} 个品种，但资产观测未返回持仓明细。`}
+            当前持仓尚未核实。
             <span className="mt-1 block text-ink-3">
               为避免给出「买入建仓」等错误调仓建议，这里暂不展示逐只对照；在账户详情刷新账户资产后即可查看。
             </span>
           </div>
         ) : (
           <>{closedComparison && <p className="mb-3 text-[13px] text-ink-2">{closedComparison}</p>}<HoldingsView
-            positions={positions}
-            executablePlan={comparison.data}
+            executablePlan={comparison}
             target={target}
             rawTargets={weights.data?.raw_targets}
             equity={equity}
@@ -171,12 +135,6 @@ function ActiveHoldings({ accountId }: { accountId: number }) {
         )}
         <ErrorNotice accountId={accountId} intent="read" evidence={accountEvidence} title="账户详情读取失败" error={account.error} hasData={account.data != null} onRetry={account.refresh} contextKey={accountId} />
         <ErrorNotice accountId={accountId} intent="read" evidence={accountEvidence} title="连接后的资产更新未完成" error={connectedAssets.error} contextKey={accountId} />
-        <ErrorNotice accountId={accountId} intent="read" evidence={accountEvidence} title="资产快照读取失败" error={snapshots.error} hasData={snapshots.data != null} variant={snapshots.data ? 'stale' : 'section'}
-          updatedAt={snapshots.updatedAt} onRetry={snapshots.refresh} contextKey={accountId} />
-        <ErrorNotice accountId={accountId} intent="read" evidence={accountEvidence} title="目标快照读取失败" error={weights.error} hasData={weights.data != null} variant={weights.data ? 'stale' : 'section'}
-          updatedAt={weights.updatedAt} onRetry={weights.reloadSnapshot} contextKey={accountId} />
-        <ErrorNotice accountId={accountId} intent="read" evidence={accountEvidence} title="调仓计划读取失败" error={comparison.error} hasData={comparison.data != null} variant={comparison.data ? 'stale' : 'section'}
-          updatedAt={comparison.updatedAt} onRetry={comparison.refresh} contextKey={accountId} />
       </div>
     </section></AccountConnectionContext.Provider>
   )

@@ -67,15 +67,12 @@ import {
 import {
   getAccount,
   getAccountActivity,
-  getAccountRebalancePlan,
-  getAccountTargetSnapshot,
   getNextRun,
-  refreshAccountTargetSnapshot,
   deleteAccount,
 } from '@/lib/api/accounts'
 import { useRead } from '@/lib/hooks/useRead'
-import { useTargetSnapshot } from '@/lib/hooks/useTargetSnapshot'
-import { stateVerdict, gateOf, observedTotalAsset, rebalancePlanOfServer, positionsOfAssets, formatMoney, type StatusLevel } from '@/lib/derive'
+import { useHoldingComparison } from '@/lib/hooks/useTargetSnapshot'
+import { stateVerdict, gateOf, observedTotalAsset, rebalanceSummary, positionsOfAssets, formatMoney, type StatusLevel } from '@/lib/derive'
 import { shortErrorReason } from '@/lib/errorInfo'
 import { displayCurrencyUnit, fmtMoney } from '@/lib/format'
 import { describeCron } from '@/features/setup/cron'
@@ -129,10 +126,8 @@ export function AccountDetail({
   const [holdingSelection, setHoldingSelection] = useState<{ accountId: number; symbol: string; keyboardOpened: boolean } | null>(null)
   const selectedSymbol = holdingSelection?.accountId === accountId ? holdingSelection.symbol : null
   const [scope, setScope] = useState<Scope>({})
-  const { ledger, estimate, toggle, estimateEnabled } = useEquityEstimate(accountId, channelDescriptor, false, scope)
-  const currentOrders = useCurrentOrders(accountId, ledger, setScope, () => {
-    void refreshComparison()
-  })
+  const { ledger, estimate, toggle, estimateEnabled } = useEquityEstimate(accountId, channelDescriptor, false, scope, item.ledger)
+  const currentOrders = useCurrentOrders(accountId, ledger, setScope)
   const channelSchedule = channelDescriptor?.schedule
   const scheduleKind = channelSchedule?.kind
   // 组合名：领域 store 已在应用根加载（PortfolioLite 带 name），取名不增请求；未加载/找不到退回 #id。
@@ -160,28 +155,13 @@ export function AccountDetail({
     revision: [item.updated_at, item.next_run_time, item.is_started].join(),
   })
   const portfolioId = account.data?.portfolio_id ?? item.portfolio_id ?? null
-  // 目标改取账户级「执行器口径」权重（后端已叠加杠杆与精度），与含杠杆的真实持仓同尺。
-  const weights = useTargetSnapshot(
-    useCallback((s: AbortSignal) => getAccountTargetSnapshot(accountId, s), [accountId]),
-    useCallback(() => refreshAccountTargetSnapshot(accountId), [accountId]),
-    `account:${accountId}:target-snapshot`, true, item.target_calculated_at,
-  )
-  const comparison = useRead(
-    useCallback((s: AbortSignal) => getAccountRebalancePlan(accountId, s), [accountId]),
-    { queryKey: `account:${accountId}:rebalance-plan`, revision: [item.observation_id, item.target_calculated_at, item.updated_at].join() },
-  )
-
-  const reloadTargetSnapshot = weights.reloadSnapshot
-  const refreshComparison = comparison.refresh
+  const { weights, comparison } = useHoldingComparison(accountId, item, ledger?.assets)
   const refreshAccount = account.refresh
   const refreshActivity = activity.refresh
-  // 终态只重读历史与目标；当前资产由 Watch 更新。
   const refreshObservedState = useCallback(() => {
     void refreshAccount()
     refreshActivity()
-    void reloadTargetSnapshot()
-    void refreshComparison()
-  }, [refreshAccount, refreshActivity, reloadTargetSnapshot, refreshComparison])
+  }, [refreshAccount, refreshActivity])
   const runner = useExecutionRunner(accountId, refreshObservedState)
   // 服务端真源的在途执行（SSE/轮询汇入 liveExec store）：任何来源发起的执行都可见。
   const live = useRunning(accountId)
@@ -201,21 +181,19 @@ export function AccountDetail({
   const connection = useAccountConnection(accountId)
   const { equity, pnl } = displayedEquity(item, estimate, latestAssets?.total_asset ?? null)
   const holdingsCount = positionsObserved ? positions.length : null
-  const comparisonLoading = comparison.data === null && comparison.loading
-  const comparisonError = comparison.error
-  const quantityComparison = comparison.data?.target_mode === 'quantity' ? comparison.data : null
-  const quantityTarget = !!quantityComparison || (comparison.data?.off_symbol_count == null && weights.data?.target_mode === 'quantity')
+  const comparisonLoading = weights.loading
+  const quantityComparison = comparison?.target_mode === 'quantity' ? comparison : null
+  const quantityTarget = !!quantityComparison || (comparison?.off_symbol_count == null && weights.data?.target_mode === 'quantity')
   const showComparisonPanel = !comparisonLoading && (!!latestAssets || !!weights.data?.calculated_at)
-  // 账户级偏离与逐品种动作均取服务端同一份可执行计划。
-  const plan = rebalancePlanOfServer(comparison.data)
+  const plan = rebalanceSummary(comparison)
   const driftLevel: StatusLevel = plan.off > 0 ? 'warn' : 'ok'
   const driftHeadline =
     !quantityTarget && latestAssets && positions.some((position) => position.market_value == null)
       ? '暂无有效行情 · 偏离未计算'
-      : rebalanceHeadline(comparison.data, holdingsCount)
+      : rebalanceHeadline(comparison, holdingsCount)
   const targetCount = weights.data ? portfolioTargetSummary(weights.data).activeCount : 0
   const closedTargetCount = weights.data?.portfolio_closed_symbols?.length ?? 0
-  const closedComparison = closedComparisonText(comparison.data)
+  const closedComparison = closedComparisonText(comparison)
   const currentHoldings = holdingPreviewRows(
     positions, observedTotalAsset(latestAssets, null),
     weights.data, positionsObserved, quantityComparison?.rows, false,
@@ -343,8 +321,7 @@ export function AccountDetail({
     try {
       await command(accountId, 'sync', { facts: [Fact.ASSETS] })
       if (generation !== request.generation) return
-      await Promise.all([refreshComparison(), account.refresh()])
-      if (generation !== request.generation) return
+      await account.refresh()
       if (generation !== request.generation) return
       toast('账户资产已刷新')
     } catch (e) {
@@ -366,11 +343,10 @@ export function AccountDetail({
       loading={weights.loading}
       recalculating={weights.recalculating}
       error={weights.recalculateError}
-      readError={weights.error}
       disabled={!ledger?.ready || isBusy || portfolioId == null}
       disabledReason={!ledger?.ready ? '连接账户后可重新计算' : isBusy ? '账户正在执行，结束后可重新计算' : portfolioId == null ? '账户未绑定组合' : undefined}
       variant="compact"
-      onRecalculate={() => weights.recalculate().then(() => Promise.all([refreshComparison(), account.refresh()]))}
+      onRecalculate={() => weights.recalculate().then(() => account.refresh())}
     />
   )
 
@@ -640,18 +616,10 @@ export function AccountDetail({
             positions={positions} observed={positionsObserved}
             observedAt={observedAt}
             target={weights.data} orders={currentOrders} currency={item.currency} units={channelDescriptor?.units}
-            refreshing={weights.refreshing}
-            dataStale={!latestAssets || weights.stale || !!weights.error}
+            refreshing={refreshingAssets}
+            dataStale={!latestAssets || !weights.data}
             onClose={() => setHoldingSelection(null)}
-            onRefresh={() => Promise.all([reloadTargetSnapshot(), currentOrders.refresh()]).then(() => undefined)} />
-          <ErrorNotice accountId={accountId} intent="read" evidence={accountEvidence} title="目标快照读取失败" error={weights.error} hasData={weights.data != null} variant={weights.data ? 'stale' : 'section'} updatedAt={weights.updatedAt} onRetry={reloadTargetSnapshot} contextKey={accountId} />
-          <ErrorNotice accountId={accountId} intent="read" evidence={accountEvidence} contextKey={accountId}
-            title="持仓与目标对照加载失败"
-            error={comparisonError} hasData={comparison.data != null}
-            variant={positions.length > 0 || weights.data != null ? 'stale' : 'section'}
-            updatedAt={comparison.updatedAt}
-            onRetry={() => Promise.all([refreshComparison(), weights.reloadSnapshot()]).then(() => undefined)}
-          />
+            onRefresh={() => Promise.all([onRefreshAssets(), currentOrders.refresh()]).then(() => undefined)} />
         </Card>
 
         <AutomaticExecutionCard

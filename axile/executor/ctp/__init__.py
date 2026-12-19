@@ -79,7 +79,7 @@ def on_connection(executor, state, reason=""):
             executor._instrument_provider.bind(partial(query_catalog, executor), channel="ctp")
     elif state == "ready":
         for row in executor._startup_trades:
-            settlement._hold_trade(executor, row)
+            settlement.record_trade(executor, executor.broker._convert_trade(row))
         executor._startup_trades.clear()
     elif state == "catalog_progress":
         executor._instrument_provider.progress(reason)
