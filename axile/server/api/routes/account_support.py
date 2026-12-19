@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
-from typing import cast
+from hashlib import sha256
+from typing import Any, cast
 
 from fastapi import HTTPException, status
 
+from axile.channels import list_channels
 from axile.channels.gm_sessions import GMSessionSettings
 from axile.channels.rebalance_signal import SIGNAL_CHANNEL, signal_market_descriptor
+from axile.common.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATION_CODE
+from axile.server._native import _core
 from axile.server.api.deps import SchedDep
+from axile.server.connection_runtime import public_session_views
 from axile.server.cron import (
     combine_cron_triggers,
     cron_triggers_equivalent,
@@ -18,6 +23,7 @@ from axile.server.cron import (
 from axile.server.db.models import Account
 from axile.server.db.models.account import AccountContext
 from axile.server.execution.scheduler import create_job, delete_job
+from axile.server.native_store import native_operation
 from axile.server.repositories import get_account, get_account_snapshot
 
 
@@ -86,3 +92,31 @@ def _apply_account_job(sched: SchedDep, account: AccountContext, latest_portfoli
     if existing_job is not None:
         delete_job(sched, account_id)
     create_job(sched, account, triggers)
+
+
+def _account_read_request() -> dict[str, object]:
+    """只传入渠道白名单与进程会话快照，账户查询直接返回最终 JSON。"""
+    return {
+        "channel_fields": {
+            plugin.descriptor.channel: [field.name for field in plugin.descriptor.account_form.fields]
+            for plugin in list_channels()
+        },
+        "default_notification_hash": sha256(DEFAULT_ACCOUNT_NOTIFICATION_CODE.strip().encode()).hexdigest(),
+        "live_sessions": public_session_views(),
+    }
+
+
+async def _account_operation(name: str, request: dict[str, object], *native_args: Any) -> Any:
+    """执行完整原生账户操作，并保持路由的错误状态。"""
+    try:
+        return await native_operation(name, request, *native_args)
+    except _core.NativeError as exc:
+        code, message = exc.args[:2]
+        status_code = {
+            "ACCOUNT_NOT_FOUND": 404,
+            "PORTFOLIO_NOT_FOUND": 404,
+            "ACCOUNT_CONFLICT": 409,
+            "ACCOUNT_SYNC_PENDING": 202,
+            "ACCOUNT_INPUT": 422,
+        }.get(code, 500)
+        raise HTTPException(status_code, detail=getattr(exc, "details", str(message))) from exc

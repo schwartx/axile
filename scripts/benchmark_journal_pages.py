@@ -103,12 +103,12 @@ async def worker(args):
     from axile.server.core import db
 
     initialize_benchmark_database(args.output / "working.db")
-    from axile.server.api.routes import account_schedule
+    from axile.server.api.routes.history import executions
     from axile.server.app import _app
 
     engine = getattr(db, "engine", None)
 
-    if not Path(account_schedule.__file__).resolve().is_relative_to(args.root.resolve()):
+    if not Path(executions.__file__).resolve().is_relative_to(args.root.resolve()):
         raise ValueError("Wrong imported source tree")
     decoded = []
 
@@ -121,7 +121,7 @@ async def worker(args):
         engine.sync_engine.dialect._json_deserializer = deserialize
     try:
         results = []
-        emit("imported", source=str(Path(account_schedule.__file__).resolve()))
+        emit("imported", source=str(Path(executions.__file__).resolve()))
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_app), base_url="http://127.0.0.1") as client:
             emit("api_start")
             await pages(client, results)

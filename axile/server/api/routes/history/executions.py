@@ -112,3 +112,42 @@ async def execution_artifacts(
         {"execution_id": execution_id, "skip": pagination.skip, "limit": pagination.limit},
     )
     return Response(content=content, media_type="application/json")
+
+
+@router.get("/execute_records/{account_id}", response_model=None)
+async def list_execute_records(
+    account_id: int,
+    pagination: HistoryPaginationDep,
+    execution_id: str | None = None,
+    record_id: int | None = None,
+) -> Response:
+    """直接返回原生执行摘要页，不读取完整执行证据。"""
+    try:
+        content = await run_in_threadpool(
+            _core.execution_records,
+            analysis_store(),
+            account_id,
+            pagination.skip,
+            pagination.limit,
+            execution_id,
+            record_id,
+        )
+        return Response(content=content, media_type="application/json")
+    except _core.NativeError as error:
+        if error.args[0] == "ACCOUNT_NOT_FOUND":
+            raise HTTPException(404, detail="账户不存在") from error
+        raise HTTPException(503, detail={"code": error.args[0], "message": error.args[1]}) from error
+
+
+@router.get("/execute_records/{account_id}/{record_id}", response_model=None)
+async def execute_record_detail(account_id: int, record_id: int) -> Response:
+    """从同一原生读快照返回账户内执行的完整业务证据。"""
+    try:
+        content = await run_in_threadpool(_core.execution_record_detail, analysis_store(), account_id, record_id)
+        return Response(content=content, media_type="application/json")
+    except _core.NativeError as error:
+        if error.args[0] == "ACCOUNT_NOT_FOUND":
+            raise HTTPException(404, detail="账户不存在") from error
+        if error.args[0] == "RECORD_NOT_FOUND":
+            raise HTTPException(404, detail="执行记录不存在") from error
+        raise HTTPException(503, detail={"code": error.args[0], "message": error.args[1]}) from error

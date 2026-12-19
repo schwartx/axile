@@ -1,27 +1,25 @@
-"""调仓信号数据测试、配置读取与发布。"""
+"""调仓信号测试与发布。"""
 
 import asyncio
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import timedelta
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException
 from msgspec import Meta
 
 from axile.channels.market_data import MarketDataConfiguration, MarketDataUnavailable
 from axile.channels.rebalance_signal import (
     SIGNAL_CHANNEL,
-    SignalAccountConfig,
     SignalAccountContext,
     SignalQuoteSource,
 )
-from axile.common.default_account_notification import build_signal_feishu_context_card, signal_order_amount
+from axile.common.default_account_notification import build_signal_feishu_context_card
 from axile.common.feishu import push_feishu_card
 from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
 from axile.common.notification_function import run_notification_function
-from axile.common.serialization import parse_input, to_payload
-from axile.executor.algorithms.utils.clock import clock_now, clock_now_iso
+from axile.common.serialization import to_payload
+from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.server._native import _core
 from axile.server._native._trading import PriceData
 from axile.server.account_assets import refresh_signal_assets
@@ -30,7 +28,6 @@ from axile.server.api.routes.account_support import _get_account_or_404, ensure_
 from axile.server.db.models import ExecutionTerminateRequest
 from axile.server.error_details import exception_details
 from axile.server.execution.supplements import cancel_groups
-from axile.server.native_store import native_operation
 from axile.server.signal_runner import _read_channel_quotes, run_signal_account_test, run_signal_quote_test
 from axile.server.signal_service import publish_account_signal, signal_notification_sample
 from axile.server.signal_sources import signal_market_config
@@ -196,16 +193,6 @@ async def test_signal_notification(
     }
 
 
-@router.get("/{account_id}/signal-config", response_model=None)
-async def signal_config(account_id: int) -> dict[str, Any]:
-    """读取调仓信号编辑页需要的函数和手动快照配置。"""
-    account = await _get_account_or_404(account_id)
-    if account.trade_channel != SIGNAL_CHANNEL:
-        raise HTTPException(404, detail="该账户不是调仓信号账户")
-    config = parse_input(SignalAccountConfig, account.account_config)
-    return {"account_config": to_payload(config, mode="json", exclude={"channel_type"})}
-
-
 @router.post("/{account_id}/signal/assets/refresh", status_code=204)
 async def refresh_signal_snapshot(account_id: int) -> None:
     """仅重新计算并保存信号账户快照，不触发交易账户查询。"""
@@ -244,48 +231,6 @@ async def run_signal_now(account_id: int) -> dict[str, str]:
     if publication is None:
         raise HTTPException(409, detail="账户正在计算或刷新，或者组合绑定已变更")
     return publication
-
-
-@router.get("/{account_id}/signal/records", response_model=None)
-async def list_signal_records(
-    account_id: int,
-    limit: Annotated[int, Query(ge=1, le=100)] = 30,
-    before: Annotated[int | None, Query(ge=1, le=2**63 - 1)] = None,
-    days: Annotated[int | None, Query(ge=1, le=365)] = None,
-    status: Literal["SUCCEEDED", "FAILED"] | None = None,
-    symbol: Annotated[str | None, Query(max_length=80)] = None,
-    trigger_source: Literal["manual", "scheduler"] | None = None,
-    include_daily_pnl: bool = True,
-) -> dict[str, Any]:
-    """分页读取账户已保存的调仓信号。"""
-    account = await _get_account_or_404(account_id)
-    if account.trade_channel != SIGNAL_CHANNEL:
-        raise HTTPException(404, detail="该账户不是调仓信号账户")
-    since = (clock_now() - timedelta(days=days)).isoformat() if days is not None else None
-    page = await native_operation(
-        "signal_records",
-        {
-            "account_id": account_id,
-            "limit": limit,
-            "before": before,
-            "since": since,
-            "status": status,
-            "symbol": (symbol or "").strip() or None,
-            "trigger_source": trigger_source,
-            "include_daily_pnl": include_daily_pnl,
-        },
-    )
-    for record in page["items"]:
-        adjustment = record["adjustment"] or {}
-        if adjustment.get("kind") != "order" or adjustment.get("status") != "compared":
-            continue
-        prices = record["settlement_prices"] or {}
-        record["order_amounts"] = {
-            symbol: float(signal_order_amount(change["delta"], prices[symbol]))
-            for symbol, change in adjustment["changes"].items()
-            if change["delta"] and symbol in prices
-        }
-    return page
 
 
 @router.post("/{account_id}/signal/cancel-supplements", response_model=None)
