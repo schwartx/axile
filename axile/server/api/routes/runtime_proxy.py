@@ -31,12 +31,12 @@ async def _forward(supervisor, request, send):
     access = RUNTIME_METHODS.get(path)
     limit = 4 << 20 if access == pb.IMMEDIATE_LARGE else 1024
     if not access:
-        return await send(request, status=grpc.StatusCode.PERMISSION_DENIED)
+        return await send(request, status=grpc.StatusCode.PERMISSION_DENIED.value[0])
     if len(request.payload) > limit:
-        return await send(request, status=grpc.StatusCode.RESOURCE_EXHAUSTED)
+        return await send(request, status=grpc.StatusCode.RESOURCE_EXHAUSTED.value[0])
     try:
         if request.method == "Watch":
-            return await _watch(supervisor, request, path, send)
+            return await _watch(supervisor, request, send)
         reply = await _command(supervisor, request, path, access)
     except asyncio.CancelledError:
         # 账户进程退出时 gRPC 也会取消在途调用，浏览器仍需收到结果未知。
@@ -59,10 +59,10 @@ async def _forward(supervisor, request, send):
         code = grpc.StatusCode.INTERNAL
     else:
         return await send(request, reply)
-    await send(request, status=code)
+    await send(request, status=code.value[0])
 
 
-async def _watch(supervisor, request, path, send):
+async def _watch(supervisor, request, send):
     account_id = request.account_id
     changed = asyncio.Event()
     supervisor.listeners.add(changed.set)
@@ -77,22 +77,17 @@ async def _watch(supervisor, request, path, send):
                     unavailable = True
                 await changed.wait()
                 continue
-            watch = process.channel.unary_stream(path)
-            call = watch(request.payload, metadata=_METADATA)
-            try:
-                async for payload in call:
+            async with process.watch.subscribe(process.stub, request.payload) as inbox:
+                while (frame := await inbox.get()) is not None:
                     if supervisor.current(account_id) is not process:
                         break
-                    await send(request, payload)
+                    if frame.status == grpc.StatusCode.INTERNAL.value[0]:
+                        break
+                    if frame.status:
+                        await send(request, status=frame.status)
+                        return
+                    await send(request, frame.payload)
                     unavailable = False
-            except asyncio.CancelledError:
-                if asyncio.current_task().cancelling():
-                    raise
-            except grpc.aio.AioRpcError as exc:
-                if exc.code() in (grpc.StatusCode.INVALID_ARGUMENT, grpc.StatusCode.PERMISSION_DENIED):
-                    raise
-            finally:
-                call.cancel()
             if not unavailable:
                 await send(request, None)
                 unavailable = True
@@ -134,9 +129,9 @@ async def runtime_proxy(socket: WebSocket):
     streams = {}
     writer = asyncio.Lock()
 
-    async def send(request, payload=None, status=grpc.StatusCode.OK):
+    async def send(request, payload=None, status=0):
         frame = pb.RuntimeFrame(
-            account_id=request.account_id, request_id=request.request_id, payload=payload, status=status.value[0]
+            account_id=request.account_id, request_id=request.request_id, payload=payload, status=status
         )
         async with writer:
             await socket.send_bytes(frame.SerializeToString())

@@ -3,7 +3,8 @@ inputs:
   - directory: ../axile/server/account_runtime
     types:
       - axile.account.v1.AccountService
-      - axile.account.v1.RuntimeFrame
+      - axile.account.v1.WatchRequest
+      - axile.account.v1.AccountUpdate
 plugins:
   - local: protoc-gen-es
     out: src/lib/api/runtime

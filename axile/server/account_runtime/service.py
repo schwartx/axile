@@ -7,7 +7,9 @@ import json
 import re
 from uuid import uuid4
 
+import grpc
 from fastapi import HTTPException
+from google.protobuf.message import DecodeError
 from loguru import logger
 
 from axile.channels import get_channel
@@ -35,6 +37,17 @@ from axile.server.db.models import AccountUpdate
 from axile.server.db.models.account import AccountControlConfigError
 from axile.server.native_store import native_call, native_operation
 from axile.server.portfolio_runner import calculate_portfolio
+
+
+def _valid_watch(request):
+    if request.topic == pb.WatchRequest.ACTIVITY:
+        return SYMBOL.fullmatch(request.activity_symbol) and request.activity_limit <= 500
+    return (
+        request.topic != pb.WatchRequest.UNSPECIFIED
+        and request.topic in pb.WatchRequest.Topic.values()
+        and not request.activity_symbol
+        and not request.activity_limit
+    )
 
 
 class AccountService(AccountServiceServicer):
@@ -424,22 +437,53 @@ class AccountService(AccountServiceServicer):
         """只观察当前录制器，不连接渠道。"""
         return replay.replay_status(self.runtime)
 
-    async def Watch(self, request, context):
-        """每个请求只订阅一项业务。"""
-        import grpc
-
-        if not request.topic or request.topic not in pb.WatchRequest.Topic.values():
-            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "请指定有效的订阅主题")
-        if request.topic == pb.WatchRequest.ACTIVITY:
-            if not SYMBOL.fullmatch(request.activity_symbol) or request.activity_limit > 500:
-                await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "无效的记录范围")
-        elif request.activity_symbol or request.activity_limit:
-            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "仅委托成交订阅支持记录筛选")
+    async def Watch(self, requests, context):
+        """复用账户业务流。单项退订或请求错误只结束对应编号。"""
         web = is_web(context.invocation_metadata())
-        if web:
-            await self.runtime.current()
-        async for frame in self.runtime.state.watch(self.runtime, request, include_ledger=web):
-            yield frame
+        replies = asyncio.Queue(maxsize=1)
+        tasks = {}
+
+        async def read():
+            async for frame in requests:
+                key = frame.request_id
+                if previous := tasks.pop(key, None):
+                    previous.cancel()
+                if frame.HasField("payload"):
+                    task = group.create_task(self._watch_one(frame, web, replies))
+                    tasks[key] = task
+            await replies.put(None)
+
+        async with asyncio.TaskGroup() as group:
+            reader = group.create_task(read())
+            try:
+                while (reply := await replies.get()) is not None:
+                    if reply.request_id in tasks:
+                        await context.write(reply)
+                        if reply.status:
+                            tasks.pop(reply.request_id, None)
+            finally:
+                reader.cancel()
+                for task in tasks.values():
+                    task.cancel()
+
+    async def _watch_one(self, frame, web, replies):
+        key = frame.request_id
+        try:
+            request = pb.WatchRequest.FromString(frame.payload)
+            if not _valid_watch(request):
+                raise DecodeError("无效的订阅主题或筛选范围")
+            if web:
+                await self.runtime.current()
+            async for update in self.runtime.state.watch(self.runtime, request, include_ledger=web):
+                await replies.put(pb.RuntimeFrame(request_id=key, payload=update.SerializeToString()))
+            await replies.put(None)
+            return
+        except DecodeError:
+            code = grpc.StatusCode.INVALID_ARGUMENT
+        except Exception:
+            logger.exception("账户订阅失败 request_id={}", key)
+            code = grpc.StatusCode.INTERNAL
+        await replies.put(pb.RuntimeFrame(request_id=key, status=code.value[0]))
 
     async def Sync(self, request, context):
         """同步指定账本事实。"""
