@@ -159,8 +159,8 @@ async def test_overdue_rebalances_collapse_without_moving_the_next_tick(runtime,
     """一次长执行跨过两个时刻时，避免漏调仓或连续执行两轮。"""
     from datetime import datetime
 
+    from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
     from axile.server.account_runtime import schedule
-    from axile.server.cron import SCHEDULER_TIMEZONE, compile_rules
 
     first = datetime(2026, 10, 23, 9, 18, tzinfo=SCHEDULER_TIMEZONE)
     monkeypatch.setattr(schedule, "_now", lambda: first)
@@ -168,7 +168,7 @@ async def test_overdue_rebalances_collapse_without_moving_the_next_tick(runtime,
     account.portfolio_id = 1
     account.cron_expr = "16,18,20,31 9 * * *"
     timer = runtime.schedule
-    timer.configure(account, compile_rules(account), 1)
+    timer.configure(account)
     accepted = AsyncMock(return_value=True)
     monkeypatch.setattr(timer, "_accept", accepted)
     timer.changed.clear()

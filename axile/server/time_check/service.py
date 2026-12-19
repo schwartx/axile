@@ -8,10 +8,11 @@ from typing import Any, Literal
 
 from loguru import logger
 
+from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
 from axile.common.serialization import copy_data, from_payload, to_payload
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.server.core.scheduler import scheduler
-from axile.server.cron import SCHEDULER_TIMEZONE, combine_cron_triggers, parse_cron_expr
+from axile.server.cron import combine_cron_triggers, parse_cron_expr
 from axile.server.native_store import native_operation
 from axile.server.time_check.models import TimeCheckSettings
 from axile.server.time_check.probes import ntp_probe

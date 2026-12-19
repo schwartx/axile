@@ -33,10 +33,10 @@ def plan_supplements(
     gm_sessions: GMSessionSettings | None = None,
 ) -> tuple[list[datetime], datetime]:
     """裁掉跨交易窗及撞上下一基础触发的步骤，同时返回需求有效期。"""
-    from axile.server.cron import combine_cron_triggers, effective_triggers
+    from axile.common.schedule import effective_cron
 
-    trigger = combine_cron_triggers(effective_triggers(cron_expr, channel, gm_sessions))
-    next_base = trigger.get_next_fire_time(base, base)
+    trigger = effective_cron(cron_expr, channel, gm_sessions)
+    next_base = trigger.next(base, exclusive=True) if trigger else None
     return plan_steps(channel, supplement, base, next_base, gm_sessions)
 
 

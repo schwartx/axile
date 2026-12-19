@@ -40,7 +40,7 @@ service AccountService {
   rpc GetValuationQuotes(Symbols) returns (Quotes);
   rpc GetProductInstruments(Symbols) returns (Instruments);
 
-  rpc ConfigureSchedule(SchedulePlan) returns (Empty);
+  rpc ReloadSchedule(Empty) returns (Empty);
   rpc ScheduleIdle(Empty) returns (IdleWindow);
   rpc ConfigureReplay(Empty) returns (ReplayStatus);
   rpc GetReplayStatus(Empty) returns (ReplayStatus);
@@ -55,7 +55,6 @@ service AccountService {
 }
 
 message Empty {}
-message SchedulePlan { bytes rules_json = 1; int64 revision = 2; }
 message IdleWindow { bool idle = 1; }
 message Identity {
   uint32 protocol = 1;

@@ -3,6 +3,6 @@
 from apscheduler.jobstores.memory import MemoryJobStore  # type: ignore[import-untyped]
 from apscheduler.schedulers.asyncio import AsyncIOScheduler as Scheduler  # type: ignore[import-untyped]
 
-from axile.server.cron import SCHEDULER_TIMEZONE
+from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
 
 scheduler = Scheduler(jobstores={"default": MemoryJobStore()}, timezone=SCHEDULER_TIMEZONE)

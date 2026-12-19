@@ -11,13 +11,14 @@ from axile.channels import get_channel
 from axile.channels.gm_sessions import GMSessionSettings
 from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.channels.rebalance_signal import schedule_channel as market_channel
+from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
 from axile.common.market_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
+from axile.common.schedule import account_cron
 from axile.common.serialization import from_payload
 from axile.common.trade_channel import TradeChannel
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.server.api.routes.account_support import _account_operation, _account_read_request
 from axile.server.connection_runtime import public_session_views
-from axile.server.cron import SCHEDULER_TIMEZONE, combine_cron_triggers, effective_triggers
 from axile.server.db.models import Account
 from axile.server.execution import receipts
 from axile.server.integrity import plan_executable_target
@@ -27,22 +28,13 @@ from axile.server.target_sizing import canonical_target_symbols
 router = APIRouter()
 
 
-def _trigger(account):
-    if not account.is_started or account.archived_at or not account.portfolio_id:
-        return None
-    triggers = effective_triggers(
-        account.cron_expr, market_channel(account), GMSessionSettings.from_channel_options(account.channel_options)
-    )
-    return combine_cron_triggers(triggers) if triggers else None
-
-
 def _next_run_times(trigger, current, *, limit: int = 3) -> list[str]:
     result: list[str] = []
     while current is not None and len(result) < limit:
         encoded = current.isoformat()
         if not result or result[-1] != encoded:
             result.append(encoded)
-        current = trigger.get_next_fire_time(current, current)
+        current = trigger.next(current, exclusive=True)
     return result
 
 
@@ -64,13 +56,13 @@ def _next_execution_times(
         decision = evaluate_channel_calendar_moment(channel, local_time, windows=schedule_windows(channel, gm_sessions))
         if decision.status not in {CalendarDecisionStatus.AVAILABLE_CLOSED, CalendarDecisionStatus.UNAVAILABLE}:
             result.append(current.isoformat())
-            current = trigger.get_next_fire_time(current, current)
+            current = trigger.next(current, exclusive=True)
             continue
         if decision.reason_code == "CALENDAR.SESSION_CLOSED":
-            current = trigger.get_next_fire_time(current, current)
+            current = trigger.next(current, exclusive=True)
             continue
         next_day = datetime.combine(calendar_day + timedelta(days=1), time.min, tzinfo=SCHEDULER_TIMEZONE)
-        current = trigger.get_next_fire_time(current, next_day)
+        current = trigger.next(next_day)
     return result
 
 
@@ -145,8 +137,8 @@ async def account_dashboard(archived: bool = False, include_archived: bool = Fal
             if not assets.get("positions_known"):
                 holdings_count = None
 
-        trigger = _trigger(from_payload(Account, account))
-        next_run = trigger.get_next_fire_time(None, clock_now(tz=SCHEDULER_TIMEZONE)) if trigger else None
+        trigger = account_cron(from_payload(Account, account))
+        next_run = trigger.next(clock_now(tz=SCHEDULER_TIMEZONE)) if trigger else None
 
         current = running_by_account.get(account_id)
         running_execution_id = current.execution_id if current else None
@@ -280,8 +272,8 @@ async def account_next_run_time(
     """
     context = await _account_operation("account_next_run_context", {"account_id": account_id})
     account = from_payload(Account, context["account"])
-    trigger = _trigger(account)
-    first = trigger.get_next_fire_time(None, clock_now(tz=SCHEDULER_TIMEZONE)) if trigger else None
+    trigger = account_cron(account)
+    first = trigger.next(clock_now(tz=SCHEDULER_TIMEZONE)) if trigger else None
     next_run_times = _next_run_times(trigger, first)
     schedule_channel = market_channel(account)
     next_execution_times = (

@@ -162,12 +162,9 @@ class AccountSupervisor:
         await self.stop_locked(account_id)
         handle = await self._start(account_id)
         if previous and previous.managed:
-            from axile.server.execution.account_runtime_sync import configure_schedule
-            from axile.server.repositories import get_account_snapshot
+            from axile.server.execution.account_runtime_sync import reload_schedule
 
-            account = await get_account_snapshot(account_id)
-            if account:
-                await configure_schedule(handle, account, account.replay_config_version)
+            await reload_schedule(handle)
         return handle
 
     async def _start(self, account_id, restart_key=None):

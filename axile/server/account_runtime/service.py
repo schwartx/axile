@@ -41,17 +41,9 @@ class AccountService(AccountServiceServicer):
         self.corrections = Corrections()
         self.repairs: dict[str, HistoryProgress] = {}
 
-    async def ConfigureSchedule(self, request, context):
-        """仅接受主管编译的当前配置。"""
-        from axile.common.schedule import Rule
-        from axile.common.serialization import from_payload
-
-        account = await self.runtime.current()
-        if account.replay_config_version != request.revision:
-            raise Busy("账户配置版本已更新")
-        self.runtime.schedule.configure(
-            account, from_payload(list[Rule], json.loads(request.rules_json)), request.revision
-        )
+    async def ReloadSchedule(self, request, context):
+        """只读取本账户的持久化配置，主进程不传入排程内容。"""
+        self.runtime.schedule.configure(await self.runtime.current())
         return pb.Empty()
 
     async def ScheduleIdle(self, request, context):

@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 
 from msgspec import Meta
 
-from axile.server.cron import parse_cron_expr
+from axile.common.cron import parse_cron_expr
 
 SOURCES = {
     "aliyun": "ntp.aliyun.com",
