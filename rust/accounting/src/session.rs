@@ -116,17 +116,11 @@ impl Session {
             .is_some_and(|r| r.order.read().terminal())
     }
 
-    pub fn known_symbols(&self) -> LedgerResult<Vec<String>> {
-        let symbols: std::collections::BTreeSet<_> = self
-            .reports
+    pub fn active_keys(&self) -> impl Iterator<Item = &Key> {
+        self.reports
             .iter()
-            .filter(|(_, r)| !r.order.read().terminal())
-            .map(|(key, _)| key.0.clone())
-            .collect();
-        if self.reports.len() > 8192 || symbols.len() > 4096 {
-            return Err(invalid("replay_interest_budget"));
-        }
-        Ok(symbols.into_iter().collect())
+            .filter(|(_, r)| !r.missing && !r.order.read().terminal())
+            .map(|(key, _)| key)
     }
 
     pub fn idle(&self) -> bool {
@@ -303,7 +297,8 @@ impl Resident {
         watermark: u64,
         drop_missing: bool,
         symbol: Option<&str>,
-    ) {
+    ) -> Vec<Key> {
+        let mut missing = Vec::new();
         let session = &mut self.session;
         session.version += 1;
         let version = session.version;
@@ -314,6 +309,9 @@ impl Resident {
                 || symbol.is_some_and(|s| key.0 != s)
             {
                 return true;
+            }
+            if !r.missing {
+                missing.push(key.clone());
             }
             // 集合中消失不能作为释放平仓冻结的证据。
             if drop_missing
@@ -335,6 +333,7 @@ impl Resident {
                 session.error = None;
             }
         }
+        missing
     }
 }
 

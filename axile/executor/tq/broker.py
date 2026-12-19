@@ -20,7 +20,6 @@ from axile.common.china_futures import (
     is_within_possible_china_futures_session,
 )
 from axile.common.trading_calendar import is_trading_day
-from axile.executor import replay as recording
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.broker import Broker
 from axile.executor.constants.trading import OrderDirection, OrderType
@@ -28,7 +27,6 @@ from axile.executor.instrument_catalog_records import Instrument, normalize_cata
 from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.executor.models.account_config import TQAccountConfig
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
-from axile.executor.tq import replay
 from axile.executor.tq.converters import to_account_assets, to_order, to_price_data, to_trade
 from axile.executor.tq.runtime import TQRuntime, snapshot_entity
 from axile.server._native._trading import AccountAssets, Order, PriceData, Trade
@@ -271,8 +269,6 @@ class TQBroker(Broker):
         **kwargs: object,
     ) -> Order:
         """提交委托并返回柜台订单。"""
-        receipt = recording.capture_command_receipt(self)
-        command_id = recording.current_command_id() or (uuid4().hex if receipt is not None else None)
         runtime = self._require_runtime()
         _require_order_transport(symbol, runtime)
         if not float(volume).is_integer() or volume <= 0:
@@ -301,9 +297,7 @@ class TQBroker(Broker):
                 "order_id": order_id,
             }
 
-            native_order = replay.command(
-                self, receipt, command_id, "place_order", arguments, lambda: insert_order(**arguments)
-            )
+            native_order = insert_order(**arguments)
             row = snapshot_entity(native_order)
             row["order_id"] = order_id
 
@@ -316,48 +310,22 @@ class TQBroker(Broker):
 
     def cancel_order(self, symbol: str, order_id: str) -> bool:
         """按委托编号提交撤单。"""
-        receipt = recording.capture_command_receipt(self)
-        command_id = recording.current_command_id() or (uuid4().hex if receipt is not None else None)
         runtime = self._require_runtime()
 
         def cancel(api):
             if not runtime.synchronized:
                 raise ConnectionError("天勤交易会话尚未同步")
 
-            def send():
-                return getattr(api, "cancel_order")(order_id)
-
-            return replay.command(
-                self,
-                receipt,
-                command_id,
-                "cancel_order",
-                {"symbol": symbol, "order_id": order_id},
-                send,
-            )
+            return getattr(api, "cancel_order")(order_id)
 
         runtime.call(cancel)
         return True
 
     def _query_order_rows(self, *, timeout: float | None = None) -> list[dict[str, object]]:
-        """复用正常账户查询，完整性证明在 owner 冻结快照前取得。"""
         runtime = self._require_runtime()
-        receipt = recording.capture_receipt(self)
 
         def query(api):
-            token = replay.begin_query(self, receipt, [])
-            try:
-                rows = [snapshot_entity(row) for row in getattr(api, "get_order")().values()]
-                recording.capture_transport(
-                    self,
-                    "/order_set",
-                    lambda: replay.order_set(self, rows, synchronized=runtime.synchronized, token=token),
-                    receipt=receipt,
-                    source="tq.replay",
-                )
-                return rows
-            finally:
-                recording.finish_query(self, token)
+            return [snapshot_entity(row) for row in getattr(api, "get_order")().values()]
 
         return runtime.call(query) if timeout is None else runtime.call(query, timeout=timeout, read_only=True)
 
@@ -440,14 +408,9 @@ class TQBroker(Broker):
         return config.account_id or config.tq_username
 
     def _receive_quote(self, publish):
-        receipt = recording.capture_receipt(self)
-        self._receive("quote", deepcopy(publish()), receipt=receipt)
+        self._receive("quote", deepcopy(publish()))
 
-    def _receive(self, kind, payload, **observation) -> bool:
-        try:
-            replay.event(self, kind, payload, **observation)
-        except Exception:
-            self.logger.exception("天勤事件录制失败")
+    def _receive(self, kind, payload) -> bool:
         try:
             self._on_runtime_event(kind, payload)
         except Exception:
@@ -460,42 +423,32 @@ class TQBroker(Broker):
         if previous is None:
             reset = True
             previous = set()
-        receipt = recording.capture_receipt(self)
-        token = None
-        try:
-            rows = getter()
-            if not isinstance(rows, Mapping):
-                return
-            keys = {str(k) for k in rows if not str(k).startswith("_")}
-            replacing = kind == "order" and self._require_runtime().synchronized and (reset or bool(previous - keys))
-            if replacing:
-                token = replay.begin_query(self, receipt, [])
-            current = []
-            changed_indices = []
-            delivered = True
-            for key, value in rows.items():
-                if str(key) not in keys:
-                    continue
-                changed = reset or str(key) not in previous or is_changing(value)
-                if changed or replacing:
-                    row = snapshot_entity(value)
-                    if replacing:
-                        if changed:
-                            changed_indices.append(len(current))
-                        current.append(row)
-                    else:
-                        delivered &= self._receive(kind, row, receipt=receipt)
-            if replacing:
-                delivered = self._receive(
-                    "orders.reset",
-                    {"rows": current, "changed": changed_indices},
-                    receipt=receipt,
-                    token=token,
-                    synchronized=self._require_runtime().synchronized,
-                )
-            self._sdk_keys[kind] = keys if delivered else None
-        finally:
-            recording.finish_query(self, token)
+        rows = getter()
+        if not isinstance(rows, Mapping):
+            return
+        keys = {str(k) for k in rows if not str(k).startswith("_")}
+        replacing = kind == "order" and self._require_runtime().synchronized and (reset or bool(previous - keys))
+        current = []
+        changed_indices = []
+        delivered = True
+        for key, value in rows.items():
+            if str(key) not in keys:
+                continue
+            changed = reset or str(key) not in previous or is_changing(value)
+            if changed or replacing:
+                row = snapshot_entity(value)
+                if replacing:
+                    if changed:
+                        changed_indices.append(len(current))
+                    current.append(row)
+                else:
+                    delivered &= self._receive(kind, row)
+        if replacing:
+            delivered = self._receive(
+                "orders.reset",
+                {"rows": current, "changed": changed_indices},
+            )
+        self._sdk_keys[kind] = keys if delivered else None
 
     def _on_runtime_event(self, kind: str, row: dict[str, object]) -> None:
 

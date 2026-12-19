@@ -6,9 +6,43 @@ from functools import wraps
 from inspect import signature
 from math import isfinite
 from typing import Any
+from uuid import uuid4
 
+from axile.executor.market_data_validation import DEFAULT_QUOTE_MAX_AGE_SECONDS
 from axile.executor.order_submission_context import get_order_submission_context
-from axile.executor.replay import capture_receipt, observe_receipt, replay_command
+from axile.executor.quote_quality import quote_observation
+
+
+def record_quote(owner, quote):
+    """只记录公共行情入口交付的标准报价。"""
+    observe = getattr(owner, "_replay_observer", None)
+    if observe is None:
+        return
+    try:
+        bids, asks = ([{"price": p, "quantity": q} for p, q in side] for side in (quote.bids, quote.asks))
+        depth = {"bid": len(bids), "ask": len(asks)}
+        quality = quote_observation(bids, asks, validity_us=int(DEFAULT_QUOTE_MAX_AGE_SECONDS * 1_000_000))
+        if quote.valid_until_us:
+            quality["valid_until_us"] = quote.valid_until_us
+        observe(
+            f"/quote/{quote.symbol}",
+            {
+                "symbol": quote.symbol,
+                "source": quote.source or "executor",
+                "source_time_us": quote.timestamp * 1000 if quote.timestamp else None,
+                "bids": bids,
+                "asks": asks,
+                "available_depth": depth,
+                "depth_coverage": {"kind": "top_n", **depth, "unlisted": "unknown"},
+                **quality,
+                "last_price": quote.last_price,
+                "last_price_kind": quote.price_basis or "trade",
+                "volume": quote.volume if quote.volume_known else None,
+                "volume_kind": "cumulative" if quote.volume_is_cumulative else "delta",
+            },
+        )
+    except Exception:  # 录制失败不能中断策略回调
+        return
 
 
 def _intent_value(value: object) -> object:
@@ -45,10 +79,9 @@ def replay_operation[**P, R](operation: str) -> Callable[[Callable[P, R]], Calla
         @wraps(function)
         def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
             owner = args[0] if args else None
-            receipt = capture_receipt(owner)
-            if receipt is None:
-                with replay_command(owner, operation, {}, receipt=None):
-                    return function(*args, **kwargs)
+            observe = getattr(owner, "_replay_observer", None)
+            if observe is None:
+                return function(*args, **kwargs)
             arguments = call_signature.bind_partial(*args, **kwargs).arguments
             fields = {
                 key: _intent_value(arguments[key])
@@ -58,16 +91,17 @@ def replay_operation[**P, R](operation: str) -> Callable[[Callable[P, R]], Calla
             fields.update(_action_context(owner))
             if "volume" in arguments:
                 fields["quantity"] = _intent_value(arguments["volume"])
-            with replay_command(owner, operation, fields, receipt=receipt) as command_id:
+            fields.update(command_id=uuid4().hex, operation=operation)
+            observe("/command", {**fields, "phase": "request"})
+            try:
                 result = function(*args, **kwargs)
-            # 返回值只关联同步结果，不能据此确认柜台受理或撤单生效。
-            observe_receipt(
-                receipt,
+            except BaseException as exc:
+                observe("/command", {**fields, "phase": "error", "error_type": type(exc).__name__})
+                raise
+            observe(
                 "/command",
                 {
                     **fields,
-                    "command_id": command_id,
-                    "operation": operation,
                     "phase": "result",
                     "order_id": getattr(result, "order_id", fields.get("order_id")),
                     "success": result if isinstance(result, bool) else None,

@@ -80,6 +80,17 @@ class Feed:
             self.pump.signal()
 
     def _trade(self, trade: MarketTrade) -> None:
+        if observe := getattr(self.pump.owner, "_replay_observer", None):
+            observe(
+                f"/market_trade/{self.symbol}",
+                {
+                    "symbol": self.symbol,
+                    "price": trade.price,
+                    "quantity": trade.quantity,
+                    "source_time_us": trade.timestamp * 1000,
+                    "is_maker": trade.buyer_maker,
+                },
+            )
         if self.state.trade(self.pump.book, trade):
             self.pump.signal()
 

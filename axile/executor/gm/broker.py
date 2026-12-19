@@ -22,7 +22,6 @@ Examples
 from __future__ import annotations
 
 import math
-from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
@@ -42,20 +41,18 @@ from axile.common.china_stock import SHANGHAI
 from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
 from axile.common.serialization import encode_fields
 from axile.common.trading_calendar import is_trading_day
-from axile.executor import replay as recording
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.broker import Broker
 from axile.executor.connection_state import preserve_connection_failure
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import OrderDirection, OrderType, PositionDirection
-from axile.executor.gm import replay
 from axile.executor.gm.common import (
     convert_gm_trade_to_trade_record,
     from_gm_current,
     from_gm_order,
 )
 from axile.executor.gm.connection import report_gm_failure
-from axile.executor.gm.core.api_bridge import GM_MARKET_OPERATIONS, GMApiBridge, GMSdkOperation
+from axile.executor.gm.core.api_bridge import GM_MARKET_OPERATIONS, GMSdkOperation
 from axile.executor.gm.core.strategy_bridge import GMStrategyBridge
 from axile.executor.gm_terminal import gm_rpc_port, launch_gm_terminal, wait_for_gm_port
 from axile.executor.models.account_config import GMAccountConfig
@@ -260,11 +257,6 @@ class GMBroker(Broker):
 
     def before_close(self) -> None:
         """停止回调客户端并清理资源."""
-        recording.observe_receipt(
-            recording.capture_receipt(self),
-            "/connection",
-            {"source": "gm.stop", "connected": False, "available": False, "synchronized": False},
-        )
         self.on_connection("closed")
         logger.info("GM 会话已停止")
 
@@ -277,10 +269,10 @@ class GMBroker(Broker):
         return [t for t in self.query_recent_trades(symbol) if t.order_id == order_id]
 
     def _query_cash(self, timeout):
-        return _gm_cash_snapshot(_call_bridge(self, "get_cash", account_id=self.account_id, timeout=timeout))
+        return _gm_cash_snapshot(self._request("get_cash", account_id=self.account_id, timeout=timeout))
 
     def _query_positions(self, timeout):
-        return _call_bridge(self, "get_position", account_id=self.account_id, timeout=timeout)
+        return self._request("get_position", account_id=self.account_id, timeout=timeout)
 
     def _assets(self, raw_positions, cash):
         total_asset, available_cash, cash_diagnostics = cash
@@ -362,7 +354,7 @@ class GMBroker(Broker):
         market_data: dict[str, PriceData] = {}
         try:
             logger.info(f"准备调用 current 获取行情快照, symbol_count={len(gm_symbols)}")
-            current_ticks = _call_bridge(self, "current", symbols=gm_symbols, timeout=10.0)
+            current_ticks = self._request("current", symbols=gm_symbols, timeout=10.0)
             logger.info(
                 f"current 调用完成, symbol_count={len(gm_symbols)}, tick_count={len(current_ticks) if current_ticks else 0}"
             )
@@ -395,7 +387,7 @@ class GMBroker(Broker):
             from_gm_order(order)
             for order in cast(
                 "list[dict[str, Any]]",
-                _call_bridge(self, "get_unfinished_orders", account_id=self.account_id, timeout=timeout),
+                self._request("get_unfinished_orders", account_id=self.account_id, timeout=timeout),
             )
             if order.get("account_id") == query_account_id
         ]
@@ -409,7 +401,7 @@ class GMBroker(Broker):
             converted
             for trade in cast(
                 "list[dict[str, Any]]",
-                _call_bridge(self, "get_execution_reports", account_id=self.account_id, timeout=timeout),
+                self._request("get_execution_reports", account_id=self.account_id, timeout=timeout),
             )
             if trade.get("account_id") == query_account_id
             and (converted := convert_gm_trade_to_trade_record(trade)) is not None
@@ -424,7 +416,7 @@ class GMBroker(Broker):
             from_gm_order(order)
             for order in cast(
                 "list[dict[str, Any]]",
-                _call_bridge(self, "get_orders", account_id=self.account_id, timeout=timeout),
+                self._request("get_orders", account_id=self.account_id, timeout=timeout),
             )
             if order.get("account_id") == query_account_id
         ]
@@ -445,8 +437,7 @@ class GMBroker(Broker):
     ) -> None:
         """执行纯 GM 撤单请求，不处理账户控制."""
         check_gm_operation(clock_now(tz=SHANGHAI), cancel=True)
-        _call_bridge(
-            self,
+        self._request(
             "order_cancel",
             wait_cancel_orders=wait_cancel_orders,
             timeout=timeout,
@@ -517,8 +508,7 @@ class GMBroker(Broker):
             f"side={'买开' if side == OrderSide_Buy else '卖平'}, order_type={order_type}, 价格={order_price}"
         )
 
-        order_result = _call_bridge(
-            self,
+        order_result = self._request(
             "order_volume",
             symbol=GM_SYMBOL_RESOLVER.to_gm(symbol),
             volume=gm_volume,
@@ -681,44 +671,3 @@ class GMBroker(Broker):
             native_symbol=GM_SYMBOL_RESOLVER.to_gm(symbol),
         )
         return provisional_order
-
-
-def _invoke_command(broker, operation, arguments, receipt, command_id):
-    """在 SDK 线程实际消费请求时才确认发送和录制回执。"""
-    observe = partial(replay.observe_command, broker, operation, arguments, receipt, command_id)
-    try:
-        observe("native_request")
-        send = GMApiBridge.prepare_request(operation, **arguments)
-        result = send()
-    except Exception as exc:
-        observe("native_error", error_type=type(exc).__name__)
-        raise
-    observe("native_return", result=result)
-    return result
-
-
-def _call_bridge(broker, operation: GMSdkOperation, *, timeout: float = 30.0, **kwargs: Any) -> Any:
-    """固定原录制身份，观察正常 SDK 请求；不增发查询。"""
-    if operation in {"get_orders", "get_unfinished_orders"} and kwargs.get("account_id") is None:
-        kwargs["account_id"] = broker.account_id
-    action = operation in {"order_volume", "order_cancel"}
-    receipt = recording.capture_command_receipt(broker) if action else recording.capture_receipt(broker)
-    command_id = recording.current_command_id()
-    token = recording.begin_query(broker, []) if operation in {"get_orders", "get_unfinished_orders"} else None
-    try:
-        if action:
-            arguments = kwargs.copy()
-
-            kwargs["invoke"] = partial(_invoke_command, broker, operation, arguments, receipt, command_id)
-        result = broker._request(operation, timeout=timeout, **kwargs)
-        try:
-            replay.observe_bridge_result(broker, operation, result, receipt, token)
-        except Exception:  # noqa: BLE001 - 旁路观察失败不得覆盖 SDK 返回值
-            recording.observe_receipt(
-                receipt,
-                "/connection",
-                {"source": "gm.replay", "available": False, "reason": "normalization_failed"},
-            )
-        return result
-    finally:
-        recording.finish_query(broker, token)

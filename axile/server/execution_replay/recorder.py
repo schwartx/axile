@@ -10,7 +10,6 @@ from typing import Any
 from uuid import uuid4
 
 from axile.executor.algorithms.utils.clock import RealClock, clock_monotonic, clock_now_us, get_default_clock
-from axile.executor.replay import replay_source, set_replay_observer
 from axile.server._native._trading import ReplayCapture
 from axile.server.execution_replay.contracts import encode_json, freeze_data, freeze_json
 
@@ -22,7 +21,7 @@ class _Session:
     recording_id: str
     context: dict[str, object]
     capture: ReplayCapture
-    ledger: Any = None
+    ledger: Any
     last_time_us: int | None = None
     stopping: bool = False
     error: str | None = None
@@ -64,7 +63,6 @@ class ReplayRecorder:
         self._condition = threading.Condition(threading.RLock())
         self._owner: object | None = None
         self._supported = True
-        self._sync_generation = 0
         self._desired = False
         self._error: str | None = None
         self._session: _Session | None = None
@@ -140,32 +138,18 @@ class ReplayRecorder:
             )
             if changed:
                 self._unbind_hook_locked()
-                self._detach_source_locked()
                 self._stop_locked()
                 self._owner = executor
-                self._sync_generation += 1
                 if frozen is not None:
                     self._context = frozen
             self._supported = bool(supported)
-            if executor is not None:
-                source = replay_source(executor)
-                setattr(source, "_replay_recorder", self)
-                setattr(source, "_replay_account_id", self.account_id)
-                setattr(source, "_replay_sync_generation", self._sync_generation)
             self._start_locked()
             return self._status_locked()
 
-    def _detach_source_locked(self) -> None:
-        source = replay_source(self._owner)
-        if getattr(source, "_replay_recorder", None) is self:
-            for name in ("_replay_recorder", "_replay_account_id", "_replay_sync_generation"):
-                if hasattr(source, name):
-                    delattr(source, name)
-
     def _unbind_hook_locked(self) -> None:
-        if self._owner is not None and getattr(replay_source(self._owner), "_replay_recorder", None) is self:
-            set_replay_observer(self._owner, None)
-            if self._session is not None and self._session.ledger is not None:
+        if self._session is not None and self._owner is not None:
+            self._owner._replay_observer = None
+            if self._session.ledger is not None:
                 try:
                     self._session.ledger.bind_replay(None)
                 except Exception:
@@ -180,28 +164,21 @@ class ReplayRecorder:
         recording_id = uuid4().hex
         # 普通实盘时钟由原生端直接读取；仿真和显式注入仍使用同一业务时钟。
         real = self._now_us is clock_now_us and type(get_default_clock()) is RealClock
-        capture = ReplayCapture(None if real else self._now_us, self._sync_generation, recording_id)
-        ledger = None
-        if self._context.get("account_source", "ledger") == "ledger":
-            ledger = getattr(self._owner, "ledger", None)
-        session = _Session(recording_id, self._freeze_context(self._context), capture, ledger)
-        if ledger is not None:
-            try:
-                ledger.bind_replay(capture)
-            except Exception:
-                self._error = "replay_bind_error"
-                return
+        capture = ReplayCapture(None if real else self._now_us)
+        session = _Session(recording_id, self._freeze_context(self._context), capture, self._owner.ledger)
+        try:
+            session.ledger.bind_replay(capture)
+        except Exception:
+            self._error = "replay_bind_error"
+            return
         self._session = session
 
         def observe_session(topic: str, data: Mapping[str, object]) -> None:
-            # 旧插件仍可能在业务回调前交付同一份回报。集合查询保留其请求覆盖证明。
-            if ledger is not None and topic in {"/order", "/trade", "/account_observation"}:
-                return
             with self._condition:
                 if self._session is session and not session.stopping:
                     self.observe(topic, data)
 
-        set_replay_observer(self._owner, observe_session)
+        self._owner._replay_observer = observe_session
         for execution_id, symbols in self._executions.items():
             self.observe(
                 "/execution",
@@ -234,7 +211,7 @@ class ReplayRecorder:
         self._changed()
 
     def observe(self, topic: str, data: Mapping[str, object]) -> None:
-        """校验渠道字段；采集顺序、查询覆盖和落盘由原生录制器负责。"""
+        """检查公共事件并交给原生录制器。"""
         with self._condition:
             session = self._session
             if session is None or session.stopping or not self._desired:
@@ -249,12 +226,8 @@ class ReplayRecorder:
                     symbol = str(data.get("symbol") or topic.rsplit("/", 1)[-1])
                     if not session.capture.relevant(symbol, timestamp):
                         return
-                frozen = freeze_data(topic, data, session.context)
-                generation = session.capture.observe(timestamp, topic, frozen)
-                if generation != self._sync_generation:
-                    self._sync_generation = generation
-                    if self._owner is not None:
-                        setattr(replay_source(self._owner), "_replay_sync_generation", generation)
+                frozen = freeze_data(topic, data)
+                session.capture.observe(timestamp, topic, frozen)
                 session.last_time_us = timestamp
             except Exception as error:  # noqa: BLE001 - 采集旁路不得改变业务结果
                 code = (
@@ -263,48 +236,6 @@ class ReplayRecorder:
                     else "replay_capture_error"
                 )
                 self._stop_locked(code)
-
-    def begin_query(self, scope: list[str]) -> dict[str, object] | None:
-        """短锁分配查询覆盖 token；发起次序与消息序号分别维护。"""
-        with self._condition:
-            session = self._session
-            if session is None or session.stopping or not self._desired:
-                return None
-            if not isinstance(scope, list) or not all(
-                isinstance(symbol, str) and 0 < len(symbol) <= 128 for symbol in scope
-            ):
-                return None
-            try:
-                revision, start = session.capture.begin_query(scope)
-            except ValueError:
-                self._stop_locked("replay_query_budget")
-                return None
-            return {
-                "sync_generation": self._sync_generation,
-                "query_basis": {
-                    "recording_id": session.recording_id,
-                    "start_seq": start,
-                    "request_revision": revision,
-                },
-            }
-
-    def finish_query(self, token: Mapping[str, object] | None) -> None:
-        """释放已退出查询的未完成证明，不撤销已冻结结果的重复观察。"""
-        if not isinstance(token, Mapping):
-            return
-        with self._condition:
-            session = self._session
-            basis = token.get("query_basis")
-            if session is None or not isinstance(basis, Mapping):
-                return
-            revision, start = basis.get("request_revision"), basis.get("start_seq")
-            generation = token.get("sync_generation")
-            if (
-                basis.get("recording_id") == session.recording_id
-                and generation == self._sync_generation
-                and all(type(v) is int and 0 <= v <= 2**53 - 1 for v in (generation, revision, start))
-            ):
-                session.capture.finish_query(session.recording_id, generation, revision, start)
 
     def begin_execution(
         self, execution_id: str, symbols: Iterable[str], data: Mapping[str, object] | None = None
@@ -352,8 +283,6 @@ class ReplayRecorder:
                 started = True
                 session.state = "recording"
                 self._changed()
-            self._seed_interest(session)
-            self._seed_cached_observations(session)
             with self._condition:
                 while not session.stopping:
                     self._queue_poll_locked(session)
@@ -418,37 +347,6 @@ class ReplayRecorder:
                 if account_mode is not None:
                     session.context["account_mode"] = account_mode
 
-    def _seed_cached_observations(self, session: _Session) -> None:
-        with self._condition:
-            owner = self._owner if self._session is session and not session.stopping else None
-        seed: Callable[[], Iterable[tuple[str, Mapping[str, object]]]] | None = getattr(
-            owner, "replay_seed_observations", None
-        )
-        if not callable(seed):
-            return
-        for topic, data in seed():
-            self.observe(topic, data)
-
-    def _seed_interest(self, session: _Session) -> None:
-        with self._condition:
-            owner = self._owner if self._session is session and not session.stopping else None
-        seed = getattr(owner, "replay_interest_symbols", None)
-        if not callable(seed):
-            return
-        interest = seed()
-        if not isinstance(interest, dict) or set(interest) - {"orders", "positions"}:
-            raise ValueError("replay_interest_scope")
-        for values in interest.values():
-            if (
-                not isinstance(values, (list, set, tuple))
-                or len(values) > MAX_IDENTITIES
-                or not all(isinstance(s, str) and 0 < len(s.encode()) <= 256 for s in values)
-            ):
-                raise ValueError("replay_interest_budget")
-            with self._condition:
-                if self._session is session and not session.stopping:
-                    session.capture.seed(list(values))
-
     def _queue_poll_locked(self, session: _Session) -> None:
         now = clock_monotonic()
         if session.stopping or now < session.next_poll:
@@ -470,7 +368,6 @@ class ReplayRecorder:
             self._closed = True
             self._desired = False
             self._unbind_hook_locked()
-            self._detach_source_locked()
             self._owner = None
             self._stop_locked()
             session = self._session

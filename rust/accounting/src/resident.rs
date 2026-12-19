@@ -664,10 +664,6 @@ impl Resident {
         self.read_assets(None, None).map(Some)
     }
 
-    pub fn known_symbols(&self) -> LedgerResult<Vec<String>> {
-        self.session.known_symbols()
-    }
-
     pub fn terminal_order(&self, key: Key) -> LedgerResult<Option<OrderRow>> {
         let Some(mut row) = self
             .session
@@ -769,9 +765,9 @@ impl Resident {
         drop_missing: bool,
         symbol: Option<&str>,
         sampled: String,
-    ) -> LedgerResult<Vec<usize>> {
+    ) -> LedgerResult<(Vec<usize>, Vec<Key>)> {
         if watermark < self.session.baseline.max(self.session.invalidated) {
-            return Ok(Vec::new());
+            return Ok(Default::default());
         }
         let mut keys = std::collections::HashSet::new();
         let mut incoming = Vec::new();
@@ -786,9 +782,9 @@ impl Resident {
                 accepted.push(index);
             }
         }
-        self.finish_sync(keys, watermark, drop_missing, symbol);
+        let missing = self.finish_sync(keys, watermark, drop_missing, symbol);
         self.session.sampled = sampled;
-        Ok(accepted)
+        Ok((accepted, missing))
     }
 
     pub fn remember_metadata(&mut self, key: Key, metadata: OrderMetadata) {

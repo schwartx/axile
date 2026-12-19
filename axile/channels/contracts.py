@@ -50,34 +50,6 @@ def _identity_symbol(symbol: str) -> str:
 
 
 @dataclass(kw_only=True, frozen=True)
-class ReplayDisplayField:
-    """描述录制时冻结的只读字段，不承载脚本或组件。"""
-
-    key: Annotated[str, Meta(pattern="^[a-z][a-z0-9_]*$", max_length=80)]
-    label: Annotated[str, Meta(min_length=1, max_length=120)]
-    kind: Literal["text", "number", "bool", "enum"] = "text"
-    group: Annotated[str, Meta(max_length=80)] | None = field(default=None)
-    unit: Annotated[str, Meta(max_length=40)] | None = field(default=None)
-    decimals: Annotated[int, Meta(ge=0, le=18)] | None = field(default=None)
-    values: Annotated[dict[str, str], Meta(max_length=128)] = field(default_factory=dict)
-
-
-@dataclass(kw_only=True, frozen=True)
-class ChannelReplayCapability:
-    """声明渠道可交付的回放事实与允许字段；实际覆盖由录制确定。"""
-
-    supported: bool = field(default=False)
-    schema_version: Literal[1] = 1
-    adapter_version: Annotated[str, Meta(min_length=1, max_length=80)] = field(default="1")
-    # 旧插件在渠道侧主动交付回报；迁移时显式切换，不能按行情能力推断。
-    account_source: Literal["channel", "ledger"] = "channel"
-    streams: Annotated[dict[str, dict[str, object]], Meta(max_length=8)] = field(default_factory=dict)
-    display: Annotated[dict[str, list[ReplayDisplayField]], Meta(max_length=8)] = field(default_factory=dict)
-    attributes: Annotated[dict[str, list[str]], Meta(max_length=16)] = field(default_factory=dict)
-    native_identity: Annotated[dict[str, list[str]], Meta(max_length=16)] = field(default_factory=dict)
-
-
-@dataclass(kw_only=True, frozen=True)
 class AlgorithmReference:
     """
     描述渠道默认使用的算法及其参数.
@@ -461,7 +433,6 @@ class ChannelDescriptor:
     equity_help: str = ""
     units: ChannelUnits = field(default_factory=ChannelUnits)
     ui: ChannelUi = field(default_factory=ChannelUi)
-    replay: ChannelReplayCapability = field(default_factory=ChannelReplayCapability)
     futures_close: FuturesCloseCapability | None = None
     algorithm_scope: ChannelAlgorithmScope | None = None
     defaults: ChannelDefaults

@@ -213,6 +213,27 @@ fn ctp_operation(name: &str, action: Option<&str>) -> PyResult<&'static str> {
 }
 
 impl PyLedger {
+    fn capture_assets(&self, py: Python<'_>) {
+        if self.2.is_some() {
+            if let Ok(view) = self.0.read_assets(None, self.0.execution()) {
+                self.capture(py, None, |c| c.assets(view));
+            }
+        }
+    }
+    fn current_order(&self, row: &PyOrder) -> Option<PyOrder> {
+        let key = &row.row.0;
+        let current = self.0.session.get(key)?;
+        Some(PyOrder {
+            row: current.row(key),
+            execution_id: row.execution_id.clone(),
+        })
+    }
+    fn capture_order(&self, py: Python<'_>, row: &PyOrder, phase: &'static str) {
+        self.capture(py, None, |c| {
+            c.order(self.current_order(row).as_ref().unwrap_or(row), phase)
+        });
+    }
+
     // Python 提供时钟和 I/O 唤醒对象；等待、回调时没有 PyLedger 借用。
     fn authorize(
         slf: &Bound<'_, Self>,
@@ -369,6 +390,12 @@ impl PyLedger {
     #[pyo3(signature=(capture=None))]
     fn bind_replay(&mut self, py: Python<'_>, capture: Option<Py<super::replay::Capture>>) {
         self.2 = capture.map(|handle| super::replay::Binding::new(py, handle));
+        if self.2.is_some() {
+            self.capture_assets(py);
+            for row in self.0.pending(None) {
+                self.capture(py, None, |c| c.order(&PyOrder::from(row), "report"));
+            }
+        }
     }
 
     #[staticmethod]
@@ -806,8 +833,9 @@ impl PyLedger {
         self.0.needs_fills(&totals.0)
     }
     #[pyo3(signature = (message=None, started=None))]
-    fn disconnect(&mut self, message: Option<String>, started: Option<String>) {
-        self.0.disconnect(message, started)
+    fn disconnect(&mut self, py: Python<'_>, message: Option<String>, started: Option<String>) {
+        self.capture_invalidated(py);
+        self.0.disconnect(message, started);
     }
     #[getter]
     fn execution(&self) -> Option<&str> {
@@ -845,8 +873,12 @@ impl PyLedger {
     fn set_error(&mut self, message: Option<String>) {
         self.0.set_error(message)
     }
-    fn invalidate_orders(&mut self, message: String) {
-        self.0.invalidate_orders(message)
+    fn invalidate_orders(&mut self, py: Python<'_>, message: String) {
+        let version = self.0.order_version();
+        self.0.invalidate_orders(message);
+        if version != self.0.order_version() {
+            self.capture_invalidated(py);
+        }
     }
     fn idle_version(&self, reconciling: bool) -> Option<(u64, u64)> {
         self.0.idle_version(reconciling)
@@ -876,7 +908,6 @@ impl PyLedger {
         ctp: Option<PyCtpSnapshot<'_>>,
     ) -> PyResult<bool> {
         let basis = assets.basis(py, trading_day)?;
-        self.capture(py, None, |c| c.assets(&basis));
         let confirmed = confirmed.map(|fills| {
             fills
                 .into_iter()
@@ -890,9 +921,14 @@ impl PyLedger {
                 *limit,
             )
         });
-        self.0
+        let installed = self
+            .0
             .install_assets(basis, session, confirmed, market)
-            .map_err(error)
+            .map_err(error)?;
+        if installed {
+            self.capture_assets(py);
+        }
+        Ok(installed)
     }
     #[getter]
     fn basis_current(&self) -> bool {
@@ -938,9 +974,9 @@ impl PyLedger {
         cash: (f64, f64),
         update: assets::CashUpdate<String>,
     ) -> PyResult<Option<PyAssets>> {
-        self.capture(py, None, |c| c.cash(cash, revision));
         let (stamp, raw, day, fee, currency, balance) = update;
-        self.0
+        let result = self
+            .0
             .refresh_cash(
                 revision,
                 cash,
@@ -948,10 +984,11 @@ impl PyLedger {
             )
             .map_err(error)?
             .map(|view| PyAssets::view(py, view))
-            .transpose()
-    }
-    fn known_symbols(&self) -> PyResult<Vec<String>> {
-        self.0.known_symbols().map_err(error)
+            .transpose()?;
+        if result.is_some() {
+            self.capture(py, None, |c| c.cash(cash, revision));
+        }
+        Ok(result)
     }
     fn terminal_order(&self, key: Key) -> PyResult<Option<PyOrder>> {
         Ok(self
@@ -980,8 +1017,9 @@ impl PyLedger {
             .collect();
         Ok((active, views(resolved), complete, issue, version, sampled))
     }
-    fn expire_orders(&mut self) {
-        self.0.expire_orders()
+    fn expire_orders(&mut self, py: Python<'_>) {
+        self.0.expire_orders();
+        self.capture_invalidated(py);
     }
     #[getter]
     fn invalidated_version(&self) -> u64 {
@@ -997,20 +1035,25 @@ impl PyLedger {
         symbol: Option<&str>,
         sampled: String,
     ) -> PyResult<(Vec<usize>, Effects)> {
-        self.capture(py, None, |c| {
-            c.orders(&rows, watermark, drop_missing, symbol)
-        });
         let before = self.0.change_cursor();
-        let accepted = self
+        let (accepted, missing) = self
             .0
             .reconcile_orders(
-                rows.into_iter().map(|o| o.get().row.clone()).collect(),
+                rows.iter().map(|o| o.get().row.clone()).collect(),
                 watermark,
                 drop_missing,
                 symbol,
                 sampled,
             )
             .map_err(error)?;
+        if self.2.is_some() {
+            for &index in &accepted {
+                self.capture_order(py, rows[index].get(), "report");
+            }
+            for key in missing {
+                self.capture(py, None, |c| c.missing(&key));
+            }
+        }
         Ok((accepted, self.effects(py, before)))
     }
     fn confirm_order(
@@ -1022,12 +1065,14 @@ impl PyLedger {
         sampled: String,
         project: bool,
     ) -> PyResult<Confirmation> {
-        self.capture(py, None, |c| c.confirm(&key, row, watermark));
         let before = self.0.change_cursor();
         let (accepted, terminal, repair) = self
             .0
             .confirm_order(key, row.map(|o| o.row.clone()), watermark, sampled, project)
             .map_err(error)?;
+        if let Some(row) = row.filter(|_| accepted) {
+            self.capture_order(py, row, "report");
+        }
         Ok((
             accepted,
             terminal.map(PyOrder::from),
@@ -1045,12 +1090,14 @@ impl PyLedger {
         sampled: String,
         watermark: Option<u64>,
     ) -> PyResult<(bool, Effects)> {
-        self.capture(py, None, |c| c.order(row, queried, watermark));
         let before = self.0.change_cursor();
         let accepted = self
             .0
             .accept_report(row.row.clone(), closing, queried, false, watermark, sampled)
             .map_err(error)?;
+        if accepted {
+            self.capture_order(py, row, "report");
+        }
         Ok((accepted, self.effects(py, before)))
     }
     fn remember_metadata(&mut self, key: Key, data: PyOrderMetadata) -> PyResult<Option<PyOrder>> {
@@ -1080,12 +1127,10 @@ impl PyLedger {
     fn activity_symbols(&self) -> Vec<String> {
         self.0.activity_symbols()
     }
-    fn observe_order(&mut self, py: Python<'_>, row: &PyOrder) -> PyResult<()> {
-        self.capture(py, None, |c| c.order(row, true, None));
+    fn observe_order(&mut self, row: &PyOrder) -> PyResult<()> {
         self.0.observe_order(row.row.clone()).map_err(error)
     }
-    fn observe_trade(&mut self, py: Python<'_>, row: &PyTrade, historical: bool) -> PyResult<()> {
-        self.capture(py, None, |c| c.trade(row, None));
+    fn observe_trade(&mut self, row: &PyTrade, historical: bool) -> PyResult<()> {
         self.0
             .observe_trade(row.row.clone(), historical)
             .map_err(error)
@@ -1156,7 +1201,7 @@ impl PyLedger {
         let py = slf.py();
         let mut book = slf.try_borrow_mut()?;
         let paired = report.as_ref().map(|(o, _)| o.get());
-        book.capture(py, paired, |c| c.trade(row, paired));
+        let version = book.0.order_version();
         let before = book.0.change_cursor();
         let terms = match terms {
             FillTerms::Wallet(asset) => TradeTerms::Wallet(asset),
@@ -1168,11 +1213,23 @@ impl PyLedger {
                 }
             }
         };
-        let report = report.map(|(o, sampled)| (o.get().row.clone(), sampled));
+        let report = report
+            .as_ref()
+            .map(|(o, sampled)| (o.get().row.clone(), sampled.clone()));
         let delivered = book
             .0
             .record_trade(row.row.clone(), terms, report)
             .map_err(error)?;
+        if book.2.is_some() {
+            let changed = paired
+                .filter(|_| book.0.order_version() != version)
+                .and_then(|order| book.current_order(order));
+            if delivered {
+                book.capture(py, changed.as_ref(), |c| c.trade(row, paired));
+            } else if let Some(order) = changed {
+                book.capture(py, None, |c| c.order(&order, "report"));
+            }
+        }
         Ok((delivered, book.effects(py, before)))
     }
     #[getter]
@@ -1272,12 +1329,6 @@ impl PyLedger {
         sampled: Option<String>,
     ) -> PyResult<(Option<ClientReport>, Effects)> {
         let before = self.0.change_cursor();
-        if sampled.is_some() {
-            self.capture(py, None, |c| match &fact {
-                ClientReport::Order(o) => c.order(o.get(), false, None),
-                ClientReport::Trade(t) => c.trade(t.get(), None),
-            });
-        }
         let (symbol, id, client, exchange) = match &fact {
             ClientReport::Order(o) => {
                 let (key, _, info, _) = &o.get().row;
@@ -1316,9 +1367,13 @@ impl PyLedger {
                     *order = Py::new(py, PyOrder { row, execution_id })?;
                 }
                 if let Some(time) = sampled {
-                    self.0
+                    if self
+                        .0
                         .accept_report(order.get().row.clone(), None, false, false, None, time)
-                        .map_err(error)?;
+                        .map_err(error)?
+                    {
+                        self.capture_order(py, order.get(), "report");
+                    }
                 }
             }
             ClientReport::Trade(trade) => {
@@ -1340,6 +1395,9 @@ impl PyLedger {
                             None,
                         )
                         .map_err(error)?;
+                    if deliver {
+                        self.capture(py, None, |c| c.trade(trade.get(), None));
+                    }
                 }
             }
         }
@@ -1373,11 +1431,11 @@ impl PyLedger {
         row: &PyOrder,
         sampled: String,
     ) -> PyResult<Effects> {
-        self.capture(py, None, |c| c.submitted(row));
         let before = self.0.change_cursor();
         self.0
             .submitted(symbol, token, row.row.clone(), sampled)
             .map_err(command_error)?;
+        self.capture_order(py, row, "submitted");
         Ok(self.effects(py, before))
     }
     fn ctp_order_fields(&self, key: Key) -> Option<(axile_accounting::activity::CtpKey, String)> {
@@ -1483,9 +1541,6 @@ impl PyLedger {
         revision: u64,
         scope: (Option<String>, bool),
     ) -> PyResult<Option<PyAssets>> {
-        self.capture(py, None, |c| {
-            c.wallet(Some((funds.0, funds.1)), details.iter().map(|d| &d.0), &[])
-        });
         let (equity, available, observed, raw, generation) = funds;
         let funds = (equity, available, observed, raw.as_str().into(), generation);
         let details = details
@@ -1494,11 +1549,16 @@ impl PyLedger {
                 (row, pnl, stamp, notional, raw.as_str().into())
             })
             .collect();
-        self.0
+        let result = self
+            .0
             .wallet_snapshot(wallet, funds, details, revision, scope)
             .map_err(error)?
             .map(|view| PyAssets::view(py, view))
-            .transpose()
+            .transpose()?;
+        if result.is_some() {
+            self.capture_assets(py);
+        }
+        Ok(result)
     }
     fn wallet_update(
         &mut self,
@@ -1508,10 +1568,18 @@ impl PyLedger {
         time: i64,
         order: bool,
     ) -> PyResult<bool> {
-        self.capture(py, None, |c| c.wallet(None, positions.iter(), &updates));
-        self.0
+        let event = self
+            .2
+            .as_ref()
+            .map(|_| (updates.clone(), positions.clone()));
+        let accepted = self
+            .0
             .wallet_update(updates, positions, time, order)
-            .map_err(error)
+            .map_err(error)?;
+        if let Some((updates, positions)) = event.filter(|_| accepted) {
+            self.capture(py, None, |c| c.wallet(positions.iter(), &updates));
+        }
+        Ok(accepted)
     }
     fn register_terminal(&mut self, py: Python<'_>, key: Key, output: Py<PyAny>) -> Effects {
         let before = self.0.change_cursor();

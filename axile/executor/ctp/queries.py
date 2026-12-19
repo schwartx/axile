@@ -20,7 +20,6 @@ from axile.executor.algorithms.utils.clock import (
     clock_now,
     get_default_clock,
 )
-from axile.executor.ctp import replay as replay_capture
 from axile.executor.ctp import settlement, submission
 from axile.executor.ctp.broker import (
     _copy_native_row,
@@ -63,7 +62,6 @@ from axile.executor.market_data_validation import (
     market_data_error as validate_quote,
 )
 from axile.executor.quota import quota_wait_budget
-from axile.executor.replay import capture_command_receipt, capture_receipt, capture_transport
 from axile.executor.termination_cleanup import cleanup_timeout
 from axile.server._native import _core, _trading
 from axile.server._native._trading import AccountAssets, PriceData
@@ -140,25 +138,12 @@ def connect(executor, account_config):
 
         broker._instruments = _load_sample(executor)
         broker.connection.step("instruments", "passed", step_details(broker, "instruments"))
-        _validate_account_snapshot(
-            executor,
-        )
+        _reconcile_session(executor)
     else:
         executor._instrument_provider.bind(partial(_query_catalog, executor), channel="ctp")
     broker.finish_connection()
-    settlement._replay_unassociated_trades(executor)
+    settlement._process_unassociated_trades(executor)
     broker._require_active_connection()
-
-
-def _validate_account_snapshot(executor):
-    """仅临时验证需要完整柜台快照。"""
-    broker = executor.broker
-    receipt = capture_receipt(broker)
-    token = replay_capture.begin_query(broker, None)
-    try:
-        _reconcile_session(executor, token, receipt=receipt)
-    finally:
-        replay_capture.finish_query(broker, token)
 
 
 @contextmanager
@@ -261,7 +246,7 @@ def _wait_query(executor, pending, name, *, timeout=None):
     )
 
 
-def _reconcile_session(executor, replay_query, *, receipt):
+def _reconcile_session(executor):
     """就绪前取得当前交易日完整查询快照，并恢复旧会话的订单关联。
 
     Notes
@@ -274,13 +259,6 @@ def _reconcile_session(executor, replay_query, *, receipt):
 
     def query_orders():
         orders = _query_session_rows(executor, "query_orders", "ReqQryOrder", build_query_orders(c))
-        capture_transport(
-            broker,
-            "/order_set",
-            lambda: replay_capture.order_set(orders, None, synchronized=False, token=replay_query),
-            receipt=receipt,
-            source="ctp.replay",
-        )
         converted_orders = []
         for row in orders:
             converted_orders.append(broker._convert_order(row))
@@ -619,26 +597,14 @@ def reconcile_terminal_order(executor, symbol: str, order_id: str, *, timeout: f
     broker = executor.broker
     timeout = cleanup_timeout() if timeout is None else timeout
     validate_instrument(symbol)
-    receipt = capture_command_receipt(broker)
     r = build_query_orders(broker._config(), symbol)
     matched = None
-    replay_query = replay_capture.begin_query(broker, symbol)
-    try:
-        rows = _query(executor, "ReqQryOrder", r, timeout=timeout)
-        capture_transport(
-            broker,
-            "/order_set",
-            lambda: replay_capture.order_set(rows, symbol, synchronized=broker._ready, token=replay_query),
-            receipt=receipt,
-            source="ctp.replay",
-        )
-        for row in rows:
-            order = broker._convert_order(row)
-            if order.symbol == symbol and order.order_id == order_id:
-                matched = order
-                break
-    finally:
-        replay_capture.finish_query(broker, replay_query)
+    rows = _query(executor, "ReqQryOrder", r, timeout=timeout)
+    for row in rows:
+        order = broker._convert_order(row)
+        if order.symbol == symbol and order.order_id == order_id:
+            matched = order
+            break
     if matched is None:
         broker.logger.info(f"单订单对账未找到 {order_id}，保持未知/待对账，不伪造成撤单")
         return None
@@ -660,23 +626,11 @@ def query_trades(executor, symbol, order_id):
 def query_recent_orders(executor, symbol=None, *, timeout: float | None = None):
     """查询当前交易日柜台委托，包含真实终态。"""
     broker = executor.broker
-    receipt = capture_command_receipt(broker)
     if symbol is not None:
         validate_instrument(symbol, allow_all=True)
-    replay_query = replay_capture.begin_query(broker, symbol)
-    try:
-        req = build_query_orders(broker._config(), symbol)
-        rows = _query(executor, "ReqQryOrder", req, timeout=timeout)
-        capture_transport(
-            broker,
-            "/order_set",
-            lambda: replay_capture.order_set(rows, symbol, synchronized=broker._ready, token=replay_query),
-            receipt=receipt,
-            source="ctp.replay",
-        )
-        return [broker._convert_order(row) for row in rows]
-    finally:
-        replay_capture.finish_query(broker, replay_query)
+    req = build_query_orders(broker._config(), symbol)
+    rows = _query(executor, "ReqQryOrder", req, timeout=timeout)
+    return [broker._convert_order(row) for row in rows]
 
 
 def query_repair_trades(executor) -> list[dict]:
@@ -723,7 +677,6 @@ def query_repair_trades(executor) -> list[dict]:
 def query_recent_trades(executor, symbol=None):
     """查询当前交易日柜台逐笔成交，沿用完整订单身份关联。"""
     broker = executor.broker
-    capture_command_receipt(broker)
     if symbol is not None:
         validate_instrument(symbol, allow_all=True)
     rows = _query(executor, "ReqQryTrade", build_query_trades(broker._config(), symbol or ""))
@@ -741,10 +694,9 @@ def _checkpoint(executor):
 def on_connection(executor, state, reason=""):
     """只处理会话变化对账户的影响。"""
     if state == "ready":
-        broker = executor.broker
-        synchronized = settlement._startup_trades(executor, executor._startup_trades)
+        for row in executor._startup_trades:
+            settlement._hold_trade(executor, row)
         executor._startup_trades.clear()
-        replay_capture.connection(broker, "connected", synchronized=synchronized)
     elif state == "catalog_progress":
         executor._instrument_provider.progress(reason)
     elif state == "disconnected":

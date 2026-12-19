@@ -1,10 +1,10 @@
-//! Bind the account capture to the same FIFO as transport observations. Never
+//! Bind the account capture to the same FIFO as executor events. Never
 //! serialize broker payloads, diagnostic strings or credentials from ledger rows.
 use super::{
     facts::{PyOrder, PyTrade},
     ledger::PyLedger,
 };
-use axile_accounting::{activity, assets::BasisRow, WalletRow};
+use axile_accounting::{activity, WalletRow};
 use axile_replay::{Drain, RawWriter, Recorder, ReplayError};
 use pyo3::types::{PyBool, PyDict, PyInt, PyList, PyString};
 use pyo3::{
@@ -45,14 +45,13 @@ pub(super) struct Capture {
 #[pymethods]
 impl Capture {
     #[new]
-    #[pyo3(signature=(clock, generation, id))]
-    fn new(clock: Option<Py<PyAny>>, generation: u64, id: String) -> Self {
+    fn new(clock: Option<Py<PyAny>>) -> Self {
         Self {
             queue: Some(Recorder::new()),
             drain: None,
             failed: Arc::default(),
             clock,
-            policy: axile_replay::CapturePolicy::new(id, generation),
+            policy: Default::default(),
         }
     }
     #[staticmethod]
@@ -76,27 +75,8 @@ impl Capture {
     fn sequence(&self) -> u64 {
         self.queue.as_ref().map_or(0, Recorder::sequence)
     }
-    fn observe(&mut self, time: u64, topic: &str, data: &Bound<'_, PyDict>) -> PyResult<u64> {
-        self.admit(time, topic, primitive(data.as_any(), 0)?)?;
-        Ok(self.policy.generation())
-    }
-    fn begin_query(&mut self, items: Vec<String>) -> PyResult<(u64, u64)> {
-        let start = self.sequence();
-        let revision = self.policy.begin(items, start).map_err(error)?;
-        Ok((revision, start))
-    }
-    fn finish_query(&mut self, id: &str, generation: u64, revision: u64, start: u64) {
-        self.policy.finish(id, generation, revision, start)
-    }
-    #[getter]
-    fn pending_queries(&self) -> usize {
-        self.policy.pending()
-    }
-    fn seed(&mut self, symbols: Vec<String>) -> PyResult<()> {
-        for symbol in symbols {
-            self.policy.seed(&symbol).map_err(error)?;
-        }
-        Ok(())
+    fn observe(&mut self, time: u64, topic: &str, data: &Bound<'_, PyDict>) -> PyResult<()> {
+        self.admit(time, topic, primitive(data.as_any(), 0)?)
     }
     fn relevant(&self, symbol: &str, time: u64) -> bool {
         self.policy.relevant(symbol, time)
@@ -148,8 +128,8 @@ fn footprint(v: &Value) -> usize {
     }
 }
 impl Capture {
-    fn admit(&mut self, time: u64, topic: &str, mut value: Value) -> PyResult<()> {
-        if self.policy.prepare(topic, &mut value).map_err(error)? {
+    fn admit(&mut self, time: u64, topic: &str, value: Value) -> PyResult<()> {
+        if self.policy.prepare(topic, &value).map_err(error)? {
             let boundary =
                 json!({"symbol":topic.rsplit('/').next(),"streams":[topic],"boundary":"start"});
             self.push(time, "/capture", boundary)?;
@@ -217,6 +197,13 @@ impl Binding {
     }
 }
 impl PyLedger {
+    pub(super) fn capture_invalidated(&self, py: Python<'_>) {
+        if self.2.is_some() {
+            for key in self.0.session.active_keys() {
+                self.capture(py, None, |c| c.missing(key));
+            }
+        }
+    }
     pub(super) fn capture(
         &self,
         py: Python<'_>,
@@ -259,11 +246,12 @@ impl Capture {
                 .try_into()
                 .ok()?,
         };
-        let sync_generation = self.policy.generation();
+
         let wrap = |input| {
             Box::new(Fact::Ledger {
                 source: "account_ledger",
-                sync_generation,
+                // Schema v2 readers require a fixed order scope within a recording.
+                sync_generation: 0,
                 input,
             })
         };
@@ -273,7 +261,7 @@ impl Capture {
         };
         let input = build(&mut snapshot)?;
         if let Some(row) = paired {
-            let order = snapshot.order(row, false, None)?;
+            let order = snapshot.order(row, "report")?;
             queue
                 .frame(
                     time,
