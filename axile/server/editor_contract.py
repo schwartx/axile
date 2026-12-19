@@ -26,7 +26,7 @@ CONTRACTS: dict[EditorKind, EntryContract] = {
     "account_notification": EntryContract("notify", "axile.common.notification_context", "AccountNotificationContext"),
     "system_notification": EntryContract("notify", "axile.common.notification_context", "SystemNotificationContext"),
     "signal_quotes": EntryContract("fetch_quotes", None, "list[str]", "symbols"),
-    "signal_account": EntryContract("fetch_account", "axile.channels.rebalance_signal", "SignalAccount"),
+    "signal_account": EntryContract("fetch_account", "axile.channels.rebalance_signal", "SignalAccountContext"),
 }
 
 
