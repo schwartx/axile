@@ -470,23 +470,6 @@ fn insert_on(connection: &Connection, data: &Value, now: &str) -> Result<i64, An
     }
     connection.execute("INSERT INTO account_settings(account_id,connection,execution,schedule,notification,backtest) VALUES(?1,?2,?3,?4,?5,?6)", params_from_iter(arguments)).map_err(sql)?;
     append_binding_on(connection, account_id, portfolio_id, now)?;
-    let config = &data["account_config"];
-    if data["trade_channel"] == SIGNAL_CHANNEL && config["follow_target"] == true {
-        let mut assets = config["manual_assets"].clone();
-        let positions_known = assets["positions"].is_array();
-        if !positions_known {
-            assets["positions"] = json!([]);
-        }
-        assets["source"] = json!("signal_opening");
-        assets["update_time"] = json!(now);
-        assets["positions_known"] = json!(positions_known);
-        crate::asset_ops::write_manual_snapshot(
-            connection,
-            account_id,
-            now,
-            &json!({"account_assets": assets}),
-        )?;
-    }
     Ok(account_id)
 }
 
@@ -814,6 +797,12 @@ pub fn account_update(path: &str, request: &Value) -> Result<Value, AnalysisErro
     writer_scope::immediate(&connection, || {
         let previous = require_on(&connection, account_id)?;
         ensure_current_on(&connection, account_id)?;
+        if crate::receipts::busy(&connection, account_id)? {
+            return Err(AnalysisError::new(
+                "ACCOUNT_CONFLICT",
+                "账户正在执行，暂时无法修改配置",
+            ));
+        }
         check_revision(&previous, request)?;
         let (override_, code) = match data.get("account_control_override") {
             Some(value) => (value, "ACCOUNT_INPUT"),
@@ -1035,7 +1024,7 @@ pub fn account_next_run_context(path: &str, request: &Value) -> Result<Value, An
     crate::with_read_snapshot(Path::new(path), |connection| {
         let account = require_on(connection, account_id)?;
         let mut statement = connection.prepare("SELECT s.scheduled_at_us FROM supplement_step s JOIN supplement_group g ON g.id=s.group_id
-            WHERE g.account_id=?1 AND g.status='active' AND s.status='pending' ORDER BY s.scheduled_at_us").map_err(sql)?;
+            WHERE g.account_id=?1 AND g.status='active' AND s.status='pending' AND s.scheduled_at_us<g.expires_at_us ORDER BY s.scheduled_at_us").map_err(sql)?;
         let times = statement
             .query_map([account_id], |row| crate::time_us::read(row, 0))
             .map_err(sql)?

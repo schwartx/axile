@@ -42,6 +42,7 @@ class AccountProcess:
     streams: list[asyncio.Task] = field(default_factory=list)
     stopped: asyncio.Task = field(init=False)
     stopping: bool = False
+    managed: bool = False
     recovery: asyncio.Task | None = None
     source: tuple[str, str, str] | None = None
 
@@ -159,8 +160,17 @@ class AccountSupervisor:
             raise RuntimeError("账户主管已关闭")
         if current := self.current(account_id):
             return current
+        previous = self.processes.get(account_id)
         await self.stop_locked(account_id)
-        return await self._start(account_id)
+        handle = await self._start(account_id)
+        if previous and previous.managed:
+            from axile.server.execution.account_runtime_sync import configure_schedule
+            from axile.server.repositories import get_account_snapshot
+
+            account = await get_account_snapshot(account_id)
+            if account:
+                await configure_schedule(handle, account, account.replay_config_version)
+        return handle
 
     async def _start(self, account_id, restart_key=None):
         process = await asyncio.create_subprocess_exec(
@@ -201,16 +211,27 @@ class AccountSupervisor:
         account_id = old.binding.account_id
         try:
             await asyncio.shield(old.stopped)
-            if old.process.returncode != 75:
+            if old.stopping or self._closed or (not old.managed and old.process.returncode != 75):
                 return
+            from axile.executor.algorithms.utils.clock import clock_async_sleep
+            from axile.server.repositories import get_account_snapshot
+
+            if old.process.returncode != 75:
+                await clock_async_sleep(1)
             async with self.lifecycle(account_id):
                 if self._closed or self.processes.get(account_id) is not old:
                     return
-                await self.stop_locked(account_id)
-                try:
-                    handle = await self._start(account_id, old.binding.config_key)
-                except LookupError:
+                account = await get_account_snapshot(account_id)
+                if not account or account.archived_at or not account.is_started:
+                    await self.stop_locked(account_id)
                     return
+                await self.stop_locked(account_id)
+                if old.managed:
+                    from axile.server.execution.account_runtime_sync import recover_managed_account
+
+                    await recover_managed_account(account)
+                    return
+                handle = await self._start(account_id, old.binding.config_key)
             if not handle.binding.manually_disconnected:
                 await handle.stub.Connect(pb.ConnectRequest(), timeout=None)
         except Exception:

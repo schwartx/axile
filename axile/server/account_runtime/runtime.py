@@ -15,6 +15,7 @@ from loguru import logger
 from axile.channels import get_channel
 from axile.channels.gm_sessions import GMSessionSettings
 from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
+from axile.common.market_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
 from axile.common.serialization import from_payload, parse_input, to_payload
 from axile.domain.execution import ExecutionKind
 from axile.executor.abstract_executor.base import Broker
@@ -41,7 +42,6 @@ from axile.server.db.models import AccountSnapshot, now_str
 from axile.server.db.models.account_order import OrderCancelRequest
 from axile.server.execution.receipts import busy
 from axile.server.native_store import native_call, native_operation
-from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
 
 
 async def bounded(call, *args, seconds, progress=None):
@@ -61,6 +61,9 @@ class Account:
         self.policy: ExecutionPolicy | None = None
         self.broker: Broker | None = None
         self.resource_lock = threading.RLock()
+        from axile.server.account_runtime.schedule import Schedule
+
+        self.schedule = Schedule(self)
         self.disconnected = binding.manually_disconnected
         self.connection_attempted = False
         self.reconciled = False
@@ -466,6 +469,9 @@ class Account:
         collected = priority = ""
         while True:
             await clock_async_sleep(1, background=True)
+            # 系统睡眠或校时可能跨过单调时钟的定时点，复用现有维护唤醒。
+            if self.schedule.waiting_until and clock_now(tz=SCHEDULER_TIMEZONE) >= self.schedule.waiting_until:
+                self.schedule.changed.set()
             progress = self.state.progress
             if progress.execution_id or progress.changed_at != collected:
                 collected = progress.changed_at

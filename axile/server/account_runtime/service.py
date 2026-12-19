@@ -41,6 +41,23 @@ class AccountService(AccountServiceServicer):
         self.corrections = Corrections()
         self.repairs: dict[str, HistoryProgress] = {}
 
+    async def ConfigureSchedule(self, request, context):
+        """仅接受主管编译的当前配置。"""
+        from axile.common.schedule import Rule
+        from axile.common.serialization import from_payload
+
+        account = await self.runtime.current()
+        if account.replay_config_version != request.revision:
+            raise Busy("账户配置版本已更新")
+        self.runtime.schedule.configure(
+            account, from_payload(list[Rule], json.loads(request.rules_json)), request.revision
+        )
+        return pb.Empty()
+
+    async def ScheduleIdle(self, request, context):
+        """报告当前账户是否允许实例开始低优先级传输。"""
+        return pb.IdleWindow(idle=self.runtime.schedule.idle())
+
     async def Identify(self, request, context):
         """返回版本、账户、连接实例和配置身份。"""
         binding = self.runtime.state.binding

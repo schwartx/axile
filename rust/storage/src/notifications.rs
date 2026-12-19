@@ -661,26 +661,6 @@ pub fn preview(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     })
 }
 
-pub(crate) fn previous_signal_targets(
-    connection: &Connection,
-    account_id: i64,
-) -> Result<Value, AnalysisError> {
-    let previous: Option<String> = connection
-        .query_row(
-            "SELECT json_extract(context,'$.targets.target_volume') FROM notification_event
-                 WHERE account_id=?1 AND event_type='signal.calculated'
-                 AND json_extract(context,'$.execution.status')='SUCCEEDED'
-                 ORDER BY sequence DESC LIMIT 1",
-            [account_id],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(database)?;
-    previous.map_or(Ok(Value::Null), |targets| {
-        crate::json_codec::parse(&targets).map_err(invalid)
-    })
-}
-
 pub fn signal_records(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let account_id = id(request, "account_id")?;
     let limit = id(request, "limit")?.min(100) as usize;

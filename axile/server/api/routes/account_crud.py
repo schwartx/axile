@@ -12,19 +12,13 @@ from msgspec import UNSET, Meta
 from axile.channels import get_channel
 from axile.channels.algorithm_scopes import normalize_algorithm_scope
 from axile.channels.gm_sessions import GMSessionSettings
-from axile.channels.rebalance_signal import (
-    SIGNAL_CHANNEL,
-    SignalAccountConfig,
-    signal_market_descriptor,
-    validate_signal_quote_market,
-)
+from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.common.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATION_CODE
 from axile.common.notification_function import validate_notification_function
 from axile.common.serialization import from_payload, parse_input, provided_fields, to_payload
 from axile.common.trade_channel import TradeChannel
 from axile.server._native import _core
 from axile.server.account_runtime.supervisor import get_supervisor
-from axile.server.api.deps import SchedDep
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import _account_operation, _account_read_request, _get_account_or_404
 from axile.server.db.models import Account, AccountCreate, AccountUpdate
@@ -37,9 +31,7 @@ from axile.server.execution.runtime_locks import (
     clear_account_asset_refresh,
     try_register_account_asset_refresh,
 )
-from axile.server.execution.scheduler import delete_job
 from axile.server.native_store import native_operation
-from axile.server.signal_sources import validate_signal_sources
 
 router = APIRouter()
 
@@ -60,29 +52,24 @@ async def _account_response(account: dict[str, Any], sync: dict[str, Any]) -> di
     )
 
 
-def _validate_gm_schedule(channel: TradeChannel | str, market: str, options: dict[str, Any]) -> None:
-    """调仓信号的特殊阶段按市场校验，交易账户仍按交易渠道校验。"""
+def _validate_gm_schedule(channel: TradeChannel | str, options: dict[str, Any]) -> None:
+    """按交易渠道校验时段。"""
     sessions = GMSessionSettings.from_channel_options(options)
     if sessions is not None:
-        sessions.validate_channel(signal_market_descriptor(market).channel if channel == SIGNAL_CHANNEL else channel)
+        sessions.validate_channel(channel)
 
 
-async def _validate_channel_account_config(
-    channel: TradeChannel | str, config: dict[str, object], market: str, *, check_sources: bool = True
-) -> dict[str, object]:
-    """按渠道模型校验账户配置并返回可直接持久化的规范化结果。"""
+def _validate_channel_account_config(channel: TradeChannel | str, config: dict[str, object]) -> dict[str, object]:
+    if channel == SIGNAL_CHANNEL:
+        raise ValueError("旧调仓信号渠道已停用，仅可查看历史数据")
     plugin = get_channel(str(channel))
     try:
         validated = parse_input(plugin.account_config_model, config)
-        if isinstance(validated, SignalAccountConfig):
-            validate_signal_quote_market(market, validated.quote_source.kind, validated.quote_source.channel)
-            if check_sources:
-                await validate_signal_sources(validated, market)
     except ValueError as exc:
         raise ValueError(f"account_config: {exc}") from exc
     normalized = cast(
         "dict[str, object]",
-        to_payload(validated, mode="json", exclude_none=channel != SIGNAL_CHANNEL, exclude={"channel_type"}),
+        to_payload(validated, mode="json", exclude_none=True, exclude={"channel_type"}),
     )
     for field in plugin.descriptor.account_form.fields:
         condition = field.visible_when
@@ -176,7 +163,6 @@ def _build_account_update_data(account: AccountUpdate) -> dict[str, object]:
     response_model=None,
 )
 async def create_account(
-    sched: SchedDep,
     account: Annotated[AccountCreate, Depends(json_body(AccountCreate))],
     response: Response,
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
@@ -191,11 +177,9 @@ async def create_account(
                     response.status_code = status.HTTP_202_ACCEPTED
                 return await _account_response(existing, sync)
         _core.ensure_account_control_preset_compatible(account.account_control_preset, account.trade_channel)
-        _validate_gm_schedule(account.trade_channel, account.market, account.channel_options)
+        _validate_gm_schedule(account.trade_channel, account.channel_options)
         config: dict[str, object] = account.account_config
-        if account.trade_channel == SIGNAL_CHANNEL and "follow_target" not in config:
-            config = {**config, "follow_target": config.get("account_code") is None}
-        account_config = await _validate_channel_account_config(account.trade_channel, config, account.market)
+        account_config = _validate_channel_account_config(account.trade_channel, config)
         _check_algorithm_channel_compat(account.algorithm, str(account.trade_channel), "下单算法")
         _check_algorithm_channel_compat(account.empty_positions_algorithm, str(account.trade_channel), "清仓算法")
         if account.execution_notification_code and account.execution_notification_code.strip():
@@ -242,7 +226,7 @@ async def create_account(
     from axile.server.execution.notification_outbox import wake_notifications
 
     wake_notifications(db_account["id"])
-    sync = await _reconcile_committed_runtime(sched, db_account["id"])
+    sync = await _reconcile_committed_runtime(db_account["id"])
     if sync["status"] != "synchronized":
         response.status_code = status.HTTP_202_ACCEPTED
     return await _account_response(db_account, sync)
@@ -250,7 +234,6 @@ async def create_account(
 
 @router.post("/{account_id}/copy", status_code=status.HTTP_201_CREATED, response_model=None)
 async def copy_account(
-    sched: SchedDep,
     account_id: int,
     request: Annotated[AccountCopyRequest, Depends(json_body(AccountCopyRequest))],
     response: Response,
@@ -262,8 +245,6 @@ async def copy_account(
         source = await _get_account_or_404(account_id)
         if source.is_started:
             raise HTTPException(status_code=409, detail="请先暂停来源账户的自动调度")
-        if sched.get_job(str(account_id)) is not None:  # type: ignore[no-untyped-call]
-            raise HTTPException(status_code=409, detail="来源账户的调度任务尚未移除，请稍后重试")
         if await receipts.busy(account_id):
             raise HTTPException(status_code=409, detail="来源账户仍有未结束的执行，请等待结束")
 
@@ -274,9 +255,7 @@ async def copy_account(
                 | {"name": request.name.strip(), "is_started": False, "replay_recording_enabled": False},
             )
             _core.ensure_account_control_preset_compatible(payload.account_control_preset, payload.trade_channel)
-            config = await _validate_channel_account_config(
-                payload.trade_channel, payload.account_config, payload.market
-            )
+            config = _validate_channel_account_config(payload.trade_channel, payload.account_config)
             _check_algorithm_channel_compat(payload.algorithm, str(payload.trade_channel), "下单算法")
             _check_algorithm_channel_compat(payload.empty_positions_algorithm, str(payload.trade_channel), "清仓算法")
             copied = await _account_operation(
@@ -294,15 +273,13 @@ async def copy_account(
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    sync = await _reconcile_committed_runtime(sched, copied["id"])
+    sync = await _reconcile_committed_runtime(copied["id"])
     if sync["status"] != "synchronized":
         response.status_code = status.HTTP_202_ACCEPTED
     return await _account_response(copied, sync)
 
 
-async def _set_account_archived(
-    sched: SchedDep, account_id: int, response: Response, *, archived: bool
-) -> dict[str, Any]:
+async def _set_account_archived(account_id: int, response: Response, *, archived: bool) -> dict[str, Any]:
     """持久化归档意愿后复用运行态同步；同步失败仍保留禁止运行的真源。"""
     async with get_supervisor().lifecycle(account_id):
         if not await try_register_account_asset_refresh(account_id):
@@ -315,31 +292,30 @@ async def _set_account_archived(
             clear_account_asset_refresh(account_id)
     sync = result.get("runtime_sync")
     if sync is None or sync["status"] != "synchronized":
-        sync = await reconcile_account_runtime(account_id, sched)
+        sync = await reconcile_account_runtime(account_id)
     if sync["status"] != "synchronized":
         response.status_code = status.HTTP_202_ACCEPTED
     return await _account_response(result, sync)
 
 
 @router.post("/{account_id}/archive", response_model=None)
-async def archive_account(sched: SchedDep, account_id: int, response: Response) -> dict[str, Any]:
+async def archive_account(account_id: int, response: Response) -> dict[str, Any]:
     """归档已暂停且没有在途任务的账户，保留配置和历史。"""
-    return await _set_account_archived(sched, account_id, response, archived=True)
+    return await _set_account_archived(account_id, response, archived=True)
 
 
 @router.post("/{account_id}/restore", response_model=None)
-async def restore_account(sched: SchedDep, account_id: int, response: Response) -> dict[str, Any]:
+async def restore_account(account_id: int, response: Response) -> dict[str, Any]:
     """恢复归档账户，保持暂停，不自动连接或交易。"""
-    return await _set_account_archived(sched, account_id, response, archived=False)
+    return await _set_account_archived(account_id, response, archived=False)
 
 
 @router.delete("/{account_id}", response_model=None)
-async def delete_account(sched: SchedDep, account_id: int) -> dict[str, Any]:
+async def delete_account(account_id: int) -> dict[str, Any]:
     """删除账户."""
     # 先等锁再读库，避免删除期间旧的对齐任务重新启动账户进程。
     async with get_supervisor().lifecycle(account_id):
         await _account_operation("account_delete", {"account_id": account_id})
-        delete_job(sched, account_id)
         await get_supervisor().stop_locked(account_id)
     return {"message": "成功删除账户"}
 
@@ -349,13 +325,25 @@ async def delete_account(sched: SchedDep, account_id: int) -> dict[str, Any]:
     response_model=None,
 )
 async def update_account(
-    sched: SchedDep,
     account_id: int,
     account: Annotated[AccountUpdate, Depends(json_body(AccountUpdate))],
     response: Response,
 ) -> dict[str, Any]:
     """更新账户."""
     db_account = await _get_account_or_404(account_id)
+    if db_account.trade_channel == SIGNAL_CHANNEL:
+        if _build_account_update_data(account) != {"is_started": False}:
+            raise HTTPException(409, detail="旧调仓信号渠道已停用，仅可暂停或查看历史数据")
+        saved = await _account_operation(
+            "account_update",
+            {
+                "account_id": account_id,
+                "patch": {"is_started": False},
+                "now": now_str(),
+                "expected_revision": db_account.replay_config_version,
+            },
+        )
+        return await _account_response(saved["account"], await _reconcile_committed_runtime(account_id))
     previous_sync = db_account.runtime_sync
 
     try:
@@ -371,15 +359,13 @@ async def update_account(
             if next_trade_channel != db_account.trade_channel
             else {**db_account.account_config, **account.account_config}
         )
-        normalized_account_config = await _validate_channel_account_config(
+        normalized_account_config = _validate_channel_account_config(
             next_trade_channel,
             next_account_config,
-            db_account.market,
-            check_sources=account.account_config is not UNSET,
         )
         # 算法与渠道按"更新后的目标状态"配对校验:PATCH 可能只改其一,必须取生效后的组合。
         next_options = account.channel_options if account.channel_options is not UNSET else db_account.channel_options
-        _validate_gm_schedule(next_trade_channel, db_account.market, next_options)
+        _validate_gm_schedule(next_trade_channel, next_options)
         next_algorithm = (
             account.algorithm
             if account.algorithm is not None and account.algorithm is not UNSET
@@ -444,7 +430,13 @@ async def update_account(
     from axile.server.execution.notification_outbox import wake_notifications
 
     if set(data) == {"replay_recording_enabled"}:
-        # 录制配置不进入普通运行态对齐，避免已连接账户被 prepare 或修改调度。
+        # 录制开关也会递增配置版本。只交付新版本，不触发重连。
+        from axile.server.execution.account_runtime_sync import configure_schedule
+
+        handle = get_supervisor().current(account_id)
+        if handle and handle.managed:
+            current = from_payload(Account, db_account)
+            await configure_schedule(handle, current, current.replay_config_version)
         await _configure_replay_response(db_account, response)
         sync = db_account["runtime_sync"]
         if previous_sync is None or previous_sync.status == "synchronized":
@@ -463,7 +455,7 @@ async def update_account(
         return await _account_response(db_account, sync)
 
     wake_notifications(db_account["id"])
-    sync = await _reconcile_committed_runtime(sched, db_account["id"])
+    sync = await _reconcile_committed_runtime(db_account["id"])
     if "replay_recording_enabled" in data:
         await _configure_replay_response(db_account, response)
     if sync["status"] != "synchronized":
@@ -482,12 +474,11 @@ async def _configure_replay_response(account: dict[str, Any], response: Response
 
 @router.post("/{account_id}/runtime-sync/retry", response_model=None)
 async def retry_account_runtime_sync(
-    sched: SchedDep,
     account_id: int,
     response: Response,
 ) -> dict[str, Any]:
     """手动重试账户调度和账户进程的运行状态同步。"""
-    sync = await _reconcile_committed_runtime(sched, account_id)
+    sync = await _reconcile_committed_runtime(account_id)
     if sync["status"] != "synchronized":
         response.status_code = status.HTTP_202_ACCEPTED
     return {
@@ -500,9 +491,9 @@ async def retry_account_runtime_sync(
     }
 
 
-async def _reconcile_committed_runtime(sched: SchedDep, account_id: int) -> dict[str, Any]:
+async def _reconcile_committed_runtime(account_id: int) -> dict[str, Any]:
     """已提交配置在事务外对齐；等锁期间被删除的账户仍返回 404。"""
     try:
-        return await reconcile_account_runtime(account_id, sched)
+        return await reconcile_account_runtime(account_id)
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="账户不存在") from exc
