@@ -55,7 +55,6 @@ from axile.channels.schedule_clock import (
 )
 from axile.channels.simulation import simulation_account_preset
 from axile.common.order_param_model import OrderParamModel
-from axile.common.trade_channel import TradeChannel
 from axile.executor.futures_close_policy import close_capability
 from axile.executor.models.account_config import BaseAccountConfig, CTPAccountConfig, GMAccountConfig, TQAccountConfig
 
@@ -354,13 +353,11 @@ def _validate_tq_connection(config: BaseAccountConfig, report: ConnectionProgres
 
 def _create_ctp_executor(config: BaseAccountConfig):
     """根据已验证的 CTP 配置创建执行器。"""
-    from axile.executor.ctp.ctp_execute import CTPExecutor
+    from axile.executor.ctp import create_executor
 
     if not isinstance(config, CTPAccountConfig):
         raise TypeError("CTP 渠道需要 CTPAccountConfig")
-    executor = CTPExecutor(TradeChannel("ctp"))
-    executor.account_config = config
-    return executor
+    return create_executor(config)
 
 
 def _configure_ctp_market_data(values: Mapping[str, object]):
@@ -393,20 +390,20 @@ def _validate_ctp_connection(config: BaseAccountConfig, report: ConnectionProgre
 
 def _create_gm_executor(config: BaseAccountConfig):
     """根据已验证的掘金配置创建执行器."""
-    from axile.executor.gm import GMExecutor
+    from axile.executor.gm import create_executor
 
     if not isinstance(config, GMAccountConfig):
         raise TypeError("GM 渠道需要 GMAccountConfig")
-    return GMExecutor(config, connect=False)
+    return create_executor(config)
 
 
 def _create_tq_executor(config: BaseAccountConfig):
     """根据已验证的天勤配置创建执行器."""
-    from axile.executor.tq import TQExecutor
+    from axile.executor.tq import create_executor
 
     if not isinstance(config, TQAccountConfig):
         raise TypeError("天勤渠道需要 TQAccountConfig")
-    return TQExecutor(config)
+    return create_executor(config)
 
 
 def _ctp_plugin() -> ChannelPlugin:
@@ -539,7 +536,6 @@ def _ctp_plugin() -> ChannelPlugin:
         canonicalize_symbol=canonicalize_cn_futures_symbol,
         quantize_target_quantity=quantize_cn_futures_quantity,
         signal_contract=signal_contract_rules,
-        requires_pre_connect_guard=True,
     )
 
 
@@ -666,7 +662,6 @@ def _gm_plugin() -> ChannelPlugin:
         execution_backend="process",
         required_modules=("gm",),
         install_extra="gm",
-        requires_pre_connect_guard=True,
         max_parallel_symbols=None,
         order_param_model=OrderParamModel.DIRECTIONAL,
     )

@@ -1,6 +1,7 @@
 """验证临时 CTP 会话，复用原有连接顺序、查询屏障与账户控制。"""
 
 from types import MappingProxyType
+from typing import Any
 from uuid import uuid4
 
 from openctp_ctp import thosttraderapi as td
@@ -9,19 +10,21 @@ from axile.channels.contracts import ConnectionProgress
 from axile.common.trade_channel import TradeChannel
 from axile.executor.connection_reconciliation import reconcile_account_connection
 from axile.executor.connection_validation import validation_progress
-from axile.executor.ctp.ctp_execute import CTPExecutor, CtpRequestError
+from axile.executor.core import Executor
+from axile.executor.ctp import create_executor, queries
+from axile.executor.ctp.errors import CtpRequestError
 from axile.executor.instrument_catalog_records import InstrumentRecord
 from axile.executor.models.account_config import BaseAccountConfig, CTPAccountConfig
 from axile.executor.quota import Quota
 from axile.server._native import _core
 
 
-def _load_sample(executor: CTPExecutor) -> dict[str, InstrumentRecord]:
+def _load_sample(executor: Executor) -> dict[str, InstrumentRecord]:
     """连接诊断始终真实查询螺纹钢样本，不经过共享缓存。"""
-    request = td.CThostFtdcQryInstrumentField()
+    request: Any = td.CThostFtdcQryInstrumentField()
     request.ExchangeID, request.ProductID = "SHFE", "rb"
-    executor._catalog_queried = True
-    rows = executor._query("ReqQryInstrument", request)
+
+    rows = queries._query(executor, "ReqQryInstrument", request)
     catalog = {
         str(row.InstrumentID): InstrumentRecord(MappingProxyType(vars(row)))
         for row in rows
@@ -38,11 +41,9 @@ def validate_connection(config: BaseAccountConfig, report: ConnectionProgress) -
     """只创建临时执行器；无论验证结果如何，都释放原生 API。"""
     if not isinstance(config, CTPAccountConfig):
         raise TypeError("CTP 配置类型不匹配")
-    executor = CTPExecutor(TradeChannel("ctp"))
+    executor = create_executor(config)
     try:
-        executor.account_config = config
-
-        executor._validation_catalog = lambda: _load_sample(executor)
+        executor._validation_catalog = True
         # 验证尚无持久化账户，但 guard 需要完整身份才会启用。
         # 每次会话使用独立的内存身份；不查询数据库，也不持久化其控制记录。
         validation_identity = uuid4()
@@ -55,7 +56,7 @@ def validate_connection(config: BaseAccountConfig, report: ConnectionProgress) -
             )
         )
         with validation_progress("ctp", report):
-            executor._initialize_connection(config)
+            executor.connect()
             reconcile_account_connection(executor)
     finally:
         executor.close()

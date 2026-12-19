@@ -34,18 +34,18 @@ def reconcile_account_connection(executor: object, terminal_order: Callable | No
         }
     monitor.step("account_assets", "passed", asset_details)
     monitor.step("pending_orders", "running")
-    book = getattr(executor, "account_orders", None)
-    current = book.snapshot() if book is not None else None
+    snapshot = getattr(executor, "order_snapshot", None)
+    current = snapshot() if snapshot is not None else None
     if callable(orders) and (current is None or not current["complete"]):
         orders(None)
-        if book is not None:
-            current = book.snapshot()
+        if snapshot is not None:
+            current = snapshot()
     if current is not None and terminal_order is not None:
         unresolved = [order for order in current["data"] if not order.is_active()]
         for order in unresolved:
             terminal_order(executor, order.symbol, order.order_id)
         if unresolved:
-            current = book.snapshot()
+            current = snapshot()
 
     order_details = None
     if current is not None:

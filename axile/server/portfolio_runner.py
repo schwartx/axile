@@ -23,7 +23,7 @@ from axile.server.portfolio_function import (
 )
 
 if TYPE_CHECKING:
-    from axile.executor.ctp.ctp_execute import CTPExecutor
+    from axile.executor.core import Executor
     from axile.server.account_runtime.runtime import AccountRuntime
 
 PORTFOLIO_FUNCTION_TIMEOUT_SECONDS = 30.0
@@ -313,8 +313,18 @@ async def calculate_portfolio(
         )
 
     def calculate(executor):
-        ctp = cast("CTPExecutor", executor) if str(account.trade_channel) == "ctp" else None
-        reference = ctp.get_valuation_quote if ctp is not None and not execution_id else None
+        ctp = cast("Executor", executor) if str(account.trade_channel) == "ctp" else None
+        reference = None
+        closed_symbol = None
+        if ctp is not None:
+            from functools import partial
+
+            from axile.executor.ctp.queries import closed_portfolio_symbol, get_valuation_quote
+
+            if not execution_id:
+                reference = partial(get_valuation_quote, ctp)
+            if execution_id or preview:
+                closed_symbol = partial(closed_portfolio_symbol, ctp)
         context_type = Context
         if preview:
             from axile.server.rebalance_preview import PreviewContext
@@ -325,9 +335,7 @@ async def calculate_portfolio(
             settings=settings,
             reference_quote_reader=reference,
             use_reference_quotes=reference is not None and not trial and not preview,
-            session_closed_symbol=ctp.closed_portfolio_symbol
-            if ctp is not None and (execution_id or preview)
-            else None,
+            session_closed_symbol=closed_symbol,
         )
         if execution_id:
             _ = context.account

@@ -173,7 +173,7 @@ class AccountService(AccountServiceServicer):
     async def Connect(self, request, context):
         """连接并确认交易事实。"""
         await self.runtime.require_idle()
-        await self.runtime.connect(request.force, request.expected_trading_day, request.connect_account)
+        await self.runtime.connect(request.force, connect_account=request.connect_account)
         return self.runtime.state.connection(self.runtime)
 
     async def Disconnect(self, request, context):
@@ -300,13 +300,18 @@ class AccountService(AccountServiceServicer):
             raise NotImplementedError("渠道不支持合约参数")
         await self.runtime.require_idle()
         # 费率可能按合约逐笔查询，不与单次 SDK 调用共用一个硬超时。
-        values = await self.runtime.read(lambda broker: provider(broker, list(request.symbols)), seconds=60)
+        values = await self.runtime.read(lambda executor: provider(executor, list(request.symbols)), seconds=60)
         return pb.SignalParameters(parameters_json=encode(values))
 
     async def GetRepairTrades(self, request, context):
         """用户发起的成交核对。"""
+        from axile.executor.ctp import queries
+
         trades = await self.runtime.order_operation(
-            await self.runtime.current(), lambda executor: executor.query_repair_trades()
+            await self.runtime.current(),
+            lambda executor: queries.query_repair_trades(
+                executor,
+            ),
         )
         return pb.Trades(trades_json=[encode(row) for row in trades])
 
@@ -412,27 +417,40 @@ class AccountService(AccountServiceServicer):
 
     async def GetMarginRates(self, request, context):
         """查询保证金率。"""
-        return await self._contract_rates(request.symbol, lambda broker: broker.query_margin_rates(request.symbol))
+        from axile.executor.ctp import queries
+
+        return await self._contract_rates(
+            request.symbol, lambda executor: queries.query_margin_rates(executor, request.symbol)
+        )
 
     async def GetSignalRates(self, request, context):
         """查询信号账户使用的费率。"""
-        data = await self._ctp(lambda executor: executor.query_signal_rates(request.symbol))
+        from axile.executor.ctp import queries
+
+        data = await self._ctp(lambda executor: queries.query_signal_rates(executor, request.symbol))
         return pb.Rates(rates_json=encode(data))
 
     async def GetCommissionRates(self, request, context):
         """查询手续费率。"""
-        return await self._contract_rates(request.symbol, lambda broker: broker.query_commission_rates(request.symbol))
+        from axile.executor.ctp import queries
+
+        return await self._contract_rates(
+            request.symbol, lambda executor: queries.query_commission_rates(executor, request.symbol)
+        )
 
     async def GetSettlementInfo(self, request, context):
         """读取并归档结算单。"""
+        from axile.executor.ctp import queries
         from axile.server.ctp_statements import archive_statements
 
-        data = await self._ctp(lambda executor: executor.query_settlement_info(request.day))
+        data = await self._ctp(lambda executor: queries.query_settlement_info(executor, request.day))
         await archive_statements(self.runtime.config, data)
         return pb.Settlement(statement_json=encode(data))
 
     async def GetValuationQuotes(self, request, context):
         """在 RPC 剩余预算内获取可用的估值行情。"""
+        from axile.executor.ctp import queries
+
         try:
             await self.runtime.require_idle()
         except Busy:
@@ -445,7 +463,7 @@ class AccountService(AccountServiceServicer):
                 if clock_monotonic() >= deadline:
                     break
                 try:
-                    rows[symbol] = encode(to_payload(executor.get_valuation_quote(symbol), mode="json"))
+                    rows[symbol] = encode(to_payload(queries.get_valuation_quote(executor, symbol), mode="json"))
                 except (CatalogError, ValueError):
                     continue
             return pb.Quotes(quotes_json=rows)
@@ -454,9 +472,11 @@ class AccountService(AccountServiceServicer):
 
     async def GetProductInstruments(self, request, context):
         """按品种查询合约。"""
+        from axile.executor.ctp import queries
+
         timeout = context.time_remaining() or 5
         rows = await self._ctp(
-            lambda executor: executor._query_catalog(list(request.symbols), timeout, by_product=True)
+            lambda executor: queries._query_catalog(executor, list(request.symbols), timeout, by_product=True)
         )
         return pb.Instruments(rows=[wire(row) for row in rows])
 

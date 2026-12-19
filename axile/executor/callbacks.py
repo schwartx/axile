@@ -1,199 +1,135 @@
-#!/usr/bin/env python3
-"""
-统一回调协议与抽象客户端模型.
+"""委托、成交和行情回调。"""
 
-定义订单、成交与行情回调的统一协议，以及回调客户端需要实现的抽象接口。
-"""
+import threading
+from collections.abc import Callable, Iterable
 
-from abc import ABC, abstractmethod
-from typing import Protocol
+from loguru import logger
 
 from axile.server._native._trading import Order, PriceData, Trade
 
-# ===== 回调协议定义 =====
+type OrderUpdateCallback = Callable[[Order], None]
+type TradeCallback = Callable[[Trade], None]
+type PriceDataCallback = Callable[[PriceData], None]
 
 
-class OrderUpdateCallback(Protocol):
-    """
-    订单更新回调协议.
-
-    Notes
-    -----
-    该协议用于约束订单更新回调函数的签名，便于静态类型检查与实现统一。
-    """
-
-    def __call__(self, order: Order) -> None:
-        """
-        处理订单更新事件.
-
-        Parameters
-        ----------
-        order : Order
-            包含最新状态变化的统一订单对象。
-        """
-        ...
+type Subscription[T] = tuple[T, frozenset[str]]
 
 
-class TradeCallback(Protocol):
-    """
-    成交记录回调协议.
+class CallbackDispatcher:
+    """在锁内读取监听者列表，释放锁后交付回报。"""
 
-    Notes
-    -----
-    该协议用于约束成交回调函数的签名，便于静态类型检查与实现统一。
-    """
+    def __init__(self) -> None:
+        self._order_callbacks: list[Subscription[OrderUpdateCallback]] = []
+        self._trade_callbacks: list[Subscription[TradeCallback]] = []
+        self._price_callbacks: list[Subscription[PriceDataCallback]] = []
+        self._callbacks_lock = threading.Lock()
 
-    def __call__(self, trade: Trade) -> None:
-        """
-        处理成交记录事件.
+        self._stats = {
+            "order_updates_received": 0,
+            "trade_records_received": 0,
+            "price_updates_received": 0,
+        }
 
-        Parameters
-        ----------
-        trade : Trade
-            包含成交明细的统一成交记录对象。
-        """
-        ...
+    @staticmethod
+    def _subscription[T](callback: T, symbols: Iterable[str] | None) -> Subscription[T]:
+        return callback, frozenset(symbol for symbol in symbols or () if symbol)
 
+    def _register[T](self, callbacks: list[T], callback: T) -> None:
+        with self._callbacks_lock:
+            if callback not in callbacks:
+                callbacks.append(callback)
 
-class PriceDataCallback(Protocol):
-    """
-    价格数据回调协议.
+    def _unregister[T](self, callbacks: list[T], callback: T) -> None:
+        with self._callbacks_lock:
+            if callback in callbacks:
+                callbacks.remove(callback)
 
-    Notes
-    -----
-    该协议用于约束行情回调函数的签名，便于静态类型检查与实现统一。
-    """
+    def register_order_callback(self, callback: OrderUpdateCallback, symbols: Iterable[str] | None = None) -> None:
+        """注册委托回调。"""
+        self._register(self._order_callbacks, self._subscription(callback, symbols))
 
-    def __call__(self, price_data: PriceData) -> None:
-        """
-        处理价格数据更新事件.
+    def register_trade_callback(self, callback: TradeCallback, symbols: Iterable[str] | None = None) -> None:
+        """注册成交回调。"""
+        self._register(self._trade_callbacks, self._subscription(callback, symbols))
 
-        Parameters
-        ----------
-        price_data : PriceData
-            包含最新盘口与成交量的统一行情快照。
-        """
-        ...
+    def register_price_callback(self, callback: PriceDataCallback, symbols: Iterable[str] | None = None) -> None:
+        """注册行情回调。"""
+        self._register(self._price_callbacks, self._subscription(callback, symbols))
 
+    def unregister_order_callback(self, callback: OrderUpdateCallback, symbols: Iterable[str] | None = None) -> None:
+        """注销委托回调。"""
+        self._unregister(self._order_callbacks, self._subscription(callback, symbols))
 
-# ===== 回调客户端抽象基类 =====
+    def unregister_trade_callback(self, callback: TradeCallback, symbols: Iterable[str] | None = None) -> None:
+        """注销成交回调。"""
+        self._unregister(self._trade_callbacks, self._subscription(callback, symbols))
 
+    def unregister_price_callback(self, callback: PriceDataCallback, symbols: Iterable[str] | None = None) -> None:
+        """注销行情回调。"""
+        self._unregister(self._price_callbacks, self._subscription(callback, symbols))
 
-class CallbackClient(ABC):
-    """
-    统一回调客户端抽象基类.
+    @staticmethod
+    def _notify[T: (Order, Trade, PriceData)](callbacks: list[Subscription[Callable[[T], None]]], value: T) -> None:
+        for callback, symbols in callbacks:
+            if symbols and value.symbol not in symbols:
+                continue
+            try:
+                callback(value)
+            except Exception:
+                logger.exception("回调执行失败")
 
-    Notes
-    -----
-    实现类通常需要负责以下事项：
+    def dispatch_order_update(self, order: Order) -> None:
+        """分发委托回报。"""
+        with self._callbacks_lock:
+            self._stats["order_updates_received"] += 1
+            callbacks = self._order_callbacks.copy()
+        self._notify(callbacks, order)
 
-    1. 维护订单与成交回调的注册列表。
-    2. 提供监控状态查询与停止能力。
-    3. 保证回调分发过程中的线程安全与异常隔离。
-    """
+    def dispatch_trade_record(self, trade: Trade) -> None:
+        """分发成交回报。"""
+        with self._callbacks_lock:
+            self._stats["trade_records_received"] += 1
+            callbacks = self._trade_callbacks.copy()
+        self._notify(callbacks, trade)
 
-    # ===== 回调注册接口 =====
-
-    @abstractmethod
-    def register_order_callback(self, callback: OrderUpdateCallback) -> None:
-        """
-        注册订单更新回调函数.
-
-        Parameters
-        ----------
-        callback : OrderUpdateCallback
-            符合订单更新回调协议的可调用对象。
-
-        Notes
-        -----
-        实现类通常应避免重复注册，并以线程安全方式维护回调列表。
-        """
-        ...
-
-    @abstractmethod
-    def register_trade_callback(self, callback: TradeCallback) -> None:
-        """
-        注册成交记录回调函数.
-
-        Parameters
-        ----------
-        callback : TradeCallback
-            符合成交记录回调协议的可调用对象。
-
-        Notes
-        -----
-        实现类通常应避免重复注册，并以线程安全方式维护回调列表。
-        """
-        ...
-
-    # ===== 状态查询接口 =====
-
-    @abstractmethod
-    def is_monitoring(self) -> bool:
-        """
-        返回当前是否处于监控状态.
-
-        Returns
-        -------
-        bool
-            正在监控时返回 ``True``，否则返回 ``False``。
-        """
-        ...
-
-    # ===== 控制接口 =====
-
-    @abstractmethod
-    def stop(self) -> None:
-        """
-        停止回调客户端并清理资源.
-
-        Notes
-        -----
-        实现类应停止事件监听或分发过程，并在返回前尽量完成必要的资源释放。
-        """
-        ...
-
-    # ===== 可选扩展接口 =====
-
-    def unregister_order_callback(self, callback: OrderUpdateCallback) -> None:
-        """
-        注销订单更新回调函数.
-
-        Parameters
-        ----------
-        callback : OrderUpdateCallback
-            待注销的回调函数。
-
-        Notes
-        -----
-        该接口为可选实现，默认行为为空操作。
-        """
-
-    def unregister_trade_callback(self, callback: TradeCallback) -> None:
-        """
-        注销成交记录回调函数.
-
-        Parameters
-        ----------
-        callback : TradeCallback
-            待注销的回调函数。
-
-        Notes
-        -----
-        该接口为可选实现，默认行为为空操作。
-        """
+    def dispatch_price_data(self, price_data: PriceData) -> None:
+        """分发行情。"""
+        with self._callbacks_lock:
+            self._stats["price_updates_received"] += 1
+            callbacks = self._price_callbacks.copy()
+        self._notify(callbacks, price_data)
 
     def get_callback_count(self) -> dict[str, int]:
         """
-        返回当前注册的回调函数数量.
+        获取当前注册的回调函数数量.
 
         Returns
         -------
         dict[str, int]
-            包含 ``order_callbacks`` 与 ``trade_callbacks`` 计数的字典。
-
-        Notes
-        -----
-        该接口为可选实现，默认返回空字典。
+            包含各类对外回调数量的字典。
         """
-        return {}
+        with self._callbacks_lock:
+            return {
+                "order_callbacks": len(self._order_callbacks),
+                "trade_callbacks": len(self._trade_callbacks),
+                "price_callbacks": len(self._price_callbacks),
+            }
+
+    def get_stats(self) -> dict[str, int]:
+        """
+        获取回调统计信息.
+
+        Returns
+        -------
+        dict[str, int]
+            包含各类回调累计接收次数的字典。
+        """
+        return self._stats.copy()
+
+    def clear_all_callbacks(self) -> None:
+        """清除所有注册的回调函数."""
+        with self._callbacks_lock:
+            self._order_callbacks.clear()
+            self._trade_callbacks.clear()
+            self._price_callbacks.clear()
+        logger.info("已清除所有回调函数")

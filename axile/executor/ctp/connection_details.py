@@ -14,7 +14,7 @@ from axile.executor.ctp.validation_details import (
 )
 
 if TYPE_CHECKING:
-    from axile.executor.ctp.ctp_execute import CTPExecutor
+    from axile.executor.ctp.broker import CTPBroker
 
 
 def settlement_details(record: dict[str, object]) -> dict[str, object]:
@@ -37,15 +37,15 @@ def settlement_details(record: dict[str, object]) -> dict[str, object]:
     }
 
 
-def step_details(executor: CTPExecutor, step: str) -> dict[str, object] | None:
+def step_details(executor: CTPBroker, step: str) -> dict[str, object] | None:
     """只为有可读业务数据的阶段构造详情。"""
     if step == "settlement" and executor.settlement_confirmation is not None:
         return settlement_details(executor.settlement_confirmation)
     if step == "instruments":
         return instrument_details(
             executor._instruments,
-            queried=executor._catalog_queried,
-            scope="螺纹钢（SHFE · rb）" if executor._validation_catalog else "账户相关合约",
+            queried=True,
+            scope="螺纹钢（SHFE · rb）",
         )
     builders = {
         "trader_login": login_details,

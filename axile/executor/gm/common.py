@@ -19,9 +19,9 @@ from loguru import logger
 
 from axile.common.china_stock import AUCTION_PHASES, SHANGHAI, stock_phase
 from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
+from axile.common.serialization import encode_fields
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import OrderDirection, OrderType
-from axile.executor.ledger_codec import encode_fields
 from axile.executor.position_attributes import native_number
 from axile.server._native._trading import Order, PriceData, Trade
 

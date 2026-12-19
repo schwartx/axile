@@ -65,11 +65,13 @@ message ConfigReceipt { string request_id = 1; bool deferred = 2; }
 message ConfigUpdate { bytes patch_json = 1; reserved 2; }
 message ConnectRequest {
   bool force = 1;
-  string expected_trading_day = 2;
+  reserved 2;
+  reserved "expected_trading_day";
   bool connect_account = 3;
 }
 message Connection {
-  string trading_day = 2;
+  reserved 2;
+  reserved "trading_day";
   bool ready = 3;
   reserved 4;
   bool needs_reconciliation = 5;

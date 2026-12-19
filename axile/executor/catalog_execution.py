@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import replace
 
 from axile.channels.algorithm_scopes import is_futures_product_scope
 from axile.executor.algorithms.utils.clock import clock_monotonic
-from axile.executor.futures_close_policy import FuturesClosePolicy
 from axile.executor.futures_combination import parse_combination_legs
-from axile.executor.instrument_catalog import CatalogError, InstrumentCatalogProvider, LocalInstrumentCatalogProvider
+from axile.executor.instrument_catalog import CatalogError
 from axile.executor.instrument_catalog_records import Instrument, normalize_catalog_symbol
 
 
@@ -47,114 +45,95 @@ def resolve_plan_symbols(owner, target, account, forbidden, risk, previous, sess
     return target, mapping(rules), codes(forbidden), codes(risk), mapping(previous)
 
 
-class CatalogExecutionMixin:
-    """CTP/TQ 的公共准备步骤，不改变其他渠道。"""
+def ensure_instrument_symbols(executor, symbols: list[str], timeout: float | None = None) -> None:
+    """递归补齐期权标的及组合腿，并保留本次的独立引用。"""
+    if not symbols:
+        return
+    broker = executor.broker
 
-    _catalog_requires_specs = False
+    def checkpoint():
+        broker._catalog_checkpoint()
+        executor.handle_termination_checkpoint()
 
-    _instrument_provider: InstrumentCatalogProvider
-    _catalog_records: dict[str, Instrument]
-    _catalog_frozen: bool
-
-    def futures_exchange(self, symbol: str) -> str:
-        """返回交易所标识供常驻账本选择平仓规则。"""
-        raise NotImplementedError
-
-    def _single_close_offset(self, symbol: str, sell: bool, volume: float) -> str:
-        policy = self._futures_close_policy
-        return getattr(self, "ledger").single_close_offset(
-            symbol, sell, volume, (self.futures_exchange(symbol), policy.overrides, policy.fallback)
+    if executor._catalog_frozen:
+        checkpoint()
+        missing = [symbol for symbol in symbols if _catalog_record(broker, symbol) is None]
+        if missing:
+            raise CatalogError(f"执行固定资料中缺少合约: {', '.join(dict.fromkeys(missing))}")
+        return
+    if timeout is None and not broker._catalog_requires_specs:
+        timeout = 15.0
+    deadline = None if timeout is None else clock_monotonic() + timeout
+    required = list(dict.fromkeys(symbols))
+    while True:
+        checkpoint()
+        remaining = None if deadline is None else deadline - clock_monotonic()
+        if remaining is not None and remaining <= 0:
+            raise CatalogError("等待合约资料超时", "CATALOG.TIMEOUT")
+        rows = executor._instrument_provider.ensure(
+            required, checkpoint, remaining, require_specs=broker._catalog_requires_specs
         )
-
-    def _init_instrument_catalog(self) -> None:
-        self._futures_close_policy = FuturesClosePolicy()
-        self._instrument_provider = LocalInstrumentCatalogProvider()
-        self._catalog_records = {}
-        self._catalog_frozen = False
-
-    def set_instrument_catalog_provider(self, provider: InstrumentCatalogProvider) -> None:
-        """连接前注入主服务共享目录。"""
-        self._instrument_provider = provider
-
-    def _catalog_checkpoint(self) -> None:
-        getattr(self, "handle_termination_checkpoint")()
-
-    def _install_catalog(self, rows: Mapping[str, Instrument]) -> None:
-        raise NotImplementedError
-
-    def _catalog_related_symbols(self) -> list[str]:
-        raise NotImplementedError
-
-    def _ensure_instrument_symbols(self, symbols: list[str], timeout: float | None = None) -> None:
-        """递归补齐期权标的及组合腿，并保留本次的独立引用。"""
-        if not symbols:
+        dependencies: list[str] = []
+        for record in rows.values():
+            underlying = str(record.extra.get("UnderlyingInstrID", "") or "")
+            if record.kind == "OPTION" and underlying:
+                dependencies.append(f"{record.exchange}.{underlying.split('.')[-1]}")
+            if record.kind == "COMBINE":
+                dependencies.extend(f"{record.exchange}.{leg}" for leg in parse_combination_legs(record.symbol) or ())
+        available = {alias for row in rows.values() for alias in (row.key, row.symbol)}
+        missing = [symbol for symbol in dict.fromkeys(dependencies) if symbol not in available]
+        if not missing:
+            broker._catalog_records.update({row.key: row for row in rows.values()})
+            broker._install_catalog(rows)
             return
-        if self._catalog_frozen:
-            self._catalog_checkpoint()
-            missing = [symbol for symbol in symbols if self._catalog_record(symbol) is None]
-            if missing:
-                raise CatalogError(f"执行固定资料中缺少合约: {', '.join(dict.fromkeys(missing))}")
-            return
-        if timeout is None and not self._catalog_requires_specs:
-            timeout = 15.0
-        deadline = None if timeout is None else clock_monotonic() + timeout
-        required = list(dict.fromkeys(symbols))
-        while True:
-            self._catalog_checkpoint()
-            remaining = None if deadline is None else deadline - clock_monotonic()
-            if remaining is not None and remaining <= 0:
-                raise CatalogError("等待合约资料超时", "CATALOG.TIMEOUT")
-            rows = self._instrument_provider.ensure(
-                required, self._catalog_checkpoint, remaining, require_specs=self._catalog_requires_specs
-            )
-            dependencies: list[str] = []
-            for record in rows.values():
-                underlying = str(record.extra.get("UnderlyingInstrID", "") or "")
-                if record.kind == "OPTION" and underlying:
-                    dependencies.append(f"{record.exchange}.{underlying.split('.')[-1]}")
-                if record.kind == "COMBINE":
-                    dependencies.extend(
-                        f"{record.exchange}.{leg}" for leg in parse_combination_legs(record.symbol) or ()
-                    )
-            available = {alias for row in rows.values() for alias in (row.key, row.symbol)}
-            missing = [symbol for symbol in dict.fromkeys(dependencies) if symbol not in available]
-            if not missing:
-                self._catalog_records.update({row.key: row for row in rows.values()})
-                self._install_catalog(rows)
-                return
-            required = list(dict.fromkeys([*required, *missing]))
+        required = list(dict.fromkeys([*required, *missing]))
 
-    def _catalog_record(self, symbol: str) -> Instrument | None:
-        normalized = normalize_catalog_symbol(symbol)
-        matches = [r for r in self._catalog_records.values() if normalized in {r.key, r.symbol}]
-        if len(matches) > 1:
-            raise CatalogError(f"合约代码存在交易所歧义: {symbol}", "CATALOG.AMBIGUOUS")
-        if matches and matches[0].expired():
-            raise CatalogError(f"合约已下市: {symbol}", "CATALOG.EXPIRED")
-        return matches[0] if matches else None
 
-    def prepare_symbols(self, symbols, close_policy, session):
-        """交易前一次加载所需合约资料。"""
-        self._futures_close_policy = close_policy
-        self._catalog_frozen = False
-        self._catalog_records = {}
-        started = clock_monotonic()
-        self._catalog_prepare_deadline = None if self._catalog_requires_specs else started + 15.0
-        try:
-            symbols.extend(self._catalog_related_symbols())
-            remaining = (
-                None
-                if self._catalog_prepare_deadline is None
-                else max(0.0, self._catalog_prepare_deadline - clock_monotonic())
-            )
-            self._ensure_instrument_symbols(symbols, remaining)
-            self._catalog_checkpoint()
-            self._catalog_frozen = True
-        finally:
-            self._catalog_prepare_deadline = None
-        return self._resolve_trade_symbol
+def _catalog_record(broker, symbol: str) -> Instrument | None:
+    normalized = normalize_catalog_symbol(symbol)
+    matches = [r for r in broker._catalog_records.values() if normalized in {r.key, r.symbol}]
+    if len(matches) > 1:
+        raise CatalogError(f"合约代码存在交易所歧义: {symbol}", "CATALOG.AMBIGUOUS")
+    if matches and matches[0].expired():
+        raise CatalogError(f"合约已下市: {symbol}", "CATALOG.EXPIRED")
+    return matches[0] if matches else None
 
-    def _release_execution(self) -> None:
-        """执行结束后解除固定资料，不清空主服务缓存。"""
-        self._catalog_frozen = False
-        self._catalog_prepare_deadline = None
+
+def prepare_quotes(executor, symbols: list[str]) -> None:
+    """完整天勤行情代码可以直接订阅，CTP 需要先解析合约。"""
+    broker = executor.broker
+    if executor.channel_type == "tq":
+        missing = [s for s in symbols if "." not in s and _catalog_record(broker, s) is None]
+    else:
+        missing = [s for s in symbols if s not in broker._instruments]
+    ensure_instrument_symbols(executor, missing)
+
+
+def prepare_symbols(executor, symbols, close_policy, session):
+    """交易前一次加载所需合约资料。"""
+    broker = executor.broker
+    executor._futures_close_policy = close_policy
+    executor._catalog_frozen = False
+    broker._catalog_records = {}
+    started = clock_monotonic()
+    executor._catalog_prepare_deadline = None if broker._catalog_requires_specs else started + 15.0
+    try:
+        executor.handle_termination_checkpoint()
+        if executor.channel_type == "ctp":
+            symbols.extend(p.symbol for p in executor.initial_account_assets().positions)
+        else:
+            from axile.executor.tq.fills import _catalog_related_symbols
+
+            symbols.extend(_catalog_related_symbols(executor))
+        remaining = (
+            None
+            if executor._catalog_prepare_deadline is None
+            else max(0.0, executor._catalog_prepare_deadline - clock_monotonic())
+        )
+        ensure_instrument_symbols(executor, symbols, remaining)
+        broker._catalog_checkpoint()
+        executor.handle_termination_checkpoint()
+        executor._catalog_frozen = True
+    finally:
+        executor._catalog_prepare_deadline = None
+    return broker._resolve_trade_symbol

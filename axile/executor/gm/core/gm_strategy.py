@@ -11,7 +11,7 @@ Axile GM Callback Bridge Strategy.
 import queue
 import time
 from datetime import datetime
-from typing import Any, TypeAlias
+from typing import Any, Literal, TypeAlias
 
 from gm.api import *  # type: ignore  # noqa: F401, F403
 from gm.api._errors import GmError
@@ -19,9 +19,7 @@ from gm.csdk.c_sdk import TickLikeDict2  # type: ignore
 from gm.model import DictLikeAccountStatus, DictLikeExecRpt, DictLikeOrder  # type: ignore
 from gm.model.storage import Context  # type: ignore
 
-from axile.executor import replay as recording
 from axile.executor.algorithms.utils.clock import clock_monotonic
-from axile.executor.gm import replay
 from axile.executor.gm.common import (
     AccConnectionState,
     convert_gm_trade_to_trade_record,
@@ -36,10 +34,10 @@ from axile.executor.gm.connection import (
 )
 from axile.executor.gm.core.api_bridge import GM_MARKET_OPERATIONS, GMApiBridge, GMBridgeOperation
 from axile.executor.gm.core.bridge_context import GMStrategyRuntimeContext, get_gm_strategy_runtime_context
-from axile.executor.gm.core.callback_dispatcher import GMRuntimeLogLevel
 from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.server._native._trading import Order, PriceData, Trade
 
+GMRuntimeLogLevel: TypeAlias = Literal["info", "warning", "error"]
 _StartupDetailValue: TypeAlias = str | int | float | bool | None
 
 
@@ -48,66 +46,11 @@ def _get_bridge_context() -> GMStrategyRuntimeContext | None:
     return get_gm_strategy_runtime_context()
 
 
-def _capture_replay_receipt() -> tuple[object | None, recording.ReplayReceipt | None]:
-    """在回调入口固定账户观察者，不依赖算法监听器。"""
+def _event_listener():
+    from axile.executor.gm import replay
+
     context = _get_bridge_context()
-    owner = getattr(getattr(context, "dispatcher", None), "_replay_owner", None)
-    return owner, recording.capture_receipt(owner)
-
-
-def _observe_replay_connection(receipt: recording.ReplayReceipt | None, reason: str, connected: bool) -> None:
-    """连接恢复不证明订单已完整同步，失效只交付原录制段。"""
-    recording.observe_receipt(
-        receipt,
-        "/connection",
-        {
-            "source": "gm.connection",
-            "connected": connected,
-            "available": connected,
-            "synchronized": False,
-            "reason": reason,
-        },
-    )
-
-
-def _observe_replay_tick(owner: object, receipt: recording.ReplayReceipt | None, tick: object) -> None:
-    """代码解析也属于录制旁路，异常不能跳过正常 tick 分发。"""
-    if receipt is None:
-        return
-    try:
-        symbol = replay.symbol(tick)
-        if symbol:
-            recording.capture_transport(
-                owner,
-                f"/quote/{symbol}",
-                lambda: replay.quote(tick, source="gm.tick"),
-                receipt=receipt,
-                source="gm.replay",
-            )
-    except Exception:  # noqa: BLE001 - 代码解析故障仍交付原观察者
-        recording.observe_receipt(
-            receipt, "/connection", {"source": "gm.replay", "available": False, "reason": "normalization_failed"}
-        )
-
-
-def _observe_native_request(request, phase: str, *, result: object = None, error: BaseException | None = None) -> None:
-    """仅在实际消费队列时记录原生动作，取消或过期请求不冒充已发送。"""
-    if request.operation not in {"order_volume", "order_cancel"}:
-        return
-    recording.capture_transport(
-        request.replay_owner,
-        "/command",
-        lambda: replay.command(
-            request.operation,
-            request.kwargs,
-            phase=phase,
-            command_id=request.replay_command_id,
-            result=result,
-            error_type=type(error).__name__ if error is not None else None,
-        ),
-        receipt=request.replay_receipt,
-        source="gm.replay",
-    )
+    return replay.capture_event(context.broker) if context is not None else None
 
 
 def _get_bridge_stats() -> dict[str, int] | None:
@@ -394,24 +337,25 @@ def on_tick(_context: Context, tick: TickLikeDict2) -> None:
 
     当订阅的标的有新的 tick 数据时触发此回调。
     """
-    owner, receipt = _capture_replay_receipt()
+    observe = _event_listener()
     if _is_stopped():
         return
 
-    _observe_replay_tick(owner, receipt, tick)
+    if observe is not None:
+        observe("tick", tick)
 
     try:
         context = _get_bridge_context()
-        dispatcher = None if context is None else context.dispatcher
+        broker = None if context is None else context.broker
         stats = _get_bridge_stats()
 
         if stats:
             stats["tick_received"] += 1
 
-        if dispatcher:
+        if broker:
             price_data = _convert_tick(tick)
             price_data = price_data.updated(source="gm.subscription", time_basis="exchange")
-            dispatcher.dispatch_price_data(price_data)
+            broker.on_quote(price_data)
             if context is not None and context.equity.monitoring:
                 context.equity.tick(price_data)
 
@@ -433,17 +377,14 @@ def on_order_status(_context: Context, order: DictLikeOrder) -> None:
 
     try:
         context = _get_bridge_context()
-        dispatcher = None if context is None else context.dispatcher
-        owner = getattr(dispatcher, "_replay_owner", None)
+        broker = None if context is None else context.broker
         stats = _get_bridge_stats()
 
         if stats:
             stats["order_status_received"] += 1
 
-        if dispatcher:
-            order_snapshot = _convert_order(order)
-            if owner is None or order_snapshot.account_id == owner.account_id:
-                dispatcher.dispatch_order_update(order_snapshot)
+        if broker:
+            broker.on_order(_convert_order(order))
 
     except Exception as e:
         _emit_runtime_log("error", f"处理订单状态回调出错: {e}")
@@ -463,19 +404,16 @@ def on_execution_report(_context: Context, execrpt: DictLikeExecRpt) -> None:
 
     try:
         context = _get_bridge_context()
-        dispatcher = None if context is None else context.dispatcher
-        owner = getattr(dispatcher, "_replay_owner", None)
+        broker = None if context is None else context.broker
         stats = _get_bridge_stats()
 
         if stats:
             stats["execution_report_received"] += 1
 
-        if dispatcher:
+        if broker:
             trade_record = _convert_execrpt_to_trade(execrpt)
-            if trade_record is not None and owner is not None:
-                trade_record = owner.accept_trade(trade_record)
             if trade_record is not None:
-                dispatcher.dispatch_trade_record(trade_record)
+                broker.on_trade(trade_record)
 
     except Exception as e:
         _emit_runtime_log("error", f"处理成交回报出错: {e}")
@@ -486,7 +424,7 @@ def on_execution_report(_context: Context, execrpt: DictLikeExecRpt) -> None:
 
 def on_account_status(_context: Context, account: DictLikeAccountStatus) -> None:
     """交易账户状态更新事件."""
-    owner, receipt = _capture_replay_receipt()
+    observe = _event_listener()
     if _is_stopped():
         return
     _emit_runtime_log("info", f"账户状态更新: {account}")
@@ -508,7 +446,8 @@ def on_account_status(_context: Context, account: DictLikeAccountStatus) -> None
         return
     state = status.get("state")
     if state in {AccConnectionState.LOGGEDIN, AccConnectionState.ERROR, AccConnectionState.DISCONNECTED}:
-        _observe_replay_connection(receipt, "account_status", state == AccConnectionState.LOGGEDIN)
+        if observe is not None:
+            observe("account_status", state == AccConnectionState.LOGGEDIN)
     if state == AccConnectionState.LOGGEDIN:
         if context.strategy_initialized:
             context.ready_event.set()
@@ -517,8 +456,7 @@ def on_account_status(_context: Context, account: DictLikeAccountStatus) -> None
         if context.ready_event.is_set():
             context.stats["connection_revision"] = context.stats.get("connection_revision", 0) + 1
         context.ready_event.clear()
-        if owner is not None:
-            owner.trading_disconnected("GM 账户连接已断开")
+        context.broker.on_connection("disconnected", "GM 账户连接已断开")
         report_account_status(
             context.connection_monitor,
             RuntimeError(f"账户连接异常: {status}"),
@@ -534,7 +472,7 @@ def on_account_status(_context: Context, account: DictLikeAccountStatus) -> None
 
 def on_error(_context: Context, code: str, info: str | bytes) -> None:
     """将 SDK 明确的鉴权错误送回启动线程，其他错误只保留日志。"""
-    _, receipt = _capture_replay_receipt()
+    observe = _event_listener()
     if _is_stopped():
         return
     _emit_runtime_log("error", f"错误: code={code}, info={info}")
@@ -545,7 +483,8 @@ def on_error(_context: Context, code: str, info: str | bytes) -> None:
         return
     if status not in {1000, 1026}:
         return
-    _observe_replay_connection(receipt, "authentication_error", False)
+    if observe is not None:
+        observe("authentication_error", False)
     context = _get_bridge_context()
     if context is None or context.startup_failed:
         return
@@ -563,10 +502,11 @@ def on_error(_context: Context, code: str, info: str | bytes) -> None:
 
 def on_trade_data_connected(_context: Context) -> None:
     """交易通道网络连接成功事件."""
-    _, receipt = _capture_replay_receipt()
+    observe = _event_listener()
     if _is_stopped():
         return
-    _observe_replay_connection(receipt, "trade_transport_connected", True)
+    if observe is not None:
+        observe("trade_transport_connected", True)
     _update_startup_phase("trade_connected")
     _emit_runtime_log("info", "交易通道已连接")
     context = _get_bridge_context()
@@ -579,10 +519,11 @@ def on_trade_data_connected(_context: Context) -> None:
 
 def on_trade_data_disconnected(_context: Context) -> None:
     """交易通道网络连接断开事件."""
-    owner, receipt = _capture_replay_receipt()
+    observe = _event_listener()
     if _is_stopped():
         return
-    _observe_replay_connection(receipt, "trade_transport_disconnected", False)
+    if observe is not None:
+        observe("trade_transport_disconnected", False)
     _emit_runtime_log("warning", "交易通道已断开")
     context = _get_bridge_context()
     if context is None:
@@ -590,8 +531,7 @@ def on_trade_data_disconnected(_context: Context) -> None:
     if context.ready_event.is_set():
         context.stats["connection_revision"] = context.stats.get("connection_revision", 0) + 1
     context.ready_event.clear()
-    if owner is not None:
-        owner.trading_disconnected("GM 交易通道已断开")
+    context.broker.on_connection("disconnected", "GM 交易通道已断开")
     if context.connection_monitor is not None:
         report_gm_failure(
             context.connection_monitor,
@@ -607,19 +547,20 @@ def on_trade_data_disconnected(_context: Context) -> None:
 
 def on_market_data_connected(_context: Context) -> None:
     """行情通道恢复只确认连接，不补造未观察的盘口。"""
-    _, receipt = _capture_replay_receipt()
+    observe = _event_listener()
     if not _is_stopped():
         context = _get_bridge_context()
         if context is not None:
             context.stats["market_connected"] = 1
             if context.connection_monitor is not None:
                 context.connection_monitor.market_changed()
-        _observe_replay_connection(receipt, "market_transport_connected", True)
+        if observe is not None:
+            observe("market_transport_connected", True)
 
 
 def on_market_data_disconnected(_context: Context) -> None:
     """行情断流使回放覆盖失效，不触发额外订阅或查询。"""
-    _, receipt = _capture_replay_receipt()
+    observe = _event_listener()
     if not _is_stopped():
         context = _get_bridge_context()
         if context is not None:
@@ -627,7 +568,8 @@ def on_market_data_disconnected(_context: Context) -> None:
             context.equity.clear_quotes()
             if context.connection_monitor is not None:
                 context.connection_monitor.market_changed()
-        _observe_replay_connection(receipt, "market_transport_disconnected", False)
+        if observe is not None:
+            observe("market_transport_disconnected", False)
 
 
 def _process_bridge_requests(_context: Context) -> None:
@@ -686,13 +628,14 @@ def _process_bridge_requests(_context: Context) -> None:
             continue
 
         try:
-            _observe_native_request(request, "native_request")
-            result = _dispatch_bridge_request(request.operation, request.kwargs)
+            result = (
+                request.invoke()
+                if request.invoke is not None
+                else _dispatch_bridge_request(request.operation, request.kwargs)
+            )
         except Exception as exc:
-            _observe_native_request(request, "native_error", error=exc)
             request.future.set_exception(exc)
         else:
-            _observe_native_request(request, "native_return", result=result)
             request.future.set_result(result)
 
 

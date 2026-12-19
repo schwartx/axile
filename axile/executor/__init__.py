@@ -1,19 +1,20 @@
-"""统一执行接口与各交易渠道执行器。"""
+"""统一交易编排与 SDK 会话契约。"""
 
 from typing import TYPE_CHECKING, Any
 
+from axile.executor.broker import Broker
 from axile.executor.order_cancellation import CancelNotAllowedError
 
 if TYPE_CHECKING:
-    from axile.executor.abstract_executor import Broker
+    from axile.executor.core import Executor
 
-__all__ = ["Broker", "CancelNotAllowedError"]
+__all__ = ["Broker", "Executor", "CancelNotAllowedError"]
 
 
 def __getattr__(name: str) -> Any:
     """渠道声明会读取执行常量，按需加载反向依赖渠道注册表的执行器。"""
-    if name == "Broker":
-        from axile.executor.abstract_executor import Broker
+    if name == "Executor":
+        from axile.executor.core import Executor
 
-        return Broker
+        return Executor
     raise AttributeError(name)

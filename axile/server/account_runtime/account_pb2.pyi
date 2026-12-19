@@ -72,18 +72,15 @@ class ConfigUpdate(_message.Message):
     def __init__(self, patch_json: _Optional[bytes] = ...) -> None: ...
 
 class ConnectRequest(_message.Message):
-    __slots__ = ("force", "expected_trading_day", "connect_account")
+    __slots__ = ("force", "connect_account")
     FORCE_FIELD_NUMBER: _ClassVar[int]
-    EXPECTED_TRADING_DAY_FIELD_NUMBER: _ClassVar[int]
     CONNECT_ACCOUNT_FIELD_NUMBER: _ClassVar[int]
     force: bool
-    expected_trading_day: str
     connect_account: bool
-    def __init__(self, force: bool = ..., expected_trading_day: _Optional[str] = ..., connect_account: bool = ...) -> None: ...
+    def __init__(self, force: bool = ..., connect_account: bool = ...) -> None: ...
 
 class Connection(_message.Message):
-    __slots__ = ("trading_day", "ready", "needs_reconciliation", "sequence", "sampled_at_ms", "trading", "market", "last_success_at", "last_failure_at")
-    TRADING_DAY_FIELD_NUMBER: _ClassVar[int]
+    __slots__ = ("ready", "needs_reconciliation", "sequence", "sampled_at_ms", "trading", "market", "last_success_at", "last_failure_at")
     READY_FIELD_NUMBER: _ClassVar[int]
     NEEDS_RECONCILIATION_FIELD_NUMBER: _ClassVar[int]
     SEQUENCE_FIELD_NUMBER: _ClassVar[int]
@@ -92,7 +89,6 @@ class Connection(_message.Message):
     MARKET_FIELD_NUMBER: _ClassVar[int]
     LAST_SUCCESS_AT_FIELD_NUMBER: _ClassVar[int]
     LAST_FAILURE_AT_FIELD_NUMBER: _ClassVar[int]
-    trading_day: str
     ready: bool
     needs_reconciliation: bool
     sequence: int
@@ -101,7 +97,7 @@ class Connection(_message.Message):
     market: MarketConnection
     last_success_at: str
     last_failure_at: str
-    def __init__(self, trading_day: _Optional[str] = ..., ready: bool = ..., needs_reconciliation: bool = ..., sequence: _Optional[int] = ..., sampled_at_ms: _Optional[int] = ..., trading: _Optional[_Union[TradingConnection, _Mapping]] = ..., market: _Optional[_Union[MarketConnection, _Mapping]] = ..., last_success_at: _Optional[str] = ..., last_failure_at: _Optional[str] = ...) -> None: ...
+    def __init__(self, ready: bool = ..., needs_reconciliation: bool = ..., sequence: _Optional[int] = ..., sampled_at_ms: _Optional[int] = ..., trading: _Optional[_Union[TradingConnection, _Mapping]] = ..., market: _Optional[_Union[MarketConnection, _Mapping]] = ..., last_success_at: _Optional[str] = ..., last_failure_at: _Optional[str] = ...) -> None: ...
 
 class TradingConnection(_message.Message):
     __slots__ = ("status", "session", "progress_json")

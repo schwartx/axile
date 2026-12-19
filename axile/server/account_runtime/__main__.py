@@ -34,10 +34,7 @@ async def _run(args):
         }
         if args.connect:
             connection = await handle.stub.Connect(pb.ConnectRequest(force=True))
-            result.update(
-                ready=connection.ready,
-                trading_day=connection.trading_day,
-            )
+            result["ready"] = connection.ready
         print(json.dumps(result))
 
 

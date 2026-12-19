@@ -21,8 +21,8 @@ from axile.channels.schedule_clock import SCHEDULER_TIMEZONE, parse_hhmm
 from axile.common.market_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
 from axile.common.serialization import from_payload, to_payload
 from axile.domain.execution import ExecutionKind
-from axile.executor.abstract_executor.base import Broker
 from axile.executor.algorithms.utils.clock import clock_async_sleep, clock_monotonic, clock_now, clock_now_iso
+from axile.executor.core import Executor
 from axile.executor.execution_pump import Execution
 from axile.executor.feishu_notifications import notification_fields
 from axile.executor.models.portfolio_target import PortfolioTarget
@@ -68,11 +68,11 @@ def _validate_cancel_request(request: pb.CancelRequest) -> None:
 
 
 class AccountRuntime:
-    """账户持有配置、目标和当前 Broker。资源锁只保护切换、人工委托和会话收尾。"""
+    """账户持有配置、目标和当前 Executor。资源锁只保护切换、人工委托和会话收尾。"""
 
     def __init__(self, account: Account, binding):
         self.target: PortfolioTarget | None = None
-        self.broker: Broker | None = None
+        self.executor: Executor | None = None
         self.resource_lock = threading.RLock()
         from axile.server.account_runtime.schedule import Schedule
 
@@ -128,7 +128,7 @@ class AccountRuntime:
     @property
     def ledger(self):
         """只暴露当前连接代的账本，绝不复用已失效的原生回调。"""
-        return self.broker.ledger if self.broker is not None else None
+        return self.executor.ledger if self.executor is not None else None
 
     @property
     def order_instance(self):
@@ -140,16 +140,16 @@ class AccountRuntime:
         """渠道登录、同代核对及 Ledger 可用性缺一不可。"""
         return (
             self.reconciled
-            and self.broker is not None
+            and self.executor is not None
             and not self.disconnected
             and not self.retired
             and not self.closing
             and not self.unresolved_orders
             and self.connection_error is None
             and not self.state.needs_reconciliation
-            and self.reconciled_revision == getattr(self.broker, "connection_revision", None)
-            and not getattr(self.broker, "connection_recovery_in_progress", False)
-            and not self.broker.ledger.error
+            and self.reconciled_revision == getattr(self.executor, "connection_revision", None)
+            and not getattr(self.executor, "connection_recovery_in_progress", False)
+            and not self.executor.ledger.error
         )
 
     async def current(self):
@@ -221,7 +221,7 @@ class AccountRuntime:
         if await busy(self.account_id) or self.task or self.terminating or self.slot.locked():
             raise Busy("账户正在执行或查询")
 
-    async def connect(self, force=False, expected="", connect_account=False):
+    async def connect(self, force=False, *, connect_account=False):
         """手动连接或执行前建立会话，查询不建立连接。"""
         if connect_account and not force:
             raise ValueError("登录交易账户需要显式连接")
@@ -238,13 +238,13 @@ class AccountRuntime:
                 config = from_payload(plugin.account_config_model, self.config.account_config)
                 await bounded(plugin.connect_account, config, seconds=60)
             self.catalog.updated = self.catalog.loop.time()
-            await bounded(connection.connect, self, force, expected, seconds=60, progress=lambda: self.catalog.updated)
+            await bounded(connection.connect, self, force, seconds=60, progress=lambda: self.catalog.updated)
 
     async def disconnect(self):
         """断开只释放本代柜台资源。"""
         async with self.slot:
             await self.current()
-            if not self.disconnected or self.broker is not None:
+            if not self.disconnected or self.executor is not None:
                 await bounded(connection.disconnect, self, seconds=60)
 
     @property
@@ -259,22 +259,22 @@ class AccountRuntime:
     def bind_execution(self, account, execution_id, *, trigger_source, algorithm=None):
         """首次访问柜台时绑定本轮交易。组合计算后复核连接，只补齐实际下单信息。"""
         with self.resource_lock:
-            broker = connection.require_ready(self, account)
-            guard = broker.primary_quota
+            executor = connection.require_ready(self, account)
+            guard = executor.primary_quota
             if guard is not None:
-                if guard.execution_id != execution_id or broker.account_execution_id != execution_id:
+                if guard.execution_id != execution_id or executor.account_execution_id != execution_id:
                     raise RuntimeError("上一额度会话尚未提交")
-                broker.execution_context.update(algorithm=algorithm, trigger_source=trigger_source)
-                return broker
+                executor.execution_context.update(algorithm=algorithm, trigger_source=trigger_source)
+                return executor
 
-            broker.ledger.prepare_execution(execution_id)
-            broker.execution_context = dict(
+            executor.ledger.prepare_execution(execution_id)
+            executor.execution_context = dict(
                 execution_id=execution_id, account_id=account.id, algorithm=algorithm, trigger_source=trigger_source
             )
-            broker.controller = self.controller
-            broker.progress_observer = partial(self.state.report, execution_id)
+            executor.controller = self.controller
+            executor.progress_observer = partial(self.state.report, execution_id)
             self.risk.open(account, execution_id)
-            return broker
+            return executor
 
     def execute(self, row, evidence, notification, label):
         """只执行已受理的账户决策，不调用组合脚本或重新选择算法。"""
@@ -326,16 +326,16 @@ class AccountRuntime:
             finally:
                 replay.end_replay_execution(self, reason)
 
-    def end_execution(self, broker):
+    def end_execution(self, executor):
         """额度提交后解除本轮执行绑定，保留账户目标。"""
         with self.resource_lock:
             try:
                 self.risk.finish()
             finally:
-                broker.progress_observer = None
-                broker.controller = None
-                broker.execution_context = {}
-                broker.ledger.end_execution()
+                executor.progress_observer = None
+                executor.controller = None
+                executor.execution_context = {}
+                executor.ledger.end_execution()
 
     def read_sync(self, account, query):
         """已占用账户槽的查询和组合试算共用只读路径。"""
@@ -376,14 +376,14 @@ class AccountRuntime:
                 raise NotImplementedError("该渠道暂不支持流水同步，请手工录入")
             if pb.ASSETS in facts:
                 observation = await bounded(
-                    self.read_sync, account, lambda broker: broker.get_account_assets(), seconds=30
+                    self.read_sync, account, lambda executor: executor.get_account_assets(), seconds=30
                 )
                 await save_manual_asset_snapshot(self.account_id, to_payload(observation, mode="json"))
             if pb.CASH_FLOWS not in facts:
                 return ""
             try:
                 rows = await bounded(
-                    self.read_sync, account, lambda broker: broker.get_account_cash_flows(), seconds=30
+                    self.read_sync, account, lambda executor: executor.get_account_cash_flows(), seconds=30
                 )
                 await save_cash_flows(account, rows)
                 return "updated"
@@ -500,14 +500,14 @@ class AccountRuntime:
 
     def _recovery_delay(self):
         """异常会话只等 SDK 回调、冷却结束或下一交易窗。"""
-        executor = self.broker
+        executor = self.executor
         if executor:
-            if connection.unhealthy(executor) or self.state.needs_reconciliation:
-                if not executor.account_orders.ledger.error:
-                    executor.account_orders.invalidate("订单回报通道异常，委托状态待确认")
+            if self.state.needs_reconciliation or not executor.is_connected():
+                if not executor.ledger.error:
+                    executor.invalidate_orders("订单回报通道异常，委托状态待确认")
             if self.ready or getattr(executor, "connection_recovery_in_progress", False):
                 return None
-        if self.unresolved_orders or (executor and executor.account_orders.snapshot()["data"]):
+        if self.unresolved_orders or (executor and executor.order_snapshot()["data"]):
             return 0
         channel = market_channel(self.config)
         windows = schedule_windows(channel, GMSessionSettings.from_channel_options(self.config.channel_options))

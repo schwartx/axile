@@ -1,5 +1,19 @@
 """柜台请求与连接恢复错误。"""
 
+from axile.executor.connection_presentation import connection_problem
+
+
+def _session_problem(label, summary, facts):
+    """会话失效后需要创建新实例，阅读弹窗不会自动重连。"""
+    return connection_problem(
+        label,
+        summary,
+        facts={**facts, "会话状态": "已失效，需重建"},
+        facts_title="会话信息",
+        steps_title="重建会话",
+        steps=("检查前置服务、网络和会话交易日信息。", "处理故障后创建新实例重新连接；发起连接本身不会确认恢复。"),
+    )
+
 
 class CtpRequestError(RuntimeError):
     """CTP 原生请求失败。"""

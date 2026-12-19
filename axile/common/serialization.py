@@ -318,3 +318,14 @@ def _mark_provided(value, raw):
     elif isinstance(value, (list, tuple)) and isinstance(raw, (list, tuple)):
         for item, source in zip(value, raw, strict=True):
             _mark_provided(item, source)
+
+
+def _channel_field(value: object) -> str:
+    if isinstance(value, str):
+        return str(value)
+    raise TypeError(f"不支持扩展字段 {type(value).__name__}")
+
+
+def encode_fields(fields: object) -> str:
+    """序列化渠道扩展信息，保留字符串子类的原值。"""
+    return msgspec.json.encode(fields, enc_hook=_channel_field).decode()

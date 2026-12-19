@@ -6,7 +6,6 @@ import threading
 import traceback
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import Literal
 
@@ -136,17 +135,6 @@ def _failure_evidence(error: BaseException, message: str, raw: str) -> dict[str,
 
 
 ConnectionObserver = Callable[[ConnectionObservation], None]
-_observer: ContextVar[ConnectionObserver | None] = ContextVar("account_connection_observer", default=None)
-
-
-@contextmanager
-def connection_observer_scope(observer: ConnectionObserver) -> Iterator[None]:
-    """把宿主观察者显式传给构造中的执行器；后台线程使用捕获后的引用。"""
-    token = _observer.set(observer)
-    try:
-        yield
-    finally:
-        _observer.reset(token)
 
 
 class ConnectionMonitor:
@@ -154,14 +142,14 @@ class ConnectionMonitor:
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
-        self._observer = _observer.get()
+        self._observer: ConnectionObserver | None = None
         self.progress = current_connection_progress()
         self._active = True
         self._failure_revision = 0
         self.on_market_change = None
 
     def bind(self, observer: ConnectionObserver) -> None:
-        """构造期观察已经投递，切换到检查执行器身份的常驻回调。"""
+        """在连接前绑定当前账户的观察者。"""
         with self._lock:
             self._observer = observer
             self.progress = current_connection_progress() or self.progress

@@ -10,7 +10,7 @@ from typing import Any
 from uuid import uuid4
 
 from axile.executor.algorithms.utils.clock import RealClock, clock_monotonic, clock_now_us, get_default_clock
-from axile.executor.replay import set_replay_observer
+from axile.executor.replay import replay_source, set_replay_observer
 from axile.server._native._trading import ReplayCapture
 from axile.server.execution_replay.contracts import encode_json, freeze_data, freeze_json
 
@@ -140,11 +140,7 @@ class ReplayRecorder:
             )
             if changed:
                 self._unbind_hook_locked()
-                previous = self._owner
-                if previous is not None and getattr(previous, "_replay_recorder", None) is self:
-                    for name in ("_replay_recorder", "_replay_account_id", "_replay_sync_generation"):
-                        if hasattr(previous, name):
-                            delattr(previous, name)
+                self._detach_source_locked()
                 self._stop_locked()
                 self._owner = executor
                 self._sync_generation += 1
@@ -152,14 +148,22 @@ class ReplayRecorder:
                     self._context = frozen
             self._supported = bool(supported)
             if executor is not None:
-                setattr(executor, "_replay_recorder", self)
-                setattr(executor, "_replay_account_id", self.account_id)
-                setattr(executor, "_replay_sync_generation", self._sync_generation)
+                source = replay_source(executor)
+                setattr(source, "_replay_recorder", self)
+                setattr(source, "_replay_account_id", self.account_id)
+                setattr(source, "_replay_sync_generation", self._sync_generation)
             self._start_locked()
             return self._status_locked()
 
+    def _detach_source_locked(self) -> None:
+        source = replay_source(self._owner)
+        if getattr(source, "_replay_recorder", None) is self:
+            for name in ("_replay_recorder", "_replay_account_id", "_replay_sync_generation"):
+                if hasattr(source, name):
+                    delattr(source, name)
+
     def _unbind_hook_locked(self) -> None:
-        if self._owner is not None and getattr(self._owner, "_replay_recorder", None) is self:
+        if self._owner is not None and getattr(replay_source(self._owner), "_replay_recorder", None) is self:
             set_replay_observer(self._owner, None)
             if self._session is not None and self._session.ledger is not None:
                 try:
@@ -179,7 +183,7 @@ class ReplayRecorder:
         capture = ReplayCapture(None if real else self._now_us, self._sync_generation, recording_id)
         ledger = None
         if self._context.get("account_source", "ledger") == "ledger":
-            ledger = getattr(getattr(self._owner, "account_orders", None), "ledger", None)
+            ledger = getattr(self._owner, "ledger", None)
         session = _Session(recording_id, self._freeze_context(self._context), capture, ledger)
         if ledger is not None:
             try:
@@ -250,7 +254,7 @@ class ReplayRecorder:
                 if generation != self._sync_generation:
                     self._sync_generation = generation
                     if self._owner is not None:
-                        setattr(self._owner, "_replay_sync_generation", generation)
+                        setattr(replay_source(self._owner), "_replay_sync_generation", generation)
                 session.last_time_us = timestamp
             except Exception as error:  # noqa: BLE001 - 采集旁路不得改变业务结果
                 code = (
@@ -401,22 +405,13 @@ class ReplayRecorder:
     def _seed_context_metadata(self, session: _Session) -> None:
         with self._condition:
             owner = self._owner if self._session is session and not session.stopping else None
-        hook = getattr(owner, "replay_context_metadata", None)
-        environment = "unknown"
-        account_mode = None
-        if callable(hook):
-            try:
-                metadata = hook()
-                if (
-                    isinstance(metadata, dict)
-                    and set(metadata) <= {"environment", "account_mode"}
-                    and metadata.get("environment") in {"live", "demo", "unknown"}
-                    and ("account_mode" not in metadata or metadata["account_mode"] in {"live", "kq", "sim"})
-                ):
-                    environment = metadata["environment"]
-                    account_mode = metadata.get("account_mode")
-            except Exception:  # noqa: BLE001 - 元数据来源失败不能改变交易或补造环境
-                pass
+        config = getattr(owner, "account_config", None)
+        account_mode = getattr(config, "account_mode", None)
+        if account_mode in ("live", "kq", "sim"):
+            environment = "live" if account_mode == "live" else "demo"
+        else:
+            account_mode = None
+            environment = {"mainnet": "live", "testnet": "demo"}.get(getattr(config, "network", None), "unknown")
         with self._condition:
             if self._session is session:
                 session.context["environment"] = environment
@@ -475,10 +470,7 @@ class ReplayRecorder:
             self._closed = True
             self._desired = False
             self._unbind_hook_locked()
-            if self._owner is not None and getattr(self._owner, "_replay_recorder", None) is self:
-                for name in ("_replay_recorder", "_replay_account_id", "_replay_sync_generation"):
-                    if hasattr(self._owner, name):
-                        delattr(self._owner, name)
+            self._detach_source_locked()
             self._owner = None
             self._stop_locked()
             session = self._session
