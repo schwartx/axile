@@ -66,13 +66,10 @@ def effective_max_order_volume(
 
     用户上限与合约上限同时存在时取更严（更小）的最大值；任一侧缺失则忽略该侧。
     """
-    minimum, contract_max = contract_volume_bounds(instrument, order_type)
-    user_max = user_max_single_order_size(trade_rule)
-    caps = [cap for cap in (contract_max, user_max) if cap is not None]
-    maximum = min(caps) if caps else None
-    if minimum is not None and maximum is not None and minimum > maximum:
-        raise ValueError(f"有效数量限制冲突: 最小 {minimum} > 最大 {maximum}")
-    return minimum, maximum
+    from axile.server._native import _trading
+
+    bounds = contract_volume_bounds(instrument, order_type)
+    return bounds if trade_rule is None else _trading.volume_bounds(bounds, user_max_single_order_size(trade_rule))
 
 
 def ensure_order_volume_allowed(

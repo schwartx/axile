@@ -237,7 +237,26 @@ impl PlanPosition {
                 ));
             }
         }
-        let unit = (price > 0. && multiple > 0.).then_some(price * multiple);
+        let unit = (price.is_finite() && price > 0. && multiple.is_finite() && multiple > 0.)
+            .then_some(price * multiple);
+        if futures && !fixed && unit.is_none() {
+            let reason = if !price.is_finite() || price <= 0. {
+                "COMMON.SIZING.INVALID_PRICE"
+            } else {
+                "COMMON.SIZING.MISSING_UNIT_MULTIPLIER"
+            };
+            return Ok((
+                equity,
+                None,
+                None,
+                Some(current),
+                step,
+                None,
+                None,
+                None,
+                reason,
+            ));
+        }
         let raw = if mode == "delta" {
             current + weight
         } else if fixed {

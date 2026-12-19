@@ -10,9 +10,9 @@ from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.catalog_execution import resolve_plan_symbols
 from axile.executor.models.execution_result import TargetSizingDecision
 from axile.executor.models.portfolio_target import PortfolioTarget, normalize_target_weights
-from axile.executor.planning import product_deadlines
+from axile.executor.planning import market_window
 from axile.executor.pricing import ConvertedPricing
-from axile.server._native._trading import position_targets
+from axile.server._native._trading import position_targets, product_deadlines
 from axile.server.context import Context
 from axile.server.execution.inputs import resolve_account_leverages
 
@@ -49,7 +49,9 @@ def _rows(owner, assets, target, channel, rules, forbidden, risk):
     if channel in ("ctp", "tq"):
         now = clock_now(tz=SHANGHAI)
         market = evaluate_channel_calendar_moment(channel, now)
-        closed.update(values.keys() - product_deadlines(market, values.keys() - closed, now).keys())
+        closed.update(
+            values.keys() - product_deadlines(market_window(market, now), list(values.keys() - closed)).keys()
+        )
     blocks = {s: ("COMMON.SESSION.CLOSED", "休市，保留原仓") if s in closed else None for s in values}
     symbols = [s for s, value in values.items() if value and not blocks[s]]
     quotes = owner.get_market_data(symbols) if symbols else {}

@@ -1,9 +1,8 @@
 """渠道提供的原币约束与定量证据。执行目标仅由常驻账本从本轮输入换算。"""
 
-from math import isfinite
 from typing import NamedTuple, cast
 
-from axile.executor.models.execution_result import TargetSizingDecision, TargetSizingStatus
+from axile.executor.models.execution_result import TargetSizingDecision
 from axile.executor.models.value_conversion import PriceValueConversion
 
 
@@ -32,7 +31,7 @@ class ConvertedPricing(Pricing):
             decision.value_conversion = self.conversion
 
 
-def futures_pricing(broker, channel, symbol, weight, price, assets, rule):
+def futures_pricing(broker, channel, symbol, price, rule):
     """组合柜台合约规格和用户规则，保留两种期货渠道的定量精度。"""
     mode = str(rule.get("sizing_mode", "weight"))
     precision = None
@@ -54,14 +53,4 @@ def futures_pricing(broker, channel, symbol, weight, price, assets, rule):
             multiplier = float(cast(float | str, native or configured or 0))
         except (TypeError, ValueError):
             multiplier = 0
-    invalid = not isfinite(price) or price <= 0
-    if weight and mode == "weight" and (invalid or not isfinite(multiplier) or multiplier <= 0):
-        return TargetSizingDecision(
-            symbol=symbol,
-            status=TargetSizingStatus.UNAVAILABLE,
-            reason_code="COMMON.SIZING.INVALID_PRICE" if invalid else "COMMON.SIZING.MISSING_UNIT_MULTIPLIER",
-            account_weight=weight,
-            equity=assets.total_asset,
-            reference_price=price,
-        )
     return Pricing(channel, mode, price, multiplier, step, precision)

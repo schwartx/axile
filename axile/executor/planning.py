@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 
-from axile.channels.schedule_clock import window_contains
-from axile.common.china_futures import contract_product, get_product_sessions
 from axile.common.china_stock import AUCTION_PHASES, SHANGHAI, can_cancel, stock_phase
 from axile.common.market_calendar import CalendarDayDecision, evaluate_channel_calendar_moment, schedule_windows
 from axile.common.order_param_model import OrderParamModel
@@ -29,52 +27,38 @@ type ObjectDict = dict[str, object]
 type TradeRule = ObjectDict
 
 
-def product_deadlines(market: CalendarDayDecision, symbols, now: datetime) -> dict[str, datetime | None]:
-    """只匹配本交易日内的品种窗口。缺席代表休市，None 代表连续交易。"""
-    if not market.allows(now):
-        return {}
-    if market.channel not in ("ctp", "tq"):
-        return dict.fromkeys(symbols, market.closes_at)
-    ends = {}
-    deadlines = {}
-    for symbol in symbols:
-        exchange, _, local = symbol.rpartition(".")
-        product = contract_product(local, exchange)
-        if not product or (market.channel == "tq" and product in {("GFEX", "pd"), ("GFEX", "pt")}):
-            raise ValueError(f"{symbol} 未配置合约交易时段")
-        if product not in ends:
-            ends[product] = None
-            for part in get_product_sessions(*product):
-                if window_contains(part.time_begin, part.time_end, now.time()):
-                    end = datetime.combine(now.date(), part.time_end, now.tzinfo)
-                    ends[product] = end if end > now else end + timedelta(days=1)
-                    break
-        if ends[product] is not None:
-            deadlines[symbol] = ends[product]
-    return deadlines
+def market_window(market: CalendarDayDecision, now: datetime):
+    """把入口的日历结论和上海本地时刻一次性交给引擎。"""
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    return (
+        market.channel,
+        market.allows(now),
+        int(midnight.timestamp()),
+        now.hour * 60 + now.minute,
+        int(market.closes_at.timestamp()) if market.closes_at else None,
+    )
 
 
 def prepare_sessions(pump, market) -> bool:
-    """在账本生成补零目标之前标明休市持仓，后续重定价共用本次结果。"""
-    target = pump.target
-    symbols = set(target.targets) | set(pump.book.held_symbols()) | set(target.closed_symbols)
-    deadlines = product_deadlines(market, symbols.difference(target.closed_symbols), clock_now(tz=SHANGHAI))
-    pump.owner._order_deadlines = deadlines
-    target.closed_symbols = sorted(symbols.difference(deadlines))
-    return bool(symbols) and not deadlines
+    """本轮引擎输入只构造一次，报单和重定价共用同一交易范围。"""
+    prepared = _trading.prepare_execution(pump, market_window(market, clock_now(tz=SHANGHAI)))
+    pump.owner._prepared_execution = prepared
+    return prepared.all_closed
 
 
 def require_order_time(owner, symbol, order_type):
     """独立报单在发送前判定；计划内报单只看本轮截止时间。"""
     channel = owner.channel_type
     now = clock_now(tz=SHANGHAI)
-    deadlines = owner._order_deadlines
-    if deadlines is None:
+    prepared = owner._prepared_execution
+    if prepared is None:
         if channel not in ("ctp", "tq", "gm"):
             return
         market = evaluate_channel_calendar_moment(channel, now, windows=schedule_windows(channel))
-        deadlines = product_deadlines(market, (symbol,), now)
-    if symbol in deadlines and (deadlines[symbol] is None or now < deadlines[symbol]):
+        allowed = symbol in _trading.product_deadlines(market_window(market, now), [symbol])
+    else:
+        allowed = prepared.allows(symbol, now.timestamp())
+    if allowed:
         if channel != "gm" or order_type == OrderType.LIMIT or stock_phase(now) not in AUCTION_PHASES:
             return
         message = "集合竞价仅允许限价委托"
@@ -97,9 +81,9 @@ def require_cancel_time(owner, symbol):
     if owner.channel_type != "gm":
         return
     now = clock_now(tz=SHANGHAI)
-    deadlines = owner._order_deadlines
+    prepared = owner._prepared_execution
     if can_cancel(stock_phase(now)):
-        if deadlines and (end := deadlines.get(symbol)) is not None and now < end:
+        if prepared is not None and prepared.allows(symbol, now.timestamp()):
             return
         if evaluate_channel_calendar_moment("gm", now).allows(now):
             return
@@ -118,9 +102,9 @@ def plan(pump, cmd: Any) -> tuple:
             rule["sizing_mode"] = "quantity"
         pump.owner._prepare_trade_symbol(symbol)
         spec = pump.owner.sizing_inputs(symbol, weight, 0.0, pump.snapshot, rule) if probe else None
-        facts[symbol] = (rule.get("sizing_mode"), False, spec if isinstance(spec, Pricing) else None)
-    blocking, cached, references, unchanged = cmd.quote_requests(pump.owner.ledger, facts)
-    quotes = _planning_market_data(pump, blocking, cached, tuple(references))
+        facts[symbol] = (rule.get("sizing_mode"), spec if isinstance(spec, Pricing) else None)
+    blocking, references, unchanged = cmd.quote_requests(pump.owner.ledger, facts)
+    quotes = _planning_market_data(pump, blocking, tuple(references))
     commands = []
     errors = []
     for symbol, weight, _ in candidates:
@@ -146,7 +130,7 @@ def plan(pump, cmd: Any) -> tuple:
         strategy.rejection = spec if isinstance(spec, TargetSizingDecision) else None
         if isinstance(spec, TargetSizingDecision):
             error = pump.owner.market_data_error(quote, purpose="sizing") if quote else "缺少行情数据"
-            errors.append((symbol, spec.reason_code, spec.sizing_mode, error, None))
+            errors.append((symbol, spec.reason_code, spec.sizing_mode, error))
         else:
             commands.append(_strategy(pump, symbol, rule, config.get("params"), spec))
     return answer(plans=commands, errors=errors)
@@ -161,12 +145,9 @@ def _strategy(
 ) -> tuple:
     model = pump.owner.order_param_model
     offset = model == OrderParamModel.OFFSET
-    dual = model == OrderParamModel.POSITION_SIDE
     settings = pump.config.futures_close_policy
-    protect = offset and _trading.futures_product(symbol) in settings.avoid_close_today
     strategy = pump.strategies[symbol]
     name = strategy.name
-    option = name == "CTP_OPTION_EXERCISE"
     limit = market = (None, None)
     policy = None
     if (session_context := pump.gm_session) is not None:
@@ -176,28 +157,22 @@ def _strategy(
     strategy.params = params
     strategy.rules = rule
     if offset:
-        policy = (pump.owner.futures_exchange(symbol), settings.overrides, settings.fallback)
-        limit = pump.owner.get_order_volume_bounds(symbol, OrderType.LIMIT, rule)
-        market = pump.owner.get_order_volume_bounds(symbol, OrderType.MARKET, rule)
-    elif spec.kind == "gm":
-        limit = market = (None, user_max_single_order_size(rule))
-    return (symbol, spec, (offset, dual, protect, option), tick, limit, market, policy, None)
+        policy = (
+            pump.owner.futures_exchange(symbol),
+            settings.overrides,
+            settings.fallback,
+            settings.avoid_close_today,
+        )
+        limit = pump.owner.get_order_volume_bounds(symbol, OrderType.LIMIT)
+        market = pump.owner.get_order_volume_bounds(symbol, OrderType.MARKET)
+    cap = user_max_single_order_size(rule) if offset or spec.kind == "gm" else None
+    return (symbol, spec, model.value, name, tick, limit, market, cap, policy)
 
 
-def _planning_market_data(
-    pump, blocking: list[str], blocked: list[str], reference_symbols: tuple[str, ...]
-) -> dict[str, PriceData]:
-    """按账本要求阻塞取价或只读缓存。"""
+def _planning_market_data(pump, blocking: list[str], reference_symbols: tuple[str, ...]) -> dict[str, PriceData]:
+    """按引擎提供的清单取价。"""
 
     def capture(_captured_at, quotes):
         pump.reference_quotes = quotes
 
-    market_data = pump.owner._get_planning_market_data(blocking, reference_symbols, capture)
-    cached = getattr(pump.owner.broker, "_quotes", None)
-    if not isinstance(cached, dict):
-        return market_data
-    for symbol in blocked:
-        quote = cached.get(symbol)
-        if quote is not None and symbol not in market_data:
-            market_data[symbol] = quote
-    return market_data
+    return pump.owner._get_planning_market_data(blocking, reference_symbols, capture)
