@@ -1,5 +1,6 @@
 //! 账户配置与关联状态按业务操作提交，内部 helper 复用调用方连接。
 
+pub(crate) mod changes;
 use std::{collections::HashMap, path::Path};
 
 use rusqlite::{
@@ -274,17 +275,23 @@ pub(crate) fn latest_portfolio_on(
     connection: &Connection,
     account_id: i64,
 ) -> Result<Option<i64>, AnalysisError> {
-    connection.query_row("SELECT portfolio_id FROM portfolioaccount WHERE account_id=?1 ORDER BY id DESC LIMIT 1",
-        [account_id], |row| row.get(0)).optional().map(|value| value.flatten()).map_err(sql)
+    connection
+        .query_row(
+            "SELECT portfolio_id FROM account WHERE id=?1",
+            [account_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map(|value| value.flatten())
+        .map_err(sql)
 }
 
 pub(crate) fn latest_account_on(
     connection: &Connection,
     portfolio_id: i64,
 ) -> Result<Option<i64>, AnalysisError> {
-    connection.query_row("SELECT b.account_id FROM portfolioaccount b JOIN
-        (SELECT account_id,max(id) AS id FROM portfolioaccount GROUP BY account_id) latest ON latest.id=b.id
-        WHERE b.portfolio_id=?1 ORDER BY b.id DESC LIMIT 1", [portfolio_id], |row| row.get(0)).optional().map_err(sql)
+    connection.query_row("SELECT a.id FROM account a WHERE a.portfolio_id=?1
+        ORDER BY (SELECT max(id) FROM account_change WHERE account_id=a.id AND field='portfolio_id') DESC,a.id DESC LIMIT 1", [portfolio_id], |row| row.get(0)).optional().map_err(sql)
 }
 
 fn validate_portfolio_on(
@@ -325,25 +332,6 @@ fn validate_portfolio_on(
             Some(_) => (),
         }
     }
-    Ok(())
-}
-
-fn append_binding_on(
-    connection: &Connection,
-    account_id: i64,
-    portfolio_id: Option<i64>,
-    now: &str,
-) -> Result<(), AnalysisError> {
-    connection
-        .execute(
-            "INSERT INTO portfolioaccount(account_id,portfolio_id,created_at_us) VALUES(?1,?2,?3)",
-            params![
-                account_id,
-                portfolio_id,
-                crate::time_us::parse(now).map_err(invalid)?
-            ],
-        )
-        .map_err(sql)?;
     Ok(())
 }
 
@@ -422,7 +410,14 @@ fn insert_on(connection: &Connection, data: &Value, now: &str) -> Result<i64, An
         arguments.push(argument(&values));
     }
     connection.execute("INSERT INTO account_settings(account_id,connection,execution,schedule,notification,backtest) VALUES(?1,?2,?3,?4,?5,?6)", params_from_iter(arguments)).map_err(sql)?;
-    append_binding_on(connection, account_id, portfolio_id, now)?;
+    changes::record(
+        connection,
+        account_id,
+        now,
+        &Value::Null,
+        &json!({"portfolio_id":portfolio_id}),
+        ["portfolio_id"],
+    )?;
     if data["trade_channel"] == SIGNAL_CHANNEL {
         let mut assets = data["account_config"]["manual_assets"].clone();
         if assets.is_object() {
@@ -839,9 +834,6 @@ pub fn account_update(path: &str, request: &Value) -> Result<Value, AnalysisErro
                 is_signal.then_some(&previous["market"]),
             )?;
         }
-        if let Some(portfolio_id) = changed_binding {
-            append_binding_on(&connection, account_id, portfolio_id.as_i64(), now)?;
-        }
         patch_on(&connection, account_id, data, now)?;
         if runtime_changed {
             let channel = data
@@ -855,7 +847,16 @@ pub fn account_update(path: &str, request: &Value) -> Result<Value, AnalysisErro
             let key = crate::connection_state::config_key(channel, config)?;
             crate::connection_state::reset_connection_for_config(&connection, account_id, &key)?;
         }
-        public_account(require_on(&connection, account_id)?, request)
+        let current = require_on(&connection, account_id)?;
+        changes::record(
+            &connection,
+            account_id,
+            now,
+            &previous,
+            &current,
+            data.keys().map(String::as_str),
+        )?;
+        public_account(current, request)
     })
 }
 
@@ -905,8 +906,24 @@ pub fn account_archive(path: &str, request: &Value) -> Result<Value, AnalysisErr
                 params![account_id, archive.then_some(stamp), stamp],
             )
             .map_err(sql)?;
-        connection.execute("UPDATE account_settings SET schedule=json_set(schedule,'$.is_started',json('false')) WHERE account_id=?1", [account_id]).map_err(sql)?;
-        require_on(&connection, account_id)
+        if account["is_started"] == true {
+            patch_on(
+                &connection,
+                account_id,
+                json!({"is_started":false}).as_object().unwrap(),
+                now,
+            )?;
+        }
+        let current = require_on(&connection, account_id)?;
+        changes::record(
+            &connection,
+            account_id,
+            now,
+            &account,
+            &current,
+            ["archived_at", "is_started"],
+        )?;
+        Ok(current)
     })
 }
 
@@ -1016,12 +1033,12 @@ pub fn account_portfolio_records(path: &str, request: &Value) -> Result<Value, A
         require_on(connection, account_id)?;
         let count: i64 = connection
             .query_row(
-                "SELECT count(*) FROM portfolioaccount WHERE account_id=?1",
+                "SELECT count(*) FROM account_change WHERE field='portfolio_id' AND account_id=?1",
                 [account_id],
                 |row| row.get(0),
             )
             .map_err(sql)?;
-        let mut statement = connection.prepare("SELECT account_id,portfolio_id,created_at_us FROM portfolioaccount WHERE account_id=?1 ORDER BY id LIMIT ?2 OFFSET ?3").map_err(sql)?;
+        let mut statement = connection.prepare("SELECT account_id,json_extract(new_value,'$'),created_at_us FROM account_change WHERE field='portfolio_id' AND account_id=?1 ORDER BY id LIMIT ?2 OFFSET ?3").map_err(sql)?;
         let rows = statement.query_map(params![account_id,limit,skip], |row| Ok(json!({"account_id":row.get::<_,i64>(0)?,"portfolio_id":row.get::<_,Option<i64>>(1)?,"created_at":crate::time_us::read(row,2)?}))).map_err(sql)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)?;
         Ok(json!({"data": rows, "count": count}))
     })
@@ -1061,10 +1078,15 @@ pub(crate) fn stop_for_clear(
         None,
         now,
     )?;
-    patch_on(
-        connection,
-        account_id,
-        json!({"is_started": false}).as_object().unwrap(),
-        now,
-    )
+    let old: String = connection
+        .query_row(
+            "SELECT schedule FROM account_settings WHERE account_id=?1",
+            [account_id],
+            |r| r.get(0),
+        )
+        .map_err(sql)?;
+    let old = Value::Object(object(&old)?);
+    let stopped = json!({"is_started":false});
+    patch_on(connection, account_id, stopped.as_object().unwrap(), now)?;
+    changes::record(connection, account_id, now, &old, &stopped, ["is_started"])
 }

@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { useEffect, useRef, useState } from 'react'
-import { Copy, Pencil, Trash2 } from 'lucide-react'
+import { Copy, History, Pencil, Trash2 } from 'lucide-react'
 import { TerminateDialog } from '@/features/account/TerminateDialog'
 import type { ExecutionTerminateMode } from '@/lib/api/executions'
 import { ConfirmModal, type ConfirmSpec } from '@/components/ui/ConfirmModal'
@@ -22,6 +22,7 @@ interface AccountActionsProps {
   toggling?: boolean
   onToggleStarted: () => void
   onEdit: () => void
+  onHistory: () => void
   onCopy: () => void
   onDelete: () => void
 }
@@ -194,6 +195,10 @@ export function AccountActions(props: AccountActionsProps) {
               <Copy size={16} className="shrink-0" aria-hidden />
               <span>复制账户</span>
             </button>
+            <button className={menuItem} onClick={() => { closeMenu(); menuTrigger.current?.focus(); props.onHistory() }}>
+              <History size={16} className="shrink-0" aria-hidden />
+              <span>账户变更历史</span>
+            </button>
             {props.archiveAction?.(menuItem)}
             <div className="mx-1.5 my-1.5 h-px bg-line" />
             <button
@@ -202,7 +207,7 @@ export function AccountActions(props: AccountActionsProps) {
                 closeMenu()
                 setConfirm({
                   title: '删除账户',
-                  body: `删除 ${props.name} 及其全部执行/绑定记录。此操作不可撤销。`,
+                  body: `删除 ${props.name} 及其全部执行和配置变更记录。此操作不可撤销。`,
                   okText: '删除',
                   danger: true,
                   onConfirm: props.onDelete,

@@ -141,8 +141,7 @@ pub fn dashboard_inputs(connection: &Connection, account_ids: &[i64]) -> Result<
     }
     let ids = json!(account_ids).to_string();
     let cte = "WITH ids AS (SELECT DISTINCT value AS id FROM json_each(?1)),
-        bindings AS (SELECT b.* FROM ids JOIN portfolioaccount b ON b.id=(
-            SELECT id FROM portfolioaccount WHERE account_id=ids.id ORDER BY id DESC LIMIT 1)),
+        bindings AS (SELECT a.id AS account_id,a.portfolio_id FROM ids JOIN account a ON a.id=ids.id),
         observations AS (SELECT s.* FROM ids JOIN account_asset_snapshot s ON s.id=(
             SELECT s.id FROM account_asset_snapshot s
             WHERE s.account_id=ids.id AND EXISTS (SELECT 1 FROM business_asset_snapshot a

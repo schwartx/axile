@@ -1,3 +1,4 @@
+import { AccountChanges } from '@/features/account/AccountChanges'
 import { updateAccount } from '@/features/account/updateAccount'
 import { commands, Fact } from '@/lib/api/runtime'
 import { AccountSymbolsPopover } from '@/features/account/AccountSymbolsDialog'
@@ -122,6 +123,7 @@ export function AccountDetail({
   }, [accountId])
   const [refreshingAssets, setRefreshingAssets] = useState(false)
   const [savedConfig, setSavedConfig] = useState<{ account: Account; time: number } | null>(null)
+  const [historyOpen, setHistoryOpen] = useState(false)
   const [copyOpen, setCopyOpen] = useState(false)
   // 启停乐观态：确认后立刻翻转，驱动按钮/状态句日记式换字；与 item 对齐后清除。
   const [startedOverride, setStartedOverride] = useState<boolean | null>(null)
@@ -392,7 +394,9 @@ export function AccountDetail({
           <AccountOverviewPortfolio portfolioId={portfolioId} portfolioName={portfolioName} accountId={accountId} />
           {gate.gate === 'paused' && <Chip>{gate.label}</Chip>}
           <AccountConnectionStatus accountId={accountId} watched={ledger?.connection} />
+          <AccountChanges key={accountId} accountId={accountId} open={historyOpen} onClose={() => setHistoryOpen(false)} />
           <AccountActions
+            onHistory={() => setHistoryOpen(true)}
             archiveAction={(className) => <ArchiveAction kind="account" id={accountId} name={item.name} className={className}
               onChanged={async () => { await onDashboardRefresh?.(); await account.refresh() }} />}
             name={item.name}

@@ -46,8 +46,8 @@ if name == '_trading':
     sys.exit(0)
 if getattr(module, 'ANALYSIS_FACT_SCHEMA', None) != 42:
     raise RuntimeError('Native extension requires analysis fact schema 42')
-if getattr(module, 'PUBLIC_HEAD', None) != '0049':
-    raise RuntimeError('Native extension requires public migration head 0049')
+if getattr(module, 'PUBLIC_HEAD', None) != '0050':
+    raise RuntimeError('Native extension requires public migration head 0050')
 if getattr(module, 'EXECUTION_REPLAY_SCHEMA', None) != 2 or not hasattr(module.ExecutionReplayWriter, 'append_bytes'):
     raise RuntimeError('Native extension requires execution replay schema 2')
 if getattr(module, 'TRANSFER_PACKAGE_VERSION', None) != 1:

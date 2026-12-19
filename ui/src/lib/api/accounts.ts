@@ -324,3 +324,11 @@ export function deleteAccount(id: number): Promise<Message> {
 export function previewRebalance(id: number) {
   return apiSend<RebalancePreview>('POST', `/account/${id}/rebalance_preview`)
 }
+
+export type ChangeValue = { value: unknown } | { missing: true } | { hidden: true }
+export type AccountChange = { field: string; context?: string; old: ChangeValue; new: ChangeValue }
+type ChangeGroup = { change_id: number; created_at: string; items: AccountChange[] }
+
+export function getAccountChanges(id: number, params: { field: string; skip: number; limit: number }, signal: AbortSignal) {
+  return apiGet<{ data: ChangeGroup[]; count: number }>(`/account/${id}/changes${queryString(params)}`, signal)
+}

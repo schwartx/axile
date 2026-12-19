@@ -249,7 +249,7 @@ fn payload(
     }
     for table in tables {
         let filter = match table.as_str() {
-            "account" | "account_settings" | "portfolio" | "portfolioaccount" => "1",
+            "account" | "account_settings" | "portfolio" | "account_change" => "1",
             "executerecord" => "id IN (SELECT id FROM selected)",
             "execution_receipt" | "order_recovery" | "execution_event" | "execution_artifact" | "target_weight_snapshot" =>
                 "execution_id IN (SELECT execution_id FROM selected)",

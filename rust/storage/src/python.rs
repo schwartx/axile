@@ -622,6 +622,7 @@ business_operations! { register_bytes_operations, business_bytes_operation, PyBy
     account_info_json => crate::accounts::account_info_json,
     account_connection_json => crate::accounts::account_connection_json,
     account_portfolio_records_json => crate::accounts::account_portfolio_records_json,
+    account_changes_json => crate::accounts::changes::list_json,
 }
 
 #[pyfunction]

@@ -7,7 +7,6 @@ from axile.server.db.models.account import (
     AccountBase,
     AccountCreate,
     AccountUpdate,
-    PortfolioAccountBase,
 )
 from axile.server.db.models.account_connection import AccountConnectionState
 from axile.server.db.models.account_control_session import AccountControlSession
@@ -40,7 +39,6 @@ __all__ = [
     "AccountCreate",
     "Account",
     "AccountUpdate",
-    "PortfolioAccountBase",
     "ExecuteRecordBase",
     "AccountControlSession",
     "ExecutionTerminateRequest",

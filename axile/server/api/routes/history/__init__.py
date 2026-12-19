@@ -6,6 +6,7 @@ from axile.server.api.routes.history import (
     accounts,
     assets,
     cash_flows,
+    changes,
     control_audit,
     control_policy,
     evidence,
@@ -24,6 +25,7 @@ router = APIRouter()
 router.include_router(accounts.router)
 router.include_router(assets.router)
 router.include_router(cash_flows.router)
+router.include_router(changes.router)
 router.include_router(control_audit.router)
 router.include_router(control_policy.router)
 router.include_router(evidence.router)
