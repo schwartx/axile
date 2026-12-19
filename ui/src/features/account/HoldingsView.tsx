@@ -7,10 +7,10 @@ import {
   targetQuantityText,
   weightText,
 } from '@/features/account/sizingEvidenceModel'
-import { rebalancePlanOfServer, type RebalanceRow } from '@/lib/derive'
+import { rebalanceSummary, type RebalanceRow } from '@/lib/derive'
 import { displayCurrencyUnit, fmtMoney, signedPct } from '@/lib/format'
 import { formatObservedAt } from '@/lib/scheduleTime'
-import type { AccountRebalancePlan, LatestWeights, Position, TargetSizing } from '@/types/api'
+import type { AccountRebalancePlan, LatestWeights, TargetSizing } from '@/types/api'
 
 const QTY_EPS = 1e-9
 
@@ -92,30 +92,8 @@ function PositionRuler({ row, scale, quantityLabel }: {
   )
 }
 
-function isShort(direction: unknown): boolean {
-  return typeof direction === 'string' && (direction.includes('空') || direction.toLowerCase().includes('short'))
-}
-
-function signedPositionQuantity(position: Position): number | null {
-  const volume = Number(position.volume)
-  if (!Number.isFinite(volume)) return null
-  return isShort(position.direction) ? -Math.abs(volume) : Math.abs(volume)
-}
-
-function currentQuantities(positions: Position[]): Map<string, number> {
-  const result = new Map<string, number>()
-  for (const position of positions) {
-    if (typeof position.symbol !== 'string') continue
-    const quantity = signedPositionQuantity(position)
-    if (quantity == null) continue
-    result.set(position.symbol, (result.get(position.symbol) ?? 0) + quantity)
-  }
-  return result
-}
-
 /** 安静的逐只目标链：策略/账户/可执行/实际四层事实按需展开。 */
 export function HoldingsView({
-  positions,
   executablePlan,
   target,
   equity,
@@ -126,7 +104,6 @@ export function HoldingsView({
   rawTargets = {},
   onSelect,
 }: {
-  positions: Position[]
   executablePlan: AccountRebalancePlan | null
   target: LatestWeights
   equity: number
@@ -137,7 +114,7 @@ export function HoldingsView({
   rawTargets?: Record<string, number>
   onSelect?: (symbol: string, keyboardOpened: boolean) => void
 }) {
-  const plan = rebalancePlanOfServer(executablePlan)
+  const plan = rebalanceSummary(executablePlan)
   const quantityMode = executablePlan?.target_mode === 'quantity'
   const strategyQuantity = executablePlan?.strategy_quantity === true
   const showQuantity = quantityMode || executablePlan?.rows.some(row => row.current_weight == null)
@@ -147,15 +124,14 @@ export function HoldingsView({
     referenceQuoteTime: row.reference_quote_time,
   })) : plan.rows
   const scale = plan.rows.reduce((max, row) => Math.max(max, Math.abs(row.cur), Math.abs(row.tgt)), 0)
-  const actual = currentQuantities(positions)
+  const actual = new Map(executablePlan?.rows.map(row => [row.symbol, row.current_quantity]))
   const available = !strategyQuantity && sizing?.status === 'available'
   const quantizedAligned = rows.filter((row) => {
     const evidence = strategyQuantity ? undefined : sizing?.rows[row.symbol]
     return row.action === 'aligned' && isQuantizedZero(evidence)
   }).length
   const ordinaryAligned = rows.filter(row => row.action === 'aligned').length - quantizedAligned
-  const heldCount = showQuantity ? rows.filter(row => Math.abs(row.cur ?? 0) > QTY_EPS).length
-    : positions.filter((position) => Math.abs(signedPositionQuantity(position) ?? 0) > QTY_EPS).length
+  const heldCount = [...actual.values()].filter(lots => Math.abs(lots ?? 0) > QTY_EPS).length
   const holdingsUnknown = showQuantity && rows.some(row => row.cur == null)
 
   if (executablePlan?.off_symbol_count == null && rows.length === 0) {

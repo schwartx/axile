@@ -238,7 +238,7 @@ class AccountRuntime:
                 await native_call(replay.configure_replay, self)
             self.state.notify(pb.WatchRequest.BASIC)
             if changes.keys() & {"portfolio_id", "market", "account_config"}:
-                self.state.notify(pb.WatchRequest.RECONCILIATION, pb.WatchRequest.PERFORMANCE)
+                self.state.notify(pb.WatchRequest.TARGET, pb.WatchRequest.PERFORMANCE)
             if "is_started" in changes:
                 self.state.maintenance.set()
         except Exception:

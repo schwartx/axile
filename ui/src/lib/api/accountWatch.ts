@@ -5,7 +5,8 @@ import { useLiveConnection } from '@/stores/liveConnection'
 import { useLiveExecStore } from '@/stores/liveExec'
 import { useDomainStore } from '@/stores/domain'
 import { performanceChanged } from '@/features/history/performanceCache'
-import type { AccountConnectionDetail, AccountOverview, MarketDataStatus, Position } from '@/types/api'
+import { compareHoldings, displayTarget } from '@/lib/holdingComparison'
+import type { AccountAssets, TargetWeightSnapshot, AccountConnectionDetail, AccountOverview, MarketDataStatus, Position } from '@/types/api'
 
 export { Topic }
 
@@ -71,7 +72,8 @@ function overview(id: number, publish: (row: AccountOverview | null) => void) {
   let instance: string | undefined
   let basic: AccountUpdate['basic']
   let schedule: AccountUpdate['schedule']
-  let reconciliation: AccountUpdate['reconciliation']
+  let ledger: AccountOverview['ledger']
+  let target: TargetWeightSnapshot | undefined
   let observation: Observation | null | undefined
   let returns: Returns | undefined
   let result: Result | undefined
@@ -85,30 +87,41 @@ function overview(id: number, publish: (row: AccountOverview | null) => void) {
     missing.delete(topic)
     if (update.instanceId !== instance) {
       instance = update.instanceId
-      basic = schedule = reconciliation = observation = returns = result = undefined
+      basic = schedule = ledger = target = observation = returns = result = undefined
     }
     if (update.basic) basic = update.basic
     if (update.schedule) schedule = update.schedule
-    if (update.reconciliation) reconciliation = update.reconciliation
+    if (topic === Topic.ASSETS) ledger = {
+      instanceId: update.instanceId, generation: update.generation,
+      assets: update.assetsJson ? decode<AccountAssets>(update.assetsJson) : undefined,
+    }
+    if (update.targetJson) target = decode<TargetWeightSnapshot>(update.targetJson)
     if (update.observationJson) observation = decode<Observation | null>(update.observationJson)
     if (update.resultJson) result = decode<Result>(update.resultJson)
     if (update.performanceJson) {
       returns = decode<Returns>(update.performanceJson)
       performanceChanged(id)
     }
-    if (missing.size || !basic || !schedule || observation === undefined || !result || !returns || !reconciliation) return
+    if (missing.size || !basic || !schedule || observation === undefined || !result || !returns || !target) return
+    const portfolioId = basic.portfolioId == null ? null : Number(basic.portfolioId)
+    if (target.portfolio_id !== portfolioId) return
     const signal = basic.tradeChannel === 'rebalance_signal'
     const positions = signal && !observation?.positions_known ? null : observation?.positions ?? null
     const weights = positions?.every(p => p.market_value != null)
       ? positions.map(p => Math.abs(p.market_value!)).sort((a, b) => b - a).slice(0, 12) : []
     const observationId = observation?.id ?? null
-    const sameTarget = (reconciliation.observationId == null ? null : Number(reconciliation.observationId)) === observationId
+    const assets = ledger?.assets
+    const current = signal ? positions : assets?.positions_known === false ? null : assets?.positions ?? null
+    const selected = displayTarget(target, current)
+    const observedAt = typeof assets?.update_time === 'string' ? assets.update_time : null
+    const comparison = compareHoldings(selected, current, signal ? observation?.total_asset : assets?.total_asset,
+      signal ? observation?.created_at ?? null : observedAt, signal)
     const sameReturns = returns.observation_id === observationId
     publish({
       account_id: id, name: basic.name, remark: basic.remark ?? null, market: basic.market, trade_channel: basic.tradeChannel,
       currency: signal && observation?.currency || basic.currency, updated_at: basic.updatedAt,
       long_leverage: basic.longLeverage, short_leverage: basic.shortLeverage,
-      portfolio_id: basic.portfolioId == null ? null : Number(basic.portfolioId),
+      portfolio_id: portfolioId,
       is_started: schedule.isStarted, is_scheduled: schedule.isScheduled, next_run_time: schedule.nextRunTime ?? null,
       observation_id: observationId, total_asset: observation?.total_asset ?? 0, available_cash: observation?.available_cash,
       asset_observed_at: observation?.created_at, positions, holdings_count: positions?.length ?? null, position_weights: weights,
@@ -116,9 +129,9 @@ function overview(id: number, publish: (row: AccountOverview | null) => void) {
       live_daily_return: sameReturns ? returns.live_daily_return : null,
       live_daily_pnl: sameReturns ? returns.live_daily_pnl : null,
       signal_daily_pnl: sameReturns ? returns.signal_daily_pnl : null,
-      off_symbol_count: sameTarget ? reconciliation.offSymbolCount : null,
-      signal_reconciliation_pending: sameTarget ? reconciliation.pending as AccountOverview['signal_reconciliation_pending'] : null,
-      target_calculated_at: reconciliation.targetCalculatedAt ?? null,
+      off_symbol_count: comparison?.off_symbol_count ?? null,
+      signal_reconciliation_pending: signal && !comparison ? (positions ? 'target' : 'positions') : null,
+      target: selected, comparison, ledger,
     })
   }
 }
@@ -126,7 +139,7 @@ function overview(id: number, publish: (row: AccountOverview | null) => void) {
 function acquire(id: number, publish: (row: AccountOverview | null) => void) {
   const receive = overview(id, publish)
   const stops = [
-    ...([Topic.BASIC, Topic.SCHEDULE, Topic.OBSERVATION, Topic.PERFORMANCE, Topic.RESULT, Topic.RECONCILIATION] as const)
+    ...([Topic.BASIC, Topic.SCHEDULE, Topic.OBSERVATION, Topic.PERFORMANCE, Topic.RESULT, Topic.TARGET, Topic.ASSETS] as const)
       .map(topic => subscribeAccount(id, { topic }, update => receive(topic, update))),
     subscribeAccount(id, { topic: Topic.EXECUTION }, update => execution(id, update)),
     subscribeAccount(id, { topic: Topic.CONNECTION }, update => {

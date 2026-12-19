@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useRead } from '@/lib/hooks/useRead'
-import type { TargetWeightSnapshot } from '@/types/api'
+import { refreshAccountTargetSnapshot } from '@/lib/api/accounts'
+import type { AccountAssets, AccountOverview, TargetWeightSnapshot } from '@/types/api'
 
 export function targetSnapshotIdentity(snapshot: TargetWeightSnapshot | null): string | null {
   if (!snapshot?.calculated_at) return null
@@ -12,11 +13,14 @@ export function useTargetSnapshot(
   reader: (signal: AbortSignal) => Promise<TargetWeightSnapshot>,
   recalculator: () => Promise<TargetWeightSnapshot>,
   queryKey: string,
-  enabled = true,
-  revision?: string | null,
 ) {
-  const snapshot = useRead(reader, { queryKey, revision, enabled })
-  const reloadSnapshot = snapshot.refresh
+  const snapshot = useRead(reader, { queryKey })
+  const refresh = useRecalculation(snapshot.data, queryKey, recalculator, snapshot.refresh)
+  return { ...snapshot, reloadSnapshot: snapshot.refresh, ...refresh }
+}
+
+function useRecalculation(data: TargetWeightSnapshot | null, queryKey: string,
+  recalculator: () => Promise<TargetWeightSnapshot>, reloadSnapshot?: () => Promise<unknown>) {
   const [recalculating, setRecalculating] = useState(false)
   const [recalculateError, setRecalculateError] = useState<Error | null>(null)
   const currentKey = useRef(queryKey)
@@ -29,20 +33,20 @@ export function useTargetSnapshot(
     setRecalculating(false)
     setRecalculateError(null)
     return () => { active.generation += 1 }
-  }, [queryKey, enabled])
-  const snapshotIdentityRef = useRef(targetSnapshotIdentity(snapshot.data))
+  }, [queryKey])
+  const snapshotIdentityRef = useRef(targetSnapshotIdentity(data))
 
   useEffect(() => {
-    const identity = targetSnapshotIdentity(snapshot.data)
+    const identity = targetSnapshotIdentity(data)
     if (identity !== snapshotIdentityRef.current) {
       snapshotIdentityRef.current = identity
       setRecalculateError(null)
     }
-  }, [snapshot.data])
+  }, [data])
 
   const recalculate = useCallback(async () => {
     const active = operation.current
-    if (!enabled || active.busy) return
+    if (active.busy) return
     active.busy = true
     const generation = ++active.generation
     const valid = () => generation === active.generation && currentKey.current === queryKey
@@ -51,20 +55,25 @@ export function useTargetSnapshot(
     try {
       await recalculator()
       if (!valid()) return
-      await reloadSnapshot()
+      await reloadSnapshot?.()
       if (valid()) setRecalculateError(null)
     } catch (error) {
       if (valid()) setRecalculateError(error instanceof Error ? error : new Error(String(error)))
     } finally {
       if (valid()) { active.busy = false; setRecalculating(false) }
     }
-  }, [enabled, queryKey, recalculator, reloadSnapshot])
+  }, [queryKey, recalculator, reloadSnapshot])
 
   return {
-    ...snapshot,
     recalculating,
     recalculateError,
     recalculate,
-    reloadSnapshot,
   }
+}
+
+export function useHoldingComparison(id: number, item: AccountOverview | null, assets?: AccountAssets) {
+  const data = item?.target ?? null
+  const comparison = assets ? item?.comparison ?? null : null
+  const refresh = useRecalculation(data, `account:${id}:${item?.portfolio_id}`, () => refreshAccountTargetSnapshot(id))
+  return { weights: { data, loading: !item, ...refresh }, comparison }
 }
