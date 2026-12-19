@@ -21,7 +21,7 @@ def create_executor(account_config):
             connection=connection_monitor(executor),
             logger=executor.logger,
             on_order=partial(fills.on_order, executor),
-            on_trade=partial(fills.on_trade, executor),
+            on_trade=partial(fills.record_trade, executor),
             on_quote=executor.on_quote,
             on_connection=executor.on_connection,
             on_account_change=executor.invalidate_assets,

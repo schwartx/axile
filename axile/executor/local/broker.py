@@ -31,7 +31,6 @@ class LocalBroker(Executor):
         self.orders = {}
         self.trades = {}
         self.quotes = {}
-        self._orders = set()
         self._prices = set()
         self.connected = False
         self.monitoring = False
@@ -82,14 +81,6 @@ class LocalBroker(Executor):
 
     def _get_account_mark(self):
         return f"本地模拟 {self.account_id}"
-
-    def register_order_callback(self, callback):
-        """订阅本地终态。"""
-        self._orders.add(callback)
-
-    def unregister_order_callback(self, callback):
-        """取消委托订阅。"""
-        self._orders.discard(callback)
 
     def register_price_callback(self, callback):
         """登记行情观察者。"""
@@ -322,8 +313,6 @@ class LocalBroker(Executor):
                 )
                 self.trades[key] = trade
                 self.apply_trade(trade, unit, cash_stock=self.stock, require_close_split=False, order=order)
-            for callback in tuple(self._orders):
-                callback(order)
             return order
 
     def _get_pending_orders_impl(self, symbol=None):

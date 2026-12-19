@@ -21,7 +21,7 @@ from axile.common.trade_channel import TradeChannel
 from axile.executor.account_orders import AccountEvent, AccountRevisionChanged, _save_terminal
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso, get_default_clock
 from axile.executor.broker import Broker
-from axile.executor.callbacks import CallbackDispatcher, OrderUpdateCallback, PriceDataCallback, TradeCallback
+from axile.executor.callbacks import CallbackDispatcher, PriceDataCallback
 from axile.executor.connection_state import connection_monitor
 from axile.executor.constants.trading import OrderDirection, OrderType
 from axile.executor.futures_close_policy import FuturesClosePolicy
@@ -107,12 +107,9 @@ class Executor:
 
     def _initialize_connection(self, account_config: AccountConfig) -> None:
         if self.channel_type == "ctp":
-            from axile.executor.ctp import settlement
-
             broker = cast("CTPBroker", self._live)
             for name, request, stage in broker.connection_requests():
                 dispatch(self, name, partial(broker._send_stage, name, request, stage))
-            settlement._process_unassociated_trades(self)
             return cast("CTPBroker", self._live)._require_active_connection()
         if self.channel_type == "tq":
             from axile.executor.tq import fills
@@ -1111,25 +1108,9 @@ class Executor:
             return self._read_income(self, day)
         raise NotImplementedError("该渠道暂不支持损益流水查询")
 
-    def register_order_callback(self, callback: OrderUpdateCallback) -> None:
-        """注册订单更新回调函数."""
-        self._callback_dispatcher.register_order_callback(callback)
-
-    def register_trade_callback(self, callback: TradeCallback) -> None:
-        """注册成交记录回调函数."""
-        self._callback_dispatcher.register_trade_callback(callback)
-
     def register_price_callback(self, callback: PriceDataCallback) -> None:
         """注册价格数据回调函数."""
         self._callback_dispatcher.register_price_callback(callback)
-
-    def unregister_order_callback(self, callback: OrderUpdateCallback) -> None:
-        """注销订单更新回调函数."""
-        self._callback_dispatcher.unregister_order_callback(callback)
-
-    def unregister_trade_callback(self, callback: TradeCallback) -> None:
-        """注销成交记录回调函数."""
-        self._callback_dispatcher.unregister_trade_callback(callback)
 
     def unregister_price_callback(self, callback: PriceDataCallback) -> None:
         """注销价格数据回调函数."""
@@ -1224,8 +1205,6 @@ class Executor:
             (order, clock_now_iso(tz=UTC)) if order is not None else None,
         )
         self.deliver_effects(effects)
-        if delivered and trade.order_id:
-            self.account_changed(AccountEvent.TRADE)
         return delivered
 
     def remember_assets(
@@ -1247,7 +1226,7 @@ class Executor:
             ctp,
         ):
             raise AccountRevisionChanged("账户执行已开始或委托成交未对齐，无法采纳本次快照")
-        self.account_changed(AccountEvent.BALANCE)
+        self.account_changed(AccountEvent.ORDER if confirmed is not None else AccountEvent.BALANCE)
         return assets
 
     def refresh_cash(
@@ -1300,17 +1279,13 @@ class Executor:
     ) -> tuple[Order | None, bool]:
         """合并查询事实，调用方仅在对外查询或交付渠道回执时需要订单对象。"""
         reconciled = getattr(self.broker, "order_reconciled", None)
-        accepted, terminal, repair, effects = self.ledger.confirm_order(
+        _, terminal, repair, effects = self.ledger.confirm_order(
             key,
             report,
             watermark,
             clock_now_iso(tz=UTC),
             project or reconciled is not None,
         )
-        if accepted and report is not None and self.broker is not None and self.channel_type == "ctp":
-            from axile.executor.ctp.settlement import orders_accepted
-
-            orders_accepted(self, [report])
         self.deliver_effects(effects)
         if terminal is not None and reconciled is not None:
             reconciled(terminal)
@@ -1326,10 +1301,6 @@ class Executor:
     ) -> list[int]:
         """按查询起始版本合并委托，交付已采纳行的下标。"""
         accepted, effects = self.ledger.reconcile_orders(orders, watermark, drop_missing, symbol, clock_now_iso(tz=UTC))
-        if self.broker is not None and self.channel_type == "ctp":
-            from axile.executor.ctp.settlement import orders_accepted
-
-            orders_accepted(self, [orders[i] for i in accepted])
         self.deliver_effects(effects)
         return accepted
 

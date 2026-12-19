@@ -61,7 +61,6 @@ def _create(runtime: AccountRuntime) -> None:
     topics = {
         AccountEvent.QUOTE: (topic.ESTIMATE,),
         AccountEvent.BALANCE: (topic.ASSETS, topic.ESTIMATE),
-        AccountEvent.TRADE: (topic.ACTIVITY, topic.ORDERS, topic.ASSETS, topic.ESTIMATE),
         AccountEvent.ORDER: (topic.ORDERS, topic.ACTIVITY, topic.ASSETS, topic.ESTIMATE),
         AccountEvent.FAILURE: (topic.ACTIVITY,),
     }

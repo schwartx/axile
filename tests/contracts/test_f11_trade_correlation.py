@@ -47,33 +47,31 @@ def changed(row, **fields):
 def test_old_session_same_ref_uses_exchange_identity(broker):
     """跨会话委托引用相同时按交易所委托标识关联。"""
     executor = broker.executor
-    received = []
-    executor.register_trade_callback(received.append)
     # 当前会话复用 OrderRef，但系统编号不同。
     executor.broker._on_order(changed(broker.order, SessionID=2, OrderSysID="new"))
     executor.broker._on_trade(broker.trade)
     executor.broker._on_trade(broker.trade)
     executor.broker._on_trade(changed(broker.trade, TradeID="T2"))
+    received = executor.ledger.order_trades(("ag2612", "20260909:7:1:10"))
     assert [(t.trade_id, t.order_id) for t in received] == [("T1", "20260909:7:1:10"), ("T2", "20260909:7:1:10")]
 
 
 def test_trade_before_order_is_retained_blocks_new_orders_and_replayed_once(broker):
     """早到成交阻止新委托，关联成功后只入账一次。"""
     executor = broker.executor
-    received = []
-    executor.register_trade_callback(received.append)
     trade = changed(broker.trade, OrderSysID="late", TradeID="T2")
     executor.broker._on_trade(trade)
     executor.broker._on_trade(trade)
-    assert not received
+    key = ("ag2612", "20260909:7:1:11")
+    assert not executor.ledger.order_trades(key)
     assert executor.ledger.orders_blocked()
     with pytest.raises(CtpRequestError, match="未归属"):
         _require_new_order_ready(executor)
     executor.broker._on_order(changed(broker.order, OrderSysID="late", OrderRef="11"))
-    assert [trade.order_id for trade in received] == ["20260909:7:1:11"]
+    assert [trade.order_id for trade in executor.ledger.order_trades(key)] == ["20260909:7:1:11"]
     executor.broker._on_trade(trade)
     executor.broker._on_order(changed(broker.order, OrderSysID="late", OrderRef="11"))
-    assert len(received) == 1
+    assert len(executor.ledger.order_trades(key)) == 1
     _require_new_order_ready(executor)
 
 
@@ -91,7 +89,6 @@ def test_standard_reports_need_no_channel_identity():
     ledger.record_trade(copy_data(trade, update={"exchange_order_id": ""}), (10, False, False), None)
     assert not ledger.orders_blocked()
     assert [t.trade_id for t in ledger.order_trades(("A", "local"))] == ["T"]
-    assert [t.order_id for t in ledger.take_trade_events()] == ["local"]
 
 
 @pytest.mark.parametrize("change", [{"trade_volume": 2}, {"exchange_order_id": "100"}])
@@ -103,7 +100,7 @@ def test_conflicting_pending_fill_cannot_use_a_known_order(broker, change):
     with pytest.raises(RuntimeError, match="冲突"):
         ledger.record_trade(copy_data(trade, update=change), (10, False, True), None)
     assert ledger.orders_blocked()
-    assert not ledger.take_trade_events()
+    assert not ledger.order_trades(("ag2612", "20260909:7:1:10"))
 
 
 def test_ambiguous_mapping_cannot_overwrite_previous_identity(broker):

@@ -15,7 +15,7 @@ use axile_accounting::control::{
 };
 use axile_accounting::engine::{self, Intent};
 use axile_accounting::execution::Positions;
-use axile_accounting::session::OrderMetadata;
+use axile_accounting::session::{FillKey, OrderMetadata};
 use axile_accounting::sizing::Specification;
 use axile_accounting::valuation;
 use axile_accounting::{
@@ -179,6 +179,7 @@ enum ClientReport {
 }
 
 type TerminalTask = (PyOrder, Py<PyAny>);
+type Cursor = ((u64, u64, bool), Vec<FillKey>);
 type Effects = (Option<bool>, Option<Vec<TerminalTask>>);
 type Confirmation = (bool, Option<PyOrder>, bool, Effects);
 
@@ -414,11 +415,45 @@ impl PyLedger {
         }
         Ok(fact)
     }
-    fn effects(&mut self, py: Python<'_>, before: (u64, u64, bool, usize)) -> Effects {
-        for row in &self.0.session.trade_events[before.3..] {
-            self.capture(py, None, |c| c.trade(row, None));
+    // 回放只需检查本次调用前尚未归属的键，不保留第二份成交。
+    fn cursor(&self) -> Cursor {
+        let pending = if self.2.is_some() {
+            self.0.pending_fill_keys().cloned().collect()
+        } else {
+            Vec::new()
+        };
+        (self.0.change_cursor(), pending)
+    }
+
+    fn capture_resolved(&self, py: Python<'_>, keys: Vec<FillKey>) {
+        for key in keys {
+            if let Some(row) = self.0.booked_trade(&key) {
+                self.capture(py, None, |c| c.trade(&row, None));
+            }
         }
-        let wake = self.0.changed_since(before);
+    }
+
+    fn capture_fill(
+        &self,
+        py: Python<'_>,
+        trade: &PyTrade,
+        paired: Option<&PyOrder>,
+        changed: Option<&PyOrder>,
+        pending: &mut Vec<FillKey>,
+    ) {
+        let mut key = trade.row.0.clone();
+        key.3 = key.3.trim().to_owned();
+        pending.retain(|k| k != &key);
+        self.capture_resolved(py, std::mem::take(pending));
+        let fact = self.0.booked_trade(&key);
+        self.capture(py, changed, |c| {
+            c.trade(fact.as_ref().unwrap_or(&trade.row), paired)
+        });
+    }
+
+    fn effects(&mut self, py: Python<'_>, before: Cursor) -> Effects {
+        self.capture_resolved(py, before.1);
+        let wake = self.0.changed_since(before.0);
         let ready = &mut self.0.delivery.ready;
         let events = (!ready.is_empty()).then(|| {
             ready
@@ -972,16 +1007,14 @@ impl PyLedger {
                 *limit,
             )
         });
-        let start = self.0.session.trade_events.len();
+        let (_, pending) = self.cursor();
         let installed = self
             .0
             .install_assets(basis, session, confirmed, market)
             .map_err(error)?;
         if installed {
             self.capture_assets(py);
-            for row in &self.0.session.trade_events[start..] {
-                self.capture(py, None, |c| c.trade(row, None));
-            }
+            self.capture_resolved(py, pending);
         }
         Ok(installed)
     }
@@ -1090,7 +1123,7 @@ impl PyLedger {
         symbol: Option<&str>,
         sampled: String,
     ) -> PyResult<(Vec<usize>, Effects)> {
-        let before = self.0.change_cursor();
+        let before = self.cursor();
         let (accepted, missing) = self
             .0
             .reconcile_orders(
@@ -1120,7 +1153,7 @@ impl PyLedger {
         sampled: String,
         project: bool,
     ) -> PyResult<Confirmation> {
-        let before = self.0.change_cursor();
+        let before = self.cursor();
         let (accepted, terminal, repair) = self
             .0
             .confirm_order(key, row.map(|o| o.row.clone()), watermark, sampled, project)
@@ -1145,7 +1178,7 @@ impl PyLedger {
         sampled: String,
         watermark: Option<u64>,
     ) -> PyResult<(bool, Effects)> {
-        let before = self.0.change_cursor();
+        let before = self.cursor();
         let accepted = self
             .0
             .accept_report(row.row.clone(), closing, queried, false, watermark, sampled)
@@ -1257,7 +1290,7 @@ impl PyLedger {
         let mut book = slf.try_borrow_mut()?;
         let paired = report.as_ref().map(|(o, _)| o.get());
         let version = book.0.order_version();
-        let before = book.0.change_cursor();
+        let mut before = book.cursor();
         let terms = match terms {
             FillTerms::Wallet(asset) => TradeTerms::Wallet(asset),
             FillTerms::Instrument((unit, cash_stock, require_close_split)) => {
@@ -1279,8 +1312,8 @@ impl PyLedger {
             let changed = paired
                 .filter(|_| book.0.order_version() != version)
                 .and_then(|order| book.current_order(order));
-            if delivered && !row.row.1 .0.is_empty() {
-                book.capture(py, changed.as_ref(), |c| c.trade(&row.row, paired));
+            if delivered {
+                book.capture_fill(py, row, paired, changed.as_ref(), &mut before.1);
             } else if let Some(order) = changed {
                 book.capture(py, None, |c| c.order(&order, "report"));
             }
@@ -1383,7 +1416,7 @@ impl PyLedger {
         fact: ClientReport,
         sampled: Option<String>,
     ) -> PyResult<(Option<ClientReport>, Effects)> {
-        let before = self.0.change_cursor();
+        let mut before = self.cursor();
         let fact = self.identify_stock(py, fact)?;
         let mut deliver = true;
         match &fact {
@@ -1412,8 +1445,8 @@ impl PyLedger {
                             None,
                         )
                         .map_err(error)?;
-                    if deliver {
-                        self.capture(py, None, |c| c.trade(&trade.get().row, None));
+                    if deliver && self.2.is_some() {
+                        self.capture_fill(py, trade.get(), None, None, &mut before.1);
                     }
                 }
             }
@@ -1428,7 +1461,7 @@ impl PyLedger {
         rows: Vec<ClientReport>,
         key: Option<Key>,
     ) -> PyResult<(Vec<ClientReport>, Effects)> {
-        let before = self.0.change_cursor();
+        let before = self.cursor();
         let mut facts = rows
             .into_iter()
             .map(|row| self.identify_stock(py, row))
@@ -1459,7 +1492,7 @@ impl PyLedger {
         row: &PyOrder,
         sampled: String,
     ) -> PyResult<Effects> {
-        let before = self.0.change_cursor();
+        let before = self.cursor();
         self.0
             .submitted(symbol, token, row.row.clone(), sampled)
             .map_err(command_error)?;
@@ -1480,7 +1513,7 @@ impl PyLedger {
         py: Python<'_>,
         rows: Vec<Py<PyOrder>>,
     ) -> PyResult<Effects> {
-        let before = self.0.change_cursor();
+        let before = self.cursor();
         for order in rows {
             let row = &order.get().row;
             self.0
@@ -1507,14 +1540,6 @@ impl PyLedger {
     }
     fn orders_blocked(&self) -> bool {
         self.0.blocked()
-    }
-    fn take_trade_events(&mut self) -> Vec<PyTrade> {
-        self.0
-            .session
-            .trade_events
-            .drain(..)
-            .map(PyTrade::from)
-            .collect()
     }
     #[allow(clippy::too_many_arguments)]
     fn estimate_ctp(
@@ -1591,7 +1616,7 @@ impl PyLedger {
         Ok(accepted)
     }
     fn register_terminal(&mut self, py: Python<'_>, key: Key, output: Py<PyAny>) -> Effects {
-        let before = self.0.change_cursor();
+        let before = self.cursor();
         self.0.register_terminal(key, std::sync::Arc::new(output));
         self.effects(py, before)
     }

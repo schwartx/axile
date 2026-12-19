@@ -262,16 +262,15 @@ impl Resident {
             .wallet_trade(key.clone(), row, buy, side, row.2.timestamp.unwrap(), asset)
     }
 
-    pub fn change_cursor(&self) -> (u64, u64, bool, usize) {
+    pub fn change_cursor(&self) -> (u64, u64, bool) {
         (
             self.order_snapshot_version(),
             self.account.revision,
             self.interruption().is_some(),
-            self.session.trade_events.len(),
         )
     }
 
-    pub fn changed_since(&self, before: (u64, u64, bool, usize)) -> Option<bool> {
+    pub fn changed_since(&self, before: (u64, u64, bool)) -> Option<bool> {
         let after = self.change_cursor();
         (after != before).then_some(after.2 && !before.2)
     }
@@ -863,6 +862,15 @@ impl Resident {
         let booked = self.account.trades.get(&row.0).cloned();
         self.session.activity.trade(row, historical, booked);
         Ok(())
+    }
+
+    pub fn pending_fill_keys(&self) -> impl Iterator<Item = &session::FillKey> {
+        self.session.pending_fills.iter().map(|(key, _)| key)
+    }
+
+    pub fn booked_trade(&self, key: &session::FillKey) -> Option<TradeRow> {
+        let trade = self.account.trades.get(key)?.read();
+        trade.booked.map(|_| trade.row(key))
     }
 
     pub fn order_trades(&self, key: Key) -> Vec<TradeRow> {

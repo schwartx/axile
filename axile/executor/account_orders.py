@@ -16,7 +16,6 @@ class AccountEvent(Enum):
 
     QUOTE = auto()
     ORDER = auto()
-    TRADE = auto()
     BALANCE = auto()
     SESSION = auto()
     FAILURE = auto()
