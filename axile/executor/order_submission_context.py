@@ -23,15 +23,8 @@ def order_submission_context(
 
 
 def get_order_submission_validator() -> Callable[[], None] | None:
-    """读取本次委托的行情校验，供渠道显式携带到原生提交线程。"""
+    """读取本次委托的行情校验，供执行器在提交前复核。"""
     return _order_validation.get()
-
-
-def validate_order_submission() -> None:
-    """在账户控制放行后重验本次委托实际消费的行情，不重新选取报价。"""
-    validate = get_order_submission_validator()
-    if validate is not None:
-        validate()
 
 
 def get_order_submission_context() -> dict[str, object] | None:

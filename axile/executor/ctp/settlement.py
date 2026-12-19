@@ -20,7 +20,6 @@ from axile.executor.account_orders import AccountRevisionChanged
 from axile.executor.algorithms.utils.clock import (
     clock_now,
     clock_now_iso,
-    clock_now_ms,
 )
 from axile.executor.asset_observations import is_degraded_snapshot_source
 from axile.executor.constants.order_status import OrderStatus
@@ -328,7 +327,7 @@ def load_initial_assets(self, quantity: bool) -> AccountAssets:
 
 
 def orders_accepted(self, orders: list[Order]) -> None:
-    """快照水位过滤完成后，才向持久化记录器交付委托事实。"""
+    """委托入账后重新关联尚未匹配的成交。"""
     if orders and self.broker._ready:
         _process_unassociated_trades(self)
 
@@ -387,7 +386,7 @@ def _control_request_result(executor, rid, outcome, metadata=None) -> None:
             guard.update_event_outcome(index, outcome=outcome, metadata=metadata)
 
 
-def _control_order_result(executor, row, outcome, metadata=None, *, order_id=None, terminal=False) -> None:
+def _control_order_result(executor, row, outcome, metadata=None, *, order_id=None) -> None:
     ref = str(getattr(row, "OrderRef", ""))
     if not ref:
         return
@@ -399,13 +398,6 @@ def _control_order_result(executor, row, outcome, metadata=None, *, order_id=Non
     ]
     if len(matches) == 1:
         _control_request_result(executor, matches[0], outcome, metadata)
-
-
-def _request_rejected(executor, key, code):
-    if key is not None:
-        executor.ledger.not_sent(key)
-    if code == -3:
-        executor.ledger.broker_limit("ctp_second", clock_now_ms())
 
 
 def _before_insert(executor, symbol, order_id, volume):
@@ -449,7 +441,6 @@ def _accept_report(executor, row):
             row,
             "broker_rejected" if o.status == OrderStatus.REJECTED else "broker_acknowledged",
             order_id=o.order_id,
-            terminal=o.is_completed(),
         )
     executor._callback_dispatcher.dispatch_order_update(o)
 

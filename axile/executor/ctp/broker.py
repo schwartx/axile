@@ -341,10 +341,6 @@ class CTPBroker(Broker):
             self._request_id += 1
             return self._request_id
 
-    def _submitted_order_id(self, req) -> str:
-        """返回本会话报单编号对应的稳定订单身份。"""
-        return stable_order_id(self._trading_day, self._front_id, self._session_id, str(getattr(req, "OrderRef", "")))
-
     def _on_control_action_error(self, row, info, request_id=None) -> None:
         """撤单拒绝仅按请求身份关联，不能用订单号猜测多次撤单。"""
         detail = insert_error_detail(info)
@@ -562,11 +558,11 @@ class CTPBroker(Broker):
         finally:
             self._query_lock.release()
 
-    def _query(self, name, req, *, symbol=None, timeout=None) -> list[Any]:
+    def _query(self, name, req, *, timeout=None) -> list[Any]:
         with self.connection.accessing():
-            return self._query_connected(name, req, symbol=symbol, timeout=timeout)
+            return self._query_connected(name, req, timeout=timeout)
 
-    def _query_connected(self, name, req, *, symbol=None, timeout=None):
+    def _query_connected(self, name, req, *, timeout=None):
         wait_seconds = self._timeout if timeout is None else timeout
         order_deadline = None
         if name == "ReqQryOrder" and timeout is not None:
@@ -695,7 +691,7 @@ class CTPBroker(Broker):
         request.InstrumentID = symbol
         request.ExchangeID = str(getattr(self._instruments.get(symbol), "ExchangeID", ""))
         request.HedgeFlag = td.THOST_FTDC_HF_Speculation
-        rows = self._query("ReqQryInstrumentMarginRate", request, symbol=symbol, timeout=min(self._timeout, 5.0))
+        rows = self._query("ReqQryInstrumentMarginRate", request, timeout=min(self._timeout, 5.0))
         matches = [
             row
             for row in rows
@@ -713,7 +709,7 @@ class CTPBroker(Broker):
         request.BrokerID = self._config().broker_id
         request.InstrumentID = symbol
         request.HedgeFlag = td.THOST_FTDC_HF_Speculation
-        rows = self._query("ReqQryExchangeMarginRate", request, symbol=symbol, timeout=min(self._timeout, 5.0))
+        rows = self._query("ReqQryExchangeMarginRate", request, timeout=min(self._timeout, 5.0))
         matches = [
             row
             for row in rows
@@ -735,7 +731,7 @@ class CTPBroker(Broker):
         previous = getattr(state, "fee_deadline", None)
         state.fee_deadline = clock_monotonic() + timeout
         try:
-            rows = self._query("ReqQryInstrumentCommissionRate", req, symbol=symbol, timeout=timeout)
+            rows = self._query("ReqQryInstrumentCommissionRate", req, timeout=timeout)
         finally:
             state.fee_deadline = previous
         product = _trading.futures_product(symbol) if "." not in symbol else None
@@ -874,7 +870,6 @@ class CTPBroker(Broker):
             rows = self._query(
                 "ReqQryDepthMarketData",
                 build_query_depth_market_data(symbol, exchange_id),
-                symbol=symbol,
                 timeout=min(self._timeout, 3.0),
             )
             for row in reversed(rows):
@@ -1023,8 +1018,12 @@ class CTPBroker(Broker):
     def place_order(self, symbol, direction, order_type, volume, price=0, **kwargs):
         """独立报单。"""
         req, order = self.prepare_order(symbol, direction, order_type, volume, price, **kwargs)
-        self._send("ReqOrderInsert", req)
+        self.send_order(req)
         return order
+
+    def send_order(self, request, *, rid=None):
+        """发送本会话已构造的原生报单。"""
+        self._send("ReqOrderInsert", request, rid=rid)
 
     def prepare_order(self, symbol, direction, order_type, volume, price=0, **kwargs):
         """按指定开平标志提交委托。"""

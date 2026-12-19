@@ -56,8 +56,9 @@ export function ControlUsage({ frame, operations, groups, commonKeys, search }: 
         .map(rule => rule.symbol).filter((symbol): symbol is string => !!symbol))].map(symbol => row(item, 'symbol', symbol))}
     </Fragment>)}</tbody>
   </table>
+  const showCalls = frame?.calls && callMetrics.some(([, , label]) => label.includes(search))
   return <>
-    {frame?.calls && callMetrics.some(([, , label]) => label.includes(search)) &&
+    {showCalls &&
       <CallCounts key={frame.account_id} frame={frame} />}
     {common.length > 0 && <div aria-label="常用操作今日用量" role="group" className="grid auto-cols-fr grid-flow-col gap-3">
       {common.map(item => {
@@ -78,7 +79,7 @@ export function ControlUsage({ frame, operations, groups, commonKeys, search }: 
     </div>}
     {visibleGroups.length > 0 && table('共享限制', visibleGroups, 'group')}
     {visibleOperations.length > 0 && table('操作用量', visibleOperations, 'account')}
-    {search && !visibleGroups.length && !visibleOperations.length && <p className="py-4 text-sm text-ink-3">没有匹配的操作或共享限制</p>}
+    {search && !showCalls && !visibleGroups.length && !visibleOperations.length && <p className="py-4 text-sm text-ink-3">没有匹配的操作或共享限制</p>}
   </>
 }
 

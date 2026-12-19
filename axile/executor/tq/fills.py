@@ -4,13 +4,11 @@ from __future__ import annotations
 
 from functools import partial
 from typing import Literal
-from uuid import uuid4
 
 from axile.executor import catalog_execution
 from axile.executor.account_estimate import estimate_last
 from axile.executor.constants.trading import OrderDirection
 from axile.executor.futures_order_intent import is_close_intent
-from axile.executor.order_submission_context import get_order_submission_context, validate_order_submission
 from axile.executor.quota import dispatch, quota_wait_budget
 from axile.executor.tq.converters import to_order
 from axile.server._native._trading import AccountAssets, Trade
@@ -115,8 +113,8 @@ def connect(executor, config):
     executor._instrument_provider.bind(partial(_query_catalog, executor), channel="tq")
 
 
-def place_order(executor, symbol, direction, order_type, volume, price, **kwargs):
-    """确认开平标志和额度后提交给天勤线程。"""
+def prepare_order(executor, symbol, direction, order_type, volume, kwargs):
+    """确定天勤开平标志并检查单笔数量。"""
     if kwargs.get("offset_flag") is None:
         kwargs["offset_flag"] = (
             close_offset(executor, symbol, direction == OrderDirection.SELL, volume)
@@ -127,10 +125,6 @@ def place_order(executor, symbol, direction, order_type, volume, price, **kwargs
     if maximum is not None and volume > maximum:
         raise ValueError(f"TqSdk 委托数量 {volume} 超过单笔上限 {maximum}")
     catalog_execution.ensure_instrument_symbols(executor, [symbol])
-    validate_order_submission()
-    order_id = uuid4().hex
-    executor.order_submitting(symbol, order_id, get_order_submission_context() or executor.execution_context)
-    return executor.broker.place_order(symbol, direction, order_type, volume, price, order_id=order_id, **kwargs)
 
 
 def on_order(executor, report, *, changed=None, cancel_error=None):

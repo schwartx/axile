@@ -155,6 +155,24 @@ class Quota:
     def dispatch(self, operation, call, *, symbol=None, metadata=None, ticket=None):
         """向账本提交渠道操作及其调用上下文。"""
         fields = dict(metadata or {})
+        if self.channel == "ctp" and (operation == "place_order" or operation.startswith("Req")):
+            send = call
+
+            def call(*args):
+                from axile.executor.ctp.errors import CtpRequestError
+
+                try:
+                    return send(*args)
+                except CtpRequestError as exc:
+                    if exc.return_code == -3:
+                        self.port.ledger.broker_limit("ctp_second", self._now_ms())
+                    if exc.return_code is not None:
+                        for index in self.active_attempt_indices():
+                            self.update_event_outcome(
+                                index, outcome="broker_sync_rejected", metadata={"return_code": exc.return_code}
+                            )
+                    raise
+
         return self.port.ledger.dispatch(
             self,
             (ticket, operation, symbol, fields.get("order_id")),
