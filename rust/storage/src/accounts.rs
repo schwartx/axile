@@ -271,21 +271,6 @@ fn require_on(connection: &Connection, account_id: i64) -> Result<Value, Analysi
         .ok_or_else(|| AnalysisError::new("ACCOUNT_NOT_FOUND", "账户不存在"))
 }
 
-pub(crate) fn latest_portfolio_on(
-    connection: &Connection,
-    account_id: i64,
-) -> Result<Option<i64>, AnalysisError> {
-    connection
-        .query_row(
-            "SELECT portfolio_id FROM account WHERE id=?1",
-            [account_id],
-            |row| row.get(0),
-        )
-        .optional()
-        .map(|value| value.flatten())
-        .map_err(sql)
-}
-
 pub(crate) fn latest_account_on(
     connection: &Connection,
     portfolio_id: i64,
@@ -548,13 +533,6 @@ pub fn account_connection_json(path: &str, request: &Value) -> Result<Vec<u8>, A
             true,
         )?)
     })
-}
-
-pub fn account_portfolio_records_json(
-    path: &str,
-    request: &Value,
-) -> Result<Vec<u8>, AnalysisError> {
-    json_bytes(&account_portfolio_records(path, request)?)
 }
 
 pub fn account_create_replay(path: &str, request: &Value) -> Result<Value, AnalysisError> {
@@ -960,11 +938,11 @@ pub fn account_dashboard_context(
                 )
             })
             .collect();
-        let pairs: Vec<_> = ids
+        let pairs: Vec<_> = accounts
             .iter()
-            .filter_map(|id| {
-                let portfolio_id = inputs[id.to_string()]["portfolio_id"].as_i64()?;
-                Some(json!({"account_id":id,"portfolio_id":portfolio_id}))
+            .filter_map(|account| {
+                let portfolio_id = account["portfolio_id"].as_i64()?;
+                Some(json!({"account_id":account["id"],"portfolio_id":portfolio_id}))
             })
             .collect();
         let mut targets =
@@ -1014,40 +992,6 @@ pub fn account_next_run_context(path: &str, request: &Value) -> Result<Value, An
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(sql)?;
         Ok(json!({"account": account, "pending_scheduled_at": times}))
-    })
-}
-
-pub fn account_portfolio_records(path: &str, request: &Value) -> Result<Value, AnalysisError> {
-    let account_id = id(request)?;
-    let skip = request
-        .get("skip")
-        .and_then(Value::as_i64)
-        .unwrap_or(0)
-        .max(0);
-    let limit = request
-        .get("limit")
-        .and_then(Value::as_i64)
-        .unwrap_or(100)
-        .clamp(1, 500);
-    crate::with_read_snapshot(Path::new(path), |connection| {
-        require_on(connection, account_id)?;
-        let count: i64 = connection
-            .query_row(
-                "SELECT count(*) FROM account_change WHERE field='portfolio_id' AND account_id=?1",
-                [account_id],
-                |row| row.get(0),
-            )
-            .map_err(sql)?;
-        let mut statement = connection.prepare("SELECT account_id,json_extract(new_value,'$'),created_at_us FROM account_change WHERE field='portfolio_id' AND account_id=?1 ORDER BY id LIMIT ?2 OFFSET ?3").map_err(sql)?;
-        let rows = statement.query_map(params![account_id,limit,skip], |row| Ok(json!({"account_id":row.get::<_,i64>(0)?,"portfolio_id":row.get::<_,Option<i64>>(1)?,"created_at":crate::time_us::read(row,2)?}))).map_err(sql)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)?;
-        Ok(json!({"data": rows, "count": count}))
-    })
-}
-
-pub fn account_latest_portfolio(path: &str, request: &Value) -> Result<Value, AnalysisError> {
-    let account_id = id(request)?;
-    crate::with_read_snapshot(Path::new(path), |connection| {
-        Ok(json!(latest_portfolio_on(connection, account_id)?))
     })
 }
 

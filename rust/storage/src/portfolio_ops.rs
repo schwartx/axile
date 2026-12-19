@@ -249,7 +249,7 @@ fn bound_context_on(connection: &Connection, request: &Value) -> Result<Value, A
     let account_id = integer(request, "account_id")?;
     accounts::ensure_current_on(connection, account_id)?;
     let account = accounts::snapshot_on(connection, account_id)?;
-    let portfolio_id = accounts::latest_portfolio_on(connection, account_id)?;
+    let portfolio_id = account.as_ref().and_then(|a| a["portfolio_id"].as_i64());
     let portfolio = portfolio_id
         .map(|id| portfolio_on(connection, id))
         .transpose()?
