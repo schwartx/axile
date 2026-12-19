@@ -469,6 +469,9 @@ class Account:
         collected = priority = ""
         while True:
             await clock_async_sleep(1, background=True)
+            # 系统睡眠或校时可能跨过单调时钟的定时点，复用现有维护唤醒。
+            if self.schedule.waiting_until and clock_now(tz=SCHEDULER_TIMEZONE) >= self.schedule.waiting_until:
+                self.schedule.changed.set()
             progress = self.state.progress
             if progress.execution_id or progress.changed_at != collected:
                 collected = progress.changed_at

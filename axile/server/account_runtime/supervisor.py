@@ -225,22 +225,13 @@ class AccountSupervisor:
                 if not account or account.archived_at or not account.is_started:
                     await self.stop_locked(account_id)
                     return
-                if not old.managed:
-                    await self.stop_locked(account_id)
-                    handle = await self._start(account_id, old.binding.config_key)
-                else:
-                    from axile.server.execution.account_runtime_sync import _reconcile_locked
-                    from axile.server.execution.catalog_preheat import arm_catalog_preheat, preheat_window
-                    from axile.server.settlement_fees import sync_latest_fees
+                await self.stop_locked(account_id)
+                if old.managed:
+                    from axile.server.execution.account_runtime_sync import recover_managed_account
 
-                    prepare = account.trade_channel in {"ctp", "tq"} and preheat_window()
-                    if prepare:
-                        arm_catalog_preheat()
-                    await self.stop_locked(account_id)
-                    sync = await _reconcile_locked(account_id)
-                    if prepare and sync["status"] == "synchronized" and not old.binding.manually_disconnected:
-                        await sync_latest_fees(account_id)
+                    await recover_managed_account(account)
                     return
+                handle = await self._start(account_id, old.binding.config_key)
             if not handle.binding.manually_disconnected:
                 await handle.stub.Connect(pb.ConnectRequest(), timeout=None)
         except Exception:

@@ -332,7 +332,18 @@ async def update_account(
     """更新账户."""
     db_account = await _get_account_or_404(account_id)
     if db_account.trade_channel == SIGNAL_CHANNEL:
-        raise HTTPException(409, detail="旧调仓信号渠道已停用，仅可查看历史数据")
+        if _build_account_update_data(account) != {"is_started": False}:
+            raise HTTPException(409, detail="旧调仓信号渠道已停用，仅可暂停或查看历史数据")
+        saved = await _account_operation(
+            "account_update",
+            {
+                "account_id": account_id,
+                "patch": {"is_started": False},
+                "now": now_str(),
+                "expected_revision": db_account.replay_config_version,
+            },
+        )
+        return await _account_response(saved["account"], await _reconcile_committed_runtime(account_id))
     previous_sync = db_account.runtime_sync
 
     try:
@@ -419,7 +430,13 @@ async def update_account(
     from axile.server.execution.notification_outbox import wake_notifications
 
     if set(data) == {"replay_recording_enabled"}:
-        # 录制配置不进入普通运行态对齐，避免已连接账户被 prepare 或修改调度。
+        # 录制开关也会递增配置版本。只交付新版本，不触发重连。
+        from axile.server.execution.account_runtime_sync import configure_schedule
+
+        handle = get_supervisor().current(account_id)
+        if handle and handle.managed:
+            current = from_payload(Account, db_account)
+            await configure_schedule(handle, current, current.replay_config_version)
         await _configure_replay_response(db_account, response)
         sync = db_account["runtime_sync"]
         if previous_sync is None or previous_sync.status == "synchronized":

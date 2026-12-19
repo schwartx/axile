@@ -72,6 +72,7 @@ class Schedule:
         self.pending: dict | None = None
         self.refresh = False
         self.dispatching = False
+        self.waiting_until: datetime | None = None
 
     def stop(self):
         """清仓受理后立即撤销自动调度。"""
@@ -86,8 +87,9 @@ class Schedule:
             return
         now = _now()
         self.revision = revision
-        self.rules = rules
-        self.master = next_point(rules, now)
+        if rules != self.rules:
+            self.master = next_point(rules, now)
+            self.rules = rules
         self.prepare = _prepare_after(now) if account.is_started and account.trade_channel in {"ctp", "tq"} else None
         self.pending = None
         self.refresh = bool(account.supplement and rules)
@@ -125,6 +127,7 @@ class Schedule:
         if deadline is None:
             await self.changed.wait()
             return
+        self.waiting_until = deadline
         tasks = [
             asyncio.create_task(self.changed.wait()),
             asyncio.create_task(clock_async_sleep((deadline - _now()).total_seconds())),
@@ -134,6 +137,7 @@ class Schedule:
             for task in done:
                 task.result()
         finally:
+            self.waiting_until = None
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
@@ -244,6 +248,7 @@ class Schedule:
             supplement_step_id=step_id,
         )
         try:
+            # terminate 等待的是本次受理，不得等待常驻调度协程。
             await asyncio.create_task(accept(r, request, schedule_revision=self.revision))
         except Busy:
             # 有新的手动任务抢先占位时仍保留到期点。已失效的配置由主管重新下发。
