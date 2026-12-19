@@ -486,16 +486,11 @@ def _position_valuation_quotes(executor, positions):
 
 def _valuation_for_symbols(executor, symbols: list[str], *, cache_only: bool):
     broker = executor.broker
-    open_symbols = [
-        symbol for symbol in symbols if broker._get_ctp_session_block_reason(symbol) != "CTP.SESSION.CLOSED"
-    ]
     with broker._lock:
-        can_subscribe = not cache_only and bool(
-            open_symbols and broker.is_connected() and broker._market_status == "ready"
-        )
+        can_subscribe = not cache_only and bool(symbols and broker.is_connected() and broker._market_status == "ready")
         if can_subscribe:
             try:
-                broker._subscribe_market(open_symbols)
+                broker._subscribe_market(symbols)
             except (CtpRequestError, TimeoutError, ValueError) as exc:
                 can_subscribe = False
                 broker.logger.warning("CTP 持仓行情订阅不可用: {}", exc)
@@ -505,8 +500,7 @@ def _valuation_for_symbols(executor, symbols: list[str], *, cache_only: bool):
             if broker._market_status != "ready":
                 break
             if all(
-                broker._fresh_valuation_quote_error(broker._valuation_quotes.get(symbol)) is None
-                for symbol in open_symbols
+                broker._fresh_valuation_quote_error(broker._valuation_quotes.get(symbol)) is None for symbol in symbols
             ):
                 break
         get_default_clock().sleep(0.05)
@@ -517,7 +511,7 @@ def _valuation_for_symbols(executor, symbols: list[str], *, cache_only: bool):
     for symbol in symbols:
         quote = cached[symbol]
         needs_snapshot = valuation_quote_error(quote) is not None or (
-            symbol in open_symbols and broker._fresh_valuation_quote_error(quote) is not None
+            broker._fresh_valuation_quote_error(quote) is not None
         )
         if needs_snapshot and not cache_only:
             snapshot = _query_valuation_snapshot(executor, symbol)
@@ -530,9 +524,7 @@ def _valuation_for_symbols(executor, symbols: list[str], *, cache_only: bool):
             errors[symbol] = error
             continue
         assert quote is not None
-        quotes[symbol] = quote.updated(
-            valuation_reference=symbol not in open_symbols or broker._fresh_valuation_quote_error(quote) is not None
-        )
+        quotes[symbol] = quote.updated(valuation_reference=broker._fresh_valuation_quote_error(quote) is not None)
     return quotes, errors
 
 
@@ -703,16 +695,6 @@ def on_connection(executor, state, reason=""):
         executor.trading_disconnected(reason)
     else:
         settlement._session_changed(executor, state)
-
-
-def closed_portfolio_symbol(executor, symbol: str) -> str | None:
-    """用合约目录确认组合标的休市，不订阅行情。"""
-    broker = executor.broker
-    normalized = broker._normalize_ctp_symbol(symbol)
-    if normalized not in broker._instruments:
-        catalog_execution.ensure_instrument_symbols(executor, [symbol], timeout=min(broker._timeout, 3.0))
-        normalized = broker._normalize_ctp_symbol(symbol)
-    return normalized if broker._get_ctp_session_block_reason(normalized) == "CTP.SESSION.CLOSED" else None
 
 
 def market_data_error(executor, quote, *, purpose="order", now=None):

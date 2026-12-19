@@ -11,8 +11,7 @@ from axile.executor.account_estimate import estimate_last
 from axile.executor.constants.trading import OrderDirection
 from axile.executor.futures_order_intent import is_close_intent
 from axile.executor.order_submission_context import get_order_submission_context, validate_order_submission
-from axile.executor.quota import AccountControlBlockedError, dispatch, quota_wait_budget
-from axile.executor.tq.broker import TQSessionClosedError
+from axile.executor.quota import dispatch, quota_wait_budget
 from axile.executor.tq.converters import to_order
 from axile.server._native._trading import AccountAssets, Trade
 
@@ -131,26 +130,7 @@ def place_order(executor, symbol, direction, order_type, volume, price, **kwargs
     validate_order_submission()
     order_id = uuid4().hex
     executor.order_submitting(symbol, order_id, get_order_submission_context() or executor.execution_context)
-    try:
-        return executor.broker.place_order(
-            symbol,
-            direction,
-            order_type,
-            volume,
-            price,
-            order_id=order_id,
-            **kwargs,
-        )
-    except TQSessionClosedError as exc:
-        raise AccountControlBlockedError(
-            str(exc),
-            reason_code=exc.reason_code,
-            account_id=guard.account_id if (guard := executor.get_control_session()) else None,
-            execution_id=executor.account_execution_id,
-            channel=executor.channel_type,
-            operation="place_order",
-            symbol=symbol,
-        ) from exc
+    return executor.broker.place_order(symbol, direction, order_type, volume, price, order_id=order_id, **kwargs)
 
 
 def on_order(executor, report, *, changed=None, cancel_error=None):

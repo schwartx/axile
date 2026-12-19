@@ -4,29 +4,15 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from copy import deepcopy
-from dataclasses import dataclass
-from enum import StrEnum
 from typing import cast
 from uuid import uuid4
-from zoneinfo import ZoneInfo
 
 from axile.channels.market_data import MarketDataStatus
-from axile.common.china_futures import (
-    ProductSession,
-    SessionStatus,
-    contract_product,
-    decide_product_session,
-    get_product_sessions,
-    is_within_possible_china_futures_session,
-)
-from axile.common.trading_calendar import is_trading_day
-from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.broker import Broker
 from axile.executor.constants.trading import OrderDirection, OrderType
 from axile.executor.instrument_catalog_records import Instrument, normalize_catalog_symbol
 from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.executor.models.account_config import TQAccountConfig
-from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
 from axile.executor.tq.converters import to_account_assets, to_order, to_price_data, to_trade
 from axile.executor.tq.runtime import TQRuntime, snapshot_entity
 from axile.server._native._trading import AccountAssets, Order, PriceData, Trade
@@ -41,56 +27,6 @@ _OFFSET_MAP = {
     "close_today": "CLOSETODAY",
     "close_yesterday": "CLOSE",
 }
-
-_SHANGHAI = ZoneInfo("Asia/Shanghai")
-
-_UNSUPPORTED_PRODUCTS = {("GFEX", "pd"), ("GFEX", "pt")}
-
-
-class TQTradingTimeStatus(StrEnum):
-    """天勤交易时段状态。"""
-
-    OPEN = "OPEN"
-    CLOSED = "CLOSED"
-    QUOTE_TRADING_TIME_UNAVAILABLE = "QUOTE_TRADING_TIME_UNAVAILABLE"
-    CALENDAR_UNAVAILABLE = "CALENDAR_UNAVAILABLE"
-
-
-@dataclass(frozen=True, slots=True)
-class TQTradingTimeCheck:
-    """天勤交易时段检查结果。"""
-
-    status: TQTradingTimeStatus
-
-    @property
-    def error(self) -> str | None:
-        """返回交易时段检查失败的原因。"""
-        return None if self.status is TQTradingTimeStatus.OPEN else self.status.value
-
-    @property
-    def message(self) -> str | None:
-        """返回面向用户的时段检查说明，机器码保留在 status 中。"""
-        return {
-            TQTradingTimeStatus.OPEN: None,
-            TQTradingTimeStatus.CLOSED: "非交易时段",
-            TQTradingTimeStatus.CALENDAR_UNAVAILABLE: "交易日历不可用",
-            TQTradingTimeStatus.QUOTE_TRADING_TIME_UNAVAILABLE: "无法获取品种交易时段",
-        }[self.status]
-
-
-class TQSessionClosedError(ValueError):
-    """天勤提交时不在可交易时段。"""
-
-    def __init__(self, check: TQTradingTimeCheck):
-        super().__init__(check.message or "非交易时段")
-        self.reason_code = check.error
-
-
-def _check_session(sessions: tuple[ProductSession, ...]) -> TQTradingTimeCheck:
-    status = decide_product_session(sessions, now=clock_now(tz=_SHANGHAI), calendar_is_open=is_trading_day)
-    if status is SessionStatus.NO_SESSION_TABLE:
-        return TQTradingTimeCheck(TQTradingTimeStatus.QUOTE_TRADING_TIME_UNAVAILABLE)
-    return TQTradingTimeCheck(TQTradingTimeStatus(status.value))
 
 
 def _require_order_transport(symbol: str, runtime: TQRuntime) -> None:
@@ -183,35 +119,9 @@ class TQBroker(Broker):
             return "disconnected"
         return "ready" if runtime.market_synchronized else "disconnected"
 
-    def check_trading_time(self) -> bool:
-        # 日夜盘缝用钟整市场判断；盘中混合持仓仍按品种拦。
-        """判断当前是否处于交易时段。"""
-        return is_within_possible_china_futures_session(clock_now(tz=_SHANGHAI))
-
-    def _trading_sessions(self, tq_symbol: str) -> tuple[ProductSession, ...]:
-        instrument = self._require_runtime().resolver.instrument(tq_symbol)
-        if instrument is None or instrument.ins_class != "FUTURE":
-            return ()
-        key = contract_product(instrument.instrument_id, instrument.exchange_id)
-        return () if not key or key in _UNSUPPORTED_PRODUCTS else get_product_sessions(*key)
-
     def _resolve_trade_symbol(self, symbol):
         resolver = self._require_runtime().resolver
         return resolver.to_axile(resolver.to_tq(symbol))
-
-    def _symbol_session_block(self, symbol: str) -> tuple[str, str] | None:
-        resolver = self._require_runtime().resolver
-        try:
-            tq_symbol = resolver.to_tq(symbol, for_trade=True)
-        except (ValueError, RuntimeError, TimeoutError):
-            check = TQTradingTimeCheck(TQTradingTimeStatus.QUOTE_TRADING_TIME_UNAVAILABLE)
-        else:
-            check = _check_session(self._trading_sessions(tq_symbol))
-        if check.status is TQTradingTimeStatus.CLOSED:
-            return COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
-        if check.error is None:
-            return None
-        return check.error, check.message or "无法确认品种交易时段"
 
     def _quote_snapshot(self, symbol: str) -> dict[str, object]:
         runtime = self._require_runtime()
@@ -274,7 +184,6 @@ class TQBroker(Broker):
         if not float(volume).is_integer() or volume <= 0:
             raise ValueError("TqSdk 委托数量必须为正整数手")
         tq_symbol = runtime.resolver.to_tq(symbol, for_trade=True)
-        sessions = self._trading_sessions(tq_symbol)
         offset_flag = str(kwargs.get("offset_flag", "open"))
         offset = _OFFSET_MAP.get(offset_flag)
         if offset is None:
@@ -282,11 +191,8 @@ class TQBroker(Broker):
 
         order_id = str(kwargs.get("order_id") or uuid4().hex)
 
-        def submit(api: object) -> TQTradingTimeCheck | dict[str, object]:
+        def submit(api: object) -> dict[str, object]:
             _require_order_transport(symbol, runtime)
-            check = _check_session(sessions)
-            if check.error is not None:
-                return check
             insert_order = getattr(api, "insert_order")
             arguments: dict[str, object] = {
                 "symbol": tq_symbol,
@@ -304,8 +210,6 @@ class TQBroker(Broker):
             return row
 
         result = runtime.call(submit)
-        if isinstance(result, TQTradingTimeCheck):
-            raise TQSessionClosedError(result)
         return to_order({**result, "offset": offset}, runtime.resolver)
 
     def cancel_order(self, symbol: str, order_id: str) -> bool:

@@ -5,10 +5,8 @@ import json
 from datetime import datetime
 from typing import Any
 
-from axile.channels.gm_sessions import GMSessionSettings
-from axile.channels.rebalance_signal import schedule_channel as market_channel
 from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
-from axile.common.market_calendar import evaluate_channel_calendar_moment, schedule_windows
+from axile.common.market_calendar import CalendarDecisionStatus
 from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.server.db.models import Account
@@ -24,30 +22,20 @@ def fingerprint(account: Account) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
-def calendar_context(account: Account | None, gm_sessions: GMSessionSettings | None = None) -> dict[str, Any]:
-    """在事务外读取日历；原生准入仍重验当前账户配置。"""
+def calendar_context(account, market) -> dict[str, Any]:
+    """受理和启动共用本次交易日判断，等待期间只比较截止时间。"""
     now = clock_now(tz=SCHEDULER_TIMEZONE)
-    channel = market_channel(account) if account else None
-    statuses = (
-        {}
-        if account is None or channel is None
-        else {
-            account.trade_channel: str(
-                evaluate_channel_calendar_moment(channel, now, windows=schedule_windows(channel, gm_sessions)).status
-            )
-        }
-    )
-    return {"now": now.isoformat(), "calendar_status_by_channel": statuses}
+    status = market.status if market.allows(now) else CalendarDecisionStatus.AVAILABLE_CLOSED
+    return {"now": now.isoformat(), "calendar_status_by_channel": {account.trade_channel: str(status)}}
 
 
-async def create_group(account: Account, base: datetime, next_base: datetime | None):
+async def create_group(account: Account, base: datetime, next_base: datetime | None, closes_at):
     """保存最早补发时刻，原生事务重验配置并按主调仓点去重。"""
     from axile.server.supplement_plan import plan_steps
 
     account_id = account.id
     assert account.supplement is not None
-    sessions = GMSessionSettings.from_channel_options(account.channel_options)
-    planned, expires = plan_steps(market_channel(account), account.supplement, base, next_base, sessions)
+    planned, expires = plan_steps(account.supplement, base, next_base, closes_at)
     group = {
         "id": new_execution_id(),
         "account_id": account_id,

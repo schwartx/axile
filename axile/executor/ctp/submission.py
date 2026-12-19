@@ -8,7 +8,6 @@ from typing import cast
 from openctp_ctp import thosttraderapi as td
 
 from axile.common.serialization import encode_fields
-from axile.common.trade_channel import TradeChannel
 from axile.executor import catalog_execution
 from axile.executor.algorithms.utils.clock import (
     clock_now,
@@ -18,7 +17,6 @@ from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import OrderDirection, OrderType
 from axile.executor.ctp import settlement
 from axile.executor.ctp.accounting import OFFSETS
-from axile.executor.ctp.broker import _session_block_message
 from axile.executor.ctp.converters import (
     stable_order_id,
 )
@@ -53,7 +51,7 @@ from axile.executor.order_submission_context import get_order_submission_context
 from axile.executor.order_volume_limits import (
     ensure_order_volume_allowed,
 )
-from axile.executor.quota import AccountControlBlockedError, dispatch
+from axile.executor.quota import dispatch
 from axile.executor.termination_cleanup import cleanup_query_allowed
 from axile.server._native._trading import Order
 
@@ -133,18 +131,16 @@ def _trader_send_scope(executor, name, req, rid, guard, before_send):
             symbol = str(req.InstrumentID)
             _require_new_order_ready(executor, symbol)
             if name == "ReqOrderInsert":
-                _require_order_session(executor.broker, symbol)
                 executor.broker._validate_order_quote(symbol, req.LimitPrice, req.OrderPriceType)
         elif name in {"ReqOrderAction", "ReqExecOrderAction", "ReqOptionSelfCloseAction"}:
             executor.broker._require_session_ready()
-        if name == "ReqOrderAction":
+        if name in {"ReqOrderInsert", "ReqOrderAction"}:
             validate_order_submission()
         if before_send is not None:
             before_send(rid)
         _link_control_request(executor, guard, rid, name, req)
         if name == "ReqOrderInsert":
             order_id = executor.broker._submitted_order_id(req)
-            validate_order_submission()
             _before_insert(executor, symbol, order_id, req.VolumeTotalOriginal)
         if name in {"ReqExecOrderInsert", "ReqOptionSelfCloseInsert"}:
             executor.invalidate_assets()
@@ -253,20 +249,6 @@ def _before_insert(executor, symbol, order_id, volume):
     executor.order_submitting(symbol, order_id, get_order_submission_context() or executor.execution_context)
 
 
-def _require_order_session(broker, symbol):
-    reason_code = broker._get_ctp_session_block_reason(symbol)
-    if reason_code is not None:
-        raise AccountControlBlockedError(
-            reason_code,
-            execution_error=_session_block_message(reason_code),
-            account_id=None,
-            execution_id=None,
-            channel=TradeChannel("ctp"),
-            operation="place_order",
-            symbol=symbol,
-        )
-
-
 def _require_new_order_ready(executor, symbol=None):
     """未归属成交只阻止新增委托，不阻止健康会话撤销已知订单。"""
     executor.broker._require_session_ready()
@@ -354,7 +336,6 @@ def place_order(executor, symbol, direction, order_type, volume, price: float = 
         if is_close_intent(direction, kwargs.get("position_side")):
             raw = settlement._close_offset(executor, symbol, direction == OrderDirection.SELL, volume)
     offset = resolve_offset(raw)
-    _require_order_session(broker, symbol)
     request, order = broker.build_order(symbol, direction, order_type, volume, price, offset)
     _send_trader_request(executor, "ReqOrderInsert", request)
     return order

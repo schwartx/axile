@@ -8,10 +8,14 @@ from typing import Any
 
 from loguru import logger
 
-from axile.channels.gm_sessions import GMSessionSettings
+from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
+from axile.common.china_stock import stock_phase
+from axile.common.market_calendar import CalendarDecisionStatus
 from axile.domain.execution import ExecutionKind, ExecutionTerminateMode
 from axile.domain.execution import ExecutionTaskStatus as Status
 from axile.executor.algorithms.exceptions import execution_error_message
+from axile.executor.algorithms.utils.clock import clock_now
+from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
 from axile.executor.termination import (
     ExecutionTerminated,
     ExecutionTerminationController,
@@ -37,7 +41,7 @@ class CancelledBeforeStart(Exception):
     """准备期间被取消或失去补发需求。"""
 
 
-async def _save_acceptance(runtime, request, execution_id, kind):
+async def _save_acceptance(runtime, request, execution_id, kind, market):
     clear = kind == ExecutionKind.CLEAR_POSITIONS
     step = None if clear else request.supplement_step_id or None
     account = runtime.config
@@ -54,15 +58,13 @@ async def _save_acceptance(runtime, request, execution_id, kind):
         "supplement_step_id": step,
     }
     if step:
-        data.update(
-            supplements.calendar_context(account, GMSessionSettings.from_channel_options(account.channel_options))
-        )
+        data.update(supplements.calendar_context(account, market))
     if clear:
         data["algorithm"] = str(clear_algorithm(account).get("method", "SINGLE-MAKER"))
     else:
         from axile.server.execution.rebalance import admission_algorithm
 
-        data["algorithm"] = admission_algorithm(account, request)
+        data["algorithm"] = admission_algorithm(account)
     accepted = await native_operation("execution_accepted", data)
     if accepted and clear:
         # 停调度和受理已在同一事务提交，不再发第二次配置写入。
@@ -71,7 +73,7 @@ async def _save_acceptance(runtime, request, execution_id, kind):
     return accepted
 
 
-async def accept(runtime: AccountRuntime, request: pb.ExecuteRequest):
+async def accept(runtime: AccountRuntime, request: pb.ExecuteRequest, *, market=None):
     """只受理空闲账户；重复请求查原凭据，不产生下一笔交易。"""
     if request.kind not in (pb.ExecuteRequest.REBALANCE, pb.ExecuteRequest.CLEAR_POSITIONS) or not request.command_id:
         raise ValueError("缺少执行类型或请求标识")
@@ -96,9 +98,11 @@ async def accept(runtime: AccountRuntime, request: pb.ExecuteRequest):
         if occupied:
             raise Busy("账户已有执行")
         await runtime.current()
+        if market is None:
+            market = runtime.market_session(clear=kind == ExecutionKind.CLEAR_POSITIONS)
         key = new_execution_id()
         try:
-            if not await _save_acceptance(runtime, request, key, kind):
+            if not await _save_acceptance(runtime, request, key, kind, market):
                 raise Busy("账户已有未收尾执行")
         except _core.NativeError as exc:
             if exc.args[0] == "SCHEDULE_STOPPED":
@@ -108,25 +112,18 @@ async def accept(runtime: AccountRuntime, request: pb.ExecuteRequest):
             raise
         runtime.state.begin(key, kind)
         runtime.catalog.last_execution = runtime.state.progress.changed_at
-        runtime.task = asyncio.create_task(_run(runtime, request, key))
+        runtime.task = asyncio.create_task(_run(runtime, request, key, market))
         return pb.ExecutionAccepted(execution_id=key)
     finally:
         if not occupied and runtime.task is owner:
             runtime.task = None
 
 
-async def begin(runtime, execution_id, *, algorithm=None):
+async def begin(runtime, execution_id, market, *, algorithm=None):
     """组合准备期间仍可取消。实际交易前核验当前实例和补发步骤。"""
     if runtime.state.progress.execution_id != execution_id or not runtime.ready:
         raise AccountConnectionUnavailable("账户未就绪")
-    context = (
-        supplements.calendar_context(
-            runtime.config,
-            GMSessionSettings.from_channel_options(runtime.config.channel_options),
-        )
-        if runtime.config.supplement
-        else supplements.calendar_context(None)
-    )
+    context = supplements.calendar_context(runtime.config, market)
     if not await native_operation(
         "execution_started",
         {
@@ -167,7 +164,33 @@ async def _record_failure(runtime, key, facts, action, exc):
         logger.exception("执行事务未能收尾 execution_id={}", key)
 
 
-async def _run(runtime, request, key):
+async def _finish_closed(runtime, key, clear):
+    """休市不连接柜台，已有未决委托或持仓仍按阻断收尾。"""
+    account = runtime.config
+    pending = await recovery_facts(account)
+    ledger = runtime.ledger
+    code, issue = COMMON_SESSION_CLOSED, None
+    if (
+        runtime.unresolved_orders
+        or pending.get("pending_order_terminals")
+        or (ledger is not None and ledger.order_snapshot()[0])
+    ):
+        code, issue = "COMMON.ORDER.TERMINAL_UNCONFIRMED", "非交易时段，仍有未决委托"
+    elif pending.get("pending_positions") or (ledger is not None and ledger.needs_recovery()):
+        code, issue = "COMMON.POSITION.UNCONFIRMED", "非交易时段，仍有成交后的持仓待核对"
+    result = {
+        "execution_kind": (ExecutionKind.CLEAR_POSITIONS if clear else ExecutionKind.REBALANCE).value,
+        "channel_type": account.trade_channel,
+        "status": "BLOCKED" if issue else "NOOP",
+        "success": issue is None,
+        "reason_code": code,
+        "outcome_reason": issue or SESSION_CLOSED_MESSAGE,
+        "symbol_results": {},
+    }
+    await records.finish(runtime.account_id, key, result, error=issue)
+
+
+async def _run(runtime, request, key, market):
     from axile.server.execution import rebalance
 
     facts = None
@@ -176,6 +199,16 @@ async def _run(runtime, request, key):
     clear = request.kind == pb.ExecuteRequest.CLEAR_POSITIONS
     action = "清仓" if clear else "调仓"
     try:
+        account = runtime.config
+        now = clock_now(tz=SCHEDULER_TIMEZONE)
+        if market.status == CalendarDecisionStatus.UNAVAILABLE:
+            raise ValueError("交易日历不可用，无法确认交易时段")
+        if not market.allows(now):
+            await _finish_closed(runtime, key, clear)
+            return
+        gm_session = None
+        if market.channel == "gm" and not clear:
+            gm_session = {"phase": stock_phase(now), "trading_day": market.day.isoformat()}
         await asyncio.wait_for(runtime.quota.wait_ready(), 10)
         await runtime.connect()
         async with runtime.slot:
@@ -208,7 +241,9 @@ async def _run(runtime, request, key):
                             evidence["server_notification"] = True
                     else:
                         target, snapshot, raw = await rebalance.calculate_target(runtime, account, key)
-                        evidence = await rebalance.prepare_rebalance(account, request, raw, key)
+                        evidence = await rebalance.prepare_rebalance(account, raw, key)
+                        if gm_session is not None:
+                            evidence["gm_session"] = gm_session
                         if snapshot:
                             evidence["require_portfolio_positions"] = True
                     evidence.update({k: v for k, v in (await recovery_facts(account)).items() if v})
@@ -216,21 +251,20 @@ async def _run(runtime, request, key):
                     timeout = None if clear else account.execution_timeout
                     notification = await load_notification_snapshot(account, evidence.get("last_target"))
                     label = "按品种" if evidence.get("product_algorithms") else evidence["algorithm"]["method"]
-                    await begin(runtime, key, algorithm=label)
+                    await begin(runtime, key, market, algorithm=label)
                     if snapshot:
                         await append_target_weight_snapshot(**snapshot)
                     if target is not None:
                         runtime.update_target(target)
-                    closed = None if clear or snapshot else await rebalance.closed_session_result(account, target)
-                    if closed is None:
-                        staged = await bounded(
-                            runtime.execute,
-                            row,
-                            evidence,
-                            notification,
-                            label,
-                            seconds=timeout + 60 if timeout and timeout > 0 else 600,
-                        )
+                    staged = await bounded(
+                        runtime.execute,
+                        row,
+                        evidence,
+                        notification,
+                        label,
+                        market,
+                        seconds=timeout + 60 if timeout and timeout > 0 else 600,
+                    )
                 except ExecutionTerminated as exc:
                     termination = exc
                 finally:
@@ -241,18 +275,7 @@ async def _run(runtime, request, key):
                     current = await receipts.receipt(key) or row
                     await records.finish_termination(current, termination, account=account)
                     return
-                if closed is None:
-                    record = await records.finish_staged(row, staged)
-                else:
-                    result, asset_id = closed
-                    result["execution_kind"] = row.kind.value
-                    record = await records.finish(
-                        row.account_id,
-                        key,
-                        result,
-                        raw_input=records.input_facts(account, facts, target, {}),
-                        asset_snapshot_id=asset_id,
-                    )
+                record = await records.finish_staged(row, staged)
                 logger.info("{}完成 record_id={} success={}", action, record["record_id"], record["is_success"])
     except CancelledBeforeStart:
         return

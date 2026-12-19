@@ -26,6 +26,7 @@ from axile.executor.core import Executor
 from axile.executor.execution_pump import Execution
 from axile.executor.feishu_notifications import notification_fields
 from axile.executor.models.portfolio_target import PortfolioTarget
+from axile.executor.planning import prepare_sessions
 from axile.executor.termination import ExecutionTerminated, ExecutionTerminationController
 from axile.server.account_orders import merge_snapshot
 from axile.server.account_runtime import account_pb2 as pb
@@ -152,6 +153,35 @@ class AccountRuntime:
             and not self.executor.ledger.error
         )
 
+    def market_session(self, point=None, *, clear=False):
+        """自动、手动和清仓在连接账户之前确定本次可交易窗口。"""
+        channel = market_channel(self.config)
+        point = point or clock_now(tz=SCHEDULER_TIMEZONE)
+        sessions = None if clear else GMSessionSettings.from_channel_options(self.config.channel_options)
+        return evaluate_channel_calendar_moment(channel, point, windows=schedule_windows(channel, sessions))
+
+    async def scheduled_market(self, point, now):
+        """只在原排程窗口内追调，过期或休市保留跳过记录。"""
+        market = self.market_session(point)
+        if market.allows(now):
+            return market
+        reason = market.reason_code or "CALENDAR.SESSION_CLOSED"
+        if market.status == CalendarDecisionStatus.UNAVAILABLE:
+            reason = "CALENDAR.UNAVAILABLE"
+        await native_operation(
+            "record_schedule_skip",
+            {
+                "account_id": self.account_id,
+                "channel": market.channel,
+                "triggered_at": point.isoformat(),
+                "calendar_id": market.calendar_id or "",
+                "calendar_day": market.day.isoformat(),
+                "calendar_label": market.label or "",
+                "reason_code": reason,
+            },
+        )
+        return None
+
     async def current(self):
         """只核对进程所有权，读操作不能覆盖正在使用的配置。"""
         if self.closing or self.retired:
@@ -276,7 +306,7 @@ class AccountRuntime:
             self.risk.open(account, execution_id)
             return executor
 
-    def execute(self, row, evidence, notification, label):
+    def execute(self, row, evidence, notification, label, market):
         """只执行已受理的账户决策，不调用组合脚本或重新选择算法。"""
         from axile.server.execution import records
 
@@ -296,6 +326,7 @@ class AccountRuntime:
                 executor.initial_account_assets()
             self.execution = pump = Execution(self)
             pump.prepare(evidence)
+            closed = prepare_sessions(pump, market)
             if pump.close_all_positions:
                 self.update_target(pump.target)
             symbols = (
@@ -311,7 +342,7 @@ class AccountRuntime:
                 trade_rules=pump.trade_rules, forbidden_symbols=pump.forbidden_symbols, risk_symbols=pump.risk_symbols
             )
             records.freeze_input(row, facts, to_payload(pump.snapshot, mode="json"))
-            staged = _run_engine(pump, facts, row, notification)
+            staged = _run_engine(pump, facts, row, notification, closed)
             reason = staged["status"]
             return staged
         except ExecutionTerminated as exc:
@@ -597,7 +628,7 @@ class AccountRuntime:
                 connection.close(self, orders)
 
 
-def _run_engine(pump, facts, row, notification):
+def _run_engine(pump, facts, row, notification, closed):
     """只在账户受理并冻结输入后进入，交易线程返回暂存回执。"""
     executor = pump.owner
     ledger = pump.book
@@ -608,10 +639,9 @@ def _run_engine(pump, facts, row, notification):
             partial(notification_fields, executor, facts, notification),
             getattr(executor, "_get_operation_display", None),
         )
-    closed = not executor._check_trading_time()
+    executor.handle_termination_checkpoint()
+    executor.report_progress("planning")
     if not closed:
-        executor.handle_termination_checkpoint()
-        executor.report_progress("planning")
         ledger.initial_execution(row.execution_id, bool(facts.get("require_portfolio_positions")))
         pump.run(deadline=controller.deadline, parallel=executor._max_parallel_symbol_workers(), persist=True)
         executor.report_progress("settling")
