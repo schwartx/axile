@@ -1,4 +1,4 @@
-import { commands, decode } from '@/lib/api/runtime'
+import { command, decode } from '@/lib/api/runtime'
 
 export function channelFields(raw: unknown): Record<string, unknown> {
   if (typeof raw !== 'string' || !raw) return {}
@@ -62,7 +62,7 @@ export interface CurrentOrdersSnapshot {
 }
 
 export async function cancelCurrentOrder(accountId: number, order: CurrentOrder, commandId: string, instanceId: string): Promise<CancelReceipt> {
-  const reply = await commands(accountId).cancelOrder({ commandId, instanceId, order: { orderId: order.order_id, symbol: order.symbol } })
+  const reply = await command(accountId, 'cancelOrder', { commandId, instanceId, order: { orderId: order.order_id, symbol: order.symbol } })
   return decode(reply.resultJson)
 }
 

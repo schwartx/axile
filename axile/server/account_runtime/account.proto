@@ -4,27 +4,33 @@ package axile.account.v1;
 
 import "google/protobuf/descriptor.proto";
 
+enum RuntimeAccess {
+  INTERNAL = 0;
+  STANDARD = 1;
+  IMMEDIATE = 2;
+  IMMEDIATE_LARGE = 3;
+}
 extend google.protobuf.MethodOptions {
-  bool grpc_web = 51001;
+  RuntimeAccess runtime_access = 51002;
 }
 
 // Regenerate with grpcio-tools 1.62.3 in an isolated environment:
 // python -m grpc_tools.protoc -I. --python_out=. --pyi_out=. --grpc_python_out=. axile/server/account_runtime/account.proto
 service AccountService {
   rpc Identify(Empty) returns (Identity);
-  rpc Connect(ConnectRequest) returns (Connection) { option (grpc_web) = true; }
-  rpc Disconnect(Empty) returns (Connection) { option (grpc_web) = true; }
+  rpc Connect(ConnectRequest) returns (Connection) { option (runtime_access) = STANDARD; }
+  rpc Disconnect(Empty) returns (Connection) { option (runtime_access) = STANDARD; }
   rpc Shutdown(Empty) returns (Empty);
 
-  rpc Execute(ExecuteRequest) returns (ExecutionAccepted) { option (grpc_web) = true; }
-  rpc GetExecution(ExecutionQuery) returns (ExecutionStatus) { option (grpc_web) = true; }
-  rpc Terminate(TerminateRequest) returns (Termination) { option (grpc_web) = true; }
+  rpc Execute(ExecuteRequest) returns (ExecutionAccepted) { option (runtime_access) = IMMEDIATE; }
+  rpc GetExecution(ExecutionQuery) returns (ExecutionStatus) { option (runtime_access) = STANDARD; }
+  rpc Terminate(TerminateRequest) returns (Termination) { option (runtime_access) = IMMEDIATE; }
 
   rpc GetAssets(Empty) returns (Assets);
   rpc GetIncomeStatement(StatementDate) returns (IncomeStatement);
-  rpc RepairHistory(HistoryRequest) returns (CommandResult) { option (grpc_web) = true; }
-  rpc RepairProgress(HistoryRequest) returns (CommandResult) { option (grpc_web) = true; }
-  rpc SaveCorrections(HistoryRequest) returns (CommandResult) { option (grpc_web) = true; }
+  rpc RepairHistory(HistoryRequest) returns (CommandResult) { option (runtime_access) = IMMEDIATE_LARGE; }
+  rpc RepairProgress(HistoryRequest) returns (CommandResult) { option (runtime_access) = STANDARD; }
+  rpc SaveCorrections(HistoryRequest) returns (CommandResult) { option (runtime_access) = IMMEDIATE_LARGE; }
   rpc StageCorrections(HistoryRequest) returns (Empty);
   rpc GetSignalParameters(Symbols) returns (SignalParameters);
   rpc GetRepairTrades(Empty) returns (Trades);
@@ -33,23 +39,23 @@ service AccountService {
   rpc GetInstruments(InstrumentsRequest) returns (Instruments);
   rpc ShareCatalog(stream CatalogReply) returns (stream CatalogDemand);
 
-  rpc GetMarginRates(Symbol) returns (Rates) { option (grpc_web) = true; }
+  rpc GetMarginRates(Symbol) returns (Rates) { option (runtime_access) = STANDARD; }
   rpc GetSignalRates(Symbol) returns (Rates);
-  rpc GetCommissionRates(Symbol) returns (Rates) { option (grpc_web) = true; }
+  rpc GetCommissionRates(Symbol) returns (Rates) { option (runtime_access) = STANDARD; }
   rpc GetSettlementInfo(StatementDate) returns (Settlement);
   rpc GetValuationQuotes(Symbols) returns (Quotes);
   rpc GetProductInstruments(Symbols) returns (Instruments);
 
-  rpc UpdateConfig(ConfigUpdate) returns (ConfigReceipt) { option (grpc_web) = true; }
-  rpc WaitConfig(ConfigReceipt) returns (CommandResult) { option (grpc_web) = true; }
+  rpc UpdateConfig(ConfigUpdate) returns (ConfigReceipt) { option (runtime_access) = IMMEDIATE_LARGE; }
+  rpc WaitConfig(ConfigReceipt) returns (CommandResult) { option (runtime_access) = STANDARD; }
   rpc ScheduleIdle(Empty) returns (IdleWindow);
   rpc GetReplayStatus(Empty) returns (ReplayStatus);
   rpc GetQuota(Empty) returns (Quota);
   rpc MirrorQuota(stream QuotaAck) returns (stream QuotaMessage);
-  rpc GetConnectionTable(ConnectionStep) returns (ConnectionTable) { option (grpc_web) = true; }
-  rpc Watch(WatchRequest) returns (stream AccountUpdate) { option (grpc_web) = true; }
-  rpc Sync(SyncRequest) returns (SyncResult) { option (grpc_web) = true; }
-  rpc CancelOrder(CancelRequest) returns (CommandResult) { option (grpc_web) = true; }
+  rpc GetConnectionTable(ConnectionStep) returns (ConnectionTable) { option (runtime_access) = STANDARD; }
+  rpc Watch(WatchRequest) returns (stream AccountUpdate) { option (runtime_access) = STANDARD; }
+  rpc Sync(SyncRequest) returns (SyncResult) { option (runtime_access) = STANDARD; }
+  rpc CancelOrder(CancelRequest) returns (CommandResult) { option (runtime_access) = STANDARD; }
 }
 
 message Empty {}
@@ -351,9 +357,11 @@ message QuotaMessage {
   bool closed = 6;
 }
 
-// A missing payload cancels a subscription or marks its source unavailable.
-message FleetFrame {
+// One request ID per call or subscription within a WebSocket connection.
+message RuntimeFrame {
   int64 account_id = 1;
-  uint32 subscription_id = 2;
-  optional bytes payload = 3;
+  uint32 request_id = 2;
+  optional bytes payload = 3; // 请求省略载荷表示取消，空字节仍是合法消息。
+  string method = 4;
+  uint32 status = 5; // 原生 gRPC 状态码。
 }

@@ -1,5 +1,4 @@
-import { Code, ConnectError } from '@connectrpc/connect'
-import { commands, decode } from '@/lib/api/runtime'
+import { RuntimeError, command, decode } from '@/lib/api/runtime'
 import { apiGet, apiSend } from '@/lib/api/client'
 import type { AccountPerformance } from '@/types/api'
 import type { CostSummary, CostTrade } from '@/features/history/costs'
@@ -259,8 +258,8 @@ export type RepairProgress = { done: number; total: number }
 
 async function correct<T>(id: number, method: 'repairHistory' | 'saveCorrections', body: object, signal?: AbortSignal, progressId?: string) {
   const dataJson = new TextEncoder().encode(JSON.stringify(body))
-  const reply = await commands(id)[method]({ dataJson, progressId }, { signal }).catch((cause: unknown) => {
-    if (cause instanceof ConnectError && cause.code === Code.Aborted) throw new Error('账户正忙，暂时无法修复历史数据')
+  const reply = await command(id, method, { dataJson, progressId }, { signal }).catch((cause: unknown) => {
+    if (cause instanceof RuntimeError && cause.busy) throw new Error('账户正忙，暂时无法修复历史数据')
     throw new Error('修复结果未确认，请重新读取绩效后核对')
   })
   const result = decode<T & { error?: string }>(reply.resultJson)
@@ -273,7 +272,7 @@ export async function repairHistory(id: number, chart: AnalysisChart, kind: 'quo
   const reader = new AbortController()
   const poll = async () => {
     try {
-      const reply = await commands(id).repairProgress({ progressId: run }, { signal: reader.signal })
+      const reply = await command(id, 'repairProgress', { progressId: run }, { signal: reader.signal })
       const progress = decode<RepairProgress | null>(reply.resultJson)
       if (progress?.total && !reader.signal.aborted) report(progress)
     } catch {

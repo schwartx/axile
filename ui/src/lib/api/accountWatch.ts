@@ -1,7 +1,6 @@
 import { useEffect, useRef } from 'react'
-import { subscribeAccount } from './fleet'
 import { WatchRequest_Topic as Topic, type AccountUpdate } from './runtime/account_pb'
-import { decode } from './runtime'
+import { subscribeAccount, decode } from './runtime'
 import { useLiveConnection } from '@/stores/liveConnection'
 import { useLiveExecStore } from '@/stores/liveExec'
 import type { AccountConnectionDetail, MarketDataStatus } from '@/types/api'

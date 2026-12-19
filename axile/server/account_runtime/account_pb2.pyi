@@ -7,6 +7,13 @@ from typing import ClassVar as _ClassVar, Iterable as _Iterable, Mapping as _Map
 
 DESCRIPTOR: _descriptor.FileDescriptor
 
+class RuntimeAccess(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    INTERNAL: _ClassVar[RuntimeAccess]
+    STANDARD: _ClassVar[RuntimeAccess]
+    IMMEDIATE: _ClassVar[RuntimeAccess]
+    IMMEDIATE_LARGE: _ClassVar[RuntimeAccess]
+
 class Fact(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
     FACT_UNSPECIFIED: _ClassVar[Fact]
@@ -15,14 +22,18 @@ class Fact(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     ORDERS: _ClassVar[Fact]
     TRADES: _ClassVar[Fact]
     CASH_FLOWS: _ClassVar[Fact]
+INTERNAL: RuntimeAccess
+STANDARD: RuntimeAccess
+IMMEDIATE: RuntimeAccess
+IMMEDIATE_LARGE: RuntimeAccess
 FACT_UNSPECIFIED: Fact
 ASSETS: Fact
 OPEN_ORDERS: Fact
 ORDERS: Fact
 TRADES: Fact
 CASH_FLOWS: Fact
-GRPC_WEB_FIELD_NUMBER: _ClassVar[int]
-grpc_web: _descriptor.FieldDescriptor
+RUNTIME_ACCESS_FIELD_NUMBER: _ClassVar[int]
+runtime_access: _descriptor.FieldDescriptor
 
 class Empty(_message.Message):
     __slots__ = ()
@@ -709,12 +720,16 @@ class QuotaMessage(_message.Message):
     closed: bool
     def __init__(self, identity: _Optional[_Union[QuotaAck, _Mapping]] = ..., deltas: _Optional[_Iterable[_Union[QuotaDelta, _Mapping]]] = ..., committed: _Optional[_Mapping[str, int]] = ..., warning_event_json: _Optional[bytes] = ..., opened: _Optional[_Union[QuotaSession, _Mapping]] = ..., closed: bool = ...) -> None: ...
 
-class FleetFrame(_message.Message):
-    __slots__ = ("account_id", "subscription_id", "payload")
+class RuntimeFrame(_message.Message):
+    __slots__ = ("account_id", "request_id", "payload", "method", "status")
     ACCOUNT_ID_FIELD_NUMBER: _ClassVar[int]
-    SUBSCRIPTION_ID_FIELD_NUMBER: _ClassVar[int]
+    REQUEST_ID_FIELD_NUMBER: _ClassVar[int]
     PAYLOAD_FIELD_NUMBER: _ClassVar[int]
+    METHOD_FIELD_NUMBER: _ClassVar[int]
+    STATUS_FIELD_NUMBER: _ClassVar[int]
     account_id: int
-    subscription_id: int
+    request_id: int
     payload: bytes
-    def __init__(self, account_id: _Optional[int] = ..., subscription_id: _Optional[int] = ..., payload: _Optional[bytes] = ...) -> None: ...
+    method: str
+    status: int
+    def __init__(self, account_id: _Optional[int] = ..., request_id: _Optional[int] = ..., payload: _Optional[bytes] = ..., method: _Optional[str] = ..., status: _Optional[int] = ...) -> None: ...

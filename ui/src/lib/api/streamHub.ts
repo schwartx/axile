@@ -1,13 +1,13 @@
-import { fromBinary } from '@bufbuild/protobuf'
-import { FleetFrameSchema } from './runtime/account_pb'
-import { envelope, type Subscription } from './fleet'
+import { create, fromBinary, toBinary } from '@bufbuild/protobuf'
+import { RuntimeFrameSchema } from './runtime/account_pb'
+import type { RuntimeRequest, RuntimeReply } from './runtime'
 import { apiSend } from '@/lib/api/client'
 import type { FeedEvent } from '@/features/notification/browserNotifications'
 
 export const topics = ['control', 'time_check'] as const
 type Topic = typeof topics[number]
 export type PageRequest =
-  | Subscription
+  | RuntimeRequest
   | { type: 'notifications'; query: string }
   | { type: 'retry' | 'snapshot'; topic: Topic; stream: string }
   | { type: 'leave' }
@@ -17,7 +17,7 @@ export type HubEvent =
   | { type: 'disconnected' }
   | { type: 'watchLost' }
   | { type: 'watchReady' }
-  | { type: 'fleet'; id: number; payload?: Uint8Array }
+  | RuntimeReply
 
 class Backoff {
   private timer?: number
@@ -67,27 +67,44 @@ function broadcast(message: HubEvent) {
 let socket: WebSocket | undefined
 let nextId = 0
 const retry = new Backoff()
-const routes = new Map<number, { port: MessagePort; request: Subscription }>()
+const routes = new Map<number, { port: MessagePort; request: RuntimeRequest }>()
 
-function change(port: MessagePort, request: Subscription) {
+function envelope(token: number, request: RuntimeRequest) {
+  return toBinary(RuntimeFrameSchema, create(RuntimeFrameSchema, {
+    accountId: BigInt(request.accountId), requestId: token, method: request.method, payload: request.payload,
+  }))
+}
+
+function forget(token: number) {
+  const route = routes.get(token)!
+  pages.get(route.port)?.delete(route.request.id)
+  routes.delete(token)
+}
+
+function change(port: MessagePort, request: RuntimeRequest) {
   const ids = pages.get(port)!
-  const key = ids.get(request.id)
   if (request.payload === undefined) {
-    if (key === undefined) return
-    ids.delete(request.id)
-    routes.delete(key)
-    if (socket?.readyState === WebSocket.OPEN) socket.send(envelope(request.accountId, key))
+    const token = ids.get(request.id)
+    if (token === undefined) return
+    forget(token)
+    if (socket?.readyState === WebSocket.OPEN) socket.send(envelope(token, request))
+    return
+  }
+  const watching = request.method === 'Watch'
+  if (!watching && socket?.readyState !== WebSocket.OPEN) {
+    port.postMessage({ type: 'runtime', id: request.id, status: 14 })
     return
   }
   const token = ++nextId
   ids.set(request.id, token)
-  routes.set(token, { port, request })
-  if (socket?.readyState === WebSocket.OPEN) socket.send(envelope(request.accountId, token, request.payload))
+  // 只保留可恢复的订阅载荷，命令在重连时绝不重放。
+  routes.set(token, { port, request: watching ? request : { ...request, payload: undefined } })
+  if (socket?.readyState === WebSocket.OPEN) socket.send(envelope(token, request))
 }
 
-function openFleet() {
+function openRuntime() {
   if (!pages.size || socket) return
-  const url = new URL('/api/v1/fleet', self.location.href)
+  const url = new URL('/api/v1/runtime', self.location.href)
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
   const ws = socket = new WebSocket(url)
   ws.binaryType = 'arraybuffer'
@@ -99,24 +116,28 @@ function openFleet() {
   ws.onopen = () => {
     retry.reset()
     broadcast({ type: 'watchReady' })
-    for (const [token, { request }] of routes) ws.send(envelope(request.accountId, token, request.payload))
+    for (const [token, { request }] of routes) {
+      if (request.method === 'Watch') ws.send(envelope(token, request))
+    }
   }
   ws.onmessage = ({ data }) => {
     if (socket !== ws) return
     waiting = false
     if (!data.byteLength) return
-    const frame = fromBinary(FleetFrameSchema, new Uint8Array(data))
-    const route = routes.get(frame.subscriptionId)
+    const frame = fromBinary(RuntimeFrameSchema, new Uint8Array(data))
+    const route = routes.get(frame.requestId)
     if (route && route.request.accountId === Number(frame.accountId)) {
-      route.port.postMessage({ type: 'fleet', id: route.request.id, payload: frame.payload })
+      if (route.request.method !== 'Watch') forget(frame.requestId)
+      route.port.postMessage({ type: 'runtime', id: route.request.id, payload: frame.payload, status: frame.status })
     }
   }
   ws.onclose = () => {
     clearInterval(timer)
     if (socket !== ws) return
     socket = undefined
+    for (const [token, route] of routes) if (route.request.method !== 'Watch') forget(token)
     broadcast({ type: 'watchLost' })
-    if (pages.size) retry.schedule(openFleet)
+    if (pages.size) retry.schedule(openRuntime)
   }
 }
 
@@ -205,7 +226,7 @@ let stopBusiness: (() => void) | undefined
 export function attachPage(port: MessagePort) {
   pages.set(port, new Map())
   if (socket?.readyState === WebSocket.OPEN) port.postMessage({ type: 'watchReady' })
-  openFleet()
+  openRuntime()
   if (!stopBusiness) stopBusiness = connect('/api/v1/events/stream', listenBusiness, disconnected)
   for (const [topic, snapshot] of snapshots) {
     if (snapshot) port.postMessage(snapshot)
@@ -214,7 +235,7 @@ export function attachPage(port: MessagePort) {
   const leave = () => {
     const ids = pages.get(port)
     if (!ids) return
-    for (const [id, token] of ids) change(port, { type: 'fleet', id, accountId: routes.get(token)!.request.accountId })
+    for (const token of ids.values()) change(port, { ...routes.get(token)!.request, payload: undefined })
     pages.delete(port)
     port.close()
     if (!pages.size) {
@@ -230,7 +251,7 @@ export function attachPage(port: MessagePort) {
   port.addEventListener('close', leave)
   port.onmessage = ({ data }: MessageEvent<PageRequest>) => {
     if (data.type === 'leave') leave()
-    else if (data.type === 'fleet') change(port, data)
+    else if (data.type === 'runtime') change(port, data)
     else if (data.type === 'notifications') syncNotifications(data.query)
     else if (data.stream === stream) {
       if (data.type === 'snapshot' && !awaiting.has(data.topic)) restored(data.topic)

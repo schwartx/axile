@@ -1,4 +1,4 @@
-import { commands, decode } from '@/lib/api/runtime'
+import { command, decode } from '@/lib/api/runtime'
 import { apiGet, apiSend } from '@/lib/api/client'
 
 export interface MarginRates {
@@ -29,11 +29,11 @@ export interface SettlementDocument {
 }
 
 export async function getMarginRates(id: number, symbol: string, signal: AbortSignal) {
-  return decode<MarginRates>((await commands(id).getMarginRates({ symbol }, { signal })).ratesJson)
+  return decode<MarginRates>((await command(id, 'getMarginRates', { symbol }, { signal })).ratesJson)
 }
 
 export async function getCommissionRates(id: number, symbol: string, signal: AbortSignal) {
-  return decode<CommissionRates>((await commands(id).getCommissionRates({ symbol }, { signal })).ratesJson)
+  return decode<CommissionRates>((await command(id, 'getCommissionRates', { symbol }, { signal })).ratesJson)
 }
 
 export function getSettlementStatement(id: number, day: string, signal: AbortSignal, refresh = false) {

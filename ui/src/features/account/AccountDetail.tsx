@@ -1,6 +1,6 @@
 import { AccountChanges } from '@/features/account/AccountChanges'
 import { updateAccount } from '@/features/account/updateAccount'
-import { commands, Fact } from '@/lib/api/runtime'
+import { command, Fact } from '@/lib/api/runtime'
 import { AccountSymbolsPopover } from '@/features/account/AccountSymbolsDialog'
 import { AccountLeveragePopover } from '@/features/account/AccountLeveragePopover'
 import { useAccountSettingsLink, useOpenAccountSettings } from '@/features/account/useAccountSettingsLink'
@@ -347,7 +347,7 @@ export function AccountDetail({
     setRefreshingAssets(true)
     setAssetRefreshError(null)
     try {
-      await commands(accountId).sync({ facts: [Fact.ASSETS] })
+      await command(accountId, 'sync', { facts: [Fact.ASSETS] })
       if (generation !== request.generation) return
       await Promise.all([refreshComparison(), account.refresh()])
       if (generation !== request.generation) return

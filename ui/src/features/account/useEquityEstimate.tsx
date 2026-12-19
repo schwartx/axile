@@ -1,4 +1,3 @@
-import { subscribeAccount } from '@/lib/api/fleet'
 import { WatchRequest_Topic as Topic } from '@/lib/api/runtime/account_pb'
 import { CircleHelp } from 'lucide-react'
 import { useEffect, useId, useMemo, useState } from 'react'
@@ -10,7 +9,7 @@ import { currentEquity } from '@/features/dashboard/performance'
 import { shanghaiDay } from '@/features/history/costs'
 import { displayActivity, displayOrder, type AccountActivity, type CurrentOrdersSnapshot } from '@/lib/api/orders'
 import type { AccountAssets } from '@/types/api'
-import { decode, type AccountUpdate } from '@/lib/api/runtime'
+import { subscribeAccount, decode, type AccountUpdate } from '@/lib/api/runtime'
 import { useLiveConnection } from '@/stores/liveConnection'
 import type { AccountDashboardItem, ChannelCapability } from '@/types/api'
 

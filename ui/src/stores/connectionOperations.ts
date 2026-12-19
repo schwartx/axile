@@ -1,6 +1,6 @@
 import type { AccountConnectionDetail } from '@/types/api'
 import { create } from 'zustand'
-import { commands } from '@/lib/api/runtime'
+import { command } from '@/lib/api/runtime'
 import { useLiveConnection } from '@/stores/liveConnection'
 
 type Action = 'reconnect' | 'disconnect' | 'connect-account'
@@ -21,9 +21,8 @@ export const useConnectionOperations = create<State>((set, get) => ({
     const update = (operation: Operation) => set(state => ({ operations: { ...state.operations, [accountId]: operation } }))
     update({ pending: action, error: null })
     try {
-      const client = commands(accountId)
-      if (action === 'disconnect') await client.disconnect({})
-      else await client.connect({ force: true, connectAccount: action === 'connect-account' })
+      if (action === 'disconnect') await command(accountId, 'disconnect', {})
+      else await command(accountId, 'connect', { force: true, connectAccount: action === 'connect-account' })
       update(idle)
     } catch (error) {
       // 只展示本次错误，状态仍由 Watch 更新；不重放请求，也不另起只读查询。

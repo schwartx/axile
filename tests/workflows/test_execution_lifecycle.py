@@ -125,7 +125,7 @@ async def test_timeout_alert_recovers_as_unknown_without_repeating(runtime, nati
 async def test_busy_account_never_queues_or_replaces_execution(runtime):
     service = AccountService(runtime)
     web = Mock()
-    web.invocation_metadata.return_value = (("x-axile-transport", "grpc-web"),)
+    web.invocation_metadata.return_value = (("x-axile-transport", "websocket"),)
     request = _command("a" * 32)
     request.trigger_source = "scheduler"
     with pytest.raises(ValueError):

@@ -1,5 +1,5 @@
 import { attachPage, topics, type HubEvent, type PageRequest } from '@/lib/api/streamHub'
-import { bindFleet, receiveFleet, invalidateFleet } from './fleet'
+import { bindRuntime, receiveRuntime, invalidateRuntime } from './runtime'
 import { displayAccountNotification, startAccountNotifications, startAlertNotifications } from '@/features/notification/browserNotifications'
 import { useTimeCheck } from '@/stores/timeCheck'
 import type { TimeCheckEnvelope } from '@/lib/api/timeCheck'
@@ -67,7 +67,7 @@ export function startBusinessStream(): () => void {
   }
   function receive({ data }: MessageEvent<HubEvent>) {
     if (data.type === 'watchLost') {
-      invalidateFleet()
+      invalidateRuntime()
       offline()
       return
     }
@@ -76,7 +76,7 @@ export function startBusinessStream(): () => void {
       useLiveExecStore.setState({ connected: true, error: null })
       return
     }
-    if (data.type === 'fleet') return receiveFleet(data.id, data.payload)
+    if (data.type === 'runtime') return receiveRuntime(data)
     if (data.type === 'disconnected') return disconnect()
     if (data.type === 'notification') {
       void displayAccountNotification(data.event).catch(console.error)
@@ -98,12 +98,12 @@ export function startBusinessStream(): () => void {
     if (port) return
     port = openPort()
     port.onmessage = receive
-    bindFleet(send)
+    bindRuntime(send)
     stopNotifications = startAccountNotifications(query => send({ type: 'notifications', query }))
   }
   function stop() {
     stopNotifications?.()
-    bindFleet()
+    bindRuntime()
     send({ type: 'leave' })
     port?.close()
     port = undefined
