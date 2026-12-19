@@ -32,7 +32,7 @@ async def read_account_target(account: object, snapshot: dict[str, Any] | None) 
     from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 
     channel = getattr(account, "trade_channel")
-    if channel == SIGNAL_CHANNEL:
+    if channel == SIGNAL_CHANNEL and snapshot.get("signal_quantities") is not None:
         return resolve_signal_target(snapshot)
     return await native_operation(
         "account_target_view",

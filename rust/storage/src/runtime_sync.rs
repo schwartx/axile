@@ -104,28 +104,16 @@ pub(crate) fn enqueue_on(
 #[serde(deny_unknown_fields)]
 struct Begin {
     account_id: i64,
-    #[serde(default)]
-    scheduled: bool,
     now: String,
 }
 
 fn begin_on(connection: &Connection, input: &Begin) -> Result<Value, AnalysisError> {
     let Some(account) = crate::accounts::snapshot_on(connection, input.account_id)? else {
-        return if input.scheduled {
-            Ok(Value::Null)
-        } else {
-            Err(AnalysisError::new(
-                "ACCOUNT_NOT_FOUND",
-                format!("账户不存在: {}", input.account_id),
-            ))
-        };
+        return Err(AnalysisError::new(
+            "ACCOUNT_NOT_FOUND",
+            format!("账户不存在: {}", input.account_id),
+        ));
     };
-    if input.scheduled
-        && (account["is_started"] != true
-            || !matches!(account["trade_channel"].as_str(), Some("ctp" | "tq")))
-    {
-        return Ok(Value::Null);
-    }
     let now_us = crate::time_us::parse(&input.now).map_err(AnalysisError::from)?;
     connection
         .execute(
@@ -135,16 +123,15 @@ fn begin_on(connection: &Connection, input: &Begin) -> Result<Value, AnalysisErr
             params![input.account_id, now_us],
         )
         .map_err(database)?;
-    let (revision, reset_worker, portfolio_id, last_execution) = connection
+    let (revision, reset_worker, last_execution) = connection
         .query_row(
             "UPDATE accountruntimesync SET attempts=attempts+1,last_attempt_at_us=?2,
              status='pending',last_error=NULL,synchronized_at_us=NULL WHERE account_id=?1
              RETURNING revision,reset_worker,
-             (SELECT portfolio_id FROM portfolioaccount WHERE account_id=?1 ORDER BY id DESC LIMIT 1),
              (SELECT created_at_us FROM executerecord WHERE account_id=?1 AND result_staged=0 ORDER BY id DESC LIMIT 1)",
             params![input.account_id, now_us],
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?,
-                row.get::<_, Option<i64>>(2)?, crate::time_us::read_optional(row, 3)?)),
+                crate::time_us::read_optional(row, 2)?)),
         )
         .map_err(database)?;
     // 开始即留审计，取消或进程退出也不会丢失已提交的尝试。
@@ -157,7 +144,7 @@ fn begin_on(connection: &Connection, input: &Begin) -> Result<Value, AnalysisErr
         .map_err(database)?;
     Ok(
         json!({"account":account,"revision":revision,"reset_worker":reset_worker,
-        "portfolio_id":portfolio_id,"last_execution":last_execution.unwrap_or_default(),
+        "last_execution":last_execution.unwrap_or_default(),
         "attempt_id":connection.last_insert_rowid()}),
     )
 }
@@ -255,16 +242,16 @@ pub fn finish_attempt(path: &str, value: &Value) -> Result<Value, AnalysisError>
 #[serde(deny_unknown_fields)]
 struct Scan {
     #[serde(default)]
-    started_china_only: bool,
+    started_only: bool,
 }
 
 pub fn scan(path: &str, value: &Value) -> Result<Value, AnalysisError> {
     let input: Scan = request(value)?;
     let connection = open_reader(Path::new(path))?;
     let mut statement = connection
-        .prepare(if input.started_china_only {
+        .prepare(if input.started_only {
             "SELECT a.id FROM account a JOIN account_settings s ON s.account_id=a.id
-             WHERE a.trade_channel IN ('ctp','tq') AND json_extract(s.schedule,'$.is_started')=1 ORDER BY a.id"
+             WHERE a.archived_at_us IS NULL AND json_extract(s.schedule,'$.is_started')=1 ORDER BY a.id"
         } else {
             "SELECT id FROM account ORDER BY id"
         })
@@ -275,55 +262,6 @@ pub fn scan(path: &str, value: &Value) -> Result<Value, AnalysisError> {
         .collect::<Result<Vec<_>, _>>()
         .map_err(database)?;
     Ok(json!(rows))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AccountId {
-    account_id: i64,
-}
-
-#[derive(Deserialize)]
-struct Schedule {
-    #[serde(default)]
-    is_started: bool,
-    #[serde(default)]
-    cron_expr: String,
-    #[serde(default)]
-    channel_options: Value,
-    #[serde(default)]
-    supplement: Option<Value>,
-}
-
-pub fn scheduler_account(path: &str, value: &Value) -> Result<Value, AnalysisError> {
-    let input: AccountId = request(value)?;
-    let connection = open_reader(Path::new(path))?;
-    let row = connection
-        .query_row(
-            "SELECT a.trade_channel,s.schedule,a.market,
-             (SELECT portfolio_id FROM portfolioaccount WHERE account_id=a.id ORDER BY id DESC LIMIT 1)
-             FROM account a JOIN account_settings s ON s.account_id=a.id WHERE a.id=?1",
-            [input.account_id],
-            |row| Ok((row.get::<_, String>(0)?,row.get::<_, String>(1)?,row.get::<_, String>(2)?,row.get::<_, Option<i64>>(3)?)),
-        )
-        .optional()
-        .map_err(database)?;
-    let Some((channel, schedule, market, portfolio_id)) = row else {
-        return Ok(Value::Null);
-    };
-    let mut values = serde_json::from_str::<Value>(&schedule)
-        .map_err(|error| AnalysisError::new("INVALID_DATA", error.to_string()))?;
-    crate::accounts::normalize_schedule(
-        values
-            .as_object_mut()
-            .ok_or_else(|| AnalysisError::new("INVALID_DATA", "排程配置必须是对象"))?,
-    )?;
-    let schedule: Schedule = serde_json::from_value(values)
-        .map_err(|error| AnalysisError::new("INVALID_DATA", error.to_string()))?;
-    Ok(
-        json!({"trade_channel":channel,"market":market,"is_started":schedule.is_started,
-        "cron_expr":schedule.cron_expr,"channel_options":schedule.channel_options,"supplement":schedule.supplement,"portfolio_id":portfolio_id}),
-    )
 }
 
 #[derive(Deserialize)]

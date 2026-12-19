@@ -102,7 +102,7 @@ export function SignalQuoteTest({ draft, examples, onValidate }: {
 
   // 连接草稿只在内存中比较，避免把令牌写入 DOM 或持久化。
   const target = draft.gmMode === 'service' ? draft.gmAddress.trim() : draft.gmTerminalPath?.trim()
-  const accountId = draft.quoteKind === 'channel' && draft.mode === 'manual' && draft.followTarget ? draft.followAccountId : null
+  const accountId = draft.quoteKind === 'channel' ? draft.followAccountId : null
   const config = {
     gm: [draft.gmToken.trim(), draft.gmMode, target],
     tushare: [draft.tushareToken.trim(), draft.tushareUrl.trim()],

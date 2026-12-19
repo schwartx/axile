@@ -3,11 +3,10 @@
 from datetime import datetime, timedelta
 
 from axile.channels.gm_sessions import GMSessionSettings
-from axile.channels.schedule_clock import parse_hhmm, window_contains
+from axile.channels.schedule_clock import SCHEDULER_TIMEZONE, parse_hhmm, window_contains
+from axile.common.market_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
 from axile.common.trade_channel import TradeChannel
-from axile.server.cron import SCHEDULER_TIMEZONE, combine_cron_triggers, effective_triggers
 from axile.server.db.models.account_settings import SupplementSettings
-from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
 
 
 def session_end(
@@ -34,8 +33,21 @@ def plan_supplements(
     gm_sessions: GMSessionSettings | None = None,
 ) -> tuple[list[datetime], datetime]:
     """裁掉跨交易窗及撞上下一基础触发的步骤，同时返回需求有效期。"""
+    from axile.server.cron import combine_cron_triggers, effective_triggers
+
     trigger = combine_cron_triggers(effective_triggers(cron_expr, channel, gm_sessions))
     next_base = trigger.get_next_fire_time(base, base)
+    return plan_steps(channel, supplement, base, next_base, gm_sessions)
+
+
+def plan_steps(
+    channel: TradeChannel | str,
+    supplement: SupplementSettings,
+    base: datetime,
+    next_base: datetime | None,
+    gm_sessions: GMSessionSettings | None,
+) -> tuple[list[datetime], datetime]:
+    """计划只给出最早时间，实际间隔从上一次受理起算。"""
     boundaries = [value for value in (next_base, session_end(channel, base, gm_sessions)) if value is not None]
     expires = min(boundaries) if boundaries else base + timedelta(days=1)
     planned = [base]

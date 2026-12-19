@@ -6,8 +6,6 @@ const overview = { value: '', label: '账户概览' }
 const notification = { value: 'edit/notification', label: '通知函数' }
 export const signalFunctions = {
   quotes: { value: 'edit/quotes/function', label: '行情函数', section: 'quotes', docs: '/docs/signal-quotes' },
-  assets: { value: 'edit/assets/function', label: '账户函数', section: 'assets', docs: '/docs/signal-account' },
-  notification: { ...notification, section: 'notification', docs: '/docs/signal-notification' },
 } as const
 const tradingPages = [overview, { value: 'executions', label: '执行记录' }, { value: 'history', label: '实盘绩效' }]
 const signalPages = [...tradingPages, { value: 'signals', label: '信号记录' }]

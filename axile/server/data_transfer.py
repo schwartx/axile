@@ -13,7 +13,7 @@ import shutil
 import tempfile
 import threading
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated
 
@@ -311,7 +311,29 @@ def _install_direct(staging: Path, manifest: dict) -> dict:
     return result["receipt"]
 
 
-async def move(plan: TransferPlan) -> dict:
+async def _quiet() -> bool:
+    """传输面向整库，仅在全部启用账户和手动连接的账户均空闲时开始。"""
+    import grpc
+
+    from axile.server.account_runtime import account_pb2 as pb
+    from axile.server.account_runtime.supervisor import get_supervisor
+    from axile.server.native_store import native_operation
+
+    supervisor = get_supervisor()
+    active = await native_operation("runtime_sync_scan", {"started_only": True})
+    handles = [supervisor.current(key) for key in set(active).union(supervisor.processes)]
+    if any(handle is None for handle in handles):
+        return False
+    try:
+        states = await asyncio.gather(
+            *(handle.stub.ScheduleIdle(pb.Empty(), timeout=2) for handle in handles if handle)
+        )
+    except grpc.RpcError:
+        return False
+    return all(state.idle for state in states)
+
+
+async def move(plan: TransferPlan, *, scheduled: bool = False) -> dict:
     """在线迁移到期数据，来源端收到可靠回执后才能删除原件。"""
     if (root() / "pull-pending.json").exists():
         return await pull(plan)
@@ -362,12 +384,16 @@ async def move(plan: TransferPlan) -> dict:
                 else:
                     for name, size in _direct_entries(manifest):
                         if name != "database.sqlite3":
+                            if scheduled and not await _quiet():
+                                return {"deferred": True}
                             await _receive_recording(
                                 client,
                                 f"{delivery['source_url']}/api/v1/transfer/move/{manifest['batch']}/{name}",
                                 staging / name,
                                 size,
                             )
+                    if scheduled and not await _quiet():
+                        return {"deferred": True}
                     delivery["receipt"] = await native_call(_install_direct, staging, manifest)
                 write_json(state, delivery)
             response = await client.post(
@@ -383,7 +409,18 @@ async def move(plan: TransferPlan) -> dict:
 async def scheduled_pull() -> None:
     """执行定时拉取并保存结果。"""
     try:
-        result = await move(from_payload(TransferPlan, settings()["plan"]))
+        from axile.executor.algorithms.utils.clock import clock_now
+        from axile.server.core.scheduler import scheduler
+
+        result = (
+            await move(from_payload(TransferPlan, settings()["plan"]), scheduled=True)
+            if await _quiet()
+            else {"deferred": True}
+        )
+        if result.get("deferred"):
+            if job := scheduler.get_job("data-transfer"):
+                job.modify(next_run_time=clock_now(tz=UTC) + timedelta(minutes=1))
+            return
         write_json(root() / "last-run.json", {"ok": True, "at": datetime.now(UTC).isoformat(), "result": result})
     except Exception:
         # 凭据和账户配置不进入调度错误日志。
@@ -400,6 +437,8 @@ async def scheduled_pull() -> None:
 async def scheduled_cleanup() -> None:
     """重试已确认在线批次的保留清理，并在源端繁忙时留待下次。"""
     for pending in sorted(root().glob(_CLEANUP_QUEUE)):
+        if not await _quiet():
+            return
         batch = pending.parent.name
         try:
             async with _lock:

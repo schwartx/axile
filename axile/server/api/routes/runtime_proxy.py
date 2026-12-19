@@ -46,11 +46,6 @@ async def _response(account_id: int, method: str, payload: bytes):
                 yield _frame(0, reply)
         finally:
             call.cancel()
-            if method == "Execute":
-                # 清仓可能已提交停调度，即使回包丢失也只按持久化状态清理任务。
-                from axile.server.execution.scheduler import reconcile_stopped_job
-
-                await reconcile_stopped_job(account_id)
     except Busy:
         code = grpc.StatusCode.ABORTED
     except LookupError:

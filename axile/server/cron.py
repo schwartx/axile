@@ -7,26 +7,9 @@ from collections.abc import Sequence
 from apscheduler.triggers.combining import OrTrigger  # type: ignore[import-not-found]
 from apscheduler.triggers.cron import CronTrigger  # type: ignore[import-not-found]
 
+from axile.channels.rebalance_signal import schedule_channel as market_channel
 from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
 from axile.common.serialization import to_payload
-
-
-class CompactOrTrigger(OrTrigger):
-    """账户排程用的 ``OrTrigger``，把日志里的 trigger 文本压成条数.
-
-    APScheduler 的 ``Job.__str__`` 会把 ``trigger`` 全文嵌进
-    ``Job "..." executed successfully``。账户 cron 常被展开成几十条 crontab，
-    默认 ``or[cron[...], cron[...], ...]`` 会淹没控制台。
-
-    ``__str__`` 只保留条数，条数相同并不代表排程相同；对齐任务时必须用
-    :func:`cron_triggers_equivalent` 比较子触发器。
-    """
-
-    __slots__ = ()
-
-    def __str__(self) -> str:
-        """返回 ``or[N crontab]``，供 APScheduler 把 job 写进日志."""
-        return f"or[{len(self.triggers)} crontab]"
 
 
 def is_blank_cron_expr(cron_expr: str | None) -> bool:
@@ -83,48 +66,9 @@ def parse_cron_expr(cron_expr: str) -> list[CronTrigger]:
         raise ValueError(f"解析CRON表达式失败: {exc}") from exc
 
 
-def combine_cron_triggers(triggers: Sequence[CronTrigger]) -> CompactOrTrigger:
-    """把多条 crontab 合成账户调度使用的压缩 ``OrTrigger``.
-
-    Parameters
-    ----------
-    triggers : Sequence[CronTrigger]
-        :func:`parse_cron_expr` 解析出的触发器列表。
-
-    Returns
-    -------
-    CompactOrTrigger
-        调度语义与 ``OrTrigger`` 相同，但 ``str()`` 只报告子触发器条数。
-    """
-    return CompactOrTrigger(list(triggers))
-
-
-def cron_triggers_equivalent(left: object, right: object) -> bool:
-    """判断两个触发器是否表示同一组 crontab.
-
-    :class:`CompactOrTrigger` 的 ``str()`` 只有条数，不能用来对齐任务。
-    本函数比较子 ``CronTrigger`` 的字段文本；没有子触发器时退回整体 ``str()``.
-
-    Parameters
-    ----------
-    left : object
-        已登记的 APScheduler trigger，或测试里的同构替身。
-    right : object
-        账户当前 cron 组装出的期望 trigger。
-
-    Returns
-    -------
-    bool
-        两边子 crontab 顺序与字段均相同时为真。
-    """
-    return _cron_trigger_fingerprint(left) == _cron_trigger_fingerprint(right)
-
-
-def _cron_trigger_fingerprint(trigger: object) -> tuple[str, ...]:
-    children = getattr(trigger, "triggers", None)
-    if isinstance(children, (list, tuple)) and children:
-        return tuple(str(child) for child in children)
-    return (str(trigger),)
+def combine_cron_triggers(triggers: Sequence[CronTrigger]) -> OrTrigger:
+    """合并预览中的独立调仓时刻。"""
+    return OrTrigger(list(triggers))
 
 
 def effective_triggers(cron_expr: str, channel: object, sessions=None) -> list[CronTrigger]:
@@ -138,3 +82,37 @@ def effective_triggers(cron_expr: str, channel: object, sessions=None) -> list[C
                 hour, minute = value["time"].split(":")
                 triggers.extend(parse_cron_expr(f"{int(minute)} {int(hour)} * * *"))
     return list({str(trigger): trigger for trigger in triggers}.values())
+
+
+def compile_rules(account):
+    """将五字段 Cron 编译为可传输的有序取值表，不向账户传递 Python 对象。"""
+    from datetime import datetime
+
+    from axile.channels.gm_sessions import GMSessionSettings
+    from axile.common.schedule import Rule
+
+    if not account.is_started or not account.portfolio_id or account.archived_at:
+        return []
+    channel = market_channel(account)
+    sessions = GMSessionSettings.from_channel_options(account.channel_options)
+    rules = []
+    for trigger in effective_triggers(account.cron_expr, channel, sessions):
+        fields = {field.name: field for field in trigger.fields}
+
+        def allowed(name, dates, fields=fields):
+            field = fields[name]
+            return [field.get_value(d) for d in dates if field.get_next_value(d) == field.get_value(d)]
+
+        rules.append(
+            Rule(
+                months=allowed("month", (datetime(2024, m, 1) for m in range(1, 13))),
+                days=[
+                    allowed("day", (datetime(year, month, d) for d in range(1, size + 1)))
+                    for year, month, size in ((2023, 2, 28), (2024, 2, 29), (2024, 4, 30), (2024, 1, 31))
+                ],
+                weekdays=allowed("day_of_week", (datetime(2024, 1, d) for d in range(1, 8))),
+                hours=allowed("hour", (datetime(2024, 1, 1, h) for h in range(24))),
+                minutes=allowed("minute", (datetime(2024, 1, 1, 0, m) for m in range(60))),
+            )
+        )
+    return rules

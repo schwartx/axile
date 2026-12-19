@@ -14,7 +14,9 @@ from loguru import logger
 
 from axile.channels import get_channel
 from axile.channels.gm_sessions import GMSessionSettings
+from axile.channels.rebalance_signal import schedule_channel as market_channel
 from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
+from axile.common.market_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
 from axile.common.serialization import from_payload, parse_input, to_payload
 from axile.domain.execution import ExecutionKind
 from axile.executor.abstract_executor.base import Broker
@@ -41,7 +43,6 @@ from axile.server.db.models import AccountSnapshot, now_str
 from axile.server.db.models.account_order import OrderCancelRequest
 from axile.server.execution.receipts import busy
 from axile.server.native_store import native_call, native_operation
-from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
 
 
 async def bounded(call, *args, seconds, progress=None):
@@ -61,6 +62,9 @@ class Account:
         self.policy: ExecutionPolicy | None = None
         self.broker: Broker | None = None
         self.resource_lock = threading.RLock()
+        from axile.server.account_runtime.schedule import Schedule
+
+        self.schedule = Schedule(self)
         self.disconnected = binding.manually_disconnected
         self.connection_attempted = False
         self.reconciled = False
@@ -230,6 +234,8 @@ class Account:
         self.state.report(execution_id, "snapshot")
         reason = "failed"
         try:
+            if self.clearing:
+                executor.initial_account_assets()
             self.execution = pump = Execution(self)
             pump.prepare(evidence)
             if pump.close_all_positions:
@@ -450,7 +456,7 @@ class Account:
             return False
         if self.unresolved_orders or (executor and executor.account_orders.snapshot()["data"]):
             return True
-        channel = self.config.trade_channel
+        channel = market_channel(self.config)
         decision = evaluate_channel_calendar_moment(
             channel,
             clock_now(tz=SCHEDULER_TIMEZONE),

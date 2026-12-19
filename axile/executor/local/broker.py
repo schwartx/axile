@@ -197,7 +197,8 @@ class LocalBroker(Broker):
         with self.lock:
             execution = self.account_execution_id
             if positions == "local":
-                return self.ledger.read_assets(None, None)
+                self.account_orders.refresh_cash(self.ledger.revision, self.assets.total_asset, self.assets.available_cash)
+                return self.assets
             self.quotes.clear()
             self.ensure_quotes([p.symbol for p in self.assets.positions])
             if self.stock:

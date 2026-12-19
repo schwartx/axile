@@ -14,9 +14,9 @@ from axile.channels.schedule_clock import (
     is_overnight_window,
     parse_hhmm,
 )
+from axile.common.market_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment
 from axile.common.trade_channel import TradeChannel
 from axile.executor.algorithms.utils.clock import clock_now
-from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 

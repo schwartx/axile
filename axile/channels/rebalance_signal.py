@@ -35,6 +35,13 @@ def signal_market_descriptor(market: str) -> ChannelDescriptor:
     raise ValueError("请选择已注册的调仓信号市场")
 
 
+def schedule_channel(account) -> str:
+    """本地柜台按所选市场的交易日和时段执行。"""
+    if account.trade_channel == SIGNAL_CHANNEL:
+        return signal_market_descriptor(account.market).channel
+    return account.trade_channel
+
+
 def validate_signal_quote_market(market: str, kind: str, channel: str = "") -> None:
     """校验账户的预置行情与所选市场一致。"""
     descriptor = signal_market_descriptor(market)

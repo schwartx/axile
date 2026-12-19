@@ -3,25 +3,16 @@
 from __future__ import annotations
 
 from hashlib import sha256
-from typing import Any, cast
+from typing import Any
 
 from fastapi import HTTPException, status
 
 from axile.channels import list_channels
-from axile.channels.gm_sessions import GMSessionSettings
 from axile.common.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATION_CODE
 from axile.server._native import _core
-from axile.server.api.deps import SchedDep
 from axile.server.connection_runtime import public_session_views
-from axile.server.cron import (
-    combine_cron_triggers,
-    cron_triggers_equivalent,
-    effective_triggers,
-    is_blank_cron_expr,
-)
 from axile.server.db.models import Account
 from axile.server.db.models.account import AccountContext
-from axile.server.execution.scheduler import create_job, delete_job
 from axile.server.native_store import native_operation
 from axile.server.repositories import get_account, get_account_snapshot
 
@@ -46,43 +37,6 @@ def ensure_account_current(account: AccountContext) -> None:
     """拒绝对归档账户发起新的运行操作，历史读取仍可使用原查询。"""
     if account.archived_at is not None:
         raise HTTPException(status_code=409, detail="账户已归档，请先恢复")
-
-
-def _apply_account_job(sched: SchedDep, account: AccountContext, latest_portfolio_id: int | None) -> None:
-    """使用已提交的账户及绑定快照对齐 scheduler，不访问数据库。"""
-    account_id = cast("int", account.id)
-    # 关「自动调仓」→ 空 cron：合法，表示仅手动；与 is_started / 组合绑定一并决定是否建 job。
-    should_have_job = bool(
-        account.archived_at is None
-        and account.is_started
-        and latest_portfolio_id is not None
-        and not is_blank_cron_expr(account.cron_expr)
-    )
-    existing_job = sched.get_job(str(account_id))  # type: ignore[no-untyped-call]
-
-    if not should_have_job:
-        if existing_job is not None:
-            delete_job(sched, account_id)
-        return
-
-    sessions = GMSessionSettings.from_channel_options(account.channel_options)
-    channel = account.trade_channel
-    triggers = effective_triggers(account.cron_expr, channel, sessions)
-    desired_trigger = combine_cron_triggers(triggers)
-    # CompactOrTrigger.__str__ 只有条数，不能当排程指纹。
-    from axile.server.execution.scheduler import _scheduled_signal
-
-    if (
-        existing_job is not None
-        and cron_triggers_equivalent(existing_job.trigger, desired_trigger)
-        and (getattr(existing_job, "func", None) == _scheduled_signal)
-        == bool(getattr(account, "supplement", None) or account.trade_channel in {"gm"})
-    ):
-        return
-
-    if existing_job is not None:
-        delete_job(sched, account_id)
-    create_job(sched, account, triggers)
 
 
 def _account_read_request() -> dict[str, object]:

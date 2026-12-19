@@ -90,7 +90,6 @@ export function SignalSetupPage() {
 
   const updateDraft = (next: SignalDraft) => {
     if (next.quoteKind !== data.quoteKind) setShowQuoteErrors(false)
-    if (next.mode !== data.mode) setShowAccountErrors(false)
     setData(next)
     setError(null)
   }
@@ -117,7 +116,7 @@ export function SignalSetupPage() {
         portfolio_id: portfolioId,
         account_config: config,
         initial_deposit: { direction: 'deposit', amount: config.manual_assets?.total_asset, occurred_at: new Date().toISOString() },
-        ...(data.mode === 'manual' && data.followTarget && market === '期货'
+        ...(market === '期货'
           ? { execution_timeout: Number(data.executionTimeout) } : {}),
         account_control_preset: 'default',
         is_started: timer.autoOn,
@@ -217,11 +216,11 @@ export function SignalSetupPage() {
           <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs text-ink-3">
             <dt>组合杠杆</dt>
             <dd>{describeLeverage(Number(leverage.long), Number(leverage.short), showShort)}</dd>
-            {data.mode === 'manual' && <>
+            {<>
               <dt>本地模拟成交</dt>
-              <dd>{!data.followTarget ? '已关闭' : market === 'A股' ? `已开启 · 手续费率 ${data.followFeeBps} bp` : data.followHedge ? '已开启 · 双向持仓' : '已开启 · 单向持仓'}</dd>
+              <dd>{market === 'A股' ? `已开启 · 手续费率 ${data.followFeeBps} bp` : data.followHedge ? '已开启 · 双向持仓' : '已开启 · 单向持仓'}</dd>
             </>}
-            {data.mode === 'manual' && data.followTarget && market !== 'A股' && <>
+            {market !== 'A股' && <>
               <dt>{market === '期货' ? '品种参数' : '参数账户'}</dt>
               <dd>{market === '期货' ? '读取本地规则' : parameterName}</dd>
               {market === '期货' ? <>
@@ -275,10 +274,9 @@ export function SignalSetupPage() {
   const assetStep = step === 3
   const workspaceStep = (quoteStep && Boolean(descriptor)) || assetStep
   const lead = quoteStep ? '选择组合计算使用的行情来源，可在右侧用指定标的测试。'
-    : assetStep ? data.mode === 'manual' && market === 'A股' && data.followTarget
+    : assetStep ? market === 'A股'
       ? '填写期初可用资金、手续费率和计价币种。起始持仓可选填。'
-      : data.mode === 'manual' && data.followTarget ? '填写期初权益，选择合约参数来源和持仓模式。'
-      : '提供组合计算使用的账户权益、可用资金和币种。实际持仓可选填。'
+      : '填写期初权益，选择合约参数来源和持仓模式。'
     : null
   const heading = <div className="min-w-0">
     <h1 id="signal-step-title" className="text-[23px] font-[680] tracking-tight">{steps[step].label}</h1>

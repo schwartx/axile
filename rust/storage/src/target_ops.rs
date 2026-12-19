@@ -535,65 +535,6 @@ fn map_account_targets(
     Ok(result)
 }
 
-fn signal_exists(
-    connection: &Connection,
-    account_id: i64,
-    event_id: &str,
-) -> Result<bool, AnalysisError> {
-    connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM notification_event WHERE id=?1 AND account_id=?2 AND event_type='signal.calculated')",
-        params![event_id, account_id],
-        |row| row.get(0),
-    ).map_err(sql)
-}
-
-fn commit_signal(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
-    let account_id = integer(request, "account_id")?;
-    let portfolio_id = integer(request, "portfolio_id")?;
-    let event_id = text(&request["notification"], "id")?;
-    let step_id = request["supplement_step_id"].as_str();
-    let exists = signal_exists(connection, account_id, event_id)?;
-    if exists && step_id.is_none() {
-        return Ok(Value::Null);
-    }
-    crate::accounts::ensure_current_on(connection, account_id)?;
-    let account =
-        crate::accounts::load_on(connection, account_id)?.ok_or_else(|| invalid("账户不存在"))?;
-    if account["trade_channel"] != crate::accounts::SIGNAL_CHANNEL
-        || (request["notification"]["context"]["execution"]["trigger_source"] != "manual"
-            && account["is_started"] != true)
-        || account["portfolio_id"] != portfolio_id
-        || account["runtime_sync"]["revision"] != request["revision"]
-    {
-        return Err(invalid("信号账户配置已变化"));
-    }
-    let at = text(request, "calculated_at")?;
-    let mut event = request["notification"].clone();
-    if let Some(step_id) = step_id {
-        let scheduled_at = text(&event["context"], "scheduled_at")?;
-        let supplement = crate::supplements::finish_signal_step(
-            connection,
-            step_id,
-            account_id,
-            scheduled_at,
-            at,
-        )?;
-        if exists {
-            return Ok(Value::Null);
-        }
-        event["context"]["execution"]["supplements"] = json!([supplement]);
-    }
-    if request["raw_weights"].is_object() {
-        event["context"]["targets"]["previous"] =
-            crate::notifications::previous_signal_targets(connection, account_id)?;
-        let snapshot = append_target_snapshot(connection, request)?;
-        let assets = crate::asset_ops::write_manual_snapshot(connection, account_id, at, request)?;
-        event["context"]["target_snapshot_id"] = snapshot["id"].clone();
-        event["context"]["asset_snapshot_id"] = assets["id"].clone();
-    }
-    crate::notifications::enqueue_in_connection(connection, &event)
-}
-
 /// 独立追加拥有一次写事务；读取在同一个只读快照内加载头和明细。
 pub fn target_operation(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let operation = text(request, "op")?;
@@ -603,18 +544,9 @@ pub fn target_operation(path: &str, request: &Value) -> Result<Value, AnalysisEr
             append_target_snapshot(&connection, request)
         });
     }
-    if operation == "signal_commit" {
-        let connection = writer_scope::open_writer(Path::new(path))?;
-        return writer_scope::immediate(&connection, || commit_signal(&connection, request));
-    }
     let connection = crate::storage_connection::open_reader(Path::new(path))?;
     connection.execute_batch("BEGIN DEFERRED;").map_err(sql)?;
     match operation {
-        "signal_exists" => Ok(json!(signal_exists(
-            &connection,
-            integer(request, "account_id")?,
-            text(request, "event_id")?,
-        )?)),
         "account_evidence" => account_evidence_on(&connection, &request["pairs"]),
         "execution" => Ok(
             execution_target_snapshot(&connection, text(request, "execution_id")?)?
