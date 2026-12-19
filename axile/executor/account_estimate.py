@@ -38,9 +38,8 @@ def estimate_last(
     if result is None or revision != ledger.revision:
         return {"status": "refresh"}
     base, observed_at, available, selected, (equity, rows, expired, projected), reconciling, expires = result
-    if expires is not None:
-        book.expire_estimate_at(expires)
     return {
+        "valid_until": expires,
         "status": "ok",
         **({"price_basis": "last"} if stock else {}),
         "base": base,

@@ -6,7 +6,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, Literal, cast, override
+from typing import Any, cast, override
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -22,11 +22,9 @@ from axile.common.china_futures import (
 from axile.common.trade_channel import TradeChannel
 from axile.common.trading_calendar import is_trading_day
 from axile.executor import replay as recording
-from axile.executor.abstract_executor.base import Broker
-from axile.executor.account_estimate import estimate_last
+from axile.executor.accounts.tq import TQAccount
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.callbacks import OrderUpdateCallback, PriceDataCallback, TradeCallback
-from axile.executor.catalog_execution import CatalogExecutionMixin
 from axile.executor.connection_state import connection_monitor
 from axile.executor.constants.trading import OrderDirection, OrderType
 from axile.executor.futures_order_intent import is_close_intent
@@ -93,7 +91,7 @@ class TQTradingTimeCheck:
         }[self.status]
 
 
-class TQExecutor(CatalogExecutionMixin, Broker):
+class TQExecutor(TQAccount):
     """将 TqSdk 原语适配到 Axile 通用执行器契约."""
 
     def __init__(self, account_config: TQAccountConfig) -> None:
@@ -247,19 +245,8 @@ class TQExecutor(CatalogExecutionMixin, Broker):
             return None
         return check.error, check.message or "无法确认品种交易时段"
 
-    def estimate_equity(self, *, subscribed: bool = True) -> dict[str, object] | None:
-        """只采样已订阅的行情，不从监控线程调用 SDK。"""
-        return estimate_last(self.account_orders, self._quotes) if subscribed else None
-
-    @override
-    def get_account_assets(self, *, positions: Literal["local", "broker"] = "broker") -> AccountAssets:
-        """读取虚拟交易所当前资金和持仓观测。"""
-        if positions == "broker":
-            if self.ledger.execution is not None:
-                return self.read_execution_assets(self.account_execution_id or self.ledger.execution)
-            return self._get_account_assets(valuation_cache_only=False)
+    def _query_cash(self):
         runtime = self._require_runtime()
-        revision = self.ledger.revision
 
         def query(api: object) -> dict[str, object]:
             if not runtime.synchronized:
@@ -267,17 +254,10 @@ class TQExecutor(CatalogExecutionMixin, Broker):
             with connection_monitor(self).accessing():
                 return snapshot_entity(getattr(api, "get_account")())
 
-        cash = to_account_assets(dispatch(self, "query_account", lambda: runtime.call(query)), {}, runtime.resolver)
-        return self.account_orders.refresh_cash(revision, cash.total_asset, cash.available_cash)
+        return to_account_assets(dispatch(self, "query_account", lambda: runtime.call(query)), {}, runtime.resolver)
 
-    @override
-    def _load_initial_assets(self, quantity: bool) -> AccountAssets:
-        if quantity:
-            return self._get_account_assets(valuation_cache_only=True)
-        return self.get_account_assets()
-
-    def _get_account_assets(self, *, valuation_cache_only: bool) -> AccountAssets:
-        execution = self.account_execution_id
+    def _query_account(self, *, on_orders, observed, valuation_cache_only):
+        """资金、持仓、逐笔和可选委托来自同一次 wait_update。"""
         runtime = self._require_runtime()
         recording.capture_receipt(self)
 
@@ -287,14 +267,13 @@ class TQExecutor(CatalogExecutionMixin, Broker):
             with connection_monitor(self).accessing():
                 native_account = getattr(api, "get_account")()
                 native_positions = getattr(api, "get_position")()
-                if not self.ledger.complete:
-                    watermark = self.ledger.order_version
-                    orders = [
+                on_orders(
+                    lambda: [
                         to_order(row, runtime.resolver)
                         for key, row in getattr(api, "get_order")().items()
                         if not str(key).startswith("_")
                     ]
-                    self.account_orders.replace(orders, watermark, drop_missing=True)
+                )
                 # 同一次 wait_update 中的原生持仓和逐笔共享一个观测时点。
                 fills = [
                     to_trade(row, runtime.resolver)
@@ -310,7 +289,7 @@ class TQExecutor(CatalogExecutionMixin, Broker):
                     for name in ("pos_long_today", "pos_long_his", "pos_short_today", "pos_short_his")
                 )
             }
-            return account, positions, fills, self.ledger.revision
+            return account, positions, fills, observed()
 
         account, positions, fills, revision = dispatch(self, "query_account", lambda: runtime.call(query))
         symbols = list(positions)
@@ -321,7 +300,7 @@ class TQExecutor(CatalogExecutionMixin, Broker):
         else:
             quotes = runtime.quote_snapshots(symbols) if symbols else {}
         assets = to_account_assets(account, positions, runtime.resolver, quotes)
-        return self.account_orders.remember_assets(assets, execution, revision=revision, confirmed=fills)
+        return assets, fills, revision
 
     def _quote_snapshot(self, symbol: str) -> dict[str, object]:
         runtime = self._require_runtime()
@@ -369,7 +348,7 @@ class TQExecutor(CatalogExecutionMixin, Broker):
             self._quotes[quote.symbol] = quote
             result[quote.symbol] = quote
         if result:
-            self.account_orders.changed("estimate")
+            self.quote_received()
         return result
 
     def futures_exchange(self, symbol: str) -> str:
@@ -404,9 +383,7 @@ class TQExecutor(CatalogExecutionMixin, Broker):
         if offset_flag is None:
             offset_flag = "0"
             if is_close_intent(direction, kwargs.get("position_side")):
-                if not self.ledger.has_basis:
-                    self.get_account_assets()
-                offset_flag = self._single_close_offset(symbol, direction == OrderDirection.SELL, volume)
+                offset_flag = self.close_offset(symbol, direction == OrderDirection.SELL, volume)
         offset_flag = str(offset_flag)
         offset = _OFFSET_MAP.get(offset_flag)
         if offset is None:
@@ -434,7 +411,7 @@ class TQExecutor(CatalogExecutionMixin, Broker):
             def send():
                 if validate is not None:
                     validate()
-                self.account_orders.register_terminal(symbol, order_id, execution_context)
+                self.order_submitting(symbol, order_id, execution_context)
                 return insert_order(**arguments)
 
             native_order = replay.command(self, receipt, command_id, "place_order", arguments, send)
@@ -515,7 +492,7 @@ class TQExecutor(CatalogExecutionMixin, Broker):
         return runtime.call(query) if timeout is None else runtime.call(query, timeout=timeout, read_only=True)
 
     def _query_trade_rows(self) -> list[dict[str, object]]:
-        """仅转换业务查询使用的快照；已交付的成交由账本观察。"""
+        """仅转换业务查询使用的快照。"""
 
         def query(api):
             return [snapshot_entity(row) for row in getattr(api, "get_trade")().values()]
@@ -590,7 +567,7 @@ class TQExecutor(CatalogExecutionMixin, Broker):
     def sizing_inputs(
         self, symbol: str, weight: float, price: float, assets: AccountAssets, rule: dict[str, object]
     ) -> Pricing | TargetSizingDecision:
-        """天勤只提供乘数，手数取整和权益由常驻账本处理。"""
+        """从天勤合约目录读取乘数。"""
         mode = str(rule.get("sizing_mode", "weight"))
         native = self._quote_snapshot(symbol).get("volume_multiple", 0) if price and mode != "lots" else 0
         configured = rule.get("contract_multiplier", 0) if mode == "weight" else 0
@@ -627,45 +604,29 @@ class TQExecutor(CatalogExecutionMixin, Broker):
             except Exception:
                 self.logger.exception("TqSdk callback 执行失败")
 
-    def record_trade(self, trade: Trade) -> bool:
-        """用合约乘数将当日成交写入账户账本。"""
-        instrument = self._catalog_records.get(trade.native_symbol)
-        return self.account_orders.trade(
-            trade,
-            instrument.multiplier if instrument else None,
-            cash_stock=False,
-            require_close_split=True,
-        )
-
     def _on_runtime_event(self, kind: str, row: dict[str, object]) -> None:
         runtime = self._require_runtime()
         if kind == "quote":
             value = to_price_data(row, runtime.resolver)
             self._quotes[value.symbol] = value
-            self.account_orders.changed("estimate")
+            self.quote_received()
             self._dispatch(self._price_callbacks, value)
         elif kind == "order":
             order = to_order(row, runtime.resolver)
-            if self.account_orders.apply(order):
+            if self.accept_order(order):
                 self._dispatch(self._order_callbacks, order)
         elif kind == "connection":
             if row.get("ready") is not True:
                 self.trading_disconnected("天勤交易连接已断开，委托状态待确认")
             else:
-                self.account_orders.changed("session")
+                self.trading_synchronized()
         elif kind == "market_connection":
             if row.get("ready") is not True:
                 self._quotes.clear()
             connection_monitor(self).market_changed()
         elif kind == "orders.reset":
-            watermark = self.ledger.order_version
             rows = cast(list[dict[str, object]], row["rows"])
-            try:
-                orders = [to_order(value, runtime.resolver) for value in rows]
-                accepted = self.account_orders.replace(orders, watermark, drop_missing=True)
-            except (ValueError, TypeError, KeyError, RuntimeError):
-                self.account_orders.invalidate("天勤委托截面不完整，等待重新同步")
-                raise
+            orders, accepted = self.accept_order_set(lambda: [to_order(value, runtime.resolver) for value in rows])
             changed = set(cast(list[int], row["changed"]))
             for index in accepted:
                 if index in changed:
@@ -677,7 +638,7 @@ class TQExecutor(CatalogExecutionMixin, Broker):
         elif kind == "notification":
             message = str(row.get("content") or "")
             if "撤单" in message and any(word in message for word in ("失败", "拒绝")):
-                self.account_orders.record_failure(
+                self.operation_failed(
                     "cancel_order",
                     str(row.get("instrument_id") or ""),
                     str(row["order_id"]) if row.get("order_id") else None,

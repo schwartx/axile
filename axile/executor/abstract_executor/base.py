@@ -13,7 +13,7 @@ from loguru import logger
 from axile.channels import get_channel
 from axile.common.order_param_model import OrderParamModel
 from axile.common.trade_channel import TradeChannel
-from axile.executor.account_orders import LedgerAdapter
+from axile.executor.account_orders import AccountEvent, LedgerAdapter
 from axile.executor.algorithms.utils.clock import get_default_clock
 from axile.executor.callbacks import OrderUpdateCallback, PriceDataCallback
 from axile.executor.connection_state import connection_monitor
@@ -142,6 +142,30 @@ class Executor:
         connection_monitor(self)
         if account_config is not None:
             self._initialize_connection(account_config)
+
+    def quote_received(self) -> None:
+        """行情已经由渠道接收，可读取新价格。"""
+        self.account_orders.changed(AccountEvent.QUOTE)
+
+    def trading_synchronized(self) -> None:
+        """SDK 已同步，能否交易仍取决于账户核对。"""
+        self.account_orders.changed(AccountEvent.SESSION)
+
+    def accept_order(self, order: Order) -> bool:
+        """去重和入账完成后才交付交易回调。"""
+        return self.account_orders.apply(order)
+
+    def order_submitting(self, symbol, order_id, context):
+        """在可能同步返回成交的 SDK 调用前登记归属。"""
+        self.account_orders.register_terminal(symbol, order_id, context)
+
+    def order_report_failed(self, reason: str) -> None:
+        """委托回报不完整时立即阻止基于旧状态下单。"""
+        self.account_orders.invalidate(reason)
+
+    def operation_failed(self, *args, **kwargs):
+        """接收渠道报撤失败事实。"""
+        self.account_orders.record_failure(*args, **kwargs)
 
     def trading_disconnected(self, reason: str) -> None:
         """唤醒全部执行线程，并废弃此交易连接上的账本。"""

@@ -97,6 +97,7 @@ class EquityBasis:
         limit = now.timestamp() * 1000
         trading_day = date.fromisoformat(day)
         updates = {}
+        deadlines = []
 
         for symbol in set(ledger.symbols):
             instrument = instruments.get(symbol)
@@ -115,23 +116,23 @@ class EquityBasis:
                         point = datetime.combine(now.date(), boundary, tzinfo=now.tzinfo)
                         if point <= now:
                             point += timedelta(days=1)
-                        self._book.expire_estimate_at(point.timestamp())
+                        deadlines.append(point.timestamp())
             if fresh and not closed:
-                self._book.expire_estimate_at(
-                    min(quote.timestamp / 1000, quote.received_at) + DEFAULT_QUOTE_MAX_AGE_SECONDS
-                )
+                deadlines.append(min(quote.timestamp / 1000, quote.received_at) + DEFAULT_QUOTE_MAX_AGE_SECONDS)
             candidate = None
             if quote is not None and (
                 fresh or (closed and valuation_quote_error(quote) is None and quote.trading_day == day)
             ):
                 candidate = (quote.last_price, quote.timestamp, quote.update_time)
             updates[symbol] = (multiple if multiple and multiple > 0 else None, candidate, closed, valid_day, fresh)
+        until = min(deadlines, default=None)
         result = ledger.estimate_ctp(revision, day, limit, updates)
         if result is None:
-            return {"status": "quotes"}
+            return {"status": "quotes", "valid_until": until}
         (equity, rows, expired, projected), prices, reconciling, (base, available, observed) = result
         output = {
             "status": "ok",
+            "valid_until": until,
             "base": base,
             "available": available,
             "observed_at": datetime.fromisoformat(observed).astimezone(ZoneInfo("Asia/Shanghai")).isoformat(),
@@ -141,4 +142,4 @@ class EquityBasis:
             "reconciling": reconciling,
             "expired": expired,
         }
-        return output if ledger.revision == revision and ledger.valid else {"status": "quotes"}
+        return output if ledger.revision == revision and ledger.valid else {"status": "quotes", "valid_until": until}

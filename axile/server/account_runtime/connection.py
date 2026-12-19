@@ -12,6 +12,7 @@ from loguru import logger
 
 from axile.channels import get_channel
 from axile.common.serialization import parse_input
+from axile.executor.account_orders import AccountEvent
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso
 from axile.executor.connection_progress import (
     ConnectionProgressTracker,
@@ -62,22 +63,26 @@ def _create(runtime: AccountRuntime) -> None:
             executor.account_orders.invalidate("账户连接异常，委托状态待确认")
             replay.sync_replay_connection(runtime, False)
 
+    topic = pb.WatchRequest
+    topics = {
+        AccountEvent.QUOTE: (topic.ESTIMATE,),
+        AccountEvent.BALANCE: (topic.ASSETS, topic.ESTIMATE),
+        AccountEvent.TRADE: (topic.ACTIVITY, topic.ORDERS, topic.ASSETS, topic.ESTIMATE),
+        AccountEvent.ORDER: (topic.ORDERS, topic.ACTIVITY, topic.ASSETS, topic.ESTIMATE),
+        AccountEvent.FAILURE: (topic.ACTIVITY,),
+    }
+
     def changed(source):
         if runtime.closing or runtime.disconnected or runtime.broker is not executor:
             return
-        topic = pb.WatchRequest
-        if source == "session":
+        if source == AccountEvent.SESSION:
             runtime.state.session_changed()
-        elif source == "market":
+        else:
+            runtime.state.notify(*topics[source])
+
+    def market_changed():
+        if not runtime.closing and not runtime.disconnected and runtime.broker is executor:
             runtime.state.notify(topic.CONNECTION, topic.ESTIMATE)
-        elif source == "assets":
-            runtime.state.notify(topic.ASSETS, topic.ESTIMATE)
-        elif source == "estimate":
-            runtime.state.notify(topic.ESTIMATE)
-        elif source == "orders":
-            runtime.state.notify(topic.ORDERS, topic.ACTIVITY, topic.ASSETS, topic.ESTIMATE)
-        elif source == "activity":
-            runtime.state.notify(topic.ACTIVITY)
 
     try:
         if str(account.trade_channel) == "ctp":
@@ -94,7 +99,7 @@ def _create(runtime: AccountRuntime) -> None:
         if provider:
             provider(runtime.catalog)
         executor.account_orders.on_event = changed
-        connection_monitor(executor).on_market_change = lambda: changed("market")
+        connection_monitor(executor).on_market_change = market_changed
         connection_monitor(executor).bind(observe)
         runtime.generation += 1
     except BaseException:

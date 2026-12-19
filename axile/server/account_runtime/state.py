@@ -249,12 +249,10 @@ class AccountState:
             if estimate is None:
                 return
             try:
-                book = broker.account_orders
-                book.estimate_deadline = None
                 value = await native_call(estimate, subscribed=active and runtime.ready)
                 if active and runtime.ready and broker is runtime.broker:
-                    if book.estimate_deadline is not None:
-                        delay = book.estimate_deadline - get_default_clock().time() + 0.001
+                    if value and (until := value.pop("valid_until", None)) is not None:
+                        delay = until - get_default_clock().time() + 0.001
                         self._expiry = self.loop.call_later(max(0, delay), self.notify, Topic.ESTIMATE)
                     return value
             except Exception:
