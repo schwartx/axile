@@ -4,17 +4,14 @@ import { cancelCurrentOrder, type AccountAssetRefresh, type CancelReceipt, type 
 import { currentOrderKey, mergeReceipts, reconcileLocalReceipts, updateLocalReceipt } from '@/features/account/currentOrdersModel'
 import type { Ledger, Scope } from '@/features/account/useEquityEstimate'
 
-export function useCurrentOrders(accountId: number, ledger: Ledger | null, setScope: (scope: Scope) => void, onAssetsUpdated?: () => void) {
+export function useCurrentOrders(accountId: number, ledger: Ledger | null, setScope: (scope: Scope) => void) {
   const currentAccount = useRef(accountId)
   currentAccount.current = accountId
-  const assetsUpdated = useRef(onAssetsUpdated)
-  assetsUpdated.current = onAssetsUpdated
   const generation = useRef(0)
   const [assetResult, setAssetResult] = useState<{ accountId: number; result: AccountAssetRefresh | null } | null>(null)
   const finishAssetRefresh = useCallback((result: AccountAssetRefresh | null | undefined, token: number) => {
     if (currentAccount.current !== accountId || generation.current !== token) return
     setAssetResult({ accountId, result: result ?? null })
-    if (result?.status === 'updated') assetsUpdated.current?.()
   }, [accountId])
   const beginAssetRefresh = useCallback(() => {
     const token = ++generation.current

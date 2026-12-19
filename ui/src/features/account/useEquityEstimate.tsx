@@ -19,7 +19,7 @@ function initialPreference(accountId: number) {
   try { return localStorage.getItem(`axile:equity-estimate:${accountId}`) !== 'false' } catch { return true }
 }
 
-export type Scope = { assets?: boolean; activitySymbol?: string; activityLimit?: number }
+export type Scope = { activitySymbol?: string; activityLimit?: number }
 export type Ledger = {
   accountId: number; ready: boolean; assets?: AccountAssets; orders: CurrentOrdersSnapshot | null
   activity: AccountActivity | null; scope: Scope
@@ -46,18 +46,12 @@ export function useExecutionOrders(accountId: number, active: boolean) {
   return useMemo(() => ordersOf(frame), [frame])
 }
 
-function useLedger(accountId: number, scope?: Scope): Ledger | null {
+function useLedger(accountId: number, scope?: Scope, assets?: AccountOverview['ledger']): Ledger | null {
   const orders = useOrders(accountId, !!scope)
-  const [assets, setAssets] = useState<AccountUpdate | null>(null)
   const [record, setRecord] = useState<{ scope: Scope; update: AccountUpdate } | null>(null)
   const data = useMemo(() => ordersOf(orders), [orders])
-  const includeAssets = !!scope && scope.assets !== false
   const symbol = scope?.activitySymbol
   const limit = scope?.activityLimit
-  useEffect(() => {
-    setAssets(null)
-    if (includeAssets) return subscribeAccount(accountId, { topic: Topic.ASSETS }, setAssets)
-  }, [accountId, includeAssets])
   useEffect(() => {
     setRecord(null)
     if (symbol !== undefined) return subscribeAccount(accountId, {
@@ -66,23 +60,22 @@ function useLedger(accountId: number, scope?: Scope): Ledger | null {
   }, [accountId, symbol, limit])
   const activity = record?.update ?? null
   const rows = useMemo(() => activity?.activityJson ? displayActivity(activity.activityJson) : null, [activity])
-  const positions = useMemo(() => assets?.assetsJson ? decode<AccountAssets>(assets.assetsJson) : undefined, [assets])
   if (!orders || !scope) return null
   const ready = !!data
-  const same = (frame: AccountUpdate | null) => ready && frame?.instanceId === orders.instanceId && frame.generation === orders.generation
+  const same = (frame?: Pick<AccountUpdate, 'instanceId' | 'generation'> | null) => ready && frame?.instanceId === orders.instanceId && frame.generation === orders.generation
   return { accountId, scope: record?.scope ?? {}, ready, orders: data,
-    assets: same(assets) ? positions : undefined,
+    assets: same(assets) ? assets?.assets : undefined,
     activity: same(activity) ? rows : null }
 }
 
-export function useEquityEstimate(accountId: number, channel: ChannelCapability | null | undefined, ready: boolean, scope?: Scope) {
+export function useEquityEstimate(accountId: number, channel: ChannelCapability | null | undefined, ready: boolean, scope?: Scope, assets?: AccountOverview['ledger']) {
   const supported = !!channel?.realtime_equity
   const help = channel?.equity_help
   const id = useId()
   const enabled = usePreferences(state => state[accountId] ?? (supported && initialPreference(accountId)))
   const connected = useLiveConnection(state => state.connected)
   const [frame, setFrame] = useState<{ accountId: number; estimate: Estimate | null; status: NonNullable<Sample>['status'] | null } | null>(null)
-  const currentLedger = useLedger(accountId, scope)
+  const currentLedger = useLedger(accountId, scope, assets)
   if (scope) ready = !!currentLedger?.ready
   const display = supported && enabled && (!!scope || ready || !connected)
   useEffect(() => {

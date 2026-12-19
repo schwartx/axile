@@ -547,7 +547,7 @@ class WatchRequest(_message.Message):
         OBSERVATION: _ClassVar[WatchRequest.Topic]
         PERFORMANCE: _ClassVar[WatchRequest.Topic]
         RESULT: _ClassVar[WatchRequest.Topic]
-        RECONCILIATION: _ClassVar[WatchRequest.Topic]
+        TARGET: _ClassVar[WatchRequest.Topic]
         RECORDING: _ClassVar[WatchRequest.Topic]
         REPAIR: _ClassVar[WatchRequest.Topic]
         JOURNAL: _ClassVar[WatchRequest.Topic]
@@ -564,7 +564,7 @@ class WatchRequest(_message.Message):
     OBSERVATION: WatchRequest.Topic
     PERFORMANCE: WatchRequest.Topic
     RESULT: WatchRequest.Topic
-    RECONCILIATION: WatchRequest.Topic
+    TARGET: WatchRequest.Topic
     RECORDING: WatchRequest.Topic
     REPAIR: WatchRequest.Topic
     JOURNAL: WatchRequest.Topic
@@ -641,18 +641,6 @@ class AccountSchedule(_message.Message):
     next_run_time: str
     def __init__(self, is_started: bool = ..., is_scheduled: bool = ..., next_run_time: _Optional[str] = ...) -> None: ...
 
-class Reconciliation(_message.Message):
-    __slots__ = ("off_symbol_count", "pending", "target_calculated_at", "observation_id")
-    OFF_SYMBOL_COUNT_FIELD_NUMBER: _ClassVar[int]
-    PENDING_FIELD_NUMBER: _ClassVar[int]
-    TARGET_CALCULATED_AT_FIELD_NUMBER: _ClassVar[int]
-    OBSERVATION_ID_FIELD_NUMBER: _ClassVar[int]
-    off_symbol_count: int
-    pending: str
-    target_calculated_at: str
-    observation_id: int
-    def __init__(self, off_symbol_count: _Optional[int] = ..., pending: _Optional[str] = ..., target_calculated_at: _Optional[str] = ..., observation_id: _Optional[int] = ...) -> None: ...
-
 class Equity(_message.Message):
     __slots__ = ("sampled_at_ms", "estimate_json")
     SAMPLED_AT_MS_FIELD_NUMBER: _ClassVar[int]
@@ -670,7 +658,7 @@ class Quota(_message.Message):
     def __init__(self, sampled_at_ms: _Optional[int] = ..., control_json: _Optional[bytes] = ...) -> None: ...
 
 class AccountUpdate(_message.Message):
-    __slots__ = ("account_id", "instance_id", "revision", "reset", "connection", "execution", "equity", "assets_json", "activity_json", "current_orders_json", "basic", "schedule", "observation_json", "performance_json", "result_json", "reconciliation", "generation", "recording", "repair", "journal_event_id", "flow_updated_at_us")
+    __slots__ = ("account_id", "instance_id", "revision", "reset", "connection", "execution", "equity", "assets_json", "activity_json", "current_orders_json", "basic", "schedule", "observation_json", "performance_json", "result_json", "target_json", "generation", "recording", "repair", "journal_event_id", "flow_updated_at_us")
     ACCOUNT_ID_FIELD_NUMBER: _ClassVar[int]
     INSTANCE_ID_FIELD_NUMBER: _ClassVar[int]
     REVISION_FIELD_NUMBER: _ClassVar[int]
@@ -686,7 +674,7 @@ class AccountUpdate(_message.Message):
     OBSERVATION_JSON_FIELD_NUMBER: _ClassVar[int]
     PERFORMANCE_JSON_FIELD_NUMBER: _ClassVar[int]
     RESULT_JSON_FIELD_NUMBER: _ClassVar[int]
-    RECONCILIATION_FIELD_NUMBER: _ClassVar[int]
+    TARGET_JSON_FIELD_NUMBER: _ClassVar[int]
     GENERATION_FIELD_NUMBER: _ClassVar[int]
     RECORDING_FIELD_NUMBER: _ClassVar[int]
     REPAIR_FIELD_NUMBER: _ClassVar[int]
@@ -707,13 +695,13 @@ class AccountUpdate(_message.Message):
     observation_json: bytes
     performance_json: bytes
     result_json: bytes
-    reconciliation: Reconciliation
+    target_json: bytes
     generation: int
     recording: ReplayStatus
     repair: RepairProgress
     journal_event_id: int
     flow_updated_at_us: int
-    def __init__(self, account_id: _Optional[int] = ..., instance_id: _Optional[str] = ..., revision: _Optional[int] = ..., reset: bool = ..., connection: _Optional[_Union[Connection, _Mapping]] = ..., execution: _Optional[_Union[Progress, _Mapping]] = ..., equity: _Optional[_Union[Equity, _Mapping]] = ..., assets_json: _Optional[bytes] = ..., activity_json: _Optional[bytes] = ..., current_orders_json: _Optional[bytes] = ..., basic: _Optional[_Union[AccountBasic, _Mapping]] = ..., schedule: _Optional[_Union[AccountSchedule, _Mapping]] = ..., observation_json: _Optional[bytes] = ..., performance_json: _Optional[bytes] = ..., result_json: _Optional[bytes] = ..., reconciliation: _Optional[_Union[Reconciliation, _Mapping]] = ..., generation: _Optional[int] = ..., recording: _Optional[_Union[ReplayStatus, _Mapping]] = ..., repair: _Optional[_Union[RepairProgress, _Mapping]] = ..., journal_event_id: _Optional[int] = ..., flow_updated_at_us: _Optional[int] = ...) -> None: ...
+    def __init__(self, account_id: _Optional[int] = ..., instance_id: _Optional[str] = ..., revision: _Optional[int] = ..., reset: bool = ..., connection: _Optional[_Union[Connection, _Mapping]] = ..., execution: _Optional[_Union[Progress, _Mapping]] = ..., equity: _Optional[_Union[Equity, _Mapping]] = ..., assets_json: _Optional[bytes] = ..., activity_json: _Optional[bytes] = ..., current_orders_json: _Optional[bytes] = ..., basic: _Optional[_Union[AccountBasic, _Mapping]] = ..., schedule: _Optional[_Union[AccountSchedule, _Mapping]] = ..., observation_json: _Optional[bytes] = ..., performance_json: _Optional[bytes] = ..., result_json: _Optional[bytes] = ..., target_json: _Optional[bytes] = ..., generation: _Optional[int] = ..., recording: _Optional[_Union[ReplayStatus, _Mapping]] = ..., repair: _Optional[_Union[RepairProgress, _Mapping]] = ..., journal_event_id: _Optional[int] = ..., flow_updated_at_us: _Optional[int] = ...) -> None: ...
 
 class QuotaAck(_message.Message):
     __slots__ = ("account_id", "instance_id", "session_id", "epoch", "sequence")
