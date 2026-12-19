@@ -101,7 +101,11 @@ fn command_error(e: Error) -> PyErr {
     LedgerCommandError::new_err((f.message, f.code, f.retry_after))
 }
 
-#[pyclass(name = "AccountLedger", module = "axile.server._native._trading")]
+#[pyclass(
+    subclass,
+    name = "AccountLedger",
+    module = "axile.server._native._trading"
+)]
 pub(super) struct PyLedger(
     pub(super) Resident,
     HashMap<String, Projection>,

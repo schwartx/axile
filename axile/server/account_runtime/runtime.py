@@ -28,6 +28,7 @@ from axile.executor.feishu_notifications import notification_fields
 from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.executor.planning import prepare_sessions
 from axile.executor.termination import ExecutionTerminated, ExecutionTerminationController
+from axile.ledger import Ledger
 from axile.server.account_orders import merge_snapshot
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import connection, replay
@@ -69,10 +70,11 @@ def _validate_cancel_request(request: pb.CancelRequest) -> None:
 
 
 class AccountRuntime:
-    """账户持有配置、目标和当前 Executor。资源锁只保护切换、人工委托和会话收尾。"""
+    """账户持有配置、目标、Ledger 和 Executor。资源锁只保护切换、人工委托和会话收尾。"""
 
     def __init__(self, account: Account, binding):
         self.target: PortfolioTarget | None = None
+        self.ledger: Ledger | None = None
         self.executor: Executor | None = None
         self.resource_lock = threading.RLock()
         from axile.server.account_runtime.schedule import Schedule
@@ -127,11 +129,6 @@ class AccountRuntime:
         return self.state.binding.account_id
 
     @property
-    def ledger(self):
-        """只暴露当前连接代的账本，绝不复用已失效的原生回调。"""
-        return self.executor.ledger if self.executor is not None else None
-
-    @property
     def order_instance(self):
         """进程与渠道会话的联合身份。"""
         return f"{self.state.binding.instance_id}:{self.generation}"
@@ -150,7 +147,8 @@ class AccountRuntime:
             and not self.state.needs_reconciliation
             and self.reconciled_revision == getattr(self.executor, "connection_revision", None)
             and not getattr(self.executor, "connection_recovery_in_progress", False)
-            and not self.executor.ledger.error
+            and self.ledger is not None
+            and not self.ledger.error
         )
 
     def market_session(self, point=None, *, clear=False):
@@ -297,7 +295,7 @@ class AccountRuntime:
                 executor.execution_context.update(algorithm=algorithm, trigger_source=trigger_source)
                 return executor
 
-            executor.ledger.prepare_execution(execution_id)
+            self.ledger.prepare_execution(execution_id)
             executor.execution_context = dict(
                 execution_id=execution_id, account_id=account.id, algorithm=algorithm, trigger_source=trigger_source
             )
@@ -536,7 +534,7 @@ class AccountRuntime:
         executor = self.executor
         if executor:
             if self.state.needs_reconciliation or not executor.is_connected():
-                if not executor.ledger.error:
+                if not self.ledger.error:
                     executor.invalidate_orders("订单回报通道异常，委托状态待确认")
             if self.ready or getattr(executor, "connection_recovery_in_progress", False):
                 return None

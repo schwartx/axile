@@ -188,10 +188,10 @@ class SignalAccountConfig(BaseAccountConfig):
         self.follow_target = True
 
 
-def _local_broker(config):
+def _local_broker(config, ledger):
     from axile.executor.local.broker import LocalBroker
 
-    return LocalBroker(config)
+    return LocalBroker(config, ledger)
 
 
 def signal_plugin() -> ChannelPlugin:

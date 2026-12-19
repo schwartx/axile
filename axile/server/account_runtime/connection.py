@@ -12,7 +12,6 @@ from loguru import logger
 
 from axile.channels import get_channel
 from axile.common.serialization import parse_input
-from axile.executor.account_orders import AccountEvent
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso
 from axile.executor.connection_progress import (
     ConnectionProgressTracker,
@@ -24,6 +23,7 @@ from axile.executor.connection_state import (
     ConnectionStatus,
     connection_monitor,
 )
+from axile.ledger import AccountEvent, Ledger
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import replay
 from axile.server.account_runtime.orders import terminal_order
@@ -45,7 +45,9 @@ def _create(runtime: AccountRuntime) -> None:
     if plugin.create_executor is None:
         raise ValueError("该渠道不支持交易执行")
     config = parse_input(plugin.account_config_model, {**account.account_config, "channel_type": account.trade_channel})
-    executor = plugin.create_executor(config)
+    ledger = Ledger()
+    executor = plugin.create_executor(config, ledger)
+    runtime.ledger = ledger
     runtime.executor = executor
     executor.resident_quota = runtime.risk
 
@@ -93,7 +95,7 @@ def _create(runtime: AccountRuntime) -> None:
             _release(executor)
         except Exception:
             logger.exception("初始化失败后释放渠道资源失败")
-        runtime.executor = None
+        runtime.executor = runtime.ledger = None
         raise
 
 
@@ -130,7 +132,7 @@ def close(runtime: AccountRuntime, orders):
             try:
                 _release(executor)
             finally:
-                runtime.executor = None
+                runtime.executor = runtime.ledger = None
 
 
 def _reconcile(runtime, executor):
@@ -145,7 +147,7 @@ def _reconcile(runtime, executor):
     for key in tuple(runtime.unresolved_orders):
         if terminal_order(executor, *key) is not None:
             runtime.unresolved_orders.remove(key)
-    if runtime.unresolved_orders or not snapshot["complete"] or not executor.is_connected() or executor.ledger.error:
+    if runtime.unresolved_orders or not snapshot["complete"] or not executor.is_connected() or runtime.ledger.error:
         executor.invalidate_orders("委托尚未完成核对")
         raise AccountConnectionUnavailable("订单回报通道或跨会话委托尚未核清")
 

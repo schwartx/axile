@@ -72,7 +72,7 @@ def close_offset(executor, symbol, sell, volume):
 def record_trade(executor, trade: Trade) -> bool:
     """用合约乘数将当日成交写入账户账本。"""
     instrument = executor.broker._catalog_records.get(trade.native_symbol)
-    return executor.apply_trade(
+    return executor.ledger.apply_trade(
         trade,
         instrument.multiplier if instrument else None,
         cash_stock=False,
@@ -138,4 +138,4 @@ def on_order(executor, report, *, reset=False, cancel_error=None):
             orders = [to_order(value, resolver) for value in report]
             executor.reconcile_orders(orders, watermark, drop_missing=True)
     else:
-        executor.accept_order(report)
+        executor.ledger.accept_order(report)

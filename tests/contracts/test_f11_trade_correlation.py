@@ -6,11 +6,11 @@ import pytest
 from openctp_ctp import thosttraderapi as td
 
 from axile.common.serialization import copy_data
-from axile.executor.account_orders import AccountRevisionChanged
 from axile.executor.algorithms.utils.clock import clock_now_ms
 from axile.executor.constants.trading import PositionDirection
 from axile.executor.ctp import _require_new_order_ready, create_executor, settlement
 from axile.executor.ctp.errors import CtpRequestError
+from axile.ledger import AccountRevisionChanged
 from axile.server._native._trading import AccountLedger, Order, PositionFee, PriceData, Trade, Turnover
 from tests.support.account_snapshot import account_snapshot
 
@@ -48,7 +48,7 @@ def test_old_session_same_ref_uses_exchange_identity(broker):
     """跨会话委托引用相同时按交易所委托标识关联。"""
     executor = broker.executor
     # 当前会话复用 OrderRef，但系统编号不同。
-    executor.broker._on_order(changed(broker.order, SessionID=2, OrderSysID="new"))
+    executor.broker.on_order(changed(broker.order, SessionID=2, OrderSysID="new"))
     executor.broker._on_trade(broker.trade)
     executor.broker._on_trade(broker.trade)
     executor.broker._on_trade(changed(broker.trade, TradeID="T2"))
@@ -67,10 +67,10 @@ def test_trade_before_order_is_retained_blocks_new_orders_and_replayed_once(brok
     assert executor.ledger.orders_blocked()
     with pytest.raises(CtpRequestError, match="未归属"):
         _require_new_order_ready(executor)
-    executor.broker._on_order(changed(broker.order, OrderSysID="late", OrderRef="11"))
+    executor.broker.on_order(changed(broker.order, OrderSysID="late", OrderRef="11"))
     assert [trade.order_id for trade in executor.ledger.order_trades(key)] == ["20260909:7:1:11"]
     executor.broker._on_trade(trade)
-    executor.broker._on_order(changed(broker.order, OrderSysID="late", OrderRef="11"))
+    executor.broker.on_order(changed(broker.order, OrderSysID="late", OrderRef="11"))
     assert len(executor.ledger.order_trades(key)) == 1
     _require_new_order_ready(executor)
 
@@ -171,7 +171,7 @@ def test_late_trade_already_in_account_snapshot_is_not_counted_twice(broker):
     fee = PositionFee(position.symbol, position.direction.value, 15, **attrs)
     updated = copy_data(position, update={"volume_multiple": 15, "position_cost": 135000, "fee_rows": [fee]})
     assets = copy_data(assets, update={"positions": [updated]})
-    executor.broker._on_order(order)
+    executor.broker.on_order(order)
     ctp = (Turnover.aggregate(assets), clock_now_ms())
     with pytest.raises(AccountRevisionChanged):
         executor.remember_assets(assets, None, trading_day=executor.broker._trading_day, ctp=ctp)
@@ -182,7 +182,7 @@ def test_late_trade_already_in_account_snapshot_is_not_counted_twice(broker):
     executor.broker._on_trade(changed(trade, TradeID="T2", Price=9100))
     executor.broker._on_trade(trade)
     executor.broker._on_trade(trade)
-    executor.broker._on_order(changed(order, VolumeTraded=2, OrderStatus=td.THOST_FTDC_OST_AllTraded))
+    executor.broker.on_order(changed(order, VolumeTraded=2, OrderStatus=td.THOST_FTDC_OST_AllTraded))
     assert executor.estimate_equity()["positions"][0]["volume"] == 2
     assert executor.ledger.positions()[0].position_cost == 271500
 

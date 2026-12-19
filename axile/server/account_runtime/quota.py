@@ -52,7 +52,7 @@ class Risk:
                 database_path(),
                 guard,
                 clock_now_ms(),
-                executor.ledger,
+                self.runtime.ledger,
                 active.instance_id if active else None,
             )
             guard.bind(executor)

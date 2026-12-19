@@ -69,7 +69,7 @@ def get_account_assets(executor, *, positions: Literal["local", "broker"] = "bro
 
 def _identify[T: (Order, Trade)](executor, row: T) -> T:
     fact, effects = executor.ledger.stock_report(row)
-    executor.deliver_effects(effects)
+    executor.ledger.deliver_effects(effects)
     return fact
 
 
@@ -77,7 +77,7 @@ def on_order(executor, order: Order) -> None:
     """只向账本提交本账户委托。"""
     if order.account_id == executor.broker.account_id:
         _, effects = executor.ledger.stock_report(order, clock_now_iso(tz=UTC))
-        executor.deliver_effects(effects)
+        executor.ledger.deliver_effects(effects)
 
 
 def record_trade(executor, trade: Trade) -> bool:
@@ -85,13 +85,13 @@ def record_trade(executor, trade: Trade) -> bool:
     if trade.account_id != executor.broker.account_id:
         return False
     accepted, effects = executor.ledger.stock_report(trade, clock_now_iso(tz=UTC))
-    executor.deliver_effects(effects)
+    executor.ledger.deliver_effects(effects)
     return accepted is not None
 
 
 def _reports(executor, rows, key=None):
     facts, effects = executor.ledger.stock_reports(rows, key)
-    executor.deliver_effects(effects)
+    executor.ledger.deliver_effects(effects)
     return facts
 
 

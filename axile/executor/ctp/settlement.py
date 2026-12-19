@@ -16,7 +16,6 @@ from axile.common.china_futures import (
 from axile.common.serialization import encode_fields
 from axile.common.trading_calendar import is_trading_day
 from axile.executor import catalog_execution
-from axile.executor.account_orders import AccountRevisionChanged
 from axile.executor.algorithms.utils.clock import (
     clock_now,
     clock_now_iso,
@@ -25,7 +24,6 @@ from axile.executor.asset_observations import is_degraded_snapshot_source
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import OrderDirection, OrderType
 from axile.executor.ctp.broker import (
-    _copy_native_row,
     _position_catalog_symbols,
 )
 from axile.executor.ctp.converters import (
@@ -54,10 +52,11 @@ from axile.executor.order_insert_rejects import (
 )
 from axile.executor.order_submission_context import get_order_submission_context
 from axile.executor.quota import dispatch
+from axile.ledger import AccountRevisionChanged
 from axile.server._native._trading import AccountAssets, Order, PriceData, Trade, Turnover
 
 
-def _session_changed(executor, state: Literal["starting", "logged_in", "market_lost", "closed"]):
+def _session_changed(executor, state: Literal["starting", "logged_in", "ready", "market_lost", "closed"]):
     match state:
         case "starting":
             executor.ledger.error = None
@@ -86,7 +85,7 @@ def _index_order_identities(executor, orders: list[Order]) -> None:
     """历史查询只补充成交关联，不覆盖实时委托状态。"""
     with executor.broker._lock:
         try:
-            executor.deliver_effects(executor.ledger.index_order_identities(orders))
+            executor.ledger.deliver_effects(executor.ledger.index_order_identities(orders))
         except RuntimeError as exc:
             raise CtpRequestError(str(exc)) from exc
 
@@ -222,7 +221,7 @@ def record_trade(executor, trade: Trade) -> bool:
         if not trade.exchange_id:
             executor.invalidate_assets()
             return False
-        return executor.apply_trade(
+        return executor.ledger.apply_trade(
             trade,
             getattr(executor.broker._instruments.get(trade.symbol), "VolumeMultiple", None),
             cash_stock=False,
@@ -284,22 +283,6 @@ def _check_planned_orders(executor):
     executor.handle_termination_checkpoint()
     if _idle_position_version(executor) is None:
         raise CtpRequestError("规划后出现未决委托或成交，请重新执行")
-
-
-def on_trade(executor, row):
-    """在会话锁内向账本提交成交。"""
-    broker = executor.broker
-    with broker._lock:
-        if broker._closed or broker._invalid_reason:
-            return
-        if not broker._ready:
-            executor._startup_trades.append(_copy_native_row(row))
-            return
-        try:
-            record_trade(executor, broker._convert_trade(row))
-        except (RuntimeError, CtpRequestError) as exc:
-            broker._invalidate_connection(str(exc))
-            return
 
 
 def _link_control_request(executor, guard, rid, name, identity) -> None:
@@ -375,7 +358,7 @@ def _accept_report(executor, row):
             return
         try:
             o = broker._convert_order(row)
-            if not executor.accept_order(o):
+            if not executor.ledger.accept_order(o):
                 return
         except RuntimeError as exc:
             broker._invalidate_connection(str(exc))
@@ -450,7 +433,7 @@ def _reject_report(executor, row, info, *, source: str) -> None:
             raw=encode_fields({"error_id": error_id, "error_msg": error_msg, "reject_source": source}),
         )
         broker.logger.error(f"报单拒绝已关联订单 {order_id}: ErrorID={error_id}, {error_msg}, source={source}")
-        if not executor.accept_order(rejected):
+        if not executor.ledger.accept_order(rejected):
             return
         _control_order_result(
             executor, row, "broker_rejected", {"error_id": error_id, "error_msg": error_msg}, order_id=order_id
@@ -482,9 +465,8 @@ def _identify_trade(executor, trade):
 def query_recent_trades(executor, symbol=None):
     """查询当前交易日柜台逐笔成交，沿用完整订单身份关联。"""
     broker = executor.broker
-    rows = dispatch(executor, "ReqQryTrade", lambda: broker.trade_rows(symbol))
+    trades = dispatch(executor, "ReqQryTrade", lambda: broker.query_recent_trades(symbol))
     # 正式登录不预加载历史委托，遇到旧会话成交才补齐订单身份。
-    trades = [broker._convert_trade(row) for row in rows]
     if executor.ledger.missing_order_identities(trades):
         _index_order_identities(executor, executor.query_recent_orders(symbol))
     return [_identify_trade(executor, trade) for trade in trades]

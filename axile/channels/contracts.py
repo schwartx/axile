@@ -19,6 +19,7 @@ from axile.executor.models.account_config import BaseAccountConfig
 if TYPE_CHECKING:
     from axile.channels.market_data import MarketDataConfiguration
     from axile.executor.core import Executor
+    from axile.ledger import Ledger
     from axile.server._native._trading import PriceData
 
 type ChannelId = str
@@ -39,7 +40,7 @@ class ConnectionProgress(Protocol):
 
 
 type ConnectionValidator = Callable[[BaseAccountConfig, ConnectionProgress], None]
-type ExecutorFactory = Callable[[BaseAccountConfig], "Executor"]
+type ExecutorFactory = Callable[[BaseAccountConfig, "Ledger"], "Executor"]
 type CanonicalizeSymbol = Callable[[str], str]
 type QuantizeTargetQuantity = Callable[[float, float, float], float]
 

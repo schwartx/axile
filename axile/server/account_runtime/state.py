@@ -283,7 +283,6 @@ class AccountState:
     async def _attach_ledger(self, runtime, frame, request):
         if not runtime.ready:
             return
-        executor = runtime.executor
         if request.topic == pb.WatchRequest.ORDERS:
             snapshot = self._current_orders(runtime)
             if snapshot is not None:
@@ -291,7 +290,7 @@ class AccountState:
                 frame.current_orders_json = encode(display_fields(snapshot))
         elif request.topic == pb.WatchRequest.ASSETS:
             try:
-                assets = executor.ledger.read_assets(None, execution=None)
+                assets = runtime.ledger.read_assets(None, execution=None)
             except RuntimeError:
                 return  # 未核清不能用旧快照补齐。
             payload = display_fields(to_payload(assets, mode="json"))
@@ -300,7 +299,7 @@ class AccountState:
                 position.update(position_fields(position, canonicalize))
             frame.assets_json = encode(payload)
         elif request.topic == pb.WatchRequest.ACTIVITY:
-            activity = read_activity(runtime, executor, request.activity_symbol or None, request.activity_limit or 100)
+            activity = read_activity(runtime, request.activity_symbol or None, request.activity_limit or 100)
             await link_executions(runtime.config, activity["orders"] + activity["ended_orders"])
             frame.activity_json = encode(display_fields(activity))
 

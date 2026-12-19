@@ -18,7 +18,6 @@ from loguru import logger
 from axile.channels import get_channel
 from axile.common.order_param_model import OrderParamModel
 from axile.common.trade_channel import TradeChannel
-from axile.executor.account_orders import AccountEvent, AccountRevisionChanged, _save_terminal
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso, get_default_clock
 from axile.executor.broker import Broker
 from axile.executor.callbacks import CallbackDispatcher, PriceDataCallback
@@ -50,6 +49,7 @@ from axile.executor.quota import AccountControlBlockedError, Quota, dispatch, sc
 from axile.executor.replay_actions import record_quote, replay_operation
 from axile.executor.termination import ExecutionTerminated, ExecutionTerminationController
 from axile.executor.termination_cleanup import cleanup_timeout
+from axile.ledger import AccountEvent, AccountRevisionChanged, Ledger
 from axile.server._native._trading import AccountAssets, Order, PriceData, Trade
 
 if TYPE_CHECKING:
@@ -58,7 +58,6 @@ if TYPE_CHECKING:
     from axile.executor.ctp.broker import CTPBroker
     from axile.executor.gm.broker import GMBroker
     from axile.executor.tq.broker import TQBroker
-    from axile.server._native._trading import AccountLedger
     from axile.server.account_runtime.quota import Risk
 
 type ObjectDict = dict[str, object]
@@ -85,9 +84,8 @@ def _system_max_parallel_symbol_workers() -> int:
 class Executor:
     """实盘与仿真共享的运行时和订单操作。"""
 
-    ledger: AccountLedger
+    ledger: Ledger
     channel_type: TradeChannel
-    _startup_trades: list[Any]
     _validation_catalog: bool
     logger: Logger
     account_config: AccountConfig | None
@@ -280,8 +278,10 @@ class Executor:
         self,
         channel_type: TradeChannel,
         account_config: AccountConfig | None = None,
+        *,
+        ledger: Ledger,
     ) -> None:
-        """初始化渠道连接与常驻账本。"""
+        """使用当前账户连接的账本初始化执行编排。"""
         self.broker: Broker | None = None
         self._prepared_execution = None
         self._read_income = None
@@ -297,10 +297,8 @@ class Executor:
         self.logger = logger
         self.account_config = account_config
         self.execution_context: ObjectDict = {}
-
-        from axile.server._native._trading import AccountLedger
-
-        self.ledger = AccountLedger(clock_now_iso(tz=UTC))
+        self.ledger = ledger
+        ledger.on_change = self.notify_orders
         self.control_lock = RLock()
         self.control_signals: dict[int, Event] = {}
         self.on_change: Callable[[], None] | None = None
@@ -318,7 +316,6 @@ class Executor:
         confirm_cancel=None,
         read_account: Callable[..., AccountAssets],
         value_account: Callable[..., dict[str, object] | None],
-        book_trade: Callable[..., bool],
         initial_query: Callable[..., AccountAssets] | None = None,
         initial_account: Callable[..., AccountAssets] | None = None,
         execution_query: Callable[..., AccountAssets] | None = None,
@@ -335,7 +332,6 @@ class Executor:
         self._confirm_cancel = confirm_cancel
         self._read_account = read_account
         self._value_account = value_account
-        self._book_trade = book_trade
         self._initial_query = initial_query
         self._initial_account = initial_account
         self._execution_query = execution_query
@@ -384,6 +380,7 @@ class Executor:
         if self._closed:
             return
         self._closed = True
+        self.ledger.on_change = None
         connection_monitor(self).close()
         if self.broker is not None:
             try:
@@ -913,10 +910,6 @@ class Executor:
                 self.logger.warning(f"订单 {key} 已确认终态，但成交明细补查失败: {exc}")
         return terminal
 
-    def record_trade(self, trade: Trade) -> bool:
-        """常驻账本渠道在推送和执行补查中复用同一个成交入口。"""
-        return self._book_trade(self, trade)
-
     def repair_order_trades(self, symbol: str, order_id: str, *, reservation: int | None = None) -> None:
         """执行账本下发的成交补查，按实时成交入口逐笔交付。"""
         rows = (
@@ -927,7 +920,7 @@ class Executor:
         for trade in rows:
             if (trade.symbol, trade.order_id) != (symbol, order_id):
                 raise ValueError("补查成交与查询委托身份不一致")
-            self.record_trade(trade)
+            self._live.on_trade(trade)
 
     def handle_termination_checkpoint(self, symbol: str | None = None) -> None:
         """在执行检查点响应 terminate 请求."""
@@ -1158,16 +1151,7 @@ class Executor:
     def order_submitting(self, symbol: str, order_id: str, context: dict[str, object]) -> None:
         """提交时冻结执行归属，补领早于登记到达的终态。"""
         if context.get("execution_id") and context.get("account_id") is not None and context.get("algorithm"):
-            self.deliver_effects(self.ledger.register_terminal((symbol, order_id), dict(context)))
-
-    def deliver_effects(self, effects: tuple[bool | None, list[tuple[Order, Any]] | None]) -> None:
-        """只交付账本已领取的终态和已发生的状态变化。"""
-        wake, tasks = effects
-        for order, context in tasks or ():
-            written = _save_terminal(order, context)
-            self.ledger.finish_delivery(order, context, written)
-        if wake is not None:
-            self.notify_orders(wake)
+            self.ledger.deliver_effects(self.ledger.register_terminal((symbol, order_id), dict(context)))
 
     def invalidate_assets(self) -> None:
         """撤销观测依据，同时唤醒依赖这份资产的读者。"""
@@ -1188,24 +1172,6 @@ class Executor:
             for event in self.control_signals.values():
                 event.set()
         self.notify_orders(False)
-
-    def apply_trade(
-        self,
-        trade: Trade,
-        unit: float | None,
-        *,
-        cash_stock: bool,
-        require_close_split: bool,
-        order: Order | None = None,
-    ) -> bool:
-        """提交单笔成交，仅首次交付时返回真。"""
-        delivered, effects = self.ledger.record_trade(
-            trade,
-            (unit, cash_stock, require_close_split),
-            (order, clock_now_iso(tz=UTC)) if order is not None else None,
-        )
-        self.deliver_effects(effects)
-        return delivered
 
     def remember_assets(
         self,
@@ -1259,20 +1225,7 @@ class Executor:
 
     def order_submitted(self, symbol: str, token: int | None, order: Order) -> None:
         """将发送回执绑定到本轮预留。"""
-        self.deliver_effects(self.ledger.submitted(symbol, token, order, clock_now_iso(tz=UTC)))
-
-    def accept_order(
-        self,
-        order: Order,
-        *,
-        queried: bool = False,
-        closing: bool | None = None,
-        watermark: int | None = None,
-    ) -> bool:
-        """提交一条回报，返回账本是否采纳。"""
-        accepted, effects = self.ledger.report(order, closing, queried, clock_now_iso(tz=UTC), watermark)
-        self.deliver_effects(effects)
-        return accepted
+        self.ledger.deliver_effects(self.ledger.submitted(symbol, token, order, clock_now_iso(tz=UTC)))
 
     def confirm_order(
         self, key: tuple[str, str], report: Order | None, watermark: int, *, project: bool
@@ -1286,7 +1239,7 @@ class Executor:
             clock_now_iso(tz=UTC),
             project or reconciled is not None,
         )
-        self.deliver_effects(effects)
+        self.ledger.deliver_effects(effects)
         if terminal is not None and reconciled is not None:
             reconciled(terminal)
         return terminal, repair
@@ -1301,7 +1254,7 @@ class Executor:
     ) -> list[int]:
         """按查询起始版本合并委托，交付已采纳行的下标。"""
         accepted, effects = self.ledger.reconcile_orders(orders, watermark, drop_missing, symbol, clock_now_iso(tz=UTC))
-        self.deliver_effects(effects)
+        self.ledger.deliver_effects(effects)
         return accepted
 
     def order_snapshot(self) -> dict[str, Any]:

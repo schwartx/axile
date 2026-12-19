@@ -112,13 +112,13 @@ def _validate_tq_connection(config: BaseAccountConfig, report: ConnectionProgres
     validate_channel_connection("tq", config, report)
 
 
-def _create_ctp_executor(config: BaseAccountConfig):
+def _create_ctp_executor(config: BaseAccountConfig, ledger):
     """根据已验证的 CTP 配置创建执行器。"""
     from axile.executor.ctp import create_executor
 
     if not isinstance(config, CTPAccountConfig):
         raise TypeError("CTP 渠道需要 CTPAccountConfig")
-    return create_executor(config)
+    return create_executor(config, ledger)
 
 
 def _configure_ctp_market_data(values: Mapping[str, object]):
@@ -149,22 +149,22 @@ def _validate_ctp_connection(config: BaseAccountConfig, report: ConnectionProgre
     validate_connection(config, report)
 
 
-def _create_gm_executor(config: BaseAccountConfig):
+def _create_gm_executor(config: BaseAccountConfig, ledger):
     """根据已验证的掘金配置创建执行器."""
     from axile.executor.gm import create_executor
 
     if not isinstance(config, GMAccountConfig):
         raise TypeError("GM 渠道需要 GMAccountConfig")
-    return create_executor(config)
+    return create_executor(config, ledger)
 
 
-def _create_tq_executor(config: BaseAccountConfig):
+def _create_tq_executor(config: BaseAccountConfig, ledger):
     """根据已验证的天勤配置创建执行器."""
     from axile.executor.tq import create_executor
 
     if not isinstance(config, TQAccountConfig):
         raise TypeError("天勤渠道需要 TQAccountConfig")
-    return create_executor(config)
+    return create_executor(config, ledger)
 
 
 def _ctp_plugin() -> ChannelPlugin:

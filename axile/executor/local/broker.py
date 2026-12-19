@@ -24,8 +24,8 @@ from axile.server.native_store import native_operation_sync
 class LocalBroker(Executor):
     """按独立盘口一次成交可交易部分，余量撤销。成交资产先落库再回报。"""
 
-    def __init__(self, config: SignalAccountConfig):
-        super().__init__(config.channel_type)
+    def __init__(self, config: SignalAccountConfig, ledger):
+        super().__init__(config.channel_type, ledger=ledger)
         self.account_config = self.config = config
         self.lock = RLock()
         self.orders = {}
@@ -312,7 +312,7 @@ class LocalBroker(Executor):
                     commission_asset=self.assets.currency,
                 )
                 self.trades[key] = trade
-                self.apply_trade(trade, unit, cash_stock=self.stock, require_close_split=False, order=order)
+                self.ledger.apply_trade(trade, unit, cash_stock=self.stock, require_close_split=False, order=order)
             return order
 
     def _get_pending_orders_impl(self, symbol=None):
