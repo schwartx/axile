@@ -10,7 +10,7 @@ export interface CronFieldDefinition {
   everyLabel: string
 }
 
-// 与 APScheduler.from_crontab 一致：周一为 0、周日为 6。
+// 与 服务端 CronTrigger 一致：周一为 0、周日为 6。
 export const CRON_FIELDS: CronFieldDefinition[] = [
   { id: 'minute', label: '分钟', unit: '分', min: 0, max: 59, everyLabel: '每分钟' },
   { id: 'hour', label: '小时', unit: '时', min: 0, max: 23, everyLabel: '每小时' },
@@ -59,7 +59,7 @@ function numericExpression(field: CronFieldDefinition, expression: string): stri
   })
 }
 
-/** 校验数值、名称、范围、步长及混合列表，保留 APScheduler 的 last 日期语法。 */
+/** 校验数值、名称、范围、步长及混合列表，保留 CronTrigger 的 last 日期语法。 */
 function validFieldExpression(field: CronFieldDefinition, expression: string): boolean {
   return numericExpression(field, expression).split(',').every((part) => {
     if (field.id === 'day' && part.toLowerCase() === 'last') return true

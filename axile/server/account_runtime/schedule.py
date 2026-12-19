@@ -19,7 +19,8 @@ from axile.common.market_calendar import (
     schedule_windows,
 )
 from axile.common.schedule import account_cron
-from axile.executor.algorithms.utils.clock import clock_async_sleep, clock_now
+from axile.common.scheduler import Scheduler
+from axile.executor.algorithms.utils.clock import clock_now
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.transport import Busy
 from axile.server.execution import supplements
@@ -61,12 +62,12 @@ async def _record_schedule_skip(
     )
 
 
-class Schedule:
+class Schedule(Scheduler):
     """一个账户一个唤醒点，交易执行与补发串行。"""
 
     def __init__(self, runtime):
+        super().__init__()
         self.runtime = runtime
-        self.changed = asyncio.Event()
         self.revision = -1
         self.cron: Cron | None = None
         self.master: datetime | None = None
@@ -74,7 +75,6 @@ class Schedule:
         self.pending: dict | None = None
         self.refresh = False
         self.dispatching = False
-        self.waiting_until: datetime | None = None
 
     def stop(self):
         """清仓受理后立即撤销自动调度。"""
@@ -126,25 +126,6 @@ class Schedule:
                 )
             )
         return min(points, default=None)
-
-    async def _wait(self, deadline):
-        if deadline is None:
-            await self.changed.wait()
-            return
-        self.waiting_until = deadline
-        tasks = [
-            asyncio.create_task(self.changed.wait()),
-            asyncio.create_task(clock_async_sleep((deadline - _now()).total_seconds())),
-        ]
-        try:
-            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-            for task in done:
-                task.result()
-        finally:
-            self.waiting_until = None
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def run(self):
         """等待配置、最近到期点或当前执行结束。"""

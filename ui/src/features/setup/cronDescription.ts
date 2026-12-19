@@ -77,7 +77,7 @@ function describeCalendar(day: string, month: string, week: string): string {
     dayText = labels.filter(Boolean).join('、')
   }
   const date = monthText ? `${monthText}的${interval ? '每个月' : ''}${dayText}` : `每月${dayText}`
-  // APScheduler 的日期和星期是交集；参考组件中的「或」不适用于 axile。
+  // CronTrigger 的日期和星期是交集；参考组件中的「或」不适用于 axile。
   return weekText ? `${date}（且为${weekText}）` : date
 }
 
@@ -111,7 +111,7 @@ function describeTime(minute: string, hour: string): string {
   return `${hourText}的第${describeValues(minutes, String)}分钟执行`
 }
 
-/** 输入须先经过编辑器校验，月份、星期名称由调用方转换为 APScheduler 数字。 */
+/** 输入须先经过编辑器校验，月份、星期名称由调用方转换为 CronTrigger 数字。 */
 export function getCronDescription(expression: string): string {
   const parts = expression.trim().split(/\s+/)
   if (parts.length !== 5) return '无效的 CRON 表达式'

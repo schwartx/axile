@@ -304,7 +304,7 @@ export function isRuleComplete(rule: ScheduleRule): boolean {
   return true
 }
 
-/** UI 周几（0=日…6=六）→ APScheduler cron 第 5 段（0=一…6=日）。 */
+/** UI 周几（0=日…6=六）→ 服务端 Cron 第 5 段（0=一…6=日）。 */
 export function daysToCronField(days: number[]): string {
   if (!days.length) return '*'
   const sorted = [...new Set(days)].sort((a, b) => a - b)
@@ -545,13 +545,13 @@ function matchField(expr: string, val: number): boolean {
 
 function cronMatch(f: string[], d: Date): boolean {
   const jsDay = d.getDay()
-  const apschedulerDay = jsDay === 0 ? 6 : jsDay - 1
+  const cronDay = jsDay === 0 ? 6 : jsDay - 1
   return (
     matchField(f[0], d.getMinutes()) &&
     matchField(f[1], d.getHours()) &&
     matchField(f[2], d.getDate()) &&
     matchField(f[3], d.getMonth() + 1) &&
-    matchField(f[4], apschedulerDay)
+    matchField(f[4], cronDay)
   )
 }
 
@@ -606,7 +606,7 @@ interface FixedCronTime {
   dow: string
 }
 
-/** APScheduler 周字段→人话；仅接受 ``*`` 或显式数字列表。 */
+/** CronTrigger 周字段→人话；仅接受 ``*`` 或显式数字列表。 */
 function describeDow(dow: string): string | null {
   if (dow === '*') return '每天'
   if (!/^\d(?:,\d)*$/.test(dow)) return null

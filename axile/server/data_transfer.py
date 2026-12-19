@@ -21,12 +21,16 @@ import httpx
 from loguru import logger
 from msgspec import Meta
 
+from axile.common.scheduler import Periodic
 from axile.common.serialization import from_payload, to_payload
+from axile.executor.algorithms.utils.clock import clock_now
 from axile.server.core.db import database_path
 from axile.server.native_store import native_call, native_operation_sync
 
 MAX_BYTES = 4 * 1024**3
 _CLEANUP_QUEUE = "outbox/*/cleanup-pending.json"
+pull_timer = Periodic()
+cleanup_timer = Periodic()
 _lock = asyncio.Lock()
 _settings_lock = threading.RLock()
 
@@ -166,11 +170,7 @@ def import_package(package: Path) -> dict:
 
 def acknowledge(receipt: dict, plan: TransferPlan) -> dict:
     """验证回执并按传送方式完成或安排源端清理。"""
-    try:
-        return _operation("acknowledge", receipt=receipt, **_plan_request(plan))
-    finally:
-        # 回执处理可能在写入待清理标记后中断。
-        configure_cleanup_schedule()
+    return _operation("acknowledge", receipt=receipt, **_plan_request(plan))
 
 
 def prepare_package(plan: TransferPlan, requester: str) -> Path:
@@ -409,17 +409,14 @@ async def move(plan: TransferPlan, *, scheduled: bool = False) -> dict:
 async def scheduled_pull() -> None:
     """执行定时拉取并保存结果。"""
     try:
-        from axile.executor.algorithms.utils.clock import clock_now
-        from axile.server.core.scheduler import scheduler
-
         result = (
             await move(from_payload(TransferPlan, settings()["plan"]), scheduled=True)
             if await _quiet()
             else {"deferred": True}
         )
         if result.get("deferred"):
-            if job := scheduler.get_job("data-transfer"):
-                job.modify(next_run_time=clock_now(tz=UTC) + timedelta(minutes=1))
+            if not pull_timer.changed.is_set():
+                pull_timer.next_run = clock_now(tz=UTC) + timedelta(minutes=1)
             return
         write_json(root() / "last-run.json", {"ok": True, "at": datetime.now(UTC).isoformat(), "result": result})
     except Exception:
@@ -451,24 +448,12 @@ async def scheduled_cleanup() -> None:
 
 def configure_cleanup_schedule() -> None:
     """仅在源端有待清理批次时调度重试。"""
-    from axile.server.core.scheduler import scheduler
-
-    job = scheduler.get_job("data-transfer-cleanup")
-    if next(root().glob(_CLEANUP_QUEUE), None) is not None:
-        if job is None:
-            scheduler.add_job(scheduled_cleanup, "interval", minutes=1, id="data-transfer-cleanup", max_instances=1)
-    elif job is not None:
-        job.remove()
+    pending = next(root().glob(_CLEANUP_QUEUE), None) is not None
+    if pending != (cleanup_timer.rule is not None):
+        cleanup_timer.configure(timedelta(minutes=1) if pending else None)
 
 
 def configure_schedule() -> None:
     """恢复或撤销本实例的定时拉取任务。"""
-    from axile.server.core.scheduler import scheduler
-
-    if scheduler.get_job("data-transfer"):
-        scheduler.remove_job("data-transfer")
     plan = from_payload(TransferPlan, settings()["plan"])
-    if plan.every_hours:
-        scheduler.add_job(
-            scheduled_pull, "interval", hours=plan.every_hours, id="data-transfer", max_instances=1, coalesce=True
-        )
+    pull_timer.configure(timedelta(hours=plan.every_hours) if plan.every_hours else None)
