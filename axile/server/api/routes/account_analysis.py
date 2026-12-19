@@ -28,7 +28,7 @@ from axile.server.db.models.performance import RangeKey
 from axile.server.income_statements import SHANGHAI, income_operation, preview_income
 from axile.server.native_store import native_operation
 from axile.server.performance_analysis import enqueue
-from axile.server.performance_details import CostQuery, CostSelection
+from axile.server.performance_details import CostSelection
 from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_day
 
 router = APIRouter()
@@ -85,40 +85,6 @@ def _analysis_error(error):
         "ANALYSIS_INPUT_LIMIT": 413,
     }.get(code, 503)
     return HTTPException(status, detail={"code": code, "message": message})
-
-
-@router.get("/analysis/{account_id}/status", response_model=None)
-async def get_status(account_id: AccountId):
-    """只读取源版本、计算版本与任务状态。"""
-    return await _query(account_id, "status")
-
-
-@router.get("/analysis/{account_id}", response_model=None)
-async def get_chart(account_id: AccountId, query: Annotated[AnalysisQuery, Depends(query_params(AnalysisQuery))]):
-    """返回日级成果及按需读取的展示数据。"""
-    return await _query(account_id, "chart", **to_payload(query, exclude_none=True))
-
-
-@router.get("/analysis/{account_id}/costs", response_model=None)
-async def get_costs(account_id: AccountId, query: Annotated[CostQuery, Depends(query_params(CostQuery))]):
-    """按请求范围从规范事实计算成本和明细，不写派生副本。"""
-    return await _query(account_id, "costs", **to_payload(query, exclude_none=True))
-
-
-@router.get("/analysis/{account_id}/inputs", response_model=None)
-async def get_inputs(account_id: AccountId, query: Annotated[InputsQuery, Depends(query_params(InputsQuery))]):
-    """读取冻结事实供浏览器试算，不写入绩效或执行记录。"""
-    return await _query(account_id, "inputs", **to_payload(query, exclude_none=True))
-
-
-@router.get("/analysis/{account_id}/execution/{record_id}", response_model=None)
-async def get_detail(
-    account_id: AccountId,
-    record_id: Annotated[int, Path(gt=0, le=2**63 - 1)],
-    query: Annotated[DetailQuery, Depends(query_params(DetailQuery))],
-):
-    """选中执行后读取其事实和成本明细。"""
-    return await _query(account_id, "detail", record_id=record_id, **to_payload(query, exclude_none=True))
 
 
 @router.post("/analysis/{account_id}/refresh", status_code=202, response_model=None)

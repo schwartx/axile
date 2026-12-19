@@ -1,4 +1,4 @@
-"""账户排程预览与统一活动流接口。"""
+"""账户排程预览接口。"""
 
 from __future__ import annotations
 
@@ -7,9 +7,8 @@ from datetime import datetime
 from typing import Annotated, Any
 
 from apscheduler.triggers.cron import CronTrigger  # type: ignore[import-not-found]
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from msgspec import Meta
-from starlette.concurrency import run_in_threadpool
 
 from axile.channels import get_channel
 from axile.channels.gm_sessions import GMSessionSettings
@@ -19,9 +18,7 @@ from axile.common.serialization import provided_fields
 from axile.common.trade_channel import TradeChannel
 from axile.common.trading_calendar import SHINNY_COVERAGE_START, shinny_coverage_end
 from axile.executor.algorithms.utils.clock import clock_now
-from axile.server._native import _core
 from axile.server.api.inputs import json_body
-from axile.server.core.db import analysis_store
 from axile.server.cron import SCHEDULER_TIMEZONE, effective_triggers, is_blank_cron_expr
 from axile.server.db.models.account_settings import SupplementSettings
 from axile.server.supplement_plan import plan_supplements
@@ -291,41 +288,4 @@ async def schedule_preview(
     }
 
 
-@router.get("/{account_id}/activity/symbols", response_model=None)
-async def account_activity_symbols(
-    account_id: int,
-    since: str,
-    until: str,
-    symbol: Annotated[str | None, Query()] = None,
-) -> Response:
-    """从原生读快照返回品种汇总及所选品种成交。"""
-    try:
-        content = await run_in_threadpool(
-            _core.activity_symbols, analysis_store(), account_id, since, until, symbol or None
-        )
-        return Response(content=content, media_type="application/json")
-    except _core.NativeError as error:
-        if error.args[0] == "ACCOUNT_NOT_FOUND":
-            raise HTTPException(404, detail="账户不存在") from error
-        raise HTTPException(503, detail={"code": error.args[0], "message": error.args[1]}) from error
-
-
-@router.get("/{account_id}/activity", response_model=None)
-async def account_activity(
-    account_id: int,
-    skip: int = Query(0, ge=0, le=2**63 - 1),
-    limit: int = Query(100, ge=1, le=500),
-    since: Annotated[str | None, Query()] = None,
-    until: Annotated[str | None, Query()] = None,
-) -> Response:
-    """从同一原生读快照返回执行与休市混排页。"""
-    try:
-        content = await run_in_threadpool(_core.journal, analysis_store(), account_id, skip, limit, since, until)
-        return Response(content=content, media_type="application/json")
-    except _core.NativeError as error:
-        if error.args[0] == "ACCOUNT_NOT_FOUND":
-            raise HTTPException(404, detail="账户不存在") from error
-        raise HTTPException(503, detail={"code": error.args[0], "message": error.args[1]}) from error
-
-
-__all__ = ["SchedulePreviewRequest", "account_activity", "account_activity_symbols", "router"]
+__all__ = ["SchedulePreviewRequest", "router"]

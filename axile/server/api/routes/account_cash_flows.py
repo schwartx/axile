@@ -1,20 +1,16 @@
-"""账户出入金流水：手工录入、修订、核对与查询。"""
+"""账户出入金流水录入、修订与核对。"""
 
 from dataclasses import dataclass, field
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Path
 from msgspec import Meta
 
-from axile.channels import get_channel
-from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.executor.models.cash_flow import CashFlowInput
 from axile.server._native import _core
 from axile.server.api.inputs import json_body
-from axile.server.api.routes.account_support import _get_account_or_404
-from axile.server.asset_snapshots import latest_asset_snapshot
 from axile.server.native_store import native_operation
 
 router = APIRouter()
@@ -56,23 +52,6 @@ async def operation(account_id: int, op: str, **body):
             "INVALID_REQUEST": 422,
         }.get(code, 503)
         raise HTTPException(status, detail={"code": code, "message": message}) from error
-
-
-@router.get("/{account_id}/cash-flows", response_model=None)
-async def list_cash_flows(
-    account_id: AccountId, limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0, le=2**63 - 1)
-):
-    """按账户读取流水，币种与同步能力从该账户渠道继承。"""
-    account = await _get_account_or_404(account_id)
-    descriptor = get_channel(str(account.trade_channel)).descriptor
-    result = await operation(account_id, "list", limit=limit, offset=offset)
-    currency = descriptor.currency
-    if account.trade_channel == SIGNAL_CHANNEL:
-        snapshot = await latest_asset_snapshot(account_id)
-        currency = (snapshot or {}).get("assets", {}).get("currency") or (
-            account.account_config.get("manual_assets") or {}
-        ).get("currency", "")
-    return {**result, "currency": currency, "sync_supported": descriptor.cash_flow_sync}
 
 
 @router.post("/{account_id}/cash-flows", status_code=201, response_model=None)

@@ -1,4 +1,4 @@
-"""账户级飞书执行结果通知测试路由."""
+"""账户通知测试。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, NamedTuple
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from loguru import logger
 
 from axile.channels.rebalance_signal import SIGNAL_CHANNEL, SIGNAL_EVENT
@@ -42,20 +42,6 @@ from axile.server.target_sizing import read_account_target
 from axile.server.target_weight_snapshots import get_latest_account_target_snapshot
 
 router = APIRouter()
-
-
-@router.get("/{account_id}/feishu/key", response_model=None)
-async def get_account_feishu_key(account_id: int, response: Response) -> dict[str, str | None]:
-    """供账户机器人设置弹窗按需读取当前 Key。"""
-    account = await _get_account_or_404(account_id)
-    response.headers["Cache-Control"] = "no-store"
-    return {"feishu_key": account.feishu_key}
-
-
-@router.get("/{account_id}/notification/default", response_model=None)
-def get_default_account_notification(account_id: int) -> dict[str, str]:
-    """提供可恢复的默认飞书执行通知函数源码。"""
-    return {"code": DEFAULT_ACCOUNT_NOTIFICATION_CODE}
 
 
 @dataclass(kw_only=True)
