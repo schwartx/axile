@@ -189,3 +189,45 @@ def test_late_trade_already_in_account_snapshot_is_not_counted_twice(broker):
     executor.broker._on_order(changed(order, VolumeTraded=2, OrderStatus=td.THOST_FTDC_OST_AllTraded))
     assert executor.estimate_equity()["positions"][0]["volume"] == 2
     assert executor.ledger.positions()[0].position_cost == 271500
+
+
+def test_trade_identity_is_shared_by_orders_and_fills():
+    """同一柜台号由任一回报建立关联，顺序不能改变冲突判定。"""
+    fields = dict(trading_day="20260909", exchange_id="X", exchange_order_id="42")
+    order = Order("other", "A", "BUY", "LIMIT", 1, 100, status="已成交", filled_volume=1, **fields)
+    first = Trade("T1", "A", "L", trade_volume=1, trade_price=100, direction="BUY", offset="OPEN", **fields)
+    terms = (10, False, False)
+    for order_first in (True, False):
+        ledger = AccountLedger()
+        if order_first:
+            ledger.report(order, None, False, "")
+            with pytest.raises(RuntimeError):
+                ledger.record_trade(first, terms, None)
+        else:
+            ledger.record_trade(first, terms, None)
+            with pytest.raises(RuntimeError):
+                ledger.report(order, None, False, "")
+        assert ledger.orders_blocked()
+
+    second = copy_data(first, update={"trade_id": "T2", "order_id": ""})
+    for rows in ((first, second), (second, first)):
+        ledger = AccountLedger()
+        for row in rows:
+            ledger.record_trade(row, terms, None)
+        assert not ledger.orders_blocked()
+        assert sorted(t.trade_id for t in ledger.order_trades(("A", "L"))) == ["T1", "T2"]
+
+
+@pytest.mark.parametrize("local_id", ["L", ""])
+def test_booked_trade_price_conflict_blocks_orders(local_id):
+    """无论是否提供本地编号，重复成交不能改变已记账价格。"""
+    ledger = AccountLedger()
+    fields = dict(trading_day="20260909", exchange_id="X", exchange_order_id="42")
+    trade = Trade("T", "A", "L", trade_volume=1, trade_price=100, direction="BUY", offset="OPEN", **fields)
+    ledger.record_trade(trade, (10, False, False), None)
+    with pytest.raises(RuntimeError):
+        ledger.record_trade(
+            copy_data(trade, update={"trade_price": 110, "order_id": local_id}), (10, False, False), None
+        )
+    assert ledger.orders_blocked()
+    assert [t.trade_price for t in ledger.order_trades(("A", "L"))] == [100]

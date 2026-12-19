@@ -539,19 +539,14 @@ impl Resident {
         let book = snapshot(&basis)?;
         let totals = ctp.as_ref().and_then(|(totals, ..)| *totals);
         let mut fills = fills;
-        for row in fills.iter_mut().flatten() {
-            row.0 .3 = row.0 .3.trim().to_owned();
-            if row.1 .0.is_empty() || !row.2.exchange_order_id.is_empty() {
-                if let Some(id) = self.trade_order(row) {
-                    if !row.1 .0.is_empty() && row.1 .0 != id {
-                        return Ok(false);
-                    }
-                    row.1 .0 = id;
-                } else if row.1 .0.is_empty() || self.account.trades.contains_key(&row.0) {
-                    return Ok(false);
-                }
-            }
+        if self.session.identity_conflict
+            || (fills.is_none() && !self.session.pending_fills.is_empty())
+        {
+            return Ok(false);
         }
+        let Some(ids) = self.align_fills(fills.as_deref_mut().unwrap_or_default()) else {
+            return Ok(false);
+        };
         let confirmed = match (totals, fills) {
             (Some(t), Some(rows)) => match t.match_trades(rows) {
                 Some(fills) => Some(fills),
@@ -567,9 +562,6 @@ impl Resident {
             ),
             (_, None) => None,
         };
-        if !self.fills_aligned(confirmed.as_deref()) {
-            return Ok(false);
-        }
         if !self.account.sync(
             book,
             basis.0 .1,
@@ -580,6 +572,7 @@ impl Resident {
             return Ok(false);
         }
         // 已由校准覆盖的实时成交只补交付，不能再改变持仓。
+        self.session.order_ids.extend(ids);
         self.session.retry_pending = true;
         self.settle_trades()?;
         let live = self.account.live.as_ref().unwrap();
@@ -995,10 +988,6 @@ impl Resident {
         report: Option<(OrderRow, String)>,
     ) -> LedgerResult<bool> {
         let key = (row.0 .0.clone(), row.1 .0.clone());
-        if report.as_ref().is_some_and(|(order, _)| order.0 != key) {
-            self.account.invalidate();
-            return Err(invalid("成交和同帧委托身份不一致"));
-        }
         let delivered = if let Some(deliver) = self.check_trade(&mut row)? {
             deliver
         } else {
