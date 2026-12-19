@@ -9,7 +9,7 @@ from typing import Literal
 
 from axile.channels import get_channel
 from axile.channels.gm_sessions import GMSessionSettings
-from axile.channels.schedule_clock import ClockWindow, is_within_schedule_windows
+from axile.channels.schedule_clock import SCHEDULER_TIMEZONE, ClockWindow, parse_hhmm, window_contains
 from axile.common.china_futures import is_regular_night_session_transition, next_trading_day, night_start
 from axile.common.china_stock import STOCK_REGULAR_WINDOWS, STOCK_SPECIAL_WINDOWS
 from axile.common.serialization import copy_data
@@ -63,6 +63,23 @@ class CalendarDayDecision:
     label: str | None = None
     effective_is_open: bool | None = None
     reason_code: CalendarSkipReason | None = None
+    closes_at: datetime | None = None
+
+    def allows(self, now: datetime) -> bool:
+        """已经判定的窗口只在截止时间之前有效。"""
+        return self.status in (CalendarDecisionStatus.AVAILABLE_OPEN, CalendarDecisionStatus.NOT_REQUIRED) and (
+            self.closes_at is None or now < self.closes_at
+        )
+
+
+def window_end(current: datetime, windows: tuple[ClockWindow, ...]) -> datetime | None:
+    """连续市场无截止时间，窗外返回当前时刻。"""
+    for start, end in windows:
+        finish = parse_hhmm(end)
+        if window_contains(parse_hhmm(start), finish, current.time()):
+            stop = datetime.combine(current.date(), finish, current.tzinfo)
+            return stop if stop > current else stop + timedelta(days=1)
+    return current if windows else None
 
 
 def evaluate_channel_calendar_day(
@@ -116,7 +133,15 @@ def evaluate_channel_calendar_moment(
     clock_windows = (
         windows if windows is not None else tuple((window.start, window.end) for window in descriptor.schedule.windows)
     )
-    if clock_windows and not is_within_schedule_windows(current, clock_windows):
+    current = current.astimezone(SCHEDULER_TIMEZONE) if current.tzinfo else current.replace(tzinfo=SCHEDULER_TIMEZONE)
+    end = window_end(current, clock_windows)
+    decision = _moment(channel, current, descriptor, end == current)
+    decision.closes_at = end
+    return decision
+
+
+def _moment(channel, current, descriptor, outside):
+    if outside:
         # 只把「今日开市」改写成市场缝；日历不可用 / 休市日保持原判定，避免盖掉 fail-open。
         decision = evaluate_channel_calendar_day(channel, current.date())
         if decision.status is CalendarDecisionStatus.AVAILABLE_OPEN:

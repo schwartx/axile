@@ -84,9 +84,6 @@ class LocalBroker(Executor):
     def _get_account_mark(self):
         return f"本地模拟 {self.account_id}"
 
-    def _check_trading_time(self):
-        return True
-
     def register_order_callback(self, callback):
         """订阅本地终态。"""
         self._orders.add(callback)

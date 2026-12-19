@@ -1,12 +1,10 @@
-"""股票（GM）阶段边界，供调度与 SDK 调用共用。"""
+"""股票（GM）阶段边界，供调度与集合竞价算法共用。"""
 
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Any
 
-from axile.common.china_stock import AUCTION_PHASES, SHANGHAI, STOCK_SPECIAL_WINDOWS, can_cancel, stock_phase
+from axile.common.china_stock import STOCK_SPECIAL_WINDOWS
 from axile.common.serialization import from_payload
-from axile.executor.order_cancellation import CancelNotAllowedError
 
 
 @dataclass(kw_only=True, frozen=True)
@@ -57,40 +55,3 @@ class GMSessionSettings:
     def validate(self) -> None:
         """在输入入口检查本对象的业务约束。"""
         self.validate_times()
-
-
-def check_gm_operation(
-    now: datetime,
-    *,
-    cancel: bool = False,
-    limit: bool = True,
-    context: dict[str, Any] | None = None,
-) -> None:
-    """在发起及实际调用 SDK 时检查权限；查询与回报不经过此门控。"""
-    phase = stock_phase(now)
-    if cancel:
-        if can_cancel(phase):
-            return
-        raise CancelNotAllowedError("当前股票交易阶段不允许撤单，保留原委托并继续核实终态")
-    if context and phase != context.get("phase"):
-        raise ValueError("本次股票调仓所属交易阶段已结束，跳过下单")
-    if context and context.get("trading_day") != now.astimezone(SHANGHAI).date().isoformat():
-        raise ValueError("本次股票调仓所属交易日已结束，跳过下单")
-    auction = context is not None and context.get("phase") in AUCTION_PHASES
-    if auction and not limit:
-        raise ValueError("本次集合竞价执行仅允许限价单")
-    if phase.startswith("continuous_"):
-        return
-    if phase in AUCTION_PHASES and limit and auction:
-        if context and context.get("sessions", {}).get(phase, {}).get("enabled"):
-            return
-    raise ValueError("当前股票交易阶段不允许本次下单")
-
-
-def gm_session_context(sessions: dict[str, Any], now: datetime) -> dict[str, Any]:
-    """冻结一次自动调仓的阶段和设置。"""
-    local = now.astimezone(SHANGHAI) if now.tzinfo else now.replace(tzinfo=SHANGHAI)
-    phase = stock_phase(local)
-    context: dict[str, Any] = {"phase": phase, "trading_day": local.date().isoformat(), "sessions": sessions}
-    check_gm_operation(local, context=context)
-    return context

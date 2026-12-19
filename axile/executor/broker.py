@@ -87,10 +87,6 @@ class Broker(ABC):
         """检查账户连接状态。"""
 
     @abstractmethod
-    def check_trading_time(self) -> bool:
-        """判断当前是否处于交易时段。"""
-
-    @abstractmethod
     def get_account_assets(self) -> AccountAssets:
         """读取柜台资金与持仓。"""
 
@@ -156,10 +152,6 @@ class Broker(ABC):
     def query_recent_trades(self, symbol: str | None = None) -> list[Trade]:
         """外部渠道未实现历史查询时明确报告能力缺失。"""
         raise NotImplementedError
-
-    def _symbol_session_block(self, symbol: str):
-        """默认渠道不额外限制品种级时段。"""
-        return None
 
     def _get_planning_market_data(
         self, symbols: list[str], reference_symbols: tuple[str, ...]

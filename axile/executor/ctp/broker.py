@@ -7,11 +7,10 @@ import tempfile
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from loguru import logger
 from openctp_ctp import thostmduserapi as md
@@ -20,13 +19,8 @@ from openctp_ctp import thosttraderapi as td
 from axile.channels.cn_futures import canonicalize_cn_futures_symbol, czce_is_option_instrument
 from axile.channels.market_data import MarketDataStatus
 from axile.common.china_futures import (
-    SessionStatus,
-    decide_product_session,
-    get_product_sessions,
-    is_within_possible_china_futures_session,
     native_contract,
 )
-from axile.common.trading_calendar import is_trading_day
 from axile.executor import catalog_execution
 from axile.executor.algorithms.utils.clock import (
     clock_monotonic,
@@ -59,7 +53,7 @@ from axile.executor.ctp.options import (
     finish_option_action,
     option_ref,
 )
-from axile.executor.ctp.quote_time import resolve_quote_time, resolve_quote_trading_day
+from axile.executor.ctp.quote_time import normalize_quote_time
 from axile.executor.ctp.quote_validation import (
     fresh_valuation_quote_error,
     price_in_bounds,
@@ -100,10 +94,7 @@ from axile.executor.order_volume_limits import (
     ensure_order_volume_allowed,
 )
 from axile.executor.quote_diagnostics import QuoteDiagnostics
-from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
 from axile.server._native._trading import Order, PriceData
-
-_SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 
 @dataclass
@@ -134,15 +125,6 @@ def _copy_native_row(row):
             continue
         values[name] = value
     return SimpleNamespace(**values)
-
-
-def _session_block_message(reason_code: str) -> str:
-    """翻译非闭市的时段检查结果。闭市由 ``_symbol_session_block`` 直出公共码。"""
-    return {
-        "CTP.SESSION.NO_METADATA": "合约资料不可用，交易时段尚未确认",
-        "CTP.SESSION.NO_SESSION_TABLE": "未配置合约交易时段",
-        "CTP.SESSION.CALENDAR_UNAVAILABLE": "交易日历不可用，交易时段尚未确认",
-    }.get(reason_code, "交易时段尚未确认")
 
 
 def _error(info, name):
@@ -582,8 +564,6 @@ class CTPBroker(Broker):
         offset = resolve_offset(kwargs.get("offset_flag", kwargs.get("offset", "open")))
         with self._lock:
             self._require_session_ready(symbol)
-            if reason := self._get_ctp_session_block_reason(symbol):
-                raise CtpRequestError(reason)
             req, order = self.build_order(symbol, direction, order_type, volume, price, offset)
             self._validate_order_quote(symbol, req.LimitPrice, req.OrderPriceType)
             _check(self.request("ReqOrderInsert", req, self._next_id()), "ReqOrderInsert")
@@ -934,35 +914,6 @@ class CTPBroker(Broker):
             resolved_order_id=order_id,
         )
 
-    def check_trading_time(self) -> bool:
-        """市场缝用钟判断；盘中按合约检查交易时段。"""
-        return is_within_possible_china_futures_session(clock_now(tz=_SHANGHAI))
-
-    def _symbol_session_block(self, symbol: str) -> tuple[str, str] | None:
-        reason_code = self._get_ctp_session_block_reason(symbol)
-        if reason_code is None:
-            return None
-        if reason_code == "CTP.SESSION.CLOSED":
-            return COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
-        return reason_code, _session_block_message(reason_code)
-
-    def _get_ctp_session_block_reason(self, symbol: str) -> str | None:
-        """返回 CTP 合约当前不可交易时的稳定原因码。"""
-        instrument = self._instruments.get(symbol)
-        if instrument is None:
-            return "CTP.SESSION.NO_METADATA"
-        exchange_id = str(getattr(instrument, "ExchangeID", "") or "")
-        product_id = str(getattr(instrument, "ProductID", "") or "")
-        if not exchange_id or not product_id:
-            return "CTP.SESSION.NO_METADATA"
-        if getattr(instrument, "ProductClass", None) != td.THOST_FTDC_PC_Futures:
-            return "CTP.SESSION.NO_SESSION_TABLE"
-        sessions = get_product_sessions(exchange_id, product_id)
-        if not sessions:
-            return "CTP.SESSION.NO_SESSION_TABLE"
-        status = decide_product_session(sessions, now=clock_now(tz=_SHANGHAI), calendar_is_open=is_trading_day)
-        return None if status is SessionStatus.OPEN else f"CTP.SESSION.{status.value}"
-
     def _resolve_trade_symbol(self, symbol):
         return self._normalize_ctp_symbol(symbol)
 
@@ -1205,27 +1156,17 @@ class CTPBroker(Broker):
 
     def _normalize_quote_time(self, quote):
         instrument = self._instruments.get(quote.symbol)
-        sessions = ()
+        product = None
         if getattr(instrument, "ProductClass", None) == td.THOST_FTDC_PC_Futures:
-            sessions = get_product_sessions(getattr(instrument, "ExchangeID", ""), getattr(instrument, "ProductID", ""))
-        native_day = quote.trading_day
-        trading_day = resolve_quote_trading_day(quote.update_time, native_day, sessions, is_trading_day)
-        if trading_day != native_day:
-            quote = quote.updated(raw_trading_day=native_day, trading_day=trading_day)
-        value, status, reason = resolve_quote_time(quote.update_time, trading_day, sessions, is_trading_day)
-        quote = quote.updated(
-            update_time=value,
-            timestamp=int(datetime.fromisoformat(value).timestamp() * 1000) if value else 0,
-            event_time_status=status,
-            normalized_date=value[:10] if value else "",
-            event_time_reason=reason,
-        )
+            product = (getattr(instrument, "ExchangeID", ""), getattr(instrument, "ProductID", ""))
+        quote = normalize_quote_time(quote, product)
+        status = quote.event_time_status
         key = (quote.symbol, status)
         if status != "native" and key not in self._quote_time_logged:
             self._quote_time_logged.add(key)
             self.logger.info(
-                f"CTP 行情时间: symbol={quote.symbol} status={status} reason={reason} "
-                f"original={quote.event_date} normalized={value}"
+                f"CTP 行情时间: symbol={quote.symbol} status={status} reason={quote.event_time_reason} "
+                f"original={quote.event_date} normalized={quote.update_time}"
             )
 
         return quote

@@ -5,8 +5,7 @@ from typing import Annotated
 
 from msgspec import Meta
 
-from axile.channels.gm_sessions import check_gm_operation
-from axile.common.china_stock import AUCTION_PHASES, SHANGHAI, stock_phase
+from axile.common.china_stock import AUCTION_PHASES, SHANGHAI
 from axile.common.order_param_model import OrderParamModel
 from axile.executor.algorithms.core.base import register_algorithm
 from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError
@@ -38,9 +37,8 @@ async def prev_close_auction(ctx: AlgorithmContext) -> None:
     """使用昨收公开数据定价，只申请一笔竞价委托。"""
     now = clock_now(tz=SHANGHAI)
     session = ctx.rules.get("gm_session")
-    if stock_phase(now) not in AUCTION_PHASES or not session:
+    if not session or session["phase"] not in AUCTION_PHASES:
         raise ExecutionError("COMMON.SESSION.CLOSED", "昨收涨跌幅竞价需要已启用的 GM 集合竞价阶段", True)
-    check_gm_operation(now, context=session)
     progress = ctx.progress()
     volume = progress.remaining
     if volume > 100_000 or volume != progress.available:

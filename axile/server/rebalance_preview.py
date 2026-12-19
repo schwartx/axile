@@ -3,10 +3,14 @@
 from dataclasses import replace
 from decimal import Decimal
 
+from axile.common.china_stock import SHANGHAI
+from axile.common.market_calendar import evaluate_channel_calendar_moment
 from axile.common.serialization import to_payload
+from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.catalog_execution import resolve_plan_symbols
 from axile.executor.models.execution_result import TargetSizingDecision
 from axile.executor.models.portfolio_target import PortfolioTarget, normalize_target_weights
+from axile.executor.planning import product_deadlines
 from axile.executor.pricing import ConvertedPricing
 from axile.server._native._trading import position_targets
 from axile.server.context import Context
@@ -41,10 +45,12 @@ class PreviewContext(Context):
 def _rows(owner, assets, target, channel, rules, forbidden, risk):
     held = owner.ledger.held_symbols()
     values = position_targets(target.targets, held, forbidden, risk, channel)
-    blocks = {
-        s: ("COMMON.SESSION.CLOSED", "休市，保留原仓") if s in target.closed_symbols else owner._symbol_session_block(s)
-        for s in values
-    }
+    closed = set(target.closed_symbols)
+    if channel in ("ctp", "tq"):
+        now = clock_now(tz=SHANGHAI)
+        market = evaluate_channel_calendar_moment(channel, now)
+        closed.update(values.keys() - product_deadlines(market, values.keys() - closed, now).keys())
+    blocks = {s: ("COMMON.SESSION.CLOSED", "休市，保留原仓") if s in closed else None for s in values}
     symbols = [s for s, value in values.items() if value and not blocks[s]]
     quotes = owner.get_market_data(symbols) if symbols else {}
     inputs = []
@@ -106,7 +112,6 @@ def plan_rebalance(owner, account, portfolio, request):
             account.forbidden_symbols or [],
             account.risk_symbols or [],
             {},
-            None,
         )
         return _rows(
             owner,

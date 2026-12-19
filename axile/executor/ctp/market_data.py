@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime
 from math import isfinite
 from tempfile import TemporaryDirectory
 from threading import Condition, Lock
@@ -11,12 +10,11 @@ from threading import Condition, Lock
 from openctp_ctp import thostmduserapi as md
 
 from axile.channels.market_data import MarketDataStatus, MarketDataUnavailable
-from axile.common.china_futures import contract_product, get_product_sessions, native_contract
+from axile.common.china_futures import contract_product, native_contract
 from axile.common.serialization import copy_data
-from axile.common.trading_calendar import is_trading_day
 from axile.executor.algorithms.utils.clock import clock_monotonic, get_default_clock
 from axile.executor.ctp.converters import to_price_data
-from axile.executor.ctp.quote_time import resolve_quote_time, resolve_quote_trading_day
+from axile.executor.ctp.quote_time import normalize_quote_time
 from axile.executor.ctp_input_validation import validate_instrument
 from axile.executor.ctp_market_data import CtpMarketDataConfig as CtpMarketDataConfig
 from axile.executor.instrument_catalog_records import EXCHANGES, normalize_catalog_symbol
@@ -262,18 +260,9 @@ class CtpMarketData(md.CThostFtdcMdSpi):
         key = contract_product(quote.symbol, exchange or "")
         if key:
             exchange = key[0]
-        sessions = get_product_sessions(*key) if key else ()
-        native_day = quote.trading_day
-        trading_day = resolve_quote_trading_day(quote.update_time, native_day, sessions, is_trading_day)
-        normalized, status, reason = resolve_quote_time(quote.update_time, trading_day, sessions, is_trading_day)
-        return quote.updated(
-            update_time=normalized,
-            timestamp=int(datetime.fromisoformat(normalized).timestamp() * 1000) if normalized else 0,
+        return normalize_quote_time(quote, key).updated(
             exchange_id=exchange,
-            raw_trading_day=native_day,
-            trading_day=trading_day,
-            event_time_status=status,
-            event_time_reason=reason,
+            raw_trading_day=quote.trading_day,
             source="ctp.market_data",
             received_at=get_default_clock().time(),
         )
