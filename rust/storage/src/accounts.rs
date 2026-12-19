@@ -499,20 +499,6 @@ pub fn account_public(_path: &str, request: &Value) -> Result<Value, AnalysisErr
     public_account(request["account"].clone(), request)
 }
 
-pub fn account_list_json(path: &str, request: &Value) -> Result<Vec<u8>, AnalysisError> {
-    crate::with_read_snapshot(Path::new(path), |connection| {
-        let accounts = list_on(connection)?
-            .into_iter()
-            .filter(|account| {
-                request["include_archived"] == true
-                    || account["archived_at"].is_null() == (request["archived"] != true)
-            })
-            .map(|account| public_account(account, request))
-            .collect::<Result<Vec<_>, _>>()?;
-        json_bytes(&json!({"data": accounts}))
-    })
-}
-
 pub fn account_info_json(path: &str, request: &Value) -> Result<Vec<u8>, AnalysisError> {
     let account_id = id(request)?;
     crate::with_read_snapshot(Path::new(path), |connection| {

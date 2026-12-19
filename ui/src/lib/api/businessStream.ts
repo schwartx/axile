@@ -1,4 +1,5 @@
 import { attachPage, topics, type HubEvent, type PageRequest } from '@/lib/api/streamHub'
+import { useAccountSummaries } from './accountWatch'
 import { bindRuntime, receiveRuntime, invalidateRuntime } from './runtime'
 import { displayAccountNotification, startAccountNotifications, startAlertNotifications } from '@/features/notification/browserNotifications'
 import { useTimeCheck } from '@/stores/timeCheck'
@@ -76,6 +77,16 @@ export function startBusinessStream(): () => void {
       useLiveExecStore.setState({ connected: true, error: null })
       return
     }
+    if (data.type === 'accounts') {
+      const { accounts, accountIds, refreshAccounts } = useDomainStore.getState()
+      useDomainStore.setState({ accountIds: data.ids })
+      // 仪表盘仍提供卡片字段。成员变更时立即刷新，已有账户的订阅保持不动。
+      const previous = accountIds ?? accounts?.map(account => account.account_id)
+      if (previous && (previous.length !== data.ids.length || previous.some(id => !data.ids.includes(id)))) {
+        void refreshAccounts()
+      }
+      return
+    }
     if (data.type === 'runtime') return receiveRuntime(data)
     if (data.type === 'disconnected') return disconnect()
     if (data.type === 'notification') {
@@ -98,6 +109,7 @@ export function startBusinessStream(): () => void {
     if (port) return
     port = openPort()
     port.onmessage = receive
+    send({ type: 'watchAccounts' })
     bindRuntime(send)
     stopNotifications = startAccountNotifications(query => send({ type: 'notifications', query }))
   }
@@ -124,6 +136,7 @@ export function startBusinessStream(): () => void {
 
 /** 应用根挂载一次；保留账户 REST 刷新驱动的执行态对账。 */
 export function useBusinessSync(): void {
+  useAccountSummaries(useDomainStore(s => s.accountIds) ?? [])
   useEffect(() => startBusinessStream(), [])
   useEffect(startAlertNotifications, [])
   const accounts = useDomainStore((state) => state.accounts)

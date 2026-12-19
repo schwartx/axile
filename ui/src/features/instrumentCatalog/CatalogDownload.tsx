@@ -4,10 +4,9 @@ import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { Select } from '@/components/ui/Select'
 import { AccountConnectionStatus } from '@/features/account/AccountConnectionStatus'
-import { apiGet } from '@/lib/api/client'
+import { useDomainStore } from '@/stores/domain'
 import { useConnectionOperation } from '@/stores/connectionOperations'
 import { useAccountConnection } from '@/stores/liveConnection'
-import type { Account } from '@/types/api'
 import { ProductPicker } from './ProductPicker'
 import { downloadSpecs, getProducts, type Product } from './catalogApi'
 
@@ -20,7 +19,7 @@ export function CatalogDownload({ open, load, toggle, browseSearch, onSaved, onB
 }) {
   const [products, setProducts] = useState<Product[]>([])
   const [selected, setSelected] = useState<string[]>([])
-  const [accounts, setAccounts] = useState<Account[] | null>(null)
+  const accounts = useDomainStore(s => s.accounts)
   const [selectedAccountId, setSelectedAccountId] = useState<number | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
@@ -37,17 +36,8 @@ export function CatalogDownload({ open, load, toggle, browseSearch, onSaved, onB
     return () => controller.abort()
   }, [load, productRetry])
 
-  useEffect(() => {
-    if (!load) return
-    const controller = new AbortController()
-    void apiGet<{ data: Account[] }>('/account/', controller.signal).then(({ data }) => {
-      if (!controller.signal.aborted) setAccounts(data)
-    }, cause => { if (!controller.signal.aborted) setError(cause) })
-    return () => controller.abort()
-  }, [load])
-
   const options = sources.flatMap(({ value: source, label: groupLabel }) => (accounts ?? []).flatMap(account =>
-    account.id !== null && account.trade_channel === source ? [{ value: account.id, label: account.name, source, groupLabel }] : []))
+    account.trade_channel === source ? [{ value: account.account_id, label: account.name, source, groupLabel }] : []))
   const account = options.find(option => option.value === selectedAccountId) ?? (options.length === 1 ? options[0] : undefined)
   const missingSources = sources.filter(({ value }) => !options.some(option => option.source === value))
 

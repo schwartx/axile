@@ -10,6 +10,7 @@ from google.protobuf.message import DecodeError
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.supervisor import get_supervisor
 from axile.server.account_runtime.transport import RUNTIME_METHODS, Busy
+from axile.server.api.routes.account_lifecycle import watch_accounts
 from axile.server.connection_runtime import matches_session
 
 router = APIRouter()
@@ -138,7 +139,10 @@ async def runtime_proxy(socket: WebSocket):
 
     async def run(key, request):
         try:
-            await _forward(supervisor, request, send)
+            if request.account_id == 0:
+                await watch_accounts(request, send)
+            else:
+                await _forward(supervisor, request, send)
         finally:
             if streams.get(key) is asyncio.current_task():
                 del streams[key]
@@ -148,7 +152,10 @@ async def runtime_proxy(socket: WebSocket):
             try:
                 async for request in _requests(socket, writer):
                     key = request.account_id, request.request_id
-                    if min(key) <= 0:
+                    local = request.account_id == 0 and (
+                        not request.HasField("payload") or (request.method == "WatchAccounts" and not request.payload)
+                    )
+                    if not request.request_id or (request.account_id <= 0 and not local):
                         await socket.close(code=1008)
                         break
                     if not request.HasField("payload"):

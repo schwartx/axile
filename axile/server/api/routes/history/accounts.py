@@ -66,17 +66,6 @@ def _next_execution_times(
     return result
 
 
-@router.get("/", response_model=None)
-async def list_accounts(archived: bool = False, include_archived: bool = False) -> Response:
-    """默认获取当前账户，可筛选已归档账户或读取全部。"""
-    return Response(
-        content=await _account_operation(
-            "account_list_json", {**_account_read_request(), "archived": archived, "include_archived": include_archived}
-        ),
-        media_type="application/json",
-    )
-
-
 def _safe_total_asset(assets: dict[str, Any]) -> float:
     """读取持仓计算需要的实时总权益。"""
     try:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, fields
 from typing import Annotated, Any, cast
 
@@ -15,6 +16,7 @@ from axile.channels.rebalance_signal import (
 from axile.common.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATION_CODE
 from axile.common.notification_function import validate_notification_function
 from axile.common.serialization import parse_input, provided_fields, to_payload
+from axile.server._native import _core
 from axile.server.account_config import (
     account_input_error_detail,
     normalize_futures_controls,
@@ -22,6 +24,7 @@ from axile.server.account_config import (
     validate_gm_schedule,
     validate_preset,
 )
+from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.supervisor import get_supervisor
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import _account_operation, _account_read_request, _get_account_or_404
@@ -34,8 +37,41 @@ from axile.server.execution.runtime_locks import (
     clear_account_asset_refresh,
     try_register_account_asset_refresh,
 )
+from axile.server.native_store import native_operation
 
 router = APIRouter()
+_list_changes: set[asyncio.Event] = set()
+
+
+async def _account_lifecycle(name: str, request: dict[str, object]) -> Any:
+    """写入完成后唤醒列表。原生调用会等事务结束才传播取消，此时也要重新核对。"""
+    try:
+        return await _account_operation(name, request)
+    finally:
+        for changed in _list_changes:
+            changed.set()
+
+
+async def watch_accounts(request, send):
+    """先登记再读库，写入发生在读取或发送期间也不会错过。"""
+    changed = asyncio.Event()
+    _list_changes.add(changed)
+    previous = None
+    try:
+        while True:
+            changed.clear()
+            try:
+                ids = await native_operation("resident_accounts", {})
+            except _core.NativeError:
+                logger.exception("账户列表读取失败，稍后重试")
+                await asyncio.sleep(1)
+                continue
+            if ids != previous:
+                await send(request, pb.AccountList(ids=ids).SerializeToString())
+                previous = ids
+            await changed.wait()
+    finally:
+        _list_changes.discard(changed)
 
 
 @dataclass(kw_only=True)
@@ -88,7 +124,7 @@ async def create_account(
             code = DEFAULT_ACCOUNT_NOTIFICATION_CODE
         account_data = to_payload(account, mode="json")
         normalize_futures_controls(account_data, account.trade_channel)
-        saved = await _account_operation(
+        saved = await _account_lifecycle(
             "account_create",
             {
                 "account": account_data
@@ -148,7 +184,7 @@ async def copy_account(
             )
             _check_algorithm_channel_compat(payload.algorithm, str(payload.trade_channel), "下单算法")
             _check_algorithm_channel_compat(payload.empty_positions_algorithm, str(payload.trade_channel), "清仓算法")
-            copied = await _account_operation(
+            copied = await _account_lifecycle(
                 "account_copy",
                 {
                     "account_id": account_id,
@@ -171,7 +207,7 @@ async def _set_account_archived(account_id: int, *, archived: bool) -> dict[str,
         if not await try_register_account_asset_refresh(account_id):
             raise HTTPException(409, detail="账户正在执行或刷新，请结束后再归档或恢复")
         try:
-            result = await _account_operation(
+            result = await _account_lifecycle(
                 "account_archive", {"account_id": account_id, "archived": archived, "now": now_str()}
             )
         finally:
@@ -198,6 +234,6 @@ async def delete_account(account_id: int) -> dict[str, Any]:
     """删除账户."""
     # 先等锁再读库，避免删除期间旧的对齐任务重新启动账户进程。
     async with get_supervisor().lifecycle(account_id):
-        await _account_operation("account_delete", {"account_id": account_id})
+        await _account_lifecycle("account_delete", {"account_id": account_id})
         await get_supervisor().stop_locked(account_id)
     return {"message": "成功删除账户"}
