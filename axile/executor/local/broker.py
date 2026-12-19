@@ -13,7 +13,6 @@ from axile.executor.core import Executor
 from axile.executor.local.contracts import ContractSimulation
 from axile.executor.local.quotes import _read_channel_quotes, read_custom_quotes
 from axile.executor.local.sources import signal_market_config
-from axile.executor.order_submission_context import validate_order_submission
 from axile.executor.pricing import Pricing
 from axile.server import product_rules
 from axile.server._native import _trading
@@ -261,7 +260,7 @@ class LocalBroker(Executor):
         avg = sum(f["quantity"] * f["price"] for f in fills) / filled
         return assets, report["fee"], "", unit, filled, avg, fills[0]["open"]
 
-    def _place_order_impl(self, symbol, direction, order_type, volume, price=0, **kwargs):
+    def _place_order_impl(self, authorize, symbol, direction, order_type, volume, price=0, **kwargs):
         with self.lock:
             self.ensure_quotes([p.symbol for p in self.assets.positions] + [symbol])
             quote = self.quotes[symbol]
@@ -271,7 +270,7 @@ class LocalBroker(Executor):
             levels = quote.asks if buy else quote.bids
             best, depth = levels[0] if levels else (0, 0)
             filled = min(volume, depth)
-            validate_order_submission()
+            authorize()
             side = str(kwargs.get("position_side", "")).upper()
             offset = ""
             error = ""
@@ -343,5 +342,5 @@ class LocalBroker(Executor):
     def _query_recent_trades_impl(self, symbol=None):
         return [row for row in self.trades.values() if not symbol or row.symbol == symbol]
 
-    def _cancel_order_impl(self, symbol, order_id):
+    def _cancel_order_impl(self, symbol, order_id, authorize):
         return False

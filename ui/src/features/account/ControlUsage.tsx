@@ -1,11 +1,12 @@
 import { Tooltip } from '@/components/ui/Tooltip'
 import { NumberTicker } from '@/components/ui/NumberTicker'
 import { formatDuration } from '@/components/ui/duration'
-import { Fragment } from 'react'
+import { apiSend } from '@/lib/api/client'
+import { Fragment, useState } from 'react'
 import { CircleHelp } from 'lucide-react'
 import type { ControlFrame, ControlRule } from '@/stores/liveControl'
 import { useControlQuotaWarnings } from '@/features/account/useControlQuotaWarnings'
-import { quotaStageName } from '@/features/account/controlWarnings'
+import { callMetrics, callWarnings, dailyRule, quotaStageName } from '@/features/account/controlWarnings'
 
 type NamedOperation = { key: string; display_name: string }
 
@@ -55,10 +56,13 @@ export function ControlUsage({ frame, operations, groups, commonKeys, search }: 
         .map(rule => rule.symbol).filter((symbol): symbol is string => !!symbol))].map(symbol => row(item, 'symbol', symbol))}
     </Fragment>)}</tbody>
   </table>
+  const showCalls = frame && callMetrics(frame).some(([, , label]) => label.includes(search))
   return <>
+    {showCalls &&
+      <CallCounts key={frame.account_id} frame={frame} />}
     {common.length > 0 && <div aria-label="常用操作今日用量" role="group" className="grid auto-cols-fr grid-flow-col gap-3">
       {common.map(item => {
-        const day = frame?.rules.find(rule => rule.scope === 'account' && rule.operation === item.key && rule.rule === 'per_day')
+        const day = frame && dailyRule(frame, item.key)
         const warning = warnings.find(w => w.operation === item.key)
         return <article key={item.key} className="rounded-card bg-card p-4">
           <h3 className="text-sm font-medium text-ink-2">{item.display_name}</h3>
@@ -75,7 +79,7 @@ export function ControlUsage({ frame, operations, groups, commonKeys, search }: 
     </div>}
     {visibleGroups.length > 0 && table('共享限制', visibleGroups, 'group')}
     {visibleOperations.length > 0 && table('操作用量', visibleOperations, 'account')}
-    {search && !visibleGroups.length && !visibleOperations.length && <p className="py-4 text-sm text-ink-3">没有匹配的操作或共享限制</p>}
+    {search && !showCalls && !visibleGroups.length && !visibleOperations.length && <p className="py-4 text-sm text-ink-3">没有匹配的操作或共享限制</p>}
   </>
 }
 
@@ -90,23 +94,49 @@ export function ControlUsageNotice({ frame, editing = false }: { frame: ControlF
   if (frame?.incomplete) notes.push('统计可能不完整')
   if (frame?.sampled_at_ms) notes.push(`${new Date(frame.sampled_at_ms).toLocaleTimeString('zh-CN', { timeZone: frame.timezone ?? undefined })} 更新`)
   return <div className={`flex items-center my-3 gap-2 text-xs leading-5 ${frame?.stale || frame?.incomplete || frame?.pending_policy ? 'text-warn' : 'text-ink-3'}`}>
-    <span>{notes.join(' · ')}</span><Tooltip content="统计本地放行并预占额度的尝试，本地校验失败及下游拒绝仍计数。原生报单调用另行记录。运行中按实例实际规则展示；无运行实例时按已保存规则展示历史累计。自然日与分钟窗口沿用账户时区。"><button type="button" aria-label="额度用量统计口径" className="rounded p-1 focus-visible:outline-2 focus-visible:outline-accent"><CircleHelp size={14} /></button></Tooltip>
+    <span>{notes.join(' · ')}</span><Tooltip content="统计本地放行并预占额度的尝试，本地校验失败及下游拒绝仍计数。运行中按实例实际规则展示；无运行实例时按已保存规则展示历史累计。自然日与分钟窗口沿用账户时区。"><button type="button" aria-label="额度用量统计口径" className="rounded p-1 focus-visible:outline-2 focus-visible:outline-accent"><CircleHelp size={14} /></button></Tooltip>
   </div>
 }
 
-export function OrderSubmissionUsage({ frame }: { frame: ControlFrame | undefined }) {
-  const calls = frame?.order_submissions
-  if (!calls) return null
-  const cancels = (calls.cancel_sync_accepted ?? 0) + (calls.cancel_sync_rejected ?? 0)
-  return <details className="border-b border-line py-3">
-    <summary className="cursor-pointer text-sm font-medium">调用明细</summary>
-    <dl className="mt-3 grid grid-cols-2 gap-x-8">
-      {Object.entries({ 今日原生报单记录: calls.recorded, API返回成功: calls.sync_accepted, 同步拒绝: calls.sync_rejected,
-        待确认: calls.unknown, 柜台确认: calls.broker_acknowledged, 柜台拒绝: calls.broker_rejected,
-        撤单调用: cancels, 撤单待确认: calls.cancel_unknown ?? 0, 报撤合计: calls.sync_accepted + calls.sync_rejected + cancels,
-      }).map(([label, value]) => <div key={label} className="flex items-baseline justify-between gap-3 py-1 text-sm">
-        <dt className="text-ink-2">{label}</dt><dd className="num">{value}</dd></div>)}
-    </dl>
-    <Tooltip content="仅统计接入记录器的 CTP 主程序和脚本，按账户时区自然日累计。API 返回成功不等于柜台已受理或成交；待确认包含调用中断或结果存储失败。未接入入口及启用前的历史不在统计范围内。"><button type="button" aria-label="原生报撤统计口径" className="mt-2 inline-flex items-center gap-1 rounded text-xs text-ink-3 focus-visible:outline-2 focus-visible:outline-accent"><CircleHelp size={14} />统计口径</button></Tooltip>
-  </details>
+function CallCounts({ frame }: { frame: ControlFrame }) {
+  const [editing, setEditing] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const metrics = callMetrics(frame)
+  const reached = callWarnings(frame)
+  return <form className="mb-4 rounded-card bg-card p-4" onSubmit={async event => {
+    event.preventDefault()
+    const data = new FormData(event.currentTarget)
+    const limits = Object.fromEntries(metrics.map(([, field]) => [field, data.get(field) ? Number(data.get(field)) : null]))
+    setBusy(true)
+    try {
+      await apiSend('PUT', '/account/' + frame.account_id + '/control/call-limits', limits)
+      setEditing(false)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '保存失败')
+    } finally {
+      setBusy(false)
+    }
+  }}>
+    <div className="flex items-center justify-between gap-3">
+      <h3 className="text-sm font-semibold">今日报撤单</h3>
+      <div className="flex gap-3 text-xs">
+        {editing && <button type="submit" className="text-accent" disabled={busy}>保存</button>}
+        <button type="button" disabled={busy} className="text-ink-2" onClick={() => { setEditing(!editing); setError('') }}>{editing ? '取消' : '设置预警'}</button>
+      </div>
+    </div>
+    <div className="my-3 grid grid-cols-3 gap-3">
+      {metrics.map(([value, field, label]) => {
+        const limit = frame.call_limits?.[field]
+        return <div key={field} className="min-w-0">
+          <div className="text-sm text-ink-2">{label}</div>
+          <div className="num text-xl font-semibold">{value ?? '—'}{limit != null && <span className="text-xs font-normal text-ink-3"> / {limit}</span>}</div>
+          {reached.includes(label) && <p className="text-xs text-warn">已达阈值</p>}
+          {editing && <input aria-label={label + '阈值'} name={field} type="number" min={1} max={1000000000} defaultValue={limit ?? ''} placeholder="留空关闭" className="mt-2 h-9 w-full rounded-lg border border-line bg-field px-2 text-sm" />}
+        </div>
+      })}
+    </div>
+    <p className="text-xs text-ink-3">按账户当日流控用量统计，放行后本地校验失败或柜台拒绝仍计数。预警不限制交易。</p>
+    {error && <p role="alert" className="text-xs text-warn">{error}</p>}
+  </form>
 }

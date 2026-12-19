@@ -12,7 +12,6 @@ from axile.server.api.routes.history import (
     evidence,
     executions,
     notifications,
-    orders,
     performance,
     replay,
     schedule,
@@ -30,7 +29,6 @@ router.include_router(control_policy.router)
 router.include_router(evidence.router)
 router.include_router(executions.router)
 router.include_router(notifications.router)
-router.include_router(orders.router)
 router.include_router(performance.router)
 router.include_router(replay.router)
 router.include_router(schedule.router)

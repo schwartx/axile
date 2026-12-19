@@ -1508,25 +1508,6 @@ impl PyLedger {
     fn orders_blocked(&self) -> bool {
         self.0.blocked()
     }
-    fn ctp_restore(&mut self, facts: HashMap<String, Py<PyAny>>) {
-        self.0.channels.restore(
-            facts
-                .into_iter()
-                .map(|(id, fact)| (id, Box::new(fact) as axile_accounting::channels::Payload)),
-        )
-    }
-    fn ctp_submission(&self, py: Python<'_>, id: &str) -> Option<Py<PyAny>> {
-        self.0
-            .channels
-            .submission(id)
-            .map(|v| v.downcast_ref::<Py<PyAny>>().unwrap().clone_ref(py))
-    }
-    fn ctp_reported(&mut self, id: &str, fact: Option<Py<PyAny>>) {
-        self.0.channels.reported(
-            id,
-            fact.map(|f| Box::new(f) as axile_accounting::channels::Payload),
-        )
-    }
     fn take_trade_events(&mut self) -> Vec<PyTrade> {
         self.0
             .session

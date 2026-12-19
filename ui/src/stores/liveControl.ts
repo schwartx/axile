@@ -1,5 +1,4 @@
 import { create } from 'zustand'
-import type { SubmissionMonitorData } from '@/features/account/SubmissionMonitor'
 
 /** 监控中预警所需的策略投影；旧快照可缺少操作目录。 */
 export interface ControlWarningPolicy {
@@ -37,20 +36,7 @@ export interface ControlFrame {
   waiting_total: number
   waiting: { id: number; operation: string; symbol: string | null; priority: number; waited_ms: number; kind: string; estimated_wait_ms?: number; hits: Record<string, unknown>[] }[]
   records: { event_uid: string; occurred_at_ms: number; operation: string; symbol: string | null; decision: string; outcome: string; metadata: Record<string, unknown> }[]
-  submission_monitor?: SubmissionMonitorData | null
-  order_submissions?: {
-    scope: string
-    recorded: number
-    sync_accepted: number
-    sync_rejected: number
-    unknown: number
-    broker_acknowledged: number
-    broker_rejected: number
-    cancel_recorded?: number
-    cancel_sync_accepted?: number
-    cancel_sync_rejected?: number
-    cancel_unknown?: number
-  } | null
+  call_limits?: { order_limit: number | null; cancel_limit: number | null; combined_limit: number | null }
 }
 export interface ControlEnvelope {
   stream_id: string

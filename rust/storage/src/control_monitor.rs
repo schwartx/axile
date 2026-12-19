@@ -444,18 +444,7 @@ fn refresh_on(connection: &Connection, requests: &[Value]) -> Result<Value, Anal
         let mut state = json!({
             "account_id":account_id,"sessions":sessions,"history":history,"incomplete":incomplete
         });
-        if request["trade_channel"] == "ctp" {
-            let start = integer(request, "start_ms")?;
-            let end = integer(request, "end_ms")?;
-            let day = text(request, "control_date")?;
-            let timezone = text(request, "timezone")?;
-            state["order_submissions"] =
-                crate::submissions::summary(connection, account_id, start, end)
-                    .map_err(AnalysisError::from)?;
-            state["submission_monitor"] =
-                crate::submissions::monitor(connection, account_id, day, timezone, start, end, now)
-                    .map_err(AnalysisError::from)?;
-        }
+        state["call_limits"] = call_limits(connection, account_id)?;
         for source in request["warning_sources"].as_array().into_iter().flatten() {
             let Some(instance) = source["instance_id"].as_str() else {
                 continue;
@@ -547,4 +536,62 @@ pub fn control_monitor_refresh(path: &str, request: &Value) -> Result<Value, Ana
     }
     result["pending_accounts"] = json!(pending_system_accounts(&connection)?);
     Ok(result)
+}
+
+pub(crate) fn effective_window(now: i64, timezone: &str) -> Result<(String, i64, i64), String> {
+    use chrono::{Offset, TimeZone};
+    let tz: Tz = timezone
+        .parse()
+        .map_err(|_| "INVALID_DATA: invalid monitor timezone".to_owned())?;
+    let date = DateTime::<Utc>::from_timestamp_millis(now)
+        .ok_or("INVALID_REQUEST: invalid now_ms")?
+        .with_timezone(&tz)
+        .date_naive();
+    let midnight = |date: NaiveDate| -> Result<i64, String> {
+        let local = date.and_hms_opt(0, 0, 0).unwrap();
+        if let Some(value) = tz.from_local_datetime(&local).earliest() {
+            return Ok(value.timestamp_millis());
+        }
+        // Python ZoneInfo attaches the pre-transition offset to nonexistent midnight.
+        let prior = local - chrono::Duration::hours(12);
+        let offset = tz
+            .offset_from_local_datetime(&prior)
+            .earliest()
+            .ok_or("INVALID_DATA: cannot resolve monitor midnight")?
+            .fix()
+            .local_minus_utc();
+        Ok(local.and_utc().timestamp_millis() - i64::from(offset) * 1000)
+    };
+    Ok((
+        date.to_string(),
+        midnight(date)?,
+        midnight(date.succ_opt().ok_or("INVALID_REQUEST: day overflow")?)?,
+    ))
+}
+
+// 沿用原有阈值配置，历史报单流水和告警表不再写入。
+fn call_limits(connection: &Connection, account: i64) -> Result<Value, AnalysisError> {
+    let data: Option<String> = connection
+        .query_row(
+            "SELECT data FROM order_submission_monitor WHERE account_id=?1",
+            [account],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(database)?;
+    let limits: Value = serde_json::from_str(data.as_deref().unwrap_or("{}"))
+        .map_err(|e| invalid(e.to_string()))?;
+    Ok(
+        json!({"order_limit":limits["order_limit"],"cancel_limit":limits["cancel_limit"],"combined_limit":limits["combined_limit"]}),
+    )
+}
+
+pub fn save_call_limits(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    let account = integer(request, "account_id")?;
+    let limits = &request["limits"];
+    let connection = crate::writer_scope::open_writer(Path::new(path))?;
+    crate::writer_scope::immediate(&connection, || {
+        connection.execute("INSERT INTO order_submission_monitor(account_id,data) VALUES (?1,?2) ON CONFLICT(account_id) DO UPDATE SET data=excluded.data",params![account,limits.to_string()]).map_err(database)?;
+        call_limits(&connection, account)
+    })
 }

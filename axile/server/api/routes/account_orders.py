@@ -1,27 +1,32 @@
-"""CTP 报撤监测阈值更新。"""
+"""账户报撤单调用阈值。"""
 
+from dataclasses import dataclass
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
+from msgspec import Meta
 
-from axile.server._native import _core
+from axile.common.serialization import to_payload
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import _get_account_or_404
-from axile.server.submission_monitor import (
-    SubmissionMonitorUpdate,
-    save_submission_monitor,
-)
+from axile.server.native_store import native_operation
 
 router = APIRouter()
+Limit = Annotated[int, Meta(ge=1, le=1_000_000_000)]
 
 
-@router.put("/{account_id}/orders/monitor", response_model=None)
-async def update_submission_monitor(
-    account_id: int, payload: Annotated[SubmissionMonitorUpdate, Depends(json_body(SubmissionMonitorUpdate))]
-) -> dict:
-    """立即保存并重评估监测阈值，不改变风控额度或触发交易。"""
-    account = await _get_account_or_404(account_id)
-    if str(account.trade_channel) != "ctp":
-        raise HTTPException(422, detail="当前仅支持 CTP 原生报撤监测")
-    policy = _core.resolve_control_policy(account.account_control_preset, account.account_control_override)
-    return await save_submission_monitor(account_id, payload, policy.timezone)
+@dataclass(kw_only=True)
+class CallLimits:
+    """按账户自然日监测，空值关闭对应告警。"""
+
+    order_limit: Limit | None = None
+    cancel_limit: Limit | None = None
+    combined_limit: Limit | None = None
+    __forbid_unknown__ = True
+
+
+@router.put("/{account_id}/control/call-limits", response_model=None)
+async def update_call_limits(account_id: int, payload: Annotated[CallLimits, Depends(json_body(CallLimits))]) -> dict:
+    """保存监测阈值，不改变流控额度。"""
+    await _get_account_or_404(account_id)
+    return await native_operation("save_call_limits", {"account_id": account_id, "limits": to_payload(payload)})

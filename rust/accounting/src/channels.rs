@@ -15,8 +15,6 @@ pub type Price = (f64, f64, Option<String>);
 
 #[derive(Default)]
 pub struct Channels {
-    // 上次落盘的回执和本连接是否重新观测到它，跨连接不能沿用旧确认。
-    restored: HashMap<String, (Payload, bool)>,
     pub prices: HashMap<String, crate::valuation::CtpMarket>,
     pub stock_ticks: HashMap<String, (f64, f64, String)>,
     pub marks: HashMap<String, (f64, i64)>,

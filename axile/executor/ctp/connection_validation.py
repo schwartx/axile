@@ -10,21 +10,32 @@ from axile.channels.contracts import ConnectionProgress
 from axile.common.trade_channel import TradeChannel
 from axile.executor.connection_reconciliation import reconcile_account_connection
 from axile.executor.connection_validation import validation_progress
-from axile.executor.core import Executor
-from axile.executor.ctp import create_executor, queries
-from axile.executor.ctp.errors import CtpRequestError
+from axile.executor.ctp import create_executor, settlement
+from axile.executor.ctp.connection_details import step_details
+from axile.executor.ctp.converters import (
+    to_account_assets,
+)
+from axile.executor.ctp.errors import (
+    CtpRequestError,
+)
+from axile.executor.ctp.requests import (
+    build_query_account,
+    build_query_orders,
+    build_query_positions,
+    build_query_trades,
+)
 from axile.executor.instrument_catalog_records import InstrumentRecord
 from axile.executor.models.account_config import BaseAccountConfig, CTPAccountConfig
-from axile.executor.quota import Quota
+from axile.executor.quota import Quota, dispatch
 from axile.server._native import _core
 
 
-def _load_sample(executor: Executor) -> dict[str, InstrumentRecord]:
+def _load_sample(executor) -> dict[str, InstrumentRecord]:
     """连接诊断始终真实查询螺纹钢样本，不经过共享缓存。"""
     request: Any = td.CThostFtdcQryInstrumentField()
     request.ExchangeID, request.ProductID = "SHFE", "rb"
 
-    rows = queries._query(executor, "ReqQryInstrument", request)
+    rows = dispatch(executor, "ReqQryInstrument", lambda: executor.broker._query("ReqQryInstrument", request))
     catalog = {
         str(row.InstrumentID): InstrumentRecord(MappingProxyType(vars(row)))
         for row in rows
@@ -60,3 +71,64 @@ def validate_connection(config: BaseAccountConfig, report: ConnectionProgress) -
             reconcile_account_connection(executor)
     finally:
         executor.close()
+
+
+def reconcile_sample(executor):
+    """诊断连接就绪前，用样本合约核对资金、持仓和订单关联。"""
+    broker = executor.broker
+    broker.connection.step("instruments", "running")
+
+    broker._instruments = _load_sample(executor)
+    broker.connection.step("instruments", "passed", step_details(broker, "instruments"))
+    c = broker._config()
+
+    def query_orders():
+        orders = dispatch(
+            executor,
+            "ReqQryOrder",
+            lambda: broker._query_session_rows("query_orders", "ReqQryOrder", build_query_orders(c)),
+        )
+        converted_orders = []
+        for row in orders:
+            converted_orders.append(broker._convert_order(row))
+            broker._catalog_progress("对账记录", throttled=True)
+        broker.connection_records["query_orders"] = orders
+        broker.connection.step("query_orders", "passed", step_details(broker, "query_orders"))
+        return converted_orders
+
+    settlement._session_orders(executor, query_orders)
+    trades = dispatch(
+        executor,
+        "ReqQryTrade",
+        lambda: broker._query_session_rows("query_trades", "ReqQryTrade", build_query_trades(c, "")),
+    )
+    for row in trades:
+        settlement._convert_trade(executor, row)
+        broker._catalog_progress("对账记录", throttled=True)
+    broker.connection_records["query_trades"] = trades
+    broker.connection.step("query_trades", "passed", step_details(broker, "query_trades"))
+    positions = dispatch(
+        executor,
+        "ReqQryInvestorPosition",
+        lambda: broker._query_session_rows("query_positions", "ReqQryInvestorPosition", build_query_positions(c)),
+    )
+    broker.connection_records["query_positions"] = positions
+    broker.connection.step("query_positions", "passed", step_details(broker, "query_positions"))
+    accounts = dispatch(
+        executor,
+        "ReqQryTradingAccount",
+        lambda: broker._query_session_rows("query_account", "ReqQryTradingAccount", build_query_account(c)),
+    )
+    if not accounts:
+        raise CtpRequestError("会话对账资金查询返回空结果")
+    broker.connection_records["query_account"] = accounts
+    broker.connection.step("query_account", "passed", step_details(broker, "query_account"))
+    quotes, quote_errors = settlement.valuation_quotes(executor, positions)
+    executor._recovery_assets = to_account_assets(
+        accounts[-1],
+        positions,
+        broker._instruments,
+        quotes=quotes,
+        quote_errors=quote_errors,
+        progress=lambda: broker._catalog_progress("持仓转换", throttled=True),
+    )

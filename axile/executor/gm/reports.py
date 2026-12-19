@@ -12,7 +12,6 @@ from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso
 from axile.executor.constants.trading import OrderDirection
 from axile.executor.gm.broker import _is_gm_ashare_symbol
 from axile.executor.market_data_validation import MarketDataPurpose
-from axile.executor.order_submission_context import get_order_submission_context, validate_order_submission
 from axile.executor.quota import dispatch
 from axile.executor.termination_cleanup import cleanup_timeout
 from axile.server._native._trading import (
@@ -115,8 +114,8 @@ def on_trade(executor, trade):
         executor._callback_dispatcher.dispatch_trade_record(accepted)
 
 
-def place_order(executor, symbol, direction, order_type, volume, price, **kwargs):
-    """卖出按需核对可卖数量，登记柜台返回的委托身份。"""
+def check_sell(executor, symbol, direction, volume):
+    """卖出前按需核对可卖数量。"""
     if direction == OrderDirection.SELL and _is_gm_ashare_symbol(symbol):
         available = None
         if executor.ledger.sell_requires_query():
@@ -124,14 +123,6 @@ def place_order(executor, symbol, direction, order_type, volume, price, **kwargs
                 executor, "query_positions", lambda: executor.broker._get_available_long_volume(symbol)
             )
         executor.ledger.check_sell(symbol, int(volume), available)
-    context = get_order_submission_context() or executor.execution_context
-    validate_order_submission()
-    order = _identify(
-        executor,
-        executor.broker.place_order(symbol, direction, order_type, volume, price, **kwargs),
-    )
-    executor.order_submitting(symbol, order.order_id, context)
-    return order
 
 
 def query_recent_orders(executor, symbol=None):

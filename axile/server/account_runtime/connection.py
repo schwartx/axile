@@ -29,7 +29,6 @@ from axile.server.account_runtime import replay
 from axile.server.account_runtime.orders import terminal_order
 from axile.server.account_runtime.quota import close_session
 from axile.server.connection_state import AccountConnectionUnavailable, connection_config_key
-from axile.server.order_submissions import create_order_submission_recorder
 
 if TYPE_CHECKING:
     from axile.server.account_runtime.runtime import AccountRuntime
@@ -82,11 +81,6 @@ def _create(runtime: AccountRuntime) -> None:
     try:
         if str(account.trade_channel) == "ctp":
             executor.logger = executor.logger.bind(account_id=account.id)
-            setattr(
-                executor,
-                "order_submission_recorder",
-                create_order_submission_recorder(runtime.account_id, source="main_program"),
-            )
         if bind := getattr(executor, "bind_account", None):
             bind(account, runtime.catalog)
         if executor.channel_type in ("ctp", "tq"):

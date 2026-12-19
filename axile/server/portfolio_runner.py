@@ -318,7 +318,7 @@ async def calculate_portfolio(
         if ctp is not None and not execution_id:
             from functools import partial
 
-            from axile.executor.ctp.queries import get_valuation_quote
+            from axile.executor.ctp.settlement import get_valuation_quote
 
             reference = partial(get_valuation_quote, ctp)
         context_type = Context

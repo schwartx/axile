@@ -1,7 +1,6 @@
 import { updateAccount } from '@/features/account/updateAccount'
 import '@/features/account/controlSettings.css'
 import { ControlSummarySettings } from '@/features/account/ControlMonitor'
-import { SubmissionMonitor } from '@/features/account/SubmissionMonitor'
 /** 账户流控结构化编辑页。界面只展示中文业务语义，内部键仅用于数据索引。 */
 
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -538,8 +537,7 @@ export function AccountControlSettings({ accountId, onSavingChange }: {
   const [openKey, setOpenKey] = useState<string | null>(null)
   const [tab, setTab] = useState('运行监测')
   const [scope, setScope] = useState('常用')
-  const [monitorChoice, setMonitor] = useState('额度用量')
-  const monitor = monitorChoice === '原生报撤监测' && !monitorFrame?.order_submissions ? '额度用量' : monitorChoice
+  const [monitor, setMonitor] = useState('额度用量')
   const [query, setQuery] = useState('')
   const [monitorQuery, setMonitorQuery] = useState('')
   const monitorSearch = monitorQuery.trim().toLowerCase()
@@ -654,7 +652,7 @@ export function AccountControlSettings({ accountId, onSavingChange }: {
   const common = operationRows.filter((meta) => COMMON_KEYS.includes(meta.key) || Boolean(override.operations[meta.key]))
   const search = query.trim().toLowerCase()
   const placeholder = tab === '规则' ? '搜索操作' : ({
-    额度用量: '搜索操作或共享限制', 等待请求: '搜索操作或合约', 原生报撤监测: '搜索监测指标', 账户摘要显示: '搜索已选指标',
+    额度用量: '搜索操作或共享限制', 等待请求: '搜索操作或合约', 账户摘要显示: '搜索已选指标',
   }[monitor] ?? '搜索监测')
   const listed = search
     ? operationRows.filter(meta => (meta.display_name + ' ' + meta.key).toLowerCase().includes(search))
@@ -721,7 +719,7 @@ export function AccountControlSettings({ accountId, onSavingChange }: {
             ? <Segmented radio ariaLabel="操作范围" value={search ? '全部' : scope} onChange={value => { setScope(value); setQuery('') }}
                 options={['常用', '全部'].map(value => ({ value, label: value }))} />
             : <Segmented radio ariaLabel="监测视图" value={monitor} onChange={value => { setMonitor(value); setMonitorQuery('') }}
-                options={['额度用量', '等待请求', ...(monitorFrame?.order_submissions ? ['原生报撤监测'] : []), '账户摘要显示'].map(value => ({ value, label: value }))} />}
+                options={['额度用量', '等待请求', '账户摘要显示'].map(value => ({ value, label: value }))} />}
         </div>}
         {tab !== '最近记录' && <label className="ml-auto flex items-center gap-2 rounded-lg bg-field px-3 text-ink-3 focus-within:outline-2 focus-within:outline-accent">
           <Search size={15} aria-hidden />
@@ -795,9 +793,6 @@ export function AccountControlSettings({ accountId, onSavingChange }: {
           <div hidden={monitor !== '额度用量'}>
             {tab === '运行监测' && monitor === '额度用量' &&
               <ControlUsage search={monitorSearch} frame={monitorFrame} groups={model.groups} operations={operationRows} commonKeys={COMMON_KEYS} />}
-          </div>
-          <div hidden={monitor !== '原生报撤监测'}>
-            {monitorFrame?.order_submissions && <SubmissionMonitor search={monitorSearch} accountId={accountId} frame={monitorFrame} />}
           </div>
           <div hidden={monitor !== '账户摘要显示'}>
             <ControlSummarySettings search={monitorSearch} key={accountId} accountId={accountId} frame={monitorFrame} model={model} names={operationNames} />

@@ -13,7 +13,7 @@ import {
 } from '@/features/account/controlPreferences'
 import { useLiveControl, type ControlFrame, type ControlRule } from '@/stores/liveControl'
 import { useControlQuotaWarnings } from '@/features/account/useControlQuotaWarnings'
-import { quotaOperationName, quotaStageName } from '@/features/account/controlWarnings'
+import { callWarnings, quotaOperationName, quotaStageName } from '@/features/account/controlWarnings'
 import { InkRewrite } from '@/components/ui/InkRewrite'
 import { NumberTicker } from '@/components/ui/NumberTicker'
 
@@ -127,7 +127,7 @@ function AccountControlSummaryContent({ accountId }: { accountId: number }) {
   const settingsLink = useAccountSettingsLink()
   const frame = useLiveControl((state) => state.frames[accountId])
   const warnings = useControlQuotaWarnings(frame)
-  const submissionWarnings = frame?.submission_monitor?.metrics.filter(metric => metric.state === 'reached') ?? []
+  const reached = callWarnings(frame)
   const selected = readControlPreferences(accountId)
   const names = OPERATIONS
   const rules = metricRules(frame)
@@ -153,7 +153,7 @@ function AccountControlSummaryContent({ accountId }: { accountId: number }) {
         {selected.map((id, index) => <span key={id}>{index > 0 && ' · '}{metricLabel(id, true, names)} {controlValue(rules.find((rule) => rule.id === id), live)}</span>)}
       </span>
       {warnings.length > 0 && <span className="min-w-0 text-warn"><InkRewrite overflow text={warnings.map(warning => `${quotaOperationName(warning.operation)}${quotaStageName(warning.stage)}${warning.stale ? '（待更新）' : ''}`).join(' · ')} /></span>}
-      {submissionWarnings.length > 0 && <span className="min-w-0 text-warn"><InkRewrite overflow text={submissionWarnings.map(metric => `${metric.metric === 'order_calls' ? '报单调用' : '报撤合计'}已达阈值${frame?.stale ? '（待更新）' : ''}`).join(' · ')} /></span>}
+      {reached.length > 0 && <span className="min-w-0 text-warn"><InkRewrite overflow text={reached.map(label => `${label}已达阈值${frame?.stale ? '（待更新）' : ''}`).join(' · ')} /></span>}
       {frame?.waiting_total ? <span className="flex-none text-warn">等待</span>
         : frame?.incomplete ? <span className="flex-none text-warn">不完整</span>
         : !stale && frame?.records.some((record) => record.decision === 'blocked') ? <span className="flex-none text-warn">部分请求阻断</span> : null}

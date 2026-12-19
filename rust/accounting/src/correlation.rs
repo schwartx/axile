@@ -78,9 +78,7 @@ impl Session {
 
 impl Resident {
     pub fn blocked(&self) -> bool {
-        self.session.identity_conflict
-            || !self.session.pending_fills.is_empty()
-            || self.channels.awaiting_receipt()
+        self.session.identity_conflict || !self.session.pending_fills.is_empty()
     }
 
     // Ok(None) 只表示尚无归属，冲突不能按缺失处理。

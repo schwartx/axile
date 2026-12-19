@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import UTC, datetime
+from functools import partial
 from threading import Event, RLock
 from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
@@ -43,8 +44,6 @@ from axile.executor.order_input_validation import normalize_order_enums
 from axile.executor.order_submission_context import (
     get_order_submission_context,
     get_order_submission_validator,
-    order_submission_context,
-    validate_order_submission,
 )
 from axile.executor.pricing import Pricing
 from axile.executor.quota import AccountControlBlockedError, Quota, dispatch, scoped_session
@@ -98,7 +97,6 @@ class Executor:
 
     resident_quota: Risk
     _callback_dispatcher: CallbackDispatcher
-    order_submission_recorder: Any = None
 
     @property
     def _live(self) -> Broker:
@@ -109,9 +107,13 @@ class Executor:
 
     def _initialize_connection(self, account_config: AccountConfig) -> None:
         if self.channel_type == "ctp":
-            from axile.executor.ctp import queries
+            from axile.executor.ctp import settlement
 
-            return queries.connect(self, account_config)
+            broker = cast("CTPBroker", self._live)
+            for name, request, stage in broker.connection_requests():
+                dispatch(self, name, partial(broker._send_stage, name, request, stage))
+            settlement._process_unassociated_trades(self)
+            return cast("CTPBroker", self._live)._require_active_connection()
         if self.channel_type == "tq":
             from axile.executor.tq import fills
 
@@ -159,6 +161,7 @@ class Executor:
 
     def _place_order_impl(
         self,
+        authorize,
         symbol: str,
         direction: OrderDirection,
         order_type: OrderType,
@@ -167,28 +170,66 @@ class Executor:
         **kwargs: object,
     ) -> Order:
         if self.channel_type == "ctp":
-            from axile.executor.ctp import submission
+            from axile.executor import catalog_execution
+            from axile.executor.ctp import _require_new_order_ready, settlement
+            from axile.executor.ctp.errors import CtpRequestError
+            from axile.executor.ctp_input_validation import validate_instrument
+            from axile.executor.futures_order_intent import is_close_intent
 
-            return submission.place_order(self, symbol, direction, order_type, volume, price, **kwargs)
+            validate_instrument(symbol)
+            catalog_execution.ensure_instrument_symbols(self, [symbol])
+            if (
+                "offset_flag" not in kwargs
+                and "offset" not in kwargs
+                and is_close_intent(direction, kwargs.get("position_side"))
+            ):
+                kwargs["offset_flag"] = settlement._close_offset(self, symbol, direction == OrderDirection.SELL, volume)
+
+            broker = cast("CTPBroker", self._live)
+            with broker._lock:
+                req, order = broker.prepare_order(symbol, direction, order_type, volume, price, **kwargs)
+                _require_new_order_ready(self, symbol)
+                authorize(order)
+                rid = broker._next_id()
+                settlement._link_control_request(
+                    self, self.get_control_session(), rid, "ReqOrderInsert", order.order_id
+                )
+                try:
+                    broker.send_order(req, rid=rid)
+                except CtpRequestError:
+                    self.ledger.not_sent((symbol, order.order_id))
+                    raise
+                except Exception:
+                    self.invalidate_assets()
+                    raise
+                return order
         if self.channel_type == "gm":
             from axile.executor.gm import reports
 
-            return reports.place_order(self, symbol, direction, order_type, volume, price, **kwargs)
-        if self.channel_type == "tq":
+            reports.check_sell(self, symbol, direction, volume)
+        elif self.channel_type == "tq":
             from axile.executor.tq import fills
 
-            return fills.place_order(self, symbol, direction, order_type, volume, price, **kwargs)
-        kwargs["quantity_aligned"] = self.ledger.execution is not None
-        validate_order_submission()
-        return self._live.place_order(
+            fills.prepare_order(self, symbol, direction, order_type, volume, kwargs)
+            kwargs["order_id"] = uuid4().hex
+        else:
+            kwargs["quantity_aligned"] = self.ledger.execution is not None
+        authorize()
+        if self.channel_type == "tq":
+            self.order_submitting(
+                symbol, str(kwargs["order_id"]), get_order_submission_context() or self.execution_context
+            )
+        order = self._live.place_order(
             symbol=symbol, direction=direction, order_type=order_type, volume=volume, price=price, **kwargs
         )
+        if self.channel_type == "gm":
+            order = reports._identify(self, order)
+            self.order_submitting(symbol, order.order_id, get_order_submission_context() or self.execution_context)
+        return order
 
     def _get_pending_orders_impl(self, symbol: str | None = None) -> list[Order]:
         if self.channel_type == "ctp":
-            from axile.executor.ctp import queries
-
-            return queries.get_pending_orders(self, symbol)
+            return self._query_recent_orders_impl(symbol, timeout=cleanup_timeout())
         if self.channel_type == "gm":
             from axile.executor.gm import reports
 
@@ -199,21 +240,39 @@ class Executor:
 
     def _query_trades_impl(self, symbol: str, order_id: str) -> list[Trade]:
         if self.channel_type == "ctp":
-            from axile.executor.ctp import queries
-
-            return queries.query_trades(self, symbol, order_id)
+            return [trade for trade in self._query_recent_trades_impl(symbol) if trade.order_id == order_id]
         if self.channel_type == "gm":
             from axile.executor.gm import reports
 
             return reports.query_trades(self, symbol, order_id)
         return self._live.query_trades(symbol, order_id)
 
-    def _cancel_order_impl(self, symbol: str, order_id: str) -> bool:
+    def _cancel_order_impl(self, symbol: str, order_id: str, authorize) -> bool:
         if self.channel_type == "ctp":
-            from axile.executor.ctp import submission
+            from axile.executor.ctp import settlement
+            from axile.executor.ctp_input_validation import validate_cancel_id, validate_instrument
 
-            return submission.cancel_order(self, symbol, order_id)
-        validate_order_submission()
+            validate_instrument(symbol)
+            validate_cancel_id(order_id)
+            key = settlement._order_fields(self, symbol, order_id, refresh=True)
+            if not key:
+                raise ValueError(f"找不到订单撤单键: {order_id}")
+            broker = cast("CTPBroker", self._live)
+
+            def cancel():
+                with broker._lock:
+                    broker._require_session_ready()
+                    authorize()
+                    rid = broker._next_id()
+                    settlement._link_control_request(self, self.get_control_session(), rid, "ReqOrderAction", order_id)
+                    try:
+                        return broker.cancel_order(symbol, order_id, key=key, rid=rid)
+                    except Exception:
+                        self.invalidate_assets()
+                        raise
+
+            return dispatch(self, "ReqOrderAction", cancel, symbol=symbol)
+        authorize()
         if self._confirm_cancel is not None:
             return self._confirm_cancel(self, symbol, order_id, lambda: self._live.cancel_order(symbol, order_id))
         if self.channel_type == "gm":
@@ -506,9 +565,7 @@ class Executor:
     ) -> str | None:
         """复用追价的默认时效；具体渠道可补充交易日和盘口约束。"""
         if self.broker is not None and self.channel_type == "ctp":
-            from axile.executor.ctp import queries
-
-            return queries.market_data_error(self, quote, purpose=purpose, now=now)
+            return cast("CTPBroker", self._live).market_data_error(quote, purpose=purpose, now=now)
         if self.broker is not None and self.channel_type == "gm":
             from axile.executor.gm import reports
 
@@ -668,6 +725,7 @@ class Executor:
         validator = get_order_submission_validator()
         controlled = validator is not None
         reservation = _reservation if controlled else None
+        confirmed = False
         with self.sending_order(normalized_symbol, reservation):
             try:
                 direction, order_type = normalize_order_enums(direction, order_type)
@@ -690,29 +748,43 @@ class Executor:
                     validator = validate
                 validator()
 
-                def at_send() -> None:
+                def authorize(order=None):
+                    nonlocal confirmed
                     from axile.executor.planning import require_order_time
 
                     validator()
                     require_order_time(self, normalized_symbol, order_type)
-                    confirm()
                     if reservation is not None:
                         self.ledger.sending(normalized_symbol, reservation)
                     elif controlled:
                         self.ledger.check_submission(normalized_symbol)
+                    if order is not None:
+                        from axile.executor.ctp import settlement
 
-                with order_submission_context(get_order_submission_context() or {}, validate=at_send):
-                    order = self._place_order_impl(normalized_symbol, direction, order_type, volume, price, **kwargs)
+                        settlement._before_insert(self, normalized_symbol, order.order_id, order.volume)
+                    try:
+                        confirm()
+                    except Exception:
+                        if order is not None:
+                            self.ledger.not_sent((normalized_symbol, order.order_id))
+                        raise
+                    confirmed = True
+
+                order = self._place_order_impl(
+                    authorize, normalized_symbol, direction, order_type, volume, price, **kwargs
+                )
                 if _conversion is not None:
                     order = order.with_conversion(_conversion)
                 self.order_submitted(normalized_symbol, reservation, order)
             except Exception as exc:
-                unknown = not isinstance(exc, (MarketDataUnavailableError, AccountControlBlockedError))
+                unknown = confirmed and not isinstance(exc, (MarketDataUnavailableError, AccountControlBlockedError))
                 if reservation is not None:
                     unknown = self.ledger.fail_send(
                         normalized_symbol,
                         reservation,
-                        getattr(exc, "return_code", None) is not None or getattr(exc, "order_rejected", False),
+                        not confirmed
+                        or getattr(exc, "return_code", None) is not None
+                        or getattr(exc, "order_rejected", False),
                     )
                 self.record_failure(
                     "place_order",
@@ -818,16 +890,16 @@ class Executor:
     def _reconcile_terminal_order_impl(self, symbol: str, order_id: str, **kwargs) -> Order | None:
         """返回柜台单笔事实。渠道无查询接口时账本沿用已确认的回报。"""
         if self.broker is not None:
-            if self.channel_type == "ctp":
-                from axile.executor.ctp import queries
-
-                return queries.reconcile_terminal_order(self, symbol, order_id, **kwargs)
             if self.channel_type == "gm":
                 from axile.executor.gm import reports
 
                 return reports.reconcile_terminal_order(self, symbol, order_id, **kwargs)
-            if self.channel_type == "tq" and kwargs.get("timeout") is None:
+            if self.channel_type in {"ctp", "tq"} and kwargs.get("timeout") is None:
                 kwargs["timeout"] = cleanup_timeout()
+            if self.channel_type == "ctp":
+                return dispatch(
+                    self, "ReqQryOrder", partial(self._live.reconcile_terminal_order, symbol, order_id, **kwargs)
+                )
             return self._live.reconcile_terminal_order(symbol, order_id, **kwargs)
         return None
 
@@ -970,8 +1042,7 @@ class Executor:
                 require_cancel_time(self, normalized_symbol)
                 confirm()
 
-            with order_submission_context(get_order_submission_context() or {}, validate=check_cancel):
-                canceled = self._cancel_order_impl(normalized_symbol, order_id)
+            canceled = self._cancel_order_impl(normalized_symbol, order_id, check_cancel)
         except Exception as exc:
             rejected = getattr(exc, "cancel_rejected", False)
             outcome = "blocked" if isinstance(exc, CancelNotAllowedError) else "unknown"
@@ -998,12 +1069,11 @@ class Executor:
         normalized = None if symbol is None else self._normalize_symbol(symbol)
         return dispatch(self, "query_order", lambda: self._query_recent_orders_impl(normalized), symbol=normalized)
 
-    def _query_recent_orders_impl(self, symbol: str | None = None) -> list[Order]:
+    def _query_recent_orders_impl(self, symbol: str | None = None, *, timeout=None) -> list[Order]:
         """外部渠道未实现历史查询时明确报告能力缺失。"""
         if self.channel_type == "ctp":
-            from axile.executor.ctp import queries
-
-            return queries.query_recent_orders(self, symbol)
+            broker = cast("CTPBroker", self._live)
+            return dispatch(self, "ReqQryOrder", partial(broker.query_recent_orders, symbol, timeout=timeout))
         if self.channel_type == "gm":
             from axile.executor.gm import reports
 
@@ -1018,9 +1088,9 @@ class Executor:
     def _query_recent_trades_impl(self, symbol: str | None = None) -> list[Trade]:
         """外部渠道未实现历史查询时明确报告能力缺失。"""
         if self.channel_type == "ctp":
-            from axile.executor.ctp import queries
+            from axile.executor.ctp import settlement
 
-            return queries.query_recent_trades(self, symbol)
+            return settlement.query_recent_trades(self, symbol)
         if self.channel_type == "gm":
             from axile.executor.gm import reports
 
@@ -1030,9 +1100,7 @@ class Executor:
     def get_account_cash_flows(self) -> list[ChannelCashFlow]:
         """查询渠道可提供的已发生出入金；未支持的渠道明确拒绝。"""
         if self.channel_type == "ctp":
-            from axile.executor.ctp import queries
-
-            return queries.get_account_cash_flows(self)
+            return dispatch(self, "ReqQryTransferSerial", cast("CTPBroker", self._live).get_account_cash_flows)
         if self._read_income is not None:
             return self._read_income(self)
         raise NotImplementedError("该渠道暂不支持出入金流水查询")

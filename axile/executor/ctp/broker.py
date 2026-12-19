@@ -6,9 +6,11 @@ import shutil
 import tempfile
 import threading
 from collections.abc import Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from sys import float_info
 from types import SimpleNamespace
 from typing import Any
 
@@ -30,8 +32,7 @@ from axile.executor.algorithms.utils.clock import (
 from axile.executor.broker import Broker
 from axile.executor.connection_state import connection_error_scope, preserve_connection_failure
 from axile.executor.constants.order_status import OrderStatus
-from axile.executor.ctp.accounting import OFFSETS
-from axile.executor.ctp.combination import split_combination_position
+from axile.executor.constants.trading import OrderType
 from axile.executor.ctp.connection import initialization_problem, report_ctp_failure, report_ctp_stage
 from axile.executor.ctp.connection_details import step_details
 from axile.executor.ctp.converters import (
@@ -48,7 +49,12 @@ from axile.executor.ctp.errors import (
     _session_problem,
 )
 from axile.executor.ctp.options import (
+    OptionActionRecord,
+    OptionActionStatus,
+    OptionActionType,
     accept_option_action,
+    build_option_cancel,
+    build_option_insert,
     fail_option_action,
     finish_option_action,
     option_ref,
@@ -61,11 +67,15 @@ from axile.executor.ctp.quote_validation import (
     valuation_quote_error,
 )
 from axile.executor.ctp.requests import (
+    OFFSETS,
+    _margin_fields,
+    _settlement_documents,
     build_authenticate,
     build_market_login,
     build_order_cancel,
     build_order_insert,
     build_query_account,
+    build_query_depth_market_data,
     build_query_orders,
     build_query_positions,
     build_query_settlement_confirm,
@@ -76,10 +86,14 @@ from axile.executor.ctp.requests import (
 )
 from axile.executor.ctp.spi import MarketSpi, TraderSpi
 from axile.executor.ctp_input_validation import (
+    CTPInputValidationError,
+    validate_cancel_id,
     validate_config,
     validate_instrument,
 )
 from axile.executor.ctp_query_wait import QueryIdleClock
+from axile.executor.futures_combination import split_combination_position
+from axile.executor.instrument_catalog import catalog_deadline, catalog_remaining
 from axile.executor.instrument_catalog_records import Instrument, from_ctp
 from axile.executor.market_data_validation import (
     DEFAULT_QUOTE_MAX_AGE_SECONDS,
@@ -94,6 +108,7 @@ from axile.executor.order_volume_limits import (
     ensure_order_volume_allowed,
 )
 from axile.executor.quote_diagnostics import QuoteDiagnostics
+from axile.server._native import _trading
 from axile.server._native._trading import Order, PriceData
 
 
@@ -326,10 +341,6 @@ class CTPBroker(Broker):
             self._request_id += 1
             return self._request_id
 
-    def _submitted_order_id(self, req) -> str:
-        """返回本会话报单编号对应的稳定订单身份。"""
-        return stable_order_id(self._trading_day, self._front_id, self._session_id, str(getattr(req, "OrderRef", "")))
-
     def _on_control_action_error(self, row, info, request_id=None) -> None:
         """撤单拒绝仅按请求身份关联，不能用订单号猜测多次撤单。"""
         detail = insert_error_detail(info)
@@ -376,22 +387,22 @@ class CTPBroker(Broker):
                 raise TimeoutError("合约资料查询超时")
             return
 
-    def connect(self):
-        """由柜台会话推进认证、登录及当日结算确认。"""
-        for name, request, stage in self.connection_requests():
-            rid = self._next_id()
-            self.bind_response(stage, rid)
-            _check(self.request(name, request, rid), name)
-        self.finish_connection()
+    def _send_stage(self, name, request, stage):
+        try:
+            self._send(name, request, stage=stage)
+        except Exception as error:
+            if stage in (self._auth, self._login):
+                self._report_stage_failure(stage, error)
+            self._invalidate_connection(error)
+            raise
 
-    def bind_response(self, stage, rid):
-        """在发送前关联请求编号，允许 SDK 同步回调。"""
-        stage.request_id = rid
-        if isinstance(stage, _PendingQuery):
-            self._pending_queries[rid] = stage
+    def connect(self):
+        """独立连接，按协议顺序发送每一步。"""
+        for name, request, stage in self.connection_requests():
+            self._send_stage(name, request, stage)
 
     def connection_requests(self):
-        """连接前置并完成认证。"""
+        """认证、登录和结算确认由柜台回报推进。"""
         account_config = self.account_config
         validate_config(account_config)
         with self._lock:
@@ -453,8 +464,7 @@ class CTPBroker(Broker):
         self.connection.step("settlement", "passed", step_details(self, "settlement"))
         self._wait(market_login, "行情登录")
 
-    def finish_connection(self):
-        """确认交易和行情都就绪。"""
+        self.on_connection("synchronized")
         self.connection.step("channel_ready", "running")
         with self._lock:
             self._require_active_connection()
@@ -464,18 +474,455 @@ class CTPBroker(Broker):
         self.connection.step("channel_ready", "passed", step_details(self, "channel_ready"))
         self.connection.succeeded()
 
-    def _query(self, name, request):
-        with self._query_lock, self.connection.accessing():
-            self._require_session_ready()
-            pending = _PendingQuery([], threading.Event())
+    def _send(self, name, req, *, rid=None, stage=None, deadline=None):
+        """每次分配一个请求号。先登记回调，再调用一次原生接口。"""
+        if hasattr(req, "InstrumentID"):
+            validate_instrument(
+                req.InstrumentID,
+                allow_all=name in {"ReqQryInstrument", "ReqQryOrder", "ReqQryTrade", "ReqQryInvestorPosition"},
+            )
+        if rid is None:
             rid = self._next_id()
-            self.bind_response(pending, rid)
+        with self._sending(name, req, rid, stage, deadline):
+            code = self.request(name, req, rid)
+        if code == 0:
+            return rid
+        meanings = {
+            -1: "网络连接失败",
+            -2: "前置未处理请求队列超限",
+            -3: "每秒发送请求数超过柜台许可",
+        }
+        meaning = meanings.get(code, "柜台返回未知同步拒绝")
+        message = f"{name}：{meaning}，返回码={code}，请求未受理、未自动重试"
+        if code == -2:
+            error = CtpSessionRecoveryRequired(message, return_code=code, execution_error=f"{meaning}，请求未受理")
+            self._invalidate_connection(
+                error,
+                connection_failure=True,
+                label="前置请求队列超限",
+                presentation=lambda: _session_problem(
+                    "前置请求队列超限",
+                    "柜台返回 -2，前置未处理请求队列超限；当前会话需要重建。",
+                    {"原生请求": name, "返回码": code},
+                ),
+            )
+            raise error
+        error = CtpRequestError(message, return_code=code, execution_error=f"{meaning}，请求未受理")
+        if code == -1:
+            self._invalidate_connection(
+                error,
+                connection_failure=True,
+                label="交易网络异常",
+                presentation=lambda: _session_problem(
+                    "交易网络异常",
+                    "原生交易请求返回 -1，网络连接失败；当前会话需要重建。",
+                    {"原生请求": name, "返回码": code},
+                ),
+            )
+        raise error
+
+    @contextmanager
+    def _sending(self, name, req, rid, stage, deadline):
+        with self._lock:
+            self._require_active_connection()
+            if name.startswith("ReqQry"):
+                self._catalog_checkpoint()
+            if name in {"ReqOrderInsert", "ReqExecOrderInsert", "ReqOptionSelfCloseInsert"}:
+                self._require_session_ready(str(req.InstrumentID))
+                if name == "ReqOrderInsert":
+                    self._validate_order_quote(str(req.InstrumentID), req.LimitPrice, req.OrderPriceType)
+            elif name in {"ReqOrderAction", "ReqExecOrderAction", "ReqOptionSelfCloseAction"}:
+                self._require_session_ready()
+            if deadline is not None and clock_monotonic() >= deadline:
+                raise TimeoutError("CTP 委托查询超时")
+            if stage is not None:
+                stage.request_id = rid
+                if isinstance(stage, _PendingQuery):
+                    if stage.idle is not None:
+                        stage.idle.sent()
+                    self._pending_queries[rid] = stage
+            yield
+
+    @contextmanager
+    def _query_slot(self, timeout: float | None):
+        """复用会话互斥锁，等待期间检查取消及来源退出。"""
+        deadline = None if timeout is None else clock_monotonic() + timeout
+        while not self._query_lock.acquire(blocking=False):
+            self._catalog_checkpoint()
+            remaining = 0.01 if deadline is None else deadline - clock_monotonic()
+            if remaining <= 0:
+                raise TimeoutError("等待 CTP 查询权超时")
+            get_default_clock().sleep(min(0.01, remaining))
+        try:
+            yield
+        finally:
+            self._query_lock.release()
+
+    def _query(self, name, req, *, timeout=None) -> list[Any]:
+        with self.connection.accessing():
+            return self._query_connected(name, req, timeout=timeout)
+
+    def _query_connected(self, name, req, *, timeout=None):
+        wait_seconds = self._timeout if timeout is None else timeout
+        order_deadline = None
+        if name == "ReqQryOrder" and timeout is not None:
+            wait_seconds = min(wait_seconds, self._timeout)
+            order_deadline = clock_monotonic() + wait_seconds
+        state = self._catalog_query_state
+        catalog = getattr(state, "active", False)
+        slot_timeout = None if catalog and state.deadline is None else wait_seconds
+        # 先取得柜台查询权，再开目录会话，提交完成才释放查询权。
+        with self._query_slot(slot_timeout):
+            pending = _PendingQuery([], threading.Event())
+            pending.timeout = wait_seconds
+            if name == "ReqQryInstrument":
+                pending.idle = QueryIdleClock(clock_monotonic)
             try:
-                _check(self.request(name, request, rid), name)
-                self._wait(pending, name)
-                return pending.rows
+                self._send(name, req, stage=pending, deadline=order_deadline)
+                if pending.idle is not None:
+                    pending.idle.sent()
+                if order_deadline is not None:
+                    wait_seconds = max(0.0, order_deadline - clock_monotonic())
+                self._wait_query(pending, name, timeout=wait_seconds)
+                if pending.error:
+                    raise pending.error
+                self._catalog_progress(f"{name}完成")
+                return list(pending.rows)
             finally:
-                self._pending_queries.pop(rid, None)
+                pending.done.set()
+                if pending.request_id is not None:
+                    self._pending_queries.pop(pending.request_id, None)
+
+    def _wait_query(self, pending, name, *, timeout=None):
+        wait_seconds = self._timeout if timeout is None else timeout
+        deadline = clock_monotonic() + wait_seconds
+        if pending.idle is None:
+            while not pending.done.is_set():
+                remaining = max(0.0, deadline - clock_monotonic())
+                if get_default_clock().event_wait(pending.done, min(0.05, remaining)):
+                    break
+                self._catalog_checkpoint()
+                if clock_monotonic() >= deadline:
+                    raise TimeoutError(f"{name}超时")
+            return
+        while not pending.done.is_set() and not get_default_clock().event_wait(pending.done, 0.05):
+            self._catalog_checkpoint()
+            if pending.idle.timed_out(wait_seconds, pending.done):
+                raise TimeoutError(f"{name}超时：连续 {wait_seconds:g} 秒无回调")
+        self.logger.info(
+            "CTP 合约查询完成 | records={} max_idle={:.3f}s local_processing={:.3f}s",
+            len(pending.rows),
+            pending.idle.max_idle,
+            pending.idle.processing_seconds,
+        )
+
+    def query_catalog(
+        self, symbols: list[str] | None, timeout: float | None, *, by_product: bool = False
+    ) -> list[Instrument]:
+        """复用当前会话；全量发一次，按需由 CTP 逐个指定合约。"""
+        if symbols is not None:
+            for item in symbols:
+                exchange, separator, local = item.partition(".")
+                if separator:
+                    if exchange not in {"SHFE", "DCE", "CZCE", "CFFEX", "INE", "GFEX"}:
+                        raise ValueError("不支持的交易所代码")
+                    validate_instrument(local)
+                else:
+                    validate_instrument(item)
+        state = self._catalog_query_state
+        state.active = True
+        state.deadline = catalog_deadline(timeout)
+        records = []
+        try:
+            for symbol in symbols if symbols is not None else [None]:
+                request: Any = td.CThostFtdcQryInstrumentField()
+                if symbol is not None:
+                    exchange, separator, local = symbol.partition(".")
+                    if by_product:
+                        request.ProductID = local
+                    else:
+                        request.InstrumentID = local if separator else exchange
+                    if separator:
+                        request.ExchangeID = exchange
+                response_timeout = catalog_remaining(state.deadline)
+                rows = self._query("ReqQryInstrument", request, timeout=response_timeout)
+                catalog_remaining(state.deadline)
+                converted = (from_ctp(vars(row)) for row in rows if not by_product or row.IsTrading)
+                if by_product:
+                    records.extend(
+                        record
+                        for record in converted
+                        if record is not None
+                        and record.kind == "FUTURE"
+                        and record.exchange == request.ExchangeID
+                        and record.extra.get("ProductID") == request.ProductID
+                    )
+                else:
+                    records.extend(
+                        record
+                        for record in converted
+                        if record is not None and (symbols is not None or record.kind != "COMBINE")
+                    )
+            return records
+        finally:
+            state.active = False
+            state.deadline = None
+
+    def _query_session_rows(self, step, request_name, request):
+        """查询并逐阶段校验交易日，让失败归属于实际执行的检查项。"""
+        self.connection.step(step, "running")
+        rows = self._query(request_name, request)
+        for row in rows:
+            day = str(getattr(row, "TradingDay", "") or "")
+            if day and day != self._trading_day:
+                raise CtpRequestError(f"会话对账交易日不一致: expected={self._trading_day}, actual={day}")
+            self._catalog_progress("对账记录", throttled=True)
+        return rows
+
+    def query_margin_rates(self, symbol: str) -> dict[str, object]:
+        """查询当前账户单个期货合约的投机保证金参数。"""
+        validate_instrument(symbol)
+        symbol = self._normalize_ctp_symbol(symbol, rate_query=True)
+        config = self._config()
+        validate_config(config)
+        request = td.CThostFtdcQryInstrumentMarginRateField()
+        request.BrokerID = config.broker_id
+        request.InvestorID = config.investor_id
+        request.InstrumentID = symbol
+        request.ExchangeID = str(getattr(self._instruments.get(symbol), "ExchangeID", ""))
+        request.HedgeFlag = td.THOST_FTDC_HF_Speculation
+        rows = self._query("ReqQryInstrumentMarginRate", request, timeout=min(self._timeout, 5.0))
+        matches = [
+            row
+            for row in rows
+            if row.InstrumentID.casefold() == symbol.casefold() and row.HedgeFlag == request.HedgeFlag
+        ]
+        if len(matches) != 1:
+            raise ValueError("柜台未返回唯一的合约投机保证金参数")
+        row = matches[0]
+        if row.IsRelative not in (0, 1):
+            raise ValueError("柜台返回了无效的保证金参数")
+        return {"instrument_id": row.InstrumentID, "is_relative": bool(row.IsRelative), **_margin_fields(row)}
+
+    def _exchange_margin(self, symbol: str) -> dict[str, float]:
+        request = td.CThostFtdcQryExchangeMarginRateField()
+        request.BrokerID = self._config().broker_id
+        request.InstrumentID = symbol
+        request.HedgeFlag = td.THOST_FTDC_HF_Speculation
+        rows = self._query("ReqQryExchangeMarginRate", request, timeout=min(self._timeout, 5.0))
+        matches = [
+            row
+            for row in rows
+            if row.InstrumentID.casefold() == symbol.casefold() and row.HedgeFlag == request.HedgeFlag
+        ]
+        if len(matches) != 1:
+            raise ValueError(f"{symbol} 缺少唯一的交易所投机保证金基准")
+        return _margin_fields(matches[0])
+
+    def _query_commission_row(self, symbol):
+        """匹配合约费率，兼容柜台只回品种级费率。"""
+        config = self._config()
+        validate_config(config)
+        req = td.CThostFtdcQryInstrumentCommissionRateField()
+        req.BrokerID, req.InvestorID, req.InstrumentID = config.broker_id, config.investor_id, symbol
+        req.ExchangeID = str(getattr(self._instruments.get(symbol), "ExchangeID", ""))
+        timeout = min(self._timeout, 3.0)
+        state = self._catalog_query_state
+        previous = getattr(state, "fee_deadline", None)
+        state.fee_deadline = clock_monotonic() + timeout
+        try:
+            rows = self._query("ReqQryInstrumentCommissionRate", req, timeout=timeout)
+        finally:
+            state.fee_deadline = previous
+        product = _trading.futures_product(symbol) if "." not in symbol else None
+        candidates = [row for row in rows if str(getattr(row, "InstrumentID", "")).upper() in {symbol.upper(), product}]
+        exact = [row for row in candidates if str(row.InstrumentID).upper() == symbol.upper()]
+        selected = exact or candidates
+        if len(selected) != 1:
+            raise ValueError("账户手续费率缺失或不唯一")
+        return selected[0]
+
+    def query_commission_rates(self, symbol: str) -> dict[str, object]:
+        """读取当前账户的期货开仓、平仓和平今手续费率。"""
+        validate_instrument(symbol)
+        symbol = self._normalize_ctp_symbol(symbol, rate_query=True)
+        row = self._query_commission_row(symbol)
+        rates: dict[str, float] = {
+            "open_ratio": row.OpenRatioByMoney,
+            "open_per_lot": row.OpenRatioByVolume,
+            "close_ratio": row.CloseRatioByMoney,
+            "close_per_lot": row.CloseRatioByVolume,
+            "close_today_ratio": row.CloseTodayRatioByMoney,
+            "close_today_per_lot": row.CloseTodayRatioByVolume,
+        }
+        if not all(abs(rate) < float_info.max for rate in rates.values()):
+            raise ValueError("柜台返回了无效的手续费参数")
+        return {"instrument_id": symbol, **rates}
+
+    def query_settlement_info(self, trading_day: str) -> dict[str, object]:
+        """按结算单身份重组柜台返回的原文分片。"""
+        config = self._config()
+        validate_config(config)
+        request: Any = td.CThostFtdcQrySettlementInfoField()
+        request.BrokerID = config.broker_id
+        request.InvestorID = config.investor_id
+        request.TradingDay = trading_day
+        rows = self._query("ReqQrySettlementInfo", request, timeout=min(self._timeout, 10.0))
+        return _settlement_documents(rows, trading_day)
+
+    def query_positions(self):
+        """读取柜台原始持仓行。"""
+        return self._query("ReqQryInvestorPosition", build_query_positions(self._config()))
+
+    def query_cash(self):
+        """读取本交易日资金行。"""
+        accounts = self._query("ReqQryTradingAccount", build_query_account(self._config()))
+        if not accounts:
+            raise CtpRequestError("资金查询返回空结果")
+        if (getattr(accounts[-1], "TradingDay", "") or self._trading_day) != self._trading_day:
+            self.on_account_change()
+            raise CtpSessionRecoveryRequired("资金交易日与当前 CTP 会话不一致")
+        return accounts
+
+    def get_account_cash_flows(self):
+        """查询柜台可返回的银期转账流水，不读取或发起转账密码。"""
+        from axile.executor.ctp.cash_flows import transfer_to_cash_flow
+
+        c = self._config()
+        req = td.CThostFtdcQryTransferSerialField()
+        req.BrokerID, req.AccountID, req.CurrencyID = c.broker_id, c.investor_id, "CNY"
+        rows = self._query("ReqQryTransferSerial", req)
+        return [flow for row in rows if (flow := transfer_to_cash_flow(row)) is not None]
+
+    def _position_valuation_quotes(self, positions, *, cache_only=False):
+        return self._valuation_for_symbols(self.position_symbols(positions), cache_only=cache_only)
+
+    def position_symbols(self, positions):
+        """初始快照有限等待行情，执行中只读缓存，不为持仓读取阻塞算法线程。"""
+        symbols = []
+        for row in positions:
+            for leg in split_combination_position(row) or [row]:
+                volume = leg.get("Position", 0) if isinstance(leg, dict) else getattr(leg, "Position", 0)
+                symbol = str(leg.get("InstrumentID", "") if isinstance(leg, dict) else getattr(leg, "InstrumentID", ""))
+                if isinstance(volume, (int, float)) and volume > 0 and symbol in self._instruments:
+                    symbols.append(symbol)
+        return list(dict.fromkeys(symbols))
+
+    def _valuation_for_symbols(self, symbols: list[str], *, cache_only: bool):
+        work = self.valuation_requests(symbols, cache_only=cache_only)
+        quote = None
+        while True:
+            try:
+                symbol = work.send(quote)
+            except StopIteration as done:
+                return done.value
+            quote = self._query_valuation_snapshot(symbol)
+
+    def valuation_requests(self, symbols, *, cache_only):
+        """只为缺少有效报价的合约请求快照。"""
+        with self._lock:
+            can_subscribe = not cache_only and bool(symbols and self.is_connected() and self._market_status == "ready")
+            if can_subscribe:
+                try:
+                    self._subscribe_market(symbols)
+                except (CtpRequestError, TimeoutError, ValueError) as exc:
+                    can_subscribe = False
+                    self.logger.warning("CTP 持仓行情订阅不可用: {}", exc)
+        deadline = clock_monotonic() + min(self._timeout, 3.0)
+        while can_subscribe and clock_monotonic() < deadline:
+            with self._lock:
+                if self._market_status != "ready":
+                    break
+                if all(
+                    self._fresh_valuation_quote_error(self._valuation_quotes.get(symbol)) is None for symbol in symbols
+                ):
+                    break
+            get_default_clock().sleep(0.05)
+        with self._lock:
+            cached = {symbol: self._valuation_quotes.get(symbol) for symbol in symbols}
+        quotes = {}
+        errors = {}
+        for symbol in symbols:
+            quote = cached[symbol]
+            needs_snapshot = valuation_quote_error(quote) is not None or (
+                self._fresh_valuation_quote_error(quote) is not None
+            )
+            if needs_snapshot and not cache_only:
+                snapshot = yield symbol
+                if snapshot is not None and (
+                    quote is None or valuation_quote_error(quote) is not None or snapshot.timestamp >= quote.timestamp
+                ):
+                    quote = snapshot
+            error = valuation_quote_error(quote)
+            if error is not None:
+                errors[symbol] = error
+                continue
+            assert quote is not None
+            quotes[symbol] = quote.updated(valuation_reference=self._fresh_valuation_quote_error(quote) is not None)
+        return quotes, errors
+
+    def _query_valuation_snapshot(self, symbol):
+        """从交易柜台查询单合约快照；失败时保留已有估值行情。"""
+        validate_instrument(symbol)
+        instrument = self._instruments[symbol]
+        exchange_id = str(getattr(instrument, "ExchangeID", "") or "")
+        try:
+            rows = self._query(
+                "ReqQryDepthMarketData",
+                build_query_depth_market_data(symbol, exchange_id),
+                timeout=min(self._timeout, 3.0),
+            )
+            for row in reversed(rows):
+                quote = to_price_data(row)
+                if quote.symbol != symbol or valuation_quote_error(quote) is not None:
+                    continue
+                quote = self._normalize_quote_time(quote).updated(
+                    received_at=clock_now().timestamp(), valuation_source="ctp_snapshot_last_price"
+                )
+                with self._lock:
+                    previous = self._valuation_quotes.get(symbol)
+                    if previous is None or quote.timestamp >= previous.timestamp:
+                        self._valuation_quotes[symbol] = quote
+                        self.on_quote()
+                return quote
+        except CtpSessionRecoveryRequired:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 快照是估值兜底，查询失败不影响既有持仓事实
+            self.logger.warning("CTP 持仓行情快照查询失败: symbol={} error={}", symbol, exc)
+        return None
+
+    def query_recent_orders(self, symbol=None, *, timeout: float | None = None):
+        """查询当前交易日柜台委托，包含真实终态。"""
+        if symbol is not None:
+            validate_instrument(symbol, allow_all=True)
+        req = build_query_orders(self._config(), symbol)
+        rows = self._query("ReqQryOrder", req, timeout=timeout)
+        return [self._convert_order(row) for row in rows]
+
+    def market_data_error(self, quote, *, purpose="order", now=None):
+        """复用 CTP 已有交易日、时效与涨跌停检查。"""
+        now = self.market_data_now() if now is None else now
+        if purpose == "sizing":
+            error = fresh_valuation_quote_error(
+                quote, now=now, trading_day=self._trading_day, max_age=DEFAULT_QUOTE_MAX_AGE_SECONDS
+            )
+        else:
+            error = "missing_quote" if quote is None else self._snapshot_quote_error(quote.symbol, quote, now=now)
+        if error is None:
+            return None
+        return {
+            "missing_quote": "行情未就绪",
+            "trading_day_mismatch": "行情交易日不匹配",
+            "invalid_receive_time": "行情接收时间无效",
+            "stale_exchange_time": "交易所行情时间过期或超前",
+            "stale_receive_time": "行情接收时间过期或超前",
+            "missing_two_sided_book": "缺少有效双边盘口",
+            "invalid_price_limits": "涨跌停或最小变价单位无效",
+            "missing_price_limits_or_tick": "缺少涨跌停或最小变价单位",
+            "invalid_book_price": "盘口价格无效",
+            "invalid_last_price": "参考价格无效",
+            "crossed_book": "盘口买卖价交叉",
+        }.get(error, "行情校验未通过")
 
     def _load_contract(self, symbol):
         validate_instrument(symbol)
@@ -492,18 +939,30 @@ class CTPBroker(Broker):
 
     def get_account_assets(self):
         """直接读取交易账户和持仓。"""
-        positions = self._query("ReqQryInvestorPosition", build_query_positions(self._config()))
+        positions = self.query_positions()
         for symbol in _position_catalog_symbols(positions):
             self._load_contract(symbol)
-        accounts = self._query("ReqQryTradingAccount", build_query_account(self._config()))
-        if not accounts or str(getattr(accounts[-1], "TradingDay", "") or self._trading_day) != self._trading_day:
-            raise CtpRequestError("资金查询为空或交易日不一致")
-        return to_account_assets(accounts[-1], positions, self._instruments, quotes=self._valuation_quotes)
+        return self.convert_assets(self.query_cash()[-1], positions)
 
-    def query_recent_orders(self, symbol=None):
-        """读取当日原生委托。"""
-        rows = self._query("ReqQryOrder", build_query_orders(self._config(), symbol))
-        return [self._convert_order(row) for row in rows]
+    def convert_assets(self, account, positions, *, cache_only=False):
+        """按本次持仓选择估值行情。"""
+        quotes, errors = self._position_valuation_quotes(positions, cache_only=cache_only)
+        return to_account_assets(account, positions, self._instruments, quotes=quotes, quote_errors=errors)
+
+    def reconcile_terminal_order(self, symbol, order_id, **kwargs):
+        """只返回确实匹配的柜台委托。"""
+        validate_instrument(symbol)
+        for order in self.query_recent_orders(symbol, timeout=kwargs.get("timeout")):
+            if order.symbol == symbol and order.order_id == order_id:
+                return order
+        self.logger.info(f"单订单对账未找到 {order_id}，保持未知/待对账，不伪造成撤单")
+        return None
+
+    def trade_rows(self, symbol=None):
+        """读取原生成交，保留跨会话关联所需的柜台标识。"""
+        if symbol is not None:
+            validate_instrument(symbol, allow_all=True)
+        return self._query("ReqQryTrade", build_query_trades(self._config(), symbol or ""))
 
     def get_pending_orders(self, symbol=None):
         """只返回未终结委托。"""
@@ -521,7 +980,7 @@ class CTPBroker(Broker):
             for o in orders
             if str(getattr(o, "OrderSysID", "")).strip()
         }
-        rows = self._query("ReqQryTrade", build_query_trades(self._config(), symbol or ""))
+        rows = self.trade_rows(symbol)
         return [self._mapped_trade(row, ids.get(self._trade_order_key(row), "")) for row in rows]
 
     def query_trades(self, symbol, order_id):
@@ -557,29 +1016,83 @@ class CTPBroker(Broker):
         )
 
     def place_order(self, symbol, direction, order_type, volume, price=0, **kwargs):
+        """独立报单。"""
+        req, order = self.prepare_order(symbol, direction, order_type, volume, price, **kwargs)
+        self.send_order(req)
+        return order
+
+    def send_order(self, request, *, rid=None):
+        """发送本会话已构造的原生报单。"""
+        self._send("ReqOrderInsert", request, rid=rid)
+
+    def prepare_order(self, symbol, direction, order_type, volume, price=0, **kwargs):
         """按指定开平标志提交委托。"""
+        for field in ("offset_flag", "offset"):
+            if field in kwargs and kwargs[field] is None:
+                raise CTPInputValidationError(f"开平标志 {field} 不能为 None")
+        if kwargs.get("trade_rule") is not None and not isinstance(kwargs["trade_rule"], dict):
+            raise ValueError("trade_rule 必须是字典")
         direction, order_type = normalize_order_enums(direction, order_type)
         self._load_contract(symbol)
-        volume = ensure_order_volume_allowed(volume, instrument=self._instruments[symbol], order_type=order_type)
+        volume = ensure_order_volume_allowed(
+            volume, instrument=self._instruments[symbol], order_type=order_type, trade_rule=kwargs.get("trade_rule")
+        )
         offset = resolve_offset(kwargs.get("offset_flag", kwargs.get("offset", "open")))
         with self._lock:
             self._require_session_ready(symbol)
-            req, order = self.build_order(symbol, direction, order_type, volume, price, offset)
-            self._validate_order_quote(symbol, req.LimitPrice, req.OrderPriceType)
-            _check(self.request("ReqOrderInsert", req, self._next_id()), "ReqOrderInsert")
-            return order
+            self._validate_order_quote(
+                symbol, price, td.THOST_FTDC_OPT_LimitPrice if order_type == OrderType.LIMIT else ""
+            )
+            return self.build_order(symbol, direction, order_type, volume, price, offset)
 
-    def cancel_order(self, symbol, order_id):
-        """用当前交易日的稳定委托号向前置提交撤单。"""
-        day, front, session, ref = order_id.split(":", 3)
-        if day != self._trading_day or not int(front) or not int(session) or not ref:
-            raise ValueError("无效的当日委托号")
-        req = build_order_cancel(
-            self._config(), symbol=symbol, key={"front_id": front, "session_id": session, "order_ref": ref}
+    def cancel_order(self, symbol, order_id, *, key=None, rid=None):
+        """用柜台撤单键或同交易日的稳定委托号撤单。"""
+        validate_instrument(symbol)
+        validate_cancel_id(order_id)
+        if key is None:
+            day, front, session, ref = order_id.split(":", 3)
+            if day != self._trading_day or not int(front) or not int(session) or not ref:
+                raise ValueError("无效的当日委托号")
+            key = {"front_id": front, "session_id": session, "order_ref": ref}
+        req = build_order_cancel(self._config(), symbol=symbol, key=key)
+        self._send("ReqOrderAction", req, rid=rid)
+        return True
+
+    def submit_option_action(self, symbol, action, volume, **kwargs):
+        """提交期权指令。"""
+        if symbol not in self._instruments:
+            raise ValueError(f"未知 CTP 合约: {symbol}")
+        if not isinstance(volume, int) or volume <= 0:
+            raise ValueError("期权指令数量必须为正整数")
+        c = self._config()
+        ref = self._new_ref()
+        kind = OptionActionType(action)
+        record = OptionActionRecord(ref, symbol, kind, volume, submit_time=clock_now().isoformat())
+        req, name = build_option_insert(
+            broker_id=c.broker_id,
+            investor_id=c.investor_id,
+            order_ref=ref,
+            instrument_id=symbol,
+            action=kind,
+            volume=volume,
         )
-        with self._lock:
-            self._require_session_ready()
-            _check(self.request("ReqOrderAction", req, self._next_id()), "ReqOrderAction")
+        self._option_actions[ref] = record
+        try:
+            self._send(name, req)
+        except Exception:
+            self._option_actions.pop(ref, None)
+            raise
+        return record
+
+    def cancel_option_action(self, ref):
+        """撤销期权指令。"""
+        record = self._option_actions.get(ref)
+        if not record:
+            raise KeyError(f"未知期权指令: {ref}")
+        c = self._config()
+        req, name = build_option_cancel(record, broker_id=c.broker_id, investor_id=c.investor_id)
+        self._send(name, req)
+        record.status = OptionActionStatus.CANCELLING
         return True
 
     def _start_market(self, front: str) -> _Stage:
