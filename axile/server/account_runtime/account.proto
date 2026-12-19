@@ -53,7 +53,7 @@ service AccountService {
   rpc GetQuota(Empty) returns (Quota);
   rpc MirrorQuota(stream QuotaAck) returns (stream QuotaMessage);
   rpc GetConnectionTable(ConnectionStep) returns (ConnectionTable) { option (runtime_access) = STANDARD; }
-  rpc Watch(WatchRequest) returns (stream AccountUpdate) { option (runtime_access) = STANDARD; }
+  rpc Watch(stream RuntimeFrame) returns (stream RuntimeFrame) { option (runtime_access) = STANDARD; }
   rpc Sync(SyncRequest) returns (SyncResult) { option (runtime_access) = STANDARD; }
   rpc CancelOrder(CancelRequest) returns (CommandResult) { option (runtime_access) = STANDARD; }
 }
@@ -358,7 +358,7 @@ message QuotaMessage {
   bool closed = 6;
 }
 
-// One request ID per call or subscription within a WebSocket connection.
+// Request IDs are scoped to one WebSocket or one internal Watch stream.
 message RuntimeFrame {
   int64 account_id = 1;
   uint32 request_id = 2;

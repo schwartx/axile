@@ -21,6 +21,7 @@ from axile.server.account_runtime.account_pb2_grpc import AccountServiceStub
 from axile.server.account_runtime.catalog import share_catalog
 from axile.server.account_runtime.mirror import QuotaMirror
 from axile.server.account_runtime.transport import OPTIONS, PROTOCOL_VERSION, Busy
+from axile.server.account_runtime.watch import WatchStream
 from axile.server.connection_state import (
     AccountConnectionUnavailable,
     ConnectionBinding,
@@ -40,6 +41,7 @@ class AccountProcess:
     stub: AccountServiceStub
     binding: ConnectionBinding
     mirror: QuotaMirror
+    watch: WatchStream = field(default_factory=WatchStream, init=False)
     streams: list[asyncio.Task] = field(default_factory=list)
     stopped: asyncio.Task = field(init=False)
     stopping: bool = False
