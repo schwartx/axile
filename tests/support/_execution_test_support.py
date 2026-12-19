@@ -39,9 +39,9 @@ def scheduled_account(path):
 
 async def seed_group(path, base):
     from axile.server.execution import supplements
-    from axile.server.repositories import get_account_snapshot
+    from axile.server.repositories import get_account
 
-    account = await get_account_snapshot(1)
+    account = await get_account(1)
     assert account is not None and account.supplement is not None
     group = {
         "id": "group",
@@ -59,9 +59,9 @@ async def seed_group(path, base):
 
 def seed_execution(path, execution_id, now, *, supplement=False):
     from axile.server.connection_state import begin_connection_instance
-    from axile.server.repositories import get_account_snapshot
+    from axile.server.repositories import get_account
 
-    binding = begin_connection_instance(asyncio.run(get_account_snapshot(1)))
+    binding = begin_connection_instance(asyncio.run(get_account(1)))
     assert binding is not None
     step_id = asyncio.run(seed_group(path, datetime.fromisoformat(now))) if supplement else None
     request = {

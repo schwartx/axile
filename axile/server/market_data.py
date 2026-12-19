@@ -21,7 +21,7 @@ from axile.server.account_runtime.catalog import get_catalog
 from axile.server.account_runtime.supervisor import existing
 from axile.server.account_runtime.transport import rpc
 from axile.server.connection_state import AccountConnectionUnavailable
-from axile.server.db.models.account import AccountContext
+from axile.server.db.models.account import Account
 from axile.server.instrument_catalog import query_instruments
 
 _sources: dict[tuple[str, MarketDataConfiguration], MarketDataSource] = {}
@@ -66,7 +66,7 @@ def close_market_data() -> None:
             logger.warning("独立行情源关闭失败")
 
 
-async def _fill_ctp_contract_specs(account: AccountContext, quotes: dict[str, PriceData], *, timeout: float) -> None:
+async def _fill_ctp_contract_specs(account: Account, quotes: dict[str, PriceData], *, timeout: float) -> None:
     """优先用缓存，缺项时通过所选账户的交易会话精确查询。"""
     missing: dict[str, list[str]] = {}
     for key, quote in quotes.items():
@@ -91,7 +91,7 @@ async def _fill_ctp_contract_specs(account: AccountContext, quotes: dict[str, Pr
 
 
 async def account_quotes(
-    account: AccountContext, symbols: list[str], *, timeout: float, allow_stale: bool
+    account: Account, symbols: list[str], *, timeout: float, allow_stale: bool
 ) -> dict[str, PriceData]:
     """独立源提供行情；仅显式允许参考价时复用 CTP 账户，缺项再补查。"""
     rows = {}

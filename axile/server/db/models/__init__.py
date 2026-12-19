@@ -6,7 +6,6 @@ from axile.server.db.models.account import (
     Account,
     AccountBase,
     AccountCreate,
-    AccountSnapshot,
     AccountUpdate,
     PortfolioAccountBase,
 )
@@ -28,7 +27,6 @@ from axile.server.db.models.portfolio import (
 
 __all__ = [
     "AccountConnectionState",
-    "AccountSnapshot",
     "AccountNotificationState",
     "now_str",
     "now_ms",

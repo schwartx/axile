@@ -33,12 +33,12 @@ from axile.server.order_submissions import create_order_submission_recorder
 
 if TYPE_CHECKING:
     from axile.executor.abstract_executor.base import Broker
-    from axile.server.account_runtime.runtime import Account
+    from axile.server.account_runtime.runtime import AccountRuntime
 
 _RECONNECT_COOLDOWN_SECONDS = 30.0
 
 
-def _create(runtime: Account) -> None:
+def _create(runtime: AccountRuntime) -> None:
     account = runtime.config
     try:
         plugin = get_channel(account.trade_channel)
@@ -100,7 +100,7 @@ def _release(executor):
             release()
 
 
-def close(runtime: Account, orders):
+def close(runtime: AccountRuntime, orders):
     """保留尚未核清的订单身份，旧代回调不能更新新连接。"""
     executor = runtime.broker
     try:
@@ -149,7 +149,7 @@ def unhealthy(executor):
     return health and health() in (OrderChannelHealth.DOWN, OrderChannelHealth.DEGRADED)
 
 
-def _observe(runtime: Account, status: ConnectionStatus, message: str | None = None) -> None:
+def _observe(runtime: AccountRuntime, status: ConnectionStatus, message: str | None = None) -> None:
     try:
         replay.sync_replay_connection(runtime, status == "ok")
     except Exception:
@@ -178,7 +178,7 @@ def _observe(runtime: Account, status: ConnectionStatus, message: str | None = N
     )
 
 
-def unavailable(runtime: Account) -> AccountConnectionUnavailable:
+def unavailable(runtime: AccountRuntime) -> AccountConnectionUnavailable:
     """保留原始失败证据和剩余冷却时间。"""
     remaining = max(0, runtime.next_connect_at - clock_monotonic())
     if runtime.disconnected:
@@ -190,7 +190,7 @@ def unavailable(runtime: Account) -> AccountConnectionUnavailable:
     return AccountConnectionUnavailable(message, cause=runtime.connection_error, retry_after=remaining)
 
 
-def _failed(runtime: Account, error: BaseException) -> None:
+def _failed(runtime: AccountRuntime, error: BaseException) -> None:
     runtime.connection_error = error
     runtime.next_connect_at = clock_monotonic() + _RECONNECT_COOLDOWN_SECONDS
     _observe(runtime, "cooldown", str(getattr(error, "execution_error", None) or "账户连接准备失败"))
@@ -202,7 +202,7 @@ def _connected(executor: Broker) -> bool:
     return bool(executor._verify_connection())
 
 
-def require_ready(runtime: Account, account):
+def require_ready(runtime: AccountRuntime, account):
     """调用方持有资源锁；只读请求不得创建、登录或恢复执行器。"""
     executor = runtime.broker
     if executor is None or not runtime.ready or unhealthy(executor):
@@ -228,7 +228,7 @@ class RestartRequired(ConnectionError):
     reason_code = "ACCOUNT_RESTART_REQUIRED"
 
 
-def connect(runtime: Account, force: bool, expected: str):
+def connect(runtime: AccountRuntime, force: bool, expected: str):
     """账户槽已串行化连接尝试；资源锁隔离同步 SDK 和人工委托操作。"""
     with runtime.resource_lock:
         if runtime.ready and not unhealthy(runtime.broker):
@@ -293,7 +293,7 @@ def _progress(runtime, connected):
             raise
 
 
-def _establish(runtime: Account, connected: bool):
+def _establish(runtime: AccountRuntime, connected: bool):
     if not connected:
         _observe(runtime, "connecting")
         runtime.connection_attempted = True
@@ -325,7 +325,7 @@ def _establish(runtime: Account, connected: bool):
         _observe(runtime, "ok")
 
 
-def _release_session(runtime: Account):
+def _release_session(runtime: AccountRuntime):
     # 先交接未决委托和额度，再允许同一进程创建下一代 Broker。
     try:
         close(runtime, None)
@@ -338,7 +338,7 @@ def _release_session(runtime: Account):
         runtime.replay_resources = None
 
 
-def disconnect(runtime: Account):
+def disconnect(runtime: AccountRuntime):
     """释放当前会话，下次交易按需连接。"""
     with runtime.resource_lock:
         runtime.disconnected = True

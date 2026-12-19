@@ -15,9 +15,8 @@ from axile.executor.models.portfolio_target import PortfolioTarget, TargetMode, 
 from axile.executor.session_closed import COMMON_SESSION_CLOSED
 from axile.server.account_runtime.transport import encode
 from axile.server.asset_snapshots import latest_asset_snapshot
-from axile.server.db.models.account import AccountContext
+from axile.server.db.models.account import Account
 from axile.server.execution.inputs import (
-    execution_policy,
     resolve_account_leverages,
     select_rebalance_algorithm,
 )
@@ -70,7 +69,7 @@ class PortfolioCalculationError(ValueError):
 
 
 def _normalize_rebalance_target(
-    account: AccountContext,
+    account: Account,
     curr_target: dict[str, float],
     *,
     target_mode: TargetMode = "weight",
@@ -101,7 +100,7 @@ def _normalize_rebalance_target(
     return normalize_target_weights(curr_target, long_leverage, short_leverage, account.weight_precision)
 
 
-async def _load_last_target_snapshot(account: AccountContext) -> dict[str, object]:
+async def _load_last_target_snapshot(account: Account) -> dict[str, object]:
     """加载上一次成功调仓记录中的目标快照."""
     try:
         evidence = await native_operation("execution_read", {"op": "last_target", "account_id": account.id})
@@ -121,7 +120,7 @@ def _outside_ctp_hours(symbol: str, now: datetime) -> bool:
     return decide_product_session(sessions, now=now, calendar_is_open=lambda _: None) is SessionStatus.CLOSED
 
 
-async def closed_session_result(account: AccountContext, target: PortfolioTarget) -> tuple[dict[str, Any], int] | None:
+async def closed_session_result(account: Account, target: PortfolioTarget) -> tuple[dict[str, Any], int] | None:
     """全休市时复用历史资产 ID，保留逐合约休市证据，不派发交易。"""
     if str(account.trade_channel) != "ctp":
         return None
@@ -143,7 +142,7 @@ async def closed_session_result(account: AccountContext, target: PortfolioTarget
     }, snapshot["id"]
 
 
-async def calculate_target(runtime, account: AccountContext, execution_id):
+async def calculate_target(runtime, account: Account, execution_id):
     """单独计算账户目标，不选算法、不下单。已冻结的执行不重复运行组合。"""
     account_id = account.id
     snapshot = await get_execution_target_snapshot(execution_id)
@@ -183,7 +182,7 @@ async def calculate_target(runtime, account: AccountContext, execution_id):
     return target, snapshot_data, curr_target
 
 
-async def prepare_rebalance(account: AccountContext, request, curr_target, execution_id):
+async def prepare_rebalance(account: Account, request, curr_target, execution_id) -> dict[str, Any]:
     """按实际交易时刻选择策略与通知依据，不重新计算目标。"""
     trigger_source = request.trigger_source
     last_target = await _load_last_target_snapshot(account) or {}
@@ -197,11 +196,12 @@ async def prepare_rebalance(account: AccountContext, request, curr_target, execu
     if str(account.trade_channel) == "gm" and gm_session is None and trigger_source == "scheduler":
         sessions = GMSessionSettings.from_channel_options(account.channel_options) or GMSessionSettings()
         gm_session = gm_session_context(to_payload(sessions), clock_now(tz=SHANGHAI))
-    policy = execution_policy(account, algorithm, products)
     long_leverage, short_leverage = resolve_account_leverages(account)
     # 历史目标供记录和通知对比，旧合约不参与渠道解析。
     evidence = {
         "last_target": last_target,
+        "algorithm": algorithm,
+        "product_algorithms": products,
         "algorithm_selection": algorithm_selection,
         "strategy_target": curr_target,
         "sizing_context": {
@@ -214,4 +214,4 @@ async def prepare_rebalance(account: AccountContext, request, curr_target, execu
         evidence["gm_session"] = gm_session
     if is_supplement_step or account.execution_notification_code:
         evidence["server_notification"] = True
-    return policy, evidence
+    return evidence

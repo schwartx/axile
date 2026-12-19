@@ -28,7 +28,7 @@ from axile.server.account_runtime.history_repair import (
     ManualQuotes,
     repair,
 )
-from axile.server.account_runtime.runtime import SYMBOL, Account
+from axile.server.account_runtime.runtime import SYMBOL, AccountRuntime
 from axile.server.account_runtime.state import display_fields
 from axile.server.account_runtime.transport import PROTOCOL_VERSION, Busy, encode, is_web
 from axile.server.db.models import AccountUpdate
@@ -41,7 +41,7 @@ from axile.server.repositories import get_account
 class AccountService(AccountServiceServicer):
     """每个本地端点只服务一个已验证的账户。"""
 
-    def __init__(self, runtime: Account):
+    def __init__(self, runtime: AccountRuntime):
         self.runtime = runtime
         self.shutdown = asyncio.Event()
         self.config_updates: dict[str, asyncio.Task] = {}

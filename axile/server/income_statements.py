@@ -16,14 +16,14 @@ from axile.server.account_runtime.supervisor import existing
 from axile.server.account_runtime.transport import rpc
 from axile.server.api.routes.account_support import ensure_account_current
 from axile.server.connection_state import AccountConnectionUnavailable
-from axile.server.db.models.account import AccountContext
+from axile.server.db.models.account import Account
 from axile.server.history_repair import supplement_rates
 from axile.server.native_store import native_operation
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 
-async def _download(account: AccountContext, day: str) -> list[dict]:
+async def _download(account: Account, day: str) -> list[dict]:
     ensure_account_current(account)
     assert account.id is not None
     try:
@@ -58,7 +58,7 @@ async def income_operation(account_id: int, config_key: str, op: str, **fields):
 
 
 async def preview_income(
-    account: AccountContext,
+    account: Account,
     config_key: str,
     currency: str,
     *,

@@ -15,7 +15,7 @@ from axile.executor.algorithms.core.base import AlgorithmFunc
 from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError, MarketTrade
 from axile.executor.algorithms.exceptions import execution_error_message
 from axile.executor.algorithms.utils.clock import get_default_clock
-from axile.executor.catalog_execution import resolve_symbols
+from axile.executor.catalog_execution import resolve_plan_symbols
 from axile.executor.commands import perform, validate_quote
 from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.executor.models.execution_result import TargetSizingDecision
@@ -23,6 +23,7 @@ from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.executor.order_cancellation import CancelNotAllowedError
 from axile.executor.pricing import ConvertedPricing
 from axile.executor.quota import AccountControlBlockedError, account_control_scope, control_command
+from axile.executor.request import execution_timeout, product_key
 from axile.executor.termination import ExecutionTerminated
 from axile.server._native import _trading
 from axile.server._native._trading import PriceData
@@ -404,17 +405,30 @@ class ExecutionLoop:
 
 
 class Execution(ExecutionLoop):
-    """绑定一次执行的账户决策，渠道解析只修改本轮副本。"""
+    """直接读取账户配置，按本轮选定的算法执行。"""
 
     def __init__(self, account):
         super().__init__(account.broker)
         self.target = account.target
-        self.policy = account.policy
+        self.config = account.config
         self.close_all_positions = account.clearing
         self.forbidden_symbols, self.risk_symbols = account.risk.symbols(self.close_all_positions)
 
+    def algorithm_for(self, symbol):
+        """优先选用品种算法，未覆盖时使用账户算法。"""
+        if self.product_algorithms:
+            key = product_key(self.config.trade_channel, symbol)
+            return self.product_algorithms.get(key, self.algorithm)
+        return self.algorithm
+
+    def method(self, symbol):
+        """未实际下单的品种也使用本轮选中的算法记录。"""
+        return str(self.algorithm_for(symbol).get("method") or self.algorithm.get("method", "SINGLE-MAKER"))
+
     def prepare(self, evidence):
         """恢复证据不包含历史目标；仅清仓使用本次账本中的原仓位。"""
+        self.algorithm = evidence["algorithm"]
+        self.product_algorithms = evidence.get("product_algorithms", {})
         self.pending_positions = evidence.get("pending_positions", {})
         self.pending_order_terminals = evidence.get("pending_order_terminals", [])
         self.gm_session = evidence.get("gm_session")
@@ -424,13 +438,23 @@ class Execution(ExecutionLoop):
                 self.owner.order_param_model in (OrderParamModel.OFFSET, OrderParamModel.POSITION_SIDE)
             )
             self.target = PortfolioTarget(targets=current)
-        if self.target is None or self.policy is None:
-            raise ValueError("账户尚未设置目标或执行策略")
+        if self.target is None:
+            raise ValueError("账户尚未设置目标")
         self.owner._ensure_connection()
         if not self.owner.account_config:
             raise ValueError("账户配置不能为空")
-        self.owner.controller.start(self.policy.execution_timeout)
-        resolve_symbols(self)
+        self.owner.controller.start(execution_timeout(self.config, self.close_all_positions))
+        self.target, self.trade_rules, self.forbidden_symbols, self.risk_symbols, self.last_target = (
+            resolve_plan_symbols(
+                self.owner,
+                self.target,
+                self.config,
+                self.forbidden_symbols,
+                self.risk_symbols,
+                self.last_target,
+                self.gm_session,
+            )
+        )
         self.snapshot = self.owner.initial_account_assets(
             require_positions=bool(evidence.get("require_portfolio_positions")), quantity=self.target.mode == "quantity"
         )

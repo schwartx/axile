@@ -10,9 +10,8 @@ from axile.server._native import _core
 from axile.server.account_config import public_fields
 from axile.server.connection_runtime import public_session_views
 from axile.server.db.models import Account
-from axile.server.db.models.account import AccountContext
 from axile.server.native_store import native_operation
-from axile.server.repositories import get_account, get_account_snapshot
+from axile.server.repositories import get_account
 
 
 async def _get_account_or_404(account_id: int) -> Account:
@@ -23,15 +22,7 @@ async def _get_account_or_404(account_id: int) -> Account:
     return account
 
 
-async def _get_account_snapshot_or_404(account_id: int) -> AccountContext:
-    """直接读取独立执行快照，不存在时保持账户 404。"""
-    account = await get_account_snapshot(account_id)
-    if account is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="账户不存在")
-    return account
-
-
-def ensure_account_current(account: AccountContext) -> None:
+def ensure_account_current(account: Account) -> None:
     """拒绝对归档账户发起新的运行操作，历史读取仍可使用原查询。"""
     if account.archived_at is not None:
         raise HTTPException(status_code=409, detail="账户已归档，请先恢复")

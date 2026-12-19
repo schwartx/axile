@@ -1,6 +1,5 @@
 """账户交易参数与算法选择。调仓计算目标，清仓从账本取仓位。"""
 
-from copy import deepcopy
 from datetime import datetime
 from typing import Any
 
@@ -8,8 +7,7 @@ from axile.channels import get_channel
 from axile.channels.schedule_clock import SCHEDULER_TIMEZONE, is_within_schedule_windows
 from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now
-from axile.executor.request import DEFAULT_EXECUTION_TIMEOUT_SECONDS, ExecutionPolicy
-from axile.server.db.models.account import AccountContext
+from axile.server.db.models.account import Account
 from axile.server.db.models.algorithm_schedule import AlgorithmSchedule
 from axile.server.native_store import native_operation
 
@@ -21,13 +19,13 @@ def _select_algorithm(
     matched = next(
         (rule for rule in schedule if is_within_schedule_windows(selected_at, [(rule.start, rule.end)])), None
     )
-    return deepcopy(matched.algorithm if matched is not None else algorithm), {
+    return (matched.algorithm if matched is not None else algorithm), {
         "start": matched.start if matched is not None else None,
         "end": matched.end if matched is not None else None,
     }
 
 
-def select_rebalance_algorithm(account: AccountContext):
+def select_rebalance_algorithm(account: Account):
     """按同一个时刻选择账户与品种算法，保留选择依据，不复制或改动账户。"""
     selected_at = clock_now(tz=SCHEDULER_TIMEZONE)
     selection: dict[str, object] = {
@@ -47,7 +45,7 @@ def select_rebalance_algorithm(account: AccountContext):
     return algorithm, products, selection
 
 
-def resolve_account_leverages(account: AccountContext) -> tuple[float, float]:
+def resolve_account_leverages(account: Account) -> tuple[float, float]:
     """账户未设置的杠杆沿用渠道默认值，显式零值保持不变。"""
     defaults = get_channel(account.trade_channel).descriptor.defaults
     return (
@@ -56,7 +54,7 @@ def resolve_account_leverages(account: AccountContext) -> tuple[float, float]:
     )
 
 
-def clear_algorithm(account: AccountContext) -> dict[str, object]:
+def clear_algorithm(account: Account) -> dict[str, object]:
     """清仓采用账户配置，未配置时使用渠道默认算法。"""
     if account.empty_positions_algorithm is not None:
         return dict(account.empty_positions_algorithm)
@@ -64,18 +62,6 @@ def clear_algorithm(account: AccountContext) -> dict[str, object]:
     if default is None:
         return {"method": "SINGLE-MAKER", "params": {}}
     return dict(to_payload(default, mode="python"))
-
-
-def execution_policy(account, algorithm, products=None, *, clear=False):
-    """选用已校验的账户规则。清仓沿用独立超时，不套用调仓限制。"""
-    return ExecutionPolicy(
-        channel_type=str(account.trade_channel),
-        algorithm=algorithm,
-        product_algorithms=products or {},
-        trade_rules=account.trade_rules or {},
-        futures_close_policy=account.futures_close_policy,
-        execution_timeout=10 * DEFAULT_EXECUTION_TIMEOUT_SECONDS if clear else account.execution_timeout,
-    )
 
 
 async def recovery_facts(account):

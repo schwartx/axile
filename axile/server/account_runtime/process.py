@@ -43,7 +43,7 @@ async def _serve(account_id, handshake, output, lost, register):
     from axile.server.account_runtime.account_pb2_grpc import add_AccountServiceServicer_to_server
     from axile.server.account_runtime.execution import terminate
     from axile.server.account_runtime.recovery import recover_interrupted
-    from axile.server.account_runtime.runtime import Account
+    from axile.server.account_runtime.runtime import AccountRuntime
     from axile.server.account_runtime.service import AccountService
     from axile.server.account_runtime.transport import OPTIONS, Authorization
     from axile.server.connection_state import begin_connection_instance
@@ -51,7 +51,7 @@ async def _serve(account_id, handshake, output, lost, register):
     from axile.server.core.log_config import setup_logging
     from axile.server.execution import notification_outbox
     from axile.server.native_store import native_call, native_operation
-    from axile.server.repositories import get_account_snapshot
+    from axile.server.repositories import get_account
 
     # 子进程只提交 Outbox，主进程按持久化顺序统一发送。
     notification_outbox.recovering = True
@@ -67,7 +67,7 @@ async def _serve(account_id, handshake, output, lost, register):
 
         load_configured_algorithm_directories()
         load_configured_algorithm_modules()
-        account = await get_account_snapshot(account_id)
+        account = await get_account(account_id)
         if not account or account.archived_at:
             output.write("missing\n")
             return
@@ -76,7 +76,7 @@ async def _serve(account_id, handshake, output, lost, register):
             raise RuntimeError("无法注册账户实例")
         await native_operation("control_monitor_recover", {"account_id": account_id, "now_ms": clock_now_ms()})
         await recover_interrupted(account_id)
-        runtime = Account(account, binding)
+        runtime = AccountRuntime(account, binding)
         if not handshake.get("diagnostic"):
             runtime.schedule.configure(account)
         # 同一数据库、账户和连接配置共用交接记录，读写均在账户独占锁内。

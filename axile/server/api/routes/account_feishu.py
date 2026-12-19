@@ -29,9 +29,8 @@ from axile.server._native._trading import AccountAssets, Order, Trade
 from axile.server.account_assets import query_account_assets
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import _get_account_or_404
-from axile.server.db.models.account import AccountContext
+from axile.server.db.models.account import Account
 from axile.server.error_details import exception_details
-from axile.server.execution.inputs import execution_policy
 from axile.server.execution.notification_data import run_account_notification
 from axile.server.execution.records import input_facts
 from axile.server.native_store import native_operation
@@ -168,7 +167,7 @@ def _leg_target_weights(legs: list[_SampleLeg], assets: AccountAssets) -> dict[s
     return {leg.symbol: leg.target_volume * leg.price / total for leg in legs}
 
 
-async def _load_sample_target_weights(account: AccountContext) -> dict[str, float]:
+async def _load_sample_target_weights(account: Account) -> dict[str, float]:
     """读取账户当前组合最近的归一化目标权重作为样例目标；无快照则返回空。"""
     if account.portfolio_id is None:
         return {}
@@ -179,7 +178,7 @@ async def _load_sample_target_weights(account: AccountContext) -> dict[str, floa
 
 async def _sample_card(
     source: _TestNotificationSource,
-    account: AccountContext,
+    account: Account,
     assets: AccountAssets,
 ) -> dict[str, object]:
     """用真实资产叠加样例成交，构造接近真实执行版面的输出。"""
@@ -188,10 +187,10 @@ async def _sample_card(
     curr_target = target_weights or _leg_target_weights(legs, assets)
     algorithm = str(account.algorithm.get("method", "Unknown")) if isinstance(account.algorithm, dict) else "Unknown"
     facts = input_facts(
-        PortfolioTarget(targets=curr_target),
-        execution_policy(account, account.algorithm),
-        _holding_weights(assets),
         account,
+        {"algorithm": account.algorithm},
+        PortfolioTarget(targets=curr_target),
+        _holding_weights(assets),
     )
     symbols = _sample_symbol_results(legs, algorithm)
     fields = notification_fields(source, facts, None, assets)
@@ -217,7 +216,7 @@ async def _sample_card(
 
 
 async def _build_test_card(
-    account: AccountContext,
+    account: Account,
 ) -> dict[str, object]:
     """读取当前账户资产并构造默认样例卡片。"""
     source = _TestNotificationSource(account.name)
@@ -262,7 +261,7 @@ async def test_account_feishu(
 
 
 async def _load_notification_preview_context(
-    account: AccountContext,
+    account: Account,
 ) -> dict[str, Any] | None:
     """读取最近的脱敏通知快照并为测试添加标记。"""
     try:

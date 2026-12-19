@@ -17,25 +17,25 @@ from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.supervisor import existing
 from axile.server.account_runtime.transport import AccountRPCError, rpc
 from axile.server.api.inputs import json_body
-from axile.server.api.routes.account_support import _get_account_snapshot_or_404, ensure_account_current
+from axile.server.api.routes.account_support import _get_account_or_404, ensure_account_current
 from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.ctp_statements import statement_operation
-from axile.server.db.models.account import AccountContext
+from axile.server.db.models.account import Account
 from axile.server.error_details import exception_details
 from axile.server.execution.runtime_locks import clear_account_asset_refresh, try_register_account_asset_refresh
 
 router = APIRouter()
 
 
-async def _ctp_account(account_id: int) -> AccountContext:
-    account = await _get_account_snapshot_or_404(account_id)
+async def _ctp_account(account_id: int) -> Account:
+    account = await _get_account_or_404(account_id)
     ensure_account_current(account)
     if str(account.trade_channel) != "ctp":
         raise HTTPException(422, detail="结算单查询仅支持 CTP 账户")
     return account
 
 
-async def _archive(account: AccountContext, op: str, **fields) -> dict:
+async def _archive(account: Account, op: str, **fields) -> dict:
     try:
         return await statement_operation(account, op, **fields)
     except _core.NativeError as error:
@@ -43,7 +43,7 @@ async def _archive(account: AccountContext, op: str, **fields) -> dict:
         raise HTTPException({"INVALID_REQUEST": 422, "ACCOUNT_CONFLICT": 409}.get(code, 503), detail=message) from error
 
 
-async def local_statement_days(account: AccountContext) -> tuple[list[str], set[str]]:
+async def local_statement_days(account: Account) -> tuple[list[str], set[str]]:
     """未配置柜台身份时仍允许使用其他历史修复功能。"""
     if not account.account_config.get("broker_id") or not account.account_config.get("investor_id"):
         return [], set()
@@ -111,7 +111,7 @@ async def query_settlement_statement(
     return result
 
 
-async def _fetch_statement(account: AccountContext, day: str) -> dict[str, object]:
+async def _fetch_statement(account: Account, day: str) -> dict[str, object]:
     account_id = account.id
     assert account_id is not None
     if not await try_register_account_asset_refresh(account_id):

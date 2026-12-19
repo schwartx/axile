@@ -191,12 +191,12 @@ pub(super) fn start(request: &Bound<'_, PyAny>) -> PyResult<engine::Start> {
         });
     }
     let target = request.getattr("target")?;
-    let policy = request.getattr("policy")?;
+    let account = request.getattr("config")?;
     let forbidden: Vec<String> = request.getattr("forbidden_symbols")?.extract()?;
     let risk: Vec<String> = request.getattr("risk_symbols")?.extract()?;
     let products = products(
         request.py(),
-        &policy.getattr("channel_type")?.extract::<String>()?,
+        &account.getattr("trade_channel")?.extract::<String>()?,
         !forbidden.is_empty() || !risk.is_empty(),
     )?;
     let current = targets(target.getattr("targets")?.cast::<PyDict>()?)?;

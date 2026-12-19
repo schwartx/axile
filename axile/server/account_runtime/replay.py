@@ -9,7 +9,7 @@ from typing import Any
 from axile.channels import get_channel
 from axile.common.serialization import to_payload
 from axile.server.account_runtime import account_pb2 as pb
-from axile.server.db.models.account import AccountContext
+from axile.server.db.models.account import Account
 
 
 @dataclass(slots=True)
@@ -32,7 +32,7 @@ def replay_root() -> Path:
     return Path(database_path()).expanduser().resolve().parent / "replay"
 
 
-def replay_config(account: AccountContext) -> ReplayConfig:
+def replay_config(account: Account) -> ReplayConfig:
     """只传渠道声明和录制意愿，不将账户配置交给录制器。"""
     context: dict[str, object] = {"channel": str(account.trade_channel)}
     supported = False
@@ -75,7 +75,7 @@ def replay_status(state: Any) -> pb.ReplayStatus:
     )
 
 
-def bind_replay_resources(state: Any, account: AccountContext, executor: object) -> None:
+def bind_replay_resources(state: Any, account: Account, executor: object) -> None:
     """冻结实际执行器的声明，不从旧交易快照恢复录制开关。"""
     resources: tuple[object, dict[str, object], bool] = (executor, {}, False)
     error = None
@@ -169,7 +169,7 @@ def close_replay(state: Any) -> None:
             state.replay_error = "录制收尾失败"
 
 
-async def recording_status(account: AccountContext) -> dict[str, object]:
+async def recording_status(account: Account) -> dict[str, object]:
     """未启动的账户只返回录制意愿，读取状态不触发登录。"""
     import asyncio
 

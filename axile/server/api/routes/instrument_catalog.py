@@ -20,7 +20,7 @@ from axile.server.account_runtime.transport import AccountRPCError, rpc
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import ensure_account_current
 from axile.server.connection_state import AccountConnectionUnavailable
-from axile.server.db.models import AccountSnapshot
+from axile.server.db.models import Account
 from axile.server.execution.runtime_locks import (
     clear_account_asset_refresh,
     try_register_account_asset_refresh,
@@ -29,7 +29,7 @@ from axile.server.futures_products import PRODUCTS
 from axile.server.instrument_catalog import delete_signal_spec, fetch_tq_specs
 from axile.server.instrument_catalog import query_instruments as lookup_instruments
 from axile.server.native_store import native_call, native_operation
-from axile.server.repositories import get_account_snapshot
+from axile.server.repositories import get_account
 
 router = APIRouter(prefix="/instrument-catalog", tags=["instrument-catalog"])
 
@@ -81,7 +81,7 @@ async def download_instruments(request: Annotated[InstrumentDownload, Depends(js
     if any(code not in PRODUCTS for code in codes):
         raise HTTPException(422, detail="请选择有效的期货品种")
     products = [".".join(PRODUCTS[code][:2]) for code in codes]
-    account = await get_account_snapshot(request.account_id)
+    account = await get_account(request.account_id)
     if account is None or account.trade_channel != request.source or account.archived_at:
         channel = "CTP" if request.source == "ctp" else "天勤"
         raise HTTPException(422, detail=f"请选择有效的 {channel} 账户")
@@ -111,7 +111,7 @@ async def download_instruments(request: Annotated[InstrumentDownload, Depends(js
     }
 
 
-async def _read_ctp_products(account: AccountSnapshot, products: list[str]) -> list[Instrument]:
+async def _read_ctp_products(account: Account, products: list[str]) -> list[Instrument]:
     ensure_account_current(account)
     try:
         result = await rpc(existing(account).stub.GetProductInstruments, pb.Symbols(symbols=products), timeout=20)
@@ -152,7 +152,7 @@ class InstrumentQuery:
 @router.post("/query", response_model=None)
 async def query_instruments(query: Annotated[InstrumentQuery, Depends(json_body(InstrumentQuery))]) -> dict[str, Any]:
     """读取静态资料，只有需要向柜台补齐时才要求交易会话。"""
-    account = await get_account_snapshot(query.account_id)
+    account = await get_account(query.account_id)
     if account is None:
         raise HTTPException(404, detail={"code": "ACCOUNT_NOT_FOUND", "message": "账户不存在"})
     ensure_account_current(account)
@@ -241,7 +241,7 @@ def edit_product_rule(code: str, values: dict[str, float]):
 async def download_product_rule(code: str, account_id: int):
     """用来源账户更新一个品种的模拟参数。"""
     exchange, product, _ = _product(code)
-    account = await get_account_snapshot(account_id)
+    account = await get_account(account_id)
     if not account or account.archived_at or account.trade_channel != "ctp":
         raise HTTPException(422, detail="请选择有效的 CTP 账户")
     if not await try_register_account_asset_refresh(account_id):

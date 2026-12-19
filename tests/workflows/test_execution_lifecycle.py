@@ -12,7 +12,7 @@ from axile.executor.connection_state import ConnectionObservation
 from axile.executor.termination import TERMINATION_TRIGGER_TIMEOUT, ExecutionTerminated
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import execution
-from axile.server.account_runtime.runtime import Account
+from axile.server.account_runtime.runtime import AccountRuntime
 from axile.server.account_runtime.service import AccountService
 from axile.server.api.routes.portfolio import refresh_portfolio_target_snapshot
 from axile.server.connection_state import begin_connection_instance
@@ -20,7 +20,7 @@ from axile.server.core import db
 from axile.server.db.models import now_str
 from axile.server.execution import notification_outbox, receipts, records, runtime_locks
 from axile.server.native_store import native_operation
-from axile.server.repositories import get_account_snapshot
+from axile.server.repositories import get_account
 from tests.support._business_facts_test_support import rows, sql
 from tests.support._execution_test_support import create_account, scheduled_account
 
@@ -29,12 +29,13 @@ from tests.support._execution_test_support import create_account, scheduled_acco
 async def runtime(native_database, monkeypatch):
     monkeypatch.setattr("axile.server.core.db.database_path", lambda: str(native_database))
     create_account(native_database, portfolio_id=None)
-    account = await get_account_snapshot(1)
+    account = await get_account(1)
+    assert account is not None
     monkeypatch.setattr(execution, "_run", AsyncMock())
     binding = begin_connection_instance(account)
     assert binding is not None
-    monkeypatch.setattr(Account, "ready", property(lambda runtime: runtime.reconciled))
-    runtime = Account(account, binding)
+    monkeypatch.setattr(AccountRuntime, "ready", property(lambda runtime: runtime.reconciled))
+    runtime = AccountRuntime(account, binding)
     runtime.reconciled = True
     return runtime
 
@@ -183,7 +184,7 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     from axile.executor.algorithms.utils.clock import clock_now_ms
     from axile.executor.local.broker import LocalBroker
     from axile.server._native._trading import PriceData
-    from axile.server.db.models import Account as AccountModel
+    from axile.server.db.models import Account
 
     monkeypatch.setattr(db, "database_path", lambda: str(native_database))
     monkeypatch.setattr("axile.server.account_runtime.quota.database_path", lambda: str(native_database))
@@ -196,7 +197,7 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
         quote_source=dict(kind="custom", code="test"),
         manual_assets=dict(total_asset=10000, available_cash=10000, currency="CNY", positions=[]),
     )
-    account = AccountModel(
+    account = Account(
         id=1,
         name="local",
         market="期货",
@@ -210,9 +211,9 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     data = to_payload(account, mode="json")
     data["initial_deposit"] = {"direction": "deposit", "amount": 10000, "occurred_at": now_str(), "note": ""}
     await native_operation("account_create", {"account": data, "now": now_str()})
-    saved = await get_account_snapshot(1)
+    saved = await get_account(1)
     assert saved is not None
-    runtime = Account(saved, begin_connection_instance(saved))
+    runtime = AccountRuntime(saved, begin_connection_instance(saved))
     runtime.quota = Mock(wait_ready=AsyncMock())
     await runtime.connect()
     broker = runtime.broker
@@ -265,14 +266,14 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     service = AccountService(runtime)
     receipt = await service.UpdateConfig(pb.ConfigUpdate(patch_json=b'{"long_leverage":3}'), None)
     assert receipt.deferred and receipt.request_id
-    before = await get_account_snapshot(1)
+    before = await get_account(1)
     assert before and before.long_leverage == saved.long_leverage
     assert trade and runtime.config_task and not runtime.config_task.done()
     ready.set()
     await trade
     result = await service.WaitConfig(receipt, None)
     assert json.loads(result.result_json)["account"]["long_leverage"] == 3
-    after = await get_account_snapshot(1)
+    after = await get_account(1)
     assert after and runtime.config.long_leverage == after.long_leverage == 3
     assert isinstance(runtime.broker, LocalBroker) and runtime.broker is not broker
     broker = runtime.broker

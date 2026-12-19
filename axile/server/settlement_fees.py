@@ -3,11 +3,11 @@
 from loguru import logger
 
 from axile.server.connection_state import connection_config_key
-from axile.server.db.models.account import AccountContext
+from axile.server.db.models.account import Account
 from axile.server.native_store import native_operation
 
 
-async def reconcile_fees(account: AccountContext, result: dict) -> dict:
+async def reconcile_fees(account: Account, result: dict) -> dict:
     """只接收服务端向当前柜台查询到的单份结算单。"""
     documents = result["documents"]
     if len(documents) != 1:

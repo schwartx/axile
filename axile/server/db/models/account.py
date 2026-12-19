@@ -179,8 +179,8 @@ class AccountCreate(AccountBase):
 
 
 @dataclass(kw_only=True)
-class AccountSnapshot(AccountBase):
-    """执行时使用的普通 Python 数据快照，不携带 session 或 ORM 关系。"""
+class Account(AccountBase):
+    """账户身份、配置及当前状态。"""
 
     id: int | None = None
     copied_from_account_id: int | None = None
@@ -188,15 +188,6 @@ class AccountSnapshot(AccountBase):
     archived_at: str | None = None
     updated_at: str = field(default_factory=now_str)
     created_at: str = field(default_factory=now_str)
-
-    def validate(self) -> None:
-        """在输入入口检查本对象的业务约束。"""
-        super().validate()
-
-
-@dataclass(kw_only=True)
-class Account(AccountSnapshot):
-    """账户身份、配置及当前状态的普通数据对象。"""
 
     account_control_preset: str = "default"
     account_config: dict[str, Any] = field(default_factory=dict)
@@ -217,15 +208,6 @@ class Account(AccountSnapshot):
     def _check_algorithm_field(cls, value: dict[str, Any]) -> dict[str, Any]:
         """允许历史未配置账户的空算法，已配置算法保留参数校验。"""
         return super()._check_algorithm_field(value) if value else value
-
-    def validate(self) -> None:
-        """在输入入口检查本对象的业务约束。"""
-        super().validate()
-        if "algorithm" in provided_fields(self):
-            object.__setattr__(self, "algorithm", self._check_algorithm_field(self.algorithm))
-
-
-type AccountContext = AccountSnapshot
 
 
 @dataclass(kw_only=True)

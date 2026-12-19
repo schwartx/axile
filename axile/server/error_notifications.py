@@ -23,7 +23,7 @@ from axile.common.notification_context import (
 from axile.common.notification_function import NotificationFunctionResult, run_notification_function
 from axile.common.quota_warning_card import build_quota_warning_card
 from axile.executor.algorithms.utils.clock import clock_now
-from axile.server.db.models.account import AccountContext
+from axile.server.db.models.account import Account
 from axile.server.native_store import native_operation
 
 
@@ -176,7 +176,7 @@ async def get_external_ip() -> str:
 
 async def send_feishu_error(
     error: Exception,
-    account: AccountContext | None,
+    account: Account | None,
     feishu_key: str,
     *,
     event_type: str = "execution_error",
@@ -241,7 +241,7 @@ async def _record_system_result(context: dict, mode: str, result: NotificationFu
 
 def build_system_notification_context(
     error: Exception,
-    account: AccountContext | None,
+    account: Account | None,
     *,
     event_type: str = "execution_error",
     execution_id: str | None = None,

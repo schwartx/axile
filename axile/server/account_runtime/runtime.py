@@ -24,7 +24,6 @@ from axile.executor.algorithms.utils.clock import clock_async_sleep, clock_monot
 from axile.executor.execution_pump import Execution
 from axile.executor.feishu_notifications import notification_fields
 from axile.executor.models.portfolio_target import PortfolioTarget
-from axile.executor.request import ExecutionPolicy
 from axile.executor.termination import ExecutionTerminated, ExecutionTerminationController
 from axile.server.account_orders import merge_snapshot
 from axile.server.account_runtime import account_pb2 as pb
@@ -39,10 +38,11 @@ from axile.server.account_runtime.timeouts import watch_deadline
 from axile.server.account_runtime.transport import Busy
 from axile.server.connection_state import AccountConnectionUnavailable, connection_config_key
 from axile.server.core import db
-from axile.server.db.models import AccountSnapshot, now_str
+from axile.server.db.models import Account, now_str
 from axile.server.db.models.account_order import OrderCancelRequest
 from axile.server.execution.receipts import busy
 from axile.server.native_store import native_call, native_operation
+from axile.server.repositories import get_account
 
 
 async def bounded(call, *args, seconds, progress=None):
@@ -54,12 +54,11 @@ async def bounded(call, *args, seconds, progress=None):
 SYMBOL = re.compile(r"[A-Za-z0-9_.:/-]{0,100}")
 
 
-class Account:
-    """账户持有目标、策略和当前 Broker。资源锁只保护切换、人工委托和会话收尾。"""
+class AccountRuntime:
+    """账户持有配置、目标和当前 Broker。资源锁只保护切换、人工委托和会话收尾。"""
 
-    def __init__(self, account, binding):
+    def __init__(self, account: Account, binding):
         self.target: PortfolioTarget | None = None
-        self.policy: ExecutionPolicy | None = None
         self.broker: Broker | None = None
         self.resource_lock = threading.RLock()
         from axile.server.account_runtime.schedule import Schedule
@@ -132,12 +131,15 @@ class Account:
     async def current(self):
         """配置变化需由主管在旧进程退出后创建新实例。"""
         previous = self.config
-        value = await native_operation("account_get", {"account_id": self.account_id})
-        state = (value or {}).get("connection_state") or {}
-        if not value or value.get("archived_at") or state.get("instance_id") != self.state.binding.instance_id:
+        account = await get_account(self.account_id)
+        if (
+            not account
+            or account.archived_at
+            or not account.connection_state
+            or account.connection_state.instance_id != self.state.binding.instance_id
+        ):
             self.retired = True
             raise AccountConnectionUnavailable("账户已停用或实例已失效")
-        account = from_payload(AccountSnapshot, value)
         if connection_config_key(account.trade_channel, account.account_config) != self.state.binding.config_key:
             self.retired = True
             self.state.changed.set()
@@ -147,14 +149,14 @@ class Account:
         if self.controller is not None:
             if self.config.portfolio_id != account.portfolio_id:
                 raise AccountConnectionUnavailable("执行期间账户组合已变更")
-            return account
+            return self.config
         # 异步读取期间可能已应用新的配置，不能用较早的查询结果覆盖它。
         if self.config is not previous:
             return self.config
-        self._apply_snapshot(account)
+        self._apply_config(account)
         return account
 
-    def _apply_snapshot(self, account):
+    def _apply_config(self, account):
         if self.config.portfolio_id != account.portfolio_id:
             self.target = None
         self.config = account
@@ -172,12 +174,12 @@ class Account:
             },
         )
         try:
-            account = from_payload(AccountSnapshot, saved)
+            account = from_payload(Account, saved)
             if connection_config_key(account.trade_channel, account.account_config) != self.state.binding.config_key:
                 self.retired = True
                 self.schedule.changed.set()
                 return saved
-            self._apply_snapshot(account)
+            self._apply_config(account)
             self.schedule.configure(account)
             await native_call(replay.configure_replay, self, replay.replay_config(account))
             self.state.changed.set()
@@ -246,22 +248,19 @@ class Account:
             self.risk.open(account, execution_id)
             return broker
 
-    def execute(self, row, evidence, notification):
+    def execute(self, row, evidence, notification, label):
         """只执行已受理的账户决策，不调用组合脚本或重新选择算法。"""
         from axile.server.execution import records
 
         account = self.config
         execution_id = row.execution_id
         if (
-            self.policy is None
-            or self.execution is not None
+            self.execution is not None
             or self.state.progress.execution_id != execution_id
             or row.kind.value != self.state.progress.kind
         ):
             raise RuntimeError("执行与已受理命令不匹配")
-        executor = self.bind_execution(
-            account, execution_id, trigger_source=row.trigger_source, algorithm=self.policy.method_label
-        )
+        executor = self.bind_execution(account, execution_id, trigger_source=row.trigger_source, algorithm=label)
         self.state.report(execution_id, "snapshot")
         reason = "failed"
         try:
@@ -277,11 +276,12 @@ class Account:
                 else tuple(pump.target.targets)
             )
             replay.begin_replay_execution(self, execution_id, symbols)
-            facts = (
-                records.input_facts(pump.target, pump.policy, pump.last_target, account, clear=pump.close_all_positions)
-                | evidence
+            facts = records.input_facts(
+                account, evidence, pump.target, pump.last_target, clear=pump.close_all_positions
             )
-            facts.update(forbidden_symbols=pump.forbidden_symbols, risk_symbols=pump.risk_symbols)
+            facts.update(
+                trade_rules=pump.trade_rules, forbidden_symbols=pump.forbidden_symbols, risk_symbols=pump.risk_symbols
+            )
             records.freeze_input(row, facts, to_payload(pump.snapshot, mode="json"))
             staged = _run_engine(pump, facts, row, notification)
             reason = staged["status"]
@@ -578,5 +578,5 @@ def _run_engine(pump, facts, row, notification):
     if closed:
         return ledger.stage_closed(bool(pump.pending_order_terminals), bool(pump.pending_positions), request, notify)
     return ledger.stage_execution(
-        row.execution_id, request, pump.policy.method, pump.strategies, pump.reference_quotes, pump.snapshot, notify
+        row.execution_id, request, pump.method, pump.strategies, pump.reference_quotes, pump.snapshot, notify
     )
