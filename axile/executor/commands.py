@@ -190,10 +190,8 @@ def _exercise(pump, cmd: Any) -> tuple:
     action, qty, check = cmd.exercise
     if cmd.kind == "exercise":
         _authorize(pump, cmd, pump.owner.broker.is_exercise_valuable(cmd.symbol) if check else None)
-        from axile.executor.ctp.submission import submit_option_action
-
-        record = submit_option_action(
-            pump.owner, symbol=cmd.symbol, action=action, volume=qty, trade_rule=pump.strategies[cmd.symbol].rules
+        record = pump.owner.broker.submit_option_action(
+            symbol=cmd.symbol, action=action, volume=qty, trade_rule=pump.strategies[cmd.symbol].rules
         )
     else:
         record = pump.owner.broker.get_option_action_status(action)

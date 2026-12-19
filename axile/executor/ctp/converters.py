@@ -17,9 +17,9 @@ from axile.executor.channel_fields import field_float as _float
 from axile.executor.channel_fields import field_value as _value
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import OrderDirection, OrderType, PositionDirection
-from axile.executor.ctp.accounting import OFFSETS
-from axile.executor.ctp.combination import split_combination_position
 from axile.executor.ctp.position_attributes import ctp_position_fields, ctp_position_totals
+from axile.executor.ctp.requests import OFFSETS
+from axile.executor.futures_combination import split_combination_position
 from axile.executor.position_attributes import native_number, native_position_attributes
 from axile.server._native._trading import AccountAssets, Order, Position, PositionFee, PriceData, Trade
 

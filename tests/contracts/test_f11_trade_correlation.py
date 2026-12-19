@@ -9,10 +9,9 @@ from axile.common.serialization import copy_data
 from axile.executor.account_orders import AccountRevisionChanged
 from axile.executor.algorithms.utils.clock import clock_now_ms
 from axile.executor.constants.trading import PositionDirection
-from axile.executor.ctp import create_executor, queries, settlement, submission
-from axile.executor.ctp.accounting import turnover
+from axile.executor.ctp import _require_new_order_ready, create_executor, settlement
 from axile.executor.ctp.errors import CtpRequestError
-from axile.server._native._trading import PositionFee, PriceData
+from axile.server._native._trading import PositionFee, PriceData, Turnover
 from tests.support.account_snapshot import account_snapshot
 
 
@@ -69,13 +68,13 @@ def test_trade_before_order_is_retained_blocks_new_orders_and_replayed_once(brok
     assert not received
     assert executor.ledger.ctp_blocked()
     with pytest.raises(CtpRequestError, match="未归属"):
-        submission._require_new_order_ready(executor)
+        _require_new_order_ready(executor)
     executor.broker._on_order(changed(broker.order, OrderSysID="late", OrderRef="11"))
     assert [trade.order_id for trade in received] == ["20260909:7:1:11"]
     executor.broker._on_trade(trade)
     executor.broker._on_order(changed(broker.order, OrderSysID="late", OrderRef="11"))
     assert len(received) == 1
-    submission._require_new_order_ready(executor)
+    _require_new_order_ready(executor)
 
 
 def test_ambiguous_mapping_cannot_overwrite_previous_identity(broker):
@@ -86,10 +85,10 @@ def test_ambiguous_mapping_cannot_overwrite_previous_identity(broker):
             executor, [executor.broker._convert_order(changed(broker.order, SessionID=9))]
         )
     with pytest.raises(CtpRequestError, match="唯一"):
-        queries._convert_trade(executor, broker.trade)
+        settlement._convert_trade(executor, broker.trade)
     assert executor.ledger.ctp_blocked()
     with pytest.raises(CtpRequestError, match="歧义"):
-        submission._require_new_order_ready(executor)
+        _require_new_order_ready(executor)
 
 
 def market_quote(symbol: str) -> PriceData:
@@ -147,10 +146,10 @@ def test_late_trade_already_in_account_snapshot_is_not_counted_twice(broker):
     updated = copy_data(position, update={"volume_multiple": 15, "position_cost": 135000, "fee_rows": [fee]})
     assets = copy_data(assets, update={"positions": [updated]})
     executor.broker._on_order(order)
-    ctp = (turnover(assets), clock_now_ms())
+    ctp = (Turnover.aggregate(assets), clock_now_ms())
     with pytest.raises(AccountRevisionChanged):
         executor.remember_assets(assets, None, trading_day=executor.broker._trading_day, ctp=ctp)
-    confirmed = [queries._convert_trade(executor, trade)]
+    confirmed = [settlement._convert_trade(executor, trade)]
     executor.remember_assets(assets, None, trading_day=executor.broker._trading_day, ctp=ctp, confirmed=confirmed)
 
     assert executor.estimate_equity()["positions"][0]["volume"] == 1

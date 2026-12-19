@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from sys import float_info
+from typing import Any
+
 from openctp_ctp import thostmduserapi as md
 from openctp_ctp import thosttraderapi as td
 
@@ -9,6 +12,7 @@ from axile.executor.constants.trading import OrderDirection, OrderType
 from axile.executor.ctp_input_validation import validate_config, validate_instrument
 from axile.executor.models.account_config import CTPAccountConfig
 from axile.executor.order_input_validation import normalize_order_enums
+from axile.server._native import _core
 
 _OFFSETS = {
     "open": td.THOST_FTDC_OF_Open,
@@ -175,3 +179,51 @@ __all__ = [
     "build_trader_login",
     "resolve_offset",
 ]
+
+OFFSETS = {
+    td.THOST_FTDC_OF_Open: "OPEN",
+    td.THOST_FTDC_OF_Close: "CLOSE",
+    td.THOST_FTDC_OF_CloseToday: "CLOSETODAY",
+    td.THOST_FTDC_OF_CloseYesterday: "CLOSEYESTERDAY",
+}
+
+
+def _settlement_content(parts: list[tuple[int, bytes | str]]) -> str:
+    # 宏源分片序号全为 0，稳定排序保留接收顺序。汉字可能跨分片。
+    data = [value for _, value in sorted(parts, key=lambda part: part[0])]
+    if isinstance(data[0], str):
+        return "".join(str(value) for value in data)
+    raw = b"".join(bytes(value) for value in data if isinstance(value, bytes))
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("gb18030")
+
+
+def _settlement_documents(rows: list[Any], trading_day: str) -> dict[str, object]:
+    """优先校验正文交易日，柜台可能留空 TradingDay。"""
+    groups: dict[tuple, list] = {}
+    for row in rows:
+        key = (row.TradingDay, row.SettlementID, row.CurrencyID, row.AccountID)
+        groups.setdefault(key, []).append((row.SequenceNo, row.Content))
+    result = []
+    for (day, settlement_id, currency, _), parts in groups.items():
+        content = _settlement_content(parts)
+        day = _core.settlement_trading_day(content, day)
+        if content.strip() and (not trading_day or day == trading_day):
+            result.append(
+                {"trading_day": day, "settlement_id": settlement_id, "currency": currency, "content": content}
+            )
+    return {"documents": result}
+
+
+def _margin_fields(row) -> dict[str, float]:
+    rates = {
+        "long_ratio": row.LongMarginRatioByMoney,
+        "long_per_lot": row.LongMarginRatioByVolume,
+        "short_ratio": row.ShortMarginRatioByMoney,
+        "short_per_lot": row.ShortMarginRatioByVolume,
+    }
+    if not all(abs(rate) < float_info.max for rate in rates.values()):
+        raise ValueError("柜台返回了无效的保证金参数")
+    return rates
