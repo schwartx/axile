@@ -353,6 +353,17 @@ pub struct Trade {
 }
 
 impl Trade {
+    pub(crate) fn from_row(row: &TradeRow) -> Self {
+        Self {
+            fields: row.1.clone(),
+            info: row.2.clone(),
+            raw: row.3.clone(),
+            version: 0,
+            booked: None,
+            delivered: false,
+        }
+    }
+
     pub fn row(&self, key: &FillKey) -> TradeRow {
         (
             key.clone(),
@@ -390,7 +401,7 @@ impl Activity {
         }
         if let Some(t) = &booked {
             let t = t.read();
-            if t.fields.0 != fields.0 || t.fields.2 != fields.2 {
+            if t.booked.is_none() || !t.agrees(&fields, &info) {
                 return false;
             }
         }

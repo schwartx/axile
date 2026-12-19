@@ -9,7 +9,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from axile.executor import catalog_execution
-from axile.executor.account_orders import AccountRevisionChanged
+from axile.executor.account_orders import AccountEvent, AccountRevisionChanged
 from axile.executor.algorithms.utils.clock import (
     clock_now,
     clock_now_iso,
@@ -26,7 +26,6 @@ from axile.executor.ctp.equity import estimate
 from axile.executor.ctp.errors import (
     CtpRequestError,
     CtpSessionRecoveryRequired,
-    _TradeAssociationPending,
 )
 from axile.server._native._trading import AccountAssets, Order, Trade
 
@@ -63,7 +62,7 @@ def _index_order_identities(executor, orders: list[Order]) -> None:
     """历史查询只补充成交关联，不覆盖实时委托状态。"""
     with executor.broker._lock:
         try:
-            executor.ledger.index_order_identities(orders)
+            executor.deliver_effects(executor.ledger.index_order_identities(orders))
         except RuntimeError as exc:
             raise CtpRequestError(str(exc)) from exc
     _process_unassociated_trades(executor)
@@ -116,7 +115,7 @@ def _sync_account(executor, *, execution: str | None = None, version: tuple[int,
                 raise CtpRequestError("初始持仓不完整或有组合仓位，无法建立本轮持仓账本")
         executor.broker._require_session_ready()
         try:
-            return executor.remember_assets(
+            result = executor.remember_assets(
                 assets,
                 trading_day=executor.broker._trading_day,
                 ctp=(totals, clock_now(tz=_SHANGHAI).timestamp() * 1000),
@@ -126,6 +125,8 @@ def _sync_account(executor, *, execution: str | None = None, version: tuple[int,
             )
         except AccountRevisionChanged as exc:
             raise CtpRequestError("柜台持仓与委托或逐笔成交尚未对齐，已阻断本次下单") from exc
+    _process_unassociated_trades(executor)
+    return result
 
 
 def _require_execution_ledger(executor, execution: str | None) -> int:
@@ -196,22 +197,6 @@ def estimate_equity(executor, *, subscribed: bool = True) -> dict[str, object] |
     return result
 
 
-def _hold_trade(executor, row):
-    executor.ledger.ctp_hold(executor.broker._trade_identity(row), executor.broker._trade_order_key(row), row)
-
-
-def _record_trade(executor, row):
-    """关联、去重、记账与原生发送共用会话锁，交付回调时已释放。"""
-    try:
-        trade = queries._convert_trade(executor, row)
-    except _TradeAssociationPending:
-        return None
-    except CtpRequestError as exc:
-        executor.broker._invalidate_connection(str(exc))
-        return None
-    return trade if executor.record_trade(trade) else None
-
-
 def record_trade(executor, trade: Trade) -> bool:
     """按柜台关联的订单、交易所和成交编号记账。"""
     with executor.broker._lock:
@@ -228,12 +213,9 @@ def record_trade(executor, trade: Trade) -> bool:
 
 def _process_unassociated_trades(executor):
     with executor.broker._lock:
-        trades = []
-        for row, order_id in executor.ledger.ctp_ready_trades(executor.broker._trading_day):
-            trade = executor.broker._mapped_trade(row, order_id)
-            if executor.record_trade(trade):
-                trades.append(trade)
+        trades = executor.ledger.take_trade_events()
     for trade in trades:
+        executor.account_changed(AccountEvent.TRADE)
         executor._callback_dispatcher.dispatch_trade_record(trade)
 
 
@@ -259,23 +241,6 @@ def _session_orders(executor, query):
     watermark = executor.ledger.order_version
     orders = query()
     executor.reconcile_orders(orders, watermark)
-
-
-def _resolve_trade(executor, identity, key, retain):
-    with executor.broker._lock:
-        order_id, ambiguous = executor.ledger.ctp_resolve(key)
-        if order_id is None or ambiguous:
-            executor.ledger.ctp_hold(identity, key, retain())
-    if ambiguous:
-        raise CtpRequestError(f"CTP 成交缺少唯一可验证的订单关联: {key}")
-    if order_id is None:
-        raise _TradeAssociationPending(f"CTP 成交缺少唯一可验证的订单关联: {key}")
-    return order_id
-
-
-def _reconcile_trade_keys(executor, keys, symbol):
-    if executor.ledger.missing_order_identities(keys):
-        _index_order_identities(executor, queries.query_recent_orders(executor, symbol))
 
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -333,6 +298,9 @@ def on_trade(executor, row):
 
             executor._startup_trades.append(_copy_native_row(row))
             return
-        trade = _record_trade(executor, row)
-    if trade is not None:
-        executor._callback_dispatcher.dispatch_trade_record(trade)
+        try:
+            record_trade(executor, broker._convert_trade(row))
+        except (RuntimeError, CtpRequestError) as exc:
+            broker._invalidate_connection(str(exc))
+            return
+    _process_unassociated_trades(executor)

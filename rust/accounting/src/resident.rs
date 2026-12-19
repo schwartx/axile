@@ -262,15 +262,16 @@ impl Resident {
             .wallet_trade(key.clone(), row, buy, side, row.2.timestamp.unwrap(), asset)
     }
 
-    pub fn change_cursor(&self) -> (u64, u64, bool) {
+    pub fn change_cursor(&self) -> (u64, u64, bool, usize) {
         (
             self.order_snapshot_version(),
             self.account.revision,
             self.interruption().is_some(),
+            self.session.trade_events.len(),
         )
     }
 
-    pub fn changed_since(&self, before: (u64, u64, bool)) -> Option<bool> {
+    pub fn changed_since(&self, before: (u64, u64, bool, usize)) -> Option<bool> {
         let after = self.change_cursor();
         (after != before).then_some(after.2 && !before.2)
     }
@@ -284,7 +285,7 @@ impl Resident {
     }
 
     pub fn needs_fills(&self, totals: &crate::channels::Turnover) -> bool {
-        self.account.needs_fills(totals.volume)
+        !self.session.pending_fills.is_empty() || self.account.needs_fills(totals.volume)
     }
 
     pub fn disconnect(&mut self, message: Option<String>, started: Option<String>) {
@@ -433,7 +434,7 @@ impl Resident {
     }
 
     pub fn idle_version(&self, reconciling: bool) -> Option<(u64, u64)> {
-        (!self.channels.blocked() && self.session.idle() && (reconciling || self.settled()))
+        (!self.blocked() && self.session.idle() && (reconciling || self.settled()))
             .then_some((self.revision(), self.session.version))
     }
 
@@ -456,7 +457,7 @@ impl Resident {
             return Err(runtime("本轮持仓账本不可用，请重新执行"));
         }
         self.require_run(execution)?;
-        if self.channels.blocked() {
+        if self.blocked() {
             self.invalidate();
             return Err(runtime(
                 "本轮委托或成交身份未核清，已停止执行并要求重新核对",
@@ -472,7 +473,7 @@ impl Resident {
                 return Err(runtime("本轮持仓账本失效，禁止新单"));
             }
         }
-        if self.channels.blocked() {
+        if self.blocked() {
             return Err(invalid("存在未归属成交或歧义订单关联，禁止新单"));
         }
         Ok(())
@@ -498,7 +499,7 @@ impl Resident {
         if !self.session.execution.cancelling.is_empty()
             || !self.pending_matches(symbol)
             || !aligned
-            || self.channels.blocked()
+            || self.blocked()
             || self
                 .session
                 .basis
@@ -537,6 +538,15 @@ impl Resident {
         });
         let book = snapshot(&basis)?;
         let totals = ctp.as_ref().and_then(|(totals, ..)| *totals);
+        let mut fills = fills;
+        if self.session.identity_conflict
+            || (fills.is_none() && !self.session.pending_fills.is_empty())
+        {
+            return Ok(false);
+        }
+        let Some(ids) = self.align_fills(fills.as_deref_mut().unwrap_or_default()) else {
+            return Ok(false);
+        };
         let confirmed = match (totals, fills) {
             (Some(t), Some(rows)) => match t.match_trades(rows) {
                 Some(fills) => Some(fills),
@@ -561,6 +571,10 @@ impl Resident {
         ) {
             return Ok(false);
         }
+        // 已由校准覆盖的实时成交只补交付，不能再改变持仓。
+        self.session.order_ids.extend(ids);
+        self.session.retry_pending = true;
+        self.settle_trades()?;
         let live = self.account.live.as_ref().unwrap();
         self.channels
             .stock_ticks
@@ -583,7 +597,7 @@ impl Resident {
             return Err(runtime("账户账本尚未核清，无法使用本次快照"));
         }
         let basis = Basis::new(self.account.revision, basis);
-        if self.session.idle() && !basis.degraded && !self.channels.blocked() {
+        if self.session.idle() && !basis.degraded && !self.blocked() {
             self.recovery.unknown.clear();
         }
         self.session.basis = Some(basis);
@@ -701,7 +715,7 @@ impl Resident {
     pub fn needs_recovery(&self) -> bool {
         self.recovery.has_pending()
             || !self.recovery.unknown.is_empty()
-            || self.channels.blocked()
+            || self.blocked()
             || !self.settled()
             || self.session.has_outstanding()
     }
@@ -710,22 +724,21 @@ impl Resident {
         let mut active = self.session.active(None, true);
         self.session.activity.enrich(&mut active, &self.account)?;
         let closed = crate::conclusion::CLOSED;
-        let (code, issue) =
-            if orders || !self.recovery.unknown.is_empty() || self.channels.blocked() {
-                (
-                    "COMMON.ORDER.TERMINAL_UNCONFIRMED",
-                    Some("非交易时段，仍有未决委托"),
-                )
-            } else if !active.is_empty() {
-                (closed, Some("非交易时段，仍有未决委托"))
-            } else if positions || self.recovery.has_pending() || !self.settled() {
-                (
-                    "COMMON.POSITION.UNCONFIRMED",
-                    Some("非交易时段，仍有成交后的持仓待核对"),
-                )
-            } else {
-                (closed, None)
-            };
+        let (code, issue) = if orders || !self.recovery.unknown.is_empty() || self.blocked() {
+            (
+                "COMMON.ORDER.TERMINAL_UNCONFIRMED",
+                Some("非交易时段，仍有未决委托"),
+            )
+        } else if !active.is_empty() {
+            (closed, Some("非交易时段，仍有未决委托"))
+        } else if positions || self.recovery.has_pending() || !self.settled() {
+            (
+                "COMMON.POSITION.UNCONFIRMED",
+                Some("非交易时段，仍有成交后的持仓待核对"),
+            )
+        } else {
+            (closed, None)
+        };
         Ok((code, issue, self.with_execution(active)))
     }
 
@@ -778,10 +791,12 @@ impl Resident {
         }
         let mut accepted = Vec::with_capacity(incoming.len());
         for (index, row) in incoming.into_iter().rev() {
-            if self.accept_report(row, None, true, false, Some(watermark), sampled.clone())? {
+            if self.merge_report(row, None, true, false, Some(watermark), sampled.clone())? {
                 accepted.push(index);
             }
         }
+        // 同批委托身份全部核对后才能入账，避免先匹配到有歧义的委托。
+        self.settle_trades()?;
         let missing = self.finish_sync(keys, watermark, drop_missing, symbol);
         self.session.sampled = sampled;
         Ok((accepted, missing))
@@ -966,17 +981,13 @@ impl Resident {
     }
 
     /// 同一帧的逐笔和累计量在一次账本借用内提交，消费方不会看到中间状态。
-    pub fn record_trade(
+    pub(crate) fn book_trade(
         &mut self,
         mut row: TradeRow,
         terms: TradeTerms,
         report: Option<(OrderRow, String)>,
     ) -> LedgerResult<bool> {
         let key = (row.0 .0.clone(), row.1 .0.clone());
-        if report.as_ref().is_some_and(|(order, _)| order.0 != key) {
-            self.account.invalidate();
-            return Err(invalid("成交和同帧委托身份不一致"));
-        }
         let delivered = if let Some(deliver) = self.check_trade(&mut row)? {
             deliver
         } else {
@@ -1013,7 +1024,6 @@ impl Resident {
         cash_stock: bool,
         require_close_split: bool,
     ) -> bool {
-        self.channels.release(&row.0);
         let side = crate::channels::side(row, cash_stock).map(|(long, opening, today)| {
             let offset = if opening {
                 Offset::Open { today: true }

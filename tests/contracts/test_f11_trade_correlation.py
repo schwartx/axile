@@ -12,7 +12,7 @@ from axile.executor.constants.trading import PositionDirection
 from axile.executor.ctp import create_executor, queries, settlement, submission
 from axile.executor.ctp.accounting import turnover
 from axile.executor.ctp.errors import CtpRequestError
-from axile.server._native._trading import PositionFee, PriceData
+from axile.server._native._trading import AccountLedger, Order, PositionFee, PriceData, Trade
 from tests.support.account_snapshot import account_snapshot
 
 
@@ -67,7 +67,7 @@ def test_trade_before_order_is_retained_blocks_new_orders_and_replayed_once(brok
     executor.broker._on_trade(trade)
     executor.broker._on_trade(trade)
     assert not received
-    assert executor.ledger.ctp_blocked()
+    assert executor.ledger.orders_blocked()
     with pytest.raises(CtpRequestError, match="未归属"):
         submission._require_new_order_ready(executor)
     executor.broker._on_order(changed(broker.order, OrderSysID="late", OrderRef="11"))
@@ -76,6 +76,35 @@ def test_trade_before_order_is_retained_blocks_new_orders_and_replayed_once(brok
     executor.broker._on_order(changed(broker.order, OrderSysID="late", OrderRef="11"))
     assert len(received) == 1
     submission._require_new_order_ready(executor)
+
+
+def test_standard_reports_need_no_channel_identity():
+    """仅凭标准字段归属，弱重复不能再次阻断下单。"""
+    ledger = AccountLedger()
+    fields = dict(trading_day="20260909", exchange_id="X", exchange_order_id="42")
+    order = Order("local", "A", "BUY", "LIMIT", 1, 100, status="已成交", filled_volume=1, **fields)
+    trade = Trade("T", "A", trade_volume=1, trade_price=100, direction="BUY", offset="OPEN", **fields)
+    with pytest.raises(RuntimeError, match="唯一"):
+        ledger.identify_trade(trade)
+    assert not ledger.orders_blocked()
+    ledger.record_trade(trade, (10, False, False), None)
+    ledger.report(order, None, False, "")
+    ledger.record_trade(copy_data(trade, update={"exchange_order_id": ""}), (10, False, False), None)
+    assert not ledger.orders_blocked()
+    assert [t.trade_id for t in ledger.order_trades(("A", "local"))] == ["T"]
+    assert [t.order_id for t in ledger.take_trade_events()] == ["local"]
+
+
+@pytest.mark.parametrize("change", [{"trade_volume": 2}, {"exchange_order_id": "100"}])
+def test_conflicting_pending_fill_cannot_use_a_known_order(broker, change):
+    """同一成交不能在补齐委托时静默变更数量或归属。"""
+    ledger = broker.executor.ledger
+    trade = broker.executor.broker._convert_trade(changed(broker.trade, OrderSysID="late"))
+    ledger.record_trade(trade, (10, False, True), None)
+    with pytest.raises(RuntimeError, match="冲突"):
+        ledger.record_trade(copy_data(trade, update=change), (10, False, True), None)
+    assert ledger.orders_blocked()
+    assert not ledger.take_trade_events()
 
 
 def test_ambiguous_mapping_cannot_overwrite_previous_identity(broker):
@@ -87,7 +116,7 @@ def test_ambiguous_mapping_cannot_overwrite_previous_identity(broker):
         )
     with pytest.raises(CtpRequestError, match="唯一"):
         queries._convert_trade(executor, broker.trade)
-    assert executor.ledger.ctp_blocked()
+    assert executor.ledger.orders_blocked()
     with pytest.raises(CtpRequestError, match="歧义"):
         submission._require_new_order_ready(executor)
 
@@ -160,3 +189,45 @@ def test_late_trade_already_in_account_snapshot_is_not_counted_twice(broker):
     executor.broker._on_order(changed(order, VolumeTraded=2, OrderStatus=td.THOST_FTDC_OST_AllTraded))
     assert executor.estimate_equity()["positions"][0]["volume"] == 2
     assert executor.ledger.positions()[0].position_cost == 271500
+
+
+def test_trade_identity_is_shared_by_orders_and_fills():
+    """同一柜台号由任一回报建立关联，顺序不能改变冲突判定。"""
+    fields = dict(trading_day="20260909", exchange_id="X", exchange_order_id="42")
+    order = Order("other", "A", "BUY", "LIMIT", 1, 100, status="已成交", filled_volume=1, **fields)
+    first = Trade("T1", "A", "L", trade_volume=1, trade_price=100, direction="BUY", offset="OPEN", **fields)
+    terms = (10, False, False)
+    for order_first in (True, False):
+        ledger = AccountLedger()
+        if order_first:
+            ledger.report(order, None, False, "")
+            with pytest.raises(RuntimeError):
+                ledger.record_trade(first, terms, None)
+        else:
+            ledger.record_trade(first, terms, None)
+            with pytest.raises(RuntimeError):
+                ledger.report(order, None, False, "")
+        assert ledger.orders_blocked()
+
+    second = copy_data(first, update={"trade_id": "T2", "order_id": ""})
+    for rows in ((first, second), (second, first)):
+        ledger = AccountLedger()
+        for row in rows:
+            ledger.record_trade(row, terms, None)
+        assert not ledger.orders_blocked()
+        assert sorted(t.trade_id for t in ledger.order_trades(("A", "L"))) == ["T1", "T2"]
+
+
+@pytest.mark.parametrize("local_id", ["L", ""])
+def test_booked_trade_price_conflict_blocks_orders(local_id):
+    """无论是否提供本地编号，重复成交不能改变已记账价格。"""
+    ledger = AccountLedger()
+    fields = dict(trading_day="20260909", exchange_id="X", exchange_order_id="42")
+    trade = Trade("T", "A", "L", trade_volume=1, trade_price=100, direction="BUY", offset="OPEN", **fields)
+    ledger.record_trade(trade, (10, False, False), None)
+    with pytest.raises(RuntimeError):
+        ledger.record_trade(
+            copy_data(trade, update={"trade_price": 110, "order_id": local_id}), (10, False, False), None
+        )
+    assert ledger.orders_blocked()
+    assert [t.trade_price for t in ledger.order_trades(("A", "L"))] == [100]

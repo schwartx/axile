@@ -76,8 +76,10 @@ def to_order(row: object, *, trading_day: str, front_id: int, session_id: int) -
     insert_day = str(_value(row, "InsertDate", "") or "")
     create_time = _time(insert_day, insert_time)
     flag = str(_value(row, "CombOffsetFlag", "") or "")[:1]
+    exchange_order_id = str(_value(row, "OrderSysID", "") or "").strip()
     return Order(
-        ctp_key=(row_front, row_session, order_ref, str(_value(row, "OrderSysID", "") or "").strip(), flag),
+        exchange_order_id=exchange_order_id,
+        ctp_key=(row_front, row_session, order_ref, exchange_order_id, flag),
         offset=OFFSETS.get(flag, ""),
         order_id=stable_order_id(day, row_front, row_session, order_ref),
         symbol=str(_value(row, "InstrumentID", "") or ""),
@@ -128,6 +130,7 @@ def to_trade(row: object, *, trading_day: str, resolved_order_id: str = "") -> T
     trade_clock = str(_value(row, "TradeTime", "") or "")
     trade_time = _time(trade_day, trade_clock)
     flag = str(_value(row, "OffsetFlag", "") or "")
+    exchange_order_id = str(_value(row, "OrderSysID", "") or "").strip()
     return Trade(
         trade_id=str(_value(row, "TradeID", "") or ""),
         symbol=str(_value(row, "InstrumentID", "") or ""),
@@ -138,7 +141,8 @@ def to_trade(row: object, *, trading_day: str, resolved_order_id: str = "") -> T
         trade_volume=volume,
         trade_price=price,
         exchange_id=str(_value(row, "ExchangeID", "") or ""),
-        order_sys_id=str(_value(row, "OrderSysID", "") or "").strip(),
+        order_sys_id=exchange_order_id,
+        exchange_order_id=exchange_order_id,
         direction={"0": "BUY", "1": "SELL"}.get(str(_value(row, "Direction", "")), ""),
         offset=OFFSETS.get(flag, ""),
         offset_flag=flag,

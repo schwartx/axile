@@ -76,6 +76,12 @@ pub struct Session {
     pub execution: Execution,
     reports: HashMap<Key, Report>,
     exchange_orders: HashMap<Key, String>,
+    // 合约、交易日、交易所、柜台委托号共同定位本地委托。
+    pub(crate) order_ids: HashMap<(String, String, String, String), String>,
+    pub(crate) identity_conflict: bool,
+    pub(crate) retry_pending: bool,
+    pub(crate) pending_fills: Vec<(FillKey, crate::resident::TradeTerms)>,
+    pub trade_events: Vec<crate::activity::TradeRow>,
     terminal: BTreeMap<u64, Key>,
     pub version: u64,
     pub baseline: u64,
@@ -231,6 +237,11 @@ impl Resident {
                 run.cancelling.entry(key).or_insert(qty);
             }
         }
+        for ((s, _, _, exchange), id) in &mut self.session.order_ids {
+            if s == &old.0 && exchange == &old.1 && id == exchange {
+                id.clone_from(&client);
+            }
+        }
         self.session.exchange_orders.insert(old, client.clone());
         Ok(client)
     }
@@ -372,6 +383,22 @@ impl Resident {
     #[allow(clippy::too_many_arguments)]
     pub fn accept_report(
         &mut self,
+        row: OrderRow,
+        closing: Option<bool>,
+        queried: bool,
+        submitted: bool,
+        watermark: Option<u64>,
+        sampled: String,
+    ) -> LedgerResult<bool> {
+        let accepted = self.merge_report(row, closing, queried, submitted, watermark, sampled)?;
+        if accepted {
+            self.settle_trades()?;
+        }
+        Ok(accepted)
+    }
+
+    pub(crate) fn merge_report(
+        &mut self,
         (key, fields, info, raw): OrderRow,
         closing: Option<bool>,
         queried: bool,
@@ -404,7 +431,7 @@ impl Resident {
         drop(previous);
         let terminal = order.terminal();
         let revision = self.account.revision;
-        let associate = order.info.ctp_key.is_some();
+        let binding = self.session.order_binding(&key, &order.info)?;
         if (submitted && order.fields.4 == crate::activity::SUBMITTED)
             || order.fields.4 == crate::activity::UNKNOWN
         {
@@ -430,6 +457,7 @@ impl Resident {
         ) {
             return Ok(false);
         }
+        self.session.bind(binding, &key.1);
         if !submitted
             && revision != self.account.revision
             && (!terminal || (increased && !(queried && self.account.order_ready(&key))))
@@ -438,10 +466,6 @@ impl Resident {
         }
         if changed || self.session.missing(&key) {
             self.publish(key.clone(), sampled);
-        }
-        if associate {
-            let order = self.account.orders[&key].read();
-            self.channels.associate_order(&order.info, &key.1)?;
         }
         if terminal {
             self.queue_terminal(&key);
