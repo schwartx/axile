@@ -1,3 +1,5 @@
+import { Code, ConnectError } from '@connectrpc/connect'
+import { commands, decode } from '@/lib/api/runtime'
 import { apiGet, apiSend } from '@/lib/api/client'
 import type { AccountPerformance, PerformanceSettings } from '@/types/api'
 import type { CostSummary, CostTrade } from '@/features/history/costs'
@@ -259,13 +261,24 @@ export interface StatementScope {
 
 export type RepairProgress = { done: number; total: number }
 
+async function correct<T>(id: number, method: 'repairHistory' | 'saveCorrections', body: object, signal?: AbortSignal, progressId?: string) {
+  const dataJson = new TextEncoder().encode(JSON.stringify(body))
+  const reply = await commands(id)[method]({ dataJson, progressId }, { signal }).catch((cause: unknown) => {
+    if (cause instanceof ConnectError && cause.code === Code.Aborted) throw new Error('账户正忙，暂时无法修复历史数据')
+    throw new Error('修复结果未确认，请重新读取绩效后核对')
+  })
+  const result = decode<T & { error?: string }>(reply.resultJson)
+  if (result.error) throw new Error(result.error)
+  return result
+}
+
 export async function repairHistory(id: number, chart: AnalysisChart, kind: 'quotes' | 'trades', record_ids: number[] | null, symbol: string | null, signal: AbortSignal, report: (progress: RepairProgress | null) => void) {
-  const path = `/account/analysis/${id}/repair-history`
   const run = crypto.randomUUID()
   const reader = new AbortController()
   const poll = async () => {
     try {
-      const progress = await apiGet<RepairProgress | null>(`${path}/${run}`, reader.signal)
+      const reply = await commands(id).repairProgress({ progressId: run }, { signal: reader.signal })
+      const progress = decode<RepairProgress | null>(reply.resultJson)
       if (progress?.total && !reader.signal.aborted) report(progress)
     } catch {
       // 进度读取失败不重发修复请求，最终结果以原请求为准。
@@ -276,8 +289,8 @@ export async function repairHistory(id: number, chart: AnalysisChart, kind: 'quo
   }
   let timer = window.setTimeout(poll, 400)
   try {
-    return await apiSend<{ applied: number; remaining: number }>('POST', `${path}?progress_id=${run}`,
-      { version: chart.version, range: chart.range, kind, record_ids, symbol }, signal)
+    return await correct<{ applied: number; remaining: number }>(id, 'repairHistory',
+      { version: chart.version, range: chart.range, kind, record_ids, symbol }, signal, run)
   } finally {
     window.clearTimeout(timer)
     reader.abort()
@@ -297,9 +310,10 @@ export function getRepairRows(id: number, version: string, range: PerformanceRan
   return apiGet<{ rows: RepairRow[] }>(`/account/analysis/${id}/repairs?${analysisQuery({ version, range, view: 'rows' })}`, signal)
 }
 
-export function savePerformanceRepairs(id: number, version: string, range: PerformanceRange, edits: Array<{ row: RepairRow; value: number | null }>, trades: string[], removeTrades: string[], settlements: string[], preview_id?: string) {
+export function savePerformanceRepairs(id: number, version: string, range: PerformanceRange, edits: Array<{ row: RepairRow; value: number | null }>, trades: string[], removeTrades: string[], settlements: string[], preview_id?: string, local = false) {
   const fees = edits.filter(({ row }) => row.fee_key).map(({ row, value }) => ({ record_id: row.record_id, fee_key: row.fee_key, amount: value }))
   const quotes = edits.filter(({ row }) => !row.fee_key && row.symbol !== null).map(({ row, value }) => ({ time: row.time, symbol: row.symbol, price: value }))
   const assets = edits.filter(({ row }) => row.symbol === null).map(({ row, value }) => ({ time: row.time, total_asset: value }))
-  return apiSend('POST', `/account/analysis/${id}/quotes`, { version, range, quotes, assets, fees, trades, remove_trades: removeTrades, settlements, preview_id })
+  const body = { version, range, quotes, assets, fees, trades, remove_trades: removeTrades, settlements, preview_id }
+  return local ? apiSend('POST', `/account/analysis/${id}/quotes`, body) : correct(id, 'saveCorrections', body)
 }

@@ -78,7 +78,7 @@ pub fn open(path: &str, r: &Value) -> Result<Value> {
     })
 }
 
-fn check_owner(db: &Connection, r: &Value, starting: bool) -> Result<i64> {
+pub(crate) fn check_owner(db: &Connection, r: &Value, starting: bool) -> Result<i64> {
     let account = r["account_id"]
         .as_i64()
         .ok_or_else(|| invalid("missing account"))?;
@@ -93,6 +93,15 @@ fn check_owner(db: &Connection, r: &Value, starting: bool) -> Result<i64> {
     Ok(account)
 }
 
+pub(crate) fn busy(db: &Connection, account: i64) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM execution_receipt WHERE account_id=? AND outcome IS NULL)",
+        [account],
+        |row| row.get(0),
+    )
+    .map_err(sql)
+}
+
 /// 每户只允许一笔未收尾执行。清仓停调度与受理同事务。
 pub fn accept(path: &str, r: &Value) -> Result<Value> {
     let db = open_writer(Path::new(path))?;
@@ -101,11 +110,7 @@ pub fn accept(path: &str, r: &Value) -> Result<Value> {
         let key = text(r, "execution_id")?;
         let kind = text(r, "kind")?;
         let step = r["supplement_step_id"].as_str();
-        let busy: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM execution_receipt WHERE account_id=? AND outcome IS NULL)",
-            [account], |row| row.get(0),
-        ).map_err(sql)?;
-        if busy {
+        if busy(&db, account)? {
             return Ok(Value::Bool(false));
         }
         let source = text(r, "trigger_source")?;

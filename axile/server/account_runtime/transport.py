@@ -15,7 +15,7 @@ from axile.server.account_runtime.timeouts import wait_for_reply
 from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.error_details import exception_details
 
-PROTOCOL_VERSION = 20
+PROTOCOL_VERSION = 21
 # protobuf 3.20 的纯 Python 运行时不会自动注册自定义选项。
 if hasattr(MethodOptions, "RegisterExtension"):
     MethodOptions.RegisterExtension(pb.grpc_web)

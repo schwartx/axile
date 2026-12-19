@@ -284,11 +284,13 @@ class SyncResult(_message.Message):
     cash_flow_sync: str
     def __init__(self, errors: _Optional[_Iterable[str]] = ..., cash_flow_sync: _Optional[str] = ...) -> None: ...
 
-class HistoryOrders(_message.Message):
-    __slots__ = ("orders_json",)
-    ORDERS_JSON_FIELD_NUMBER: _ClassVar[int]
-    orders_json: _containers.RepeatedScalarFieldContainer[bytes]
-    def __init__(self, orders_json: _Optional[_Iterable[bytes]] = ...) -> None: ...
+class HistoryRequest(_message.Message):
+    __slots__ = ("data_json", "progress_id")
+    DATA_JSON_FIELD_NUMBER: _ClassVar[int]
+    PROGRESS_ID_FIELD_NUMBER: _ClassVar[int]
+    data_json: bytes
+    progress_id: str
+    def __init__(self, data_json: _Optional[bytes] = ..., progress_id: _Optional[str] = ...) -> None: ...
 
 class SignalParameters(_message.Message):
     __slots__ = ("parameters_json",)
