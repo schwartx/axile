@@ -9,8 +9,9 @@ from axile.common.serialization import copy_data
 from axile.executor.algorithms.utils.clock import clock_now_ms
 from axile.executor.constants.trading import PositionDirection
 from axile.executor.ctp import _require_new_order_ready, create_executor, settlement
+from axile.executor.ctp.broker import CTPBroker
 from axile.executor.ctp.errors import CtpRequestError
-from axile.ledger import AccountRevisionChanged
+from axile.ledger import AccountRevisionChanged, Ledger
 from axile.server._native._trading import AccountLedger, Order, PositionFee, PriceData, Trade, Turnover
 from tests.support.account_snapshot import account_snapshot
 
@@ -18,7 +19,7 @@ from tests.support.account_snapshot import account_snapshot
 @pytest.fixture
 def broker():
     """创建无网络的 CTP 会话和原生委托成交样本。"""
-    executor = create_executor(None)
+    executor = create_executor(CTPBroker(None), Ledger())
     executor.broker._trading_day = "20260909"
     executor.broker._ready = executor.broker._trader_connected = True
     identity = dict(TradingDay="20260909", OrderRef="10", InstrumentID="ag2612", ExchangeID="SHFE", OrderSysID="100")
@@ -36,7 +37,7 @@ def broker():
         settlement._index_order_identities(executor, [executor.broker._convert_order(order)])
         yield SimpleNamespace(executor=executor, order=order, trade=trade)
     finally:
-        executor.close()
+        executor.broker.close()
 
 
 def changed(row, **fields):

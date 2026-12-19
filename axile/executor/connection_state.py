@@ -257,12 +257,3 @@ class ConnectionMonitor:
                     self._observer(observation)
                 except Exception:
                     logger.exception("账户连接状态记录失败，保留原始业务结果")
-
-
-def connection_monitor(owner: object) -> ConnectionMonitor:
-    """为执行器及绕过构造的测试实例提供统一记录器。"""
-    monitor = getattr(owner, "_connection_monitor", None)
-    if monitor is None:
-        monitor = ConnectionMonitor()
-        setattr(owner, "_connection_monitor", monitor)
-    return monitor

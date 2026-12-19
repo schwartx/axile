@@ -100,7 +100,7 @@ def _load_initial_assets(self, quantity: bool) -> AccountAssets:
     return self.get_account_assets()
 
 
-def connect(executor, config):
+def connect(executor):
     """将合约目录请求放在执行侧的查询额度内。"""
     broker = executor.broker
     broker.connect()

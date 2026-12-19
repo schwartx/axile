@@ -188,10 +188,16 @@ class SignalAccountConfig(BaseAccountConfig):
         self.follow_target = True
 
 
-def _local_broker(config, ledger):
+def _local_broker(config):
     from axile.executor.local.broker import LocalBroker
 
-    return LocalBroker(config, ledger)
+    return LocalBroker(config)
+
+
+def _local_executor(broker, ledger):
+    from axile.executor.local.broker import create_executor
+
+    return create_executor(broker, ledger)
 
 
 def signal_plugin() -> ChannelPlugin:
@@ -216,6 +222,7 @@ def signal_plugin() -> ChannelPlugin:
             portfolio=None,
         ),
         account_config_model=SignalAccountConfig,
-        create_executor=_local_broker,
+        create_broker=_local_broker,
+        create_executor=_local_executor,
         order_param_model=OrderParamModel.DIRECTIONAL,
     )

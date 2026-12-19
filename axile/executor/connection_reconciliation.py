@@ -2,12 +2,10 @@
 
 from collections.abc import Callable
 
-from axile.executor.connection_state import connection_monitor
-
 
 def reconcile_account_connection(executor: object, terminal_order: Callable | None = None) -> None:
     """资产和委托只查询一次；渠道已完成的对账快照可以复用。"""
-    monitor = connection_monitor(executor)
+    monitor = executor.broker.connection
     assets = getattr(executor, "get_account_assets", None)
     orders = getattr(executor, "get_pending_orders", None)
     recovery = getattr(executor, "_recovery_assets", None)

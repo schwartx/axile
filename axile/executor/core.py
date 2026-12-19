@@ -21,7 +21,6 @@ from axile.common.trade_channel import TradeChannel
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso, get_default_clock
 from axile.executor.broker import Broker
 from axile.executor.callbacks import CallbackDispatcher, PriceDataCallback
-from axile.executor.connection_state import connection_monitor
 from axile.executor.constants.trading import OrderDirection, OrderType
 from axile.executor.futures_close_policy import FuturesClosePolicy
 from axile.executor.market_data_validation import (
@@ -103,24 +102,6 @@ class Executor:
             raise RuntimeError("当前账户没有交易会话")
         return self.broker
 
-    def _initialize_connection(self, account_config: AccountConfig) -> None:
-        if self.channel_type == "ctp":
-            broker = cast("CTPBroker", self._live)
-            for name, request, stage in broker.connection_requests():
-                dispatch(self, name, partial(broker._send_stage, name, request, stage))
-            return cast("CTPBroker", self._live)._require_active_connection()
-        if self.channel_type == "tq":
-            from axile.executor.tq import fills
-
-            return fills.connect(self, account_config)
-        if self._connect is not None:
-            return self._connect(self)
-        self._live.connect()
-
-    def is_connected(self) -> bool:
-        """检查交易会话及其回报通道是否可用。"""
-        return self._live.is_connected()
-
     def get_account_assets(self, *, positions: Literal["local", "broker"] = "broker") -> AccountAssets:
         """读取账户资产。"""
         return self._read_account(self, positions=positions)
@@ -135,7 +116,7 @@ class Executor:
     def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:
         """获取市场行情。"""
         self._prepare_quotes(symbols)
-        if self.channel_type not in ("ctp", "tq"):
+        if self.channel_type not in ("ctp", "tq", "rebalance_signal"):
             quotes = dispatch(self, "query_depth_market_data", lambda: self._live.get_market_data(symbols))
             for quote in quotes.values():
                 record_quote(self, quote)
@@ -198,6 +179,18 @@ class Executor:
                     self.invalidate_assets()
                     raise
                 return order
+        if self.channel_type == "rebalance_signal":
+            return self._live.place_order(
+                symbol,
+                direction,
+                order_type,
+                volume,
+                price,
+                authorize=authorize,
+                validate_quote=self.market_data_error,
+                execution_id=self.account_execution_id,
+                **kwargs,
+            )
         if self.channel_type == "gm":
             from axile.executor.gm import reports
 
@@ -280,22 +273,27 @@ class Executor:
         account_config: AccountConfig | None = None,
         *,
         ledger: Ledger,
+        broker: Broker | None = None,
+        read_income=None,
+        linear_pricing=None,
+        confirm_cancel=None,
+        read_account=None,
+        value_account=None,
+        initial_query=None,
+        initial_account=None,
+        execution_query=None,
     ) -> None:
         """使用当前账户连接的账本初始化执行编排。"""
-        self.broker: Broker | None = None
+        self.broker = broker
         self._prepared_execution = None
-        self._read_income = None
         self._instrument_provider = None
         self._catalog_frozen = False
         self._catalog_prepare_deadline = None
         self._futures_close_policy = FuturesClosePolicy()
-        self._initial_query = self._initial_account = self._execution_query = None
         self._callback_dispatcher = CallbackDispatcher()
-        self._closed = False
-        self._connection_started = False
         self.channel_type = channel_type
         self.logger = logger
-        self.account_config = account_config
+        self.account_config = broker.account_config if broker is not None else account_config
         self.execution_context: ObjectDict = {}
         self.ledger = ledger
         ledger.on_change = self.notify_orders
@@ -304,29 +302,6 @@ class Executor:
         self.on_change: Callable[[], None] | None = None
         self.on_event: Callable[[AccountEvent], None] | None = None
 
-        connection_monitor(self)
-
-    def attach_broker(
-        self,
-        broker: Broker,
-        *,
-        connect=None,
-        read_income=None,
-        linear_pricing=None,
-        confirm_cancel=None,
-        read_account: Callable[..., AccountAssets],
-        value_account: Callable[..., dict[str, object] | None],
-        initial_query: Callable[..., AccountAssets] | None = None,
-        initial_account: Callable[..., AccountAssets] | None = None,
-        execution_query: Callable[..., AccountAssets] | None = None,
-    ) -> None:
-        """工厂完成回调接线后再初始化渠道，不打开连接。"""
-        self.broker = broker
-        if self.channel_type in ("ctp", "tq"):
-            from axile.executor.instrument_catalog import LocalInstrumentCatalogProvider
-
-            self._instrument_provider = LocalInstrumentCatalogProvider()
-        self._connect = connect
         self._read_income = read_income
         self._linear_pricing = linear_pricing
         self._confirm_cancel = confirm_cancel
@@ -359,53 +334,13 @@ class Executor:
             symbol, sell, volume, (self.futures_exchange(symbol), policy.overrides, policy.fallback)
         )
 
-    def connect(self) -> None:
-        """配置、观察者和流控就绪后显式建立连接。"""
-        if self.account_config is None:
-            raise RuntimeError("缺少账户配置")
-        if self._closed or self._connection_started:
-            raise RuntimeError("重复连接，请创建新会话")
-        self._connection_started = True
-        try:
-            self._initialize_connection(self.account_config)
-        except BaseException:
-            try:
-                self.close()
-            except Exception:
-                self.logger.exception("账户初始化失败后清理连接出错")
-            raise
-
-    def close(self) -> None:
-        """释放账户连接及其观察者。"""
-        if self._closed:
-            return
-        self._closed = True
-        self.ledger.on_change = None
-        connection_monitor(self).close()
-        if self.broker is not None:
-            try:
-                self.broker.close()
-            finally:
-                if self._instrument_provider is not None:
-                    self._instrument_provider.close()
-
-    @property
-    def connection_revision(self) -> int | None:
-        """当前连接代次。"""
-        return self.broker.connection_revision() if self.broker is not None else None
-
-    @property
-    def connection_recovery_in_progress(self) -> bool:
-        """SDK 是否正在恢复会话。"""
-        return self.broker.connection_recovery_in_progress() if self.broker is not None else False
-
     def market_data_status(self):
         """读取 SDK 行情状态。"""
         return self.broker.market_data_status() if self.broker is not None else "uninitialized"
 
     def estimate_equity(self, *, subscribed: bool = True):
         """按当前持仓和行情估值。"""
-        return self._value_account(self, subscribed=subscribed) if self.broker is not None else None
+        return self._value_account(self, subscribed=subscribed) if self._value_account is not None else None
 
     def futures_exchange(self, symbol):
         """期货合约所属交易所。"""
@@ -448,7 +383,7 @@ class Executor:
 
     def _ensure_connection(self) -> None:
         """确保连接有效，连接断开时抛出异常。"""
-        if not self.is_connected():
+        if not self._live.is_connected():
             raise ConnectionError(f"{str(self.channel_type)} 连接无效，请检查网络和账户配置")
 
     def get_control_session(self) -> Quota | None:
@@ -591,6 +526,8 @@ class Executor:
     @property
     def order_param_model(self) -> OrderParamModel:
         """返回当前渠道的订单参数模型."""
+        if self.channel_type == "rebalance_signal":
+            return self._live.order_param_model
         try:
             return get_channel(self.channel_type).order_param_model
         except KeyError:

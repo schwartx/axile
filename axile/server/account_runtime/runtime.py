@@ -22,6 +22,7 @@ from axile.common.market_calendar import CalendarDecisionStatus, evaluate_channe
 from axile.common.serialization import from_payload, to_payload
 from axile.domain.execution import ExecutionKind
 from axile.executor.algorithms.utils.clock import clock_async_sleep, clock_monotonic, clock_now, clock_now_iso
+from axile.executor.broker import Broker
 from axile.executor.core import Executor
 from axile.executor.execution_pump import Execution
 from axile.executor.feishu_notifications import notification_fields
@@ -70,10 +71,11 @@ def _validate_cancel_request(request: pb.CancelRequest) -> None:
 
 
 class AccountRuntime:
-    """账户持有配置、目标、Ledger 和 Executor。资源锁只保护切换、人工委托和会话收尾。"""
+    """账户持有配置、目标、Broker、Ledger 和 Executor。资源锁只保护切换、人工委托和会话收尾。"""
 
     def __init__(self, account: Account, binding):
         self.target: PortfolioTarget | None = None
+        self.broker: Broker | None = None
         self.ledger: Ledger | None = None
         self.executor: Executor | None = None
         self.resource_lock = threading.RLock()
@@ -145,8 +147,9 @@ class AccountRuntime:
             and not self.unresolved_orders
             and self.connection_error is None
             and not self.state.needs_reconciliation
-            and self.reconciled_revision == getattr(self.executor, "connection_revision", None)
-            and not getattr(self.executor, "connection_recovery_in_progress", False)
+            and self.broker is not None
+            and self.reconciled_revision == self.broker.connection_revision()
+            and not self.broker.connection_recovery_in_progress()
             and self.ledger is not None
             and not self.ledger.error
         )
@@ -533,10 +536,10 @@ class AccountRuntime:
         """异常会话只等 SDK 回调、冷却结束或下一交易窗。"""
         executor = self.executor
         if executor:
-            if self.state.needs_reconciliation or not executor.is_connected():
+            if self.state.needs_reconciliation or not self.broker.is_connected():
                 if not self.ledger.error:
                     executor.invalidate_orders("订单回报通道异常，委托状态待确认")
-            if self.ready or getattr(executor, "connection_recovery_in_progress", False):
+            if self.ready or self.broker.connection_recovery_in_progress():
                 return None
         if self.unresolved_orders or (executor and executor.order_snapshot()["data"]):
             return 0

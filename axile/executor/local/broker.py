@@ -1,12 +1,14 @@
 """本地虚拟柜台。仅持有行情和合约参数读取器，委托在本进程完成。"""
 
 import asyncio
+from functools import partial
 from threading import RLock
 from uuid import uuid4
 
 from axile.channels.rebalance_signal import SignalAccountConfig, signal_market_descriptor
 from axile.common.order_param_model import OrderParamModel
 from axile.common.serialization import copy_data, from_payload, to_payload
+from axile.executor.broker import Broker
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import OrderDirection, OrderType, PositionDirection
 from axile.executor.core import Executor
@@ -21,17 +23,42 @@ from axile.server.db.models.base import now_str
 from axile.server.native_store import native_operation_sync
 
 
-class LocalBroker(Executor):
+def create_executor(broker, ledger):
+    """用公共执行器连接本地撮合与账本。"""
+    executor = Executor(
+        broker.account_config.channel_type,
+        broker=broker,
+        ledger=ledger,
+        read_account=read_account,
+        linear_pricing=LocalBroker.sizing_inputs,
+    )
+    broker.on_trade = partial(ledger.apply_trade, require_close_split=False)
+    broker.on_quote = executor._callback_dispatcher.dispatch_price_data
+    return executor
+
+
+def read_account(executor, *, positions):
+    """本地撮合和账户校准共用一次加锁的资产读取。"""
+    broker = executor.broker
+    with broker.lock:
+        if positions == "local":
+            assets = broker.assets
+            executor.refresh_cash(executor.ledger.revision, assets.total_asset, assets.available_cash)
+            return assets
+        execution = executor.account_execution_id
+        assets = broker.get_account_assets(execution=execution)
+        return executor.remember_assets(assets, execution, confirmed=list(broker.trades.values()))
+
+
+class LocalBroker(Broker):
     """按独立盘口一次成交可交易部分，余量撤销。成交资产先落库再回报。"""
 
-    def __init__(self, config: SignalAccountConfig, ledger):
-        super().__init__(config.channel_type, ledger=ledger)
-        self.account_config = self.config = config
+    def _setup(self):
+        self.config: SignalAccountConfig = self.account_config
         self.lock = RLock()
         self.orders = {}
         self.trades = {}
         self.quotes = {}
-        self._prices = set()
         self.connected = False
         self.monitoring = False
 
@@ -43,7 +70,8 @@ class LocalBroker(Executor):
         self.catalog = catalog
         self.account = account
 
-    def _initialize_connection(self, account_config):
+    def connect(self):
+        """恢复上次结算后的资产，打开本地柜台。"""
         snapshot = native_operation_sync("asset_snapshot_latest", {"account_id": self.account_id, "follow_only": True})
         if snapshot is None:
             snapshot = native_operation_sync("asset_snapshot_latest", {"account_id": self.account_id})
@@ -73,22 +101,18 @@ class LocalBroker(Executor):
         """返回当前模拟会话的连接状态。"""
         return self.connected
 
-    def close(self):
+    def _close(self):
         """关闭本地模拟会话。"""
-        super().close()
         self.connected = False
         self.monitoring = False
 
-    def _get_account_mark(self):
+    def account_mark(self):
+        """返回本地账户标识。"""
         return f"本地模拟 {self.account_id}"
 
-    def register_price_callback(self, callback):
-        """登记行情观察者。"""
-        self._prices.add(callback)
-
-    def unregister_price_callback(self, callback):
-        """取消行情订阅。"""
-        self._prices.discard(callback)
+    def market_data_status(self):
+        """本地柜台没有独立行情连接。"""
+        return "uninitialized"
 
     def initialize_websocket(self, symbols=None):
         """启用行情快照回调。"""
@@ -111,8 +135,7 @@ class LocalBroker(Executor):
             )
         self.quotes.update(rows)
         for quote in rows.values():
-            for callback in tuple(self._prices):
-                callback(quote)
+            self.on_quote(quote)
         return rows
 
     def ensure_quotes(self, symbols):
@@ -204,13 +227,9 @@ class LocalBroker(Executor):
         )
         self.assets = assets
 
-    def get_account_assets(self, *, positions="broker"):
+    def get_account_assets(self, *, execution=None):
         """预览只估值。正式执行才固化持仓区间的资金费与强平。"""
         with self.lock:
-            execution = self.account_execution_id
-            if positions == "local":
-                self.refresh_cash(self.ledger.revision, self.assets.total_asset, self.assets.available_cash)
-                return self.assets
             self.quotes.clear()
             self.ensure_quotes([p.symbol for p in self.assets.positions])
             if self.stock:
@@ -222,7 +241,7 @@ class LocalBroker(Executor):
                     self._save(assets)
                     if simulation.liquidation:
                         raise ValueError("本轮发生强平，不再调仓")
-            return self.remember_assets(assets, execution, confirmed=list(self.trades.values()))
+            return assets
 
     def _settle(self, symbol, direction, volume, price, kwargs, limit):
         quantities = self._quantities()
@@ -251,11 +270,14 @@ class LocalBroker(Executor):
         avg = sum(f["quantity"] * f["price"] for f in fills) / filled
         return assets, report["fee"], "", unit, filled, avg, fills[0]["open"]
 
-    def _place_order_impl(self, authorize, symbol, direction, order_type, volume, price=0, **kwargs):
+    def place_order(
+        self, symbol, direction, order_type, volume, price=0, *, authorize, validate_quote, execution_id, **kwargs
+    ):
+        """按当前盘口撮合已授权的本地委托。"""
         with self.lock:
             self.ensure_quotes([p.symbol for p in self.assets.positions] + [symbol])
             quote = self.quotes[symbol]
-            if error := self.market_data_error(quote):
+            if error := validate_quote(quote):
                 raise ValueError(error)
             buy = direction == OrderDirection.BUY
             levels = quote.asks if buy else quote.bids
@@ -294,7 +316,7 @@ class LocalBroker(Executor):
                 last_msg=error,
                 offset=offset,
                 position_side=side,
-                execution_id=self.account_execution_id,
+                execution_id=execution_id,
             )
             self.orders[key] = order
             if filled:
@@ -312,24 +334,30 @@ class LocalBroker(Executor):
                     commission_asset=self.assets.currency,
                 )
                 self.trades[key] = trade
-                self.ledger.apply_trade(trade, unit, cash_stock=self.stock, require_close_split=False, order=order)
+                self.on_trade(trade, unit, cash_stock=self.stock, order=order)
             return order
 
-    def _get_pending_orders_impl(self, symbol=None):
+    def get_pending_orders(self, symbol=None):
+        """本地撮合没有挂单。"""
         return []
 
-    def _reconcile_terminal_order_impl(self, symbol, order_id):
+    def reconcile_terminal_order(self, symbol, order_id, **kwargs):
+        """返回本地委托终态。"""
         return self.orders.get(order_id)
 
-    def _query_trades_impl(self, symbol, order_id):
+    def query_trades(self, symbol, order_id):
+        """查询指定委托的成交。"""
         trade = self.trades.get(order_id)
         return [trade] if trade and trade.symbol == symbol else []
 
-    def _query_recent_orders_impl(self, symbol=None):
+    def query_recent_orders(self, symbol=None):
+        """查询本地委托。"""
         return [row for row in self.orders.values() if not symbol or row.symbol == symbol]
 
-    def _query_recent_trades_impl(self, symbol=None):
+    def query_recent_trades(self, symbol=None):
+        """查询本地成交。"""
         return [row for row in self.trades.values() if not symbol or row.symbol == symbol]
 
-    def _cancel_order_impl(self, symbol, order_id, authorize):
+    def cancel_order(self, symbol, order_id):
+        """本地委托已经终结。"""
         return False
