@@ -12,7 +12,6 @@ from loguru import logger
 
 from axile.channels import get_channel
 from axile.common.serialization import parse_input
-from axile.executor.account_orders import AccountEvent
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso
 from axile.executor.connection_progress import (
     ConnectionProgressTracker,
@@ -22,8 +21,8 @@ from axile.executor.connection_progress import (
 from axile.executor.connection_state import (
     ConnectionObservation,
     ConnectionStatus,
-    connection_monitor,
 )
+from axile.ledger import AccountEvent, Ledger
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import replay
 from axile.server.account_runtime.orders import terminal_order
@@ -42,10 +41,14 @@ def _create(runtime: AccountRuntime) -> None:
         plugin = get_channel(account.trade_channel)
     except KeyError as exc:
         raise ValueError(f"未注册交易渠道: {account.trade_channel}") from exc
-    if plugin.create_executor is None:
+    if plugin.create_broker is None or plugin.create_executor is None:
         raise ValueError("该渠道不支持交易执行")
     config = parse_input(plugin.account_config_model, {**account.account_config, "channel_type": account.trade_channel})
-    executor = plugin.create_executor(config)
+    ledger = Ledger()
+    broker = plugin.create_broker(config)
+    runtime.broker = broker
+    runtime.ledger = ledger
+    executor = plugin.create_executor(broker, ledger)
     runtime.executor = executor
     executor.resident_quota = runtime.risk
 
@@ -61,7 +64,6 @@ def _create(runtime: AccountRuntime) -> None:
     topics = {
         AccountEvent.QUOTE: (topic.ESTIMATE,),
         AccountEvent.BALANCE: (topic.ASSETS, topic.ESTIMATE),
-        AccountEvent.TRADE: (topic.ACTIVITY, topic.ORDERS, topic.ASSETS, topic.ESTIMATE),
         AccountEvent.ORDER: (topic.ORDERS, topic.ACTIVITY, topic.ASSETS, topic.ESTIMATE),
         AccountEvent.FAILURE: (topic.ACTIVITY,),
     }
@@ -78,36 +80,34 @@ def _create(runtime: AccountRuntime) -> None:
         if not runtime.closing and not runtime.disconnected and runtime.executor is executor:
             runtime.state.notify(topic.CONNECTION, topic.ESTIMATE)
 
-    try:
-        if str(account.trade_channel) == "ctp":
-            executor.logger = executor.logger.bind(account_id=account.id)
-        if bind := getattr(executor, "bind_account", None):
-            bind(account, runtime.catalog)
-        if executor.channel_type in ("ctp", "tq"):
-            executor._instrument_provider = runtime.catalog
-        executor.on_event = changed
-        connection_monitor(executor).on_market_change = market_changed
-        connection_monitor(executor).bind(observe)
-        runtime.generation += 1
-    except BaseException:
-        try:
-            _release(executor)
-        except Exception:
-            logger.exception("初始化失败后释放渠道资源失败")
-        runtime.executor = None
-        raise
+    if str(account.trade_channel) == "ctp":
+        executor.logger = executor.logger.bind(account_id=account.id)
+    if bind := getattr(broker, "bind_account", None):
+        bind(account, runtime.catalog)
+    if executor.channel_type in ("ctp", "tq"):
+        executor._instrument_provider = runtime.catalog
+    executor.on_event = changed
+    broker.connection.on_market_change = market_changed
+    broker.connection.bind(observe)
+    runtime.generation += 1
 
 
-def _release(executor):
-    connection_monitor(executor).close()
-    executor.on_event = None
+def _release(runtime):
+    broker, ledger, executor = runtime.broker, runtime.ledger, runtime.executor
+    runtime.broker = runtime.ledger = runtime.executor = None
+    if ledger is not None:
+        ledger.on_change = None
+    if broker is None:
+        return
     try:
-        try:
-            close_session(executor.primary_quota)
-        finally:
-            executor.resident_quota.flush_idle(force=True)
+        if executor is not None:
+            executor.on_event = None
+            try:
+                close_session(executor.primary_quota)
+            finally:
+                executor.resident_quota.flush_idle(force=True)
     finally:
-        executor.close()
+        broker.close()
 
 
 def close(runtime: AccountRuntime, orders):
@@ -127,11 +127,7 @@ def close(runtime: AccountRuntime, orders):
             replay.sync_replay_connection(runtime, False)
             runtime.catalog.close()
     finally:
-        if executor is not None:
-            try:
-                _release(executor)
-            finally:
-                runtime.executor = None
+        _release(runtime)
 
 
 def _reconcile(runtime, executor):
@@ -146,7 +142,12 @@ def _reconcile(runtime, executor):
     for key in tuple(runtime.unresolved_orders):
         if terminal_order(executor, *key) is not None:
             runtime.unresolved_orders.remove(key)
-    if runtime.unresolved_orders or not snapshot["complete"] or not executor.is_connected() or executor.ledger.error:
+    if (
+        runtime.unresolved_orders
+        or not snapshot["complete"]
+        or not runtime.broker.is_connected()
+        or runtime.ledger.error
+    ):
         executor.invalidate_orders("委托尚未完成核对")
         raise AccountConnectionUnavailable("订单回报通道或跨会话委托尚未核清")
 
@@ -209,7 +210,7 @@ def require_ready(runtime: AccountRuntime, account):
     ):
         raise unavailable(runtime)
     try:
-        connected = executor.is_connected()
+        connected = runtime.broker.is_connected()
     except Exception as exc:
         _failed(runtime, exc)
         raise unavailable(runtime) from exc
@@ -243,16 +244,25 @@ def connect(runtime: AccountRuntime, force: bool):
             raise unavailable(runtime) from runtime.connection_error
 
         runtime.reconciled = False
-        if getattr(runtime.executor, "connection_recovery_in_progress", False):
+        if runtime.broker is not None and runtime.broker.connection_recovery_in_progress():
             raise AccountConnectionUnavailable("渠道正在恢复连接")
         try:
-            connected = runtime.executor is not None and runtime.executor.is_connected()
+            connected = runtime.broker is not None and runtime.broker.is_connected()
             if runtime.connection_attempted and not connected:
                 if not force:
                     raise RestartRequired("交易会话已失效，需重建账户进程")
                 _release_session(runtime)
             with _progress(runtime, connected) as tracker:
-                _establish(runtime, connected)
+                try:
+                    _establish(runtime, connected)
+                except BaseException:
+                    if not connected and runtime.broker is not None:
+                        try:
+                            close(runtime, None)
+                        except Exception:
+                            runtime.retired = True
+                            logger.exception("初始化失败后释放账户资源失败")
+                    raise
                 tracker.step("ready", "running")
                 tracker.step("ready", "passed")
         except RestartRequired:
@@ -264,8 +274,7 @@ def connect(runtime: AccountRuntime, force: bool):
 
 @contextmanager
 def _progress(runtime, connected):
-    monitor = getattr(runtime.executor, "_connection_monitor", None)
-    tracker = getattr(monitor, "progress", None)
+    tracker = runtime.broker.connection.progress if connected else None
     if not connected or tracker is None or tracker.run.status != "running":
         tracker = ConnectionProgressTracker(
             str(runtime.config.trade_channel),
@@ -298,12 +307,12 @@ def _establish(runtime: AccountRuntime, connected: bool):
     assert executor is not None
     with runtime.risk.operation(runtime.config, "connection_prepare"):
         if not connected:
-            executor.connect()
-        if not executor.is_connected():
+            get_channel(runtime.config.trade_channel).connect_broker(executor)
+        if not runtime.broker.is_connected():
             raise ConnectionError("账户连接初始化结束，但交易通道尚未就绪")
-        revision = getattr(executor, "connection_revision", None)
+        revision = runtime.broker.connection_revision()
         _reconcile(runtime, executor)
-        if revision != getattr(executor, "connection_revision", None):
+        if revision != runtime.broker.connection_revision():
             raise AccountConnectionUnavailable("核对期间连接已变化，请重新核对")
         if connected and revision != runtime.reconciled_revision:
             runtime.generation += 1

@@ -7,17 +7,25 @@ import pytest
 from axile.server._native import _core, _trading
 
 
-def test_paired_retransmission_is_booked_and_recorded_once(tmp_path):
+@pytest.mark.parametrize("early", [False, True])
+def test_retransmission_is_booked_and_recorded_once(tmp_path, early):
     ledger = _trading.AccountLedger()
     capture = _trading.ReplayCapture(lambda: 10)
     root = str(tmp_path)
     capture.start(capture.open(root, 1, "paired", '{"schema_version":2}'))
     ledger.bind_replay(capture)
-    order = _trading.Order("O", "A", "BUY", "LIMIT", 1, 100, status="已成交", filled_volume=1, avg_price=100)
-    trade = _trading.Trade("T", "A", "O", trade_volume=1, trade_price=100, direction="BUY", offset="OPEN")
-    frame = (trade, (10, False, False), (order, ""))
+    fields = dict(trading_day="20260909", exchange_id="X", exchange_order_id="42")
+    order = _trading.Order("O", "A", "BUY", "LIMIT", 1, 100, status="已成交", filled_volume=1, avg_price=100, **fields)
+    trade = _trading.Trade(
+        "T", "A", "" if early else "O", trade_volume=1, trade_price=100, direction="BUY", offset="OPEN", **fields
+    )
+    frame = (trade, (10, False, False), None if early else (order, ""))
 
-    first, _ = ledger.record_trade(*frame)
+    first, effects = ledger.record_trade(*frame)
+    if early:
+        assert not first
+        first, effects = ledger.report(order, None, False, "")
+    assert effects[0] is not None
     duplicate, _ = ledger.record_trade(*frame)
     capture.finish(False)
 

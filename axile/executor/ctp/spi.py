@@ -69,7 +69,7 @@ class TraderSpi(td.CThostFtdcTraderSpi):
         self.events._query_response(row, info, request_id, is_last)
 
     def OnRtnOrder(self, row):
-        self.events._on_order(row)
+        self.events.on_order(row)
 
     def OnRtnTrade(self, row):
         self.events._on_trade(row)

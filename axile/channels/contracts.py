@@ -18,7 +18,9 @@ from axile.executor.models.account_config import BaseAccountConfig
 
 if TYPE_CHECKING:
     from axile.channels.market_data import MarketDataConfiguration
+    from axile.executor.broker import Broker
     from axile.executor.core import Executor
+    from axile.ledger import Ledger
     from axile.server._native._trading import PriceData
 
 type ChannelId = str
@@ -39,9 +41,13 @@ class ConnectionProgress(Protocol):
 
 
 type ConnectionValidator = Callable[[BaseAccountConfig, ConnectionProgress], None]
-type ExecutorFactory = Callable[[BaseAccountConfig], "Executor"]
+type ExecutorFactory = Callable[["Broker", "Ledger"], "Executor"]
 type CanonicalizeSymbol = Callable[[str], str]
 type QuantizeTargetQuantity = Callable[[float, float, float], float]
+
+
+def _connect_broker(executor: Executor) -> None:
+    executor.broker.connect()
 
 
 def _identity_symbol(symbol: str) -> str:
@@ -457,8 +463,12 @@ class ChannelPlugin:
         API 与前端可见的静态描述。
     account_config_model : type[BaseAccountConfig]
         用于验证渠道账户配置的 Pydantic 模型。
+    create_broker : Callable
+        创建未登录的柜台实例。
     create_executor : ExecutorFactory
-        只创建执行器，账户宿主在注入观察者和流控后调用 connect。
+        使用账户提供的柜台和账本创建执行器。
+    connect_broker : Callable
+        登录需要分步计量或加载合约时由账户调用。
     execution_backend : ExecutionBackend
         执行阻塞渠道逻辑所用的隔离后端。
     required_modules : tuple[str, ...]
@@ -486,7 +496,9 @@ class ChannelPlugin:
 
     descriptor: ChannelDescriptor
     account_config_model: type[BaseAccountConfig]
+    create_broker: Callable[[BaseAccountConfig], Broker] | None = None
     create_executor: ExecutorFactory | None = None
+    connect_broker: Callable[[Executor], None] = _connect_broker
     execution_backend: ExecutionBackend = "process"
     required_modules: tuple[str, ...] = ()
     install_extra: str | None = None

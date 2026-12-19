@@ -194,6 +194,12 @@ def _local_broker(config):
     return LocalBroker(config)
 
 
+def _local_executor(broker, ledger):
+    from axile.executor.local.broker import create_executor
+
+    return create_executor(broker, ledger)
+
+
 def signal_plugin() -> ChannelPlugin:
     """独立行情与本地虚拟柜台。"""
     return ChannelPlugin(
@@ -216,6 +222,7 @@ def signal_plugin() -> ChannelPlugin:
             portfolio=None,
         ),
         account_config_model=SignalAccountConfig,
-        create_executor=_local_broker,
+        create_broker=_local_broker,
+        create_executor=_local_executor,
         order_param_model=OrderParamModel.DIRECTIONAL,
     )

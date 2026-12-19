@@ -107,9 +107,9 @@ def _query_symbol(queries: list, symbol: str | None, errors: list[str], *, allow
     return supported
 
 
-def read_activity(runtime, executor, symbol: str | None, limit: int) -> dict:
+def read_activity(runtime, symbol: str | None, limit: int) -> dict:
     """订阅只读取账本，不触发任何渠道请求。"""
-    ledger = executor.ledger
+    ledger = runtime.ledger
     rows, trade_rows, failure_rows, started, capacity, dropped, query = ledger.activity_snapshot(symbol)
     scope, errors, queried_at = query or ("本次连接观测记录，尚未核对渠道记录", [], None)
     names = ("event_id", "operation", "outcome", "symbol", "order_id", "message", "time")
@@ -126,7 +126,7 @@ def read_activity(runtime, executor, symbol: str | None, limit: int) -> dict:
         reverse=True,
     )
     return {
-        "channel": str(executor.channel_type),
+        "channel": str(runtime.config.trade_channel),
         "orders": orders[:limit],
         "ended_orders": ended_orders[:limit],
         "trades": [_trade(trade) for trade in trades[:limit]],

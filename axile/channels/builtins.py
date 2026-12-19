@@ -112,13 +112,24 @@ def _validate_tq_connection(config: BaseAccountConfig, report: ConnectionProgres
     validate_channel_connection("tq", config, report)
 
 
-def _create_ctp_executor(config: BaseAccountConfig):
-    """根据已验证的 CTP 配置创建执行器。"""
-    from axile.executor.ctp import create_executor
+def _connect_ctp(executor):
+    from axile.executor.ctp import connect
+
+    connect(executor)
+
+
+def _create_ctp_broker(config: BaseAccountConfig):
+    from axile.executor.ctp.broker import CTPBroker
 
     if not isinstance(config, CTPAccountConfig):
         raise TypeError("CTP 渠道需要 CTPAccountConfig")
-    return create_executor(config)
+    return CTPBroker(config)
+
+
+def _create_ctp_executor(broker, ledger):
+    from axile.executor.ctp import create_executor
+
+    return create_executor(broker, ledger)
 
 
 def _configure_ctp_market_data(values: Mapping[str, object]):
@@ -144,27 +155,43 @@ def _configure_gm_market_data(values: Mapping[str, object]):
 
 def _validate_ctp_connection(config: BaseAccountConfig, report: ConnectionProgress) -> None:
     """延迟加载 SDK，并通过正常执行器验证一个临时会话。"""
-    from axile.executor.ctp.connection_validation import validate_connection
+    from axile.executor.connection_validation import validate_channel_connection
 
-    validate_connection(config, report)
+    validate_channel_connection("ctp", config, report)
 
 
-def _create_gm_executor(config: BaseAccountConfig):
-    """根据已验证的掘金配置创建执行器."""
-    from axile.executor.gm import create_executor
+def _create_gm_broker(config: BaseAccountConfig):
+    from axile.executor.gm.broker import GMBroker
 
     if not isinstance(config, GMAccountConfig):
         raise TypeError("GM 渠道需要 GMAccountConfig")
-    return create_executor(config)
+    return GMBroker(config)
 
 
-def _create_tq_executor(config: BaseAccountConfig):
-    """根据已验证的天勤配置创建执行器."""
-    from axile.executor.tq import create_executor
+def _create_gm_executor(broker, ledger):
+    from axile.executor.gm import create_executor
+
+    return create_executor(broker, ledger)
+
+
+def _connect_tq(executor):
+    from axile.executor.tq.fills import connect
+
+    connect(executor)
+
+
+def _create_tq_broker(config: BaseAccountConfig):
+    from axile.executor.tq.broker import TQBroker
 
     if not isinstance(config, TQAccountConfig):
-        raise TypeError("天勤渠道需要 TQAccountConfig")
-    return create_executor(config)
+        raise TypeError("TQ 渠道需要 TQAccountConfig")
+    return TQBroker(config)
+
+
+def _create_tq_executor(broker, ledger):
+    from axile.executor.tq import create_executor
+
+    return create_executor(broker, ledger)
 
 
 def _ctp_plugin() -> ChannelPlugin:
@@ -285,6 +312,8 @@ def _ctp_plugin() -> ChannelPlugin:
             calendar=ChannelCalendar(calendar_id="china", label="中国交易日历"),
         ),
         account_config_model=CTPAccountConfig,
+        create_broker=_create_ctp_broker,
+        connect_broker=_connect_ctp,
         create_executor=_create_ctp_executor,
         configure_market_data=_configure_ctp_market_data,
         validate_connection=_validate_ctp_connection,
@@ -416,6 +445,7 @@ def _gm_plugin() -> ChannelPlugin:
             calendar=ChannelCalendar(calendar_id="china", label="中国交易日历"),
         ),
         account_config_model=GMAccountConfig,
+        create_broker=_create_gm_broker,
         create_executor=_create_gm_executor,
         configure_market_data=_configure_gm_market_data,
         execution_backend="process",
@@ -541,6 +571,8 @@ def _tq_plugin() -> ChannelPlugin:
             calendar=ChannelCalendar(calendar_id="china", label="中国交易日历"),
         ),
         account_config_model=TQAccountConfig,
+        create_broker=_create_tq_broker,
+        connect_broker=_connect_tq,
         create_executor=_create_tq_executor,
         configure_market_data=_configure_tq_market_data,
         execution_backend="process",

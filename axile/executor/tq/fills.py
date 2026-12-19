@@ -72,7 +72,7 @@ def close_offset(executor, symbol, sell, volume):
 def record_trade(executor, trade: Trade) -> bool:
     """用合约乘数将当日成交写入账户账本。"""
     instrument = executor.broker._catalog_records.get(trade.native_symbol)
-    return executor.apply_trade(
+    return executor.ledger.apply_trade(
         trade,
         instrument.multiplier if instrument else None,
         cash_stock=False,
@@ -100,7 +100,7 @@ def _load_initial_assets(self, quantity: bool) -> AccountAssets:
     return self.get_account_assets()
 
 
-def connect(executor, config):
+def connect(executor):
     """将合约目录请求放在执行侧的查询额度内。"""
     broker = executor.broker
     broker.connect()
@@ -122,7 +122,7 @@ def prepare_order(executor, symbol, direction, order_type, volume, kwargs):
     catalog_execution.ensure_instrument_symbols(executor, [symbol])
 
 
-def on_order(executor, report, *, changed=None, cancel_error=None):
+def on_order(executor, report, *, reset=False, cancel_error=None):
     """处理委托、重连后的完整委托集合和撤单拒绝。"""
     if cancel_error is not None:
         executor.record_failure(
@@ -132,19 +132,10 @@ def on_order(executor, report, *, changed=None, cancel_error=None):
             cancel_error,
             event_id=f"tq-notify-{report.get('notification_id')}",
         )
-    elif changed is not None:
+    elif reset:
         resolver = executor.broker._require_runtime().resolver
         with _order_set(executor) as watermark:
             orders = [to_order(value, resolver) for value in report]
-            accepted = executor.reconcile_orders(orders, watermark, drop_missing=True)
-        for index in accepted:
-            if index in changed:
-                executor._callback_dispatcher.dispatch_order_update(orders[index])
-    elif executor.accept_order(report):
-        executor._callback_dispatcher.dispatch_order_update(report)
-
-
-def on_trade(executor, trade):
-    """仅分发首次入账的成交。"""
-    if executor.record_trade(trade):
-        executor._callback_dispatcher.dispatch_trade_record(trade)
+            executor.reconcile_orders(orders, watermark, drop_missing=True)
+    else:
+        executor.ledger.accept_order(report)

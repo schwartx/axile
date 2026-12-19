@@ -12,38 +12,36 @@ from axile.executor.quota import dispatch, quota_wait_budget
 __all__ = ["create_executor", "OptionActionRecord", "OptionActionStatus", "OptionActionType"]
 
 
-def create_executor(account_config):
+def create_executor(broker, ledger):
     """创建尚未连接的 CTP 账户。"""
-    from axile.executor.connection_state import connection_monitor
     from axile.executor.core import Executor
     from axile.executor.ctp import settlement
-    from axile.executor.ctp.broker import CTPBroker
 
     executor = Executor(
         TradeChannel("ctp"),
-        account_config,
-    )
-    executor._startup_trades = []
-    executor._validation_catalog = False
-    executor.attach_broker(
-        CTPBroker(
-            account_config,
-            connection=connection_monitor(executor),
-            logger=executor.logger,
-            on_order=partial(settlement.on_order, executor),
-            on_trade=partial(settlement.on_trade, executor),
-            on_quote=executor.on_quote,
-            on_connection=partial(on_connection, executor),
-            on_account_change=executor.invalidate_assets,
-        ),
+        broker=broker,
+        ledger=ledger,
         read_account=settlement.get_account_assets,
         value_account=settlement.estimate_equity,
-        book_trade=settlement.record_trade,
         initial_query=settlement.load_initial_assets,
         initial_account=settlement.initial_account_assets,
         execution_query=settlement.read_execution_assets,
     )
+    broker.on_order = partial(settlement.on_order, executor)
+    broker.on_trade = partial(settlement.record_trade, executor)
+    broker.on_quote = executor.on_quote
+    broker.on_connection = partial(on_connection, executor)
+    broker.on_account_change = executor.invalidate_assets
+    executor._validation_catalog = False
     return executor
+
+
+def connect(executor):
+    """逐次计量 CTP 认证、登录和结算请求。"""
+    broker = executor.broker
+    for name, request, stage in broker.connection_requests():
+        dispatch(executor, name, partial(broker._send_stage, name, request, stage))
+    broker._require_active_connection()
 
 
 def _require_new_order_ready(executor, symbol=None):
@@ -77,10 +75,6 @@ def on_connection(executor, state, reason=""):
             reconcile_sample(executor)
         else:
             executor._instrument_provider.bind(partial(query_catalog, executor), channel="ctp")
-    elif state == "ready":
-        for row in executor._startup_trades:
-            settlement.record_trade(executor, executor.broker._convert_trade(row))
-        executor._startup_trades.clear()
     elif state == "catalog_progress":
         executor._instrument_provider.progress(reason)
     elif state == "disconnected":
