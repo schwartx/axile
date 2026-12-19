@@ -23,7 +23,7 @@ from axile.common.trade_channel import TradeChannel
 from axile.executor.local.sources import validate_signal_sources
 from axile.server._native import _core
 from axile.server.db.models import Account, AccountUpdate
-from axile.server.db.models.account import AccountControlConfigError
+from axile.server.db.models.account import AccountControlConfigError, validate_scheduled_algorithm_channels
 from axile.server.db.models.account_validation import _check_algorithm_channel_compat
 
 
@@ -90,36 +90,6 @@ def account_input_error_detail(
     return error.details if isinstance(error, AccountControlConfigError) else str(error)
 
 
-def _resolve_next_account_control_binding(
-    db_account: Account,
-    account: AccountUpdate,
-) -> tuple[TradeChannel, str]:
-    """
-    解析更新后生效的交易渠道与账户控制 preset.
-
-    Parameters
-    ----------
-    db_account : Account
-        当前数据库中的账户对象。
-    account : AccountUpdate
-        本次更新请求。
-
-    Returns
-    -------
-    tuple[TradeChannel, str]
-        更新后生效的交易渠道与账户控制 preset。
-    """
-    next_trade_channel = (
-        db_account.trade_channel
-        if account.trade_channel is None or account.trade_channel is UNSET
-        else account.trade_channel
-    )
-    next_preset = db_account.account_control_preset
-    if account.account_control_preset is not None and account.account_control_preset is not UNSET:
-        next_preset = account.account_control_preset
-    return next_trade_channel, next_preset
-
-
 def normalize_futures_controls(data: dict[str, Any], channel: str, previous: Account | None = None) -> None:
     """新增名单项使用分品种校验，保留原栏已有合约的精确范围。"""
     if channel not in {"ctp", "tq"}:
@@ -137,62 +107,41 @@ def normalize_futures_controls(data: dict[str, Any], channel: str, previous: Acc
         data[field] = normalized
 
 
-def _build_account_update_data(account: AccountUpdate) -> dict[str, object]:
-    """
-    将账户更新请求转换为可直接持久化的字段映射.
-
-    Parameters
-    ----------
-    account : AccountUpdate
-        本次更新请求。
-
-    Returns
-    -------
-    dict[str, object]
-        已完成特殊字段规范化的更新载荷。
-    """
-    data = to_payload(account, exclude_unset=True, mode="json")
+async def prepare_patch(current: Account, patch: AccountUpdate) -> dict[str, Any]:
+    """只校验变更涉及的组合约束。未提交的同渠道凭证沿用原值。"""
+    data: dict[str, Any] = to_payload(patch, exclude_unset=True, mode="json")
+    channel = data.get("trade_channel", current.trade_channel)
+    market = data.get("market", current.market)
+    if data.keys() & {"trade_channel", "account_control_preset"}:
+        validate_preset(data.get("account_control_preset", current.account_control_preset), channel)
+    if data.keys() & {"trade_channel", "account_config", "market"}:
+        config = data.get("account_config", {})
+        if channel == current.trade_channel:
+            config = {**current.account_config, **config}
+        normalized = await validate_channel_account_config(
+            channel, config, market, check_sources="account_config" in data
+        )
+        if data.keys() & {"account_config", "trade_channel"}:
+            data["account_config"] = normalized
+    if data.keys() & {"trade_channel", "channel_options", "market"}:
+        validate_gm_schedule(channel, market, data.get("channel_options", current.channel_options))
+    if data.keys() & {"trade_channel", "algorithm"}:
+        _check_algorithm_channel_compat(data.get("algorithm", current.algorithm), channel, "下单算法")
+    if data.keys() & {"trade_channel", "empty_positions_algorithm"}:
+        _check_algorithm_channel_compat(
+            data.get("empty_positions_algorithm", current.empty_positions_algorithm), channel, "清仓算法"
+        )
+    if data.keys() & {"trade_channel", "algorithm_schedule", "product_algorithms"}:
+        products = validate_scheduled_algorithm_channels(
+            channel,
+            current.algorithm_schedule if patch.algorithm_schedule is UNSET else patch.algorithm_schedule,
+            current.product_algorithms if patch.product_algorithms is UNSET else patch.product_algorithms,
+        )
+        if "product_algorithms" in data:
+            data["product_algorithms"] = to_payload(products, mode="json")
     if data.get("portfolio_id") == -1:
         data["portfolio_id"] = None
-    return data
-
-
-async def prepare_patch(db_account: Account, account: AccountUpdate) -> dict[str, object]:
-    """按更新后的完整配置校验，未提交的凭证沿用原值。"""
-    # 账户控制 binding 要按“更新后的目标状态”校验，不能只看当前库里的旧值。
-    next_trade_channel, next_preset = _resolve_next_account_control_binding(db_account, account)
-    validate_preset(next_preset, next_trade_channel)
-    # 同渠道 PATCH 保留未提交的凭证；切换渠道则以新配置替换，避免旧渠道
-    # 专属字段混入新模型校验。
-    next_account_config = (
-        db_account.account_config
-        if account.account_config is None or account.account_config is UNSET
-        else account.account_config
-        if next_trade_channel != db_account.trade_channel
-        else {**db_account.account_config, **account.account_config}
-    )
-    normalized_account_config = await validate_channel_account_config(
-        next_trade_channel,
-        next_account_config,
-        db_account.market,
-        check_sources=account.account_config is not UNSET,
-    )
-    # 算法与渠道按"更新后的目标状态"配对校验:PATCH 可能只改其一,必须取生效后的组合。
-    next_options = account.channel_options if account.channel_options is not UNSET else db_account.channel_options
-    validate_gm_schedule(next_trade_channel, db_account.market, next_options)
-    next_algorithm = (
-        account.algorithm if account.algorithm is not None and account.algorithm is not UNSET else db_account.algorithm
-    )
-    next_empty_algorithm = (
-        account.empty_positions_algorithm
-        if account.empty_positions_algorithm is not None and account.empty_positions_algorithm is not UNSET
-        else db_account.empty_positions_algorithm
-    )
-    _check_algorithm_channel_compat(next_algorithm, str(next_trade_channel), "下单算法")
-    _check_algorithm_channel_compat(next_empty_algorithm, str(next_trade_channel), "清仓算法")
-
-    data = _build_account_update_data(account)
-    normalize_futures_controls(data, next_trade_channel, db_account)
+    normalize_futures_controls(data, channel, current)
     if "supplement" in data and data["supplement"] is not None and "cron_expr" not in data:
         raise ValueError("启用或修改补发时必须同时提交基础 cron_expr")
     if (
@@ -202,19 +151,11 @@ async def prepare_patch(db_account: Account, account: AccountUpdate) -> dict[str
         data["execution_notification_code"] = None
     if (
         data.get("feishu_key")
-        and not db_account.feishu_key
-        and not db_account.execution_notification_code
+        and not current.feishu_key
+        and not current.execution_notification_code
         and "execution_notification_code" not in data
     ):
         data["execution_notification_code"] = DEFAULT_ACCOUNT_NOTIFICATION_CODE
-    next_notification_code = data.get("execution_notification_code", db_account.execution_notification_code)
-    if next_notification_code:
-        validate_notification_function(str(next_notification_code))
-    if data.get("account_config") is not None or data.get("trade_channel") is not None:
-        data["account_config"] = normalized_account_config
-    validated_account = parse_input(Account, to_payload(db_account) | data)
-    if "product_algorithms" in data:
-        data["product_algorithms"] = {
-            key: to_payload(profile, mode="json") for key, profile in validated_account.product_algorithms.items()
-        }
+    if code := data.get("execution_notification_code"):
+        validate_notification_function(code)
     return data

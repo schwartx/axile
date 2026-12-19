@@ -264,7 +264,9 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     await execution.accept(runtime, _command("buy"))
     trade = runtime.task
     service = AccountService(runtime)
-    receipt = await service.UpdateConfig(pb.ConfigUpdate(patch_json=b'{"long_leverage":3}'), None)
+    receipt = await service.UpdateConfig(
+        pb.ConfigUpdate(patch_json=b'{"long_leverage":3,"execution_timeout":65,"backtest_fee_rate":0.001}'), None
+    )
     assert receipt.deferred and receipt.request_id
     before = await get_account(1)
     assert before and before.long_leverage == saved.long_leverage
@@ -277,11 +279,17 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     assert after and runtime.config.long_leverage == after.long_leverage == 3
     assert isinstance(runtime.broker, LocalBroker) and runtime.broker is not broker
     broker = runtime.broker
+    assert runtime.config is saved is broker.account is runtime.catalog.account
+    assert broker.account.execution_timeout == after.execution_timeout == 65
+    assert runtime.config.backtest_fee_rate == after.backtest_fee_rate == 0.001
     assert broker.assets.total_asset == 9999 and broker.assets.available_cash == 9899
     await asyncio.to_thread(broker._initialize_connection, broker.config)
     assert broker.assets.contract_state and broker.assets.total_asset == 9999
     await execution.accept(
         runtime, pb.ExecuteRequest(kind=pb.ExecuteRequest.CLEAR_POSITIONS, trigger_source="manual", command_id="clear")
     )
+    assert not saved.is_started and runtime.schedule.master is None
     await runtime.task
+    stopped = await get_account(1)
+    assert stopped and not stopped.is_started
     assert not broker.assets.positions and broker.assets.total_asset == pytest.approx(9997.001)

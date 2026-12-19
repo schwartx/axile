@@ -855,7 +855,7 @@ pub fn account_update(path: &str, request: &Value) -> Result<Value, AnalysisErro
             let key = crate::connection_state::config_key(channel, config)?;
             crate::connection_state::reset_connection_for_config(&connection, account_id, &key)?;
         }
-        require_on(&connection, account_id)
+        public_account(require_on(&connection, account_id)?, request)
     })
 }
 
@@ -1034,26 +1034,17 @@ pub fn account_latest_portfolio(path: &str, request: &Value) -> Result<Value, An
     })
 }
 
-pub fn account_update_backtest(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+/// 运行中仅核对归档状态、连接实例和组合绑定，不重新加载账户配置。
+pub fn account_runtime_valid(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let account_id = id(request)?;
-    let now = now(request)?;
-    let patch = request
-        .get("patch")
-        .and_then(Value::as_object)
-        .ok_or_else(|| invalid("缺少回测设置"))?;
-    if patch.keys().any(|name| !BACKTEST.contains(&name.as_str())) {
-        return Err(invalid("回测设置包含未知字段"));
-    }
-    let connection = writer_scope::open_writer(Path::new(path))?;
-    writer_scope::immediate(&connection, || {
-        require_on(&connection, account_id)?;
-        ensure_current_on(&connection, account_id)?;
-        patch_on(&connection, account_id, patch, now)?;
+    crate::with_read_snapshot(Path::new(path), |connection| {
         connection.query_row(
-            "SELECT json_extract(backtest,'$.backtest_fee_rate') FROM account_settings WHERE account_id=?1",
-            [account_id],
-            |row| Ok(json!({"backtest_weight_type":"cs","backtest_fee_rate":row.get::<_, f64>(0)?})),
-        ).map_err(sql)
+            "SELECT EXISTS(SELECT 1 FROM account a JOIN account_connection_state s ON s.account_id=a.id
+             WHERE a.id=?1 AND a.archived_at_us IS NULL AND s.instance_id=?2 AND s.config_key=?3
+             AND a.portfolio_id IS ?4)",
+            params![account_id, request["instance_id"].as_str(), request["config_key"].as_str(), request["portfolio_id"].as_i64()],
+            |row| row.get::<_, bool>(0),
+        ).map(Value::Bool).map_err(sql)
     })
 }
 

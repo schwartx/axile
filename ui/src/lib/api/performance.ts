@@ -1,7 +1,7 @@
 import { Code, ConnectError } from '@connectrpc/connect'
 import { commands, decode } from '@/lib/api/runtime'
 import { apiGet, apiSend } from '@/lib/api/client'
-import type { AccountPerformance, PerformanceSettings } from '@/types/api'
+import type { AccountPerformance } from '@/types/api'
 import type { CostSummary, CostTrade } from '@/features/history/costs'
 import type { ChartSelection } from '@/features/history/chartModel'
 
@@ -68,10 +68,6 @@ export const refreshPerformance = (id: number) => apiSend('POST', `/account/anal
 export function getPerformanceCosts<T = CostExecutionRow | CostSymbolRow | CostTrade>(id: number, query: CostQuery, signal?: AbortSignal) {
   const params = new URLSearchParams(Object.entries(query).filter(([, value]) => value != null).map(([key, value]) => [key, String(value)]))
   return apiGet<CostPage<T>>(`/account/analysis/${id}/costs?${params}`, signal)
-}
-
-export function savePerformanceSettings(id: number, settings: PerformanceSettings) {
-  return apiSend<PerformanceSettings>('PATCH', `/account/performance-settings/${id}`, settings)
 }
 
 /** Source revision and the last complete native calculation. */

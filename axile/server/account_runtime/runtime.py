@@ -7,6 +7,7 @@ import json
 import os
 import re
 import threading
+from dataclasses import fields
 from datetime import UTC
 from functools import partial
 
@@ -42,7 +43,6 @@ from axile.server.db.models import Account, now_str
 from axile.server.db.models.account_order import OrderCancelRequest
 from axile.server.execution.receipts import busy
 from axile.server.native_store import native_call, native_operation
-from axile.server.repositories import get_account
 
 
 async def bounded(call, *args, seconds, progress=None):
@@ -51,6 +51,7 @@ async def bounded(call, *args, seconds, progress=None):
         return await native_call(call, *args)
 
 
+_CONFIG_TYPES = {field.name: field.type for field in fields(Account)}
 SYMBOL = re.compile(r"[A-Za-z0-9_.:/-]{0,100}")
 
 
@@ -74,7 +75,7 @@ class AccountRuntime:
         self.state = AccountState(binding)
         self.quota = QuotaStream(binding)
         self.risk = Risk(self)
-        self.catalog = CatalogProvider(account.is_started)
+        self.catalog = CatalogProvider(account)
         self.generation = 0
         self.unresolved_orders: set[tuple[str, str]] = set()
         self.slot = asyncio.Lock()
@@ -90,11 +91,11 @@ class AccountRuntime:
         self.closing = False
         self.retired = False
         self.replay_lock = threading.RLock()
-        self.replay_config = self.replay_resources = self.replay_recorder = None
+        self.replay_context, self.replay_supported = replay.replay_declaration(account)
+        self.replay_recorder = None
         self.replay_error = self.replay_execution_id = None
-        self.replay_execution_symbols = ()
         self.replay_connection_ready = False
-        replay.configure_replay(self, replay.replay_config(account))
+        replay.configure_replay(self)
 
     @property
     def account_id(self) -> int:
@@ -129,41 +130,31 @@ class AccountRuntime:
         )
 
     async def current(self):
-        """配置变化需由主管在旧进程退出后创建新实例。"""
-        previous = self.config
-        account = await get_account(self.account_id)
-        if (
-            not account
-            or account.archived_at
-            or not account.connection_state
-            or account.connection_state.instance_id != self.state.binding.instance_id
-        ):
-            self.retired = True
-            raise AccountConnectionUnavailable("账户已停用或实例已失效")
-        if connection_config_key(account.trade_channel, account.account_config) != self.state.binding.config_key:
-            self.retired = True
-            self.state.changed.set()
-            raise AccountConnectionUnavailable("账户已删除或连接配置已变更，请重建账户进程")
+        """只核对进程所有权，读操作不能覆盖正在使用的配置。"""
         if self.closing or self.retired:
             raise AccountConnectionUnavailable("账户进程停止受理新操作")
-        if self.controller is not None:
-            if self.config.portfolio_id != account.portfolio_id:
-                raise AccountConnectionUnavailable("执行期间账户组合已变更")
-            return self.config
-        # 异步读取期间可能已应用新的配置，不能用较早的查询结果覆盖它。
-        if self.config is not previous:
-            return self.config
-        self._apply_config(account)
-        return account
+        binding = self.state.binding
+        portfolio_id = self.config.portfolio_id
+        valid = await native_operation(
+            "account_runtime_valid",
+            {
+                "account_id": self.account_id,
+                "instance_id": binding.instance_id,
+                "config_key": binding.config_key,
+                "portfolio_id": portfolio_id,
+            },
+        )
+        if portfolio_id != self.config.portfolio_id:
+            return await self.current()
+        if not valid:
+            self.retired = True
+            self.state.changed.set()
+            raise AccountConnectionUnavailable("账户已停用或实例已失效")
+        return self.config
 
-    def _apply_config(self, account):
-        if self.config.portfolio_id != account.portfolio_id:
-            self.target = None
-        self.config = account
-        self.catalog.enabled = account.is_started
-
-    async def update_config(self, data):
-        """持有账户槽提交配置；无法原地生效时停止受理，由主管恢复。"""
+    async def update_config(self, data, public_fields):
+        """持有账户槽提交局部修改。事务成功后同步更新唯一的账户对象。"""
+        changes = {key: from_payload(_CONFIG_TYPES[key], value) for key, value in data.items()}
         saved = await native_operation(
             "account_update",
             {
@@ -171,17 +162,28 @@ class AccountRuntime:
                 "instance_id": self.state.binding.instance_id,
                 "patch": data,
                 "now": now_str(),
+                **public_fields,
             },
         )
         try:
-            account = from_payload(Account, saved)
-            if connection_config_key(account.trade_channel, account.account_config) != self.state.binding.config_key:
+            account = self.config
+            if saved["portfolio_id"] != account.portfolio_id:
+                self.target = None
+            for name, value in changes.items():
+                setattr(account, name, value)
+            account.updated_at = saved["updated_at"]
+            if (
+                changes.keys() & {"trade_channel", "account_config"}
+                and connection_config_key(account.trade_channel, account.account_config)
+                != self.state.binding.config_key
+            ):
                 self.retired = True
                 self.schedule.changed.set()
                 return saved
-            self._apply_config(account)
-            self.schedule.configure(account)
-            await native_call(replay.configure_replay, self, replay.replay_config(account))
+            if changes.keys() & {"is_started", "cron_expr", "supplement", "channel_options", "portfolio_id", "market"}:
+                self.schedule.configure(account)
+            if "replay_recording_enabled" in changes:
+                await native_call(replay.configure_replay, self)
             self.state.changed.set()
         except Exception:
             self.retired = True
@@ -511,8 +513,8 @@ class AccountRuntime:
             if progress.execution_id or progress.changed_at != collected:
                 collected = progress.changed_at
                 await asyncio.to_thread(collect_process, os.getpid())
-            if (self.catalog.enabled, self.catalog.last_execution) != priority:
-                priority = self.catalog.enabled, self.catalog.last_execution
+            if (self.config.is_started, self.catalog.last_execution) != priority:
+                priority = self.config.is_started, self.catalog.last_execution
                 await self.catalog.update_priority()
             if self.broker and not self.slot.locked():
                 try:

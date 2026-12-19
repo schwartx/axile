@@ -77,6 +77,7 @@ class Schedule(Scheduler):
 
     def stop(self):
         """清仓受理后立即撤销自动调度。"""
+        self.runtime.config.is_started = False
         self.cron = None
         self.master = self.prepare = self.pending = None
         self.refresh = False

@@ -650,7 +650,7 @@ business_operations! { register_json_operations, business_json_operation, PyByte
     notifications_get_system_json => crate::notifications::get_system,
     portfolio_query_json => crate::portfolio_ops::portfolio_query,
     portfolio_operation_json => crate::portfolio_ops::portfolio_operation,
-    account_update_backtest => crate::accounts::account_update_backtest,
+    account_runtime_valid => crate::accounts::account_runtime_valid,
     control_audit_summary_json => crate::control_audit::control_audit_summary,
     control_audit_executions_json => crate::control_audit::control_audit_executions,
     control_audit_events_json => crate::control_audit::control_audit_events,

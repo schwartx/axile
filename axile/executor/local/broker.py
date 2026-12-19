@@ -43,7 +43,7 @@ class LocalBroker(Broker):
         self.market = account.market
         self.stock = signal_market_descriptor(self.market).market == "ashare"
         self.catalog = catalog
-        self.timeout = account.execution_timeout
+        self.account = account
 
     def _initialize_connection(self, account_config):
         snapshot = native_operation_sync("asset_snapshot_latest", {"account_id": self.account_id, "follow_only": True})
@@ -112,11 +112,13 @@ class LocalBroker(Broker):
         """仅从行情配置取数，缺失或过期不能成交。"""
         source = self.config.quote_source
         if source.kind == "custom":
-            rows = read_custom_quotes(source.code, symbols, self.timeout)
+            rows = read_custom_quotes(source.code, symbols, self.account.execution_timeout)
         else:
             state = self.assets.contract_state or {}
             starts = {leg["symbol"]: leg.get("time", 0) for leg in state.get("legs", {}).values()}
-            rows = _read_channel_quotes(source, symbols, self.timeout, market_config=self.market_config, starts=starts)
+            rows = _read_channel_quotes(
+                source, symbols, self.account.execution_timeout, market_config=self.market_config, starts=starts
+            )
         self.quotes.update(rows)
         for quote in rows.values():
             for callback in tuple(self._prices):
@@ -132,7 +134,7 @@ class LocalBroker(Broker):
         """产品规则来自本地设置，分档参数由来源账户只读提供。"""
         if self.config.follow_account_id is not None:
             return self.catalog.contract_parameters(self.config.follow_account_id, symbols)
-        return product_rules.reader()(symbols, self.timeout)
+        return product_rules.reader()(symbols, self.account.execution_timeout)
 
     def get_tick_size(self, symbol):
         """读取盘口的最小价格变动单位。"""

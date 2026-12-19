@@ -35,7 +35,6 @@ from axile.server.db.models import AccountUpdate
 from axile.server.db.models.account import AccountControlConfigError
 from axile.server.native_store import native_call, native_operation
 from axile.server.portfolio_runner import calculate_portfolio
-from axile.server.repositories import get_account
 
 
 class AccountService(AccountServiceServicer):
@@ -109,16 +108,12 @@ class AccountService(AccountServiceServicer):
 
     async def _save_config(self, request):
         r = self.runtime
-        current = await get_account(r.account_id)
-        if not current or current.archived_at:
-            raise Busy("账户不存在或已归档")
         try:
             patch = parse_input(AccountUpdate, json.loads(request.patch_json))
-            data = await prepare_patch(current, patch)
+            data = await prepare_patch(r.config, patch)
         except (AccountControlConfigError, ValueError, TypeError) as exc:
             return pb.CommandResult(result_json=encode({"error": account_input_error_detail(exc, None)}))
-        saved = await r.update_config(data)
-        account = await native_operation("account_public", {"account": saved, **public_fields()})
+        account = await r.update_config(data, public_fields())
         return pb.CommandResult(result_json=encode({"account": account}))
 
     async def ScheduleIdle(self, request, context):

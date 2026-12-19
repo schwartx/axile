@@ -52,9 +52,9 @@ def instrument(row: pb.Instrument) -> Instrument:
 class CatalogProvider:
     """对接现有同步 SDK。只有交易线程等待资料，gRPC 循环继续服务柜台来源。"""
 
-    def __init__(self, enabled: bool) -> None:
+    def __init__(self, account) -> None:
         self.loop = asyncio.get_running_loop()
-        self.enabled = enabled
+        self.account = account
         self.last_execution = ""
         self.channel = ""
         self.epoch = ""
@@ -101,7 +101,7 @@ class CatalogProvider:
             context, ended = self._stream
             demand.source_epoch = self.epoch
             demand.channel = self.channel
-            demand.enabled = self.enabled
+            demand.enabled = self.account.is_started
             demand.last_execution = self.last_execution
             try:
                 await context.write(demand)

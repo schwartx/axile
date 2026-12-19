@@ -63,7 +63,12 @@ async def _save_acceptance(runtime, request, execution_id, kind):
         from axile.server.execution.rebalance import admission_algorithm
 
         data["algorithm"] = admission_algorithm(account, request)
-    return await native_operation("execution_accepted", data)
+    accepted = await native_operation("execution_accepted", data)
+    if accepted and clear:
+        # 停调度和受理已在同一事务提交，不再发第二次配置写入。
+        account.updated_at = now
+        runtime.schedule.stop()
+    return accepted
 
 
 async def accept(runtime: AccountRuntime, request: pb.ExecuteRequest):
@@ -103,9 +108,6 @@ async def accept(runtime: AccountRuntime, request: pb.ExecuteRequest):
             raise
         runtime.state.begin(key, kind)
         runtime.catalog.last_execution = runtime.state.progress.changed_at
-        if kind == ExecutionKind.CLEAR_POSITIONS:
-            runtime.catalog.enabled = False
-            runtime.schedule.stop()
         runtime.task = asyncio.create_task(_run(runtime, request, key))
         return pb.ExecutionAccepted(execution_id=key)
     finally:

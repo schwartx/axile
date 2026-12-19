@@ -303,7 +303,6 @@ def _establish(runtime: AccountRuntime, connected: bool):
 
     executor = runtime.broker
     assert executor is not None
-    replay.bind_replay_resources(runtime, runtime.config, executor)
     with runtime.risk.operation(runtime.config, "connection_prepare"):
         if not connected and not _connected(executor):
             if executor.account_config is None:
@@ -334,8 +333,6 @@ def _release_session(runtime: AccountRuntime):
         raise
     runtime.connection_attempted = False
     runtime.reconciled_revision = None
-    with runtime.replay_lock:
-        runtime.replay_resources = None
 
 
 def disconnect(runtime: AccountRuntime):
