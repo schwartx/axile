@@ -356,7 +356,7 @@ class ExecutionLoop:
                 deadline,
                 (getattr(self.owner, "orders_prechecked", False), persist),
                 parallel,
-                self.target if self.virtual else self,
+                self.target if self.virtual else self.owner._prepared_execution,
                 self.control.instance_id,
             )
             try:

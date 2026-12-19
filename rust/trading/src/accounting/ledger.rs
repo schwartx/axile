@@ -733,7 +733,7 @@ impl PyLedger {
     }
     fn respond(&mut self, run: &str, cmd: &PyCommand, reply: Answer, now: f64) -> PyResult<()> {
         self.0
-            .respond(run, &cmd.0, answer(reply), now)
+            .respond(run, &cmd.0, answer(reply)?, now)
             .map_err(error)
     }
     fn strategy_finished(&mut self, run: &str, leg: u64, issue: Option<ErrorRow>) -> PyResult<()> {

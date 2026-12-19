@@ -295,13 +295,9 @@ impl Driver {
                     let reason = evidence.8;
                     // 重定价替换本轮数量依据，已准备过的策略仍用于解释减仓结果。
                     let record = self.evidence.entry(plan.symbol.clone()).or_default();
-                    record.strategy |= plan.session.is_none();
+                    record.strategy = true;
                     record.sizing =
                         Some(crate::sizing::Sizing::new(*weight, &plan.pricing, evidence));
-                    if let Some((code, message)) = plan.session.take() {
-                        rejected.push((plan.symbol, quantity, code, message, true));
-                        continue;
-                    }
                     let Some(target) = quantity else {
                         rejected.push((
                             plan.symbol,

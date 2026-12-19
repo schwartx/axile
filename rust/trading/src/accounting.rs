@@ -29,6 +29,9 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<price::PyPrice>()?;
     m.add_class::<price::PyFeed>()?;
     m.add_function(wrap_pyfunction!(request::position_targets, m)?)?;
+    m.add_function(wrap_pyfunction!(request::prepare_execution, m)?)?;
+    m.add_function(wrap_pyfunction!(request::product_deadlines, m)?)?;
+    m.add_function(wrap_pyfunction!(engine::volume_bounds, m)?)?;
     m.add_function(wrap_pyfunction!(request::matches_symbol_control, m)?)?;
     m.add_class::<gm::GMSymbolResolver>()?;
     m.add_class::<facts::PyOrder>()?;

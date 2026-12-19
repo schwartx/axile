@@ -18,6 +18,7 @@ pub struct Targets {
     forbidden: HashSet<String>,
     risk: HashSet<String>,
     products: Vec<(String, String)>,
+    deadlines: Option<std::sync::Arc<Deadlines>>,
 }
 
 impl From<Input> for Targets {
@@ -29,6 +30,7 @@ impl From<Input> for Targets {
             forbidden,
             risk,
             products,
+            deadlines: None,
         }
     }
 }
@@ -46,7 +48,38 @@ pub fn futures_scope(symbol: &str, products: &[(String, String)]) -> Option<Stri
     hits.next().is_none().then(|| format!("{m}.{c}"))
 }
 
+/// 左闭右开；午夜前入场时，次日收盘分钟可超过 1440。
+pub fn session_end(start: u16, end: u16, now: u16) -> Option<u16> {
+    let overnight = start >= end;
+    let stop = if overnight { end + 1440 } else { end };
+    let current = if overnight && now < start {
+        now + 1440
+    } else {
+        now
+    };
+    (start..stop)
+        .contains(&current)
+        .then_some(if now < end { end } else { stop })
+}
+
+pub type Deadlines = HashMap<String, Option<i64>>;
+
 impl Targets {
+    pub fn closed_symbols(&self) -> Vec<String> {
+        let mut symbols: Vec<_> = self.closed.iter().cloned().collect();
+        symbols.sort();
+        symbols
+    }
+
+    pub fn restrict(&mut self, deadlines: std::sync::Arc<Deadlines>, rows: Vec<Candidate>) {
+        self.closed.extend(
+            rows.into_iter()
+                .map(|r| r.0)
+                .filter(|s| !deadlines.contains_key(s)),
+        );
+        self.deadlines = Some(deadlines);
+    }
+
     pub fn matches(symbol: &str, codes: &HashSet<String>, products: &[(String, String)]) -> bool {
         !codes.is_empty()
             && (codes.contains(symbol)
@@ -73,7 +106,11 @@ impl Targets {
                 symbol.clone(),
                 if risk { 0. } else { weight },
                 risk,
-                self.closed.contains(symbol),
+                self.closed.contains(symbol)
+                    || self
+                        .deadlines
+                        .as_ref()
+                        .is_some_and(|d| !d.contains_key(symbol)),
                 held.contains(symbol),
             ));
         };
@@ -118,8 +155,8 @@ impl Driver {
     }
 }
 
-pub type QuoteFacts = (Option<String>, bool, Option<crate::sizing::Specification>);
-pub type QuoteRequests = (Vec<String>, Vec<String>, Vec<String>, HashSet<String>);
+pub type QuoteFacts = (Option<String>, Option<crate::sizing::Specification>);
+pub type QuoteRequests = (Vec<String>, Vec<String>, HashSet<String>);
 
 impl Command {
     pub fn planning_inputs(&self, quantity_offset: bool) -> Vec<(&str, f64, bool)> {
@@ -149,17 +186,16 @@ impl Command {
         let planning = book.planning(
             facts
                 .iter()
-                .filter(|(_, f)| f.2.is_some())
+                .filter(|(_, f)| f.1.is_some())
                 .map(|(s, _)| s.as_str()),
         );
-        let (mut blocking, mut cached, mut references, mut unchanged) =
-            (vec![], vec![], vec![], HashSet::new());
+        let (mut blocking, mut references, mut unchanged) = (vec![], vec![], HashSet::new());
         for (s, w, _, closed, held) in rows {
-            references.push(s.clone());
             if *closed {
                 continue;
             }
-            let (mode, blocked, spec) = facts.get(s).ok_or_else(|| invalid("缺少品种行情条件"))?;
+            references.push(s.clone());
+            let (mode, spec) = facts.get(s).ok_or_else(|| invalid("缺少品种行情条件"))?;
             if let Some(spec) = spec {
                 if planning.unchanged(s, *w, spec)? {
                     unchanged.insert(s.clone());
@@ -167,28 +203,15 @@ impl Command {
                 }
             }
             if *held || *w != 0. || !matches!(mode.as_deref(), Some("quantity" | "lots")) {
-                if *blocked {
-                    cached.push(s.clone());
-                } else {
-                    blocking.push(s.clone());
-                }
+                blocking.push(s.clone());
             }
         }
-        Ok((blocking, cached, references, unchanged))
+        Ok((blocking, references, unchanged))
     }
 }
 
-pub type PricingIssue = (
-    String,
-    String,
-    String,
-    Option<String>,
-    Option<(String, String)>,
-);
-pub fn pricing_rejection((symbol, code, mode, error, session): PricingIssue) -> Rejection {
-    if let Some((reason, message)) = session {
-        return (symbol, None, reason, message, true);
-    }
+pub type PricingIssue = (String, String, String, Option<String>);
+pub fn pricing_rejection((symbol, code, mode, error): PricingIssue) -> Rejection {
     let blocked = code == "COMMON.MARKET_DATA.UNAVAILABLE" || mode == "quantity";
     let detail = error.as_deref().filter(|v| !v.is_empty()).unwrap_or(&code);
     let message = format!("{symbol} {detail}，无法换算目标数量");

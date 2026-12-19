@@ -338,6 +338,8 @@ class AccountRuntime:
             facts = records.input_facts(
                 account, evidence, pump.target, pump.last_target, clear=pump.close_all_positions
             )
+            if skipped := executor._prepared_execution.closed_symbols:
+                facts["portfolio_closed_symbols"] = skipped
             facts.update(
                 trade_rules=pump.trade_rules, forbidden_symbols=pump.forbidden_symbols, risk_symbols=pump.risk_symbols
             )
