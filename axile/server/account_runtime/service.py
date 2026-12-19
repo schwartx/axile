@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from uuid import uuid4
 
 from fastapi import HTTPException
+from loguru import logger
 
 from axile.channels import get_channel
 from axile.common.serialization import parse_input, to_payload
@@ -42,53 +44,82 @@ class AccountService(AccountServiceServicer):
     def __init__(self, runtime: Account):
         self.runtime = runtime
         self.shutdown = asyncio.Event()
-        self.config_lock = asyncio.Lock()
+        self.config_updates: dict[str, asyncio.Task] = {}
         self.corrections = Corrections()
         self.repairs: dict[str, HistoryProgress] = {}
 
     async def UpdateConfig(self, request, context):
-        """只接受本账户的配置变更，客户端断开不能中断提交后的应用。"""
-        # 串行完成读取、合并和保存，避免两次局部更新基于同一份旧配置。
-        async with self.config_lock:
-            return await self._update_config(request)
+        """只确认受理。客户端断开不会取消账户进程已经接手的保存。"""
+        r = self.runtime
+        if r.closing or r.retired or self.repairs:
+            raise Busy("账户正在停止或修复历史数据")
+        key = uuid4().hex
+        deferred = bool(
+            r.task
+            or r.terminating
+            or r.config_task
+            or r.slot.locked()
+            or r.order_lock.locked()
+            or r.schedule.dispatch_lock.locked()
+        )
+        task = asyncio.create_task(self._apply_config(request))
+        self.config_updates[key] = r.config_task = task
 
-    async def _update_config(self, request):
-        await self._require_editable()
-        current = await get_account(self.runtime.account_id)
+        def finished(done):
+            if r.config_task is done:
+                r.config_task = None
+            # 回执有可能晚于保存完成才被订阅。仅短暂保留未领取的结果。
+            asyncio.get_running_loop().call_later(60, self.config_updates.pop, key, None)
+
+        task.add_done_callback(finished)
+        return pb.ConfigReceipt(request_id=key, deferred=deferred)
+
+    async def WaitConfig(self, request, context):
+        """按受理编号等待最终结果，不重复提交配置。"""
+        task = self.config_updates.get(request.request_id)
+        if task is None:
+            raise LookupError("账户配置回执已失效")
+        result = await asyncio.shield(task)
+        self.config_updates.pop(request.request_id, None)
+        return result
+
+    async def _apply_config(self, request):
+        r = self.runtime
+        try:
+            # 受理、登录和收尾不一定持有 slot。排程和保存共用这把锁，避免补发抢先。
+            async with r.schedule.dispatch_lock:
+                while active := r.task or r.terminating:
+                    await asyncio.wait([active])
+                async with r.slot, r.order_lock:
+                    if r.closing or r.retired or self.repairs:
+                        raise Busy("账户状态已改变，请重新保存")
+                    return await self._save_config(request)
+        except Busy as exc:
+            error = str(exc)
+        except _core.NativeError as exc:
+            if exc.args[0] in {"ACCOUNT_CONFLICT", "ACCOUNT_INPUT", "PORTFOLIO_NOT_FOUND"}:
+                error = getattr(exc, "details", None) or exc.args[1]
+            else:
+                logger.exception("账户配置保存异常 account_id={}", r.account_id)
+                error = "保存结果未确认，请刷新账户核对"
+        except Exception:
+            logger.exception("账户配置应用异常 account_id={}", r.account_id)
+            error = "保存结果未确认，请刷新账户核对"
+        return pb.CommandResult(result_json=encode({"error": error}))
+
+    async def _save_config(self, request):
+        r = self.runtime
+        current = await get_account(r.account_id)
         if not current or current.archived_at:
-            raise LookupError("账户不存在或已归档")
+            raise Busy("账户不存在或已归档")
         try:
             patch = parse_input(AccountUpdate, json.loads(request.patch_json))
             data = await prepare_patch(current, patch)
         except (AccountControlConfigError, ValueError, TypeError) as exc:
-            error = account_input_error_detail(exc, None)
-            return pb.CommandResult(result_json=encode({"error": error}))
-        try:
-            saved = await asyncio.shield(self._commit_config(data))
-        except _core.NativeError as exc:
-            if exc.args[0] not in {"ACCOUNT_CONFLICT", "ACCOUNT_INPUT", "PORTFOLIO_NOT_FOUND"}:
-                raise
-            return pb.CommandResult(result_json=encode({"error": getattr(exc, "details", None) or exc.args[1]}))
-        return pb.CommandResult(result_json=encode({"account": saved}))
-
-    async def _require_editable(self):
-        runtime = self.runtime
-        await runtime.require_idle()
-        if (
-            self.repairs
-            or runtime.schedule.dispatching
-            or runtime.closing
-            or runtime.retired
-            or runtime.order_lock.locked()
-        ):
-            raise Busy("账户正忙")
-
-    async def _commit_config(self, data):
-        runtime = self.runtime
-        await self._require_editable()
-        async with runtime.slot:
-            saved = await runtime.update_config(data)
-            return await native_operation("account_public", {"account": saved, **public_fields()})
+            return pb.CommandResult(result_json=encode({"error": account_input_error_detail(exc, None)}))
+        saved = await r.update_config(data)
+        account = await native_operation("account_public", {"account": saved, **public_fields()})
+        return pb.CommandResult(result_json=encode({"account": account}))
 
     async def ScheduleIdle(self, request, context):
         """报告当前账户是否允许实例开始低优先级传输。"""
@@ -126,7 +157,7 @@ class AccountService(AccountServiceServicer):
 
     async def Shutdown(self, request, context):
         """已受理执行保有槽位，不能直接销毁。"""
-        if self.runtime.task or self.runtime.slot.locked() or self.runtime.terminating:
+        if self.runtime.task or self.runtime.config_task or self.runtime.slot.locked() or self.runtime.terminating:
             raise Busy("账户正在执行操作")
         self.runtime.closing = True
         context.add_done_callback(lambda _: self.shutdown.set())
@@ -198,8 +229,8 @@ class AccountService(AccountServiceServicer):
     async def _correct(self, request, *, automatic):
         account = await self.runtime.current()
         await self.runtime.require_idle()
-        if self.repairs:
-            raise Busy("账户正在修复历史数据")
+        if self.repairs or self.runtime.config_task:
+            raise Busy("账户正在修复历史数据或保存配置")
         progress = self.repairs[request.progress_id] = HistoryProgress()
         try:
             data = json.loads(request.data_json)

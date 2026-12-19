@@ -84,6 +84,7 @@ class Account:
         self._commands = {}
         self.execution: Execution | None = None
         self.task: asyncio.Task | None = None
+        self.config_task: asyncio.Task | None = None
         self.terminating: asyncio.Task | None = None
         self.controller: ExecutionTerminationController | None = None
         self.termination_timer: asyncio.TimerHandle | None = None
@@ -519,7 +520,7 @@ class Account:
                 except Exception:
                     logger.exception("后台额度提交失败，停止受理新请求")
                     self.retired = True
-            if self.retired and not self.slot.locked() and not self.task and not self.terminating:
+            if self.retired and not self.slot.locked() and not (self.task or self.terminating or self.config_task):
                 return
             if self.disconnected or not self.connection_attempted or self.retired or self.closing:
                 continue

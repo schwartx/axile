@@ -1,3 +1,4 @@
+import { updateAccount } from '@/features/account/updateAccount'
 import '@/features/account/controlSettings.css'
 import { ControlSummarySettings } from '@/features/account/ControlMonitor'
 import { SubmissionMonitor } from '@/features/account/SubmissionMonitor'
@@ -35,7 +36,7 @@ import { quotaWarningPercentError } from '@/features/account/quotaWarning'
 import { Link } from '@/components/ui/nav'
 import { ControlUsage, ControlUsageNotice } from '@/features/account/ControlUsage'
 import { useLiveControl } from '@/stores/liveControl'
-import { getAccount, getAccountControlPolicy, updateAccount } from '@/lib/api/accounts'
+import { getAccount, getAccountControlPolicy } from '@/lib/api/accounts'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { useDomainStore } from '@/stores/domain'
 import { useToastStore } from '@/stores/ui'
@@ -692,6 +693,7 @@ export function AccountControlSettings({ accountId, onSavingChange }: {
         account_control_preset: presetKey,
         account_control_override: normalized,
       })
+      if (!updated) return
       notifyAccountSettingsSave(accountId, updated)
       toast('已保存，下次执行生效')
       void refreshAccounts()

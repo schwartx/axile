@@ -46,6 +46,14 @@ class Identity(_message.Message):
     config_key: str
     def __init__(self, protocol: _Optional[int] = ..., account_id: _Optional[int] = ..., instance_id: _Optional[str] = ..., config_key: _Optional[str] = ...) -> None: ...
 
+class ConfigReceipt(_message.Message):
+    __slots__ = ("request_id", "deferred")
+    REQUEST_ID_FIELD_NUMBER: _ClassVar[int]
+    DEFERRED_FIELD_NUMBER: _ClassVar[int]
+    request_id: str
+    deferred: bool
+    def __init__(self, request_id: _Optional[str] = ..., deferred: bool = ...) -> None: ...
+
 class ConfigUpdate(_message.Message):
     __slots__ = ("patch_json",)
     PATCH_JSON_FIELD_NUMBER: _ClassVar[int]

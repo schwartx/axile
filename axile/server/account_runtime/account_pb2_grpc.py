@@ -144,6 +144,11 @@ class AccountServiceStub(object):
         self.UpdateConfig = channel.unary_unary(
                 '/axile.account.v1.AccountService/UpdateConfig',
                 request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ConfigUpdate.SerializeToString,
+                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ConfigReceipt.FromString,
+                )
+        self.WaitConfig = channel.unary_unary(
+                '/axile.account.v1.AccountService/WaitConfig',
+                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ConfigReceipt.SerializeToString,
                 response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.FromString,
                 )
         self.ScheduleIdle = channel.unary_unary(
@@ -359,6 +364,12 @@ class AccountServiceServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def WaitConfig(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def ScheduleIdle(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
@@ -550,6 +561,11 @@ def add_AccountServiceServicer_to_server(servicer, server):
             'UpdateConfig': grpc.unary_unary_rpc_method_handler(
                     servicer.UpdateConfig,
                     request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ConfigUpdate.FromString,
+                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ConfigReceipt.SerializeToString,
+            ),
+            'WaitConfig': grpc.unary_unary_rpc_method_handler(
+                    servicer.WaitConfig,
+                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ConfigReceipt.FromString,
                     response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.SerializeToString,
             ),
             'ScheduleIdle': grpc.unary_unary_rpc_method_handler(
@@ -1052,6 +1068,23 @@ class AccountService(object):
             metadata=None):
         return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/UpdateConfig',
             axile_dot_server_dot_account__runtime_dot_account__pb2.ConfigUpdate.SerializeToString,
+            axile_dot_server_dot_account__runtime_dot_account__pb2.ConfigReceipt.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def WaitConfig(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/WaitConfig',
+            axile_dot_server_dot_account__runtime_dot_account__pb2.ConfigReceipt.SerializeToString,
             axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)

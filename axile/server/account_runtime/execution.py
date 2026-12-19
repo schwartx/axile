@@ -74,7 +74,9 @@ async def accept(runtime: Account, request: pb.ExecuteRequest):
     if kind == ExecutionKind.CLEAR_POSITIONS and (request.supplement_step_id or request.trigger_source != "manual"):
         raise ValueError("清仓只允许手动发起")
     occupied = runtime.task is not None
-    if not occupied and (runtime.closing or runtime.retired or runtime.terminating or runtime.slot.locked()):
+    if not occupied and (
+        runtime.closing or runtime.retired or runtime.terminating or runtime.config_task or runtime.slot.locked()
+    ):
         raise Busy("账户正在执行操作")
     # 首次 await 前占位；忙时只查原请求回执，绝不等空闲后补跑。
     owner = asyncio.current_task()

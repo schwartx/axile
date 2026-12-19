@@ -1,5 +1,6 @@
+import { updateAccount } from '@/features/account/updateAccount'
 import { useState } from 'react'
-import { updateAccount, type AccountUpdatePayload } from '@/lib/api/accounts'
+import { type AccountUpdatePayload } from '@/lib/api/accounts'
 import { useToastStore } from '@/stores/ui'
 import type { Account } from '@/types/api'
 import { cronExprEqual, gmTimerSessions, type GMSessions, type Supplement } from './cron'
@@ -43,6 +44,7 @@ export function useTimerSave(accountId: number) {
     setError(null)
     try {
       const updated = await updateAccount(accountId, change.patch)
+      if (!updated) return
       toast(change.message)
       onSaved(updated)
     } catch (cause) {

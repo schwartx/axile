@@ -1,3 +1,4 @@
+import { updateAccount } from '@/features/account/updateAccount'
 import { commands, Fact } from '@/lib/api/runtime'
 import { AccountSymbolsPopover } from '@/features/account/AccountSymbolsDialog'
 import { AccountLeveragePopover } from '@/features/account/AccountLeveragePopover'
@@ -69,7 +70,6 @@ import {
   getAccountTargetSnapshot,
   getNextRun,
   refreshAccountTargetSnapshot,
-  updateAccount,
   deleteAccount,
 } from '@/lib/api/accounts'
 import { usePolling } from '@/lib/hooks/usePolling'
@@ -288,11 +288,14 @@ export function AccountDetail({
   const symbolsText = displayConfig
     ? describeSymbolControl(displayConfig.forbidden_symbols, displayConfig.risk_symbols)
     : (cachedConfig?.symbols ?? null)
+  const refreshNextRun = nextRun.refresh
   useEffect(() => subscribeAccountSettingsSave(accountId, updated => {
+    setStartedOverride(updated.is_started)
+    void refreshNextRun()
     setSavedConfig({ account: updated, time: Date.now() })
     writeAccountConfigSummary(accountId, updated, { showShortLeverage })
     void refreshAccount()
-  }), [accountId, showShortLeverage, refreshAccount])
+  }), [accountId, showShortLeverage, refreshAccount, refreshNextRun])
   // 算法摘要不收短：SINGLE-MAKER 等直接给完整参数句，配置带里整项分组 + 截断兜底。
   const algorithmText = acc
     ? algorithmScheduleSummary(algorithmRefOf(acc.algorithm), acc.algorithm_schedule?.length ?? 0, Object.keys(acc.product_algorithms ?? {}).length)
@@ -301,7 +304,7 @@ export function AccountDetail({
     ? describeAlgorithmRef(algorithmRefOf(acc.empty_positions_algorithm))
     : (cachedConfig?.emptyAlgorithm ?? null)
   const onToggleStarted = async () => {
-    if (togglingRef.current || isBusy) return
+    if (togglingRef.current) return
     togglingRef.current = true
     setToggling(true)
     setToggleError(null)
@@ -309,6 +312,7 @@ export function AccountDetail({
     const next = !isStarted
     try {
       const updated = await updateAccount(accountId, { is_started: next })
+      if (!updated) return
       if (generation !== toggleGeneration.current) return
       setStartedOverride(updated.is_started)
       toast(next ? '已启动自动执行' : '已暂停自动执行')

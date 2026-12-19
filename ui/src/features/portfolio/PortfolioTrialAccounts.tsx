@@ -1,3 +1,4 @@
+import { updateAccount } from '@/features/account/updateAccount'
 import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
 import { Settings } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
@@ -16,7 +17,7 @@ import { useConnectionFeedback } from '@/features/account/useConnectionFeedback'
 import { channelLabel } from '@/features/dashboard/display'
 import { usePythonSave } from '@/components/ui/pythonWorkbenchState'
 import type { TrialSymbolControls } from '@/lib/api/portfolios'
-import { getAccount, updateAccount } from '@/lib/api/accounts'
+import { getAccount } from '@/lib/api/accounts'
 import { useChannelCatalogStore, useChannelDescriptor } from '@/stores/channels'
 import { useDomainStore } from '@/stores/domain'
 import { useSimulationAccounts } from '@/stores/simulationAccounts'
@@ -64,6 +65,7 @@ function TrialAccountConfig({ account, disabled, onLeverageChange, onControlsCha
   }
   const save = () => saveState.save(!symbols?.editing && !leverageDraft?.invalid, async () => {
     const updated = await updateAccount(id, { ...leverageDraft?.changes, ...symbols?.patch })
+    if (!updated) return
     await refresh()
     notifyAccountSettingsSave(id, updated)
     void useDomainStore.getState().refreshAccounts()

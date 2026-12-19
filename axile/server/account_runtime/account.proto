@@ -40,7 +40,8 @@ service AccountService {
   rpc GetValuationQuotes(Symbols) returns (Quotes);
   rpc GetProductInstruments(Symbols) returns (Instruments);
 
-  rpc UpdateConfig(ConfigUpdate) returns (CommandResult) { option (grpc_web) = true; }
+  rpc UpdateConfig(ConfigUpdate) returns (ConfigReceipt) { option (grpc_web) = true; }
+  rpc WaitConfig(ConfigReceipt) returns (CommandResult) { option (grpc_web) = true; }
   rpc ScheduleIdle(Empty) returns (IdleWindow);
   rpc GetReplayStatus(Empty) returns (ReplayStatus);
   rpc GetQuota(Empty) returns (Quota);
@@ -62,6 +63,7 @@ message Identity {
   string config_key = 4;
   reserved 5;
 }
+message ConfigReceipt { string request_id = 1; bool deferred = 2; }
 message ConfigUpdate { bytes patch_json = 1; reserved 2; }
 message ConnectRequest {
   bool force = 1;

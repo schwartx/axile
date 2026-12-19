@@ -298,15 +298,21 @@ export function copyAccount(id: number, name: string): Promise<Account> {
 }
 
 /** 更新账户（局部）。 */
-export async function updateAccount(id: number, patch: AccountUpdatePayload): Promise<Account> {
+export async function updateAccount(id: number, patch: AccountUpdatePayload) {
   const patchJson = new TextEncoder().encode(JSON.stringify(patch))
-  const reply = await commands(id).updateConfig({ patchJson }).catch((cause: unknown) => {
+  const client = commands(id)
+  const receipt = await client.updateConfig({ patchJson }).catch((cause: unknown) => {
     if (cause instanceof ConnectError && cause.code === Code.Aborted) throw new Error('账户正忙，请空闲后再保存')
     throw new Error('保存结果未确认，请刷新账户核对')
   })
-  const result = decode<{ account: Account } | { error: string | { message: string } }>(reply.resultJson)
-  if ('error' in result) throw new Error(typeof result.error === 'string' ? result.error : result.error.message)
-  return result.account
+  const saved = client.waitConfig(receipt).catch(() => {
+    throw new Error('保存结果未确认，请刷新账户核对')
+  }).then(reply => {
+    const result = decode<{ account: Account } | { error: string | { message: string } }>(reply.resultJson)
+    if ('error' in result) throw new Error(typeof result.error === 'string' ? result.error : result.error.message)
+    return result.account
+  })
+  return { deferred: receipt.deferred, saved }
 }
 
 /** 删除账户。 */

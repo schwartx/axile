@@ -136,9 +136,6 @@ async def test_busy_account_never_queues_or_replaces_execution(runtime):
     clear = pb.ExecuteRequest(command_id="clear", kind=pb.ExecuteRequest.CLEAR_POSITIONS, trigger_source="manual")
     with pytest.raises(execution.Busy):
         await execution.accept(runtime, clear)
-    with pytest.raises(execution.Busy):
-        await service.UpdateConfig(pb.ConfigUpdate(patch_json=b'{"is_started":false}'), web)
-    assert (await get_account_snapshot(1)).is_started
     await execution.begin(runtime, first.execution_id)
     with pytest.raises(execution.Busy):
         await execution.accept(runtime, _command("second"))
@@ -214,6 +211,7 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     data["initial_deposit"] = {"direction": "deposit", "amount": 10000, "occurred_at": now_str(), "note": ""}
     await native_operation("account_create", {"account": data, "now": now_str()})
     saved = await get_account_snapshot(1)
+    assert saved is not None
     runtime = Account(saved, begin_connection_instance(saved))
     runtime.quota = Mock(wait_ready=AsyncMock())
     await runtime.connect()
@@ -259,8 +257,23 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     assert not broker.orders and len(rows(native_database, "account_asset_snapshot")) == 1
     await runtime.disconnect()
     assert runtime.broker is None
+    # 调仓已受理但尚未登录，此时 slot 仍空闲，配置不能抢先落库。
+    ready = asyncio.Event()
+    runtime.quota.wait_ready.side_effect = ready.wait
     await execution.accept(runtime, _command("buy"))
-    await runtime.task
+    trade = runtime.task
+    service = AccountService(runtime)
+    receipt = await service.UpdateConfig(pb.ConfigUpdate(patch_json=b'{"long_leverage":3}'), None)
+    assert receipt.deferred and receipt.request_id
+    before = await get_account_snapshot(1)
+    assert before and before.long_leverage == saved.long_leverage
+    assert trade and runtime.config_task and not runtime.config_task.done()
+    ready.set()
+    await trade
+    result = await service.WaitConfig(receipt, None)
+    assert json.loads(result.result_json)["account"]["long_leverage"] == 3
+    after = await get_account_snapshot(1)
+    assert after and runtime.config.long_leverage == after.long_leverage == 3
     assert isinstance(runtime.broker, LocalBroker) and runtime.broker is not broker
     broker = runtime.broker
     assert broker.assets.total_asset == 9999 and broker.assets.available_cash == 9899

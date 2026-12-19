@@ -1,4 +1,5 @@
 /** 账户连接设置：按渠道描述渲染字段，支持已保存凭据回显。 */
+import { updateAccount } from '@/features/account/updateAccount'
 import { useState } from 'react'
 import { ConnectionValidation } from '@/features/account/connectionValidation/ConnectionValidation'
 import { notifyAccountSettingsSave } from '@/features/account/accountSettingsNavigation'
@@ -10,7 +11,6 @@ import { channelAccountFieldVisible, conditionalRevealFields, isConditionalRevea
 import { initialConnectionDraft, mergedConnectionConfig, sameConnectionConfig } from '@/features/account/connectionConfig'
 import { connectionValueError } from '@/components/ui/connectionFieldValue'
 import { EditError, EditLoading, EditSaveBar } from '@/features/account/editUi'
-import { updateAccount } from '@/lib/api/accounts'
 import { useChannelCatalogStore, useChannelDescriptor } from '@/stores/channels'
 import { useDomainStore } from '@/stores/domain'
 import { useToastStore } from '@/stores/ui'
@@ -88,6 +88,7 @@ function ConnectionSettingsForm({ account: acc, onRefresh, onSavingChange, chann
     onSavingChange?.(true)
     try {
       const updated = await updateAccount(accountId, { account_config: nextConfig })
+      if (!updated) return
       notifyAccountSettingsSave(accountId, updated)
       toast('连接设置已更新')
       void refreshAccounts()

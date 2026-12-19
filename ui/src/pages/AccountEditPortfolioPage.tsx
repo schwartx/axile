@@ -1,8 +1,9 @@
+import { updateAccount } from '@/features/account/updateAccount'
 import { useState } from 'react'
 import type { Account } from '@/types/api'
 import { EditLoading, EditSaveBar, Row, Toggle } from '@/features/account/editUi'
 import { PortfolioChoiceList } from '@/features/portfolio/PortfolioChoiceList'
-import { updateAccount, type AccountUpdatePayload } from '@/lib/api/accounts'
+import { type AccountUpdatePayload } from '@/lib/api/accounts'
 import { useChannelCatalogStore, useChannelDescriptor } from '@/stores/channels'
 import { useDomainStore } from '@/stores/domain'
 
@@ -41,6 +42,7 @@ export function AccountPortfolioSettings({ account, onSaved, onSavingChange }: {
     onSavingChange?.(true)
     try {
       const updated = await updateAccount(account.id!, patch)
+      if (!updated) return
       setPortfolioId(updated.portfolio_id)
       setWriteEmpty(Boolean(updated.write_empty_record))
       onSaved(updated)

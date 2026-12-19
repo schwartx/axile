@@ -4,12 +4,13 @@
  * 编辑主交易、清仓及时段算法和账户公共执行设置；只 PATCH 改动字段，保存与取消都不离开本页。
  */
 
+import { updateAccount } from '@/features/account/updateAccount'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Info } from 'lucide-react'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { ReplayRecordingStatus } from '@/features/replay/ReplayRecordingStatus'
 import { replayRecordingPatch } from '@/features/replay/accountSetting'
-import { getAccount, updateAccount } from '@/lib/api/accounts'
+import { getAccount } from '@/lib/api/accounts'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { useDomainStore } from '@/stores/domain'
 import { useToastStore } from '@/stores/ui'
@@ -168,6 +169,7 @@ export function AccountAlgorithmSettings({ accountId, onSavingChange }: {
     setSaveError(null)
     try {
       const updated = await updateAccount(accountId, patch)
+      if (!updated) return
       notifyAccountSettingsSave(accountId, updated)
       if (!alive.current) return
       setSavedAccount(updated)

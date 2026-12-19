@@ -1,6 +1,6 @@
 import { BrowserNotificationSetting } from '@/features/notification/BrowserNotificationSetting'
 import { Bell, Braces, ChartCandlestick, Clock, Gauge, Link2, ListFilter, Plug, Scale, TableProperties, UserRound } from 'lucide-react'
-import { useCallback, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useLocation } from 'react-router'
 import { Segmented } from '@/components/ui/Segmented'
 import { SidebarModal } from '@/components/ui/SidebarModal'
@@ -9,7 +9,7 @@ import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { AccountBasicDialog } from '@/features/account/AccountBasicDialog'
 import { AccountLeverageDialog } from '@/features/account/AccountLeverageDialog'
 import { AccountSymbolsDialog } from '@/features/account/AccountSymbolsDialog'
-import { accountSettingsUrl, notifyAccountSettingsSave, readAccountSettings, type AccountSettingsSection } from '@/features/account/accountSettingsNavigation'
+import { accountSettingsUrl, notifyAccountSettingsSave, subscribeAccountSettingsSave, readAccountSettings, type AccountSettingsSection } from '@/features/account/accountSettingsNavigation'
 import { NOTIFICATION_STATUS_LABEL } from '@/features/account/notificationStatus'
 import { EditLoading } from '@/features/account/editUi'
 import { portfolioMarketDescriptor } from '@/features/portfolio/portfolioMarkets'
@@ -89,9 +89,10 @@ function AccountSettings({ accountId, requested, onSelect, onClose }: {
   const channel = channels?.find(c => c.channel === data?.trade_channel)
   const market = signal && data && portfolioMarketDescriptor(channels ?? [], data.market)
   const leverageChannel = signal ? (channel && market ? { ...channel, ui: market.ui } : undefined) : channel
+  const refresh = account.refresh
+  useEffect(() => subscribeAccountSettingsSave(accountId, () => { void refresh() }), [accountId, refresh])
   const onSaved = (updated: Account) => {
     notifyAccountSettingsSave(accountId, updated)
-    void account.refresh()
     void useDomainStore.getState().refreshAccounts()
     useToastStore.getState().toast('设置已保存')
   }

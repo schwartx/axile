@@ -73,7 +73,7 @@ class Schedule(Scheduler):
         self.prepare: datetime | None = None
         self.pending: dict | None = None
         self.refresh = False
-        self.dispatching = False
+        self.dispatch_lock = asyncio.Lock()
 
     def stop(self):
         """清仓受理后立即撤销自动调度。"""
@@ -105,7 +105,8 @@ class Schedule(Scheduler):
             or r.retired
             or self.pending
             or self.refresh
-            or self.dispatching
+            or self.dispatch_lock.locked()
+            or r.config_task
         ):
             return False
         cutoff = _now() + timedelta(minutes=1)
@@ -131,7 +132,7 @@ class Schedule(Scheduler):
                 if r.closing or r.retired:
                     await self.changed.wait()
                     continue
-                if task := r.task or r.terminating:
+                if task := r.config_task or r.task or r.terminating:
                     await asyncio.wait([task])
                     continue
                 if self.refresh:
@@ -147,13 +148,11 @@ class Schedule(Scheduler):
                 if r.slot.locked():
                     async with r.slot:
                         continue
-                self.dispatching = True
-                await self._dispatch(_now())
+                async with self.dispatch_lock:
+                    await self._dispatch(_now())
             except Exception:
                 logger.exception("账户排程处理失败 account_id={}", r.account_id)
                 await self._wait(_now() + timedelta(seconds=5))
-            finally:
-                self.dispatching = False
 
     async def _dispatch(self, now):
         r = self.runtime
@@ -232,5 +231,5 @@ class Schedule(Scheduler):
             await asyncio.create_task(accept(r, request))
         except Busy:
             # 有新的手动任务抢先占位时仍保留到期点。配置失效时由账户停止旧排程。
-            return not (r.task or r.terminating or r.slot.locked())
+            return not (r.config_task or r.task or r.terminating or r.slot.locked())
         return True
