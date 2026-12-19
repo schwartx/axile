@@ -1,6 +1,6 @@
 import { AccountChanges } from '@/features/account/AccountChanges'
 import { updateAccount } from '@/features/account/updateAccount'
-import { commands, Fact } from '@/lib/api/runtime'
+import { command, Fact } from '@/lib/api/runtime'
 import { AccountSymbolsPopover } from '@/features/account/AccountSymbolsDialog'
 import { AccountLeveragePopover } from '@/features/account/AccountLeveragePopover'
 import { useAccountSettingsLink, useOpenAccountSettings } from '@/features/account/useAccountSettingsLink'
@@ -189,7 +189,6 @@ export function AccountDetail({
   const runner = useExecutionRunner(accountId, refreshObservedState)
   // 服务端真源的在途执行（SSE/轮询汇入 liveExec store）：任何来源发起的执行都可见。
   const live = useRunning(accountId)
-  const progress = ledger?.execution?.executionId === live?.executionId ? ledger?.execution : undefined
   const previousLiveRef = useRef(live)
   useEffect(() => {
     if (executionJustSettled(previousLiveRef.current, live)) refreshObservedState()
@@ -348,7 +347,7 @@ export function AccountDetail({
     setRefreshingAssets(true)
     setAssetRefreshError(null)
     try {
-      await commands(accountId).sync({ facts: [Fact.ASSETS] })
+      await command(accountId, 'sync', { facts: [Fact.ASSETS] })
       if (generation !== request.generation) return
       await Promise.all([refreshComparison(), account.refresh()])
       if (generation !== request.generation) return
@@ -517,7 +516,7 @@ export function AccountDetail({
               <span className="phase-grow">
                 <span className="phase-enter inline-flex min-w-0 items-center gap-1 overflow-hidden whitespace-nowrap text-[16px] font-medium text-ink-2">
                   <span aria-hidden>·</span>
-                  <InkRewrite text={phaseLabel(progress?.phase || live?.phase)} tone="label" fluid />
+                  <InkRewrite text={phaseLabel(live?.phase)} tone="label" fluid />
                 </span>
               </span>
             )}

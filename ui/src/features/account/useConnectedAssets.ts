@@ -1,4 +1,4 @@
-import { commands, Fact } from '@/lib/api/runtime'
+import { command, Fact } from '@/lib/api/runtime'
 import type { SyncResult } from '@/lib/api/runtime/account_pb'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { TradeChannel } from '@/types/api'
@@ -19,7 +19,7 @@ export function useConnectedAssets(accountId: number, tradeChannel: TradeChannel
     setState({ accountId, refreshing: true, error: null })
     let request = requests.get(accountId)
     if (!request) {
-      request = commands(accountId).sync({ facts: [Fact.ASSETS] }).finally(() => { requests.delete(accountId) })
+      request = command(accountId, 'sync', { facts: [Fact.ASSETS] }).finally(() => { requests.delete(accountId) })
       requests.set(accountId, request)
     }
     void request.then(() => {

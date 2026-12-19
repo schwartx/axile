@@ -7,6 +7,13 @@ from typing import ClassVar as _ClassVar, Iterable as _Iterable, Mapping as _Map
 
 DESCRIPTOR: _descriptor.FileDescriptor
 
+class RuntimeAccess(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    INTERNAL: _ClassVar[RuntimeAccess]
+    STANDARD: _ClassVar[RuntimeAccess]
+    IMMEDIATE: _ClassVar[RuntimeAccess]
+    IMMEDIATE_LARGE: _ClassVar[RuntimeAccess]
+
 class Fact(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
     FACT_UNSPECIFIED: _ClassVar[Fact]
@@ -15,14 +22,18 @@ class Fact(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     ORDERS: _ClassVar[Fact]
     TRADES: _ClassVar[Fact]
     CASH_FLOWS: _ClassVar[Fact]
+INTERNAL: RuntimeAccess
+STANDARD: RuntimeAccess
+IMMEDIATE: RuntimeAccess
+IMMEDIATE_LARGE: RuntimeAccess
 FACT_UNSPECIFIED: Fact
 ASSETS: Fact
 OPEN_ORDERS: Fact
 ORDERS: Fact
 TRADES: Fact
 CASH_FLOWS: Fact
-GRPC_WEB_FIELD_NUMBER: _ClassVar[int]
-grpc_web: _descriptor.FieldDescriptor
+RUNTIME_ACCESS_FIELD_NUMBER: _ClassVar[int]
+runtime_access: _descriptor.FieldDescriptor
 
 class Empty(_message.Message):
     __slots__ = ()
@@ -521,16 +532,32 @@ class ConnectionTable(_message.Message):
     def __init__(self, table_json: _Optional[bytes] = ...) -> None: ...
 
 class WatchRequest(_message.Message):
-    __slots__ = ("equity", "assets", "activity_symbol", "activity_limit")
+    __slots__ = ("topic", "equity", "assets", "activity_symbol", "activity_limit")
+    class Topic(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+        __slots__ = ()
+        DETAIL: _ClassVar[WatchRequest.Topic]
+        SUMMARY: _ClassVar[WatchRequest.Topic]
+        ESTIMATE: _ClassVar[WatchRequest.Topic]
+        ORDERS: _ClassVar[WatchRequest.Topic]
+        ASSETS: _ClassVar[WatchRequest.Topic]
+        ACTIVITY: _ClassVar[WatchRequest.Topic]
+    DETAIL: WatchRequest.Topic
+    SUMMARY: WatchRequest.Topic
+    ESTIMATE: WatchRequest.Topic
+    ORDERS: WatchRequest.Topic
+    ASSETS: WatchRequest.Topic
+    ACTIVITY: WatchRequest.Topic
+    TOPIC_FIELD_NUMBER: _ClassVar[int]
     EQUITY_FIELD_NUMBER: _ClassVar[int]
     ASSETS_FIELD_NUMBER: _ClassVar[int]
     ACTIVITY_SYMBOL_FIELD_NUMBER: _ClassVar[int]
     ACTIVITY_LIMIT_FIELD_NUMBER: _ClassVar[int]
+    topic: WatchRequest.Topic
     equity: bool
     assets: bool
     activity_symbol: str
     activity_limit: int
-    def __init__(self, equity: bool = ..., assets: bool = ..., activity_symbol: _Optional[str] = ..., activity_limit: _Optional[int] = ...) -> None: ...
+    def __init__(self, topic: _Optional[_Union[WatchRequest.Topic, str]] = ..., equity: bool = ..., assets: bool = ..., activity_symbol: _Optional[str] = ..., activity_limit: _Optional[int] = ...) -> None: ...
 
 class CommandResult(_message.Message):
     __slots__ = ("result_json",)
@@ -693,38 +720,16 @@ class QuotaMessage(_message.Message):
     closed: bool
     def __init__(self, identity: _Optional[_Union[QuotaAck, _Mapping]] = ..., deltas: _Optional[_Iterable[_Union[QuotaDelta, _Mapping]]] = ..., committed: _Optional[_Mapping[str, int]] = ..., warning_event_json: _Optional[bytes] = ..., opened: _Optional[_Union[QuotaSession, _Mapping]] = ..., closed: bool = ...) -> None: ...
 
-class AccountSummary(_message.Message):
-    __slots__ = ("account_id", "instance_id", "revision", "reset", "connection", "execution", "open_orders", "watch_unavailable")
+class RuntimeFrame(_message.Message):
+    __slots__ = ("account_id", "request_id", "payload", "method", "status")
     ACCOUNT_ID_FIELD_NUMBER: _ClassVar[int]
-    INSTANCE_ID_FIELD_NUMBER: _ClassVar[int]
-    REVISION_FIELD_NUMBER: _ClassVar[int]
-    RESET_FIELD_NUMBER: _ClassVar[int]
-    CONNECTION_FIELD_NUMBER: _ClassVar[int]
-    EXECUTION_FIELD_NUMBER: _ClassVar[int]
-    OPEN_ORDERS_FIELD_NUMBER: _ClassVar[int]
-    WATCH_UNAVAILABLE_FIELD_NUMBER: _ClassVar[int]
+    REQUEST_ID_FIELD_NUMBER: _ClassVar[int]
+    PAYLOAD_FIELD_NUMBER: _ClassVar[int]
+    METHOD_FIELD_NUMBER: _ClassVar[int]
+    STATUS_FIELD_NUMBER: _ClassVar[int]
     account_id: int
-    instance_id: str
-    revision: int
-    reset: bool
-    connection: Connection
-    execution: Progress
-    open_orders: int
-    watch_unavailable: bool
-    def __init__(self, account_id: _Optional[int] = ..., instance_id: _Optional[str] = ..., revision: _Optional[int] = ..., reset: bool = ..., connection: _Optional[_Union[Connection, _Mapping]] = ..., execution: _Optional[_Union[Progress, _Mapping]] = ..., open_orders: _Optional[int] = ..., watch_unavailable: bool = ...) -> None: ...
-
-class EquitySample(_message.Message):
-    __slots__ = ("account_id", "instance_id", "equity")
-    ACCOUNT_ID_FIELD_NUMBER: _ClassVar[int]
-    INSTANCE_ID_FIELD_NUMBER: _ClassVar[int]
-    EQUITY_FIELD_NUMBER: _ClassVar[int]
-    account_id: int
-    instance_id: str
-    equity: Equity
-    def __init__(self, account_id: _Optional[int] = ..., instance_id: _Optional[str] = ..., equity: _Optional[_Union[Equity, _Mapping]] = ...) -> None: ...
-
-class EquityAccounts(_message.Message):
-    __slots__ = ("ids",)
-    IDS_FIELD_NUMBER: _ClassVar[int]
-    ids: _containers.RepeatedScalarFieldContainer[int]
-    def __init__(self, ids: _Optional[_Iterable[int]] = ...) -> None: ...
+    request_id: int
+    payload: bytes
+    method: str
+    status: int
+    def __init__(self, account_id: _Optional[int] = ..., request_id: _Optional[int] = ..., payload: _Optional[bytes] = ..., method: _Optional[str] = ..., status: _Optional[int] = ...) -> None: ...

@@ -1,5 +1,6 @@
-import { applyEquitySample, type Sample } from '@/features/account/equityStream'
-import { decode, type AccountSummary, type EquitySample } from '@/lib/api/runtime'
+import { useEffect, useRef } from 'react'
+import { WatchRequest_Topic as Topic, type AccountUpdate } from './runtime/account_pb'
+import { subscribeAccount, decode } from './runtime'
 import { useLiveConnection } from '@/stores/liveConnection'
 import { useLiveExecStore } from '@/stores/liveExec'
 import type { AccountConnectionDetail, MarketDataStatus } from '@/types/api'
@@ -9,7 +10,7 @@ const statuses: Record<string, AccountConnectionDetail['status']> = {
   recovering: 'recovering', disconnected: 'disconnected', uninitialized: 'uninitialized',
 }
 
-function detail(value: NonNullable<AccountSummary['connection']>): AccountConnectionDetail {
+function detail(value: NonNullable<AccountUpdate['connection']>): AccountConnectionDetail {
   const trading = value.trading
   const session = trading?.session
   const status = trading?.status === 'ok' && !value.ready ? 'recovering' : statuses[trading?.status ?? ''] ?? 'unknown'
@@ -26,83 +27,57 @@ function detail(value: NonNullable<AccountSummary['connection']>): AccountConnec
   }
 }
 
-export function createAccountWatch() {
-  const active = new Map<number, string>()
-  const expiry = new Map<number, number>()
-  const revisions = new Map<number, bigint>()
-  function equity(update: EquitySample) {
-    const id = Number(update.accountId)
-    if (active.get(id) !== update.instanceId || useLiveConnection.getState().frames[id]?.status !== 'ready') return
-    const sample = update.equity
-    applyEquitySample(id, sample?.estimateJson && Number(sample.sampledAtMs) + 3000 > Date.now()
-      ? decode<Sample>(sample.estimateJson) : null)
+function receive(id: number, update: AccountUpdate | null) {
+  const exec = useLiveExecStore.getState()
+  const previous = exec.running.get(id)
+  if (!update?.connection) {
+    useLiveConnection.setState(s => ({ frames: { ...s.frames, [id]: {
+      status: 'unknown', observed_at: null, message: '账户订阅不可用', error: null,
+    } } }))
+    if (previous) exec.applyEvent({ account_id: id, execution_id: previous.executionId, kind: previous.kind,
+      phase: previous.phase, status: previous.status, progress_stale: true })
+    return
   }
-  function clear(id: number) {
-    window.clearTimeout(expiry.get(id))
-    expiry.delete(id)
-    revisions.delete(id)
-    applyEquitySample(id, null)
-    const run = useLiveExecStore.getState().running.get(id)
-    if (run) useLiveExecStore.getState().applyEvent({ account_id: id, execution_id: run.executionId,
-      kind: run.kind, phase: run.phase, status: run.status, progress_stale: true })
+  const connection = detail(update.connection)
+  useLiveConnection.setState(s => ({ frames: { ...s.frames, [id]: connection } }))
+  const progress = update.execution
+  if (progress?.executionId) {
+    exec.applyEvent({ account_id: id, execution_id: progress.executionId, kind: progress.kind, phase: progress.phase,
+      status: progress.status.toLowerCase(), progress_stale: false })
+  } else if (progress && previous) {
+    exec.applyEvent({ account_id: id, execution_id: previous.executionId, kind: previous.kind, phase: previous.phase, status: 'done' })
   }
-  function receive(update: AccountSummary) {
-    const id = Number(update.accountId)
-    if (!id && update.reset) {
-      if (useLiveConnection.getState().connected) return
-      useLiveConnection.setState({ connected: true, frames: {} })
-      useLiveExecStore.setState({ connected: true, error: null })
-      return
-    }
-    if (update.watchUnavailable) {
-      clear(id)
-      active.set(id, update.instanceId)
-      useLiveConnection.setState(s => ({ frames: { ...s.frames, [id]: {
-        status: 'unknown', observed_at: null, message: '账户订阅不可用', error: null,
-      } } }))
-      return
-    }
-    const value = update.connection
-    if (!value) {
-      if (active.get(id) !== update.instanceId) return
-      clear(id)
-      active.delete(id)
-      useLiveConnection.setState(s => ({ frames: { ...s.frames, [id]: {
-        status: 'disconnected', worker_alive: false, observed_at: null, message: '账户进程已退出', error: null,
-      } } }))
-      return
-    }
-    if (active.get(id) !== update.instanceId) {
-      if (active.has(id)) clear(id)
-      active.set(id, update.instanceId)
-    }
-    if (!update.reset && update.revision <= (revisions.get(id) ?? -1n)) return
-    const ttl = Math.min(5000, Number(value.sampledAtMs) + 5000 - Date.now())
-    if (ttl <= 0) return
-    revisions.set(id, update.revision)
-    window.clearTimeout(expiry.get(id))
-    expiry.set(id, window.setTimeout(() => {
-      clear(id)
-      useLiveConnection.setState(s => ({ frames: { ...s.frames, [id]: { status: 'unknown', message: '账户状态已过期', observed_at: null, error: null } } }))
-    }, ttl))
-    const connection = detail(value)
-    useLiveConnection.setState(s => ({ frames: { ...s.frames, [id]: connection } }))
-    if (!value.ready) applyEquitySample(id, null)
-    const progress = update.execution
-    const exec = useLiveExecStore.getState()
-    const previous = exec.running.get(id)
-    if (progress?.executionId) {
-      exec.applyEvent({ account_id: id, execution_id: progress.executionId, kind: progress.kind, phase: progress.phase,
-        status: progress.status.toLowerCase(), progress_stale: Number(progress.sampledAtMs) + 5000 <= Date.now() })
-    } else if (progress && previous) {
-      exec.applyEvent({ account_id: id, execution_id: previous.executionId, kind: previous.kind, phase: previous.phase, status: 'done' })
-    }
+}
+
+const readers = new Map<number, { count: number; stop: () => void }>()
+
+function acquire(id: number) {
+  const entry = readers.get(id) ?? { count: 0, stop: subscribeAccount(id, { topic: Topic.SUMMARY }, update => receive(id, update)) }
+  entry.count++
+  readers.set(id, entry)
+  return () => {
+    if (--entry.count) return
+    readers.delete(id)
+    entry.stop()
+    useLiveConnection.setState(s => {
+      const frames = { ...s.frames }
+      delete frames[id]
+      return { frames }
+    })
   }
-  function disconnect() {
-    for (const id of active.keys()) clear(id)
-    active.clear()
-    useLiveConnection.setState({ connected: false })
-    useLiveExecStore.getState().disconnect()
-  }
-  return { receive, equity, disconnect }
+}
+
+export function useAccountSummaries(ids: number[]) {
+  const active = useRef(new Map<number, () => void>())
+  useEffect(() => {
+    const wanted = new Set(ids.filter(id => id > 0))
+    for (const [id, stop] of active.current) {
+      if (!wanted.has(id)) { stop(); active.current.delete(id) }
+    }
+    for (const id of wanted) if (!active.current.has(id)) active.current.set(id, acquire(id))
+  }, [ids])
+  useEffect(() => {
+    const subscriptions = active.current
+    return () => { subscriptions.forEach(stop => stop()); subscriptions.clear() }
+  }, [])
 }

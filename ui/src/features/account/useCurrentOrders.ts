@@ -1,4 +1,4 @@
-import { commands, Fact } from '@/lib/api/runtime'
+import { command, Fact } from '@/lib/api/runtime'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { cancelCurrentOrder, type AccountAssetRefresh, type CancelReceipt, type CurrentOrder } from '@/lib/api/orders'
 import { currentOrderKey, mergeReceipts, reconcileLocalReceipts, updateLocalReceipt } from '@/features/account/currentOrdersModel'
@@ -36,7 +36,7 @@ export function useCurrentOrders(accountId: number, ledger: Ledger | null, setSc
     setChecking(accountId)
     setFailure(null)
     try {
-      await commands(accountId).sync({ facts: [Fact.OPEN_ORDERS] })
+      await command(accountId, 'sync', { facts: [Fact.OPEN_ORDERS] })
     }
     catch (error) {
       setFailure({ accountId, error: error instanceof Error ? error : new Error(String(error)) })

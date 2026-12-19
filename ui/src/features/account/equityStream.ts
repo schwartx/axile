@@ -44,31 +44,3 @@ export function valuationNotice(estimate: Estimate): string | null {
 }
 
 export type Sample = Estimate | { status: 'refresh' | 'quotes' } | null
-type Listener = (value: Sample) => void
-const listeners = new Map<number, Set<Listener>>()
-let publish: ((ids: number[]) => void) | undefined
-
-function sync() {
-  publish?.([...listeners.keys()])
-}
-
-export function bindEquityStream(send?: (ids: number[]) => void) {
-  publish = send
-  sync()
-}
-
-export function applyEquitySample(id: number, sample: Sample) {
-  listeners.get(id)?.forEach(receive => receive(sample))
-}
-
-export function subscribeEstimate(accountId: number, receive: Listener) {
-  const group = listeners.get(accountId) ?? new Set<Listener>()
-  group.add(receive)
-  listeners.set(accountId, group)
-  queueMicrotask(sync)
-  return () => {
-    group.delete(receive)
-    if (!group.size) listeners.delete(accountId)
-    queueMicrotask(sync)
-  }
-}

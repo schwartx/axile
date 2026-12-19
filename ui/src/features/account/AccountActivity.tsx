@@ -1,4 +1,4 @@
-import { commands, Fact } from '@/lib/api/runtime'
+import { command, Fact } from '@/lib/api/runtime'
 import { useEffect, useId, useState, type ReactNode } from 'react'
 import { CircleHelp, RefreshCw } from 'lucide-react'
 import { ContentSwap } from '@/components/ui/ContentSwap'
@@ -62,7 +62,7 @@ export function AccountActivityContent({ state, units, channel, pendingContent }
     setChecking(true)
     setReconcileFailure(null)
     try {
-      const result = await commands(state.accountId).sync({ facts: [Fact.ORDERS, Fact.TRADES], symbol })
+      const result = await command(state.accountId, 'sync', { facts: [Fact.ORDERS, Fact.TRADES], symbol })
       if (result.errors.length) setReconcileFailure({ key: `${key}:${limit}`, message: result.errors.join('；') })
     } catch {
       setReconcileFailure({ key: `${key}:${limit}`, message: '记录核对未完成' })

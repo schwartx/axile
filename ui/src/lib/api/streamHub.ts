@@ -1,11 +1,13 @@
-import { fleet, type AccountSummary, type EquitySample } from '@/lib/api/runtime'
+import { create, fromBinary, toBinary } from '@bufbuild/protobuf'
+import { RuntimeFrameSchema } from './runtime/account_pb'
+import type { RuntimeRequest, RuntimeReply } from './runtime'
 import { apiSend } from '@/lib/api/client'
 import type { FeedEvent } from '@/features/notification/browserNotifications'
 
 export const topics = ['control', 'time_check'] as const
 type Topic = typeof topics[number]
 export type PageRequest =
-  | { type: 'equity'; ids: number[] }
+  | RuntimeRequest
   | { type: 'notifications'; query: string }
   | { type: 'retry' | 'snapshot'; topic: Topic; stream: string }
   | { type: 'leave' }
@@ -14,8 +16,8 @@ export type HubEvent =
   | { type: 'notification'; event: FeedEvent }
   | { type: 'disconnected' }
   | { type: 'watchLost' }
-  | { type: 'watch'; update: AccountSummary }
-  | { type: 'equity'; update: EquitySample }
+  | { type: 'watchReady' }
+  | RuntimeReply
 
 class Backoff {
   private timer?: number
@@ -57,54 +59,86 @@ function connect(path: string, listen: (source: EventSource) => void, lost?: () 
   }
 }
 
-const pages = new Map<MessagePort, number[]>()
+const pages = new Map<MessagePort, Map<number, number>>()
 function broadcast(message: HubEvent) {
   for (const port of pages.keys()) port.postMessage(message)
 }
 
-let ready: AccountSummary | undefined
-let stopWatch: (() => void) | undefined
-let stopEquity: (() => void) | undefined
-let equityKey = ''
-let timer: number | undefined
+let socket: WebSocket | undefined
+let nextId = 0
+const retry = new Backoff()
+const routes = new Map<number, { port: MessagePort; request: RuntimeRequest }>()
 
-function subscribe<T>(open: (signal: AbortSignal) => AsyncIterable<T>, receive: (update: T) => void, lost?: () => void) {
-  const controller = new AbortController()
-  const { signal } = controller
-  const retry = new Backoff()
-  async function run() {
-    try {
-      for await (const update of open(signal)) {
-        if (signal.aborted) return
-        receive(update)
-        retry.reset()
-      }
-    } catch {
-      // 各分区按原始采样时间独立过期。
-    }
-    if (!signal.aborted) {
-      lost?.()
-      retry.schedule(run)
-    }
-  }
-  void run()
-  return () => { controller.abort(); retry.reset() }
+function envelope(token: number, request: RuntimeRequest) {
+  return toBinary(RuntimeFrameSchema, create(RuntimeFrameSchema, {
+    accountId: BigInt(request.accountId), requestId: token, method: request.method, payload: request.payload,
+  }))
 }
 
-function syncEquity() {
-  clearTimeout(timer)
-  timer = setTimeout(() => {
-    const ids = [...new Set([...pages.values()].flat())].sort((a, b) => a - b)
-    if (ids.join(',') === equityKey) return
-    equityKey = ids.join(',')
-    stopEquity?.()
-    stopEquity = ids.length ? subscribe(signal => fleet.watchEquity({ ids: ids.map(BigInt) }, { signal }), update => {
-      if (!update.accountId) return
-      for (const [port, selected] of pages) {
-        if (selected.includes(Number(update.accountId))) port.postMessage({ type: 'equity', update })
-      }
-    }) : undefined
-  }, 75)
+function forget(token: number) {
+  const route = routes.get(token)!
+  pages.get(route.port)?.delete(route.request.id)
+  routes.delete(token)
+}
+
+function change(port: MessagePort, request: RuntimeRequest) {
+  const ids = pages.get(port)!
+  if (request.payload === undefined) {
+    const token = ids.get(request.id)
+    if (token === undefined) return
+    forget(token)
+    if (socket?.readyState === WebSocket.OPEN) socket.send(envelope(token, request))
+    return
+  }
+  const watching = request.method === 'Watch'
+  if (!watching && socket?.readyState !== WebSocket.OPEN) {
+    port.postMessage({ type: 'runtime', id: request.id, status: 14 })
+    return
+  }
+  const token = ++nextId
+  ids.set(request.id, token)
+  // 只保留可恢复的订阅载荷，命令在重连时绝不重放。
+  routes.set(token, { port, request: watching ? request : { ...request, payload: undefined } })
+  if (socket?.readyState === WebSocket.OPEN) socket.send(envelope(token, request))
+}
+
+function openRuntime() {
+  if (!pages.size || socket) return
+  const url = new URL('/api/v1/runtime', self.location.href)
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+  const ws = socket = new WebSocket(url)
+  ws.binaryType = 'arraybuffer'
+  let waiting = false
+  const timer = setInterval(() => {
+    if (waiting) return ws.close()
+    if (ws.readyState === WebSocket.OPEN) { waiting = true; ws.send(new Uint8Array()) }
+  }, 2500)
+  ws.onopen = () => {
+    retry.reset()
+    broadcast({ type: 'watchReady' })
+    for (const [token, { request }] of routes) {
+      if (request.method === 'Watch') ws.send(envelope(token, request))
+    }
+  }
+  ws.onmessage = ({ data }) => {
+    if (socket !== ws) return
+    waiting = false
+    if (!data.byteLength) return
+    const frame = fromBinary(RuntimeFrameSchema, new Uint8Array(data))
+    const route = routes.get(frame.requestId)
+    if (route && route.request.accountId === Number(frame.accountId)) {
+      if (route.request.method !== 'Watch') forget(frame.requestId)
+      route.port.postMessage({ type: 'runtime', id: route.request.id, payload: frame.payload, status: frame.status })
+    }
+  }
+  ws.onclose = () => {
+    clearInterval(timer)
+    if (socket !== ws) return
+    socket = undefined
+    for (const [token, route] of routes) if (route.request.method !== 'Watch') forget(token)
+    broadcast({ type: 'watchLost' })
+    if (pages.size) retry.schedule(openRuntime)
+  }
 }
 
 let stream = ''
@@ -190,24 +224,24 @@ function syncNotifications(next: string) {
 
 let stopBusiness: (() => void) | undefined
 export function attachPage(port: MessagePort) {
-  pages.set(port, [])
-  if (ready) port.postMessage({ type: 'watch', update: ready })
-  stopWatch ??= subscribe(signal => fleet.watch({}, { signal }), update => {
-    if (!update.accountId && update.reset) ready = update
-    if (update.accountId || update.reset) broadcast({ type: 'watch', update })
-  }, () => { ready = undefined; broadcast({ type: 'watchLost' }) })
+  pages.set(port, new Map())
+  if (socket?.readyState === WebSocket.OPEN) port.postMessage({ type: 'watchReady' })
+  openRuntime()
   if (!stopBusiness) stopBusiness = connect('/api/v1/events/stream', listenBusiness, disconnected)
   for (const [topic, snapshot] of snapshots) {
     if (snapshot) port.postMessage(snapshot)
     else requestSnapshot(topic, true)
   }
   const leave = () => {
-    if (!pages.delete(port)) return
+    const ids = pages.get(port)
+    if (!ids) return
+    for (const token of ids.values()) change(port, { ...routes.get(token)!.request, payload: undefined })
+    pages.delete(port)
     port.close()
-    syncEquity()
     if (!pages.size) {
-      stopWatch?.()
-      stopWatch = ready = undefined
+      retry.reset()
+      socket?.close()
+      socket = undefined
       stopBusiness?.()
       stopBusiness = undefined
       disconnected()
@@ -217,11 +251,7 @@ export function attachPage(port: MessagePort) {
   port.addEventListener('close', leave)
   port.onmessage = ({ data }: MessageEvent<PageRequest>) => {
     if (data.type === 'leave') leave()
-    else if (data.type === 'equity') {
-      if (!pages.has(port)) return
-      pages.set(port, data.ids)
-      syncEquity()
-    }
+    else if (data.type === 'runtime') change(port, data)
     else if (data.type === 'notifications') syncNotifications(data.query)
     else if (data.stream === stream) {
       if (data.type === 'snapshot' && !awaiting.has(data.topic)) restored(data.topic)

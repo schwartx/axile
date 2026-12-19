@@ -15,21 +15,21 @@ from axile.server.account_runtime.timeouts import wait_for_reply
 from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.error_details import exception_details
 
-PROTOCOL_VERSION = 25
+PROTOCOL_VERSION = 27
 # protobuf 3.20 的纯 Python 运行时不会自动注册自定义选项。
 if hasattr(MethodOptions, "RegisterExtension"):
-    MethodOptions.RegisterExtension(pb.grpc_web)
+    MethodOptions.RegisterExtension(pb.runtime_access)
 _SERVICE = pb.DESCRIPTOR.services_by_name["AccountService"]
-_WEB_METHODS = frozenset(
-    f"/{_SERVICE.full_name}/{method.name}"
+RUNTIME_METHODS = {
+    f"/{_SERVICE.full_name}/{method.name}": access
     for method in _SERVICE.methods
-    if MethodOptions.FromString(method.GetOptions().SerializeToString()).Extensions[pb.grpc_web]
-)
+    if (access := MethodOptions.FromString(method.GetOptions().SerializeToString()).Extensions[pb.runtime_access])
+}
 
 
 def is_web(metadata) -> bool:
     """代理固定添加传输标记，不转发浏览器提供的元数据。"""
-    return ("x-axile-transport", "grpc-web") in metadata
+    return ("x-axile-transport", "websocket") in metadata
 
 
 def encode(value) -> bytes:
@@ -97,10 +97,10 @@ class Authorization(grpc.aio.ServerInterceptor):
                 await context.abort(grpc.StatusCode.UNAUTHENTICATED, "账户凭证无效")
 
             return grpc.stream_stream_rpc_method_handler(reject)
-        if is_web(handler_call_details.invocation_metadata) and handler_call_details.method not in _WEB_METHODS:
+        if is_web(handler_call_details.invocation_metadata) and handler_call_details.method not in RUNTIME_METHODS:
 
             async def deny(request, context):
-                await context.abort(grpc.StatusCode.PERMISSION_DENIED, "该操作不支持 gRPC-Web")
+                await context.abort(grpc.StatusCode.PERMISSION_DENIED, "该操作仅限内部调用")
 
             return grpc.stream_stream_rpc_method_handler(deny)
         handler = await continuation(handler_call_details)

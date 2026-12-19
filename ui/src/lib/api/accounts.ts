@@ -1,5 +1,4 @@
-import { Code, ConnectError } from '@connectrpc/connect'
-import { commands, decode } from '@/lib/api/runtime'
+import { RuntimeError, command, decode } from '@/lib/api/runtime'
 import type { GMSessions } from '@/features/setup/cron'
 /** 账户相关接口。 */
 import { apiGet, apiSend } from '@/lib/api/client'
@@ -300,12 +299,11 @@ export function copyAccount(id: number, name: string): Promise<Account> {
 /** 更新账户（局部）。 */
 export async function updateAccount(id: number, patch: AccountUpdatePayload) {
   const patchJson = new TextEncoder().encode(JSON.stringify(patch))
-  const client = commands(id)
-  const receipt = await client.updateConfig({ patchJson }).catch((cause: unknown) => {
-    if (cause instanceof ConnectError && cause.code === Code.Aborted) throw new Error('账户正忙，请空闲后再保存')
+  const receipt = await command(id, 'updateConfig', { patchJson }).catch((cause: unknown) => {
+    if (cause instanceof RuntimeError && cause.busy) throw new Error('账户正忙，请空闲后再保存')
     throw new Error('保存结果未确认，请刷新账户核对')
   })
-  const saved = client.waitConfig(receipt).catch(() => {
+  const saved = command(id, 'waitConfig', receipt).catch(() => {
     throw new Error('保存结果未确认，请刷新账户核对')
   }).then(reply => {
     const result = decode<{ account: Account } | { error: string | { message: string } }>(reply.resultJson)

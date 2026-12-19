@@ -1,5 +1,4 @@
-import { Code, ConnectError } from '@connectrpc/connect'
-import { commands } from '@/lib/api/runtime'
+import { RuntimeError, command } from '@/lib/api/runtime'
 import { ExecuteRequest_Kind, TerminateRequest_Mode } from '@/lib/api/runtime/account_pb'
 /** 执行触发 / 状态 / 审计相关接口。 */
 import { apiGet } from '@/lib/api/client'
@@ -11,16 +10,15 @@ import type {
 } from '@/types/api'
 
 async function trigger(accountId: number, kind: ExecuteRequest_Kind): Promise<ExecutionTrigger> {
-  const client = commands(accountId)
   const commandId = crypto.randomUUID().replaceAll('-', '')
   let executionId: string
   try {
-    const reply = await client.execute({ kind, commandId, triggerSource: 'manual' }, { timeoutMs: 15000 })
+    const reply = await command(accountId, 'execute', { kind, commandId, triggerSource: 'manual' }, { timeoutMs: 15000 })
     executionId = reply.executionId
   } catch (error) {
-    if (error instanceof ConnectError && error.code === Code.Aborted) throw new Error('账户正在执行操作')
+    if (error instanceof RuntimeError && error.busy) throw new Error('账户正在执行操作')
     // 回包丢失只查原受理凭据，禁止自动重发。
-    const known = await client.getExecution({ executionId: commandId }, { timeoutMs: 5000 }).catch(() => null)
+    const known = await command(accountId, 'getExecution', { executionId: commandId }, { timeoutMs: 5000 }).catch(() => null)
     executionId = known?.executionId ?? ''
   }
   if (!executionId) throw new Error(`执行受理未确认，请核对请求 ${commandId}，请勿重复提交`)
@@ -34,10 +32,10 @@ export const triggerEmptyPositions = (accountId: number) => trigger(accountId, E
 export type ExecutionTerminateMode = 'graceful' | 'cancel_pending'
 
 export async function terminateExecution(accountId: number, mode: ExecutionTerminateMode) {
-  const result = await commands(accountId).terminate({
+  const result = await command(accountId, 'terminate', {
     mode: mode === 'cancel_pending' ? TerminateRequest_Mode.CANCEL_PENDING : TerminateRequest_Mode.GRACEFUL,
   }, { timeoutMs: 30000 }).catch((error: unknown) => {
-    if (error instanceof ConnectError && error.code === Code.Aborted) throw new Error('正在终止账户执行')
+    if (error instanceof RuntimeError && error.busy) throw new Error('正在终止账户执行')
     throw new Error('终止结果未确认，请核对账户执行状态')
   })
   if (result.executionId) return '已受理终止请求'

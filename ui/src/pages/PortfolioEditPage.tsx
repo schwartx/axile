@@ -1,3 +1,4 @@
+import { useAccountSummaries } from '@/lib/api/accountWatch'
 import { PlanRows } from '@/features/account/RebalancePreview'
 import { useSavedCodeDiff } from '@/components/ui/useSavedCodeDiff'
 import { ArchivedPortfolioDetail } from '@/features/portfolio/ArchivedPortfolioDetail'
@@ -133,6 +134,7 @@ export function PortfolioEditPage() {
     () => (accounts ?? []).filter((account) => account.portfolio_id === portfolioId),
     [accounts, portfolioId],
   )
+  useAccountSummaries(followers.map(account => account.account_id))
   const tradingFollowers = followers
   const anyFollowerRunning = useLiveExecStore((state) =>
     followers.some((follower) => state.running.has(follower.account_id)),

@@ -1,3 +1,4 @@
+import { useAccountSummaries } from '@/lib/api/accountWatch'
 import { updateAccount } from '@/features/account/updateAccount'
 import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
 import { Settings } from 'lucide-react'
@@ -130,6 +131,7 @@ export function PortfolioTrialAccounts({ accounts, accountId, portfolioId, onSel
   const selected = accounts.find((account) => account.account_id === accountId)
   const usesTrading = Boolean(selected)
   const channels = useChannelCatalogStore((state) => state.channels)
+  useAccountSummaries(accounts.map(account => account.account_id))
   const frames = useLiveConnection((state) => state.frames)
   const synced = useLiveConnection((state) => state.connected)
   const feedback = useConnectionFeedback(accountId ?? -1)

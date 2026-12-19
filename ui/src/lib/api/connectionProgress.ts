@@ -1,4 +1,4 @@
-import { commands, decode } from '@/lib/api/runtime'
+import { command, decode } from '@/lib/api/runtime'
 import { apiGet } from '@/lib/api/client'
 
 export type ConnectionStepStatus = 'pending' | 'running' | 'passed' | 'failed' | 'skipped'
@@ -67,7 +67,7 @@ export async function getConnectionTable(source: ConnectionProgressSource, stepI
   if (source.kind === 'validation') {
     return apiGet<ConnectionTable>(`/channel-validations/${encodeURIComponent(source.validationId)}/steps/${encodeURIComponent(stepId)}/table`, signal)
   }
-  const reply = await commands(source.accountId).getConnectionTable({ runId: source.runId, stepId }, { signal })
+  const reply = await command(source.accountId, 'getConnectionTable', { runId: source.runId, stepId }, { signal })
   return decode<ConnectionTable>(reply.tableJson)
 }
 
