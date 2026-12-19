@@ -19,6 +19,8 @@ import { useReadRecovery } from '@/lib/hooks/useReadRecovery'
  * 策略配置）仍按需拉，不进本 store。
  */
 interface DomainState {
+  /** Runtime Proxy 推送的未归档账户，空列表与尚未订阅分开。 */
+  accountIds: number[] | null
   /** 全部账户（来自 /account/dashboard）；null=尚未首次加载。 */
   accounts: AccountDashboardItem[] | null
   /** 组合列表（来自 /portfolio/）；null=尚未首次加载。 */
@@ -38,6 +40,7 @@ let accountsCtrl: AbortController | null = null
 let portfoliosCtrl: AbortController | null = null
 
 export const useDomainStore = create<DomainState>((set) => ({
+  accountIds: null,
   accounts: null,
   portfolios: null,
   accountsUpdatedAt: null,

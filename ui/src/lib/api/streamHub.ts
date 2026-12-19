@@ -1,5 +1,5 @@
 import { create, fromBinary, toBinary } from '@bufbuild/protobuf'
-import { RuntimeFrameSchema } from './runtime/account_pb'
+import { AccountListSchema, RuntimeFrameSchema } from './runtime/account_pb'
 import type { RuntimeRequest, RuntimeReply } from './runtime'
 import { apiSend } from '@/lib/api/client'
 import type { FeedEvent } from '@/features/notification/browserNotifications'
@@ -8,6 +8,7 @@ export const topics = ['control', 'time_check'] as const
 type Topic = typeof topics[number]
 export type PageRequest =
   | RuntimeRequest
+  | { type: 'watchAccounts' }
   | { type: 'notifications'; query: string }
   | { type: 'retry' | 'snapshot'; topic: Topic; stream: string }
   | { type: 'leave' }
@@ -18,6 +19,7 @@ export type HubEvent =
   | { type: 'watchLost' }
   | { type: 'watchReady' }
   | RuntimeReply
+  | { type: 'accounts'; ids: number[] }
 
 class Backoff {
   private timer?: number
@@ -65,7 +67,18 @@ function broadcast(message: HubEvent) {
 }
 
 let socket: WebSocket | undefined
-let nextId = 0
+// 主进程的列表订阅在同一浏览器的标签页间共享，最后一页退出时随连接释放。
+const listToken = 1
+let nextId = listToken
+let watchingAccounts = false
+let accountIds: number[] | undefined
+
+function watchAccounts(ws: WebSocket) {
+  ws.send(toBinary(RuntimeFrameSchema, create(RuntimeFrameSchema, {
+    requestId: listToken, method: 'WatchAccounts', payload: new Uint8Array(),
+  })))
+}
+
 const retry = new Backoff()
 const routes = new Map<number, { port: MessagePort; request: RuntimeRequest }>()
 
@@ -116,6 +129,7 @@ function openRuntime() {
   ws.onopen = () => {
     retry.reset()
     broadcast({ type: 'watchReady' })
+    if (watchingAccounts) watchAccounts(ws)
     for (const [token, { request }] of routes) {
       if (request.method === 'Watch') ws.send(envelope(token, request))
     }
@@ -125,6 +139,12 @@ function openRuntime() {
     waiting = false
     if (!data.byteLength) return
     const frame = fromBinary(RuntimeFrameSchema, new Uint8Array(data))
+    if (frame.requestId === listToken) {
+      if (!frame.payload || frame.status) return ws.close()
+      accountIds = fromBinary(AccountListSchema, frame.payload).ids.map(Number)
+      broadcast({ type: 'accounts', ids: accountIds })
+      return
+    }
     const route = routes.get(frame.requestId)
     if (route && route.request.accountId === Number(frame.accountId)) {
       if (route.request.method !== 'Watch') forget(frame.requestId)
@@ -135,6 +155,7 @@ function openRuntime() {
     clearInterval(timer)
     if (socket !== ws) return
     socket = undefined
+    accountIds = undefined
     for (const [token, route] of routes) if (route.request.method !== 'Watch') forget(token)
     broadcast({ type: 'watchLost' })
     if (pages.size) retry.schedule(openRuntime)
@@ -240,6 +261,8 @@ export function attachPage(port: MessagePort) {
     port.close()
     if (!pages.size) {
       retry.reset()
+      watchingAccounts = false
+      accountIds = undefined
       socket?.close()
       socket = undefined
       stopBusiness?.()
@@ -251,6 +274,11 @@ export function attachPage(port: MessagePort) {
   port.addEventListener('close', leave)
   port.onmessage = ({ data }: MessageEvent<PageRequest>) => {
     if (data.type === 'leave') leave()
+    else if (data.type === 'watchAccounts') {
+      if (accountIds) port.postMessage({ type: 'accounts', ids: accountIds })
+      if (!watchingAccounts && socket?.readyState === WebSocket.OPEN) watchAccounts(socket)
+      watchingAccounts = true
+    }
     else if (data.type === 'runtime') change(port, data)
     else if (data.type === 'notifications') syncNotifications(data.query)
     else if (data.stream === stream) {

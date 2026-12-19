@@ -358,6 +358,9 @@ message QuotaMessage {
   bool closed = 6;
 }
 
+// WatchAccounts is local to Runtime Proxy (account_id = 0, empty request).
+message AccountList { repeated int64 ids = 1; }
+
 // Request IDs are scoped to one WebSocket or one internal Watch stream.
 message RuntimeFrame {
   int64 account_id = 1;
