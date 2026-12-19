@@ -691,7 +691,7 @@ export function AccountControlSettings({ accountId, onSavingChange }: {
       const updated = await updateAccount(accountId, {
         account_control_preset: presetKey,
         account_control_override: normalized,
-      })
+      }, acc.config_revision)
       notifyAccountSettingsSave(accountId, updated)
       toast('已保存，下次执行生效')
       void refreshAccounts()

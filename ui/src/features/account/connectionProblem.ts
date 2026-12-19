@@ -39,7 +39,7 @@ export function connectionProblem(accountId: number, detail: AccountConnectionDe
   const title = failed ? presentation.title || text(detail.label) || '账户会话暂不可用' : label
   const summaries = {
     ready: '账户会话已准备并完成核对。最近一次访问成功不保证后续请求一定成功。',
-    disconnected: detail.manually_disconnected ? '账户会话已主动断开。查询和计划执行不会自动登录，需要显式重新连接。' : '账户会话已结束，可重新建立连接。',
+    disconnected: '柜台已断开。可手动连接，下次调仓时也会自动连接。',
     connecting: '账户正在准备会话，完成后会核对资产和未完成委托。',
     recovering: '账户正在恢复会话，完成核对后才会重新标记为就绪。',
     unknown: '当前会话状态待确认；上次成功的访问记录不能证明当前通道可用。',

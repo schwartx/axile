@@ -171,6 +171,7 @@ export function AccountSymbolsDialog({ accountId, account, onDismiss, onSavingCh
   if (onTrialChange) return fields
   return (
     <AccountConfigDialog
+      revision={account.config_revision}
       accountId={accountId}
       title="品种控制" compact={compact} hideActionsWhenClean={compact}
       dirty={dirty}

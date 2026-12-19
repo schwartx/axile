@@ -81,12 +81,12 @@ function AccountNotificationEditor({ accountId }: { accountId: number }) {
   const save = () => saveState.save(dirty && !trial.running, async () => {
     const current = await getAccount(accountId)
     assertPythonBaseline(current.execution_notification_code, draftState.baseline)
-    await updateAccount(accountId, { execution_notification_code: code.trim() ? code : null, feishu_key: robot })
+    await updateAccount(accountId, { execution_notification_code: code.trim() ? code : null, feishu_key: robot }, current.config_revision)
     setRobot(undefined)
     diff.show(current.execution_notification_code, code.trim() ? code : '', async previous => {
       const latest = await getAccount(accountId)
       assertPythonBaseline(latest.execution_notification_code, code.trim() ? code : null)
-      await updateAccount(accountId, { execution_notification_code: previous })
+      await updateAccount(accountId, { execution_notification_code: previous }, latest.config_revision)
       setSavedCode(previous)
       setCode(value => value === code ? previous : value)
       void refreshAccounts()

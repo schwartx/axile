@@ -72,13 +72,13 @@ function SignalDataEditor({ onExitEditor, id, account, section, market, initial,
     setSaving(true)
     setError(null)
     try {
-      const updated = await updateAccount(id, { account_config: { quote_source: signalQuoteConfig(draft) } })
+      const updated = await updateAccount(id, { account_config: { quote_source: signalQuoteConfig(draft) } }, account.config_revision)
       const field = 'quoteCode'
       if (editorOnly && configured) diff.show(baseline[field], draft[field], async previous => {
         const { account_config: current } = await getSignalConfig(id)
         const quoteCode = current.quote_source.kind === 'custom' ? current.quote_source.code : null
         assertPythonBaseline(quoteCode, draft[field])
-        const restored = await updateAccount(id, { account_config: { quote_source: { kind: 'custom', code: previous } } })
+        const restored = await updateAccount(id, { account_config: { quote_source: { kind: 'custom', code: previous } } }, updated.config_revision)
         setBaseline(value => ({ ...value, [field]: previous }))
         setDraft(value => value[field] === draft[field] ? { ...value, [field]: previous } : value)
         onSaved(restored)

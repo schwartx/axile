@@ -46,7 +46,7 @@ async def _serve(account_id, handshake, output, lost, register):
     from axile.server.account_runtime.runtime import Account
     from axile.server.account_runtime.service import AccountService
     from axile.server.account_runtime.transport import OPTIONS, Authorization
-    from axile.server.connection_state import begin_connection_instance, connection_config_key
+    from axile.server.connection_state import begin_connection_instance
     from axile.server.core.db import database_path
     from axile.server.core.log_config import setup_logging
     from axile.server.execution import notification_outbox
@@ -70,19 +70,15 @@ async def _serve(account_id, handshake, output, lost, register):
         account = await get_account_snapshot(account_id)
         if not account or account.archived_at:
             output.write("missing\n")
-            return False
-        if restart_key := handshake.get("restart_key"):
-            if not account.is_started or restart_key != connection_config_key(
-                account.trade_channel, account.account_config
-            ):
-                output.write("retired\n")
-                return False
+            return
         binding = begin_connection_instance(account)
         if binding is None:
             raise RuntimeError("无法注册账户实例")
         await native_operation("control_monitor_recover", {"account_id": account_id, "now_ms": clock_now_ms()})
         await recover_interrupted(account_id)
         runtime = Account(account, binding)
+        if not handshake.get("diagnostic"):
+            runtime.schedule.configure(account)
         # 同一数据库、账户和连接配置共用交接记录，读写均在账户独占锁内。
         orders = database.with_name(f".{database.name}.{account_id}.{binding.config_key}.orders")
         if orders.exists():
@@ -110,7 +106,6 @@ async def _serve(account_id, handshake, output, lost, register):
             completed, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in completed:
                 task.result()
-            restart = tasks[-1] in completed or (tasks[0] in completed and tasks[0].result())
             runtime.closing = True
             if lost.is_set() and runtime.task and not runtime.state.progress.execution_id:
                 await asyncio.gather(asyncio.shield(runtime.task), return_exceptions=True)
@@ -143,7 +138,6 @@ async def _serve(account_id, handshake, output, lost, register):
                 runtime.quota.end_stream()
                 runtime.state.end_stream()
                 await server.stop(0.2)
-        return restart
 
 
 async def _start(account_id, output, register):
@@ -169,8 +163,7 @@ def main(*, register=None):
     args = parser.parse_args()
     with os.fdopen(os.dup(1), "w", encoding="ascii") as output:
         os.dup2(2, 1)
-        if asyncio.run(_start(args.account_id, output, register)):
-            raise SystemExit(75)
+        asyncio.run(_start(args.account_id, output, register))
 
 
 if __name__ == "__main__":

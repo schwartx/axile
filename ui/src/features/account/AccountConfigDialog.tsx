@@ -4,8 +4,9 @@ import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { updateAccount, type AccountUpdatePayload } from '@/lib/api/accounts'
 import type { Account } from '@/types/api'
 
-export function AccountConfigDialog({ accountId, title, compact = false, patch, dirty, hideActionsWhenClean = false, preparePatch, onReset, onSaved, onSavingChange, children }: {
+export function AccountConfigDialog({ accountId, revision, title, compact = false, patch, dirty, hideActionsWhenClean = false, preparePatch, onReset, onSaved, onSavingChange, children }: {
   accountId: number
+  revision?: number
   title: string
   compact?: boolean
   patch: AccountUpdatePayload | null
@@ -29,7 +30,7 @@ export function AccountConfigDialog({ accountId, title, compact = false, patch, 
     setSaving(true)
     onSavingChange?.(true)
     try {
-      const updated = await updateAccount(accountId, preparePatch ? await preparePatch(patch) : patch)
+      const updated = await updateAccount(accountId, preparePatch ? await preparePatch(patch) : patch, revision)
       onSaved(updated)
     } catch (cause) {
       setError(cause)

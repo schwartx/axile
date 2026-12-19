@@ -40,7 +40,7 @@ export function AccountPortfolioSettings({ account, onSaved, onSavingChange }: {
     setSaving(true)
     onSavingChange?.(true)
     try {
-      const updated = await updateAccount(account.id!, patch)
+      const updated = await updateAccount(account.id!, patch, account.config_revision)
       setPortfolioId(updated.portfolio_id)
       setWriteEmpty(Boolean(updated.write_empty_record))
       onSaved(updated)

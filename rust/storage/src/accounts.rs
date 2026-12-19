@@ -8,7 +8,7 @@ use rusqlite::{
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
-use crate::{error::AnalysisError, runtime_sync, writer_scope};
+use crate::{error::AnalysisError, writer_scope};
 
 const IDENTITY: &[&str] = &[
     "id",
@@ -65,13 +65,8 @@ const STATE_SELECT: &str = ",
         'account_id',c.account_id,'config_key',c.config_key,'instance_id',c.instance_id,
         'sequence',c.sequence,'status',c.status,'observed_at_us',c.observed_at_us,'message',c.message,
         'error',json(c.error),'label',c.label,'presentation',json(c.presentation),
-        'last_success_at_us',c.last_success_at_us,'last_failure',json(c.last_failure),
-        'manually_disconnected',c.manually_disconnected) END,
-    CASE WHEN r.account_id IS NOT NULL THEN json_object(
-        'id',r.id,'account_id',r.account_id,'revision',r.revision,'status',r.status,
-        'reset_worker',r.reset_worker,'create_request_key',r.create_request_key,'attempts',r.attempts,
-        'last_error',r.last_error,'requested_at_us',r.requested_at_us,'last_attempt_at_us',r.last_attempt_at_us,
-        'synchronized_at_us',r.synchronized_at_us) END,
+        'last_success_at_us',c.last_success_at_us,'last_failure',json(c.last_failure)) END,
+    coalesce(r.revision,0),
     EXISTS(SELECT 1 FROM supplement_group g WHERE g.account_id=a.id AND g.status IN ('active','cancelling'))";
 const STATE_FROM: &str = " LEFT JOIN account_notification_state n ON n.account_id=a.id
     LEFT JOIN account_connection_state c ON c.account_id=a.id
@@ -188,20 +183,9 @@ fn account_row(row: &Row<'_>, states: bool) -> Result<Value, AnalysisError> {
         .or_insert(json!(false));
     validate_replay_recording(data.get("replay_recording_enabled"), "ACCOUNT_DATA")?;
     if states {
-        for (offset, name, boolean, table) in [
-            (
-                0,
-                "notification_state",
-                "last_attempt_ok",
-                "account_notification_state",
-            ),
-            (
-                1,
-                "connection_state",
-                "manually_disconnected",
-                "account_connection_state",
-            ),
-            (2, "runtime_sync", "reset_worker", "accountruntimesync"),
+        for (offset, name, table) in [
+            (0, "notification_state", "account_notification_state"),
+            (1, "connection_state", "account_connection_state"),
         ] {
             let raw: Option<String> = row.get(IDENTITY.len() + 5 + offset).map_err(sql)?;
             let mut state = raw
@@ -211,11 +195,15 @@ fn account_row(row: &Row<'_>, states: bool) -> Result<Value, AnalysisError> {
             if let Some(columns) = state.as_object_mut() {
                 crate::time_us::decode_columns(table, columns).map_err(invalid)?;
             }
-            if let Some(number) = state.get(boolean).and_then(Value::as_i64) {
-                state[boolean] = json!(number != 0);
+            if let Some(number) = state.get("last_attempt_ok").and_then(Value::as_i64) {
+                state["last_attempt_ok"] = json!(number != 0);
             }
             data.insert(name.into(), state);
         }
+        data.insert(
+            "config_revision".into(),
+            json!(row.get::<_, i64>(IDENTITY.len() + 7).map_err(sql)?),
+        );
         data.insert(
             "has_pending_supplement".into(),
             json!(row.get::<_, bool>(IDENTITY.len() + 8).map_err(sql)?),
@@ -249,16 +237,7 @@ pub(crate) fn snapshot_on(
 ) -> Result<Option<Value>, AnalysisError> {
     let mut account = select_accounts(connection, Some(account_id), false)?.pop();
     if let Some(account) = account.as_mut() {
-        let revision = connection
-            .query_row(
-                "SELECT revision FROM accountruntimesync WHERE account_id=?1",
-                [account_id],
-                |row| row.get::<_, i64>(0),
-            )
-            .optional()
-            .map_err(sql)?
-            .unwrap_or(0);
-        account["replay_config_version"] = json!(revision);
+        account["config_revision"] = json!(revision_on(connection, account_id)?);
     }
     Ok(account)
 }
@@ -301,13 +280,37 @@ fn require_on(connection: &Connection, account_id: i64) -> Result<Value, Analysi
         .ok_or_else(|| AnalysisError::new("ACCOUNT_NOT_FOUND", "账户不存在"))
 }
 
+pub(crate) fn revision_on(connection: &Connection, account_id: i64) -> Result<i64, AnalysisError> {
+    Ok(connection
+        .query_row(
+            "SELECT revision FROM accountruntimesync WHERE account_id=?1",
+            [account_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql)?
+        .unwrap_or(0))
+}
+
+// 沿用原表中的版本和创建幂等键，旧的同步尝试记录保持原样。
+fn bump_revision(
+    connection: &Connection,
+    account_id: i64,
+    key: Option<&str>,
+    now: &str,
+) -> Result<(), AnalysisError> {
+    let at = crate::time_us::parse(now).map_err(AnalysisError::from)?;
+    connection.execute("INSERT INTO accountruntimesync
+        (account_id,revision,status,reset_worker,create_request_key,attempts,requested_at_us)
+        VALUES (?1,1,'synchronized',0,?2,0,?3)
+        ON CONFLICT(account_id) DO UPDATE SET revision=revision+1,requested_at_us=excluded.requested_at_us",
+        params![account_id,key,at]).map_err(sql)?;
+    Ok(())
+}
+
 fn check_revision(account: &Value, request: &Value) -> Result<(), AnalysisError> {
     if let Some(expected) = request.get("expected_revision") {
-        if expected
-            != account
-                .pointer("/runtime_sync/revision")
-                .unwrap_or(&Value::Null)
-        {
+        if expected != &account["config_revision"] {
             return Err(AnalysisError::new(
                 "ACCOUNT_CONFLICT",
                 "账户配置已更新，请刷新后重试",
@@ -480,7 +483,10 @@ fn insert_on(connection: &Connection, data: &Value, now: &str) -> Result<i64, An
             assets["update_time"] = json!(now);
             assets["positions_known"] = json!(true);
             crate::asset_ops::write_manual_snapshot(
-                connection, account_id, now, &json!({"account_assets": assets}),
+                connection,
+                account_id,
+                now,
+                &json!({"account_assets": assets}),
             )?;
         }
     }
@@ -535,12 +541,7 @@ fn public_account(mut account: Value, request: &Value) -> Result<Value, Analysis
     let connection =
         crate::connection_state::public_connection(&account, &request["live_sessions"], false)?;
     let data = account.as_object_mut().unwrap();
-    for name in [
-        "account_config",
-        "feishu_key",
-        "connection_state",
-        "replay_config_version",
-    ] {
+    for name in ["account_config", "feishu_key", "connection_state"] {
         data.remove(name);
     }
     if let Some(state) = data
@@ -557,7 +558,6 @@ fn public_account(mut account: Value, request: &Value) -> Result<Value, Analysis
         json!(notification_status),
     );
     data.insert("connection".into(), connection);
-    data.insert("runtime_sync".into(), Value::Null);
     Ok(account)
 }
 
@@ -566,9 +566,7 @@ fn json_bytes(value: &Value) -> Result<Vec<u8>, AnalysisError> {
 }
 
 pub fn account_public(_path: &str, request: &Value) -> Result<Value, AnalysisError> {
-    let mut account = public_account(request["account"].clone(), request)?;
-    account["runtime_sync"] = request["runtime_sync"].clone();
-    Ok(account)
+    public_account(request["account"].clone(), request)
 }
 
 pub fn account_list_json(path: &str, request: &Value) -> Result<Vec<u8>, AnalysisError> {
@@ -671,7 +669,7 @@ pub fn account_create(path: &str, request: &Value) -> Result<Value, AnalysisErro
                 crate::time_us::parse(now).map_err(invalid)?,
             )?;
         }
-        runtime_sync::enqueue_on(&connection, account_id, false, key, now)?;
+        bump_revision(&connection, account_id, key, now)?;
         Ok(json!({"account": require_on(&connection, account_id)?, "replayed": false}))
     })
 }
@@ -714,7 +712,7 @@ pub fn account_copy(path: &str, request: &Value) -> Result<Value, AnalysisError>
             source["account_config"] = config.clone();
         }
         let account_id = insert_on(&connection, &source, now)?;
-        runtime_sync::enqueue_on(&connection, account_id, false, None, now)?;
+        bump_revision(&connection, account_id, None, now)?;
         Ok(require_on(&connection, account_id)?)
     })
 }
@@ -818,6 +816,11 @@ pub fn account_update(path: &str, request: &Value) -> Result<Value, AnalysisErro
             ));
         }
         check_revision(&previous, request)?;
+        if previous["connection_state"]["instance_id"] != request["instance_id"]
+            || request["instance_id"].is_null()
+        {
+            return Err(AnalysisError::new("ACCOUNT_CONFLICT", "账户进程已失效"));
+        }
         let (override_, code) = match data.get("account_control_override") {
             Some(value) => (value, "ACCOUNT_INPUT"),
             None => (&previous["account_control_override"], "ACCOUNT_DATA"),
@@ -899,10 +902,8 @@ pub fn account_update(path: &str, request: &Value) -> Result<Value, AnalysisErro
             let key = crate::connection_state::config_key(channel, config)?;
             crate::connection_state::reset_connection_for_config(&connection, account_id, &key)?;
         }
-        runtime_sync::enqueue_on(&connection, account_id, runtime_changed, None, now)?;
-        Ok(
-            json!({"account": require_on(&connection, account_id)?, "runtime_changed": runtime_changed}),
-        )
+        bump_revision(&connection, account_id, None, now)?;
+        require_on(&connection, account_id)
     })
 }
 
@@ -953,7 +954,7 @@ pub fn account_archive(path: &str, request: &Value) -> Result<Value, AnalysisErr
             )
             .map_err(sql)?;
         connection.execute("UPDATE account_settings SET schedule=json_set(schedule,'$.is_started',json('false')) WHERE account_id=?1", [account_id]).map_err(sql)?;
-        runtime_sync::enqueue_on(&connection, account_id, true, None, now)?;
+        bump_revision(&connection, account_id, None, now)?;
         require_on(&connection, account_id)
     })
 }

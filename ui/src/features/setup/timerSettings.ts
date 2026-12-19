@@ -1,5 +1,4 @@
 import { useState } from 'react'
-import { runtimeSyncMessage } from '@/features/account/useAccountRuntimeSync'
 import { updateAccount, type AccountUpdatePayload } from '@/lib/api/accounts'
 import { useToastStore } from '@/stores/ui'
 import type { Account } from '@/types/api'
@@ -34,7 +33,7 @@ export function timerSettingsChange(
   return { patch, message }
 }
 
-export function useTimerSave(accountId: number) {
+export function useTimerSave(accountId: number, revision?: number) {
   const toast = useToastStore((s) => s.toast)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<Error | null>(null)
@@ -43,8 +42,8 @@ export function useTimerSave(accountId: number) {
     setSaving(true)
     setError(null)
     try {
-      const updated = await updateAccount(accountId, change.patch)
-      toast(updated.runtime_sync?.status === 'synchronized' ? change.message : runtimeSyncMessage(updated.runtime_sync))
+      const updated = await updateAccount(accountId, change.patch, revision)
+      toast(change.message)
       onSaved(updated)
     } catch (cause) {
       setError(cause instanceof Error ? cause : new Error(String(cause)))

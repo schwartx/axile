@@ -1,10 +1,11 @@
+import { Code, ConnectError } from '@connectrpc/connect'
+import { commands, decode } from '@/lib/api/runtime'
 import type { GMSessions } from '@/features/setup/cron'
 /** 账户相关接口。 */
 import { apiGet, apiSend } from '@/lib/api/client'
 import type { CostSummary, CostTrade } from '@/features/history/costs'
 import type {
   Account,
-  AccountRuntimeSync,
   AccountDashboard,
   AccountRebalancePlan,
   RebalancePreview,
@@ -297,33 +298,22 @@ export function copyAccount(id: number, name: string): Promise<Account> {
 }
 
 /** 更新账户（局部）。 */
-export function updateAccount(id: number, patch: AccountUpdatePayload): Promise<Account> {
-  return apiSend<Account>('PATCH', `/account/${id}`, patch)
+export async function updateAccount(id: number, patch: AccountUpdatePayload, revision?: number): Promise<Account> {
+  const patchJson = new TextEncoder().encode(JSON.stringify(patch))
+  const reply = await commands(id).updateConfig({
+    patchJson, expectedRevision: revision == null ? undefined : BigInt(revision),
+  }).catch((cause: unknown) => {
+    if (cause instanceof ConnectError && cause.code === Code.Aborted) throw new Error('账户正忙，请空闲后再保存')
+    throw new Error('保存结果未确认，请刷新账户核对')
+  })
+  const result = decode<{ account: Account } | { error: string | { message: string } }>(reply.resultJson)
+  if ('error' in result) throw new Error(typeof result.error === 'string' ? result.error : result.error.message)
+  return result.account
 }
 
 /** 删除账户。 */
 export function deleteAccount(id: number): Promise<Message> {
   return apiSend<Message>('DELETE', `/account/${id}`)
-}
-
-/** 尚无同步记录时，后端以 202 + detail 返回，不能当作已同步。 */
-export function parseAccountRuntimeSync(value: unknown): AccountRuntimeSync | null {
-  if (!value || typeof value !== 'object') throw new Error('运行态同步响应无效')
-  const record = value as Record<string, unknown>
-  if (typeof record.detail === 'string' && record.status === undefined) return null
-  if (!['pending', 'synchronized', 'failed'].includes(String(record.status)) ||
-      !Number.isInteger(record.revision) || !Number.isInteger(record.attempts)) {
-    throw new Error('运行态同步响应无效')
-  }
-  return value as AccountRuntimeSync
-}
-
-export async function getAccountRuntimeSync(id: number, signal?: AbortSignal): Promise<AccountRuntimeSync | null> {
-  return parseAccountRuntimeSync(await apiGet<unknown>(`/account/${id}/runtime-sync`, signal))
-}
-
-export async function retryAccountRuntimeSync(id: number, signal?: AbortSignal): Promise<AccountRuntimeSync | null> {
-  return parseAccountRuntimeSync(await apiSend<unknown>('POST', `/account/${id}/runtime-sync/retry`, undefined, signal))
 }
 
 /** 单次实时试算，不复用快照对比的轮询。 */

@@ -23,6 +23,7 @@ async def _run(args):
     setup_logging()
     await native_call(initialize_database)
     async with account_services() as supervisor:
+        supervisor.diagnostic = True
         handle = await supervisor.get(args.account_id)
         identity = await handle.stub.Identify(pb.Empty(), timeout=3)
         result = {
@@ -30,14 +31,12 @@ async def _run(args):
             "instance_id": identity.instance_id,
             "protocol": identity.protocol,
             "pid": handle.process.pid,
-            "manually_disconnected": identity.manually_disconnected,
         }
         if args.connect:
             connection = await handle.stub.Connect(pb.ConnectRequest(force=True))
             result.update(
                 ready=connection.ready,
                 trading_day=connection.trading_day,
-                manually_disconnected=connection.manually_disconnected,
             )
         print(json.dumps(result))
 

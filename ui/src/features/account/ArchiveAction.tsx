@@ -7,7 +7,7 @@ import { setAccountArchived } from '@/lib/api/accounts'
 import { setPortfolioArchived } from '@/lib/api/portfolios'
 import { useToastStore } from '@/stores/ui'
 
-/** 账户和组合共用归档确认；服务端负责准入及运行态同步。 */
+/** 账户和组合共用归档确认；服务端负责准入及进程启停。 */
 export function ArchiveAction({ kind, id, name, archivedAt, onChanged, className, iconOnly = false }: {
   kind: 'account' | 'portfolio'
   id: number
@@ -34,14 +34,9 @@ export function ArchiveAction({ kind, id, name, archivedAt, onChanged, className
     setBusy(true)
     setError(null)
     try {
-      if (kind === 'account') {
-        const result = await setAccountArchived(id, !archived)
-        toast(result.runtime_sync && result.runtime_sync.status !== 'synchronized'
-          ? `${noun}已${verb}，运行态待同步` : `${noun}已${verb}`)
-      } else {
-        await setPortfolioArchived(id, !archived)
-        toast(`${noun}已${verb}`)
-      }
+      if (kind === 'account') await setAccountArchived(id, !archived)
+      else await setPortfolioArchived(id, !archived)
+      toast(`${noun}已${verb}`)
     } catch (e) {
       setError(e instanceof Error ? e : new Error(String(e)))
     } finally {

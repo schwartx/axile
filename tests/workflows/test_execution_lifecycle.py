@@ -136,6 +136,8 @@ async def test_busy_account_never_queues_or_replaces_execution(runtime):
     clear = pb.ExecuteRequest(command_id="clear", kind=pb.ExecuteRequest.CLEAR_POSITIONS, trigger_source="manual")
     with pytest.raises(execution.Busy):
         await execution.accept(runtime, clear)
+    with pytest.raises(execution.Busy):
+        await service.UpdateConfig(pb.ConfigUpdate(patch_json=b'{"is_started":false}'), web)
     assert (await get_account_snapshot(1)).is_started
     await execution.begin(runtime, first.execution_id)
     with pytest.raises(execution.Busy):
@@ -237,9 +239,9 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
 
     monkeypatch.setattr("axile.executor.local.broker.read_custom_quotes", quotes)
     monkeypatch.setattr(
-        broker,
+        LocalBroker,
         "contract_parameters",
-        lambda symbols: {
+        lambda self, symbols: {
             s: dict(
                 instrument_id="rb2705",
                 volume_multiple=10,
@@ -255,8 +257,12 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     plan = await AccountService(runtime).PlanRebalance(pb.PortfolioRequest(portfolio_id=1), None)
     assert json.loads(plan.rows_json)[0]["delta"] == 10
     assert not broker.orders and len(rows(native_database, "account_asset_snapshot")) == 1
+    await runtime.disconnect()
+    assert runtime.broker is None
     await execution.accept(runtime, _command("buy"))
     await runtime.task
+    assert isinstance(runtime.broker, LocalBroker) and runtime.broker is not broker
+    broker = runtime.broker
     assert broker.assets.total_asset == 9999 and broker.assets.available_cash == 9899
     await asyncio.to_thread(broker._initialize_connection, broker.config)
     assert broker.assets.contract_state and broker.assets.total_asset == 9999

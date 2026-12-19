@@ -13,7 +13,6 @@ from axile.server.db.models.account import (
 from axile.server.db.models.account_connection import AccountConnectionState
 from axile.server.db.models.account_control_session import AccountControlSession
 from axile.server.db.models.account_notification import AccountNotificationState
-from axile.server.db.models.account_runtime_sync import AccountRuntimeSyncState
 from axile.server.db.models.base import new_execution_id, now_ms, now_str
 from axile.server.db.models.execution import (
     ExecuteRecordBase,
@@ -43,7 +42,6 @@ __all__ = [
     "AccountCreate",
     "Account",
     "AccountUpdate",
-    "AccountRuntimeSyncState",
     "PortfolioAccountBase",
     "ExecuteRecordBase",
     "AccountControlSession",

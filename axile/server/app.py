@@ -29,7 +29,6 @@ from axile.server.core.log_config import setup_logging
 from axile.server.core.single_worker import ensure_single_worker
 from axile.server.db.models.account import AccountControlConfigError
 from axile.server.error_details import json_error_value
-from axile.server.execution.account_runtime_sync import recover_account_runtime_on_startup
 
 __all__ = [
     "ALGORITHM_DIRECTORIES_ENV",
@@ -45,7 +44,11 @@ __all__ = [
 async def _recover_accounts_in_background() -> None:
     """账户连接属于账户运行态，恢复失败不能阻止 API 提供服务。"""
     try:
-        await recover_account_runtime_on_startup()
+        from axile.server.account_runtime.supervisor import get_supervisor
+        from axile.server.native_store import native_operation
+
+        accounts = await native_operation("resident_accounts", {})
+        await asyncio.gather(*(get_supervisor().ensure_resident(key) for key in accounts))
     except Exception:  # noqa: BLE001 - 后台恢复入口必须记录异常而非传播到服务生命周期
         logger.exception("后台恢复账户运行态失败")
 

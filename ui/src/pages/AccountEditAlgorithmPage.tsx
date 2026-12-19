@@ -1,4 +1,3 @@
-import { shortErrorReason } from '@/lib/errorInfo'
 /**
  * 账户设置中的执行算法工作区。
  *
@@ -27,8 +26,6 @@ import {
 } from '@/features/setup/algorithms'
 import { FuturesClosePolicyEditor } from '@/features/account/FuturesClosePolicyEditor'
 import { defaultClosePolicy } from '@/features/account/futuresClosePolicy'
-import { RuntimeSyncStatus } from '@/features/account/RuntimeSyncStatus'
-import { runtimeSyncMessage, useAccountRuntimeSync } from '@/features/account/useAccountRuntimeSync'
 import { AlgorithmWorkbench } from '@/features/account/AlgorithmWorkbench'
 import { AlgorithmScopePicker } from '@/features/account/AlgorithmScopePicker'
 import { productAlgorithmDraft, productAlgorithmValue, productAlgorithmError, type ProductAlgorithmDraft } from '@/features/account/productAlgorithms'
@@ -60,7 +57,6 @@ export function AccountAlgorithmSettings({ accountId, onSavingChange }: {
 }) {
   const accountPreview = readAlgorithmAccountPreview(accountId)
   const activeSlot = algorithmTransitionSlot(accountId)
-  const runtime = useAccountRuntimeSync(accountId)
   const alive = useRef(true)
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   const toast = useToastStore((s) => s.toast)
@@ -168,11 +164,10 @@ export function AccountAlgorithmSettings({ accountId, onSavingChange }: {
     }
     if (closeChanged) patch.futures_close_policy = closePolicy
     if (saving) return
-    runtime.invalidate()
     setSaving(true)
     setSaveError(null)
     try {
-      const updated = await updateAccount(accountId, patch)
+      const updated = await updateAccount(accountId, patch, acc.config_revision)
       notifyAccountSettingsSave(accountId, updated)
       if (!alive.current) return
       setSavedAccount(updated)
@@ -186,19 +181,17 @@ export function AccountAlgorithmSettings({ accountId, onSavingChange }: {
       setClosePolicy(updated.futures_close_policy ?? defaultClosePolicy())
       setReplayRecording(updated.replay_recording_enabled ?? false)
       setExecutionTimeout(String(updated.execution_timeout ?? ''))
-      runtime.acceptSaved(updated.runtime_sync)
       // 保存响应直接写摘要缓存：返回详情时 hero「算法」值首帧即新值，FLIP 落地同文。
       writeAccountConfigSummary(accountId, updated, {
         showShortLeverage: descriptor.ui.show_short_leverage,
       })
       toast(tradeChanged || emptyChanged || closeChanged || scheduleChanged || timeoutChanged || productsChanged
-        ? `已保存，后续调仓生效。${shortErrorReason(runtimeSyncMessage(updated.runtime_sync))}`
+        ? '已保存，后续调仓生效。'
         : '录制设置已保存，实际状态请看录制开关旁的提示。')
       void refreshAccounts()
     } catch (e) {
       if (alive.current) {
         setSaveError(e instanceof Error ? e : new Error(String(e)))
-        void runtime.refresh()
       }
     } finally {
       if (alive.current) setSaving(false)
@@ -245,7 +238,6 @@ export function AccountAlgorithmSettings({ accountId, onSavingChange }: {
                 onChange={value => { setSaveError(null); setClosePolicy(value) }} />
             </div>}
           </fieldset>
-          <RuntimeSyncStatus runtime={runtime} disabled={saving} accountId={accountId} />
         </div>
         <fieldset data-setting="调仓算法范围" disabled={saving} className="min-w-0 @min-[46rem]/algorithm:col-start-2 @min-[46rem]/algorithm:row-start-3 @min-[46rem]/algorithm:mb-2">
           <AlgorithmScopePicker key={inputRevision} channel={acc.trade_channel} capability={descriptor.algorithm_scope} products={Object.keys(products)} value={scope}

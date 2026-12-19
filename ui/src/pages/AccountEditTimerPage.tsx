@@ -1,8 +1,6 @@
 /** 账户设置中的定时任务与排程预览。 */
 import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
 import type { Account } from '@/types/api'
-import { RuntimeSyncStatus } from '@/features/account/RuntimeSyncStatus'
-import { useAccountRuntimeSync } from '@/features/account/useAccountRuntimeSync'
 import { useDomainStore } from '@/stores/domain'
 import { useToastStore } from '@/stores/ui'
 import { notifyAccountSettingsSave } from '@/features/account/accountSettingsNavigation'
@@ -34,8 +32,7 @@ export function AccountTimerSettings({ account: acc, onRefresh, onSavingChange }
   const accountId = acc.id!
   const toast = useToastStore((s) => s.toast)
   const refreshAccounts = useDomainStore((s) => s.refreshAccounts)
-  const runtime = useAccountRuntimeSync(accountId)
-  const { saving, error: saveError, setError: setSaveError, save: saveSettings } = useTimerSave(accountId)
+  const { saving, error: saveError, setError: setSaveError, save: saveSettings } = useTimerSave(accountId, acc.config_revision)
   useLayoutEffect(() => { onSavingChange?.(saving) }, [saving, onSavingChange])
   const channel = useChannelDescriptor(acc?.trade_channel)
   const channels = useChannelCatalogStore((state) => state.channels)
@@ -87,7 +84,6 @@ export function AccountTimerSettings({ account: acc, onRefresh, onSavingChange }
     if (!change) return toast('没有改动')
     void saveSettings(change, (updated) => {
       notifyAccountSettingsSave(accountId, updated)
-      runtime.acceptSaved(updated.runtime_sync)
       void refreshAccounts()
       onRefresh()
     })
@@ -111,7 +107,6 @@ export function AccountTimerSettings({ account: acc, onRefresh, onSavingChange }
                 {signal ? '时间均为北京时间。绑定组合后按计划执行，按通知设置推送信号。'
                   : '时间均为北京时间。保存执行计划后，账户保留当前启停状态。'}
               </p>
-              <RuntimeSyncStatus runtime={runtime} disabled={saving} accountId={accountId} />
             </>
           )}
           onChange={(next) =>

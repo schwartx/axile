@@ -103,7 +103,7 @@ export function AccountLeveragePopover({ accountId, account, channel, value, onT
     if (!canSave) return
     setSaving(true)
     try {
-      const updated = await updateAccount(accountId, patch)
+      const updated = await updateAccount(accountId, patch, account?.config_revision)
       panel.current?.hidePopover()
       notifyAccountSettingsSave(accountId, updated)
       void useDomainStore.getState().refreshAccounts()

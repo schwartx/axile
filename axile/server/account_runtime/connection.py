@@ -231,8 +231,6 @@ class RestartRequired(ConnectionError):
 def connect(runtime: Account, force: bool, expected: str):
     """账户槽已串行化连接尝试；资源锁隔离同步 SDK 和人工委托操作。"""
     with runtime.resource_lock:
-        if runtime.disconnected and not force:
-            raise AccountConnectionUnavailable("账户已主动断开，请显式连接")
         if runtime.ready and not unhealthy(runtime.broker):
             try:
                 executor = require_ready(runtime, runtime.config)
@@ -341,7 +339,7 @@ def _release_session(runtime: Account):
 
 
 def disconnect(runtime: Account):
-    """主动断开保留用户意愿，只有显式连接可解除。"""
+    """释放当前会话，下次交易按需连接。"""
     with runtime.resource_lock:
         runtime.disconnected = True
         runtime.reconciled = False

@@ -51,7 +51,7 @@ def replay_config(account: AccountContext) -> ReplayConfig:
         pass
     return ReplayConfig(
         enabled=account.replay_recording_enabled,
-        config_version=account.replay_config_version,
+        config_version=account.config_revision,
         root=str(replay_root()),
         context=context,
         supported=supported,
@@ -175,7 +175,7 @@ def close_replay(state: Any) -> None:
             state.replay_error = "录制收尾失败"
 
 
-async def recording_status(account: AccountContext, *, update: bool = False) -> dict[str, object]:
+async def recording_status(account: AccountContext) -> dict[str, object]:
     """未启动的账户只返回录制意愿，读取状态不触发登录。"""
     import asyncio
 
@@ -185,7 +185,7 @@ async def recording_status(account: AccountContext, *, update: bool = False) -> 
 
     handle = get_supervisor().processes.get(account.id) if account.id is not None else None
     desired = account.replay_recording_enabled
-    version = account.replay_config_version
+    version = account.config_revision
     base: dict[str, object] = dict(desired=desired, config_version=version, recording_id=None, error=None)
     if not handle or not handle.alive():
         if not desired:
@@ -194,10 +194,7 @@ async def recording_status(account: AccountContext, *, update: bool = False) -> 
         return base | dict(state=state, effective_version=0)
     try:
         async with asyncio.timeout(0.5):
-            if not update:
-                status = await handle.stub.GetReplayStatus(pb.Empty())
-            if update or status.config_version < version:
-                status = await handle.stub.ConfigureReplay(pb.Empty())
+            status = await handle.stub.GetReplayStatus(pb.Empty())
         return base | {"effective_version": None} | {f.name: value for f, value in status.ListFields()}
     except (grpc.aio.AioRpcError, TimeoutError):
         return base | dict(state="error", effective_version=None, error="录制控制状态待确认；交易连接未改变")

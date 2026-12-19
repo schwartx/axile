@@ -14,7 +14,6 @@ from axile.executor.models.cash_flow import CashFlowInput
 from axile.executor.request import DEFAULT_EXECUTION_TIMEOUT_SECONDS
 from axile.server.db.models.account_connection import AccountConnectionState
 from axile.server.db.models.account_notification import AccountNotificationState
-from axile.server.db.models.account_runtime_sync import AccountRuntimeSyncState
 from axile.server.db.models.account_settings import SupplementSettings
 from axile.server.db.models.account_validation import (
     _validate_algorithm_config,
@@ -189,26 +188,11 @@ class AccountSnapshot(AccountBase):
     archived_at: str | None = None
     updated_at: str = field(default_factory=now_str)
     created_at: str = field(default_factory=now_str)
-    replay_config_version: Annotated[int, Meta(ge=0)] = field(default=0)
-
-    @classmethod
-    def _replay_configuration_version(cls, value: Any) -> Any:
-        """从同步状态提取录制配置版本，供账户进程拒绝旧更新。"""
-        if isinstance(value, dict) and "replay_config_version" not in value:
-            sync = value.get("runtime_sync")
-            revision = sync.get("revision", 0) if isinstance(sync, dict) else getattr(sync, "revision", 0)
-            return {**value, "replay_config_version": revision}
-        return value
+    config_revision: Annotated[int, Meta(ge=0)] = field(default=0)
 
     def validate(self) -> None:
         """在输入入口检查本对象的业务约束。"""
         super().validate()
-
-    @classmethod
-    def prepare(cls, value):
-        """在输入入口归一化历史字段和渠道标识。"""
-        value = cls._replay_configuration_version(value)
-        return value
 
 
 @dataclass(kw_only=True)
@@ -229,7 +213,6 @@ class Account(AccountSnapshot):
     has_pending_supplement: bool = field(default=False, metadata={"exclude": True})
     notification_state: AccountNotificationState | None = field(default=None, metadata={"exclude": True})
     connection_state: AccountConnectionState | None = field(default=None, metadata={"exclude": True})
-    runtime_sync: AccountRuntimeSyncState | None = field(default=None, metadata={"exclude": True})
 
     @classmethod
     def _check_algorithm_field(cls, value: dict[str, Any]) -> dict[str, Any]:

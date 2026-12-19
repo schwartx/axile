@@ -136,7 +136,7 @@ export function AccountActions(props: AccountActionsProps) {
       <Tooltip content={toggleTip} delay={ACTION_TIP_MS} arrow>
         <button
           className={`${BTN} border-line text-ink-2 hover:border-ink-3/40 hover:text-ink-1`}
-          disabled={props.toggling}
+          disabled={props.toggling || props.running || props.terminating}
           onClick={props.onToggleStarted}
           aria-label={`${props.isStarted ? '暂停' : '启动'}自动执行`}
         >
@@ -186,7 +186,7 @@ export function AccountActions(props: AccountActionsProps) {
               if (!menuOpen) setMenuMounted(false)
             }}
           >
-            <button className={menuItem} onClick={() => { closeMenu(); menuTrigger.current?.focus({ preventScroll: true }); props.onEdit() }}>
+            <button className={menuItem} disabled={props.running || props.terminating} onClick={() => { closeMenu(); menuTrigger.current?.focus({ preventScroll: true }); props.onEdit() }}>
               <Pencil size={16} className="shrink-0" aria-hidden />
               <span>编辑账户</span>
             </button>

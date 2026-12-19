@@ -35,18 +35,24 @@ class IdleWindow(_message.Message):
     def __init__(self, idle: bool = ...) -> None: ...
 
 class Identity(_message.Message):
-    __slots__ = ("protocol", "account_id", "instance_id", "config_key", "manually_disconnected")
+    __slots__ = ("protocol", "account_id", "instance_id", "config_key")
     PROTOCOL_FIELD_NUMBER: _ClassVar[int]
     ACCOUNT_ID_FIELD_NUMBER: _ClassVar[int]
     INSTANCE_ID_FIELD_NUMBER: _ClassVar[int]
     CONFIG_KEY_FIELD_NUMBER: _ClassVar[int]
-    MANUALLY_DISCONNECTED_FIELD_NUMBER: _ClassVar[int]
     protocol: int
     account_id: int
     instance_id: str
     config_key: str
-    manually_disconnected: bool
-    def __init__(self, protocol: _Optional[int] = ..., account_id: _Optional[int] = ..., instance_id: _Optional[str] = ..., config_key: _Optional[str] = ..., manually_disconnected: bool = ...) -> None: ...
+    def __init__(self, protocol: _Optional[int] = ..., account_id: _Optional[int] = ..., instance_id: _Optional[str] = ..., config_key: _Optional[str] = ...) -> None: ...
+
+class ConfigUpdate(_message.Message):
+    __slots__ = ("patch_json", "expected_revision")
+    PATCH_JSON_FIELD_NUMBER: _ClassVar[int]
+    EXPECTED_REVISION_FIELD_NUMBER: _ClassVar[int]
+    patch_json: bytes
+    expected_revision: int
+    def __init__(self, patch_json: _Optional[bytes] = ..., expected_revision: _Optional[int] = ...) -> None: ...
 
 class ConnectRequest(_message.Message):
     __slots__ = ("force", "expected_trading_day", "connect_account")
@@ -59,10 +65,9 @@ class ConnectRequest(_message.Message):
     def __init__(self, force: bool = ..., expected_trading_day: _Optional[str] = ..., connect_account: bool = ...) -> None: ...
 
 class Connection(_message.Message):
-    __slots__ = ("trading_day", "ready", "manually_disconnected", "needs_reconciliation", "sequence", "sampled_at_ms", "trading", "market")
+    __slots__ = ("trading_day", "ready", "needs_reconciliation", "sequence", "sampled_at_ms", "trading", "market")
     TRADING_DAY_FIELD_NUMBER: _ClassVar[int]
     READY_FIELD_NUMBER: _ClassVar[int]
-    MANUALLY_DISCONNECTED_FIELD_NUMBER: _ClassVar[int]
     NEEDS_RECONCILIATION_FIELD_NUMBER: _ClassVar[int]
     SEQUENCE_FIELD_NUMBER: _ClassVar[int]
     SAMPLED_AT_MS_FIELD_NUMBER: _ClassVar[int]
@@ -70,13 +75,12 @@ class Connection(_message.Message):
     MARKET_FIELD_NUMBER: _ClassVar[int]
     trading_day: str
     ready: bool
-    manually_disconnected: bool
     needs_reconciliation: bool
     sequence: int
     sampled_at_ms: int
     trading: TradingConnection
     market: MarketConnection
-    def __init__(self, trading_day: _Optional[str] = ..., ready: bool = ..., manually_disconnected: bool = ..., needs_reconciliation: bool = ..., sequence: _Optional[int] = ..., sampled_at_ms: _Optional[int] = ..., trading: _Optional[_Union[TradingConnection, _Mapping]] = ..., market: _Optional[_Union[MarketConnection, _Mapping]] = ...) -> None: ...
+    def __init__(self, trading_day: _Optional[str] = ..., ready: bool = ..., needs_reconciliation: bool = ..., sequence: _Optional[int] = ..., sampled_at_ms: _Optional[int] = ..., trading: _Optional[_Union[TradingConnection, _Mapping]] = ..., market: _Optional[_Union[MarketConnection, _Mapping]] = ...) -> None: ...
 
 class TradingConnection(_message.Message):
     __slots__ = ("status", "session", "progress_json")

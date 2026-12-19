@@ -13,6 +13,7 @@ from axile.common.serialization import parse_input, to_payload
 from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.instrument_catalog import CatalogError
 from axile.server._native import _core
+from axile.server.account_config import account_input_error_detail, prepare_patch, public_fields
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import replay
 from axile.server.account_runtime.account_pb2_grpc import AccountServiceServicer
@@ -28,8 +29,11 @@ from axile.server.account_runtime.history_repair import (
 from axile.server.account_runtime.runtime import SYMBOL, Account
 from axile.server.account_runtime.state import display_fields
 from axile.server.account_runtime.transport import PROTOCOL_VERSION, Busy, encode, is_web
+from axile.server.db.models import AccountUpdate
+from axile.server.db.models.account import AccountControlConfigError
 from axile.server.native_store import native_call, native_operation
 from axile.server.portfolio_runner import calculate_portfolio
+from axile.server.repositories import get_account
 
 
 class AccountService(AccountServiceServicer):
@@ -41,10 +45,47 @@ class AccountService(AccountServiceServicer):
         self.corrections = Corrections()
         self.repairs: dict[str, HistoryProgress] = {}
 
-    async def ReloadSchedule(self, request, context):
-        """只读取本账户的持久化配置，主进程不传入排程内容。"""
-        self.runtime.schedule.configure(await self.runtime.current())
-        return pb.Empty()
+    async def UpdateConfig(self, request, context):
+        """只接受本账户的配置变更，客户端断开不能中断提交后的应用。"""
+        runtime = self.runtime
+        await self._require_editable()
+        current = await get_account(runtime.account_id)
+        if not current or current.archived_at:
+            raise LookupError("账户不存在或已归档")
+        if request.HasField("expected_revision") and request.expected_revision != current.config_revision:
+            return pb.CommandResult(result_json=encode({"error": "配置已更新，请刷新后重试"}))
+        try:
+            patch = parse_input(AccountUpdate, json.loads(request.patch_json))
+            data = await prepare_patch(current, patch)
+        except (AccountControlConfigError, ValueError, TypeError) as exc:
+            error = account_input_error_detail(exc, None)
+            return pb.CommandResult(result_json=encode({"error": error}))
+        try:
+            saved = await asyncio.shield(self._commit_config(current.config_revision, data))
+        except _core.NativeError as exc:
+            if exc.args[0] not in {"ACCOUNT_CONFLICT", "ACCOUNT_INPUT", "PORTFOLIO_NOT_FOUND"}:
+                raise
+            return pb.CommandResult(result_json=encode({"error": getattr(exc, "details", None) or exc.args[1]}))
+        return pb.CommandResult(result_json=encode({"account": saved}))
+
+    async def _require_editable(self):
+        runtime = self.runtime
+        await runtime.require_idle()
+        if (
+            self.repairs
+            or runtime.schedule.dispatching
+            or runtime.closing
+            or runtime.retired
+            or runtime.order_lock.locked()
+        ):
+            raise Busy("账户正忙")
+
+    async def _commit_config(self, revision, data):
+        runtime = self.runtime
+        await self._require_editable()
+        async with runtime.slot:
+            saved = await runtime.update_config(revision, data)
+            return await native_operation("account_public", {"account": saved, **public_fields()})
 
     async def ScheduleIdle(self, request, context):
         """报告当前账户是否允许实例开始低优先级传输。"""
@@ -58,7 +99,6 @@ class AccountService(AccountServiceServicer):
             account_id=binding.account_id,
             instance_id=binding.instance_id,
             config_key=binding.config_key,
-            manually_disconnected=self.runtime.disconnected,
         )
 
     async def Connect(self, request, context):
@@ -349,11 +389,6 @@ class AccountService(AccountServiceServicer):
             lambda executor: executor._query_catalog(list(request.symbols), timeout, by_product=True)
         )
         return pb.Instruments(rows=[wire(row) for row in rows])
-
-    async def ConfigureReplay(self, request, context):
-        """读取持久化录制意愿，按版本应用。"""
-        config = replay.replay_config(await self.runtime.current())
-        return await native_call(replay.configure_replay, self.runtime, config)
 
     async def GetReplayStatus(self, request, context):
         """只观察当前录制器，不连接渠道。"""

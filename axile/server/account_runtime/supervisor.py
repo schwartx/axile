@@ -15,6 +15,7 @@ from pathlib import Path
 import grpc
 from loguru import logger
 
+from axile.executor.algorithms.utils.clock import clock_async_sleep
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.account_pb2_grpc import AccountServiceStub
 from axile.server.account_runtime.catalog import share_catalog
@@ -42,7 +43,6 @@ class AccountProcess:
     streams: list[asyncio.Task] = field(default_factory=list)
     stopped: asyncio.Task = field(init=False)
     stopping: bool = False
-    managed: bool = False
     recovery: asyncio.Task | None = None
     source: tuple[str, str, str] | None = None
 
@@ -71,17 +71,18 @@ async def _reap(handle):
     from axile.server.account_runtime.recovery import recover_interrupted
 
     await recover_interrupted(handle.binding.account_id)
-    error = ChildProcessError(f"账户进程异常退出 ({code})") if code not in (0, 75) else None
+    error = ChildProcessError(f"账户进程异常退出 ({code})") if code != 0 else None
     await asyncio.to_thread(end_connection_instance, handle.binding, str(error or "账户进程已停止"), error)
 
 
-async def _bootstrap(account_id, process, unix_socket, restart_key):
+async def _bootstrap(account_id, process, unix_socket, diagnostic):
     token = secrets.token_urlsafe(32)
     hello = {"token": token, "database": str(Path(database_path()).resolve(strict=True))}
-    if restart_key:
-        hello["restart_key"] = restart_key
-    if unix_socket:
-        hello["socket"] = "unix:" + str(Path.cwd() / f"account-{process.pid}.sock")
+    if diagnostic:
+        hello["diagnostic"] = True
+    socket = "unix:" + str(Path.cwd() / f"account-{process.pid}.sock") if unix_socket else None
+    if socket:
+        hello["socket"] = socket
     process.stdin.write(json.dumps(hello).encode() + b"\n")
     await process.stdin.drain()
     line = await process.stdout.readline()
@@ -89,8 +90,6 @@ async def _bootstrap(account_id, process, unix_socket, restart_key):
         raise ChildProcessError("账户进程启动失败，请检查数据库、插件或账户占用")
     if line == b"missing\n":
         raise LookupError("账户不存在或已归档")
-    if line == b"retired\n":
-        raise LookupError("账户不再需要恢复")
     port, instance, config_key = line.decode("ascii").split()
     credentials = grpc.composite_channel_credentials(
         grpc.local_channel_credentials(
@@ -98,7 +97,7 @@ async def _bootstrap(account_id, process, unix_socket, restart_key):
         ),
         grpc.access_token_call_credentials(token),
     )
-    channel = grpc.aio.secure_channel(hello.get("socket") or f"127.0.0.1:{int(port)}", credentials, options=OPTIONS)
+    channel = grpc.aio.secure_channel(socket or f"127.0.0.1:{int(port)}", credentials, options=OPTIONS)
     try:
         stub = AccountServiceStub(channel)
         response = await stub.Identify(pb.Empty(), timeout=5, wait_for_ready=True)
@@ -109,7 +108,7 @@ async def _bootstrap(account_id, process, unix_socket, restart_key):
             config_key,
         ):
             raise ChildProcessError("账户启动握手身份不匹配")
-        binding = ConnectionBinding(account_id, config_key, instance, response.manually_disconnected)
+        binding = ConnectionBinding(account_id, config_key, instance)
         return AccountProcess(process, channel, stub, binding, QuotaMirror(binding))
     except BaseException:
         await channel.close()
@@ -128,9 +127,11 @@ class AccountSupervisor:
         self._locks: defaultdict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._streams = streams
         self._closed = False
+        self.diagnostic = False
+        self._retries: dict[int, asyncio.Task] = {}
 
     def lifecycle(self, account_id: int) -> asyncio.Lock:
-        """同一账户的创建、配置对齐和退出共用生命周期锁。"""
+        """同一账户的创建与退出共用生命周期锁。"""
         return self._locks[account_id]
 
     async def get(self, account_id: int, *, wait: bool = True) -> AccountProcess:
@@ -158,16 +159,10 @@ class AccountSupervisor:
             raise RuntimeError("账户主管已关闭")
         if current := self.current(account_id):
             return current
-        previous = self.processes.get(account_id)
         await self.stop_locked(account_id)
-        handle = await self._start(account_id)
-        if previous and previous.managed:
-            from axile.server.execution.account_runtime_sync import reload_schedule
+        return await self._start(account_id)
 
-            await reload_schedule(handle)
-        return handle
-
-    async def _start(self, account_id, restart_key=None):
+    async def _start(self, account_id):
         process = await asyncio.create_subprocess_exec(
             sys.executable,
             "-m",
@@ -180,7 +175,7 @@ class AccountSupervisor:
         )
         try:
             async with asyncio.timeout(15):
-                handle = await _bootstrap(account_id, process, self.unix_socket, restart_key)
+                handle = await _bootstrap(account_id, process, self.unix_socket, self.diagnostic)
         except BaseException:
             assert process.stdin is not None
             process.stdin.close()
@@ -203,34 +198,27 @@ class AccountSupervisor:
             notify()
 
     async def _recover(self, old):
-        account_id = old.binding.account_id
+        await asyncio.shield(old.stopped)
+        if not old.stopping and not self._closed and not self.diagnostic:
+            await clock_async_sleep(1)
+            await self.ensure_resident(old.binding.account_id)
+
+    async def ensure_resident(self, account_id: int):
+        """首次创建失败时在后台重试，已提交的账户无需再次创建。"""
         try:
-            await asyncio.shield(old.stopped)
-            if old.stopping or self._closed or (not old.managed and old.process.returncode != 75):
-                return
-            from axile.executor.algorithms.utils.clock import clock_async_sleep
-            from axile.server.repositories import get_account_snapshot
-
-            if old.process.returncode != 75:
-                await clock_async_sleep(1)
-            async with self.lifecycle(account_id):
-                if self._closed or self.processes.get(account_id) is not old:
-                    return
-                account = await get_account_snapshot(account_id)
-                if not account or account.archived_at or not account.is_started:
-                    await self.stop_locked(account_id)
-                    return
-                await self.stop_locked(account_id)
-                if old.managed:
-                    from axile.server.execution.account_runtime_sync import recover_managed_account
-
-                    await recover_managed_account(account)
-                    return
-                handle = await self._start(account_id, old.binding.config_key)
-            if not handle.binding.manually_disconnected:
-                await handle.stub.Connect(pb.ConnectRequest(), timeout=None)
+            await self.get(account_id)
+        except LookupError:
+            return
         except Exception:
-            logger.exception("账户进程恢复失败 account_id={}", account_id)
+            if not self._closed and account_id not in self._retries:
+                logger.exception("账户进程启动失败，稍后重试 account_id={}", account_id)
+                self._retries[account_id] = asyncio.create_task(self._retry(account_id))
+
+    async def _retry(self, account_id):
+        await clock_async_sleep(5)
+        self._retries.pop(account_id, None)
+        if not self._closed:
+            await self.ensure_resident(account_id)
 
     async def stop(self, account_id: int):
         """有在途任务时由账户拒绝主动关闭。"""
@@ -263,6 +251,9 @@ class AccountSupervisor:
     async def shutdown(self):
         """停止受理，等待所有正在创建或退出的账户回收。"""
         self._closed = True
+        for task in self._retries.values():
+            task.cancel()
+        await asyncio.gather(*self._retries.values(), return_exceptions=True)
         await asyncio.gather(*(self.stop(key) for key in tuple(self._locks)))
 
     async def __aenter__(self):

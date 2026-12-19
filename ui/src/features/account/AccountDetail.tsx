@@ -10,12 +10,10 @@ import { shanghaiLabel } from '@/features/history/costs'
 import { useAccountConnection } from '@/stores/liveConnection'
 import { Exposure } from '@/features/account/EstimatedHoldings'
 import { displayedEquity, useEquityEstimate, type Scope } from '@/features/account/useEquityEstimate'
-import { RuntimeSyncStatus } from '@/features/account/RuntimeSyncStatus'
 import { AssetRefreshFeedback } from '@/features/account/AssetRefreshFeedback'
 import { AssetRefreshStatus } from '@/features/account/AssetRefreshStatus'
 import { AccountConnectionStatus } from '@/features/account/AccountConnectionStatus'
 import { AccountConnectionContext } from '@/lib/accountConnection'
-import { runtimeSyncMessage, useAccountRuntimeSync } from '@/features/account/useAccountRuntimeSync'
 import { AccountControlSummary } from '@/features/account/ControlMonitor'
 import { CurrentOrdersButton, CurrentOrdersDialog } from '@/features/account/CurrentOrders'
 import { useCurrentOrders } from '@/features/account/useCurrentOrders'
@@ -109,7 +107,6 @@ export function AccountDetail({
   const accountEvidence = [{ label: '账户', value: `${item.name} (#${accountId})` }]
   const navigate = useNavigate()
   const toast = useToastStore((s) => s.toast)
-  const runtime = useAccountRuntimeSync(accountId)
   const [toggleError, setToggleError] = useState<Error | null>(null)
   const [assetRefreshError, setAssetRefreshError] = useState<Error | null>(null)
   const [toggling, setToggling] = useState(false)
@@ -237,11 +234,7 @@ export function AccountDetail({
   const runKind = live?.kind ?? (runner.kind === 'clear' ? 'clear' : 'rebalance')
   const pausedWhileExecuting = !isStarted && isActivelyExecuting && !isTerminating
   const activeExecutionName = runKind === 'clear_positions' || runKind === 'clear' ? '清仓' : '调仓'
-  const pauseExecutionNotice = toggling
-    ? `正在暂停自动执行，本次${activeExecutionName}仍在执行，仍可能下单和成交。`
-    : runtime.data?.status === 'synchronized'
-      ? `自动执行已暂停，本次${activeExecutionName}仍会继续，仍可能下单和成交。`
-      : `暂停设置已保存，本次${activeExecutionName}仍在执行，仍可能下单和成交。`
+  const pauseExecutionNotice = `自动执行已暂停，本次${activeExecutionName}仍会继续，仍可能下单和成交。`
   const latestRecord = recordList[0]
   const latestOutcome = latestRecord ? executionOutcome(latestRecord) : null
   const idleStatusTextClass = latestOutcome
@@ -308,20 +301,17 @@ export function AccountDetail({
     ? describeAlgorithmRef(algorithmRefOf(acc.empty_positions_algorithm))
     : (cachedConfig?.emptyAlgorithm ?? null)
   const onToggleStarted = async () => {
-    if (togglingRef.current) return
+    if (togglingRef.current || isBusy) return
     togglingRef.current = true
     setToggling(true)
     setToggleError(null)
-    runtime.invalidate()
     const generation = ++toggleGeneration.current
     const next = !isStarted
-    setStartedOverride(next)
     try {
-      const updated = await updateAccount(accountId, { is_started: next })
+      const updated = await updateAccount(accountId, { is_started: next }, acc?.config_revision)
       if (generation !== toggleGeneration.current) return
       setStartedOverride(updated.is_started)
-      runtime.acceptSaved(updated.runtime_sync)
-      toast(updated.runtime_sync?.status === 'synchronized' ? next ? '已启动自动执行' : '已暂停自动执行' : shortErrorReason(runtimeSyncMessage(updated.runtime_sync)))
+      toast(next ? '已启动自动执行' : '已暂停自动执行')
       account.refresh()
       nextRun.refresh()
       onDashboardRefresh?.()
@@ -329,7 +319,6 @@ export function AccountDetail({
       if (generation !== toggleGeneration.current) return
       setStartedOverride(null)
       setToggleError(e instanceof Error ? e : new Error(String(e)))
-      void runtime.refresh()
     } finally {
       if (generation === toggleGeneration.current) { togglingRef.current = false; setToggling(false) }
     }
@@ -389,7 +378,6 @@ export function AccountDetail({
 
   return (
     <AccountConnectionContext.Provider value={{ accountId, handled: !disconnected && !account.error && (connection?.status === 'unavailable') }}><section>
-      <RuntimeSyncStatus runtime={runtime} disabled={toggling} accountId={accountId} />
       <ErrorNotice accountId={accountId} intent="mutation" evidence={accountEvidence} title="自动执行配置保存失败" error={toggleError} onRetry={onToggleStarted} contextKey={accountId} />
       <ErrorNotice accountId={accountId} intent="mutation" evidence={accountEvidence} title="执行请求失败" error={runner.triggerError} contextKey={accountId} />
       <ErrorNotice accountId={accountId} intent="uncertain" title="状态待确认：执行状态查询失败" error={runner.queryError} onRetry={runner.resumeQuery} contextKey={accountId}

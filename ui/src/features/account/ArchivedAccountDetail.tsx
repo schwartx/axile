@@ -6,8 +6,6 @@ import { Card, Chip } from '@/components/ui/Card'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { Link } from '@/components/ui/nav'
 import { ArchiveAction } from '@/features/account/ArchiveAction'
-import { RuntimeSyncStatus } from '@/features/account/RuntimeSyncStatus'
-import { useAccountRuntimeSync } from '@/features/account/useAccountRuntimeSync'
 import { channelLabel } from '@/features/dashboard/display'
 import { shanghaiLabel } from '@/features/history/costs'
 import { describeCron } from '@/features/setup/cron'
@@ -22,7 +20,6 @@ export function ArchivedAccountDetail({ account, onChanged }: {
   onChanged: () => void | Promise<void>
 }) {
   const settingsLink = useAccountSettingsLink()
-  const runtime = useAccountRuntimeSync(account.id!)
   const channel = useChannelDescriptor(account.trade_channel)
   const cron = account.cron_expr.trim()
   const schedule = cron && channel?.schedule
@@ -91,6 +88,5 @@ export function ArchivedAccountDetail({ account, onChanged }: {
       </nav>
     </Card>
     <p className="px-1 text-xs leading-relaxed text-ink-2">归档不会平仓或撤单，历史快照不代表实时持仓。恢复后仍保持暂停。</p>
-    <RuntimeSyncStatus runtime={runtime} accountId={account.id!} />
   </section>
 }

@@ -49,7 +49,7 @@ async def _record_schedule_skip(
 ) -> None:
     """日历判断完成后以独立短事务保存跳过原因。"""
     await native_operation(
-        "runtime_sync_record_schedule_skip",
+        "record_schedule_skip",
         {
             "account_id": account_id,
             "channel": channel,
@@ -85,7 +85,7 @@ class Schedule(Scheduler):
 
     def configure(self, account):
         """只应用更新的已提交计划。"""
-        revision = account.replay_config_version
+        revision = account.config_revision
         if revision <= self.revision:
             return
         now = _now()
@@ -153,9 +153,7 @@ class Schedule(Scheduler):
                     async with r.slot:
                         continue
                 self.dispatching = True
-                if await self._dispatch(_now()):
-                    r.closing = True
-                    return True
+                await self._dispatch(_now())
             except Exception:
                 logger.exception("账户排程处理失败 account_id={}", r.account_id)
                 await self._wait(_now() + timedelta(seconds=5))
@@ -170,9 +168,6 @@ class Schedule(Scheduler):
         if self.cron and self.master and self.master <= now:
             point = self.cron.latest_due(self.master, now)
             following = self.cron.next(point, exclusive=True)
-            if r.disconnected:
-                self.master = following
-                return
             if await self._allowed(point, now):
                 if r.config.supplement:
                     group = await supplements.create_group(r.config, point, following)
@@ -188,7 +183,7 @@ class Schedule(Scheduler):
             step = self.pending["steps"][0]
             point = datetime.fromisoformat(step["scheduled_at"]).astimezone(SCHEDULER_TIMEZONE)
             if point <= now:
-                if r.disconnected or not await self._allowed(point, now):
+                if not await self._allowed(point, now):
                     await supplements.cancel_groups(r.account_id, "schedule_interrupted", pending_step=step["id"])
                 else:
                     await self._accept(point, step["id"])
@@ -198,7 +193,12 @@ class Schedule(Scheduler):
             from axile.server.execution.catalog_preheat import preheat_window
 
             self.prepare = _prepare_after(now)
-            return not r.disconnected and bool(preheat_window(now))
+            if preheat_window(now) and r.ready:
+                from axile.server.settlement_fees import sync_latest_fees
+
+                await r.catalog.update_priority()
+                if r.config.trade_channel == "ctp" and not r.task and not r.slot.locked():
+                    await sync_latest_fees(r)
 
     async def _allowed(self, point, now):
         account = self.runtime.config
@@ -236,6 +236,6 @@ class Schedule(Scheduler):
             # terminate 等待的是本次受理，不得等待常驻调度协程。
             await asyncio.create_task(accept(r, request, schedule_revision=self.revision))
         except Busy:
-            # 有新的手动任务抢先占位时仍保留到期点。配置失效时等待主管通知重载。
+            # 有新的手动任务抢先占位时仍保留到期点。配置失效时由账户停止旧排程。
             return not (r.task or r.terminating or r.slot.locked())
         return True

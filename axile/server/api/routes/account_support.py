@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-from hashlib import sha256
 from typing import Any
 
 from fastapi import HTTPException, status
 
-from axile.channels import list_channels
-from axile.common.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATION_CODE
 from axile.server._native import _core
+from axile.server.account_config import public_fields
 from axile.server.connection_runtime import public_session_views
 from axile.server.db.models import Account
 from axile.server.db.models.account import AccountContext
@@ -41,14 +39,7 @@ def ensure_account_current(account: AccountContext) -> None:
 
 def _account_read_request() -> dict[str, object]:
     """只传入渠道白名单与进程会话快照，账户查询直接返回最终 JSON。"""
-    return {
-        "channel_fields": {
-            plugin.descriptor.channel: [field.name for field in plugin.descriptor.account_form.fields]
-            for plugin in list_channels()
-        },
-        "default_notification_hash": sha256(DEFAULT_ACCOUNT_NOTIFICATION_CODE.strip().encode()).hexdigest(),
-        "live_sessions": public_session_views(),
-    }
+    return {**public_fields(include_secrets=True), "live_sessions": public_session_views()}
 
 
 async def _account_operation(name: str, request: dict[str, object], *native_args: Any) -> Any:
@@ -61,7 +52,6 @@ async def _account_operation(name: str, request: dict[str, object], *native_args
             "ACCOUNT_NOT_FOUND": 404,
             "PORTFOLIO_NOT_FOUND": 404,
             "ACCOUNT_CONFLICT": 409,
-            "ACCOUNT_SYNC_PENDING": 202,
             "ACCOUNT_INPUT": 422,
         }.get(code, 500)
         raise HTTPException(status_code, detail=getattr(exc, "details", str(message))) from exc

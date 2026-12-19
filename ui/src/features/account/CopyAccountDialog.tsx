@@ -50,9 +50,8 @@ export function CopyAccountDialog({ accountId, name, isStarted, isBusy, open, on
         setCreatedId(targetId)
       }
       if (archive) {
-        const original = await setAccountArchived(accountId, true)
-        toast(original.runtime_sync && original.runtime_sync.status !== 'synchronized'
-          ? '新账户已创建，原账户已归档，运行态待同步' : '新账户已创建，原账户已归档')
+        await setAccountArchived(accountId, true)
+        toast('新账户已创建，原账户已归档')
       }
       await refreshAccounts()
       onClose()
