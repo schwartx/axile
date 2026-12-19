@@ -3,9 +3,7 @@
 import { useSavedCodeDiff } from '@/components/ui/useSavedCodeDiff'
 import { useCallback, useEffect, useState } from 'react'
 import { useOutletContext, useParams } from 'react-router'
-import { SignalFunctionPage } from '@/pages/SignalFunctionPage'
 import type { AccountEditContext } from '@/features/account/AccountEditGuard'
-import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
 import { Segmented } from '@/components/ui/Segmented'
 import { FeishuRobotSettings } from '@/features/account/FeishuRobotSettings'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
@@ -24,10 +22,7 @@ const STORAGE_KEY = 'axon.notificationWorkbench'
 
 export function AccountEditNotificationPage() {
   const { id } = useParams()
-  const { data: account } = useOutletContext<AccountEditContext>()
-  return account.trade_channel === SIGNAL_CHANNEL
-    ? <SignalFunctionPage section="notification" />
-    : <AccountNotificationEditor key={id} accountId={Number(id)} />
+  return <AccountNotificationEditor key={id} accountId={Number(id)} />
 }
 
 function AccountNotificationEditor({ accountId }: { accountId: number }) {

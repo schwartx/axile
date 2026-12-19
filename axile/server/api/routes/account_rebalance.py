@@ -13,7 +13,6 @@ from axile.server.account_runtime.transport import AccountRPCError, rpc
 from axile.server.api.routes.account_support import (
     _get_account_or_404,
     ensure_account_current,
-    ensure_trading_account,
 )
 from axile.server.api.routes.portfolio import refresh_target_snapshot
 
@@ -25,7 +24,6 @@ async def preview_rebalance(account_id: int) -> dict[str, Any]:
     """按当前绑定实时试算，不替换目标快照或历史持仓对照。"""
     account = await _get_account_or_404(account_id)
     ensure_account_current(account)
-    ensure_trading_account(account)
     try:
         result = await rpc(existing(account).stub.PlanRebalance, pb.PortfolioRequest(), timeout=65)
     except (AccountRPCError, ConnectionError, TimeoutError) as exc:

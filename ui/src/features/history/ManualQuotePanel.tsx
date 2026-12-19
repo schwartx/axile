@@ -1,4 +1,3 @@
-import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
 import { FlowReview } from '@/features/channels/ctp/StatementFlows'
 import { HandCoins, ArrowLeftRight, ChartCandlestick, Info, ReceiptText, RefreshCw, Search, Wallet } from 'lucide-react'
 import { Activity, Fragment, useEffect, useEffectEvent, useMemo, useState } from 'react'
@@ -259,7 +258,7 @@ export function ManualQuotePanel({ chart: latest, readVersion, accountId, accoun
     setSaving(true)
     setError(null)
     try {
-      await savePerformanceRepairs(accountId, chart.version, chart.range, edits, add, remove, repair.checked, repair.preview, !channel || channel === SIGNAL_CHANNEL)
+      await savePerformanceRepairs(accountId, chart.version, chart.range, edits, add, remove, repair.checked, repair.preview, !channel)
       setSession(null)
       onSaved(`已保存 ${count} 条修正`)
     } catch (cause) { setError(cause) }

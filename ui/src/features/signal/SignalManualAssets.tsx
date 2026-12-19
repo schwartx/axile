@@ -1,6 +1,5 @@
 import { CircleHelp, Plus, Trash2 } from 'lucide-react'
 import { useId, useRef, useState, type Ref } from 'react'
-import { Toggle } from '@/features/account/editUi'
 import { Card } from '@/components/ui/Card'
 import { ConnectionField } from '@/components/ui/ConnectionField'
 import { InkRewrite } from '@/components/ui/InkRewrite'
@@ -49,7 +48,7 @@ export function SignalManualAssets({ value, errors, onChange, stockFollow, domes
   errors?: SignalAccountErrors
   onChange: (patch: Partial<SignalDraft>) => void
 }) {
-  const followDescription = useId()
+
   const followLedger = stockFollow && value.followTarget
   const contracts = !stockFollow && value.followTarget
   const addButton = useRef<HTMLButtonElement>(null)
@@ -79,26 +78,7 @@ export function SignalManualAssets({ value, errors, onChange, stockFollow, domes
   }
 
   return <div className="grid gap-6">
-    <section aria-label="跟随设置" className="grid gap-4">
-      <div className="flex items-center justify-between gap-5">
-        <div className="space-y-1.5">
-          <div className="flex items-center gap-1">
-            <h2 className="text-base font-semibold text-ink-1">跟随目标</h2>
-            <Tooltip content="开启后，系统将定时目标结转为信号持仓。关闭后，按生成的信号手动调仓，持仓由你录入。" arrow>
-              <button type="button" aria-label="跟随目标说明" onClick={(event) => event.currentTarget.focus()}
-                className="inline-flex size-6 cursor-help items-center justify-center rounded text-ink-3 hover:text-ink-2 focus-visible:outline-accent">
-                <CircleHelp size={14} aria-hidden />
-              </button>
-            </Tooltip>
-          </div>
-          <p id={followDescription} className="text-sm leading-relaxed text-ink-3">
-            {contracts ? '模拟成交后结转持仓，刷新时重新估值并检查强平。' : value.followTarget ? '定时计算成功后，将目标记为信号持仓。' : '按生成的信号手动调仓。'}
-          </p>
-        </div>
-        <Toggle on={value.followTarget} onClick={() => onChange({ followTarget: !value.followTarget })}
-          ariaLabel="跟随目标" describedBy={followDescription} />
-      </div>
-    </section>
+    <p className="text-sm text-ink-2">使用独立行情在本地模拟成交和结算。委托不会发送至真实柜台。</p>
     <section aria-label="账户资金" className="@container rounded-card bg-card px-4 py-4 sm:px-5">
       <div className="grid items-start gap-x-6 gap-y-4 @min-[52rem]:grid-cols-[max-content_minmax(0,1fr)]">
         <div className="flex items-center gap-1 @min-[52rem]:self-center">

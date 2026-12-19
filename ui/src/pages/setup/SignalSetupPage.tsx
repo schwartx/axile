@@ -7,7 +7,6 @@ import { useNavigate } from '@/components/ui/nav'
 import { Segmented } from '@/components/ui/Segmented'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { describeLeverage } from '@/features/account/configSummary'
-import { extractFeishuKey } from '@/features/account/feishuUpdate'
 import { leverageError } from '@/features/account/leverage'
 import { NoPortfolioButton, PortfolioChoiceList } from '@/features/portfolio/PortfolioChoiceList'
 import { portfolioMarketDescriptor, portfolioMarketOptions } from '@/features/portfolio/portfolioMarkets'
@@ -18,9 +17,7 @@ import { WizardHeading, WizardNav, WizardPage, WizardTimerPage } from '@/feature
 import { preferredSignalAccount } from '@/features/signal/signalAccountSources'
 import { SignalAssetsSetup } from '@/features/signal/SignalAssetsSetup'
 import { SignalLeverageFields } from '@/features/signal/SignalLeverageFields'
-import { SignalNotificationSetup, type SignalNotificationMode } from '@/features/signal/SignalNotificationSetup'
 import { SignalSources } from '@/features/signal/SignalSources'
-import { SIGNAL_NOTIFICATION_EXAMPLE } from '@/features/signal/signalNotificationExample'
 import { initialSignalDraft, SIGNAL_CHANNEL, signalAccountErrors, signalConfig, signalQuoteErrors, signalQuoteOptions, type SignalDraft } from '@/features/signal/signalData'
 import { createAccount } from '@/lib/api/accounts'
 import { useRemountFade } from '@/lib/viewTransition'
@@ -37,7 +34,6 @@ export function SignalSetupPage() {
   const { pathname, search } = useLocation()
   const { index: step, steps } = flowOf(pathname, search)
   const nextStep = steps[step + 1]
-  const notificationStep = step === 5
   const [name, setName] = useState('')
   const [market, setMarket] = useState('')
   const revealPortfolios = useRemountFade(Boolean(market))
@@ -56,10 +52,6 @@ export function SignalSetupPage() {
   const initialTimer = useMemo(() => scheduleKind ? defaultTimerEditorState(scheduleKind) : null, [scheduleKind])
   const [timerDraft, setTimerDraft] = useState<TimerEditorState | null>(null)
   const timer = timerDraft ?? initialTimer
-  const [webhook, setWebhook] = useState<string | null>('')
-  const [notificationMode, setNotificationMode] = useState<SignalNotificationMode>('feishu')
-  const [confirmedNotification, setConfirmedNotification] = useState<SignalNotificationMode | null>(null)
-  const [notification, setNotification] = useState(SIGNAL_NOTIFICATION_EXAMPLE)
   const [error, setError] = useState<Error | null>(null)
   const portfolio = portfolios?.find((item) => item.id === portfolioId && item.market === market)
   const accountBlocked = !name.trim() || !descriptor || !signalDescriptor
@@ -69,10 +61,6 @@ export function SignalSetupPage() {
   const cron = scheduleKind && timer ? timerStateToCronExpr(scheduleKind, timer, schedule.night) : ''
   const gmSessions = descriptor?.channel === 'gm' ? timer?.gm_sessions : null
   const timerBlocked = !scheduleKind || !timer || Boolean(timerEditorError(timer)) || (timer.autoOn && !cron)
-  const feishuKey = extractFeishuKey(webhook ?? '')
-  const missingNotification = { feishu: !feishuKey, function: !notification.trim(), off: false }
-  const notificationBlocked = missingNotification[notificationMode]
-  const confirmedNotificationBlocked = confirmedNotification !== null && missingNotification[confirmedNotification]
 
   const chooseMarket = (nextMarket: string) => {
     if (nextMarket === market) return
@@ -116,21 +104,19 @@ export function SignalSetupPage() {
         if (Object.keys(accountErrors).length) return
       }
       if (nextStep) {
-        if (notificationStep) {
-          if (notificationBlocked) return
-          setConfirmedNotification(notificationMode)
-        }
         navigate(nextStep.path)
         return
       }
-      if (accountBlocked || !timer || timerBlocked || confirmedNotificationBlocked) return
+      if (accountBlocked || !timer || timerBlocked) return
+      const config = signalConfig(data, market)
       const account = await createAccount({
         name: name.trim(),
         market,
         trade_channel: SIGNAL_CHANNEL,
         brokerage: SIGNAL_CHANNEL,
         portfolio_id: portfolioId,
-        account_config: signalConfig(data, market),
+        account_config: config,
+        initial_deposit: { direction: 'deposit', amount: config.manual_assets?.total_asset, occurred_at: new Date().toISOString() },
         ...(data.mode === 'manual' && data.followTarget && market === '期货'
           ? { execution_timeout: Number(data.executionTimeout) } : {}),
         account_control_preset: 'default',
@@ -138,7 +124,7 @@ export function SignalSetupPage() {
         cron_expr: cron,
         supplement: timerSupplement(timer),
         ...(gmSessions ? { channel_options: { gm: gmSessions } } : {}),
-        algorithm: {},
+        algorithm: { method: 'SINGLE-MAKER', params: {} },
         long_leverage: Number(leverage.long),
         short_leverage: showShort ? Number(leverage.short) : 0,
         weight_precision: 0.01,
@@ -147,8 +133,6 @@ export function SignalSetupPage() {
         forbidden_symbols: null,
         risk_symbols: null,
         write_empty_record: null,
-        feishu_key: confirmedNotification && confirmedNotification !== 'off' ? feishuKey || null : null,
-        ...(confirmedNotification === 'function' ? { execution_notification_code: notification } : {}),
       })
       void refreshAccounts()
       navigate(`/accounts/${account.id}`)
@@ -167,8 +151,7 @@ export function SignalSetupPage() {
     !descriptor,
     false,
     timerBlocked,
-    notificationBlocked,
-    accountBlocked || timerBlocked || confirmedNotificationBlocked,
+    accountBlocked || timerBlocked,
   ][step]
   const kicker = `账户设置 · ${step + 1} / ${steps.length}`
   const errorNotice = <ErrorNotice title="调仓信号设置失败" intent="mutation" error={error} />
@@ -235,7 +218,7 @@ export function SignalSetupPage() {
             <dt>组合杠杆</dt>
             <dd>{describeLeverage(Number(leverage.long), Number(leverage.short), showShort)}</dd>
             {data.mode === 'manual' && <>
-              <dt>跟随目标</dt>
+              <dt>本地模拟成交</dt>
               <dd>{!data.followTarget ? '已关闭' : market === 'A股' ? `已开启 · 手续费率 ${data.followFeeBps} bp` : data.followHedge ? '已开启 · 双向持仓' : '已开启 · 单向持仓'}</dd>
             </>}
             {data.mode === 'manual' && data.followTarget && market !== 'A股' && <>
@@ -254,8 +237,6 @@ export function SignalSetupPage() {
             </>}
             <dt>定时任务</dt>
             <dd>{timer?.autoOn && scheduleKind ? describeCron(scheduleKind, cron, schedule.night, gmSessions) ?? cron : '已暂停'}</dd>
-            <dt>通知</dt>
-            <dd>{confirmedNotificationBlocked ? '待填写' : confirmedNotification === 'feishu' ? '飞书' : confirmedNotification === 'function' ? '自定义函数' : '未配置'}</dd>
           </dl>
           {errorNotice}
         </WizardPage>
@@ -292,25 +273,20 @@ export function SignalSetupPage() {
 
   const quoteStep = step === 2
   const assetStep = step === 3
-  const workspaceStep = (quoteStep && Boolean(descriptor)) || assetStep || notificationStep
+  const workspaceStep = (quoteStep && Boolean(descriptor)) || assetStep
   const lead = quoteStep ? '选择组合计算使用的行情来源，可在右侧用指定标的测试。'
     : assetStep ? data.mode === 'manual' && market === 'A股' && data.followTarget
       ? '填写期初可用资金、手续费率和计价币种。起始持仓可选填。'
       : data.mode === 'manual' && data.followTarget ? '填写期初权益，选择合约参数来源和持仓模式。'
       : '提供组合计算使用的账户权益、可用资金和币种。实际持仓可选填。'
-    : notificationStep ? '选择调仓信号的通知方式。' : null
+    : null
   const heading = <div className="min-w-0">
     <h1 id="signal-step-title" className="text-[23px] font-[680] tracking-tight">{steps[step].label}</h1>
     {lead && <p className="mt-1.5 max-w-[560px] text-[15px] text-ink-2">{lead}</p>}
   </div>
   const footer = <>
     {errorNotice}
-    <WizardNav inline onPrev={previous} onNext={advance} nextDisabled={blocked}
-      secondaryAction={notificationStep && <button type="button"
-        className="cursor-pointer rounded-[11px] px-3 py-2.5 text-[15px] text-ink-2 hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent"
-        onClick={() => { setError(null); setConfirmedNotification(null); navigate(nextStep.path) }}>
-        跳过通知
-      </button>} />
+    <WizardNav inline onPrev={previous} onNext={advance} nextDisabled={blocked} />
   </>
 
   return <section aria-labelledby="signal-step-title" className={`grid min-w-0 gap-4 px-8 ${workspaceStep ? 'h-full grid-rows-[minmax(0,1fr)] py-4' : 'py-8'}`}>
@@ -330,11 +306,8 @@ export function SignalSetupPage() {
         identity="signal:setup"
       />}
       {assetStep && <SignalAssetsSetup value={data} errors={accountErrors} showErrors={showAccountErrors}
-        name={name.trim()} market={market} heading={heading} footer={footer}
-        onChange={(patch) => updateDraft({ ...data, ...patch })} onMissingCode={() => setShowAccountErrors(true)} />}
-      {notificationStep && <SignalNotificationSetup mode={notificationMode} webhook={webhook} code={notification}
-        name={name} market={market} heading={heading} footer={footer}
-        onModeChange={setNotificationMode} onWebhookChange={setWebhook} onCodeChange={setNotification} />}
+        market={market} heading={heading} footer={footer}
+        onChange={(patch) => updateDraft({ ...data, ...patch })} />}
       {!workspaceStep && footer}
     </div>
   </section>

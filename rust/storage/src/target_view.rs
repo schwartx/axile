@@ -325,7 +325,7 @@ pub(crate) fn project(
     if snapshot.is_null() {
         return Ok(empty());
     }
-    if channel == crate::accounts::SIGNAL_CHANNEL {
+    if channel == crate::accounts::SIGNAL_CHANNEL && snapshot["signal_quantities"].is_object() {
         let targets = &snapshot["normalized_weights"];
         let quantities = if mode(snapshot) == "quantity" {
             targets

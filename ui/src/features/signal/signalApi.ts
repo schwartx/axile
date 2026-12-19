@@ -1,7 +1,6 @@
 import { apiGet, apiSend } from '@/lib/api/client'
-import type { AccountFeishuTestResult } from '@/lib/api/accounts'
 import type { SignalDailyPnl } from '@/types/api'
-import type { SignalAssetSnapshot, SignalQuoteSource, SignalConfig } from './signalData'
+import type { SignalQuoteSource, SignalConfig } from './signalData'
 
 export interface SignalQuoteTestResult {
   items: Array<{
@@ -13,14 +12,6 @@ export interface SignalQuoteTestResult {
 
 export function testSignalQuote(quoteSource: SignalQuoteSource, symbols: string[], signal: AbortSignal, accountId?: number | null) {
   return apiSend<SignalQuoteTestResult>('POST', '/account/signal/quote-test', { quote_source: quoteSource, symbols, follow_account_id: accountId }, signal)
-}
-
-export function testSignalAccount(code: string, name: string, market: string, signal: AbortSignal) {
-  return apiSend<SignalAssetSnapshot>('POST', '/account/signal/account-test', { code, name, market }, signal)
-}
-
-export function testSignalNotification(mode: 'feishu' | 'function', draft: string, name: string, market: string, feishuKey?: string) {
-  return apiSend<AccountFeishuTestResult>('POST', '/account/signal/notification-test', { mode, draft, name, market, feishu_key: feishuKey })
 }
 
 export function getSignalConfig(accountId: number, signal?: AbortSignal) {

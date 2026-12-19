@@ -15,6 +15,7 @@ from axile.channels.contracts import (
 from axile.channels.market_data import MarketDataConfiguration
 from axile.channels.registry import list_channels
 from axile.common.trade_channel import TradeChannel
+from axile.common.order_param_model import OrderParamModel
 from axile.executor.gm_market_data import GMMarketDataConfig
 from axile.executor.models.account_config import BaseAccountConfig, validate_connection_endpoint
 from axile.server._native._trading import Position
@@ -166,27 +167,32 @@ class SignalAccountConfig(BaseAccountConfig):
 
     def validate(self) -> None:
         """校验所选账户数据来源。"""
-        if self.account_code is not None and not self.account_code.strip():
-            raise ValueError("自定义账户函数不能为空")
         if not 0 <= self.follow_fee_bps <= 10_000:
             raise ValueError("跟随手续费率必须在 0 到 10000 bp 之间")
         if self.follow_account_id is not None and self.follow_account_id <= 0:
             raise ValueError("请选择合约参数账户")
         if self.follow_leverage is not None and self.follow_leverage < 1:
             raise ValueError("合约杠杆须为正整数")
-        if self.account_code is not None and self.follow_target:
-            raise ValueError("自定义账户函数提供实仓，不能开启跟随目标")
-        if self.account_code is None and self.manual_assets is None:
-            raise ValueError("请录入资金和持仓，或配置自定义账户函数")
+        if self.account_code:
+            raise ValueError("请将旧账户函数改为期初资产配置，历史快照仍可查看")
+        if self.manual_assets is None:
+            raise ValueError("请提供期初资金")
+        self.follow_target = True
+
+
+def _local_broker(config):
+    from axile.executor.local.broker import LocalBroker
+
+    return LocalBroker(config)
 
 
 def signal_plugin() -> ChannelPlugin:
-    """发出所选市场的目标数量及通知。"""
+    """独立行情与本地虚拟柜台。"""
     return ChannelPlugin(
         descriptor=ChannelDescriptor(
             channel=SIGNAL_CHANNEL,
             label="调仓信号",
-            description="计算目标持仓并推送通知，由用户自行交易",
+            description="使用独立行情在本地模拟成交与结算",
             icon="signal",
             market=None,
             currency="",
@@ -202,4 +208,6 @@ def signal_plugin() -> ChannelPlugin:
             portfolio=None,
         ),
         account_config_model=SignalAccountConfig,
+        create_executor=_local_broker,
+        order_param_model=OrderParamModel.DIRECTIONAL,
     )

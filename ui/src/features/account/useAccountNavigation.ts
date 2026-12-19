@@ -10,7 +10,7 @@ export const signalFunctions = {
   notification: { ...notification, section: 'notification', docs: '/docs/signal-notification' },
 } as const
 const tradingPages = [overview, { value: 'executions', label: '执行记录' }, { value: 'history', label: '实盘绩效' }]
-const signalPages = [overview, { value: 'signals', label: '信号记录' }]
+const signalPages = [...tradingPages, { value: 'signals', label: '信号记录' }]
 
 function accountPages(channel: string) {
   return channel === SIGNAL_CHANNEL ? signalPages : tradingPages

@@ -329,8 +329,8 @@ fn check_repair(c: &Connection, account: i64, q: &Value) -> Result<(), AnalysisE
         super::income::check_config(c, account, q["config_key"].as_str().unwrap_or_default())?;
     } else {
         let local: bool = c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM account WHERE id=? AND (archived_at_us IS NOT NULL OR trade_channel=?))",
-            params![account, crate::accounts::SIGNAL_CHANNEL],
+            "SELECT EXISTS(SELECT 1 FROM account WHERE id=? AND archived_at_us IS NOT NULL)",
+            params![account],
             |row| row.get(0),
         ).map_err(sql)?;
         if !local || q["automatic"] == true {

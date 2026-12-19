@@ -39,7 +39,6 @@ def _parent_eof(loop, lost, done):
 async def _serve(account_id, handshake, output, lost, register):
     import grpc
 
-    from axile.channels.rebalance_signal import SIGNAL_CHANNEL
     from axile.executor.algorithms.utils.clock import clock_now_ms
     from axile.server.account_runtime.account_pb2_grpc import add_AccountServiceServicer_to_server
     from axile.server.account_runtime.execution import terminate
@@ -71,9 +70,6 @@ async def _serve(account_id, handshake, output, lost, register):
         account = await get_account_snapshot(account_id)
         if not account or account.archived_at:
             output.write("missing\n")
-            return False
-        if account.trade_channel == SIGNAL_CHANNEL:
-            output.write("signal\n")
             return False
         if restart_key := handshake.get("restart_key"):
             if not account.is_started or restart_key != connection_config_key(

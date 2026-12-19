@@ -115,8 +115,8 @@ function SignalDataEditor({ onExitEditor, id, account, section, market, initial,
     {quotes ? <SignalSources editorOnly={editorOnly} functionEntry={functionEntry} market={market.market ?? ''} exampleSymbols={market.portfolio?.example_symbols}
       quoteHeading={heading} quoteFooter={footer} quoteErrors={showErrors ? quoteErrors : undefined} onValidateQuotes={validate}
       value={draft} savedQuoteCode={baseline.quoteCode} onChange={update} identity={`signal:${id}`} />
-      : <SignalAssetsSetup editorOnly={editorOnly} functionEntry={functionEntry} value={draft} errors={assetErrors} showErrors={showErrors} name={account.name}
-        market={account.market} heading={heading} footer={footer} identity={`signal:${id}:account`} savedCode={baseline.accountCode}
-        onChange={(patch) => update({ ...draft, ...patch })} onMissingCode={() => setShowErrors(true)} />}
+      : <SignalAssetsSetup value={draft} errors={assetErrors} showErrors={showErrors}
+        market={account.market} heading={heading} footer={footer}
+        onChange={(patch) => update({ ...draft, ...patch })} />}
   </section>
 }

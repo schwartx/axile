@@ -14,6 +14,9 @@ from axile.channels.algorithm_scopes import normalize_algorithm_scope
 from axile.channels.gm_sessions import GMSessionSettings
 from axile.channels.rebalance_signal import (
     SIGNAL_CHANNEL,
+    SignalAccountConfig,
+    signal_market_descriptor,
+    validate_signal_quote_market,
 )
 from axile.common.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATION_CODE
 from axile.common.notification_function import validate_notification_function
@@ -36,6 +39,7 @@ from axile.server.execution.runtime_locks import (
 )
 from axile.server.execution.scheduler import delete_job
 from axile.server.native_store import native_operation
+from axile.executor.local.sources import validate_signal_sources
 
 router = APIRouter()
 
@@ -56,24 +60,29 @@ async def _account_response(account: dict[str, Any], sync: dict[str, Any]) -> di
     )
 
 
-def _validate_gm_schedule(channel: TradeChannel | str, options: dict[str, Any]) -> None:
-    """按交易渠道校验时段。"""
+def _validate_gm_schedule(channel: TradeChannel | str, market: str, options: dict[str, Any]) -> None:
+    """调仓信号的特殊阶段按市场校验，交易账户仍按交易渠道校验。"""
     sessions = GMSessionSettings.from_channel_options(options)
     if sessions is not None:
-        sessions.validate_channel(channel)
+        sessions.validate_channel(signal_market_descriptor(market).channel if channel == SIGNAL_CHANNEL else channel)
 
 
-def _validate_channel_account_config(channel: TradeChannel | str, config: dict[str, object]) -> dict[str, object]:
-    if channel == SIGNAL_CHANNEL:
-        raise ValueError("旧调仓信号渠道已停用，仅可查看历史数据")
+async def _validate_channel_account_config(
+    channel: TradeChannel | str, config: dict[str, object], market: str, *, check_sources: bool = True
+) -> dict[str, object]:
+    """按渠道模型校验账户配置并返回可直接持久化的规范化结果。"""
     plugin = get_channel(str(channel))
     try:
         validated = parse_input(plugin.account_config_model, config)
+        if isinstance(validated, SignalAccountConfig):
+            validate_signal_quote_market(market, validated.quote_source.kind, validated.quote_source.channel)
+            if check_sources:
+                await validate_signal_sources(validated, market)
     except ValueError as exc:
         raise ValueError(f"account_config: {exc}") from exc
     normalized = cast(
         "dict[str, object]",
-        to_payload(validated, mode="json", exclude_none=True, exclude={"channel_type"}),
+        to_payload(validated, mode="json", exclude_none=channel != SIGNAL_CHANNEL, exclude={"channel_type"}),
     )
     for field in plugin.descriptor.account_form.fields:
         condition = field.visible_when
@@ -182,9 +191,11 @@ async def create_account(
                     response.status_code = status.HTTP_202_ACCEPTED
                 return await _account_response(existing, sync)
         _core.ensure_account_control_preset_compatible(account.account_control_preset, account.trade_channel)
-        _validate_gm_schedule(account.trade_channel, account.channel_options)
+        _validate_gm_schedule(account.trade_channel, account.market, account.channel_options)
         config: dict[str, object] = account.account_config
-        account_config = _validate_channel_account_config(account.trade_channel, config)
+        if account.trade_channel == SIGNAL_CHANNEL and account.initial_deposit is None:
+            raise ValueError("请提供虚拟柜台期初入金")
+        account_config = await _validate_channel_account_config(account.trade_channel, config, account.market)
         _check_algorithm_channel_compat(account.algorithm, str(account.trade_channel), "下单算法")
         _check_algorithm_channel_compat(account.empty_positions_algorithm, str(account.trade_channel), "清仓算法")
         if account.execution_notification_code and account.execution_notification_code.strip():
@@ -263,7 +274,9 @@ async def copy_account(
                 | {"name": request.name.strip(), "is_started": False, "replay_recording_enabled": False},
             )
             _core.ensure_account_control_preset_compatible(payload.account_control_preset, payload.trade_channel)
-            config = _validate_channel_account_config(payload.trade_channel, payload.account_config)
+            config = await _validate_channel_account_config(
+                payload.trade_channel, payload.account_config, payload.market
+            )
             _check_algorithm_channel_compat(payload.algorithm, str(payload.trade_channel), "下单算法")
             _check_algorithm_channel_compat(payload.empty_positions_algorithm, str(payload.trade_channel), "清仓算法")
             copied = await _account_operation(
@@ -343,8 +356,6 @@ async def update_account(
 ) -> dict[str, Any]:
     """更新账户."""
     db_account = await _get_account_or_404(account_id)
-    if db_account.trade_channel == SIGNAL_CHANNEL:
-        raise HTTPException(409, detail="旧调仓信号渠道已停用，仅可查看历史数据")
     previous_sync = db_account.runtime_sync
 
     try:
@@ -360,13 +371,15 @@ async def update_account(
             if next_trade_channel != db_account.trade_channel
             else {**db_account.account_config, **account.account_config}
         )
-        normalized_account_config = _validate_channel_account_config(
+        normalized_account_config = await _validate_channel_account_config(
             next_trade_channel,
             next_account_config,
+            db_account.market,
+            check_sources=account.account_config is not UNSET,
         )
         # 算法与渠道按"更新后的目标状态"配对校验:PATCH 可能只改其一,必须取生效后的组合。
         next_options = account.channel_options if account.channel_options is not UNSET else db_account.channel_options
-        _validate_gm_schedule(next_trade_channel, next_options)
+        _validate_gm_schedule(next_trade_channel, db_account.market, next_options)
         next_algorithm = (
             account.algorithm
             if account.algorithm is not None and account.algorithm is not UNSET

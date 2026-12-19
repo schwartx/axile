@@ -9,7 +9,6 @@ from typing import Any, Literal
 import grpc
 from loguru import logger
 
-from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.common.serialization import from_payload
 from axile.common.trade_channel import TradeChannel
 from axile.server._native import _core
@@ -107,7 +106,7 @@ async def _prepare_runtime_target(
     supervisor = get_supervisor()
     key = account.id
     assert key is not None
-    if account.archived_at is not None or account.trade_channel == SIGNAL_CHANNEL:
+    if account.archived_at is not None:
         await supervisor.stop_locked(key)
         return "synchronized", None
     if target.reset_worker or mode in {"day", "night"}:
