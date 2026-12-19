@@ -1,11 +1,10 @@
-"""读取信号账户或交易账户的组合目标，保留试跑输出和脚本错误位置。"""
+"""读取交易账户的组合目标，保留试跑输出和脚本错误位置。"""
 
 from __future__ import annotations
 
 import asyncio
 import json
 
-from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.common.serialization import parse_input
 from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.server.account_runtime import account_pb2 as pb
@@ -32,14 +31,6 @@ async def calculate_portfolio_for_account(
 ) -> PortfolioTarget:
     """运行自定义组合函数，试跑可在交易未就绪时只取行情。"""
     try:
-        if account.trade_channel == SIGNAL_CHANNEL:
-            from axile.server.signal_service import calculate_signal
-
-            target = (
-                await calculate_signal(account, code, leverage_overrides=leverage_overrides, trial=trial, output=output)
-            ).target
-            assert target is not None
-            return target
         assert account.id is not None
         handle = await get_supervisor().get(account.id) if trial else existing(account)
         request = pb.PortfolioRequest(

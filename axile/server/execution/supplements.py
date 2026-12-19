@@ -6,15 +6,14 @@ from datetime import datetime
 from typing import Any
 
 from axile.channels.gm_sessions import GMSessionSettings
-from axile.channels.rebalance_signal import SIGNAL_CHANNEL, signal_market_descriptor
 from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
+from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
 from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.server.db.models import AccountSnapshot
 from axile.server.db.models.base import new_execution_id
 from axile.server.native_store import native_operation
 from axile.server.repositories import get_account_snapshot
-from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
 
 
 def fingerprint(account: AccountSnapshot) -> str:
@@ -50,11 +49,7 @@ async def create_group(account_id: int, base: datetime) -> None:
         return
     if is_blank_cron_expr(account.cron_expr):
         return
-    channel = (
-        signal_market_descriptor(account.market).channel
-        if account.trade_channel == SIGNAL_CHANNEL
-        else account.trade_channel
-    )
+    channel = account.trade_channel
     sessions = GMSessionSettings.from_channel_options(account.channel_options)
     trigger = combine_cron_triggers(effective_triggers(account.cron_expr, channel, sessions))
     if trigger.get_next_fire_time(None, base) != base:
@@ -137,17 +132,12 @@ async def fire_step(step_id: str) -> None:
     account_id = snapshot["account_id"]
     sessions = GMSessionSettings.from_channel_options(snapshot["channel_options"])
     channel = snapshot["channel"]
-    calendar_channel = signal_market_descriptor(snapshot["market"]).channel if channel == SIGNAL_CHANNEL else channel
+    calendar_channel = channel
     context = calendar_context(calendar_channel, sessions)
     status = context["calendar_status_by_channel"].get(calendar_channel)
     if status in {CalendarDecisionStatus.AVAILABLE_CLOSED, CalendarDecisionStatus.UNAVAILABLE}:
         await _interrupt_step(account_id, step_id)
         return
-    if channel == SIGNAL_CHANNEL:
-        context["calendar_status_by_channel"] = {channel: status}
-        await fire_signal_step(step_id, account_id, snapshot["scheduled_at"], context)
-        return
-
     request = pb.ExecuteRequest(
         kind=pb.ExecuteRequest.REBALANCE, trigger_source="scheduler", supplement_step_id=step_id
     )
@@ -155,24 +145,6 @@ async def fire_step(step_id: str) -> None:
         await submit_execution(account_id, request)
     except Busy:
         await _interrupt_step(account_id, step_id)
-
-
-async def fire_signal_step(step_id: str, account_id: int, scheduled_at: str, context: dict[str, Any]) -> None:
-    """认领补发后重新计算信号；失败或取消时释放已认领步骤。"""
-    from axile.server.signal_service import run_scheduled_signal
-
-    if not await native_operation("supplement_signal_step", {"step_id": step_id, **context}):
-        return
-    published = False
-    try:
-        published = await run_scheduled_signal(
-            account_id, datetime.fromisoformat(scheduled_at), supplement_step_id=step_id
-        )
-    finally:
-        if not published and await native_operation(
-            "supplement_signal_step", {"step_id": step_id, "cancel": True, "now": clock_now().isoformat()}
-        ):
-            await _after_cancel(account_id)
 
 
 async def _interrupt_step(account_id: int, step_id: str) -> None:

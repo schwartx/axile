@@ -8,8 +8,13 @@ from apscheduler.job import Job  # type: ignore[import-not-found]
 from apscheduler.triggers.cron import CronTrigger  # type: ignore[import-not-found]
 
 from axile.channels.gm_sessions import GMSessionSettings, gm_session_context
-from axile.channels.rebalance_signal import SIGNAL_CHANNEL, signal_market_descriptor
 from axile.common.china_stock import stock_phase
+from axile.server.trading_calendar import (
+    CalendarDayDecision,
+    CalendarDecisionStatus,
+    evaluate_channel_calendar_moment,
+    schedule_windows,
+)
 from axile.common.serialization import copy_data, to_payload
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.server.core.log_config import execution_log_context
@@ -17,12 +22,6 @@ from axile.server.core.scheduler import Scheduler
 from axile.server.cron import SCHEDULER_TIMEZONE, combine_cron_triggers, is_blank_cron_expr
 from axile.server.db.models.account import AccountContext
 from axile.server.native_store import native_operation
-from axile.server.trading_calendar import (
-    CalendarDayDecision,
-    CalendarDecisionStatus,
-    evaluate_channel_calendar_moment,
-    schedule_windows,
-)
 
 
 async def _record_schedule_skip(
@@ -70,7 +69,7 @@ async def execute_scheduled_rebalance(account_id: int, scheduled_at: str | None 
         return
     channel = account["trade_channel"]
     try:
-        calendar_channel = signal_market_descriptor(account["market"]).channel if channel == SIGNAL_CHANNEL else channel
+        calendar_channel = channel
         sessions = GMSessionSettings.from_channel_options(account["channel_options"])
         decision = evaluate_channel_calendar_moment(
             calendar_channel, triggered_at, windows=schedule_windows(calendar_channel, sessions)
@@ -119,12 +118,6 @@ async def execute_scheduled_rebalance(account_id: int, scheduled_at: str | None 
         from axile.server.execution.supplements import create_group
 
         await create_group(account_id, triggered_at)
-        return
-
-    if channel == SIGNAL_CHANNEL:
-        from axile.server.signal_service import run_scheduled_signal
-
-        await run_scheduled_signal(account_id, triggered_at)
         return
 
     from axile.server.account_runtime import account_pb2 as pb
@@ -184,13 +177,13 @@ def create_job(
     )
 
     try:
-        if getattr(account, "supplement", None) or account.trade_channel in {"gm", SIGNAL_CHANNEL}:
+        if getattr(account, "supplement", None) or account.trade_channel == "gm":
             _install_supplement_listener(sched)
         trigger = combine_cron_triggers(triggers)
         next_run_time = trigger.get_next_fire_time(None, clock_now(tz=SCHEDULER_TIMEZONE))  # type: ignore[no-untyped-call]
         sched.add_job(  # type: ignore[no-untyped-call]
             func=_scheduled_signal
-            if (getattr(account, "supplement", None) or account.trade_channel in {"gm", SIGNAL_CHANNEL})
+            if (getattr(account, "supplement", None) or account.trade_channel == "gm")
             else execute_scheduled_rebalance,
             args=[account.id],
             trigger=trigger,

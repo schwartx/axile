@@ -11,11 +11,8 @@ from typing import Annotated, Any, Literal, NamedTuple
 from fastapi import APIRouter, Depends, HTTPException, status
 from loguru import logger
 
-from axile.channels.rebalance_signal import SIGNAL_CHANNEL, SIGNAL_EVENT
 from axile.common.default_account_notification import (
     DEFAULT_ACCOUNT_NOTIFICATION_CODE,
-    build_signal_feishu_card,
-    build_signal_feishu_context_card,
 )
 from axile.common.feishu import push_feishu_card
 from axile.common.serialization import provided_fields, to_payload
@@ -38,7 +35,6 @@ from axile.server.execution.inputs import execution_policy
 from axile.server.execution.notification_data import run_account_notification
 from axile.server.execution.records import input_facts
 from axile.server.native_store import native_operation
-from axile.server.target_sizing import read_account_target
 from axile.server.target_weight_snapshots import get_latest_account_target_snapshot
 
 router = APIRouter()
@@ -229,26 +225,6 @@ async def _build_test_card(
     account_id = account.id
     if account_id is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="账户不存在")
-    if account.trade_channel == SIGNAL_CHANNEL:
-        from axile.server.signal_service import signal_quantity_unit
-
-        context = await _load_notification_preview_context(account)
-        if context is not None and context.get("event_type") == SIGNAL_EVENT:
-            return build_signal_feishu_context_card(context)
-        signal = (
-            await get_latest_account_target_snapshot(account_id, account.portfolio_id)
-            if account.portfolio_id is not None
-            else None
-        )
-        target = await read_account_target(account, signal)
-        return build_signal_feishu_card(
-            account.name,
-            target["quantities"],
-            signal_quantity_unit(account.market),
-            market=account.market,
-            at=target["calculated_at"],
-            is_test=True,
-        )
     try:
         assets = await query_account_assets(account)
     except TimeoutError as exc:

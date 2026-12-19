@@ -9,7 +9,7 @@ from fastapi import HTTPException, status
 
 from axile.channels import list_channels
 from axile.channels.gm_sessions import GMSessionSettings
-from axile.channels.rebalance_signal import SIGNAL_CHANNEL, signal_market_descriptor
+from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.common.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATION_CODE
 from axile.server._native import _core
 from axile.server.api.deps import SchedDep
@@ -46,7 +46,7 @@ async def _get_account_snapshot_or_404(account_id: int) -> AccountContext:
 def ensure_trading_account(account: AccountContext) -> None:
     """在产生交易副作用前拒绝调仓信号账户。"""
     if account.trade_channel == SIGNAL_CHANNEL:
-        raise HTTPException(409, detail="调仓信号账户只计算目标持仓")
+        raise HTTPException(409, detail="旧调仓信号渠道已停用，仅可查看历史数据")
 
 
 def ensure_account_current(account: AccountContext) -> None:
@@ -60,7 +60,8 @@ def _apply_account_job(sched: SchedDep, account: AccountContext, latest_portfoli
     account_id = cast("int", account.id)
     # 关「自动调仓」→ 空 cron：合法，表示仅手动；与 is_started / 组合绑定一并决定是否建 job。
     should_have_job = bool(
-        account.archived_at is None
+        account.trade_channel != SIGNAL_CHANNEL
+        and account.archived_at is None
         and account.is_started
         and latest_portfolio_id is not None
         and not is_blank_cron_expr(account.cron_expr)
@@ -74,8 +75,6 @@ def _apply_account_job(sched: SchedDep, account: AccountContext, latest_portfoli
 
     sessions = GMSessionSettings.from_channel_options(account.channel_options)
     channel = account.trade_channel
-    if sessions is not None and channel == SIGNAL_CHANNEL:
-        channel = signal_market_descriptor(account.market).channel
     triggers = effective_triggers(account.cron_expr, channel, sessions)
     desired_trigger = combine_cron_triggers(triggers)
     # CompactOrTrigger.__str__ 只有条数，不能当排程指纹。

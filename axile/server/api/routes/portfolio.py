@@ -7,7 +7,6 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 from loguru import logger
 
 from axile.channels import get_channel
-from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.channels.simulation import SimulationAccount, validate_leverage
 from axile.common.serialization import copy_data, from_payload, to_payload
 from axile.executor.models.portfolio_target import apply_symbol_controls
@@ -150,19 +149,9 @@ async def update_portfolio(
 
 
 async def _target_fields(portfolio: Portfolio, account: AccountContext | None) -> dict[str, Any]:
-    """生成目标快照字段，并保存同一轮计算得到的信号数量。"""
+    """生成目标快照字段。"""
     if account is None:
         raise HTTPException(status_code=422, detail="保存或刷新生效目标需要真实账户，请先绑定或选择账户")
-    if account.trade_channel == SIGNAL_CHANNEL:
-        from axile.server.signal_service import calculate_signal
-
-        try:
-            return (await calculate_signal(account, portfolio.custom_calc_py_code, size_weights=True)).snapshot_fields()
-        except (ValueError, TimeoutError) as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=exception_details(exc, "调仓信号目标计算失败"),
-            ) from exc
     try:
         raw_target = await calculate_portfolio_for_account(
             account, portfolio.custom_calc_py_code, portfolio_id=portfolio.id
@@ -248,7 +237,7 @@ async def _run_custom_calc_validation(
 ) -> dict[str, Any]:
     """在给定上下文中试跑自定义组合函数并返回结构化结果."""
     output: dict[str, str] = {}
-    preview = {} if trial and account is not None and account.trade_channel != SIGNAL_CHANNEL else None
+    preview = {} if trial and account is not None else None
     try:
         if account is None:
             target = await asyncio.to_thread(
