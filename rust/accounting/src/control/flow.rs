@@ -361,18 +361,6 @@ impl Quota {
             }
         }
         self.last.insert((None, op.clone()), ms);
-        // 放行后仍可能本地拒绝。仅在执行器最终确认时累计一次，与额度桶分开。
-        let metric = match op.as_str() {
-            "place_order" => "order_calls",
-            "cancel_order" => "cancel_calls",
-            _ => return Ok(()),
-        };
-        let key = (w.0, None, "day".to_owned(), w.1, metric.to_owned());
-        *self.counts.entry(key.clone()).or_default() += 1;
-        let source = session.events[&index].1.clone();
-        let delta = session.deltas.entry((key, source)).or_default();
-        delta.0 += 1;
-        delta.1 = ms;
         Ok(())
     }
     pub fn attach(

@@ -309,22 +309,6 @@ impl Cache {
                     | "incomplete"
             )
         });
-        let mut orders = 0;
-        let mut cancels = 0;
-        if let Some(rows) = frame["rules"].as_array_mut() {
-            rows.retain(|row| {
-                if row["scope"] != "calls" {
-                    return true;
-                }
-                let n = row["value"].as_i64().unwrap_or_default();
-                match row["operation"].as_str() {
-                    Some("order_calls") => orders = n,
-                    Some("cancel_calls") => cancels = n,
-                    _ => {}
-                }
-                false
-            });
-        }
         let fields = json!({
             "history_incomplete":incomplete,"snapshot_stale":stale || (active && source.is_some_and(|s|s[2]==true)),
             "counter_integrity":if unknown{"unknown"}else{"known"},"risk_operations_blocked":false,
@@ -334,7 +318,7 @@ impl Cache {
             "incomplete":incomplete || frame["incomplete"]==true || frame["status"]=="incomplete",
             "stale":stale || frame["status"]=="incomplete","pending_policy":pending,
             "actual_policy":actual,"actual_fingerprint":actual_id,"records":records,
-            "calls":{"orders":orders,"cancels":cancels,"combined":orders+cancels},"call_limits":state["call_limits"]
+            "call_limits":state["call_limits"]
         });
         frame
             .as_object_mut()

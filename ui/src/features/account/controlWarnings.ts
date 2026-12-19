@@ -29,10 +29,14 @@ function warningPercent(value: unknown): number | null {
   return nonnegativeInteger(value) && value >= 1 && value <= 99 ? value : null
 }
 
+export function dailyRule(frame: ControlFrame, operation: string) {
+  return frame.rules.find(item => item.operation === operation && item.scope === 'account' && item.rule === 'per_day')
+}
+
 interface OperationQuotaState { known: boolean; warning: QuotaWarning | null }
 function operationQuotaState(frame: ControlFrame, operation: QuotaWarning['operation'], config: unknown, reliable: boolean): OperationQuotaState {
   if (!record(config)) return { known: true, warning: null }
-  const rule = frame.rules.find(item => item.operation === operation && item.scope === 'account' && item.rule === 'per_day')
+  const rule = dailyRule(frame, operation)
   if (!rule) return { known: false, warning: null }
   if (rule.limit == null || rule.limit === 0) return { known: true, warning: null }
   if (!nonnegativeInteger(rule.limit) || !nonnegativeInteger(rule.value)) return { known: false, warning: null }
@@ -160,15 +164,20 @@ export class QuotaWarningController {
   }
 }
 
-export const callMetrics = [
-  ['orders', 'order_limit', '报单次数'],
-  ['cancels', 'cancel_limit', '撤单次数'],
-  ['combined', 'combined_limit', '报撤合计'],
-] as const
+export function callMetrics(frame: ControlFrame) {
+  const orders = dailyRule(frame, 'place_order')?.value
+  const cancels = dailyRule(frame, 'cancel_order')?.value
+  return [
+    [orders, 'order_limit', '报单次数'],
+    [cancels, 'cancel_limit', '撤单次数'],
+    [orders == null || cancels == null ? null : orders + cancels, 'combined_limit', '报撤合计'],
+  ] as const
+}
 
 export function callWarnings(frame?: ControlFrame) {
-  return callMetrics.flatMap(([key, field, label]) => {
-    const limit = frame?.call_limits?.[field]
-    return limit != null && frame?.calls && frame.calls[key] >= limit ? [label] : []
+  if (!frame) return []
+  return callMetrics(frame).flatMap(([value, field, label]) => {
+    const limit = frame.call_limits?.[field]
+    return limit != null && value != null && value >= limit ? [label] : []
   })
 }

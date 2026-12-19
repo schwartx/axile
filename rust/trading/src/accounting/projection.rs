@@ -454,9 +454,6 @@ fn rules<'py>(
         Ok(())
     };
     for op in ops {
-        if matches!(op, "order_calls" | "cancel_calls") {
-            continue;
-        }
         let policy = session.operations.get(op);
         let members = [op.to_owned()];
         append(
@@ -477,10 +474,6 @@ fn rules<'py>(
     }
     for (group, (limits, members)) in &session.groups {
         append("group", group, members, None, *limits)?;
-    }
-    for metric in ["order_calls", "cancel_calls"] {
-        let value = quota.count(&[metric.to_owned()], None, &w.0, "day", &w.1);
-        result.push(dict!(py,"operation"=>metric,"value"=>value,"scope"=>"calls"));
     }
     Ok(result)
 }

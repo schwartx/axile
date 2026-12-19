@@ -36,7 +36,6 @@ export interface ControlFrame {
   waiting_total: number
   waiting: { id: number; operation: string; symbol: string | null; priority: number; waited_ms: number; kind: string; estimated_wait_ms?: number; hits: Record<string, unknown>[] }[]
   records: { event_uid: string; occurred_at_ms: number; operation: string; symbol: string | null; decision: string; outcome: string; metadata: Record<string, unknown> }[]
-  calls?: { orders: number; cancels: number; combined: number }
   call_limits?: { order_limit: number | null; cancel_limit: number | null; combined_limit: number | null }
 }
 export interface ControlEnvelope {
