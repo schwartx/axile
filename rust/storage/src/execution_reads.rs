@@ -488,37 +488,6 @@ pub(crate) fn pending_recovery(
 
 fn read_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
     match text(request, "op")? {
-        "pending_ctp_submissions" => {
-            // 柜台只需恢复本交易日内尚未确认终态的请求。先用账户时间索引缩小夜盘范围。
-            let mut statement = connection
-                .prepare(
-                    "SELECT data FROM order_submission
-                 WHERE account_id=?1 AND occurred_at_us>=?2
-                   AND substr(json_extract(data,'$.order_id'),1,9)=?3 || ':'
-                   AND coalesce(json_extract(data,'$.operation'),'place_order')='place_order'
-                   AND json_extract(data,'$.send_status') IN ('pending','accepted','unknown')
-                   AND coalesce(json_extract(data,'$.broker_status'),'unknown')<>'rejected'
-                   AND coalesce(json_extract(data,'$.terminal'),0)=0",
-                )
-                .map_err(sql)?;
-            let rows = statement
-                .query_map(
-                    params![
-                        integer(request, "account_id")?,
-                        integer(request, "session_start_us")?,
-                        text(request, "trading_day")?
-                    ],
-                    |row| row.get::<_, String>(0),
-                )
-                .map_err(sql)?;
-            let mut facts = Vec::new();
-            for row in rows {
-                facts.push(
-                    serde_json::from_str(&row.map_err(sql)?).map_err(|e| invalid(e.to_string()))?,
-                );
-            }
-            Ok(Value::Array(facts))
-        }
         "pending_recovery" => {
             let account = integer(request, "account_id")?;
             pending_recovery(connection, account)
@@ -588,4 +557,70 @@ pub fn execution_read(path: &str, request: &Value) -> Result<Value, AnalysisErro
     let mut connection = storage_connection::open_reader(Path::new(path))?;
     let transaction = connection.transaction().map_err(sql)?;
     read_on(&transaction, request)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExecutionLinks {
+    account_id: i64,
+    identities: Vec<(String, String)>,
+}
+
+/// 一次快照内按账户和完整订单身份查最新执行关联。
+pub fn order_execution_links(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    let request: ExecutionLinks = serde_json::from_value(request.clone())
+        .map_err(|error| AnalysisError::new("INVALID_REQUEST", error.to_string()))?;
+    if request.account_id < 1 {
+        return Err(AnalysisError::new(
+            "INVALID_REQUEST",
+            "account_id 必须为正整数",
+        ));
+    }
+    if request.identities.is_empty() {
+        return Ok(json!([]));
+    }
+    let connection = storage_connection::open_reader(Path::new(path))?;
+    let mut statement = connection
+        .prepare(
+            "WITH wanted(symbol,order_id) AS (
+                SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?2)
+             ), links(symbol,order_id,execution_id,observed,id) AS (
+                SELECT symbol,order_id,execution_id,ts_persisted_us,id FROM execution_event
+                WHERE account_id=?1 AND (symbol,order_id) IN wanted
+                UNION ALL
+                SELECT symbol,order_id,execution_id,occurred_at_us,id FROM order_recovery
+                WHERE account_id=?1 AND (symbol,order_id) IN wanted
+                UNION ALL
+                SELECT r.symbol,json_extract(o.value,'$.order_id'),r.execution_id,r.occurred_at_us,r.id
+                FROM order_recovery r JOIN json_each(r.details,'$.orders') o
+                WHERE r.account_id=?1 AND r.kind='checkpoint' AND r.order_id IS NULL
+                  AND (r.symbol,json_extract(o.value,'$.order_id')) IN wanted
+                UNION ALL
+                SELECT json_extract(data,'$.symbol'),json_extract(data,'$.order_id'),
+                       json_extract(data,'$.execution_id'),occurred_at_us,rowid FROM order_submission
+                WHERE account_id=?1 AND json_type(data,'$.execution_id')='text'
+                  AND (json_extract(data,'$.symbol'),json_extract(data,'$.order_id')) IN wanted
+             ), ranked AS (
+                SELECT *,row_number() OVER (PARTITION BY symbol,order_id ORDER BY observed DESC,id DESC) AS rank FROM links
+             ) SELECT symbol,order_id,execution_id FROM ranked WHERE rank=1 ORDER BY id DESC",
+        )
+        .map_err(sql)?;
+    let rows = statement
+        .query_map(
+            params![
+                request.account_id,
+                serde_json::to_string(&request.identities).expect("identities are serializable")
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            },
+        )
+        .map_err(sql)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(sql)?;
+    Ok(json!(rows))
 }

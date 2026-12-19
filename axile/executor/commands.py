@@ -190,9 +190,18 @@ def _exercise(pump, cmd: Any) -> tuple:
     action, qty, check = cmd.exercise
     if cmd.kind == "exercise":
         _authorize(pump, cmd, pump.owner.broker.is_exercise_valuable(cmd.symbol) if check else None)
-        record = pump.owner.broker.submit_option_action(
-            symbol=cmd.symbol, action=action, volume=qty, trade_rule=pump.strategies[cmd.symbol].rules
-        )
+        from axile.executor.ctp import _require_new_order_ready
+        from axile.executor.quota import dispatch
+
+        def exercise():
+            _require_new_order_ready(pump.owner, cmd.symbol)
+            pump.owner.invalidate_assets()
+            return pump.owner.broker.submit_option_action(
+                symbol=cmd.symbol, action=action, volume=qty, trade_rule=pump.strategies[cmd.symbol].rules
+            )
+
+        name = "ReqOptionSelfCloseInsert" if action == "self_close" else "ReqExecOrderInsert"
+        record = dispatch(pump.owner, name, exercise, symbol=cmd.symbol, metadata={"option_action": action})
     else:
         record = pump.owner.broker.get_option_action_status(action)
     if record is None:

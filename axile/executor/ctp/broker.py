@@ -12,7 +12,7 @@ from datetime import date, datetime
 from pathlib import Path
 from sys import float_info
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from loguru import logger
@@ -241,12 +241,6 @@ class CTPBroker(Broker):
 
     path: Path | None = None
 
-    def __init__(self, config, *, dispatch_request=None, checkpoint=None, **kwargs):
-        """创建独立会话，也可使用宿主提供的请求调度和取消检查。"""
-        super().__init__(config, **kwargs)
-        self._dispatch_request = dispatch_request
-        self._checkpoint = checkpoint
-
     @property
     def trader_started(self) -> bool:
         """交易 API 是否已创建。"""
@@ -415,11 +409,6 @@ class CTPBroker(Broker):
                 raise TimeoutError("合约资料查询超时")
             return
 
-    def _query_checkpoint(self):
-        self._catalog_checkpoint()
-        if self._checkpoint is not None and not getattr(self._catalog_query_state, "active", False):
-            self._checkpoint()
-
     def _send_stage(self, name, request, stage):
         try:
             self._send(name, request, stage=stage)
@@ -430,7 +419,12 @@ class CTPBroker(Broker):
             raise
 
     def connect(self):
-        """依次完成交易认证、登录、结算确认和行情登录。"""
+        """独立连接，按协议顺序发送每一步。"""
+        for name, request, stage in self.connection_requests():
+            self._send_stage(name, request, stage)
+
+    def connection_requests(self):
+        """认证、登录和结算确认由柜台回报推进。"""
         account_config = self.account_config
         validate_config(account_config)
         with self._lock:
@@ -465,11 +459,11 @@ class CTPBroker(Broker):
         ):
             market_login = self._start_market(account_config.md_front)
         self._wait(self._front, "交易前置")
-        self._send_stage("ReqAuthenticate", build_authenticate(account_config), self._auth)
+        yield "ReqAuthenticate", build_authenticate(account_config), self._auth
         self._wait(self._auth, "认证")
         self.connection.step("authenticate", "passed", step_details(self, "authenticate"))
         self.connection.step("trader_login", "running")
-        self._send_stage("ReqUserLogin", build_trader_login(account_config), self._login)
+        yield "ReqUserLogin", build_trader_login(account_config), self._login
         self._wait(self._login, "登录")
         with self._lock:
             self.on_connection("logged_in")
@@ -477,7 +471,7 @@ class CTPBroker(Broker):
         self.connection.step("settlement", "running")
         pending = _PendingQuery([], threading.Event())
         try:
-            self._send_stage("ReqQrySettlementInfoConfirm", build_query_settlement_confirm(account_config), pending)
+            yield "ReqQrySettlementInfoConfirm", build_query_settlement_confirm(account_config), pending
             self._wait(pending, "结算确认查询")
         finally:
             self._pending_queries.pop(pending.request_id, None)
@@ -487,7 +481,7 @@ class CTPBroker(Broker):
                 self._settlement.done.set()
                 break
         else:
-            self._send_stage("ReqSettlementInfoConfirm", build_settlement_confirm(account_config), self._settlement)
+            yield "ReqSettlementInfoConfirm", build_settlement_confirm(account_config), self._settlement
             self._wait(self._settlement, "结算确认")
         self.connection.step("settlement", "passed", step_details(self, "settlement"))
         self._wait(market_login, "行情登录")
@@ -502,25 +496,17 @@ class CTPBroker(Broker):
         self.connection.step("channel_ready", "passed", step_details(self, "channel_ready"))
         self.connection.succeeded()
 
-    def _send(self, name, req, *, symbol=None, stage=None, action=None, deadline=None):
+    def _send(self, name, req, *, rid=None, stage=None, deadline=None):
         """每次分配一个请求号。先登记回调，再调用一次原生接口。"""
         if hasattr(req, "InstrumentID"):
             validate_instrument(
                 req.InstrumentID,
                 allow_all=name in {"ReqQryInstrument", "ReqQryOrder", "ReqQryTrade", "ReqQryInvestorPosition"},
             )
-        rid = self._next_id()
-
-        def send():
-            return self.request(name, req, rid)
-
-        scope = self._sending(name, req, rid, stage, deadline)
-        if self._dispatch_request is None:
-            with scope:
-                code = send()
-            detail = ""
-        else:
-            code, detail = self._dispatch_request(name, req, rid, send, scope, symbol, action, deadline)
+        if rid is None:
+            rid = self._next_id()
+        with self._sending(name, req, rid, stage, deadline):
+            code = self.request(name, req, rid)
         if code == 0:
             return rid
         meanings = {
@@ -529,7 +515,7 @@ class CTPBroker(Broker):
             -3: "每秒发送请求数超过柜台许可",
         }
         meaning = meanings.get(code, "柜台返回未知同步拒绝")
-        message = f"{name}：{meaning}，返回码={code}，{detail}请求未受理、未自动重试"
+        message = f"{name}：{meaning}，返回码={code}，请求未受理、未自动重试"
         if code == -2:
             error = CtpSessionRecoveryRequired(message, return_code=code, execution_error=f"{meaning}，请求未受理")
             self._invalidate_connection(
@@ -585,7 +571,7 @@ class CTPBroker(Broker):
         """复用会话互斥锁，等待期间检查取消及来源退出。"""
         deadline = None if timeout is None else clock_monotonic() + timeout
         while not self._query_lock.acquire(blocking=False):
-            self._query_checkpoint()
+            self._catalog_checkpoint()
             remaining = 0.01 if deadline is None else deadline - clock_monotonic()
             if remaining <= 0:
                 raise TimeoutError("等待 CTP 查询权超时")
@@ -615,7 +601,7 @@ class CTPBroker(Broker):
             if name == "ReqQryInstrument":
                 pending.idle = QueryIdleClock(clock_monotonic)
             try:
-                self._send(name, req, symbol=symbol, stage=pending, deadline=order_deadline)
+                self._send(name, req, stage=pending, deadline=order_deadline)
                 if pending.idle is not None:
                     pending.idle.sent()
                 if order_deadline is not None:
@@ -638,12 +624,12 @@ class CTPBroker(Broker):
                 remaining = max(0.0, deadline - clock_monotonic())
                 if get_default_clock().event_wait(pending.done, min(0.05, remaining)):
                     break
-                self._query_checkpoint()
+                self._catalog_checkpoint()
                 if clock_monotonic() >= deadline:
                     raise TimeoutError(f"{name}超时")
             return
         while not pending.done.is_set() and not get_default_clock().event_wait(pending.done, 0.05):
-            self._query_checkpoint()
+            self._catalog_checkpoint()
             if pending.idle.timed_out(wait_seconds, pending.done):
                 raise TimeoutError(f"{name}超时：连续 {wait_seconds:g} 秒无回调")
         self.logger.info(
@@ -756,19 +742,6 @@ class CTPBroker(Broker):
             raise ValueError(f"{symbol} 缺少唯一的交易所投机保证金基准")
         return _margin_fields(matches[0])
 
-    def query_signal_rates(self, symbol: str) -> dict[str, object]:
-        """下载时读取当前费率，仅接受同一会话的完整结果。"""
-        symbol = self._normalize_ctp_symbol(symbol, rate_query=True)
-        session = self._rates_session
-        margin = self.query_margin_rates(symbol)
-        if margin.pop("is_relative"):
-            for key, base in self._exchange_margin(symbol).items():
-                margin[key] = base + cast(float, margin[key])
-        rates = {**margin, **self.query_commission_rates(symbol)}
-        if session is not self._rates_session:
-            raise ValueError("读取费率时 CTP 会话发生变化，请重试")
-        return rates
-
     def _query_commission_row(self, symbol):
         """匹配合约费率，兼容柜台只回品种级费率。"""
         config = self._config()
@@ -845,6 +818,9 @@ class CTPBroker(Broker):
         return [flow for row in rows if (flow := transfer_to_cash_flow(row)) is not None]
 
     def _position_valuation_quotes(self, positions, *, cache_only=False):
+        return self._valuation_for_symbols(self.position_symbols(positions), cache_only=cache_only)
+
+    def position_symbols(self, positions):
         """初始快照有限等待行情，执行中只读缓存，不为持仓读取阻塞算法线程。"""
         symbols = []
         for row in positions:
@@ -853,9 +829,20 @@ class CTPBroker(Broker):
                 symbol = str(leg.get("InstrumentID", "") if isinstance(leg, dict) else getattr(leg, "InstrumentID", ""))
                 if isinstance(volume, (int, float)) and volume > 0 and symbol in self._instruments:
                     symbols.append(symbol)
-        return self._valuation_for_symbols(list(dict.fromkeys(symbols)), cache_only=cache_only)
+        return list(dict.fromkeys(symbols))
 
     def _valuation_for_symbols(self, symbols: list[str], *, cache_only: bool):
+        work = self.valuation_requests(symbols, cache_only=cache_only)
+        quote = None
+        while True:
+            try:
+                symbol = work.send(quote)
+            except StopIteration as done:
+                return done.value
+            quote = self._query_valuation_snapshot(symbol)
+
+    def valuation_requests(self, symbols, *, cache_only):
+        """只为缺少有效报价的合约请求快照。"""
         open_symbols = [
             symbol for symbol in symbols if self._get_ctp_session_block_reason(symbol) != "CTP.SESSION.CLOSED"
         ]
@@ -890,7 +877,7 @@ class CTPBroker(Broker):
                 symbol in open_symbols and self._fresh_valuation_quote_error(quote) is not None
             )
             if needs_snapshot and not cache_only:
-                snapshot = self._query_valuation_snapshot(symbol)
+                snapshot = yield symbol
                 if snapshot is not None and (
                     quote is None or valuation_quote_error(quote) is not None or snapshot.timestamp >= quote.timestamp
                 ):
@@ -1065,6 +1052,12 @@ class CTPBroker(Broker):
             raise CtpRequestError(_session_block_message(reason), reason_code=reason)
 
     def place_order(self, symbol, direction, order_type, volume, price=0, **kwargs):
+        """独立报单。"""
+        req, order = self.prepare_order(symbol, direction, order_type, volume, price, **kwargs)
+        self._send("ReqOrderInsert", req)
+        return order
+
+    def prepare_order(self, symbol, direction, order_type, volume, price=0, **kwargs):
         """按指定开平标志提交委托。"""
         for field in ("offset_flag", "offset"):
             if field in kwargs and kwargs[field] is None:
@@ -1083,11 +1076,9 @@ class CTPBroker(Broker):
                 symbol, price, td.THOST_FTDC_OPT_LimitPrice if order_type == OrderType.LIMIT else ""
             )
             self._require_order_session(symbol)
-            req, order = self.build_order(symbol, direction, order_type, volume, price, offset)
-        self._send("ReqOrderInsert", req)
-        return order
+            return self.build_order(symbol, direction, order_type, volume, price, offset)
 
-    def cancel_order(self, symbol, order_id, *, key=None):
+    def cancel_order(self, symbol, order_id, *, key=None, rid=None):
         """用柜台撤单键或同交易日的稳定委托号撤单。"""
         validate_instrument(symbol)
         validate_cancel_id(order_id)
@@ -1097,7 +1088,7 @@ class CTPBroker(Broker):
                 raise ValueError("无效的当日委托号")
             key = {"front_id": front, "session_id": session, "order_ref": ref}
         req = build_order_cancel(self._config(), symbol=symbol, key=key)
-        self._send("ReqOrderAction", req, symbol=symbol)
+        self._send("ReqOrderAction", req, rid=rid)
         return True
 
     def submit_option_action(self, symbol, action, volume, **kwargs):
@@ -1120,7 +1111,7 @@ class CTPBroker(Broker):
         )
         self._option_actions[ref] = record
         try:
-            self._send(name, req, symbol=symbol, action=kind)
+            self._send(name, req)
         except Exception:
             self._option_actions.pop(ref, None)
             raise
@@ -1133,7 +1124,7 @@ class CTPBroker(Broker):
             raise KeyError(f"未知期权指令: {ref}")
         c = self._config()
         req, name = build_option_cancel(record, broker_id=c.broker_id, investor_id=c.investor_id)
-        self._send(name, req, symbol=record.instrument_id, action=record.action)
+        self._send(name, req)
         record.status = OptionActionStatus.CANCELLING
         return True
 

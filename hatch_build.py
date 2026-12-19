@@ -56,7 +56,7 @@ required = (
     'Store', 'cash_flow_operation', 'close_database', 'journal', 'activity_symbols', 'execution_records',
     'execution_record_detail', 'asset_snapshots',
     'account_performance', 'analysis_query', 'analysis_save_quotes', 'analysis_update', 'account_returns', 'latest_execution_event', 'latest_cash_flow_change', 'last_execution', 'account_directory',
-    'order_submissions', 'submission_monitor_json', 'analysis_commit_confirmed',
+    'analysis_commit_confirmed',
     'persist_execution_state', 'freeze_execution_input', 'freeze_execution_after_assets',
     'watch_database', 'queue_next_retry', 'queue_enqueue', 'queue_recover', 'queue_claim', 'queue_fail', 'queue_release',
     'migration_current', 'migration_check', 'migration_upgrade', 'migration_downgrade',

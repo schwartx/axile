@@ -1,20 +1,19 @@
 """组装 CTP Broker 和账户执行流程。"""
 
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
+from functools import partial
 
 from axile.common.trade_channel import TradeChannel
 from axile.executor.ctp.options import OptionActionRecord, OptionActionStatus, OptionActionType
-from axile.executor.order_submission_context import get_order_submission_context, validate_order_submission
+from axile.executor.instrument_catalog import catalog_deadline, catalog_remaining
+from axile.executor.order_submission_context import get_order_submission_context
 from axile.executor.quota import dispatch, quota_wait_budget
-from axile.executor.termination_cleanup import cleanup_query_allowed
 
 __all__ = ["create_executor", "OptionActionRecord", "OptionActionStatus", "OptionActionType"]
 
 
 def create_executor(account_config):
     """创建尚未连接的 CTP 账户。"""
-    from functools import partial
-
     from axile.executor.connection_state import connection_monitor
     from axile.executor.core import Executor
     from axile.executor.ctp import settlement
@@ -29,8 +28,6 @@ def create_executor(account_config):
     executor.attach_broker(
         CTPBroker(
             account_config,
-            dispatch_request=partial(_dispatch_request, executor),
-            checkpoint=partial(_checkpoint, executor),
             connection=connection_monitor(executor),
             logger=executor.logger,
             on_order=partial(settlement.on_order, executor),
@@ -47,17 +44,6 @@ def create_executor(account_config):
         execution_query=settlement.read_execution_assets,
     )
     return executor
-
-
-def _checkpoint(executor):
-    controller = executor.controller
-    if controller is not None and not cleanup_query_allowed(controller):
-        controller.checkpoint(executor.ledger)
-
-
-def _catalog_control(executor, catalog):
-    resident = getattr(executor, "resident_quota", None)
-    return resident.catalog(executor.broker._catalog_checkpoint) if catalog and resident else nullcontext()
 
 
 def _require_new_order_ready(executor, symbol=None):
@@ -90,7 +76,7 @@ def on_connection(executor, state, reason=""):
 
             reconcile_sample(executor)
         else:
-            executor._instrument_provider.bind(executor.broker.query_catalog, channel="ctp")
+            executor._instrument_provider.bind(partial(query_catalog, executor), channel="ctp")
     elif state == "ready":
         for row in executor._startup_trades:
             settlement._hold_trade(executor, row)
@@ -103,74 +89,40 @@ def on_connection(executor, state, reason=""):
         settlement._session_changed(executor, state)
 
 
-def _dispatch_request(executor, name, req, rid, send, scope, symbol, action, deadline):
-    """在账户侧安排额度和报撤单持久化，原生请求由 Broker 发送。"""
-    from axile.executor.ctp import settlement
-
-    def invoke():
-        guard = executor.get_control_session()
-
-        @contextmanager
-        def checked():
-            with scope:
-                if name in {"ReqOrderInsert", "ReqExecOrderInsert", "ReqOptionSelfCloseInsert"}:
-                    _require_new_order_ready(executor, str(req.InstrumentID))
-                if name == "ReqOrderAction":
-                    validate_order_submission()
-                settlement._link_control_request(executor, guard, rid, name, req)
-                if name == "ReqOrderInsert":
-                    validate_order_submission()
-                    settlement._before_insert(
-                        executor,
-                        str(req.InstrumentID),
-                        executor.broker._submitted_order_id(req),
-                        req.VolumeTotalOriginal,
-                    )
-                elif name in {"ReqExecOrderInsert", "ReqOptionSelfCloseInsert"}:
-                    executor.invalidate_assets()
-                yield
-
-        if name == "ReqOrderInsert":
-            code = settlement._record_order(executor, name, req, rid, guard, send, send_scope=checked())
-        else:
-            with checked():
-                code = (
-                    settlement._record_order(executor, name, req, rid, guard, send)
-                    if name == "ReqOrderAction"
-                    else send()
+def query_catalog(executor, symbols, timeout, *, by_product=False):
+    """共用一次超时预算，每个原生查询单独计量。"""
+    broker = executor.broker
+    resident = getattr(executor, "resident_quota", None)
+    deadline = catalog_deadline(timeout)
+    records = []
+    for item in symbols if symbols is not None else [None]:
+        batch = None if item is None else [item]
+        with resident.catalog(broker._catalog_checkpoint) if resident else nullcontext(), quota_wait_budget(deadline):
+            records.extend(
+                dispatch(
+                    executor,
+                    "ReqQryInstrument",
+                    lambda: broker.query_catalog(batch, catalog_remaining(deadline), by_product=by_product),
                 )
-        if code == 0:
-            return code, ""
-        with executor.broker._lock:
-            key = (
-                (str(req.InstrumentID), executor.broker._submitted_order_id(req)) if name == "ReqOrderInsert" else None
             )
-            settlement._request_rejected(executor, key, code)
-        settlement._control_request_result(executor, rid, "broker_sync_rejected", {"return_code": code})
-        policy = getattr(guard, "policy", None)
-        preset = getattr(policy, "preset_key", "unknown")
-        waited_ms, wait_hits = guard.current_wait() if guard is not None else (0, ())
-        return code, (
-            f"生效 preset={preset}，group=ctp_td_global，rule={','.join(wait_hits) or '当前有效规则'}，已等待={waited_ms}ms；"
+    return records
+
+
+def query_signal_rates(executor, symbol):
+    """每次费率查询分别申请额度。"""
+    broker = executor.broker
+    symbol = broker._normalize_ctp_symbol(symbol, rate_query=True)
+    session = broker._rates_session
+    margin = dispatch(executor, "ReqQryInstrumentMarginRate", lambda: broker.query_margin_rates(symbol), symbol=symbol)
+    if margin.pop("is_relative"):
+        exchange = dispatch(
+            executor, "ReqQryExchangeMarginRate", lambda: broker._exchange_margin(symbol), symbol=symbol
         )
-
-    if name == "ReqOrderInsert":
-        return invoke()
-
-    def run():
-        return dispatch(
-            executor,
-            name,
-            invoke,
-            symbol=symbol,
-            metadata={"option_action": action.value} if action is not None else None,
-        )
-
-    if not name.startswith("ReqQry"):
-        return run()
-    state = executor.broker._catalog_query_state
-    with (
-        _catalog_control(executor, getattr(state, "active", False)),
-        quota_wait_budget(deadline, getattr(state, "deadline", None), getattr(state, "fee_deadline", None)),
-    ):
-        return run()
+        for key, base in exchange.items():
+            margin[key] += base
+    rates = dispatch(
+        executor, "ReqQryInstrumentCommissionRate", lambda: broker.query_commission_rates(symbol), symbol=symbol
+    )
+    if session is not broker._rates_session:
+        raise ValueError("读取费率时 CTP 会话发生变化，请重试")
+    return {**margin, **rates}

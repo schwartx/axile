@@ -159,3 +159,16 @@ export class QuotaWarningController {
     this.options.changed(entries, announced)
   }
 }
+
+export const callMetrics = [
+  ['orders', 'order_limit', '报单次数'],
+  ['cancels', 'cancel_limit', '撤单次数'],
+  ['combined', 'combined_limit', '报撤合计'],
+] as const
+
+export function callWarnings(frame?: ControlFrame) {
+  return callMetrics.flatMap(([key, field, label]) => {
+    const limit = frame?.call_limits?.[field]
+    return limit != null && frame?.calls && frame.calls[key] >= limit ? [label] : []
+  })
+}

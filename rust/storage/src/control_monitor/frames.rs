@@ -70,7 +70,7 @@ impl Cache {
     ) -> Result<Value, AnalysisError> {
         let id = integer(account, "id")?;
         let (day, start, end) =
-            crate::submissions::effective_window(now, &policy.timezone).map_err(invalid)?;
+            crate::control_monitor::effective_window(now, &policy.timezone).map_err(invalid)?;
         let zone: Tz = policy.timezone.parse().map_err(|_| invalid("无效时区"))?;
         let minute = DateTime::from_timestamp_millis(now)
             .ok_or_else(|| invalid("无效采样时间"))?
@@ -309,6 +309,22 @@ impl Cache {
                     | "incomplete"
             )
         });
+        let mut orders = 0;
+        let mut cancels = 0;
+        if let Some(rows) = frame["rules"].as_array_mut() {
+            rows.retain(|row| {
+                if row["scope"] != "calls" {
+                    return true;
+                }
+                let n = row["value"].as_i64().unwrap_or_default();
+                match row["operation"].as_str() {
+                    Some("order_calls") => orders = n,
+                    Some("cancel_calls") => cancels = n,
+                    _ => {}
+                }
+                false
+            });
+        }
         let fields = json!({
             "history_incomplete":incomplete,"snapshot_stale":stale || (active && source.is_some_and(|s|s[2]==true)),
             "counter_integrity":if unknown{"unknown"}else{"known"},"risk_operations_blocked":false,
@@ -318,7 +334,7 @@ impl Cache {
             "incomplete":incomplete || frame["incomplete"]==true || frame["status"]=="incomplete",
             "stale":stale || frame["status"]=="incomplete","pending_policy":pending,
             "actual_policy":actual,"actual_fingerprint":actual_id,"records":records,
-            "order_submissions":state["order_submissions"],"submission_monitor":state["submission_monitor"]
+            "calls":{"orders":orders,"cancels":cancels,"combined":orders+cancels},"call_limits":state["call_limits"]
         });
         frame
             .as_object_mut()

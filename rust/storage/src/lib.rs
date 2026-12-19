@@ -72,7 +72,6 @@ pub mod replay;
 pub(crate) mod result_reader;
 pub(crate) mod schedule;
 pub(crate) mod storage_connection;
-pub mod submissions;
 pub(crate) mod supplements;
 pub mod symbols;
 pub(crate) mod target_ops;

@@ -2,6 +2,7 @@
 
 from loguru import logger
 
+from axile.executor.quota import dispatch
 from axile.server.connection_state import connection_config_key
 from axile.server.db.models.account import Account
 from axile.server.native_store import native_operation
@@ -31,7 +32,11 @@ async def sync_latest_fees(runtime) -> None:
 
     account = runtime.config
     try:
-        result = await runtime.read(lambda executor: executor.broker.query_settlement_info(""))
+        result = await runtime.read(
+            lambda executor: dispatch(
+                executor, "ReqQrySettlementInfo", lambda: executor.broker.query_settlement_info("")
+            )
+        )
         await archive_statements(account, result)
         if result["documents"]:
             report = await reconcile_fees(account, result)

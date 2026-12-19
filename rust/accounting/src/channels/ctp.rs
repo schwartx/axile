@@ -2,21 +2,6 @@ use super::{Channels, Identity, Payload};
 use crate::resident::{LedgerResult, Resident};
 
 impl Channels {
-    pub fn restore(&mut self, facts: impl Iterator<Item = (String, Payload)>) {
-        self.restored = facts.map(|(id, fact)| (id, (fact, false))).collect();
-    }
-    pub fn submission(&self, id: &str) -> Option<&Payload> {
-        self.restored.get(id).map(|(fact, _)| fact)
-    }
-    pub fn reported(&mut self, id: &str, fact: Option<Payload>) {
-        if let Some(updated) = fact {
-            if let Some(entry) = self.restored.get_mut(id) {
-                *entry = (updated, true);
-            }
-        } else {
-            self.restored.remove(id);
-        }
-    }
     pub fn associate_order(
         &mut self,
         info: &crate::activity::OrderInfo,
@@ -75,9 +60,7 @@ impl Channels {
         self.unresolved.retain(|(k, _, _)| k != key);
     }
     pub fn blocked(&self) -> bool {
-        self.restored.values().any(|(_, reported)| !reported)
-            || !self.ambiguous.is_empty()
-            || !self.unresolved.is_empty()
+        !self.ambiguous.is_empty() || !self.unresolved.is_empty()
     }
 }
 

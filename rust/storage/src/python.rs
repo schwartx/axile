@@ -269,7 +269,7 @@ fn control_open(
         .getattr("timezone")?
         .extract::<String>()?;
     let (day, start, end) =
-        crate::submissions::effective_window(now, &zone).map_err(PyTypeError::new_err)?;
+        crate::control_monitor::effective_window(now, &zone).map_err(PyTypeError::new_err)?;
     let request = serde_json::json!({
         "account_id": crate::control_policy_python::input(&io.getattr("account_id")?)?,
         "control_date": day, "start_ms": start, "end_ms": end, "active_instance_id": active
@@ -591,9 +591,8 @@ business_operations! { register_business_operations, business_operation, PyAny;
     analysis_update => crate::analysis::update,
     execution_read => crate::execution_reads::execution_read,
     control_monitor_recover => crate::control_monitor::control_monitor_recover,
-    save_order_submission => crate::submissions::save_order_submission,
-    save_submission_monitor => crate::submissions::save_submission_monitor,
-    order_execution_links => crate::submissions::order_execution_links,
+    save_call_limits => crate::control_monitor::save_call_limits,
+    order_execution_links => crate::execution_reads::order_execution_links,
     transfer_data => crate::transfer_ops::transfer,
     maintenance_replay_report => crate::maintenance_ops::replay_report,
     maintenance_replay_observe => crate::maintenance_ops::replay_observe,
@@ -718,30 +717,6 @@ store_operations! { register_store_bytes, json_bytes, PyBytes;
             },
         )
     };
-
-    #[allow(clippy::too_many_arguments)]
-    order_submissions(
-        account_id: i64,
-        day: &str,
-        timezone: &str,
-        start_ms: i64,
-        end_ms: i64,
-        limit: i64,
-    ) => |connection| crate::submissions::page(
-        connection, account_id, day, timezone, start_ms, end_ms, limit,
-    );
-
-    #[allow(clippy::too_many_arguments)]
-    submission_monitor_json(
-        account_id: i64,
-        day: &str,
-        timezone: &str,
-        start_ms: i64,
-        end_ms: i64,
-        now_ms: i64,
-    ) => |connection| crate::submissions::monitor(
-        connection, account_id, day, timezone, start_ms, end_ms, now_ms,
-    );
 
     asset_snapshots(
         account_id: i64,

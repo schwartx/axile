@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import UTC, datetime
+from functools import partial
 from threading import Event, RLock
 from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
@@ -98,7 +99,6 @@ class Executor:
 
     resident_quota: Risk
     _callback_dispatcher: CallbackDispatcher
-    order_submission_recorder: Any = None
 
     @property
     def _live(self) -> Broker:
@@ -111,7 +111,9 @@ class Executor:
         if self.channel_type == "ctp":
             from axile.executor.ctp import settlement
 
-            self._live.connect()
+            broker = cast("CTPBroker", self._live)
+            for name, request, stage in broker.connection_requests():
+                dispatch(self, name, partial(broker._send_stage, name, request, stage))
             settlement._process_unassociated_trades(self)
             return cast("CTPBroker", self._live)._require_active_connection()
         if self.channel_type == "tq":
@@ -193,7 +195,25 @@ class Executor:
                 kwargs["offset_flag"] = settlement._close_offset(self, symbol, direction == OrderDirection.SELL, volume)
 
             try:
-                return self._live.place_order(symbol, direction, order_type, volume, price, **kwargs)
+                broker = cast("CTPBroker", self._live)
+                with broker._lock:
+                    req, order = broker.prepare_order(symbol, direction, order_type, volume, price, **kwargs)
+                    _require_new_order_ready(self, symbol)
+                    validate_order_submission()
+                    settlement._before_insert(self, symbol, order.order_id, req.VolumeTotalOriginal)
+                    rid = broker._next_id()
+                    settlement._link_control_request(
+                        self, self.get_control_session(), rid, "ReqOrderInsert", order.order_id
+                    )
+                    try:
+                        broker._send("ReqOrderInsert", req, rid=rid)
+                    except CtpRequestError as error:
+                        settlement._request_rejected(self, (symbol, order.order_id), error.return_code)
+                        raise
+                    except Exception:
+                        self.invalidate_assets()
+                        raise
+                    return order
             except CtpRequestError as exc:
                 if not (exc.reason_code or "").startswith("CTP.SESSION."):
                     raise
@@ -222,7 +242,7 @@ class Executor:
 
     def _get_pending_orders_impl(self, symbol: str | None = None) -> list[Order]:
         if self.channel_type == "ctp":
-            return cast("CTPBroker", self._live).query_recent_orders(symbol, timeout=cleanup_timeout())
+            return self._query_recent_orders_impl(symbol, timeout=cleanup_timeout())
         if self.channel_type == "gm":
             from axile.executor.gm import reports
 
@@ -250,7 +270,21 @@ class Executor:
             key = settlement._order_fields(self, symbol, order_id, refresh=True)
             if not key:
                 raise ValueError(f"找不到订单撤单键: {order_id}")
-            return cast("CTPBroker", self._live).cancel_order(symbol, order_id, key=key)
+            broker = cast("CTPBroker", self._live)
+
+            def cancel():
+                with broker._lock:
+                    broker._require_session_ready()
+                    validate_order_submission()
+                    rid = broker._next_id()
+                    settlement._link_control_request(self, self.get_control_session(), rid, "ReqOrderAction", order_id)
+                    try:
+                        return broker.cancel_order(symbol, order_id, key=key, rid=rid)
+                    except Exception:
+                        self.invalidate_assets()
+                        raise
+
+            return dispatch(self, "ReqOrderAction", cancel, symbol=symbol)
         validate_order_submission()
         if self._confirm_cancel is not None:
             return self._confirm_cancel(self, symbol, order_id, lambda: self._live.cancel_order(symbol, order_id))
@@ -865,6 +899,10 @@ class Executor:
                 return reports.reconcile_terminal_order(self, symbol, order_id, **kwargs)
             if self.channel_type in {"ctp", "tq"} and kwargs.get("timeout") is None:
                 kwargs["timeout"] = cleanup_timeout()
+            if self.channel_type == "ctp":
+                return dispatch(
+                    self, "ReqQryOrder", partial(self._live.reconcile_terminal_order, symbol, order_id, **kwargs)
+                )
             return self._live.reconcile_terminal_order(symbol, order_id, **kwargs)
         return None
 
@@ -1032,8 +1070,11 @@ class Executor:
         normalized = None if symbol is None else self._normalize_symbol(symbol)
         return dispatch(self, "query_order", lambda: self._query_recent_orders_impl(normalized), symbol=normalized)
 
-    def _query_recent_orders_impl(self, symbol: str | None = None) -> list[Order]:
+    def _query_recent_orders_impl(self, symbol: str | None = None, *, timeout=None) -> list[Order]:
         """外部渠道未实现历史查询时明确报告能力缺失。"""
+        if self.channel_type == "ctp":
+            broker = cast("CTPBroker", self._live)
+            return dispatch(self, "ReqQryOrder", partial(broker.query_recent_orders, symbol, timeout=timeout))
         if self.channel_type == "gm":
             from axile.executor.gm import reports
 
@@ -1060,7 +1101,7 @@ class Executor:
     def get_account_cash_flows(self) -> list[ChannelCashFlow]:
         """查询渠道可提供的已发生出入金；未支持的渠道明确拒绝。"""
         if self.channel_type == "ctp":
-            return cast("CTPBroker", self._live).get_account_cash_flows()
+            return dispatch(self, "ReqQryTransferSerial", cast("CTPBroker", self._live).get_account_cash_flows)
         if self._read_income is not None:
             return self._read_income(self)
         raise NotImplementedError("该渠道暂不支持出入金流水查询")

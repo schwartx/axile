@@ -14,8 +14,10 @@ from loguru import logger
 
 from axile.channels import get_channel
 from axile.common.serialization import parse_input, to_payload
+from axile.executor import ctp
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_ms
 from axile.executor.instrument_catalog import CatalogError
+from axile.executor.quota import dispatch
 from axile.server._native import _core
 from axile.server.account_config import account_input_error_detail, prepare_patch, public_fields
 from axile.server.account_runtime import account_pb2 as pb
@@ -416,25 +418,41 @@ class AccountService(AccountServiceServicer):
     async def GetMarginRates(self, request, context):
         """查询保证金率。"""
         return await self._contract_rates(
-            request.symbol, lambda executor: executor.broker.query_margin_rates(request.symbol)
+            request.symbol,
+            lambda executor: dispatch(
+                executor,
+                "ReqQryInstrumentMarginRate",
+                lambda: executor.broker.query_margin_rates(request.symbol),
+                symbol=request.symbol,
+            ),
         )
 
     async def GetSignalRates(self, request, context):
         """查询信号账户使用的费率。"""
-        data = await self._ctp(lambda executor: executor.broker.query_signal_rates(request.symbol))
+        data = await self._ctp(lambda executor: ctp.query_signal_rates(executor, request.symbol))
         return pb.Rates(rates_json=encode(data))
 
     async def GetCommissionRates(self, request, context):
         """查询手续费率。"""
         return await self._contract_rates(
-            request.symbol, lambda executor: executor.broker.query_commission_rates(request.symbol)
+            request.symbol,
+            lambda executor: dispatch(
+                executor,
+                "ReqQryInstrumentCommissionRate",
+                lambda: executor.broker.query_commission_rates(request.symbol),
+                symbol=request.symbol,
+            ),
         )
 
     async def GetSettlementInfo(self, request, context):
         """读取并归档结算单。"""
         from axile.server.ctp_statements import archive_statements
 
-        data = await self._ctp(lambda executor: executor.broker.query_settlement_info(request.day))
+        data = await self._ctp(
+            lambda executor: dispatch(
+                executor, "ReqQrySettlementInfo", lambda: executor.broker.query_settlement_info(request.day)
+            )
+        )
         await archive_statements(self.runtime.config, data)
         return pb.Settlement(statement_json=encode(data))
 
@@ -465,7 +483,7 @@ class AccountService(AccountServiceServicer):
         """按品种查询合约。"""
         timeout = context.time_remaining() or 5
         rows = await self._ctp(
-            lambda executor: executor.broker.query_catalog(list(request.symbols), timeout, by_product=True)
+            lambda executor: ctp.query_catalog(executor, list(request.symbols), timeout, by_product=True)
         )
         return pb.Instruments(rows=[wire(row) for row in rows])
 

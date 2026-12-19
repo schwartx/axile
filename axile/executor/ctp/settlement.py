@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from math import isfinite
 from typing import Any, Literal, cast
 from uuid import uuid4
@@ -32,6 +32,7 @@ from axile.executor.ctp.broker import (
 from axile.executor.ctp.converters import (
     account_fields,
     stable_order_id,
+    to_account_assets,
     to_trade,
     value_positions,
 )
@@ -54,6 +55,7 @@ from axile.executor.order_insert_rejects import (
     resolve_insert_reject_order_id,
 )
 from axile.executor.order_submission_context import get_order_submission_context
+from axile.executor.quota import dispatch
 from axile.server._native._trading import AccountAssets, Order, PriceData, Trade, Turnover
 
 
@@ -61,9 +63,6 @@ def _session_changed(executor, state: Literal["starting", "logged_in", "market_l
     match state:
         case "starting":
             executor.ledger.error = None
-        case "logged_in":
-            if recorder := executor.order_submission_recorder:
-                recorder.restore(executor.broker._trading_day, executor.ledger)
         case "market_lost":
             if executor.ledger.execution is not None:
                 executor.invalidate_assets()
@@ -116,11 +115,13 @@ def _sync_account(executor, *, execution: str | None = None, version: tuple[int,
     if not executor.ledger.complete:
         executor.get_pending_orders()
     revision = executor.ledger.revision
-    accounts = executor.broker.query_cash()
-    positions = executor.broker.query_positions()
+    accounts = dispatch(executor, "ReqQryTradingAccount", executor.broker.query_cash)
+    positions = dispatch(executor, "ReqQryInvestorPosition", executor.broker.query_positions)
     if not executor._validation_catalog:
         catalog_execution.ensure_instrument_symbols(executor, _position_catalog_symbols(positions))
-    assets = executor.broker.convert_assets(accounts[-1], positions, cache_only=executor.ledger.execution is not None)
+    broker = executor.broker
+    quotes, errors = valuation_quotes(executor, positions, cache_only=executor.ledger.execution is not None)
+    assets = to_account_assets(accounts[-1], positions, broker._instruments, quotes=quotes, quote_errors=errors)
     totals = Turnover.aggregate(assets)
     confirmed = None
     if totals is not None and executor.ledger.needs_fills(totals):
@@ -182,7 +183,7 @@ def read_execution_assets(
         revision = _require_execution_ledger(executor, execution)
         account = cast(
             Any,
-            executor.broker.query_cash()[-1],
+            dispatch(executor, "ReqQryTradingAccount", executor.broker.query_cash)[-1],
         )
     with _execution_book(executor, execution):
         if account is None:
@@ -297,7 +298,7 @@ def _resolve_trade(executor, identity, key, retain):
 
 def _reconcile_trade_keys(executor, keys, symbol):
     if executor.ledger.missing_order_identities(keys):
-        _index_order_identities(executor, executor.broker.query_recent_orders(symbol))
+        _index_order_identities(executor, executor.query_recent_orders(symbol))
 
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -328,12 +329,6 @@ def load_initial_assets(self, quantity: bool) -> AccountAssets:
 
 def orders_accepted(self, orders: list[Order]) -> None:
     """快照水位过滤完成后，才向持久化记录器交付委托事实。"""
-    recorder = self.order_submission_recorder
-    for order in orders:
-        if recorder is not None and order.status != OrderStatus.UNKNOWN:
-            recorder.broker_result(
-                order.order_id, rejected=order.status == OrderStatus.REJECTED, terminal=order.is_completed()
-            )
     if orders and self.broker._ready:
         _process_unassociated_trades(self)
 
@@ -360,7 +355,7 @@ def on_trade(executor, row):
         executor._callback_dispatcher.dispatch_trade_record(trade)
 
 
-def _link_control_request(executor, guard, rid, name, req) -> None:
+def _link_control_request(executor, guard, rid, name, identity) -> None:
     """在发送前登记有界关联，回调可先于同步调用返回。"""
     from collections import OrderedDict
 
@@ -372,10 +367,7 @@ def _link_control_request(executor, guard, rid, name, req) -> None:
     links = getattr(executor, "_control_request_links", None)
     if links is None:
         links = executor._control_request_links = OrderedDict()
-    ref = str(getattr(req, "OrderRef", ""))
-    identity = stable_order_id(
-        executor.broker._trading_day, executor.broker._front_id, executor.broker._session_id, ref
-    )
+    ref = identity.rsplit(":", 1)[-1]
     guard.pin_attempts(indices, True)
     previous = links.pop(rid, None)
     links[rid] = (guard, indices, name, ref, identity)
@@ -396,14 +388,6 @@ def _control_request_result(executor, rid, outcome, metadata=None) -> None:
 
 
 def _control_order_result(executor, row, outcome, metadata=None, *, order_id=None, terminal=False) -> None:
-    recorder = executor.order_submission_recorder
-    if recorder is not None and order_id is not None:
-        recorder.broker_result(
-            order_id,
-            rejected=outcome == "broker_rejected",
-            terminal=terminal,
-            error_id=(metadata or {}).get("error_id"),
-        )
     ref = str(getattr(row, "OrderRef", ""))
     if not ref:
         return
@@ -549,35 +533,6 @@ def on_order(executor, row, *, cancel_error=None, request_id=None, insert_error=
         _accept_report(executor, row)
 
 
-def _record_order(executor, name, req, rid, guard, native_send, *, send_scope=None) -> int:
-    def send():
-        try:
-            result = native_send()
-        except Exception:
-            executor.invalidate_assets()
-            raise
-        return result
-
-    recorder = executor.order_submission_recorder
-    if recorder is None:
-        with send_scope if send_scope is not None else nullcontext():
-            return send()
-    source = None if guard is None else guard.operation_source
-    front_id = executor.broker._front_id if name == "ReqOrderInsert" else int(req.FrontID)
-    session_id = executor.broker._session_id if name == "ReqOrderInsert" else int(req.SessionID)
-    return recorder.submit(
-        send,
-        symbol=str(req.InstrumentID),
-        order_id=stable_order_id(executor.broker._trading_day, front_id, session_id, str(req.OrderRef)),
-        request_id=rid,
-        execution_id=getattr(guard, "execution_id", None)
-        or cast(str | None, executor.execution_context.get("execution_id")),
-        source=source,
-        operation="cancel_order" if name == "ReqOrderAction" else "place_order",
-        send_scope=send_scope,
-    )
-
-
 def _convert_trade(executor, row):
     """成交必须由交易所订单键解析会话，禁止回退为当前 SessionID。"""
     broker = executor.broker
@@ -590,7 +545,7 @@ def _convert_trade(executor, row):
 def query_recent_trades(executor, symbol=None):
     """查询当前交易日柜台逐笔成交，沿用完整订单身份关联。"""
     broker = executor.broker
-    rows = broker.trade_rows(symbol)
+    rows = dispatch(executor, "ReqQryTrade", lambda: broker.trade_rows(symbol))
     # 正式登录不预加载历史委托，遇到旧会话成交才补齐订单身份。
     _reconcile_trade_keys(executor, [broker._trade_order_key(row) for row in rows], symbol)
     return [_convert_trade(executor, row) for row in rows]
@@ -599,7 +554,7 @@ def query_recent_trades(executor, symbol=None):
 def query_repair_trades(executor) -> list[dict]:
     """只取柜台成交事实，外部终端的订单可能不在本会话。"""
     broker = executor.broker
-    rows = broker.trade_rows()
+    rows = dispatch(executor, "ReqQryTrade", broker.trade_rows)
     records = [to_trade(row, trading_day=broker._trading_day) for row in rows]
     symbols = {trade.symbol for trade in records}
     catalog_execution.ensure_instrument_symbols(executor, sorted(symbols.difference(broker._instruments)))
@@ -649,7 +604,9 @@ def get_valuation_quote(executor, symbol: str) -> PriceData:
             catalog_execution.ensure_instrument_symbols(executor, [symbol], timeout=min(broker._timeout, 3.0))
         if symbol not in broker._instruments:
             raise ValueError(f"未知 CTP 合约: {symbol}")
-        quote = broker._query_valuation_snapshot(symbol)
+        quote = dispatch(
+            executor, "ReqQryDepthMarketData", lambda: broker._query_valuation_snapshot(symbol), symbol=symbol
+        )
         if error := validate_quote(quote, now=broker.market_data_now(), max_age=float("inf"), purpose="sizing"):
             raise ValueError(f"无法获取 CTP 参考行情: {symbol}，{error}")
     assert quote is not None
@@ -667,3 +624,18 @@ def closed_portfolio_symbol(executor, symbol: str) -> str | None:
         catalog_execution.ensure_instrument_symbols(executor, [symbol], timeout=min(broker._timeout, 3.0))
         normalized = broker._normalize_ctp_symbol(symbol)
     return normalized if broker._get_ctp_session_block_reason(normalized) == "CTP.SESSION.CLOSED" else None
+
+
+def valuation_quotes(executor, positions, *, cache_only=False):
+    """每个缺价合约单独获取一次查询额度。"""
+    broker = executor.broker
+    work = broker.valuation_requests(broker.position_symbols(positions), cache_only=cache_only)
+    quote = None
+    while True:
+        try:
+            symbol = work.send(quote)
+        except StopIteration as done:
+            return done.value
+        quote = dispatch(
+            executor, "ReqQryDepthMarketData", lambda: broker._query_valuation_snapshot(symbol), symbol=symbol
+        )
