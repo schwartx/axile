@@ -164,8 +164,8 @@ impl Snapshot<'_> {
             confirmed_book: false,
         })
     }
-    pub fn trade(&mut self, t: &PyTrade, paired: Option<&PyOrder>) -> Option<Input> {
-        let ((symbol, day, exchange, id), f, info, _) = &t.row;
+    pub fn trade(&mut self, t: &activity::TradeRow, paired: Option<&PyOrder>) -> Option<Input> {
+        let ((symbol, day, exchange, id), f, info, _) = t;
         let execution_id = match paired
             .filter(|o| o.row.0 .0 == *symbol && o.row.0 .1 == f.0)
             .and_then(|o| o.execution_id.as_deref())

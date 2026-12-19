@@ -372,6 +372,22 @@ impl Resident {
     #[allow(clippy::too_many_arguments)]
     pub fn accept_report(
         &mut self,
+        row: OrderRow,
+        closing: Option<bool>,
+        queried: bool,
+        submitted: bool,
+        watermark: Option<u64>,
+        sampled: String,
+    ) -> LedgerResult<bool> {
+        let accepted = self.merge_report(row, closing, queried, submitted, watermark, sampled)?;
+        if accepted {
+            self.settle_ctp_trades()?;
+        }
+        Ok(accepted)
+    }
+
+    pub(crate) fn merge_report(
+        &mut self,
         (key, fields, info, raw): OrderRow,
         closing: Option<bool>,
         queried: bool,

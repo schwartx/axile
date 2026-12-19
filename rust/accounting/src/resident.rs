@@ -262,15 +262,16 @@ impl Resident {
             .wallet_trade(key.clone(), row, buy, side, row.2.timestamp.unwrap(), asset)
     }
 
-    pub fn change_cursor(&self) -> (u64, u64, bool) {
+    pub fn change_cursor(&self) -> (u64, u64, bool, usize) {
         (
             self.order_snapshot_version(),
             self.account.revision,
             self.interruption().is_some(),
+            self.channels.trade_events.len(),
         )
     }
 
-    pub fn changed_since(&self, before: (u64, u64, bool)) -> Option<bool> {
+    pub fn changed_since(&self, before: (u64, u64, bool, usize)) -> Option<bool> {
         let after = self.change_cursor();
         (after != before).then_some(after.2 && !before.2)
     }
@@ -778,10 +779,12 @@ impl Resident {
         }
         let mut accepted = Vec::with_capacity(incoming.len());
         for (index, row) in incoming.into_iter().rev() {
-            if self.accept_report(row, None, true, false, Some(watermark), sampled.clone())? {
+            if self.merge_report(row, None, true, false, Some(watermark), sampled.clone())? {
                 accepted.push(index);
             }
         }
+        // 同批委托身份全部核对后才能入账，避免先匹配到有歧义的委托。
+        self.settle_ctp_trades()?;
         let missing = self.finish_sync(keys, watermark, drop_missing, symbol);
         self.session.sampled = sampled;
         Ok((accepted, missing))
@@ -1013,7 +1016,6 @@ impl Resident {
         cash_stock: bool,
         require_close_split: bool,
     ) -> bool {
-        self.channels.release(&row.0);
         let side = crate::channels::side(row, cash_stock).map(|(long, opening, today)| {
             let offset = if opening {
                 Offset::Open { today: true }

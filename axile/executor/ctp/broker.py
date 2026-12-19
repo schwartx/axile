@@ -1050,15 +1050,13 @@ class CTPBroker(Broker):
     def _on_trade(self, row):
         self.on_trade(row)
 
-    def _trade_identity(self, row):
-        day, exchange, _ = self._trade_order_key(row)
-        if day != self._trading_day:
+    def _convert_trade(self, row):
+        trade = to_trade(row, trading_day=self._trading_day)
+        if trade.trading_day != self._trading_day:
             raise CtpRequestError("成交交易日与当前 CTP 会话不一致")
-        symbol = str(getattr(row, "InstrumentID", "") or "")
-        trade_id = str(getattr(row, "TradeID", "") or "").strip()
-        if not (symbol and exchange and trade_id):
+        if not (trade.symbol and trade.exchange_id and trade.trade_id.strip()):
             raise CtpRequestError("CTP 成交缺少合约、交易所或成交编号，无法核对")
-        return symbol, day, exchange, trade_id
+        return trade
 
     def _log_error(self, info, name):
         e = _error(info, name)

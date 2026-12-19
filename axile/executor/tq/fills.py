@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from functools import partial
 from typing import Literal
 from uuid import uuid4
@@ -38,16 +39,12 @@ def _get_account_assets(executor, *, valuation_cache_only):
     execution = executor.account_execution_id
 
     def read(api):
-        watermark = executor.ledger.order_version
-        complete = executor.ledger.complete
-        try:
-            account, positions, fills, orders = executor.broker.query_account(api, include_orders=not complete)
-            if orders is not None:
+        if executor.ledger.complete:
+            account, positions, fills, _ = executor.broker.query_account(api, include_orders=False)
+        else:
+            with _order_set(executor) as watermark:
+                account, positions, fills, orders = executor.broker.query_account(api, include_orders=True)
                 executor.reconcile_orders(orders, watermark, drop_missing=True)
-        except (ValueError, TypeError, KeyError, RuntimeError):
-            if not complete:
-                executor.invalidate_orders("天勤委托截面不完整，等待重新同步")
-            raise
         return account, positions, fills, executor.ledger.revision
 
     runtime = executor.broker._require_runtime()
@@ -57,13 +54,11 @@ def _get_account_assets(executor, *, valuation_cache_only):
     return executor.remember_assets(assets, execution, revision=revision, confirmed=fills)
 
 
-def accept_order_set(executor, read):
-    """读到不完整的委托集合时同步撤销旧状态。"""
-    watermark = executor.ledger.order_version
+@contextmanager
+def _order_set(executor):
+    """读取或核对失败时撤销旧的委托状态。"""
     try:
-        orders = read()
-        accepted = executor.reconcile_orders(orders, watermark, drop_missing=True)
-        return orders, accepted
+        yield executor.ledger.order_version
     except (ValueError, TypeError, KeyError, RuntimeError):
         executor.invalidate_orders("天勤委托截面不完整，等待重新同步")
         raise
@@ -145,7 +140,9 @@ def on_order(executor, report, *, changed=None, cancel_error=None):
         )
     elif changed is not None:
         resolver = executor.broker._require_runtime().resolver
-        orders, accepted = accept_order_set(executor, lambda: [to_order(value, resolver) for value in report])
+        with _order_set(executor) as watermark:
+            orders = [to_order(value, resolver) for value in report]
+            accepted = executor.reconcile_orders(orders, watermark, drop_missing=True)
         for index in accepted:
             if index in changed:
                 executor._callback_dispatcher.dispatch_order_update(orders[index])

@@ -58,10 +58,10 @@ def get_account_assets(executor, *, positions: Literal["local", "broker"] = "bro
         orders = dispatch(
             executor, "query_order", lambda: executor.broker._query_order_records(timeout=query_timeout())
         )
-        executor.reconcile_orders([_identify(executor, row) for row in orders], watermark, drop_missing=True)
+        executor.reconcile_orders(_reports(executor, orders), watermark, drop_missing=True)
     revision = executor.ledger.revision
     fills = dispatch(executor, "query_trades", lambda: executor.broker._query_trade_records(timeout=query_timeout()))
-    fills = [_identify(executor, row) for row in fills]
+    fills = _reports(executor, fills)
     positions_raw = dispatch(executor, "query_positions", lambda: executor.broker._query_positions(query_timeout()))
     cash = dispatch(executor, "query_account", lambda: executor.broker._query_cash(query_timeout()))
     assets = executor.broker._assets(positions_raw, cash)
@@ -98,10 +98,10 @@ def accept_trade(executor, trade: Trade) -> Trade | None:
     return trade
 
 
-def trades_for_order(executor, rows, symbol: str, order_id: str) -> list[Trade]:
-    """获取指定订单的成交明细."""
-    canonical = executor.ledger.client_order_id(symbol, "", order_id)
-    return [trade for trade in rows if trade.symbol == symbol and trade.order_id == canonical]
+def _reports(executor, rows, key=None):
+    facts, effects = executor.ledger.stock_reports(rows, key)
+    executor.deliver_effects(effects)
+    return facts
 
 
 def record_trade(executor, trade):
@@ -136,25 +136,22 @@ def place_order(executor, symbol, direction, order_type, volume, price, **kwargs
 
 def query_recent_orders(executor, symbol=None):
     """关联柜台委托身份。"""
-    return [_identify(executor, row) for row in executor.broker.query_recent_orders(symbol)]
+    return _reports(executor, executor.broker.query_recent_orders(symbol))
 
 
 def get_pending_orders(executor, symbol=None):
     """关联未完成委托。"""
-    return [
-        _identify(executor, row)
-        for row in executor.broker.get_pending_orders(symbol, timeout=cleanup_timeout() or 10.0)
-    ]
+    return _reports(executor, executor.broker.get_pending_orders(symbol, timeout=cleanup_timeout() or 10.0))
 
 
 def query_recent_trades(executor, symbol=None):
     """关联柜台成交身份。"""
-    return [_identify(executor, row) for row in executor.broker.query_recent_trades(symbol)]
+    return _reports(executor, executor.broker.query_recent_trades(symbol))
 
 
 def query_trades(executor, symbol, order_id):
     """按统一委托编号筛选成交。"""
-    return trades_for_order(executor, query_recent_trades(executor), symbol, order_id)
+    return _reports(executor, executor.broker.query_recent_trades(symbol), (symbol, order_id))
 
 
 def reconcile_terminal_order(executor, symbol, order_id):

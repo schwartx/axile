@@ -1,9 +1,6 @@
 //! Bind the account capture to the same FIFO as executor events. Never
 //! serialize broker payloads, diagnostic strings or credentials from ledger rows.
-use super::{
-    facts::{PyOrder, PyTrade},
-    ledger::PyLedger,
-};
+use super::{facts::PyOrder, ledger::PyLedger};
 use axile_accounting::{activity, WalletRow};
 use axile_replay::{Drain, RawWriter, Recorder, ReplayError};
 use pyo3::types::{PyBool, PyDict, PyInt, PyList, PyString};

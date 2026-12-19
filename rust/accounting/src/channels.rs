@@ -18,9 +18,9 @@ pub type Price = (f64, f64, Option<String>);
 pub struct Channels {
     exchange: HashMap<Identity, String>,
     ambiguous: HashSet<Identity>,
-    // 按完整身份保留待关联的 SDK 行和回执，绑定层负责解释原生对象。
     // 保留首次到达顺序，重复查询不能把已有成交移到队尾。
-    unresolved: Vec<(crate::session::FillKey, Identity, Payload)>,
+    unresolved: Vec<(Identity, crate::activity::TradeRow, Option<f64>, bool)>,
+    pub trade_events: Vec<crate::activity::TradeRow>,
     // 上次落盘的回执和本连接是否重新观测到它，跨连接不能沿用旧确认。
     restored: HashMap<String, (Payload, bool)>,
     pub prices: HashMap<String, crate::valuation::CtpMarket>,

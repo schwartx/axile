@@ -78,6 +78,21 @@ def test_trade_before_order_is_retained_blocks_new_orders_and_replayed_once(brok
     submission._require_new_order_ready(executor)
 
 
+def test_ledger_books_only_live_fills_before_callback_delivery(broker):
+    """委托补齐时自动入账，历史查询不能再增加成交量。"""
+    ledger = broker.executor.ledger
+    channel = broker.executor.broker
+    order = channel._convert_order(changed(broker.order, OrderSysID="late", OrderRef="20"))
+    live = changed(broker.trade, OrderSysID="late", Direction="0", OffsetFlag="0")
+    with pytest.raises(RuntimeError, match="唯一"):
+        ledger.ctp_trade(channel._convert_trade(changed(live, TradeID="history")), 10, True)
+    ledger.ctp_trade(channel._convert_trade(live), 10, False)
+    ledger.report(order, None, False, "")
+    assert not ledger.ctp_blocked()
+    assert [t.trade_id for t in ledger.order_trades((order.symbol, order.order_id))] == ["T1"]
+    assert [t.trade_id for t in ledger.take_trade_events()] == ["T1"]
+
+
 def test_ambiguous_mapping_cannot_overwrite_previous_identity(broker):
     """有歧义的映射不能覆盖已确认的委托身份。"""
     executor = broker.executor

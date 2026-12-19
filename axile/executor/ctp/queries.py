@@ -22,7 +22,6 @@ from axile.executor.algorithms.utils.clock import (
 )
 from axile.executor.ctp import settlement, submission
 from axile.executor.ctp.broker import (
-    _copy_native_row,
     _PendingQuery,
     _position_catalog_symbols,
 )
@@ -308,11 +307,7 @@ def _query_session_rows(executor, step, request_name, request):
 
 def _convert_trade(executor, row):
     """成交必须由交易所订单键解析会话，禁止回退为当前 SessionID。"""
-    broker = executor.broker
-    identity = broker._trade_identity(row)
-    key = broker._trade_order_key(row)
-    order_id = settlement._resolve_trade(executor, identity, key, lambda: _copy_native_row(row))
-    return broker._mapped_trade(row, order_id)
+    return settlement._receive_trade(executor, row, queried=True)
 
 
 def query_margin_rates(executor, symbol: str) -> dict[str, object]:
@@ -687,7 +682,7 @@ def on_connection(executor, state, reason=""):
     """只处理会话变化对账户的影响。"""
     if state == "ready":
         for row in executor._startup_trades:
-            settlement._hold_trade(executor, row)
+            settlement._receive_trade(executor, row)
         executor._startup_trades.clear()
     elif state == "catalog_progress":
         executor._instrument_provider.progress(reason)
