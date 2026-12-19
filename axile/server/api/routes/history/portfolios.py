@@ -1,25 +1,20 @@
-"""账户组合更换记录、调仓计划与已保存目标。"""
+"""账户调仓计划与已保存目标。"""
 
 from __future__ import annotations
 
 import math
 from typing import Any
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter
 
 from axile.channels import get_channel
 from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.common.serialization import to_payload
 from axile.executor.models.portfolio_target import TargetMode
-from axile.server.api.deps import HistoryPaginationDep
-from axile.server.api.routes.account_support import (
-    _account_operation,
-    _get_account_or_404,
-)
+from axile.server.api.routes.account_support import _get_account_or_404
 from axile.server.asset_snapshots import latest_asset_snapshot
 from axile.server.db.models import Account
 from axile.server.integrity import plan_executable_target
-from axile.server.repositories import get_latest_portfolio_id_by_account_id
 from axile.server.target_sizing import read_account_target as _account_target_public
 from axile.server.target_weight_snapshots import (
     get_latest_account_target_snapshot,
@@ -28,21 +23,6 @@ from axile.server.target_weight_snapshots import (
 )
 
 router = APIRouter()
-
-
-@router.get("/portfolio_records/{account_id}", response_model=None)
-async def list_portfolio_records(
-    account_id: int,
-    pagination: HistoryPaginationDep,
-) -> Response:
-    """获取账户的组合更换记录."""
-    return Response(
-        content=await _account_operation(
-            "account_portfolio_records_json",
-            {"account_id": account_id, "skip": pagination.skip, "limit": pagination.limit},
-        ),
-        media_type="application/json",
-    )
 
 
 async def _read_account_comparison_target(
@@ -81,7 +61,7 @@ async def _read_account_comparison_target(
 async def account_rebalance_plan(account_id: int) -> dict[str, Any]:
     """对照账户持仓与手动计算的 CTP 策略数量或已冻结的执行数量。"""
     account = await _get_account_or_404(account_id)
-    portfolio_id = await get_latest_portfolio_id_by_account_id(account_id)
+    portfolio_id = account.portfolio_id
     plan_view: dict[str, Any] = {
         "rows": [],
         "target_mode": "weight",
@@ -164,7 +144,7 @@ async def account_rebalance_plan(account_id: int) -> dict[str, Any]:
 async def account_target_snapshot(account_id: int) -> dict[str, Any]:
     """只读账户当前绑定组合下最近成功计算的目标快照."""
     account = await _get_account_or_404(account_id)
-    portfolio_id = await get_latest_portfolio_id_by_account_id(account_id)
+    portfolio_id = account.portfolio_id
     if portfolio_id is None:
         return target_snapshot_public(None, weight_kind="normalized")
     snapshot, retained_target = await _read_account_comparison_target(account_id, account, portfolio_id)

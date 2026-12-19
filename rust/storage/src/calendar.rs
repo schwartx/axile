@@ -157,10 +157,10 @@ fn read_bindings(
     // 首次观测前已经生效的绑定（含解绑）也覆盖本区间，保留真实变更时间。
     let mut statement = connection
         .prepare(
-            "SELECT created_at_us,portfolio_id FROM portfolioaccount
-             WHERE account_id=?1 AND created_at_us<=?3 AND
+            "SELECT created_at_us,json_extract(new_value,'$') FROM account_change
+             WHERE field='portfolio_id' AND account_id=?1 AND created_at_us<=?3 AND
                  (created_at_us>=?2 OR id=(
-                    SELECT id FROM portfolioaccount WHERE account_id=?1 AND created_at_us<=?2
+                    SELECT id FROM account_change WHERE field='portfolio_id' AND account_id=?1 AND created_at_us<=?2
                     ORDER BY created_at_us DESC,id DESC LIMIT 1))
              ORDER BY created_at_us,id",
         )

@@ -277,9 +277,7 @@ fn merge_table(c: &Connection, t: &str, defer_asset_link: bool) -> Result<(), An
     Ok(())
 }
 
-fn import_snapshot(path: &str, request: &Value) -> Result<Value, AnalysisError> {
-    let source = text(request, "source_id")?;
-    let c = Connection::open(path).map_err(err)?;
+fn register_transfer_hash(c: &Connection) -> Result<(), AnalysisError> {
     c.create_scalar_function(
         "transfer_hash",
         1,
@@ -292,6 +290,52 @@ fn import_snapshot(path: &str, request: &Value) -> Result<Value, AnalysisError> 
         },
     )
     .map_err(err)?;
+    Ok(())
+}
+
+// 只迁移仍与上次接收内容一致的行，保留接收端的独立修改冲突检查。
+pub(crate) fn migrate_binding_hashes(c: &Connection, upgrade: bool) -> Result<(), AnalysisError> {
+    let receiver: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='transfer_rows')",
+        [], |row| row.get(0),
+    ).map_err(err)?;
+    if !receiver {
+        return Ok(());
+    }
+    register_transfer_hash(c)?;
+    let binding = (
+        "portfolioaccount",
+        "json_array(b.account_id,b.portfolio_id,b.created_at_us,b.id)",
+    );
+    let change = (
+        "account_change",
+        "json_array(h.id,h.change_id,h.account_id,h.field,h.old_value,h.new_value,h.created_at_us)",
+    );
+    let ((from, before), (to, after)) = if upgrade {
+        (binding, change)
+    } else {
+        (change, binding)
+    };
+    c.execute(
+        &format!(
+            "INSERT INTO transfer_rows(table_name,row_key,row_hash)
+        SELECT ?2,r.row_key,transfer_hash({after}) FROM transfer_rows r
+        JOIN portfolioaccount b ON b.id=json_extract(r.row_key,'$[0]')
+        JOIN account_change h ON h.id=b.id
+        WHERE r.table_name=?1 AND r.row_hash=transfer_hash({before})"
+        ),
+        [from, to],
+    )
+    .map_err(err)?;
+    c.execute("DELETE FROM transfer_rows WHERE table_name=?1", [from])
+        .map_err(err)?;
+    Ok(())
+}
+
+fn import_snapshot(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    let source = text(request, "source_id")?;
+    let c = Connection::open(path).map_err(err)?;
+    register_transfer_hash(&c)?;
     c.execute_batch("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000")
         .map_err(err)?;
     idle(&c)?;

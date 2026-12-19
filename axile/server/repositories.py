@@ -1,4 +1,4 @@
-"""账户、组合绑定与执行记录的原生读取入口。"""
+"""账户的原生读取入口。"""
 
 from axile.common.serialization import from_payload
 from axile.server.db.models import Account
@@ -9,8 +9,3 @@ async def get_account(account_id: int) -> Account | None:
     """一次读取账户配置与持久化运行摘要，不携带数据库会话。"""
     value = await native_operation("account_get", {"account_id": account_id})
     return from_payload(Account, value) if value is not None else None
-
-
-async def get_latest_portfolio_id_by_account_id(account_id: int) -> int | None:
-    """获取账户最后一条绑定历史所指向的组合。"""
-    return await native_operation("account_latest_portfolio", {"account_id": account_id})

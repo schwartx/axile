@@ -563,7 +563,6 @@ business_operations! { register_business_operations, business_operation, PyAny;
     account_archive => crate::accounts::account_archive,
     account_delete => crate::accounts::account_delete,
     account_next_run_context => crate::accounts::account_next_run_context,
-    account_latest_portfolio => crate::accounts::account_latest_portfolio,
     time_check_start => crate::time_check::start,
     time_check_persist => crate::time_check::persist,
     time_check_save => crate::time_check::save,
@@ -621,7 +620,7 @@ business_operations! { register_bytes_operations, business_bytes_operation, PyBy
     account_list_json => crate::accounts::account_list_json,
     account_info_json => crate::accounts::account_info_json,
     account_connection_json => crate::accounts::account_connection_json,
-    account_portfolio_records_json => crate::accounts::account_portfolio_records_json,
+    account_changes_json => crate::accounts::changes::list_json,
 }
 
 #[pyfunction]

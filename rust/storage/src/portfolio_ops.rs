@@ -119,12 +119,13 @@ fn update_on(connection: &Connection, request: &Value) -> Result<Value, Analysis
         .get("market")
         .is_some_and(|market| market != &existing["market"])
     {
-        let bound_signal: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM account a WHERE a.trade_channel=?2 AND
-             (SELECT b.portfolio_id FROM portfolioaccount b WHERE b.account_id=a.id ORDER BY b.id DESC LIMIT 1)=?1)",
-            params![id, accounts::SIGNAL_CHANNEL],
-            |row| row.get(0),
-        ).map_err(sql)?;
+        let bound_signal: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM account a WHERE a.trade_channel=?2 AND a.portfolio_id=?1)",
+                params![id, accounts::SIGNAL_CHANNEL],
+                |row| row.get(0),
+            )
+            .map_err(sql)?;
         if bound_signal {
             return Err(invalid("已绑定调仓信号账户的组合不可更改市场"));
         }
@@ -183,11 +184,13 @@ fn archive_on(
         return Ok(portfolio);
     }
     if archive {
-        let bound: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM account a WHERE a.archived_at_us IS NULL AND
-             (SELECT b.portfolio_id FROM portfolioaccount b WHERE b.account_id=a.id ORDER BY b.id DESC LIMIT 1)=?1)",
-            [id], |row| row.get(0),
-        ).map_err(sql)?;
+        let bound: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM account a WHERE a.archived_at_us IS NULL AND a.portfolio_id=?1)",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(sql)?;
         if bound {
             return Err(AnalysisError::new(
                 "ARCHIVED",
@@ -213,11 +216,15 @@ fn context_on(connection: &Connection, request: &Value) -> Result<Value, Analysi
     let account_id = match explicit {
         Some(Value::Null) => None,
         Some(_) => Some(integer(request, "account_id")?),
-        None => connection.query_row(
-            "SELECT a.id FROM account a WHERE a.archived_at_us IS NULL AND
-             (SELECT portfolio_id FROM portfolioaccount WHERE account_id=a.id ORDER BY id DESC LIMIT 1)=?1
-             ORDER BY a.id DESC LIMIT 1", [id], |row| row.get(0),
-        ).optional().map_err(sql)?,
+        None => connection
+            .query_row(
+                "SELECT a.id FROM account a WHERE a.archived_at_us IS NULL AND a.portfolio_id=?1
+             ORDER BY a.id DESC LIMIT 1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql)?,
     };
     let account = match account_id {
         None => Value::Null,
@@ -242,7 +249,7 @@ fn bound_context_on(connection: &Connection, request: &Value) -> Result<Value, A
     let account_id = integer(request, "account_id")?;
     accounts::ensure_current_on(connection, account_id)?;
     let account = accounts::snapshot_on(connection, account_id)?;
-    let portfolio_id = accounts::latest_portfolio_on(connection, account_id)?;
+    let portfolio_id = account.as_ref().and_then(|a| a["portfolio_id"].as_i64());
     let portfolio = portfolio_id
         .map(|id| portfolio_on(connection, id))
         .transpose()?

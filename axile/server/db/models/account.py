@@ -269,12 +269,3 @@ class AccountUpdate:
             _validate_algorithm_config(self.algorithm, "下单算法")
         if self.empty_positions_algorithm is not UNSET:
             _validate_algorithm_config(self.empty_positions_algorithm, "清仓算法")
-
-
-@dataclass(kw_only=True)
-class PortfolioAccountBase:
-    """账户与组合绑定历史记录的共用字段."""
-
-    account_id: int
-    portfolio_id: Optional[int]
-    created_at: str = field(default_factory=now_str)

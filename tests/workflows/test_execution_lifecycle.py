@@ -46,7 +46,7 @@ def _command(key):
 
 async def _bind_second_account_during_busy_check(account_id):
     assert account_id == 1
-    sql(db.database_path(), "INSERT INTO portfolioaccount(account_id,portfolio_id,created_at_us) VALUES(2,1,1)")
+    sql(db.database_path(), "UPDATE account SET portfolio_id=1 WHERE id=2")
     return False
 
 

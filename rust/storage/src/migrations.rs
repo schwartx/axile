@@ -18,7 +18,7 @@ mod quantity_targets;
 mod single_maker;
 mod structured;
 
-pub const PUBLIC_HEAD: &str = "0049";
+pub const PUBLIC_HEAD: &str = "0050";
 pub const PRIVATE_HEAD: &str = "axon_0001";
 
 const PUBLIC_VERSION_TABLE: &str = "alembic_version";
@@ -40,7 +40,9 @@ const CTP_STATEMENT_REVISION: u32 = 45;
 const INCOME_REVISION: u32 = 46;
 const CONTROL_REVISION: u32 = 47;
 const RECOVERY_REVISION: u32 = 48;
-const PUBLIC_HEAD_NUMBER: u32 = 49;
+const RECEIPT_REVISION: u32 = 49;
+const CHANGE_REVISION: u32 = 50;
+const PUBLIC_HEAD_NUMBER: u32 = CHANGE_REVISION;
 
 fn invalid(message: impl Into<String>) -> AnalysisError {
     AnalysisError::new("MIGRATION_VALUE", message)
@@ -127,6 +129,7 @@ impl<'a> Policy<'a> {
                             | INCOME_REVISION
                             | CONTROL_REVISION
                             | RECOVERY_REVISION
+                            | RECEIPT_REVISION
                             | PUBLIC_HEAD_NUMBER
                     )
                 })
@@ -150,11 +153,11 @@ impl<'a> Policy<'a> {
     fn target_error(&self) -> AnalysisError {
         if self.codes.is_some() {
             invalid(
-                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049, private base/axon_0001",
+                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050, private base/axon_0001",
             )
         } else {
             invalid(
-                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049",
+                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050",
             )
         }
     }
@@ -322,6 +325,9 @@ fn state(connection: Option<&Connection>) -> Result<State, AnalysisError> {
             if number >= STRUCTURED_REVISION {
                 validate_final_schema(connection, number)?;
             }
+            if number >= CHANGE_REVISION {
+                connection.prepare("SELECT id,change_id,account_id,field,old_value,new_value,created_at_us FROM account_change LIMIT 0").map_err(sql)?;
+            }
             if number >= QUANTITY_REVISION {
                 quantity_targets::validate(connection)?;
             }
@@ -445,8 +451,10 @@ fn validate_final_schema(connection: &Connection, number: u32) -> Result<(), Ana
         return Err(invalid("database revision 0034 has an unsupported development schema; use the final 0034 schema or a published 0033 database"));
     }
     for table in crate::time_us::TABLES {
-        let table = if *table == "execution_intent" && number >= PUBLIC_HEAD_NUMBER {
+        let table = if *table == "execution_intent" && number >= RECEIPT_REVISION {
             &"execution_receipt"
+        } else if *table == "portfolioaccount" && number >= CHANGE_REVISION {
+            &"account_change"
         } else {
             table
         };
@@ -463,6 +471,24 @@ fn validate_final_schema(connection: &Connection, number: u32) -> Result<(), Ana
     Ok(())
 }
 
+fn check_change_downgrade(
+    connection: &Connection,
+    current: u32,
+    target: u32,
+) -> Result<(), AnalysisError> {
+    if current < CHANGE_REVISION || target >= CHANGE_REVISION {
+        return Ok(());
+    }
+    let loss: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM account_change WHERE field!='portfolio_id'
+         OR (new_value!='null' AND NOT EXISTS(SELECT 1 FROM portfolio WHERE id=json_extract(new_value,'$'))))",
+        [], |row| row.get(0),
+    ).map_err(sql)?;
+    if loss {
+        return Err(invalid("旧版本无法保留账户配置历史或已删除组合的绑定记录"));
+    }
+    Ok(())
+}
 fn move_public(
     connection: &Connection,
     current: &mut State,
@@ -564,15 +590,38 @@ fn move_public(
                 .map_err(sql)?;
             current.public = RECOVERY_REVISION;
         }
-        if current.public == RECOVERY_REVISION && target == PUBLIC_HEAD_NUMBER {
+        if current.public == RECOVERY_REVISION && target >= RECEIPT_REVISION {
             connection
                 .execute_batch(include_str!("migrations/receipts.sql"))
                 .map_err(sql)?;
-            current.public = PUBLIC_HEAD_NUMBER;
+            current.public = RECEIPT_REVISION;
+        }
+        if current.public == RECEIPT_REVISION && target >= CHANGE_REVISION {
+            connection
+                .execute_batch(include_str!("migrations/account_change.sql"))
+                .map_err(sql)?;
+            crate::transfer_ops::migrate_binding_hashes(connection, true)?;
+            connection
+                .execute_batch("DROP TABLE portfolioaccount")
+                .map_err(sql)?;
+            structured::analysis_triggers(connection, "account_change")?;
+            current.public = CHANGE_REVISION;
         }
     } else {
         // 0037 already supports the repaired values; retain verified facts on downgrade.
-        if current.public == PUBLIC_HEAD_NUMBER {
+        if current.public == CHANGE_REVISION && target < CHANGE_REVISION {
+            check_change_downgrade(connection, current.public, target)?;
+            connection
+                .execute_batch(include_str!("migrations/restore_bindings.sql"))
+                .map_err(sql)?;
+            crate::transfer_ops::migrate_binding_hashes(connection, false)?;
+            connection
+                .execute_batch("DROP TABLE account_change")
+                .map_err(sql)?;
+            structured::analysis_triggers(connection, "portfolioaccount")?;
+            current.public = RECEIPT_REVISION;
+        }
+        if current.public == RECEIPT_REVISION && target < RECEIPT_REVISION {
             check_closed(connection)?;
             connection
                 .execute_batch(include_str!("migrations/restore_intents.sql"))
@@ -678,7 +727,7 @@ fn move_public(
         }
     }
     if current.public != target {
-        return Err(invalid("supported migration paths: 0033 through 0049"));
+        return Err(invalid("supported migration paths: 0033 through 0050"));
     }
     current.public = target;
     stamp(
@@ -868,7 +917,8 @@ fn scan(
     policy: &Policy<'_>,
     result: &mut Value,
 ) -> Result<(), AnalysisError> {
-    if current.public == PUBLIC_HEAD_NUMBER && targets.public < PUBLIC_HEAD_NUMBER {
+    check_change_downgrade(connection, current.public, targets.public)?;
+    if current.public >= RECEIPT_REVISION && targets.public < RECEIPT_REVISION {
         check_closed(connection)?;
     }
     if current.public >= RECOVERY_REVISION && targets.public < RECOVERY_REVISION {
@@ -937,7 +987,7 @@ pub fn migration_upgrade(path: &str, request: &Value) -> Result<Value, AnalysisE
         let current = state(connection)?;
         if current.public == 0 && targets.public < STRUCTURED_REVISION {
             return Err(invalid(
-                "empty databases can only be initialized at 0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049",
+                "empty databases can only be initialized at 0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050",
             ));
         }
         if current.public == BASELINE_REVISION && targets.public >= STRUCTURED_REVISION {

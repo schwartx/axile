@@ -910,19 +910,6 @@ export interface ExecuteRecordList {
   count: number
 }
 
-/** 账户-组合绑定记录，对应 `PortfolioAccountPublic`。 */
-export interface PortfolioAccountRecord {
-  account_id: number
-  portfolio_id: number | null
-  created_at: string
-}
-
-/** `GET /account/portfolio_records/{id}` 响应。 */
-export interface PortfolioAccountList {
-  data: PortfolioAccountRecord[]
-  count: number
-}
-
 /** 执行任务状态枚举，对应 `ExecutionTaskStatus`。 */
 export type ExecutionTaskStatus =
   | 'RUNNING'

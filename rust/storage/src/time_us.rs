@@ -63,6 +63,7 @@ pub(crate) fn columns(table: &str) -> &'static [Column] {
         }
         "account_asset_snapshot"
         | "portfolioaccount"
+        | "account_change"
         | "execution_artifact"
         | "execution_input" => cols!("created_at"=>"created_at_us":Iso),
         "account_connection_state" => {

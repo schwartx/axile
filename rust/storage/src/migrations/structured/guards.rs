@@ -390,6 +390,37 @@ pub(super) fn drop_analysis(connection: &Connection) -> Result<()> {
     Ok(())
 }
 
+pub(in crate::migrations) fn analysis_triggers(connection: &Connection, table: &str) -> Result<()> {
+    for action in ["INSERT", "UPDATE", "DELETE"] {
+        let references = match action {
+            "INSERT" => vec!["NEW"],
+            "UPDATE" => vec!["OLD", "NEW"],
+            _ => vec!["OLD"],
+        };
+        let mut body = String::new();
+        for reference in references {
+            let changed = if action == "UPDATE" && reference == "NEW" {
+                "AND NEW.account_id IS NOT OLD.account_id"
+            } else {
+                ""
+            };
+            body.push_str(&format!("INSERT INTO account_analysis(account_id,source_version) SELECT {reference}.account_id,1 WHERE {reference}.account_id IS NOT NULL AND EXISTS(SELECT 1 FROM account WHERE id={reference}.account_id) {changed} ON CONFLICT(account_id) DO UPDATE SET source_version=source_version+1,requested=1,failures=0,retry_at_us=0,error=NULL;"));
+        }
+        let condition = match (table, action) {
+            ("account_change", "INSERT") => "WHEN NEW.field='portfolio_id'",
+            ("account_change", "DELETE") => "WHEN OLD.field='portfolio_id'",
+            ("account_change", _) => "WHEN (NEW.field='portfolio_id' OR OLD.field='portfolio_id')
+                AND (NEW.new_value IS NOT OLD.new_value OR NEW.created_at_us IS NOT OLD.created_at_us
+                     OR NEW.account_id IS NOT OLD.account_id OR NEW.field IS NOT OLD.field)",
+            _ => "",
+        };
+        let suffix = action.to_lowercase();
+        execute(connection, &format!(
+            "CREATE TRIGGER analysis_{table}_{suffix} AFTER {action} ON {table} {condition} BEGIN {body} END"
+        ))?;
+    }
+    Ok(())
+}
 pub(super) fn install_analysis(connection: &Connection) -> Result<()> {
     for table in [
         "executerecord",
@@ -397,29 +428,7 @@ pub(super) fn install_analysis(connection: &Connection) -> Result<()> {
         "schedule_skip",
         "target_weight_snapshot",
     ] {
-        for action in ["INSERT", "UPDATE", "DELETE"] {
-            let references = match action {
-                "INSERT" => vec!["NEW"],
-                "UPDATE" => vec!["OLD", "NEW"],
-                _ => vec!["OLD"],
-            };
-            let mut body = String::new();
-            for reference in references {
-                let changed = if action == "UPDATE" && reference == "NEW" {
-                    "AND NEW.account_id IS NOT OLD.account_id"
-                } else {
-                    ""
-                };
-                body.push_str(&format!("INSERT INTO account_analysis(account_id,source_version) SELECT {reference}.account_id,1 WHERE {reference}.account_id IS NOT NULL AND EXISTS(SELECT 1 FROM account WHERE id={reference}.account_id) {changed} ON CONFLICT(account_id) DO UPDATE SET source_version=source_version+1,requested=1,failures=0,retry_at_us=0,error=NULL;"));
-            }
-            execute(
-                connection,
-                &format!(
-                    "CREATE TRIGGER analysis_{table}_{} AFTER {action} ON {table} BEGIN {body} END",
-                    action.to_lowercase()
-                ),
-            )?;
-        }
+        analysis_triggers(connection, table)?;
     }
     execute(connection,"CREATE TRIGGER analysis_account_settings AFTER UPDATE OF backtest ON account_settings WHEN json_extract(OLD.backtest,'$.backtest_weight_type') IS NOT json_extract(NEW.backtest,'$.backtest_weight_type') OR json_extract(OLD.backtest,'$.backtest_fee_rate') IS NOT json_extract(NEW.backtest,'$.backtest_fee_rate') BEGIN INSERT INTO account_analysis(account_id,source_version) VALUES(NEW.account_id,1) ON CONFLICT(account_id) DO UPDATE SET source_version=source_version+1,requested=1,failures=0,retry_at_us=0,error=NULL; END;
         CREATE TRIGGER analysis_account_channel AFTER UPDATE OF trade_channel ON account WHEN OLD.trade_channel IS NOT NEW.trade_channel BEGIN INSERT INTO account_analysis(account_id,source_version) VALUES(NEW.id,1) ON CONFLICT(account_id) DO UPDATE SET source_version=source_version+1,requested=1,failures=0,retry_at_us=0,error=NULL; END;

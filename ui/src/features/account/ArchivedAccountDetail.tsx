@@ -1,5 +1,6 @@
+import { AccountChanges } from '@/features/account/AccountChanges'
 import { useAccountSettingsLink } from '@/features/account/useAccountSettingsLink'
-import { useCallback } from 'react'
+import { useCallback, useState } from 'react'
 import { ChartNoAxesCombined, ChevronDown, History, Layers } from 'lucide-react'
 import { BackLink } from '@/components/ui/BackLink'
 import { Card, Chip } from '@/components/ui/Card'
@@ -19,6 +20,7 @@ export function ArchivedAccountDetail({ account, onChanged }: {
   account: Account
   onChanged: () => void | Promise<void>
 }) {
+  const [historyOpen, setHistoryOpen] = useState(false)
   const settingsLink = useAccountSettingsLink()
   const channel = useChannelDescriptor(account.trade_channel)
   const cron = account.cron_expr.trim()
@@ -85,7 +87,9 @@ export function ArchivedAccountDetail({ account, onChanged }: {
         <Link className="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-ink-2 hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" to={`/accounts/${account.id}/executions`}><History size={16} aria-hidden />执行记录与回放</Link>
         <Link className="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-ink-2 hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" to={`/accounts/${account.id}/history`}><ChartNoAxesCombined size={16} aria-hidden />历史绩效</Link>
         <Link className="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-ink-2 hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" {...settingsLink(account.id!, 'holdings')}><Layers size={16} aria-hidden />保存的持仓</Link>
+        <button className="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-ink-2 hover:bg-fill hover:text-ink-1" onClick={() => setHistoryOpen(true)}><History size={16} aria-hidden />账户变更历史</button>
       </nav>
+      <AccountChanges key={account.id} accountId={account.id!} open={historyOpen} onClose={() => setHistoryOpen(false)} />
     </Card>
     <p className="px-1 text-xs leading-relaxed text-ink-2">归档不会平仓或撤单，历史快照不代表实时持仓。恢复后仍保持暂停。</p>
   </section>

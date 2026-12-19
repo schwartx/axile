@@ -429,7 +429,7 @@ def prepare_database(path: Path, checkout: Path) -> None:
     from sqlalchemy.orm import Session
 
     # Only historical SQLAlchemy checkouts reach this branch.
-    from axile.server.db.models import Account, Portfolio, PortfolioAccount
+    from axile.server.db.models import Account, Portfolio
 
     engine = sa.create_engine(f"sqlite:///{path}")
     try:
@@ -465,7 +465,6 @@ def prepare_database(path: Path, checkout: Path) -> None:
                 )
             )
             session.flush()
-            session.add(PortfolioAccount(account_id=1, portfolio_id=1, created_at="2025-01-01T09:00:00"))
             session.commit()
     finally:
         engine.dispose()

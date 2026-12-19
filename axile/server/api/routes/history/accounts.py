@@ -190,7 +190,7 @@ async def account_dashboard(archived: bool = False, include_archived: bool = Fal
                 "long_leverage": account["long_leverage"],
                 "short_leverage": account["short_leverage"],
                 "is_started": account["is_started"],
-                "portfolio_id": persisted["portfolio_id"],
+                "portfolio_id": account["portfolio_id"],
                 "is_scheduled": trigger is not None,
                 "next_run_time": next_run.isoformat() if next_run is not None else None,
                 "total_asset": total_asset,
