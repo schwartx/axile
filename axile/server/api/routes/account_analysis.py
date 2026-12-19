@@ -10,7 +10,6 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Response
 from msgspec import Meta
 
 from axile.channels import get_channel
-from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.common.market_calendar import CalendarDecisionStatus, evaluate_channel_calendar_day
 from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now
@@ -177,7 +176,7 @@ _local: dict[int, Corrections] = {}
 
 
 async def _stage(account, **data):
-    if account.archived_at or account.trade_channel == SIGNAL_CHANNEL:
+    if account.archived_at:
         _local.setdefault(account.id, Corrections()).stage(data)
         return
     if data.pop("reset", False):
@@ -284,7 +283,7 @@ async def trade_candidates(account_id: AccountId, body: Annotated[AnalysisQuery,
 async def save_quotes(account_id: AccountId, body: Annotated[ManualQuotes, Depends(json_body(ManualQuotes))]):
     """无交易进程的归档与信号账户保留手动修正。"""
     account = await _get_account_snapshot_or_404(account_id)
-    if not account.archived_at and account.trade_channel != SIGNAL_CHANNEL:
+    if not account.archived_at:
         raise HTTPException(409, detail="请通过账户进程保存历史修正")
     try:
         return await _local.get(account_id, Corrections()).apply(account_id, body)

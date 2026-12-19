@@ -446,7 +446,7 @@ class Instruments(_message.Message):
     def __init__(self, rows: _Optional[_Iterable[_Union[Instrument, _Mapping]]] = ...) -> None: ...
 
 class CatalogDemand(_message.Message):
-    __slots__ = ("source_epoch", "channel", "enabled", "last_execution", "symbols", "require_specs", "cache_only", "timeout")
+    __slots__ = ("source_epoch", "channel", "enabled", "last_execution", "symbols", "require_specs", "cache_only", "timeout", "parameter_account_id")
     SOURCE_EPOCH_FIELD_NUMBER: _ClassVar[int]
     CHANNEL_FIELD_NUMBER: _ClassVar[int]
     ENABLED_FIELD_NUMBER: _ClassVar[int]
@@ -455,6 +455,7 @@ class CatalogDemand(_message.Message):
     REQUIRE_SPECS_FIELD_NUMBER: _ClassVar[int]
     CACHE_ONLY_FIELD_NUMBER: _ClassVar[int]
     TIMEOUT_FIELD_NUMBER: _ClassVar[int]
+    PARAMETER_ACCOUNT_ID_FIELD_NUMBER: _ClassVar[int]
     source_epoch: str
     channel: str
     enabled: bool
@@ -463,10 +464,11 @@ class CatalogDemand(_message.Message):
     require_specs: bool
     cache_only: bool
     timeout: float
-    def __init__(self, source_epoch: _Optional[str] = ..., channel: _Optional[str] = ..., enabled: bool = ..., last_execution: _Optional[str] = ..., symbols: _Optional[_Iterable[str]] = ..., require_specs: bool = ..., cache_only: bool = ..., timeout: _Optional[float] = ...) -> None: ...
+    parameter_account_id: int
+    def __init__(self, source_epoch: _Optional[str] = ..., channel: _Optional[str] = ..., enabled: bool = ..., last_execution: _Optional[str] = ..., symbols: _Optional[_Iterable[str]] = ..., require_specs: bool = ..., cache_only: bool = ..., timeout: _Optional[float] = ..., parameter_account_id: _Optional[int] = ...) -> None: ...
 
 class CatalogReply(_message.Message):
-    __slots__ = ("rows", "waited_for_fill", "error", "reason_code", "causes_json")
+    __slots__ = ("rows", "waited_for_fill", "error", "reason_code", "causes_json", "parameters_json")
     class RowsEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -479,12 +481,14 @@ class CatalogReply(_message.Message):
     ERROR_FIELD_NUMBER: _ClassVar[int]
     REASON_CODE_FIELD_NUMBER: _ClassVar[int]
     CAUSES_JSON_FIELD_NUMBER: _ClassVar[int]
+    PARAMETERS_JSON_FIELD_NUMBER: _ClassVar[int]
     rows: _containers.MessageMap[str, Instrument]
     waited_for_fill: bool
     error: str
     reason_code: str
     causes_json: bytes
-    def __init__(self, rows: _Optional[_Mapping[str, Instrument]] = ..., waited_for_fill: bool = ..., error: _Optional[str] = ..., reason_code: _Optional[str] = ..., causes_json: _Optional[bytes] = ...) -> None: ...
+    parameters_json: bytes
+    def __init__(self, rows: _Optional[_Mapping[str, Instrument]] = ..., waited_for_fill: bool = ..., error: _Optional[str] = ..., reason_code: _Optional[str] = ..., causes_json: _Optional[bytes] = ..., parameters_json: _Optional[bytes] = ...) -> None: ...
 
 class ReplayStatus(_message.Message):
     __slots__ = ("desired", "state", "config_version", "effective_version", "recording_id", "error", "reason")

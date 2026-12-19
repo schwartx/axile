@@ -150,10 +150,7 @@ class AccountBase:
             object.__setattr__(self, "short_leverage", self._check_leverage_fields(self.short_leverage))
         if "cron_expr" in fields:
             object.__setattr__(self, "cron_expr", self._check_cron_expr(self.cron_expr))
-        if self.trade_channel == SIGNAL_CHANNEL:
-            if self.algorithm or self.empty_positions_algorithm or self.algorithm_schedule or self.product_algorithms:
-                raise ValueError("调仓信号账户不支持配置交易算法")
-        elif "algorithm" in fields:
+        if "algorithm" in fields:
             object.__setattr__(self, "algorithm", self._check_algorithm_field(self.algorithm))
         if "empty_positions_algorithm" in fields:
             object.__setattr__(

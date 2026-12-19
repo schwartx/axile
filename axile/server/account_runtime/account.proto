@@ -239,6 +239,7 @@ message CatalogDemand {
   bool require_specs = 6;
   bool cache_only = 7;
   optional double timeout = 8;
+  optional int64 parameter_account_id = 9;
 }
 message CatalogReply {
   map<string, Instrument> rows = 1;
@@ -246,6 +247,7 @@ message CatalogReply {
   string error = 3;
   string reason_code = 4;
   bytes causes_json = 5;
+  bytes parameters_json = 6;
 }
 message ReplayStatus {
   bool desired = 1;

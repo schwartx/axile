@@ -82,8 +82,8 @@ pub(crate) fn check_owner(db: &Connection, r: &Value, starting: bool) -> Result<
     let account = r["account_id"]
         .as_i64()
         .ok_or_else(|| invalid("missing account"))?;
-    let valid:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM account a JOIN account_connection_state s ON s.account_id=a.id WHERE a.id=? AND a.archived_at_us IS NULL AND a.trade_channel!=? AND s.instance_id=? AND (?=0 OR s.manually_disconnected=0))",
-        params![account,crate::accounts::SIGNAL_CHANNEL,text(r,"instance_id")?,starting],|row|row.get(0)).map_err(sql)?;
+    let valid:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM account a JOIN account_connection_state s ON s.account_id=a.id WHERE a.id=? AND a.archived_at_us IS NULL AND s.instance_id=? AND (?=0 OR s.manually_disconnected=0))",
+        params![account,text(r,"instance_id")?,starting],|row|row.get(0)).map_err(sql)?;
     if !valid {
         return Err(AnalysisError::new(
             "ACCOUNT_CONFLICT",

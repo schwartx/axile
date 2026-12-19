@@ -131,6 +131,11 @@ class CatalogProvider:
         finally:
             future.cancel()
 
+    def contract_parameters(self, account_id, symbols):
+        """经现有目录流请求另一个账户提供的只读参数。"""
+        reply = self._request(pb.CatalogDemand(parameter_account_id=account_id, symbols=symbols), 60)
+        return json.loads(reply.parameters_json)
+
     def bind(self, query: Query, *, channel: str = "") -> None:
         """绑定每次实际登录的来源身份。"""
         self.epoch, self.query, self.channel = uuid4().hex, query, channel
@@ -241,17 +246,28 @@ async def _share(process):
             reply = pb.CatalogReply()
             if demand.symbols:
                 try:
-                    rows, waited = await asyncio.to_thread(
-                        catalog.ensure_with_status,
-                        list(demand.symbols),
-                        timeout=demand.timeout if demand.HasField("timeout") else None,
-                        source_name=source,
-                        require_specs=demand.require_specs,
-                        cache_only=demand.cache_only,
-                    )
-                    for key, row in rows.items():
-                        reply.rows[key].CopyFrom(wire(row))
-                    reply.waited_for_fill = waited
+                    if demand.HasField("parameter_account_id"):
+                        from axile.server.account_runtime.supervisor import get_supervisor
+
+                        provider = get_supervisor().current(demand.parameter_account_id)
+                        if provider is None or provider is process:
+                            raise ValueError("合约参数来源账户不可用")
+                        parameters = await provider.stub.GetSignalParameters(
+                            pb.Symbols(symbols=demand.symbols), timeout=60
+                        )
+                        reply.parameters_json = parameters.parameters_json
+                    else:
+                        rows, waited = await asyncio.to_thread(
+                            catalog.ensure_with_status,
+                            list(demand.symbols),
+                            timeout=demand.timeout if demand.HasField("timeout") else None,
+                            source_name=source,
+                            require_specs=demand.require_specs,
+                            cache_only=demand.cache_only,
+                        )
+                        for key, row in rows.items():
+                            reply.rows[key].CopyFrom(wire(row))
+                        reply.waited_for_fill = waited
                 except Exception as exc:
                     reply.error = str(exc)
                     reply.reason_code = getattr(exc, "reason_code", "CATALOG.UNAVAILABLE")

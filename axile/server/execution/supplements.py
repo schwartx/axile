@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any
 
 from axile.channels.gm_sessions import GMSessionSettings
+from axile.channels.rebalance_signal import schedule_channel as market_channel
 from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
 from axile.common.market_calendar import evaluate_channel_calendar_moment, schedule_windows
 from axile.common.serialization import to_payload
@@ -23,14 +24,15 @@ def fingerprint(account: AccountSnapshot) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
-def calendar_context(channel: str | None, gm_sessions: GMSessionSettings | None = None) -> dict[str, Any]:
+def calendar_context(account: AccountSnapshot | None, gm_sessions: GMSessionSettings | None = None) -> dict[str, Any]:
     """在事务外读取日历；原生准入仍重验当前账户配置。"""
     now = clock_now(tz=SCHEDULER_TIMEZONE)
+    channel = market_channel(account) if account else None
     statuses = (
         {}
-        if channel is None
+        if account is None or channel is None
         else {
-            channel: str(
+            account.trade_channel: str(
                 evaluate_channel_calendar_moment(channel, now, windows=schedule_windows(channel, gm_sessions)).status
             )
         }
@@ -45,7 +47,7 @@ async def create_group(account: AccountSnapshot, base: datetime, next_base: date
     account_id = account.id
     assert account.supplement is not None
     sessions = GMSessionSettings.from_channel_options(account.channel_options)
-    planned, expires = plan_steps(account.trade_channel, account.supplement, base, next_base, sessions)
+    planned, expires = plan_steps(market_channel(account), account.supplement, base, next_base, sessions)
     group = {
         "id": new_execution_id(),
         "account_id": account_id,

@@ -2,7 +2,6 @@ import { useState } from 'react'
 import type { Account } from '@/types/api'
 import { EditLoading, EditSaveBar, Row, Toggle } from '@/features/account/editUi'
 import { PortfolioChoiceList } from '@/features/portfolio/PortfolioChoiceList'
-import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
 import { updateAccount, type AccountUpdatePayload } from '@/lib/api/accounts'
 import { useChannelCatalogStore, useChannelDescriptor } from '@/stores/channels'
 import { useDomainStore } from '@/stores/domain'
@@ -21,7 +20,7 @@ export function AccountPortfolioSettings({ account, onSaved, onSavingChange }: {
   const [writeEmpty, setWriteEmpty] = useState(Boolean(account.write_empty_record))
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<Error | null>(null)
-  const signal = account.trade_channel === SIGNAL_CHANNEL
+
   if (!channel && catalogLoading) return <EditLoading bare />
 
   const patch: AccountUpdatePayload = {}
@@ -31,7 +30,7 @@ export function AccountPortfolioSettings({ account, onSaved, onSavingChange }: {
     patch.portfolio_id = portfolioId
     changes.push(`组合 ${portfolioName(account.portfolio_id)} → ${portfolioName(portfolioId)}`)
   }
-  if (!signal && writeEmpty !== Boolean(account.write_empty_record)) {
+  if (writeEmpty !== Boolean(account.write_empty_record)) {
     patch.write_empty_record = writeEmpty ? 1 : 0
     changes.push(`空仓记录 ${writeEmpty ? '关→开' : '开→关'}`)
   }
@@ -56,9 +55,9 @@ export function AccountPortfolioSettings({ account, onSaved, onSavingChange }: {
 
   return <section className="mx-auto w-full max-w-[880px]">
     <fieldset disabled={saving} className="mb-5 grid w-full min-w-0 gap-6">
-      {!signal && <div data-setting="空仓写记录"><Row label="空仓写记录" hint="审计留痕">
+      <div data-setting="空仓写记录"><Row label="空仓写记录" hint="审计留痕">
         <Toggle ariaLabel="空仓写记录" on={writeEmpty} onClick={() => { setWriteEmpty(!writeEmpty); setSaveError(null) }} />
-      </Row></div>}
+      </Row></div>
       <div className="min-w-0" data-setting="跟随组合">
         <h2 className="mb-3 text-[15px] font-semibold text-ink-1">跟随组合</h2>
         <PortfolioChoiceList compactRows includeUnbound market={account.market} selectedId={portfolioId} onSelect={choosePortfolio} />

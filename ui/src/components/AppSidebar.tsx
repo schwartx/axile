@@ -347,7 +347,7 @@ export function AppSidebar({
     { label: '账户概览', icon: LayoutDashboard, to: accountPath(), active: exact(accountPath()) },
     ...(signalAccount ? [
       { label: '信号记录', icon: Activity, to: accountPath('/signals'), active: exact(accountPath('/signals')) },
-    ] : [
+    ] : []),
       {
         label: '执行记录',
         icon: ClipboardList,
@@ -355,7 +355,6 @@ export function AppSidebar({
         active: (pathname: string) => pathname === accountPath('/executions') || pathname.startsWith(`${accountPath('/executions')}/`),
       },
       { label: '实盘绩效', icon: ChartLine, to: accountPath('/history'), active: exact(accountPath('/history')) },
-    ]),
   ]
   const accountSettings: NavItemSpec[] = [
     {

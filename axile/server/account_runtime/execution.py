@@ -56,9 +56,7 @@ async def _save_acceptance(runtime, request, execution_id, kind, schedule_revisi
     }
     if step:
         data.update(
-            supplements.calendar_context(
-                str(account.trade_channel), GMSessionSettings.from_channel_options(account.channel_options)
-            )
+            supplements.calendar_context(account, GMSessionSettings.from_channel_options(account.channel_options))
         )
     if clear:
         data["algorithm"] = str(clear_algorithm(account).get("method", "SINGLE-MAKER"))
@@ -120,7 +118,7 @@ async def begin(runtime, execution_id, *, algorithm=None):
         raise AccountConnectionUnavailable("账户未就绪")
     context = (
         supplements.calendar_context(
-            str(runtime.config.trade_channel),
+            runtime.config,
             GMSessionSettings.from_channel_options(runtime.config.channel_options),
         )
         if runtime.config.supplement

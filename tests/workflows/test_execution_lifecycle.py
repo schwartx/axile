@@ -175,3 +175,93 @@ async def test_overdue_rebalances_collapse_without_moving_the_next_tick(runtime,
     await timer._dispatch(first.replace(minute=21, second=30))
     accepted.assert_awaited_once_with(first.replace(minute=20))
     assert timer.master == first.replace(minute=31)
+
+
+@pytest.mark.anyio
+async def test_virtual_broker_preview_fill_restore_and_clear(native_database, monkeypatch):
+    """缺少该回归时，普通执行快照可能覆盖虚拟柜台的手续费、持仓成本和结算游标。"""
+    from axile.common.serialization import to_payload
+    from axile.executor.algorithms.utils.clock import clock_now_ms
+    from axile.executor.local.broker import LocalBroker
+    from axile.server._native._trading import PriceData
+    from axile.server.db.models import Account as AccountModel
+
+    monkeypatch.setattr(db, "database_path", lambda: str(native_database))
+    monkeypatch.setattr("axile.server.account_runtime.quota.database_path", lambda: str(native_database))
+    sql(
+        native_database,
+        "INSERT INTO portfolio (id,name,market,custom_calc_py_code,created_at_us,updated_at_us) VALUES (1,?,?,?,?,?)",
+        ("test", "期货", "def calculate_portfolio(context): return {'SHFE.rb2705': 0.1}", 0, 0),
+    )
+    config = dict(
+        quote_source=dict(kind="custom", code="test"),
+        manual_assets=dict(total_asset=10000, available_cash=10000, currency="CNY", positions=[]),
+    )
+    account = AccountModel(
+        id=1,
+        name="local",
+        market="期货",
+        trade_channel="rebalance_signal",
+        is_started=True,
+        brokerage="rebalance_signal",
+        portfolio_id=1,
+        account_config=config,
+        algorithm={"method": "SINGLE-MAKER", "params": {}},
+    )
+    data = to_payload(account, mode="json")
+    data["initial_deposit"] = {"direction": "deposit", "amount": 10000, "occurred_at": now_str(), "note": ""}
+    await native_operation("account_create", {"account": data, "now": now_str()})
+    saved = await get_account_snapshot(1)
+    runtime = Account(saved, begin_connection_instance(saved))
+    runtime.quota = Mock(wait_ready=AsyncMock())
+    await runtime.connect()
+    broker = runtime.broker
+    assert isinstance(broker, LocalBroker)
+
+    def quotes(code, symbols, timeout):
+        return {
+            s: PriceData(
+                symbol=s,
+                last_price=10.0,
+                trading_day="20261218",
+                price_tick=0.01,
+                volume_multiple=10,
+                bids=[(9.99, 1000.0)],
+                asks=[(10.0, 1000.0)],
+                volume=100.0,
+                timestamp=clock_now_ms(),
+                update_time=now_str(),
+            )
+            for s in symbols
+        }
+
+    monkeypatch.setattr("axile.executor.local.broker.read_custom_quotes", quotes)
+    monkeypatch.setattr(
+        broker,
+        "contract_parameters",
+        lambda symbols: {
+            s: dict(
+                instrument_id="rb2705",
+                volume_multiple=10,
+                long_ratio=0.1,
+                short_ratio=0.1,
+                open_ratio=0.001,
+                close_ratio=0.001,
+                close_today_ratio=0.001,
+            )
+            for s in symbols
+        },
+    )
+    plan = await AccountService(runtime).PlanRebalance(pb.PortfolioRequest(portfolio_id=1), None)
+    assert json.loads(plan.rows_json)[0]["delta"] == 10
+    assert not broker.orders and len(rows(native_database, "account_asset_snapshot")) == 1
+    await execution.accept(runtime, _command("buy"))
+    await runtime.task
+    assert broker.assets.total_asset == 9999 and broker.assets.available_cash == 9899
+    await asyncio.to_thread(broker._initialize_connection, broker.config)
+    assert broker.assets.contract_state and broker.assets.total_asset == 9999
+    await execution.accept(
+        runtime, pb.ExecuteRequest(kind=pb.ExecuteRequest.CLEAR_POSITIONS, trigger_source="manual", command_id="clear")
+    )
+    await runtime.task
+    assert not broker.assets.positions and broker.assets.total_asset == pytest.approx(9997.001)

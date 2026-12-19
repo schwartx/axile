@@ -85,14 +85,14 @@ function TrialAccountConfig({ account, disabled, onLeverageChange, onControlsCha
   const forbidden = preview?.forbidden_symbols
   const risk = preview?.risk_symbols
   useEffect(() => {
-    onControlsChange(!signal && (forbidden?.length || risk?.length) ? {
+    onControlsChange((forbidden?.length || risk?.length) ? {
       accountId: id, channel: account.trade_channel, forbidden_symbols: forbidden ?? [], risk_symbols: risk ?? [],
     } : null)
-  }, [id, account.trade_channel, signal, forbidden, risk, onControlsChange])
+  }, [id, account.trade_channel, forbidden, risk, onControlsChange])
   return <div className="min-w-0 px-1.5">
     <fieldset key={revision} disabled={disabled || saveState.saving} className="flex min-w-0 flex-wrap items-center gap-x-6 gap-y-1.5 text-[14px]">
       <AccountLeveragePopover accountId={id} account={data} channel={descriptor} value={leverage} onTrialChange={apply} />
-      {!signal && <AccountSymbolsPopover accountId={id} account={data} loading={loading}
+      {<AccountSymbolsPopover accountId={id} account={data} loading={loading}
         onTrialChange={onSymbolsChange} retainDraft={!!symbols}
         text={preview ? describeSymbolControl(preview.forbidden_symbols, preview.risk_symbols) : null} />}
       {(leverageDraft || symbols) && <div className="ml-auto flex items-center gap-1">
@@ -126,7 +126,7 @@ export function PortfolioTrialAccounts({ accounts, accountId, portfolioId, onSel
   const [configOpen, setConfigOpen] = useState(false)
   const saveSimulation = useSimulationAccounts((state) => state.save)
   const selected = accounts.find((account) => account.account_id === accountId)
-  const usesTrading = selected?.trade_channel !== SIGNAL_CHANNEL
+  const usesTrading = Boolean(selected)
   const channels = useChannelCatalogStore((state) => state.channels)
   const frames = useLiveConnection((state) => state.frames)
   const synced = useLiveConnection((state) => state.connected)

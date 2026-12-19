@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from apscheduler.triggers.combining import OrTrigger  # type: ignore[import-not-found]
 from apscheduler.triggers.cron import CronTrigger  # type: ignore[import-not-found]
 
+from axile.channels.rebalance_signal import schedule_channel as market_channel
 from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
 from axile.common.serialization import to_payload
 
@@ -92,7 +93,7 @@ def compile_rules(account):
 
     if not account.is_started or not account.portfolio_id or account.archived_at:
         return []
-    channel = account.trade_channel
+    channel = market_channel(account)
     sessions = GMSessionSettings.from_channel_options(account.channel_options)
     rules = []
     for trigger in effective_triggers(account.cron_expr, channel, sessions):

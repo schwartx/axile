@@ -133,7 +133,7 @@ export function PortfolioEditPage() {
     () => (accounts ?? []).filter((account) => account.portfolio_id === portfolioId),
     [accounts, portfolioId],
   )
-  const tradingFollowers = followers.filter((account) => account.trade_channel !== SIGNAL_CHANNEL)
+  const tradingFollowers = followers
   const anyFollowerRunning = useLiveExecStore((state) =>
     followers.some((follower) => state.running.has(follower.account_id)),
   )

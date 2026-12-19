@@ -70,6 +70,8 @@ def _create(runtime: Account) -> None:
                 create_order_submission_recorder(runtime.account_id, source="main_program"),
             )
         setattr(executor, "_requires_connection_initialization", plugin.requires_pre_connect_guard)
+        if bind := getattr(executor, "bind_account", None):
+            bind(account, runtime.catalog)
         provider = getattr(executor, "set_instrument_catalog_provider", None)
         if provider:
             provider(runtime.catalog)

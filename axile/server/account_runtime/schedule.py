@@ -9,6 +9,7 @@ from uuid import NAMESPACE_URL, uuid5
 from loguru import logger
 
 from axile.channels.gm_sessions import GMSessionSettings
+from axile.channels.rebalance_signal import schedule_channel as market_channel
 from axile.channels.schedule_clock import CN_FUTURES_DAY_PREPARE, CN_FUTURES_NIGHT_PREPARE, SCHEDULER_TIMEZONE
 from axile.common.market_calendar import (
     CalendarDayDecision,
@@ -217,7 +218,7 @@ class Schedule:
 
     async def _allowed(self, point, now):
         account = self.runtime.config
-        channel = account.trade_channel
+        channel = market_channel(account)
         decision = None
         reason = "CALENDAR.UNAVAILABLE"
         try:

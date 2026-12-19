@@ -8,7 +8,6 @@ from typing import Any
 from fastapi import HTTPException, status
 
 from axile.channels import list_channels
-from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.common.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATION_CODE
 from axile.server._native import _core
 from axile.server.connection_runtime import public_session_views
@@ -32,12 +31,6 @@ async def _get_account_snapshot_or_404(account_id: int) -> AccountContext:
     if account is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="账户不存在")
     return account
-
-
-def ensure_trading_account(account: AccountContext) -> None:
-    """在产生交易副作用前拒绝调仓信号账户。"""
-    if account.trade_channel == SIGNAL_CHANNEL:
-        raise HTTPException(409, detail="旧调仓信号渠道已停用，仅可查看历史数据")
 
 
 def ensure_account_current(account: AccountContext) -> None:

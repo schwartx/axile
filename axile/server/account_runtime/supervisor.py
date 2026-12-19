@@ -89,8 +89,6 @@ async def _bootstrap(account_id, process, unix_socket, restart_key):
         raise ChildProcessError("账户进程启动失败，请检查数据库、插件或账户占用")
     if line == b"missing\n":
         raise LookupError("账户不存在或已归档")
-    if line == b"signal\n":
-        raise ValueError("调仓信号账户没有交易进程")
     if line == b"retired\n":
         raise LookupError("账户不再需要恢复")
     port, instance, config_key = line.decode("ascii").split()

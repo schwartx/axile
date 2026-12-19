@@ -420,7 +420,6 @@ class Execution(ExecutionLoop):
         self.gm_session = evidence.get("gm_session")
         self.last_target = {}
         if self.close_all_positions:
-            self.owner.initial_account_assets()
             current, self.last_target = self.book.clear_targets(
                 self.owner.order_param_model in (OrderParamModel.OFFSET, OrderParamModel.POSITION_SIDE)
             )

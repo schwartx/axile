@@ -1,6 +1,5 @@
 import { CircleHelp, Plus, Trash2 } from 'lucide-react'
 import { useId, useRef, useState, type Ref } from 'react'
-import { Toggle } from '@/features/account/editUi'
 import { Card } from '@/components/ui/Card'
 import { ConnectionField } from '@/components/ui/ConnectionField'
 import { InkRewrite } from '@/components/ui/InkRewrite'
@@ -49,9 +48,9 @@ export function SignalManualAssets({ value, errors, onChange, stockFollow, domes
   errors?: SignalAccountErrors
   onChange: (patch: Partial<SignalDraft>) => void
 }) {
-  const followDescription = useId()
-  const followLedger = stockFollow && value.followTarget
-  const contracts = !stockFollow && value.followTarget
+
+  const followLedger = stockFollow
+  const contracts = !stockFollow
   const addButton = useRef<HTMLButtonElement>(null)
   const focusPosition = useRef<string | null>(null)
   const [closingPosition, setClosingPosition] = useState<{ row: PositionDraft; errors?: SignalPositionErrors } | null>(null)
@@ -79,31 +78,12 @@ export function SignalManualAssets({ value, errors, onChange, stockFollow, domes
   }
 
   return <div className="grid gap-6">
-    <section aria-label="跟随设置" className="grid gap-4">
-      <div className="flex items-center justify-between gap-5">
-        <div className="space-y-1.5">
-          <div className="flex items-center gap-1">
-            <h2 className="text-base font-semibold text-ink-1">跟随目标</h2>
-            <Tooltip content="开启后，系统将定时目标结转为信号持仓。关闭后，按生成的信号手动调仓，持仓由你录入。" arrow>
-              <button type="button" aria-label="跟随目标说明" onClick={(event) => event.currentTarget.focus()}
-                className="inline-flex size-6 cursor-help items-center justify-center rounded text-ink-3 hover:text-ink-2 focus-visible:outline-accent">
-                <CircleHelp size={14} aria-hidden />
-              </button>
-            </Tooltip>
-          </div>
-          <p id={followDescription} className="text-sm leading-relaxed text-ink-3">
-            {contracts ? '模拟成交后结转持仓，刷新时重新估值并检查强平。' : value.followTarget ? '定时计算成功后，将目标记为信号持仓。' : '按生成的信号手动调仓。'}
-          </p>
-        </div>
-        <Toggle on={value.followTarget} onClick={() => onChange({ followTarget: !value.followTarget })}
-          ariaLabel="跟随目标" describedBy={followDescription} />
-      </div>
-    </section>
+    <p className="text-sm text-ink-2">使用独立行情在本地模拟成交和结算。委托不会发送至真实柜台。</p>
     <section aria-label="账户资金" className="@container rounded-card bg-card px-4 py-4 sm:px-5">
       <div className="grid items-start gap-x-6 gap-y-4 @min-[52rem]:grid-cols-[max-content_minmax(0,1fr)]">
         <div className="flex items-center gap-1 @min-[52rem]:self-center">
           <h2 className="text-base font-semibold text-ink-1">账户资金</h2>
-          {value.followTarget && <Tooltip content={stockFollow ? "按变动金额计费。权益由现金和持仓市值计算，未填写起始持仓时按空仓起步。" : "按合约参数计算保证金、盈亏和费用。起始持仓按首次估值价起算，默认视为昨仓。可用资金由账本计算。"} arrow>
+          {<Tooltip content={stockFollow ? "按变动金额计费。权益由现金和持仓市值计算，未填写起始持仓时按空仓起步。" : "按合约参数计算保证金、盈亏和费用。起始持仓按首次估值价起算，默认视为昨仓。可用资金由账本计算。"} arrow>
             <button type="button" aria-label="账户资金说明" onClick={(event) => event.currentTarget.focus()}
               className="inline-flex size-6 cursor-help items-center justify-center rounded text-ink-3 hover:text-ink-2 focus-visible:outline-accent">
               <CircleHelp size={14} aria-hidden />
@@ -116,7 +96,7 @@ export function SignalManualAssets({ value, errors, onChange, stockFollow, domes
           : '@min-[34rem]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem]'}`}>
           {!followLedger && <ConnectionField kind="money" appearance="flat" label={contracts ? "期初权益" : "账户权益"} placeholder="输入金额" required value={value.equity} error={errors?.equity}
             valueHint={magnitudeHint(value.equity)} onChange={(equity) => onChange(signalEquityPatch(value, equity))} />}
-          {!contracts && <ConnectionField kind="money" appearance="flat" label={value.followTarget ? '期初可用资金' : '可用资金'} placeholder="输入金额" required value={value.cash} error={errors?.cash}
+          {!contracts && <ConnectionField kind="money" appearance="flat" label={'期初可用资金'} placeholder="输入金额" required value={value.cash} error={errors?.cash}
             valueHint={magnitudeHint(value.cash)} onChange={(cash) => onChange({ cash, cashFromEquity: false })} />}
           {followLedger && <div className="grid min-w-0 max-w-40 gap-1.5">
             <span className="text-[13px] leading-4 text-ink-2">手续费率（bp）</span>
@@ -134,7 +114,7 @@ export function SignalManualAssets({ value, errors, onChange, stockFollow, domes
     <section aria-label="持仓设置" className="border-t border-line pt-5">
       <div className="flex min-h-10 flex-wrap items-center justify-between gap-x-5 gap-y-3">
         <div className="space-y-1.5">
-          <h2 className="text-base font-semibold text-ink-1">{value.followTarget ? "起始持仓" : "实际持仓"} <span className="text-[13px] font-normal text-ink-3">（选填）</span></h2>
+          <h2 className="text-base font-semibold text-ink-1">起始持仓 <span className="text-[13px] font-normal text-ink-3">（选填）</span></h2>
           {!hasPositions && <p role="status" className="text-[13px] leading-5 text-ink-3">
             <InkRewrite text={value.positionsKnown ? '已确认当前无持仓' : '未提供持仓'} tone="label" />
           </p>}

@@ -357,10 +357,7 @@ pub(crate) fn settle_groups(
         } else {
             group["status"] = json!("cancelled");
         }
-        if group["status"] == "cancelled"
-            && !account_schedule(connection, account_id)?
-                .is_some_and(|account| account["trade_channel"] == crate::accounts::SIGNAL_CHANNEL)
-        {
+        if group["status"] == "cancelled" {
             let event_id = format!("supplement:{group_id}:cancelled");
             let last = rows(connection,"SELECT n.* FROM notification_event n WHERE n.account_id=?1 AND EXISTS (SELECT 1 FROM supplement_step s WHERE s.group_id=?2 AND n.id='execution:'||s.execution_id) ORDER BY n.sequence DESC LIMIT 1",params![account_id,group_id],"notification_event")?.into_iter().next();
             let snapshot = last.as_ref().filter(|last| {

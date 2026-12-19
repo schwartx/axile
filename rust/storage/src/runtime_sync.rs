@@ -251,7 +251,7 @@ pub fn scan(path: &str, value: &Value) -> Result<Value, AnalysisError> {
     let mut statement = connection
         .prepare(if input.started_only {
             "SELECT a.id FROM account a JOIN account_settings s ON s.account_id=a.id
-             WHERE a.archived_at_us IS NULL AND a.trade_channel != 'rebalance_signal' AND json_extract(s.schedule,'$.is_started')=1 ORDER BY a.id"
+             WHERE a.archived_at_us IS NULL AND json_extract(s.schedule,'$.is_started')=1 ORDER BY a.id"
         } else {
             "SELECT id FROM account ORDER BY id"
         })

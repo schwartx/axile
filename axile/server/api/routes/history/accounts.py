@@ -10,6 +10,7 @@ from fastapi import APIRouter, Response
 from axile.channels import get_channel
 from axile.channels.gm_sessions import GMSessionSettings
 from axile.channels.rebalance_signal import SIGNAL_CHANNEL
+from axile.channels.rebalance_signal import schedule_channel as market_channel
 from axile.common.market_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
 from axile.common.serialization import from_payload
 from axile.common.trade_channel import TradeChannel
@@ -27,15 +28,10 @@ router = APIRouter()
 
 
 def _trigger(account):
-    if (
-        not account.is_started
-        or account.archived_at
-        or not account.portfolio_id
-        or account.trade_channel == SIGNAL_CHANNEL
-    ):
+    if not account.is_started or account.archived_at or not account.portfolio_id:
         return None
     triggers = effective_triggers(
-        account.cron_expr, account.trade_channel, GMSessionSettings.from_channel_options(account.channel_options)
+        account.cron_expr, market_channel(account), GMSessionSettings.from_channel_options(account.channel_options)
     )
     return combine_cron_triggers(triggers) if triggers else None
 
@@ -287,7 +283,7 @@ async def account_next_run_time(
     trigger = _trigger(account)
     first = trigger.get_next_fire_time(None, clock_now(tz=SCHEDULER_TIMEZONE)) if trigger else None
     next_run_times = _next_run_times(trigger, first)
-    schedule_channel = account.trade_channel
+    schedule_channel = market_channel(account)
     next_execution_times = (
         _next_execution_times(
             trigger,

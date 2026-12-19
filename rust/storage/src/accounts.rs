@@ -470,6 +470,20 @@ fn insert_on(connection: &Connection, data: &Value, now: &str) -> Result<i64, An
     }
     connection.execute("INSERT INTO account_settings(account_id,connection,execution,schedule,notification,backtest) VALUES(?1,?2,?3,?4,?5,?6)", params_from_iter(arguments)).map_err(sql)?;
     append_binding_on(connection, account_id, portfolio_id, now)?;
+    if data["trade_channel"] == SIGNAL_CHANNEL {
+        let mut assets = data["account_config"]["manual_assets"].clone();
+        if assets.is_object() {
+            if !assets["positions"].is_array() {
+                assets["positions"] = json!([]);
+            }
+            assets["source"] = json!("signal_opening");
+            assets["update_time"] = json!(now);
+            assets["positions_known"] = json!(true);
+            crate::asset_ops::write_manual_snapshot(
+                connection, account_id, now, &json!({"account_assets": assets}),
+            )?;
+        }
+    }
     Ok(account_id)
 }
 
