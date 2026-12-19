@@ -12,13 +12,14 @@ from datetime import UTC
 from functools import partial
 
 from loguru import logger
+from msgspec import ValidationError
 
 from axile.channels import get_channel
 from axile.channels.gm_sessions import GMSessionSettings
 from axile.channels.rebalance_signal import schedule_channel as market_channel
 from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
 from axile.common.market_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
-from axile.common.serialization import from_payload, parse_input, to_payload
+from axile.common.serialization import from_payload, to_payload
 from axile.domain.execution import ExecutionKind
 from axile.executor.abstract_executor.base import Broker
 from axile.executor.algorithms.utils.clock import clock_async_sleep, clock_monotonic, clock_now, clock_now_iso
@@ -40,7 +41,6 @@ from axile.server.account_runtime.transport import Busy
 from axile.server.connection_state import AccountConnectionUnavailable, connection_config_key
 from axile.server.core import db
 from axile.server.db.models import Account, now_str
-from axile.server.db.models.account_order import OrderCancelRequest
 from axile.server.execution.receipts import busy
 from axile.server.native_store import native_call, native_operation
 
@@ -53,6 +53,18 @@ async def bounded(call, *args, seconds, progress=None):
 
 _CONFIG_TYPES = {field.name: field.type for field in fields(Account)}
 SYMBOL = re.compile(r"[A-Za-z0-9_.:/-]{0,100}")
+
+
+def _validate_cancel_request(request: pb.CancelRequest) -> None:
+    for name, value, limit in (
+        ("request_id", request.command_id, 100),
+        ("symbol", request.order.symbol, 100),
+        ("order_id", request.order.order_id, 200),
+    ):
+        if not value:
+            raise ValidationError(f"Expected `str` of length >= 1 - at `$.{name}`")
+        if len(value) > limit:
+            raise ValidationError(f"Expected `str` of length <= {limit} - at `$.{name}`")
 
 
 class AccountRuntime:
@@ -417,18 +429,12 @@ class AccountRuntime:
     async def cancel(self, request):
         """登记回执后只发送一次，客户端重试复用回执。"""
         account = await self.current()
-        payload = parse_input(
-            OrderCancelRequest,
-            {
-                "request_id": request.command_id,
-                "symbol": request.order.symbol,
-                "order_id": request.order.order_id,
-            },
-        )
+        _validate_cancel_request(request)
+        order = request.order
         if account.trade_channel == "ctp":
             from axile.executor.ctp_input_validation import validate_cancel_id
 
-            validate_cancel_id(payload.order_id)
+            validate_cancel_id(order.order_id)
         async with self.order_lock:
             if request.instance_id != self.order_instance:
                 raise ValueError("委托会话已变化")
@@ -441,13 +447,15 @@ class AccountRuntime:
                 return receipt
             receipts = self.receipts
             for receipt in receipts.values():
-                if (receipt["symbol"], receipt["order_id"]) == (payload.symbol, payload.order_id) and receipt[
+                if (receipt["symbol"], receipt["order_id"]) == (order.symbol, order.order_id) and receipt[
                     "state"
                 ] not in {"terminal", "failed"}:
                     self._commands[key] = request, receipt
                     return receipt
             receipt = {
-                **to_payload(payload),
+                "request_id": key,
+                "order_id": order.order_id,
+                "symbol": order.symbol,
                 "requested_at": clock_now_iso(tz=UTC),
                 "state": "submitting",
                 "message": "正在提交撤单请求",

@@ -12,8 +12,6 @@ from axile.common.trade_channel import TradeChannel
 from axile.executor.futures_close_policy import FuturesClosePolicy
 from axile.executor.models.cash_flow import CashFlowInput
 from axile.executor.request import DEFAULT_EXECUTION_TIMEOUT_SECONDS
-from axile.server.db.models.account_connection import AccountConnectionState
-from axile.server.db.models.account_notification import AccountNotificationState
 from axile.server.db.models.account_settings import SupplementSettings
 from axile.server.db.models.account_validation import (
     _validate_algorithm_config,
@@ -203,9 +201,6 @@ class Account(AccountBase):
     forbidden_symbols: list[str] | None = None
     risk_symbols: list[str] | None = None
     feishu_key: str | None = None
-    has_pending_supplement: bool = field(default=False, metadata={"exclude": True})
-    notification_state: AccountNotificationState | None = field(default=None, metadata={"exclude": True})
-    connection_state: AccountConnectionState | None = field(default=None, metadata={"exclude": True})
 
     @classmethod
     def _check_algorithm_field(cls, value: dict[str, Any]) -> dict[str, Any]:
