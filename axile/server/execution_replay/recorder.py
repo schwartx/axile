@@ -64,8 +64,6 @@ class ReplayRecorder:
         self._supported = True
         self._sync_generation = 0
         self._desired = False
-        self._config_version = -1
-        self._effective_version = -1
         self._error: str | None = None
         self._session: _Session | None = None
         self._closed = False
@@ -101,11 +99,7 @@ class ReplayRecorder:
         result: dict[str, object] = {
             "desired": self._desired,
             "state": state,
-            "config_version": self._config_version,
-            "effective_version": self._effective_version,
         }
-        if state == "starting":
-            result["effective_version"] = None
         if state == "starting" and session is not None and session.waiting_for_writer:
             result["reason"] = "等待上一段录制结束"
         if session:
@@ -114,27 +108,20 @@ class ReplayRecorder:
             result["error"] = self._error
         return result
 
-    def configure(self, enabled: bool, config_version: int) -> dict[str, object]:
-        """请求启停并立即返回，旧版本忽略；不等待 writer 创建或封口。"""
-        if type(enabled) is not bool or type(config_version) is not int or config_version < 0:
+    def configure(self, enabled: bool) -> dict[str, object]:
+        """请求启停并立即返回，不等待 writer 创建或封口。"""
+        if type(enabled) is not bool:
             raise ValueError("invalid_replay_configuration")
         with self._condition:
-            if self._closed or config_version <= self._config_version:
+            if self._closed or self._desired == enabled:
                 return self._status_locked()
-            was_enabled = self._desired
             self._desired = enabled
-            self._config_version = config_version
-            if not enabled:
+            if enabled:
+                self._error = None
+                self._start_locked()
+            else:
                 self._unbind_hook_locked()
                 self._stop_locked()
-                if self._session is None:
-                    self._effective_version = config_version
-            else:
-                if not was_enabled:
-                    self._error = None
-                self._start_locked()
-                if self._session is None or not self._session.stopping:
-                    self._effective_version = config_version
             return self._status_locked()
 
     def attach(
@@ -382,7 +369,6 @@ class ReplayRecorder:
             with self._condition:
                 if self._session is session:
                     self._session = None
-                    self._effective_version = self._config_version
                     self._start_locked()
 
     def _open_writer(self, session: _Session):
@@ -403,8 +389,6 @@ class ReplayRecorder:
                 continue
             with self._condition:
                 session.waiting_for_writer = False
-                if not session.stopping:
-                    self._effective_version = self._config_version
             return writer
 
     def _seed_context_metadata(self, session: _Session) -> None:

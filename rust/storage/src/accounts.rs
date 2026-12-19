@@ -66,11 +66,9 @@ const STATE_SELECT: &str = ",
         'sequence',c.sequence,'status',c.status,'observed_at_us',c.observed_at_us,'message',c.message,
         'error',json(c.error),'label',c.label,'presentation',json(c.presentation),
         'last_success_at_us',c.last_success_at_us,'last_failure',json(c.last_failure)) END,
-    coalesce(r.revision,0),
     EXISTS(SELECT 1 FROM supplement_group g WHERE g.account_id=a.id AND g.status IN ('active','cancelling'))";
 const STATE_FROM: &str = " LEFT JOIN account_notification_state n ON n.account_id=a.id
-    LEFT JOIN account_connection_state c ON c.account_id=a.id
-    LEFT JOIN accountruntimesync r ON r.account_id=a.id";
+    LEFT JOIN account_connection_state c ON c.account_id=a.id";
 
 fn sql(error: rusqlite::Error) -> AnalysisError {
     AnalysisError::new("ACCOUNT_SQL", error.to_string())
@@ -201,12 +199,8 @@ fn account_row(row: &Row<'_>, states: bool) -> Result<Value, AnalysisError> {
             data.insert(name.into(), state);
         }
         data.insert(
-            "config_revision".into(),
-            json!(row.get::<_, i64>(IDENTITY.len() + 7).map_err(sql)?),
-        );
-        data.insert(
             "has_pending_supplement".into(),
-            json!(row.get::<_, bool>(IDENTITY.len() + 8).map_err(sql)?),
+            json!(row.get::<_, bool>(IDENTITY.len() + 7).map_err(sql)?),
         );
     }
     Ok(Value::Object(data))
@@ -235,11 +229,7 @@ pub(crate) fn snapshot_on(
     connection: &Connection,
     account_id: i64,
 ) -> Result<Option<Value>, AnalysisError> {
-    let mut account = select_accounts(connection, Some(account_id), false)?.pop();
-    if let Some(account) = account.as_mut() {
-        account["config_revision"] = json!(revision_on(connection, account_id)?);
-    }
-    Ok(account)
+    Ok(select_accounts(connection, Some(account_id), false)?.pop())
 }
 
 pub(crate) fn load_on(
@@ -278,46 +268,6 @@ pub(crate) fn ensure_current_on(
 fn require_on(connection: &Connection, account_id: i64) -> Result<Value, AnalysisError> {
     load_on(connection, account_id)?
         .ok_or_else(|| AnalysisError::new("ACCOUNT_NOT_FOUND", "账户不存在"))
-}
-
-pub(crate) fn revision_on(connection: &Connection, account_id: i64) -> Result<i64, AnalysisError> {
-    Ok(connection
-        .query_row(
-            "SELECT revision FROM accountruntimesync WHERE account_id=?1",
-            [account_id],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(sql)?
-        .unwrap_or(0))
-}
-
-// 沿用原表中的版本和创建幂等键，旧的同步尝试记录保持原样。
-fn bump_revision(
-    connection: &Connection,
-    account_id: i64,
-    key: Option<&str>,
-    now: &str,
-) -> Result<(), AnalysisError> {
-    let at = crate::time_us::parse(now).map_err(AnalysisError::from)?;
-    connection.execute("INSERT INTO accountruntimesync
-        (account_id,revision,status,reset_worker,create_request_key,attempts,requested_at_us)
-        VALUES (?1,1,'synchronized',0,?2,0,?3)
-        ON CONFLICT(account_id) DO UPDATE SET revision=revision+1,requested_at_us=excluded.requested_at_us",
-        params![account_id,key,at]).map_err(sql)?;
-    Ok(())
-}
-
-fn check_revision(account: &Value, request: &Value) -> Result<(), AnalysisError> {
-    if let Some(expected) = request.get("expected_revision") {
-        if expected != &account["config_revision"] {
-            return Err(AnalysisError::new(
-                "ACCOUNT_CONFLICT",
-                "账户配置已更新，请刷新后重试",
-            ));
-        }
-    }
-    Ok(())
 }
 
 pub(crate) fn latest_portfolio_on(
@@ -669,7 +619,13 @@ pub fn account_create(path: &str, request: &Value) -> Result<Value, AnalysisErro
                 crate::time_us::parse(now).map_err(invalid)?,
             )?;
         }
-        bump_revision(&connection, account_id, key, now)?;
+        if let Some(key) = key {
+            // 旧表仍承载创建幂等键，其余必填列只在创建时填充。
+            let at = crate::time_us::parse(now).map_err(AnalysisError::from)?;
+            connection.execute("INSERT INTO accountruntimesync
+                (account_id,revision,status,reset_worker,create_request_key,attempts,requested_at_us)
+                VALUES (?1,1,'synchronized',0,?2,0,?3)", params![account_id,key,at]).map_err(sql)?;
+        }
         Ok(json!({"account": require_on(&connection, account_id)?, "replayed": false}))
     })
 }
@@ -687,7 +643,6 @@ pub fn account_copy(path: &str, request: &Value) -> Result<Value, AnalysisError>
     writer_scope::immediate(&connection, || {
         let mut source = require_on(&connection, source_id)?;
         ensure_current_on(&connection, source_id)?;
-        check_revision(&source, request)?;
         if source["is_started"] == true {
             return Err(AnalysisError::new(
                 "ACCOUNT_CONFLICT",
@@ -712,7 +667,6 @@ pub fn account_copy(path: &str, request: &Value) -> Result<Value, AnalysisError>
             source["account_config"] = config.clone();
         }
         let account_id = insert_on(&connection, &source, now)?;
-        bump_revision(&connection, account_id, None, now)?;
         Ok(require_on(&connection, account_id)?)
     })
 }
@@ -815,7 +769,6 @@ pub fn account_update(path: &str, request: &Value) -> Result<Value, AnalysisErro
                 "账户正在执行，暂时无法修改配置",
             ));
         }
-        check_revision(&previous, request)?;
         if previous["connection_state"]["instance_id"] != request["instance_id"]
             || request["instance_id"].is_null()
         {
@@ -902,7 +855,6 @@ pub fn account_update(path: &str, request: &Value) -> Result<Value, AnalysisErro
             let key = crate::connection_state::config_key(channel, config)?;
             crate::connection_state::reset_connection_for_config(&connection, account_id, &key)?;
         }
-        bump_revision(&connection, account_id, None, now)?;
         require_on(&connection, account_id)
     })
 }
@@ -954,7 +906,6 @@ pub fn account_archive(path: &str, request: &Value) -> Result<Value, AnalysisErr
             )
             .map_err(sql)?;
         connection.execute("UPDATE account_settings SET schedule=json_set(schedule,'$.is_started',json('false')) WHERE account_id=?1", [account_id]).map_err(sql)?;
-        bump_revision(&connection, account_id, None, now)?;
         require_on(&connection, account_id)
     })
 }

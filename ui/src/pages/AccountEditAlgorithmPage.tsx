@@ -167,7 +167,7 @@ export function AccountAlgorithmSettings({ accountId, onSavingChange }: {
     setSaving(true)
     setSaveError(null)
     try {
-      const updated = await updateAccount(accountId, patch, acc.config_revision)
+      const updated = await updateAccount(accountId, patch)
       notifyAccountSettingsSave(accountId, updated)
       if (!alive.current) return
       setSavedAccount(updated)

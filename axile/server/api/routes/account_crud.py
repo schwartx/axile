@@ -154,7 +154,6 @@ async def copy_account(
                     "account_id": account_id,
                     "name": request.name.strip(),
                     "account_config": config,
-                    "expected_revision": source.config_revision,
                     "now": now_str(),
                 },
             )

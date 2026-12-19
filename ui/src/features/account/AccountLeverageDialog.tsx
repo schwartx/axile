@@ -60,7 +60,6 @@ export function AccountLeverageDialog({ accountId, account, channel, onSavingCha
 
   return (
     <AccountConfigDialog
-      revision={account.config_revision}
       accountId={accountId}
       title="杠杆和权重"
       hideActionsWhenClean

@@ -13,7 +13,7 @@ import { NOTIFICATION_STATUS_LABEL } from './notificationStatus'
 
 const notificationAction = 'inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-fill px-3 text-sm text-ink-1 hover:bg-option-hover focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-default disabled:opacity-45'
 
-type SavedNotification = Pick<Account, 'config_revision' | 'execution_notification_code' | 'execution_notification_status' | 'feishu_configured'>
+type SavedNotification = Pick<Account, 'execution_notification_code' | 'execution_notification_status' | 'feishu_configured'>
 
 export function AccountBasicDialog({ accountId, name, remark, notification, onSavingChange, onSaved }: {
   accountId: number
@@ -95,7 +95,7 @@ export function AccountBasicDialog({ accountId, name, remark, notification, onSa
     }
   }
 
-  return <AccountConfigDialog accountId={accountId} revision={savedNotification?.config_revision} title="基本信息"
+  return <AccountConfigDialog accountId={accountId} title="基本信息"
     patch={patch} dirty={draftName !== baseline.name || draftRemark !== baseline.remark || Boolean(webhook) || clearWebhook || code !== savedCode || resetting}
     preparePatch={preparePatch} onSavingChange={onSavingChange} onReset={() => reset(baseline)} onSaved={saved}>
     <div className="grid items-start gap-4 @min-[32rem]:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">

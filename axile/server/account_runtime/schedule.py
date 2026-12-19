@@ -68,7 +68,6 @@ class Schedule(Scheduler):
     def __init__(self, runtime):
         super().__init__()
         self.runtime = runtime
-        self.revision = -1
         self.cron: Cron | None = None
         self.master: datetime | None = None
         self.prepare: datetime | None = None
@@ -84,16 +83,12 @@ class Schedule(Scheduler):
         self.changed.set()
 
     def configure(self, account):
-        """只应用更新的已提交计划。"""
-        revision = account.config_revision
-        if revision <= self.revision:
-            return
+        """按已保存的配置重算排程，规则未变时保留到期点。"""
         now = _now()
         cron = account_cron(account)
         if cron != self.cron:
             self.master = cron.next(now) if cron else None
             self.cron = cron
-        self.revision = revision
         self.prepare = _prepare_after(now) if account.is_started and account.trade_channel in {"ctp", "tq"} else None
         self.pending = None
         self.refresh = bool(account.supplement and cron)
@@ -234,7 +229,7 @@ class Schedule(Scheduler):
         )
         try:
             # terminate 等待的是本次受理，不得等待常驻调度协程。
-            await asyncio.create_task(accept(r, request, schedule_revision=self.revision))
+            await asyncio.create_task(accept(r, request))
         except Busy:
             # 有新的手动任务抢先占位时仍保留到期点。配置失效时由账户停止旧排程。
             return not (r.task or r.terminating or r.slot.locked())

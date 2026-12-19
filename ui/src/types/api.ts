@@ -270,7 +270,6 @@ export interface Account {
   connection?: AccountConnection
   copied_from_account_id?: number | null
   copied_from_account_name?: string | null
-  config_revision?: number
   backtest_weight_type?: 'cs'
   backtest_fee_rate?: number
   id: number | null

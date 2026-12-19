@@ -130,6 +130,7 @@ class Account:
 
     async def current(self):
         """配置变化需由主管在旧进程退出后创建新实例。"""
+        previous = self.config
         value = await native_operation("account_get", {"account_id": self.account_id})
         state = (value or {}).get("connection_state") or {}
         if not value or value.get("archived_at") or state.get("instance_id") != self.state.binding.instance_id:
@@ -146,7 +147,8 @@ class Account:
             if self.config.portfolio_id != account.portfolio_id:
                 raise AccountConnectionUnavailable("执行期间账户组合已变更")
             return account
-        if account.config_revision < self.config.config_revision:
+        # 异步读取期间可能已应用新的配置，不能用较早的查询结果覆盖它。
+        if self.config is not previous:
             return self.config
         self._apply_snapshot(account)
         return account
@@ -157,14 +159,13 @@ class Account:
         self.config = account
         self.catalog.enabled = account.is_started
 
-    async def update_config(self, revision, data):
+    async def update_config(self, data):
         """持有账户槽提交配置；无法原地生效时停止受理，由主管恢复。"""
         saved = await native_operation(
             "account_update",
             {
                 "account_id": self.account_id,
                 "instance_id": self.state.binding.instance_id,
-                "expected_revision": revision,
                 "patch": data,
                 "now": now_str(),
             },

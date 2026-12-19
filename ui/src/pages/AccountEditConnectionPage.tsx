@@ -87,7 +87,7 @@ function ConnectionSettingsForm({ account: acc, onRefresh, onSavingChange, chann
     setSaving(true)
     onSavingChange?.(true)
     try {
-      const updated = await updateAccount(accountId, { account_config: nextConfig }, acc.config_revision)
+      const updated = await updateAccount(accountId, { account_config: nextConfig })
       notifyAccountSettingsSave(accountId, updated)
       toast('连接设置已更新')
       void refreshAccounts()

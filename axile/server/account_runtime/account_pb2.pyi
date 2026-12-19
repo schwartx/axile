@@ -47,12 +47,10 @@ class Identity(_message.Message):
     def __init__(self, protocol: _Optional[int] = ..., account_id: _Optional[int] = ..., instance_id: _Optional[str] = ..., config_key: _Optional[str] = ...) -> None: ...
 
 class ConfigUpdate(_message.Message):
-    __slots__ = ("patch_json", "expected_revision")
+    __slots__ = ("patch_json",)
     PATCH_JSON_FIELD_NUMBER: _ClassVar[int]
-    EXPECTED_REVISION_FIELD_NUMBER: _ClassVar[int]
     patch_json: bytes
-    expected_revision: int
-    def __init__(self, patch_json: _Optional[bytes] = ..., expected_revision: _Optional[int] = ...) -> None: ...
+    def __init__(self, patch_json: _Optional[bytes] = ...) -> None: ...
 
 class ConnectRequest(_message.Message):
     __slots__ = ("force", "expected_trading_day", "connect_account")
@@ -487,22 +485,18 @@ class CatalogReply(_message.Message):
     def __init__(self, rows: _Optional[_Mapping[str, Instrument]] = ..., waited_for_fill: bool = ..., error: _Optional[str] = ..., reason_code: _Optional[str] = ..., causes_json: _Optional[bytes] = ..., parameters_json: _Optional[bytes] = ...) -> None: ...
 
 class ReplayStatus(_message.Message):
-    __slots__ = ("desired", "state", "config_version", "effective_version", "recording_id", "error", "reason")
+    __slots__ = ("desired", "state", "recording_id", "error", "reason")
     DESIRED_FIELD_NUMBER: _ClassVar[int]
     STATE_FIELD_NUMBER: _ClassVar[int]
-    CONFIG_VERSION_FIELD_NUMBER: _ClassVar[int]
-    EFFECTIVE_VERSION_FIELD_NUMBER: _ClassVar[int]
     RECORDING_ID_FIELD_NUMBER: _ClassVar[int]
     ERROR_FIELD_NUMBER: _ClassVar[int]
     REASON_FIELD_NUMBER: _ClassVar[int]
     desired: bool
     state: str
-    config_version: int
-    effective_version: int
     recording_id: str
     error: str
     reason: str
-    def __init__(self, desired: bool = ..., state: _Optional[str] = ..., config_version: _Optional[int] = ..., effective_version: _Optional[int] = ..., recording_id: _Optional[str] = ..., error: _Optional[str] = ..., reason: _Optional[str] = ...) -> None: ...
+    def __init__(self, desired: bool = ..., state: _Optional[str] = ..., recording_id: _Optional[str] = ..., error: _Optional[str] = ..., reason: _Optional[str] = ...) -> None: ...
 
 class ConnectionStep(_message.Message):
     __slots__ = ("run_id", "step_id")

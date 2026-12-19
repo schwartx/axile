@@ -63,7 +63,7 @@ function TrialAccountConfig({ account, disabled, onLeverageChange, onControlsCha
     setRevision(value => value + 1)
   }
   const save = () => saveState.save(!symbols?.editing && !leverageDraft?.invalid, async () => {
-    const updated = await updateAccount(id, { ...leverageDraft?.changes, ...symbols?.patch }, data?.config_revision)
+    const updated = await updateAccount(id, { ...leverageDraft?.changes, ...symbols?.patch })
     await refresh()
     notifyAccountSettingsSave(id, updated)
     void useDomainStore.getState().refreshAccounts()

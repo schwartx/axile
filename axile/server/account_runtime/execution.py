@@ -37,7 +37,7 @@ class CancelledBeforeStart(Exception):
     """准备期间被取消或失去补发需求。"""
 
 
-async def _save_acceptance(runtime, request, execution_id, kind, schedule_revision):
+async def _save_acceptance(runtime, request, execution_id, kind):
     clear = kind == ExecutionKind.CLEAR_POSITIONS
     step = None if clear else request.supplement_step_id or None
     account = runtime.config
@@ -52,7 +52,6 @@ async def _save_acceptance(runtime, request, execution_id, kind, schedule_revisi
         "channel": account.trade_channel,
         "trigger_source": "empty_positions" if clear else request.trigger_source,
         "supplement_step_id": step,
-        "schedule_revision": schedule_revision,
     }
     if step:
         data.update(
@@ -67,7 +66,7 @@ async def _save_acceptance(runtime, request, execution_id, kind, schedule_revisi
     return await native_operation("execution_accepted", data)
 
 
-async def accept(runtime: Account, request: pb.ExecuteRequest, *, schedule_revision: int | None = None):
+async def accept(runtime: Account, request: pb.ExecuteRequest):
     """只受理空闲账户；重复请求查原凭据，不产生下一笔交易。"""
     if request.kind not in (pb.ExecuteRequest.REBALANCE, pb.ExecuteRequest.CLEAR_POSITIONS) or not request.command_id:
         raise ValueError("缺少执行类型或请求标识")
@@ -92,10 +91,10 @@ async def accept(runtime: Account, request: pb.ExecuteRequest, *, schedule_revis
         await runtime.current()
         key = new_execution_id()
         try:
-            if not await _save_acceptance(runtime, request, key, kind, schedule_revision):
+            if not await _save_acceptance(runtime, request, key, kind):
                 raise Busy("账户已有未收尾执行")
         except _core.NativeError as exc:
-            if exc.args[0] == "SCHEDULE_STOPPED" and schedule_revision == runtime.schedule.revision:
+            if exc.args[0] == "SCHEDULE_STOPPED":
                 runtime.schedule.stop()
             if exc.args[0] in ("SUPPLEMENT_NOT_RUNNABLE", "SCHEDULE_STOPPED"):
                 raise Busy("调度请求已失效") from exc

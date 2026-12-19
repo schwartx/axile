@@ -17,7 +17,6 @@ class ReplayConfig:
     """仅携带录制设置与冻结声明，不包含账户凭据。"""
 
     enabled: bool
-    config_version: int
     root: str
     context: dict[str, object]
     supported: bool
@@ -51,7 +50,6 @@ def replay_config(account: AccountContext) -> ReplayConfig:
         pass
     return ReplayConfig(
         enabled=account.replay_recording_enabled,
-        config_version=account.config_revision,
         root=str(replay_root()),
         context=context,
         supported=supported,
@@ -70,12 +68,9 @@ def replay_status(state: Any) -> pb.ReplayStatus:
     status = "error" if state.replay_error else "disabled"
     if config is not None and desired and not state.replay_error:
         status = "waiting_connection" if config.supported else "unsupported"
-    version = config.config_version if config is not None else 0
     return pb.ReplayStatus(
         desired=desired,
         state=status,
-        config_version=version,
-        effective_version=version if not desired and not state.replay_error else 0,
         error=state.replay_error,
     )
 
@@ -120,10 +115,9 @@ def sync_replay_connection(state: Any, ready: bool | None = None) -> None:
 
 
 def configure_replay(state: Any, config: ReplayConfig) -> pb.ReplayStatus:
-    """按版本请求启停，创建和排空文件均由录制器后台负责。"""
+    """按当前开关请求启停，创建和排空文件均由录制器后台负责。"""
     with state.replay_lock:
-        previous = state.replay_config
-        if previous is not None and config.config_version <= previous.config_version:
+        if state.replay_config == config and not state.replay_error:
             return replay_status(state)
         state.replay_config = config
         state.replay_error = None
@@ -135,7 +129,7 @@ def configure_replay(state: Any, config: ReplayConfig) -> pb.ReplayStatus:
                 if state.replay_execution_id is not None:
                     state.replay_recorder.begin_execution(state.replay_execution_id, state.replay_execution_symbols)
             if state.replay_recorder is not None:
-                state.replay_recorder.configure(config.enabled, config.config_version)
+                state.replay_recorder.configure(config.enabled)
                 sync_replay_connection(state)
         except Exception:
             state.replay_error = "录制配置未生效，交易继续运行"
@@ -185,16 +179,15 @@ async def recording_status(account: AccountContext) -> dict[str, object]:
 
     handle = get_supervisor().processes.get(account.id) if account.id is not None else None
     desired = account.replay_recording_enabled
-    version = account.config_revision
-    base: dict[str, object] = dict(desired=desired, config_version=version, recording_id=None, error=None)
+    base: dict[str, object] = dict(desired=desired, recording_id=None, error=None)
     if not handle or not handle.alive():
         if not desired:
-            return base | dict(state="disabled", effective_version=version)
+            return base | dict(state="disabled")
         state = "waiting_connection" if replay_config(account).supported else "unsupported"
-        return base | dict(state=state, effective_version=0)
+        return base | dict(state=state)
     try:
         async with asyncio.timeout(0.5):
             status = await handle.stub.GetReplayStatus(pb.Empty())
-        return base | {"effective_version": None} | {f.name: value for f, value in status.ListFields()}
+        return base | {f.name: value for f, value in status.ListFields()}
     except (grpc.aio.AioRpcError, TimeoutError):
-        return base | dict(state="error", effective_version=None, error="录制控制状态待确认；交易连接未改变")
+        return base | dict(state="error", error="录制控制状态待确认；交易连接未改变")

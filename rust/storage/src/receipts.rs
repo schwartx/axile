@@ -121,12 +121,7 @@ pub fn accept(path: &str, r: &Value) -> Result<Value> {
                 "SELECT coalesce(json_extract(schedule,'$.is_started'),0) FROM account_settings WHERE account_id=?",
                 [account], |row| row.get(0),
             ).map_err(sql)?;
-            let stale = if let Some(revision) = r["schedule_revision"].as_i64() {
-                crate::accounts::revision_on(&db, account)? != revision
-            } else {
-                false
-            };
-            if !enabled || stale {
+            if !enabled {
                 return Err(AnalysisError::new("SCHEDULE_STOPPED", "账户调度已停止"));
             }
         }

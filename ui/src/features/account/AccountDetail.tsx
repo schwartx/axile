@@ -308,7 +308,7 @@ export function AccountDetail({
     const generation = ++toggleGeneration.current
     const next = !isStarted
     try {
-      const updated = await updateAccount(accountId, { is_started: next }, acc?.config_revision)
+      const updated = await updateAccount(accountId, { is_started: next })
       if (generation !== toggleGeneration.current) return
       setStartedOverride(updated.is_started)
       toast(next ? '已启动自动执行' : '已暂停自动执行')

@@ -32,7 +32,7 @@ export function AccountTimerSettings({ account: acc, onRefresh, onSavingChange }
   const accountId = acc.id!
   const toast = useToastStore((s) => s.toast)
   const refreshAccounts = useDomainStore((s) => s.refreshAccounts)
-  const { saving, error: saveError, setError: setSaveError, save: saveSettings } = useTimerSave(accountId, acc.config_revision)
+  const { saving, error: saveError, setError: setSaveError, save: saveSettings } = useTimerSave(accountId)
   useLayoutEffect(() => { onSavingChange?.(saving) }, [saving, onSavingChange])
   const channel = useChannelDescriptor(acc?.trade_channel)
   const channels = useChannelCatalogStore((state) => state.channels)

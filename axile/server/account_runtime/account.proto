@@ -62,7 +62,7 @@ message Identity {
   string config_key = 4;
   reserved 5;
 }
-message ConfigUpdate { bytes patch_json = 1; optional uint64 expected_revision = 2; }
+message ConfigUpdate { bytes patch_json = 1; reserved 2; }
 message ConnectRequest {
   bool force = 1;
   string expected_trading_day = 2;
@@ -251,8 +251,7 @@ message CatalogReply {
 message ReplayStatus {
   bool desired = 1;
   string state = 2;
-  int64 config_version = 3;
-  optional int64 effective_version = 4;
+  reserved 3, 4;
   optional string recording_id = 5;
   optional string error = 6;
   optional string reason = 7;

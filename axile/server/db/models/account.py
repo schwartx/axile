@@ -188,7 +188,6 @@ class AccountSnapshot(AccountBase):
     archived_at: str | None = None
     updated_at: str = field(default_factory=now_str)
     created_at: str = field(default_factory=now_str)
-    config_revision: Annotated[int, Meta(ge=0)] = field(default=0)
 
     def validate(self) -> None:
         """在输入入口检查本对象的业务约束。"""

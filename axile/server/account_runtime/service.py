@@ -42,18 +42,21 @@ class AccountService(AccountServiceServicer):
     def __init__(self, runtime: Account):
         self.runtime = runtime
         self.shutdown = asyncio.Event()
+        self.config_lock = asyncio.Lock()
         self.corrections = Corrections()
         self.repairs: dict[str, HistoryProgress] = {}
 
     async def UpdateConfig(self, request, context):
         """只接受本账户的配置变更，客户端断开不能中断提交后的应用。"""
-        runtime = self.runtime
+        # 串行完成读取、合并和保存，避免两次局部更新基于同一份旧配置。
+        async with self.config_lock:
+            return await self._update_config(request)
+
+    async def _update_config(self, request):
         await self._require_editable()
-        current = await get_account(runtime.account_id)
+        current = await get_account(self.runtime.account_id)
         if not current or current.archived_at:
             raise LookupError("账户不存在或已归档")
-        if request.HasField("expected_revision") and request.expected_revision != current.config_revision:
-            return pb.CommandResult(result_json=encode({"error": "配置已更新，请刷新后重试"}))
         try:
             patch = parse_input(AccountUpdate, json.loads(request.patch_json))
             data = await prepare_patch(current, patch)
@@ -61,7 +64,7 @@ class AccountService(AccountServiceServicer):
             error = account_input_error_detail(exc, None)
             return pb.CommandResult(result_json=encode({"error": error}))
         try:
-            saved = await asyncio.shield(self._commit_config(current.config_revision, data))
+            saved = await asyncio.shield(self._commit_config(data))
         except _core.NativeError as exc:
             if exc.args[0] not in {"ACCOUNT_CONFLICT", "ACCOUNT_INPUT", "PORTFOLIO_NOT_FOUND"}:
                 raise
@@ -80,11 +83,11 @@ class AccountService(AccountServiceServicer):
         ):
             raise Busy("账户正忙")
 
-    async def _commit_config(self, revision, data):
+    async def _commit_config(self, data):
         runtime = self.runtime
         await self._require_editable()
         async with runtime.slot:
-            saved = await runtime.update_config(revision, data)
+            saved = await runtime.update_config(data)
             return await native_operation("account_public", {"account": saved, **public_fields()})
 
     async def ScheduleIdle(self, request, context):
