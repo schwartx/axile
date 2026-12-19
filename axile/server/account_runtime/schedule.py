@@ -11,14 +11,16 @@ from loguru import logger
 from axile.channels.gm_sessions import GMSessionSettings
 from axile.channels.rebalance_signal import schedule_channel as market_channel
 from axile.channels.schedule_clock import CN_FUTURES_DAY_PREPARE, CN_FUTURES_NIGHT_PREPARE, SCHEDULER_TIMEZONE
+from axile.common.cron import Cron
 from axile.common.market_calendar import (
     CalendarDayDecision,
     CalendarDecisionStatus,
     evaluate_channel_calendar_moment,
     schedule_windows,
 )
-from axile.common.schedule import Rule, latest_due, next_point
-from axile.executor.algorithms.utils.clock import clock_async_sleep, clock_now
+from axile.common.schedule import account_cron
+from axile.common.scheduler import Scheduler
+from axile.executor.algorithms.utils.clock import clock_now
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.transport import Busy
 from axile.server.execution import supplements
@@ -60,40 +62,41 @@ async def _record_schedule_skip(
     )
 
 
-class Schedule:
+class Schedule(Scheduler):
     """一个账户一个唤醒点，交易执行与补发串行。"""
 
     def __init__(self, runtime):
+        super().__init__()
         self.runtime = runtime
-        self.changed = asyncio.Event()
         self.revision = -1
-        self.rules: list[Rule] = []
+        self.cron: Cron | None = None
         self.master: datetime | None = None
         self.prepare: datetime | None = None
         self.pending: dict | None = None
         self.refresh = False
         self.dispatching = False
-        self.waiting_until: datetime | None = None
 
     def stop(self):
         """清仓受理后立即撤销自动调度。"""
-        self.rules = []
+        self.cron = None
         self.master = self.prepare = self.pending = None
         self.refresh = False
         self.changed.set()
 
-    def configure(self, account, rules: list[Rule], revision: int):
+    def configure(self, account):
         """只应用更新的已提交计划。"""
+        revision = account.replay_config_version
         if revision <= self.revision:
             return
         now = _now()
+        cron = account_cron(account)
+        if cron != self.cron:
+            self.master = cron.next(now) if cron else None
+            self.cron = cron
         self.revision = revision
-        if rules != self.rules:
-            self.master = next_point(rules, now)
-            self.rules = rules
         self.prepare = _prepare_after(now) if account.is_started and account.trade_channel in {"ctp", "tq"} else None
         self.pending = None
-        self.refresh = bool(account.supplement and rules)
+        self.refresh = bool(account.supplement and cron)
         self.changed.set()
 
     def idle(self) -> bool:
@@ -123,25 +126,6 @@ class Schedule:
                 )
             )
         return min(points, default=None)
-
-    async def _wait(self, deadline):
-        if deadline is None:
-            await self.changed.wait()
-            return
-        self.waiting_until = deadline
-        tasks = [
-            asyncio.create_task(self.changed.wait()),
-            asyncio.create_task(clock_async_sleep((deadline - _now()).total_seconds())),
-        ]
-        try:
-            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-            for task in done:
-                task.result()
-        finally:
-            self.waiting_until = None
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def run(self):
         """等待配置、最近到期点或当前执行结束。"""
@@ -183,9 +167,9 @@ class Schedule:
         if self.pending and now >= datetime.fromisoformat(self.pending["group"]["expires_at"]):
             self.refresh = True
             return
-        if self.master and self.master <= now:
-            point = latest_due(self.rules, self.master, now)
-            following = next_point(self.rules, point + timedelta(minutes=1))
+        if self.cron and self.master and self.master <= now:
+            point = self.cron.latest_due(self.master, now)
+            following = self.cron.next(point, exclusive=True)
             if r.disconnected:
                 self.master = following
                 return
@@ -252,6 +236,6 @@ class Schedule:
             # terminate 等待的是本次受理，不得等待常驻调度协程。
             await asyncio.create_task(accept(r, request, schedule_revision=self.revision))
         except Busy:
-            # 有新的手动任务抢先占位时仍保留到期点。已失效的配置由主管重新下发。
+            # 有新的手动任务抢先占位时仍保留到期点。配置失效时等待主管通知重载。
             return not (r.task or r.terminating or r.slot.locked())
         return True

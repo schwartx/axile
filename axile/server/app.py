@@ -26,7 +26,6 @@ from axile.server.algorithm_loading import (
 from axile.server.api.main import api_router
 from axile.server.compression import CompressionMiddleware
 from axile.server.core.log_config import setup_logging
-from axile.server.core.scheduler import scheduler
 from axile.server.core.single_worker import ensure_single_worker
 from axile.server.db.models.account import AccountControlConfigError
 from axile.server.error_details import json_error_value
@@ -94,15 +93,14 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         async with account_services():
             load_configured_algorithm_directories()
             load_configured_algorithm_modules()
-            from axile.server.data_transfer import configure_cleanup_schedule, configure_schedule
+            from axile.server import data_transfer
 
-            configure_cleanup_schedule()
-            configure_schedule()
+            data_transfer.configure_cleanup_schedule()
+            data_transfer.configure_schedule()
             from axile.server.execution import notification_outbox
 
             notification_outbox.recovering = True
             try:
-                scheduler.start(paused=True)
                 from axile.server.time_check.service import service as time_check_service
 
                 await time_check_service.start(first_run=settings.time_check_first_run)
@@ -110,7 +108,11 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             finally:
                 notification_outbox.recovering = False
             await notification_outbox.recover_notifications()
-            scheduler.resume()
+            timers = [
+                asyncio.create_task(time_check_service.timer.run(time_check_service.automatic), name="time-check"),
+                asyncio.create_task(data_transfer.pull_timer.run(data_transfer.scheduled_pull), name="data-transfer"),
+                asyncio.create_task(data_transfer.cleanup_timer.run(data_transfer.scheduled_cleanup), name="cleanup"),
+            ]
             # 核心服务先就绪；每个账户独立恢复，不等待柜台登录、合约查询或账户限流。
             account_recovery = asyncio.create_task(_recover_accounts_in_background(), name="axile-account-recovery")
             _.state.account_recovery = account_recovery
@@ -122,12 +124,12 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
                 from axile.server.connection_validation import service as validation_service
                 from axile.server.market_data import close_market_data
 
-                account_recovery.cancel()
-                await asyncio.gather(account_recovery, return_exceptions=True)
+                for task in [account_recovery, *timers]:
+                    task.cancel()
+                await asyncio.gather(account_recovery, *timers, return_exceptions=True)
                 await analysis.stop()
                 await validation_service.close()
                 await time_check_service.close()
-                scheduler.shutdown()
                 await asyncio.to_thread(close_market_data)
     finally:
         await native_call(_core.close_database, database_path())

@@ -72,9 +72,9 @@ def _validate_cron_expr(value: Optional[str]) -> Optional[str]:
         非空但无法解析为合法 crontab 时抛出，在 HTTP 输入入口返回 422，
         避免非法表达式落库后在「启动」时把调度器打挂。
     """
-    from axile.server.cron import is_blank_cron_expr, parse_cron_expr
+    from axile.common.cron import parse_cron_expr
 
-    if is_blank_cron_expr(value):
+    if not value or not value.strip():
         return value
     parse_cron_expr(value)  # 无法解析会抛 ValueError
     return value

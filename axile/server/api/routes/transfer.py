@@ -73,9 +73,9 @@ def get_settings():
 
 
 @router.put("/settings", response_model=None)
-def save_settings(plan: dict):
+async def save_settings(plan: dict):
     """保存规则并更新定时任务。"""
-    service.save_plan(_plan(plan))
+    await native_call(service.save_plan, _plan(plan))
     service.configure_schedule()
     return {"saved": True}
 
@@ -86,7 +86,11 @@ async def export(plan: dict, requester: str = ""):
     try:
         async with service._lock:
             if requester:
-                package = await native_call(service.prepare_package, _plan(plan), requester)
+                try:
+                    package = await native_call(service.prepare_package, _plan(plan), requester)
+                finally:
+                    # 准备包时可能补交上次回执，回到事件循环后更新清理计划。
+                    service.configure_cleanup_schedule()
             else:
                 package, _ = await native_call(service.export_package, _plan(plan))
         return FileResponse(package, filename=package.name, media_type="application/octet-stream")
@@ -158,6 +162,9 @@ async def acknowledge(receipt: dict, plan: dict):
             return await native_call(service.acknowledge, receipt, _plan(plan))
     except Exception as exc:
         raise HTTPException(409, "接收确认无效或清理未完成") from exc
+    finally:
+        # 回执处理可能在写入待清理标记后中断。
+        service.configure_cleanup_schedule()
 
 
 @router.post("/move", response_model=None)

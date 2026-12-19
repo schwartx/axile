@@ -13,9 +13,6 @@ from axile.server._native import _core
 
 @pytest.fixture
 def peers(tmp_path, monkeypatch):
-    from axile.server.core import scheduler
-
-    monkeypatch.setattr(scheduler, "scheduler", scheduler.Scheduler(timezone=scheduler.SCHEDULER_TIMEZONE))
     source = tmp_path / "source" / "axile.db"
     target = tmp_path / "target" / "axile.db"
     for p in (source, target):

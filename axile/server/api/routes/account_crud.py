@@ -436,13 +436,12 @@ async def update_account(
     from axile.server.execution.notification_outbox import wake_notifications
 
     if set(data) == {"replay_recording_enabled"}:
-        # 录制开关也会递增配置版本。只交付新版本，不触发重连。
-        from axile.server.execution.account_runtime_sync import configure_schedule
+        # 录制开关也会递增配置版本。只通知重新读取配置，不触发重连。
+        from axile.server.execution.account_runtime_sync import reload_schedule
 
         handle = get_supervisor().current(account_id)
         if handle and handle.managed:
-            current = from_payload(Account, db_account)
-            await configure_schedule(handle, current, current.replay_config_version)
+            await reload_schedule(handle)
         await _configure_replay_response(db_account, response)
         sync = db_account["runtime_sync"]
         if previous_sync is None or previous_sync.status == "synchronized":

@@ -6,25 +6,26 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Annotated, Any
 
-from apscheduler.triggers.cron import CronTrigger  # type: ignore[import-not-found]
 from fastapi import APIRouter, Depends, HTTPException, status
 from msgspec import Meta
 
 from axile.channels import get_channel
 from axile.channels.gm_sessions import GMSessionSettings
+from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
 from axile.channels.schedule_settings import validate_schedule_options
 from axile.common.china_stock import STOCK_SPECIAL_WINDOWS, stock_phase
+from axile.common.cron import Cron
 from axile.common.market_calendar import (
     CalendarDecisionStatus,
     evaluate_channel_calendar_moment,
     schedule_windows,
 )
+from axile.common.schedule import effective_cron
 from axile.common.serialization import provided_fields
 from axile.common.trade_channel import TradeChannel
 from axile.common.trading_calendar import SHINNY_COVERAGE_START, shinny_coverage_end
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.server.api.inputs import json_body
-from axile.server.cron import SCHEDULER_TIMEZONE, effective_triggers, is_blank_cron_expr
 from axile.server.db.models.account_settings import SupplementSettings
 from axile.server.supplement_plan import plan_supplements
 
@@ -65,29 +66,20 @@ def _field_error(field: str, message: str) -> HTTPException:
 
 
 def _next_schedule_times(
-    triggers: list[CronTrigger],
+    cron: Cron,
     *,
     start: datetime,
     limit: int,
     exclusive: bool = False,
 ) -> list[datetime]:
-    """合并多个 CronTrigger，按北京时间返回去重后的未来触发点。"""
-    next_values = [trigger.get_next_fire_time(None, start) for trigger in triggers]
-    if exclusive:
-        for index, value in enumerate(next_values):
-            while value is not None and value <= start:
-                value = triggers[index].get_next_fire_time(value, value)
-            next_values[index] = value
-    result: list[datetime] = []
-    while len(result) < limit:
-        candidates = [value for value in next_values if value is not None]
-        if not candidates:
+    """按北京时间返回去重后的未来触发点。"""
+    result = []
+    for _ in range(limit):
+        point = cron.next(start, exclusive=exclusive)
+        if point is None:
             break
-        current = min(candidates)
-        result.append(current)
-        for index, value in enumerate(next_values):
-            if value == current:
-                next_values[index] = triggers[index].get_next_fire_time(current, current)
+        result.append(point)
+        start, exclusive = point, True
     return result
 
 
@@ -173,7 +165,16 @@ async def schedule_preview(
 
     evaluated_at = clock_now(tz=SCHEDULER_TIMEZONE)
     calendar = _calendar_summary(payload.trade_channel, evaluated_at)
-    if is_blank_cron_expr(payload.cron_expr):
+    try:
+        cron = effective_cron(
+            payload.cron_expr,
+            payload.trade_channel,
+            GMSessionSettings.from_channel_options(payload.channel_options),
+        )
+    except ValueError as exc:
+        raise _field_error("cron_expr", str(exc)) from exc
+
+    if cron is None:
         return {
             "timezone": "Asia/Shanghai",
             "evaluated_at": evaluated_at,
@@ -182,15 +183,6 @@ async def schedule_preview(
             "next_cursor": None,
             "has_more": False,
         }
-    try:
-        triggers = effective_triggers(
-            payload.cron_expr,
-            payload.trade_channel,
-            GMSessionSettings.from_channel_options(payload.channel_options),
-        )
-    except ValueError as exc:
-        raise _field_error("cron_expr", str(exc)) from exc
-
     if payload.scheduled_ats is not None:
         bases = sorted({value.astimezone(SCHEDULER_TIMEZONE) for value in payload.scheduled_ats})
         return {
@@ -204,7 +196,7 @@ async def schedule_preview(
 
     start = payload.after.astimezone(SCHEDULER_TIMEZONE) if payload.after is not None else evaluated_at
     scheduled = _next_schedule_times(
-        triggers,
+        cron,
         start=start,
         limit=payload.limit + 1,
         exclusive=payload.after is not None,
@@ -215,9 +207,7 @@ async def schedule_preview(
         from datetime import timedelta
 
         lookback = start - timedelta(minutes=payload.supplement.count * payload.supplement.interval_minutes)
-        bases = _next_schedule_times(
-            triggers, start=lookback, limit=(payload.supplement.count + 1) * (payload.limit + 2)
-        )
+        bases = _next_schedule_times(cron, start=lookback, limit=(payload.supplement.count + 1) * (payload.limit + 2))
         expanded = []
         for base in bases:
             decision = evaluate_channel_calendar_moment(

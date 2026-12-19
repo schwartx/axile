@@ -83,14 +83,9 @@ def _runtime_error_text(exc: Exception) -> str:
     return "\n\n".join(dict.fromkeys(str(part) for part in parts if part))
 
 
-async def configure_schedule(handle, account: AccountSnapshot, revision: int):
-    """仅在主进程解析 Cron，向账户发送不可执行的时间取值表。"""
-    from axile.common.serialization import to_payload
-    from axile.server.account_runtime.transport import encode
-    from axile.server.cron import compile_rules
-
-    plan = pb.SchedulePlan(revision=revision, rules_json=encode(to_payload(compile_rules(account))))
-    await rpc(handle.stub.ConfigureSchedule, plan, timeout=5)
+async def reload_schedule(handle):
+    """通知账户重新读取排程，首次成功后由主管负责恢复进程。"""
+    await rpc(handle.stub.ReloadSchedule, pb.Empty(), timeout=5)
     handle.managed = True
 
 
@@ -116,7 +111,7 @@ async def _prepare_runtime_target(
         return "synchronized", None
     handle = await supervisor.get_locked(key)
     configure_source(handle, account.is_started, target.last_execution)
-    await configure_schedule(handle, account, target.revision)
+    await reload_schedule(handle)
     await rpc(handle.stub.ConfigureReplay, pb.Empty(), timeout=5)
     if not account.is_started or (await rpc(handle.stub.Identify, pb.Empty(), timeout=3)).manually_disconnected:
         return "synchronized", None
@@ -154,7 +149,7 @@ async def _reconcile_locked(
 
 
 async def recover_managed_account(account: AccountSnapshot) -> None:
-    """在生命周期锁内重新下发最新计划，盘前重建后再核对结算费用。"""
+    """在生命周期锁内通知账户重新加载计划，盘前重建后再核对结算费用。"""
     from axile.server.execution.catalog_preheat import arm_catalog_preheat, preheat_window
     from axile.server.settlement_fees import sync_latest_fees
 

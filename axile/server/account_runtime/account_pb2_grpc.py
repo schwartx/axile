@@ -141,9 +141,9 @@ class AccountServiceStub(object):
                 request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Symbols.SerializeToString,
                 response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Instruments.FromString,
                 )
-        self.ConfigureSchedule = channel.unary_unary(
-                '/axile.account.v1.AccountService/ConfigureSchedule',
-                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.SchedulePlan.SerializeToString,
+        self.ReloadSchedule = channel.unary_unary(
+                '/axile.account.v1.AccountService/ReloadSchedule',
+                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
                 response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
                 )
         self.ScheduleIdle = channel.unary_unary(
@@ -358,7 +358,7 @@ class AccountServiceServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
-    def ConfigureSchedule(self, request, context):
+    def ReloadSchedule(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -558,9 +558,9 @@ def add_AccountServiceServicer_to_server(servicer, server):
                     request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Symbols.FromString,
                     response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Instruments.SerializeToString,
             ),
-            'ConfigureSchedule': grpc.unary_unary_rpc_method_handler(
-                    servicer.ConfigureSchedule,
-                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.SchedulePlan.FromString,
+            'ReloadSchedule': grpc.unary_unary_rpc_method_handler(
+                    servicer.ReloadSchedule,
+                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
                     response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
             ),
             'ScheduleIdle': grpc.unary_unary_rpc_method_handler(
@@ -1056,7 +1056,7 @@ class AccountService(object):
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 
     @staticmethod
-    def ConfigureSchedule(request,
+    def ReloadSchedule(request,
             target,
             options=(),
             channel_credentials=None,
@@ -1066,8 +1066,8 @@ class AccountService(object):
             wait_for_ready=None,
             timeout=None,
             metadata=None):
-        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/ConfigureSchedule',
-            axile_dot_server_dot_account__runtime_dot_account__pb2.SchedulePlan.SerializeToString,
+        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/ReloadSchedule',
+            axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
             axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)

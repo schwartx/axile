@@ -8,24 +8,23 @@ from typing import Any, Literal
 
 from loguru import logger
 
+from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
+from axile.common.cron import Cron
+from axile.common.scheduler import Periodic
 from axile.common.serialization import copy_data, from_payload, to_payload
 from axile.executor.algorithms.utils.clock import clock_now
-from axile.server.core.scheduler import scheduler
-from axile.server.cron import SCHEDULER_TIMEZONE, combine_cron_triggers, parse_cron_expr
 from axile.server.native_store import native_operation
 from axile.server.time_check.models import TimeCheckSettings
 from axile.server.time_check.probes import ntp_probe
 
-_JOB = "system-time-check"
-
 
 def preview(cron_expr: str, count: int = 5) -> list[str]:
     """使用与实际调度相同的 Cron 规则计算未来执行时间。"""
-    trigger = combine_cron_triggers(parse_cron_expr(cron_expr))
+    trigger = Cron(cron_expr)
     now = clock_now().astimezone(SCHEDULER_TIMEZONE)
     result = []
     for _ in range(count):
-        following = trigger.get_next_fire_time(None, now)
+        following = trigger.next(now)
         if following is None:
             break
         result.append(following.isoformat())
@@ -57,6 +56,7 @@ class TimeCheckService:
     """数据库是配置及结果真源，广播订阅不触发检查。"""
 
     def __init__(self) -> None:
+        self.timer = Periodic()
         self.settings = TimeCheckSettings()
         self.state: dict[str, Any] = {}
         self.task: asyncio.Task[None] | None = None
@@ -88,8 +88,7 @@ class TimeCheckService:
 
     def snapshot(self) -> dict[str, Any]:
         """同时返回状态及其版本，方便重连恢复和多窗口同步。"""
-        job = scheduler.get_job(_JOB)
-        next_run = getattr(job, "next_run_time", None)
+        next_run = self.timer.next_run
         status = "warning" if self.state.get("alerts") else "enabled" if self.settings.enabled else "disabled"
         return {
             "stream_id": self.stream_id,
@@ -130,17 +129,7 @@ class TimeCheckService:
 
     def schedule(self) -> None:
         """关闭只取消未来触发；不打断正在检查的任务。"""
-        if scheduler.get_job(_JOB):
-            scheduler.remove_job(_JOB)
-        if self.settings.enabled:
-            scheduler.add_job(
-                self.automatic,
-                combine_cron_triggers(parse_cron_expr(self.settings.cron_expr)),
-                id=_JOB,
-                max_instances=1,
-                coalesce=True,
-                misfire_grace_time=1,
-            )
+        self.timer.configure(Cron(self.settings.cron_expr) if self.settings.enabled else None)
 
     async def automatic(self) -> None:
         """调度回调与手工触发共用执行互斥。"""
