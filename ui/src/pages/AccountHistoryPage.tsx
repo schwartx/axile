@@ -20,11 +20,12 @@ import { AccountPageTitle } from '@/features/account/pageHead'
 import { Toggle } from '@/features/account/editUi'
 import { FeeControl } from '@/features/history/FeeControl'
 import { getAccount } from '@/lib/api/accounts'
+import { updateAccount } from '@/features/account/updateAccount'
 import { getPortfolios } from '@/lib/api/portfolios'
 import { shanghaiLabel } from '@/features/history/costs'
 import { intervalSelection, pointTime, reconcileSelection, selectionLabel, type ChartSelection } from '@/features/history/chartModel'
 import { loadPerformanceView, performanceViewports, performanceViews, savePerformanceView, type BacktestMode } from '@/features/history/viewState'
-import { getPerformanceCosts, selectionQuery, savePerformanceSettings, type AnalysisMetadata } from '@/lib/api/performance'
+import { getPerformanceCosts, selectionQuery, type AnalysisMetadata } from '@/lib/api/performance'
 import { usePerformanceSnapshot } from '@/features/history/usePerformanceSnapshot'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { withViewTransition } from '@/lib/viewTransition'
@@ -311,12 +312,14 @@ function AccountHistory({ accountId }: { accountId: number }) {
     setSaving(true)
     setSaveError(null)
     try {
-      const next = await savePerformanceSettings(accountId, parsed)
-      if (!mounted.current) return
-      setSaved(next)
-      setDraft(null)
-      void account.refresh()
-      void refresh()
+      const apply = () => {
+        if (!mounted.current) return
+        setSaved(parsed)
+        setDraft(current => current === draft ? null : current)
+        void account.refresh()
+        void refresh()
+      }
+      if (await updateAccount(accountId, { backtest_fee_rate: parsed.backtest_fee_rate }, apply)) apply()
     } catch (error) {
       if (mounted.current) setSaveError(error instanceof Error ? error : new Error(String(error)))
     } finally {

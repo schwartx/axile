@@ -141,20 +141,20 @@ class AccountServiceStub(object):
                 request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Symbols.SerializeToString,
                 response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Instruments.FromString,
                 )
-        self.ReloadSchedule = channel.unary_unary(
-                '/axile.account.v1.AccountService/ReloadSchedule',
-                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
-                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
+        self.UpdateConfig = channel.unary_unary(
+                '/axile.account.v1.AccountService/UpdateConfig',
+                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ConfigUpdate.SerializeToString,
+                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ConfigReceipt.FromString,
+                )
+        self.WaitConfig = channel.unary_unary(
+                '/axile.account.v1.AccountService/WaitConfig',
+                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ConfigReceipt.SerializeToString,
+                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.FromString,
                 )
         self.ScheduleIdle = channel.unary_unary(
                 '/axile.account.v1.AccountService/ScheduleIdle',
                 request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
                 response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.IdleWindow.FromString,
-                )
-        self.ConfigureReplay = channel.unary_unary(
-                '/axile.account.v1.AccountService/ConfigureReplay',
-                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
-                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ReplayStatus.FromString,
                 )
         self.GetReplayStatus = channel.unary_unary(
                 '/axile.account.v1.AccountService/GetReplayStatus',
@@ -358,19 +358,19 @@ class AccountServiceServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
-    def ReloadSchedule(self, request, context):
+    def UpdateConfig(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def WaitConfig(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
     def ScheduleIdle(self, request, context):
-        """Missing associated documentation comment in .proto file."""
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details('Method not implemented!')
-        raise NotImplementedError('Method not implemented!')
-
-    def ConfigureReplay(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -558,20 +558,20 @@ def add_AccountServiceServicer_to_server(servicer, server):
                     request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Symbols.FromString,
                     response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Instruments.SerializeToString,
             ),
-            'ReloadSchedule': grpc.unary_unary_rpc_method_handler(
-                    servicer.ReloadSchedule,
-                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
-                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
+            'UpdateConfig': grpc.unary_unary_rpc_method_handler(
+                    servicer.UpdateConfig,
+                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ConfigUpdate.FromString,
+                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ConfigReceipt.SerializeToString,
+            ),
+            'WaitConfig': grpc.unary_unary_rpc_method_handler(
+                    servicer.WaitConfig,
+                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ConfigReceipt.FromString,
+                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.SerializeToString,
             ),
             'ScheduleIdle': grpc.unary_unary_rpc_method_handler(
                     servicer.ScheduleIdle,
                     request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
                     response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.IdleWindow.SerializeToString,
-            ),
-            'ConfigureReplay': grpc.unary_unary_rpc_method_handler(
-                    servicer.ConfigureReplay,
-                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
-                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ReplayStatus.SerializeToString,
             ),
             'GetReplayStatus': grpc.unary_unary_rpc_method_handler(
                     servicer.GetReplayStatus,
@@ -1056,7 +1056,7 @@ class AccountService(object):
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 
     @staticmethod
-    def ReloadSchedule(request,
+    def UpdateConfig(request,
             target,
             options=(),
             channel_credentials=None,
@@ -1066,9 +1066,26 @@ class AccountService(object):
             wait_for_ready=None,
             timeout=None,
             metadata=None):
-        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/ReloadSchedule',
-            axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
-            axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
+        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/UpdateConfig',
+            axile_dot_server_dot_account__runtime_dot_account__pb2.ConfigUpdate.SerializeToString,
+            axile_dot_server_dot_account__runtime_dot_account__pb2.ConfigReceipt.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def WaitConfig(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/WaitConfig',
+            axile_dot_server_dot_account__runtime_dot_account__pb2.ConfigReceipt.SerializeToString,
+            axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 
@@ -1086,23 +1103,6 @@ class AccountService(object):
         return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/ScheduleIdle',
             axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
             axile_dot_server_dot_account__runtime_dot_account__pb2.IdleWindow.FromString,
-            options, channel_credentials,
-            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
-
-    @staticmethod
-    def ConfigureReplay(request,
-            target,
-            options=(),
-            channel_credentials=None,
-            call_credentials=None,
-            insecure=False,
-            compression=None,
-            wait_for_ready=None,
-            timeout=None,
-            metadata=None):
-        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/ConfigureReplay',
-            axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
-            axile_dot_server_dot_account__runtime_dot_account__pb2.ReplayStatus.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 

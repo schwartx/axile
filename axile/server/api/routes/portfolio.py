@@ -13,7 +13,7 @@ from axile.executor.models.portfolio_target import apply_symbol_controls
 from axile.server._native import _core
 from axile.server.api.inputs import json_body
 from axile.server.db.models import Portfolio, PortfolioCreate, PortfolioUpdate, ValidateCustomCalcRequest
-from axile.server.db.models.account import AccountContext, AccountSnapshot
+from axile.server.db.models.account import Account
 from axile.server.db.models.base import now_str
 from axile.server.db.models.portfolio import SymbolControlPreviewRequest
 from axile.server.error_details import exception_details
@@ -148,7 +148,7 @@ async def update_portfolio(
     return Response(value, media_type="application/json", status_code=200)
 
 
-async def _target_fields(portfolio: Portfolio, account: AccountContext | None) -> dict[str, Any]:
+async def _target_fields(portfolio: Portfolio, account: Account | None) -> dict[str, Any]:
     """生成目标快照字段。"""
     if account is None:
         raise HTTPException(status_code=422, detail="保存或刷新生效目标需要真实账户，请先绑定或选择账户")
@@ -215,7 +215,7 @@ async def refresh_target_snapshot(key: int, *, by_account: bool) -> dict[str, An
         if context[binding] != first[binding]:
             raise HTTPException(409, "账户与组合的绑定已变化，请重新刷新")
         portfolio = from_payload(Portfolio, context["portfolio"])
-        account = from_payload(AccountSnapshot, context["account"]) if context["account"] is not None else None
+        account = from_payload(Account, context["account"]) if context["account"] is not None else None
         fields = await _target_fields(portfolio, account)
         snapshot = await append_target_weight_snapshot(
             portfolio_id=portfolio_id, account_id=account_id, source="manual", **fields
@@ -228,7 +228,7 @@ async def refresh_target_snapshot(key: int, *, by_account: bool) -> dict[str, An
 
 
 async def _run_custom_calc_validation(
-    account: AccountContext | None,
+    account: Account | None,
     custom_calc_py_code: str,
     *,
     leverage_overrides: dict[str, float] | None = None,
@@ -325,7 +325,7 @@ async def validate_custom_calc(
     value = await _portfolio_native(
         "portfolio_operation", {"op": "validation_context", "account_id": payload.account_id}
     )
-    account = from_payload(AccountSnapshot, value)
+    account = from_payload(Account, value)
     try:
         validate_leverage(get_channel(account.trade_channel).descriptor, overrides)
     except ValueError as exc:

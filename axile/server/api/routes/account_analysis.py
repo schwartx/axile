@@ -21,7 +21,7 @@ from axile.server.account_runtime.supervisor import get_supervisor
 from axile.server.account_runtime.transport import encode, rpc
 from axile.server.api.inputs import json_body, query_params
 from axile.server.api.routes.account_ctp_tools import local_statement_days, query_settlement_statement
-from axile.server.api.routes.account_support import _get_account_snapshot_or_404
+from axile.server.api.routes.account_support import _get_account_or_404
 from axile.server.connection_state import connection_config_key
 from axile.server.core.db import database_path
 from axile.server.db.models.performance import RangeKey
@@ -119,7 +119,7 @@ async def get_repairs(account_id: AccountId, query: Annotated[RepairQuery, Depen
     if query.view == "rows":
         details = await _query(account_id, "repairs", **window)
         return {"rows": details["rows"]}
-    account = await _get_account_snapshot_or_404(account_id)
+    account = await _get_account_or_404(account_id)
     try:
         plugin = get_channel(account.trade_channel)
     except KeyError:
@@ -214,7 +214,7 @@ async def settlement_preview(
     if body.day not in preview.days:
         raise HTTPException(422, detail="交易日不在当前绩效范围")
     if preview.income_currency:
-        account = await _get_account_snapshot_or_404(account_id)
+        account = await _get_account_or_404(account_id)
         if connection_config_key(account.trade_channel, account.account_config) != preview.config_key:
             raise HTTPException(409, detail="账户配置已变化，请重新核对")
         data = await preview_income(
@@ -258,7 +258,7 @@ async def settlement_preview(
     )
     for item in data["items"]:
         item["id"] = uuid4().hex
-    account = await _get_account_snapshot_or_404(account_id)
+    account = await _get_account_or_404(account_id)
     _preview(account_id, body, body.preview_id)
     await _stage(account, **to_payload(body), config_key=preview.config_key, items=data["items"])
     return {"found": True, **data}
@@ -267,7 +267,7 @@ async def settlement_preview(
 @router.post("/analysis/{account_id}/trade-candidates", response_model=None)
 async def trade_candidates(account_id: AccountId, body: Annotated[AnalysisQuery, Depends(json_body(AnalysisQuery))]):
     """核对本交易日尚未计入绩效的柜台成交。"""
-    account = await _get_account_snapshot_or_404(account_id)
+    account = await _get_account_or_404(account_id)
     if str(account.trade_channel) != "ctp":
         raise HTTPException(422, detail="仅 CTP 支持查询柜台成交")
     try:
@@ -282,7 +282,7 @@ async def trade_candidates(account_id: AccountId, body: Annotated[AnalysisQuery,
 @router.post("/analysis/{account_id}/quotes", status_code=202, response_model=None)
 async def save_quotes(account_id: AccountId, body: Annotated[ManualQuotes, Depends(json_body(ManualQuotes))]):
     """无交易进程的归档与信号账户保留手动修正。"""
-    account = await _get_account_snapshot_or_404(account_id)
+    account = await _get_account_or_404(account_id)
     if not account.archived_at:
         raise HTTPException(409, detail="请通过账户进程保存历史修正")
     try:

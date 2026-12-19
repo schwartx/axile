@@ -320,7 +320,7 @@ async def _quiet() -> bool:
     from axile.server.native_store import native_operation
 
     supervisor = get_supervisor()
-    active = await native_operation("runtime_sync_scan", {"started_only": True})
+    active = await native_operation("resident_accounts", {})
     handles = [supervisor.current(key) for key in set(active).union(supervisor.processes)]
     if any(handle is None for handle in handles):
         return False

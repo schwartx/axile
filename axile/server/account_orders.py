@@ -8,11 +8,11 @@ from typing import Any
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.supervisor import existing
 from axile.server.account_runtime.transport import rpc
-from axile.server.db.models.account import AccountContext
+from axile.server.db.models.account import Account
 from axile.server.native_store import native_operation
 
 
-async def query_repair_trades(account: AccountContext) -> list[dict]:
+async def query_repair_trades(account: Account) -> list[dict]:
     """仅用户主动核对时请求成交，不连带刷新资产。"""
     result = await rpc(existing(account).stub.GetRepairTrades, pb.Empty())
     return [json.loads(row) for row in result.trades_json]
@@ -59,7 +59,7 @@ def merge_snapshot(result: dict[str, Any], receipts: dict | None = None) -> dict
     }
 
 
-async def link_executions(account: AccountContext, orders: list[dict[str, Any]]) -> None:
+async def link_executions(account: Account, orders: list[dict[str, Any]]) -> None:
     """挂单和活动明细按账户、品种、委托号批量关联，外部终端委托保持未关联。"""
     identities = {(order["symbol"], order["order_id"]) for order in orders if order["execution_id"] is None}
     if not identities:

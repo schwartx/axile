@@ -1,3 +1,4 @@
+import { updateAccount } from '@/features/account/updateAccount'
 import { assertPythonBaseline } from '@/components/ui/pythonWorkbenchState'
 import { useSavedCodeDiff } from '@/components/ui/useSavedCodeDiff'
 import { useCallback, useLayoutEffect, useState } from 'react'
@@ -10,7 +11,6 @@ import {
   configToSignalDraft,
   signalQuoteConfig, signalQuoteErrors, type SignalConfig,
 } from '@/features/signal/signalData'
-import { updateAccount } from '@/lib/api/accounts'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { useChannelCatalogStore } from '@/stores/channels'
 import type { Account, ChannelCapability } from '@/types/api'
@@ -73,12 +73,14 @@ function SignalDataEditor({ onExitEditor, id, account, section, market, initial,
     setError(null)
     try {
       const updated = await updateAccount(id, { account_config: { quote_source: signalQuoteConfig(draft) } })
+      if (!updated) return
       const field = 'quoteCode'
       if (editorOnly && configured) diff.show(baseline[field], draft[field], async previous => {
         const { account_config: current } = await getSignalConfig(id)
         const quoteCode = current.quote_source.kind === 'custom' ? current.quote_source.code : null
         assertPythonBaseline(quoteCode, draft[field])
         const restored = await updateAccount(id, { account_config: { quote_source: { kind: 'custom', code: previous } } })
+        if (!restored) return
         setBaseline(value => ({ ...value, [field]: previous }))
         setDraft(value => value[field] === draft[field] ? { ...value, [field]: previous } : value)
         onSaved(restored)

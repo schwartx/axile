@@ -1,4 +1,4 @@
-"""当前会话由存活实例提供，数据库保留访问历史及主动断开意愿。"""
+"""当前会话由存活实例提供，数据库保留访问历史。"""
 
 from dataclasses import dataclass, field
 from typing import Literal
@@ -24,4 +24,3 @@ class AccountConnectionState:
     presentation: dict[str, object] | None = field(default=None)
     last_success_at: str | None = None
     last_failure: dict[str, object] | None = field(default=None)
-    manually_disconnected: bool = False

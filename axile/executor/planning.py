@@ -24,7 +24,7 @@ def plan(pump, cmd: Any) -> tuple:
     """提交渠道时段与合约规格，按账本的清单获取报价。"""
     quantity = pump.target.mode == "quantity"
     candidates = cmd.planning_inputs(quantity and pump.owner.order_param_model == OrderParamModel.OFFSET)
-    rules = {symbol: dict(rule) for symbol, rule in pump.policy.trade_rules.items()}
+    rules = {symbol: dict(rule) for symbol, rule in pump.trade_rules.items()}
     sessions = {}
     facts = {}
     for symbol, weight, probe in candidates:
@@ -49,10 +49,10 @@ def plan(pump, cmd: Any) -> tuple:
             spec = pump.owner.pricing(symbol, weight, pump.snapshot, quote, rule)
         session = sessions[symbol]
         active = session is None and isinstance(spec, Pricing)
-        config = pump.policy.for_symbol(symbol)
+        config = pump.algorithm_for(symbol)
         if active:
             config = resolve_params(config)
-        name = str(config.get("method") or pump.policy.algorithm.get("method", "SINGLE-MAKER"))
+        name = str(config.get("method") or pump.algorithm.get("method", "SINGLE-MAKER"))
         strategy = pump.strategies.get(symbol)
         if strategy is None:
             strategy = pump.strategies[symbol] = Strategy(name)
@@ -81,7 +81,7 @@ def _strategy(
     model = pump.owner.order_param_model
     offset = model == OrderParamModel.OFFSET
     dual = model == OrderParamModel.POSITION_SIDE
-    settings = pump.policy.futures_close_policy
+    settings = pump.config.futures_close_policy
     protect = offset and _trading.futures_product(symbol) in settings.avoid_close_today
     strategy = pump.strategies[symbol]
     name = strategy.name

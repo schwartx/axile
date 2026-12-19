@@ -78,16 +78,16 @@ pub fn open(path: &str, r: &Value) -> Result<Value> {
     })
 }
 
-pub(crate) fn check_owner(db: &Connection, r: &Value, starting: bool) -> Result<i64> {
+pub(crate) fn check_owner(db: &Connection, r: &Value) -> Result<i64> {
     let account = r["account_id"]
         .as_i64()
         .ok_or_else(|| invalid("missing account"))?;
-    let valid:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM account a JOIN account_connection_state s ON s.account_id=a.id WHERE a.id=? AND a.archived_at_us IS NULL AND s.instance_id=? AND (?=0 OR s.manually_disconnected=0))",
-        params![account,text(r,"instance_id")?,starting],|row|row.get(0)).map_err(sql)?;
+    let valid:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM account a JOIN account_connection_state s ON s.account_id=a.id WHERE a.id=? AND a.archived_at_us IS NULL AND s.instance_id=?)",
+        params![account,text(r,"instance_id")?],|row|row.get(0)).map_err(sql)?;
     if !valid {
         return Err(AnalysisError::new(
             "ACCOUNT_CONFLICT",
-            "账户已停用、断开或实例失效",
+            "账户已停用或实例失效",
         ));
     }
     Ok(account)
@@ -106,7 +106,7 @@ pub(crate) fn busy(db: &Connection, account: i64) -> Result<bool> {
 pub fn accept(path: &str, r: &Value) -> Result<Value> {
     let db = open_writer(Path::new(path))?;
     immediate(&db, || {
-        let account = check_owner(&db, r, false)?;
+        let account = check_owner(&db, r)?;
         let key = text(r, "execution_id")?;
         let kind = text(r, "kind")?;
         let step = r["supplement_step_id"].as_str();
@@ -121,13 +121,7 @@ pub fn accept(path: &str, r: &Value) -> Result<Value> {
                 "SELECT coalesce(json_extract(schedule,'$.is_started'),0) FROM account_settings WHERE account_id=?",
                 [account], |row| row.get(0),
             ).map_err(sql)?;
-            let stale = if let Some(revision) = r["schedule_revision"].as_i64() {
-                let current = crate::runtime_sync::get_on(&db, account)?;
-                current.as_ref().and_then(|row| row["revision"].as_i64()) != Some(revision)
-            } else {
-                false
-            };
-            if !enabled || stale {
+            if !enabled {
                 return Err(AnalysisError::new("SCHEDULE_STOPPED", "账户调度已停止"));
             }
         }
@@ -146,7 +140,7 @@ pub fn accept(path: &str, r: &Value) -> Result<Value> {
 pub fn start(path: &str, r: &Value) -> Result<Value> {
     let db = open_writer(Path::new(path))?;
     immediate(&db, || {
-        let account = check_owner(&db, r, true)?;
+        let account = check_owner(&db, r)?;
         let key = text(r, "execution_id")?;
         let waiting: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM execution_receipt WHERE execution_id=? AND account_id=? AND started_at_us IS NULL AND cancel_requested_at_us IS NULL AND outcome IS NULL)",

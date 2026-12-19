@@ -1,5 +1,6 @@
 /** 账户自定义执行通知工作台：左侧试跑，右侧编辑代码。 */
 
+import { updateAccount } from '@/features/account/updateAccount'
 import { useSavedCodeDiff } from '@/components/ui/useSavedCodeDiff'
 import { useCallback, useEffect, useState } from 'react'
 import { useOutletContext, useParams } from 'react-router'
@@ -13,7 +14,7 @@ import { AccountPageTitle } from '@/features/account/pageHead'
 import { EditError, EditLoading } from '@/features/account/editUi'
 import { notificationDraft } from '@/features/account/notificationDraft'
 import { NOTIFICATION_STATUS_LABEL } from '@/features/account/notificationStatus'
-import { getAccount, getDefaultAccountNotification, testAccountNotificationFunction, updateAccount, type AccountFeishuTestResult } from '@/lib/api/accounts'
+import { getAccount, getDefaultAccountNotification, testAccountNotificationFunction, type AccountFeishuTestResult } from '@/lib/api/accounts'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { useDomainStore } from '@/stores/domain'
 import { useToastStore } from '@/stores/ui'
@@ -81,12 +82,12 @@ function AccountNotificationEditor({ accountId }: { accountId: number }) {
   const save = () => saveState.save(dirty && !trial.running, async () => {
     const current = await getAccount(accountId)
     assertPythonBaseline(current.execution_notification_code, draftState.baseline)
-    await updateAccount(accountId, { execution_notification_code: code.trim() ? code : null, feishu_key: robot })
+    if (!await updateAccount(accountId, { execution_notification_code: code.trim() ? code : null, feishu_key: robot })) return
     setRobot(undefined)
     diff.show(current.execution_notification_code, code.trim() ? code : '', async previous => {
       const latest = await getAccount(accountId)
       assertPythonBaseline(latest.execution_notification_code, code.trim() ? code : null)
-      await updateAccount(accountId, { execution_notification_code: previous })
+      if (!await updateAccount(accountId, { execution_notification_code: previous })) return
       setSavedCode(previous)
       setCode(value => value === code ? previous : value)
       void refreshAccounts()

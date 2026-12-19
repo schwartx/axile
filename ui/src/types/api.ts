@@ -228,16 +228,6 @@ export interface AlgorithmInfo {
 
 /* ============================ 账户 ============================ */
 
-/** 账户读取信息；连接凭证只暴露已配置状态，绝不回传原文。 */
-export interface AccountRuntimeSync {
-  status: 'pending' | 'synchronized' | 'failed'
-  revision: number
-  attempts: number
-  last_error: string | null
-  last_attempt_at: string | null
-  synchronized_at: string | null
-}
-
 export interface AccountConnectionFailure {
   observed_at: string
   message?: string | null
@@ -259,7 +249,6 @@ export interface AccountConnection {
   sampled_at?: string | null
   last_success_at?: string | null
   last_failure_at?: string | null
-  manually_disconnected?: boolean
   retry_after_seconds?: number
 }
 
@@ -281,7 +270,6 @@ export interface Account {
   connection?: AccountConnection
   copied_from_account_id?: number | null
   copied_from_account_name?: string | null
-  runtime_sync?: AccountRuntimeSync | null
   backtest_weight_type?: 'cs'
   backtest_fee_rate?: number
   id: number | null

@@ -3,19 +3,19 @@
 from axile.channels import get_channel
 from axile.channels.market_data import MarketDataConfiguration, MarketDataUnavailable
 from axile.channels.rebalance_signal import SignalAccountConfig, SignalQuoteSource, signal_market_descriptor
-from axile.server.db.models.account import AccountSnapshot
+from axile.server.db.models.account import Account
 from axile.server.market_data import market_config
-from axile.server.repositories import get_account_snapshot
+from axile.server.repositories import get_account
 
 
-async def _source(account_id: int, channel: str) -> AccountSnapshot:
-    account = await get_account_snapshot(account_id)
+async def _source(account_id: int, channel: str) -> Account:
+    account = await get_account(account_id)
     if account is None or account.archived_at is not None or account.trade_channel != channel:
         raise ValueError("来源账户不存在、已归档或渠道不匹配，请重新选择")
     return account
 
 
-async def _parameter_account(config: SignalAccountConfig, market: str) -> AccountSnapshot | None:
+async def _parameter_account(config: SignalAccountConfig, market: str) -> Account | None:
     descriptor = signal_market_descriptor(market)
     if descriptor.market in ("ashare", "ctp"):
         return None

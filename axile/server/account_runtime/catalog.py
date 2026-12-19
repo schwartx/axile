@@ -52,9 +52,9 @@ def instrument(row: pb.Instrument) -> Instrument:
 class CatalogProvider:
     """对接现有同步 SDK。只有交易线程等待资料，gRPC 循环继续服务柜台来源。"""
 
-    def __init__(self, enabled: bool) -> None:
+    def __init__(self, account) -> None:
         self.loop = asyncio.get_running_loop()
-        self.enabled = enabled
+        self.account = account
         self.last_execution = ""
         self.channel = ""
         self.epoch = ""
@@ -101,7 +101,7 @@ class CatalogProvider:
             context, ended = self._stream
             demand.source_epoch = self.epoch
             demand.channel = self.channel
-            demand.enabled = self.enabled
+            demand.enabled = self.account.is_started
             demand.last_execution = self.last_execution
             try:
                 await context.write(demand)
@@ -178,7 +178,7 @@ class CatalogProvider:
         return pb.Instruments(rows=[wire(row) for row in rows])
 
 
-_priorities: dict[int, tuple[bool, str]] = {}
+_priorities: dict[int, str] = {}
 
 
 @cache
@@ -192,14 +192,6 @@ async def close_catalog():
     await asyncio.to_thread(get_catalog().close)
     get_catalog.cache_clear()
     _priorities.clear()
-
-
-def configure_source(process, enabled, last_execution):
-    """账户优先级跨重连保留，柜台查询只绑定当前进程和来源代际。"""
-    key = process.binding.account_id
-    recent = max(_priorities.get(key, (False, ""))[1], last_execution.replace(" ", "T"))
-    _priorities[key] = enabled, recent
-    _register(process, enabled, recent)
 
 
 def _register(process, enabled, recent):
@@ -225,6 +217,8 @@ async def share_catalog(process):
 
 
 async def _share(process):
+    from axile.server.execution.catalog_preheat import arm_catalog_preheat
+
     catalog = get_catalog()
     stream = process.stub.ShareCatalog()
     source = None
@@ -232,9 +226,9 @@ async def _share(process):
     try:
         async for demand in stream:
             key = process.binding.account_id
-            enabled, recent = _priorities.get(key, (demand.enabled, ""))
-            if demand.last_execution > recent:
-                enabled, recent = _priorities[key] = demand.enabled, demand.last_execution
+            enabled = demand.enabled
+            recent = max(_priorities.get(key, ""), demand.last_execution)
+            _priorities[key] = recent
             current = demand.source_epoch, enabled, recent
             if current != registered:
                 if source:
@@ -243,6 +237,8 @@ async def _share(process):
                 source = f"{process.instance_id}:{demand.source_epoch}" if demand.source_epoch else None
                 process.source = (source, demand.channel, demand.source_epoch) if source else None
                 _register(process, enabled, recent)
+            if enabled and source and not demand.symbols:
+                arm_catalog_preheat()
             reply = pb.CatalogReply()
             if demand.symbols:
                 try:

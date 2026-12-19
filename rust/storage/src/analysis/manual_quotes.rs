@@ -325,7 +325,7 @@ fn changes(c: &Connection, state: &State, q: &Value) -> Result<Vec<Change>, Anal
 // 与交易受理共用写事务的互斥边界，避免空闲检查后交易先受理。
 fn check_repair(c: &Connection, account: i64, q: &Value) -> Result<(), AnalysisError> {
     if q["instance_id"].is_string() {
-        crate::receipts::check_owner(c, q, false)?;
+        crate::receipts::check_owner(c, q)?;
         super::income::check_config(c, account, q["config_key"].as_str().unwrap_or_default())?;
     } else {
         let local: bool = c.query_row(

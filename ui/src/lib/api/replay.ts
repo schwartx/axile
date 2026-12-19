@@ -4,8 +4,6 @@ import type { ReplayManifest, ReplayRange, ReplayRecording, ReplayWindow } from 
 export interface ReplayStatus {
   desired: boolean
   state: 'disabled' | 'waiting_connection' | 'starting' | 'recording' | 'closing' | 'error' | 'unsupported'
-  config_version: number
-  effective_version?: number | null
   recording_id?: string | null
   reason?: string | null
   error?: string | null

@@ -11,12 +11,10 @@ export function ReplayRecordingStatus({ accountId, savedEnabled }: { accountId: 
   const fetcher = useCallback((signal: AbortSignal) => getReplayStatus(accountId, signal), [accountId])
   const result = usePolling(fetcher, { queryKey: `replay:status:${accountId}:${savedEnabled}`, intervalMs: 2500, enabled: Number.isSafeInteger(accountId) && accountId > 0 })
   const state = result.data
-  const pending = state && state.effective_version !== state.config_version
   const label = state ? labels[state.state] ?? '状态未知' : result.loading ? '正在读取实际状态…' : '实际状态未知'
-  const detail = `${label}${pending ? ' · 设置尚待生效' : ''}`
   const warning = state?.state === 'error' || state?.state === 'unsupported'
   return <div className="contents text-[12px] leading-5 text-ink-2">
-    <span role="status" className={warning ? 'col-span-full text-warn' : 'sr-only'}>{detail}</span>
+    <span role="status" className={warning ? 'col-span-full text-warn' : 'sr-only'}>{label}</span>
     {(state?.reason || state?.error) && <p className="col-span-full text-warn">{reasons[state.reason ?? state.error ?? ''] ?? state.reason ?? state.error}</p>}
     <div className="col-span-full">
       <ErrorNotice intent="read" variant="compact" title="录制状态读取失败" error={result.error} contextKey={accountId} onRetry={result.refresh} />

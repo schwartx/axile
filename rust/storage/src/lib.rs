@@ -69,7 +69,7 @@ pub mod python;
 pub(crate) mod receipts;
 pub mod replay;
 pub(crate) mod result_reader;
-pub(crate) mod runtime_sync;
+pub(crate) mod schedule;
 pub(crate) mod storage_connection;
 pub mod submissions;
 pub(crate) mod supplements;

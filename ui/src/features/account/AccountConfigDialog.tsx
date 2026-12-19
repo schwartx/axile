@@ -1,7 +1,8 @@
+import { updateAccount } from '@/features/account/updateAccount'
 import { useState, type ReactNode } from 'react'
 
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
-import { updateAccount, type AccountUpdatePayload } from '@/lib/api/accounts'
+import { type AccountUpdatePayload } from '@/lib/api/accounts'
 import type { Account } from '@/types/api'
 
 export function AccountConfigDialog({ accountId, title, compact = false, patch, dirty, hideActionsWhenClean = false, preparePatch, onReset, onSaved, onSavingChange, children }: {
@@ -30,6 +31,7 @@ export function AccountConfigDialog({ accountId, title, compact = false, patch, 
     onSavingChange?.(true)
     try {
       const updated = await updateAccount(accountId, preparePatch ? await preparePatch(patch) : patch)
+      if (!updated) return
       onSaved(updated)
     } catch (cause) {
       setError(cause)

@@ -1,6 +1,6 @@
+import { updateAccount } from '@/features/account/updateAccount'
 import { useState } from 'react'
-import { runtimeSyncMessage } from '@/features/account/useAccountRuntimeSync'
-import { updateAccount, type AccountUpdatePayload } from '@/lib/api/accounts'
+import { type AccountUpdatePayload } from '@/lib/api/accounts'
 import { useToastStore } from '@/stores/ui'
 import type { Account } from '@/types/api'
 import { cronExprEqual, gmTimerSessions, type GMSessions, type Supplement } from './cron'
@@ -44,7 +44,8 @@ export function useTimerSave(accountId: number) {
     setError(null)
     try {
       const updated = await updateAccount(accountId, change.patch)
-      toast(updated.runtime_sync?.status === 'synchronized' ? change.message : runtimeSyncMessage(updated.runtime_sync))
+      if (!updated) return
+      toast(change.message)
       onSaved(updated)
     } catch (cause) {
       setError(cause instanceof Error ? cause : new Error(String(cause)))

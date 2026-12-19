@@ -13,33 +13,19 @@ from axile.executor.instrument_catalog import CatalogError, InstrumentCatalogPro
 from axile.executor.instrument_catalog_records import Instrument, normalize_catalog_symbol
 
 
-def resolve_symbols(execution):
-    """按渠道解析目标与限制，冲突时拒绝下单。不改动账户原始配置。"""
-    (execution.target, execution.policy, execution.forbidden_symbols, execution.risk_symbols, execution.last_target) = (
-        resolve_plan_symbols(
-            execution.owner,
-            execution.target,
-            execution.policy,
-            execution.forbidden_symbols,
-            execution.risk_symbols,
-            execution.last_target,
-            execution.gm_session,
-        )
-    )
-
-
-def resolve_plan_symbols(owner, target, policy, forbidden, risk, previous, session):
+def resolve_plan_symbols(owner, target, account, forbidden, risk, previous, session):
     """预览与交易共用别名、品种限制和冲突检查。"""
-    futures = policy.channel_type in ("ctp", "tq")
+    futures = account.trade_channel in ("ctp", "tq")
 
     def scope(code):
         return futures and is_futures_product_scope(code)
 
-    symbols = [*target.targets, *previous, *policy.symbol_algorithms, *policy.trade_rules]
+    rules = account.trade_rules or {}
+    symbols = [*target.targets, *previous, *rules]
     symbols.extend(code for code in (*forbidden, *risk) if not scope(code))
-    resolve = owner.prepare_symbols(symbols, policy.futures_close_policy, session)
+    resolve = owner.prepare_symbols(symbols, account.futures_close_policy, session)
     if not resolve:
-        return target, policy, forbidden, risk, previous
+        return target, rules, forbidden, risk, previous
 
     def mapping(values):
         normalized = {}
@@ -47,7 +33,9 @@ def resolve_plan_symbols(owner, target, policy, forbidden, risk, previous, sessi
         for raw, value in values.items():
             symbol = resolve(raw)
             if symbol in normalized and normalized[symbol] != value:
-                raise ValueError(f"{policy.channel_type} 代码 {sources[symbol]} 与 {raw} 都对应 {symbol}，但配置不一致")
+                raise ValueError(
+                    f"{account.trade_channel} 代码 {sources[symbol]} 与 {raw} 都对应 {symbol}，但配置不一致"
+                )
             normalized[symbol] = value
             sources.setdefault(symbol, raw)
         return normalized
@@ -56,10 +44,7 @@ def resolve_plan_symbols(owner, target, policy, forbidden, risk, previous, sessi
         return list(dict.fromkeys(code if scope(code) else resolve(code) for code in values))
 
     target = replace(target, targets=mapping(target.targets))
-    policy = replace(
-        policy, trade_rules=mapping(policy.trade_rules), symbol_algorithms=mapping(policy.symbol_algorithms)
-    )
-    return target, policy, codes(forbidden), codes(risk), mapping(previous)
+    return target, mapping(rules), codes(forbidden), codes(risk), mapping(previous)
 
 
 class CatalogExecutionMixin:

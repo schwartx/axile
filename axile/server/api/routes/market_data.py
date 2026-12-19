@@ -10,7 +10,7 @@ from axile.channels.market_data import MarketDataUnavailable
 from axile.common.serialization import to_payload
 from axile.server.account_runtime.transport import AccountRPCError
 from axile.server.api.inputs import json_body
-from axile.server.api.routes.account_support import _get_account_snapshot_or_404, ensure_account_current
+from axile.server.api.routes.account_support import _get_account_or_404, ensure_account_current
 from axile.server.market_data import account_quotes
 
 router = APIRouter(prefix="/market-data", tags=["market-data"])
@@ -39,7 +39,7 @@ async def market_quotes(
     account_id: int, query: Annotated[MarketDataRequest, Depends(json_body(MarketDataRequest))], response: Response
 ) -> dict[str, object]:
     """按需读取独立行情；CTP 可显式优先使用参考行情。"""
-    account = await _get_account_snapshot_or_404(account_id)
+    account = await _get_account_or_404(account_id)
     ensure_account_current(account)
     response.headers["Cache-Control"] = "no-store"
     try:

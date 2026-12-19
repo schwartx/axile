@@ -7,6 +7,7 @@ import json
 import os
 import re
 import threading
+from dataclasses import fields
 from datetime import UTC
 from functools import partial
 
@@ -24,7 +25,6 @@ from axile.executor.algorithms.utils.clock import clock_async_sleep, clock_monot
 from axile.executor.execution_pump import Execution
 from axile.executor.feishu_notifications import notification_fields
 from axile.executor.models.portfolio_target import PortfolioTarget
-from axile.executor.request import ExecutionPolicy
 from axile.executor.termination import ExecutionTerminated, ExecutionTerminationController
 from axile.server.account_orders import merge_snapshot
 from axile.server.account_runtime import account_pb2 as pb
@@ -39,7 +39,7 @@ from axile.server.account_runtime.timeouts import watch_deadline
 from axile.server.account_runtime.transport import Busy
 from axile.server.connection_state import AccountConnectionUnavailable, connection_config_key
 from axile.server.core import db
-from axile.server.db.models import AccountSnapshot, now_str
+from axile.server.db.models import Account, now_str
 from axile.server.db.models.account_order import OrderCancelRequest
 from axile.server.execution.receipts import busy
 from axile.server.native_store import native_call, native_operation
@@ -51,21 +51,21 @@ async def bounded(call, *args, seconds, progress=None):
         return await native_call(call, *args)
 
 
+_CONFIG_TYPES = {field.name: field.type for field in fields(Account)}
 SYMBOL = re.compile(r"[A-Za-z0-9_.:/-]{0,100}")
 
 
-class Account:
-    """账户持有目标、策略和当前 Broker。资源锁只保护切换、人工委托和会话收尾。"""
+class AccountRuntime:
+    """账户持有配置、目标和当前 Broker。资源锁只保护切换、人工委托和会话收尾。"""
 
-    def __init__(self, account, binding):
+    def __init__(self, account: Account, binding):
         self.target: PortfolioTarget | None = None
-        self.policy: ExecutionPolicy | None = None
         self.broker: Broker | None = None
         self.resource_lock = threading.RLock()
         from axile.server.account_runtime.schedule import Schedule
 
         self.schedule = Schedule(self)
-        self.disconnected = binding.manually_disconnected
+        self.disconnected = False
         self.connection_attempted = False
         self.reconciled = False
         self.reconciled_revision = None
@@ -75,7 +75,7 @@ class Account:
         self.state = AccountState(binding)
         self.quota = QuotaStream(binding)
         self.risk = Risk(self)
-        self.catalog = CatalogProvider(account.is_started)
+        self.catalog = CatalogProvider(account)
         self.generation = 0
         self.unresolved_orders: set[tuple[str, str]] = set()
         self.slot = asyncio.Lock()
@@ -84,17 +84,18 @@ class Account:
         self._commands = {}
         self.execution: Execution | None = None
         self.task: asyncio.Task | None = None
+        self.config_task: asyncio.Task | None = None
         self.terminating: asyncio.Task | None = None
         self.controller: ExecutionTerminationController | None = None
         self.termination_timer: asyncio.TimerHandle | None = None
         self.closing = False
         self.retired = False
         self.replay_lock = threading.RLock()
-        self.replay_config = self.replay_resources = self.replay_recorder = None
+        self.replay_context, self.replay_supported = replay.replay_declaration(account)
+        self.replay_recorder = None
         self.replay_error = self.replay_execution_id = None
-        self.replay_execution_symbols = ()
         self.replay_connection_ready = False
-        replay.configure_replay(self, replay.replay_config(account))
+        replay.configure_replay(self)
 
     @property
     def account_id(self) -> int:
@@ -129,28 +130,65 @@ class Account:
         )
 
     async def current(self):
-        """配置变化需由主管在旧进程退出后创建新实例。"""
-        value = await native_operation("account_get", {"account_id": self.account_id})
-        state = (value or {}).get("connection_state") or {}
-        if not value or value.get("archived_at") or state.get("instance_id") != self.state.binding.instance_id:
-            self.retired = True
-            raise AccountConnectionUnavailable("账户已停用或实例已失效")
-        account = from_payload(AccountSnapshot, value)
-        if connection_config_key(account.trade_channel, account.account_config) != self.state.binding.config_key:
-            self.retired = True
-            self.state.changed.set()
-            raise AccountConnectionUnavailable("账户已删除或连接配置已变更，请重建账户进程")
+        """只核对进程所有权，读操作不能覆盖正在使用的配置。"""
         if self.closing or self.retired:
             raise AccountConnectionUnavailable("账户进程停止受理新操作")
-        if self.controller is not None:
-            if self.config.portfolio_id != account.portfolio_id:
-                raise AccountConnectionUnavailable("执行期间账户组合已变更")
-            return account
-        if self.config.portfolio_id != account.portfolio_id:
-            self.target = None
-        self.config = account
-        self.catalog.enabled = account.is_started
-        return account
+        binding = self.state.binding
+        portfolio_id = self.config.portfolio_id
+        valid = await native_operation(
+            "account_runtime_valid",
+            {
+                "account_id": self.account_id,
+                "instance_id": binding.instance_id,
+                "config_key": binding.config_key,
+                "portfolio_id": portfolio_id,
+            },
+        )
+        if portfolio_id != self.config.portfolio_id:
+            return await self.current()
+        if not valid:
+            self.retired = True
+            self.state.changed.set()
+            raise AccountConnectionUnavailable("账户已停用或实例已失效")
+        return self.config
+
+    async def update_config(self, data, public_fields):
+        """持有账户槽提交局部修改。事务成功后同步更新唯一的账户对象。"""
+        changes = {key: from_payload(_CONFIG_TYPES[key], value) for key, value in data.items()}
+        saved = await native_operation(
+            "account_update",
+            {
+                "account_id": self.account_id,
+                "instance_id": self.state.binding.instance_id,
+                "patch": data,
+                "now": now_str(),
+                **public_fields,
+            },
+        )
+        try:
+            account = self.config
+            if saved["portfolio_id"] != account.portfolio_id:
+                self.target = None
+            for name, value in changes.items():
+                setattr(account, name, value)
+            account.updated_at = saved["updated_at"]
+            if (
+                changes.keys() & {"trade_channel", "account_config"}
+                and connection_config_key(account.trade_channel, account.account_config)
+                != self.state.binding.config_key
+            ):
+                self.retired = True
+                self.schedule.changed.set()
+                return saved
+            if changes.keys() & {"is_started", "cron_expr", "supplement", "channel_options", "portfolio_id", "market"}:
+                self.schedule.configure(account)
+            if "replay_recording_enabled" in changes:
+                await native_call(replay.configure_replay, self)
+            self.state.changed.set()
+        except Exception:
+            self.retired = True
+            raise
+        return saved
 
     async def require_idle(self):
         """拒绝与在途执行或渠道操作争用账户。"""
@@ -158,7 +196,7 @@ class Account:
             raise Busy("账户正在执行或查询")
 
     async def connect(self, force=False, expected="", connect_account=False):
-        """只有显式连接可以解除主动断开，查询从不自动重连。"""
+        """手动连接或执行前建立会话，查询不建立连接。"""
         if connect_account and not force:
             raise ValueError("登录交易账户需要显式连接")
         cooldown = self.next_connect_at
@@ -182,9 +220,6 @@ class Account:
             await self.current()
             if not self.disconnected or self.broker is not None:
                 await bounded(connection.disconnect, self, seconds=60)
-            value = await native_operation("account_get", {"account_id": self.account_id})
-            if not (value.get("connection_state") or {}).get("manually_disconnected"):
-                raise AccountConnectionUnavailable("主动断开意愿未能保存")
 
     @property
     def clearing(self):
@@ -215,22 +250,19 @@ class Account:
             self.risk.open(account, execution_id)
             return broker
 
-    def execute(self, row, evidence, notification):
+    def execute(self, row, evidence, notification, label):
         """只执行已受理的账户决策，不调用组合脚本或重新选择算法。"""
         from axile.server.execution import records
 
         account = self.config
         execution_id = row.execution_id
         if (
-            self.policy is None
-            or self.execution is not None
+            self.execution is not None
             or self.state.progress.execution_id != execution_id
             or row.kind.value != self.state.progress.kind
         ):
             raise RuntimeError("执行与已受理命令不匹配")
-        executor = self.bind_execution(
-            account, execution_id, trigger_source=row.trigger_source, algorithm=self.policy.method_label
-        )
+        executor = self.bind_execution(account, execution_id, trigger_source=row.trigger_source, algorithm=label)
         self.state.report(execution_id, "snapshot")
         reason = "failed"
         try:
@@ -246,11 +278,12 @@ class Account:
                 else tuple(pump.target.targets)
             )
             replay.begin_replay_execution(self, execution_id, symbols)
-            facts = (
-                records.input_facts(pump.target, pump.policy, pump.last_target, account, clear=pump.close_all_positions)
-                | evidence
+            facts = records.input_facts(
+                account, evidence, pump.target, pump.last_target, clear=pump.close_all_positions
             )
-            facts.update(forbidden_symbols=pump.forbidden_symbols, risk_symbols=pump.risk_symbols)
+            facts.update(
+                trade_rules=pump.trade_rules, forbidden_symbols=pump.forbidden_symbols, risk_symbols=pump.risk_symbols
+            )
             records.freeze_input(row, facts, to_payload(pump.snapshot, mode="json"))
             staged = _run_engine(pump, facts, row, notification)
             reason = staged["status"]
@@ -469,7 +502,8 @@ class Account:
         from axile.server.execution_trace import collect_process
 
         retry_at = 0
-        collected = priority = ""
+        collected = ""
+        priority = None
         while True:
             await clock_async_sleep(1, background=True)
             # 系统睡眠或校时可能跨过单调时钟的定时点，复用现有维护唤醒。
@@ -479,8 +513,8 @@ class Account:
             if progress.execution_id or progress.changed_at != collected:
                 collected = progress.changed_at
                 await asyncio.to_thread(collect_process, os.getpid())
-            if self.catalog.last_execution != priority:
-                priority = self.catalog.last_execution
+            if (self.config.is_started, self.catalog.last_execution) != priority:
+                priority = self.config.is_started, self.catalog.last_execution
                 await self.catalog.update_priority()
             if self.broker and not self.slot.locked():
                 try:
@@ -488,24 +522,24 @@ class Account:
                 except Exception:
                     logger.exception("后台额度提交失败，停止受理新请求")
                     self.retired = True
-            if self.retired and not self.slot.locked() and not self.task and not self.terminating:
+            if self.retired and not self.slot.locked() and not (self.task or self.terminating or self.config_task):
                 return
             if self.disconnected or not self.connection_attempted or self.retired or self.closing:
                 continue
             try:
                 if clock_monotonic() >= retry_at and await asyncio.to_thread(self._recovery_due):
                     retry_at = clock_monotonic() + 30
-                    if not self.slot.locked() and not self.task:
+                    if self.connection_attempted and not self.slot.locked() and not self.task:
                         await self.connect()
             except connection.RestartRequired:
                 if not (self.task or self.terminating or self.retired or self.closing):
                     self.closing = True
-                    return True
+                    return
             except Exception:
                 logger.exception("账户核对未完成 account_id={}", self.account_id)
 
     def close(self, orders=None):
-        """只关闭资源，进程正常退出不改变用户的主动断开意愿。"""
+        """关闭本进程持有的资源。"""
         with self.resource_lock:
             try:
                 replay.close_replay(self)
@@ -546,5 +580,5 @@ def _run_engine(pump, facts, row, notification):
     if closed:
         return ledger.stage_closed(bool(pump.pending_order_terminals), bool(pump.pending_positions), request, notify)
     return ledger.stage_execution(
-        row.execution_id, request, pump.policy.method, pump.strategies, pump.reference_quotes, pump.snapshot, notify
+        row.execution_id, request, pump.method, pump.strategies, pump.reference_quotes, pump.snapshot, notify
     )

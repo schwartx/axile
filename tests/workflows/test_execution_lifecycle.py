@@ -12,7 +12,7 @@ from axile.executor.connection_state import ConnectionObservation
 from axile.executor.termination import TERMINATION_TRIGGER_TIMEOUT, ExecutionTerminated
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import execution
-from axile.server.account_runtime.runtime import Account
+from axile.server.account_runtime.runtime import AccountRuntime
 from axile.server.account_runtime.service import AccountService
 from axile.server.api.routes.portfolio import refresh_portfolio_target_snapshot
 from axile.server.connection_state import begin_connection_instance
@@ -20,7 +20,7 @@ from axile.server.core import db
 from axile.server.db.models import now_str
 from axile.server.execution import notification_outbox, receipts, records, runtime_locks
 from axile.server.native_store import native_operation
-from axile.server.repositories import get_account_snapshot
+from axile.server.repositories import get_account
 from tests.support._business_facts_test_support import rows, sql
 from tests.support._execution_test_support import create_account, scheduled_account
 
@@ -29,12 +29,13 @@ from tests.support._execution_test_support import create_account, scheduled_acco
 async def runtime(native_database, monkeypatch):
     monkeypatch.setattr("axile.server.core.db.database_path", lambda: str(native_database))
     create_account(native_database, portfolio_id=None)
-    account = await get_account_snapshot(1)
+    account = await get_account(1)
+    assert account is not None
     monkeypatch.setattr(execution, "_run", AsyncMock())
     binding = begin_connection_instance(account)
     assert binding is not None
-    monkeypatch.setattr(Account, "ready", property(lambda runtime: runtime.reconciled))
-    runtime = Account(account, binding)
+    monkeypatch.setattr(AccountRuntime, "ready", property(lambda runtime: runtime.reconciled))
+    runtime = AccountRuntime(account, binding)
     runtime.reconciled = True
     return runtime
 
@@ -136,7 +137,6 @@ async def test_busy_account_never_queues_or_replaces_execution(runtime):
     clear = pb.ExecuteRequest(command_id="clear", kind=pb.ExecuteRequest.CLEAR_POSITIONS, trigger_source="manual")
     with pytest.raises(execution.Busy):
         await execution.accept(runtime, clear)
-    assert (await get_account_snapshot(1)).is_started
     await execution.begin(runtime, first.execution_id)
     with pytest.raises(execution.Busy):
         await execution.accept(runtime, _command("second"))
@@ -184,7 +184,7 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     from axile.executor.algorithms.utils.clock import clock_now_ms
     from axile.executor.local.broker import LocalBroker
     from axile.server._native._trading import PriceData
-    from axile.server.db.models import Account as AccountModel
+    from axile.server.db.models import Account
 
     monkeypatch.setattr(db, "database_path", lambda: str(native_database))
     monkeypatch.setattr("axile.server.account_runtime.quota.database_path", lambda: str(native_database))
@@ -197,7 +197,7 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
         quote_source=dict(kind="custom", code="test"),
         manual_assets=dict(total_asset=10000, available_cash=10000, currency="CNY", positions=[]),
     )
-    account = AccountModel(
+    account = Account(
         id=1,
         name="local",
         market="期货",
@@ -211,8 +211,9 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     data = to_payload(account, mode="json")
     data["initial_deposit"] = {"direction": "deposit", "amount": 10000, "occurred_at": now_str(), "note": ""}
     await native_operation("account_create", {"account": data, "now": now_str()})
-    saved = await get_account_snapshot(1)
-    runtime = Account(saved, begin_connection_instance(saved))
+    saved = await get_account(1)
+    assert saved is not None
+    runtime = AccountRuntime(saved, begin_connection_instance(saved))
     runtime.quota = Mock(wait_ready=AsyncMock())
     await runtime.connect()
     broker = runtime.broker
@@ -237,9 +238,9 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
 
     monkeypatch.setattr("axile.executor.local.broker.read_custom_quotes", quotes)
     monkeypatch.setattr(
-        broker,
+        LocalBroker,
         "contract_parameters",
-        lambda symbols: {
+        lambda self, symbols: {
             s: dict(
                 instrument_id="rb2705",
                 volume_multiple=10,
@@ -255,13 +256,40 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     plan = await AccountService(runtime).PlanRebalance(pb.PortfolioRequest(portfolio_id=1), None)
     assert json.loads(plan.rows_json)[0]["delta"] == 10
     assert not broker.orders and len(rows(native_database, "account_asset_snapshot")) == 1
+    await runtime.disconnect()
+    assert runtime.broker is None
+    # 调仓已受理但尚未登录，此时 slot 仍空闲，配置不能抢先落库。
+    ready = asyncio.Event()
+    runtime.quota.wait_ready.side_effect = ready.wait
     await execution.accept(runtime, _command("buy"))
-    await runtime.task
+    trade = runtime.task
+    service = AccountService(runtime)
+    receipt = await service.UpdateConfig(
+        pb.ConfigUpdate(patch_json=b'{"long_leverage":3,"execution_timeout":65,"backtest_fee_rate":0.001}'), None
+    )
+    assert receipt.deferred and receipt.request_id
+    before = await get_account(1)
+    assert before and before.long_leverage == saved.long_leverage
+    assert trade and runtime.config_task and not runtime.config_task.done()
+    ready.set()
+    await trade
+    result = await service.WaitConfig(receipt, None)
+    assert json.loads(result.result_json)["account"]["long_leverage"] == 3
+    after = await get_account(1)
+    assert after and runtime.config.long_leverage == after.long_leverage == 3
+    assert isinstance(runtime.broker, LocalBroker) and runtime.broker is not broker
+    broker = runtime.broker
+    assert runtime.config is saved is broker.account is runtime.catalog.account
+    assert broker.account.execution_timeout == after.execution_timeout == 65
+    assert runtime.config.backtest_fee_rate == after.backtest_fee_rate == 0.001
     assert broker.assets.total_asset == 9999 and broker.assets.available_cash == 9899
     await asyncio.to_thread(broker._initialize_connection, broker.config)
     assert broker.assets.contract_state and broker.assets.total_asset == 9999
     await execution.accept(
         runtime, pb.ExecuteRequest(kind=pb.ExecuteRequest.CLEAR_POSITIONS, trigger_source="manual", command_id="clear")
     )
+    assert not saved.is_started and runtime.schedule.master is None
     await runtime.task
+    stopped = await get_account(1)
+    assert stopped and not stopped.is_started
     assert not broker.assets.positions and broker.assets.total_asset == pytest.approx(9997.001)

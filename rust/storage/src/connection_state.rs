@@ -182,7 +182,7 @@ pub fn public_connection(
     let mut current = json!({
         "progress":null,"status":"uninitialized","observed_at":null,"message":null,"label":null,
         "market_status":null,"worker_alive":false,"sampled_at":null,"last_success_at":null,"last_failure_at":null,
-        "manually_disconnected":false,"retry_after_seconds":0,
+        "retry_after_seconds":0,
     });
     if let Some(live) = live_sessions
         .get(id.to_string())
@@ -200,20 +200,9 @@ pub fn public_connection(
         .filter(|value| value["config_key"].as_str() == Some(key.as_str()))
     {
         current["last_success_at"] = state["last_success_at"].clone();
-        current["manually_disconnected"] =
-            json!(state["manually_disconnected"].as_bool().unwrap_or(false));
         failure = public_failure(&state["last_failure"])?;
         if !failure.is_null() {
             current["last_failure_at"] = failure["observed_at"].clone();
-        }
-        if current["manually_disconnected"] == true
-            && matches!(
-                current["status"].as_str(),
-                Some("uninitialized" | "unknown" | "disconnected")
-            )
-        {
-            current["status"] = json!("disconnected");
-            current["message"] = json!("账户会话已主动断开，需要显式重新连接");
         }
     }
     if detail {
@@ -264,12 +253,12 @@ pub fn reset_connection_for_config(
         .execute(
             "INSERT INTO account_connection_state
              (account_id,config_key,instance_id,sequence,status,observed_at_us,message,error,
-              label,presentation,last_success_at_us,last_failure,manually_disconnected)
-             VALUES (?1,?2,'',0,'unknown',NULL,NULL,NULL,NULL,NULL,NULL,NULL,0)
+              label,presentation,last_success_at_us,last_failure)
+             VALUES (?1,?2,'',0,'unknown',NULL,NULL,NULL,NULL,NULL,NULL,NULL)
              ON CONFLICT(account_id) DO UPDATE SET
               config_key=excluded.config_key,instance_id='',sequence=0,status='unknown',
               observed_at_us=NULL,message=NULL,error=NULL,label=NULL,presentation=NULL,
-              last_success_at_us=NULL,last_failure=NULL,manually_disconnected=0
+              last_success_at_us=NULL,last_failure=NULL
              WHERE account_connection_state.config_key<>excluded.config_key",
             params![account_id, config_key],
         )
@@ -296,39 +285,27 @@ pub fn connection_begin(database: &str, request: &Value) -> Result<Value, Analys
                 params![account_id, instance],
             )
             .map_err(database_error)?;
-        let manually_disconnected: bool = connection
-            .query_row(
-                "SELECT manually_disconnected FROM account_connection_state WHERE account_id=?1",
-                [account_id],
-                |row| row.get(0),
-            )
-            .map_err(database_error)?;
         Ok(json!({
             "account_id": account_id, "config_key": key, "instance_id": instance,
-            "manually_disconnected": manually_disconnected,
         }))
     })
 }
 
-/// 在状态更新的同一事务内入队；主动断开意愿取当前行，不使用实例创建时的快照。
+/// 在状态更新的同一事务内入队。
 fn enqueue_connection_failure_on(
     connection: &Connection,
     account_id: i64,
     key: &str,
 ) -> Result<Option<Value>, AnalysisError> {
-    let (last_success, disconnected, raw_failure, name): (Option<i64>, bool, String, String) =
-        connection
-            .query_row(
-                "SELECT s.last_success_at_us,s.manually_disconnected,s.last_failure,a.name
+    let (last_success, raw_failure, name): (Option<i64>, String, String) = connection
+        .query_row(
+            "SELECT s.last_success_at_us,s.last_failure,a.name
                  FROM account_connection_state s JOIN account a ON a.id=s.account_id
                  WHERE s.account_id=?1",
-                [account_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-            .map_err(database_error)?;
-    if disconnected {
-        return Ok(None);
-    }
+            [account_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .map_err(database_error)?;
     let epoch = format!(
         "{account_id}:{key}:{}",
         last_success.map_or_else(|| "initial".to_owned(), |value| value.to_string())
@@ -415,11 +392,6 @@ fn observe_on(connection: &Connection, request: &Value) -> Result<Value, Analysi
         .transpose()?
         .flatten()
         .or(failure);
-    let manually_disconnected = match (kind, status) {
-        ("session", "disconnected") => Some(true),
-        ("session", "ok" | "connecting" | "recovering") => Some(false),
-        _ => None,
-    };
     if instance.is_empty() || saved_key(connection, account_id)?.as_deref() != Some(key) {
         return Ok(json!({"applied": false}));
     }
@@ -428,8 +400,7 @@ fn observe_on(connection: &Connection, request: &Value) -> Result<Value, Analysi
         .execute(
             "UPDATE account_connection_state SET sequence=?4,status=?5,observed_at_us=?6,
              message=?7,error=?8,label=?9,presentation=?10,
-             last_success_at_us=COALESCE(?11,last_success_at_us),last_failure=COALESCE(?12,last_failure),
-             manually_disconnected=COALESCE(?13,manually_disconnected)
+             last_success_at_us=COALESCE(?11,last_success_at_us),last_failure=COALESCE(?12,last_failure)
              WHERE account_id=?1 AND config_key=?2 AND instance_id=?3 AND sequence<?4",
             params![
                 account_id,
@@ -447,7 +418,6 @@ fn observe_on(connection: &Connection, request: &Value) -> Result<Value, Analysi
                     .transpose()
                     .map_err(invalid)?,
                 failure,
-                manually_disconnected,
             ],
         )
         .map_err(database_error)?;

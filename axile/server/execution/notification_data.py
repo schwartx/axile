@@ -13,12 +13,12 @@ from axile.common.notification_function import (
 )
 from axile.server._native import _core
 from axile.server.asset_snapshots import latest_asset_snapshot
-from axile.server.db.models.account import AccountContext
+from axile.server.db.models.account import Account
 from axile.server.native_store import native_operation_sync
 
 
 async def load_notification_snapshot(
-    account: AccountContext, last_target: dict[str, object] | None = None
+    account: Account, last_target: dict[str, object] | None = None
 ) -> dict[str, object] | None:
     """仅为配置了执行通知的账户读取备用快照，查询失败不影响执行。"""
     data: dict[str, object] = {"last_target": last_target} if last_target else {}

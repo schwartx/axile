@@ -11,12 +11,12 @@ from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
 from axile.common.market_calendar import evaluate_channel_calendar_moment, schedule_windows
 from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now
-from axile.server.db.models import AccountSnapshot
+from axile.server.db.models import Account
 from axile.server.db.models.base import new_execution_id
 from axile.server.native_store import native_operation
 
 
-def fingerprint(account: AccountSnapshot) -> str:
+def fingerprint(account: Account) -> str:
     """仅调度身份、渠道和绑定参与组去重。"""
     assert account.supplement is not None
     value = [account.cron_expr, to_payload(account.supplement), str(account.trade_channel), account.portfolio_id]
@@ -24,7 +24,7 @@ def fingerprint(account: AccountSnapshot) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
-def calendar_context(account: AccountSnapshot | None, gm_sessions: GMSessionSettings | None = None) -> dict[str, Any]:
+def calendar_context(account: Account | None, gm_sessions: GMSessionSettings | None = None) -> dict[str, Any]:
     """在事务外读取日历；原生准入仍重验当前账户配置。"""
     now = clock_now(tz=SCHEDULER_TIMEZONE)
     channel = market_channel(account) if account else None
@@ -40,7 +40,7 @@ def calendar_context(account: AccountSnapshot | None, gm_sessions: GMSessionSett
     return {"now": now.isoformat(), "calendar_status_by_channel": statuses}
 
 
-async def create_group(account: AccountSnapshot, base: datetime, next_base: datetime | None):
+async def create_group(account: Account, base: datetime, next_base: datetime | None):
     """保存最早补发时刻，原生事务重验配置并按主调仓点去重。"""
     from axile.server.supplement_plan import plan_steps
 

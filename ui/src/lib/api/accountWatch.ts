@@ -12,14 +12,13 @@ const statuses: Record<string, AccountConnectionDetail['status']> = {
 function detail(value: NonNullable<AccountSummary['connection']>): AccountConnectionDetail {
   const trading = value.trading
   const session = trading?.session
-  const status = value.manuallyDisconnected ? 'disconnected'
-    : trading?.status === 'ok' && !value.ready ? 'recovering' : statuses[trading?.status ?? ''] ?? 'unknown'
+  const status = trading?.status === 'ok' && !value.ready ? 'recovering' : statuses[trading?.status ?? ''] ?? 'unknown'
   const presentation = status === 'unavailable' && session?.presentationJson
     ? decode<AccountConnectionDetail['presentation']>(session.presentationJson) : null
   return {
-    status, worker_alive: true, manually_disconnected: value.manuallyDisconnected,
+    status, worker_alive: true,
     observed_at: session?.observedAt ?? null, sampled_at: new Date(Number(value.sampledAtMs)).toISOString(),
-    message: value.manuallyDisconnected ? '账户连接已主动断开' : status === 'recovering' ? '账户尚未完成核对' : session?.message ?? null,
+    message: status === 'recovering' ? '账户尚未完成核对' : session?.message ?? null,
     label: status === 'unavailable' ? session?.label : null,
     error: null, presentation,
     progress: trading?.progressJson ? decode(trading.progressJson) : null,

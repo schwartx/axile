@@ -157,7 +157,6 @@ class AccountState:
                 progress_json=encode(progress) if progress is not None else None,
             ),
             ready=runtime.ready,
-            manually_disconnected=runtime.disconnected,
             needs_reconciliation=self.needs_reconciliation or bool(runtime.unresolved_orders),
             trading_day=str(getattr(runtime.broker, "_trading_day", "") or ""),
             sequence=sequence,

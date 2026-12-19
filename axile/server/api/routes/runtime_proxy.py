@@ -30,7 +30,7 @@ async def _response(account_id: int, method: str, payload: bytes):
     code = grpc.StatusCode.OK
     try:
         process = await get_supervisor().get(
-            account_id, wait=method not in {"Execute", "Terminate", "SaveCorrections", "RepairHistory"}
+            account_id, wait=method not in {"Execute", "Terminate", "SaveCorrections", "RepairHistory", "UpdateConfig"}
         )
         if not matches_session(process.binding):
             raise ConnectionError
@@ -69,7 +69,7 @@ async def proxy(account_id: int, method: str, request: Request) -> StreamingResp
     media = request.headers.get("content-type", "").partition(";")[0].strip().lower()
     if media not in {"application/grpc-web", "application/grpc-web+proto"}:
         raise HTTPException(415)
-    limit = 4 << 20 if method in {"SaveCorrections", "RepairHistory"} else 1024
+    limit = 4 << 20 if method in {"SaveCorrections", "RepairHistory", "UpdateConfig"} else 1024
     return StreamingResponse(
         _response(account_id, method, await _request(request, limit)),
         media_type=media,

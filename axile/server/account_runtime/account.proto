@@ -40,9 +40,9 @@ service AccountService {
   rpc GetValuationQuotes(Symbols) returns (Quotes);
   rpc GetProductInstruments(Symbols) returns (Instruments);
 
-  rpc ReloadSchedule(Empty) returns (Empty);
+  rpc UpdateConfig(ConfigUpdate) returns (ConfigReceipt) { option (grpc_web) = true; }
+  rpc WaitConfig(ConfigReceipt) returns (CommandResult) { option (grpc_web) = true; }
   rpc ScheduleIdle(Empty) returns (IdleWindow);
-  rpc ConfigureReplay(Empty) returns (ReplayStatus);
   rpc GetReplayStatus(Empty) returns (ReplayStatus);
   rpc GetQuota(Empty) returns (Quota);
   rpc MirrorQuota(stream QuotaAck) returns (stream QuotaMessage);
@@ -61,8 +61,10 @@ message Identity {
   int64 account_id = 2;
   string instance_id = 3;
   string config_key = 4;
-  bool manually_disconnected = 5;
+  reserved 5;
 }
+message ConfigReceipt { string request_id = 1; bool deferred = 2; }
+message ConfigUpdate { bytes patch_json = 1; reserved 2; }
 message ConnectRequest {
   bool force = 1;
   string expected_trading_day = 2;
@@ -71,7 +73,7 @@ message ConnectRequest {
 message Connection {
   string trading_day = 2;
   bool ready = 3;
-  bool manually_disconnected = 4;
+  reserved 4;
   bool needs_reconciliation = 5;
   uint64 sequence = 6;
   reserved 1, 7, 9, 10;
@@ -251,8 +253,7 @@ message CatalogReply {
 message ReplayStatus {
   bool desired = 1;
   string state = 2;
-  int64 config_version = 3;
-  optional int64 effective_version = 4;
+  reserved 3, 4;
   optional string recording_id = 5;
   optional string error = 6;
   optional string reason = 7;

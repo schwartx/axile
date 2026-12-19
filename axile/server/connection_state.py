@@ -45,7 +45,6 @@ class ConnectionBinding:
     account_id: int
     config_key: str
     instance_id: str
-    manually_disconnected: bool = False
 
 
 def begin_connection_instance(account: object) -> ConnectionBinding | None:
@@ -117,7 +116,7 @@ def record_connection_observation(
 
 
 async def recover_connection_sessions() -> None:
-    """服务重启撤销旧实例的写回权限，保留历史和主动断开意愿。"""
+    """服务重启撤销旧实例的写回权限，保留访问历史。"""
     await native_operation("connection_recover", {})
 
 

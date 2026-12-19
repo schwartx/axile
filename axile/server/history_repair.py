@@ -10,7 +10,7 @@ from fastapi import HTTPException
 
 from axile.channels import get_channel
 from axile.channels.contracts import HistoryAdvance
-from axile.server.db.models.account import AccountContext
+from axile.server.db.models.account import Account
 from axile.server.market_data import market_config
 
 
@@ -32,7 +32,7 @@ def _close(at_us: int) -> int:
 
 
 async def _prices(
-    account: AccountContext,
+    account: Account,
     symbol: str,
     closes: set[int],
     currency: str | None = None,
@@ -49,7 +49,7 @@ async def _prices(
         raise HTTPException(502, detail="历史行情查询失败，请稍后重试") from None
 
 
-async def fetch_quotes(account: AccountContext, gaps: list[dict], progress: HistoryProgress) -> list[dict]:
+async def fetch_quotes(account: Account, gaps: list[dict], progress: HistoryProgress) -> list[dict]:
     """按合约批量查询，同一分钟只取一次。"""
     grouped = defaultdict(lambda: defaultdict(list))
     for gap in gaps:
@@ -64,7 +64,7 @@ async def fetch_quotes(account: AccountContext, gaps: list[dict], progress: Hist
     return result
 
 
-async def supplement_rates(account: AccountContext, items: list[dict], currency: str) -> None:
+async def supplement_rates(account: Account, items: list[dict], currency: str) -> None:
     """冻结可核对的历史汇率，不覆盖已有成交汇率。"""
     pending = defaultdict(list)
     for item in items:

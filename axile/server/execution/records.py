@@ -11,6 +11,7 @@ from axile.common.serialization import from_payload, to_payload
 from axile.domain.execution import ExecutionTaskStatus as Status
 from axile.domain.execution import ExecutionTerminateMode
 from axile.executor.algorithms.utils.clock import clock_async_sleep
+from axile.executor.request import execution_timeout
 from axile.executor.termination import TERMINATION_TRIGGER_OPERATOR, TERMINATION_TRIGGER_TIMEOUT, ExecutionTerminated
 from axile.server._native import _core
 from axile.server._native._trading import record_conclusion
@@ -19,17 +20,26 @@ from axile.server.execution.receipts import Receipt
 from axile.server.native_store import native_operation, native_operation_sync
 
 
-def input_facts(target, policy, previous, account, *, clear=False):
+def input_facts(account, evidence, target, previous, *, clear=False):
     """仅在审计与通知边界展开交易事实，绝不读取渠道凭据。"""
     from axile.server.execution.inputs import public_account
 
-    facts = to_payload(policy, mode="json")
+    facts = {
+        "channel_type": str(account.trade_channel),
+        "trade_rules": account.trade_rules or {},
+        "futures_close_policy": to_payload(account.futures_close_policy, mode="json"),
+        "execution_timeout": execution_timeout(account, clear),
+        "product_algorithms": {},
+        **evidence,
+    }
+    if target is None:
+        return facts
     facts.update(
         forbidden_symbols=[] if clear else account.forbidden_symbols or [],
         risk_symbols=[] if clear else account.risk_symbols or [],
         curr_target=target.targets,
         target_mode=target.mode,
-        last_target=previous,
+        last_target=evidence.get("last_target", previous),
         feishu_account=public_account(account),
     )
     if clear:

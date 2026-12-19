@@ -63,7 +63,7 @@ required = (
     'execution_notification_context', 'execution_result_view',
     'list_execution_events_json', 'list_execution_artifacts_json',
     'account_public', 'cash_flow_operation', 'account_archive', 'execution_read', 'supplement_has_execution_steps',
-    'account_runtime_sync_json', 'notifications_get_system_json',
+    'resident_accounts', 'notifications_get_system_json',
     'AccountControlOverride', 'EffectiveAccountControlPolicy',
     'notifications_pending', 'execution_accepted', 'execution_started', 'execution_receipts', 'execution_cancel_requested', 'execution_receipt', 'control_open', 'control_flush', 'control_recover', 'control_update_event_outcomes', 'resolve_control_policy',
     'logging_start', 'logging_emit', 'logging_stats', 'logging_close',

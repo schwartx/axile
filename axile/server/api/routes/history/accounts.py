@@ -317,12 +317,3 @@ async def account_next_run_time(
         "next_run_times": next_run_times,
         "next_execution_times": next_execution_times,
     }
-
-
-@router.get("/{account_id}/runtime-sync", response_model=None)
-async def account_runtime_sync_status(account_id: int) -> Response:
-    """查询账户运行态对齐的失败原因与重试计数。"""
-    return Response(
-        content=await _account_operation("account_runtime_sync_json", {"account_id": account_id}),
-        media_type="application/json",
-    )

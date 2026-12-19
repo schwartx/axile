@@ -10,7 +10,7 @@ from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.supervisor import existing, get_supervisor
 from axile.server.account_runtime.transport import rpc
-from axile.server.db.models.account import AccountContext
+from axile.server.db.models.account import Account
 from axile.server.portfolio_function import (
     PortfolioFunctionError,
     _error_from_exception,
@@ -20,7 +20,7 @@ from axile.server.portfolio_runner import PORTFOLIO_FUNCTION_IPC_GRACE_SECONDS, 
 
 
 async def calculate_portfolio_for_account(
-    account: AccountContext,
+    account: Account,
     code: str,
     *,
     portfolio_id: int | None = None,

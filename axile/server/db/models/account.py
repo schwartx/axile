@@ -14,7 +14,6 @@ from axile.executor.models.cash_flow import CashFlowInput
 from axile.executor.request import DEFAULT_EXECUTION_TIMEOUT_SECONDS
 from axile.server.db.models.account_connection import AccountConnectionState
 from axile.server.db.models.account_notification import AccountNotificationState
-from axile.server.db.models.account_runtime_sync import AccountRuntimeSyncState
 from axile.server.db.models.account_settings import SupplementSettings
 from axile.server.db.models.account_validation import (
     _validate_algorithm_config,
@@ -43,6 +42,25 @@ class AccountControlConfigError(Exception):
     def details(self) -> dict[str, object]:
         """返回 HTTP 配置错误载荷。"""
         return {"code": self.code, "path": self.path, "message": self.message}
+
+
+def validate_scheduled_algorithm_channels(channel, schedule, products):
+    """创建、复制和局部更新后的完整账户统一校验时段算法渠道。"""
+    from axile.server.db.models.account_validation import _check_algorithm_channel_compat
+
+    for rule in schedule:
+        _check_algorithm_channel_compat(rule.algorithm, str(channel), "时段算法")
+    if products:
+        from axile.channels import get_channel
+        from axile.channels.algorithm_scopes import normalize_algorithm_scopes
+
+        normalized = normalize_algorithm_scopes(get_channel(channel), products)
+        for product, profile in normalized.items():
+            _check_algorithm_channel_compat(profile.algorithm, str(channel), f"{product} 默认算法")
+            for rule in profile.algorithm_schedule:
+                _check_algorithm_channel_compat(rule.algorithm, str(channel), f"{product} 时段算法")
+        return normalized
+    return products
 
 
 @dataclass(kw_only=True)
@@ -119,24 +137,6 @@ class AccountBase:
         """按注册表校验清仓算法参数是否越界."""
         return _validate_algorithm_config(value, "清仓算法")
 
-    def validate_scheduled_algorithm_channels(self) -> "AccountBase":
-        """创建、复制和局部更新后的完整账户统一校验时段算法渠道。"""
-        from axile.server.db.models.account_validation import _check_algorithm_channel_compat
-
-        for rule in self.algorithm_schedule:
-            _check_algorithm_channel_compat(rule.algorithm, str(self.trade_channel), "时段算法")
-        if self.product_algorithms:
-            from axile.channels import get_channel
-            from axile.channels.algorithm_scopes import normalize_algorithm_scopes
-
-            normalized = normalize_algorithm_scopes(get_channel(self.trade_channel), self.product_algorithms)
-            for product, profile in normalized.items():
-                _check_algorithm_channel_compat(profile.algorithm, str(self.trade_channel), f"{product} 默认算法")
-                for rule in profile.algorithm_schedule:
-                    _check_algorithm_channel_compat(rule.algorithm, str(self.trade_channel), f"{product} 时段算法")
-            object.__setattr__(self, "product_algorithms", normalized)
-        return self
-
     def validate(self) -> None:
         """在输入入口检查本对象的业务约束。"""
         fields = provided_fields(self)
@@ -159,7 +159,9 @@ class AccountBase:
                 self._check_empty_positions_algorithm_field(self.empty_positions_algorithm),
             )
         validate_algorithm_schedule(self.algorithm_schedule)
-        self.validate_scheduled_algorithm_channels()
+        self.product_algorithms = validate_scheduled_algorithm_channels(
+            self.trade_channel, self.algorithm_schedule, self.product_algorithms
+        )
 
 
 @dataclass(kw_only=True)
@@ -180,8 +182,8 @@ class AccountCreate(AccountBase):
 
 
 @dataclass(kw_only=True)
-class AccountSnapshot(AccountBase):
-    """执行时使用的普通 Python 数据快照，不携带 session 或 ORM 关系。"""
+class Account(AccountBase):
+    """账户身份、配置及当前状态。"""
 
     id: int | None = None
     copied_from_account_id: int | None = None
@@ -189,31 +191,6 @@ class AccountSnapshot(AccountBase):
     archived_at: str | None = None
     updated_at: str = field(default_factory=now_str)
     created_at: str = field(default_factory=now_str)
-    replay_config_version: Annotated[int, Meta(ge=0)] = field(default=0)
-
-    @classmethod
-    def _replay_configuration_version(cls, value: Any) -> Any:
-        """从同步状态提取录制配置版本，供账户进程拒绝旧更新。"""
-        if isinstance(value, dict) and "replay_config_version" not in value:
-            sync = value.get("runtime_sync")
-            revision = sync.get("revision", 0) if isinstance(sync, dict) else getattr(sync, "revision", 0)
-            return {**value, "replay_config_version": revision}
-        return value
-
-    def validate(self) -> None:
-        """在输入入口检查本对象的业务约束。"""
-        super().validate()
-
-    @classmethod
-    def prepare(cls, value):
-        """在输入入口归一化历史字段和渠道标识。"""
-        value = cls._replay_configuration_version(value)
-        return value
-
-
-@dataclass(kw_only=True)
-class Account(AccountSnapshot):
-    """账户身份、配置及当前状态的普通数据对象。"""
 
     account_control_preset: str = "default"
     account_config: dict[str, Any] = field(default_factory=dict)
@@ -229,49 +206,40 @@ class Account(AccountSnapshot):
     has_pending_supplement: bool = field(default=False, metadata={"exclude": True})
     notification_state: AccountNotificationState | None = field(default=None, metadata={"exclude": True})
     connection_state: AccountConnectionState | None = field(default=None, metadata={"exclude": True})
-    runtime_sync: AccountRuntimeSyncState | None = field(default=None, metadata={"exclude": True})
 
     @classmethod
     def _check_algorithm_field(cls, value: dict[str, Any]) -> dict[str, Any]:
         """允许历史未配置账户的空算法，已配置算法保留参数校验。"""
         return super()._check_algorithm_field(value) if value else value
 
-    def validate(self) -> None:
-        """在输入入口检查本对象的业务约束。"""
-        super().validate()
-        if "algorithm" in provided_fields(self):
-            object.__setattr__(self, "algorithm", self._check_algorithm_field(self.algorithm))
-
-
-type AccountContext = AccountSnapshot
-
 
 @dataclass(kw_only=True)
 class AccountUpdate:
     """账户变更时使用的局部更新载荷."""
 
-    name: Optional[str] | UnsetType = UNSET
-    market: Optional[str] | UnsetType = UNSET
-    trade_channel: Optional[TradeChannel] | UnsetType = UNSET
-    account_control_preset: Optional[str] | UnsetType = UNSET
+    name: str | UnsetType = UNSET
+    market: str | UnsetType = UNSET
+    trade_channel: TradeChannel | UnsetType = UNSET
+    account_control_preset: str | UnsetType = UNSET
     account_control_override: AccountControlOverrideData | None | UnsetType = UNSET
-    account_config: Optional[Dict[str, Any]] | UnsetType = UNSET
-    is_started: Optional[bool] | UnsetType = UNSET
-    cron_expr: Optional[str] | UnsetType = UNSET
+    account_config: Dict[str, Any] | UnsetType = UNSET
+    is_started: bool | UnsetType = UNSET
+    cron_expr: str | UnsetType = UNSET
     channel_options: dict[str, dict[str, Any]] | UnsetType = UNSET
     supplement: SupplementSettings | None | UnsetType = UNSET
     remark: Optional[str] | UnsetType = UNSET
-    brokerage: Optional[str] | UnsetType = UNSET
-    login_secret: Optional[str] | UnsetType = UNSET
-    weight_precision: Optional[float] | UnsetType = UNSET
+    brokerage: str | UnsetType = UNSET
+    backtest_fee_rate: FeeRate | UnsetType = UNSET
+    backtest_weight_type: WeightType | UnsetType = UNSET
+    weight_precision: float | UnsetType = UNSET
     long_leverage: Optional[float] | UnsetType = UNSET
     short_leverage: Optional[float] | UnsetType = UNSET
-    algorithm: Optional[Dict[str, Any]] | UnsetType = UNSET
+    algorithm: Dict[str, Any] | UnsetType = UNSET
     algorithm_schedule: AlgorithmSchedule | UnsetType = UNSET
     product_algorithms: dict[str, ProductAlgorithm] | UnsetType = UNSET
     empty_positions_algorithm: Optional[Dict[str, Any]] | UnsetType = UNSET
     trade_rules: Optional[Dict[str, Any]] | UnsetType = UNSET
-    futures_close_policy: FuturesClosePolicy | None | UnsetType = UNSET
+    futures_close_policy: FuturesClosePolicy | UnsetType = UNSET
     forbidden_symbols: Optional[List[str]] | UnsetType = UNSET
     risk_symbols: Optional[List[str]] | UnsetType = UNSET
     feishu_key: Optional[str] | UnsetType = UNSET
@@ -279,53 +247,28 @@ class AccountUpdate:
     portfolio_id: Optional[int] | UnsetType = UNSET
     write_empty_record: Optional[int] | UnsetType = UNSET
     replay_recording_enabled: bool | UnsetType = UNSET
-    execution_timeout: Annotated[int, Meta(ge=1)] | None | UnsetType = UNSET
-
-    @classmethod
-    def _check_leverage_fields(cls, value: Optional[float]) -> Optional[float]:
-        """校验多空杠杆取值范围."""
-        return _validate_leverage(value)
-
-    @classmethod
-    def _check_cron_expr(cls, value: Optional[str]) -> Optional[str]:
-        """校验定时表达式可解析；空串（仅手动触发）放行."""
-        return _validate_cron_expr(value)
-
-    @classmethod
-    def _check_algorithm_field(cls, value: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-        """按注册表校验下单算法参数是否越界."""
-        return _validate_algorithm_config(value, "下单算法")
-
-    @classmethod
-    def _check_empty_positions_algorithm_field(cls, value: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-        """按注册表校验清仓算法参数是否越界."""
-        return _validate_algorithm_config(value, "清仓算法")
+    execution_timeout: Annotated[int, Meta(ge=1)] | UnsetType = UNSET
 
     __forbid_unknown__ = True
 
     def validate(self) -> None:
-        """在输入入口检查本对象的业务约束。"""
-        fields = provided_fields(self)
-        if "algorithm_schedule" in fields:
+        """只处理请求实际提交的字段。"""
+        if self.algorithm_schedule is not UNSET:
             validate_algorithm_schedule(self.algorithm_schedule)
-        if "channel_options" in fields:
-            object.__setattr__(self, "channel_options", validate_schedule_options(self.channel_options))
-        if "weight_precision" in fields:
-            object.__setattr__(self, "weight_precision", _validate_weight_precision(self.weight_precision))
-        if "long_leverage" in fields:
-            object.__setattr__(self, "long_leverage", self._check_leverage_fields(self.long_leverage))
-        if "short_leverage" in fields:
-            object.__setattr__(self, "short_leverage", self._check_leverage_fields(self.short_leverage))
-        if "cron_expr" in fields:
-            object.__setattr__(self, "cron_expr", self._check_cron_expr(self.cron_expr))
-        if "algorithm" in fields:
-            object.__setattr__(self, "algorithm", self._check_algorithm_field(self.algorithm))
-        if "empty_positions_algorithm" in fields:
-            object.__setattr__(
-                self,
-                "empty_positions_algorithm",
-                self._check_empty_positions_algorithm_field(self.empty_positions_algorithm),
-            )
+        if self.channel_options is not UNSET:
+            self.channel_options = validate_schedule_options(self.channel_options)
+        if self.weight_precision is not UNSET:
+            _validate_weight_precision(self.weight_precision)
+        if self.long_leverage is not UNSET:
+            _validate_leverage(self.long_leverage)
+        if self.short_leverage is not UNSET:
+            _validate_leverage(self.short_leverage)
+        if self.cron_expr is not UNSET:
+            self.cron_expr = _validate_cron_expr(self.cron_expr) or ""
+        if self.algorithm is not UNSET:
+            _validate_algorithm_config(self.algorithm, "下单算法")
+        if self.empty_positions_algorithm is not UNSET:
+            _validate_algorithm_config(self.empty_positions_algorithm, "清仓算法")
 
 
 @dataclass(kw_only=True)

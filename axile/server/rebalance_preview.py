@@ -10,7 +10,7 @@ from axile.executor.models.portfolio_target import PortfolioTarget, normalize_ta
 from axile.executor.pricing import ConvertedPricing
 from axile.server._native._trading import position_targets
 from axile.server.context import Context
-from axile.server.execution.inputs import execution_policy, resolve_account_leverages
+from axile.server.execution.inputs import resolve_account_leverages
 
 
 class PreviewContext(Context):
@@ -38,9 +38,9 @@ class PreviewContext(Context):
         return self._executor.query_trades(symbol, order_id)
 
 
-def _rows(owner, assets, target, policy, forbidden, risk):
+def _rows(owner, assets, target, channel, rules, forbidden, risk):
     held = owner.ledger.held_symbols()
-    values = position_targets(target.targets, held, forbidden, risk, policy.channel_type)
+    values = position_targets(target.targets, held, forbidden, risk, channel)
     blocks = {
         s: ("COMMON.SESSION.CLOSED", "休市，保留原仓") if s in target.closed_symbols else owner._symbol_session_block(s)
         for s in values
@@ -52,7 +52,7 @@ def _rows(owner, assets, target, policy, forbidden, risk):
     for symbol, value in values.items():
         if blocks[symbol]:
             continue
-        rule = dict(policy.trade_rules.get(symbol, {}))
+        rule = dict(rules.get(symbol, {}))
         if target.mode == "quantity":
             rule["sizing_mode"] = "quantity"
         spec = owner.pricing(symbol, value, assets, quotes.get(symbol), rule)
@@ -66,7 +66,7 @@ def _rows(owner, assets, target, policy, forbidden, risk):
     for symbol, _, spec in inputs:
         if isinstance(spec, ConvertedPricing):
             spec.annotate(decisions[symbol])
-    rows = [_row(s, decisions.get(s), blocks[s], policy.channel_type) for s in values]
+    rows = [_row(s, decisions.get(s), blocks[s], channel) for s in values]
     for symbol in sorted((held | target.targets.keys() | set(target.closed_symbols)) - values.keys()):
         reason = "休市，保留原仓" if symbol in target.closed_symbols else "禁止交易，保留原仓"
         rows.append(dict(symbol=symbol, error=reason, delta=None))
@@ -99,15 +99,23 @@ def plan_rebalance(owner, account, portfolio, request):
             ),
         )
     try:
-        normalized, policy, forbidden, risk, _ = resolve_plan_symbols(
+        normalized, rules, forbidden, risk, _ = resolve_plan_symbols(
             owner,
             target,
-            execution_policy(account, {}),
+            account,
             account.forbidden_symbols or [],
             account.risk_symbols or [],
             {},
             None,
         )
-        return _rows(owner, owner.ledger.read_assets(None, execution=None), normalized, policy, forbidden, risk)
+        return _rows(
+            owner,
+            owner.ledger.read_assets(None, execution=None),
+            normalized,
+            account.trade_channel,
+            rules,
+            forbidden,
+            risk,
+        )
     finally:
         owner._release_execution()
