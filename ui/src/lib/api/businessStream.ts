@@ -1,5 +1,5 @@
 import { attachPage, topics, type HubEvent, type PageRequest } from '@/lib/api/streamHub'
-import { bindEquityStream } from '@/features/account/equityStream'
+import { bindFleet, receiveFleet, invalidateFleet } from './fleet'
 import { displayAccountNotification, startAccountNotifications, startAlertNotifications } from '@/features/notification/browserNotifications'
 import { useTimeCheck } from '@/stores/timeCheck'
 import type { TimeCheckEnvelope } from '@/lib/api/timeCheck'
@@ -7,7 +7,7 @@ import { useEffect } from 'react'
 import { useDomainStore } from '@/stores/domain'
 import { useLiveExecStore } from '@/stores/liveExec'
 import { useLiveControl, type ControlEnvelope } from '@/stores/liveControl'
-import { createAccountWatch } from '@/lib/api/accountWatch'
+import { useLiveConnection } from '@/stores/liveConnection'
 
 interface StreamCursor { stream_id: string; version: number }
 function cursor(value: StreamCursor): StreamCursor {
@@ -30,7 +30,10 @@ export function startBusinessStream(): () => void {
   let port: MessagePort | undefined
   let stopNotifications: (() => void) | undefined
   const send = (message: PageRequest) => port?.postMessage(message)
-  const watch = createAccountWatch()
+  function offline() {
+    useLiveConnection.setState({ connected: false, frames: {} })
+    useLiveExecStore.getState().disconnect()
+  }
   const disconnect = () => {
     controlReady = false
     useLiveControl.getState().disconnect()
@@ -63,9 +66,17 @@ export function startBusinessStream(): () => void {
     listen<{ message: string }>(`${topic}.error`, (message) => fail(topic, message.message))
   }
   function receive({ data }: MessageEvent<HubEvent>) {
-    if (data.type === 'watchLost') return watch.disconnect()
-    if (data.type === 'equity') return watch.equity(data.update)
-    if (data.type === 'watch') return watch.receive(data.update)
+    if (data.type === 'watchLost') {
+      invalidateFleet()
+      offline()
+      return
+    }
+    if (data.type === 'watchReady') {
+      useLiveConnection.setState({ connected: true })
+      useLiveExecStore.setState({ connected: true, error: null })
+      return
+    }
+    if (data.type === 'fleet') return receiveFleet(data.id, data.payload)
     if (data.type === 'disconnected') return disconnect()
     if (data.type === 'notification') {
       void displayAccountNotification(data.event).catch(console.error)
@@ -87,16 +98,16 @@ export function startBusinessStream(): () => void {
     if (port) return
     port = openPort()
     port.onmessage = receive
-    bindEquityStream(ids => send({ type: 'equity', ids }))
+    bindFleet(send)
     stopNotifications = startAccountNotifications(query => send({ type: 'notifications', query }))
   }
   function stop() {
     stopNotifications?.()
-    bindEquityStream()
+    bindFleet()
     send({ type: 'leave' })
     port?.close()
     port = undefined
-    watch.disconnect()
+    offline()
     disconnect()
   }
   start()

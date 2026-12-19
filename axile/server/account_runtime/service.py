@@ -344,7 +344,7 @@ class AccountService(AccountServiceServicer):
 
     async def GetQuota(self, request, context):
         """仅本机额度监控读取最近一次采样，不访问柜台。"""
-        return self.runtime.state.quota
+        return await asyncio.to_thread(self.runtime.state.read_quota, self.runtime)
 
     async def MirrorQuota(self, request_iterator, context):
         """同步保管 Rust 额度水位，独立于展示快照。"""
@@ -423,33 +423,15 @@ class AccountService(AccountServiceServicer):
         """只观察当前录制器，不连接渠道。"""
         return replay.replay_status(self.runtime)
 
-    async def WatchSummary(self, request, context):
-        """仅发布固定账户概览。"""
-        await self.runtime.current()
-        state = self.runtime.state
-        async for first in state.revisions(self.runtime):
-            yield state.summary(self.runtime, first)
-
-    async def WatchEquity(self, request, context):
-        """只发送发生采样的估值，避免执行进度变化触发重复传输。"""
-        await self.runtime.current()
-        state = self.runtime.state
-        previous = None
-        async for _ in state.revisions(self.runtime, equity=True):
-            sample = state.equity
-            if sample is not previous:
-                previous = sample
-                yield pb.EquitySample(
-                    account_id=state.binding.account_id,
-                    instance_id=state.binding.instance_id,
-                    equity=sample if self.runtime.ready else None,
-                )
-
     async def Watch(self, request, context):
         """同一份账本订阅，诊断字段只在本机进程间传输。"""
         import grpc
 
-        if not SYMBOL.fullmatch(request.activity_symbol) or request.activity_limit > 500:
+        if (
+            request.topic not in pb.WatchRequest.Topic.values()
+            or not SYMBOL.fullmatch(request.activity_symbol)
+            or request.activity_limit > 500
+        ):
             await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "无效的记录范围")
         web = is_web(context.invocation_metadata())
         if web:

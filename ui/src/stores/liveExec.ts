@@ -1,3 +1,4 @@
+import { useAccountSummaries } from '@/lib/api/accountWatch'
 import { create } from 'zustand'
 import { laterPhase } from '@/features/dashboard/execProgress'
 import type { AccountDashboardItem } from '@/types/api'
@@ -144,6 +145,7 @@ export const useLiveExecStore = create<LiveExecState>((set) => ({
 
 /** 便捷选择器：读某账户的在途执行条目（无则 null）。 */
 export function useRunning(accountId: number): RunEntry | null {
+  useAccountSummaries([accountId])
   return useLiveExecStore((s) => s.running.get(accountId) ?? null)
 }
 

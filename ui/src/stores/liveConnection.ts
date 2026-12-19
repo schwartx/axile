@@ -1,3 +1,4 @@
+import { useAccountSummaries } from '@/lib/api/accountWatch'
 import { useMemo } from 'react'
 import { create } from 'zustand'
 import { useDomainStore } from '@/stores/domain'
@@ -20,6 +21,7 @@ const awaitingConnection: AccountConnectionDetail = {
 
 /** 展示保留最近的 Watch 快照；不能用它判断操作是否可执行。 */
 export function useAccountConnectionSnapshot(accountId: number): AccountConnectionDetail {
+  useAccountSummaries([accountId])
   const frame = useLiveConnection(state => state.frames[accountId])
   const connected = useLiveConnection(state => state.connected)
   const saved = useDomainStore(state => state.accounts?.find(account => account.account_id === accountId)?.connection)

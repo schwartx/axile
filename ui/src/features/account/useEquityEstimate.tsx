@@ -1,14 +1,16 @@
+import { subscribeAccount } from '@/lib/api/fleet'
+import { WatchRequest_Topic as Topic } from '@/lib/api/runtime/account_pb'
 import { CircleHelp } from 'lucide-react'
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useMemo, useState } from 'react'
 import { create } from 'zustand'
-import { subscribeEstimate, valuationNotice, type Estimate, type Sample } from '@/features/account/equityStream'
+import { valuationNotice, type Estimate, type Sample } from '@/features/account/equityStream'
 import { AccessibilitySwitch } from '@/components/ui/AccessibilitySwitch'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { currentEquity } from '@/features/dashboard/performance'
 import { shanghaiDay } from '@/features/history/costs'
 import { displayActivity, displayOrder, type AccountActivity, type CurrentOrdersSnapshot } from '@/lib/api/orders'
 import type { AccountAssets } from '@/types/api'
-import { watchAccount, decode, type AccountUpdate } from '@/lib/api/runtime'
+import { decode, type AccountUpdate } from '@/lib/api/runtime'
 import { useLiveConnection } from '@/stores/liveConnection'
 import type { AccountDashboardItem, ChannelCapability } from '@/types/api'
 
@@ -22,74 +24,57 @@ export type Scope = { assets?: boolean; activitySymbol?: string; activityLimit?:
 export type Ledger = {
   connection?: AccountUpdate['connection']
   accountId: number; ready: boolean; assets?: AccountAssets; orders: CurrentOrdersSnapshot | null
-  activity: AccountActivity | null; scope: Scope; execution?: AccountUpdate['execution']; quota?: AccountUpdate['quota']
+  activity: AccountActivity | null; scope: Scope
 }
 
-function watchLedger(accountId: number, scope: Scope, equityEnabled: boolean, publish: (value: Ledger | null) => void, receive: (sample: Sample, ttl: number) => void, reset: () => void) {
-  const controller = new AbortController()
-  const { signal } = controller
-  let expiry: number | undefined
-  let retry: number | undefined
-  let delay = 1000
+function useOrders(accountId: number, active: boolean) {
+  const [frame, setFrame] = useState<AccountUpdate | null>(null)
+  useEffect(() => {
+    setFrame(null)
+    if (active && accountId > 0) return subscribeAccount(accountId, { topic: Topic.ORDERS }, setFrame)
+  }, [accountId, active])
+  return active && frame && Number(frame.accountId) === accountId ? frame : null
+}
 
-  async function connect() {
-    let instance: string | undefined
-    let revision = -1n
-    let previousOrders: CurrentOrdersSnapshot | null = null
-    try {
-      for await (const update of watchAccount(accountId, { equity: equityEnabled, ...scope }, signal)) {
-        if (signal.aborted) return
-        if (update.reset || instance !== update.instanceId) {
-          instance = update.instanceId
-          previousOrders = null
-          reset()
-        } else if (update.revision <= revision) continue
-        revision = update.revision
-        window.clearTimeout(expiry)
-        const remaining = Math.min(5000, Number(update.connection?.sampledAtMs ?? 0) + 5000 - Date.now())
-        if (remaining <= 0) { publish(null); reset(); continue }
-        const market = update.connection?.market
-        if (market && Number(market.sampledAtMs) + 5000 <= Date.now()) market.status = 'unavailable'
-        const ready = !!update.connection?.ready
-        let orders = ready && update.currentOrdersJson ? decode<CurrentOrdersSnapshot>(update.currentOrdersJson) : null
-        if (orders && previousOrders && orders.instance_id === previousOrders.instance_id
-          && (orders.version ?? 0) < (previousOrders.version ?? 0)) orders = previousOrders
-        else if (orders) orders.data = orders.data.map(displayOrder)
-        previousOrders = orders
-        publish({ accountId, connection: update.connection, ready, scope, orders, execution: update.execution, quota: update.quota,
-          assets: ready && update.assetsJson ? decode<AccountAssets>(update.assetsJson) : undefined,
-          activity: ready && update.activityJson ? displayActivity(update.activityJson) : null })
-        expiry = window.setTimeout(() => { publish(null); reset() }, remaining)
-        delay = 1000
-        if (!ready) reset()
-        const equity = update.equity
-        if (!equity) continue
-        const ttl = Math.min(3000, Number(equity.sampledAtMs) + 3000 - Date.now())
-        const sample = ttl > 0 && equity.estimateJson ? decode<Sample>(equity.estimateJson) : null
-        if (ready) receive(sample, ttl)
-      }
-    } catch {
-      // 流异常与正常结束都需要重新订阅。
-    }
-    if (signal.aborted) return
-    window.clearTimeout(expiry)
-    publish(null)
-    reset()
-    retry = window.setTimeout(connect, delay)
-    delay = Math.min(delay * 2, 15000)
-  }
-
-  void connect()
-  return () => { publish(null); reset(); controller.abort(); window.clearTimeout(expiry); window.clearTimeout(retry) }
+function ordersOf(frame: AccountUpdate | null) {
+  if (!frame?.connection?.ready || !frame.currentOrdersJson) return null
+  const orders = decode<CurrentOrdersSnapshot>(frame.currentOrdersJson)
+  orders.data = orders.data.map(displayOrder)
+  return orders
 }
 
 export function useExecutionOrders(accountId: number, active: boolean) {
-  const [ledger, publish] = useState<Ledger | null>(null)
+  const frame = useOrders(accountId, active)
+  return useMemo(() => ordersOf(frame), [frame])
+}
+
+function useLedger(accountId: number, scope?: Scope): Ledger | null {
+  const orders = useOrders(accountId, !!scope)
+  const [assets, setAssets] = useState<AccountUpdate | null>(null)
+  const [record, setRecord] = useState<{ scope: Scope; update: AccountUpdate } | null>(null)
+  const data = useMemo(() => ordersOf(orders), [orders])
+  const includeAssets = !!scope && scope.assets !== false
+  const symbol = scope?.activitySymbol
+  const limit = scope?.activityLimit
   useEffect(() => {
-    if (!active || accountId <= 0) return
-    return watchLedger(accountId, { assets: false }, false, publish, () => {}, () => {})
-  }, [accountId, active])
-  return active && ledger?.accountId === accountId ? ledger.orders : null
+    setAssets(null)
+    if (includeAssets) return subscribeAccount(accountId, { topic: Topic.ASSETS }, setAssets)
+  }, [accountId, includeAssets])
+  useEffect(() => {
+    setRecord(null)
+    if (symbol !== undefined) return subscribeAccount(accountId, {
+      topic: Topic.ACTIVITY, activitySymbol: symbol, activityLimit: limit,
+    }, update => setRecord(update ? { scope: { activitySymbol: symbol, activityLimit: limit }, update } : null))
+  }, [accountId, symbol, limit])
+  const activity = record?.update ?? null
+  const rows = useMemo(() => activity?.activityJson ? displayActivity(activity.activityJson) : null, [activity])
+  const positions = useMemo(() => assets?.assetsJson ? decode<AccountAssets>(assets.assetsJson) : undefined, [assets])
+  if (!orders || !scope) return null
+  const ready = !!orders.connection?.ready
+  const same = (frame: AccountUpdate | null) => ready && frame?.instanceId === orders.instanceId && frame.connection?.ready
+  return { accountId, scope: record?.scope ?? {}, ready, connection: orders.connection, orders: data,
+    assets: same(assets) ? positions : undefined,
+    activity: same(activity) ? rows : null }
 }
 
 export function useEquityEstimate(accountId: number, channel: ChannelCapability | null | undefined, ready: boolean, scope?: Scope) {
@@ -99,37 +84,24 @@ export function useEquityEstimate(accountId: number, channel: ChannelCapability 
   const enabled = usePreferences(state => state[accountId] ?? (supported && initialPreference(accountId)))
   const connected = useLiveConnection(state => state.connected)
   const [frame, setFrame] = useState<{ accountId: number; estimate: Estimate | null; status: NonNullable<Sample>['status'] | null } | null>(null)
-  const [ledger, publish] = useState<Ledger | null>(null)
-  const currentLedger = ledger?.accountId === accountId ? ledger : null
+  const currentLedger = useLedger(accountId, scope)
   if (scope) ready = !!currentLedger?.ready
   const display = supported && enabled && (!!scope || ready || !connected)
-  const subscribeReady = !!scope || ready
   useEffect(() => {
-    if (!display && !scope) {
+    if (!display || !ready) {
       setFrame(null)
       return
     }
-    // 重连期间只保留同一账户的展示值，不沿用连接状态。
-    const markStale = () => setFrame(last => last?.estimate ? { ...last, status: null } : null)
-    if (!subscribeReady) {
-      markStale()
-      return
-    }
-    let timer: number
-    const receive = (next: Sample, ttl = 3500) => {
-      window.clearTimeout(timer)
+    return subscribeAccount(accountId, { topic: Topic.ESTIMATE }, update => {
+      const bytes = update?.equity?.estimateJson
+      const next = bytes ? decode<Sample>(bytes) : null
       setFrame(last => ({
         accountId,
         estimate: next?.status === 'ok' ? next : next?.status === 'refresh' ? null : last?.accountId === accountId ? last.estimate : null,
         status: next?.status ?? null,
       }))
-      if (next) timer = window.setTimeout(markStale, ttl)
-    }
-    const unsubscribe = scope
-      ? watchLedger(accountId, scope, display, publish, receive, () => setFrame(null))
-      : subscribeEstimate(accountId, receive)
-    return () => { window.clearTimeout(timer); unsubscribe() }
-  }, [display, subscribeReady, accountId, scope])
+    })
+  }, [display, ready, accountId])
 
   const current = display && frame?.accountId === accountId ? frame : null
   const estimate = current?.estimate?.price_basis && current.status !== 'ok' ? null : current?.estimate ?? null

@@ -47,8 +47,6 @@ service AccountService {
   rpc GetQuota(Empty) returns (Quota);
   rpc MirrorQuota(stream QuotaAck) returns (stream QuotaMessage);
   rpc GetConnectionTable(ConnectionStep) returns (ConnectionTable) { option (grpc_web) = true; }
-  rpc WatchSummary(Empty) returns (stream AccountSummary) { option (grpc_web) = true; }
-  rpc WatchEquity(Empty) returns (stream EquitySample) { option (grpc_web) = true; }
   rpc Watch(WatchRequest) returns (stream AccountUpdate) { option (grpc_web) = true; }
   rpc Sync(SyncRequest) returns (SyncResult) { option (grpc_web) = true; }
   rpc CancelOrder(CancelRequest) returns (CommandResult) { option (grpc_web) = true; }
@@ -261,6 +259,15 @@ message ReplayStatus {
 message ConnectionStep { string run_id = 1; string step_id = 2; }
 message ConnectionTable { bytes table_json = 1; }
 message WatchRequest {
+  enum Topic {
+    DETAIL = 0;
+    SUMMARY = 1;
+    ESTIMATE = 2;
+    ORDERS = 3;
+    ASSETS = 4;
+    ACTIVITY = 5;
+  }
+  Topic topic = 9;
   bool equity = 1;
   bool assets = 2;
   optional string activity_symbol = 3;
@@ -344,25 +351,9 @@ message QuotaMessage {
   bool closed = 6;
 }
 
-message AccountSummary {
+// A missing payload cancels a subscription or marks its source unavailable.
+message FleetFrame {
   int64 account_id = 1;
-  string instance_id = 2;
-  uint64 revision = 3;
-  bool reset = 4;
-  Connection connection = 5;
-  Progress execution = 6;
-  optional uint32 open_orders = 7;
-  bool watch_unavailable = 8;
-}
-message EquitySample {
-  int64 account_id = 1;
-  string instance_id = 2;
-  Equity equity = 3;
-}
-message EquityAccounts { repeated int64 ids = 1; }
-
-// Browser fan-in only. Never registered on an account process.
-service FleetService {
-  rpc Watch(Empty) returns (stream AccountSummary);
-  rpc WatchEquity(EquityAccounts) returns (stream EquitySample);
+  uint32 subscription_id = 2;
+  optional bytes payload = 3;
 }

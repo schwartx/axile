@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+from collections import Counter
 from dataclasses import asdict
+from hashlib import blake2b
 
 from loguru import logger
 
@@ -45,7 +47,7 @@ class AccountState:
         self.order_key = None
         self.quota = pb.Quota()
         self.equity = pb.Equity()
-        self.equity_readers = 0
+        self.readers = Counter()
         self._published = asyncio.Event()
 
     def observe(self, observation: ConnectionObservation) -> None:
@@ -191,34 +193,58 @@ class AccountState:
             market = pb.MarketConnection(status="unavailable", sampled_at_ms=clock_now_ms())
         self._market = generation, market
 
-    def _observations(self, runtime):
-        self._sample_market(runtime)
-        try:
-            quota = providers.snapshot(runtime.account_id)
-            self.quota = pb.Quota(sampled_at_ms=clock_now_ms(), control_json=encode(quota) if quota else None)
-        except Exception:
-            logger.exception("账户额度采样失败")
-        try:
-            estimate = getattr(runtime.broker, "estimate_equity", None)
-            equity = estimate(subscribed=bool(self.equity_readers)) if estimate and runtime.ready else None
-            self.equity = pb.Equity(sampled_at_ms=clock_now_ms(), estimate_json=encode(equity) if equity else None)
-        except Exception:
-            logger.exception("账户权益采样失败")
+    def read_quota(self, runtime):
+        """按监控器或详情请求读取当前额度。"""
+        quota = providers.snapshot(runtime.account_id)
+        return pb.Quota(sampled_at_ms=clock_now_ms(), control_json=encode(quota) if quota else None)
+
+    def _observations(self, runtime, topics, equity):
+        if topics - {pb.WatchRequest.ESTIMATE}:
+            self._sample_market(runtime)
+        if pb.WatchRequest.DETAIL in topics:
+            try:
+                self.quota = self.read_quota(runtime)
+            except Exception:
+                logger.exception("账户额度采样失败")
+        if equity is not None:
+            try:
+                estimate = getattr(runtime.broker, "estimate_equity", None)
+                value = estimate(subscribed=equity) if estimate and (not equity or runtime.ready) else None
+                self.equity = pb.Equity(sampled_at_ms=clock_now_ms(), estimate_json=encode(value) if value else None)
+            except Exception:
+                self.equity = pb.Equity()
+                logger.exception("账户权益采样失败")
 
     async def publish(self, runtime):
-        """全账户一份采样。委托仅在版本或撤单反馈变化时复制。"""
+        """仅按订阅需求采样。最后一个估值读者退出时释放渠道行情。"""
+        previous = set()
         next_observation = 0
         while True:
             self.changed.clear()
-            if self.loop.time() >= next_observation:
-                await asyncio.to_thread(self._observations, runtime)
-                next_observation = self.loop.time() + 1
-            try:
-                self.orders = self._orders(runtime)
-            except Exception:
-                self.order_key = None
-                self.orders = pb.OrderUpdate(unavailable=True, generation=runtime.generation)
-                logger.exception("委托快照读取失败")
+            topics = set(self.readers)
+            equity = pb.WatchRequest.ESTIMATE
+            due = self.loop.time() >= next_observation
+            if topics != previous or due:
+                if topics or equity in previous:
+                    sample = None
+                    if (equity in topics) != (equity in previous) or (due and equity in topics):
+                        sample = equity in topics
+                    await asyncio.to_thread(self._observations, runtime, topics, sample)
+                previous = topics
+                if due:
+                    next_observation = self.loop.time() + 1
+                if topics != self.readers.keys():
+                    continue
+            if not topics:
+                await self.changed.wait()
+                continue
+            if topics.intersection((pb.WatchRequest.DETAIL, pb.WatchRequest.ORDERS)):
+                try:
+                    self.orders = self._orders(runtime)
+                except Exception:
+                    self.order_key = None
+                    self.orders = pb.OrderUpdate(unavailable=True, generation=runtime.generation)
+                    logger.exception("委托快照读取失败")
             self.revision += 1
             self._published.set()
             self._published = asyncio.Event()
@@ -237,80 +263,65 @@ class AccountState:
         """唤醒正在等下一版快照的读者。"""
         self._published.set()
 
-    async def revisions(self, runtime, *, equity=False):
-        """慢读者只读取最新版本；只有显式估值订阅占用行情资源。"""
-        if equity:
-            self.equity_readers += 1
-        revision = 0
+    async def watch(self, runtime, request, *, include_ledger):
+        """每个订阅首发当前值，此后只比较业务内容，忽略采样时钟。"""
+        topics = {request.topic}
+        if request.equity:
+            topics.add(pb.WatchRequest.ESTIMATE)
+        self.readers.update(topics)
+        self.changed.set()
+        revision = self.revision
+        previous = None
         try:
             while not runtime.closing:
                 if revision == self.revision:
                     await self._published.wait()
                     continue
-                first = not revision
                 revision = self.revision
-                yield first
+                frame = await self._frame(runtime, request, include_ledger)
+                key = _content_key(frame)
+                if key != previous:
+                    frame.revision = revision
+                    frame.reset = previous is None
+                    previous = key
+                    yield frame
         finally:
-            if equity:
-                self.equity_readers -= 1
+            self.readers -= Counter(topics)
+            self.changed.set()
 
-    def summary(self, runtime, first):
-        """总览不展开委托、不查询执行关联，也不启动估值。"""
-        orders = self.orders
-        count = None
-        if (
-            runtime.ready
-            and not orders.unavailable
-            and orders.generation == runtime.generation
-            and orders.snapshot.complete
-            and clock_now_ms() - orders.sampled_at_ms <= 5000
-        ):
-            count = len(orders.snapshot.active_json)
-        return pb.AccountSummary(
-            account_id=self.binding.account_id,
-            instance_id=self.binding.instance_id,
-            revision=self.revision,
-            reset=first,
-            connection=self.connection(runtime),
-            execution=self._execution_frame(),
-            open_orders=count,
-        )
-
-    async def watch(self, runtime, request, *, include_ledger):
-        """单账户详情按需附带资产、活动和实时估值。"""
-        async for first in self.revisions(runtime, equity=request.equity):
-            frame = pb.AccountUpdate(
-                account_id=self.binding.account_id,
-                instance_id=self.binding.instance_id,
-                revision=self.revision,
-                reset=first,
-                execution=self._execution_frame(),
-                quota=self.quota,
-                equity=self.equity if request.equity else None,
-            )
-            if include_ledger:
-                frame.connection.CopyFrom(self.connection(runtime))
+    async def _frame(self, runtime, request, include_ledger):
+        frame = pb.AccountUpdate(account_id=self.binding.account_id, instance_id=self.binding.instance_id)
+        topic = request.topic
+        if topic in (pb.WatchRequest.DETAIL, pb.WatchRequest.SUMMARY):
+            frame.execution.CopyFrom(self._execution_frame())
+        if topic == pb.WatchRequest.DETAIL:
+            frame.quota.CopyFrom(self.quota)
+        if topic == pb.WatchRequest.ESTIMATE or request.equity:
+            frame.equity.CopyFrom(self.equity if runtime.ready else pb.Equity())
+        if include_ledger and topic != pb.WatchRequest.ESTIMATE:
+            frame.connection.CopyFrom(self.connection(runtime))
+            if topic != pb.WatchRequest.SUMMARY:
                 await self._attach_ledger(runtime, frame, request)
-            yield frame
+        return frame
 
     async def _attach_ledger(self, runtime, frame, request):
         broker = runtime.broker
         if broker is not None and frame.connection.ready:
-            if request.assets:
+            if request.assets or request.topic == pb.WatchRequest.ASSETS:
                 try:
                     assets = broker.ledger.read_assets(None, execution=None)
                 except RuntimeError:
                     pass  # 未核清不能用旧快照补齐。
                 else:
                     frame.assets_json = encode(display_fields(to_payload(assets, mode="json")))
-            if request.HasField("activity_symbol"):
+            if request.HasField("activity_symbol") or request.topic == pb.WatchRequest.ACTIVITY:
                 activity = read_activity(
                     runtime, broker, request.activity_symbol or None, request.activity_limit or 100
                 )
                 await link_executions(runtime.config, activity["orders"] + activity["ended_orders"])
                 frame.activity_json = encode(display_fields(activity))
 
-        if frame.connection.ready:
+        if frame.connection.ready and request.topic in (pb.WatchRequest.ORDERS, pb.WatchRequest.DETAIL):
             snapshot = self._current_orders(runtime)
             if snapshot is not None:
                 await link_executions(runtime.config, snapshot["data"])
@@ -328,6 +339,33 @@ class AccountState:
             return
         snapshot = order_snapshot(self.binding, part.snapshot)
         return merge_snapshot(snapshot, runtime.receipts)
+
+
+def _content_key(frame):
+    """比较时排除发送时间；不保留上一份持仓或委托载荷。"""
+    stamps = [
+        (item, item.sampled_at_ms)
+        for item in (frame.connection, frame.connection.market, frame.execution, frame.quota, frame.equity)
+        if item.sampled_at_ms
+    ]
+    for item, _ in stamps:
+        item.sampled_at_ms = 0
+    activity = frame.activity_json
+    if activity:
+        data = json.loads(activity)
+        data.pop("sampled_at", None)
+        frame.activity_json = encode(data)
+    sequence = frame.connection.sequence
+    if sequence:
+        frame.connection.sequence = 0
+    key = blake2b(frame.SerializeToString(), digest_size=16).digest()
+    if sequence:
+        frame.connection.sequence = sequence
+    for item, stamp in stamps:
+        item.sampled_at_ms = stamp
+    if activity:
+        frame.activity_json = activity
+    return key
 
 
 # 渠道原始报文不出网，只保留表格使用的展示值。
