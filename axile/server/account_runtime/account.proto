@@ -266,7 +266,8 @@ message ConnectionStep { string run_id = 1; string step_id = 2; }
 message ConnectionTable { bytes table_json = 1; }
 message WatchRequest {
   enum Topic {
-    DETAIL = 0;
+    reserved "DETAIL";
+    UNSPECIFIED = 0;
     SUMMARY = 1;
     ESTIMATE = 2;
     ORDERS = 3;
@@ -274,9 +275,9 @@ message WatchRequest {
     ACTIVITY = 5;
   }
   Topic topic = 9;
-  bool equity = 1;
-  bool assets = 2;
-  optional string activity_symbol = 3;
+  reserved 1, 2;
+  reserved "equity", "assets";
+  string activity_symbol = 3;
   uint32 activity_limit = 4;
   reserved 5, 6, 7, 8;
 }
@@ -308,9 +309,9 @@ message AccountUpdate {
   bool reset = 3;
   Connection connection = 4;
   Progress execution = 5;
-  OrderUpdate orders = 6;
+  reserved 6, 8;
+  reserved "orders", "quota";
   Equity equity = 7;
-  Quota quota = 8;
   optional bytes assets_json = 9;
   optional bytes activity_json = 10;
   optional bytes current_orders_json = 11;

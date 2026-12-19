@@ -1,5 +1,5 @@
 import { create, fromBinary, toBinary, type MessageInitShape, type MessageShape } from '@bufbuild/protobuf'
-import { AccountService, AccountUpdateSchema, WatchRequestSchema, type AccountUpdate } from './runtime/account_pb'
+import { AccountService, AccountUpdateSchema, WatchRequestSchema, type WatchRequest_Topic as Topic, type AccountUpdate } from './runtime/account_pb'
 
 export type { AccountUpdate }
 export { Fact } from './runtime/account_pb'
@@ -26,7 +26,11 @@ export function receiveRuntime({ id, payload, status }: RuntimeReply) {
   listeners.get(id)?.receive(payload, status)
 }
 
-export function subscribeAccount(accountId: number, options: MessageInitShape<typeof WatchRequestSchema>, receive: (frame: AccountUpdate | null) => void) {
+type Subscription =
+  | { topic: Exclude<Topic, Topic.UNSPECIFIED | Topic.ACTIVITY> }
+  | { topic: Topic.ACTIVITY; activitySymbol?: string; activityLimit?: number }
+
+export function subscribeAccount(accountId: number, options: Subscription, receive: (frame: AccountUpdate | null) => void) {
   const id = ++nextId
   const payload = toBinary(WatchRequestSchema, create(WatchRequestSchema, options))
   const request: RuntimeRequest = { type: 'runtime', id, accountId, method: 'Watch', payload }

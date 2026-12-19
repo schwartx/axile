@@ -12,12 +12,12 @@ from loguru import logger
 
 from axile.channels import get_channel
 from axile.common.serialization import parse_input, to_payload
-from axile.executor.algorithms.utils.clock import clock_monotonic
+from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_ms
 from axile.executor.instrument_catalog import CatalogError
 from axile.server._native import _core
 from axile.server.account_config import account_input_error_detail, prepare_patch, public_fields
 from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime import replay
+from axile.server.account_runtime import providers, replay
 from axile.server.account_runtime.account_pb2_grpc import AccountServiceServicer
 from axile.server.account_runtime.catalog import wire
 from axile.server.account_runtime.execution import accept, terminate
@@ -344,7 +344,8 @@ class AccountService(AccountServiceServicer):
 
     async def GetQuota(self, request, context):
         """仅本机额度监控读取最近一次采样，不访问柜台。"""
-        return await asyncio.to_thread(self.runtime.state.read_quota, self.runtime)
+        quota = await asyncio.to_thread(providers.snapshot, self.runtime.account_id)
+        return pb.Quota(sampled_at_ms=clock_now_ms(), control_json=encode(quota) if quota else None)
 
     async def MirrorQuota(self, request_iterator, context):
         """同步保管 Rust 额度水位，独立于展示快照。"""
@@ -424,21 +425,20 @@ class AccountService(AccountServiceServicer):
         return replay.replay_status(self.runtime)
 
     async def Watch(self, request, context):
-        """同一份账本订阅，诊断字段只在本机进程间传输。"""
+        """每个请求只订阅一项业务。"""
         import grpc
 
-        if (
-            request.topic not in pb.WatchRequest.Topic.values()
-            or not SYMBOL.fullmatch(request.activity_symbol)
-            or request.activity_limit > 500
-        ):
-            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "无效的记录范围")
+        if not request.topic or request.topic not in pb.WatchRequest.Topic.values():
+            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "请指定有效的订阅主题")
+        if request.topic == pb.WatchRequest.ACTIVITY:
+            if not SYMBOL.fullmatch(request.activity_symbol) or request.activity_limit > 500:
+                await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "无效的记录范围")
+        elif request.activity_symbol or request.activity_limit:
+            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "仅委托成交订阅支持记录筛选")
         web = is_web(context.invocation_metadata())
         if web:
             await self.runtime.current()
         async for frame in self.runtime.state.watch(self.runtime, request, include_ledger=web):
-            if web:
-                _filter_quota(frame)
             yield frame
 
     async def Sync(self, request, context):
@@ -449,15 +449,3 @@ class AccountService(AccountServiceServicer):
         """命令回执不包含渠道原始报文。"""
         receipt = await self.runtime.cancel(request)
         return pb.CommandResult(result_json=encode(display_fields(receipt)))
-
-
-def _filter_quota(frame):
-    if frame.HasField("quota"):
-        quota = json.loads(frame.quota.control_json or b"{}")
-        frame.quota.control_json = encode(
-            {
-                k: quota[k]
-                for k in ("status", "committed", "waiting_total", "incomplete", "risk_operations_blocked", "rules")
-                if k in quota
-            }
-        )
