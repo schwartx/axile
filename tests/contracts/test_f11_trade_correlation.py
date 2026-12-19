@@ -12,7 +12,7 @@ from axile.executor.constants.trading import PositionDirection
 from axile.executor.ctp import create_executor, queries, settlement, submission
 from axile.executor.ctp.accounting import turnover
 from axile.executor.ctp.errors import CtpRequestError
-from axile.server._native._trading import PositionFee, PriceData
+from axile.server._native._trading import AccountLedger, Order, PositionFee, PriceData, Trade
 from tests.support.account_snapshot import account_snapshot
 
 
@@ -67,7 +67,7 @@ def test_trade_before_order_is_retained_blocks_new_orders_and_replayed_once(brok
     executor.broker._on_trade(trade)
     executor.broker._on_trade(trade)
     assert not received
-    assert executor.ledger.ctp_blocked()
+    assert executor.ledger.orders_blocked()
     with pytest.raises(CtpRequestError, match="未归属"):
         submission._require_new_order_ready(executor)
     executor.broker._on_order(changed(broker.order, OrderSysID="late", OrderRef="11"))
@@ -78,19 +78,33 @@ def test_trade_before_order_is_retained_blocks_new_orders_and_replayed_once(brok
     submission._require_new_order_ready(executor)
 
 
-def test_ledger_books_only_live_fills_before_callback_delivery(broker):
-    """委托补齐时自动入账，历史查询不能再增加成交量。"""
-    ledger = broker.executor.ledger
-    channel = broker.executor.broker
-    order = channel._convert_order(changed(broker.order, OrderSysID="late", OrderRef="20"))
-    live = changed(broker.trade, OrderSysID="late", Direction="0", OffsetFlag="0")
+def test_standard_reports_need_no_channel_identity():
+    """仅凭标准字段归属，弱重复不能再次阻断下单。"""
+    ledger = AccountLedger()
+    fields = dict(trading_day="20260909", exchange_id="X", exchange_order_id="42")
+    order = Order("local", "A", "BUY", "LIMIT", 1, 100, status="已成交", filled_volume=1, **fields)
+    trade = Trade("T", "A", trade_volume=1, trade_price=100, direction="BUY", offset="OPEN", **fields)
     with pytest.raises(RuntimeError, match="唯一"):
-        ledger.ctp_trade(channel._convert_trade(changed(live, TradeID="history")), 10, True)
-    ledger.ctp_trade(channel._convert_trade(live), 10, False)
+        ledger.identify_trade(trade)
+    assert not ledger.orders_blocked()
+    ledger.record_trade(trade, (10, False, False), None)
     ledger.report(order, None, False, "")
-    assert not ledger.ctp_blocked()
-    assert [t.trade_id for t in ledger.order_trades((order.symbol, order.order_id))] == ["T1"]
-    assert [t.trade_id for t in ledger.take_trade_events()] == ["T1"]
+    ledger.record_trade(copy_data(trade, update={"exchange_order_id": ""}), (10, False, False), None)
+    assert not ledger.orders_blocked()
+    assert [t.trade_id for t in ledger.order_trades(("A", "local"))] == ["T"]
+    assert [t.order_id for t in ledger.take_trade_events()] == ["local"]
+
+
+@pytest.mark.parametrize("change", [{"trade_volume": 2}, {"exchange_order_id": "100"}])
+def test_conflicting_pending_fill_cannot_use_a_known_order(broker, change):
+    """同一成交不能在补齐委托时静默变更数量或归属。"""
+    ledger = broker.executor.ledger
+    trade = broker.executor.broker._convert_trade(changed(broker.trade, OrderSysID="late"))
+    ledger.record_trade(trade, (10, False, True), None)
+    with pytest.raises(RuntimeError, match="冲突"):
+        ledger.record_trade(copy_data(trade, update=change), (10, False, True), None)
+    assert ledger.orders_blocked()
+    assert not ledger.take_trade_events()
 
 
 def test_ambiguous_mapping_cannot_overwrite_previous_identity(broker):
@@ -102,7 +116,7 @@ def test_ambiguous_mapping_cannot_overwrite_previous_identity(broker):
         )
     with pytest.raises(CtpRequestError, match="唯一"):
         queries._convert_trade(executor, broker.trade)
-    assert executor.ledger.ctp_blocked()
+    assert executor.ledger.orders_blocked()
     with pytest.raises(CtpRequestError, match="歧义"):
         submission._require_new_order_ready(executor)
 

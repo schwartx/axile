@@ -8,7 +8,7 @@ use super::{
     facts::{PyOrder, PyTrade},
 };
 use axile_accounting::channels::{
-    BalanceUpdate, Identity, TerminalContext, WalletDetail, WalletFunds, WalletSnapshot,
+    BalanceUpdate, TerminalContext, WalletDetail, WalletFunds, WalletSnapshot,
 };
 use axile_accounting::control::{
     AuditRow, Bucket, ControlSession, Hit, Progress, QueueRow, Quota, Window,
@@ -415,7 +415,7 @@ impl PyLedger {
         Ok(fact)
     }
     fn effects(&mut self, py: Python<'_>, before: (u64, u64, bool, usize)) -> Effects {
-        for row in &self.0.channels.trade_events[before.3..] {
+        for row in &self.0.session.trade_events[before.3..] {
             self.capture(py, None, |c| c.trade(row, None));
         }
         let wake = self.0.changed_since(before);
@@ -972,12 +972,16 @@ impl PyLedger {
                 *limit,
             )
         });
+        let start = self.0.session.trade_events.len();
         let installed = self
             .0
             .install_assets(basis, session, confirmed, market)
             .map_err(error)?;
         if installed {
             self.capture_assets(py);
+            for row in &self.0.session.trade_events[start..] {
+                self.capture(py, None, |c| c.trade(row, None));
+            }
         }
         Ok(installed)
     }
@@ -1275,7 +1279,7 @@ impl PyLedger {
             let changed = paired
                 .filter(|_| book.0.order_version() != version)
                 .and_then(|order| book.current_order(order));
-            if delivered {
+            if delivered && !row.row.1 .0.is_empty() {
                 book.capture(py, changed.as_ref(), |c| c.trade(&row.row, paired));
             } else if let Some(order) = changed {
                 book.capture(py, None, |c| c.order(&order, "report"));
@@ -1480,18 +1484,29 @@ impl PyLedger {
         for order in rows {
             let row = &order.get().row;
             self.0
-                .channels
-                .associate_order(&row.2, &row.0 .1)
+                .session
+                .associate_order(&row.0, &row.2)
                 .map_err(error)?;
         }
-        self.0.settle_ctp_trades().map_err(error)?;
+        self.0.settle_trades().map_err(error)?;
         Ok(self.effects(py, before))
     }
-    fn missing_order_identities(&self, identities: Vec<Identity>) -> bool {
-        identities.iter().any(|k| self.0.channels.missing_order(k))
+    fn missing_order_identities(&self, trades: Vec<Py<PyTrade>>) -> bool {
+        trades
+            .iter()
+            .any(|trade| self.0.trade_order(&trade.get().row).is_none())
     }
-    fn ctp_blocked(&self) -> bool {
-        self.0.channels.blocked()
+    fn identify_trade(&self, trade: &PyTrade) -> PyResult<PyTrade> {
+        let mut row = trade.row.clone();
+        row.0 .3 = row.0 .3.trim().to_owned();
+        row.1 .0 = self
+            .0
+            .trade_order(&row)
+            .ok_or_else(|| error(runtime("成交缺少唯一可验证的订单关联")))?;
+        Ok(row.into())
+    }
+    fn orders_blocked(&self) -> bool {
+        self.0.blocked()
     }
     fn ctp_restore(&mut self, facts: HashMap<String, Py<PyAny>>) {
         self.0.channels.restore(
@@ -1512,25 +1527,9 @@ impl PyLedger {
             fact.map(|f| Box::new(f) as axile_accounting::channels::Payload),
         )
     }
-    #[pyo3(signature = (trade, unit, queried))]
-    fn ctp_trade(
-        &mut self,
-        py: Python<'_>,
-        trade: &PyTrade,
-        unit: Option<f64>,
-        queried: bool,
-    ) -> PyResult<(Option<PyTrade>, Effects)> {
-        let before = self.0.change_cursor();
-        let fact = self
-            .0
-            .ctp_trade(trade.row.clone(), unit, queried)
-            .map_err(error)?
-            .map(PyTrade::from);
-        Ok((fact, self.effects(py, before)))
-    }
     fn take_trade_events(&mut self) -> Vec<PyTrade> {
         self.0
-            .channels
+            .session
             .trade_events
             .drain(..)
             .map(PyTrade::from)

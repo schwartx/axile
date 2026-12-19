@@ -76,6 +76,12 @@ pub struct Session {
     pub execution: Execution,
     reports: HashMap<Key, Report>,
     exchange_orders: HashMap<Key, String>,
+    // 合约、交易日、交易所、柜台委托号共同定位本地委托。
+    pub(crate) order_ids: HashMap<(String, String, String, String), String>,
+    pub(crate) identity_conflict: bool,
+    pub(crate) retry_pending: bool,
+    pub(crate) pending_fills: Vec<(crate::activity::TradeRow, crate::resident::TradeTerms)>,
+    pub trade_events: Vec<crate::activity::TradeRow>,
     terminal: BTreeMap<u64, Key>,
     pub version: u64,
     pub baseline: u64,
@@ -381,7 +387,7 @@ impl Resident {
     ) -> LedgerResult<bool> {
         let accepted = self.merge_report(row, closing, queried, submitted, watermark, sampled)?;
         if accepted {
-            self.settle_ctp_trades()?;
+            self.settle_trades()?;
         }
         Ok(accepted)
     }
@@ -420,7 +426,7 @@ impl Resident {
         drop(previous);
         let terminal = order.terminal();
         let revision = self.account.revision;
-        let associate = order.info.ctp_key.is_some();
+        let associate = !order.info.exchange_order_id.is_empty();
         if (submitted && order.fields.4 == crate::activity::SUBMITTED)
             || order.fields.4 == crate::activity::UNKNOWN
         {
@@ -457,7 +463,7 @@ impl Resident {
         }
         if associate {
             let order = self.account.orders[&key].read();
-            self.channels.associate_order(&order.info, &key.1)?;
+            self.session.associate_order(&key, &order.info)?;
         }
         if terminal {
             self.queue_terminal(&key);

@@ -9,6 +9,7 @@ mod live;
 pub use live::{LiveLedger, Market};
 mod wallet;
 pub use wallet::{WalletKey, WalletRow};
+mod correlation;
 mod reports;
 pub use reports::{Account, ConfirmedFill, Status};
 mod position;

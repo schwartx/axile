@@ -437,7 +437,7 @@ impl Resident {
         if advance
             && (!self.session.complete
                 || self.session.has_active(symbol)
-                || self.channels.blocked()
+                || self.blocked()
                 || self.recovery.unknown.contains(symbol))
         {
             return Err(runtime("委托或成交尚未核清，停止后续下单"));
@@ -489,7 +489,7 @@ impl Resident {
             })
             && self.recovery.pending.is_empty()
             && self.recovery.unknown.is_empty()
-            && !self.channels.blocked()
+            && !self.blocked()
             && self
                 .session
                 .execution

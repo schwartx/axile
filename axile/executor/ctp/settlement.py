@@ -115,7 +115,7 @@ def _sync_account(executor, *, execution: str | None = None, version: tuple[int,
                 raise CtpRequestError("初始持仓不完整或有组合仓位，无法建立本轮持仓账本")
         executor.broker._require_session_ready()
         try:
-            return executor.remember_assets(
+            result = executor.remember_assets(
                 assets,
                 trading_day=executor.broker._trading_day,
                 ctp=(totals, clock_now(tz=_SHANGHAI).timestamp() * 1000),
@@ -125,6 +125,8 @@ def _sync_account(executor, *, execution: str | None = None, version: tuple[int,
             )
         except AccountRevisionChanged as exc:
             raise CtpRequestError("柜台持仓与委托或逐笔成交尚未对齐，已阻断本次下单") from exc
+    _process_unassociated_trades(executor)
+    return result
 
 
 def _require_execution_ledger(executor, execution: str | None) -> int:
@@ -195,19 +197,6 @@ def estimate_equity(executor, *, subscribed: bool = True) -> dict[str, object] |
     return result
 
 
-def _receive_trade(executor, row, *, queried=False):
-    broker = executor.broker
-    with broker._lock:
-        trade = broker._convert_trade(row)
-        unit = getattr(broker._instruments.get(trade.symbol), "VolumeMultiple", None)
-        try:
-            fact, effects = executor.ledger.ctp_trade(trade, unit, queried)
-        except RuntimeError as exc:
-            raise CtpRequestError(str(exc)) from exc
-        executor.deliver_effects(effects)
-        return fact
-
-
 def record_trade(executor, trade: Trade) -> bool:
     """按柜台关联的订单、交易所和成交编号记账。"""
     with executor.broker._lock:
@@ -252,11 +241,6 @@ def _session_orders(executor, query):
     watermark = executor.ledger.order_version
     orders = query()
     executor.reconcile_orders(orders, watermark)
-
-
-def _reconcile_trade_keys(executor, keys, symbol):
-    if executor.ledger.missing_order_identities(keys):
-        _index_order_identities(executor, queries.query_recent_orders(executor, symbol))
 
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -315,8 +299,8 @@ def on_trade(executor, row):
             executor._startup_trades.append(_copy_native_row(row))
             return
         try:
-            _receive_trade(executor, row)
-        except CtpRequestError as exc:
+            record_trade(executor, broker._convert_trade(row))
+        except (RuntimeError, CtpRequestError) as exc:
             broker._invalidate_connection(str(exc))
             return
     _process_unassociated_trades(executor)

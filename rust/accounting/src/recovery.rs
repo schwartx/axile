@@ -306,7 +306,7 @@ impl Resident {
         let task = self.session.execution.symbols.get(symbol);
         let position = if degraded
             || self.interruption().is_some()
-            || self.channels.blocked()
+            || self.blocked()
             || self.session.basis.as_ref().is_some_and(|b| b.degraded)
         {
             None

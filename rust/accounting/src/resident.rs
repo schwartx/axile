@@ -267,7 +267,7 @@ impl Resident {
             self.order_snapshot_version(),
             self.account.revision,
             self.interruption().is_some(),
-            self.channels.trade_events.len(),
+            self.session.trade_events.len(),
         )
     }
 
@@ -285,7 +285,7 @@ impl Resident {
     }
 
     pub fn needs_fills(&self, totals: &crate::channels::Turnover) -> bool {
-        self.account.needs_fills(totals.volume)
+        !self.session.pending_fills.is_empty() || self.account.needs_fills(totals.volume)
     }
 
     pub fn disconnect(&mut self, message: Option<String>, started: Option<String>) {
@@ -434,7 +434,7 @@ impl Resident {
     }
 
     pub fn idle_version(&self, reconciling: bool) -> Option<(u64, u64)> {
-        (!self.channels.blocked() && self.session.idle() && (reconciling || self.settled()))
+        (!self.blocked() && self.session.idle() && (reconciling || self.settled()))
             .then_some((self.revision(), self.session.version))
     }
 
@@ -457,7 +457,7 @@ impl Resident {
             return Err(runtime("本轮持仓账本不可用，请重新执行"));
         }
         self.require_run(execution)?;
-        if self.channels.blocked() {
+        if self.blocked() {
             self.invalidate();
             return Err(runtime(
                 "本轮委托或成交身份未核清，已停止执行并要求重新核对",
@@ -473,7 +473,7 @@ impl Resident {
                 return Err(runtime("本轮持仓账本失效，禁止新单"));
             }
         }
-        if self.channels.blocked() {
+        if self.blocked() {
             return Err(invalid("存在未归属成交或歧义订单关联，禁止新单"));
         }
         Ok(())
@@ -499,7 +499,7 @@ impl Resident {
         if !self.session.execution.cancelling.is_empty()
             || !self.pending_matches(symbol)
             || !aligned
-            || self.channels.blocked()
+            || self.blocked()
             || self
                 .session
                 .basis
@@ -538,6 +538,20 @@ impl Resident {
         });
         let book = snapshot(&basis)?;
         let totals = ctp.as_ref().and_then(|(totals, ..)| *totals);
+        let mut fills = fills;
+        for row in fills.iter_mut().flatten() {
+            row.0 .3 = row.0 .3.trim().to_owned();
+            if row.1 .0.is_empty() || !row.2.exchange_order_id.is_empty() {
+                if let Some(id) = self.trade_order(row) {
+                    if !row.1 .0.is_empty() && row.1 .0 != id {
+                        return Ok(false);
+                    }
+                    row.1 .0 = id;
+                } else if row.1 .0.is_empty() || self.account.trades.contains_key(&row.0) {
+                    return Ok(false);
+                }
+            }
+        }
         let confirmed = match (totals, fills) {
             (Some(t), Some(rows)) => match t.match_trades(rows) {
                 Some(fills) => Some(fills),
@@ -553,6 +567,9 @@ impl Resident {
             ),
             (_, None) => None,
         };
+        if !self.fills_aligned(confirmed.as_deref()) {
+            return Ok(false);
+        }
         if !self.account.sync(
             book,
             basis.0 .1,
@@ -562,6 +579,9 @@ impl Resident {
         ) {
             return Ok(false);
         }
+        // 已由校准覆盖的实时成交只补交付，不能再改变持仓。
+        self.session.retry_pending = true;
+        self.settle_trades()?;
         let live = self.account.live.as_ref().unwrap();
         self.channels
             .stock_ticks
@@ -584,7 +604,7 @@ impl Resident {
             return Err(runtime("账户账本尚未核清，无法使用本次快照"));
         }
         let basis = Basis::new(self.account.revision, basis);
-        if self.session.idle() && !basis.degraded && !self.channels.blocked() {
+        if self.session.idle() && !basis.degraded && !self.blocked() {
             self.recovery.unknown.clear();
         }
         self.session.basis = Some(basis);
@@ -702,7 +722,7 @@ impl Resident {
     pub fn needs_recovery(&self) -> bool {
         self.recovery.has_pending()
             || !self.recovery.unknown.is_empty()
-            || self.channels.blocked()
+            || self.blocked()
             || !self.settled()
             || self.session.has_outstanding()
     }
@@ -711,22 +731,21 @@ impl Resident {
         let mut active = self.session.active(None, true);
         self.session.activity.enrich(&mut active, &self.account)?;
         let closed = crate::conclusion::CLOSED;
-        let (code, issue) =
-            if orders || !self.recovery.unknown.is_empty() || self.channels.blocked() {
-                (
-                    "COMMON.ORDER.TERMINAL_UNCONFIRMED",
-                    Some("非交易时段，仍有未决委托"),
-                )
-            } else if !active.is_empty() {
-                (closed, Some("非交易时段，仍有未决委托"))
-            } else if positions || self.recovery.has_pending() || !self.settled() {
-                (
-                    "COMMON.POSITION.UNCONFIRMED",
-                    Some("非交易时段，仍有成交后的持仓待核对"),
-                )
-            } else {
-                (closed, None)
-            };
+        let (code, issue) = if orders || !self.recovery.unknown.is_empty() || self.blocked() {
+            (
+                "COMMON.ORDER.TERMINAL_UNCONFIRMED",
+                Some("非交易时段，仍有未决委托"),
+            )
+        } else if !active.is_empty() {
+            (closed, Some("非交易时段，仍有未决委托"))
+        } else if positions || self.recovery.has_pending() || !self.settled() {
+            (
+                "COMMON.POSITION.UNCONFIRMED",
+                Some("非交易时段，仍有成交后的持仓待核对"),
+            )
+        } else {
+            (closed, None)
+        };
         Ok((code, issue, self.with_execution(active)))
     }
 
@@ -784,7 +803,7 @@ impl Resident {
             }
         }
         // 同批委托身份全部核对后才能入账，避免先匹配到有歧义的委托。
-        self.settle_ctp_trades()?;
+        self.settle_trades()?;
         let missing = self.finish_sync(keys, watermark, drop_missing, symbol);
         self.session.sampled = sampled;
         Ok((accepted, missing))
@@ -969,7 +988,7 @@ impl Resident {
     }
 
     /// 同一帧的逐笔和累计量在一次账本借用内提交，消费方不会看到中间状态。
-    pub fn record_trade(
+    pub(crate) fn book_trade(
         &mut self,
         mut row: TradeRow,
         terms: TradeTerms,

@@ -1156,7 +1156,7 @@ class Executor:
             (order, clock_now_iso(tz=UTC)) if order is not None else None,
         )
         self.deliver_effects(effects)
-        if delivered:
+        if delivered and trade.order_id:
             self.account_changed(AccountEvent.TRADE)
         return delivered
 
