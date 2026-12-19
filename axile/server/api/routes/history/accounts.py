@@ -28,11 +28,7 @@ router = APIRouter()
 
 
 def _trigger(account):
-    if (
-        not account.is_started
-        or account.archived_at
-        or not account.portfolio_id
-    ):
+    if not account.is_started or account.archived_at or not account.portfolio_id:
         return None
     triggers = effective_triggers(
         account.cron_expr, market_channel(account), GMSessionSettings.from_channel_options(account.channel_options)

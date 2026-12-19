@@ -20,6 +20,11 @@ def _calendar() -> CalendarUtility:
     return CalendarUtility()
 
 
+def trading_day(local: datetime) -> date:
+    """将上海本地时刻归入交易日，夜盘沿用公共日历。"""
+    return _calendar().trading_day(local)
+
+
 @cache
 def shinny_coverage_end() -> date:
     """节假日表之外不能仅凭工作日推断开市。"""
@@ -31,4 +36,4 @@ def is_trading_day(day: date) -> bool | None:
     """中国交易日历未覆盖的日期返回未知，不按星期猜测。"""
     if not SHINNY_COVERAGE_START <= day <= shinny_coverage_end():
         return None
-    return _calendar().trading_day(datetime.combine(day, time.min)) == day
+    return trading_day(datetime.combine(day, time.min)) == day

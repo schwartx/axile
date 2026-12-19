@@ -153,6 +153,22 @@ async def _reconcile_locked(
             return sync
 
 
+async def recover_managed_account(account: AccountSnapshot) -> None:
+    """在生命周期锁内重新下发最新计划，盘前重建后再核对结算费用。"""
+    from axile.server.execution.catalog_preheat import arm_catalog_preheat, preheat_window
+    from axile.server.settlement_fees import sync_latest_fees
+
+    assert account.id is not None
+    prepare = account.trade_channel in {"ctp", "tq"} and preheat_window()
+    if prepare:
+        arm_catalog_preheat()
+    sync = await _reconcile_locked(account.id)
+    if prepare and sync["status"] == "synchronized":
+        handle = get_supervisor().current(account.id)
+        if handle and not handle.binding.manually_disconnected:
+            await sync_latest_fees(account.id)
+
+
 async def reconcile_account_runtime(account_id: int) -> dict[str, Any]:
     """串行对齐并收敛到最新版本；取消及柜台未初始化保留 pending，交由既有入口重试。"""
     async with get_supervisor().lifecycle(account_id):

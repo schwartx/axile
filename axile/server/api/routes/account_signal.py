@@ -1,4 +1,4 @@
-"""调仓信号测试与发布。"""
+"""独立行情草稿测试。"""
 
 import asyncio
 from contextlib import closing
@@ -13,7 +13,7 @@ from axile.channels.rebalance_signal import (
     SignalQuoteSource,
 )
 from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
-from axile.executor.local.quotes import _read_channel_quotes, run_signal_quote_test
+from axile.executor.local.quotes import _read_channel_quotes, read_custom_quotes
 from axile.executor.local.sources import signal_market_config
 from axile.server._native._trading import PriceData
 from axile.server.api.inputs import json_body
@@ -74,7 +74,7 @@ def _test_quotes(
         quotes = _read_channel_quotes(source, symbols, QUOTE_TEST_TIMEOUT, market_config=market_config)
         missing = "渠道未返回该标的行情"
     else:
-        quotes = run_signal_quote_test(source.code, symbols, QUOTE_TEST_TIMEOUT)
+        quotes = read_custom_quotes(source.code, symbols, QUOTE_TEST_TIMEOUT)
         missing = "行情函数未返回该标的行情"
     return {
         "items": [

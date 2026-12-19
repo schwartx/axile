@@ -5,6 +5,7 @@ from math import isfinite
 from typing import Literal, NotRequired, TypedDict
 
 from axile.channels.contracts import (
+    AlgorithmReference,
     ChannelAccountForm,
     ChannelDefaults,
     ChannelDescriptor,
@@ -14,8 +15,8 @@ from axile.channels.contracts import (
 )
 from axile.channels.market_data import MarketDataConfiguration
 from axile.channels.registry import list_channels
-from axile.common.trade_channel import TradeChannel
 from axile.common.order_param_model import OrderParamModel
+from axile.common.trade_channel import TradeChannel
 from axile.executor.gm_market_data import GMMarketDataConfig
 from axile.executor.models.account_config import BaseAccountConfig, validate_connection_endpoint
 from axile.server._native._trading import Position
@@ -162,7 +163,7 @@ class SignalAccountConfig(BaseAccountConfig):
     channel_type: TradeChannel = TradeChannel(SIGNAL_CHANNEL)
     manual_assets: SignalAssets | None = None
     account_code: str | None = None
-    follow_target: bool = False
+    follow_target: bool = True
     follow_fee_bps: float = 5
     follow_hedge: bool = False
     follow_account_id: int | None = None
@@ -207,7 +208,7 @@ def signal_plugin() -> ChannelPlugin:
                 long_leverage=1,
                 short_leverage=1,
                 execution_timeout=30,
-                trade_algorithm=None,
+                trade_algorithm=AlgorithmReference(method="SINGLE-MAKER", params={}),
             ),
             leverage=ChannelLeverage(min=0, max=125, step=0.1),
             account_form=ChannelAccountForm(),

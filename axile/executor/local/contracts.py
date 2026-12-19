@@ -105,7 +105,7 @@ class ContractSimulation:
             rules = adapter(symbol, quote, params)
         except KeyError as exc:
             raise ValueError(f"{symbol} 缺少合约模拟字段 {exc.args[0]}") from None
-        c = {
+        c: dict[str, Any] = {
             "time": quote.timestamp,
             "mark": quote.last_price,
             "book": {
@@ -155,9 +155,9 @@ class ContractSimulation:
         if events is not None:
             c["events"] = events
         elif leg.get("day") and leg["day"] != c.get("day") and quote.pre_settlement_price:
-            from shinny_calendar import CalendarUtility
+            from axile.common.trading_calendar import trading_day
 
-            next_day = CalendarUtility().trading_day(datetime.strptime(leg["day"], "%Y%m%d") + timedelta(days=1))
+            next_day = trading_day(datetime.strptime(leg["day"], "%Y%m%d") + timedelta(days=1))
             if next_day.strftime("%Y%m%d") != c["day"]:
                 raise ValueError(f"{symbol} 缺少中间交易日的结算记录，请补充 follow_events")
             c["events"] = [{"time": c["time"], "mark": quote.pre_settlement_price, "settlement": True}]

@@ -216,10 +216,8 @@ export function SignalSetupPage() {
           <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs text-ink-3">
             <dt>组合杠杆</dt>
             <dd>{describeLeverage(Number(leverage.long), Number(leverage.short), showShort)}</dd>
-            {<>
-              <dt>本地模拟成交</dt>
+            <dt>本地模拟成交</dt>
               <dd>{market === 'A股' ? `已开启 · 手续费率 ${data.followFeeBps} bp` : data.followHedge ? '已开启 · 双向持仓' : '已开启 · 单向持仓'}</dd>
-            </>}
             {market !== 'A股' && <>
               <dt>{market === '期货' ? '品种参数' : '参数账户'}</dt>
               <dd>{market === '期货' ? '读取本地规则' : parameterName}</dd>

@@ -56,9 +56,7 @@ async def _save_acceptance(runtime, request, execution_id, kind, schedule_revisi
     }
     if step:
         data.update(
-            supplements.calendar_context(
-                account, GMSessionSettings.from_channel_options(account.channel_options)
-            )
+            supplements.calendar_context(account, GMSessionSettings.from_channel_options(account.channel_options))
         )
     if clear:
         data["algorithm"] = str(clear_algorithm(account).get("method", "SINGLE-MAKER"))
@@ -97,6 +95,8 @@ async def accept(runtime: Account, request: pb.ExecuteRequest, *, schedule_revis
             if not await _save_acceptance(runtime, request, key, kind, schedule_revision):
                 raise Busy("账户已有未收尾执行")
         except _core.NativeError as exc:
+            if exc.args[0] == "SCHEDULE_STOPPED" and schedule_revision == runtime.schedule.revision:
+                runtime.schedule.stop()
             if exc.args[0] in ("SUPPLEMENT_NOT_RUNNABLE", "SCHEDULE_STOPPED"):
                 raise Busy("调度请求已失效") from exc
             raise
@@ -300,7 +300,9 @@ async def terminate(runtime: Account, request):
             primary = primary or state
     finally:
         runtime.terminating = None
-        runtime.schedule.changed.set()
+        if runtime.schedule.pending:
+            runtime.schedule.refresh = True
+            runtime.schedule.changed.set()
     runtime.state.changed.set()
     return pb.Termination(
         execution_id=primary.execution_id if primary else None,

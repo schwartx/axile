@@ -1,4 +1,4 @@
-"""用独立进程执行调仓信号的只读数据函数与组合。"""
+"""虚拟柜台行情，用户提供的函数在独立进程运行。"""
 
 from collections.abc import Callable
 from functools import partial
@@ -15,8 +15,6 @@ from axile.server._native._trading import PriceData
 from axile.server.market_data import read_configured_market_data
 from axile.server.portfolio_function import PortfolioFunctionError, _error_from_exception
 from axile.server.portfolio_runner import (
-    ContractReader,
-    QuoteReader,
     run_portfolio_child,
 )
 from axile.server.tushare_quotes import read_tushare_quotes
@@ -72,18 +70,13 @@ def _read_channel_quotes(
         )
         if source.kind == "tq":
             from datetime import datetime
-            from zoneinfo import ZoneInfo
 
-            from shinny_calendar import CalendarUtility
+            from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
+            from axile.common.trading_calendar import trading_day
 
-            SCHEDULER_TIMEZONE = ZoneInfo("Asia/Shanghai")
-
-            calendar = CalendarUtility()
             for key, quote in rows.items():
                 local = datetime.fromtimestamp(quote.timestamp / 1000, SCHEDULER_TIMEZONE)
-                rows[key] = quote.updated(
-                    trading_day=calendar.trading_day(local.replace(tzinfo=None)).strftime("%Y%m%d")
-                )
+                rows[key] = quote.updated(trading_day=trading_day(local.replace(tzinfo=None)).strftime("%Y%m%d"))
         if source.kind == "ctp":
             from axile.server.account_runtime.catalog import get_catalog
 
@@ -112,23 +105,11 @@ def _run_test_child(pipe: Connection, read: Callable[[], object]) -> None:
         pipe.close()
 
 
-def run_signal_quote_test(code: str, symbols: list[str], timeout: float) -> dict[str, PriceData]:
-    """单独执行行情草稿，沿用信号计算的进程隔离和超时回收。"""
+def read_custom_quotes(code: str, symbols: list[str], timeout: float) -> dict[str, PriceData]:
+    """行情测试与实际取价共用进程隔离和超时回收。"""
     read = partial(_read_quote_test, code, symbols)
-    return cast(dict[str, PriceData], _run_isolated_signal(_run_test_child, (read,), timeout))
-
-
-def _run_isolated_signal(
-    target: Callable[..., None],
-    args: tuple[object, ...],
-    timeout: float,
-    read_quotes: QuoteReader | None = None,
-    *,
-    read_contracts: ContractReader | None = None,
-    output: dict[str, str] | None = None,
-) -> object:
     try:
-        return run_portfolio_child(target, args, timeout, read_quotes, read_contracts=read_contracts, output=output)
+        return cast(dict[str, PriceData], run_portfolio_child(_run_test_child, (read,), timeout))
     except TimeoutError as error:
         raise TimeoutError("调仓信号取数或计算超时") from error
     except (EOFError, BrokenPipeError) as error:

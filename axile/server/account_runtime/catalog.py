@@ -252,7 +252,9 @@ async def _share(process):
                         provider = get_supervisor().current(demand.parameter_account_id)
                         if provider is None or provider is process:
                             raise ValueError("合约参数来源账户不可用")
-                        parameters = await provider.stub.GetSignalParameters(pb.Symbols(symbols=demand.symbols), timeout=60)
+                        parameters = await provider.stub.GetSignalParameters(
+                            pb.Symbols(symbols=demand.symbols), timeout=60
+                        )
                         reply.parameters_json = parameters.parameters_json
                     else:
                         rows, waited = await asyncio.to_thread(

@@ -30,7 +30,7 @@ def calendar_context(account: AccountSnapshot | None, gm_sessions: GMSessionSett
     channel = market_channel(account) if account else None
     statuses = (
         {}
-        if channel is None
+        if account is None or channel is None
         else {
             account.trade_channel: str(
                 evaluate_channel_calendar_moment(channel, now, windows=schedule_windows(channel, gm_sessions)).status

@@ -9,8 +9,6 @@ import { Tooltip } from '@/components/ui/Tooltip'
 
 interface AccountActionsProps {
   name: string
-  signal?: boolean
-  signalFollow?: boolean
   runDisabledReason?: string
   archiveAction?: (className: string) => ReactNode
   isStarted: boolean
@@ -52,13 +50,10 @@ export function AccountActions(props: AccountActionsProps) {
   const [confirm, setConfirm] = useState<ConfirmSpec | null>(null)
   const { onClear, onTerminate } = props
   const [terminateOpen, setTerminateOpen] = useState(false)
-  const active = !props.signal && (props.running || !!props.hasPendingSupplement)
-  const signalLabel = props.signalFollow ? '立即跟随' : '生成信号'
-  const execLabel = props.signal ? props.running ? '计算中' : signalLabel
-    : props.terminating ? '终止中' : active ? '终止执行' : '立即执行'
-  const execText = props.signal && props.running ? '计算中…'
-    : props.terminating ? '■ 终止中…' : active ? '■ 终止执行' : `▶ ${execLabel}`
-  const execDisabled = props.terminating || !!props.runDisabledReason || (props.signal && props.running)
+  const active = props.running || !!props.hasPendingSupplement
+  const execLabel = props.terminating ? '终止中' : active ? '终止执行' : '立即执行'
+  const execText = props.terminating ? '■ 终止中…' : active ? '■ 终止执行' : `▶ ${execLabel}`
+  const execDisabled = props.terminating || !!props.runDisabledReason
   useEffect(() => { if (!active) setTerminateOpen(false) }, [active])
   const ref = useRef<HTMLDivElement>(null)
   const menuTrigger = useRef<HTMLButtonElement>(null)
@@ -83,11 +78,7 @@ export function AccountActions(props: AccountActionsProps) {
     return () => document.removeEventListener('click', onDoc)
   }, [menuOpen])
 
-  const execTip = props.signal ? (
-    props.signalFollow
-      ? '按当前行情计算目标，更新跟随账本，并按通知设置推送信号。'
-      : '按当前账户数据计算目标，并按通知设置推送调仓信号。'
-  ) : (
+  const execTip = (
     <div className="flex flex-col gap-0.5">
       <span>现在按最新目标调一次仓。</span>
       <span className="text-ink-2">目标没变时多数空跑、几乎无成本。</span>
@@ -108,9 +99,7 @@ export function AccountActions(props: AccountActionsProps) {
     </div>
   )
 
-  const toggleTip = props.signal ? (
-    props.isStarted ? '暂停自动执行，仍可手动执行。' : '启动后按设置的时间执行。'
-  ) : props.isStarted ? (
+  const toggleTip = props.isStarted ? (
     <div className="flex flex-col gap-0.5">
       <span>暂停后不再按计划自动调仓。</span>
       <span className="text-ink-2">手动执行不受影响。</span>
@@ -126,7 +115,7 @@ export function AccountActions(props: AccountActionsProps) {
     'flex min-h-7 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1 text-left text-sm text-ink-1 hover:bg-option-hover focus-visible:bg-option-hover'
 
   return (
-    <div className={`ml-auto flex items-center gap-2 ${props.signal ? 'flex-wrap justify-end' : 'flex-none'}`}>
+    <div className="ml-auto flex flex-none items-center gap-2">
       {/* 主操作槽：同一按钮跨 running 存活，壳/提示/动作随态切，标签走日记式换字。
           两态若拆成两个分支会各自挂载，InkRewrite 当首帧不播——必须合一。 */}
       <Tooltip content={props.terminating ? '终止请求已发出，正在停止…' : props.runDisabledReason ?? (active ? terminateTip : execTip)} delay={ACTION_TIP_MS} arrow>
@@ -213,9 +202,7 @@ export function AccountActions(props: AccountActionsProps) {
                 closeMenu()
                 setConfirm({
                   title: '删除账户',
-                  body: props.signal
-                    ? `删除 ${props.name} 及其相关记录。此操作不可撤销。`
-                    : `删除 ${props.name} 及其全部执行/绑定记录。此操作不可撤销。`,
+                  body: `删除 ${props.name} 及其全部执行/绑定记录。此操作不可撤销。`,
                   okText: '删除',
                   danger: true,
                   onConfirm: props.onDelete,

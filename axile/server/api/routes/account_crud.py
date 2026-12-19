@@ -190,9 +190,11 @@ async def create_account(
         _core.ensure_account_control_preset_compatible(account.account_control_preset, account.trade_channel)
         _validate_gm_schedule(account.trade_channel, account.market, account.channel_options)
         config: dict[str, object] = account.account_config
-        if account.trade_channel == SIGNAL_CHANNEL and account.initial_deposit is None:
-            raise ValueError("请提供虚拟柜台期初入金")
         account_config = await _validate_channel_account_config(account.trade_channel, config, account.market)
+        if account.trade_channel == SIGNAL_CHANNEL:
+            opening = cast("dict[str, Any]", account_config["manual_assets"])
+            if account.initial_deposit is None or account.initial_deposit.amount != opening["total_asset"]:
+                raise ValueError("虚拟柜台期初入金必须与期初权益一致")
         _check_algorithm_channel_compat(account.algorithm, str(account.trade_channel), "下单算法")
         _check_algorithm_channel_compat(account.empty_positions_algorithm, str(account.trade_channel), "清仓算法")
         if account.execution_notification_code and account.execution_notification_code.strip():
@@ -434,7 +436,13 @@ async def update_account(
     from axile.server.execution.notification_outbox import wake_notifications
 
     if set(data) == {"replay_recording_enabled"}:
-        # 录制配置不进入普通运行态对齐，避免已连接账户被 prepare 或修改调度。
+        # 录制开关也会递增配置版本。只交付新版本，不触发重连。
+        from axile.server.execution.account_runtime_sync import configure_schedule
+
+        handle = get_supervisor().current(account_id)
+        if handle and handle.managed:
+            current = from_payload(Account, db_account)
+            await configure_schedule(handle, current, current.replay_config_version)
         await _configure_replay_response(db_account, response)
         sync = db_account["runtime_sync"]
         if previous_sync is None or previous_sync.status == "synchronized":

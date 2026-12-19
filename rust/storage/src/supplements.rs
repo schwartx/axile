@@ -495,12 +495,22 @@ fn recover_in_connection(connection: &Connection, request: &Value) -> Result<Val
             [group_id],
         ).map_err(database)?;
         // 已受理的交易由进程退出恢复收尾。未受理的补发仍可在组到期前继续。
-        let last_missed = steps_for_group(connection, group_id)?
+        let steps = steps_for_group(connection, group_id)?;
+        let last_missed = steps
             .iter()
             .any(|step| step["status"] == "cancelled" && step["index"] == group["effective_count"]);
+        let pending: Vec<_> = steps
+            .into_iter()
+            .filter(|step| step["status"] == "pending")
+            .collect();
+        let expires = moment(text(&group, "expires_at")?)?;
+        let next = pending
+            .first()
+            .map(|step| moment(text(step, "scheduled_at")?))
+            .transpose()?;
         revoke_cancelled_receipts(connection, account_id, "schedule_interrupted", now)?;
         if group["status"] == "active"
-            && (last_missed || moment(text(&group, "expires_at")?)? <= moment(now)?)
+            && (last_missed || expires <= moment(now)? || next.is_some_and(|due| due >= expires))
         {
             cancel_groups_in_connection(
                 connection,
@@ -510,7 +520,7 @@ fn recover_in_connection(connection: &Connection, request: &Value) -> Result<Val
                 now,
             )?;
         } else if group["status"] == "active" {
-            scheduled.push(json!({"group":group,"steps":steps_for_group(connection,group_id)?.into_iter().filter(|step| step["status"]=="pending").collect::<Vec<_>>()}));
+            scheduled.push(json!({"group":group,"steps":pending}));
         } else {
             settle_groups(connection, account_id, now)?;
         }

@@ -47,10 +47,11 @@ class AccountService(AccountServiceServicer):
         from axile.common.serialization import from_payload
 
         account = await self.runtime.current()
-        if account.replay_config_version == request.revision:
-            self.runtime.schedule.configure(
-                account, from_payload(list[Rule], json.loads(request.rules_json)), request.revision
-            )
+        if account.replay_config_version != request.revision:
+            raise Busy("账户配置版本已更新")
+        self.runtime.schedule.configure(
+            account, from_payload(list[Rule], json.loads(request.rules_json)), request.revision
+        )
         return pb.Empty()
 
     async def ScheduleIdle(self, request, context):
