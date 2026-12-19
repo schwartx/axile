@@ -1,14 +1,13 @@
 """准备调仓目标、算法与执行输入。"""
 
 import json
-import re
 from datetime import datetime
 from typing import Any, cast
 
 import loguru
 
 from axile.channels.gm_sessions import GMSessionSettings, check_gm_operation, gm_session_context
-from axile.common.china_futures import SessionStatus, decide_product_session, get_product_sessions
+from axile.common.china_futures import SessionStatus, contract_product, decide_product_session, get_product_sessions
 from axile.common.china_stock import AUCTION_PHASES, SHANGHAI, stock_phase
 from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now
@@ -22,7 +21,6 @@ from axile.server.execution.inputs import (
     resolve_account_leverages,
     select_rebalance_algorithm,
 )
-from axile.server.futures_products import PRODUCTS
 from axile.server.native_store import native_operation
 from axile.server.portfolio_runner import calculate_portfolio
 from axile.server.target_weight_snapshots import get_execution_target_snapshot
@@ -116,11 +114,10 @@ async def _load_last_target_snapshot(account: AccountContext) -> dict[str, objec
 
 def _outside_ctp_hours(symbol: str, now: datetime) -> bool:
     """仅静态时段即可确认的休市可提前跳过，未知合约和时段内的日历判断交给执行器。"""
-    match = re.fullmatch(r"([a-zA-Z]+)[0-9]{3,4}", symbol)
-    product = PRODUCTS.get(match[1].lower()) if match else None
+    product = contract_product(symbol)
     if not product:
         return False
-    sessions = get_product_sessions(product[0], product[1])
+    sessions = get_product_sessions(*product)
     return decide_product_session(sessions, now=now, calendar_is_open=lambda _: None) is SessionStatus.CLOSED
 
 

@@ -84,11 +84,12 @@ def event_payload(record: dict[str, Any]) -> dict[str, Any]:
     if exception is not None:
         args["exception"] = exception
     template = extra.get("_log_template", "{message}")
-    template_fields(template, list(args))
+    fields = list(args)
+    template_fields(template, fields)
     return {
         "level": record["level"].name,
         "template": template,
-        "fields": list(args),
+        "fields": fields,
         "args": list(args.values()),
         "metadata": {
             "component": _component_label(record.get("name") or record.get("module"), extra),

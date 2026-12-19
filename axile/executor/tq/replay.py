@@ -8,8 +8,8 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from axile.executor import replay as recording
-from axile.executor.instrument_catalog_records import EXCHANGES, normalize_catalog_symbol
 from axile.executor.quote_quality import quote_observation
+from axile.executor.tq.symbols import axile_symbol
 
 _IDENTITIES = ("order_id", "exchange_order_id", "trade_id", "exchange_trade_id", "exchange_id", "instrument_id")
 _ORDER_ATTRIBUTES = (
@@ -43,9 +43,7 @@ def text(row: Mapping[str, object], name: str) -> str | None:
 def symbol(row: Mapping[str, object]) -> str | None:
     """复用统一期货代码语义，不触发按需目录查询。"""
     value = text(row, "instrument_id") or text(row, "symbol")
-    if value and "." in value and value.split(".", 1)[0] in EXCHANGES:
-        value = value.split(".", 1)[-1]
-    return normalize_catalog_symbol(value) if value and "." not in value else value
+    return axile_symbol(value) if value else None
 
 
 def _time(value: object) -> int | None:

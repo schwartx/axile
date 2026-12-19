@@ -216,8 +216,6 @@ class ValidationService:
                     await self._monitor(job, process, parent)
                 finally:
                     await asyncio.to_thread(_release_process, process)
-        except asyncio.CancelledError:
-            raise
         except Exception as exc:  # noqa: BLE001 - 进程边界保留失败证据
             if job.status in {"queued", "running"}:
                 self.fail(

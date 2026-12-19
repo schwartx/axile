@@ -139,22 +139,23 @@ class AccountBase:
 
     def validate(self) -> None:
         """在输入入口检查本对象的业务约束。"""
-        if "channel_options" in provided_fields(self):
+        fields = provided_fields(self)
+        if "channel_options" in fields:
             object.__setattr__(self, "channel_options", validate_schedule_options(self.channel_options))
-        if "weight_precision" in provided_fields(self):
+        if "weight_precision" in fields:
             object.__setattr__(self, "weight_precision", _validate_weight_precision(self.weight_precision))
-        if "long_leverage" in provided_fields(self):
+        if "long_leverage" in fields:
             object.__setattr__(self, "long_leverage", self._check_leverage_fields(self.long_leverage))
-        if "short_leverage" in provided_fields(self):
+        if "short_leverage" in fields:
             object.__setattr__(self, "short_leverage", self._check_leverage_fields(self.short_leverage))
-        if "cron_expr" in provided_fields(self):
+        if "cron_expr" in fields:
             object.__setattr__(self, "cron_expr", self._check_cron_expr(self.cron_expr))
         if self.trade_channel == SIGNAL_CHANNEL:
             if self.algorithm or self.empty_positions_algorithm or self.algorithm_schedule or self.product_algorithms:
                 raise ValueError("调仓信号账户不支持配置交易算法")
-        elif "algorithm" in provided_fields(self):
+        elif "algorithm" in fields:
             object.__setattr__(self, "algorithm", self._check_algorithm_field(self.algorithm))
-        if "empty_positions_algorithm" in provided_fields(self):
+        if "empty_positions_algorithm" in fields:
             object.__setattr__(
                 self,
                 "empty_positions_algorithm",
@@ -307,21 +308,22 @@ class AccountUpdate:
 
     def validate(self) -> None:
         """在输入入口检查本对象的业务约束。"""
-        if "algorithm_schedule" in provided_fields(self):
+        fields = provided_fields(self)
+        if "algorithm_schedule" in fields:
             validate_algorithm_schedule(self.algorithm_schedule)
-        if "channel_options" in provided_fields(self):
+        if "channel_options" in fields:
             object.__setattr__(self, "channel_options", validate_schedule_options(self.channel_options))
-        if "weight_precision" in provided_fields(self):
+        if "weight_precision" in fields:
             object.__setattr__(self, "weight_precision", _validate_weight_precision(self.weight_precision))
-        if "long_leverage" in provided_fields(self):
+        if "long_leverage" in fields:
             object.__setattr__(self, "long_leverage", self._check_leverage_fields(self.long_leverage))
-        if "short_leverage" in provided_fields(self):
+        if "short_leverage" in fields:
             object.__setattr__(self, "short_leverage", self._check_leverage_fields(self.short_leverage))
-        if "cron_expr" in provided_fields(self):
+        if "cron_expr" in fields:
             object.__setattr__(self, "cron_expr", self._check_cron_expr(self.cron_expr))
-        if "algorithm" in provided_fields(self):
+        if "algorithm" in fields:
             object.__setattr__(self, "algorithm", self._check_algorithm_field(self.algorithm))
-        if "empty_positions_algorithm" in provided_fields(self):
+        if "empty_positions_algorithm" in fields:
             object.__setattr__(
                 self,
                 "empty_positions_algorithm",

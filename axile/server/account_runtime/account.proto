@@ -22,7 +22,10 @@ service AccountService {
 
   rpc GetAssets(Empty) returns (Assets);
   rpc GetIncomeStatement(StatementDate) returns (IncomeStatement);
-  rpc GetHistoryTrades(HistoryOrders) returns (Trades);
+  rpc RepairHistory(HistoryRequest) returns (CommandResult) { option (grpc_web) = true; }
+  rpc RepairProgress(HistoryRequest) returns (CommandResult) { option (grpc_web) = true; }
+  rpc SaveCorrections(HistoryRequest) returns (CommandResult) { option (grpc_web) = true; }
+  rpc StageCorrections(HistoryRequest) returns (Empty);
   rpc GetSignalParameters(Symbols) returns (SignalParameters);
   rpc GetRepairTrades(Empty) returns (Trades);
   rpc CalculatePortfolio(PortfolioRequest) returns (Portfolio);
@@ -178,7 +181,7 @@ message SyncResult {
   repeated string errors = 1;
   string cash_flow_sync = 2;
 }
-message HistoryOrders { repeated bytes orders_json = 1; }
+message HistoryRequest { bytes data_json = 1; string progress_id = 2; }
 message SignalParameters { bytes parameters_json = 1; }
 message Trades { repeated bytes trades_json = 1; }
 message PortfolioRequest {

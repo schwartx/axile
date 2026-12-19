@@ -29,15 +29,13 @@ def public_order(order: Order) -> dict[str, Any]:
     if order.ctp_key:
         front, session, ref, sys_id, _ = order.ctp_key
         identity.update(front_id=str(front), session_id=str(session), order_ref=ref, order_sys_id=sys_id)
+    average = order.avg_price
+    priced = order.filled_volume > 0 and isfinite(average) and average > 0
     return {
         "raw": order.raw,
         "position_side": order.position_side or None,
-        "avg_price": order.avg_price
-        if order.filled_volume > 0 and isfinite(order.avg_price) and (order.avg_price > 0)
-        else None,
-        "avg_price_source": ("trades" if order.avg_from_trades else "native")
-        if order.filled_volume > 0 and isfinite(order.avg_price) and (order.avg_price > 0)
-        else None,
+        "avg_price": average if priced else None,
+        "avg_price_source": ("trades" if order.avg_from_trades else "native") if priced else None,
         "order_id": order.order_id,
         "symbol": order.symbol,
         "direction": order.direction.value,

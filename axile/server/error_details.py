@@ -58,5 +58,5 @@ def exception_details(exc: BaseException, message: str | None = None) -> dict[st
             result[key] = value
     validation_errors = getattr(exc, "errors", None) or getattr(exc.__cause__, "errors", None)
     if callable(validation_errors):
-        result["validation_errors"] = json_error_value(validation_errors())
+        result["validation_errors"] = validation_errors()
     return json_error_value(result)

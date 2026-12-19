@@ -540,7 +540,7 @@ class ChannelPlugin:
     history_prices: (
         Callable[[MarketDataConfiguration, str, list[int], str | None, HistoryAdvance | None], dict[int, float]] | None
     ) = None
-    history_trades: Callable[[Broker, list[dict]], list[dict]] | None = None
+    history_trades: Callable[[dict, list[dict], HistoryAdvance], list[dict]] | None = None
 
     def __post_init__(self) -> None:
         """校验插件运行时契约中的基本不变量."""

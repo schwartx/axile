@@ -29,7 +29,9 @@ async def _request(request: Request, limit: int = 1024) -> bytes:
 async def _response(account_id: int, method: str, payload: bytes):
     code = grpc.StatusCode.OK
     try:
-        process = await get_supervisor().get(account_id, wait=method not in {"Execute", "Terminate"})
+        process = await get_supervisor().get(
+            account_id, wait=method not in {"Execute", "Terminate", "SaveCorrections", "RepairHistory"}
+        )
         if not matches_session(process.binding):
             raise ConnectionError
         # HTTP/2 的响应流同时兼容一元调用；传输来源由代理标记，不采信浏览器元数据。
@@ -72,8 +74,9 @@ async def proxy(account_id: int, method: str, request: Request) -> StreamingResp
     media = request.headers.get("content-type", "").partition(";")[0].strip().lower()
     if media not in {"application/grpc-web", "application/grpc-web+proto"}:
         raise HTTPException(415)
+    limit = 4 << 20 if method in {"SaveCorrections", "RepairHistory"} else 1024
     return StreamingResponse(
-        _response(account_id, method, await _request(request)),
+        _response(account_id, method, await _request(request, limit)),
         media_type=media,
         headers={"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no"},
     )

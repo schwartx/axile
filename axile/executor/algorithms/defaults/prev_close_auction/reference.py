@@ -21,7 +21,7 @@ def positive_decimal(value: object, name: str) -> Decimal:
         result = Decimal(str(value))
     except (InvalidOperation, ValueError) as exc:
         raise ReferenceUnavailable(f"{name}不是有效数值") from exc
-    if isinstance(value, bool) or not result.is_finite() or result <= 0:
+    if not result.is_finite() or result <= 0:
         raise ReferenceUnavailable(f"{name}必须是有限正数")
     return result
 

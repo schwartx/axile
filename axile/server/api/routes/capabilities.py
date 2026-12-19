@@ -8,7 +8,7 @@ from axile.channels import (
     get_channel,
     list_channels,
 )
-from axile.channels.algorithm_scopes import normalize_algorithm_scopes
+from axile.channels.algorithm_scopes import normalize_algorithm_scope
 from axile.common.serialization import to_payload
 from axile.executor.connection_progress import connection_plan
 from axile.server.channel_capabilities import install_extra, missing_packages
@@ -25,10 +25,10 @@ def validate_algorithm_scope(channel: str, code: Annotated[str, Query(min_length
     except KeyError as error:
         raise HTTPException(status_code=404, detail="交易渠道不存在") from error
     try:
-        normalized = normalize_algorithm_scopes(plugin, {code: None})
+        normalized = normalize_algorithm_scope(plugin, code)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
-    return {"code": next(iter(normalized))}
+    return {"code": normalized}
 
 
 @router.get("/futures-close-presets")
