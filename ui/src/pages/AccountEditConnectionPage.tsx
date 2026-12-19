@@ -12,7 +12,6 @@ import { initialConnectionDraft, mergedConnectionConfig, sameConnectionConfig } 
 import { connectionValueError } from '@/components/ui/connectionFieldValue'
 import { EditError, EditLoading, EditSaveBar } from '@/features/account/editUi'
 import { useChannelCatalogStore, useChannelDescriptor } from '@/stores/channels'
-import { useDomainStore } from '@/stores/domain'
 import { useToastStore } from '@/stores/ui'
 import type { Account, ChannelAccountField, ChannelCapability } from '@/types/api'
 
@@ -36,7 +35,6 @@ export function AccountConnectionSettings(props: ConnectionSettingsProps) {
 function ConnectionSettingsForm({ account: acc, onRefresh, onSavingChange, channel }: ConnectionSettingsProps & { channel: ChannelCapability }) {
   const accountId = acc.id!
   const toast = useToastStore(state => state.toast)
-  const refreshAccounts = useDomainStore(state => state.refreshAccounts)
   const fields = channel.account_form.fields
   const [draft, setDraft] = useState(() => initialConnectionDraft(acc, fields))
   const [errors, setErrors] = useState<Record<string, string>>({})
@@ -91,7 +89,6 @@ function ConnectionSettingsForm({ account: acc, onRefresh, onSavingChange, chann
       if (!updated) return
       notifyAccountSettingsSave(accountId, updated)
       toast('连接设置已更新')
-      void refreshAccounts()
       await onRefresh()
       setDraft(initialConnectionDraft({ connection_values: { ...nextConfig, ...updated.connection_values } }, fields))
     } catch (caught) {

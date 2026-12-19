@@ -1,9 +1,9 @@
 import { useDomainStore } from '@/stores/domain'
-import type { AccountDashboardItem } from '@/types/api'
+import type { AccountOverview } from '@/types/api'
 import { useLiveConnection } from '@/stores/liveConnection'
 
-export function signalAccountCandidates(accounts: AccountDashboardItem[] | null, channel: string) {
-  return accounts?.filter(item => !item.archived_at && item.trade_channel === channel) ?? []
+export function signalAccountCandidates(accounts: AccountOverview[] | null, channel: string) {
+  return accounts?.filter(item => item.trade_channel === channel) ?? []
 }
 
 /** 选择初始来源，优先使用已有的就绪连接。 */

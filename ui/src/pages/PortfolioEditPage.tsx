@@ -1,4 +1,3 @@
-import { useAccountSummaries } from '@/lib/api/accountWatch'
 import { PlanRows } from '@/features/account/RebalancePreview'
 import { useSavedCodeDiff } from '@/components/ui/useSavedCodeDiff'
 import { ArchivedPortfolioDetail } from '@/features/portfolio/ArchivedPortfolioDetail'
@@ -35,7 +34,7 @@ import { portfolioMarketDescriptor, portfolioQuantityUnit } from '@/features/por
 import { useCustomCalcValidation } from '@/features/portfolio/useCustomCalcValidation'
 import { PortfolioTrialAccounts } from '@/features/portfolio/PortfolioTrialAccounts'
 import { portfolioNameVtName } from '@/features/portfolio/viewTransition'
-import { usePolling } from '@/lib/hooks/usePolling'
+import { useRead } from '@/lib/hooks/useRead'
 import { useTargetSnapshot } from '@/lib/hooks/useTargetSnapshot'
 import {
   type TrialSymbolControls,
@@ -73,9 +72,8 @@ export function PortfolioEditPage() {
   const { id } = useParams()
   const portfolioId = Number(id)
   const toast = useToastStore((state) => state.toast)
-  const portfolio = usePolling(useCallback((signal: AbortSignal) => getPortfolio(portfolioId, signal), [portfolioId]), {
+  const portfolio = useRead(useCallback((signal: AbortSignal) => getPortfolio(portfolioId, signal), [portfolioId]), {
     queryKey: `portfolio:${portfolioId}`,
-    intervalMs: 0,
   })
   const accounts = useDomainStore((state) => state.accounts)
   const sourceId: number | undefined = useLocation().state?.portfolioAccountId
@@ -134,7 +132,6 @@ export function PortfolioEditPage() {
     () => (accounts ?? []).filter((account) => account.portfolio_id === portfolioId),
     [accounts, portfolioId],
   )
-  useAccountSummaries(followers.map(account => account.account_id))
   const tradingFollowers = followers
   const anyFollowerRunning = useLiveExecStore((state) =>
     followers.some((follower) => state.running.has(follower.account_id)),

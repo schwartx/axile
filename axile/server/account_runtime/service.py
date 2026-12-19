@@ -19,9 +19,10 @@ from axile.executor.instrument_catalog import CatalogError
 from axile.server._native import _core
 from axile.server.account_config import account_input_error_detail, prepare_patch, public_fields
 from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime import providers, replay
+from axile.server.account_runtime import providers
 from axile.server.account_runtime.account_pb2_grpc import AccountServiceServicer
 from axile.server.account_runtime.catalog import wire
+from axile.server.account_runtime.changes import TOPICS
 from axile.server.account_runtime.execution import accept, terminate
 from axile.server.account_runtime.history_repair import (
     Corrections,
@@ -58,12 +59,37 @@ class AccountService(AccountServiceServicer):
         self.shutdown = asyncio.Event()
         self.config_updates: dict[str, asyncio.Task] = {}
         self.corrections = Corrections()
-        self.repairs: dict[str, HistoryProgress] = {}
+        self.pending = set()
+        self.committed = asyncio.Event()
+
+    def database_changed(self, changes):
+        """本地主题只读本账户。后台待办通过同一条 Watch 交给主进程。"""
+        for account_id, source in changes:
+            if account_id == self.runtime.account_id and source in TOPICS:
+                self.runtime.state.notify(*TOPICS[source])
+            if source in {
+                "account_analysis",
+                "feed",
+                "notification_event",
+                "execution_event",
+                "system_notification_state",
+            }:
+                self.pending.add(source)
+                self.committed.set()
+
+    async def _changes(self, replies):
+        self.pending.add("ready")
+        self.committed.set()
+        while True:
+            await self.committed.wait()
+            self.committed.clear()
+            while self.pending:
+                await replies.put(pb.RuntimeFrame(method=self.pending.pop()))
 
     async def UpdateConfig(self, request, context):
         """只确认受理。客户端断开不会取消账户进程已经接手的保存。"""
         r = self.runtime
-        if r.closing or r.retired or self.repairs:
+        if r.closing or r.retired or self.runtime.repair:
             raise Busy("账户正在停止或修复历史数据")
         key = uuid4().hex
         deferred = bool(
@@ -80,6 +106,7 @@ class AccountService(AccountServiceServicer):
         def finished(done):
             if r.config_task is done:
                 r.config_task = None
+                r.state.maintenance.set()
             # 回执有可能晚于保存完成才被订阅。仅短暂保留未领取的结果。
             asyncio.get_running_loop().call_later(60, self.config_updates.pop, key, None)
 
@@ -103,7 +130,7 @@ class AccountService(AccountServiceServicer):
                 while active := r.task or r.terminating:
                     await asyncio.wait([active])
                 async with r.slot, r.order_lock:
-                    if r.closing or r.retired or self.repairs:
+                    if r.closing or r.retired or self.runtime.repair:
                         raise Busy("账户状态已改变，请重新保存")
                     return await self._save_config(request)
         except Busy as exc:
@@ -222,10 +249,6 @@ class AccountService(AccountServiceServicer):
         self.corrections.stage(json.loads(request.data_json))
         return pb.Empty()
 
-    async def RepairProgress(self, request, context):
-        """仅在原始请求存活时提供批次进度。"""
-        return pb.CommandResult(result_json=encode(to_payload(self.repairs.get(request.progress_id))))
-
     async def RepairHistory(self, request, context):
         """自动补齐选区内的缺失数据。"""
         return await self._correct(request, automatic=True)
@@ -237,9 +260,12 @@ class AccountService(AccountServiceServicer):
     async def _correct(self, request, *, automatic):
         account = await self.runtime.current()
         await self.runtime.require_idle()
-        if self.repairs or self.runtime.config_task:
+        if self.runtime.repair or self.runtime.config_task:
             raise Busy("账户正在修复历史数据或保存配置")
-        progress = self.repairs[request.progress_id] = HistoryProgress()
+        progress = self.runtime.repair = HistoryProgress(
+            request.progress_id, lambda: self.runtime.state.notify(pb.WatchRequest.REPAIR)
+        )
+        progress.changed()
         try:
             data = json.loads(request.data_json)
             if automatic:
@@ -264,7 +290,8 @@ class AccountService(AccountServiceServicer):
                 raise
             return pb.CommandResult(result_json=encode({"error": exc.args[1]}))
         finally:
-            self.repairs.pop(request.progress_id)
+            self.runtime.repair = None
+            progress.changed()
 
     async def GetSignalParameters(self, request, context):
         """来源账户只返回计算所需的合约参数。"""
@@ -433,10 +460,6 @@ class AccountService(AccountServiceServicer):
         )
         return pb.Instruments(rows=[wire(row) for row in rows])
 
-    async def GetReplayStatus(self, request, context):
-        """只观察当前录制器，不连接渠道。"""
-        return replay.replay_status(self.runtime)
-
     async def Watch(self, requests, context):
         """复用账户业务流。单项退订或请求错误只结束对应编号。"""
         web = is_web(context.invocation_metadata())
@@ -446,6 +469,12 @@ class AccountService(AccountServiceServicer):
         async def read():
             async for frame in requests:
                 key = frame.request_id
+                if not key:
+                    if frame.method == "ready" and key not in tasks:
+                        tasks[key] = group.create_task(self._changes(replies))
+                    elif frame.method in TOPICS:
+                        self.runtime.state.notify(*TOPICS[frame.method])
+                    continue
                 if previous := tasks.pop(key, None):
                     previous.cancel()
                 if frame.HasField("payload"):
@@ -474,8 +503,9 @@ class AccountService(AccountServiceServicer):
                 raise DecodeError("无效的订阅主题或筛选范围")
             if web:
                 await self.runtime.current()
-            async for update in self.runtime.state.watch(self.runtime, request, include_ledger=web):
+            async for update in self.runtime.state.watch(self.runtime, request):
                 await replies.put(pb.RuntimeFrame(request_id=key, payload=update.SerializeToString()))
+                del update
             await replies.put(None)
             return
         except DecodeError:

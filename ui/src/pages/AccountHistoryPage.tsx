@@ -27,7 +27,7 @@ import { intervalSelection, pointTime, reconcileSelection, selectionLabel, type 
 import { loadPerformanceView, performanceViewports, performanceViews, savePerformanceView, type BacktestMode } from '@/features/history/viewState'
 import { getPerformanceCosts, selectionQuery, type AnalysisMetadata } from '@/lib/api/performance'
 import { usePerformanceSnapshot } from '@/features/history/usePerformanceSnapshot'
-import { usePolling } from '@/lib/hooks/usePolling'
+import { useRead } from '@/lib/hooks/useRead'
 import { withViewTransition } from '@/lib/viewTransition'
 import type { RangeTarget } from '@/features/history/rangeZoom'
 import { useDomainStore } from '@/stores/domain'
@@ -140,7 +140,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
   const mounted = useRef(true)
   const saveLock = useRef(false)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
-  const account = usePolling(useCallback((s: AbortSignal) => getAccount(accountId, s), [accountId]), { queryKey: `account:${accountId}`, intervalMs: 0 })
+  const account = useRead(useCallback((s: AbortSignal) => getAccount(accountId, s), [accountId]), { queryKey: `account:${accountId}` })
   const performance = usePerformanceSnapshot(accountId, range)
   const [refreshing, setRefreshing] = useState(false)
   const refresh = async (checkOnly = false) => {
@@ -216,7 +216,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
     })
   }, [snapshot])
   const selectionKey = JSON.stringify(selectionQuery(selection))
-  const portfolios = usePolling(useCallback((s: AbortSignal) => getPortfolios(s, 'all'), []), { queryKey: 'performance-portfolios', intervalMs: 0 })
+  const portfolios = useRead(useCallback((s: AbortSignal) => getPortfolios(s, 'all'), []), { queryKey: 'performance-portfolios' })
   const portfolioNames = useMemo(() => new Map(portfolios.data?.data.flatMap(p => p.id == null ? [] : [[p.id, p.name] as const]) ?? []), [portfolios.data])
   const settings = saved ?? account.data ?? data?.settings
   const fee = draft?.fee ?? String(Number(((settings?.backtest_fee_rate ?? 0) * 10000).toFixed(8)))
@@ -234,8 +234,8 @@ function AccountHistory({ accountId }: { accountId: number }) {
     if (analysisDownload.phase === 'missing') void analysisWasm.download()
   }, [analysisDownload.phase, analysisWasm])
   const analysisError = useMemo(() => analysisDownload.error ? new Error(analysisDownload.error) : null, [analysisDownload.error])
-  const inputs = usePolling(useCallback((signal: AbortSignal) => loadAnalysisInputs(accountId, snapshot!.version, displayedRange, 'costs', signal, JSON.parse(selectionKey)), [accountId, snapshot?.version, displayedRange, selectionKey]), {
-    queryKey: `analysis-inputs:${accountId}:${snapshot?.version}:${displayedRange}:${selectionKey}`, intervalMs: 0, enabled: !!snapshot?.version && analysisReady, manual: true, retainDataWhenDisabled: true,
+  const inputs = useRead(useCallback((signal: AbortSignal) => loadAnalysisInputs(accountId, snapshot!.version, displayedRange, 'costs', signal, JSON.parse(selectionKey)), [accountId, snapshot?.version, displayedRange, selectionKey]), {
+    queryKey: `analysis-inputs:${accountId}:${snapshot?.version}:${displayedRange}:${selectionKey}`, enabled: !!snapshot?.version && analysisReady, manual: true, retainDataWhenDisabled: true,
   })
   const refreshInputs = inputs.refresh
   useEffect(() => {
@@ -251,8 +251,8 @@ function AccountHistory({ accountId }: { accountId: number }) {
   const replaySymbol = pendingTarget && chartSymbol ? chartSymbol : costSymbol
   const replayData = replaySnapshot?.result
   const needsReplay = dirty || (!!replaySymbol && !!replayData?.backtest_included)
-  const feeInputs = usePolling(useCallback((signal: AbortSignal) => loadAnalysisInputs(accountId, replaySnapshot!.version, replaySnapshot!.range, 'fees', signal), [accountId, replaySnapshot?.version, replaySnapshot?.range]), {
-    queryKey: `analysis-fees:${accountId}:${replaySnapshot?.version}:${replaySnapshot?.range}`, intervalMs: 0, enabled: !!replaySnapshot?.version && needsReplay && analysisReady, manual: true, retainDataWhenDisabled: true,
+  const feeInputs = useRead(useCallback((signal: AbortSignal) => loadAnalysisInputs(accountId, replaySnapshot!.version, replaySnapshot!.range, 'fees', signal), [accountId, replaySnapshot?.version, replaySnapshot?.range]), {
+    queryKey: `analysis-fees:${accountId}:${replaySnapshot?.version}:${replaySnapshot?.range}`, enabled: !!replaySnapshot?.version && needsReplay && analysisReady, manual: true, retainDataWhenDisabled: true,
   })
   const refreshFeeInputs = feeInputs.refresh
   useEffect(() => {
@@ -302,8 +302,8 @@ function AccountHistory({ accountId }: { accountId: number }) {
   }
   const trialMessage = costSymbol && parsed ? `品种回测按 ${fee} BP 试算` : trial.value?.preview_error ?? (analysisError || feeInputs.error || trial.error ? '试算不可用，当前显示正式曲线' : trial.value?.preview ? '图中回测曲线为本地试算；账户收益仍为正式记录' : '正在准备完整窗口，当前仍显示正式曲线')
   const chartData = useMemo(() => snapshot && dirty && parsed && trial.value?.preview ? previewPerformance(snapshot, trial.value.preview, parsed.backtest_fee_rate) : data, [snapshot, dirty, parsed, trial.value?.preview, data])
-  const intervalCosts = usePolling(useCallback((s: AbortSignal) => getPerformanceCosts(accountId, { version: snapshot!.version, range: displayedRange, dimension: 'summary', ...JSON.parse(selectionKey) }, s), [accountId, snapshot?.version, displayedRange, selectionKey]), {
-    queryKey: `performance-summary:${accountId}:${snapshot?.version}:${displayedRange}:${selectionKey}`, intervalMs: 0, enabled: !!snapshot?.version && selection?.kind === 'interval' && (!analysisReady || !!inputs.error || !!local.error),
+  const intervalCosts = useRead(useCallback((s: AbortSignal) => getPerformanceCosts(accountId, { version: snapshot!.version, range: displayedRange, dimension: 'summary', ...JSON.parse(selectionKey) }, s), [accountId, snapshot?.version, displayedRange, selectionKey]), {
+    queryKey: `performance-summary:${accountId}:${snapshot?.version}:${displayedRange}:${selectionKey}`, enabled: !!snapshot?.version && selection?.kind === 'interval' && (!analysisReady || !!inputs.error || !!local.error),
   })
 
   const save = async () => {
@@ -381,7 +381,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
 
   const quotePanel = snapshot && <ManualQuotePanel key={`${accountId}:${snapshot.range}`} chart={snapshot} accountId={accountId}
     readVersion={metadata?.version ?? snapshot.version}
-    accountName={account.data?.name ?? item?.name} channel={account.data?.archived_at || item?.archived_at ? undefined : account.data?.trade_channel ?? item?.trade_channel} symbol={chartSymbol} selection={selection} disabled={backtestBusy}
+    accountName={account.data?.name ?? item?.name} channel={account.data?.archived_at ? undefined : account.data?.trade_channel ?? item?.trade_channel} symbol={chartSymbol} selection={selection} disabled={backtestBusy}
     onSaved={message => {
       repair.current = { version: snapshot.version, message }
       toast(`${message}，正在重算绩效`, 5000)

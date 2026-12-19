@@ -63,6 +63,13 @@ pub fn recover(path: &str, logic: &str, engine: &str) -> Result<(), AnalysisErro
     })
 }
 
+pub fn next_retry(path: &str) -> Result<Option<f64>, AnalysisError> {
+    open(path, false)?.query_row(
+        "SELECT min(retry_at_us)/1000000.0 FROM account_analysis WHERE requested AND running_version IS NULL AND failures BETWEEN 1 AND 3",
+        [], |row| row.get(0),
+    ).map_err(database)
+}
+
 pub fn claim(path: &str, now: f64, token: &str) -> Result<Option<Value>, AnalysisError> {
     if !now.is_finite() || token.is_empty() {
         return Err(AnalysisError::new(

@@ -22,6 +22,7 @@ def _public_job(job: ValidationJob) -> dict[str, Any]:
         mode="json",
         include={
             "validation_id",
+            "revision",
             "run_id",
             "channel",
             "purpose",
@@ -83,11 +84,11 @@ async def create_account_validation(account_id: int, request: Request, response:
 
 
 @router.get("/{validation_id}", response_model=None)
-async def get_validation(validation_id: str, response: Response) -> dict[str, Any]:
+async def get_validation(validation_id: str, response: Response, after: int | None = None) -> dict[str, Any]:
     """返回阶段状态与展示摘要，不包含登录凭据或完整表格。"""
     response.headers["Cache-Control"] = "no-store"
     try:
-        return _public_job(service.get(validation_id))
+        return _public_job(await service.read(validation_id, after))
     except ValidationRejected as exc:
         raise HTTPException(exc.status, exception_details(exc)) from exc
 

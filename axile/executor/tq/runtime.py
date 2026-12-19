@@ -607,6 +607,8 @@ class TQRuntime:
 
     def _shutdown(self, api: object) -> None:
         """在 owner 内取消订阅并唤醒读价和命令等待方，再释放 SDK。"""
+        self.market_synchronized = False
+        self._emit("market_connection", {"ready": False})
         with self._quote_condition:
             self._stopped.set()
             for state in self._subscriptions.values():

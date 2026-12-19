@@ -2,6 +2,7 @@
 
 import asyncio
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from math import isfinite
@@ -18,12 +19,20 @@ from axile.server.market_data import market_config
 class HistoryProgress:
     """一次查询的进度，仅由该请求串行处理的批次更新。"""
 
+    progress_id: str
+    changed: Callable[[], None]
     done: int = 0
     total: int = 0
+
+    def start(self, total: int) -> None:
+        """确定本次查询的批量。"""
+        self.total = total
+        self.changed()
 
     def advance(self, count: int) -> None:
         """计入本批已核对的条目，包括无法补齐的部分。"""
         self.done += count
+        self.changed()
 
 
 def _close(at_us: int) -> int:
@@ -55,7 +64,7 @@ async def fetch_quotes(account: Account, gaps: list[dict], progress: HistoryProg
     for gap in gaps:
         at = datetime.fromisoformat(gap["time"])
         grouped[gap["symbol"]][_close(round(at.timestamp() * 1_000_000))].append(gap["time"])
-    progress.total = sum(map(len, grouped.values()))
+    progress.start(sum(map(len, grouped.values())))
     result = []
     for symbol, minutes in grouped.items():
         prices = await _prices(account, symbol, set(minutes), advance=progress.advance)

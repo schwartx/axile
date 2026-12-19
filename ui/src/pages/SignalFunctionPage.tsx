@@ -3,7 +3,6 @@ import { useReturnToAccountSettings } from '@/features/account/useAccountSetting
 import type { AccountEditContext } from '@/features/account/AccountEditGuard'
 import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
 import { SignalAccountDataPage } from '@/pages/SignalAccountDataPage'
-import { useDomainStore } from '@/stores/domain'
 import { useToastStore } from '@/stores/ui'
 
 export function SignalFunctionPage({ section }: { section: 'quotes' }) {
@@ -14,7 +13,6 @@ export function SignalFunctionPage({ section }: { section: 'quotes' }) {
   const back = () => returnToSettings(id, section)
   const onSaved = () => {
     void refresh()
-    void useDomainStore.getState().refreshAccounts()
     useToastStore.getState().toast('设置已保存')
   }
   return <section className="flex h-full min-h-0 flex-col px-5 pt-3 pb-5">

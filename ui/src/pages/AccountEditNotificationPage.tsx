@@ -15,8 +15,7 @@ import { EditError, EditLoading } from '@/features/account/editUi'
 import { notificationDraft } from '@/features/account/notificationDraft'
 import { NOTIFICATION_STATUS_LABEL } from '@/features/account/notificationStatus'
 import { getAccount, getDefaultAccountNotification, testAccountNotificationFunction, type AccountFeishuTestResult } from '@/lib/api/accounts'
-import { usePolling } from '@/lib/hooks/usePolling'
-import { useDomainStore } from '@/stores/domain'
+import { useRead } from '@/lib/hooks/useRead'
 import { useToastStore } from '@/stores/ui'
 
 const STORAGE_KEY = 'axon.notificationWorkbench'
@@ -28,7 +27,6 @@ export function AccountEditNotificationPage() {
 
 function AccountNotificationEditor({ accountId }: { accountId: number }) {
   const toast = useToastStore((state) => state.toast)
-  const refreshAccounts = useDomainStore((state) => state.refreshAccounts)
   const account = useOutletContext<AccountEditContext>()
   const draftState = usePythonDraft<string | null>(null)
   const { draft: code, setDraft: setCode, setBaseline: setSavedCode } = draftState
@@ -40,8 +38,8 @@ function AccountNotificationEditor({ accountId }: { accountId: number }) {
     setSavedCode(null)
     clearSaveError()
   }, [accountId, setCode, setSavedCode, clearSaveError])
-  const template = usePolling(useCallback((signal: AbortSignal) => getDefaultAccountNotification(accountId, signal), [accountId]), {
-    queryKey: `account:${accountId}:notification-template`, intervalMs: 0,
+  const template = useRead(useCallback((signal: AbortSignal) => getDefaultAccountNotification(accountId, signal), [accountId]), {
+    queryKey: `account:${accountId}:notification-template`,
   })
   const defaultCode = template.data
   const templateError = template.error
@@ -90,12 +88,10 @@ function AccountNotificationEditor({ accountId }: { accountId: number }) {
       if (!await updateAccount(accountId, { execution_notification_code: previous })) return
       setSavedCode(previous)
       setCode(value => value === code ? previous : value)
-      void refreshAccounts()
       void account.refresh()
     })
     setSavedCode(code)
     toast(code.trim() ? '执行通知函数已保存' : '执行通知已关闭')
-    void refreshAccounts()
     void account.refresh()
   })
   const restore = () => {

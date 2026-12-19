@@ -543,7 +543,7 @@ class GMExecutor(Broker, CallbackClient):
     # ==================== 核心交易方法 ====================
 
     def estimate_equity(self, *, subscribed: bool = True) -> dict[str, object] | None:
-        """只读取当前账户策略线程生成的展示估值。"""
+        """按需订阅持仓行情并读取账本估值。"""
         context = get_gm_strategy_runtime_context()
         if context is None or context.account_id != self.account_id:
             return None

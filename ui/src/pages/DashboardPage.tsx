@@ -1,10 +1,8 @@
-import { useCallback, useMemo } from 'react'
+import { useMemo } from 'react'
 import { useSearchParams } from 'react-router'
 import { ListToolbar } from '@/components/ListToolbar'
 import { Card } from '@/components/ui/Card'
 import { ArchiveAction } from '@/features/account/ArchiveAction'
-import { getDashboard } from '@/lib/api/accounts'
-import { usePolling } from '@/lib/hooks/usePolling'
 import { shanghaiLabel } from '@/features/history/costs'
 import { Plus } from 'lucide-react'
 import { Link } from '@/components/ui/nav'
@@ -12,14 +10,13 @@ import { useChannelCatalogStore } from '@/stores/channels'
 import { useDomainStore } from '@/stores/domain'
 import { FleetView, FleetSkeleton, FleetSummary } from '@/features/dashboard/FleetView'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
-import type { AccountDashboardItem } from '@/types/api'
+import type { AccountOverview } from '@/types/api'
 
 /** 所有账户列表：不论几个账户都是稳定的舰队着陆页，点卡片进入单账户详情。 */
-function CurrentAccounts({ accounts }: { accounts: AccountDashboardItem[] | null }) {
+function CurrentAccounts({ accounts }: { accounts: AccountOverview[] | null }) {
   const channels = useChannelCatalogStore((store) => store.channels)
   const portfolios = useDomainStore((s) => s.portfolios)
   const error = useDomainStore((s) => s.accountsError)
-  const refresh = useDomainStore((s) => s.refreshAccounts)
 
   const nameMap = useMemo(() => {
     const m = new Map<number, string>()
@@ -29,7 +26,7 @@ function CurrentAccounts({ accounts }: { accounts: AccountDashboardItem[] | null
 
   // 首次加载：无数据时才 loading / 报错；已有数据则一直渲染（失联降级由顶栏体现）。
   if (accounts == null) {
-    if (error) return <ErrorNotice intent="read" title="账户加载失败" error={error} onRetry={refresh} />
+    if (error) return <ErrorNotice intent="read" title="账户加载失败" error={error} />
     return <FleetSkeleton />
   }
 
@@ -54,28 +51,24 @@ function CurrentAccounts({ accounts }: { accounts: AccountDashboardItem[] | null
 }
 
 
-/** 归档列表按需读取，不进入日常舰队的汇总和轮询。 */
+/** 归档账户只读取目录，不启动实时账户订阅。 */
 export function DashboardPage() {
   const [params] = useSearchParams()
   const archived = params.get('archived') === '1'
   const accounts = useDomainStore((s) => s.accounts)
-  const refresh = useDomainStore(s => s.refreshAccounts)
-  const archive = usePolling(useCallback((signal: AbortSignal) => getDashboard(signal, true), []), {
-    queryKey: 'archived-accounts', intervalMs: 0, enabled: archived,
-  })
+  const archive = useDomainStore(s => s.archived)
+  const complete = useDomainStore(s => s.accountIds?.length === s.accounts?.length && !s.accountsError)
   return <section>
     <ListToolbar kind="账户">
-      {!archived && accounts != null && accounts.length > 0 && <FleetSummary items={accounts} />}
+      {!archived && complete && accounts != null && accounts.length > 0 && <FleetSummary items={accounts} />}
     </ListToolbar>
     {!archived ? <CurrentAccounts accounts={accounts} /> : <div className="space-y-3">
-      <ErrorNotice intent="read" title="已归档账户加载失败" error={archive.error} onRetry={archive.refresh} />
-      {archive.loading && <p className="text-sm text-ink-2">加载已归档账户…</p>}
-      {archive.data?.data.length === 0 && <p className="text-sm text-ink-2">没有已归档账户。</p>}
-      {archive.data?.data.map(account => <Card key={account.account_id} className="flex flex-wrap items-center justify-between gap-3 p-5">
+      {archive === null && <p className="text-sm text-ink-2">加载已归档账户…</p>}
+      {archive?.length === 0 && <p className="text-sm text-ink-2">没有已归档账户。</p>}
+      {archive?.map(account => <Card key={account.account_id} className="flex flex-wrap items-center justify-between gap-3 p-5">
         <div><Link to={`/accounts/${account.account_id}`} className="font-semibold hover:text-accent">{account.name}</Link>
           <p className="mt-1 text-sm text-ink-2">归档于 {shanghaiLabel(account.archived_at!)}</p></div>
-        <ArchiveAction kind="account" id={account.account_id} name={account.name} archivedAt={account.archived_at}
-          onChanged={async () => { await refresh(); await archive.refresh() }} />
+        <ArchiveAction kind="account" id={account.account_id} name={account.name} archivedAt={account.archived_at} />
       </Card>)}
     </div>}
   </section>

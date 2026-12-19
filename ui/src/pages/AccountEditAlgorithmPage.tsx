@@ -11,8 +11,7 @@ import { Tooltip } from '@/components/ui/Tooltip'
 import { ReplayRecordingStatus } from '@/features/replay/ReplayRecordingStatus'
 import { replayRecordingPatch } from '@/features/replay/accountSetting'
 import { getAccount } from '@/lib/api/accounts'
-import { usePolling } from '@/lib/hooks/usePolling'
-import { useDomainStore } from '@/stores/domain'
+import { useRead } from '@/lib/hooks/useRead'
 import { useToastStore } from '@/stores/ui'
 import { notifyAccountSettingsSave } from '@/features/account/accountSettingsNavigation'
 import { useChannelDescriptor } from '@/stores/channels'
@@ -61,10 +60,8 @@ export function AccountAlgorithmSettings({ accountId, onSavingChange }: {
   const alive = useRef(true)
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   const toast = useToastStore((s) => s.toast)
-  const refreshAccounts = useDomainStore((s) => s.refreshAccounts)
-  const account = usePolling(useCallback((s: AbortSignal) => getAccount(accountId, s), [accountId]), {
+  const account = useRead(useCallback((s: AbortSignal) => getAccount(accountId, s), [accountId]), {
     queryKey: `account:${accountId}`,
-    intervalMs: 0,
   })
   const [savedAccount, setSavedAccount] = useState<Account | null>(null)
   const acc = savedAccount ?? account.data ?? accountPreview
@@ -190,7 +187,6 @@ export function AccountAlgorithmSettings({ accountId, onSavingChange }: {
       toast(tradeChanged || emptyChanged || closeChanged || scheduleChanged || timeoutChanged || productsChanged
         ? '已保存，后续调仓生效。'
         : '录制设置已保存，实际状态请看录制开关旁的提示。')
-      void refreshAccounts()
     } catch (e) {
       if (alive.current) {
         setSaveError(e instanceof Error ? e : new Error(String(e)))
@@ -232,7 +228,7 @@ export function AccountAlgorithmSettings({ accountId, onSavingChange }: {
                   <Info size={14} aria-hidden />
                 </button>
               </Tooltip>
-              <ReplayRecordingStatus accountId={accountId} savedEnabled={acc.replay_recording_enabled ?? false} />
+              <ReplayRecordingStatus accountId={accountId} />
             </div>
             {descriptor.futures_close && <div className="flex min-h-8 items-center gap-2">
               <span className="shrink-0 text-xs text-ink-2">平仓规则</span>

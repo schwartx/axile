@@ -448,7 +448,7 @@ class CTPExecutor(CatalogExecutionMixin, Broker, CallbackClient):
                     symbol, order_id, get_order_submission_context() or self.execution_context
                 )
             if name in {"ReqExecOrderInsert", "ReqOptionSelfCloseInsert"}:
-                self.ledger.invalidate()
+                self.account_orders.invalidate_assets()
             yield
 
     def _invoke_trader_request(self, name, req, rid, guard, *, send_scope=None) -> int:
@@ -468,7 +468,7 @@ class CTPExecutor(CatalogExecutionMixin, Broker, CallbackClient):
             try:
                 result = int(getattr(self._trader_api, name)(req, rid))
             except Exception:
-                self.ledger.invalidate()
+                self.account_orders.invalidate_assets()
                 raise
             capture_transport(
                 self,
@@ -845,7 +845,7 @@ class CTPExecutor(CatalogExecutionMixin, Broker, CallbackClient):
         with self._market_start_lock:
             with self._lock:
                 self._require_active_connection()
-                self._market_status = "connecting"
+                self._set_market_status("connecting")
                 stage = self._md_login
             path.mkdir()
             self._market_api = md.CThostFtdcMdApi.CreateFtdcMdApi(str(path) + "/")
@@ -945,7 +945,7 @@ class CTPExecutor(CatalogExecutionMixin, Broker, CallbackClient):
             if self._closed or self._invalid_reason or self._logout_in_progress or self._market_connected:
                 return
             self._market_connected = True
-            self._market_status = "connecting"
+            self._set_market_status("connecting")
             if self._md_login.done.is_set():
                 self._md_login = _Stage(threading.Event())
         req = build_market_login(self._config())
@@ -976,7 +976,7 @@ class CTPExecutor(CatalogExecutionMixin, Broker, CallbackClient):
             if error is not None:
                 self._market_login_failed(error)
                 return
-            self._market_status = "ready"
+            self._set_market_status("ready")
             self._md_login.done.set()
             connection_monitor(self).step("market_login", "passed")
             self._capture_market_connection(True)
@@ -991,7 +991,7 @@ class CTPExecutor(CatalogExecutionMixin, Broker, CallbackClient):
     def _market_login_failed(self, error):
         if self._closed or self._invalid_reason or not self._market_connected:
             return
-        self._market_status = "unavailable"
+        self._set_market_status("unavailable")
         self._md_login.error = error
         self._md_login.done.set()
         if not self._ready:
@@ -1119,7 +1119,7 @@ class CTPExecutor(CatalogExecutionMixin, Broker, CallbackClient):
         if kind == "行情":
             with self._lock:
                 if self.ledger.execution is not None:
-                    self.ledger.invalidate()
+                    self.account_orders.invalidate_assets()
                 self._lose_market(reason)
             return
         capture_transport(
@@ -1160,7 +1160,7 @@ class CTPExecutor(CatalogExecutionMixin, Broker, CallbackClient):
     def _lose_market(self, reason):
         """断线后废弃全部行情证据，保留待重订阅列表及交易对账状态。"""
         self._market_connected = False
-        self._market_status = "disconnected"
+        self._set_market_status("disconnected")
         if self._closed or self._invalid_reason or self._logout_in_progress:
             return
         self.logger.warning("CTP 行情前置断开: reason={}", reason)
@@ -1227,7 +1227,7 @@ class CTPExecutor(CatalogExecutionMixin, Broker, CallbackClient):
                 source="ctp.replay",
             )
             self._monitoring = False
-            self._market_status = "disconnected"
+            self._set_market_status("disconnected")
             self._quotes.clear()
             self._valuation_quotes = {}
             self._fail_waiters(self._connection_failure)
@@ -1457,6 +1457,11 @@ class CTPExecutor(CatalogExecutionMixin, Broker, CallbackClient):
 
     def _trader_ready(self) -> bool:
         return self._ready and not self._closed and not self._invalid_reason and self._trader_connected
+
+    def _set_market_status(self, status: MarketDataStatus) -> None:
+        if self._market_status != status:
+            self._market_status = status
+            connection_monitor(self).market_changed()
 
     def market_data_status(self) -> MarketDataStatus:
         """返回执行器行情会话的独立状态。"""
@@ -1802,7 +1807,7 @@ class CTPExecutor(CatalogExecutionMixin, Broker, CallbackClient):
         if not accounts:
             raise CtpRequestError("资金查询返回空结果")
         if (getattr(accounts[-1], "TradingDay", "") or self._trading_day) != self._trading_day:
-            self.ledger.invalidate()
+            self.account_orders.invalidate_assets()
             raise CtpSessionRecoveryRequired("资金交易日与当前 CTP 会话不一致")
         return accounts
 
@@ -1860,7 +1865,7 @@ class CTPExecutor(CatalogExecutionMixin, Broker, CallbackClient):
             except AccountRevisionChanged as exc:
                 raise CtpRequestError(str(exc)) from exc
             except RuntimeError as exc:
-                self.ledger.invalidate()
+                self.account_orders.invalidate_assets()
                 raise CtpSessionRecoveryRequired(str(exc)) from exc
 
     @override
@@ -2023,6 +2028,7 @@ class CTPExecutor(CatalogExecutionMixin, Broker, CallbackClient):
                     previous = self._valuation_quotes.get(symbol)
                     if previous is None or quote.timestamp >= previous.timestamp:
                         self._valuation_quotes[symbol] = quote
+                        self.account_orders.changed("estimate")
                 return quote
         except CtpSessionRecoveryRequired:
             raise
@@ -2337,7 +2343,7 @@ class CTPExecutor(CatalogExecutionMixin, Broker, CallbackClient):
         """按柜台关联的订单、交易所和成交编号记账。"""
         with self._lock:
             if not trade.exchange_id:
-                self.ledger.invalidate()
+                self.account_orders.invalidate_assets()
                 return False
             return self.account_orders.trade(
                 trade,
@@ -2701,6 +2707,7 @@ class CTPExecutor(CatalogExecutionMixin, Broker, CallbackClient):
                 and (valuation_previous is None or q.timestamp > valuation_previous.timestamp)
             ):
                 self._valuation_quotes[q.symbol] = q
+                self.account_orders.changed("estimate")
             if error or out_of_order:
                 self._quote_rejections[q.symbol] = {
                     "reason": error or "out_of_order",
@@ -2908,7 +2915,7 @@ class CTPExecutor(CatalogExecutionMixin, Broker, CallbackClient):
 
     def _option_return(self, row):
         with self._lock:
-            self.ledger.invalidate()
+            self.account_orders.invalidate_assets()
         ref = option_ref(row)
         r = self._option_actions.get(ref)
         if not r:
@@ -2951,7 +2958,7 @@ class CTPExecutor(CatalogExecutionMixin, Broker, CallbackClient):
             self._closed = True
             self.account_orders.disconnect("CTP 连接已关闭")
             self._ready = False
-            self._market_status = "disconnected"
+            self._set_market_status("disconnected")
             capture_transport(
                 self,
                 "/connection",

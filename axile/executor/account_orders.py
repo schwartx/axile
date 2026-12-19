@@ -53,8 +53,20 @@ class LedgerAdapter:
         self.control_signals: dict[int, Event] = {}
         self._wake_execution = wake_execution
         self.on_change: Callable[[], None] | None = None
+        self.on_event: Callable[[str], None] | None = None
+        self.estimate_deadline: float | None = None
         self.on_reconciled: Callable[[Order], None] | None = None
         self.on_order_snapshot: Callable[[list[Order]], None] | None = None
+
+    def changed(self, source: str) -> None:
+        """只报告变化来源，交易执行的唤醒回调独立保留。"""
+        if notify := self.on_event:
+            notify(source)
+
+    def expire_estimate_at(self, timestamp: float) -> None:
+        """估值只等待最近一个报价或交易时段的失效点。"""
+        if self.estimate_deadline is None or timestamp < self.estimate_deadline:
+            self.estimate_deadline = timestamp
 
     def record_failure(
         self,
@@ -71,6 +83,8 @@ class LedgerAdapter:
             (event_id or uuid4().hex, operation, outcome, symbol, order_id, message, clock_now_iso(tz=UTC))
         )
 
+        self.changed("activity")
+
     @contextmanager
     def sending(self, symbol: str, reservation: int | None) -> Iterator[None]:
         """标记渠道发送窗口，退出时处理尚未归属的回报。"""
@@ -82,6 +96,7 @@ class LedgerAdapter:
 
     def notify(self, interrupted: bool) -> None:
         """账本判定中断时唤醒等待中的执行。"""
+        self.changed("orders")
         if interrupted and self._wake_execution:
             self._wake_execution()
         if (notify := self.on_change) is not None:
@@ -101,14 +116,21 @@ class LedgerAdapter:
         if wake is not None:
             self.notify(wake)
 
+    def invalidate_assets(self) -> None:
+        """撤销观测依据，同时唤醒依赖这份资产的读者。"""
+        self.ledger.invalidate()
+        self.changed("assets")
+
     def invalidate(self, message: str) -> None:
         """标记委托快照需要重新同步。"""
         self.ledger.invalidate_orders(message)
+        self.changed("session")
         self.notify(False)
 
     def disconnect(self, message: str) -> None:
         """清除连接级数据，保留跨连接恢复约束。"""
         self.ledger.disconnect(message, clock_now_iso(tz=UTC))
+        self.changed("session")
         with self.control_lock:
             for event in self.control_signals.values():
                 event.set()
@@ -130,6 +152,8 @@ class LedgerAdapter:
             (order, clock_now_iso(tz=UTC)) if order is not None else None,
         )
         self.deliver(effects)
+        if delivered:
+            self.changed("assets")
         return delivered
 
     def remember_assets(
@@ -151,6 +175,7 @@ class LedgerAdapter:
             ctp,
         ):
             raise AccountRevisionChanged("账户执行已开始或委托成交未对齐，无法采纳本次快照")
+        self.changed("assets")
         return assets
 
     def refresh_cash(
@@ -178,6 +203,7 @@ class LedgerAdapter:
         row = self.ledger.refresh_cash(revision, (total, available), update)
         if row is None:
             raise AccountRevisionChanged("资金查询期间委托或成交发生变化，请重新读取账户")
+        self.changed("assets")
         return row
 
     def submitted(self, symbol: str, token: int | None, order: Order) -> None:

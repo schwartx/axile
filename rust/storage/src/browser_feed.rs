@@ -79,9 +79,9 @@ fn read(db: &Connection, req: &Value) -> Result<Value, AnalysisError> {
                 let raw: String = row.get(3).map_err(invalid)?;
                 let mut event: Value = serde_json::from_str(&raw).map_err(invalid)?;
                 if kind == "execution" {
-                    let dashboard =
-                        crate::dashboard::dashboard_inputs(db, &[account]).map_err(invalid)?;
-                    event["change"] = dashboard[account.to_string()]["live_daily_return"].clone();
+                    event["change"] = crate::analysis::returns_on(db, account, false)?
+                        ["live_daily_return"]
+                        .take();
                     let orders = event
                         .as_object_mut()
                         .unwrap()

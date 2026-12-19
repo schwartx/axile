@@ -13,7 +13,7 @@ import { returnColor, returnText } from '@/features/history/performance'
 import { performanceEntry, readChart } from '@/features/history/performanceCache'
 import type { BacktestMode } from '@/features/history/viewState'
 import type { AnalysisDisplay } from '@/lib/api/performance'
-import { usePolling } from '@/lib/hooks/usePolling'
+import { useRead } from '@/lib/hooks/useRead'
 import type { AccountPerformance } from '@/types/api'
 
 type Metric = 'account' | 'backtest' | 'gap'
@@ -81,8 +81,8 @@ function CalendarData({ accountId, snapshot, mode, trial, ...display }: Props) {
   const { version } = snapshot
   const cached = snapshot.range === 'all' ? snapshot : performanceEntry(accountId, 'all').state.displayed
   const current = cached?.version === version ? cached : null
-  const query = usePolling(useCallback((signal: AbortSignal) => readChart(accountId, version, 'all', signal), [accountId, version]), {
-    queryKey: `calendar:${accountId}:${version}`, enabled: !current, intervalMs: 0,
+  const query = useRead(useCallback((signal: AbortSignal) => readChart(accountId, version, 'all', signal), [accountId, version]), {
+    queryKey: `calendar:${accountId}:${version}`, enabled: !current,
   })
   const data = (current ?? query.data)?.result
   if (!data) return <div className="p-5 text-sm text-ink-2">

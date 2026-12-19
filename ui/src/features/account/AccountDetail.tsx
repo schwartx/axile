@@ -73,7 +73,7 @@ import {
   refreshAccountTargetSnapshot,
   deleteAccount,
 } from '@/lib/api/accounts'
-import { usePolling } from '@/lib/hooks/usePolling'
+import { useRead } from '@/lib/hooks/useRead'
 import { useTargetSnapshot } from '@/lib/hooks/useTargetSnapshot'
 import { stateVerdict, gateOf, observedTotalAsset, rebalancePlanOfServer, positionsOfAssets, formatMoney, type StatusLevel } from '@/lib/derive'
 import { shortErrorReason } from '@/lib/errorInfo'
@@ -81,22 +81,20 @@ import { displayCurrencyUnit, fmtMoney } from '@/lib/format'
 import { describeCron } from '@/features/setup/cron'
 import { useToastStore } from '@/stores/ui'
 import { useChannelDescriptor } from '@/stores/channels'
-import type { Account, AccountDashboardItem } from '@/types/api'
+import type { Account, AccountOverview } from '@/types/api'
 import { TargetSnapshotControl } from '@/features/portfolio/TargetSnapshotControl'
 import { portfolioTargetSummary } from '@/features/portfolio/portfolioCardSummary'
 
 interface AccountDetailProps {
   accountId: number
   /** 若来自仪表盘可直接传入聚合项，省一次请求；否则组件自取。 */
-  item: AccountDashboardItem
+  item: AccountOverview
   /** 仪表盘数据刷新回调（执行/启停后触发）。 */
-  onDashboardRefresh?: () => void
 }
 
 export function AccountDetail({
   accountId,
   item,
-  onDashboardRefresh,
 }: AccountDetailProps) {
   const openSettings = useOpenAccountSettings(accountId)
   const settingsLink = useAccountSettingsLink()
@@ -134,7 +132,6 @@ export function AccountDetail({
   const { ledger, estimate, toggle, estimateEnabled } = useEquityEstimate(accountId, channelDescriptor, false, scope)
   const currentOrders = useCurrentOrders(accountId, ledger, setScope, () => {
     void refreshComparison()
-    onDashboardRefresh?.()
   })
   const channelSchedule = channelDescriptor?.schedule
   const scheduleKind = channelSchedule?.kind
@@ -148,30 +145,30 @@ export function AccountDetail({
     }
   }, [item.is_started, startedOverride])
 
-  const account = usePolling(useCallback((s: AbortSignal) => getAccount(accountId, s), [accountId]), {
+  const account = useRead(useCallback((s: AbortSignal) => getAccount(accountId, s), [accountId]), {
     queryKey: `account:${accountId}`,
-    intervalMs: 15000,
+    revision: item.updated_at,
   })
   const RECENT_LIMIT = 50
   const [compactEquity, setCompactEquity] = useState(true)
-  const activity = usePolling(
+  const activity = useRead(
     useCallback((s: AbortSignal) => getAccountActivity(accountId, { limit: RECENT_LIMIT }, s), [accountId]),
-    { queryKey: `account:${accountId}:activity:${RECENT_LIMIT}`, intervalMs: 10000 },
+    { queryKey: `account:${accountId}:activity:${RECENT_LIMIT}`, revision: [item.last_exec_at, item.next_run_time].join() },
   )
-  const nextRun = usePolling(useCallback((s: AbortSignal) => getNextRun(accountId, s), [accountId]), {
+  const nextRun = useRead(useCallback((s: AbortSignal) => getNextRun(accountId, s), [accountId]), {
     queryKey: `account:${accountId}:next-run`,
-    intervalMs: 30000,
+    revision: [item.updated_at, item.next_run_time, item.is_started].join(),
   })
   const portfolioId = account.data?.portfolio_id ?? item.portfolio_id ?? null
   // 目标改取账户级「执行器口径」权重（后端已叠加杠杆与精度），与含杠杆的真实持仓同尺。
   const weights = useTargetSnapshot(
     useCallback((s: AbortSignal) => getAccountTargetSnapshot(accountId, s), [accountId]),
     useCallback(() => refreshAccountTargetSnapshot(accountId), [accountId]),
-    `account:${accountId}:target-snapshot`,
+    `account:${accountId}:target-snapshot`, true, item.target_calculated_at,
   )
-  const comparison = usePolling(
+  const comparison = useRead(
     useCallback((s: AbortSignal) => getAccountRebalancePlan(accountId, s), [accountId]),
-    { queryKey: `account:${accountId}:rebalance-plan`, intervalMs: 10000 },
+    { queryKey: `account:${accountId}:rebalance-plan`, revision: [item.observation_id, item.target_calculated_at, item.updated_at].join() },
   )
 
   const reloadTargetSnapshot = weights.reloadSnapshot
@@ -184,8 +181,7 @@ export function AccountDetail({
     refreshActivity()
     void reloadTargetSnapshot()
     void refreshComparison()
-    onDashboardRefresh?.()
-  }, [refreshAccount, refreshActivity, reloadTargetSnapshot, refreshComparison, onDashboardRefresh])
+  }, [refreshAccount, refreshActivity, reloadTargetSnapshot, refreshComparison])
   const runner = useExecutionRunner(accountId, refreshObservedState)
   // 服务端真源的在途执行（SSE/轮询汇入 liveExec store）：任何来源发起的执行都可见。
   const live = useRunning(accountId)
@@ -319,7 +315,6 @@ export function AccountDetail({
       toast(next ? '已启动自动执行' : '已暂停自动执行')
       account.refresh()
       nextRun.refresh()
-      onDashboardRefresh?.()
     } catch (e) {
       if (generation !== toggleGeneration.current) return
       setStartedOverride(null)
@@ -332,7 +327,6 @@ export function AccountDetail({
     try {
       await deleteAccount(accountId)
       toast('账户已删除')
-      onDashboardRefresh?.()
       navigate('/')
     } catch (e) {
       toast(shortErrorReason(e))
@@ -351,7 +345,6 @@ export function AccountDetail({
       if (generation !== request.generation) return
       await Promise.all([refreshComparison(), account.refresh()])
       if (generation !== request.generation) return
-      await onDashboardRefresh?.()
       if (generation !== request.generation) return
       toast('账户资产已刷新')
     } catch (e) {
@@ -392,12 +385,12 @@ export function AccountDetail({
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <AccountOverviewPortfolio portfolioId={portfolioId} portfolioName={portfolioName} accountId={accountId} />
           {gate.gate === 'paused' && <Chip>{gate.label}</Chip>}
-          <AccountConnectionStatus accountId={accountId} watched={ledger?.connection} />
+          <AccountConnectionStatus accountId={accountId} />
           <AccountChanges key={accountId} accountId={accountId} open={historyOpen} onClose={() => setHistoryOpen(false)} />
           <AccountActions
             onHistory={() => setHistoryOpen(true)}
             archiveAction={(className) => <ArchiveAction kind="account" id={accountId} name={item.name} className={className}
-              onChanged={async () => { await onDashboardRefresh?.(); await account.refresh() }} />}
+              onChanged={async () => { await account.refresh() }} />}
             name={item.name}
             isStarted={isStarted}
             running={isBusy}

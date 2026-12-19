@@ -322,29 +322,6 @@ function orderSettlementEvents(events: ExecutionEvent[]): Map<string, ExecutionE
   return byOrder
 }
 
-export function hasPendingOrderTerminals(events: ExecutionEvent[], summary?: Dict | null): boolean {
-  const pending = new Set<string>()
-  const settled = new Set<string>()
-  for (const [key, order] of checkpointOrders(events)) {
-    (isTerminalOrderStatus(order.status) ? settled : pending).add(key)
-  }
-  for (const [key, event] of orderSettlementEvents(events)) {
-    (event.event_type === 'order_terminal' ? settled : pending).add(key)
-  }
-  for (const [symbol, value] of Object.entries(asDict(summary?.symbol_results) ?? {})) {
-    const recorded = asDict(value)?.orders
-    if (!Array.isArray(recorded)) continue
-    for (const value of recorded) {
-      const order = asDict(value)
-      if (!order?.order_id) continue
-      const key = orderKey(symbol, order.order_id)
-      if (isTerminalOrderStatus(order.status)) settled.add(key)
-      else if (asDict(order.extra)?.terminal_confirmation_pending === true) pending.add(key)
-    }
-  }
-  return [...pending].some(key => !settled.has(key))
-}
-
 /** 逐只聚合 `order_terminal` 事件（取最后一条终态）。 */
 function ordersBySymbol(events: ExecutionEvent[]): Map<string, OrderInfo> {
   const out = new Map<string, OrderInfo>()

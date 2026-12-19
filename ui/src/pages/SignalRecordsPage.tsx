@@ -5,7 +5,7 @@ import { Select } from '@/components/ui/Select'
 import { AccountPageTitle } from '@/features/account/pageHead'
 import { getSignalRecords, type SignalRecordStatus } from '@/features/signal/signalApi'
 import { SignalRecordList } from '@/features/signal/SignalRecordList'
-import { usePolling } from '@/lib/hooks/usePolling'
+import { useRead } from '@/lib/hooks/useRead'
 import { useDomainStore } from '@/stores/domain'
 
 const RANGES = [
@@ -35,11 +35,11 @@ function SignalJournal({ accountId }: { accountId: number }) {
   const before = cursors.at(-1)
   const symbol = keyword.trim()
   const queryKey = `signal-records:${accountId}:${before}:${days}:${status}:${symbol}`
-  const poll = usePolling(useCallback((signal: AbortSignal) =>
+  const poll = useRead(useCallback((signal: AbortSignal) =>
     getSignalRecords(accountId, { limit: 30, before, days, status, symbol }, signal),
   [accountId, before, days, status, symbol]), {
     queryKey,
-    intervalMs: before == null && !symbol ? 15000 : 0,
+    revision: before == null && !symbol ? account?.last_exec_at : null,
   })
   const next = poll.data?.next_cursor
   const resetPage = () => setCursors([null])

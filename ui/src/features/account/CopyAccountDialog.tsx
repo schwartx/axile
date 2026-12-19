@@ -3,7 +3,6 @@ import { createPortal } from 'react-dom'
 import { useNavigate } from '@/components/ui/nav'
 import { copyAccount, setAccountArchived } from '@/lib/api/accounts'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
-import { useDomainStore } from '@/stores/domain'
 import { useToastStore } from '@/stores/ui'
 
 interface CopyAccountDialogProps {
@@ -18,7 +17,6 @@ interface CopyAccountDialogProps {
 /** 列表和详情共用的账户复制确认与状态说明。 */
 export function CopyAccountDialog({ accountId, name, isStarted, isBusy, open, onClose }: CopyAccountDialogProps) {
   const navigate = useNavigate()
-  const refreshAccounts = useDomainStore((s) => s.refreshAccounts)
   const toast = useToastStore((s) => s.toast)
   const [copyName, setCopyName] = useState('')
   const [copying, setCopying] = useState(false)
@@ -53,7 +51,6 @@ export function CopyAccountDialog({ accountId, name, isStarted, isBusy, open, on
         await setAccountArchived(accountId, true)
         toast('新账户已创建，原账户已归档')
       }
-      await refreshAccounts()
       onClose()
       navigate(`/accounts/${targetId}`)
     } catch (cause) {

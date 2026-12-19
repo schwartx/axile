@@ -32,7 +32,7 @@ class AccountControlMonitor:
     def __init__(self) -> None:
         self.stream_id = uuid4().hex
         self.version = 0
-        self._published_at_ms: int | None = None
+        self.changed = asyncio.Event()
         self.frames: dict[int, dict[str, Any]] = {}
         self.subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
         self.task: asyncio.Task[None] | None = None
@@ -55,11 +55,12 @@ class AccountControlMonitor:
 
     async def _run(self) -> None:
         while True:
+            self.changed.clear()
             try:
                 await self.refresh()
             except Exception:
                 logger.exception("账户流控监控采样失败，交易执行不受影响")
-            await asyncio.sleep(1)
+            await self.changed.wait()
 
     def envelope(self, data: list[dict[str, Any]], *, kind: str = "snapshot") -> dict[str, Any]:
         """用流会话与版本标识一帧。"""
@@ -67,9 +68,7 @@ class AccountControlMonitor:
 
     def snapshot(self) -> dict[str, Any]:
         """返回最近一次完整采样及其版本，不为订阅者单独触发采样。"""
-        stale = self._published_at_ms is None or clock_now_ms() - self._published_at_ms > 5000
-        data = [{**frame, "stale": True} if stale else frame for frame in self.frames.values()]
-        return self.envelope(data)
+        return self.envelope(list(self.frames.values()))
 
     @contextlib.asynccontextmanager
     async def subscribe(self) -> AsyncIterator[asyncio.Queue[dict[str, Any]]]:
@@ -83,7 +82,6 @@ class AccountControlMonitor:
 
     def _publish(self, changed: list[dict[str, Any]], removed: list[int]) -> None:
         self.version += 1
-        self._published_at_ms = clock_now_ms()
         frame = self.envelope(changed, kind="update")
         frame["removed"] = removed
         frame["freshness"] = [
@@ -134,7 +132,8 @@ class AccountControlMonitor:
         changed = [frames[key] for key in receipt["changed"]]
         removed = [key for key in self.frames if key not in frames]
         self.frames = frames
-        self._publish(changed, removed)
+        if changed or removed:
+            self._publish(changed, removed)
 
     async def _read_source(self, account_id: int, display: bool, process) -> list[tuple[Any, int, bool]]:
         sources = []

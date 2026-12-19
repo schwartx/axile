@@ -41,6 +41,7 @@ async def _serve(account_id, handshake, output, lost, register):
 
     from axile.executor.algorithms.utils.clock import clock_now_ms
     from axile.server.account_runtime.account_pb2_grpc import add_AccountServiceServicer_to_server
+    from axile.server.account_runtime.changes import listen
     from axile.server.account_runtime.execution import terminate
     from axile.server.account_runtime.recovery import recover_interrupted
     from axile.server.account_runtime.runtime import AccountRuntime
@@ -98,12 +99,13 @@ async def _serve(account_id, handshake, output, lost, register):
             output.close()
             tasks = [
                 asyncio.create_task(runtime.maintain()),
-                asyncio.create_task(runtime.state.publish(runtime)),
+                asyncio.create_task(runtime.collect_trace()),
                 asyncio.create_task(service.shutdown.wait()),
                 asyncio.create_task(lost.wait()),
                 asyncio.create_task(runtime.schedule.run()),
             ]
-            completed, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            with listen(service.database_changed):
+                completed, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in completed:
                 task.result()
             runtime.closing = True

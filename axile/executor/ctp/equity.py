@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -16,6 +16,7 @@ from axile.executor.algorithms.utils import clock_now
 from axile.executor.constants.trading import PositionDirection
 from axile.executor.ctp.quote_validation import valuation_quote_error
 from axile.executor.instrument_catalog_records import InstrumentRecord
+from axile.executor.market_data_validation import DEFAULT_QUOTE_MAX_AGE_SECONDS
 from axile.executor.position_attributes import native_number
 from axile.server._native._trading import AccountAssets, Trade, Turnover
 
@@ -108,6 +109,17 @@ class EquityBasis:
             closed = state == "closed" and valid_day
             quote = quotes.get(symbol)
             fresh = ready and quote is not None and quote_error(quote) is None
+            if valid_day:
+                for session in sessions:
+                    for boundary in (session.time_begin, session.time_end):
+                        point = datetime.combine(now.date(), boundary, tzinfo=now.tzinfo)
+                        if point <= now:
+                            point += timedelta(days=1)
+                        self._book.expire_estimate_at(point.timestamp())
+            if fresh and not closed:
+                self._book.expire_estimate_at(
+                    min(quote.timestamp / 1000, quote.received_at) + DEFAULT_QUOTE_MAX_AGE_SECONDS
+                )
             candidate = None
             if quote is not None and (
                 fresh or (closed and valuation_quote_error(quote) is None and quote.trading_day == day)

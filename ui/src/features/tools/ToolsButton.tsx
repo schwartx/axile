@@ -35,7 +35,7 @@ export function ToolsButton() {
   const route = useMatch('/accounts/:id/*')
   const activeId = useNavigationStore(state => state.activeAccountId)
   const accountId = route?.params.id ? Number(route.params.id) : activeId
-  const account = useDomainStore(state => state.accounts?.find(item => item.account_id === accountId && !item.archived_at))
+  const account = useDomainStore(state => state.accounts?.find(item => item.account_id === accountId))
   if (!account) return null
   const tools = channelTools.get(account.trade_channel)
   if (!tools?.length) return null

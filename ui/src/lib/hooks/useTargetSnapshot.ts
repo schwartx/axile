@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { usePolling } from '@/lib/hooks/usePolling'
+import { useRead } from '@/lib/hooks/useRead'
 import type { TargetWeightSnapshot } from '@/types/api'
 
 export function targetSnapshotIdentity(snapshot: TargetWeightSnapshot | null): string | null {
@@ -13,9 +13,9 @@ export function useTargetSnapshot(
   recalculator: () => Promise<TargetWeightSnapshot>,
   queryKey: string,
   enabled = true,
-  intervalMs = 0,
+  revision?: string | null,
 ) {
-  const snapshot = usePolling(reader, { queryKey, intervalMs, enabled })
+  const snapshot = useRead(reader, { queryKey, revision, enabled })
   const reloadSnapshot = snapshot.refresh
   const [recalculating, setRecalculating] = useState(false)
   const [recalculateError, setRecalculateError] = useState<Error | null>(null)

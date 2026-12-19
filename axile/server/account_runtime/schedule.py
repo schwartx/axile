@@ -82,6 +82,7 @@ class Schedule(Scheduler):
         self.master = self.prepare = self.pending = None
         self.refresh = False
         self.changed.set()
+        self.runtime.state.notify(pb.WatchRequest.SCHEDULE)
 
     def configure(self, account):
         """按已保存的配置重算排程，规则未变时保留到期点。"""
@@ -94,6 +95,7 @@ class Schedule(Scheduler):
         self.pending = None
         self.refresh = bool(account.supplement and cron)
         self.changed.set()
+        self.runtime.state.notify(pb.WatchRequest.SCHEDULE)
 
     def idle(self) -> bool:
         """整库传输仅在无追单且下一分钟没有交易或盘前准备时启动。"""
@@ -173,6 +175,7 @@ class Schedule(Scheduler):
                     return
             if not self.changed.is_set():
                 self.master = following
+                r.state.notify(pb.WatchRequest.SCHEDULE)
             return
         if self.pending:
             step = self.pending["steps"][0]

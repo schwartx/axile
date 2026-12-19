@@ -9,8 +9,7 @@ from fastapi import APIRouter, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import Response
 
-from axile.server.account_runtime.replay import recording_status, replay_root
-from axile.server.api.routes.account_support import _get_account_or_404
+from axile.server.account_runtime.replay import replay_root
 from axile.server.execution.receipts import get_execution_status
 from axile.server.execution_replay import reader
 
@@ -113,10 +112,3 @@ async def _execution_account(execution_id: str) -> int:
     if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
         raise HTTPException(409, detail="执行账户归属无法确认")
     return account_id
-
-
-@router.get("/{account_id}/replay/status", response_model=None)
-async def replay_status(account_id: int) -> dict[str, object]:
-    """分别返回保存意愿与实际录制状态，查询不会启动账户进程。"""
-    account = await _get_account_or_404(account_id)
-    return await recording_status(account)

@@ -15,11 +15,11 @@ from fastapi import Request
 from fastapi.responses import StreamingResponse
 from loguru import logger
 
+from axile.server.native_store import native_operation
 from axile.server.quota_stream import monitor
 
-Topic = Literal["control", "time_check"]
+Topic = Literal["control", "time_check", "notification"]
 _QUEUE_SIZE = 32
-_CONTROL_TIMEOUT_SECONDS = 5.0
 
 
 @dataclass(frozen=True)
@@ -31,26 +31,15 @@ class StreamEvent:
 
 
 async def control_events() -> AsyncGenerator[StreamEvent, None]:
-    """复用共享采样；采样超时只影响流控域，恢复时重新发送全量。"""
+    """订阅后先读取当前额度，之后只接收变更。"""
     async with monitor.subscribe() as queue:
         monitor.start()
-        version = -1
-        recovering = True
-        if monitor.version > 0:
-            snapshot = monitor.snapshot()
-            version = snapshot["version"]
-            recovering = False
-            yield StreamEvent("control.snapshot", snapshot)
+        await monitor.refresh(requested=True)
+        snapshot = monitor.snapshot()
+        version = snapshot["version"]
+        yield StreamEvent("control.snapshot", snapshot)
         while True:
-            try:
-                frame = await asyncio.wait_for(queue.get(), timeout=_CONTROL_TIMEOUT_SECONDS)
-            except TimeoutError:
-                recovering = True
-                yield StreamEvent("control.error", {"message": "账户流控监控连续 5 秒未完成采样"})
-                continue
-            if recovering:
-                frame = monitor.snapshot()
-                recovering = False
+            frame = await queue.get()
             if frame["version"] <= version:
                 continue
             version = frame["version"]
@@ -66,6 +55,27 @@ async def time_check_events() -> AsyncGenerator[StreamEvent, None]:
         async for frame in frames:
             yield StreamEvent("time_check.snapshot" if first else "time_check.update", frame)
             first = False
+
+
+async def notification_events() -> AsyncGenerator[StreamEvent, None]:
+    """只在首次订阅和新告警提交时读取发送结果。"""
+    from axile.server.account_runtime.changes import notification_listeners
+
+    changed = asyncio.Event()
+    notification_listeners.add(changed)
+    try:
+        first = True
+        last = None
+        while True:
+            changed.clear()
+            result = json.loads(await native_operation("notifications_get_system_json", {}))
+            if first or last != result["finished_at"]:
+                yield StreamEvent("notification.snapshot" if first else "notification.update", result)
+                first = False
+                last = result["finished_at"]
+            await changed.wait()
+    finally:
+        notification_listeners.remove(changed)
 
 
 async def _forward(
@@ -98,7 +108,7 @@ def resubscribe(stream_id: str, topic: Topic) -> bool:
 
 
 async def merge_events(
-    topics: tuple[Topic, ...] = ("control", "time_check"),
+    topics: tuple[Topic, ...] = ("control", "time_check", "notification"),
     *,
     heartbeat_seconds: float = 15.0,
 ) -> AsyncGenerator[StreamEvent | None, None]:
@@ -106,6 +116,7 @@ async def merge_events(
     sources = {
         "control": control_events,
         "time_check": time_check_events,
+        "notification": notification_events,
     }
     stream_id = uuid4().hex
     queue: asyncio.Queue[StreamEvent | Topic] = asyncio.Queue(maxsize=_QUEUE_SIZE)

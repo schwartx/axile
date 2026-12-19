@@ -25,6 +25,7 @@ from axile.executor.connection_state import (
     connection_observer_scope,
 )
 from axile.executor.models.order_channel_health import OrderChannelHealth
+from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import replay
 from axile.server.account_runtime.orders import terminal_order
 from axile.server.account_runtime.quota import close_session
@@ -61,6 +62,23 @@ def _create(runtime: AccountRuntime) -> None:
             executor.account_orders.invalidate("账户连接异常，委托状态待确认")
             replay.sync_replay_connection(runtime, False)
 
+    def changed(source):
+        if runtime.closing or runtime.disconnected or runtime.broker is not executor:
+            return
+        topic = pb.WatchRequest
+        if source == "session":
+            runtime.state.session_changed()
+        elif source == "market":
+            runtime.state.notify(topic.CONNECTION, topic.ESTIMATE)
+        elif source == "assets":
+            runtime.state.notify(topic.ASSETS, topic.ESTIMATE)
+        elif source == "estimate":
+            runtime.state.notify(topic.ESTIMATE)
+        elif source == "orders":
+            runtime.state.notify(topic.ORDERS, topic.ACTIVITY, topic.ASSETS, topic.ESTIMATE)
+        elif source == "activity":
+            runtime.state.notify(topic.ACTIVITY)
+
     try:
         if str(account.trade_channel) == "ctp":
             executor.logger = executor.logger.bind(account_id=account.id)
@@ -75,6 +93,8 @@ def _create(runtime: AccountRuntime) -> None:
         provider = getattr(executor, "set_instrument_catalog_provider", None)
         if provider:
             provider(runtime.catalog)
+        executor.account_orders.on_event = changed
+        connection_monitor(executor).on_market_change = lambda: changed("market")
         connection_monitor(executor).bind(observe)
         runtime.generation += 1
     except BaseException:
@@ -88,6 +108,7 @@ def _create(runtime: AccountRuntime) -> None:
 
 def _release(executor):
     connection_monitor(executor).close()
+    executor.account_orders.on_event = None
     try:
         try:
             close_session(executor.primary_quota)

@@ -82,7 +82,7 @@ class ConnectRequest(_message.Message):
     def __init__(self, force: bool = ..., expected_trading_day: _Optional[str] = ..., connect_account: bool = ...) -> None: ...
 
 class Connection(_message.Message):
-    __slots__ = ("trading_day", "ready", "needs_reconciliation", "sequence", "sampled_at_ms", "trading", "market")
+    __slots__ = ("trading_day", "ready", "needs_reconciliation", "sequence", "sampled_at_ms", "trading", "market", "last_success_at", "last_failure_at")
     TRADING_DAY_FIELD_NUMBER: _ClassVar[int]
     READY_FIELD_NUMBER: _ClassVar[int]
     NEEDS_RECONCILIATION_FIELD_NUMBER: _ClassVar[int]
@@ -90,6 +90,8 @@ class Connection(_message.Message):
     SAMPLED_AT_MS_FIELD_NUMBER: _ClassVar[int]
     TRADING_FIELD_NUMBER: _ClassVar[int]
     MARKET_FIELD_NUMBER: _ClassVar[int]
+    LAST_SUCCESS_AT_FIELD_NUMBER: _ClassVar[int]
+    LAST_FAILURE_AT_FIELD_NUMBER: _ClassVar[int]
     trading_day: str
     ready: bool
     needs_reconciliation: bool
@@ -97,7 +99,9 @@ class Connection(_message.Message):
     sampled_at_ms: int
     trading: TradingConnection
     market: MarketConnection
-    def __init__(self, trading_day: _Optional[str] = ..., ready: bool = ..., needs_reconciliation: bool = ..., sequence: _Optional[int] = ..., sampled_at_ms: _Optional[int] = ..., trading: _Optional[_Union[TradingConnection, _Mapping]] = ..., market: _Optional[_Union[MarketConnection, _Mapping]] = ...) -> None: ...
+    last_success_at: str
+    last_failure_at: str
+    def __init__(self, trading_day: _Optional[str] = ..., ready: bool = ..., needs_reconciliation: bool = ..., sequence: _Optional[int] = ..., sampled_at_ms: _Optional[int] = ..., trading: _Optional[_Union[TradingConnection, _Mapping]] = ..., market: _Optional[_Union[MarketConnection, _Mapping]] = ..., last_success_at: _Optional[str] = ..., last_failure_at: _Optional[str] = ...) -> None: ...
 
 class TradingConnection(_message.Message):
     __slots__ = ("status", "session", "progress_json")
@@ -536,17 +540,39 @@ class WatchRequest(_message.Message):
     class Topic(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
         __slots__ = ()
         UNSPECIFIED: _ClassVar[WatchRequest.Topic]
-        SUMMARY: _ClassVar[WatchRequest.Topic]
         ESTIMATE: _ClassVar[WatchRequest.Topic]
         ORDERS: _ClassVar[WatchRequest.Topic]
         ASSETS: _ClassVar[WatchRequest.Topic]
         ACTIVITY: _ClassVar[WatchRequest.Topic]
+        BASIC: _ClassVar[WatchRequest.Topic]
+        CONNECTION: _ClassVar[WatchRequest.Topic]
+        EXECUTION: _ClassVar[WatchRequest.Topic]
+        SCHEDULE: _ClassVar[WatchRequest.Topic]
+        OBSERVATION: _ClassVar[WatchRequest.Topic]
+        PERFORMANCE: _ClassVar[WatchRequest.Topic]
+        RESULT: _ClassVar[WatchRequest.Topic]
+        RECONCILIATION: _ClassVar[WatchRequest.Topic]
+        RECORDING: _ClassVar[WatchRequest.Topic]
+        REPAIR: _ClassVar[WatchRequest.Topic]
+        JOURNAL: _ClassVar[WatchRequest.Topic]
+        FLOWS: _ClassVar[WatchRequest.Topic]
     UNSPECIFIED: WatchRequest.Topic
-    SUMMARY: WatchRequest.Topic
     ESTIMATE: WatchRequest.Topic
     ORDERS: WatchRequest.Topic
     ASSETS: WatchRequest.Topic
     ACTIVITY: WatchRequest.Topic
+    BASIC: WatchRequest.Topic
+    CONNECTION: WatchRequest.Topic
+    EXECUTION: WatchRequest.Topic
+    SCHEDULE: WatchRequest.Topic
+    OBSERVATION: WatchRequest.Topic
+    PERFORMANCE: WatchRequest.Topic
+    RESULT: WatchRequest.Topic
+    RECONCILIATION: WatchRequest.Topic
+    RECORDING: WatchRequest.Topic
+    REPAIR: WatchRequest.Topic
+    JOURNAL: WatchRequest.Topic
+    FLOWS: WatchRequest.Topic
     TOPIC_FIELD_NUMBER: _ClassVar[int]
     ACTIVITY_SYMBOL_FIELD_NUMBER: _ClassVar[int]
     ACTIVITY_LIMIT_FIELD_NUMBER: _ClassVar[int]
@@ -577,19 +603,59 @@ class Progress(_message.Message):
     kind: str
     def __init__(self, execution_id: _Optional[str] = ..., phase: _Optional[str] = ..., changed_at: _Optional[str] = ..., sampled_at_ms: _Optional[int] = ..., status: _Optional[str] = ..., kind: _Optional[str] = ...) -> None: ...
 
-class OrderUpdate(_message.Message):
-    __slots__ = ("sampled_at_ms", "generation", "version", "snapshot", "unavailable")
-    SAMPLED_AT_MS_FIELD_NUMBER: _ClassVar[int]
-    GENERATION_FIELD_NUMBER: _ClassVar[int]
-    VERSION_FIELD_NUMBER: _ClassVar[int]
-    SNAPSHOT_FIELD_NUMBER: _ClassVar[int]
-    UNAVAILABLE_FIELD_NUMBER: _ClassVar[int]
-    sampled_at_ms: int
-    generation: int
-    version: int
-    snapshot: Orders
-    unavailable: bool
-    def __init__(self, sampled_at_ms: _Optional[int] = ..., generation: _Optional[int] = ..., version: _Optional[int] = ..., snapshot: _Optional[_Union[Orders, _Mapping]] = ..., unavailable: bool = ...) -> None: ...
+class RepairProgress(_message.Message):
+    __slots__ = ("progress_id", "done", "total")
+    PROGRESS_ID_FIELD_NUMBER: _ClassVar[int]
+    DONE_FIELD_NUMBER: _ClassVar[int]
+    TOTAL_FIELD_NUMBER: _ClassVar[int]
+    progress_id: str
+    done: int
+    total: int
+    def __init__(self, progress_id: _Optional[str] = ..., done: _Optional[int] = ..., total: _Optional[int] = ...) -> None: ...
+
+class AccountBasic(_message.Message):
+    __slots__ = ("name", "remark", "trade_channel", "market", "currency", "long_leverage", "short_leverage", "portfolio_id", "updated_at")
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    REMARK_FIELD_NUMBER: _ClassVar[int]
+    TRADE_CHANNEL_FIELD_NUMBER: _ClassVar[int]
+    MARKET_FIELD_NUMBER: _ClassVar[int]
+    CURRENCY_FIELD_NUMBER: _ClassVar[int]
+    LONG_LEVERAGE_FIELD_NUMBER: _ClassVar[int]
+    SHORT_LEVERAGE_FIELD_NUMBER: _ClassVar[int]
+    PORTFOLIO_ID_FIELD_NUMBER: _ClassVar[int]
+    UPDATED_AT_FIELD_NUMBER: _ClassVar[int]
+    name: str
+    remark: str
+    trade_channel: str
+    market: str
+    currency: str
+    long_leverage: float
+    short_leverage: float
+    portfolio_id: int
+    updated_at: str
+    def __init__(self, name: _Optional[str] = ..., remark: _Optional[str] = ..., trade_channel: _Optional[str] = ..., market: _Optional[str] = ..., currency: _Optional[str] = ..., long_leverage: _Optional[float] = ..., short_leverage: _Optional[float] = ..., portfolio_id: _Optional[int] = ..., updated_at: _Optional[str] = ...) -> None: ...
+
+class AccountSchedule(_message.Message):
+    __slots__ = ("is_started", "is_scheduled", "next_run_time")
+    IS_STARTED_FIELD_NUMBER: _ClassVar[int]
+    IS_SCHEDULED_FIELD_NUMBER: _ClassVar[int]
+    NEXT_RUN_TIME_FIELD_NUMBER: _ClassVar[int]
+    is_started: bool
+    is_scheduled: bool
+    next_run_time: str
+    def __init__(self, is_started: bool = ..., is_scheduled: bool = ..., next_run_time: _Optional[str] = ...) -> None: ...
+
+class Reconciliation(_message.Message):
+    __slots__ = ("off_symbol_count", "pending", "target_calculated_at", "observation_id")
+    OFF_SYMBOL_COUNT_FIELD_NUMBER: _ClassVar[int]
+    PENDING_FIELD_NUMBER: _ClassVar[int]
+    TARGET_CALCULATED_AT_FIELD_NUMBER: _ClassVar[int]
+    OBSERVATION_ID_FIELD_NUMBER: _ClassVar[int]
+    off_symbol_count: int
+    pending: str
+    target_calculated_at: str
+    observation_id: int
+    def __init__(self, off_symbol_count: _Optional[int] = ..., pending: _Optional[str] = ..., target_calculated_at: _Optional[str] = ..., observation_id: _Optional[int] = ...) -> None: ...
 
 class Equity(_message.Message):
     __slots__ = ("sampled_at_ms", "estimate_json")
@@ -608,7 +674,7 @@ class Quota(_message.Message):
     def __init__(self, sampled_at_ms: _Optional[int] = ..., control_json: _Optional[bytes] = ...) -> None: ...
 
 class AccountUpdate(_message.Message):
-    __slots__ = ("account_id", "instance_id", "revision", "reset", "connection", "execution", "equity", "assets_json", "activity_json", "current_orders_json")
+    __slots__ = ("account_id", "instance_id", "revision", "reset", "connection", "execution", "equity", "assets_json", "activity_json", "current_orders_json", "basic", "schedule", "observation_json", "performance_json", "result_json", "reconciliation", "generation", "recording", "repair", "journal_event_id", "flow_updated_at_us")
     ACCOUNT_ID_FIELD_NUMBER: _ClassVar[int]
     INSTANCE_ID_FIELD_NUMBER: _ClassVar[int]
     REVISION_FIELD_NUMBER: _ClassVar[int]
@@ -619,6 +685,17 @@ class AccountUpdate(_message.Message):
     ASSETS_JSON_FIELD_NUMBER: _ClassVar[int]
     ACTIVITY_JSON_FIELD_NUMBER: _ClassVar[int]
     CURRENT_ORDERS_JSON_FIELD_NUMBER: _ClassVar[int]
+    BASIC_FIELD_NUMBER: _ClassVar[int]
+    SCHEDULE_FIELD_NUMBER: _ClassVar[int]
+    OBSERVATION_JSON_FIELD_NUMBER: _ClassVar[int]
+    PERFORMANCE_JSON_FIELD_NUMBER: _ClassVar[int]
+    RESULT_JSON_FIELD_NUMBER: _ClassVar[int]
+    RECONCILIATION_FIELD_NUMBER: _ClassVar[int]
+    GENERATION_FIELD_NUMBER: _ClassVar[int]
+    RECORDING_FIELD_NUMBER: _ClassVar[int]
+    REPAIR_FIELD_NUMBER: _ClassVar[int]
+    JOURNAL_EVENT_ID_FIELD_NUMBER: _ClassVar[int]
+    FLOW_UPDATED_AT_US_FIELD_NUMBER: _ClassVar[int]
     account_id: int
     instance_id: str
     revision: int
@@ -629,7 +706,18 @@ class AccountUpdate(_message.Message):
     assets_json: bytes
     activity_json: bytes
     current_orders_json: bytes
-    def __init__(self, account_id: _Optional[int] = ..., instance_id: _Optional[str] = ..., revision: _Optional[int] = ..., reset: bool = ..., connection: _Optional[_Union[Connection, _Mapping]] = ..., execution: _Optional[_Union[Progress, _Mapping]] = ..., equity: _Optional[_Union[Equity, _Mapping]] = ..., assets_json: _Optional[bytes] = ..., activity_json: _Optional[bytes] = ..., current_orders_json: _Optional[bytes] = ...) -> None: ...
+    basic: AccountBasic
+    schedule: AccountSchedule
+    observation_json: bytes
+    performance_json: bytes
+    result_json: bytes
+    reconciliation: Reconciliation
+    generation: int
+    recording: ReplayStatus
+    repair: RepairProgress
+    journal_event_id: int
+    flow_updated_at_us: int
+    def __init__(self, account_id: _Optional[int] = ..., instance_id: _Optional[str] = ..., revision: _Optional[int] = ..., reset: bool = ..., connection: _Optional[_Union[Connection, _Mapping]] = ..., execution: _Optional[_Union[Progress, _Mapping]] = ..., equity: _Optional[_Union[Equity, _Mapping]] = ..., assets_json: _Optional[bytes] = ..., activity_json: _Optional[bytes] = ..., current_orders_json: _Optional[bytes] = ..., basic: _Optional[_Union[AccountBasic, _Mapping]] = ..., schedule: _Optional[_Union[AccountSchedule, _Mapping]] = ..., observation_json: _Optional[bytes] = ..., performance_json: _Optional[bytes] = ..., result_json: _Optional[bytes] = ..., reconciliation: _Optional[_Union[Reconciliation, _Mapping]] = ..., generation: _Optional[int] = ..., recording: _Optional[_Union[ReplayStatus, _Mapping]] = ..., repair: _Optional[_Union[RepairProgress, _Mapping]] = ..., journal_event_id: _Optional[int] = ..., flow_updated_at_us: _Optional[int] = ...) -> None: ...
 
 class QuotaAck(_message.Message):
     __slots__ = ("account_id", "instance_id", "session_id", "epoch", "sequence")
@@ -711,6 +799,30 @@ class QuotaMessage(_message.Message):
     opened: QuotaSession
     closed: bool
     def __init__(self, identity: _Optional[_Union[QuotaAck, _Mapping]] = ..., deltas: _Optional[_Iterable[_Union[QuotaDelta, _Mapping]]] = ..., committed: _Optional[_Mapping[str, int]] = ..., warning_event_json: _Optional[bytes] = ..., opened: _Optional[_Union[QuotaSession, _Mapping]] = ..., closed: bool = ...) -> None: ...
+
+class ArchivedAccount(_message.Message):
+    __slots__ = ("account_id", "name", "trade_channel", "market", "portfolio_id", "archived_at")
+    ACCOUNT_ID_FIELD_NUMBER: _ClassVar[int]
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    TRADE_CHANNEL_FIELD_NUMBER: _ClassVar[int]
+    MARKET_FIELD_NUMBER: _ClassVar[int]
+    PORTFOLIO_ID_FIELD_NUMBER: _ClassVar[int]
+    ARCHIVED_AT_FIELD_NUMBER: _ClassVar[int]
+    account_id: int
+    name: str
+    trade_channel: str
+    market: str
+    portfolio_id: int
+    archived_at: str
+    def __init__(self, account_id: _Optional[int] = ..., name: _Optional[str] = ..., trade_channel: _Optional[str] = ..., market: _Optional[str] = ..., portfolio_id: _Optional[int] = ..., archived_at: _Optional[str] = ...) -> None: ...
+
+class AccountList(_message.Message):
+    __slots__ = ("ids", "archived")
+    IDS_FIELD_NUMBER: _ClassVar[int]
+    ARCHIVED_FIELD_NUMBER: _ClassVar[int]
+    ids: _containers.RepeatedScalarFieldContainer[int]
+    archived: _containers.RepeatedCompositeFieldContainer[ArchivedAccount]
+    def __init__(self, ids: _Optional[_Iterable[int]] = ..., archived: _Optional[_Iterable[_Union[ArchivedAccount, _Mapping]]] = ...) -> None: ...
 
 class RuntimeFrame(_message.Message):
     __slots__ = ("account_id", "request_id", "payload", "method", "status")

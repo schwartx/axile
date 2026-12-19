@@ -66,11 +66,6 @@ class AccountServiceStub(object):
                 request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.HistoryRequest.SerializeToString,
                 response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.FromString,
                 )
-        self.RepairProgress = channel.unary_unary(
-                '/axile.account.v1.AccountService/RepairProgress',
-                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.HistoryRequest.SerializeToString,
-                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.FromString,
-                )
         self.SaveCorrections = channel.unary_unary(
                 '/axile.account.v1.AccountService/SaveCorrections',
                 request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.HistoryRequest.SerializeToString,
@@ -155,11 +150,6 @@ class AccountServiceStub(object):
                 '/axile.account.v1.AccountService/ScheduleIdle',
                 request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
                 response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.IdleWindow.FromString,
-                )
-        self.GetReplayStatus = channel.unary_unary(
-                '/axile.account.v1.AccountService/GetReplayStatus',
-                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
-                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ReplayStatus.FromString,
                 )
         self.GetQuota = channel.unary_unary(
                 '/axile.account.v1.AccountService/GetQuota',
@@ -253,12 +243,6 @@ class AccountServiceServicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def RepairHistory(self, request, context):
-        """Missing associated documentation comment in .proto file."""
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details('Method not implemented!')
-        raise NotImplementedError('Method not implemented!')
-
-    def RepairProgress(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -366,12 +350,6 @@ class AccountServiceServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
-    def GetReplayStatus(self, request, context):
-        """Missing associated documentation comment in .proto file."""
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details('Method not implemented!')
-        raise NotImplementedError('Method not implemented!')
-
     def GetQuota(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
@@ -461,11 +439,6 @@ def add_AccountServiceServicer_to_server(servicer, server):
                     request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.HistoryRequest.FromString,
                     response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.SerializeToString,
             ),
-            'RepairProgress': grpc.unary_unary_rpc_method_handler(
-                    servicer.RepairProgress,
-                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.HistoryRequest.FromString,
-                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.SerializeToString,
-            ),
             'SaveCorrections': grpc.unary_unary_rpc_method_handler(
                     servicer.SaveCorrections,
                     request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.HistoryRequest.FromString,
@@ -550,11 +523,6 @@ def add_AccountServiceServicer_to_server(servicer, server):
                     servicer.ScheduleIdle,
                     request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
                     response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.IdleWindow.SerializeToString,
-            ),
-            'GetReplayStatus': grpc.unary_unary_rpc_method_handler(
-                    servicer.GetReplayStatus,
-                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
-                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ReplayStatus.SerializeToString,
             ),
             'GetQuota': grpc.unary_unary_rpc_method_handler(
                     servicer.GetQuota,
@@ -763,23 +731,6 @@ class AccountService(object):
             timeout=None,
             metadata=None):
         return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/RepairHistory',
-            axile_dot_server_dot_account__runtime_dot_account__pb2.HistoryRequest.SerializeToString,
-            axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.FromString,
-            options, channel_credentials,
-            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
-
-    @staticmethod
-    def RepairProgress(request,
-            target,
-            options=(),
-            channel_credentials=None,
-            call_credentials=None,
-            insecure=False,
-            compression=None,
-            wait_for_ready=None,
-            timeout=None,
-            metadata=None):
-        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/RepairProgress',
             axile_dot_server_dot_account__runtime_dot_account__pb2.HistoryRequest.SerializeToString,
             axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.FromString,
             options, channel_credentials,
@@ -1071,23 +1022,6 @@ class AccountService(object):
         return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/ScheduleIdle',
             axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
             axile_dot_server_dot_account__runtime_dot_account__pb2.IdleWindow.FromString,
-            options, channel_credentials,
-            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
-
-    @staticmethod
-    def GetReplayStatus(request,
-            target,
-            options=(),
-            channel_credentials=None,
-            call_credentials=None,
-            insecure=False,
-            compression=None,
-            wait_for_ready=None,
-            timeout=None,
-            metadata=None):
-        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/GetReplayStatus',
-            axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
-            axile_dot_server_dot_account__runtime_dot_account__pb2.ReplayStatus.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 

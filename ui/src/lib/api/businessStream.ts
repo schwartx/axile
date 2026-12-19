@@ -1,7 +1,8 @@
 import { attachPage, topics, type HubEvent, type PageRequest } from '@/lib/api/streamHub'
-import { useAccountSummaries } from './accountWatch'
+import { useAccountWatches } from './accountWatch'
+import { notifyReadRecovery } from '@/lib/readRecovery'
 import { bindRuntime, receiveRuntime, invalidateRuntime } from './runtime'
-import { displayAccountNotification, startAccountNotifications, startAlertNotifications } from '@/features/notification/browserNotifications'
+import { displayAccountNotification, startAccountNotifications, receiveNotificationResult, useNotificationResult } from '@/features/notification/browserNotifications'
 import { useTimeCheck } from '@/stores/timeCheck'
 import type { TimeCheckEnvelope } from '@/lib/api/timeCheck'
 import { useEffect } from 'react'
@@ -29,6 +30,7 @@ function openPort() {
 
 export function startBusinessStream(): () => void {
   let port: MessagePort | undefined
+  let recovering = false
   let stopNotifications: (() => void) | undefined
   const send = (message: PageRequest) => port?.postMessage(message)
   function offline() {
@@ -38,6 +40,7 @@ export function startBusinessStream(): () => void {
   const disconnect = () => {
     controlReady = false
     useLiveControl.getState().disconnect()
+    useNotificationResult.setState({ error: new Error('告警结果连接中断') })
     useTimeCheck.getState().disconnect()
   }
   useLiveControl.getState().beginReconnect()
@@ -45,7 +48,8 @@ export function startBusinessStream(): () => void {
   let controlReady = false
 
   const fail = (topic: typeof topics[number], message: string) => {
-    if (topic === 'time_check') { useTimeCheck.getState().disconnect(message) }
+    if (topic === 'notification') useNotificationResult.setState({ error: new Error(message) })
+    else if (topic === 'time_check') { useTimeCheck.getState().disconnect(message) }
     else if (topic === 'control') { controlReady = false; useLiveControl.getState().disconnect(undefined, message) }
   }
   const handlers = new Map<string, (data: unknown) => void>()
@@ -63,11 +67,14 @@ export function startBusinessStream(): () => void {
   listen<ControlEnvelope>('control.update', (message) => control(message, false))
   listen<TimeCheckEnvelope>('time_check.snapshot', message => { cursor(message); useTimeCheck.getState().apply(message, true) })
   listen<TimeCheckEnvelope>('time_check.update', message => { cursor(message); useTimeCheck.getState().apply(message) })
+  listen('notification.snapshot', receiveNotificationResult)
+  listen('notification.update', receiveNotificationResult)
   for (const topic of topics) {
     listen<{ message: string }>(`${topic}.error`, (message) => fail(topic, message.message))
   }
   function receive({ data }: MessageEvent<HubEvent>) {
     if (data.type === 'watchLost') {
+      recovering = true
       invalidateRuntime()
       offline()
       return
@@ -78,13 +85,9 @@ export function startBusinessStream(): () => void {
       return
     }
     if (data.type === 'accounts') {
-      const { accounts, accountIds, refreshAccounts } = useDomainStore.getState()
-      useDomainStore.setState({ accountIds: data.ids })
-      // 仪表盘仍提供卡片字段。成员变更时立即刷新，已有账户的订阅保持不动。
-      const previous = accountIds ?? accounts?.map(account => account.account_id)
-      if (previous && (previous.length !== data.ids.length || previous.some(id => !data.ids.includes(id)))) {
-        void refreshAccounts()
-      }
+      useDomainStore.setState({ accountIds: data.ids, archived: data.archived })
+      if (recovering) void notifyReadRecovery()
+      recovering = false
       return
     }
     if (data.type === 'runtime') return receiveRuntime(data)
@@ -125,20 +128,15 @@ export function startBusinessStream(): () => void {
   start()
   window.addEventListener('pagehide', stop)
   window.addEventListener('pageshow', start)
-  const expiry = window.setInterval(() => useLiveControl.getState().expire(Date.now()), 1000)
   return () => {
     window.removeEventListener('pagehide', stop)
     window.removeEventListener('pageshow', start)
-    window.clearInterval(expiry)
     stop()
   }
 }
 
-/** 应用根挂载一次；保留账户 REST 刷新驱动的执行态对账。 */
+/** 目录只决定订阅哪些账户，增退订按账户独立生效。 */
 export function useBusinessSync(): void {
-  useAccountSummaries(useDomainStore(s => s.accountIds) ?? [])
+  useAccountWatches(useDomainStore(s => s.accountIds))
   useEffect(() => startBusinessStream(), [])
-  useEffect(startAlertNotifications, [])
-  const accounts = useDomainStore((state) => state.accounts)
-  useEffect(() => { if (accounts) useLiveExecStore.getState().reconcile(accounts) }, [accounts])
 }

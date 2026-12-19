@@ -5,7 +5,6 @@ import { apiGet, apiSend } from '@/lib/api/client'
 import type { CostSummary, CostTrade } from '@/features/history/costs'
 import type {
   Account,
-  AccountDashboard,
   AccountRebalancePlan,
   RebalancePreview,
   AccountNextRun,
@@ -144,11 +143,6 @@ export type AccountActivity = ExecutionActivity | ScheduleSkipActivity
 export interface AccountActivityList {
   data: AccountActivity[]
   count: number
-}
-
-/** 仪表盘聚合：一次拿到所有账户的舰队卡数据。 */
-export function getDashboard(signal?: AbortSignal, archived = false): Promise<AccountDashboard> {
-  return apiGet<AccountDashboard>(archived ? '/account/dashboard?archived=true' : '/account/dashboard', signal)
 }
 
 /** 归档或恢复账户；恢复保持暂停。 */

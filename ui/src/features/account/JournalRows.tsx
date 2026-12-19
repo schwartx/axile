@@ -8,7 +8,7 @@ import { Skeleton, SkeletonGroup } from '@/components/ui/Skeleton'
 import { Segmented } from '@/components/ui/Segmented'
 import { Link } from '@/components/ui/nav'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
-import { usePolling } from '@/lib/hooks/usePolling'
+import { useRead } from '@/lib/hooks/useRead'
 import { getActivitySymbols } from '@/lib/api/accounts'
 import { getPerformanceCosts, type CostPage, type CostQuery } from '@/lib/api/performance'
 import { getExecutionDetail, getExecutionArtifacts, getExecutionEvents } from '@/lib/api/executions'
@@ -103,14 +103,14 @@ function TradeList({ accountId, scope, trades, expansion, update, currency, unit
   const side = expansion.side === 'buy' || expansion.side === 'sell' ? expansion.side : undefined
   const query: CostQuery | null = scope ? { ...scope, dimension: 'trade', side, cursor: cursors.at(-1) } : null
   const key = JSON.stringify(query)
-  const poll = usePolling(useCallback(async (signal: AbortSignal) => {
+  const poll = useRead(useCallback(async (signal: AbortSignal) => {
     const cacheKey = `${accountId}:${key}`
     const cached = tradePages.get(cacheKey)
     if (cached) return cached
     const page = await getPerformanceCosts<CostTrade>(accountId, JSON.parse(key), signal)
     if (!signal.aborted) remember(tradePages, cacheKey, page)
     return page
-  }, [accountId, key]), { queryKey: `journal-trades:${accountId}:${key}`, enabled: !!scope && expansion.open, intervalMs: 0 })
+  }, [accountId, key]), { queryKey: `journal-trades:${accountId}:${key}`, enabled: !!scope && expansion.open })
   const local = trades.filter(t => !side || t.side === side).toSorted((a, b) => b.time - a.time)
   const shown = scope ? poll.data?.data ?? [] : local.slice(0, expansion.count)
   const count = scope ? poll.data?.count ?? 0 : local.length
@@ -129,8 +129,8 @@ function TradeList({ accountId, scope, trades, expansion, update, currency, unit
 
 function ExecutionExpansion({ row, accountId, scope, expansion, update, currency, units, detailLink }: RowProps) {
   const location = useLocation()
-  const evidence = usePolling(useCallback((signal: AbortSignal) => readEvidence(row, accountId, signal), [row, accountId]), {
-    queryKey: `journal-evidence:${row.executionId}`, intervalMs: 0, enabled: expansion.open && !!row.executionId,
+  const evidence = useRead(useCallback((signal: AbortSignal) => readEvidence(row, accountId, signal), [row, accountId]), {
+    queryKey: `journal-evidence:${row.executionId}`, enabled: expansion.open && !!row.executionId,
   })
   const scoped = !!scope && (scope.start != null || !!scope.day)
   const model = evidence.data?.model
@@ -217,9 +217,9 @@ export function RepeatedExecutionGroup({ rows, folded, grouped, expansions, chil
 export function SymbolGroup({ row, accountId, scope, expansions, detailLink, currency, units, liveWindow }: Omit<ExpandableRowProps, 'row'> & { row: JournalSymbol }) {
   const { expansion, update } = useRowExpansion(expansions, `symbol:${row.symbol}`)
   const panel = `symbol-${encodeURIComponent(row.symbol)}`
-  const fills = usePolling(useCallback((signal: AbortSignal) => getActivitySymbols(accountId, { ...liveWindow!, symbol: row.symbol }, signal), [accountId, liveWindow, row.symbol]), {
+  const fills = useRead(useCallback((signal: AbortSignal) => getActivitySymbols(accountId, { ...liveWindow!, symbol: row.symbol }, signal), [accountId, liveWindow, row.symbol]), {
     queryKey: `journal-symbol-trades:${accountId}:${row.symbol}:${liveWindow?.since}:${liveWindow?.until}`,
-    enabled: expansion.open && !scope && !!liveWindow, intervalMs: 0,
+    enabled: expansion.open && !scope && !!liveWindow,
   })
   const trades = scope ? row.trades : fills.data?.data[0]?.trades ?? []
   return <div className="border-b border-line" data-journal-symbol={row.symbol}>

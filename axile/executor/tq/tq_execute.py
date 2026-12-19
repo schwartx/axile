@@ -368,6 +368,8 @@ class TQExecutor(CatalogExecutionMixin, Broker):
             quote = quote.updated(source="tq.subscription", time_basis="exchange")
             self._quotes[quote.symbol] = quote
             result[quote.symbol] = quote
+        if result:
+            self.account_orders.changed("estimate")
         return result
 
     def futures_exchange(self, symbol: str) -> str:
@@ -640,15 +642,21 @@ class TQExecutor(CatalogExecutionMixin, Broker):
         if kind == "quote":
             value = to_price_data(row, runtime.resolver)
             self._quotes[value.symbol] = value
+            self.account_orders.changed("estimate")
             self._dispatch(self._price_callbacks, value)
         elif kind == "order":
             order = to_order(row, runtime.resolver)
             if self.account_orders.apply(order):
                 self._dispatch(self._order_callbacks, order)
-        elif kind == "connection" and row.get("ready") is not True:
-            self.trading_disconnected("天勤交易连接已断开，委托状态待确认")
-        elif kind == "market_connection" and row.get("ready") is not True:
-            self._quotes.clear()
+        elif kind == "connection":
+            if row.get("ready") is not True:
+                self.trading_disconnected("天勤交易连接已断开，委托状态待确认")
+            else:
+                self.account_orders.changed("session")
+        elif kind == "market_connection":
+            if row.get("ready") is not True:
+                self._quotes.clear()
+            connection_monitor(self).market_changed()
         elif kind == "orders.reset":
             watermark = self.ledger.order_version
             rows = cast(list[dict[str, object]], row["rows"])

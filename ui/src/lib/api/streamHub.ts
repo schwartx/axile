@@ -1,10 +1,11 @@
 import { create, fromBinary, toBinary } from '@bufbuild/protobuf'
 import { AccountListSchema, RuntimeFrameSchema } from './runtime/account_pb'
+import type { AccountLink } from '@/types/api'
 import type { RuntimeRequest, RuntimeReply } from './runtime'
 import { apiSend } from '@/lib/api/client'
 import type { FeedEvent } from '@/features/notification/browserNotifications'
 
-export const topics = ['control', 'time_check'] as const
+export const topics = ['control', 'time_check', 'notification'] as const
 type Topic = typeof topics[number]
 export type PageRequest =
   | RuntimeRequest
@@ -19,7 +20,7 @@ export type HubEvent =
   | { type: 'watchLost' }
   | { type: 'watchReady' }
   | RuntimeReply
-  | { type: 'accounts'; ids: number[] }
+  | { type: 'accounts'; ids: number[]; archived: AccountLink[] }
 
 class Backoff {
   private timer?: number
@@ -71,7 +72,7 @@ let socket: WebSocket | undefined
 const listToken = 1
 let nextId = listToken
 let watchingAccounts = false
-let accountIds: number[] | undefined
+let directory: Extract<HubEvent, { type: 'accounts' }> | undefined
 
 function watchAccounts(ws: WebSocket) {
   ws.send(toBinary(RuntimeFrameSchema, create(RuntimeFrameSchema, {
@@ -141,8 +142,15 @@ function openRuntime() {
     const frame = fromBinary(RuntimeFrameSchema, new Uint8Array(data))
     if (frame.requestId === listToken) {
       if (!frame.payload || frame.status) return ws.close()
-      accountIds = fromBinary(AccountListSchema, frame.payload).ids.map(Number)
-      broadcast({ type: 'accounts', ids: accountIds })
+      const value = fromBinary(AccountListSchema, frame.payload)
+      directory = {
+        type: 'accounts', ids: value.ids.map(Number),
+        archived: value.archived.map(a => ({
+          account_id: Number(a.accountId), name: a.name, trade_channel: a.tradeChannel, market: a.market,
+          portfolio_id: a.portfolioId == null ? null : Number(a.portfolioId), archived_at: a.archivedAt,
+        })),
+      }
+      broadcast(directory)
       return
     }
     const route = routes.get(frame.requestId)
@@ -155,7 +163,7 @@ function openRuntime() {
     clearInterval(timer)
     if (socket !== ws) return
     socket = undefined
-    accountIds = undefined
+    directory = undefined
     for (const [token, route] of routes) if (route.request.method !== 'Watch') forget(token)
     broadcast({ type: 'watchLost' })
     if (pages.size) retry.schedule(openRuntime)
@@ -262,7 +270,7 @@ export function attachPage(port: MessagePort) {
     if (!pages.size) {
       retry.reset()
       watchingAccounts = false
-      accountIds = undefined
+      directory = undefined
       socket?.close()
       socket = undefined
       stopBusiness?.()
@@ -275,7 +283,7 @@ export function attachPage(port: MessagePort) {
   port.onmessage = ({ data }: MessageEvent<PageRequest>) => {
     if (data.type === 'leave') leave()
     else if (data.type === 'watchAccounts') {
-      if (accountIds) port.postMessage({ type: 'accounts', ids: accountIds })
+      if (directory) port.postMessage(directory)
       if (!watchingAccounts && socket?.readyState === WebSocket.OPEN) watchAccounts(socket)
       watchingAccounts = true
     }

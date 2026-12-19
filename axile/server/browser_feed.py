@@ -20,10 +20,11 @@ class Subscription:
 
 
 class BrowserFeed:
-    """所有在线页面共享一个只读采样任务。"""
+    """所有在线页面共用一次提交唤醒，按各自水位读取新增事件。"""
 
     def __init__(self) -> None:
         self.clients: set[Subscription] = set()
+        self.changed = asyncio.Event()
         self.task: asyncio.Task | None = None
 
     async def stream(self, accounts: dict[str, set[int]]) -> AsyncIterator[str]:
@@ -32,6 +33,7 @@ class BrowserFeed:
         heads = await native_operation("browser_notification_batch", dict.fromkeys(accounts))
         client = Subscription(accounts, since, {k: v["cursor"] for k, v in heads.items()})
         self.clients.add(client)
+        self.changed.set()
         if self.task is None:
             self.task = asyncio.create_task(self._run())
         try:
@@ -55,6 +57,7 @@ class BrowserFeed:
     async def _run(self) -> None:
         try:
             while self.clients:
+                self.changed.clear()
                 clients = list(self.clients)
                 queries = {}
                 for client in clients:
@@ -81,7 +84,7 @@ class BrowserFeed:
                         else:
                             client.queue.put_nowait(events)
                 if all(len(page["events"]) < 128 for page in result.values()):
-                    await asyncio.sleep(1)
+                    await self.changed.wait()
         except Exception:
             from loguru import logger
 

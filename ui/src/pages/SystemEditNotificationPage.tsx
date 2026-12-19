@@ -1,5 +1,5 @@
 import { useSavedCodeDiff } from '@/components/ui/useSavedCodeDiff'
-import { usePolling } from '@/lib/hooks/usePolling'
+import { useRead } from '@/lib/hooks/useRead'
 import { useEffect, useRef, useState } from 'react'
 import { BackLink } from '@/components/ui/BackLink'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
@@ -17,7 +17,7 @@ export function SystemEditNotificationPage() {
   const diff = useSavedCodeDiff()
   const state = useSystemAlert(diff.show)
   const { draft, baseline, loading, set } = state
-  const template = usePolling(getDefaultSystemNotification, { queryKey: 'system-notification-template', intervalMs: 0 })
+  const template = useRead(getDefaultSystemNotification, { queryKey: 'system-notification-template' })
   const defaultCode = template.data
   const templateError = template.error
   const loadTemplate = template.refresh

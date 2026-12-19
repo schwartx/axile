@@ -5,7 +5,7 @@
  * 现有字段做诚实的粗粒度派生：能确定的说确定，不能确定的不编。
  */
 import { formatPlannedAt } from '@/lib/scheduleTime'
-import type { AccountAssets, AccountDashboardItem, AccountRebalancePlan, Position } from '@/types/api'
+import type { AccountAssets, AccountOverview, AccountRebalancePlan, Position } from '@/types/api'
 
 /**
  * 规整后端返回的账户计价货币.
@@ -62,7 +62,7 @@ export interface GateStatus {
  * 诚实律：默认「未知」，「在位」要靠证据挣——只有服务端给出 `off_symbol_count===0`
  * 才敢称在位；`>0` 即偏离；缺快照或目标一律未知，不无证推定良好。
  */
-export function integrityOf(item: AccountDashboardItem): IntegrityStatus {
+export function integrityOf(item: AccountOverview): IntegrityStatus {
   if (item.off_symbol_count == null) {
     if (item.signal_reconciliation_pending === 'positions') return { integrity: 'unknown', text: '持仓待查询' }
     if (item.signal_reconciliation_pending === 'target') return { integrity: 'unknown', text: '等待目标数量' }
@@ -80,12 +80,12 @@ export function integrityOf(item: AccountDashboardItem): IntegrityStatus {
  * 纯看 `is_started`。模式天生中性、是上下文——它该落在账户名旁的安静 chip，
  * 绝不占头条把风险（见 :func:`integrityOf`）挤走。
  */
-export function gateOf(item: AccountDashboardItem): GateStatus {
+export function gateOf(item: AccountOverview): GateStatus {
   return item.is_started ? { gate: 'auto', label: '自动' } : { gate: 'paused', label: '已暂停' }
 }
 
 /** 自动账户偏离目标时需要调仓提醒；主动暂停不因偏离告警。 */
-export function needsAdjustmentAttention(item: AccountDashboardItem): boolean {
+export function needsAdjustmentAttention(item: AccountOverview): boolean {
   return item.is_started && integrityOf(item).integrity === 'off'
 }
 
@@ -99,13 +99,13 @@ export interface StateVerdict {
 }
 
 /** 毛敞口 = Σ|持仓市值| / 总权益（>1 即杠杆）。position_weights 取前 12 大绝对市值，>12 只时略低估。 */
-export function grossExposure(item: AccountDashboardItem): number {
+export function grossExposure(item: AccountOverview): number {
   if (!(item.total_asset > 0)) return 0
   const gross = item.position_weights.reduce((sum, w) => sum + Math.abs(w), 0)
   return gross / item.total_asset
 }
 
-function lastAttemptFailed(item: AccountDashboardItem): boolean {
+function lastAttemptFailed(item: AccountOverview): boolean {
   const status = item.last_output_status
   if (status === 'FAILED' || status === 'PARTIAL') return true
   return status !== 'BLOCKED' && item.last_is_success === 0
@@ -117,7 +117,7 @@ function lastAttemptFailed(item: AccountDashboardItem): boolean {
  * 偏离本身来自仓位差。主动暂停使用中性说明；自动+盘中失败才说「未到位将重试」。
  * 详情 Hero 不展示账户级数量，舰队卡可保留该上下文。
  */
-export function stateVerdict(item: AccountDashboardItem, showOffCount = true): StateVerdict {
+export function stateVerdict(item: AccountOverview, showOffCount = true): StateVerdict {
   const { integrity, text } = integrityOf(item)
   if (integrity === 'unknown' && !item.is_started) return { integrity, text: '已暂停', loud: false }
   if (integrity !== 'off') return { integrity, text, loud: false }

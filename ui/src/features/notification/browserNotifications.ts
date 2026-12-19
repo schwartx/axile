@@ -1,4 +1,5 @@
-import { getSystemNotificationResult } from '@/lib/api/init'
+import { create } from 'zustand'
+import type { SystemNotificationResult } from '@/lib/api/init'
 import { orderDirection } from '@/features/account/currentOrdersModel'
 import { portfolioQuantityUnit } from '@/features/portfolio/portfolioMarkets'
 import { useChannelCatalogStore } from '@/stores/channels'
@@ -50,29 +51,15 @@ export function alertNotification(alert: SystemAlert) {
   void show('system', alert.id, '🔴 ' + title, [alert.account ?? '系统告警', new Date(alert.time).toLocaleString('zh-CN')].join(' · ') + (alert.summary ? '\n' + alert.summary : ''), path).catch(console.error)
 }
 
-export function startAlertNotifications() {
-  let last: string | null | undefined
-  let pending = false
-  let stopped = false
-  async function poll() {
-    if (!enabled('system')) { last = undefined; return }
-    if (pending) return
-    pending = true
-    try {
-      const r = await getSystemNotificationResult()
-      if (stopped || !enabled('system')) return
-      if (last !== undefined && last !== r.finished_at && r.finished_at) {
-        alertNotification({ id: r.finished_at, time: r.finished_at, kind: r.event_type ?? '', account_id: r.account_id ?? undefined,
-          account: r.account_id == null ? undefined : '账户 #' + r.account_id, execution_id: r.execution_id ?? undefined })
-      }
-      last = r.finished_at
-    } catch (error) { console.error(error) }
-    finally { pending = false }
+export const useNotificationResult = create<{ data?: SystemNotificationResult; error: Error | null }>(() => ({ error: null }))
+
+export function receiveNotificationResult(result: SystemNotificationResult) {
+  const last = useNotificationResult.getState().data?.finished_at
+  useNotificationResult.setState({ data: result, error: null })
+  if (last !== undefined && last !== result.finished_at && result.finished_at) {
+    alertNotification({ id: result.finished_at, time: result.finished_at, kind: result.event_type ?? '', account_id: result.account_id ?? undefined,
+      account: result.account_id == null ? undefined : '账户 #' + result.account_id, execution_id: result.execution_id ?? undefined })
   }
-  void poll()
-  const timer = window.setInterval(poll, 10000)
-  window.addEventListener('browser-notifications-change', poll)
-  return () => { stopped = true; window.clearInterval(timer); window.removeEventListener('browser-notifications-change', poll) }
 }
 
 type Fill = {

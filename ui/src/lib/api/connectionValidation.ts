@@ -4,13 +4,14 @@ import type { ConnectionRun } from '@/lib/api/connectionProgress'
 
 export interface ConnectionValidationJob extends ConnectionRun {
   validation_id: string
+  revision: number
 }
 
 export const connectionValidationApi = {
   create: (channel: string, account_config: Record<string, unknown>) =>
     apiSend<ConnectionValidationJob>('POST', '/channel-validations', { channel, account_config }),
-  get: (id: string, signal?: AbortSignal) =>
-    apiGet<ConnectionValidationJob>(`/channel-validations/${encodeURIComponent(id)}`, signal),
+  get: (id: string, signal?: AbortSignal, after?: number) =>
+    apiGet<ConnectionValidationJob>(`/channel-validations/${encodeURIComponent(id)}${after == null ? '' : `?after=${after}`}`, signal),
   cancel: (id: string) =>
     apiSend<ConnectionValidationJob>('DELETE', `/channel-validations/${encodeURIComponent(id)}`),
 }

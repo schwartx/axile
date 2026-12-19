@@ -11,7 +11,7 @@ import {
   configToSignalDraft,
   signalQuoteConfig, signalQuoteErrors, type SignalConfig,
 } from '@/features/signal/signalData'
-import { usePolling } from '@/lib/hooks/usePolling'
+import { useRead } from '@/lib/hooks/useRead'
 import { useChannelCatalogStore } from '@/stores/channels'
 import type { Account, ChannelCapability } from '@/types/api'
 
@@ -26,8 +26,8 @@ type SignalDataProps = {
 
 export function SignalAccountDataPage(props: SignalDataProps) {
   const { id, account } = props
-  const config = usePolling(useCallback((signal: AbortSignal) => getSignalConfig(id, signal), [id]),
-    { queryKey: `signal-settings:${id}`, intervalMs: 0 })
+  const config = useRead(useCallback((signal: AbortSignal) => getSignalConfig(id, signal), [id]),
+    { queryKey: `signal-settings:${id}` })
   const channels = useChannelCatalogStore((state) => state.channels)
   const market = portfolioMarketDescriptor(channels ?? [], account.market)
   const catalogError = useChannelCatalogStore((state) => state.error)

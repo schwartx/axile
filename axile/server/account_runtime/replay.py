@@ -78,12 +78,18 @@ def configure_replay(state: Any) -> None:
             if state.replay_recorder is None and enabled:
                 from axile.server.execution_replay.recorder import ReplayRecorder
 
-                state.replay_recorder = ReplayRecorder(state.account_id, str(replay_root()), state.replay_context)
+                state.replay_recorder = ReplayRecorder(
+                    state.account_id,
+                    str(replay_root()),
+                    state.replay_context,
+                    changed=lambda: state.state.notify(pb.WatchRequest.RECORDING),
+                )
             if state.replay_recorder is not None:
                 state.replay_recorder.configure(enabled)
                 sync_replay_connection(state)
         except Exception:
             state.replay_error = "录制配置未生效，交易继续运行"
+    state.state.notify(pb.WatchRequest.RECORDING)
 
 
 def begin_replay_execution(state: Any, execution_id: str | None, symbols: tuple[str, ...]) -> None:
@@ -95,6 +101,7 @@ def begin_replay_execution(state: Any, execution_id: str | None, symbols: tuple[
                 state.replay_recorder.begin_execution(execution_id, symbols)
             except Exception:
                 state.replay_error = "执行录制开始观察失败，交易继续运行"
+    state.state.notify(pb.WatchRequest.RECORDING)
 
 
 def end_replay_execution(state: Any, reason: str) -> None:
@@ -107,6 +114,7 @@ def end_replay_execution(state: Any, reason: str) -> None:
                 state.replay_recorder.end_execution(execution_id, {"ending_reason": reason})
             except Exception:
                 state.replay_error = "执行录制结束观察失败，交易继续运行"
+    state.state.notify(pb.WatchRequest.RECORDING)
 
 
 def close_replay(state: Any) -> None:
@@ -116,27 +124,3 @@ def close_replay(state: Any) -> None:
             state.replay_recorder.close(timeout=None)
         except Exception:
             state.replay_error = "录制收尾失败"
-
-
-async def recording_status(account: Account) -> dict[str, object]:
-    """未启动的账户只返回录制意愿，读取状态不触发登录。"""
-    import asyncio
-
-    import grpc
-
-    from axile.server.account_runtime.supervisor import get_supervisor
-
-    handle = get_supervisor().processes.get(account.id) if account.id is not None else None
-    desired = account.replay_recording_enabled
-    base: dict[str, object] = dict(desired=desired, recording_id=None, error=None)
-    if not handle or not handle.alive():
-        if not desired:
-            return base | dict(state="disabled")
-        state = "waiting_connection" if replay_declaration(account)[1] else "unsupported"
-        return base | dict(state=state)
-    try:
-        async with asyncio.timeout(0.5):
-            status = await handle.stub.GetReplayStatus(pb.Empty())
-        return base | {f.name: value for f, value in status.ListFields()}
-    except (grpc.aio.AioRpcError, TimeoutError):
-        return base | dict(state="error", error="录制控制状态待确认；交易连接未改变")

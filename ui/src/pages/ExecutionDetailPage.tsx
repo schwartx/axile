@@ -21,7 +21,8 @@ import { ExecutionErrorEvidence } from '@/features/history/ExecutionErrorEvidenc
 import { readEvidencePages, type EvidencePage } from '@/features/history/executionErrorAdapter'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { SizingEvidence } from '@/features/account/SizingEvidence'
-import { usePolling } from '@/lib/hooks/usePolling'
+import { Topic, useAccountTopic } from '@/lib/api/accountWatch'
+import { useRead } from '@/lib/hooks/useRead'
 import { getExecutionDetail, getExecutionArtifacts, getExecutionEvents, getExecutionStatus } from '@/lib/api/executions'
 import { shortErrorReason } from '@/lib/errorInfo'
 import { currencyOf } from '@/lib/derive'
@@ -30,7 +31,6 @@ import {
   buildExecutionDetail,
   executionHeadline,
   formatOrderTradeCounts,
-  hasPendingOrderTerminals,
   SOURCE_DEGRADED_LABEL,
   type ExecutionDetailModel,
   type SymbolChain,
@@ -571,43 +571,31 @@ export function ExecutionDetailPage() {
       executionId ? readEvidencePages((skip, limit) => getExecutionArtifacts(executionId, signal, { skip, limit }), signal) : Promise.resolve({ data: [], count: 0, complete: true, error: null }),
     [executionId],
   )
-  // 本次执行是否仍在跑（服务端真源，SSE 秒级点亮）：在跑则短轮询让脊柱边跑边长，
-  // 结束后回落到一次性取数（静态取证）。
   const running = useRunning(accountId)
   const isLive = running != null && running.executionId === executionId
-  const [settledId, setSettledId] = useState<string | null>(null)
-  const [awaitingOrdersId, setAwaitingOrdersId] = useState<string | null>(null)
-  const status = usePolling(statusFetcher, {
+  const journal = useAccountTopic(accountId, Topic.JOURNAL)
+  const revision = [journal?.journalEventId, item?.last_exec_at, isLive && running.status, isLive && running.phase].join()
+  const status = useRead(statusFetcher, {
     queryKey: `execution:${executionId ?? 'missing'}:status`,
-    intervalMs: settledId === executionId ? 0 : 2500,
+    revision,
     enabled: Boolean(executionId),
   })
   const taskStatus = status.data?.status
   const active = taskStatus == null || isActiveExecution(taskStatus)
-  // 切到终态会将证据轮询间隔改为 0；usePolling 在此变化后再读取一次最终证据。
-  const pollMs = active ? 2500 : 0
-  useEffect(() => {
-    if (taskStatus && !isActiveExecution(taskStatus)) setSettledId(executionId ?? null)
-  }, [executionId, taskStatus])
-  const events = usePolling(eventsFetcher, {
+  const events = useRead(eventsFetcher, {
     queryKey: `execution:${executionId ?? 'missing'}:events`,
-    intervalMs: awaitingOrdersId === executionId ? 2500 : pollMs,
+    revision,
     enabled: Boolean(executionId),
   })
-  const artifacts = usePolling(artifactsFetcher, {
+  const artifacts = useRead(artifactsFetcher, {
     queryKey: `execution:${executionId ?? 'missing'}:artifacts`,
-    intervalMs: pollMs,
+    revision,
     enabled: Boolean(executionId),
   })
 
-  const detail = usePolling(useCallback((signal: AbortSignal) => executionId ? getExecutionDetail(executionId, accountId, signal) : Promise.resolve(null), [executionId, accountId]), {
-    queryKey: `execution:${executionId}:detail`, intervalMs: pollMs, enabled: Boolean(executionId),
+  const detail = useRead(useCallback((signal: AbortSignal) => executionId ? getExecutionDetail(executionId, accountId, signal) : Promise.resolve(null), [executionId, accountId]), {
+    queryKey: `execution:${executionId}:detail`, revision, enabled: Boolean(executionId),
   })
-  useEffect(() => {
-    if (events.data?.complete) {
-      setAwaitingOrdersId(hasPendingOrderTerminals(events.data.data, detail.data) ? executionId ?? null : null)
-    }
-  }, [events.data, detail.data, executionId])
   const loading = status.loading && events.loading && artifacts.loading
   const rawEvents = events.data?.data ?? []
   const hasAnyData = status.data != null || events.data != null || artifacts.data != null

@@ -37,8 +37,7 @@ import { Link } from '@/components/ui/nav'
 import { ControlUsage, ControlUsageNotice } from '@/features/account/ControlUsage'
 import { useLiveControl } from '@/stores/liveControl'
 import { getAccount, getAccountControlPolicy } from '@/lib/api/accounts'
-import { usePolling } from '@/lib/hooks/usePolling'
-import { useDomainStore } from '@/stores/domain'
+import { useRead } from '@/lib/hooks/useRead'
 import { useToastStore } from '@/stores/ui'
 import { notifyAccountSettingsSave } from '@/features/account/accountSettingsNavigation'
 import type {
@@ -530,10 +529,8 @@ export function AccountControlSettings({ accountId, onSavingChange }: {
   const warnings = useControlQuotaWarnings(monitorFrame)
   const warningLabels = Object.fromEntries(warnings.map(item => [item.operation, quotaStageName(item.stage) + (item.stale ? ' · 数据待更新' : '')]))
   const toast = useToastStore((state) => state.toast)
-  const refreshAccounts = useDomainStore((state) => state.refreshAccounts)
-  const account = usePolling(useCallback((signal: AbortSignal) => getAccount(accountId, signal), [accountId]), {
+  const account = useRead(useCallback((signal: AbortSignal) => getAccount(accountId, signal), [accountId]), {
     queryKey: `account:${accountId}`,
-    intervalMs: 0,
   })
   const [model, setModel] = useState<AccountControlPolicyEditorModel | null>(null)
   const [presetKey, setPresetKey] = useState('')
@@ -696,7 +693,6 @@ export function AccountControlSettings({ accountId, onSavingChange }: {
       if (!updated) return
       notifyAccountSettingsSave(accountId, updated)
       toast('已保存，下次执行生效')
-      void refreshAccounts()
       // 保存后留在本页：刷新 dirty 基线（acc 的 preset 与 model.override），
       // 否则底栏不会收敛（此前靠跳页卸载掩盖）。
       account.refresh()

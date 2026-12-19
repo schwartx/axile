@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, fields
+from hashlib import blake2b
 from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
@@ -61,14 +62,16 @@ async def watch_accounts(request, send):
         while True:
             changed.clear()
             try:
-                ids = await native_operation("resident_accounts", {})
+                payload = pb.AccountList(**await native_operation("account_directory", {})).SerializeToString()
             except _core.NativeError:
                 logger.exception("账户列表读取失败，稍后重试")
                 await asyncio.sleep(1)
                 continue
-            if ids != previous:
-                await send(request, pb.AccountList(ids=ids).SerializeToString())
-                previous = ids
+            key = blake2b(payload, digest_size=16).digest()
+            if key != previous:
+                await send(request, payload)
+                previous = key
+            del payload
             await changed.wait()
     finally:
         _list_changes.discard(changed)

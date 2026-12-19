@@ -11,7 +11,7 @@ import { displayActivity, displayOrder, type AccountActivity, type CurrentOrders
 import type { AccountAssets } from '@/types/api'
 import { subscribeAccount, decode, type AccountUpdate } from '@/lib/api/runtime'
 import { useLiveConnection } from '@/stores/liveConnection'
-import type { AccountDashboardItem, ChannelCapability } from '@/types/api'
+import type { AccountOverview, ChannelCapability } from '@/types/api'
 
 const usePreferences = create<Record<number, boolean>>(() => ({}))
 
@@ -21,7 +21,6 @@ function initialPreference(accountId: number) {
 
 export type Scope = { assets?: boolean; activitySymbol?: string; activityLimit?: number }
 export type Ledger = {
-  connection?: AccountUpdate['connection']
   accountId: number; ready: boolean; assets?: AccountAssets; orders: CurrentOrdersSnapshot | null
   activity: AccountActivity | null; scope: Scope
 }
@@ -36,7 +35,7 @@ function useOrders(accountId: number, active: boolean) {
 }
 
 function ordersOf(frame: AccountUpdate | null) {
-  if (!frame?.connection?.ready || !frame.currentOrdersJson) return null
+  if (!frame?.currentOrdersJson) return null
   const orders = decode<CurrentOrdersSnapshot>(frame.currentOrdersJson)
   orders.data = orders.data.map(displayOrder)
   return orders
@@ -69,9 +68,9 @@ function useLedger(accountId: number, scope?: Scope): Ledger | null {
   const rows = useMemo(() => activity?.activityJson ? displayActivity(activity.activityJson) : null, [activity])
   const positions = useMemo(() => assets?.assetsJson ? decode<AccountAssets>(assets.assetsJson) : undefined, [assets])
   if (!orders || !scope) return null
-  const ready = !!orders.connection?.ready
-  const same = (frame: AccountUpdate | null) => ready && frame?.instanceId === orders.instanceId && frame.connection?.ready
-  return { accountId, scope: record?.scope ?? {}, ready, connection: orders.connection, orders: data,
+  const ready = !!data
+  const same = (frame: AccountUpdate | null) => ready && frame?.instanceId === orders.instanceId && frame.generation === orders.generation
+  return { accountId, scope: record?.scope ?? {}, ready, orders: data,
     assets: same(assets) ? positions : undefined,
     activity: same(activity) ? rows : null }
 }
@@ -94,19 +93,18 @@ export function useEquityEstimate(accountId: number, channel: ChannelCapability 
     return subscribeAccount(accountId, { topic: Topic.ESTIMATE }, update => {
       const bytes = update?.equity?.estimateJson
       const next = bytes ? decode<Sample>(bytes) : null
-      setFrame(last => ({
+      setFrame({
         accountId,
-        estimate: next?.status === 'ok' ? next : next?.status === 'refresh' ? null : last?.accountId === accountId ? last.estimate : null,
+        estimate: next?.status === 'ok' ? next : null,
         status: next?.status ?? null,
-      }))
+      })
     })
   }, [display, ready, accountId])
 
   const current = display && frame?.accountId === accountId ? frame : null
-  const estimate = current?.estimate?.price_basis && current.status !== 'ok' ? null : current?.estimate ?? null
-  const stale = estimate && (!ready || current?.status !== 'ok')
+  const estimate = ready ? current?.estimate ?? null : null
   const waiting = display && ready && (!current?.status || current.status === 'quotes')
-  const reason = current?.status === 'refresh' ? '持仓待核对' : stale ? '上次估值 · 待更新' : !ready ? '未连接'
+  const reason = current?.status === 'refresh' ? '持仓待核对' : !ready ? '未连接'
     : estimate ? valuationNotice(estimate) : current?.status === 'quotes' ? '等待行情' : '等待估值'
   const notice = supported && enabled ? reason : null
   const toggle = supported && <>
@@ -129,7 +127,7 @@ export function useEquityEstimate(accountId: number, channel: ChannelCapability 
   return { ledger: currentLedger, estimate, toggle, notice, estimateEnabled: supported && enabled }
 }
 
-export function displayedEquity(item: AccountDashboardItem, estimate: Estimate | null, confirmed?: number | null) {
+export function displayedEquity(item: AccountOverview, estimate: Estimate | null, confirmed?: number | null) {
   const equity = estimate ? estimate.equity : confirmed === undefined ? currentEquity(item) : confirmed
   const daily = item.live_daily_pnl
   const today = shanghaiDay(new Date().toISOString())

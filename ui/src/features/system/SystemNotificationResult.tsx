@@ -2,15 +2,23 @@ import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { Link } from '@/components/ui/nav'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { getSystemNotificationResult } from '@/lib/api/init'
-import { usePolling } from '@/lib/hooks/usePolling'
+import { useNotificationResult } from '@/features/notification/browserNotifications'
 import { formatBeijingMonthDayTime, formatBeijingTimestamp } from '@/lib/scheduleTime'
 
 export function SystemNotificationResult() {
-  const state = usePolling(getSystemNotificationResult, { queryKey: 'system:notificationResult', intervalMs: 10000 })
+  const state = useNotificationResult()
+  const retry = async () => {
+    try {
+      const data = await getSystemNotificationResult()
+      if (state === useNotificationResult.getState()) useNotificationResult.setState({ data, error: null })
+    } catch (error) {
+      if (state === useNotificationResult.getState()) useNotificationResult.setState({ error: error as Error })
+    }
+  }
   const result = state.data
   return (
     <div className="text-[13px] leading-6 text-ink-2">
-      <ErrorNotice intent="read" title="告警结果读取失败" hasData={state.data != null} error={state.error} onRetry={state.refresh} />
+      <ErrorNotice intent="read" title="告警结果读取失败" hasData={state.data != null} error={state.error} onRetry={retry} />
       {(!state.error || result != null) && (!result ? <p>读取告警结果中…</p> : !result.finished_at ? <p>尚无告警发送记录</p> : <>
         <div className="flex flex-wrap items-baseline gap-x-2 text-sm">
           <span className={`shrink-0 font-medium ${result.ok === false ? 'text-warn' : 'text-ink-1'}`}>

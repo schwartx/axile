@@ -41,6 +41,8 @@ def ensure_native_capabilities() -> None:
         "queue_enqueue",
         "queue_recover",
         "queue_claim",
+        "queue_next_retry",
+        "watch_database",
         "queue_fail",
         "queue_release",
         "analysis_context",
@@ -94,10 +96,13 @@ class AnalysisManager:
             try:
                 if await self.run_once():
                     continue
+                retry = await native_call(_core.queue_next_retry, self._database_path())
+                timeout = None if retry is None else max(0, retry - get_default_clock().time())
             except Exception:
                 logger.exception("Performance queue iteration failed")
+                timeout = 5
             try:
-                await asyncio.wait_for(self.wake.wait(), timeout=5)
+                await asyncio.wait_for(self.wake.wait(), timeout=timeout)
             except TimeoutError:
                 pass
 

@@ -1,7 +1,7 @@
 //! 账户配置与关联状态按业务操作提交，内部 helper 复用调用方连接。
 
 pub(crate) mod changes;
-use std::{collections::HashMap, path::Path};
+use std::path::Path;
 
 use rusqlite::{
     params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension, Row,
@@ -207,41 +207,36 @@ fn account_row(row: &Row<'_>, states: bool) -> Result<Value, AnalysisError> {
     Ok(Value::Object(data))
 }
 
-fn select_accounts(
+fn select_account(
     connection: &Connection,
-    account_id: Option<i64>,
+    account_id: i64,
     states: bool,
-) -> Result<Vec<Value>, AnalysisError> {
+) -> Result<Option<Value>, AnalysisError> {
     let query = format!(
-        "{ACCOUNT_SELECT}{}{ACCOUNT_FROM}{} WHERE (?1 IS NULL OR a.id=?1) ORDER BY a.id",
+        "{ACCOUNT_SELECT}{}{ACCOUNT_FROM}{} WHERE a.id=?1",
         if states { STATE_SELECT } else { "" },
         if states { STATE_FROM } else { "" }
     );
     let mut statement = connection.prepare(&query).map_err(sql)?;
     let mut rows = statement.query([account_id]).map_err(sql)?;
-    let mut result = Vec::new();
-    while let Some(row) = rows.next().map_err(sql)? {
-        result.push(account_row(row, states)?);
-    }
-    Ok(result)
+    rows.next()
+        .map_err(sql)?
+        .map(|row| account_row(row, states))
+        .transpose()
 }
 
 pub(crate) fn snapshot_on(
     connection: &Connection,
     account_id: i64,
 ) -> Result<Option<Value>, AnalysisError> {
-    Ok(select_accounts(connection, Some(account_id), false)?.pop())
+    select_account(connection, account_id, false)
 }
 
 pub(crate) fn load_on(
     connection: &Connection,
     account_id: i64,
 ) -> Result<Option<Value>, AnalysisError> {
-    Ok(select_accounts(connection, Some(account_id), true)?.pop())
-}
-
-pub(crate) fn list_on(connection: &Connection) -> Result<Vec<Value>, AnalysisError> {
-    select_accounts(connection, None, true)
+    select_account(connection, account_id, true)
 }
 
 pub(crate) fn ensure_current_on(
@@ -891,79 +886,21 @@ pub fn account_archive(path: &str, request: &Value) -> Result<Value, AnalysisErr
     })
 }
 
-pub fn account_dashboard_context(
-    path: &str,
-    request: &Value,
-    canonicalize: Option<&crate::target_view::Canonicalize<'_>>,
-) -> Result<Value, AnalysisError> {
-    crate::with_read_snapshot(Path::new(path), |connection| {
-        let mut accounts = list_on(connection)?;
-        accounts.retain(|account| {
-            request["include_archived"] == true
-                || account["archived_at"].is_null() == (request["archived"] != true)
-        });
-        for account in &mut accounts {
-            account["connection"] = crate::connection_state::public_connection(
-                account,
-                &request["live_sessions"],
-                false,
-            )?;
+/// 只读取已提交的最后一次执行结果。运行进度由账户进程发布。
+pub fn last_execution(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    let account = id(request)?;
+    let connection = crate::storage_connection::open_reader(Path::new(path))?;
+    connection.query_row(
+        "SELECT created_at_us,is_success,display_status FROM executerecord
+         WHERE account_id=?1 AND result_staged=0 ORDER BY id DESC LIMIT 1",
+        [account],
+        |row| {
+            let status: Option<String> = row.get(2)?;
+            Ok(json!({"last_exec_at":crate::time_us::read(row, 0)?,
+                "last_is_success":row.get::<_, i64>(1)?,
+                "last_output_status":status.filter(|s| !s.trim().is_empty()).map(|s| s.trim().to_owned())}))
         }
-        let ids = accounts
-            .iter()
-            .filter_map(|account| account["id"].as_i64())
-            .collect::<Vec<_>>();
-        let mut inputs =
-            crate::dashboard::dashboard_inputs(connection, &ids).map_err(AnalysisError::from)?;
-        let channels: HashMap<_, _> = accounts
-            .iter()
-            .map(|account| {
-                (
-                    account["id"].as_i64().expect("account id"),
-                    account["trade_channel"].as_str().expect("account channel"),
-                )
-            })
-            .collect();
-        let pairs: Vec<_> = accounts
-            .iter()
-            .filter_map(|account| {
-                let portfolio_id = account["portfolio_id"].as_i64()?;
-                Some(json!({"account_id":account["id"],"portfolio_id":portfolio_id}))
-            })
-            .collect();
-        let mut targets =
-            crate::target_ops::account_targets_on(connection, &json!(pairs), canonicalize, |id| {
-                channels[&id]
-            })?;
-        for account in &accounts {
-            let id = account["id"].as_i64().expect("account id");
-            let key = id.to_string();
-            let item = &mut inputs[&key];
-            item["target"] = targets
-                .remove(&key)
-                .unwrap_or_else(crate::target_view::empty);
-            if account["trade_channel"] != SIGNAL_CHANNEL
-                || account["account_config"]["follow_target"] != true
-            {
-                continue;
-            }
-            let observation = &item["observation"];
-            if matches!(
-                observation["assets"]["source"].as_str(),
-                Some("signal_follow" | "signal_opening")
-            ) {
-                let (Some(at), Some(equity)) = (
-                    observation["created_at"].as_str(),
-                    observation["assets"]["total_asset"].as_f64(),
-                ) else {
-                    continue;
-                };
-                item["signal_daily_pnl"] =
-                    crate::cash_flows::SignalDailyPnl::new(connection, id)?.evaluate(at, equity)?;
-            }
-        }
-        Ok(json!({"accounts": accounts, "inputs": inputs}))
-    })
+    ).optional().map(|v| v.unwrap_or(json!({"last_exec_at":null,"last_is_success":null,"last_output_status":null}))).map_err(sql)
 }
 
 pub fn account_next_run_context(path: &str, request: &Value) -> Result<Value, AnalysisError> {
@@ -1019,4 +956,28 @@ pub(crate) fn stop_for_clear(
     let stopped = json!({"is_started":false});
     patch_on(connection, account_id, stopped.as_object().unwrap(), now)?;
     changes::record(connection, account_id, now, &old, &stopped, ["is_started"])
+}
+
+pub fn latest_execution_event(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    let account = id(request)?;
+    let connection = crate::storage_connection::open_reader(Path::new(path))?;
+    connection
+        .query_row(
+            "SELECT coalesce(max(id), 0) FROM execution_event WHERE account_id=?1",
+            [account],
+            |row| row.get::<_, i64>(0).map(Value::from),
+        )
+        .map_err(crate::analysis::sql)
+}
+
+pub fn latest_cash_flow_change(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    let account = id(request)?;
+    let connection = crate::storage_connection::open_reader(Path::new(path))?;
+    connection
+        .query_row(
+            "SELECT coalesce(max(updated_at_us), 0) FROM account_cash_flow WHERE account_id=?1",
+            [account],
+            |row| row.get::<_, i64>(0).map(Value::from),
+        )
+        .map_err(crate::analysis::sql)
 }
