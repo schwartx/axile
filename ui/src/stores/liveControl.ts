@@ -71,7 +71,6 @@ interface State {
   apply: (message: ControlEnvelope) => void
   beginReconnect: (now?: number) => void
   disconnect: (now?: number, error?: string | null) => void
-  expire: (now: number) => void
 }
 export const useLiveControl = create<State>((set) => ({
   frames: {}, streamId: null, version: -1, connected: false, error: null, lastReceivedAt: null, disconnectedAt: null,
@@ -90,19 +89,6 @@ export const useLiveControl = create<State>((set) => ({
   beginReconnect: (now = Date.now()) => set({ connected: false, error: null, disconnectedAt: now }),
   disconnect: (now = Date.now(), error = null) => set((state) => ({
     connected: false, error, disconnectedAt: state.disconnectedAt ?? now,
-    // 明确的业务域错误已确认采样不可用；短暂网络断线仍沿用原有缓冲。
-    frames: error ? Object.fromEntries(Object.entries(state.frames).map(([id, frame]) => [id, { ...frame, stale: true }])) : state.frames,
+    frames: Object.fromEntries(Object.entries(state.frames).map(([id, frame]) => [id, { ...frame, stale: true }])),
   })),
-  expire: (now) => set((state) => {
-    const since = state.disconnectedAt ?? state.lastReceivedAt
-    if (since != null && now - since <= 5000) return state
-    let changed = false
-    const frames = { ...state.frames }
-    for (const frame of Object.values(frames)) {
-      if (!frame.stale) {
-        frames[frame.account_id] = { ...frame, stale: true }; changed = true
-      }
-    }
-    return changed ? { frames } : state
-  }),
 }))

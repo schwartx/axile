@@ -6,7 +6,8 @@ import { AmountInput } from '@/components/ui/AmountInput'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { getCashFlows, resolveCashFlow, saveCashFlow, syncCashFlows, type CashFlow } from '@/lib/api/cashFlows'
-import { usePolling } from '@/lib/hooks/usePolling'
+import { Topic, useAccountTopic } from '@/lib/api/accountWatch'
+import { useRead } from '@/lib/hooks/useRead'
 import { useDomainStore } from '@/stores/domain'
 import { amount, shanghaiLabel } from '@/features/history/costs'
 import { StatementFlows } from '@/features/channels/ctp/StatementFlows'
@@ -24,7 +25,8 @@ export function CashFlowPanel({ accountId }: { accountId: number }) {
   const [dialogOpen, setDialogOpen] = useState(false)
   const [offset, setOffset] = useState(0)
   const fetcher = useCallback((signal: AbortSignal) => getCashFlows(accountId, offset, signal), [accountId, offset])
-  const page = usePolling(fetcher, { queryKey: `cash-flows:${accountId}:${offset}`, intervalMs: 5000, enabled: dialogOpen, retainDataWhenDisabled: true })
+  const flows = useAccountTopic(accountId, Topic.FLOWS, dialogOpen)
+  const page = useRead(fetcher, { queryKey: `cash-flows:${accountId}:${offset}`, revision: flows?.flowUpdatedAtUs.toString(), enabled: dialogOpen, retainDataWhenDisabled: true })
   const [open, setOpen] = useState(false)
   const [now, setNow] = useState(Date.now)
   const formId = useId()
@@ -41,15 +43,20 @@ export function CashFlowPanel({ accountId }: { accountId: number }) {
   const [error, setError] = useState<Error | null>(null)
   const [feedback, setFeedback] = useState('')
   const [voidId, setVoidId] = useState<number | null>(null)
-  const refreshAccounts = useDomainStore(s => s.refreshAccounts)
   useEffect(() => {
     if (dialogOpen && !open && !busy) recordButton.current?.focus()
   }, [dialogOpen, open, busy])
   useEffect(() => {
     if (!dialogOpen || !open) return
-    const timer = window.setInterval(() => setNow(Date.now()), 1000)
-    return () => window.clearInterval(timer)
-  }, [dialogOpen, open])
+    const timestamp = cashFlowTimestamp(date, time)
+    const current = Date.now()
+    setNow(current)
+    if (!timestamp) return
+    const untilValid = Date.parse(timestamp) - current
+    if (untilValid <= 0 || untilValid > 2_147_483_647) return
+    const timer = window.setTimeout(() => setNow(Date.now()), untilValid)
+    return () => window.clearTimeout(timer)
+  }, [dialogOpen, open, date, time])
   const begin = (flow: CashFlow | null) => {
     setEditing(flow); setDirection(flow?.direction ?? 'deposit'); setValue(flow ? String(flow.amount) : '')
     const localTime = flow ? shanghaiLabel(flow.occurred_at) : ''
@@ -65,7 +72,6 @@ export function CashFlowPanel({ accountId }: { accountId: number }) {
       await operation()
       setFeedback(message); setVoidId(null)
       await page.refresh()
-      void refreshAccounts()
     } catch (cause) {
       setError(cause instanceof Error ? cause : new Error(String(cause)))
     } finally { lock.current = false; setBusy(false) }

@@ -5,48 +5,68 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
-from collections import Counter
 from dataclasses import asdict
 from hashlib import blake2b
 
 from loguru import logger
 
 from axile.common.serialization import to_payload
-from axile.executor.algorithms.utils.clock import clock_now_ms
+from axile.executor.algorithms.utils.clock import clock_now_ms, get_default_clock
 from axile.executor.connection_state import ConnectionObservation
 from axile.server.account_orders import link_executions, merge_snapshot
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.activity import read_activity
 from axile.server.account_runtime.orders import cancellation_failures, order_snapshot, orders_message
+from axile.server.account_runtime.topics import Topic, read_topic
 from axile.server.account_runtime.transport import encode
 from axile.server.connection_state import ConnectionBinding, record_connection_observation
 from axile.server.db.models import now_str
+from axile.server.native_store import native_call
 
 PHASE_ORDER = ("triggered", "snapshot", "planning", "executing", "settling")
 
 
 class AccountState:
-    """连接和阶段变化唤醒同一组读者。慢流只记最后交付的版本。"""
+    """按主题合并唤醒。读者只保存内容摘要，首帧直接读事实源。"""
 
     def __init__(self, binding: ConnectionBinding):
         self.binding = binding
         self._lock = threading.RLock()
         self._sequence = 0
-        self._market: tuple[int, pb.MarketConnection | None] = (-1, None)
         self._latest: ConnectionObservation | None = None
         self._progress: dict[str, object] | None = None
         self._session: ConnectionObservation | None = None
         self._last_success_at: str | None = None
         self._last_failure: dict[str, object] | None = None
         self.loop = asyncio.get_running_loop()
-        self.changed = asyncio.Event()
+        self.maintenance = asyncio.Event()
+        self.trace = asyncio.Event()
         self.progress = pb.Progress()
         self.revision = 0
-        self.orders = pb.OrderUpdate(unavailable=True)
-        self.order_key = None
-        self.equity = pb.Equity()
-        self.readers = Counter()
-        self._published = asyncio.Event()
+        self.readers: dict[int, set[asyncio.Event]] = {}
+        self._pending: set[int] = set()
+        self._estimate_lock = asyncio.Lock()
+        self._expiry: asyncio.TimerHandle | None = None
+
+    def notify(self, *topics: int) -> None:
+        """渠道线程的突发回报只向账户循环提交一次唤醒。"""
+        with self._lock:
+            scheduled = bool(self._pending)
+            self._pending.update(topic for topic in topics if topic in self.readers)
+            if self._pending and not scheduled:
+                self.loop.call_soon_threadsafe(self._wake)
+
+    def _wake(self):
+        with self._lock:
+            for topic in self._pending:
+                for event in self.readers.get(topic, ()):
+                    event.set()
+            self._pending.clear()
+
+    def session_changed(self):
+        """会话切换会同时撤销旧代账本的可信性。"""
+        self.notify(Topic.CONNECTION, Topic.ORDERS, Topic.ASSETS, Topic.ACTIVITY, Topic.ESTIMATE, Topic.RECORDING)
+        self.loop.call_soon_threadsafe(self.maintenance.set)
 
     def observe(self, observation: ConnectionObservation) -> None:
         """序列化观察来源；同一观察回放不刷新确认时间。"""
@@ -54,7 +74,7 @@ class AccountState:
             if observation.kind == "progress":
                 self._sequence += 1
                 self._progress = observation.progress
-                self.loop.call_soon_threadsafe(self.changed.set)
+                self.notify(Topic.CONNECTION)
                 return
             if observation == self._latest:
                 return
@@ -78,7 +98,12 @@ class AccountState:
             history = {"last_success_at": self._last_success_at, "last_failure": self._last_failure}
         if observation.kind == "session":
             record_connection_observation(self.binding, sequence, observation, history=history)
-        self.loop.call_soon_threadsafe(self.changed.set)
+        if observation.kind == "session" or observation.status in {"recovering", "error", "cooldown"}:
+            self.session_changed()
+        else:
+            self.notify(Topic.CONNECTION)
+            if self.needs_reconciliation:
+                self.loop.call_soon_threadsafe(self.maintenance.set)
 
     @property
     def needs_reconciliation(self) -> bool:
@@ -95,7 +120,9 @@ class AccountState:
             status="RUNNING",
             kind=kind.value,
         )
-        self.changed.set()
+        self.notify(Topic.EXECUTION)
+        self.maintenance.set()
+        self.trace.set()
 
     def report(self, execution_id, phase):
         """从渠道线程投递阶段，所有写操作在账户事件循环内排序。"""
@@ -107,14 +134,16 @@ class AccountState:
         if PHASE_ORDER.index(phase) > PHASE_ORDER.index(self.progress.phase):
             self.progress.phase = phase
             self.progress.changed_at = now_str()
-            self.changed.set()
+            self.notify(Topic.EXECUTION)
 
     def finish(self, execution_id):
         """清空已结束的进度，拒绝其迟到回调。"""
         if self.progress.execution_id == execution_id:
             self.progress.Clear()
             self.progress.changed_at = now_str()
-            self.changed.set()
+            self.notify(Topic.EXECUTION)
+            self.maintenance.set()
+            self.trace.set()
 
     def connection_table(self, run_id: str, step_id: str) -> dict | None:
         """只返回同一次连接已生成的步骤表，不触发柜台查询。"""
@@ -135,13 +164,17 @@ class AccountState:
             progress = _summary(progress)
             progress["steps"] = [_summary(step) for step in progress.get("steps", [])]
         status = "disconnected" if runtime.disconnected else session.status if session else "uninitialized"
-        generation, market = self._market
-        if runtime.disconnected or runtime.broker is None or generation != runtime.generation:
-            market = None
-        elif market and clock_now_ms() - market.sampled_at_ms > 5000:
-            market = None
+        market = None
+        if not runtime.disconnected and (read := getattr(runtime.broker, "market_data_status", None)):
+            try:
+                status_market = read()
+            except Exception:
+                status_market = "unavailable"
+            market = pb.MarketConnection(status=status_market, sampled_at_ms=clock_now_ms())
         return pb.Connection(
             market=market,
+            last_success_at=self._last_success_at,
+            last_failure_at=self._last_failure and self._last_failure["observed_at"],
             trading=pb.TradingConnection(
                 status=status,
                 session=pb.ConnectionSession(
@@ -163,136 +196,92 @@ class AccountState:
             sampled_at_ms=clock_now_ms(),
         )
 
-    def _orders(self, runtime):
-        executor = runtime.broker
-        if executor is None or runtime.disconnected:
-            self.order_key = None
-            return pb.OrderUpdate(sampled_at_ms=clock_now_ms(), unavailable=True, generation=runtime.generation)
-        tracked = list(getattr(executor, "_manual_cancel_observations", {}))
-        failures = cancellation_failures(executor, tracked, persist=False)
-        book = executor.account_orders
-        key = runtime.generation, book.ledger.order_snapshot_version, failures
-        if key != self.order_key:
-            data = book.snapshot()
-            snapshot = orders_message(runtime, data, failures)
-            self.orders = pb.OrderUpdate(generation=runtime.generation, version=data["version"], snapshot=snapshot)
-            self.order_key = runtime.generation, data["version"], failures
-        self.orders.sampled_at_ms = clock_now_ms()
-        return self.orders
-
-    def _sample_market(self, runtime):
-        generation = runtime.generation
-        market = None
-        try:
-            read = getattr(runtime.broker, "market_data_status", None)
-            if read and not runtime.disconnected:
-                market = pb.MarketConnection(status=read(), sampled_at_ms=clock_now_ms())
-        except Exception:
-            market = pb.MarketConnection(status="unavailable", sampled_at_ms=clock_now_ms())
-        self._market = generation, market
-
-    def _observations(self, runtime, topics, equity):
-        if topics - {pb.WatchRequest.ESTIMATE}:
-            self._sample_market(runtime)
-        if equity is not None:
-            try:
-                estimate = getattr(runtime.broker, "estimate_equity", None)
-                value = estimate(subscribed=equity) if estimate and (not equity or runtime.ready) else None
-                self.equity = pb.Equity(sampled_at_ms=clock_now_ms(), estimate_json=encode(value) if value else None)
-            except Exception:
-                self.equity = pb.Equity()
-                logger.exception("账户权益采样失败")
-
-    async def publish(self, runtime):
-        """仅按订阅需求采样。最后一个估值读者退出时释放渠道行情。"""
-        previous = set()
-        next_observation = 0
-        while True:
-            self.changed.clear()
-            topics = set(self.readers)
-            equity = pb.WatchRequest.ESTIMATE
-            due = self.loop.time() >= next_observation
-            if topics != previous or due:
-                if topics or equity in previous:
-                    sample = None
-                    if (equity in topics) != (equity in previous) or (due and equity in topics):
-                        sample = equity in topics
-                    await asyncio.to_thread(self._observations, runtime, topics, sample)
-                previous = topics
-                if due:
-                    next_observation = self.loop.time() + 1
-                if topics != self.readers.keys():
-                    continue
-            if not topics:
-                await self.changed.wait()
-                continue
-            if pb.WatchRequest.ORDERS in topics:
-                try:
-                    self.orders = self._orders(runtime)
-                except Exception:
-                    self.order_key = None
-                    self.orders = pb.OrderUpdate(unavailable=True, generation=runtime.generation)
-                    logger.exception("委托快照读取失败")
-            self.revision += 1
-            self._published.set()
-            self._published = asyncio.Event()
-            try:
-                await asyncio.wait_for(self.changed.wait(), max(0.001, next_observation - self.loop.time()))
-            except TimeoutError:
-                pass
-
-    def _execution_frame(self):
-        frame = pb.Progress()
-        frame.CopyFrom(self.progress)
-        frame.sampled_at_ms = clock_now_ms()
-        return frame
-
     def end_stream(self) -> None:
-        """唤醒正在等下一版快照的读者。"""
-        self._published.set()
+        """唤醒所有读者以结束流。"""
+        for readers in self.readers.values():
+            for event in readers:
+                event.set()
 
-    async def watch(self, runtime, request, *, include_ledger):
-        """每个订阅首发当前值，此后只比较业务内容，忽略采样时钟。"""
+    async def watch(self, runtime, request):
+        """先登记再读取。读取期间发生的新事件留给下一轮。"""
         topic = request.topic
-        self.readers[topic] += 1
-        self.changed.set()
-        revision = self.revision
+        changed = asyncio.Event()
+        with self._lock:
+            self.readers.setdefault(topic, set()).add(changed)
         previous = None
         try:
             while not runtime.closing:
-                if revision == self.revision:
-                    await self._published.wait()
+                changed.clear()
+                frame = await self._frame(runtime, request)
+                if (
+                    topic in (Topic.ORDERS, Topic.ACTIVITY, Topic.ASSETS, Topic.ESTIMATE)
+                    and frame.generation != runtime.generation
+                ):
                     continue
-                revision = self.revision
-                frame = await self._frame(runtime, request, include_ledger)
                 key = _content_key(frame)
                 if key != previous:
-                    frame.revision = revision
+                    self.revision += 1
+                    frame.revision = self.revision
                     frame.reset = previous is None
                     previous = key
                     yield frame
+                del frame
+                if not runtime.closing:
+                    await changed.wait()
         finally:
-            self.readers[topic] -= 1
-            if not self.readers[topic]:
-                del self.readers[topic]
-            self.changed.set()
+            with self._lock:
+                self.readers[topic].remove(changed)
+                if not self.readers[topic]:
+                    del self.readers[topic]
+            if topic == Topic.ESTIMATE and topic not in self.readers:
+                await self._estimate(runtime, release=True)
 
-    async def _frame(self, runtime, request, include_ledger):
+    async def _estimate(self, runtime, release=False):
+        async with self._estimate_lock:
+            active = Topic.ESTIMATE in self.readers
+            if release and active:
+                return
+            if self._expiry:
+                self._expiry.cancel()
+                self._expiry = None
+            broker = runtime.broker
+            estimate = getattr(broker, "estimate_equity", None)
+            if estimate is None:
+                return
+            try:
+                value = await native_call(estimate, subscribed=active and runtime.ready)
+                if active and runtime.ready and broker is runtime.broker:
+                    if value and (until := value.pop("valid_until", None)) is not None:
+                        delay = until - get_default_clock().time() + 0.001
+                        self._expiry = self.loop.call_later(max(0, delay), self.notify, Topic.ESTIMATE)
+                    return value
+            except Exception:
+                logger.exception("账户权益读取失败")
+
+    async def _frame(self, runtime, request):
         frame = pb.AccountUpdate(account_id=self.binding.account_id, instance_id=self.binding.instance_id)
         topic = request.topic
-        if topic == pb.WatchRequest.ESTIMATE:
-            frame.equity.CopyFrom(self.equity if runtime.ready else pb.Equity())
-            return frame
-        if include_ledger:
+        if topic == Topic.CONNECTION:
+            frame.generation = runtime.generation
             frame.connection.CopyFrom(self.connection(runtime))
-        if topic == pb.WatchRequest.SUMMARY:
-            frame.execution.CopyFrom(self._execution_frame())
-        elif include_ledger:
+        elif topic == Topic.EXECUTION:
+            frame.execution.CopyFrom(self.progress)
+            frame.execution.sampled_at_ms = clock_now_ms()
+        elif topic == Topic.ESTIMATE:
+            frame.generation = runtime.generation
+            value = await self._estimate(runtime)
+            frame.equity.CopyFrom(
+                pb.Equity(sampled_at_ms=clock_now_ms(), estimate_json=encode(value) if value else None)
+            )
+        elif topic in (Topic.ORDERS, Topic.ASSETS, Topic.ACTIVITY):
+            frame.generation = runtime.generation
             await self._attach_ledger(runtime, frame, request)
+        else:
+            await read_topic(runtime, topic, frame)
         return frame
 
     async def _attach_ledger(self, runtime, frame, request):
-        if not frame.connection.ready:
+        if not runtime.ready:
             return
         broker = runtime.broker
         if request.topic == pb.WatchRequest.ORDERS:
@@ -312,15 +301,11 @@ class AccountState:
             frame.activity_json = encode(display_fields(activity))
 
     def _current_orders(self, runtime):
-        part = self.orders
-        if (
-            not part.HasField("snapshot")
-            or part.unavailable
-            or part.generation != runtime.generation
-            or clock_now_ms() - part.sampled_at_ms > 5000
-        ):
-            return
-        snapshot = order_snapshot(self.binding, part.snapshot)
+        executor = runtime.broker
+        tracked = list(getattr(executor, "_manual_cancel_observations", {}))
+        failures = cancellation_failures(executor, tracked, persist=False)
+        message = orders_message(runtime, executor.account_orders.snapshot(), failures)
+        snapshot = order_snapshot(self.binding, message)
         return merge_snapshot(snapshot, runtime.receipts)
 
 

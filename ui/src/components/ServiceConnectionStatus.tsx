@@ -1,11 +1,9 @@
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { RefreshCw } from 'lucide-react'
 import { ErrorDetailsModal } from '@/components/ui/ErrorDetailsModal'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { InkRewrite } from '@/components/ui/InkRewrite'
 import { errorInfo, isConnectionError, shortErrorReason, type ErrorInfo } from '@/lib/errorInfo'
-import { timeAgo } from '@/lib/format'
 import { useDomainStore } from '@/stores/domain'
 import { useLiveConnection } from '@/stores/liveConnection'
 
@@ -27,23 +25,12 @@ function useSyncInterrupted() {
   return !synced && interrupted
 }
 
-function DataAge({ updatedAt, prefix = '· 数据 ' }: { updatedAt: number; prefix?: string }) {
-  const [, tick] = useState(0)
-  useEffect(() => {
-    const timer = setInterval(() => tick(value => value + 1), 1000)
-    return () => clearInterval(timer)
-  }, [])
-  return <span className="whitespace-nowrap">{prefix}{timeAgo(updatedAt)}</span>
-}
-
-/** 由 dashboard 的真实读取驱动；外壳和设置向导共用唯一的连接入口。 */
 export function ServiceConnectionStatus({ badgeTarget }: { badgeTarget?: HTMLSpanElement | null }) {
-  const updatedAt = useDomainStore((state) => state.accountsUpdatedAt)
+  const ready = useDomainStore((state) => state.accountIds !== null)
   const error = useDomainStore((state) => state.accountsError)
-  const refresh = useDomainStore((state) => state.refreshAccounts)
   const syncInterrupted = useSyncInterrupted()
   const [selection, setSelection] = useState<{ title: string; info: ErrorInfo } | null>(null)
-  const connecting = updatedAt == null && error == null
+  const connecting = !ready && error == null
   const warning = !!error || syncInterrupted
   const compact = badgeTarget !== undefined
   const title = isConnectionError(error) ? '与服务器失联' : '账户数据刷新失败'
@@ -54,10 +41,7 @@ export function ServiceConnectionStatus({ badgeTarget }: { badgeTarget?: HTMLSpa
     : `bg-accent shadow-[0_0_0_3px_var(--color-accent-soft)]${connecting ? ' animate-pulse motion-reduce:animate-none' : ''}`}`} />
   return <>
     {badgeTarget && createPortal(
-      <Tooltip content={<>
-        <span className="block">{text}</span>
-        {updatedAt != null && <DataAge updatedAt={updatedAt} prefix="数据更新于 " />}
-      </>}>
+      <Tooltip content={text}>
         <span role="status" aria-label={text} tabIndex={0}
           className="grid size-5 cursor-help place-items-center rounded-full focus-visible:outline-2 focus-visible:outline-accent">
           {dot}
@@ -72,13 +56,7 @@ export function ServiceConnectionStatus({ badgeTarget }: { badgeTarget?: HTMLSpa
           className="absolute inset-0 cursor-pointer rounded focus-visible:outline-2 focus-visible:outline-accent"
           onClick={() => setSelection({ title, info: errorInfo(error) })}><span className="sr-only">{text}</span></button>}
       </span>
-      {!error && updatedAt != null && !syncInterrupted && <DataAge updatedAt={updatedAt} />}
     </span>}
-    {error && <Tooltip content={`${shortErrorReason(error)}；点击重试`}>
-      <button type="button" aria-label="重试连接服务器" className="cursor-pointer text-ink-3 hover:text-warn" onClick={() => void refresh()}>
-        <RefreshCw size={14} aria-hidden />
-      </button>
-    </Tooltip>}
     <ErrorDetailsModal selection={selection} onClose={() => setSelection(null)} />
   </>
 }

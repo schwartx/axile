@@ -27,7 +27,6 @@ import { useDomainStore } from '@/stores/domain'
 export function SignalSetupPage() {
   const navigate = useNavigate()
   const portfolios = useDomainStore((state) => state.portfolios)
-  const refreshAccounts = useDomainStore((state) => state.refreshAccounts)
   const catalog = useChannelCatalogStore((state) => state.channels)
   const catalogError = useChannelCatalogStore((state) => state.error)
   const refreshCatalog = useChannelCatalogStore((state) => state.refresh)
@@ -133,7 +132,6 @@ export function SignalSetupPage() {
         risk_symbols: null,
         write_empty_record: null,
       })
-      void refreshAccounts()
       navigate(`/accounts/${account.id}`)
     } catch (cause) {
       setError(cause instanceof Error ? cause : new Error(String(cause)))

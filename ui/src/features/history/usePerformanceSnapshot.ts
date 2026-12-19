@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react'
-import { checkPerformance, performanceEntry, requestPerformanceRefresh, shouldPollPerformance } from '@/features/history/performanceCache'
+import { checkPerformance, performanceEntry, requestPerformanceRefresh } from '@/features/history/performanceCache'
 import type { PerformanceRange } from '@/lib/api/performance'
 import { useReadRecovery } from '@/lib/hooks/useReadRecovery'
 
@@ -10,24 +10,12 @@ export function usePerformanceSnapshot(id: number, range: PerformanceRange) {
   const state = useSyncExternalStore(subscribe, () => entry.state)
   useEffect(() => {
     let disposed = false
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const schedule = () => {
-      clearTimeout(timer)
-      if (!disposed && !document.hidden && shouldPollPerformance(entry)) timer = setTimeout(() => { void check(false) }, 2000)
-    }
-    const check = async (retryResult: boolean) => {
-      clearTimeout(timer)
-      if (disposed || document.hidden) return
-      await checkPerformance(id, range, retryResult)
-      if (disposed || document.hidden) return
-      if (entry.state.metadata?.status === 'empty' && !entry.state.statusError && !entry.state.refreshError) await requestPerformanceRefresh(id)
-      schedule()
-    }
-    const visibility = () => { clearTimeout(timer); if (!document.hidden) void check(true) }
-    document.addEventListener('visibilitychange', visibility)
-    entry.listeners.add(schedule)
-    void check(true)
-    return () => { disposed = true; clearTimeout(timer); entry.listeners.delete(schedule); document.removeEventListener('visibilitychange', visibility) }
+    void checkPerformance(id, range).then(() => {
+      if (!disposed && entry.state.metadata?.status === 'empty' && !entry.state.statusError && !entry.state.refreshError) {
+        void requestPerformanceRefresh(id)
+      }
+    })
+    return () => { disposed = true }
   }, [id, range, entry])
   return { ...state, refresh: useCallback(() => requestPerformanceRefresh(id), [id]), check: useCallback(() => checkPerformance(id, range), [id, range]) }
 }

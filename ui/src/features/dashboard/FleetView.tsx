@@ -26,7 +26,7 @@ import { phaseLabel, runVerb } from '@/features/dashboard/execProgress'
 import { integrityOf, needsAdjustmentAttention, gateOf, stateVerdict, formatMoney, type Integrity } from '@/lib/derive'
 import { displayCurrencyUnit, withCurrency } from '@/lib/format'
 import { useRunning } from '@/stores/liveExec'
-import type { AccountDashboardItem, ChannelCapability } from '@/types/api'
+import type { AccountOverview, ChannelCapability } from '@/types/api'
 
 function FleetCard({
   channel,
@@ -39,7 +39,7 @@ function FleetCard({
   onTogglePin,
 }: {
   channel?: ChannelCapability | null
-  item: AccountDashboardItem
+  item: AccountOverview
   portfolioName: string | null
   unit: string
   positionValueDecimals: number
@@ -168,7 +168,7 @@ function FleetCard({
 }
 
 /** 当前账户的状态摘要和创建入口，放在账户范围选择器旁。 */
-export function FleetSummary({ items }: { items: AccountDashboardItem[] }) {
+export function FleetSummary({ items }: { items: AccountOverview[] }) {
   const pausedCount = items.filter((item) => !item.is_started).length
   const offCount = items.filter(needsAdjustmentAttention).length
   const unknownCount = items.filter((item) => item.is_started && integrityOf(item).integrity === 'unknown').length
@@ -201,7 +201,7 @@ export function FleetView({
   portfolioNames,
   channels,
 }: {
-  items: AccountDashboardItem[]
+  items: AccountOverview[]
   portfolioNames: Map<number, string>
   channels: ChannelCapability[]
 }) {

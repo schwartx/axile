@@ -20,9 +20,9 @@ Examples
 
 import math
 import threading
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal, cast, override
+from typing import Any, cast, override
 
 from gm.api import (  # type: ignore
     OrderSide_Buy,
@@ -41,8 +41,8 @@ from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
 from axile.common.trade_channel import TradeChannel
 from axile.common.trading_calendar import is_trading_day
 from axile.executor import replay as recording
-from axile.executor.abstract_executor.base import Broker
-from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now, clock_now_iso
+from axile.executor.accounts.gm import GMAccount
+from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.callbacks import CallbackClient, OrderUpdateCallback, PriceDataCallback, TradeCallback
 from axile.executor.connection_state import connection_monitor, preserve_connection_failure
 from axile.executor.constants.order_status import OrderStatus
@@ -56,7 +56,6 @@ from axile.executor.gm.common import (
 )
 from axile.executor.gm.connection import report_gm_failure
 from axile.executor.gm.core.api_bridge import GM_MARKET_OPERATIONS, GMSdkOperation
-from axile.executor.gm.core.bridge_context import get_gm_strategy_runtime_context
 from axile.executor.gm.core.callback_dispatcher import GMCallbackDispatcher
 from axile.executor.gm.core.strategy_bridge import GMStrategyBridge, replay_bridge_call
 from axile.executor.gm_terminal import gm_rpc_port, launch_gm_terminal, wait_for_gm_port
@@ -138,7 +137,7 @@ def _gm_cash_snapshot(raw_cash: Any) -> tuple[float, float, dict[str, Any]]:
 # ==================== GM 执行器 ====================
 
 
-class GMExecutor(Broker, CallbackClient):
+class GMExecutor(GMAccount, CallbackClient):
     """
     GM（掘金）交易执行器，全面使用回调模式.
 
@@ -542,49 +541,10 @@ class GMExecutor(Broker, CallbackClient):
 
     # ==================== 核心交易方法 ====================
 
-    def estimate_equity(self, *, subscribed: bool = True) -> dict[str, object] | None:
-        """只读取当前账户策略线程生成的展示估值。"""
-        context = get_gm_strategy_runtime_context()
-        if context is None or context.account_id != self.account_id:
-            return None
-        return context.equity.sample(subscribed, self.account_orders)
+    def _query_cash(self, timeout):
+        return _gm_cash_snapshot(self._call_bridge("get_cash", account_id=self.account_id, timeout=timeout))
 
-    def get_account_assets(self, *, positions: Literal["local", "broker"] = "broker") -> AccountAssets:
-        """获取账户资产，持仓与资金查询共用执行剩余时间。"""
-        if not self.account_id:
-            raise ValueError("账户ID未初始化")
-
-        deadline = self.controller.deadline if self.controller else None
-
-        def query_timeout() -> float:
-            if deadline is None:
-                return 10.0
-            remaining = deadline - clock_monotonic()
-            if remaining <= 0:
-                raise TimeoutError("GM 资产查询已到截止时间")
-            return min(10.0, remaining)
-
-        if positions == "local":
-            revision = self.ledger.revision
-            cash = self._call_bridge("get_cash", account_id=self.account_id, timeout=query_timeout())
-            total, available, diagnostics = _gm_cash_snapshot(cash)
-            return self.account_orders.refresh_cash(
-                revision,
-                total,
-                available,
-                cash_balance=(diagnostics["order_frozen"], diagnostics["market_value"]),
-                raw=encode_fields(diagnostics),
-            )
-
-        if self.ledger.execution is not None:
-            return self.read_execution_assets(self.account_execution_id or self.ledger.execution)
-        execution = self.account_execution_id
-        if not self.ledger.complete:
-            watermark = self.ledger.order_version
-            orders = dispatch(self, "query_order", lambda: self._query_order_records(timeout=query_timeout()))
-            self.account_orders.replace(orders, watermark, drop_missing=True)
-        revision = self.ledger.revision
-        fills = dispatch(self, "query_trades", lambda: self._query_trade_records(timeout=query_timeout()))
+    def _query_assets(self, query_timeout):
         logger.info(f"开始获取账户资产: account_id={self.account_id}")
         logger.info(f"准备查询持仓: account_id={self.account_id}")
         raw_positions = cast(
@@ -665,40 +625,7 @@ class GMExecutor(Broker, CallbackClient):
             cash_balance=(cash_diagnostics["order_frozen"], cash_diagnostics["market_value"]),
             raw=encode_fields(cash_diagnostics),
         )
-        self.account_orders.remember_assets(
-            assets,
-            execution,
-            revision=revision,
-            confirmed=fills,
-        )
-        context = get_gm_strategy_runtime_context()
-        if context is not None and context.account_id == self.account_id:
-            context.equity.frame = None
         return assets
-
-    def _identify[T: (Order, Trade)](self, row: T) -> T:
-        fact, effects = self.ledger.stock_report(row)
-        self.account_orders.deliver(effects)
-        return fact
-
-    def _accept_order(self, order: Order) -> Order:
-        if order.account_id != self.account_id:
-            return order
-        order, effects = self.ledger.stock_report(order, clock_now_iso(tz=UTC))
-        self.account_orders.deliver(effects)
-        return order
-
-    def record_trade(self, trade: Trade) -> bool:
-        """股票买入记今仓并冻结，执行期间以账本可卖量为准。"""
-        return self.accept_trade(trade) is not None
-
-    def accept_trade(self, trade: Trade) -> Trade | None:
-        """将同一份规范化成交交给账本及外部回调。"""
-        if trade.account_id != self.account_id:
-            return None
-        trade, effects = self.ledger.stock_report(trade, clock_now_iso(tz=UTC))
-        self.account_orders.deliver(effects)
-        return trade
 
     def market_data_error(self, quote, *, purpose="order", now=None):
         """竞价行情必须来自本交易日、本阶段，再检查公共时效和所需价格。"""
@@ -848,13 +775,6 @@ class GMExecutor(Broker, CallbackClient):
             logger.error(f"撤销订单失败: {symbol} 订单ID {order_id}, 错误: {e}")
             return False
 
-    @override
-    def _query_trades_impl(self, symbol: str, order_id: str) -> list[Trade]:
-        """获取指定订单的成交明细."""
-        rows = self._query_trade_records()
-        canonical = self.ledger.client_order_id(symbol, "", order_id)
-        return [trade for trade in rows if trade.symbol == symbol and trade.order_id == canonical]
-
     @property
     def connection_recovery_in_progress(self) -> bool:
         """策略桥仍在运行时由 SDK 恢复登录，避免宿主重复启动。"""
@@ -884,10 +804,9 @@ class GMExecutor(Broker, CallbackClient):
         order_price = price if order_type == OrderType.LIMIT and price > 0 else 0
         gm_volume = int(volume)
         check_sell = side == OrderSide_Sell and _is_gm_ashare_symbol(symbol)
-        broker = None
-        if check_sell and self.ledger.sell_requires_query():
-            broker = self._get_available_long_volume(symbol)
-            self.ledger.check_sell(symbol, gm_volume, broker)
+        validator = get_order_submission_validator()
+        if check_sell:
+            validator = self._sell_validator(symbol, gm_volume, validator)
 
         logger.info(
             f"准备下单: symbol={symbol}, volume={volume}, "
@@ -895,13 +814,6 @@ class GMExecutor(Broker, CallbackClient):
         )
 
         execution_context = get_order_submission_context() or self.execution_context
-        validator = get_order_submission_validator()
-
-        def validate_sell() -> None:
-            self.ledger.check_sell(symbol, gm_volume, broker)
-            if validator is not None:
-                validator()
-
         order_result = self._call_bridge(
             "order_volume",
             symbol=GM_SYMBOL_RESOLVER.to_gm(symbol),
@@ -912,7 +824,7 @@ class GMExecutor(Broker, CallbackClient):
             price=order_price,
             account=self.account_id,
             session=context,
-            submission_validator=validate_sell if check_sell else validator,
+            submission_validator=validator,
             timeout=10.0,
         )
 
@@ -925,7 +837,7 @@ class GMExecutor(Broker, CallbackClient):
             price=order_price,
         )
         order_id = provisional_order.order_id
-        self.account_orders.register_terminal(symbol, order_id, execution_context)
+        self.order_submitting(symbol, order_id, execution_context)
         logger.info(
             f"委托已提交，返回临时订单视图: "
             f"order_id={provisional_order.order_id}, symbol={symbol}, status={provisional_order.status}"

@@ -1,9 +1,24 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { WatchRequest_Topic as Topic, type AccountUpdate } from './runtime/account_pb'
 import { subscribeAccount, decode } from './runtime'
 import { useLiveConnection } from '@/stores/liveConnection'
 import { useLiveExecStore } from '@/stores/liveExec'
-import type { AccountConnectionDetail, MarketDataStatus } from '@/types/api'
+import { useDomainStore } from '@/stores/domain'
+import { performanceChanged } from '@/features/history/performanceCache'
+import type { AccountConnectionDetail, AccountOverview, MarketDataStatus, Position } from '@/types/api'
+
+export { Topic }
+
+export function useAccountTopic(id: number, topic: Topic.JOURNAL | Topic.FLOWS | Topic.RECORDING, enabled = true) {
+  const active = useDomainStore(state => state.accountIds?.includes(id))
+  const [frame, setFrame] = useState<AccountUpdate | null>()
+  useEffect(() => {
+    if (!enabled || !active) return
+    return subscribeAccount(id, { topic }, setFrame)
+  }, [id, topic, enabled, active])
+  if (!enabled || !active || (frame && Number(frame.accountId) !== id)) return undefined
+  return frame
+}
 
 const statuses: Record<string, AccountConnectionDetail['status']> = {
   ok: 'ready', error: 'unavailable', cooldown: 'unavailable', connecting: 'connecting',
@@ -23,23 +38,19 @@ function detail(value: NonNullable<AccountUpdate['connection']>): AccountConnect
     label: status === 'unavailable' ? session?.label : null,
     error: null, presentation,
     progress: trading?.progressJson ? decode(trading.progressJson) : null,
-    market_status: value.market && Number(value.market.sampledAtMs) + 5000 > Date.now() ? value.market.status as MarketDataStatus : null,
+    market_status: value.market?.status as MarketDataStatus | undefined,
+    last_success_at: value.lastSuccessAt ?? null, last_failure_at: value.lastFailureAt ?? null,
   }
 }
 
-function receive(id: number, update: AccountUpdate | null) {
+function execution(id: number, update: AccountUpdate | null) {
   const exec = useLiveExecStore.getState()
   const previous = exec.running.get(id)
-  if (!update?.connection) {
-    useLiveConnection.setState(s => ({ frames: { ...s.frames, [id]: {
-      status: 'unknown', observed_at: null, message: '账户订阅不可用', error: null,
-    } } }))
+  if (!update) {
     if (previous) exec.applyEvent({ account_id: id, execution_id: previous.executionId, kind: previous.kind,
       phase: previous.phase, status: previous.status, progress_stale: true })
     return
   }
-  const connection = detail(update.connection)
-  useLiveConnection.setState(s => ({ frames: { ...s.frames, [id]: connection } }))
   const progress = update.execution
   if (progress?.executionId) {
     exec.applyEvent({ account_id: id, execution_id: progress.executionId, kind: progress.kind, phase: progress.phase,
@@ -49,32 +60,131 @@ function receive(id: number, update: AccountUpdate | null) {
   }
 }
 
-const readers = new Map<number, { count: number; stop: () => void }>()
+type Observation = {
+  id: number; created_at: string; currency: string | null; total_asset: number; available_cash: number | null
+  positions_known: boolean | null; positions: Position[] | null
+}
+type Returns = Pick<AccountOverview, 'performance' | 'live_daily_pnl' | 'signal_daily_pnl' | 'live_daily_return' | 'observation_id'>
+type Result = Pick<AccountOverview, 'last_exec_at' | 'last_is_success' | 'last_output_status'>
 
-function acquire(id: number) {
-  const entry = readers.get(id) ?? { count: 0, stop: subscribeAccount(id, { topic: Topic.SUMMARY }, update => receive(id, update)) }
-  entry.count++
-  readers.set(id, entry)
+function overview(id: number, publish: (row: AccountOverview | null) => void) {
+  let instance: string | undefined
+  let basic: AccountUpdate['basic']
+  let schedule: AccountUpdate['schedule']
+  let reconciliation: AccountUpdate['reconciliation']
+  let observation: Observation | null | undefined
+  let returns: Returns | undefined
+  let result: Result | undefined
+
+  const missing = new Set<Topic>()
+  return (topic: Topic, update: AccountUpdate | null) => {
+    if (!update) {
+      missing.add(topic)
+      return publish(null)
+    }
+    missing.delete(topic)
+    if (update.instanceId !== instance) {
+      instance = update.instanceId
+      basic = schedule = reconciliation = observation = returns = result = undefined
+    }
+    if (update.basic) basic = update.basic
+    if (update.schedule) schedule = update.schedule
+    if (update.reconciliation) reconciliation = update.reconciliation
+    if (update.observationJson) observation = decode<Observation | null>(update.observationJson)
+    if (update.resultJson) result = decode<Result>(update.resultJson)
+    if (update.performanceJson) {
+      returns = decode<Returns>(update.performanceJson)
+      performanceChanged(id)
+    }
+    if (missing.size || !basic || !schedule || observation === undefined || !result || !returns || !reconciliation) return
+    const signal = basic.tradeChannel === 'rebalance_signal'
+    const positions = signal && !observation?.positions_known ? null : observation?.positions ?? null
+    const weights = positions?.every(p => p.market_value != null)
+      ? positions.map(p => Math.abs(p.market_value!)).sort((a, b) => b - a).slice(0, 12) : []
+    const observationId = observation?.id ?? null
+    const sameTarget = (reconciliation.observationId == null ? null : Number(reconciliation.observationId)) === observationId
+    const sameReturns = returns.observation_id === observationId
+    publish({
+      account_id: id, name: basic.name, remark: basic.remark ?? null, market: basic.market, trade_channel: basic.tradeChannel,
+      currency: signal && observation?.currency || basic.currency, updated_at: basic.updatedAt,
+      long_leverage: basic.longLeverage, short_leverage: basic.shortLeverage,
+      portfolio_id: basic.portfolioId == null ? null : Number(basic.portfolioId),
+      is_started: schedule.isStarted, is_scheduled: schedule.isScheduled, next_run_time: schedule.nextRunTime ?? null,
+      observation_id: observationId, total_asset: observation?.total_asset ?? 0, available_cash: observation?.available_cash,
+      asset_observed_at: observation?.created_at, positions, holdings_count: positions?.length ?? null, position_weights: weights,
+      ...result, performance: returns.performance,
+      live_daily_return: sameReturns ? returns.live_daily_return : null,
+      live_daily_pnl: sameReturns ? returns.live_daily_pnl : null,
+      signal_daily_pnl: sameReturns ? returns.signal_daily_pnl : null,
+      off_symbol_count: sameTarget ? reconciliation.offSymbolCount : null,
+      signal_reconciliation_pending: sameTarget ? reconciliation.pending as AccountOverview['signal_reconciliation_pending'] : null,
+      target_calculated_at: reconciliation.targetCalculatedAt ?? null,
+    })
+  }
+}
+
+function acquire(id: number, publish: (row: AccountOverview | null) => void) {
+  const receive = overview(id, publish)
+  const stops = [
+    ...([Topic.BASIC, Topic.SCHEDULE, Topic.OBSERVATION, Topic.PERFORMANCE, Topic.RESULT, Topic.RECONCILIATION] as const)
+      .map(topic => subscribeAccount(id, { topic }, update => receive(topic, update))),
+    subscribeAccount(id, { topic: Topic.EXECUTION }, update => execution(id, update)),
+    subscribeAccount(id, { topic: Topic.CONNECTION }, update => {
+      useLiveConnection.setState(s => {
+        const frames = { ...s.frames }
+        if (update?.connection) frames[id] = detail(update.connection)
+        else delete frames[id]
+        return { frames }
+      })
+    }),
+  ]
   return () => {
-    if (--entry.count) return
-    readers.delete(id)
-    entry.stop()
+    stops.forEach(stop => stop())
     useLiveConnection.setState(s => {
       const frames = { ...s.frames }
       delete frames[id]
       return { frames }
     })
+    useLiveExecStore.setState(s => {
+      const running = new Map(s.running)
+      running.delete(id)
+      return { running }
+    })
   }
 }
 
-export function useAccountSummaries(ids: number[]) {
+export function useAccountWatches(ids: number[] | null) {
   const active = useRef(new Map<number, () => void>())
+  const unavailable = useRef(new Set<number>())
   useEffect(() => {
-    const wanted = new Set(ids.filter(id => id > 0))
-    for (const [id, stop] of active.current) {
-      if (!wanted.has(id)) { stop(); active.current.delete(id) }
+    if (!ids) return
+    const wanted = new Set(ids)
+    const publish = (id?: number, row?: AccountOverview | null) => {
+      if (id && row === null) unavailable.current.add(id)
+      if (id && row) unavailable.current.delete(id)
+      useDomainStore.setState(state => {
+        const current = state.accountIds ?? []
+        const items = current.flatMap(key => {
+          const item = id === key ? row : state.accounts?.find(a => a.account_id === key)
+          return item ? [item] : []
+        })
+        return {
+          accounts: items.length || !current.length ? items : null,
+          accountsError: unavailable.current.size ? new Error('账户订阅暂不可用，正在恢复') : null,
+        }
+      })
     }
-    for (const id of wanted) if (!active.current.has(id)) active.current.set(id, acquire(id))
+    for (const [id, stop] of active.current) {
+      if (!wanted.has(id)) {
+        stop()
+        active.current.delete(id)
+        unavailable.current.delete(id)
+      }
+    }
+    publish()
+    for (const id of wanted) {
+      if (!active.current.has(id)) active.current.set(id, acquire(id, row => publish(id, row)))
+    }
   }, [ids])
   useEffect(() => {
     const subscriptions = active.current

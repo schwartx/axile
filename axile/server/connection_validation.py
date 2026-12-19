@@ -40,6 +40,7 @@ class ValidationJob(ConnectionRun):
     """任务只保存诊断状态，不保存账户配置。"""
 
     validation_id: str
+    revision: int = 0
     purpose: Literal["validation"] = "validation"
     status: Literal["queued", "running", "succeeded", "failed", "cancelled"] = "queued"
 
@@ -48,6 +49,7 @@ class ValidationService:
     """单服务进程中的有界短期任务表；生产服务已限制为单 worker。"""
 
     def __init__(self, *, timeout: float = 180, retention: float = 600) -> None:
+        self.waiters: dict[str, asyncio.Event] = {}
         self.jobs: dict[str, ValidationJob] = {}
         self.tasks: dict[str, asyncio.Task[None]] = {}
         self.tables: dict[str, dict[str, ConnectionTable]] = {}
@@ -113,6 +115,18 @@ class ValidationService:
         except KeyError as exc:
             raise ValidationRejected(404, "验证任务不存在或已过期，请重新验证") from exc
 
+    async def read(self, validation_id: str, after: int | None) -> ValidationJob:
+        """版本未变化时等待渠道事件或验证结束。"""
+        job = self.get(validation_id)
+        if job.revision == after and job.status in {"queued", "running"}:
+            await self.waiters.setdefault(validation_id, asyncio.Event()).wait()
+        return job
+
+    def _changed(self, job: ValidationJob) -> None:
+        job.revision += 1
+        if event := self.waiters.pop(job.validation_id, None):
+            event.set()
+
     def _tracker(self, job: ValidationJob) -> ConnectionProgressTracker:
         """任务使用公共记录器，完整表格单独保留供按需读取。"""
         if job.validation_id not in self.trackers:
@@ -123,10 +137,11 @@ class ValidationService:
 
     def _finish(self, job: ValidationJob, status: Literal["succeeded", "failed", "cancelled"]) -> None:
         self._tracker(job).finish(status, job.error)
+        self._changed(job)
         self.expires[job.validation_id] = get_default_clock().time() + self.retention
 
     def apply_event(self, job: ValidationJob, event: dict[str, object]) -> None:
-        """接受渠道声明的阶段，完整快照让轮询无需重放短暂事件。"""
+        """接受渠道声明的阶段，唤醒等待本次验证的读者。"""
         if job.status not in {"queued", "running"}:
             return
         if "step" in event:
@@ -138,6 +153,7 @@ class ValidationService:
                     cast(ConnectionStepUpdate, event["status"]),
                     details if isinstance(details, dict) else None,
                 )
+                self._changed(job)
             return
         if event.get("result") == "failed":
             logger.warning(
@@ -213,7 +229,7 @@ class ValidationService:
                     child.close()
                     parent.send({"channel": job.channel, "account_config": config, "temp_dir": directory})
                     config.clear()
-                    await self._monitor(job, process, parent)
+                    await self._monitor(job, parent)
                 finally:
                     await asyncio.to_thread(_release_process, process)
         except Exception as exc:  # noqa: BLE001 - 进程边界保留失败证据
@@ -230,20 +246,15 @@ class ValidationService:
             child.close()
             self.tasks.pop(job.validation_id, None)
 
-    async def _monitor(self, job: ValidationJob, process, connection) -> None:
-        deadline = get_default_clock().time() + self.timeout
-        while job.status in {"queued", "running"}:
-            while connection.poll():
-                self.apply_event(job, connection.recv())
-            if job.status not in {"queued", "running"}:
-                return
-            if not process.is_alive():
-                self.fail(job, "CONNECTION.WORKER_FAILED", "验证进程异常退出，请检查 SDK 和运行环境")
-                return
-            if get_default_clock().time() >= deadline:
-                self.fail(job, "CONNECTION.TIMEOUT", "连接验证超时，请检查网络和测试柜台状态")
-                return
-            await asyncio.sleep(0.1)
+    async def _monitor(self, job: ValidationJob, connection) -> None:
+        try:
+            async with asyncio.timeout(self.timeout):
+                while job.status in {"queued", "running"}:
+                    self.apply_event(job, await asyncio.to_thread(connection.recv))
+        except EOFError:
+            self.fail(job, "CONNECTION.WORKER_FAILED", "验证进程异常退出，请检查 SDK 和运行环境")
+        except TimeoutError:
+            self.fail(job, "CONNECTION.TIMEOUT", "连接验证超时，请检查网络和测试柜台状态")
 
     async def close(self) -> None:
         """服务退出时回收所有未完成任务。"""

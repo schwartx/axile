@@ -1,4 +1,4 @@
-"""账户列表、概览、详情与运行状态。"""
+"""账户详情与未来触发时间。"""
 
 from __future__ import annotations
 
@@ -7,9 +7,7 @@ from typing import Any, cast
 
 from fastapi import APIRouter, Response
 
-from axile.channels import get_channel
 from axile.channels.gm_sessions import GMSessionSettings
-from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.channels.rebalance_signal import schedule_channel as market_channel
 from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
 from axile.common.market_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
@@ -18,12 +16,7 @@ from axile.common.serialization import from_payload
 from axile.common.trade_channel import TradeChannel
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.server.api.routes.account_support import _account_operation, _account_read_request
-from axile.server.connection_runtime import public_session_views
 from axile.server.db.models import Account
-from axile.server.execution import receipts
-from axile.server.integrity import plan_executable_target
-from axile.server.performance import close_before, local_time
-from axile.server.target_sizing import canonical_target_symbols
 
 router = APIRouter()
 
@@ -66,163 +59,8 @@ def _next_execution_times(
     return result
 
 
-def _safe_total_asset(assets: dict[str, Any]) -> float:
-    """读取持仓计算需要的实时总权益。"""
-    try:
-        return float(assets.get("total_asset") or 0.0)
-    except (TypeError, ValueError):
-        return 0.0
-
-
-@router.get("/dashboard", response_model=None)
-async def account_dashboard(archived: bool = False, include_archived: bool = False) -> dict[str, Any]:
-    """
-    仪表盘聚合: 一次性返回每个账户的舰队卡所需数据.
-
-    Returns
-    -------
-    dict[str, Any]
-        每个账户一项的聚合列表。
-
-    Notes
-    -----
-    当前金额、持仓与偏离来自有效资产观测；日收益与曲线来自已发布历史绩效。
-    ``previous_close`` 保留原始前收。 ``live_daily_pnl`` 提供观测日扣除净入金后的盈亏和加权本金，
-    两者之比为 ``live_daily_return``。
-    执行记录、资产、目标与绩效均批量读取，避免逐账户查询。
-    """
-    running_by_account = {row.account_id: row for row in await receipts.open_receipts()}
-    context = await _account_operation(
-        "account_dashboard_context",
-        {"live_sessions": public_session_views(), "archived": archived, "include_archived": include_archived},
-        canonical_target_symbols,
-    )
-    inputs = context["inputs"]
-    items: list[dict[str, Any]] = []
-    for account in context["accounts"]:
-        account_id = cast("int", account["id"])
-        persisted = inputs[str(account_id)]
-        latest_snapshot = persisted["observation"]
-        latest = persisted["latest"]
-        assets = latest_snapshot["assets"] if latest_snapshot is not None else {}
-        raw_positions = assets.get("positions")
-        positions: list[Any] = raw_positions if isinstance(raw_positions, list) else []
-        holdings_count = len(positions) if isinstance(raw_positions, list) else None
-        valuation_complete = isinstance(raw_positions, list) and all(
-            isinstance(pos, dict) and isinstance(pos.get("market_value"), (int, float)) for pos in positions
-        )
-        position_weights = (
-            sorted((abs(float(pos["market_value"])) for pos in positions), reverse=True)[:12]
-            if valuation_complete
-            else []
-        )
-        plugin = get_channel(str(account["trade_channel"]))
-        currency = plugin.descriptor.currency
-        is_signal = account["trade_channel"] == SIGNAL_CHANNEL
-        if is_signal:
-            currency = assets.get("currency") or (account["account_config"].get("manual_assets") or {}).get(
-                "currency", ""
-            )
-            if not assets.get("positions_known"):
-                holdings_count = None
-
-        trigger = account_cron(from_payload(Account, account))
-        next_run = trigger.next(clock_now(tz=SCHEDULER_TIMEZONE)) if trigger else None
-
-        current = running_by_account.get(account_id)
-        running_execution_id = current.execution_id if current else None
-        running_kind = current.kind.value if current else None
-        running_status = current.status.value.lower() if current else None
-
-        last_output_status = None if latest is None else latest["display_status"]
-        performance = persisted["performance"]
-        previous_close = (
-            close_before(performance["points"], local_time(latest_snapshot["created_at"]).date().isoformat())
-            if latest_snapshot is not None
-            else None
-        )
-        target = persisted["target"]
-        target_mode = target["target_mode"]
-        total_asset = _safe_total_asset(assets)
-        off_symbol_count = None
-        if (
-            latest_snapshot is not None
-            and isinstance(raw_positions, list)
-            and (holdings_count is not None if is_signal else valuation_complete or target_mode == "quantity")
-            and target["quantities"] is not None
-        ):
-            off_symbol_count = plan_executable_target(
-                positions,
-                target["weights"],
-                target["quantities"],
-                total_asset,
-                target_mode=target_mode,
-                canonicalize_symbol=plugin.canonicalize_symbol,
-                closed_symbols=target.get("portfolio_closed_symbols", ()),
-            ).off_symbol_count
-
-        signal_reconciliation_pending = None
-        if is_signal and off_symbol_count is None:
-            signal_reconciliation_pending = (
-                "target" if holdings_count is not None and target["quantities"] is None else "positions"
-            )
-
-        items.append(
-            {
-                "account_id": account_id,
-                "archived_at": account.get("archived_at"),
-                "connection": account["connection"],
-                "name": account["name"],
-                "remark": account["remark"],
-                "market": account["market"],
-                "trade_channel": account["trade_channel"],
-                "long_leverage": account["long_leverage"],
-                "short_leverage": account["short_leverage"],
-                "is_started": account["is_started"],
-                "portfolio_id": account["portfolio_id"],
-                "is_scheduled": trigger is not None,
-                "next_run_time": next_run.isoformat() if next_run is not None else None,
-                "total_asset": total_asset,
-                "available_cash": assets.get("available_cash"),
-                "currency": str(currency),
-                "holdings_count": holdings_count,
-                "positions": (
-                    [
-                        {
-                            field: pos[field]
-                            for field in ("symbol", "direction", "volume", "market_value")
-                            if field in pos
-                        }
-                        for pos in positions
-                        if isinstance(pos, dict)
-                    ]
-                    if holdings_count is not None
-                    else None
-                ),
-                "position_weights": position_weights,
-                "performance": performance,
-                "asset_observed_at": latest_snapshot["created_at"] if latest_snapshot is not None else None,
-                "previous_close": previous_close,
-                "live_daily_return": persisted.get("live_daily_return"),
-                "live_daily_pnl": persisted.get("live_daily_pnl"),
-                "signal_daily_pnl": persisted.get("signal_daily_pnl"),
-                "last_is_success": latest["is_success"] if latest is not None else None,
-                "last_exec_at": latest["created_at"] if latest is not None else None,
-                "last_output_status": last_output_status,
-                "off_symbol_count": off_symbol_count,
-                "signal_reconciliation_pending": signal_reconciliation_pending,
-                "running_execution_id": running_execution_id,
-                "running_kind": running_kind,
-                "running_phase": None,
-                "running_status": running_status,
-            }
-        )
-
-    return {"data": items}
-
-
 @router.get(
-    "/{account_id}",
+    "/{account_id:int}",
     response_model=None,
 )
 async def account_info(account_id: int) -> Response:

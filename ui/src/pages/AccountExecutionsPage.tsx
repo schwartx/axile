@@ -17,7 +17,7 @@ import { journalDaySummaries, journalDaySections, groupJournalExecutions, quietJ
 import { Cost, Slip, JournalSkeleton, ExecutionGroup, RepeatedExecutionGroup, SymbolGroup, JOURNAL_COLS, SYMBOL_COLS, closedExpansion, type Expansion } from '@/features/account/JournalRows'
 import { parseJournalScope, scopeLabel, SNAPSHOT_PARAMS, loadSnapshotJournal, loadLiveJournal, filterLiveExecutions, compareJournal, journalTotals, activityWindowQuery } from '@/features/account/journalSource'
 import { amount, durationText, coverageText, shanghaiLabel, lossClass } from '@/features/history/costs'
-import { usePolling } from '@/lib/hooks/usePolling'
+import { useRead } from '@/lib/hooks/useRead'
 import { useRemountFade } from '@/lib/viewTransition'
 import { useDomainStore } from '@/stores/domain'
 import { useChannelDescriptor } from '@/stores/channels'
@@ -111,11 +111,11 @@ function ExecutionJournal({ accountId }: { accountId: number }) {
   const liveWindow = !scope && window ? activityWindowQuery(window) : undefined
   const exportDates = scope ? evidenceDatesFromSnapshot(scope)
     : range === 'custom' ? { from, to } : evidenceDatesFromWindow(window)
-  const poll = usePolling(useCallback((signal: AbortSignal) => scope
+  const poll = useRead(useCallback((signal: AbortSignal) => scope
     ? loadSnapshotJournal(accountId, scope, view, keyword, signal)
     : loadLiveJournal(accountId, { start, end }, signal, view), [accountId, scope, view, keyword, start, end]), {
     queryKey: scope ? `journal:${accountId}:${scopeKey}:${view}:${keyword}` : `journal:${accountId}:${start}:${end}:${view}`,
-    intervalMs: 0, enabled: !parsed.error && (!!scope || !!window),
+    enabled: !parsed.error && (!!scope || !!window),
   })
   const filtered = useMemo(() => {
     const rows = poll.data?.executions ?? []

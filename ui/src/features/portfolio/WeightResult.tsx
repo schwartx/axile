@@ -2,7 +2,7 @@ import type { TargetMode } from '@/types/api'
 import { Check } from 'lucide-react'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { previewSymbolControls, type TrialSymbolControls } from '@/lib/api/portfolios'
-import { usePolling } from '@/lib/hooks/usePolling'
+import { useRead } from '@/lib/hooks/useRead'
 import { WeightBars } from '@/components/viz/WeightBars'
 import { formatTargetWeight, targetDirectionClass, targetWeightSummary } from './portfolioCardSummary'
 
@@ -11,9 +11,9 @@ export function WeightResult({ controls, target, mode = 'weight', quantityUnit =
   controls: TrialSymbolControls | null
   target: Record<string, number>; mode?: TargetMode; quantityUnit?: string
 }) {
-  const { data, error, loading, refresh } = usePolling(
+  const { data, error, loading, refresh } = useRead(
     signal => previewSymbolControls(target, controls!, signal),
-    { queryKey: controls ? JSON.stringify([controls, target]) : '', intervalMs: 0, enabled: !!controls },
+    { queryKey: controls ? JSON.stringify([controls, target]) : '', enabled: !!controls },
   )
   if (error) return <ErrorNotice title="品种控制预览失败" intent="read" error={error} variant="compact" onRetry={refresh} />
   if (loading) return <p className="text-sm text-ink-3">正在预览品种控制…</p>

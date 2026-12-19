@@ -571,7 +571,7 @@ def on_trade_data_connected(_context: Context) -> None:
     _emit_runtime_log("info", "交易通道已连接")
     context = _get_bridge_context()
     if context is not None and context.account_was_ready:
-        context.equity.frame = None
+        context.equity.clear_quotes()
         context.account_checked = False
         if context.connection_monitor is not None:
             context.connection_monitor.begin_recovery()
@@ -612,6 +612,8 @@ def on_market_data_connected(_context: Context) -> None:
         context = _get_bridge_context()
         if context is not None:
             context.stats["market_connected"] = 1
+            if context.connection_monitor is not None:
+                context.connection_monitor.market_changed()
         _observe_replay_connection(receipt, "market_transport_connected", True)
 
 
@@ -623,6 +625,8 @@ def on_market_data_disconnected(_context: Context) -> None:
         if context is not None:
             context.stats["market_connected"] = 0
             context.equity.clear_quotes()
+            if context.connection_monitor is not None:
+                context.connection_monitor.market_changed()
         _observe_replay_connection(receipt, "market_transport_disconnected", False)
 
 

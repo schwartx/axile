@@ -677,7 +677,6 @@ export function AcctConfirm() {
   const { acct, resetAcct } = useWizardStore()
   const navigate = useNavigate()
   const toast = useToastStore((s) => s.toast)
-  const refreshAccounts = useDomainStore((s) => s.refreshAccounts)
   const descriptor = useChannelDescriptor(acct.channel)
   const scheduleKind = descriptor?.schedule.kind
   const showShortLeverage = descriptor?.ui.show_short_leverage ?? true
@@ -755,7 +754,6 @@ export function AcctConfirm() {
       })
       toast(`账户「${account.name}」已创建`)
       resetAcct()
-      void refreshAccounts()
       navigate(account.id != null ? `/accounts/${account.id}` : '/')
     } catch (e) {
       setCreateError(e instanceof Error ? e : new Error(String(e)))

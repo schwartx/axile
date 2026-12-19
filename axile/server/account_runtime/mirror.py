@@ -187,12 +187,15 @@ class QuotaMirror:
 
     async def watch(self, handle):
         """独立于 Watch 的可靠流，断线重建时沿用该进程未提交的副本。"""
+        from axile.server.quota_stream import monitor
+
         while handle.alive():
             stream = handle.stub.MirrorQuota()
             try:
                 async for message in stream:
                     self.receive(message)
                     await stream.write(message.identity)
+                    monitor.changed.set()
             except (grpc.RpcError, ValueError):
                 if handle.alive() and not handle.stopping:
                     logger.warning("额度确认流中断 account_id={}", self.binding.account_id)

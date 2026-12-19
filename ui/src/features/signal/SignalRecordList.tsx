@@ -10,7 +10,7 @@ import { Segmented } from '@/components/ui/Segmented'
 import { shanghaiLabel } from '@/features/history/costs'
 import { useScrollEdges } from '@/hooks/useScrollEdges'
 import { errorInfoFromEntries, errorValueText, shortErrorReason, type ErrorInfo } from '@/lib/errorInfo'
-import type { PollingState } from '@/lib/hooks/usePolling'
+import type { ReadState } from '@/lib/hooks/useRead'
 import { formatObservedAt } from '@/lib/scheduleTime'
 import type { SignalRecord, SignalRecords } from './signalApi'
 import { SignalPnl } from './SignalPnl'
@@ -25,7 +25,7 @@ const NOTIFICATION_LABELS: Record<SignalRecord['notification_status'], string> =
 }
 
 export function SignalRecordList({ poll, compact = false, filtered = false }: {
-  poll: PollingState<SignalRecords>
+  poll: ReadState<SignalRecords>
   compact?: boolean
   filtered?: boolean
 }) {

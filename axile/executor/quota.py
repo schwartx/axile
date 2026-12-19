@@ -182,6 +182,10 @@ class Quota:
     def _finished(self, index):
         self._active.set(tuple(i for i in self._active.get() if i != index))
 
+    def pin_attempts(self, indices, pinned: bool) -> None:
+        """柜台请求仍可能收到回报时保留其额度记录。"""
+        self.port.ledger.control_pin(self.instance_id, indices, pinned)
+
     def active_attempt_indices(self):
         """返回当前调用栈中用于关联柜台回报的操作序号。"""
         return self._active.get()

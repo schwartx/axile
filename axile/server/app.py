@@ -93,7 +93,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     await recover_connection_sessions()
     await recover_sessions()
     try:
-        async with account_services():
+        async with account_services(analysis):
             load_configured_algorithm_directories()
             load_configured_algorithm_modules()
             from axile.server import data_transfer

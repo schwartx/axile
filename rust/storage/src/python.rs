@@ -425,28 +425,6 @@ fn with_target_canonicalizer<T>(
 }
 
 #[pyfunction]
-#[pyo3(signature = (path, request_json, canonicalize=None))]
-fn account_dashboard_context(
-    py: Python<'_>,
-    path: &str,
-    request_json: &str,
-    canonicalize: Option<Py<PyAny>>,
-) -> PyResult<Py<PyAny>> {
-    let stage = "account_dashboard_context";
-    let result = py
-        .detach(|| {
-            let request = business_request(stage, request_json)?;
-            crate::logging::operation(stage, &request, || {
-                with_target_canonicalizer(canonicalize.as_ref(), |aliases| {
-                    crate::accounts::account_dashboard_context(path, &request, aliases)
-                })
-            })
-        })
-        .map_err(raise)?;
-    json_to_py(py, &result)
-}
-
-#[pyfunction]
 fn account_target_view(
     py: Python<'_>,
     path: &str,
@@ -590,6 +568,11 @@ business_operations! { register_business_operations, business_operation, PyAny;
     supplement_cancel_groups => crate::supplements::cancel_groups,
     supplement_recover => crate::supplements::recover_supplements,
     resident_accounts => crate::schedule::resident_accounts,
+    account_directory => crate::schedule::account_directory,
+    account_returns => crate::analysis::account_returns,
+    latest_execution_event => crate::accounts::latest_execution_event,
+    latest_cash_flow_change => crate::accounts::latest_cash_flow_change,
+    last_execution => crate::accounts::last_execution,
     record_schedule_skip => crate::schedule::record_schedule_skip,
     portfolio_operation => crate::portfolio_ops::portfolio_operation,
     target_operation => crate::target_ops::target_operation,
@@ -801,6 +784,7 @@ store_operations! { register_store_bytes, json_bytes, PyBytes;
 }
 
 detached_operations! { register_queue_operations;
+    queue_next_retry(path: &str) -> Option<f64> => crate::analysis_queue::next_retry;
     queue_enqueue(
         path: &str,
         account_id: i64,
@@ -889,6 +873,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     crate::execution_replay_python::register(m)?;
     m.add_function(wrap_pyfunction!(close_database, m)?)?;
     m.add_function(wrap_pyfunction!(queue_claim, m)?)?;
+    m.add_function(wrap_pyfunction!(crate::changes::watch_database, m)?)?;
     register_queue_operations(m)?;
     register_store_bytes(m)?;
     register_business_operations(m)?;
@@ -896,7 +881,6 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     register_bytes_operations(m)?;
     m.add_function(wrap_pyfunction!(collect_evidence, m)?)?;
     m.add_class::<crate::evidence_zip::EvidenceZip>()?;
-    m.add_function(wrap_pyfunction!(account_dashboard_context, m)?)?;
     m.add_function(wrap_pyfunction!(account_target_view, m)?)?;
     m.add_function(wrap_pyfunction!(project_target_view, m)?)?;
     m.add_function(wrap_pyfunction!(execution_notification_context, m)?)?;

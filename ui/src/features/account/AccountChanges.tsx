@@ -3,7 +3,7 @@ import { CenteredModal } from '@/components/ui/CenteredModal'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { shanghaiLabel } from '@/features/history/costs'
 import { getAccountChanges, type AccountChange, type ChangeValue } from '@/lib/api/accounts'
-import { usePolling } from '@/lib/hooks/usePolling'
+import { useRead } from '@/lib/hooks/useRead'
 import { TEXT } from '@/features/account/editUi'
 
 const labels: Record<string, string> = {
@@ -58,9 +58,9 @@ export function AccountChanges({ accountId, open, onClose }: { accountId: number
   const [field, setField] = useState('')
   const [skip, setSkip] = useState(0)
   const filter = (path: string) => { setDraft(path); setField(path); setSkip(0) }
-  const { data, error, loading } = usePolling(useCallback((signal: AbortSignal) =>
+  const { data, error, loading } = useRead(useCallback((signal: AbortSignal) =>
     getAccountChanges(accountId, { field, skip, limit }, signal), [accountId, field, skip]), {
-    enabled: open, intervalMs: 0, queryKey: JSON.stringify(['changes', accountId, field, skip]),
+    enabled: open, queryKey: JSON.stringify(['changes', accountId, field, skip]),
   })
   return <CenteredModal open={open} title="账户变更历史" onClose={onClose} widthClassName="w-[720px]" footer={
     <div className="flex w-full items-center gap-2">

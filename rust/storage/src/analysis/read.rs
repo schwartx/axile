@@ -110,22 +110,47 @@ fn point_rows(c: &Connection, s: &State) -> Result<Vec<Value>, AnalysisError> {
     }
     Ok(points)
 }
-pub(crate) fn summaries(c: &Connection, ids: &[i64]) -> Result<Value, AnalysisError> {
-    let mut out = serde_json::Map::new();
-    for id in ids {
-        let meta = status(c, *id)?;
-        let s = store::state(c, *id, "all")?;
-        let mut points = s
-            .as_ref()
-            .map(|s| point_rows(c, s))
-            .transpose()?
-            .unwrap_or_default();
-        crate::cash_flows::adjust(c, *id, &mut points)?;
-        let last = points.last().cloned().unwrap_or(Value::Null);
-        out.insert(id.to_string(),json!({"version":meta["version"],"status":meta["status"],"computed_at":meta["computed_at"],"observed_at":last["observed_at"],"account_equity":last["account_equity"],"account_daily_return":last["account_daily_return"],"points":points}));
+pub(crate) fn account_returns(
+    c: &Connection,
+    id: i64,
+    follow: bool,
+) -> Result<Value, AnalysisError> {
+    let meta = status(c, id)?;
+    let state = store::state(c, id, "all")?;
+    let mut points = state
+        .as_ref()
+        .map(|s| point_rows(c, s))
+        .transpose()?
+        .unwrap_or_default();
+    crate::cash_flows::adjust(c, id, &mut points)?;
+    let last = points.last().unwrap_or(&Value::Null);
+    let performance = json!({"version":meta["version"],"status":meta["status"],"computed_at":meta["computed_at"],
+        "observed_at":last["observed_at"],"account_equity":last["account_equity"],
+        "account_daily_return":last["account_daily_return"],"points":points});
+    let observation = crate::assets::latest(c, id, false).map_err(AnalysisError::from)?;
+    let pnl = crate::cash_flows::live_pnl(c, id, &observation, &performance)?;
+    let mut output = json!({
+        "performance":performance, "observation_id":observation["id"],
+        "live_daily_return":pnl.as_ref().map(|p| p.rate()), "live_daily_pnl":pnl,
+        "signal_daily_pnl":null,
+    });
+    if follow
+        && matches!(
+            observation["assets"]["source"].as_str(),
+            Some("signal_follow" | "signal_opening")
+        )
+    {
+        if let (Some(at), Some(equity)) = (
+            observation["created_at"].as_str(),
+            observation["assets"]["total_asset"].as_f64(),
+        ) {
+            output["signal_daily_pnl"] =
+                crate::cash_flows::SignalDailyPnl::new(c, id)?.evaluate(at, equity)?;
+        }
     }
-    Ok(Value::Object(out))
+    Ok(output)
 }
+
 fn summary(trades: &[Trade]) -> Summary {
     let mut s = Summary::empty();
     for t in trades {

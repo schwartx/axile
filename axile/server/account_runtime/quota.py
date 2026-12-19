@@ -97,7 +97,7 @@ class Risk:
         finally:
             self.runtime.broker.primary_quota = None
             state = self.runtime.state
-            state.loop.call_soon_threadsafe(state.changed.set)
+            state.loop.call_soon_threadsafe(state.maintenance.set)
 
     @contextmanager
     def orders(self, account, *, cancel: bool):
@@ -151,6 +151,14 @@ class Risk:
         finally:
             with self._lock:
                 self._users -= 1
+                if not self._users:
+                    state = self.runtime.state
+                    state.loop.call_soon_threadsafe(state.maintenance.set)
+
+    def deadline(self):
+        """本批次最后一次借用结束后才安排一次提交。"""
+        with self._lock:
+            return self._due if self._idle and not self._users else None
 
     def flush_idle(self, force=False):
         """批次使用完毕才提交，避免截断并行回调。"""

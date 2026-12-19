@@ -158,12 +158,18 @@ class ConnectionMonitor:
         self.progress = current_connection_progress()
         self._active = True
         self._failure_revision = 0
+        self.on_market_change = None
 
     def bind(self, observer: ConnectionObserver) -> None:
         """构造期观察已经投递，切换到检查执行器身份的常驻回调。"""
         with self._lock:
             self._observer = observer
             self.progress = current_connection_progress() or self.progress
+
+    def market_changed(self) -> None:
+        """行情连接独立于交易会话，不改变交易核对结论。"""
+        if notify := self.on_market_change:
+            notify()
 
     def step(self, step: str, status: ConnectionStepUpdate, details: dict | None = None) -> None:
         """渠道共用的阶段上报入口；记录器在连接前由宿主注入。"""
@@ -200,6 +206,7 @@ class ConnectionMonitor:
         """主动释放后忽略迟到回调。"""
         with self._lock:
             self._active = False
+            self.on_market_change = None
             self._observer = None
 
     @contextmanager

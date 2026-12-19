@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ListToolbar } from '@/components/ListToolbar'
 import { ArchiveAction } from '@/features/account/ArchiveAction'
 import { getPortfolios } from '@/lib/api/portfolios'
-import { usePolling } from '@/lib/hooks/usePolling'
+import { useRead } from '@/lib/hooks/useRead'
 import { shanghaiLabel } from '@/features/history/costs'
 import { useSearchParams, useViewTransitionState } from 'react-router'
 import { Copy, LoaderCircle, Play, Plus, Trash2 } from 'lucide-react'
@@ -28,7 +28,6 @@ import {
   PORTFOLIO_ROLLUP_TEXT_CLASS,
 } from '@/features/portfolio/portfolioRollup'
 import { deletePortfolio, refreshPortfolioTargetSnapshot, setPortfolioArchived } from '@/lib/api/portfolios'
-import { getDashboard } from '@/lib/api/accounts'
 import {
   formatTargetWeight,
   formatTargetUpdatedAt,
@@ -40,7 +39,7 @@ import { channelLabel } from '@/features/dashboard/display'
 import { useDomainStore } from '@/stores/domain'
 import { useChannelCatalogStore } from '@/stores/channels'
 import { useToastStore } from '@/stores/ui'
-import type { AccountDashboardItem, PortfolioLite } from '@/types/api'
+import type { AccountLink, AccountOverview, PortfolioLite } from '@/types/api'
 
 /** 组合列表 /portfolios —— 组合的「家」，保证每个组合始终可达 + 管理入口。 */
 function CurrentPortfolios() {
@@ -48,9 +47,7 @@ function CurrentPortfolios() {
   const toast = useToastStore((s) => s.toast)
   const [confirm, setConfirm] = useState<ConfirmSpec | null>(null)
   const [deleteError, setDeleteError] = useState<Error | null>(null)
-  const [blockedDeletion, setBlockedDeletion] = useState<{ portfolio: PortfolioLite; followers: AccountDashboardItem[] } | null>(null)
-  const [checkingDelete, setCheckingDelete] = useState(false)
-  const deleteCheckLock = useRef(false)
+  const [blockedDeletion, setBlockedDeletion] = useState<{ portfolio: PortfolioLite; followers: AccountLink[] } | null>(null)
   const [archiving, setArchiving] = useState(false)
   const [archiveError, setArchiveError] = useState<Error | null>(null)
   const archiveLock = useRef(false)
@@ -70,9 +67,11 @@ function CurrentPortfolios() {
   const channels = useChannelCatalogStore((s) => s.channels)
   const portfoliosError = useDomainStore((s) => s.portfoliosError)
   const accountsError = useDomainStore((s) => s.accountsError)
+  const archived = useDomainStore(s => s.archived)
+  const complete = useDomainStore(s => s.accountIds?.length === s.accounts?.length && !!s.accounts)
   const refreshPortfolios = useDomainStore((s) => s.refreshPortfolios)
 
-  const followersOf = (pid: number | null): AccountDashboardItem[] =>
+  const followersOf = (pid: number | null): AccountOverview[] =>
     pid == null ? [] : (accounts ?? []).filter((a) => a.portfolio_id === pid)
   const blockedPortfolio = blockedDeletion?.portfolio
   const blockedFollowers = blockedDeletion?.followers ?? []
@@ -95,27 +94,14 @@ function CurrentPortfolios() {
     }
   }
 
-  const askDelete = async (p: PortfolioLite) => {
-    if (p.id == null || accounts == null || accountsError || deleteCheckLock.current) return
-    deleteCheckLock.current = true
-    setCheckingDelete(true)
+  const askDelete = (p: PortfolioLite) => {
+    if (p.id == null || !complete || !accounts || !archived || accountsError) return
     setDeleteError(null)
-    try {
-      const archived = await getDashboard(undefined, true)
-      const { accounts: currentAccounts, accountsError: currentError } = useDomainStore.getState()
-      if (currentAccounts == null || currentError) throw currentError ?? new Error('绑定关系暂不可用，请稍后重试')
-      const followers = [...currentAccounts, ...archived.data].filter(account => account.portfolio_id === p.id)
-      if (followers.length > 0) {
-        setArchiveError(null)
-        setBlockedDeletion({ portfolio: p, followers })
-        return
-      }
-    } catch (error) {
-      setDeleteError(error instanceof Error ? error : new Error(String(error)))
+    const followers = [...accounts, ...archived].filter(account => account.portfolio_id === p.id)
+    if (followers.length > 0) {
+      setArchiveError(null)
+      setBlockedDeletion({ portfolio: p, followers })
       return
-    } finally {
-      deleteCheckLock.current = false
-      setCheckingDelete(false)
     }
     setConfirm({
       title: '删除组合',
@@ -224,7 +210,7 @@ function CurrentPortfolios() {
               <PortfolioCard p={p} pinned={isPinned(p)} onTogglePin={togglePin}
                 targetState={targetStates[index]} targetFetch={targetFetch}
                 quantityUnit={portfolioQuantityUnit(channels ?? [], p.market, contextChannel)}
-                followers={followersOf(p.id)} accountsReady={accounts != null} accountsError={accountsError} checkingDelete={checkingDelete} onDelete={askDelete} onDuplicate={setCreateMode} />
+                followers={followersOf(p.id)} accountsReady={complete} accountsError={accountsError} onDelete={askDelete} onDuplicate={setCreateMode} />
             </div>
           })}
         </PinnedCardList>
@@ -273,7 +259,6 @@ function PortfolioCard({
   followers,
   accountsReady,
   accountsError,
-  checkingDelete,
   onDelete,
   onDuplicate,
 }: {
@@ -283,10 +268,9 @@ function PortfolioCard({
   targetState: PortfolioTargetState
   targetFetch?: import('@/features/portfolio/usePortfoliosTargets').PortfolioTargetFetch
   quantityUnit: string
-  followers: AccountDashboardItem[]
+  followers: AccountOverview[]
   accountsReady: boolean
   accountsError: Error | null
-  checkingDelete: boolean
   onDelete: (p: PortfolioLite) => void
   onDuplicate: (p: PortfolioLite) => void
 }) {
@@ -365,13 +349,12 @@ function PortfolioCard({
           {p.id != null && <ArchiveAction kind="portfolio" id={p.id} name={p.name} iconOnly
             className="grid h-8 w-8 cursor-pointer place-items-center rounded-lg border border-line text-ink-2 enabled:hover:border-warn/55 enabled:hover:bg-warn-soft enabled:hover:text-warn focus-visible:border-warn/55 focus-visible:bg-warn-soft focus-visible:text-warn disabled:cursor-not-allowed disabled:opacity-45"
             onChanged={() => useDomainStore.getState().refreshPortfolios()} />}
-          <Tooltip content={checkingDelete ? '正在确认绑定关系…' : accountsReady && !accountsError ? '删除组合' : '绑定关系确认后才能删除'}>
+          <Tooltip content={accountsReady && !accountsError ? '删除组合' : '绑定关系确认后才能删除'}>
             <button
               type="button"
               aria-label="删除组合"
               className="grid h-8 w-8 cursor-pointer place-items-center rounded-lg border border-line text-ink-2 enabled:hover:border-warn/55 enabled:hover:bg-warn-soft enabled:hover:text-warn focus-visible:border-warn/55 focus-visible:bg-warn-soft focus-visible:text-warn disabled:cursor-not-allowed disabled:opacity-45"
-              disabled={checkingDelete || !accountsReady || Boolean(accountsError)}
-              aria-busy={checkingDelete}
+              disabled={!accountsReady || Boolean(accountsError)}
               onClick={() => onDelete(p)}
             >
               <Trash2 size={14} aria-hidden />
@@ -488,7 +471,7 @@ function TargetTimestamp({ state, snapshot }: {
   )
 }
 
-function PortfolioFollowerLink({ account, showId = false }: { account: AccountDashboardItem; showId?: boolean }) {
+function PortfolioFollowerLink({ account, showId = false }: { account: AccountLink; showId?: boolean }) {
   const to = `/accounts/${account.account_id}`
   const transitioning = useViewTransitionState(to)
   return (
@@ -518,8 +501,8 @@ export function PortfoliosPage() {
   const [params] = useSearchParams()
   const archived = params.get('archived') === '1'
   const refresh = useDomainStore(s => s.refreshPortfolios)
-  const archive = usePolling(useCallback((signal: AbortSignal) => getPortfolios(signal, 'archived'), []), {
-    queryKey: 'archived-portfolios', intervalMs: 0, enabled: archived,
+  const archive = useRead(useCallback((signal: AbortSignal) => getPortfolios(signal, 'archived'), []), {
+    queryKey: 'archived-portfolios', enabled: archived,
   })
   return <section>
     {!archived ? <CurrentPortfolios /> : <div className="space-y-3">

@@ -6,7 +6,7 @@ import { TargetChips } from '@/features/portfolio/TargetChips'
 import { formatTargetUpdatedAt, formatTargetWeight, portfolioTargetState, targetDirectionClass } from '@/features/portfolio/portfolioCardSummary'
 import { portfolioQuantityUnit } from '@/features/portfolio/portfolioMarkets'
 import { getPortfolioTargetSnapshot } from '@/lib/api/portfolios'
-import { usePolling } from '@/lib/hooks/usePolling'
+import { useRead } from '@/lib/hooks/useRead'
 import { useDomainStore } from '@/stores/domain'
 import { useChannelCatalogStore } from '@/stores/channels'
 import type { PortfolioLite } from '@/types/api'
@@ -50,7 +50,7 @@ export function PortfolioChoiceCard({ compactRows = false, groupName, portfolio,
   onPreview: () => void
 }) {
   const reader = useCallback((signal: AbortSignal) => getPortfolioTargetSnapshot(portfolio.id!, signal), [portfolio.id])
-  const snapshot = usePolling(reader, { queryKey: `setup-portfolio:${portfolio.id}:${portfolio.updated_at}`, intervalMs: 0, enabled: portfolio.id != null })
+  const snapshot = useRead(reader, { queryKey: `setup-portfolio:${portfolio.id}:${portfolio.updated_at}`, enabled: portfolio.id != null })
   const accounts = useDomainStore((state) => state.accounts)
   const channels = useChannelCatalogStore((state) => state.channels)
   const contextChannel = accounts?.find((account) => account.account_id === snapshot.data?.context_account_id)?.trade_channel

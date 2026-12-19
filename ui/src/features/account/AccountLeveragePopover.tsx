@@ -8,7 +8,6 @@ import { notifyAccountSettingsSave } from '@/features/account/accountSettingsNav
 import { formatLeverage, leverageError, leverageValue } from '@/features/account/leverage'
 import { leverageSettingsPatch } from '@/features/account/leverageSettings'
 import { shortErrorReason } from '@/lib/errorInfo'
-import { useDomainStore } from '@/stores/domain'
 import { useToastStore } from '@/stores/ui'
 import type { Account, ChannelCapability, TrialLeverageOverrides } from '@/types/api'
 
@@ -107,7 +106,6 @@ export function AccountLeveragePopover({ accountId, account, channel, value, onT
       panel.current?.hidePopover()
       if (!updated) return
       notifyAccountSettingsSave(accountId, updated)
-      void useDomainStore.getState().refreshAccounts()
       useToastStore.getState().toast('杠杆已保存')
     } catch (error) {
       useToastStore.getState().toast(`杠杆保存失败，${shortErrorReason(error)}`)

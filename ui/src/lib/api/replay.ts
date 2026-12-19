@@ -1,13 +1,4 @@
-import { apiGet } from '@/lib/api/client'
 import type { ReplayManifest, ReplayRange, ReplayRecording, ReplayWindow } from '@/features/replay/types'
-
-export interface ReplayStatus {
-  desired: boolean
-  state: 'disabled' | 'waiting_connection' | 'starting' | 'recording' | 'closing' | 'error' | 'unsupported'
-  recording_id?: string | null
-  reason?: string | null
-  error?: string | null
-}
 
 export interface ReplayWindowRequest extends ReplayRange {
   recording_id: string
@@ -41,10 +32,6 @@ export function validateReplayManifest(value: unknown): ReplayManifest {
     if (context.schema_version !== 1 && context.schema_version !== 2) throw new Error('该录制版本暂不支持，请升级后查看')
   }
   return value as ReplayManifest
-}
-
-export function getReplayStatus(accountId: number, signal?: AbortSignal): Promise<ReplayStatus> {
-  return apiGet(`/account/${accountId}/replay/status`, signal)
 }
 
 export async function getReplayManifest(executionId: string, signal?: AbortSignal): Promise<ReplayManifest> {

@@ -176,6 +176,7 @@ pub type Estimate<'a> = (
     Selected,
     crate::resident::Updates<'a>,
     bool,
+    Option<f64>,
 );
 
 impl Resident {
@@ -195,6 +196,7 @@ impl Resident {
         let (now, max_age, future) = window;
         let mut inputs = HashMap::new();
         let mut selected = HashMap::new();
+        let mut expires: Option<f64> = None;
         for symbol in self.symbols() {
             let mut price = basis
                 .symbols
@@ -224,6 +226,10 @@ impl Resident {
                     });
                     unit = multiple;
                     stamp = Some(updated.clone());
+                    if !closed {
+                        let at = timestamp / 1000. + max_age;
+                        expires = Some(expires.map_or(at, |old| old.min(at)));
+                    }
                 }
             }
             inputs.insert(symbol.to_owned(), (price, unit, closed, true));
@@ -238,6 +244,7 @@ impl Resident {
             selected,
             self.mark_updates(inputs)?,
             reconciling,
+            expires,
         )))
     }
 }

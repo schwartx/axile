@@ -6,7 +6,7 @@ import { Select } from '@/components/ui/Select'
 import { LeverageInput } from '@/features/account/LeverageInput'
 import { leverageError } from '@/features/account/leverage'
 import { apiSend } from '@/lib/api/client'
-import type { AccountDashboardItem, ChannelCapability, SimulationAccount, SimulationPosition, SimulationQuote } from '@/types/api'
+import type { AccountOverview, ChannelCapability, SimulationAccount, SimulationPosition, SimulationQuote } from '@/types/api'
 
 type Section = 'account' | 'positions' | 'quotes'
 type Level = [price: string, volume: string]
@@ -139,7 +139,7 @@ const quoteColumns = [['symbol', '标的'], ['last_price', '最新价'], ['volum
 export function SimulationAccountModal({ channel, value, sources = [], onSave, onClose }: {
   channel: ChannelCapability
   value: SimulationAccount
-  sources?: Pick<AccountDashboardItem, 'account_id' | 'name'>[]
+  sources?: Pick<AccountOverview, 'account_id' | 'name'>[]
   onSave: (value: SimulationAccount) => void
   onClose: () => void
 }) {

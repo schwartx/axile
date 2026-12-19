@@ -302,10 +302,11 @@ async def terminate(runtime: AccountRuntime, request):
             primary = primary or state
     finally:
         runtime.terminating = None
+        runtime.state.maintenance.set()
         if runtime.schedule.pending:
             runtime.schedule.refresh = True
             runtime.schedule.changed.set()
-    runtime.state.changed.set()
+    runtime.state.notify(pb.WatchRequest.EXECUTION)
     return pb.Termination(
         execution_id=primary.execution_id if primary else None,
         status=primary.status.value if primary else None,

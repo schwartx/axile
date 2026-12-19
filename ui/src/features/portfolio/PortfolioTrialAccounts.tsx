@@ -1,4 +1,3 @@
-import { useAccountSummaries } from '@/lib/api/accountWatch'
 import { updateAccount } from '@/features/account/updateAccount'
 import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
 import { Settings } from 'lucide-react'
@@ -10,7 +9,7 @@ import { Select } from '@/components/ui/Select'
 import { AccountLeveragePopover } from '@/features/account/AccountLeveragePopover'
 import { AccountSymbolsPopover, type SymbolDraft } from '@/features/account/AccountSymbolsDialog'
 import { notifyAccountSettingsSave, subscribeAccountSettingsSave } from '@/features/account/accountSettingsNavigation'
-import { usePolling } from '@/lib/hooks/usePolling'
+import { useRead } from '@/lib/hooks/useRead'
 import { AccountConnectionStatus } from '@/features/account/AccountConnectionStatus'
 import { describeLeverage, describeSymbolControl, writeAccountConfigSummary } from '@/features/account/configSummary'
 import { connectionLabel } from '@/features/account/connectionProblem'
@@ -24,7 +23,7 @@ import { useDomainStore } from '@/stores/domain'
 import { useSimulationAccounts } from '@/stores/simulationAccounts'
 import { SimulationAccountModal } from '@/features/portfolio/SimulationAccountModal'
 import { useLiveConnection } from '@/stores/liveConnection'
-import type { AccountDashboardItem, ChannelCapability, SimulationAccount, TrialLeverageOverrides } from '@/types/api'
+import type { AccountOverview, ChannelCapability, SimulationAccount, TrialLeverageOverrides } from '@/types/api'
 import { portfolioMarketDescriptor } from './portfolioMarkets'
 
 const textAction = 'min-w-0 cursor-pointer rounded px-1.5 py-1 text-left text-[12.5px] text-ink-2 hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-default disabled:opacity-45'
@@ -32,7 +31,7 @@ const textAction = 'min-w-0 cursor-pointer rounded px-1.5 py-1 text-left text-[1
 function TrialAccountConfig({ account, disabled, onLeverageChange, onControlsChange, symbols, onSymbolsChange }: {
   symbols: SymbolDraft | null
   onSymbolsChange: (draft: SymbolDraft | null) => void
-  account: AccountDashboardItem
+  account: AccountOverview
   disabled: boolean
   onControlsChange: (controls: TrialSymbolControls | null) => void
   onLeverageChange: (id: number | null, overrides: TrialLeverageOverrides | null, invalid: boolean) => void
@@ -43,8 +42,8 @@ function TrialAccountConfig({ account, disabled, onLeverageChange, onControlsCha
   const market = useChannelCatalogStore(state => signal ? portfolioMarketDescriptor(state.channels ?? [], account.market) : undefined)
   const descriptor = signal ? channel && market && { ...channel, ui: market.ui } : channel
   const showShort = descriptor?.ui.show_short_leverage ?? !signal
-  const { data, loading, error, refresh } = usePolling(useCallback((abort: AbortSignal) => getAccount(id, abort), [id]), {
-    queryKey: `trial-account:${id}`, intervalMs: 15000,
+  const { data, loading, error, refresh } = useRead(useCallback((abort: AbortSignal) => getAccount(id, abort), [id]), {
+    queryKey: `trial-account:${id}`, revision: account.updated_at,
   })
   const [revision, setRevision] = useState(0)
   const [leverageDraft, setLeverageDraft] = useState<{
@@ -69,7 +68,6 @@ function TrialAccountConfig({ account, disabled, onLeverageChange, onControlsCha
     if (!updated) return
     await refresh()
     notifyAccountSettingsSave(id, updated)
-    void useDomainStore.getState().refreshAccounts()
     reset()
   })
   useEffect(() => () => onLeverageChange(id, null, false), [id, onLeverageChange])
@@ -111,7 +109,7 @@ function TrialAccountConfig({ account, disabled, onLeverageChange, onControlsCha
 
 /** 页面只显示当前账户；全部候选收在有搜索和滚动上限的选择浮层中。 */
 export function PortfolioTrialAccounts({ accounts, accountId, portfolioId, onSelect, onLeverageChange, onControlsChange, disabled, leverageEditing = false, simulationChannels = [], simulationChannel, simulationAccount = null, onSimulationSelect }: {
-  accounts: AccountDashboardItem[]
+  accounts: AccountOverview[]
   accountId: number | null
   portfolioId: number
   onSelect: (id: number | null) => void
@@ -131,13 +129,11 @@ export function PortfolioTrialAccounts({ accounts, accountId, portfolioId, onSel
   const selected = accounts.find((account) => account.account_id === accountId)
   const usesTrading = Boolean(selected)
   const channels = useChannelCatalogStore((state) => state.channels)
-  useAccountSummaries(accounts.map(account => account.account_id))
   const frames = useLiveConnection((state) => state.frames)
   const synced = useLiveConnection((state) => state.connected)
   const feedback = useConnectionFeedback(accountId ?? -1)
   const error = useDomainStore((state) => state.accountsError)
   const loaded = useDomainStore((state) => state.accounts !== null)
-  const refresh = useDomainStore((state) => state.refreshAccounts)
   const options = [
     ...accounts.map((account) => {
       const channel = channels?.find((item) => item.channel === account.trade_channel)
@@ -180,9 +176,9 @@ export function PortfolioTrialAccounts({ accounts, accountId, portfolioId, onSel
       <span className="tabular-nums">权益 {simulationAccount.account.total_asset.toLocaleString()} {simulationAccount.account.currency} · 持仓 {simulationAccount.account.positions.length} · 行情 {simulationAccount.quotes.length}</span>
     </div>}
     {configOpen && simulationChannel && simulationAccount && <SimulationAccountModal channel={simulationChannel} value={simulationAccount}
-      sources={simulationChannel.independent_market_data ? accounts.filter((account) => !account.archived_at && account.trade_channel === simulationChannel.channel) : []}
+      sources={simulationChannel.independent_market_data ? accounts.filter((account) => account.trade_channel === simulationChannel.channel) : []}
       onSave={(value) => saveSimulation(simulationChannel.channel, value)} onClose={() => setConfigOpen(false)} />}
-    <ErrorNotice title="账户列表加载失败" intent="read" error={error} hasData={loaded} variant="compact" onRetry={refresh} />
+    <ErrorNotice title="账户列表加载失败" intent="read" error={error} hasData={loaded} variant="compact" />
     <ErrorNotice title="连接操作失败" intent="mutation" error={selected ? feedback.error : null} contextKey={accountId ?? 'sample'} variant="compact" networkFeedback="global-only" />
   </section>
 }

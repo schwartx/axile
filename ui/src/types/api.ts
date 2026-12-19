@@ -476,10 +476,14 @@ export type SignalDailyPnl = {
   basis: 'opening' | 'previous_mark'
 } | { unavailable_reason: 'cash_flow' }
 
-/** 仪表盘聚合中的单账户项，对应 `AccountDashboardItemPublic`。 */
-export interface AccountDashboardItem {
-  archived_at?: string | null
-  connection?: AccountConnection
+/** 归档账户不启动账户进程，目录只提供导航和绑定检查字段。 */
+export type AccountLink = Pick<AccountOverview, 'account_id' | 'name' | 'trade_channel' | 'market' | 'portfolio_id'> & { archived_at?: string }
+
+/** 页面直接按账户订阅的最新值组合卡片。 */
+export interface AccountOverview {
+  updated_at: string
+  observation_id: number | null
+  target_calculated_at: string | null
   account_id: number
   name: string
   remark: string | null
@@ -502,11 +506,8 @@ export interface AccountDashboardItem {
   position_weights: number[]
   /** 已发布的全区间绩效；金额、日收益与曲线同版。 */
   performance?: PerformanceSummary
-  /** 最近一次账户资产观测时间；无快照为 null。 */
   /** 当前 total_asset 的真实资产观测时间；null 表示尚未查询，performance 为独立历史绩效。 */
   asset_observed_at?: string | null
-  /** 该观测日之前的绩效日末权益；无观测或无更早绩效时为 null。 */
-  previous_close?: number | null
   live_daily_return?: number | null
   /** 截至本次资产观测的日盈亏（已扣净入金）和时间加权本金。 */
   live_daily_pnl?: { amount: number; capital: number } | null
@@ -519,14 +520,6 @@ export interface AccountDashboardItem {
   /** 持仓相对目标待调整品种数；缺快照或目标为 null，不无证推定 0。 */
   off_symbol_count?: number | null
   signal_reconciliation_pending?: 'positions' | 'target' | null
-  /** 当前在途执行标识（取自后端并发锁，唯一真源）；无在途执行为 null。 */
-  running_execution_id?: string | null
-  /** 在途执行种类（rebalance/clear_positions 等）；无在途执行为 null。 */
-  running_kind?: string | null
-  /** 在途执行阶段（triggered/snapshot/planning/executing/settling）；无在途执行为 null。 */
-  running_phase?: string | null
-  /** running | terminating；无在途为 null。 */
-  running_status?: 'running' | 'terminating' | null
 }
 
 export interface PerformanceSummary {
@@ -537,11 +530,6 @@ export interface PerformanceSummary {
   account_equity: number | null
   account_daily_return: number | null
   points: PerformancePoint[]
-}
-
-/** `GET /account/dashboard` 响应。 */
-export interface AccountDashboard {
-  data: AccountDashboardItem[]
 }
 
 /** 服务端计算的账户持仓与目标对照。 */

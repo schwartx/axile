@@ -5,7 +5,7 @@ import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { ArchiveAction } from '@/features/account/ArchiveAction'
 import { shanghaiLabel } from '@/features/history/costs'
 import { getPortfolioTargetSnapshot } from '@/lib/api/portfolios'
-import { usePolling } from '@/lib/hooks/usePolling'
+import { useRead } from '@/lib/hooks/useRead'
 import type { Portfolio } from '@/types/api'
 
 /** 保存的源码和目标始终可读，归档详情没有试跑及保存入口。 */
@@ -13,8 +13,8 @@ export function ArchivedPortfolioDetail({ portfolio, onChanged }: {
   portfolio: Portfolio
   onChanged: () => void | Promise<void>
 }) {
-  const snapshot = usePolling(useCallback((signal: AbortSignal) => getPortfolioTargetSnapshot(portfolio.id!, signal), [portfolio.id]), {
-    queryKey: `archived-portfolio:${portfolio.id}:snapshot`, intervalMs: 0,
+  const snapshot = useRead(useCallback((signal: AbortSignal) => getPortfolioTargetSnapshot(portfolio.id!, signal), [portfolio.id]), {
+    queryKey: `archived-portfolio:${portfolio.id}:snapshot`,
   })
   return <section className="space-y-4 p-5">
     <BackLink to="/portfolios?archived=1" label="返回已归档组合" />

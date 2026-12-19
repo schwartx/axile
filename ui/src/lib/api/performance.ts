@@ -1,4 +1,5 @@
-import { RuntimeError, command, decode } from '@/lib/api/runtime'
+import { WatchRequest_Topic as Topic } from '@/lib/api/runtime/account_pb'
+import { RuntimeError, command, decode, subscribeAccount } from '@/lib/api/runtime'
 import { apiGet, apiSend } from '@/lib/api/client'
 import type { AccountPerformance } from '@/types/api'
 import type { CostSummary, CostTrade } from '@/features/history/costs'
@@ -269,26 +270,16 @@ async function correct<T>(id: number, method: 'repairHistory' | 'saveCorrections
 
 export async function repairHistory(id: number, chart: AnalysisChart, kind: 'quotes' | 'trades', record_ids: number[] | null, symbol: string | null, signal: AbortSignal, report: (progress: RepairProgress | null) => void) {
   const run = crypto.randomUUID()
-  const reader = new AbortController()
-  const poll = async () => {
-    try {
-      const reply = await command(id, 'repairProgress', { progressId: run }, { signal: reader.signal })
-      const progress = decode<RepairProgress | null>(reply.resultJson)
-      if (progress?.total && !reader.signal.aborted) report(progress)
-    } catch {
-      // 进度读取失败不重发修复请求，最终结果以原请求为准。
-      if (!reader.signal.aborted) report(null)
-      return
-    }
-    if (!reader.signal.aborted) timer = window.setTimeout(poll, 500)
-  }
-  let timer = window.setTimeout(poll, 400)
+  const stop = subscribeAccount(id, { topic: Topic.REPAIR }, frame => {
+    const progress = frame?.repair
+    if (progress?.progressId === run && progress.total) report(progress)
+    else if (!frame) report(null)
+  })
   try {
     return await correct<{ applied: number; remaining: number }>(id, 'repairHistory',
       { version: chart.version, range: chart.range, kind, record_ids, symbol }, signal, run)
   } finally {
-    window.clearTimeout(timer)
-    reader.abort()
+    stop()
   }
 }
 

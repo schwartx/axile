@@ -4,7 +4,6 @@ import { connectionValidationApi, validationRunning, type ConnectionValidationJo
 export class ConnectionValidationSession {
   private disposed = false
   private id: string | null = null
-  private timer: ReturnType<typeof setTimeout> | null = null
   private reading: AbortController | null = null
   private active = false
 
@@ -12,7 +11,6 @@ export class ConnectionValidationSession {
     private readonly onChange: (job: ConnectionValidationJob) => void,
     private readonly onError: (error: Error) => void,
     private readonly api = connectionValidationApi,
-    private readonly interval = 1000,
   ) {}
 
   async start(channel: string, config: Record<string, unknown>): Promise<void> {
@@ -34,32 +32,33 @@ export class ConnectionValidationSession {
     if (this.disposed) return
     this.active = validationRunning(job)
     this.onChange(job)
-    if (this.active) this.timer = setTimeout(() => { void this.poll() }, this.interval)
+    if (this.active) void this.read(job.revision)
   }
 
-  private async poll(): Promise<void> {
+  private async read(after?: number): Promise<void> {
     if (this.disposed || !this.id) return
-    this.reading = new AbortController()
+    const reader = this.reading = new AbortController()
     try {
-      this.accept(await this.api.get(this.id, this.reading.signal))
+      const job = await this.api.get(this.id, reader.signal, after)
+      if (!reader.signal.aborted) this.accept(job)
     } catch (error) {
-      if (!this.reading.signal.aborted) this.fail(error)
+      if (!reader.signal.aborted) this.fail(error)
     }
   }
 
   private fail(error: unknown): void {
     if (this.disposed) return
-    this.stopPolling()
+    this.reading?.abort()
     this.onError(error instanceof Error ? error : new Error(String(error)))
   }
 
   async refresh(): Promise<void> {
-    this.stopPolling()
-    await this.poll()
+    this.reading?.abort()
+    await this.read()
   }
 
   async cancel(): Promise<void> {
-    this.stopPolling()
+    this.reading?.abort()
     if (!this.id || this.disposed) return
     try {
       this.accept(await this.api.cancel(this.id))
@@ -68,16 +67,10 @@ export class ConnectionValidationSession {
     }
   }
 
-  private stopPolling(): void {
-    if (this.timer !== null) clearTimeout(this.timer)
-    this.timer = null
-    this.reading?.abort()
-  }
-
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
-    this.stopPolling()
+    this.reading?.abort()
     if (this.id && this.active) void this.api.cancel(this.id).catch(() => {})
   }
 }

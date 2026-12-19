@@ -12,6 +12,7 @@ from loguru import logger
 
 from axile.channels import get_channel
 from axile.common.serialization import parse_input
+from axile.executor.account_orders import AccountEvent
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso
 from axile.executor.connection_progress import (
     ConnectionProgressTracker,
@@ -25,6 +26,7 @@ from axile.executor.connection_state import (
     connection_observer_scope,
 )
 from axile.executor.models.order_channel_health import OrderChannelHealth
+from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import replay
 from axile.server.account_runtime.orders import terminal_order
 from axile.server.account_runtime.quota import close_session
@@ -61,6 +63,27 @@ def _create(runtime: AccountRuntime) -> None:
             executor.account_orders.invalidate("账户连接异常，委托状态待确认")
             replay.sync_replay_connection(runtime, False)
 
+    topic = pb.WatchRequest
+    topics = {
+        AccountEvent.QUOTE: (topic.ESTIMATE,),
+        AccountEvent.BALANCE: (topic.ASSETS, topic.ESTIMATE),
+        AccountEvent.TRADE: (topic.ACTIVITY, topic.ORDERS, topic.ASSETS, topic.ESTIMATE),
+        AccountEvent.ORDER: (topic.ORDERS, topic.ACTIVITY, topic.ASSETS, topic.ESTIMATE),
+        AccountEvent.FAILURE: (topic.ACTIVITY,),
+    }
+
+    def changed(source):
+        if runtime.closing or runtime.disconnected or runtime.broker is not executor:
+            return
+        if source == AccountEvent.SESSION:
+            runtime.state.session_changed()
+        else:
+            runtime.state.notify(*topics[source])
+
+    def market_changed():
+        if not runtime.closing and not runtime.disconnected and runtime.broker is executor:
+            runtime.state.notify(topic.CONNECTION, topic.ESTIMATE)
+
     try:
         if str(account.trade_channel) == "ctp":
             executor.logger = executor.logger.bind(account_id=account.id)
@@ -75,6 +98,8 @@ def _create(runtime: AccountRuntime) -> None:
         provider = getattr(executor, "set_instrument_catalog_provider", None)
         if provider:
             provider(runtime.catalog)
+        executor.account_orders.on_event = changed
+        connection_monitor(executor).on_market_change = market_changed
         connection_monitor(executor).bind(observe)
         runtime.generation += 1
     except BaseException:
@@ -88,6 +113,7 @@ def _create(runtime: AccountRuntime) -> None:
 
 def _release(executor):
     connection_monitor(executor).close()
+    executor.account_orders.on_event = None
     try:
         try:
             close_session(executor.primary_quota)

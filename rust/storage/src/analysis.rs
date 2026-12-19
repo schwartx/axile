@@ -7,7 +7,18 @@ pub(crate) mod manual_quotes;
 mod read;
 pub(crate) mod settlement;
 use crate::error::AnalysisError;
-pub(crate) use read::{chart, costs, detail, status, summaries};
+pub(crate) use read::{chart, costs, detail, status};
+
+pub fn account_returns(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    let id = request["account_id"]
+        .as_i64()
+        .ok_or_else(|| failure("INVALID_REQUEST", "missing account id"))?;
+    crate::with_read_snapshot(Path::new(path), |c| {
+        read::account_returns(c, id, request["follow"] == true)
+    })
+}
+
+pub(crate) use read::account_returns as returns_on;
 use rusqlite::{params, types::Value as SqlValue, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

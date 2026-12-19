@@ -25,7 +25,6 @@ pub(crate) mod cost_summary;
 mod ctp_fees;
 mod ctp_settlement;
 mod ctp_statements;
-pub mod dashboard;
 pub(crate) mod database_probe;
 pub mod error;
 pub(crate) mod evidence_ops;
@@ -34,6 +33,8 @@ mod evidence_zip;
 pub(crate) mod execution_ops;
 pub use execution_ops::stage_execution;
 pub use json_codec::number_value;
+#[cfg(feature = "python")]
+mod changes;
 pub(crate) mod execution_reads;
 #[cfg(feature = "python")]
 mod execution_replay_python;

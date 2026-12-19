@@ -128,6 +128,7 @@ class AccountSupervisor:
         self.listeners = set()
         self._locks: defaultdict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._streams = streams
+        self.analysis = None
         self._closed = False
         self.diagnostic = False
         self._retries: dict[int, asyncio.Task] = {}
@@ -192,6 +193,7 @@ class AccountSupervisor:
         self._notify()
         handle.recovery = asyncio.create_task(self._recover(handle))
         handle.streams.append(asyncio.create_task(handle.mirror.watch(handle)))
+        handle.streams.append(asyncio.create_task(handle.watch.run(handle, self.analysis)))
         handle.streams.extend(asyncio.create_task(stream(handle)) for stream in self._streams)
         return handle
 

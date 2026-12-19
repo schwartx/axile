@@ -1,4 +1,4 @@
-"""一个账户的常驻资源。交易、连接恢复和实时采样使用不同的生命周期。"""
+"""一个账户的常驻资源。交易、连接恢复和实时订阅使用不同的生命周期。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import os
 import re
 import threading
 from dataclasses import fields
-from datetime import UTC
+from datetime import UTC, datetime, timedelta
 from functools import partial
 
 from loguru import logger
@@ -17,7 +17,7 @@ from msgspec import ValidationError
 from axile.channels import get_channel
 from axile.channels.gm_sessions import GMSessionSettings
 from axile.channels.rebalance_signal import schedule_channel as market_channel
-from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
+from axile.channels.schedule_clock import SCHEDULER_TIMEZONE, parse_hhmm
 from axile.common.market_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
 from axile.common.serialization import from_payload, to_payload
 from axile.domain.execution import ExecutionKind
@@ -97,17 +97,28 @@ class AccountRuntime:
         self.execution: Execution | None = None
         self.task: asyncio.Task | None = None
         self.config_task: asyncio.Task | None = None
+        self.repair = None
         self.terminating: asyncio.Task | None = None
         self.controller: ExecutionTerminationController | None = None
         self.termination_timer: asyncio.TimerHandle | None = None
         self.closing = False
-        self.retired = False
+        self._retired = False
         self.replay_lock = threading.RLock()
         self.replay_context, self.replay_supported = replay.replay_declaration(account)
         self.replay_recorder = None
         self.replay_error = self.replay_execution_id = None
         self.replay_connection_ready = False
         replay.configure_replay(self)
+
+    @property
+    def retired(self):
+        """实例停用后，等在途操作结束再退出。"""
+        return self._retired
+
+    @retired.setter
+    def retired(self, value):
+        self._retired = value
+        self.state.session_changed()
 
     @property
     def account_id(self) -> int:
@@ -160,7 +171,6 @@ class AccountRuntime:
             return await self.current()
         if not valid:
             self.retired = True
-            self.state.changed.set()
             raise AccountConnectionUnavailable("账户已停用或实例已失效")
         return self.config
 
@@ -196,7 +206,11 @@ class AccountRuntime:
                 self.schedule.configure(account)
             if "replay_recording_enabled" in changes:
                 await native_call(replay.configure_replay, self)
-            self.state.changed.set()
+            self.state.notify(pb.WatchRequest.BASIC)
+            if changes.keys() & {"portfolio_id", "market", "account_config"}:
+                self.state.notify(pb.WatchRequest.RECONCILIATION, pb.WatchRequest.PERFORMANCE)
+            if "is_started" in changes:
+                self.state.maintenance.set()
         except Exception:
             self.retired = True
             raise
@@ -349,7 +363,7 @@ class AccountRuntime:
         try:
             return await native_call(run)
         finally:
-            self.state.changed.set()
+            self.state.notify(pb.WatchRequest.ORDERS, pb.WatchRequest.ACTIVITY)
 
     async def _sync_balances(self, facts):
         from axile.server.account_cash_flows import save_cash_flows
@@ -365,7 +379,6 @@ class AccountRuntime:
                     self.read_sync, account, lambda broker: broker.get_account_assets(), seconds=30
                 )
                 await save_manual_asset_snapshot(self.account_id, to_payload(observation, mode="json"))
-                self.state.changed.set()
             if pb.CASH_FLOWS not in facts:
                 return ""
             try:
@@ -479,72 +492,101 @@ class AccountRuntime:
                     raise
                 logger.exception("撤单结果待确认，未自动重发")
             finally:
-                self.state.changed.set()
+                self.state.notify(pb.WatchRequest.ORDERS)
             ended = [k for k, v in receipts.items() if v["state"] in {"terminal", "failed"}]
             for old in ended[:-50]:
                 receipts.pop(old)
             return receipt
 
-    def _recovery_due(self):
+    def _recovery_delay(self):
+        """异常会话只等 SDK 回调、冷却结束或下一交易窗。"""
         executor = self.broker
         if executor:
             if connection.unhealthy(executor) or self.state.needs_reconciliation:
                 if not executor.account_orders.ledger.error:
                     executor.account_orders.invalidate("订单回报通道异常，委托状态待确认")
             if self.ready or getattr(executor, "connection_recovery_in_progress", False):
-                return False
-        if self.slot.locked() or clock_monotonic() < self.next_connect_at:
-            return False
+                return None
         if self.unresolved_orders or (executor and executor.account_orders.snapshot()["data"]):
-            return True
+            return 0
         channel = market_channel(self.config)
-        decision = evaluate_channel_calendar_moment(
-            channel,
-            clock_now(tz=SCHEDULER_TIMEZONE),
-            windows=schedule_windows(channel, GMSessionSettings.from_channel_options(self.config.channel_options)),
+        windows = schedule_windows(channel, GMSessionSettings.from_channel_options(self.config.channel_options))
+        now = clock_now(tz=SCHEDULER_TIMEZONE)
+        decision = evaluate_channel_calendar_moment(channel, now, windows=windows)
+        if decision.status != CalendarDecisionStatus.AVAILABLE_CLOSED:
+            return 0
+        starts = [datetime.combine(now.date(), parse_hhmm(start), tzinfo=now.tzinfo) for start, _ in windows]
+        opening = min(
+            (point if point > now else point + timedelta(days=1) for point in starts),
+            default=now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1),
         )
-        return decision.status != CalendarDecisionStatus.AVAILABLE_CLOSED
+        return (opening - now).total_seconds()
 
     async def maintain(self):
-        """独立于所有 Watch 订阅检查回报通道，单一协程串行恢复。"""
-        from axile.server.execution_trace import collect_process
-
+        """每次只等待真实事件或已经确定的截止点。"""
+        changed = self.state.maintenance
         retry_at = 0
-        collected = ""
         priority = None
         while True:
-            await clock_async_sleep(1, background=True)
-            # 系统睡眠或校时可能跨过单调时钟的定时点，复用现有维护唤醒。
-            if self.schedule.waiting_until and clock_now(tz=SCHEDULER_TIMEZONE) >= self.schedule.waiting_until:
-                self.schedule.changed.set()
-            progress = self.state.progress
-            if progress.execution_id or progress.changed_at != collected:
-                collected = progress.changed_at
-                await asyncio.to_thread(collect_process, os.getpid())
+            changed.clear()
             if (self.config.is_started, self.catalog.last_execution) != priority:
                 priority = self.config.is_started, self.catalog.last_execution
                 await self.catalog.update_priority()
-            if self.broker and not self.slot.locked():
+            if self.slot.locked():
+                async with self.slot:
+                    continue
+            if self.retired:
+                if not (self.task or self.terminating or self.config_task):
+                    return
+                await changed.wait()
+                continue
+            deadline = self.risk.deadline()
+            if deadline is not None and deadline <= clock_monotonic():
                 try:
                     await native_call(self.risk.flush_idle)
                 except Exception:
                     logger.exception("后台额度提交失败，停止受理新请求")
                     self.retired = True
-            if self.retired and not self.slot.locked() and not (self.task or self.terminating or self.config_task):
-                return
-            if self.disconnected or not self.connection_attempted or self.retired or self.closing:
                 continue
-            try:
-                if clock_monotonic() >= retry_at and await asyncio.to_thread(self._recovery_due):
+            if self.connection_attempted and not (self.disconnected or self.closing or self.task or self.ready):
+                try:
+                    due = max(retry_at, self.next_connect_at)
+                    if due <= clock_monotonic():
+                        delay = await asyncio.to_thread(self._recovery_delay)
+                        if delay == 0:
+                            if not (self.task or self.slot.locked() or self.disconnected or self.retired):
+                                retry_at = clock_monotonic() + 30
+                                await self.connect()
+                            continue
+                        due = clock_monotonic() + delay if delay is not None else None
+                    if due is not None:
+                        deadline = min(deadline, due) if deadline is not None else due
+                except connection.RestartRequired:
+                    if not (self.task or self.terminating or self.retired or self.closing):
+                        self.closing = True
+                        return
+                except Exception:
+                    logger.exception("账户核对未完成 account_id={}", self.account_id)
                     retry_at = clock_monotonic() + 30
-                    if self.connection_attempted and not self.slot.locked() and not self.task:
-                        await self.connect()
-            except connection.RestartRequired:
-                if not (self.task or self.terminating or self.retired or self.closing):
-                    self.closing = True
-                    return
-            except Exception:
-                logger.exception("账户核对未完成 account_id={}", self.account_id)
+                    continue
+            try:
+                await asyncio.wait_for(
+                    changed.wait(), None if deadline is None else max(0, deadline - clock_monotonic())
+                )
+            except TimeoutError:
+                pass
+
+    async def collect_trace(self):
+        """执行期的 Trace 采集独立于业务状态，不触发账户检查。"""
+        from axile.server.execution_trace import collect_process
+
+        while True:
+            await self.state.trace.wait()
+            self.state.trace.clear()
+            await asyncio.to_thread(collect_process, os.getpid())
+            if self.state.progress.execution_id:
+                await clock_async_sleep(1, background=True)
+                self.state.trace.set()
 
     def close(self, orders=None):
         """关闭本进程持有的资源。"""

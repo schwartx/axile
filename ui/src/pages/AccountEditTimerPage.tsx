@@ -1,7 +1,6 @@
 /** 账户设置中的定时任务与排程预览。 */
 import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
 import type { Account } from '@/types/api'
-import { useDomainStore } from '@/stores/domain'
 import { useToastStore } from '@/stores/ui'
 import { notifyAccountSettingsSave } from '@/features/account/accountSettingsNavigation'
 import {
@@ -31,7 +30,6 @@ export function AccountTimerSettings({ account: acc, onRefresh, onSavingChange }
 }) {
   const accountId = acc.id!
   const toast = useToastStore((s) => s.toast)
-  const refreshAccounts = useDomainStore((s) => s.refreshAccounts)
   const { saving, error: saveError, setError: setSaveError, save: saveSettings } = useTimerSave(accountId)
   useLayoutEffect(() => { onSavingChange?.(saving) }, [saving, onSavingChange])
   const channel = useChannelDescriptor(acc?.trade_channel)
@@ -84,7 +82,6 @@ export function AccountTimerSettings({ account: acc, onRefresh, onSavingChange }
     if (!change) return toast('没有改动')
     void saveSettings(change, (updated) => {
       notifyAccountSettingsSave(accountId, updated)
-      void refreshAccounts()
       onRefresh()
     })
   }

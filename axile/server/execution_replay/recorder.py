@@ -52,6 +52,7 @@ class ReplayRecorder:
         context: Mapping[str, object] | None = None,
         *,
         now_us: Callable[[], int] = clock_now_us,
+        changed: Callable[[], None] = lambda: None,
     ) -> None:
         if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
             raise ValueError("invalid_replay_account")
@@ -59,6 +60,7 @@ class ReplayRecorder:
         self.root = str(root)
         self._context = self._freeze_context(context or {})
         self._now_us = now_us
+        self._changed = changed
         self._condition = threading.Condition(threading.RLock())
         self._owner: object | None = None
         self._supported = True
@@ -225,6 +227,7 @@ class ReplayRecorder:
             session.stopping = True
             session.error = error or session.error
             self._condition.notify_all()
+        self._changed()
 
     def observe(self, topic: str, data: Mapping[str, object]) -> None:
         """校验渠道字段；采集顺序、查询覆盖和落盘由原生录制器负责。"""
@@ -344,6 +347,7 @@ class ReplayRecorder:
                 session.capture.start(writer)
                 started = True
                 session.state = "recording"
+                self._changed()
             self._seed_interest(session)
             self._seed_cached_observations(session)
             with self._condition:
@@ -370,6 +374,7 @@ class ReplayRecorder:
                 if self._session is session:
                     self._session = None
                     self._start_locked()
+                    self._changed()
 
     def _open_writer(self, session: _Session):
         """重试交接期间的文件锁占用；已有事件需要等候写入。"""
@@ -384,7 +389,9 @@ class ReplayRecorder:
                 with self._condition:
                     if session.stopping and not session.capture.sequence:
                         return None
-                    session.waiting_for_writer = True
+                    if not session.waiting_for_writer:
+                        session.waiting_for_writer = True
+                        self._changed()
                     self._condition.wait(0.1)
                 continue
             with self._condition:

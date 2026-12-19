@@ -1,45 +1,38 @@
-"""GM 行情订阅仅在策略线程执行，股票估值读取账户常驻账本。"""
+"""GM 行情订阅仅在策略线程执行。"""
 
 from gm.api import subscribe, unsubscribe
 
-from axile.common.china_stock import SHANGHAI, stock_phase
 from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
-from axile.common.trading_calendar import is_trading_day
-from axile.executor.account_estimate import estimate_last
-from axile.executor.account_orders import LedgerAdapter
-from axile.executor.algorithms.utils.clock import clock_now
-from axile.executor.position_attributes import native_number
 from axile.server._native._trading import PriceData
 
 
 class GMEquity:
-    """监控线程只交换采样请求和完整结果，估值不触发资金或持仓查询。"""
+    """策略线程负责增退订和行情交付。"""
 
     def __init__(self) -> None:
         self.request: bool | None = None
-        self.frame: dict[str, object] | None = None
+        self.requested: set[str] = set()
         self.symbols: set[str] = set()
         self.monitoring = False
-        self.book: LedgerAdapter | None = None
+        self._tick = None
+        self._clear = None
 
-    def sample(self, subscribed: bool, book: LedgerAdapter) -> dict[str, object] | None:
-        """取走上一帧，避免策略线程停止后反复展示旧值。"""
-        self.book = book
-        frame, self.frame = self.frame, None
-        self.request = subscribed if subscribed or self.symbols or self.monitoring else None
-        if subscribed and not book.ledger.valid:
-            return {"status": "refresh"}
-        return frame if subscribed else None
+    def select(self, symbols: set[str], tick, clear) -> None:
+        """把品种变动交给策略线程，行情回调只负责交付价格。"""
+        self._tick, self._clear = tick, clear
+        if self.requested != symbols:
+            self.requested = symbols
+            self.request = True
 
     def tick(self, quote: PriceData) -> None:
-        """丢弃非持仓、乱序和无效报价。"""
-        if self.monitoring and self.book is not None and (price := native_number(quote.last_price)) is not None:
-            self.book.ledger.stock_tick(quote.symbol, price, quote.timestamp, quote.update_time)
+        """转交当前行情。"""
+        if self._tick and quote.symbol in self.requested:
+            self._tick(quote)
 
     def clear_quotes(self) -> None:
-        """连接切换时丢弃已失效的股票行情。"""
-        if self.book is not None:
-            self.book.ledger.clear_stock_ticks()
+        """行情连接切换。"""
+        if self._clear:
+            self._clear()
 
     def _subscribe(self, symbols: set[str], trading: list[str]) -> None:
         wanted = {GM_SYMBOL_RESOLVER.to_gm(symbol) for symbol in symbols} - set(trading)
@@ -56,16 +49,8 @@ class GMEquity:
             self.clear_quotes()
 
     def update(self, trading: list[str], connected: bool) -> None:
-        """避免行情订阅抢占交易订阅，只有监控请求到达时估值。"""
-        active, self.request = self.request, None
-        book = self.book
-        if not active or book is None or not book.ledger.valid:
-            if self.monitoring or self.symbols:
-                self._subscribe(set(), trading)
-            return
+        """仅在订阅需求变化时调整监控品种。"""
+        self.request = None
         if not connected:
             self.clear_quotes()
-        self._subscribe(set(book.ledger.symbols), trading)
-        now = clock_now(tz=SHANGHAI)
-        closed = stock_phase(now) in {"closed", "opening_wait", "after_hours"} or is_trading_day(now.date()) is False
-        self.frame = estimate_last(book, {}, stock=True, closed=closed)
+        self._subscribe(self.requested, trading)

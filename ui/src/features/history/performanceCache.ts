@@ -105,7 +105,7 @@ function requestResult(id: number, range: PerformanceRange, entry: Entry, retryR
     }
   })()
 }
-/** Check small state; chart loading has an independent flight and does not delay polling. */
+/** Check small state independently of chart loading. */
 export function checkPerformance(id: number, range: PerformanceRange, retryResult = true): Promise<void> {
   const entry = performanceEntry(id, range)
   return checkMetadata(id, range, entry).then(success => { if (success) requestResult(id, range, entry, retryResult) })
@@ -139,14 +139,9 @@ export function requestPerformanceRefresh(id: number): Promise<boolean> {
   return flight
 }
 export const snapshotPending = (metadata: Pick<AnalysisMetadata, 'status' | 'retry_at'> | null) => metadata?.status === 'pending' || metadata?.status === 'stale' || (metadata?.status === 'failed' && metadata.retry_at != null)
-export function shouldPollPerformance(entry: Entry): boolean {
-  const target = readableId(entry.state.metadata)
-  return snapshotPending(entry.state.metadata) || entry.state.loadingResult || !!(target && target !== entry.state.displayed?.version)
-}
-/** Dashboard hints invalidate an in-flight status observation and schedule a fresh one. */
-export function reconcilePerformanceVersion(id: number, snapshotId: string | null) {
+export function performanceChanged(id: number) {
   for (const [key, entry] of entries) {
-    if (!key.startsWith(`${id}:`) || !entry.listeners.size || entry.state.metadata?.version === snapshotId) continue
+    if (!key.startsWith(`${id}:`) || !entry.listeners.size) continue
     entry.epoch++
     if (entry.flight) entry.recheck = true
     else void checkPerformance(id, key.split(':')[1] as PerformanceRange, false)

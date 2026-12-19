@@ -13,7 +13,7 @@ export function ArchiveAction({ kind, id, name, archivedAt, onChanged, className
   id: number
   name: string
   archivedAt?: string | null
-  onChanged: () => void | Promise<void>
+  onChanged?: () => void | Promise<void>
   className?: string
   iconOnly?: boolean
 }) {
@@ -40,7 +40,7 @@ export function ArchiveAction({ kind, id, name, archivedAt, onChanged, className
     } catch (e) {
       setError(e instanceof Error ? e : new Error(String(e)))
     } finally {
-      try { await onChanged() } finally {
+      try { await onChanged?.() } finally {
         locked.current = false
         setBusy(false)
       }

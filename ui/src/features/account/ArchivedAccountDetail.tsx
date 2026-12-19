@@ -11,7 +11,7 @@ import { channelLabel } from '@/features/dashboard/display'
 import { shanghaiLabel } from '@/features/history/costs'
 import { describeCron } from '@/features/setup/cron'
 import { getPortfolio } from '@/lib/api/portfolios'
-import { usePolling } from '@/lib/hooks/usePolling'
+import { useRead } from '@/lib/hooks/useRead'
 import { useChannelDescriptor } from '@/stores/channels'
 import type { Account } from '@/types/api'
 
@@ -27,9 +27,8 @@ export function ArchivedAccountDetail({ account, onChanged }: {
   const schedule = cron && channel?.schedule
     ? describeCron(channel.schedule.kind, cron, channel.schedule.night, account.channel_options.gm)
     : null
-  const portfolio = usePolling(useCallback((signal: AbortSignal) => getPortfolio(account.portfolio_id!, signal), [account.portfolio_id]), {
+  const portfolio = useRead(useCallback((signal: AbortSignal) => getPortfolio(account.portfolio_id!, signal), [account.portfolio_id]), {
     queryKey: `archived-account:${account.id}:portfolio:${account.portfolio_id}`,
-    intervalMs: 0,
     enabled: account.portfolio_id != null,
   })
   return <section className="mx-auto w-full max-w-4xl space-y-5">

@@ -78,7 +78,7 @@ async def _watch(supervisor, request, send):
                     unavailable = True
                 await changed.wait()
                 continue
-            async with process.watch.subscribe(process.stub, request.payload) as inbox:
+            async with process.watch.subscribe(request.payload) as inbox:
                 while (frame := await inbox.get()) is not None:
                     if supervisor.current(account_id) is not process:
                         break

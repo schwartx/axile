@@ -17,7 +17,7 @@ import { closedComparisonText } from '@/features/account/holdingPreview'
 import { accountAssetTerms } from '@/features/dashboard/display'
 import { TargetSnapshotControl } from '@/features/portfolio/TargetSnapshotControl'
 import { getAccount, getAccountAssetSnapshots, getAccountRebalancePlan, getAccountTargetSnapshot, refreshAccountTargetSnapshot } from '@/lib/api/accounts'
-import { usePolling } from '@/lib/hooks/usePolling'
+import { useRead } from '@/lib/hooks/useRead'
 import { useTargetSnapshot } from '@/lib/hooks/useTargetSnapshot'
 import { currencyOf, observedTotalAsset, positionsOfAssets } from '@/lib/derive'
 import { useDomainStore } from '@/stores/domain'
@@ -25,15 +25,15 @@ import { useChannelDescriptor } from '@/stores/channels'
 import { isExecutingStatus } from '@/features/dashboard/execProgress'
 import { executionJustSettled, useRunning } from '@/stores/liveExec'
 
-function useHoldingsSnapshot(accountId: number, intervalMs: number) {
-  return usePolling(
+function useHoldingsSnapshot(accountId: number, revision?: number | null) {
+  return useRead(
     useCallback((s: AbortSignal) => getAccountAssetSnapshots(accountId, { limit: 1 }, s), [accountId]),
-    { queryKey: `account:${accountId}:asset-snapshots:1`, intervalMs },
+    { queryKey: `account:${accountId}:asset-snapshots:1`, revision },
   )
 }
 
 function ArchivedHoldings({ accountId, tradeChannel }: { accountId: number; tradeChannel: TradeChannel }) {
-  const snapshots = useHoldingsSnapshot(accountId, 0)
+  const snapshots = useHoldingsSnapshot(accountId)
   const channel = useChannelDescriptor(tradeChannel)
   const snapshot = snapshots.data?.data[0]
   const positions = snapshot?.assets.positions
@@ -57,26 +57,25 @@ function ActiveHoldings({ accountId }: { accountId: number }) {
   const connection = useAccountConnection(accountId)
   const disconnected = useServiceDisconnected()
   const accounts = useDomainStore((s) => s.accounts)
-  const refreshAccounts = useDomainStore((s) => s.refreshAccounts)
   const item = accounts?.find((a) => a.account_id === accountId) ?? null
   const accountEvidence = [{ label: '账户', value: `${item?.name ?? ''} (#${accountId})` }]
   const assetTerms = accountAssetTerms(item?.trade_channel)
   const running = useRunning(accountId)
 
-  const account = usePolling(useCallback((s: AbortSignal) => getAccount(accountId, s), [accountId]), {
+  const account = useRead(useCallback((s: AbortSignal) => getAccount(accountId, s), [accountId]), {
     queryKey: `account:${accountId}`,
-    intervalMs: 15000,
+    revision: item?.updated_at,
   })
-  const snapshots = useHoldingsSnapshot(accountId, 10000)
+  const snapshots = useHoldingsSnapshot(accountId, item?.observation_id)
   // 目标改取账户级「执行器口径」权重（后端已叠加杠杆与精度），与含杠杆的真实持仓同尺。
   const weights = useTargetSnapshot(
     useCallback((s: AbortSignal) => getAccountTargetSnapshot(accountId, s), [accountId]),
     useCallback(() => refreshAccountTargetSnapshot(accountId), [accountId]),
-    `account:${accountId}:target-snapshot`,
+    `account:${accountId}:target-snapshot`, true, item?.target_calculated_at,
   )
-  const comparison = usePolling(
+  const comparison = useRead(
     useCallback((s: AbortSignal) => getAccountRebalancePlan(accountId, s), [accountId]),
-    { queryKey: `account:${accountId}:rebalance-plan`, intervalMs: 10000 },
+    { queryKey: `account:${accountId}:rebalance-plan`, revision: [item?.observation_id, item?.target_calculated_at, item?.updated_at].join() },
   )
 
   const latestAssets = snapshots.data?.data[0]?.assets
@@ -100,10 +99,9 @@ function ActiveHoldings({ accountId }: { accountId: number }) {
       void refreshSnapshots()
       void reloadTargetSnapshot()
       void refreshComparison()
-      void refreshAccounts()
     }
     previousLiveRef.current = running
-  }, [running, refreshSnapshots, reloadTargetSnapshot, refreshComparison, refreshAccounts])
+  }, [running, refreshSnapshots, reloadTargetSnapshot, refreshComparison])
   const portfolioId = item?.portfolio_id ?? account.data?.portfolio_id ?? null
   // 快照缺失但实时口径（dashboard.holdings_count）显示有持仓：资产观测未返回有效持仓明细，
   // 逐只对照会把「实际持有」误判为空仓并给出「买入建仓」的危险建议。此时降级为「待刷新」，

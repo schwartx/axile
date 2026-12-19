@@ -1,4 +1,4 @@
-"""主进程为每个账户实例复用一条双向业务订阅流。"""
+"""主进程为每个账户实例复用一条双向流。编号零只在进程间传递变化来源。"""
 
 import asyncio
 from contextlib import asynccontextmanager
@@ -7,6 +7,7 @@ from itertools import count
 import grpc
 
 from axile.server.account_runtime import account_pb2 as pb
+from axile.server.account_runtime.changes import background
 
 
 class WatchStream:
@@ -16,34 +17,35 @@ class WatchStream:
         self._ids = count(1)
         self._routes = {}
         self._changed = asyncio.Event()
-        self._call = None
-        self._reader = None
+        self._pending = set()
 
     @asynccontextmanager
-    async def subscribe(self, stub, payload):
-        """首个订阅打开流，最后一个退出时立即关闭。"""
+    async def subscribe(self, payload):
+        """只改动一个订阅，零业务订阅时仍能交付后台待办。"""
         key = next(self._ids)
         inbox = asyncio.Queue(maxsize=1)
         self._routes[key] = payload, inbox
         self._changed.set()
         try:
-            if self._call is None:
-                self._call = stub.Watch(self._requests(), metadata=(("x-axile-transport", "websocket"),))
-                self._reader = asyncio.create_task(self._receive(self._call))
             yield inbox
         finally:
             self._routes.pop(key, None)
             self._changed.set()
-            if not self._routes and self._call is not None:
-                self._call.cancel()
-                self._call = None
-                await asyncio.gather(self._reader, return_exceptions=True)
+
+    def invalidate(self, source):
+        """合并同一来源的提交。"""
+        self._pending.add(source)
+        self._changed.set()
 
     async def _requests(self):
+        yield pb.RuntimeFrame(method="ready")
         sent = set()
+        self._changed.set()
         while True:
             await self._changed.wait()
             self._changed.clear()
+            while self._pending:
+                yield pb.RuntimeFrame(method=self._pending.pop())
             for key in sent.difference(self._routes):
                 yield pb.RuntimeFrame(request_id=key)
                 sent.remove(key)
@@ -58,18 +60,23 @@ class WatchStream:
             inbox.get_nowait()
         inbox.put_nowait(frame)
 
-    async def _receive(self, call):
-        failure = None
-        try:
-            async for frame in call:
-                if route := self._routes.get(frame.request_id):
-                    self._deliver(route[1], frame)
-        except grpc.aio.AioRpcError as exc:
-            if exc.code() in (grpc.StatusCode.INVALID_ARGUMENT, grpc.StatusCode.PERMISSION_DENIED):
-                failure = pb.RuntimeFrame(status=exc.code().value[0])
-        finally:
-            if self._call is call:
-                self._call = None
+    async def run(self, process, analysis):
+        """同一通道断开时撤销旧帧，重建后各订阅直接重读当前值。"""
+        account_id = process.binding.account_id
+        while process.alive():
+            call = process.stub.Watch(self._requests(), metadata=(("x-axile-transport", "websocket"),))
+            try:
+                async for frame in call:
+                    if not frame.request_id:
+                        background(account_id, frame.method, analysis)
+                    elif route := self._routes.get(frame.request_id):
+                        self._deliver(route[1], frame)
+            except grpc.aio.AioRpcError:
+                pass
+            finally:
+                call.cancel()
                 for _, inbox in self._routes.values():
-                    self._deliver(inbox, failure)
+                    self._deliver(inbox, None)
                 self._routes.clear()
+            if process.alive():
+                await asyncio.sleep(0.2)

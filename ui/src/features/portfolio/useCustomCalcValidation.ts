@@ -7,7 +7,7 @@ import { useDomainStore } from '@/stores/domain'
 import { useSimulationAccounts } from '@/stores/simulationAccounts'
 import { useAccountConnection } from '@/stores/liveConnection'
 import { useConnectionOperation } from '@/stores/connectionOperations'
-import type { AccountDashboardItem, ChannelCapability, SimulationAccount, TrialLeverageOverrides, ValidateCustomCalcResult } from '@/types/api'
+import type { AccountOverview, ChannelCapability, SimulationAccount, TrialLeverageOverrides, ValidateCustomCalcResult } from '@/types/api'
 import { portfolioMarketId } from './portfolioMarkets'
 
 type TrialResult = ValidateCustomCalcResult & { trialAccountId?: number | null }
@@ -22,7 +22,7 @@ export interface CustomCalcValidation {
   stale: boolean
   accountId: number | null
   setAccountId: (id: number | null) => void
-  accounts: AccountDashboardItem[]
+  accounts: AccountOverview[]
   simulationChannels: ChannelCapability[]
   simulationChannel: ChannelCapability | undefined
   simulationAccount: SimulationAccount | null
@@ -54,7 +54,7 @@ export function useCustomCalcValidation(
   const channels = useChannelCatalogStore((state) => state.channels)
   const marketId = (value: string) => portfolioMarketId(channels ?? [], value)
   const matchingAccounts = (accounts ?? []).filter(
-    (account) => !account.archived_at && market != null && marketId(account.market) === marketId(market),
+    (account) => market != null && marketId(account.market) === marketId(market),
   )
   const boundAccount = portfolioId === undefined ? undefined
     : matchingAccounts.find((account) => account.portfolio_id === portfolioId)

@@ -3,7 +3,6 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { AccountOverviewConfigButton, SymbolControlValue } from '@/features/account/AccountOverviewHero'
 import { notifyAccountSettingsSave } from '@/features/account/accountSettingsNavigation'
 import { useOpenAccountSettings } from '@/features/account/useAccountSettingsLink'
-import { useDomainStore } from '@/stores/domain'
 import { useToastStore } from '@/stores/ui'
 import { useSuggestionPosition } from '@/components/ui/useSuggestionPosition'
 import { SymbolTagInput } from '@/components/ui/SymbolTagInput'
@@ -38,7 +37,6 @@ export function AccountSymbolsPopover({ accountId, account, loading, text, onTri
   const close = () => panel.current?.hidePopover()
   const saved = (updated: Account) => {
     notifyAccountSettingsSave(accountId, updated)
-    void useDomainStore.getState().refreshAccounts()
     close()
     useToastStore.getState().toast('品种控制已保存')
   }

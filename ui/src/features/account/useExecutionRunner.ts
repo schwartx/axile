@@ -5,6 +5,9 @@ import { useToastStore } from '@/stores/ui'
 import type { ExecutionStatus } from '@/types/api'
 import { useReadRecovery } from '@/lib/hooks/useReadRecovery'
 
+import { useRunning } from '@/stores/liveExec'
+import { useDomainStore } from '@/stores/domain'
+
 export type { RunKind }
 interface RunnerState {
   running: boolean
@@ -20,6 +23,8 @@ const initial: RunnerState = { running: false, kind: null, executionId: null, la
 export function useExecutionRunner(accountId: number, onSettled?: () => void) {
   const toast = useToastStore((s) => s.toast)
   const [state, setState] = useState<RunnerState>(initial)
+  const live = useRunning(accountId)
+  const lastResult = useDomainStore(s => s.accounts?.find(a => a.account_id === accountId)?.last_exec_at)
   const [attempt, setAttempt] = useState(0)
   const runningRef = useRef(false)
   const generation = useRef(0)
@@ -34,10 +39,9 @@ export function useExecutionRunner(accountId: number, onSettled?: () => void) {
   useEffect(() => {
     if (!state.running || !state.executionId || !state.kind) return
     const controller = new AbortController()
-    let timer: ReturnType<typeof setTimeout> | undefined
     const executionId = state.executionId
     const kind = state.kind
-    const poll = async () => {
+    const read = async () => {
       try {
         const status = await getExecutionStatus(executionId, controller.signal)
         if (controller.signal.aborted) return
@@ -48,14 +52,14 @@ export function useExecutionRunner(accountId: number, onSettled?: () => void) {
           const outcome = describeRunOutcome(kind, status)
           if (outcome.kind !== 'failed') toast(outcome.toast)
           settledRef.current?.()
-        } else timer = setTimeout(() => void poll(), 1500)
+        }
       } catch (cause) {
         if (!controller.signal.aborted) setState(previous => ({ ...previous, queryError: cause instanceof Error ? cause : new Error(String(cause)) }))
       }
     }
-    void poll()
-    return () => { controller.abort(); clearTimeout(timer) }
-  }, [accountId, state.running, state.executionId, state.kind, attempt, toast])
+    void read()
+    return () => controller.abort()
+  }, [accountId, state.running, state.executionId, state.kind, live, lastResult, attempt, toast])
 
   const start = useCallback(async (kind: RunKind) => {
     if (runningRef.current) return

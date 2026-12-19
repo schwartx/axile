@@ -3,7 +3,7 @@ import { useEffect } from 'react'
 import { create } from 'zustand'
 import { assertPythonBaseline, usePythonSave } from '@/components/ui/pythonWorkbenchState'
 import { initStatus, saveExecutionAlert } from '@/lib/api/init'
-import { usePolling } from '@/lib/hooks/usePolling'
+import { useRead } from '@/lib/hooks/useRead'
 import { useToastStore } from '@/stores/ui'
 import { systemAlertDraft, systemAlertEqual, systemAlertKey, type SystemAlertDraft } from './systemAlertDraft'
 
@@ -29,7 +29,7 @@ export async function restoreSystemAlertCode(saved: string, previous: string) {
 
 export function useSystemAlert(onCodeSaved?: (before: string, after: string, restore: (previous: string) => Promise<void>) => void) {
   const state = useAlertStore()
-  const query = usePolling(initStatus, { queryKey: 'system-alert', intervalMs: 0 })
+  const query = useRead(initStatus, { queryKey: 'system-alert' })
   const saveState = usePythonSave()
   const toast = useToastStore((s) => s.toast)
   useEffect(() => {

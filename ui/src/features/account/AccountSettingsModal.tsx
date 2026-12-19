@@ -15,7 +15,7 @@ import { EditLoading } from '@/features/account/editUi'
 import { portfolioMarketDescriptor } from '@/features/portfolio/portfolioMarkets'
 import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
 import { getAccount } from '@/lib/api/accounts'
-import { usePolling } from '@/lib/hooks/usePolling'
+import { useRead } from '@/lib/hooks/useRead'
 import { SignalAccountDataPage } from '@/pages/SignalAccountDataPage'
 import { AccountAlgorithmSettings } from '@/pages/AccountEditAlgorithmPage'
 import { AccountConnectionSettings } from '@/pages/AccountEditConnectionPage'
@@ -74,8 +74,8 @@ function AccountSettings({ accountId, requested, onSelect, onClose }: {
   onSelect: (section: AccountSettingsSection) => void
   onClose: () => void
 }) {
-  const account = usePolling(useCallback((signal: AbortSignal) => getAccount(accountId, signal), [accountId]), {
-    queryKey: 'account-settings:' + accountId, intervalMs: 0, enabled: requested !== null, retainDataWhenDisabled: true,
+  const account = useRead(useCallback((signal: AbortSignal) => getAccount(accountId, signal), [accountId]), {
+    queryKey: 'account-settings:' + accountId, enabled: requested !== null, retainDataWhenDisabled: true,
   })
   const channels = useChannelCatalogStore(s => s.channels)
   const catalogError = useChannelCatalogStore(s => s.error)
@@ -93,7 +93,6 @@ function AccountSettings({ accountId, requested, onSelect, onClose }: {
   useEffect(() => subscribeAccountSettingsSave(accountId, () => { void refresh() }), [accountId, refresh])
   const onSaved = (updated: Account) => {
     notifyAccountSettingsSave(accountId, updated)
-    void useDomainStore.getState().refreshAccounts()
     useToastStore.getState().toast('设置已保存')
   }
   const available = categories.filter(({ id }) => data?.archived_at ? id === 'holdings'

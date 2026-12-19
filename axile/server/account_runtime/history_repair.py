@@ -84,7 +84,7 @@ async def fetch_trades(account, orders, progress):
     provider = get_channel(account.trade_channel).history_trades
     if provider is None:
         raise HTTPException(422, detail="该渠道不支持历史成交")
-    progress.total = len(orders)
+    progress.start(len(orders))
     if not orders:
         return []
     try:
