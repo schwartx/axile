@@ -11,7 +11,7 @@ from axile.executor.instrument_catalog import CatalogError
 from axile.executor.instrument_catalog_records import Instrument, normalize_catalog_symbol
 
 
-def resolve_plan_symbols(owner, target, account, forbidden, risk, previous, session):
+def resolve_plan_symbols(owner, target, account, forbidden, risk, previous):
     """预览与交易共用别名、品种限制和冲突检查。"""
     futures = account.trade_channel in ("ctp", "tq")
 
@@ -21,7 +21,7 @@ def resolve_plan_symbols(owner, target, account, forbidden, risk, previous, sess
     rules = account.trade_rules or {}
     symbols = [*target.targets, *previous, *rules]
     symbols.extend(code for code in (*forbidden, *risk) if not scope(code))
-    resolve = owner.prepare_symbols(symbols, account.futures_close_policy, session)
+    resolve = owner.prepare_symbols(symbols, account.futures_close_policy)
     if not resolve:
         return target, rules, forbidden, risk, previous
 
@@ -109,7 +109,7 @@ def prepare_quotes(executor, symbols: list[str]) -> None:
     ensure_instrument_symbols(executor, missing)
 
 
-def prepare_symbols(executor, symbols, close_policy, session):
+def prepare_symbols(executor, symbols, close_policy):
     """交易前一次加载所需合约资料。"""
     broker = executor.broker
     executor._futures_close_policy = close_policy

@@ -35,13 +35,9 @@ from gm.api import (  # type: ignore
 )
 from loguru import logger
 
-from axile.channels.gm_sessions import check_gm_operation
 from axile.channels.market_data import MarketDataStatus
-from axile.common.china_stock import SHANGHAI
 from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
 from axile.common.serialization import encode_fields
-from axile.common.trading_calendar import is_trading_day
-from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.broker import Broker
 from axile.executor.connection_state import preserve_connection_failure
 from axile.executor.constants.order_status import OrderStatus
@@ -56,7 +52,6 @@ from axile.executor.gm.core.api_bridge import GM_MARKET_OPERATIONS, GMSdkOperati
 from axile.executor.gm.core.strategy_bridge import GMStrategyBridge
 from axile.executor.gm_terminal import gm_rpc_port, launch_gm_terminal, wait_for_gm_port
 from axile.executor.models.account_config import GMAccountConfig
-from axile.executor.order_cancellation import CancelNotAllowedError
 from axile.executor.position_attributes import native_number, native_position_attributes
 from axile.server._native._trading import (
     AccountAssets,
@@ -196,22 +191,6 @@ class GMBroker(Broker):
         """原生断线次数供宿主识别自动恢复，恢复后重新核对资产和挂单。"""
         bridge = self.bridge
         return bridge.get_stats().get("connection_revision", 0) if bridge is not None else 0
-
-    def check_trading_time(self, *, session=None) -> bool:
-        """检查当前是否处于 A 股可报单窗且自然日开市。"""
-        now = clock_now(tz=SHANGHAI)
-        try:
-            check_gm_operation(now, context=session)
-        except ValueError:
-            return False
-        try:
-            state = is_trading_day(now.date())
-        except Exception as exc:  # noqa: BLE001 - GM 保留原有日历失败放行策略
-            self.logger.warning("读取中国交易日历失败，继续放行: {}", exc)
-            return True
-        if state is None:
-            self.logger.warning("{} 缺少有效交易日历，继续放行", now.date())
-        return state is not False
 
     def initialize_websocket(self, symbols: list[str] | None = None) -> None:
         """只在已经建立的掘金会话中增订行情。"""
@@ -429,20 +408,6 @@ class GMBroker(Broker):
         """读取 GM 当前可查询的账户成交。"""
         return [trade for trade in self._query_trade_records() if symbol is None or trade.symbol == symbol]
 
-    def _submit_cancel_request(
-        self,
-        *,
-        wait_cancel_orders: list[dict[str, str]],
-        timeout: float,
-    ) -> None:
-        """执行纯 GM 撤单请求，不处理账户控制."""
-        check_gm_operation(clock_now(tz=SHANGHAI), cancel=True)
-        self._request(
-            "order_cancel",
-            wait_cancel_orders=wait_cancel_orders,
-            timeout=timeout,
-        )
-
     def cancel_order(self, symbol: str, order_id: str, *, timeout=10.0) -> bool:
         """
         撤销指定订单.
@@ -464,14 +429,13 @@ class GMBroker(Broker):
             return False
 
         try:
-            self._submit_cancel_request(
+            self._request(
+                "order_cancel",
                 timeout=timeout,
                 wait_cancel_orders=[{"cl_ord_id": order_id, "account_id": self.account_id}],
             )
             logger.info(f"撤销订单请求已提交: {symbol} 订单ID {order_id}")
             return True
-        except CancelNotAllowedError:
-            raise
         except Exception as e:
             logger.error(f"撤销订单失败: {symbol} 订单ID {order_id}, 错误: {e}")
             return False
@@ -491,8 +455,6 @@ class GMBroker(Broker):
         **_kwargs: object,
     ) -> Order:
         """下单，返回统一订单模型."""
-        context = cast(Any, _kwargs.get("session"))
-        check_gm_operation(clock_now(tz=SHANGHAI), limit=order_type == OrderType.LIMIT, context=context)
         if order_type == OrderType.LIMIT and (not math.isfinite(price) or price <= 0):
             raise ValueError("限价委托需要有效的正数报价")
         if not self.account_id:
@@ -517,7 +479,6 @@ class GMBroker(Broker):
             position_effect=position_effect,
             price=order_price,
             account=self.account_id,
-            session=context,
             timeout=10.0,
         )
 

@@ -315,16 +315,12 @@ async def calculate_portfolio(
     def calculate(executor):
         ctp = cast("Executor", executor) if str(account.trade_channel) == "ctp" else None
         reference = None
-        closed_symbol = None
-        if ctp is not None:
+        if ctp is not None and not execution_id:
             from functools import partial
 
-            from axile.executor.ctp.settlement import closed_portfolio_symbol, get_valuation_quote
+            from axile.executor.ctp.settlement import get_valuation_quote
 
-            if not execution_id:
-                reference = partial(get_valuation_quote, ctp)
-            if execution_id or preview:
-                closed_symbol = partial(closed_portfolio_symbol, ctp)
+            reference = partial(get_valuation_quote, ctp)
         context_type = Context
         if preview:
             from axile.server.rebalance_preview import PreviewContext
@@ -335,13 +331,11 @@ async def calculate_portfolio(
             settings=settings,
             reference_quote_reader=reference,
             use_reference_quotes=reference is not None and not trial and not preview,
-            session_closed_symbol=closed_symbol,
         )
         if execution_id:
             _ = context.account
         with capture_python_output(output):
             target = calculate_portfolio_target(code, context)
-        target.closed_symbols = sorted(context.closed_symbols)
         target.reference_quotes = context.reference_quotes
         return target
 

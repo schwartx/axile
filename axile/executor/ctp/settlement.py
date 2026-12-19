@@ -616,16 +616,6 @@ def get_valuation_quote(executor, symbol: str) -> PriceData:
     return quote.updated(valuation_reference=True, **({"exchange_id": quote_exchange} if quote_exchange else {}))
 
 
-def closed_portfolio_symbol(executor, symbol: str) -> str | None:
-    """用合约目录确认组合标的休市，不订阅行情。"""
-    broker = executor.broker
-    normalized = broker._normalize_ctp_symbol(symbol)
-    if normalized not in broker._instruments:
-        catalog_execution.ensure_instrument_symbols(executor, [symbol], timeout=min(broker._timeout, 3.0))
-        normalized = broker._normalize_ctp_symbol(symbol)
-    return normalized if broker._get_ctp_session_block_reason(normalized) == "CTP.SESSION.CLOSED" else None
-
-
 def valuation_quotes(executor, positions, *, cache_only=False):
     """每个缺价合约单独获取一次查询额度。"""
     broker = executor.broker

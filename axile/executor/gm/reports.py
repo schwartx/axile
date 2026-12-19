@@ -128,9 +128,7 @@ def place_order(executor, symbol, direction, order_type, volume, price, **kwargs
     validate_order_submission()
     order = _identify(
         executor,
-        executor.broker.place_order(
-            symbol, direction, order_type, volume, price, session=executor._gm_session, **kwargs
-        ),
+        executor.broker.place_order(symbol, direction, order_type, volume, price, **kwargs),
     )
     executor.order_submitting(symbol, order.order_id, context)
     return order

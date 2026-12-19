@@ -48,7 +48,7 @@ from axile.executor.order_submission_context import (
     validate_order_submission,
 )
 from axile.executor.pricing import Pricing
-from axile.executor.quota import Quota, dispatch, scoped_session
+from axile.executor.quota import AccountControlBlockedError, Quota, dispatch, scoped_session
 from axile.executor.replay_actions import record_quote, replay_operation
 from axile.executor.termination import ExecutionTerminated, ExecutionTerminationController
 from axile.executor.termination_cleanup import cleanup_timeout
@@ -128,11 +128,6 @@ class Executor:
         """检查交易会话及其回报通道是否可用。"""
         return self._live.is_connected()
 
-    def _check_trading_time(self) -> bool:
-        if self.channel_type == "gm":
-            return cast("GMBroker", self._live).check_trading_time(session=self._gm_session)
-        return self._live.check_trading_time()
-
     def get_account_assets(self, *, positions: Literal["local", "broker"] = "broker") -> AccountAssets:
         """读取账户资产。"""
         return self._read_account(self, positions=positions)
@@ -181,7 +176,6 @@ class Executor:
             from axile.executor.ctp.errors import CtpRequestError
             from axile.executor.ctp_input_validation import validate_instrument
             from axile.executor.futures_order_intent import is_close_intent
-            from axile.executor.quota import AccountControlBlockedError
 
             validate_instrument(symbol)
             with cast("CTPBroker", self._live)._lock:
@@ -194,38 +188,25 @@ class Executor:
             ):
                 kwargs["offset_flag"] = settlement._close_offset(self, symbol, direction == OrderDirection.SELL, volume)
 
-            try:
-                broker = cast("CTPBroker", self._live)
-                with broker._lock:
-                    req, order = broker.prepare_order(symbol, direction, order_type, volume, price, **kwargs)
-                    _require_new_order_ready(self, symbol)
-                    validate_order_submission()
-                    settlement._before_insert(self, symbol, order.order_id, req.VolumeTotalOriginal)
-                    rid = broker._next_id()
-                    settlement._link_control_request(
-                        self, self.get_control_session(), rid, "ReqOrderInsert", order.order_id
-                    )
-                    try:
-                        broker._send("ReqOrderInsert", req, rid=rid)
-                    except CtpRequestError as error:
-                        settlement._request_rejected(self, (symbol, order.order_id), error.return_code)
-                        raise
-                    except Exception:
-                        self.invalidate_assets()
-                        raise
-                    return order
-            except CtpRequestError as exc:
-                if not (exc.reason_code or "").startswith("CTP.SESSION."):
+            broker = cast("CTPBroker", self._live)
+            with broker._lock:
+                req, order = broker.prepare_order(symbol, direction, order_type, volume, price, **kwargs)
+                _require_new_order_ready(self, symbol)
+                validate_order_submission()
+                settlement._before_insert(self, symbol, order.order_id, req.VolumeTotalOriginal)
+                rid = broker._next_id()
+                settlement._link_control_request(
+                    self, self.get_control_session(), rid, "ReqOrderInsert", order.order_id
+                )
+                try:
+                    broker._send("ReqOrderInsert", req, rid=rid)
+                except CtpRequestError as error:
+                    settlement._request_rejected(self, (symbol, order.order_id), error.return_code)
                     raise
-                raise AccountControlBlockedError(
-                    exc.reason_code,
-                    execution_error=str(exc),
-                    account_id=None,
-                    execution_id=None,
-                    channel=self.channel_type,
-                    operation="place_order",
-                    symbol=symbol,
-                ) from exc
+                except Exception:
+                    self.invalidate_assets()
+                    raise
+                return order
         if self.channel_type == "gm":
             from axile.executor.gm import reports
 
@@ -299,9 +280,9 @@ class Executor:
     ) -> None:
         """初始化渠道连接与常驻账本。"""
         self.broker: Broker | None = None
+        self._order_deadlines = None
         self._read_income = None
         self._instrument_provider = None
-        self._gm_session = None
         self._catalog_frozen = False
         self._catalog_prepare_deadline = None
         self._futures_close_policy = FuturesClosePolicy()
@@ -526,13 +507,6 @@ class Executor:
             if catalog_execution._catalog_record(self._live, symbol) is None:
                 catalog_execution.ensure_instrument_symbols(self, [symbol])
 
-    def _symbol_session_block(self, symbol: str) -> tuple[str, str] | None:
-        """默认渠道不额外限制品种级时段。"""
-        if self.broker is not None:
-            self._prepare_trade_symbol(symbol)
-            return self.broker._symbol_session_block(symbol)
-        return None
-
     def market_data_now(self) -> float:
         """返回行情校验时钟；仿真渠道覆盖为回放时间。"""
         return get_default_clock().time()
@@ -641,21 +615,20 @@ class Executor:
             return self.broker._market_data_matches_order_symbol(symbol, quote)
         return quote.symbol == self._market_data_order_symbols(symbol)[1]
 
-    def prepare_symbols(self, symbols, close_policy, session):
+    def prepare_symbols(self, symbols, close_policy):
         """渠道按需加载合约并返回代码解析函数。"""
         if self.broker is not None:
             if self.channel_type in ("ctp", "tq"):
                 from axile.executor import catalog_execution
 
-                return catalog_execution.prepare_symbols(self, symbols, close_policy, session)
+                return catalog_execution.prepare_symbols(self, symbols, close_policy)
             if self.channel_type == "gm":
-                self._gm_session = session
                 return self._normalize_symbol
         return None
 
     def _release_execution(self) -> None:
         """清除本轮准备状态，保留连接和柜台合约资料。"""
-        self._gm_session = None
+        self._order_deadlines = None
         self._catalog_frozen = False
         self._futures_close_policy = FuturesClosePolicy()
 
@@ -769,7 +742,10 @@ class Executor:
                 validator()
 
                 def at_send() -> None:
+                    from axile.executor.planning import require_order_time
+
                     validator()
+                    require_order_time(self, normalized_symbol, order_type)
                     confirm()
                     if reservation is not None:
                         self.ledger.sending(normalized_symbol, reservation)
@@ -782,7 +758,7 @@ class Executor:
                     order = order.with_conversion(_conversion)
                 self.order_submitted(normalized_symbol, reservation, order)
             except Exception as exc:
-                unknown = not isinstance(exc, MarketDataUnavailableError)
+                unknown = not isinstance(exc, (MarketDataUnavailableError, AccountControlBlockedError))
                 if reservation is not None:
                     unknown = self.ledger.fail_send(
                         normalized_symbol,
@@ -1038,8 +1014,11 @@ class Executor:
             validator = get_order_submission_validator()
 
             def check_cancel():
+                from axile.executor.planning import require_cancel_time
+
                 if validator is not None:
                     validator()
+                require_cancel_time(self, normalized_symbol)
                 confirm()
 
             with order_submission_context(get_order_submission_context() or {}, validate=check_cancel):

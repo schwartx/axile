@@ -464,7 +464,6 @@ class Execution(ExecutionLoop):
                 self.forbidden_symbols,
                 self.risk_symbols,
                 self.last_target,
-                self.gm_session,
             )
         )
         self.snapshot = self.owner.initial_account_assets(

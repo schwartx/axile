@@ -1,20 +1,10 @@
 """准备调仓目标、算法与执行输入。"""
 
-import json
-from datetime import datetime
 from typing import Any, cast
 
 import loguru
 
-from axile.channels.gm_sessions import GMSessionSettings, check_gm_operation, gm_session_context
-from axile.common.china_futures import SessionStatus, contract_product, decide_product_session, get_product_sessions
-from axile.common.china_stock import AUCTION_PHASES, SHANGHAI, stock_phase
-from axile.common.serialization import to_payload
-from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.models.portfolio_target import PortfolioTarget, TargetMode, normalize_target_weights
-from axile.executor.session_closed import COMMON_SESSION_CLOSED
-from axile.server.account_runtime.transport import encode
-from axile.server.asset_snapshots import latest_asset_snapshot
 from axile.server.db.models.account import Account
 from axile.server.execution.inputs import (
     resolve_account_leverages,
@@ -25,21 +15,8 @@ from axile.server.portfolio_runner import calculate_portfolio
 from axile.server.target_weight_snapshots import get_execution_target_snapshot
 
 
-def admission_algorithm(account, request) -> str | None:
-    """受理时检查交易时段，动态算法等到实际执行时选择。"""
-    if str(account.trade_channel) == "gm":
-        sessions = GMSessionSettings.from_channel_options(account.channel_options) or GMSessionSettings()
-        now = clock_now(tz=SHANGHAI)
-        context = json.loads(request.session_json) if request.session_json else None
-        phase = stock_phase(now)
-        if (
-            context is not None
-            or request.trigger_source == "scheduler"
-            or (phase in AUCTION_PHASES and getattr(sessions, phase).enabled)
-        ):
-            context = context or gm_session_context(to_payload(sessions), now)
-            check_gm_operation(now, context=context)
-            request.session_json = encode(context)
+def admission_algorithm(account) -> str | None:
+    """动态算法等到实际执行时选择。"""
     if account.algorithm_schedule or account.product_algorithms:
         return None
     return str(account.algorithm.get("method", "SINGLE-MAKER"))
@@ -111,37 +88,6 @@ async def _load_last_target_snapshot(account: Account) -> dict[str, object]:
     return cast("dict[str, object]", evidence["target"]) if evidence["present"] else {}
 
 
-def _outside_ctp_hours(symbol: str, now: datetime) -> bool:
-    """仅静态时段即可确认的休市可提前跳过，未知合约和时段内的日历判断交给执行器。"""
-    product = contract_product(symbol)
-    if not product:
-        return False
-    sessions = get_product_sessions(*product)
-    return decide_product_session(sessions, now=now, calendar_is_open=lambda _: None) is SessionStatus.CLOSED
-
-
-async def closed_session_result(account: Account, target: PortfolioTarget) -> tuple[dict[str, Any], int] | None:
-    """全休市时复用历史资产 ID，保留逐合约休市证据，不派发交易。"""
-    if str(account.trade_channel) != "ctp":
-        return None
-    symbols = set(target.targets) | set(target.closed_symbols)
-    now = clock_now(tz=SHANGHAI)
-    if not symbols or not all(_outside_ctp_hours(symbol, now) for symbol in symbols):
-        return None
-    snapshot = await latest_asset_snapshot(cast("int", account.id))
-    if snapshot is None:
-        return None
-    held = {p["symbol"] for p in snapshot["assets"]["positions"] if p["volume"]}
-    if not all(_outside_ctp_hours(symbol, now) for symbol in held - symbols):
-        return None
-    skipped = {"status": "NOOP", "reason_code": COMMON_SESSION_CLOSED, "success": True, "outcome": "completed"}
-    return {
-        **skipped,
-        "channel_type": "ctp",
-        "symbol_results": {symbol: {**skipped, "symbol": symbol} for symbol in sorted(symbols | held)},
-    }, snapshot["id"]
-
-
 async def calculate_target(runtime, account: Account, execution_id):
     """单独计算账户目标，不选算法、不下单。已冻结的执行不重复运行组合。"""
     account_id = account.id
@@ -182,20 +128,13 @@ async def calculate_target(runtime, account: Account, execution_id):
     return target, snapshot_data, curr_target
 
 
-async def prepare_rebalance(account: Account, request, curr_target, execution_id) -> dict[str, Any]:
+async def prepare_rebalance(account: Account, curr_target, execution_id) -> dict[str, Any]:
     """按实际交易时刻选择策略与通知依据，不重新计算目标。"""
-    trigger_source = request.trigger_source
     last_target = await _load_last_target_snapshot(account) or {}
-    gm_session = (
-        json.loads(request.session_json) if str(account.trade_channel) == "gm" and request.session_json else None
-    )
     is_supplement_step = bool(
         account.supplement and await native_operation("supplement_has_execution_steps", {"execution_id": execution_id})
     )
     algorithm, products, algorithm_selection = select_rebalance_algorithm(account)
-    if str(account.trade_channel) == "gm" and gm_session is None and trigger_source == "scheduler":
-        sessions = GMSessionSettings.from_channel_options(account.channel_options) or GMSessionSettings()
-        gm_session = gm_session_context(to_payload(sessions), clock_now(tz=SHANGHAI))
     long_leverage, short_leverage = resolve_account_leverages(account)
     # 历史目标供记录和通知对比，旧合约不参与渠道解析。
     evidence = {
@@ -210,8 +149,6 @@ async def prepare_rebalance(account: Account, request, curr_target, execution_id
             "weight_precision": account.weight_precision,
         },
     }
-    if gm_session is not None:
-        evidence["gm_session"] = gm_session
     if is_supplement_step or account.execution_notification_code:
         evidence["server_notification"] = True
     return evidence

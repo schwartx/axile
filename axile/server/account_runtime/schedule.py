@@ -8,24 +8,14 @@ from uuid import NAMESPACE_URL, uuid5
 
 from loguru import logger
 
-from axile.channels.gm_sessions import GMSessionSettings
-from axile.channels.rebalance_signal import schedule_channel as market_channel
 from axile.channels.schedule_clock import CN_FUTURES_DAY_PREPARE, CN_FUTURES_NIGHT_PREPARE, SCHEDULER_TIMEZONE
 from axile.common.cron import Cron
-from axile.common.market_calendar import (
-    CalendarDayDecision,
-    CalendarDecisionStatus,
-    evaluate_channel_calendar_moment,
-    schedule_windows,
-)
 from axile.common.schedule import account_cron
 from axile.common.scheduler import Scheduler
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.transport import Busy
 from axile.server.execution import supplements
-from axile.server.native_store import native_operation
-from axile.server.supplement_plan import session_end
 
 
 def _now() -> datetime:
@@ -38,28 +28,6 @@ def _prepare_after(now: datetime) -> datetime:
         if point > now:
             return point
     return datetime.combine(now.date() + timedelta(days=1), CN_FUTURES_DAY_PREPARE, tzinfo=SCHEDULER_TIMEZONE)
-
-
-async def _record_schedule_skip(
-    account_id: int,
-    channel: str,
-    triggered_at: datetime,
-    decision: CalendarDayDecision | None,
-    reason_code: str,
-) -> None:
-    """日历判断完成后以独立短事务保存跳过原因。"""
-    await native_operation(
-        "record_schedule_skip",
-        {
-            "account_id": account_id,
-            "channel": channel,
-            "triggered_at": triggered_at.isoformat(),
-            "calendar_id": decision.calendar_id if decision else "",
-            "calendar_day": (decision.day if decision else triggered_at.date()).isoformat(),
-            "calendar_label": decision.label if decision and decision.label else "",
-            "reason_code": reason_code,
-        },
-    )
 
 
 class Schedule(Scheduler):
@@ -165,13 +133,16 @@ class Schedule(Scheduler):
         if self.cron and self.master and self.master <= now:
             point = self.cron.latest_due(self.master, now)
             following = self.cron.next(point, exclusive=True)
-            if await self._allowed(point, now):
+            if market := await r.scheduled_market(point, now):
                 if r.config.supplement:
-                    group = await supplements.create_group(r.config, point, following)
+                    group = await supplements.create_group(r.config, point, following, market.closes_at)
                     if self.changed.is_set():
                         return
                     self.pending = group
-                elif not await self._accept(point):
+                    if group:
+                        await self._accept(point, market, group["steps"][0]["id"])
+                        self.refresh = True
+                elif not await self._accept(point, market):
                     return
             if not self.changed.is_set():
                 self.master = following
@@ -181,10 +152,10 @@ class Schedule(Scheduler):
             step = self.pending["steps"][0]
             point = datetime.fromisoformat(step["scheduled_at"]).astimezone(SCHEDULER_TIMEZONE)
             if point <= now:
-                if not await self._allowed(point, now):
+                if not (market := await r.scheduled_market(point, now)):
                     await supplements.cancel_groups(r.account_id, "schedule_interrupted", pending_step=step["id"])
                 else:
-                    await self._accept(point, step["id"])
+                    await self._accept(point, market, step["id"])
                 self.refresh = True
                 return
         if self.prepare and self.prepare <= now:
@@ -198,28 +169,7 @@ class Schedule(Scheduler):
                 if r.config.trade_channel == "ctp" and not r.task and not r.slot.locked():
                     await sync_latest_fees(r)
 
-    async def _allowed(self, point, now):
-        account = self.runtime.config
-        channel = market_channel(account)
-        decision = None
-        reason = "CALENDAR.UNAVAILABLE"
-        try:
-            sessions = GMSessionSettings.from_channel_options(account.channel_options)
-            windows = schedule_windows(channel, sessions)
-            decision = evaluate_channel_calendar_moment(channel, point, windows=windows)
-            if decision.status in {CalendarDecisionStatus.NOT_REQUIRED, CalendarDecisionStatus.AVAILABLE_OPEN}:
-                end = session_end(channel, point, sessions)
-                if end is None or now < end:
-                    return True
-                reason = "CALENDAR.SESSION_CLOSED"
-            elif decision.status == CalendarDecisionStatus.AVAILABLE_CLOSED:
-                reason = decision.reason_code or "CALENDAR.CLOSED"
-        except Exception:
-            logger.exception("交易日历判断失败，跳过排程")
-        await _record_schedule_skip(self.runtime.account_id, channel, point, decision, reason)
-        return False
-
-    async def _accept(self, point, step_id=None):
+    async def _accept(self, point, market, step_id=None):
         from axile.server.account_runtime.execution import accept
 
         r = self.runtime
@@ -232,7 +182,7 @@ class Schedule(Scheduler):
         )
         try:
             # terminate 等待的是本次受理，不得等待常驻调度协程。
-            await asyncio.create_task(accept(r, request))
+            await asyncio.create_task(accept(r, request, market=market))
         except Busy:
             # 有新的手动任务抢先占位时仍保留到期点。配置失效时由账户停止旧排程。
             return not (r.config_task or r.task or r.terminating or r.slot.locked())
