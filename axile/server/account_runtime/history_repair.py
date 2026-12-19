@@ -9,7 +9,7 @@ from msgspec import Meta
 from axile.channels import get_channel
 from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now_iso
-from axile.server.connection_state import connection_config_key
+from axile.server.connection_state import ConnectionBinding
 from axile.server.db.models.performance import RangeKey
 from axile.server.history_repair import HistoryProgress, fetch_quotes
 from axile.server.native_store import native_call, native_operation
@@ -95,7 +95,6 @@ async def fetch_trades(account, orders, progress):
 
 async def repair(runtime, account, body: HistoryRepair, progress: HistoryProgress):
     """拉取期间交易优先，若已有执行则放弃本次保存。"""
-    config_key = connection_config_key(account.trade_channel, account.account_config)
     window = dict(version=body.version, range=body.range)
     quotes = body.kind == "quotes"
     gaps = await native_operation(
@@ -111,13 +110,16 @@ async def repair(runtime, account, body: HistoryRepair, progress: HistoryProgres
     rows = await fetch(account, scoped, progress)
     if rows:
         await runtime.require_idle()
-        await save(account.id, **window, config_key=config_key, automatic=True, **{body.kind: rows})
+        await save(account.id, runtime.state.binding, **window, automatic=True, **{body.kind: rows})
     covered = len(rows) if quotes else len({(row["symbol"], row["order_sys_id"]) for row in rows})
     return {"applied": len(rows), "remaining": len(scoped) - covered}
 
 
-async def save(account_id, **data):
+async def save(account_id, binding: ConnectionBinding | None, **data):
     """原生事务校验版本，保存修正并触发重算。"""
+    if binding is not None:
+        data["instance_id"] = binding.instance_id
+        data.setdefault("config_key", binding.config_key)
     return await native_operation("analysis_save_quotes", {"account_id": account_id, **data})
 
 
@@ -145,7 +147,7 @@ class Corrections:
             self.config_key = data["config_key"]
         self.items.update({i["id"]: i for i in data["items"]})
 
-    async def apply(self, account_id, body: ManualQuotes):
+    async def apply(self, account_id, body: ManualQuotes, binding: ConnectionBinding | None = None):
         """按预览还原修正，不信任浏览器提供的成交价或数量。"""
         data = to_payload(body)
         if body.trades:
@@ -166,4 +168,4 @@ class Corrections:
             data["settlements"] = items
             data["config_key"] = self.config_key
             data["now"] = clock_now_iso()
-        return await save(account_id, **data)
+        return await save(account_id, binding, **data)

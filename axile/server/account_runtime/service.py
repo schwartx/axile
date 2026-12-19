@@ -154,11 +154,15 @@ class AccountService(AccountServiceServicer):
             if automatic:
                 result = await repair(self.runtime, account, parse_input(HistoryRepair, data), progress)
             else:
-                result = await self.corrections.apply(account.id, parse_input(ManualQuotes, data))
+                result = await self.corrections.apply(
+                    account.id, parse_input(ManualQuotes, data), self.runtime.state.binding
+                )
             return pb.CommandResult(result_json=encode(result))
         except HTTPException as exc:
             return pb.CommandResult(result_json=encode({"error": exc.detail}))
         except _core.NativeError as exc:
+            if exc.args[0] == "ACCOUNT_BUSY":
+                raise Busy("账户正忙，暂时无法修复历史数据") from exc
             if exc.args[0] not in {
                 "ANALYSIS_VERSION_CHANGED",
                 "ACCOUNT_CONFLICT",

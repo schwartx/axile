@@ -322,6 +322,30 @@ fn changes(c: &Connection, state: &State, q: &Value) -> Result<Vec<Change>, Anal
     Ok(changes)
 }
 
+// 与交易受理共用写事务的互斥边界，避免空闲检查后交易先受理。
+fn check_repair(c: &Connection, account: i64, q: &Value) -> Result<(), AnalysisError> {
+    if q["instance_id"].is_string() {
+        crate::receipts::check_owner(c, q, false)?;
+        super::income::check_config(c, account, q["config_key"].as_str().unwrap_or_default())?;
+    } else {
+        let local: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM account WHERE id=? AND (archived_at_us IS NOT NULL OR trade_channel=?))",
+            params![account, crate::accounts::SIGNAL_CHANNEL],
+            |row| row.get(0),
+        ).map_err(sql)?;
+        if !local || q["automatic"] == true {
+            return Err(failure(
+                "ACCOUNT_CONFLICT",
+                "账户状态已变化，请重新打开修复窗口",
+            ));
+        }
+    }
+    if crate::receipts::busy(c, account)? {
+        return Err(failure("ACCOUNT_BUSY", "账户正忙，暂时无法修复历史数据"));
+    }
+    Ok(())
+}
+
 pub(crate) fn save(path: &str, q: &Value) -> Result<Value, AnalysisError> {
     let account = q["account_id"]
         .as_i64()
@@ -345,11 +369,8 @@ pub(crate) fn save(path: &str, q: &Value) -> Result<Value, AnalysisError> {
     }
     let c = writer_scope::open_writer(Path::new(path))?;
     writer_scope::immediate(&c, || {
+        check_repair(&c, account, q)?;
         let state = read::guard(&c, account, version, range)?;
-        if q["automatic"] == true {
-            super::income::check_config(&c, account, q["config_key"].as_str().unwrap_or_default())?;
-            crate::accounts::ensure_current_on(&c, account)?;
-        }
         if trade_edits {
             super::external::save(&c, &state, q)?;
         }

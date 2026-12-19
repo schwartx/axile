@@ -79,6 +79,7 @@ def _analysis_error(error):
         "EXECUTION_NOT_FOUND": 404,
         "ANALYSIS_VERSION_CHANGED": 409,
         "ACCOUNT_CONFLICT": 409,
+        "ACCOUNT_BUSY": 409,
         "ANALYSIS_PENDING": 409,
         "INVALID_REQUEST": 422,
         "ANALYSIS_INPUT_LIMIT": 413,
