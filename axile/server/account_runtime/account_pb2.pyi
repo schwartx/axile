@@ -28,6 +28,20 @@ class Empty(_message.Message):
     __slots__ = ()
     def __init__(self) -> None: ...
 
+class SchedulePlan(_message.Message):
+    __slots__ = ("rules_json", "revision")
+    RULES_JSON_FIELD_NUMBER: _ClassVar[int]
+    REVISION_FIELD_NUMBER: _ClassVar[int]
+    rules_json: bytes
+    revision: int
+    def __init__(self, rules_json: _Optional[bytes] = ..., revision: _Optional[int] = ...) -> None: ...
+
+class IdleWindow(_message.Message):
+    __slots__ = ("idle",)
+    IDLE_FIELD_NUMBER: _ClassVar[int]
+    idle: bool
+    def __init__(self, idle: bool = ...) -> None: ...
+
 class Identity(_message.Message):
     __slots__ = ("protocol", "account_id", "instance_id", "config_key", "manually_disconnected")
     PROTOCOL_FIELD_NUMBER: _ClassVar[int]

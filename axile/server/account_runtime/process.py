@@ -109,11 +109,12 @@ async def _serve(account_id, handshake, output, lost, register):
                 asyncio.create_task(runtime.state.publish(runtime)),
                 asyncio.create_task(service.shutdown.wait()),
                 asyncio.create_task(lost.wait()),
+                asyncio.create_task(runtime.schedule.run()),
             ]
             completed, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in completed:
                 task.result()
-            restart = tasks[0] in completed and tasks[0].result()
+            restart = tasks[-1] in completed or (tasks[0] in completed and tasks[0].result())
             runtime.closing = True
             if lost.is_set() and runtime.task and not runtime.state.progress.execution_id:
                 await asyncio.gather(asyncio.shield(runtime.task), return_exceptions=True)

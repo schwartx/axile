@@ -12,16 +12,13 @@ from msgspec import UNSET, Meta
 from axile.channels import get_channel
 from axile.channels.algorithm_scopes import normalize_algorithm_scope
 from axile.channels.gm_sessions import GMSessionSettings
-from axile.channels.rebalance_signal import (
-    SIGNAL_CHANNEL,
-)
+from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.common.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATION_CODE
 from axile.common.notification_function import validate_notification_function
 from axile.common.serialization import from_payload, parse_input, provided_fields, to_payload
 from axile.common.trade_channel import TradeChannel
 from axile.server._native import _core
 from axile.server.account_runtime.supervisor import get_supervisor
-from axile.server.api.deps import SchedDep
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import _account_operation, _account_read_request, _get_account_or_404
 from axile.server.db.models import Account, AccountCreate, AccountUpdate
@@ -34,7 +31,6 @@ from axile.server.execution.runtime_locks import (
     clear_account_asset_refresh,
     try_register_account_asset_refresh,
 )
-from axile.server.execution.scheduler import delete_job
 from axile.server.native_store import native_operation
 
 router = APIRouter()
@@ -167,7 +163,6 @@ def _build_account_update_data(account: AccountUpdate) -> dict[str, object]:
     response_model=None,
 )
 async def create_account(
-    sched: SchedDep,
     account: Annotated[AccountCreate, Depends(json_body(AccountCreate))],
     response: Response,
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
@@ -231,7 +226,7 @@ async def create_account(
     from axile.server.execution.notification_outbox import wake_notifications
 
     wake_notifications(db_account["id"])
-    sync = await _reconcile_committed_runtime(sched, db_account["id"])
+    sync = await _reconcile_committed_runtime(db_account["id"])
     if sync["status"] != "synchronized":
         response.status_code = status.HTTP_202_ACCEPTED
     return await _account_response(db_account, sync)
@@ -239,7 +234,6 @@ async def create_account(
 
 @router.post("/{account_id}/copy", status_code=status.HTTP_201_CREATED, response_model=None)
 async def copy_account(
-    sched: SchedDep,
     account_id: int,
     request: Annotated[AccountCopyRequest, Depends(json_body(AccountCopyRequest))],
     response: Response,
@@ -251,8 +245,6 @@ async def copy_account(
         source = await _get_account_or_404(account_id)
         if source.is_started:
             raise HTTPException(status_code=409, detail="请先暂停来源账户的自动调度")
-        if sched.get_job(str(account_id)) is not None:  # type: ignore[no-untyped-call]
-            raise HTTPException(status_code=409, detail="来源账户的调度任务尚未移除，请稍后重试")
         if await receipts.busy(account_id):
             raise HTTPException(status_code=409, detail="来源账户仍有未结束的执行，请等待结束")
 
@@ -281,15 +273,13 @@ async def copy_account(
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    sync = await _reconcile_committed_runtime(sched, copied["id"])
+    sync = await _reconcile_committed_runtime(copied["id"])
     if sync["status"] != "synchronized":
         response.status_code = status.HTTP_202_ACCEPTED
     return await _account_response(copied, sync)
 
 
-async def _set_account_archived(
-    sched: SchedDep, account_id: int, response: Response, *, archived: bool
-) -> dict[str, Any]:
+async def _set_account_archived(account_id: int, response: Response, *, archived: bool) -> dict[str, Any]:
     """持久化归档意愿后复用运行态同步；同步失败仍保留禁止运行的真源。"""
     async with get_supervisor().lifecycle(account_id):
         if not await try_register_account_asset_refresh(account_id):
@@ -302,31 +292,30 @@ async def _set_account_archived(
             clear_account_asset_refresh(account_id)
     sync = result.get("runtime_sync")
     if sync is None or sync["status"] != "synchronized":
-        sync = await reconcile_account_runtime(account_id, sched)
+        sync = await reconcile_account_runtime(account_id)
     if sync["status"] != "synchronized":
         response.status_code = status.HTTP_202_ACCEPTED
     return await _account_response(result, sync)
 
 
 @router.post("/{account_id}/archive", response_model=None)
-async def archive_account(sched: SchedDep, account_id: int, response: Response) -> dict[str, Any]:
+async def archive_account(account_id: int, response: Response) -> dict[str, Any]:
     """归档已暂停且没有在途任务的账户，保留配置和历史。"""
-    return await _set_account_archived(sched, account_id, response, archived=True)
+    return await _set_account_archived(account_id, response, archived=True)
 
 
 @router.post("/{account_id}/restore", response_model=None)
-async def restore_account(sched: SchedDep, account_id: int, response: Response) -> dict[str, Any]:
+async def restore_account(account_id: int, response: Response) -> dict[str, Any]:
     """恢复归档账户，保持暂停，不自动连接或交易。"""
-    return await _set_account_archived(sched, account_id, response, archived=False)
+    return await _set_account_archived(account_id, response, archived=False)
 
 
 @router.delete("/{account_id}", response_model=None)
-async def delete_account(sched: SchedDep, account_id: int) -> dict[str, Any]:
+async def delete_account(account_id: int) -> dict[str, Any]:
     """删除账户."""
     # 先等锁再读库，避免删除期间旧的对齐任务重新启动账户进程。
     async with get_supervisor().lifecycle(account_id):
         await _account_operation("account_delete", {"account_id": account_id})
-        delete_job(sched, account_id)
         await get_supervisor().stop_locked(account_id)
     return {"message": "成功删除账户"}
 
@@ -336,7 +325,6 @@ async def delete_account(sched: SchedDep, account_id: int) -> dict[str, Any]:
     response_model=None,
 )
 async def update_account(
-    sched: SchedDep,
     account_id: int,
     account: Annotated[AccountUpdate, Depends(json_body(AccountUpdate))],
     response: Response,
@@ -450,7 +438,7 @@ async def update_account(
         return await _account_response(db_account, sync)
 
     wake_notifications(db_account["id"])
-    sync = await _reconcile_committed_runtime(sched, db_account["id"])
+    sync = await _reconcile_committed_runtime(db_account["id"])
     if "replay_recording_enabled" in data:
         await _configure_replay_response(db_account, response)
     if sync["status"] != "synchronized":
@@ -469,12 +457,11 @@ async def _configure_replay_response(account: dict[str, Any], response: Response
 
 @router.post("/{account_id}/runtime-sync/retry", response_model=None)
 async def retry_account_runtime_sync(
-    sched: SchedDep,
     account_id: int,
     response: Response,
 ) -> dict[str, Any]:
     """手动重试账户调度和账户进程的运行状态同步。"""
-    sync = await _reconcile_committed_runtime(sched, account_id)
+    sync = await _reconcile_committed_runtime(account_id)
     if sync["status"] != "synchronized":
         response.status_code = status.HTTP_202_ACCEPTED
     return {
@@ -487,9 +474,9 @@ async def retry_account_runtime_sync(
     }
 
 
-async def _reconcile_committed_runtime(sched: SchedDep, account_id: int) -> dict[str, Any]:
+async def _reconcile_committed_runtime(account_id: int) -> dict[str, Any]:
     """已提交配置在事务外对齐；等锁期间被删除的账户仍返回 404。"""
     try:
-        return await reconcile_account_runtime(account_id, sched)
+        return await reconcile_account_runtime(account_id)
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="账户不存在") from exc

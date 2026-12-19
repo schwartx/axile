@@ -2,8 +2,8 @@
 
 from datetime import date, timedelta
 
+from axile.common.market_calendar import CalendarDecisionStatus, evaluate_channel_calendar_day
 from axile.server.native_store import native_operation
-from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_day
 
 
 async def ensure_calendar_facts(trade_channel: str | None, first_day: str | None, last_day: str | None) -> int:

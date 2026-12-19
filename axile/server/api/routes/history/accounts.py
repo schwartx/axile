@@ -9,61 +9,51 @@ from fastapi import APIRouter, Response
 
 from axile.channels import get_channel
 from axile.channels.gm_sessions import GMSessionSettings
-from axile.channels.rebalance_signal import (
-    SIGNAL_CHANNEL,
-    signal_market_descriptor,
-)
+from axile.channels.rebalance_signal import SIGNAL_CHANNEL
+from axile.common.market_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
 from axile.common.serialization import from_payload
 from axile.common.trade_channel import TradeChannel
 from axile.executor.algorithms.utils.clock import clock_now
-from axile.server.api.deps import SchedDep
 from axile.server.api.routes.account_support import _account_operation, _account_read_request
 from axile.server.connection_runtime import public_session_views
-from axile.server.cron import SCHEDULER_TIMEZONE
+from axile.server.cron import SCHEDULER_TIMEZONE, combine_cron_triggers, effective_triggers
 from axile.server.db.models import Account
 from axile.server.execution import receipts
 from axile.server.integrity import plan_executable_target
 from axile.server.performance import close_before, local_time
 from axile.server.target_sizing import canonical_target_symbols
-from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
 
 router = APIRouter()
 
 
-def _next_job_run_times(job: Any, *, limit: int = 3) -> list[str]:
-    """从 APScheduler 任务真源展开未来触发时间.
+def _trigger(account):
+    if (
+        not account.is_started
+        or account.archived_at
+        or not account.portfolio_id
+        or account.trade_channel == SIGNAL_CHANNEL
+    ):
+        return None
+    triggers = effective_triggers(
+        account.cron_expr, account.trade_channel, GMSessionSettings.from_channel_options(account.channel_options)
+    )
+    return combine_cron_triggers(triggers) if triggers else None
 
-    Parameters
-    ----------
-    job : Any
-        APScheduler 任务；须提供 ``next_run_time`` 与 ``trigger``。
-    limit : int, optional
-        最多返回的触发次数。
 
-    Returns
-    -------
-    list[str]
-        按时间升序排列的 ISO8601 时间；暂停或已结束任务返回空列表。
-    """
-    current = getattr(job, "next_run_time", None)
-    trigger = getattr(job, "trigger", None)
+def _next_run_times(trigger, current, *, limit: int = 3) -> list[str]:
     result: list[str] = []
     while current is not None and len(result) < limit:
         encoded = current.isoformat()
         if not result or result[-1] != encoded:
             result.append(encoded)
-        if trigger is None:
-            break
         current = trigger.get_next_fire_time(current, current)
     return result
 
 
-def _next_job_execution_times(
-    job: Any, channel: TradeChannel | str, *, gm_sessions: GMSessionSettings | None = None, limit: int = 3
+def _next_execution_times(
+    trigger, current, channel: TradeChannel | str, *, gm_sessions: GMSessionSettings | None = None, limit: int = 3
 ) -> list[str]:
     """按轻量交易日历过滤未来真正会执行的触发时间。"""
-    current = getattr(job, "next_run_time", None)
-    trigger = getattr(job, "trigger", None)
     if current is None:
         return []
 
@@ -78,12 +68,8 @@ def _next_job_execution_times(
         decision = evaluate_channel_calendar_moment(channel, local_time, windows=schedule_windows(channel, gm_sessions))
         if decision.status not in {CalendarDecisionStatus.AVAILABLE_CLOSED, CalendarDecisionStatus.UNAVAILABLE}:
             result.append(current.isoformat())
-            if trigger is None:
-                break
             current = trigger.get_next_fire_time(current, current)
             continue
-        if trigger is None:
-            break
         if decision.reason_code == "CALENDAR.SESSION_CLOSED":
             current = trigger.get_next_fire_time(current, current)
             continue
@@ -112,14 +98,9 @@ def _safe_total_asset(assets: dict[str, Any]) -> float:
 
 
 @router.get("/dashboard", response_model=None)
-async def account_dashboard(sched: SchedDep, archived: bool = False, include_archived: bool = False) -> dict[str, Any]:
+async def account_dashboard(archived: bool = False, include_archived: bool = False) -> dict[str, Any]:
     """
     仪表盘聚合: 一次性返回每个账户的舰队卡所需数据.
-
-    Parameters
-    ----------
-    sched : SchedDep
-        当前调度器实例。
 
     Returns
     -------
@@ -168,8 +149,8 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
             if not assets.get("positions_known"):
                 holdings_count = None
 
-        job = sched.get_job(str(account_id))  # type: ignore[no-untyped-call]
-        next_run = getattr(job, "next_run_time", None) if job is not None else None
+        trigger = _trigger(from_payload(Account, account))
+        next_run = trigger.get_next_fire_time(None, clock_now(tz=SCHEDULER_TIMEZONE)) if trigger else None
 
         current = running_by_account.get(account_id)
         running_execution_id = current.execution_id if current else None
@@ -222,7 +203,7 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
                 "short_leverage": account["short_leverage"],
                 "is_started": account["is_started"],
                 "portfolio_id": persisted["portfolio_id"],
-                "is_scheduled": job is not None,
+                "is_scheduled": trigger is not None,
                 "next_run_time": next_run.isoformat() if next_run is not None else None,
                 "total_asset": total_asset,
                 "available_cash": assets.get("available_cash"),
@@ -280,7 +261,6 @@ async def account_info(account_id: int) -> Response:
     response_model=None,
 )
 async def account_next_run_time(
-    sched: SchedDep,
     account_id: int,
 ) -> dict[str, Any]:
     """
@@ -288,8 +268,6 @@ async def account_next_run_time(
 
     Parameters
     ----------
-    sched : SchedDep
-        当前调度器实例。
     account_id : int
         账户 ID。
 
@@ -303,30 +281,24 @@ async def account_next_run_time(
     HTTPException
         账户不存在时抛出 404。
 
-    Notes
-    -----
-    首次时间直接读取 APScheduler 的 ``next_run_time``，后续时间从同一任务 trigger
-    继续展开。
     """
     context = await _account_operation("account_next_run_context", {"account_id": account_id})
     account = from_payload(Account, context["account"])
-    job = sched.get_job(str(account_id))  # type: ignore[no-untyped-call]
-    next_run_times = _next_job_run_times(job) if job is not None else []
-    schedule_channel = (
-        signal_market_descriptor(account.market).channel
-        if job is not None and account.trade_channel == SIGNAL_CHANNEL
-        else account.trade_channel
-    )
+    trigger = _trigger(account)
+    first = trigger.get_next_fire_time(None, clock_now(tz=SCHEDULER_TIMEZONE)) if trigger else None
+    next_run_times = _next_run_times(trigger, first)
+    schedule_channel = account.trade_channel
     next_execution_times = (
-        _next_job_execution_times(
-            job,
+        _next_execution_times(
+            trigger,
+            first,
             schedule_channel,
             gm_sessions=GMSessionSettings.from_channel_options(account.channel_options),
         )
-        if job is not None
+        if trigger is not None
         else []
     )
-    if account.supplement and job is not None:
+    if account.supplement and trigger is not None:
         from axile.server.api.routes.history.schedule import SchedulePreviewRequest, schedule_preview
 
         preview = await schedule_preview(
@@ -352,7 +324,7 @@ async def account_next_run_time(
         next_execution_times = [value.isoformat() for value in sorted(times)[:3]]
     return {
         "account_id": account_id,
-        "is_scheduled": job is not None,
+        "is_scheduled": trigger is not None,
         "next_run_time": next_run_times[0] if next_run_times else None,
         "next_run_times": next_run_times,
         "next_execution_times": next_execution_times,

@@ -39,8 +39,9 @@ def scheduled_account(path):
 
 async def seed_group(path, base):
     from axile.server.execution import supplements
+    from axile.server.repositories import get_account_snapshot
 
-    account = await supplements.get_account_snapshot(1)
+    account = await get_account_snapshot(1)
     assert account is not None and account.supplement is not None
     group = {
         "id": "group",

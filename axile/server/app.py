@@ -30,8 +30,7 @@ from axile.server.core.scheduler import scheduler
 from axile.server.core.single_worker import ensure_single_worker
 from axile.server.db.models.account import AccountControlConfigError
 from axile.server.error_details import json_error_value
-from axile.server.execution.ctp_channels import register_china_channel_jobs
-from axile.server.initial_data import init_scheduler
+from axile.server.execution.account_runtime_sync import recover_account_runtime_on_startup
 
 __all__ = [
     "ALGORITHM_DIRECTORIES_ENV",
@@ -47,7 +46,7 @@ __all__ = [
 async def _recover_accounts_in_background() -> None:
     """账户连接属于账户运行态，恢复失败不能阻止 API 提供服务。"""
     try:
-        await init_scheduler()
+        await recover_account_runtime_on_startup()
     except Exception:  # noqa: BLE001 - 后台恢复入口必须记录异常而非传播到服务生命周期
         logger.exception("后台恢复账户运行态失败")
 
@@ -60,7 +59,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     Notes
     -----
     未完成初始化配置（见 :func:`axile.common.config.is_configured`）时进入
-    「初始化向导模式」：跳过算法加载、调度器启动与账户初始化（``init_scheduler``
+    「初始化向导模式」：跳过算法加载、调度器启动与账户初始化（``recover_account_runtime_on_startup``
     会读取数据库），仅由前端展示初始化向导并调用 ``/api/v1/init`` 接口；
     待配置写入并重启后再进入正常模式。
 
@@ -95,13 +94,11 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         async with account_services():
             load_configured_algorithm_directories()
             load_configured_algorithm_modules()
-            register_china_channel_jobs(scheduler)
             from axile.server.data_transfer import configure_cleanup_schedule, configure_schedule
 
             configure_cleanup_schedule()
             configure_schedule()
             from axile.server.execution import notification_outbox
-            from axile.server.execution.supplements import recover_supplements
 
             notification_outbox.recovering = True
             try:
@@ -109,7 +106,6 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
                 from axile.server.time_check.service import service as time_check_service
 
                 await time_check_service.start(first_run=settings.time_check_first_run)
-                await recover_supplements()
                 await recover_executions_on_startup()
             finally:
                 notification_outbox.recovering = False

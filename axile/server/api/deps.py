@@ -7,15 +7,6 @@ from fastapi import Depends
 from msgspec import Meta
 
 from axile.server.api.inputs import query_params
-from axile.server.core.scheduler import Scheduler, scheduler
-
-
-def get_scheduler() -> Scheduler:
-    """返回应用共用的调度器实例."""
-    return scheduler
-
-
-SchedDep = Annotated[Scheduler, Depends(get_scheduler)]
 
 
 @dataclass(kw_only=True)
