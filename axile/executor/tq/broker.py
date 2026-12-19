@@ -83,7 +83,7 @@ class TQBroker(Broker):
             raise RuntimeError("TqSdk 配置不可用")
         return self.account_config
 
-    def connect(self) -> None:
+    def connect(self, *, request=None) -> None:
         """建立账户会话。"""
         account_config = self.account_config
         if not isinstance(account_config, TQAccountConfig):
@@ -91,6 +91,8 @@ class TQBroker(Broker):
         self.connection.step("api_connection", "running")
         self._open(account_config, self, self.connection)
         self._sdk_keys: dict[str, set[str] | None] = {"order": set(), "trade": set()}
+        self._require_runtime().install_catalog([])
+        self.on_connection("catalog_ready")
 
     def _install_catalog(self, rows) -> None:
         self._require_runtime().install_catalog(list(self._catalog_records.values()))

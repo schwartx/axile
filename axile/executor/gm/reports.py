@@ -56,7 +56,7 @@ def get_account_assets(executor, *, positions: Literal["local", "broker"] = "bro
         orders = dispatch(
             executor, "query_order", lambda: executor.broker._query_order_records(timeout=query_timeout())
         )
-        executor.reconcile_orders(_reports(executor, orders), watermark, drop_missing=True)
+        executor.ledger.accept_orders(_reports(executor, orders), watermark, drop_missing=True)
     revision = executor.ledger.revision
     fills = dispatch(executor, "query_trades", lambda: executor.broker._query_trade_records(timeout=query_timeout()))
     fills = _reports(executor, fills)
@@ -73,19 +73,19 @@ def _identify[T: (Order, Trade)](executor, row: T) -> T:
     return fact
 
 
-def on_order(executor, order: Order) -> None:
+def on_order(broker, ledger, order: Order) -> None:
     """只向账本提交本账户委托。"""
-    if order.account_id == executor.broker.account_id:
-        _, effects = executor.ledger.stock_report(order, clock_now_iso(tz=UTC))
-        executor.ledger.deliver_effects(effects)
+    if order.account_id == broker.account_id:
+        _, effects = ledger.stock_report(order, clock_now_iso(tz=UTC))
+        ledger.deliver_effects(effects)
 
 
-def record_trade(executor, trade: Trade) -> bool:
+def record_trade(broker, ledger, trade: Trade) -> bool:
     """提交本账户的逐笔成交。"""
-    if trade.account_id != executor.broker.account_id:
+    if trade.account_id != broker.account_id:
         return False
-    accepted, effects = executor.ledger.stock_report(trade, clock_now_iso(tz=UTC))
-    executor.ledger.deliver_effects(effects)
+    accepted, effects = ledger.stock_report(trade, clock_now_iso(tz=UTC))
+    ledger.deliver_effects(effects)
     return accepted is not None
 
 

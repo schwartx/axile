@@ -289,6 +289,12 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     assert runtime.broker.account.execution_timeout == after.execution_timeout == 65
     assert runtime.config.backtest_fee_rate == after.backtest_fee_rate == 0.001
     assert runtime.broker.assets.total_asset == 9999 and runtime.broker.assets.available_cash == 9899
+    trade = next(iter(runtime.broker.trades.values()))
+    key = (trade.symbol, trade.order_id)
+    before = runtime.ledger.order_trades(key)
+    assert len(before) == 1
+    await asyncio.to_thread(runtime.executor.repair_order_trades, *key)
+    assert len(runtime.ledger.order_trades(key)) == 1
     await asyncio.to_thread(runtime.broker.connect)
     assert runtime.broker.assets.contract_state and runtime.broker.assets.total_asset == 9999
     await execution.accept(

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from functools import partial
 from typing import Literal
 
 from axile.executor import catalog_execution
@@ -40,9 +39,9 @@ def _get_account_assets(executor, *, valuation_cache_only):
         if executor.ledger.complete:
             account, positions, fills, _ = executor.broker.query_account(api, include_orders=False)
         else:
-            with _order_set(executor) as watermark:
+            with _order_set(executor.ledger) as watermark:
                 account, positions, fills, orders = executor.broker.query_account(api, include_orders=True)
-                executor.reconcile_orders(orders, watermark, drop_missing=True)
+                executor.ledger.accept_orders(orders, watermark, drop_missing=True)
         return account, positions, fills, executor.ledger.revision
 
     runtime = executor.broker._require_runtime()
@@ -53,12 +52,12 @@ def _get_account_assets(executor, *, valuation_cache_only):
 
 
 @contextmanager
-def _order_set(executor):
+def _order_set(ledger):
     """读取或核对失败时撤销旧的委托状态。"""
     try:
-        yield executor.ledger.order_version
+        yield ledger.order_version
     except (ValueError, TypeError, KeyError, RuntimeError):
-        executor.invalidate_orders("天勤委托截面不完整，等待重新同步")
+        ledger.orders_uncertain("天勤委托截面不完整，等待重新同步")
         raise
 
 
@@ -69,10 +68,10 @@ def close_offset(executor, symbol, sell, volume):
     return executor.single_close_offset(symbol, sell, volume, executor._futures_close_policy)
 
 
-def record_trade(executor, trade: Trade) -> bool:
+def record_trade(broker, ledger, trade: Trade) -> bool:
     """用合约乘数将当日成交写入账户账本。"""
-    instrument = executor.broker._catalog_records.get(trade.native_symbol)
-    return executor.ledger.apply_trade(
+    instrument = broker._catalog_records.get(trade.native_symbol)
+    return ledger.apply_trade(
         trade,
         instrument.multiplier if instrument else None,
         cash_stock=False,
@@ -100,14 +99,6 @@ def _load_initial_assets(self, quantity: bool) -> AccountAssets:
     return self.get_account_assets()
 
 
-def connect(executor):
-    """将合约目录请求放在执行侧的查询额度内。"""
-    broker = executor.broker
-    broker.connect()
-    broker._require_runtime().install_catalog([])
-    executor._instrument_provider.bind(partial(_query_catalog, executor), channel="tq")
-
-
 def prepare_order(executor, symbol, direction, order_type, volume, kwargs):
     """确定天勤开平标志并检查单笔数量。"""
     if kwargs.get("offset_flag") is None:
@@ -122,10 +113,10 @@ def prepare_order(executor, symbol, direction, order_type, volume, kwargs):
     catalog_execution.ensure_instrument_symbols(executor, [symbol])
 
 
-def on_order(executor, report, *, reset=False, cancel_error=None):
+def on_order(broker, ledger, report, *, reset=False, cancel_error=None):
     """处理委托、重连后的完整委托集合和撤单拒绝。"""
     if cancel_error is not None:
-        executor.record_failure(
+        ledger.report_failure(
             "cancel_order",
             str(report.get("instrument_id") or ""),
             str(report["order_id"]) if report.get("order_id") else None,
@@ -133,9 +124,9 @@ def on_order(executor, report, *, reset=False, cancel_error=None):
             event_id=f"tq-notify-{report.get('notification_id')}",
         )
     elif reset:
-        resolver = executor.broker._require_runtime().resolver
-        with _order_set(executor) as watermark:
+        resolver = broker._require_runtime().resolver
+        with _order_set(ledger) as watermark:
             orders = [to_order(value, resolver) for value in report]
-            executor.reconcile_orders(orders, watermark, drop_missing=True)
+            ledger.accept_orders(orders, watermark, drop_missing=True)
     else:
-        executor.ledger.accept_order(report)
+        ledger.accept_order(report)

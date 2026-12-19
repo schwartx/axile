@@ -52,12 +52,26 @@ def _create(runtime: AccountRuntime) -> None:
     runtime.executor = executor
     executor.resident_quota = runtime.risk
 
+    if str(account.trade_channel) == "ctp":
+        executor.logger = executor.logger.bind(account_id=account.id)
+    if bind := getattr(broker, "bind_account", None):
+        bind(account, runtime.catalog)
+    if executor.channel_type in ("ctp", "tq"):
+        executor._instrument_provider = runtime.catalog
+    ledger.on_disconnect = executor.interrupt
+    _bind_notifications(runtime, broker, ledger)
+    runtime.generation += 1
+
+
+def _bind_notifications(runtime, broker, ledger):
+    """按连接隔离柜台状态和账本变化。"""
+
     def observe(observation):
-        if runtime.closing or runtime.disconnected or runtime.executor is not executor:
+        if runtime.closing or runtime.disconnected or runtime.ledger is not ledger:
             return
         runtime.state.observe(observation)
         if observation.status == "error":
-            executor.invalidate_orders("账户连接异常，委托状态待确认")
+            ledger.orders_uncertain("账户连接异常，委托状态待确认")
             replay.sync_replay_connection(runtime, False)
 
     topic = pb.WatchRequest
@@ -69,7 +83,7 @@ def _create(runtime: AccountRuntime) -> None:
     }
 
     def changed(source):
-        if runtime.closing or runtime.disconnected or runtime.executor is not executor:
+        if runtime.closing or runtime.disconnected or runtime.ledger is not ledger:
             return
         if source == AccountEvent.SESSION:
             runtime.state.session_changed()
@@ -77,31 +91,23 @@ def _create(runtime: AccountRuntime) -> None:
             runtime.state.notify(*topics[source])
 
     def market_changed():
-        if not runtime.closing and not runtime.disconnected and runtime.executor is executor:
+        if not runtime.closing and not runtime.disconnected and runtime.ledger is ledger:
             runtime.state.notify(topic.CONNECTION, topic.ESTIMATE)
 
-    if str(account.trade_channel) == "ctp":
-        executor.logger = executor.logger.bind(account_id=account.id)
-    if bind := getattr(broker, "bind_account", None):
-        bind(account, runtime.catalog)
-    if executor.channel_type in ("ctp", "tq"):
-        executor._instrument_provider = runtime.catalog
-    executor.on_event = changed
+    ledger.on_event = changed
     broker.connection.on_market_change = market_changed
     broker.connection.bind(observe)
-    runtime.generation += 1
 
 
 def _release(runtime):
     broker, ledger, executor = runtime.broker, runtime.ledger, runtime.executor
     runtime.broker = runtime.ledger = runtime.executor = None
     if ledger is not None:
-        ledger.on_change = None
+        ledger.on_change = ledger.on_event = ledger.on_disconnect = None
     if broker is None:
         return
     try:
         if executor is not None:
-            executor.on_event = None
             try:
                 close_session(executor.primary_quota)
             finally:
@@ -148,7 +154,7 @@ def _reconcile(runtime, executor):
         or not runtime.broker.is_connected()
         or runtime.ledger.error
     ):
-        executor.invalidate_orders("委托尚未完成核对")
+        runtime.ledger.orders_uncertain("委托尚未完成核对")
         raise AccountConnectionUnavailable("订单回报通道或跨会话委托尚未核清")
 
 
@@ -305,9 +311,9 @@ def _establish(runtime: AccountRuntime, connected: bool):
 
     executor = runtime.executor
     assert executor is not None
-    with runtime.risk.operation(runtime.config, "connection_prepare"):
+    with runtime.risk.operation(runtime.config, "connection_prepare") as guard:
         if not connected:
-            get_channel(runtime.config.trade_channel).connect_broker(executor)
+            runtime.broker.connect(request=guard.dispatch)
         if not runtime.broker.is_connected():
             raise ConnectionError("账户连接初始化结束，但交易通道尚未就绪")
         revision = runtime.broker.connection_revision()

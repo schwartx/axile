@@ -194,8 +194,8 @@ def _exercise(pump, cmd: Any) -> tuple:
         from axile.executor.quota import dispatch
 
         def exercise():
-            _require_new_order_ready(pump.owner, cmd.symbol)
-            pump.owner.invalidate_assets()
+            _require_new_order_ready(pump.owner)
+            pump.owner.ledger.invalidate_assets()
             return pump.owner.broker.submit_option_action(
                 symbol=cmd.symbol, action=action, volume=qty, trade_rule=pump.strategies[cmd.symbol].rules
             )

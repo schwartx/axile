@@ -79,8 +79,8 @@ class Broker(ABC):
         return False
 
     @abstractmethod
-    def connect(self) -> None:
-        """建立账户会话。"""
+    def connect(self, *, request=None) -> None:
+        """建立账户会话。分步登录时通过 request 发出每个请求。"""
 
     @abstractmethod
     def is_connected(self) -> bool:

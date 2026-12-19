@@ -5,9 +5,11 @@ from functools import partial
 from threading import RLock
 from uuid import uuid4
 
+import msgspec
+
 from axile.channels.rebalance_signal import SignalAccountConfig, signal_market_descriptor
 from axile.common.order_param_model import OrderParamModel
-from axile.common.serialization import copy_data, from_payload, to_payload
+from axile.common.serialization import copy_data, encode_fields, from_payload, to_payload
 from axile.executor.broker import Broker
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import OrderDirection, OrderType, PositionDirection
@@ -32,9 +34,22 @@ def create_executor(broker, ledger):
         read_account=read_account,
         linear_pricing=LocalBroker.sizing_inputs,
     )
-    broker.on_trade = partial(ledger.apply_trade, require_close_split=False)
+    executor._accept_trade = bind_reports(broker, ledger)
     broker.on_quote = executor._callback_dispatcher.dispatch_price_data
     return executor
+
+
+def bind_reports(broker, ledger):
+    """独立接收本地成交。"""
+    broker.on_trade = accept_trade = partial(record_trade, broker, ledger)
+    return accept_trade
+
+
+def record_trade(broker, ledger, trade, order=None):
+    """实时和补查都使用撮合时的乘数。"""
+    return ledger.apply_trade(
+        trade, msgspec.json.decode(trade.raw)["unit"], cash_stock=broker.stock, require_close_split=False, order=order
+    )
 
 
 def read_account(executor, *, positions):
@@ -70,7 +85,7 @@ class LocalBroker(Broker):
         self.catalog = catalog
         self.account = account
 
-    def connect(self):
+    def connect(self, *, request=None):
         """恢复上次结算后的资产，打开本地柜台。"""
         snapshot = native_operation_sync("asset_snapshot_latest", {"account_id": self.account_id, "follow_only": True})
         if snapshot is None:
@@ -332,9 +347,10 @@ class LocalBroker(Broker):
                     position_side=side,
                     commission=fee,
                     commission_asset=self.assets.currency,
+                    raw=encode_fields({"unit": unit}),
                 )
                 self.trades[key] = trade
-                self.on_trade(trade, unit, cash_stock=self.stock, order=order)
+                self.on_trade(trade, order)
             return order
 
     def get_pending_orders(self, symbol=None):

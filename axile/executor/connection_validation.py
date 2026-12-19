@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from functools import partial
 
 from axile.channels import get_channel
 from axile.channels.contracts import ConnectionProgress
@@ -13,6 +14,7 @@ from axile.executor.connection_progress import (
 from axile.executor.connection_reconciliation import reconcile_account_connection
 from axile.executor.instrument_catalog import LocalInstrumentCatalogProvider
 from axile.executor.models.account_config import BaseAccountConfig
+from axile.executor.quota import dispatch
 from axile.ledger import Ledger
 
 
@@ -57,7 +59,7 @@ def validate_channel_connection(channel: str, config: BaseAccountConfig, report:
                 from axile.executor.ctp.connection_validation import prepare_validation
 
                 prepare_validation(executor)
-            plugin.connect_broker(executor)
+            broker.connect(request=partial(dispatch, executor))
             reconcile_account_connection(executor)
         finally:
             ledger.on_change = None

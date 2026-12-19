@@ -56,17 +56,6 @@ from axile.ledger import AccountRevisionChanged
 from axile.server._native._trading import AccountAssets, Order, PriceData, Trade, Turnover
 
 
-def _session_changed(executor, state: Literal["starting", "logged_in", "ready", "market_lost", "closed"]):
-    match state:
-        case "starting":
-            executor.ledger.error = None
-        case "market_lost":
-            if executor.ledger.execution is not None:
-                executor.invalidate_assets()
-        case "closed":
-            executor.disconnect_ledger("CTP 连接已关闭")
-
-
 def _close_offset(executor, symbol, sell, volume):
     if executor.ledger.execution is None:
         executor.get_account_assets()
@@ -166,7 +155,7 @@ def _execution_book(executor, execution: str | None):
         except AccountRevisionChanged as exc:
             raise CtpRequestError(str(exc)) from exc
         except RuntimeError as exc:
-            executor.invalidate_assets()
+            executor.ledger.invalidate_assets()
             raise CtpSessionRecoveryRequired(str(exc)) from exc
 
 
@@ -215,25 +204,22 @@ def estimate_equity(executor, *, subscribed: bool = True) -> dict[str, object] |
     return result
 
 
-def record_trade(executor, trade: Trade) -> bool:
+def record_trade(broker, ledger, trade: Trade) -> bool:
     """按柜台关联的订单、交易所和成交编号记账。"""
-    with executor.broker._lock:
+    with broker._lock:
         if not trade.exchange_id:
-            executor.invalidate_assets()
+            ledger.invalidate_assets()
             return False
-        return executor.ledger.apply_trade(
+        return ledger.apply_trade(
             trade,
-            getattr(executor.broker._instruments.get(trade.symbol), "VolumeMultiple", None),
+            getattr(broker._instruments.get(trade.symbol), "VolumeMultiple", None),
             cash_stock=False,
             require_close_split=True,
         )
 
 
-def _order_fields(executor, symbol, order_id, *, refresh=False):
-    fields = executor.ledger.ctp_order_fields((symbol, order_id))
-    if fields is None and refresh:
-        executor.get_pending_orders(symbol)
-        fields = executor.ledger.ctp_order_fields((symbol, order_id))
+def _order_fields(ledger, symbol, order_id):
+    fields = ledger.ctp_order_fields((symbol, order_id))
     if fields is None:
         return {}
     (front, session, ref, sys_id, offset), exchange = fields
@@ -250,7 +236,7 @@ def _order_fields(executor, symbol, order_id, *, refresh=False):
 def _session_orders(executor, query):
     watermark = executor.ledger.order_version
     orders = query()
-    executor.reconcile_orders(orders, watermark)
+    executor.ledger.accept_orders(orders, watermark)
 
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -285,18 +271,13 @@ def _check_planned_orders(executor):
         raise CtpRequestError("规划后出现未决委托或成交，请重新执行")
 
 
-def _link_control_request(executor, guard, rid, name, identity) -> None:
+def _link_control_request(links, guard, rid, name, identity) -> None:
     """在发送前登记有界关联，回调可先于同步调用返回。"""
-    from collections import OrderedDict
-
     if guard is None or not hasattr(guard, "active_attempt_indices"):
         return
     indices = guard.active_attempt_indices()
     if not indices:
         return
-    links = getattr(executor, "_control_request_links", None)
-    if links is None:
-        links = executor._control_request_links = OrderedDict()
     ref = identity.rsplit(":", 1)[-1]
     guard.pin_attempts(indices, True)
     previous = links.pop(rid, None)
@@ -308,27 +289,26 @@ def _link_control_request(executor, guard, rid, name, identity) -> None:
         old.pin_attempts(attempts, False)
 
 
-def _control_request_result(executor, rid, outcome, metadata=None) -> None:
+def _control_request_result(links, rid, outcome, metadata=None) -> None:
     """只更新真实关联到的旧 guard，不消费或退回额度。"""
-    link = getattr(executor, "_control_request_links", {}).get(rid)
+    link = links.get(rid)
     if link is not None:
         guard, indices, _, _, _ = link
         for index in indices:
             guard.update_event_outcome(index, outcome=outcome, metadata=metadata)
 
 
-def _control_order_result(executor, row, outcome, metadata=None, *, order_id=None) -> None:
+def _control_order_result(links, row, outcome, metadata=None, *, order_id=None) -> None:
     ref = str(getattr(row, "OrderRef", ""))
     if not ref:
         return
-    links = getattr(executor, "_control_request_links", {})
     matches = [
         rid
         for rid, (_, _, name, order_ref, identity) in list(links.items())
         if name == "ReqOrderInsert" and ref == order_ref and order_id == identity
     ]
     if len(matches) == 1:
-        _control_request_result(executor, matches[0], outcome, metadata)
+        _control_request_result(links, matches[0], outcome, metadata)
 
 
 def _before_insert(executor, symbol, order_id, volume):
@@ -337,11 +317,11 @@ def _before_insert(executor, symbol, order_id, volume):
     executor.order_submitting(symbol, order_id, get_order_submission_context() or executor.execution_context)
 
 
-def _cancel_rejected(executor, rid, row, detail):
-    _control_request_result(executor, rid, "broker_rejected", {"error_id": detail[0], "error_msg": detail[1]})
-    link = getattr(executor, "_control_request_links", {}).get(rid)
+def _cancel_rejected(ledger, links, rid, row, detail):
+    _control_request_result(links, rid, "broker_rejected", {"error_id": detail[0], "error_msg": detail[1]})
+    link = links.get(rid)
     if link is not None:
-        executor.record_failure(
+        ledger.report_failure(
             "cancel_order",
             str(getattr(row, "InstrumentID", "")),
             link[4],
@@ -351,30 +331,28 @@ def _cancel_rejected(executor, rid, row, detail):
         )
 
 
-def _accept_report(executor, row):
-    broker = executor.broker
+def _accept_report(broker, ledger, links, row):
     with broker._lock:
         if broker._closed or broker._invalid_reason:
             return
         try:
             o = broker._convert_order(row)
-            if not executor.ledger.accept_order(o):
+            if not ledger.accept_order(o):
                 return
         except RuntimeError as exc:
             broker._invalidate_connection(str(exc))
             return
     if o.status != OrderStatus.UNKNOWN:
         _control_order_result(
-            executor,
+            links,
             row,
             "broker_rejected" if o.status == OrderStatus.REJECTED else "broker_acknowledged",
             order_id=o.order_id,
         )
 
 
-def _reject_report(executor, row, info, *, source: str) -> None:
+def _reject_report(broker, ledger, links, row, info, *, source: str) -> None:
     """把异步报单拒绝关联到稳定订单身份，并推进 REJECTED 终态。"""
-    broker = executor.broker
     detail = insert_error_detail(info)
     if detail is None:
         return
@@ -393,7 +371,7 @@ def _reject_report(executor, row, info, *, source: str) -> None:
             broker.logger.error(f"报单拒绝无法关联订单: ErrorID={error_id}, {error_msg}, source={source}")
             return
         symbol = str(getattr(row, "InstrumentID", "") or "")
-        key = _order_fields(executor, symbol, order_id)
+        key = _order_fields(ledger, symbol, order_id)
         direction = getattr(row, "Direction", None)
         if direction == td.THOST_FTDC_D_Sell:
             direction_value = OrderDirection.SELL.value
@@ -433,21 +411,21 @@ def _reject_report(executor, row, info, *, source: str) -> None:
             raw=encode_fields({"error_id": error_id, "error_msg": error_msg, "reject_source": source}),
         )
         broker.logger.error(f"报单拒绝已关联订单 {order_id}: ErrorID={error_id}, {error_msg}, source={source}")
-        if not executor.ledger.accept_order(rejected):
+        if not ledger.accept_order(rejected):
             return
         _control_order_result(
-            executor, row, "broker_rejected", {"error_id": error_id, "error_msg": error_msg}, order_id=order_id
+            links, row, "broker_rejected", {"error_id": error_id, "error_msg": error_msg}, order_id=order_id
         )
 
 
-def on_order(executor, row, *, cancel_error=None, request_id=None, insert_error=None, source=None):
+def on_order(broker, ledger, links, row, *, cancel_error=None, request_id=None, insert_error=None, source=None):
     """按柜台回报类型核对报撤结果。"""
     if cancel_error is not None:
-        _cancel_rejected(executor, request_id, row, cancel_error)
+        _cancel_rejected(ledger, links, request_id, row, cancel_error)
     elif source is not None:
-        _reject_report(executor, row, insert_error, source=source)
+        _reject_report(broker, ledger, links, row, insert_error, source=source)
     else:
-        _accept_report(executor, row)
+        _accept_report(broker, ledger, links, row)
 
 
 def _convert_trade(executor, row):

@@ -149,7 +149,7 @@ class GMBroker(Broker):
         """将 GM 或 Tushare A 股代码统一为 Tushare 格式."""
         return GM_SYMBOL_RESOLVER.normalize(symbol)
 
-    def connect(self) -> None:
+    def connect(self, *, request=None) -> None:
         """初始化并建立GM连接."""
         account_config = self.account_config
         if not isinstance(account_config, GMAccountConfig):

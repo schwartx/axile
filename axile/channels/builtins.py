@@ -112,12 +112,6 @@ def _validate_tq_connection(config: BaseAccountConfig, report: ConnectionProgres
     validate_channel_connection("tq", config, report)
 
 
-def _connect_ctp(executor):
-    from axile.executor.ctp import connect
-
-    connect(executor)
-
-
 def _create_ctp_broker(config: BaseAccountConfig):
     from axile.executor.ctp.broker import CTPBroker
 
@@ -172,12 +166,6 @@ def _create_gm_executor(broker, ledger):
     from axile.executor.gm import create_executor
 
     return create_executor(broker, ledger)
-
-
-def _connect_tq(executor):
-    from axile.executor.tq.fills import connect
-
-    connect(executor)
 
 
 def _create_tq_broker(config: BaseAccountConfig):
@@ -313,7 +301,6 @@ def _ctp_plugin() -> ChannelPlugin:
         ),
         account_config_model=CTPAccountConfig,
         create_broker=_create_ctp_broker,
-        connect_broker=_connect_ctp,
         create_executor=_create_ctp_executor,
         configure_market_data=_configure_ctp_market_data,
         validate_connection=_validate_ctp_connection,
@@ -572,7 +559,6 @@ def _tq_plugin() -> ChannelPlugin:
         ),
         account_config_model=TQAccountConfig,
         create_broker=_create_tq_broker,
-        connect_broker=_connect_tq,
         create_executor=_create_tq_executor,
         configure_market_data=_configure_tq_market_data,
         execution_backend="process",

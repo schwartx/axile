@@ -369,7 +369,7 @@ class AccountRuntime:
                 executor.progress_observer = None
                 executor.controller = None
                 executor.execution_context = {}
-                executor.ledger.end_execution()
+                self.ledger.end_execution()
 
     def read_sync(self, account, query):
         """已占用账户槽的查询和组合试算共用只读路径。"""
@@ -538,7 +538,7 @@ class AccountRuntime:
         if executor:
             if self.state.needs_reconciliation or not self.broker.is_connected():
                 if not self.ledger.error:
-                    executor.invalidate_orders("订单回报通道异常，委托状态待确认")
+                    self.ledger.orders_uncertain("订单回报通道异常，委托状态待确认")
             if self.ready or self.broker.connection_recovery_in_progress():
                 return None
         if self.unresolved_orders or (executor and executor.order_snapshot()["data"]):

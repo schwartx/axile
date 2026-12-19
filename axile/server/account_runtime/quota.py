@@ -80,9 +80,9 @@ class Risk:
     def operation(self, account, source):
         """连接和查询仅借用额度，不参与交易生命周期。"""
         with self.runtime.resource_lock:
-            self.open(account, uuid4().hex, operation=source)
+            guard = self.open(account, uuid4().hex, operation=source)
         try:
-            yield
+            yield guard
         finally:
             with self.runtime.resource_lock:
                 self.finish()

@@ -6,6 +6,7 @@ from collections.abc import Callable
 from datetime import UTC
 from enum import Enum, auto
 from typing import Any
+from uuid import uuid4
 
 from loguru import logger
 
@@ -50,9 +51,9 @@ def _save_terminal(order: Order, context: dict[str, Any]) -> bool:
 
 
 class Ledger(AccountLedger):
-    """每个账户连接共用一个原生账本。只在写入结束后通知执行端。"""
+    """每个账户连接共用一个原生账本。在写入结束后分别通知账户和执行端。"""
 
-    __slots__ = ("on_change",)
+    __slots__ = ("on_change", "on_event", "on_disconnect")
 
     on_change: Callable[[bool], None] | None
 
@@ -62,6 +63,68 @@ class Ledger(AccountLedger):
 
     def __init__(self):
         self.on_change = None
+        self.on_event: Callable[[AccountEvent], None] | None = None
+        self.on_disconnect: Callable[[str], None] | None = None
+
+    def changed(self, source: AccountEvent) -> None:
+        """通知账户运行时更新对应主题。"""
+        if notify := self.on_event:
+            notify(source)
+
+    def orders_changed(self, interrupted: bool) -> None:
+        """订单变化同时唤醒执行等待。"""
+        self.changed(AccountEvent.ORDER)
+        if wake := self.on_change:
+            wake(interrupted)
+
+    def invalidate_assets(self) -> None:
+        """撤销资产依据。"""
+        self.invalidate()
+        self.changed(AccountEvent.BALANCE)
+
+    def orders_uncertain(self, message: str) -> None:
+        """委托需要重新核对。"""
+        self.invalidate_orders(message)
+        self.changed(AccountEvent.SESSION)
+        self.orders_changed(False)
+
+    def disconnected(self, reason: str) -> None:
+        """清除连接级数据并保留恢复约束。"""
+        if interrupt := self.on_disconnect:
+            interrupt(reason)
+        self.disconnect(reason, clock_now_iso(tz=UTC))
+        self.changed(AccountEvent.SESSION)
+        self.orders_changed(False)
+
+    def report_failure(
+        self,
+        operation: str,
+        symbol: str,
+        order_id: str | None,
+        message: str,
+        *,
+        event_id: str | None = None,
+        outcome: str = "unknown",
+    ) -> None:
+        """保存渠道操作失败的审计信息。"""
+        self.record_failure(
+            (event_id or uuid4().hex, operation, outcome, symbol, order_id, message, clock_now_iso(tz=UTC))
+        )
+
+        self.changed(AccountEvent.FAILURE)
+
+    def accept_orders(
+        self,
+        orders: list[Order],
+        watermark: int,
+        *,
+        drop_missing: bool = False,
+        symbol: str | None = None,
+    ) -> list[int]:
+        """按查询起始版本合并委托，交付已采纳行的下标。"""
+        accepted, effects = self.reconcile_orders(orders, watermark, drop_missing, symbol, clock_now_iso(tz=UTC))
+        self.deliver_effects(effects)
+        return accepted
 
     def accept_order(
         self,
@@ -100,5 +163,5 @@ class Ledger(AccountLedger):
         for order, context in tasks or ():
             written = _save_terminal(order, context)
             self.finish_delivery(order, context, written)
-        if wake is not None and self.on_change is not None:
-            self.on_change(wake)
+        if wake is not None:
+            self.orders_changed(wake)

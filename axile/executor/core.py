@@ -162,23 +162,29 @@ class Executor:
                 kwargs["offset_flag"] = settlement._close_offset(self, symbol, direction == OrderDirection.SELL, volume)
 
             broker = cast("CTPBroker", self._live)
-            with broker._lock:
-                req, order = broker.prepare_order(symbol, direction, order_type, volume, price, **kwargs)
-                _require_new_order_ready(self, symbol)
+            pending = None
+
+            def before_send(order, rid):
+                nonlocal pending
+                _require_new_order_ready(self)
                 authorize(order)
-                rid = broker._next_id()
+                pending = (symbol, order.order_id)
                 settlement._link_control_request(
-                    self, self.get_control_session(), rid, "ReqOrderInsert", order.order_id
+                    self._control_request_links, self.get_control_session(), rid, "ReqOrderInsert", order.order_id
                 )
-                try:
-                    broker.send_order(req, rid=rid)
-                except CtpRequestError:
-                    self.ledger.not_sent((symbol, order.order_id))
-                    raise
-                except Exception:
-                    self.invalidate_assets()
-                    raise
-                return order
+
+            try:
+                return broker.place_order(
+                    symbol, direction, order_type, volume, price, before_send=before_send, **kwargs
+                )
+            except CtpRequestError:
+                if pending:
+                    self.ledger.not_sent(pending)
+                raise
+            except Exception:
+                if pending:
+                    self.ledger.invalidate_assets()
+                raise
         if self.channel_type == "rebalance_signal":
             return self._live.place_order(
                 symbol,
@@ -242,22 +248,31 @@ class Executor:
 
             validate_instrument(symbol)
             validate_cancel_id(order_id)
-            key = settlement._order_fields(self, symbol, order_id, refresh=True)
+            key = settlement._order_fields(self.ledger, symbol, order_id)
+            if not key:
+                self.get_pending_orders(symbol)
+                key = settlement._order_fields(self.ledger, symbol, order_id)
             if not key:
                 raise ValueError(f"找不到订单撤单键: {order_id}")
             broker = cast("CTPBroker", self._live)
 
+            authorized = False
+
+            def before_send(rid):
+                nonlocal authorized
+                authorize()
+                authorized = True
+                settlement._link_control_request(
+                    self._control_request_links, self.get_control_session(), rid, "ReqOrderAction", order_id
+                )
+
             def cancel():
-                with broker._lock:
-                    broker._require_session_ready()
-                    authorize()
-                    rid = broker._next_id()
-                    settlement._link_control_request(self, self.get_control_session(), rid, "ReqOrderAction", order_id)
-                    try:
-                        return broker.cancel_order(symbol, order_id, key=key, rid=rid)
-                    except Exception:
-                        self.invalidate_assets()
-                        raise
+                try:
+                    return broker.cancel_order(symbol, order_id, key=key, before_send=before_send)
+                except Exception:
+                    if authorized:
+                        self.ledger.invalidate_assets()
+                    raise
 
             return dispatch(self, "ReqOrderAction", cancel, symbol=symbol)
         authorize()
@@ -285,6 +300,7 @@ class Executor:
     ) -> None:
         """使用当前账户连接的账本初始化执行编排。"""
         self.broker = broker
+        self._accept_trade: Callable[[Trade], bool]
         self._prepared_execution = None
         self._instrument_provider = None
         self._catalog_frozen = False
@@ -296,11 +312,9 @@ class Executor:
         self.account_config = broker.account_config if broker is not None else account_config
         self.execution_context: ObjectDict = {}
         self.ledger = ledger
-        ledger.on_change = self.notify_orders
         self.control_lock = RLock()
         self.control_signals: dict[int, Event] = {}
         self.on_change: Callable[[], None] | None = None
-        self.on_event: Callable[[AccountEvent], None] | None = None
 
         self._read_income = read_income
         self._linear_pricing = linear_pricing
@@ -318,15 +332,6 @@ class Executor:
         if quote is not None:
             record_quote(self, quote)
             self._callback_dispatcher.dispatch_price_data(quote)
-
-    def on_connection(self, state, reason=""):
-        """处理交易会话恢复或中断。"""
-        if state == "disconnected":
-            self.trading_disconnected(reason)
-        elif state == "closed":
-            self._callback_dispatcher.clear_all_callbacks()
-        elif state == "synchronized":
-            self.trading_synchronized()
 
     def single_close_offset(self, symbol, sell, volume, policy):
         """按账户持仓和当前交易所规则选择平仓标志。"""
@@ -363,17 +368,7 @@ class Executor:
 
     def quote_received(self) -> None:
         """行情已经由渠道接收，可读取新价格。"""
-        self.account_changed(AccountEvent.QUOTE)
-
-    def trading_synchronized(self) -> None:
-        """SDK 已同步，能否交易仍取决于账户核对。"""
-        self.account_changed(AccountEvent.SESSION)
-
-    def trading_disconnected(self, reason: str) -> None:
-        """唤醒全部执行线程，并废弃此交易连接上的账本。"""
-        if controller := self.controller:
-            controller.disconnect(reason)
-        self.disconnect_ledger(reason)
+        self.ledger.changed(AccountEvent.QUOTE)
 
     @property
     def account_execution_id(self) -> str | None:
@@ -717,7 +712,7 @@ class Executor:
                         or getattr(exc, "return_code", None) is not None
                         or getattr(exc, "order_rejected", False),
                     )
-                self.record_failure(
+                self.ledger.report_failure(
                     "place_order",
                     normalized_symbol,
                     None,
@@ -734,7 +729,7 @@ class Executor:
         def refresh():
             watermark = self.ledger.order_version
             orders = self._get_pending_orders_impl(normalized)
-            self.reconcile_orders(orders, watermark, symbol=normalized)
+            self.ledger.accept_orders(orders, watermark, symbol=normalized)
 
         dispatch(
             self,
@@ -857,7 +852,7 @@ class Executor:
         for trade in rows:
             if (trade.symbol, trade.order_id) != (symbol, order_id):
                 raise ValueError("补查成交与查询委托身份不一致")
-            self._live.on_trade(trade)
+            self._accept_trade(trade)
 
     def handle_termination_checkpoint(self, symbol: str | None = None) -> None:
         """在执行检查点响应 terminate 请求."""
@@ -973,7 +968,7 @@ class Executor:
         except Exception as exc:
             rejected = getattr(exc, "cancel_rejected", False)
             outcome = "blocked" if isinstance(exc, CancelNotAllowedError) else "unknown"
-            self.record_failure(
+            self.ledger.report_failure(
                 "cancel_order",
                 normalized_symbol,
                 order_id,
@@ -986,7 +981,7 @@ class Executor:
         if canceled:
             self.ledger.expire_orders()
         else:
-            self.record_failure(
+            self.ledger.report_failure(
                 "cancel_order", normalized_symbol, order_id, "撤单未提交成功或结果待确认", outcome="unknown"
             )
         return canceled
@@ -1046,28 +1041,6 @@ class Executor:
         """注销价格数据回调函数."""
         self._callback_dispatcher.unregister_price_callback(callback)
 
-    def account_changed(self, source: AccountEvent) -> None:
-        """只报告变化来源，交易执行的唤醒回调独立保留。"""
-        if notify := self.on_event:
-            notify(source)
-
-    def record_failure(
-        self,
-        operation: str,
-        symbol: str,
-        order_id: str | None,
-        message: str,
-        *,
-        event_id: str | None = None,
-        outcome: str = "unknown",
-    ) -> None:
-        """保存渠道操作失败的审计信息。"""
-        self.ledger.record_failure(
-            (event_id or uuid4().hex, operation, outcome, symbol, order_id, message, clock_now_iso(tz=UTC))
-        )
-
-        self.account_changed(AccountEvent.FAILURE)
-
     @contextmanager
     def sending_order(self, symbol: str, reservation: int | None) -> Iterator[None]:
         """标记渠道发送窗口，退出时处理尚未归属的回报。"""
@@ -1075,40 +1048,20 @@ class Executor:
         try:
             yield
         finally:
-            self.notify_orders(self.ledger.end_send(symbol, execution))
-
-    def notify_orders(self, interrupted: bool) -> None:
-        """账本判定中断时唤醒等待中的执行。"""
-        self.account_changed(AccountEvent.ORDER)
-        if interrupted and self.controller:
-            self.controller.cancel_event.set()
-        if (notify := self.on_change) is not None:
-            notify()
+            self.ledger.orders_changed(self.ledger.end_send(symbol, execution))
 
     def order_submitting(self, symbol: str, order_id: str, context: dict[str, object]) -> None:
         """提交时冻结执行归属，补领早于登记到达的终态。"""
         if context.get("execution_id") and context.get("account_id") is not None and context.get("algorithm"):
             self.ledger.deliver_effects(self.ledger.register_terminal((symbol, order_id), dict(context)))
 
-    def invalidate_assets(self) -> None:
-        """撤销观测依据，同时唤醒依赖这份资产的读者。"""
-        self.ledger.invalidate()
-        self.account_changed(AccountEvent.BALANCE)
-
-    def invalidate_orders(self, message: str) -> None:
-        """标记委托快照需要重新同步。"""
-        self.ledger.invalidate_orders(message)
-        self.account_changed(AccountEvent.SESSION)
-        self.notify_orders(False)
-
-    def disconnect_ledger(self, message: str) -> None:
-        """清除连接级数据，保留跨连接恢复约束。"""
-        self.ledger.disconnect(message, clock_now_iso(tz=UTC))
-        self.account_changed(AccountEvent.SESSION)
+    def interrupt(self, reason: str) -> None:
+        """中断执行并唤醒等待额度的线程。"""
+        if controller := self.controller:
+            controller.disconnect(reason)
         with self.control_lock:
             for event in self.control_signals.values():
                 event.set()
-        self.notify_orders(False)
 
     def remember_assets(
         self,
@@ -1129,7 +1082,7 @@ class Executor:
             ctp,
         ):
             raise AccountRevisionChanged("账户执行已开始或委托成交未对齐，无法采纳本次快照")
-        self.account_changed(AccountEvent.ORDER if confirmed is not None else AccountEvent.BALANCE)
+        self.ledger.changed(AccountEvent.ORDER if confirmed is not None else AccountEvent.BALANCE)
         return assets
 
     def refresh_cash(
@@ -1157,7 +1110,7 @@ class Executor:
         row = self.ledger.refresh_cash(revision, (total, available), update)
         if row is None:
             raise AccountRevisionChanged("资金查询期间委托或成交发生变化，请重新读取账户")
-        self.account_changed(AccountEvent.BALANCE)
+        self.ledger.changed(AccountEvent.BALANCE)
         return row
 
     def order_submitted(self, symbol: str, token: int | None, order: Order) -> None:
@@ -1180,19 +1133,6 @@ class Executor:
         if terminal is not None and reconciled is not None:
             reconciled(terminal)
         return terminal, repair
-
-    def reconcile_orders(
-        self,
-        orders: list[Order],
-        watermark: int,
-        *,
-        drop_missing: bool = False,
-        symbol: str | None = None,
-    ) -> list[int]:
-        """按查询起始版本合并委托，交付已采纳行的下标。"""
-        accepted, effects = self.ledger.reconcile_orders(orders, watermark, drop_missing, symbol, clock_now_iso(tz=UTC))
-        self.ledger.deliver_effects(effects)
-        return accepted
 
     def order_snapshot(self) -> dict[str, Any]:
         """返回挂单、最近终态和同步进度。"""

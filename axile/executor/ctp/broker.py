@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
+from functools import partial
 from pathlib import Path
 from sys import float_info
 from types import SimpleNamespace
@@ -397,18 +398,22 @@ class CTPBroker(Broker):
             self._invalidate_connection(error)
             raise
 
-    def connect(self):
-        """独立连接，按协议顺序发送每一步。"""
-        for name, request, stage in self.connection_requests():
-            self._send_stage(name, request, stage)
+    def connect(self, *, request=None):
+        """按协议逐次发出认证、登录、结算请求。"""
+        for name, payload, stage in self._connection_requests():
+            send = partial(self._send_stage, name, payload, stage)
+            if request is None:
+                send()
+            else:
+                request(name, send)
+        self._require_active_connection()
 
-    def connection_requests(self):
+    def _connection_requests(self):
         """认证、登录和结算确认由柜台回报推进。"""
         account_config = self.account_config
         validate_config(account_config)
         with self._lock:
             self._require_active_connection()
-            self.on_connection("starting")
         if not isinstance(account_config, CTPAccountConfig):
             raise TypeError("账户需要 CTPAccountConfig")
         required = ("broker_id", "investor_id", "password", "td_front", "md_front", "app_id", "auth_code")
@@ -444,8 +449,6 @@ class CTPBroker(Broker):
         self.connection.step("trader_login", "running")
         yield "ReqUserLogin", build_trader_login(account_config), self._login
         self._wait(self._login, "登录")
-        with self._lock:
-            self.on_connection("logged_in")
         self.connection.step("trader_login", "passed", step_details(self, "trader_login"))
         self.connection.step("settlement", "running")
         pending = _PendingQuery([], threading.Event())
@@ -473,7 +476,6 @@ class CTPBroker(Broker):
             for row in self._startup_trades:
                 self.on_trade(self._convert_trade(row))
             self._startup_trades.clear()
-            self.on_connection("ready")
             self._ready = True
         self.connection.step("channel_ready", "passed", step_details(self, "channel_ready"))
         self.connection.succeeded()
@@ -1008,15 +1010,15 @@ class CTPBroker(Broker):
             offset=OFFSETS.get(offset, ""),
         )
 
-    def place_order(self, symbol, direction, order_type, volume, price=0, **kwargs):
-        """独立报单。"""
-        req, order = self.prepare_order(symbol, direction, order_type, volume, price, **kwargs)
-        self.send_order(req)
-        return order
-
-    def send_order(self, request, *, rid=None):
-        """发送本会话已构造的原生报单。"""
-        self._send("ReqOrderInsert", request, rid=rid)
+    def place_order(self, symbol, direction, order_type, volume, price=0, *, before_send=None, **kwargs):
+        """请求号和委托身份必须在同步回报可能到达之前确定。"""
+        with self._lock:
+            req, order = self.prepare_order(symbol, direction, order_type, volume, price, **kwargs)
+            rid = self._next_id()
+            if before_send:
+                before_send(order, rid)
+            self._send("ReqOrderInsert", req, rid=rid)
+            return order
 
     def prepare_order(self, symbol, direction, order_type, volume, price=0, **kwargs):
         """按指定开平标志提交委托。"""
@@ -1038,7 +1040,7 @@ class CTPBroker(Broker):
             )
             return self.build_order(symbol, direction, order_type, volume, price, offset)
 
-    def cancel_order(self, symbol, order_id, *, key=None, rid=None):
+    def cancel_order(self, symbol, order_id, *, key=None, before_send=None):
         """用柜台撤单键或同交易日的稳定委托号撤单。"""
         validate_instrument(symbol)
         validate_cancel_id(order_id)
@@ -1047,12 +1049,18 @@ class CTPBroker(Broker):
             if day != self._trading_day or not int(front) or not int(session) or not ref:
                 raise ValueError("无效的当日委托号")
             key = {"front_id": front, "session_id": session, "order_ref": ref}
-        req = build_order_cancel(self._config(), symbol=symbol, key=key)
-        self._send("ReqOrderAction", req, rid=rid)
+        with self._lock:
+            self._require_session_ready()
+            req = build_order_cancel(self._config(), symbol=symbol, key=key)
+            rid = self._next_id()
+            if before_send:
+                before_send(rid)
+            self._send("ReqOrderAction", req, rid=rid)
         return True
 
     def submit_option_action(self, symbol, action, volume, **kwargs):
         """提交期权指令。"""
+        self._require_session_ready(symbol)
         if symbol not in self._instruments:
             raise ValueError(f"未知 CTP 合约: {symbol}")
         if not isinstance(volume, int) or volume <= 0:

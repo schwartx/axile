@@ -1,5 +1,6 @@
 """组装 CTP Broker 和账户执行流程。"""
 
+from collections import OrderedDict
 from contextlib import nullcontext
 from functools import partial
 
@@ -27,28 +28,19 @@ def create_executor(broker, ledger):
         initial_account=settlement.initial_account_assets,
         execution_query=settlement.read_execution_assets,
     )
-    broker.on_order = partial(settlement.on_order, executor)
-    broker.on_trade = partial(settlement.record_trade, executor)
+    executor._control_request_links = OrderedDict()
+    executor._accept_trade = bind_reports(
+        broker, ledger, links=executor._control_request_links, catalog=partial(_catalog, executor)
+    )
     broker.on_quote = executor.on_quote
-    broker.on_connection = partial(on_connection, executor)
-    broker.on_account_change = executor.invalidate_assets
     executor._validation_catalog = False
     return executor
 
 
-def connect(executor):
-    """逐次计量 CTP 认证、登录和结算请求。"""
-    broker = executor.broker
-    for name, request, stage in broker.connection_requests():
-        dispatch(executor, name, partial(broker._send_stage, name, request, stage))
-    broker._require_active_connection()
-
-
-def _require_new_order_ready(executor, symbol=None):
+def _require_new_order_ready(executor):
     """未归属成交只阻止新增委托，不阻止健康会话撤销已知订单。"""
     from axile.executor.ctp.errors import CtpRequestError, CtpSessionRecoveryRequired
 
-    executor.broker._require_session_ready()
     controller = executor.controller
     if controller is not None:
         controller.checkpoint(executor.ledger)
@@ -60,14 +52,35 @@ def _require_new_order_ready(executor, symbol=None):
         raise CtpRequestError(f"CTP {exc}") from exc
     except RuntimeError as exc:
         raise CtpSessionRecoveryRequired("本轮持仓账本失效，禁止新单") from exc
-    if symbol:
-        executor.broker._require_session_ready(symbol)
 
 
-def on_connection(executor, state, reason=""):
-    """只处理会话变化对账户的影响。"""
+def bind_reports(broker, ledger, *, links=None, catalog=None):
+    """独立接收委托、成交和连接状态；请求关联仅用于柜台回执。"""
     from axile.executor.ctp import settlement
+    from axile.ledger import AccountEvent
 
+    def on_connection(state, reason=""):
+        if state == "disconnected":
+            ledger.disconnected(reason)
+        elif state == "market_lost" and ledger.execution is not None:
+            ledger.invalidate_assets()
+        elif state == "closed":
+            ledger.disconnected("CTP 连接已关闭")
+        elif state in ("catalog_progress", "synchronized"):
+            if catalog:
+                catalog(state, reason)
+            if state == "synchronized" and not catalog:
+                ledger.changed(AccountEvent.SESSION)
+
+    broker.on_order = partial(settlement.on_order, broker, ledger, links if links is not None else {})
+    broker.on_trade = accept_trade = partial(settlement.record_trade, broker, ledger)
+    broker.on_connection = on_connection
+    broker.on_account_change = ledger.invalidate_assets
+    return accept_trade
+
+
+def _catalog(executor, state, reason):
+    """同步合约来源或报告加载进度。"""
     if state == "synchronized":
         if executor._validation_catalog:
             from axile.executor.ctp.connection_validation import reconcile_sample
@@ -77,10 +90,6 @@ def on_connection(executor, state, reason=""):
             executor._instrument_provider.bind(partial(query_catalog, executor), channel="ctp")
     elif state == "catalog_progress":
         executor._instrument_provider.progress(reason)
-    elif state == "disconnected":
-        executor.trading_disconnected(reason)
-    else:
-        settlement._session_changed(executor, state)
 
 
 def query_catalog(executor, symbols, timeout, *, by_product=False):

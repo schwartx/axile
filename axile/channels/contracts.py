@@ -46,10 +46,6 @@ type CanonicalizeSymbol = Callable[[str], str]
 type QuantizeTargetQuantity = Callable[[float, float, float], float]
 
 
-def _connect_broker(executor: Executor) -> None:
-    executor.broker.connect()
-
-
 def _identity_symbol(symbol: str) -> str:
     """默认不做合约别名合并."""
     return symbol
@@ -467,8 +463,6 @@ class ChannelPlugin:
         创建未登录的柜台实例。
     create_executor : ExecutorFactory
         使用账户提供的柜台和账本创建执行器。
-    connect_broker : Callable
-        登录需要分步计量或加载合约时由账户调用。
     execution_backend : ExecutionBackend
         执行阻塞渠道逻辑所用的隔离后端。
     required_modules : tuple[str, ...]
@@ -498,7 +492,6 @@ class ChannelPlugin:
     account_config_model: type[BaseAccountConfig]
     create_broker: Callable[[BaseAccountConfig], Broker] | None = None
     create_executor: ExecutorFactory | None = None
-    connect_broker: Callable[[Executor], None] = _connect_broker
     execution_backend: ExecutionBackend = "process"
     required_modules: tuple[str, ...] = ()
     install_extra: str | None = None
