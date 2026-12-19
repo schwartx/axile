@@ -58,7 +58,7 @@ def account_control_scope(owner, guard, *, source=None):
     if source is None and scoped_session(owner) is guard:
         yield
         return
-    if guard.port is not owner.account_orders:
+    if guard.port is not owner:
         raise RuntimeError("流控会话不属于当前账户账本")
     token = _scope.set((owner, guard, source or guard.operation_source))
     try:
@@ -125,7 +125,7 @@ class Quota:
             wait_clock=clock,
             termination_checkpoint=owner.handle_termination_checkpoint,
         )
-        guard.bind(owner.account_orders)
+        guard.bind(owner)
         return guard
 
     def bind(self, port):

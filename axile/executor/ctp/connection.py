@@ -51,3 +51,15 @@ def report_ctp_stage(monitor: ConnectionMonitor, error: BaseException, stage: st
         if stage == "认证"
         else (f"核对{stage}阶段所需的连接配置与网络访问。", "处理故障后创建新实例重新连接；发起连接本身不会确认恢复。"),
     )
+
+
+def initialization_problem(kind):
+    """只确认原生 API 初始化阶段，不推断登录或凭证状态。"""
+    return connection_problem(
+        f"{kind}连接初始化失败",
+        f"CTP {kind} API 创建、注册或初始化过程失败。",
+        facts={"失败阶段": f"{kind} API 初始化"},
+        facts_title="初始化阶段",
+        steps_title="初始化检查",
+        steps=(f"检查{kind}前置配置和本机 SDK 运行条件。",),
+    )

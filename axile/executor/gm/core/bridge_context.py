@@ -17,7 +17,8 @@ from axile.executor.connection_state import ConnectionMonitor
 from axile.executor.gm.equity import GMEquity
 
 if TYPE_CHECKING:
-    from axile.executor.gm.core.strategy_bridge import GMBridgeEventSink, GMBridgeRequest
+    from axile.executor.gm.broker import GMBroker
+    from axile.executor.gm.core.strategy_bridge import GMBridgeRequest
 
 GMStartupHistoryEntry: TypeAlias = dict[str, object]
 GMStartupStateValue: TypeAlias = str | int | float | bool | None | GMStartupHistoryEntry | list[GMStartupHistoryEntry]
@@ -30,8 +31,8 @@ class GMStrategyRuntimeContext:
 
     Attributes
     ----------
-    dispatcher : GMBridgeEventSink
-        用于分发订单、成交和行情事件的桥接 sink。
+    broker : GMBroker
+        接收订单、成交和行情事件的 Broker。
     ready_event : threading.Event
         策略初始化完成后通知主线程的事件对象。
     stop_event : threading.Event
@@ -52,7 +53,7 @@ class GMStrategyRuntimeContext:
         GM bridge 请求定时器 ID；未创建时为 ``0``。
     """
 
-    dispatcher: GMBridgeEventSink
+    broker: GMBroker
     ready_event: threading.Event
     stop_event: threading.Event
     stats: dict[str, int]

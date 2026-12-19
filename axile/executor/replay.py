@@ -22,12 +22,17 @@ _command_context: ContextVar[tuple[str | None, ReplayReceipt | None] | None] = C
 )
 
 
+def replay_source(owner):
+    """实盘录制身份随 SDK 会话持有，离线事件源直接持有。"""
+    return getattr(owner, "broker", None) or owner
+
+
 def capture_receipt(owner: object | None) -> ReplayReceipt | None:
     """固定观察者和代次，后续阶段不借用新的录制身份。"""
-    observer = getattr(owner, "_replay_observer", None)
+    observer = getattr(replay_source(owner), "_replay_observer", None)
     if observer is None:
         return None
-    generation = getattr(owner, "_replay_sync_generation", None)
+    generation = getattr(replay_source(owner), "_replay_sync_generation", None)
     return ReplayReceipt(observer, generation if type(generation) is int else None)
 
 
@@ -80,19 +85,19 @@ def capture_transport(
 
 def set_replay_observer(owner: object, callback: ReplayObserver | None) -> None:
     """绑定账户观察者；空闲执行器不创建后台资源。"""
-    setattr(owner, "_replay_observer", callback)
+    setattr(replay_source(owner), "_replay_observer", callback)
 
 
 def replay_enabled(owner: object) -> bool:
     """允许渠道在构造观察数据前进行轻量开关检查。"""
-    return getattr(owner, "_replay_observer", None) is not None
+    return getattr(replay_source(owner), "_replay_observer", None) is not None
 
 
 def begin_query(owner: object, scope: list[str]) -> dict[str, object] | None:
     """在正常查询开始前取得本地覆盖身份，不执行查询或分配交易请求。"""
     if not replay_enabled(owner):
         return None
-    recorder = getattr(owner, "_replay_recorder", None)
+    recorder = getattr(replay_source(owner), "_replay_recorder", None)
     if recorder is None:
         return None
     try:
@@ -103,7 +108,7 @@ def begin_query(owner: object, scope: list[str]) -> dict[str, object] | None:
 
 def finish_query(owner: object, token: dict[str, object] | None) -> None:
     """结束查询并释放未交付的覆盖凭据，不改变查询结果。"""
-    recorder = getattr(owner, "_replay_recorder", None)
+    recorder = getattr(replay_source(owner), "_replay_recorder", None)
     if recorder is None or token is None:
         return
     try:
@@ -114,7 +119,7 @@ def finish_query(owner: object, token: dict[str, object] | None) -> None:
 
 def observe(owner: object, topic: str, data: Mapping[str, object]) -> None:
     """交付已规范化的允许字段，观察故障不能改变交易结果。"""
-    callback = getattr(owner, "_replay_observer", None)
+    callback = getattr(replay_source(owner), "_replay_observer", None)
     if callback is None:
         return
     try:

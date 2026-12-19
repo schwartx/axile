@@ -5,8 +5,10 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from typing import Any
 
 from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
+from axile.executor import replay as recording
 from axile.executor.quote_quality import quote_observation
 
 _STATUS = {
@@ -268,3 +270,100 @@ def order_set(rows: list[object], token: dict[str, object] | None, *, synchroniz
         "query_basis": token.get("query_basis") if token else None,
         "orders": [order(row, source="gm.query_orders") for row in rows],
     }
+
+
+def _observe_replay_connection(receipt: recording.ReplayReceipt | None, reason: str, connected: bool) -> None:
+    """连接恢复不证明订单已完整同步，失效只交付原录制段。"""
+    recording.observe_receipt(
+        receipt,
+        "/connection",
+        {
+            "source": "gm.connection",
+            "connected": connected,
+            "available": connected,
+            "synchronized": False,
+            "reason": reason,
+        },
+    )
+
+
+def _observe_replay_tick(owner: object, receipt: recording.ReplayReceipt | None, tick: object) -> None:
+    """代码解析也属于录制旁路，异常不能跳过正常 tick 分发。"""
+    if receipt is None:
+        return
+    try:
+        code = symbol(tick)
+        if code:
+            recording.capture_transport(
+                owner,
+                f"/quote/{code}",
+                lambda: quote(tick, source="gm.tick"),
+                receipt=receipt,
+                source="gm.replay",
+            )
+    except Exception:  # noqa: BLE001 - 代码解析故障仍交付原观察者
+        recording.observe_receipt(
+            receipt, "/connection", {"source": "gm.replay", "available": False, "reason": "normalization_failed"}
+        )
+
+
+def capture_event(owner):
+    """在原生事件入口固定录制代次。"""
+    receipt = recording.capture_receipt(owner)
+    if receipt is None:
+        return None
+
+    def observe(kind, value):
+        if kind == "tick":
+            _observe_replay_tick(owner, receipt, value)
+        else:
+            _observe_replay_connection(receipt, kind, value)
+
+    return observe
+
+
+def observe_bridge_result(
+    broker, operation: str, result: Any, receipt: recording.ReplayReceipt | None, token: dict[str, object] | None
+) -> None:
+    """在业务转换前交付源观察，查询凭据只证明真实请求起点。"""
+    if receipt is None:
+        return
+
+    source = f"gm.{operation}"
+    if operation in {"get_orders", "get_unfinished_orders"} and isinstance(result, list):
+        recording.capture_transport(
+            broker,
+            "/order_set",
+            lambda: order_set(result, token=token, synchronized=broker.is_connected()),
+            receipt=receipt,
+            source="gm.replay",
+        )
+    elif operation == "current" and isinstance(result, list):
+        for row in result:
+            symbol = row.get("symbol") if isinstance(row, dict) else getattr(row, "symbol", None)
+            if symbol:
+                recording.capture_transport(
+                    broker,
+                    f"/quote/{GM_SYMBOL_RESOLVER.to_axile(symbol)}",
+                    lambda: quote(row, source=source),
+                    receipt=receipt,
+                    source="gm.replay",
+                )
+
+
+def observe_command(broker, operation, arguments, receipt, command_id, phase, result=None, error_type=None):
+    """记录原生请求与响应。"""
+    recording.capture_transport(
+        broker,
+        "/command",
+        lambda: command(
+            operation,
+            arguments,
+            phase=phase,
+            command_id=command_id,
+            result=result,
+            error_type=error_type,
+        ),
+        receipt=receipt,
+        source="gm.replay",
+    )

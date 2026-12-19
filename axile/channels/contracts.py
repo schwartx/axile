@@ -18,7 +18,7 @@ from axile.executor.models.account_config import BaseAccountConfig
 
 if TYPE_CHECKING:
     from axile.channels.market_data import MarketDataConfiguration
-    from axile.executor.abstract_executor.base import Broker
+    from axile.executor.core import Executor
     from axile.server._native._trading import PriceData
 
 type ChannelId = str
@@ -39,7 +39,7 @@ class ConnectionProgress(Protocol):
 
 
 type ConnectionValidator = Callable[[BaseAccountConfig, ConnectionProgress], None]
-type ExecutorFactory = Callable[[BaseAccountConfig], "Broker"]
+type ExecutorFactory = Callable[[BaseAccountConfig], "Executor"]
 type CanonicalizeSymbol = Callable[[str], str]
 type QuantizeTargetQuantity = Callable[[float, float, float], float]
 
@@ -487,7 +487,7 @@ class ChannelPlugin:
     account_config_model : type[BaseAccountConfig]
         用于验证渠道账户配置的 Pydantic 模型。
     create_executor : ExecutorFactory
-        根据已验证配置创建执行器的工厂。
+        只创建执行器，账户宿主在注入观察者和流控后调用 connect。
     execution_backend : ExecutionBackend
         执行阻塞渠道逻辑所用的隔离后端。
     required_modules : tuple[str, ...]
@@ -528,8 +528,7 @@ class ChannelPlugin:
     signal_quotes: (
         Callable[[list[str], MarketDataConfiguration | None, dict[str, int]], dict[str, PriceData]] | None
     ) = None
-    signal_parameters: Callable[[Broker, list[str]], dict[str, dict]] | None = None
-    requires_pre_connect_guard: bool = False
+    signal_parameters: Callable[[Executor, list[str]], dict[str, dict]] | None = None
     connect_account: Callable[[BaseAccountConfig], None] | None = None
     validate_connection: ConnectionValidator | None = None
     schedule_settings_model: type | None = None

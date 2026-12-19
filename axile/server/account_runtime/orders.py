@@ -143,8 +143,7 @@ def orders_message(runtime, snapshot, failures) -> pb.Orders:
 def query_orders(runtime, executor, tracked: list[tuple[str, str]]) -> pb.Orders:
     """刷新挂单，核实不在挂单中的待确认委托。"""
     executor.get_pending_orders(None)
-    book = executor.account_orders
-    snapshot = book.snapshot()
+    snapshot = executor.order_snapshot()
     if tracked:
         active = {(o.symbol, o.order_id) for o in snapshot["data"] if not o.is_completed()}
         resolved = {}
@@ -158,7 +157,7 @@ def query_orders(runtime, executor, tracked: list[tuple[str, str]]) -> pb.Orders
                 continue
             if terminal is not None:
                 resolved[key] = terminal
-        snapshot = book.snapshot()
+        snapshot = executor.order_snapshot()
         for order in snapshot["resolved"]:
             resolved.setdefault((order.symbol, order.order_id), order)
         snapshot["resolved"] = list(resolved.values())
@@ -169,11 +168,10 @@ def query_orders(runtime, executor, tracked: list[tuple[str, str]]) -> pb.Orders
 def cancel_order(executor, request: pb.CancelRequest) -> pb.Cancellation:
     """仅对已确认活跃的委托报撤，柜台受理不等于订单已撤销。"""
     key = request.order.symbol, request.order.order_id
-    book = executor.account_orders
-    snapshot = book.snapshot()
+    snapshot = executor.order_snapshot()
     if not snapshot["complete"]:
         executor.get_pending_orders(None)
-        snapshot = book.snapshot()
+        snapshot = executor.order_snapshot()
     order = next((o for o in snapshot["data"] if (o.symbol, o.order_id) == key and not o.is_completed()), None)
     if order is None:
         order = terminal_order(executor, *key)

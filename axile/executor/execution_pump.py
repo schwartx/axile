@@ -108,7 +108,7 @@ class Feed:
         except ValueError as exc:
             raise MarketDataUnavailableError(self.symbol, str(exc)) from exc
         if incremental:
-            require = getattr(self.pump.owner, "require_market_trades", None)
+            require = getattr(self.pump.owner.broker, "require_market_trades", None)
             if require is not None:
                 require(self.symbol)
             self.observe_quotes()
@@ -142,12 +142,13 @@ class Feed:
     def market_trades(self) -> None:
         """按需订阅市场逐笔。"""
         self._require_active()
-        subscribe = getattr(self.pump.owner, "register_market_trade_callback_for_symbol", None)
+        subscribe = getattr(self.pump.owner._callback_dispatcher, "market_subscription", None)
         if subscribe is None:
             raise NotImplementedError("该渠道不提供逐笔市场成交")
         if self.state.open_market():
             try:
-                subscribe(self._trade, self.symbol)
+                self.pump.owner.broker.require_market_trades(self.symbol)
+                subscribe(self.symbol, self._trade)
             except Exception:
                 self.state.close_market()
                 raise
@@ -157,7 +158,7 @@ class Feed:
         if self._observing:
             self.pump.owner.unregister_price_callback_for_symbol(self._quote, self.symbol)
         if self.state.close_market():
-            self.pump.owner.unregister_market_trade_callback_for_symbol(self._trade, self.symbol)
+            self.pump.owner._callback_dispatcher.market_subscription(self.symbol, None)
 
 
 class ExecutionLoop:
@@ -358,7 +359,7 @@ class ExecutionLoop:
         """消费账本命令和完成通知，直至账本完成执行。"""
         self._thread = threading.get_ident()
         self._loop = asyncio.get_running_loop()
-        self.owner.account_orders.on_change = self.signal
+        self.owner.on_change = self.signal
         controller = self.owner.controller
         wake_event = controller.cancel_event if controller else None
         if wake_event is not None:
@@ -391,7 +392,7 @@ class ExecutionLoop:
             with self._posting:
                 self._active = False
             self._error = None
-            self.owner.account_orders.on_change = None
+            self.owner.on_change = None
             if wake_event is not None:
                 wake_event.notify = None
             if self._tasks:
@@ -408,7 +409,7 @@ class Execution(ExecutionLoop):
     """直接读取账户配置，按本轮选定的算法执行。"""
 
     def __init__(self, account):
-        super().__init__(account.broker)
+        super().__init__(account.executor)
         self.target = account.target
         self.config = account.config
         self.close_all_positions = account.clearing

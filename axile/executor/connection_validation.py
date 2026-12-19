@@ -11,7 +11,6 @@ from axile.executor.connection_progress import (
     connection_step_error,
 )
 from axile.executor.connection_reconciliation import reconcile_account_connection
-from axile.executor.connection_state import connection_monitor
 from axile.executor.models.account_config import BaseAccountConfig
 
 
@@ -49,12 +48,8 @@ def validate_channel_connection(channel: str, config: BaseAccountConfig, report:
             if factory is None:
                 raise ValueError("该渠道不支持连接交易账户")
             executor = factory(config)
-            if not executor._verify_connection():
-                executor._initialize_connection(config)
+            executor.connect()
             reconcile_account_connection(executor)
         finally:
             if executor is not None:
-                connection_monitor(executor).close()
-                close = getattr(executor, "close", None)
-                if callable(close):
-                    close()
+                executor.close()

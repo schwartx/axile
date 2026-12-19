@@ -394,3 +394,50 @@ def cancel_rejection(owner: object, row: object, info: object, request_id: int |
         accepted=False,
     )
     return data
+
+
+def market_connection(owner, connected, native_reason=None):
+    """记录行情链路变化。"""
+    recording.capture_transport(
+        owner,
+        "/connection",
+        lambda: {
+            "source": "ctp.market_data",
+            "scope": "market_data",
+            "available": connected,
+            "reason": "market_transport_connected" if connected else "market_transport_disconnected",
+            "details": {"native_reason": native_reason},
+        },
+        source="ctp.replay",
+    )
+
+
+def position_symbols(broker) -> list[str]:
+    """既有查询缓存只扩充采集兴趣，不宣称当前持仓或发起补查。"""
+    from axile.executor.ctp.broker import _position_catalog_symbols
+
+    positions = broker.connection_records.get("query_positions", [])
+    if len(positions) > 4096:
+        raise ValueError("replay_interest_budget")
+    symbols = sorted(set(_position_catalog_symbols(positions)))
+    if len(symbols) > 4096:
+        raise ValueError("replay_interest_budget")
+    return symbols
+
+
+def connection(owner, status, *, synchronized=False, **details):
+    """在原生连接事件发生时记录状态。"""
+    connected = status == "connected"
+    recording.capture_transport(
+        owner,
+        "/connection",
+        lambda: {
+            "source": "ctp.connection",
+            "status": status,
+            "connected": connected,
+            "ready": connected,
+            "synchronized": synchronized,
+            **details,
+        },
+        source="ctp.replay",
+    )

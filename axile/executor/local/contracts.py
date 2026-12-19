@@ -6,9 +6,8 @@ from typing import Any
 
 from axile.channels import get_channel
 from axile.channels.rebalance_signal import SignalAccountConfig, signal_market_descriptor
-from axile.common.serialization import copy_data
+from axile.common.serialization import copy_data, encode_fields
 from axile.executor.constants.trading import PositionDirection
-from axile.executor.ledger_codec import encode_fields
 from axile.server._native._trading import AccountAssets, Position
 from axile.server.portfolio_runner import QUERY_BATCH_SIZE
 

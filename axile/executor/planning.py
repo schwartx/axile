@@ -114,7 +114,7 @@ def _planning_market_data(
         pump.reference_quotes = quotes
 
     market_data = pump.owner._get_planning_market_data(blocking, reference_symbols, capture)
-    cached = getattr(pump.owner, "_quotes", None)
+    cached = getattr(pump.owner.broker, "_quotes", None)
     if not isinstance(cached, dict):
         return market_data
     for symbol in blocked:

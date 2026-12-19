@@ -1,9 +1,19 @@
 """GM 行情订阅仅在策略线程执行。"""
 
+from datetime import datetime, time, timedelta
+from functools import partial
+
 from gm.api import subscribe, unsubscribe
 
+from axile.common.china_stock import SHANGHAI, STOCK_REGULAR_WINDOWS, STOCK_SPECIAL_WINDOWS, stock_phase
 from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
-from axile.server._native._trading import PriceData
+from axile.common.trading_calendar import is_trading_day
+from axile.executor.account_estimate import estimate_last
+from axile.executor.algorithms.utils.clock import clock_now
+from axile.executor.position_attributes import native_number
+from axile.server._native._trading import (
+    PriceData,
+)
 
 
 class GMEquity:
@@ -54,3 +64,39 @@ class GMEquity:
         if not connected:
             self.clear_quotes()
         self._subscribe(self.requested, trading)
+
+
+def _stock_tick(executor, quote):
+    if (price := native_number(quote.last_price)) is not None:
+        executor.ledger.stock_tick(quote.symbol, price, quote.timestamp, quote.update_time)
+        executor.quote_received()
+
+
+def estimate_equity(executor, *, subscribed: bool = True) -> dict[str, object] | None:
+    """按需订阅持仓行情并读取账本估值。"""
+    from axile.executor.gm.core.bridge_context import get_gm_strategy_runtime_context
+
+    context = get_gm_strategy_runtime_context()
+    if context is None or context.account_id != executor.broker.account_id:
+        return None
+    wanted = set(executor.ledger.symbols) if subscribed and executor.ledger.valid else set()
+    context.equity.select(wanted, partial(_stock_tick, executor), executor.ledger.clear_stock_ticks)
+
+    if not subscribed:
+        return None
+    now = clock_now(tz=SHANGHAI)
+    closed = stock_phase(now) in {"closed", "opening_wait", "after_hours"} or is_trading_day(now.date()) is False
+    deadlines = []
+    if wanted:
+        for start, end, *_ in (*STOCK_REGULAR_WINDOWS, *STOCK_SPECIAL_WINDOWS.values()):
+            for boundary in (start, end):
+                point = datetime.combine(now.date(), time.fromisoformat(boundary), tzinfo=SHANGHAI)
+                if point <= now:
+                    point += timedelta(days=1)
+                deadlines.append(point.timestamp())
+    result = estimate_last(executor.ledger, {}, stock=True, closed=closed)
+    if result.get("valid_until") is not None:
+        deadlines.append(result["valid_until"])
+    if deadlines:
+        result["valid_until"] = min(deadlines)
+    return result

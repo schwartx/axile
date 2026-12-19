@@ -1,14 +1,16 @@
 """
 GM 策略框架桥接器.
 
-在后台线程中运行掘金策略框架的事件循环，并将订单、成交与行情事件转发到统一分发器。
+在后台线程中运行掘金策略框架的事件循环，并将订单、成交与行情事件转发到Broker。
 
 Notes
 -----
 该桥接器负责在独立线程中启动 ``gm.api.run()``，避免阻塞主线程。
-订单、成交与实际到达的 tick 经统一分发器交付，行情覆盖以收到的数据为准。
-订阅推送与 ``GMExecutor.get_market_data()`` 调用的 ``current()`` 快照并存。
+订单、成交与实际到达的 tick 经Broker交付，行情覆盖以收到的数据为准。
+订阅推送与 ``Executor.get_market_data()`` 调用的 ``current()`` 快照并存。
 """
+
+from __future__ import annotations
 
 import os
 import queue
@@ -19,16 +21,16 @@ import traceback
 from collections.abc import Callable
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
-from contextlib import contextmanager
-from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from types import FrameType
-from typing import Any, Protocol, TypeAlias
+from typing import TYPE_CHECKING, Any, TypeAlias
+
+if TYPE_CHECKING:
+    from axile.executor.gm.broker import GMBroker
 
 from loguru import logger
 
-from axile.executor import replay as recording
 from axile.executor.algorithms.utils.clock import clock_monotonic, get_default_clock
 from axile.executor.connection_state import CONNECTION_ERROR_SCOPE, ConnectionMonitor, preserve_connection_failure
 from axile.executor.gm.common import AccConnectionState
@@ -50,26 +52,12 @@ from axile.executor.gm.core.bridge_context import (
     clear_gm_strategy_runtime_context,
     install_gm_strategy_runtime_context,
 )
-from axile.server._native._trading import Order, PriceData, Trade
 
 GMBridgeScalar: TypeAlias = str | int | float | bool | None
 GMBridgeResultMapping: TypeAlias = dict[str, GMBridgeScalar]
 GMBridgeResultItem: TypeAlias = GMBridgeScalar | GMBridgeResultMapping
 GMBridgeResult: TypeAlias = GMBridgeScalar | GMBridgeResultMapping | list[GMBridgeResultItem]
 SignalHandler: TypeAlias = int | Callable[[int, FrameType | None], None] | None
-_replay_call: ContextVar[tuple[object, recording.ReplayReceipt | None, str | None] | None] = ContextVar(
-    "gm_replay_call", default=None
-)
-
-
-@contextmanager
-def replay_bridge_call(owner: object, receipt: recording.ReplayReceipt | None, command_id: str | None):
-    """将入口已关闭的空身份也带到队列，不额外生成公共命令。"""
-    token = _replay_call.set((owner, receipt, command_id))
-    try:
-        yield
-    finally:
-        _replay_call.reset(token)
 
 
 class GMBridgeStartupError(RuntimeError):
@@ -104,19 +92,6 @@ def _normalize_startup_error(error: Exception) -> GMBridgeStartupError:
     return normalized
 
 
-class GMBridgeEventSink(Protocol):
-    """GM bridge 可写入的事件 sink 协议."""
-
-    def dispatch_order_update(self, order: Order) -> None:
-        """分发订单更新事件."""
-
-    def dispatch_trade_record(self, trade: Trade) -> None:
-        """分发成交记录事件."""
-
-    def dispatch_price_data(self, price_data: PriceData) -> None:
-        """分发行情数据事件."""
-
-
 @dataclass(slots=True)
 class GMBridgeRequest:
     """
@@ -140,9 +115,7 @@ class GMBridgeRequest:
     kwargs: dict[str, Any]
     future: Future[GMBridgeResult]
     deadline: float | None = None
-    replay_owner: object | None = None
-    replay_receipt: recording.ReplayReceipt | None = None
-    replay_command_id: str | None = None
+    invoke: Callable[[], GMBridgeResult] | None = None
 
     def is_expired(self, now: float | None = None) -> bool:
         """
@@ -169,24 +142,13 @@ class GMStrategyBridge:
 
     在后台线程中运行掘金策略框架，并接收订单、成交与行情回调。
 
-    Examples
-    --------
-    >>> dispatcher = GMCallbackDispatcher()
-    >>> bridge = GMStrategyBridge(
-    ...     token="your_token",
-    ...     account_id="your_account_id",
-    ...     callback_dispatcher=dispatcher,
-    ...     serv_addr="127.0.0.1:7001",
-    ... )
-    >>> bridge.start()
-    >>> bridge.stop()
     """
 
     def __init__(
         self,
         token: str,
         account_id: str,
-        callback_dispatcher: GMBridgeEventSink,
+        broker: GMBroker,
         strategy_id: str | None = None,
         serv_addr: str | None = None,
         subscribe_symbols: list[str] | None = None,
@@ -202,8 +164,8 @@ class GMStrategyBridge:
             掘金终端令牌。
         account_id : str
             掘金账户 ID。
-        callback_dispatcher : GMBridgeEventSink
-            用于接收统一订单、成交和行情事件的分发器。
+        broker : GMBroker
+            接收订单、成交和行情事件的 Broker。
         strategy_id : str | None, optional
             策略 ID；未提供时自动生成。
         serv_addr : str | None, optional
@@ -215,7 +177,7 @@ class GMStrategyBridge:
         """
         self._token = token
         self._account_id = account_id
-        self._callback_dispatcher = callback_dispatcher
+        self._broker = broker
         self._strategy_id = strategy_id or f"axile_callback_{int(time.time())}"
         self._serv_addr = serv_addr
         self._subscribe_symbols = subscribe_symbols or []
@@ -501,24 +463,23 @@ class GMStrategyBridge:
         return self._submit_request(operation, timeout=timeout, **kwargs)
 
     def _submit_request(
-        self, operation: GMBridgeOperation, timeout: float | None = 30.0, **kwargs: Any
+        self,
+        operation: GMBridgeOperation,
+        timeout: float | None = 30.0,
+        *,
+        invoke: Callable[[], GMBridgeResult] | None = None,
+        **kwargs: Any,
     ) -> GMBridgeResult:
         """在 bridge 的 run() 上下文里执行 GM 请求."""
         if not self._running:
             raise RuntimeError(f"GM bridge 未运行，无法执行操作: {operation}")
 
-        context = _replay_call.get()
-        owner = context[0] if context is not None else getattr(self._callback_dispatcher, "_replay_owner", None)
-        receipt = context[1] if context is not None else recording.capture_command_receipt(owner)
-        command_id = context[2] if context is not None else recording.current_command_id()
         bridge_request = GMBridgeRequest(
             operation=operation,
             kwargs=kwargs,
             future=Future(),
             deadline=None if timeout is None else time.monotonic() + timeout,
-            replay_owner=owner,
-            replay_receipt=receipt,
-            replay_command_id=command_id,
+            invoke=invoke,
         )
         self._request_queue.put(bridge_request)
 
@@ -619,7 +580,7 @@ class GMStrategyBridge:
         from axile.executor.gm.account_connection import can_connect_account
 
         context = GMStrategyRuntimeContext(
-            dispatcher=self._callback_dispatcher,
+            broker=self._broker,
             ready_event=self._ready_event,
             stop_event=self._stop_event,
             stats=self._stats,

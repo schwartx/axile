@@ -216,8 +216,8 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     runtime = AccountRuntime(saved, begin_connection_instance(saved))
     runtime.quota = Mock(wait_ready=AsyncMock())
     await runtime.connect()
-    broker = runtime.broker
-    assert isinstance(broker, LocalBroker)
+    executor = runtime.executor
+    assert isinstance(executor, LocalBroker)
 
     def quotes(code, symbols, timeout):
         return {
@@ -255,9 +255,9 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     )
     plan = await AccountService(runtime).PlanRebalance(pb.PortfolioRequest(portfolio_id=1), None)
     assert json.loads(plan.rows_json)[0]["delta"] == 10
-    assert not broker.orders and len(rows(native_database, "account_asset_snapshot")) == 1
+    assert not executor.orders and len(rows(native_database, "account_asset_snapshot")) == 1
     await runtime.disconnect()
-    assert runtime.broker is None
+    assert runtime.executor is None
     # 调仓已受理但尚未登录，此时 slot 仍空闲，配置不能抢先落库。
     ready = asyncio.Event()
     runtime.quota.wait_ready.side_effect = ready.wait
@@ -277,14 +277,14 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     assert json.loads(result.result_json)["account"]["long_leverage"] == 3
     after = await get_account(1)
     assert after and runtime.config.long_leverage == after.long_leverage == 3
-    assert isinstance(runtime.broker, LocalBroker) and runtime.broker is not broker
-    broker = runtime.broker
-    assert runtime.config is saved is broker.account is runtime.catalog.account
-    assert broker.account.execution_timeout == after.execution_timeout == 65
+    assert isinstance(runtime.executor, LocalBroker) and runtime.executor is not executor
+    executor = runtime.executor
+    assert runtime.config is saved is executor.account is runtime.catalog.account
+    assert executor.account.execution_timeout == after.execution_timeout == 65
     assert runtime.config.backtest_fee_rate == after.backtest_fee_rate == 0.001
-    assert broker.assets.total_asset == 9999 and broker.assets.available_cash == 9899
-    await asyncio.to_thread(broker._initialize_connection, broker.config)
-    assert broker.assets.contract_state and broker.assets.total_asset == 9999
+    assert executor.assets.total_asset == 9999 and executor.assets.available_cash == 9899
+    await asyncio.to_thread(executor._initialize_connection, executor.config)
+    assert executor.assets.contract_state and executor.assets.total_asset == 9999
     await execution.accept(
         runtime, pb.ExecuteRequest(kind=pb.ExecuteRequest.CLEAR_POSITIONS, trigger_source="manual", command_id="clear")
     )
@@ -292,4 +292,4 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     await runtime.task
     stopped = await get_account(1)
     assert stopped and not stopped.is_started
-    assert not broker.assets.positions and broker.assets.total_asset == pytest.approx(9997.001)
+    assert not executor.assets.positions and executor.assets.total_asset == pytest.approx(9997.001)

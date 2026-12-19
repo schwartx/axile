@@ -118,8 +118,12 @@ class GMApiBridge:
     @staticmethod
     def execute_request(operation: GMSdkOperation, **kwargs: Any) -> Any:
         """按白名单执行 GM SDK 请求，省略未指定的账户参数。"""
+        return GMApiBridge.prepare_request(operation, **kwargs)()
+
+    @staticmethod
+    def prepare_request(operation: GMSdkOperation, **kwargs: Any):
+        """在 SDK 线程校验交易时段，绑定白名单中的原生调用。"""
         context = kwargs.pop("session", None)
-        submission_validator = kwargs.pop("submission_validator", None)
         if operation == "order_cancel":
             check_gm_operation(clock_now(tz=SHANGHAI), cancel=True)
         elif operation == "order_volume":
@@ -143,10 +147,12 @@ class GMApiBridge:
             kwargs.pop("account_id", None)
         if operation in {"get_orders", "get_unfinished_orders", "get_execution_reports"}:
             account_id = kwargs.get("account_id")
-            rows = method(account_id=account_id) if operation != "get_execution_reports" else method()
-            return rows if account_id is None else [row for row in rows if row.get("account_id") == account_id]
-        if operation in {"order_volume", "order_cancel"} and submission_validator is not None:
-            submission_validator()
+
+            def query():
+                rows = method(account_id=account_id) if operation != "get_execution_reports" else method()
+                return rows if account_id is None else [row for row in rows if row.get("account_id") == account_id]
+
+            return query
         if operation == "current":
             kwargs["include_call_auction"] = True
-        return method(**kwargs)
+        return lambda: method(**kwargs)

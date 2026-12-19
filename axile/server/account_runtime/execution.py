@@ -187,7 +187,7 @@ async def _run(runtime, request, key):
                 raise RuntimeError("找不到已受理的执行")
             if row.status != Status.RUNNING or row.started_at is not None:
                 return
-            executor = runtime.broker
+            executor = runtime.executor
             runtime.controller = ExecutionTerminationController()
             log_context = execution_log_context(
                 account_id=runtime.account_id,

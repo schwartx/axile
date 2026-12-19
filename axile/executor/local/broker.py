@@ -7,9 +7,9 @@ from uuid import uuid4
 from axile.channels.rebalance_signal import SignalAccountConfig, signal_market_descriptor
 from axile.common.order_param_model import OrderParamModel
 from axile.common.serialization import copy_data, from_payload, to_payload
-from axile.executor.abstract_executor.base import Broker
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import OrderDirection, OrderType, PositionDirection
+from axile.executor.core import Executor
 from axile.executor.local.contracts import ContractSimulation
 from axile.executor.local.quotes import _read_channel_quotes, read_custom_quotes
 from axile.executor.local.sources import signal_market_config
@@ -22,7 +22,7 @@ from axile.server.db.models.base import now_str
 from axile.server.native_store import native_operation_sync
 
 
-class LocalBroker(Broker):
+class LocalBroker(Executor):
     """按独立盘口一次成交可交易部分，余量撤销。成交资产先落库再回报。"""
 
     def __init__(self, config: SignalAccountConfig):
@@ -71,10 +71,13 @@ class LocalBroker(Broker):
         """合约由执行引擎区分买卖与开平，股票只提交买卖方向。"""
         return OrderParamModel.DIRECTIONAL if self.stock else OrderParamModel.POSITION_SIDE
 
-    def _verify_connection(self):
+    def is_connected(self):
+        """返回当前模拟会话的连接状态。"""
         return self.connected
 
-    def _cleanup(self):
+    def close(self):
+        """关闭本地模拟会话。"""
+        super().close()
         self.connected = False
         self.monitoring = False
 
@@ -219,9 +222,7 @@ class LocalBroker(Broker):
         with self.lock:
             execution = self.account_execution_id
             if positions == "local":
-                self.account_orders.refresh_cash(
-                    self.ledger.revision, self.assets.total_asset, self.assets.available_cash
-                )
+                self.refresh_cash(self.ledger.revision, self.assets.total_asset, self.assets.available_cash)
                 return self.assets
             self.quotes.clear()
             self.ensure_quotes([p.symbol for p in self.assets.positions])
@@ -234,7 +235,7 @@ class LocalBroker(Broker):
                     self._save(assets)
                     if simulation.liquidation:
                         raise ValueError("本轮发生强平，不再调仓")
-            return self.account_orders.remember_assets(assets, execution, confirmed=list(self.trades.values()))
+            return self.remember_assets(assets, execution, confirmed=list(self.trades.values()))
 
     def _settle(self, symbol, direction, volume, price, kwargs, limit):
         quantities = self._quantities()
@@ -324,7 +325,7 @@ class LocalBroker(Broker):
                     commission_asset=self.assets.currency,
                 )
                 self.trades[key] = trade
-                self.account_orders.trade(trade, unit, cash_stock=self.stock, require_close_split=False, order=order)
+                self.apply_trade(trade, unit, cash_stock=self.stock, require_close_split=False, order=order)
             for callback in tuple(self._orders):
                 callback(order)
             return order

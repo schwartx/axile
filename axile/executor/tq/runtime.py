@@ -11,14 +11,13 @@ import time
 from collections.abc import Awaitable, Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Literal, TypeVar, cast
 
-from axile.executor import replay as recording
 from axile.executor.algorithms.utils.clock import clock_monotonic, get_default_clock
 from axile.executor.connection_state import ConnectionMonitor
 from axile.executor.instrument_catalog_records import EXCHANGES, Instrument, normalize_catalog_symbol
 from axile.executor.market_data_validation import MarketDataUnavailableError
-from axile.executor.tq import replay
 from axile.executor.tq.connection import report_tq_failure
 from axile.executor.tq.symbols import TQInstrument, TQSymbolResolver
 
@@ -137,15 +136,15 @@ class TQRuntime:
         self._subscriptions: dict[str, _QuoteSubscription] = {}
         self._quote_condition = threading.Condition()
         self._logger = logging.getLogger(__name__)
-        self._listeners: list[Callable[[str, dict[str, object]], None]] = []
-        self.replay_owner: object | None = None
+        self.on_event: Callable[[str, dict[str, object]], bool] | None = None
+        self.on_collection: Callable[..., None] | None = None
+        self.on_quote: Callable[..., None] | None = None
         self.synchronized = True
         self.market_synchronized = True
         self.connection_revision = 0
         self._notifications: set[str] = set()
         self._disconnected_connections: set[str] = set()
         self._disconnected_market_connections: set[str] = set()
-        self._sdk_keys: dict[str, set[str] | None] = {"order": set(), "trade": set()}
         self._thread = threading.Thread(target=self._run, name="axile-tqsdk-runtime", daemon=True)
         self._thread.start()
         if wait_for_startup:
@@ -175,10 +174,6 @@ class TQRuntime:
         if self._resolver is None:
             raise RuntimeError("TqSdk symbol 索引尚未就绪")
         return self._resolver
-
-    def add_listener(self, listener: Callable[[str, dict[str, object]], None]) -> None:
-        """注册运行时快照监听器."""
-        self._listeners.append(listener)
 
     def is_alive(self) -> bool:
         """返回 owner thread 是否仍在运行."""
@@ -262,12 +257,18 @@ class TQRuntime:
     def _publish_quote(self, state: _QuoteSubscription) -> None:
         if not self.market_synchronized:
             return
-        receipt = recording.capture_receipt(self.replay_owner)
-        snapshot = cast(dict[str, object], _quote_value_snapshot(snapshot_entity(state.entity)))
-        with self._quote_condition:
-            state.snapshot = snapshot
-            self._quote_condition.notify_all()
-        self._emit("quote", deepcopy(snapshot), receipt=receipt)
+
+        def publish():
+            snapshot = cast(dict[str, object], _quote_value_snapshot(snapshot_entity(state.entity)))
+            with self._quote_condition:
+                state.snapshot = snapshot
+                self._quote_condition.notify_all()
+            return snapshot
+
+        if self.on_quote is None:
+            publish()
+        else:
+            self.on_quote(publish)
 
     def quote_snapshots(self, symbols: list[str], *, timeout: float = 5.0) -> dict[str, dict[str, object]]:
         """在调用线程按单次总 deadline 等待首份快照，返回已就绪合约的独立副本。
@@ -337,15 +338,50 @@ class TQRuntime:
         rows = self.query_catalog([symbol], 5.0)
         return [TQInstrument(r.key, r.symbol, r.exchange, r.kind) for r in rows]
 
-    def install_catalog(self, rows: list[Instrument], loader: Callable[[str], list[TQInstrument]]) -> None:
+    def install_catalog(self, rows: list[Instrument]) -> None:
         """原子替换执行器的解析器副本，不读取实时行情规格。"""
-        self._resolver = TQSymbolResolver(
-            [TQInstrument(r.key, r.symbol, r.exchange, r.kind) for r in rows], loader=loader
-        )
+        self._resolver = TQSymbolResolver([TQInstrument(r.key, r.symbol, r.exchange, r.kind) for r in rows])
+
+    def query_cash(self):
+        """在 SDK 线程读取资金。"""
+        from axile.executor.tq.converters import to_account_assets
+
+        def query(api):
+            if not self.synchronized:
+                raise ConnectionError("天勤交易连接尚未恢复")
+            with self._connection.accessing():
+                return snapshot_entity(getattr(api, "get_account")())
+
+        return to_account_assets(self.call(query), {}, self.resolver)
+
+    def catalog_related_symbols(self) -> list[str]:
+        """读取有持仓或挂单的合约。"""
+
+        def collect(api):
+            positions = getattr(api, "get_position")()
+            orders = getattr(api, "get_order")()
+            symbols = [
+                str(symbol)
+                for symbol, row in positions.items()
+                if any(
+                    float(getattr(row, name, 0) or 0) != 0
+                    for name in ("pos_long_today", "pos_long_his", "pos_short_today", "pos_short_his")
+                )
+            ]
+            symbols.extend(
+                f"{row.exchange_id}.{row.instrument_id}"
+                for row in orders.values()
+                if getattr(row, "status", "") == "ALIVE"
+            )
+            return symbols
+
+        return self.call(collect)
 
     def query_catalog(self, symbols: list[str] | None, timeout: float | None) -> list[Instrument]:
         """在 owner 协程内查询基础资料，调用线程只等待有界结果。"""
-        return self._catalog_command(lambda api, deadline: self._query_catalog_async(api, symbols, deadline), timeout)
+        return list(
+            {row.key: row for _, request in self.catalog_requests(symbols, timeout) for row in request()}.values()
+        )
 
     def query_product_info(self, products: list[str], timeout: float) -> list[dict]:
         """批量读取在市期货静态规格，无需建立逐合约行情订阅。"""
@@ -361,16 +397,15 @@ class TQRuntime:
             frame = await self._sdk_result(getattr(api, "query_symbol_info")(list(symbols)))
             return frame.to_dict(orient="records")
 
-        return self._catalog_command(request, timeout)
+        return self._catalog_command(request, clock_monotonic() + timeout)
 
-    def _catalog_command(
-        self, operation: Callable[[object, float], Awaitable[list[T]]], timeout: float | None
-    ) -> list[T]:
-        timeout = self._command_timeout if timeout is None else timeout
+    def _catalog_command(self, operation: Callable[[object, float], Awaitable[list[T]]], deadline: float) -> list[T]:
+        timeout = deadline - clock_monotonic()
+        if timeout <= 0:
+            raise TimeoutError("TQ 合约基础资料查询超时")
         done = threading.Event()
         result: list[T] = []
         errors: list[Exception] = []
-        deadline = clock_monotonic() + timeout
 
         async def collect(api: object) -> None:
             try:
@@ -394,7 +429,9 @@ class TQRuntime:
             return await value
         return value
 
-    async def _query_catalog_async(self, api: object, symbols: list[str] | None, deadline: float) -> list[Instrument]:
+    def catalog_requests(self, symbols: list[str] | None, timeout: float | None):
+        """按合约类别提供单次查询，三类共用同一个截止时间。"""
+        deadline = clock_monotonic() + (self._command_timeout if timeout is None else timeout)
         requested = {normalize_catalog_symbol(symbol) for symbol in symbols} if symbols is not None else None
         products: set[str] = set()
         if requested is not None:
@@ -403,41 +440,28 @@ class TQRuntime:
                 if match is None:
                     raise ValueError(f"无法解析天勤合约代码: {symbol}")
                 products.add(match.group())
-        records: dict[str, Instrument] = {}
         for kind in ("FUTURE", "OPTION", "COMBINE"):
-            if clock_monotonic() >= deadline:
-                raise TimeoutError("TQ 合约代码目录查询超时")
             filters = {"product_id": sorted(products)} if requested is not None and kind != "OPTION" else {}
-            found = await self._sdk_result(getattr(api, "query_quotes")(ins_class=kind, expired=False, **filters))
-            for raw in found:
-                exchange, _, symbol = str(raw).partition(".")
-                if exchange not in EXCHANGES or not symbol:
-                    continue
-                record = Instrument(exchange, symbol, kind)
-                if requested is None or requested.intersection((record.key, record.symbol)):
-                    records[record.key] = record
-        return list(records.values())
+            query = partial(self._query_catalog_kind, kind, filters, requested)
+            yield deadline, partial(self._catalog_command, query, deadline)
 
-    def _emit(
-        self,
-        kind: str,
-        payload: dict[str, object],
-        *,
-        receipt: object = recording.TRANSPORT_DEFAULT,
-        token: dict[str, object] | None = None,
-        synchronized: bool = False,
-    ) -> bool:
-        try:
-            replay.event(self.replay_owner, kind, payload, receipt=receipt, token=token, synchronized=synchronized)
-        except Exception:  # noqa: BLE001 - 原始观察异常不能改变业务事件交付
-            pass
-        delivered = True
-        for listener in tuple(self._listeners):
-            try:
-                listener(kind, dict(payload))
-            except Exception:
-                delivered = False
-        return delivered
+    async def _query_catalog_kind(self, kind, filters, requested, api: object, deadline: float) -> list[Instrument]:
+        if clock_monotonic() >= deadline:
+            raise TimeoutError("TQ 合约代码目录查询超时")
+        found = await self._sdk_result(getattr(api, "query_quotes")(ins_class=kind, expired=False, **filters))
+        records = []
+        for raw in found:
+            exchange, _, symbol = str(raw).partition(".")
+            if exchange not in EXCHANGES or not symbol:
+                continue
+            record = Instrument(exchange, symbol, kind)
+            if requested is None or requested.intersection((record.key, record.symbol)):
+                records.append(record)
+        return records
+
+    def _emit(self, kind: str, payload: dict[str, object]) -> None:
+        if self.on_event is not None:
+            self.on_event(kind, payload)
 
     def _connection_changes(self, api: object) -> tuple[bool, bool]:
         """SDK 恢复通知在完整截面交付后到达；断线期间撤销就绪状态。"""
@@ -508,50 +532,8 @@ class TQRuntime:
             return
         for kind in ("order", "trade"):
             getter = getattr(api, "get_" + kind, None)
-            if callable(getter):
-                self._pump_collection(getter, kind, is_changing, reset)
-
-    def _pump_collection(self, getter, kind: str, is_changing, reset: bool) -> None:
-        previous = self._sdk_keys[kind]
-        if previous is None:
-            reset = True
-            previous = set()
-        receipt = recording.capture_receipt(self.replay_owner)
-        token = None
-        try:
-            rows = getter()
-            if not isinstance(rows, Mapping):
-                return
-            keys = {str(k) for k in rows if not str(k).startswith("_")}
-            replacing = kind == "order" and self.synchronized and (reset or bool(previous - keys))
-            if replacing:
-                token = replay.begin_query(self.replay_owner, receipt, [])
-            current = []
-            changed_indices = []
-            delivered = True
-            for key, value in rows.items():
-                if str(key) not in keys:
-                    continue
-                changed = reset or str(key) not in previous or is_changing(value)
-                if changed or replacing:
-                    row = snapshot_entity(value)
-                    if replacing:
-                        if changed:
-                            changed_indices.append(len(current))
-                        current.append(row)
-                    else:
-                        delivered &= self._emit(kind, row, receipt=receipt)
-            if replacing:
-                delivered = self._emit(
-                    "orders.reset",
-                    {"rows": current, "changed": changed_indices},
-                    receipt=receipt,
-                    token=token,
-                    synchronized=self.synchronized,
-                )
-            self._sdk_keys[kind] = keys if delivered else None
-        finally:
-            recording.finish_query(self.replay_owner, token)
+            if callable(getter) and self.on_collection is not None:
+                self.on_collection(getter, kind, is_changing, reset)
 
     def _run(self) -> None:
         try:

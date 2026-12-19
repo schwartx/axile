@@ -165,7 +165,7 @@ class AccountState:
             progress["steps"] = [_summary(step) for step in progress.get("steps", [])]
         status = "disconnected" if runtime.disconnected else session.status if session else "uninitialized"
         market = None
-        if not runtime.disconnected and (read := getattr(runtime.broker, "market_data_status", None)):
+        if not runtime.disconnected and (read := getattr(runtime.executor, "market_data_status", None)):
             try:
                 status_market = read()
             except Exception:
@@ -191,7 +191,6 @@ class AccountState:
             ),
             ready=runtime.ready,
             needs_reconciliation=self.needs_reconciliation or bool(runtime.unresolved_orders),
-            trading_day=str(getattr(runtime.broker, "_trading_day", "") or ""),
             sequence=sequence,
             sampled_at_ms=clock_now_ms(),
         )
@@ -244,13 +243,13 @@ class AccountState:
             if self._expiry:
                 self._expiry.cancel()
                 self._expiry = None
-            broker = runtime.broker
-            estimate = getattr(broker, "estimate_equity", None)
+            executor = runtime.executor
+            estimate = getattr(executor, "estimate_equity", None)
             if estimate is None:
                 return
             try:
                 value = await native_call(estimate, subscribed=active and runtime.ready)
-                if active and runtime.ready and broker is runtime.broker:
+                if active and runtime.ready and executor is runtime.executor:
                     if value and (until := value.pop("valid_until", None)) is not None:
                         delay = until - get_default_clock().time() + 0.001
                         self._expiry = self.loop.call_later(max(0, delay), self.notify, Topic.ESTIMATE)
@@ -283,7 +282,7 @@ class AccountState:
     async def _attach_ledger(self, runtime, frame, request):
         if not runtime.ready:
             return
-        broker = runtime.broker
+        executor = runtime.executor
         if request.topic == pb.WatchRequest.ORDERS:
             snapshot = self._current_orders(runtime)
             if snapshot is not None:
@@ -291,20 +290,20 @@ class AccountState:
                 frame.current_orders_json = encode(display_fields(snapshot))
         elif request.topic == pb.WatchRequest.ASSETS:
             try:
-                assets = broker.ledger.read_assets(None, execution=None)
+                assets = executor.ledger.read_assets(None, execution=None)
             except RuntimeError:
                 return  # 未核清不能用旧快照补齐。
             frame.assets_json = encode(display_fields(to_payload(assets, mode="json")))
         elif request.topic == pb.WatchRequest.ACTIVITY:
-            activity = read_activity(runtime, broker, request.activity_symbol or None, request.activity_limit or 100)
+            activity = read_activity(runtime, executor, request.activity_symbol or None, request.activity_limit or 100)
             await link_executions(runtime.config, activity["orders"] + activity["ended_orders"])
             frame.activity_json = encode(display_fields(activity))
 
     def _current_orders(self, runtime):
-        executor = runtime.broker
+        executor = runtime.executor
         tracked = list(getattr(executor, "_manual_cancel_observations", {}))
         failures = cancellation_failures(executor, tracked, persist=False)
-        message = orders_message(runtime, executor.account_orders.snapshot(), failures)
+        message = orders_message(runtime, executor.order_snapshot(), failures)
         snapshot = order_snapshot(self.binding, message)
         return merge_snapshot(snapshot, runtime.receipts)
 
