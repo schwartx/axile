@@ -20,10 +20,11 @@ pub(in crate::accounting) enum Fact {
 pub(in crate::accounting) enum Input {
     Order(Order),
     Trade(Trade),
-    Orders {
-        orders: Vec<Order>,
-        scope_complete: bool,
-        details: Coverage,
+    Missing {
+        symbol: String,
+        order_id: String,
+        status: &'static str,
+        confirmed_book: bool,
     },
     Account {
         positions: Vec<Position>,
@@ -31,21 +32,6 @@ pub(in crate::accounting) enum Input {
         scope_complete: bool,
         details: Balances,
     },
-    Missing {
-        symbol: String,
-        order_id: String,
-        status: &'static str,
-        confirmed_book: bool,
-        details: Coverage,
-    },
-}
-
-#[derive(Serialize)]
-pub(in crate::accounting) struct Coverage {
-    watermark: Option<u64>,
-    queried: bool,
-    drop_missing: bool,
-    symbol: Option<String>,
 }
 #[derive(Serialize)]
 pub(in crate::accounting) struct Order {
@@ -65,7 +51,6 @@ pub(in crate::accounting) struct Order {
     position_side: String,
     confirmed_book: bool,
     phase: &'static str,
-    details: Coverage,
 }
 #[derive(Serialize)]
 pub(in crate::accounting) struct Trade {
@@ -146,15 +131,9 @@ impl Snapshot<'_> {
         self.policy.seed(s).ok()?;
         self.text(s)
     }
-    fn row(
-        &mut self,
-        o: &PyOrder,
-        queried: bool,
-        watermark: Option<u64>,
-        phase: &'static str,
-    ) -> Option<Order> {
+    pub fn order(&mut self, o: &PyOrder, phase: &'static str) -> Option<Input> {
         let ((symbol, id), f, info, _) = &o.row;
-        Some(Order {
+        Some(Input::Order(Order {
             symbol: self.symbol(symbol)?,
             order_id: self.text(id)?,
             execution_id: match o.execution_id.as_deref() {
@@ -172,71 +151,17 @@ impl Snapshot<'_> {
             average_price: f.6,
             offset: self.text(&info.offset)?,
             position_side: self.text(&info.position_side)?,
-            // A ledger update alone is not proof of a live exchange book.
+            // An accepted order may still be waiting for its trigger.
             confirmed_book: false,
             phase,
-            details: Coverage {
-                watermark,
-                queried,
-                drop_missing: false,
-                symbol: None,
-            },
-        })
+        }))
     }
-    pub fn order(&mut self, o: &PyOrder, queried: bool, watermark: Option<u64>) -> Option<Input> {
-        Some(Input::Order(self.row(o, queried, watermark, "report")?))
-    }
-    pub fn submitted(&mut self, o: &PyOrder) -> Option<Input> {
-        Some(Input::Order(self.row(o, false, None, "submitted")?))
-    }
-    pub fn confirm(
-        &mut self,
-        key: &(String, String),
-        row: Option<&PyOrder>,
-        watermark: u64,
-    ) -> Option<Input> {
-        if let Some(o) = row {
-            return self.order(o, true, Some(watermark));
-        }
+    pub fn missing(&mut self, key: &(String, String)) -> Option<Input> {
         Some(Input::Missing {
             symbol: self.symbol(&key.0)?,
             order_id: self.text(&key.1)?,
             status: "unknown",
             confirmed_book: false,
-            details: Coverage {
-                watermark: Some(watermark),
-                queried: true,
-                drop_missing: false,
-                symbol: None,
-            },
-        })
-    }
-    pub fn orders(
-        &mut self,
-        rows: &[Py<PyOrder>],
-        watermark: u64,
-        drop_missing: bool,
-        symbol: Option<&str>,
-    ) -> Option<Input> {
-        self.charge(rows.len().checked_mul(size_of::<Order>())?)?;
-        let mut orders = Vec::with_capacity(rows.len());
-        for row in rows {
-            orders.push(self.row(row.get(), true, Some(watermark), "query")?);
-        }
-        let symbol = match symbol {
-            Some(s) => Some(self.symbol(s)?),
-            None => None,
-        };
-        // Only the request-side token can establish a complete scope.
-        Some(Input::Orders {
-            orders,
-            scope_complete: false,
-            details: Coverage {
-                watermark: Some(watermark),
-                queried: true,
-                drop_missing,
-                symbol,
-            },
         })
     }
     pub fn trade(&mut self, t: &PyTrade, paired: Option<&PyOrder>) -> Option<Input> {
@@ -277,9 +202,11 @@ impl Snapshot<'_> {
             fee_currency: self.text(&info.commission_asset)?,
         }))
     }
-    pub fn assets(&mut self, basis: &BasisRow) -> Option<Input> {
-        let (header, rows) = basis;
-        self.charge(rows.len().checked_mul(size_of::<Position>())?)?;
+    pub fn assets(
+        &mut self,
+        (header, rows, live): axile_accounting::resident::AssetView<'_>,
+    ) -> Option<Input> {
+        self.charge((rows.len() + live.len()).checked_mul(size_of::<Position>())?)?;
         let mut positions = Vec::with_capacity(rows.len());
         for p in rows {
             positions.push(Position {
@@ -289,6 +216,16 @@ impl Snapshot<'_> {
                 available_quantity: Some(p.3),
                 today_quantity: p.9 .0 .0,
                 frozen_quantity: p.9 .4,
+            });
+        }
+        for p in live {
+            positions.push(Position {
+                symbol: self.symbol(p.0)?,
+                position_side: if p.1 { "LONG" } else { "SHORT" },
+                quantity: p.2,
+                available_quantity: Some(p.7),
+                today_quantity: p.3,
+                frozen_quantity: Some(p.5),
             });
         }
         Some(Input::Account {
@@ -320,7 +257,6 @@ impl Snapshot<'_> {
     }
     pub fn wallet<'a>(
         &mut self,
-        funds: Option<(f64, f64)>,
         rows: impl ExactSizeIterator<Item = &'a WalletRow>,
         updates: &[(String, f64)],
     ) -> Option<Input> {
@@ -349,10 +285,10 @@ impl Snapshot<'_> {
             positions,
             scope_complete: false,
             assets: Funds {
-                available_cash: funds.map(|f| f.1),
+                available_cash: None,
             },
             details: Balances {
-                total_asset: funds.map(|f| f.0),
+                total_asset: None,
                 balances,
                 revision: None,
             },
@@ -364,7 +300,6 @@ impl Input {
         match self {
             Self::Order(_) | Self::Missing { .. } => "/order",
             Self::Trade(_) => "/trade",
-            Self::Orders { .. } => "/order_set",
             Self::Account { .. } => "/account_observation",
         }
     }

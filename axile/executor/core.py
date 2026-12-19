@@ -48,7 +48,7 @@ from axile.executor.order_submission_context import (
 )
 from axile.executor.pricing import Pricing
 from axile.executor.quota import Quota, dispatch, scoped_session
-from axile.executor.replay_actions import replay_operation
+from axile.executor.replay_actions import record_quote, replay_operation
 from axile.executor.termination import ExecutionTerminated, ExecutionTerminationController
 from axile.executor.termination_cleanup import cleanup_timeout
 from axile.server._native._trading import AccountAssets, Order, PriceData, Trade
@@ -144,7 +144,10 @@ class Executor:
         """获取市场行情。"""
         self._prepare_quotes(symbols)
         if self.channel_type not in ("ctp", "tq"):
-            return dispatch(self, "query_depth_market_data", lambda: self._live.get_market_data(symbols))
+            quotes = dispatch(self, "query_depth_market_data", lambda: self._live.get_market_data(symbols))
+            for quote in quotes.values():
+                record_quote(self, quote)
+            return quotes
         return self._live.get_market_data(symbols)
 
     def _get_account_mark(self) -> str:
@@ -291,6 +294,7 @@ class Executor:
         if notify:
             self.quote_received()
         if quote is not None:
+            record_quote(self, quote)
             self._callback_dispatcher.dispatch_price_data(quote)
 
     def on_connection(self, state, reason=""):
@@ -645,15 +649,6 @@ class Executor:
             account_weight=weight,
             equity=assets.total_asset,
         )
-
-    def replay_interest_symbols(self) -> dict[str, list[str]]:
-        """只返回缓存关联品种，不生成回放事实或查询交易柜台。"""
-        positions = []
-        if self.channel_type == "ctp" and self.broker is not None:
-            from axile.executor.ctp.replay import position_symbols
-
-            positions = position_symbols(self.broker)
-        return {"orders": self.ledger.known_symbols(), "positions": positions}
 
     @replay_operation("place_order")
     def place_order(

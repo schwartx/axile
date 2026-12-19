@@ -36,7 +36,6 @@ from axile.executor.algorithms.utils.clock import (
 from axile.executor.broker import Broker
 from axile.executor.connection_state import connection_error_scope, preserve_connection_failure
 from axile.executor.constants.order_status import OrderStatus
-from axile.executor.ctp import replay as replay_capture
 from axile.executor.ctp.accounting import OFFSETS
 from axile.executor.ctp.combination import split_combination_position
 from axile.executor.ctp.connection import initialization_problem, report_ctp_failure, report_ctp_stage
@@ -101,7 +100,6 @@ from axile.executor.order_volume_limits import (
     ensure_order_volume_allowed,
 )
 from axile.executor.quote_diagnostics import QuoteDiagnostics
-from axile.executor.replay import capture_transport
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
 from axile.server._native._trading import Order, PriceData
 
@@ -352,12 +350,6 @@ class CTPBroker(Broker):
 
     def _on_control_action_error(self, row, info, request_id=None) -> None:
         """撤单拒绝仅按请求身份关联，不能用订单号猜测多次撤单。"""
-        capture_transport(
-            self,
-            "/command",
-            lambda: replay_capture.cancel_rejection(self, row, info, request_id),
-            source="ctp.replay",
-        )
         detail = insert_error_detail(info)
         if detail is not None:
             rid = request_id or getattr(row, "RequestID", None)
@@ -705,7 +697,6 @@ class CTPBroker(Broker):
             self._set_market_status("ready")
             self._md_login.done.set()
             self.connection.step("market_login", "passed")
-            replay_capture.market_connection(self, True)
             if self._subscriptions:
                 symbols = sorted(self._subscriptions)
                 self._subscriptions.clear()
@@ -744,7 +735,6 @@ class CTPBroker(Broker):
                 self.on_connection("market_lost")
                 self._lose_market(reason)
             return
-        replay_capture.connection(self, "disconnected", reason=f"{kind}:{reason}")
         with self._lock:
             self._trader_connected = False
             self._connection_error = f"{kind}前置已断开"
@@ -770,7 +760,6 @@ class CTPBroker(Broker):
         if self._closed or self._invalid_reason:
             return
         self.logger.warning("CTP 行情前置断开: reason={}", reason)
-        replay_capture.market_connection(self, False, reason)
         self._monitoring = False
         self._subscription_acks.clear()
         self._subscription_errors.clear()
@@ -803,9 +792,6 @@ class CTPBroker(Broker):
                     preserve_connection_failure(self._connection_failure, source)
             self.on_connection("disconnected", str(reason))
             self._ready = False
-            replay_capture.connection(
-                self, "error", available=False, reason=label or "session_invalid", error_type=type(reason).__name__
-            )
             self._monitoring = False
             self._set_market_status("disconnected")
             self._quotes.clear()
@@ -1142,12 +1128,6 @@ class CTPBroker(Broker):
         return getattr(self._instruments.get(symbol), "VolumeMultiple", 0)
 
     def _on_quote(self, row):
-        capture_transport(
-            self,
-            f"/quote/{getattr(row, 'InstrumentID', '')}",
-            lambda: replay_capture.quote(self, row),
-            source="ctp.replay",
-        )
         with self._lock:
             if self._closed or self._invalid_reason or self._market_status != "ready":
                 return
@@ -1369,7 +1349,6 @@ class CTPBroker(Broker):
             self.on_connection("closed")
             self._ready = False
             self._set_market_status("disconnected")
-            replay_capture.connection(self, "closed", available=False)
         self._monitoring = False
         self._fail_waiters(ConnectionError("CTP 会话已关闭"))
         self._market_connected = self._trader_connected = False

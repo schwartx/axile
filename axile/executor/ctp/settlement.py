@@ -28,7 +28,6 @@ from axile.executor.ctp.errors import (
     CtpSessionRecoveryRequired,
     _TradeAssociationPending,
 )
-from axile.executor.replay import capture_command_receipt
 from axile.server._native._trading import AccountAssets, Order, Trade
 
 
@@ -67,7 +66,7 @@ def _index_order_identities(executor, orders: list[Order]) -> None:
             executor.ledger.index_order_identities(orders)
         except RuntimeError as exc:
             raise CtpRequestError(str(exc)) from exc
-    _replay_unassociated_trades(executor)
+    _process_unassociated_trades(executor)
 
 
 def get_account_assets(executor, *, positions: Literal["local", "broker"] = "broker") -> AccountAssets:
@@ -90,7 +89,6 @@ def _sync_account(executor, *, execution: str | None = None, version: tuple[int,
     """只有完整且未跨越交易回报的柜台快照可以重置权益基准。"""
     if not executor.ledger.complete:
         executor.get_pending_orders()
-    capture_command_receipt(executor)
     revision = executor.ledger.revision
     accounts = queries._query_cash(
         executor,
@@ -228,7 +226,7 @@ def record_trade(executor, trade: Trade) -> bool:
         )
 
 
-def _replay_unassociated_trades(executor):
+def _process_unassociated_trades(executor):
     with executor.broker._lock:
         trades = []
         for row, order_id in executor.ledger.ctp_ready_trades(executor.broker._trading_day):
@@ -255,12 +253,6 @@ def _order_fields(executor, symbol, order_id, *, refresh=False):
         "exchange_id": exchange,
         "offset_flag": offset,
     }
-
-
-def _startup_trades(executor, rows):
-    for row in rows:
-        _hold_trade(executor, row)
-    return executor.ledger.complete
 
 
 def _session_orders(executor, query):
@@ -321,7 +313,7 @@ def orders_accepted(self, orders: list[Order]) -> None:
                 order.order_id, rejected=order.status == OrderStatus.REJECTED, terminal=order.is_completed()
             )
     if orders and self.broker._ready:
-        _replay_unassociated_trades(self)
+        _process_unassociated_trades(self)
 
 
 def _check_planned_orders(executor):

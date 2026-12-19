@@ -19,16 +19,12 @@ def replay_root() -> Path:
 
 
 def replay_declaration(account: Account) -> tuple[dict[str, object], bool]:
-    """仅提取渠道声明，不缓存账户录制开关或凭证。"""
+    """只从渠道描述读取计量单位与币种。"""
     context: dict[str, object] = {"channel": str(account.trade_channel)}
     supported = False
     try:
         descriptor = get_channel(str(account.trade_channel)).descriptor
-        declaration = getattr(descriptor, "replay", None)
-        if declaration is not None:
-            context.update(to_payload(declaration, mode="json"))
-            context["stream_defaults"] = context.pop("streams", {})
-            supported = declaration.supported
+        supported = True
         context["units"] = to_payload(descriptor.units, mode="json")
         context["currency"] = descriptor.currency
     except (KeyError, RuntimeError):

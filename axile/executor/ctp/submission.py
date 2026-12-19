@@ -16,7 +16,6 @@ from axile.executor.algorithms.utils.clock import (
 )
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import OrderDirection, OrderType
-from axile.executor.ctp import replay as replay_capture
 from axile.executor.ctp import settlement
 from axile.executor.ctp.accounting import OFFSETS
 from axile.executor.ctp.broker import _session_block_message
@@ -55,7 +54,6 @@ from axile.executor.order_volume_limits import (
     ensure_order_volume_allowed,
 )
 from axile.executor.quota import AccountControlBlockedError, dispatch
-from axile.executor.replay import capture_command_receipt, capture_receipt, capture_transport
 from axile.executor.termination_cleanup import cleanup_query_allowed
 from axile.server._native._trading import Order
 
@@ -154,31 +152,15 @@ def _trader_send_scope(executor, name, req, rid, guard, before_send):
 
 
 def _invoke_trader_request(executor, name, req, rid, guard, *, send_scope=None) -> int:
-    """在实际报撤时录制原生请求及同步结果。"""
     if name not in {"ReqOrderInsert", "ReqOrderAction"}:
         return executor.broker.request(name, req, rid)
-    receipt = capture_command_receipt(executor)
 
     def send():
-        capture_transport(
-            executor,
-            "/command",
-            lambda: replay_capture.command(executor.broker, name, req, rid, phase="native_request"),
-            receipt=receipt,
-            source="ctp.replay",
-        )
         try:
             result = executor.broker.request(name, req, rid)
         except Exception:
             executor.invalidate_assets()
             raise
-        capture_transport(
-            executor,
-            "/command",
-            lambda: replay_capture.command(executor.broker, name, req, rid, phase="native_return", result=result),
-            receipt=receipt,
-            source="ctp.replay",
-        )
         return result
 
     recorder = executor.order_submission_recorder
@@ -392,7 +374,6 @@ def cancel_order(executor, symbol, order_id):
         "ReqOrderAction",
         r,
         symbol=symbol,
-        before_send=lambda rid: replay_capture.link_cancel_request(broker, rid, symbol, order_id),
     )
     return True
 
@@ -440,7 +421,6 @@ def cancel_option_action(executor, ref):
 
 def _accept_report(executor, row):
     broker = executor.broker
-    capture_receipt(broker)
     with broker._lock:
         if broker._closed or broker._invalid_reason:
             return
@@ -453,7 +433,7 @@ def _accept_report(executor, row):
             return
     # 订单回调可能同步触发撤单后的补单；先交付成交并解除待关联门禁，
     # 使跟踪器按完整成交量计算剩余量，再允许订单终态驱动下一步。
-    settlement._replay_unassociated_trades(executor)
+    settlement._process_unassociated_trades(executor)
     if o.status != OrderStatus.UNKNOWN:
         _control_order_result(
             executor,
@@ -468,7 +448,6 @@ def _accept_report(executor, row):
 def _reject_report(executor, row, info, *, source: str) -> None:
     """把异步报单拒绝关联到稳定订单身份，并推进 REJECTED 终态。"""
     broker = executor.broker
-    capture_receipt(broker)
     detail = insert_error_detail(info)
     if detail is None:
         return

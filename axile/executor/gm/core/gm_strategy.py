@@ -46,13 +46,6 @@ def _get_bridge_context() -> GMStrategyRuntimeContext | None:
     return get_gm_strategy_runtime_context()
 
 
-def _event_listener():
-    from axile.executor.gm import replay
-
-    context = _get_bridge_context()
-    return replay.capture_event(context.broker) if context is not None else None
-
-
 def _get_bridge_stats() -> dict[str, int] | None:
     """返回 bridge 共享统计信息."""
     context = _get_bridge_context()
@@ -337,12 +330,8 @@ def on_tick(_context: Context, tick: TickLikeDict2) -> None:
 
     当订阅的标的有新的 tick 数据时触发此回调。
     """
-    observe = _event_listener()
     if _is_stopped():
         return
-
-    if observe is not None:
-        observe("tick", tick)
 
     try:
         context = _get_bridge_context()
@@ -424,7 +413,6 @@ def on_execution_report(_context: Context, execrpt: DictLikeExecRpt) -> None:
 
 def on_account_status(_context: Context, account: DictLikeAccountStatus) -> None:
     """交易账户状态更新事件."""
-    observe = _event_listener()
     if _is_stopped():
         return
     _emit_runtime_log("info", f"账户状态更新: {account}")
@@ -445,9 +433,6 @@ def on_account_status(_context: Context, account: DictLikeAccountStatus) -> None
             _fail_account_startup(context, error)
         return
     state = status.get("state")
-    if state in {AccConnectionState.LOGGEDIN, AccConnectionState.ERROR, AccConnectionState.DISCONNECTED}:
-        if observe is not None:
-            observe("account_status", state == AccConnectionState.LOGGEDIN)
     if state == AccConnectionState.LOGGEDIN:
         if context.strategy_initialized:
             context.ready_event.set()
@@ -472,7 +457,6 @@ def on_account_status(_context: Context, account: DictLikeAccountStatus) -> None
 
 def on_error(_context: Context, code: str, info: str | bytes) -> None:
     """将 SDK 明确的鉴权错误送回启动线程，其他错误只保留日志。"""
-    observe = _event_listener()
     if _is_stopped():
         return
     _emit_runtime_log("error", f"错误: code={code}, info={info}")
@@ -483,8 +467,6 @@ def on_error(_context: Context, code: str, info: str | bytes) -> None:
         return
     if status not in {1000, 1026}:
         return
-    if observe is not None:
-        observe("authentication_error", False)
     context = _get_bridge_context()
     if context is None or context.startup_failed:
         return
@@ -502,11 +484,8 @@ def on_error(_context: Context, code: str, info: str | bytes) -> None:
 
 def on_trade_data_connected(_context: Context) -> None:
     """交易通道网络连接成功事件."""
-    observe = _event_listener()
     if _is_stopped():
         return
-    if observe is not None:
-        observe("trade_transport_connected", True)
     _update_startup_phase("trade_connected")
     _emit_runtime_log("info", "交易通道已连接")
     context = _get_bridge_context()
@@ -519,11 +498,8 @@ def on_trade_data_connected(_context: Context) -> None:
 
 def on_trade_data_disconnected(_context: Context) -> None:
     """交易通道网络连接断开事件."""
-    observe = _event_listener()
     if _is_stopped():
         return
-    if observe is not None:
-        observe("trade_transport_disconnected", False)
     _emit_runtime_log("warning", "交易通道已断开")
     context = _get_bridge_context()
     if context is None:
@@ -547,20 +523,16 @@ def on_trade_data_disconnected(_context: Context) -> None:
 
 def on_market_data_connected(_context: Context) -> None:
     """行情通道恢复只确认连接，不补造未观察的盘口。"""
-    observe = _event_listener()
     if not _is_stopped():
         context = _get_bridge_context()
         if context is not None:
             context.stats["market_connected"] = 1
             if context.connection_monitor is not None:
                 context.connection_monitor.market_changed()
-        if observe is not None:
-            observe("market_transport_connected", True)
 
 
 def on_market_data_disconnected(_context: Context) -> None:
-    """行情断流使回放覆盖失效，不触发额外订阅或查询。"""
-    observe = _event_listener()
+    """清空断流后的失效行情。"""
     if not _is_stopped():
         context = _get_bridge_context()
         if context is not None:
@@ -568,8 +540,6 @@ def on_market_data_disconnected(_context: Context) -> None:
             context.equity.clear_quotes()
             if context.connection_monitor is not None:
                 context.connection_monitor.market_changed()
-        if observe is not None:
-            observe("market_transport_disconnected", False)
 
 
 def _process_bridge_requests(_context: Context) -> None:
@@ -628,11 +598,7 @@ def _process_bridge_requests(_context: Context) -> None:
             continue
 
         try:
-            result = (
-                request.invoke()
-                if request.invoke is not None
-                else _dispatch_bridge_request(request.operation, request.kwargs)
-            )
+            result = _dispatch_bridge_request(request.operation, request.kwargs)
         except Exception as exc:
             request.future.set_exception(exc)
         else:

@@ -1,4 +1,4 @@
-"""防止录制失败吞掉实际成交，或把去重后的账本状态误当成全部输入。"""
+"""防止录制失败吞掉实际成交，或重复录制同一成交。"""
 
 import json
 
@@ -7,9 +7,9 @@ import pytest
 from axile.server._native import _core, _trading
 
 
-def test_paired_retransmission_is_recorded_twice_but_booked_once(tmp_path):
+def test_paired_retransmission_is_booked_and_recorded_once(tmp_path):
     ledger = _trading.AccountLedger()
-    capture = _trading.ReplayCapture(lambda: 10, 0, "paired")
+    capture = _trading.ReplayCapture(lambda: 10)
     root = str(tmp_path)
     capture.start(capture.open(root, 1, "paired", '{"schema_version":2}'))
     ledger.bind_replay(capture)
@@ -22,12 +22,12 @@ def test_paired_retransmission_is_recorded_twice_but_booked_once(tmp_path):
     capture.finish(False)
 
     assert first and not duplicate
-    assert json.loads(_core.execution_replay_rebuild(root, 1))["observations"] == 4
+    assert json.loads(_core.execution_replay_rebuild(root, 1))["observations"] == 2
 
 
 def test_broken_recording_clock_cannot_reject_a_fill():
     ledger = _trading.AccountLedger()
-    capture = _trading.ReplayCapture(lambda: -1, 0, "broken")
+    capture = _trading.ReplayCapture(lambda: -1)
     ledger.bind_replay(capture)
     trade = _trading.Trade("T", "A", "O", trade_volume=1, trade_price=100, direction="BUY", offset="OPEN")
 

@@ -115,7 +115,6 @@ class GMBridgeRequest:
     kwargs: dict[str, Any]
     future: Future[GMBridgeResult]
     deadline: float | None = None
-    invoke: Callable[[], GMBridgeResult] | None = None
 
     def is_expired(self, now: float | None = None) -> bool:
         """
@@ -466,8 +465,6 @@ class GMStrategyBridge:
         self,
         operation: GMBridgeOperation,
         timeout: float | None = 30.0,
-        *,
-        invoke: Callable[[], GMBridgeResult] | None = None,
         **kwargs: Any,
     ) -> GMBridgeResult:
         """在 bridge 的 run() 上下文里执行 GM 请求."""
@@ -479,7 +476,6 @@ class GMStrategyBridge:
             kwargs=kwargs,
             future=Future(),
             deadline=None if timeout is None else time.monotonic() + timeout,
-            invoke=invoke,
         )
         self._request_queue.put(bridge_request)
 
