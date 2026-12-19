@@ -71,7 +71,7 @@ async def test_target_refresh_rejects_changed_account_binding(native_database, m
 async def test_not_ready_frame_revokes_trusted_orders_despite_sdk_login(runtime, monkeypatch):
     runtime.state.observe(ConnectionObservation("ok", now_str(), kind="session"))
     monkeypatch.setattr(runtime.state, "_current_orders", lambda _: {"complete": True, "data": []})
-    request = pb.WatchRequest()
+    request = pb.WatchRequest(topic=pb.WatchRequest.ORDERS)
     frame = pb.AccountUpdate(connection=runtime.state.connection(runtime))
     await runtime.state._attach_ledger(runtime, frame, request)
     assert json.loads(frame.current_orders_json)["complete"]
