@@ -452,6 +452,7 @@ def interrupt(runtime, broker, reason):
     """断线时中断当前执行并唤醒这次连接的额度等待者。"""
     if runtime.broker is not broker:
         return
-    if runtime.executor and runtime.executor.execution_context:
-        runtime.executor.controller.disconnect(reason)
+    executor = runtime.executor
+    if executor and executor.execution_context:
+        executor.controller.disconnect(reason)
     runtime.risk.interrupt()
