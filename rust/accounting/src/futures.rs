@@ -3,7 +3,7 @@ use crate::{Account, Holding, Leg};
 
 pub type Quantities = (f64, f64);
 pub type TargetLeg = (bool, &'static str, Quantities);
-pub type TargetPlan = (f64, Quantities, Vec<TargetLeg>);
+pub type TargetPlan = (Quantities, Vec<TargetLeg>);
 pub type CloseLeg = (f64, &'static str);
 
 #[derive(Default)]
@@ -119,7 +119,6 @@ impl FuturesPosition {
             return Err("清仓目标必须为零");
         }
         let (mut long, mut short) = self.quantities(clear)?;
-        let start = long - short;
         // 有今仓时保护整个方向，避免解锁触发平今计费。
         let targets = if clear {
             (0., 0.)
@@ -145,7 +144,7 @@ impl FuturesPosition {
                 legs.push((buy, offset, (long, short)));
             }
         }
-        Ok((start, targets, legs))
+        Ok((targets, legs))
     }
 
     fn closing(&self, sell: bool) -> &Side {

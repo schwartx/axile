@@ -130,7 +130,7 @@ impl SymbolExecution {
         let current = position.net();
         let plan_futures = position.futures.is_some();
         let decision = if let Some(futures) = position.futures {
-            let (_, _, legs) = futures
+            let (_, legs) = futures
                 .and_then(|p| p.plan(target, clear))
                 .map_err(|e| crate::resident::invalid(format!("{symbol}: {e}")))?;
             let reduction = legs
@@ -377,15 +377,15 @@ impl SymbolExecution {
         target: f64,
         clear: bool,
         protect: bool,
-    ) -> LedgerResult<f64> {
-        let (start, goal, legs) = book.plan_target(&symbol, target, clear)?;
+    ) -> LedgerResult<()> {
+        let (goal, legs) = book.plan_target(&symbol, target, clear)?;
         self.phase_target = None;
         self.futures = Some(FuturesRun {
             protect,
             target: goal,
             legs: legs.into(),
         });
-        Ok(start)
+        Ok(())
     }
 
     pub(crate) fn futures_step(
