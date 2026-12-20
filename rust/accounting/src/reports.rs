@@ -513,7 +513,11 @@ impl Account {
     }
 
     pub fn forget_order(&mut self, key: &OrderKey) {
-        if self.orders.get(key).is_some_and(|o| !o.read().submitted) {
+        // 回报退出近期列表后，成交缺口仍需按委托号补查。
+        if self.orders.get(key).is_some_and(|o| {
+            let order = o.read();
+            !order.submitted && order.aligned()
+        }) {
             let order = self.orders.remove(key).unwrap();
             let keys: Vec<_> = order
                 .read()
