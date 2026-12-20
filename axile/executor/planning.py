@@ -155,7 +155,7 @@ def _strategy(
     policy = None
     if (session_context := pump.gm_session) is not None:
         rule["gm_session"] = session_context
-    tick = strategy.tick = tick_size(owner, symbol)
+    tick = strategy.tick = tick_size(owner, symbol, strategy.initial)
     strategy.function = resolve_algorithm(name, owner.channel_type, model)
     strategy.params = params
     strategy.rules = rule
@@ -234,7 +234,9 @@ def order_param_model(runtime) -> OrderParamModel:
         return OrderParamModel.UNKNOWN
 
 
-def tick_size(runtime, symbol):
-    """按需加载合约后读取报价步长。"""
+def tick_size(runtime, symbol, quote=None):
+    """天勤优先使用本次定量行情里的报价步长。"""
+    if runtime.channel_type == "tq" and quote is not None and (quote.price_tick or 0) > 0:
+        return quote.price_tick
     catalog_execution.prepare_quotes(runtime, [symbol])
     return runtime.broker.get_tick_size(symbol)
