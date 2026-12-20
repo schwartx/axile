@@ -190,6 +190,7 @@ async def copy_account(
             data = {
                 "account_id": account_id,
                 "name": request.name.strip(),
+                "source_updated_at": source.updated_at,
                 "account_config": config,
                 "now": now_str(),
             }

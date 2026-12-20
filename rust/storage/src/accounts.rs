@@ -623,6 +623,12 @@ pub fn account_copy(path: &str, request: &Value) -> Result<Value, AnalysisError>
             source["execution_notification_code"] = Value::Null;
         }
         if let Some(config) = request.get("account_config") {
+            if request["source_updated_at"] != source["updated_at"] {
+                return Err(AnalysisError::new(
+                    "ACCOUNT_CONFLICT",
+                    "来源账户配置已更改，请刷新后重试",
+                ));
+            }
             if !config.is_object() {
                 return Err(invalid("account_config 必须是对象"));
             }
