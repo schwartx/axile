@@ -252,45 +252,6 @@ fn bound_context_on(connection: &Connection, request: &Value) -> Result<Value, A
     Ok(json!({"account": account, "portfolio_id": portfolio_id, "portfolio": portfolio}))
 }
 
-fn target_public(snapshot: Option<Value>) -> Result<Value, AnalysisError> {
-    let has_snapshot = snapshot.is_some();
-    let snapshot = snapshot.unwrap_or(Value::Null);
-    let weights = match &snapshot["raw_weights"] {
-        Value::Object(weights) if weights.values().all(Value::is_number) => json!(weights),
-        Value::Null | Value::Bool(false) => json!({}),
-        Value::String(value) if value.is_empty() => json!({}),
-        Value::Array(value) if value.is_empty() => json!({}),
-        Value::Number(value) if value.as_f64() == Some(0.0) => json!({}),
-        _ => return Err(AnalysisError::new("TARGET_INVALID", "组合目标快照权重无效")),
-    };
-    if has_snapshot
-        && !matches!(
-            snapshot["source"].as_str(),
-            Some("manual" | "execution" | "signal")
-        )
-    {
-        return Err(AnalysisError::new("TARGET_INVALID", "组合目标快照来源无效"));
-    }
-    let mode = snapshot
-        .get("target_mode")
-        .and_then(Value::as_str)
-        .unwrap_or("weight");
-    if !matches!(mode, "weight" | "quantity") {
-        return Err(AnalysisError::new("TARGET_INVALID", "组合目标快照口径无效"));
-    }
-    let mut result = json!({"weights": if mode == "weight" { weights.clone() } else { json!({}) },
-        "target_mode":mode,"raw_targets":weights,
-        "quantities":null, "strategy_weights":null,"account_weights":null,"sizing":null,
-        "calculated_at":snapshot["calculated_at"],"source":snapshot["source"],
-        "execution_id":snapshot["execution_id"],"context_account_id":snapshot["account_id"]});
-    for field in ["sizing_prices", "portfolio_closed_symbols"] {
-        if let Some(value) = snapshot.get(field) {
-            result[field] = value.clone();
-        }
-    }
-    Ok(result)
-}
-
 /// 纯 HTTP 查询返回最终视图，由绑定层直接编码为 JSON 字节。
 pub fn portfolio_query(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let connection = crate::storage_connection::open_reader(Path::new(path))?;
@@ -321,7 +282,7 @@ pub fn portfolio_query(path: &str, request: &Value) -> Result<Value, AnalysisErr
         "target_snapshot" => {
             let id = integer(request, "portfolio_id")?;
             require_portfolio(&connection, id)?;
-            target_public(target_ops::latest_portfolio_target_snapshot(
+            crate::target_view::portfolio(target_ops::latest_portfolio_target_snapshot(
                 &connection,
                 id,
             )?)

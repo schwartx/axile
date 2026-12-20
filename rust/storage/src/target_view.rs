@@ -285,7 +285,7 @@ fn equal_targets(
         })
 }
 
-pub(crate) fn empty() -> Value {
+fn empty() -> Value {
     public(
         &Value::Null,
         Value::Null,
@@ -293,6 +293,40 @@ pub(crate) fn empty() -> Value {
         Value::Null,
         Value::Null,
     )
+}
+
+pub(crate) fn portfolio(snapshot: Option<Value>) -> Result<Value, AnalysisError> {
+    let Some(snapshot) = snapshot else {
+        return Ok(empty());
+    };
+    match &snapshot["raw_weights"] {
+        Value::Object(weights) if weights.values().all(Value::is_number) => {}
+        Value::Null | Value::Bool(false) => {}
+        Value::String(value) if value.is_empty() => {}
+        Value::Array(value) if value.is_empty() => {}
+        Value::Number(value) if value.as_f64() == Some(0.0) => {}
+        _ => return Err(AnalysisError::new("TARGET_INVALID", "组合目标快照权重无效")),
+    }
+    if !matches!(
+        snapshot["source"].as_str(),
+        Some("manual" | "execution" | "signal")
+    ) {
+        return Err(AnalysisError::new("TARGET_INVALID", "组合目标快照来源无效"));
+    }
+    if !matches!(mode(&snapshot), "weight" | "quantity") {
+        return Err(AnalysisError::new("TARGET_INVALID", "组合目标快照口径无效"));
+    }
+    let mut view = public(
+        &snapshot,
+        Value::Null,
+        Value::Null,
+        Value::Null,
+        Value::Null,
+    );
+    if mode(&snapshot) == "weight" {
+        view["weights"] = view["raw_targets"].clone();
+    }
+    Ok(view)
 }
 
 pub(crate) fn account(
