@@ -192,10 +192,11 @@ class Schedule(Scheduler):
                     group = await supplements.create_group(runtime.config, point, following, market.closes_at)
                     if self.changed.is_set():
                         return
-                    self.pending = group
+                    # 同一触发点已建组时仍要读取原组，恢复未受理的步骤。
+                    self.refresh = True
                     if group:
+                        self.pending = group
                         await self._accept(runtime, point, market, group["steps"][0]["id"])
-                        self.refresh = True
                 elif not await self._accept(runtime, point, market):
                     return
             if not self.changed.is_set():
