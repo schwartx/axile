@@ -122,7 +122,7 @@ async def accept(runtime: AccountRuntime, request: pb.ExecuteRequest, *, market=
         )
         runtime.catalog.last_execution = runtime.executor.changed_at
         runtime.state.execution_changed()
-        runtime.task = asyncio.create_task(_run(runtime, request, key, market))
+        runtime.task = asyncio.create_task(_run(runtime, runtime.executor, market))
         return pb.ExecutionAccepted(execution_id=key)
     finally:
         if not occupied and runtime.task is owner:
@@ -175,7 +175,7 @@ async def _record_failure(runtime, key, facts, action, exc):
         logger.exception("执行事务未能收尾 execution_id={}", key)
 
 
-async def _finish_closed(runtime, key, clear):
+async def _finish_closed(runtime, pump):
     """休市不连接柜台，已有未决委托或持仓仍按阻断收尾。"""
     account = runtime.config
     ledger = runtime.ledger
@@ -185,7 +185,7 @@ async def _finish_closed(runtime, key, clear):
     elif ledger.unsettled():
         code, issue = "COMMON.POSITION.UNCONFIRMED", "非交易时段，仍有成交后的持仓待核对"
     result = {
-        "execution_kind": (ExecutionKind.CLEAR_POSITIONS if clear else ExecutionKind.REBALANCE).value,
+        "execution_kind": pump.kind.value,
         "channel_type": account.trade_channel,
         "status": "BLOCKED" if issue else "NOOP",
         "success": issue is None,
@@ -193,7 +193,7 @@ async def _finish_closed(runtime, key, clear):
         "outcome_reason": issue or SESSION_CLOSED_MESSAGE,
         "symbol_results": {},
     }
-    await records.finish(runtime.account_id, key, result, error=issue)
+    await records.finish(runtime.account_id, pump.execution_id, result, error=issue)
 
 
 def bind_execution(runtime, account, execution_id, *, trigger_source, algorithm=None):
@@ -226,13 +226,14 @@ def _end_execution(runtime):
                 runtime.ledger.end_execution()
 
 
-async def _run(runtime, request, key, market):
+async def _run(runtime, pump, market):
     from axile.server.execution import rebalance
 
     facts = None
     evidence: dict[str, Any] = {}
     snapshot = None
-    clear = request.kind == pb.ExecuteRequest.CLEAR_POSITIONS
+    key = pump.execution_id
+    clear = pump.close_all_positions
     action = "清仓" if clear else "调仓"
     try:
         account = runtime.config
@@ -240,7 +241,7 @@ async def _run(runtime, request, key, market):
         if market.status == CalendarDecisionStatus.UNAVAILABLE:
             raise ValueError("交易日历不可用，无法确认交易时段")
         if not market.allows(now):
-            await _finish_closed(runtime, key, clear)
+            await _finish_closed(runtime, pump)
             return
         gm_session = None
         if market.channel == "gm" and not clear:
@@ -265,7 +266,7 @@ async def _run(runtime, request, key, market):
             termination = None
             with logger.contextualize(**log_context):
                 try:
-                    controller = runtime.executor.controller
+                    controller = pump.controller
                     controller.start(execution_timeout(account, clear))
                     controller.checkpoint(runtime.ledger)
                     logger.info("{}开始", action)
