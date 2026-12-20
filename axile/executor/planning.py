@@ -95,10 +95,10 @@ def plan(pump, owner, cmd: Any) -> tuple:
     """提交合约规格，按账本的清单获取报价。"""
     quantity = pump.target.mode == "quantity"
     candidates = cmd.planning_inputs(quantity and order_param_model(owner) == OrderParamModel.OFFSET)
-    rules = {symbol: dict(rule) for symbol, rule in pump.trade_rules.items()}
+    rules = {}
     facts = {}
     for symbol, weight, probe in candidates:
-        rule = rules.setdefault(symbol, {})
+        rule = rules[symbol] = dict(pump.trade_rules.get(symbol, {}))
         if quantity:
             rule["sizing_mode"] = "quantity"
         catalog_execution._prepare_trade_symbol(owner, symbol)
