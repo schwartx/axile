@@ -155,6 +155,40 @@ impl ControlSession {
         }
         Ok(rows)
     }
+    fn scopes<'a>(&'a self, op: &str, symbol: Option<&'a str>) -> Vec<Scope<'a>> {
+        let Some((op, (_, account, local, _, groups))) = self.operations.get_key_value(op) else {
+            return Vec::new();
+        };
+        let members = std::slice::from_ref(op);
+        let mut scopes = vec![Scope {
+            name: "account",
+            key: op,
+            symbol: None,
+            members,
+            rules: *account,
+        }];
+        if let (Some(symbol), Some(rules)) = (symbol, local) {
+            scopes.push(Scope {
+                name: "symbol",
+                key: op,
+                symbol: Some(symbol),
+                members,
+                rules: *rules,
+            });
+        }
+        for group in groups {
+            if let Some((rules, ops)) = self.groups.get(group) {
+                scopes.push(Scope {
+                    name: "group",
+                    key: group,
+                    symbol: None,
+                    members: ops,
+                    rules: *rules,
+                });
+            }
+        }
+        scopes
+    }
     pub fn groups_for(&self, op: &str) -> Vec<String> {
         self.operations
             .get(op)
@@ -253,38 +287,7 @@ impl Quota {
         symbol: Option<&str>,
         w: &Window,
     ) -> Option<Hit> {
-        let members = [op.to_owned()];
-        let mut scopes = Vec::new();
-        if let Some((_, account, local, _, groups)) = usage.operations.get(op) {
-            scopes.push(Scope {
-                name: "account",
-                key: op,
-                symbol: None,
-                members: &members,
-                rules: *account,
-            });
-            if let (Some(symbol), Some(rules)) = (symbol, local) {
-                scopes.push(Scope {
-                    name: "symbol",
-                    key: op,
-                    symbol: Some(symbol),
-                    members: &members,
-                    rules: *rules,
-                });
-            }
-            for group in groups {
-                if let Some((rules, ops)) = usage.groups.get(group) {
-                    scopes.push(Scope {
-                        name: "group",
-                        key: group,
-                        symbol: None,
-                        members: ops,
-                        rules: *rules,
-                    });
-                }
-            }
-        }
-        let hit = self.decide(scopes.into_iter(), w);
+        let hit = self.decide(usage.scopes(op, symbol).into_iter(), w);
         let delay = self.cooldown(usage, op, w.3);
         if delay > 0 && hit.as_ref().is_none_or(|h| !h.2 .3 && h.2 .4 < delay) {
             return Some(("account", op.to_owned(), ("broker", delay, 0, false, delay)));
@@ -331,30 +334,19 @@ impl Quota {
             return Err(invalid("发送许可已跨越计数窗口"));
         }
         // 排队后发生的 SDK 调度延迟不能缩短下一次实际发送间隔。
-        if let Some(policy) = session.operations.get(op) {
-            let mut intervals = Vec::new();
-            intervals.push((vec![op.clone()], None, policy.1[2]));
-            if let (Some(s), Some(rules)) = (symbol, policy.2) {
-                intervals.push((vec![op.clone()], Some(s.as_str()), rules[2]));
-            }
-            for group in &policy.4 {
-                if let Some((rules, ops)) = session.groups.get(group) {
-                    intervals.push((ops.clone(), None, rules[2]));
+        let scopes = session.scopes(op, symbol.as_deref());
+        for scope in &scopes {
+            if let Some((interval, _)) = scope.rules[2] {
+                if self
+                    .last(scope.members, scope.symbol)
+                    .is_some_and(|t| t > receipt.1 && ms - t < interval)
+                {
+                    return Err(invalid("已有更新的发送占用，最小发送间隔未满足"));
                 }
             }
-            for (ops, sym, rule) in intervals {
-                if let Some((interval, _)) = rule {
-                    if self
-                        .last(&ops, sym)
-                        .is_some_and(|t| t > receipt.1 && ms - t < interval)
-                    {
-                        return Err(invalid("已有更新的发送占用，最小发送间隔未满足"));
-                    }
-                }
-            }
-            if policy.2.is_some() && symbol.is_some() {
-                self.last.insert((symbol.clone(), op.clone()), ms);
-            }
+        }
+        if scopes.iter().any(|scope| scope.symbol.is_some()) {
+            self.last.insert((symbol.clone(), op.clone()), ms);
         }
         self.last.insert((None, op.clone()), ms);
         Ok(())
