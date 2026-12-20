@@ -91,34 +91,24 @@ def evaluate_channel_calendar_day(
     declaration = get_channel(channel_name).descriptor.calendar
     if declaration is None:
         return CalendarDayDecision(channel=channel_name, day=day, status=CalendarDecisionStatus.NOT_REQUIRED)
-    try:
-        is_open = is_trading_day(day) if declaration.calendar_id == CHINA_CALENDAR_ID else None
-    except Exception:  # noqa: BLE001 - 由调用方按 fail-open 契约决定是否执行
-        return CalendarDayDecision(
-            channel=channel_name,
-            day=day,
-            calendar_id=declaration.calendar_id,
-            label=declaration.label,
-            status=CalendarDecisionStatus.UNAVAILABLE,
-            unavailable_reason=CalendarUnavailableReason.READ_FAILED,
-        )
-    if is_open is None:
-        return CalendarDayDecision(
-            channel=channel_name,
-            day=day,
-            calendar_id=declaration.calendar_id,
-            label=declaration.label,
-            status=CalendarDecisionStatus.UNAVAILABLE,
-            unavailable_reason=CalendarUnavailableReason.UNCOVERED,
-        )
-    return CalendarDayDecision(
+    decision = CalendarDayDecision(
         channel=channel_name,
         day=day,
         calendar_id=declaration.calendar_id,
         label=declaration.label,
-        status=(CalendarDecisionStatus.AVAILABLE_OPEN if is_open else CalendarDecisionStatus.AVAILABLE_CLOSED),
-        effective_is_open=is_open,
+        status=CalendarDecisionStatus.UNAVAILABLE,
     )
+    try:
+        is_open = is_trading_day(day) if declaration.calendar_id == CHINA_CALENDAR_ID else None
+    except Exception:  # noqa: BLE001 - 读取出错和日历没有覆盖分别记录
+        decision.unavailable_reason = CalendarUnavailableReason.READ_FAILED
+        return decision
+    if is_open is None:
+        decision.unavailable_reason = CalendarUnavailableReason.UNCOVERED
+    else:
+        decision.status = CalendarDecisionStatus.AVAILABLE_OPEN if is_open else CalendarDecisionStatus.AVAILABLE_CLOSED
+        decision.effective_is_open = is_open
+    return decision
 
 
 def evaluate_channel_calendar_moment(
