@@ -7,7 +7,6 @@ import json
 import math
 import traceback
 from dataclasses import asdict, dataclass
-from datetime import datetime
 from uuid import uuid4
 
 from loguru import logger
@@ -16,6 +15,7 @@ from axile.executor.connection_state import (
     CONNECTION_ERROR_SCOPE,
     ConnectionObservation,
 )
+from axile.executor.ctp.errors import post_close_trader_disconnect
 from axile.server.native_store import native_operation, native_operation_sync
 
 
@@ -63,33 +63,6 @@ def begin_connection_instance(account: object) -> ConnectionBinding | None:
         return None
 
 
-def _post_close_trader_disconnect(observation: ConnectionObservation) -> bool:
-    if (observation.error or {}).get("exception_type") != "CtpTraderFrontDisconnected":
-        return False
-    from axile.channels.schedule_clock import (
-        CN_FUTURES_DAY_PREPARE,
-        CN_FUTURES_NIGHT_PREPARE,
-        SCHEDULER_TIMEZONE,
-        day_windows,
-        overnight_windows,
-        parse_hhmm,
-    )
-    from axile.common.market_calendar import CalendarDecisionStatus, evaluate_channel_calendar_day, schedule_windows
-
-    local = datetime.fromisoformat(observation.observed_at).astimezone(SCHEDULER_TIMEZONE)
-    windows = schedule_windows("ctp")
-    day_close = max(parse_hhmm(end) for _, end in day_windows(windows))
-    night_close = max(parse_hhmm(end) for _, end in overnight_windows(windows))
-    # 从盘前准备到整场收盘均需在线，包括日盘午休。
-    clock = local.time()
-    if not (night_close <= clock < CN_FUTURES_DAY_PREPARE or day_close <= clock < CN_FUTURES_NIGHT_PREPARE):
-        return False
-    return evaluate_channel_calendar_day("ctp", local.date()).status in {
-        CalendarDecisionStatus.AVAILABLE_OPEN,
-        CalendarDecisionStatus.AVAILABLE_CLOSED,
-    }
-
-
 def record_connection_observation(
     binding: ConnectionBinding | None,
     sequence: int,
@@ -108,7 +81,7 @@ def record_connection_observation(
                 "sequence": sequence,
                 "observation": asdict(observation),
                 "history": history,
-                "post_close_trader_disconnect": _post_close_trader_disconnect(observation),
+                "post_close_trader_disconnect": post_close_trader_disconnect(observation),
             },
         )
     except Exception:
