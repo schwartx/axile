@@ -91,24 +91,27 @@ pub enum Condition {
 }
 
 impl Resident {
-    fn leg_orders(&self, leg: u64, handle: Option<u64>) -> Vec<(&Key, &Ownership)> {
-        let mut keys: Vec<_> = self
-            .session
+    fn owned_orders(
+        &self,
+        leg: u64,
+        handle: Option<u64>,
+    ) -> impl Iterator<Item = (&Key, &Ownership)> {
+        self.session
             .execution
             .owned
             .iter()
-            .filter(|(_, o)| o.leg == leg && handle.is_none_or(|h| h == o.handle))
-            .collect();
+            .filter(move |(_, o)| o.leg == leg && handle.is_none_or(|h| h == o.handle))
+    }
+
+    fn leg_orders(&self, leg: u64, handle: Option<u64>) -> Vec<(&Key, &Ownership)> {
+        let mut keys: Vec<_> = self.owned_orders(leg, handle).collect();
         keys.sort_unstable_by_key(|(_, o)| o.seq);
         keys
     }
 
     fn next_fill(&self, leg: u64, read: &mut HashSet<usize>) -> Option<TradeRow> {
         let mut next = None;
-        for (key, owner) in &self.session.execution.owned {
-            if owner.leg != leg {
-                continue;
-            }
+        for (key, _) in self.owned_orders(leg, None) {
             let order = self.account.orders[key].read();
             for (index, (_, t)) in order.fills.iter().enumerate() {
                 let Some(seq) = t.read().booked else { continue };
@@ -131,10 +134,7 @@ impl Resident {
         let (mut quantity, mut filled, mut pending, mut price) = (0., 0., 0., 0.);
         let (mut rejected, mut sent, mut terminal, mut aligned) = (false, false, true, true);
         let mut found = false;
-        for (key, owner) in &self.session.execution.owned {
-            if owner.leg != leg || owner.handle != handle {
-                continue;
-            }
+        for (key, owner) in self.owned_orders(leg, Some(handle)) {
             found = true;
             let order = self.account.orders[key].read();
             if details {
@@ -451,13 +451,7 @@ impl Job {
         let mut filled = 0.;
         let mut pending = 0.;
         let mut terminal = true;
-        for (k, _) in book
-            .session
-            .execution
-            .owned
-            .iter()
-            .filter(|(_, o)| o.leg == leg.id)
-        {
+        for (k, _) in book.owned_orders(leg.id, None) {
             let order = book.account.orders[k].read();
             let fill = order.fill_state();
             filled += fill.effective;
