@@ -158,8 +158,9 @@ fn plan(
     let offset = model == "offset";
     let mut protect = false;
     let close = policy.map(|(exchange, overrides, fallback, avoid)| {
-        protect = axile_accounting::futures::product(&symbol).is_some_and(|p| avoid.contains(&p));
-        crate::futures_close::policy(&symbol, &exchange, &overrides, fallback)
+        let policy = crate::futures_close::policy(&symbol, &exchange, &overrides, fallback);
+        protect = policy.product.as_ref().is_some_and(|p| avoid.contains(p));
+        policy
     });
     Ok(Plan {
         symbol,
