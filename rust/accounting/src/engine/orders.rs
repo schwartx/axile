@@ -26,6 +26,17 @@ pub enum Intent {
     Cancel(u64),
     Replace(u64, QuoteRequest),
     Exercise(String, u64, bool, f64),
+    // 先按改价额度撤单，核清后由策略重新读盘口决定是否补报。
+    PrepareReplace(u64),
+}
+
+impl Intent {
+    fn handle(&self) -> Option<u64> {
+        match self {
+            Self::Cancel(h) | Self::PrepareReplace(h) | Self::Replace(h, _) => Some(*h),
+            _ => None,
+        }
+    }
 }
 
 pub struct Submission {
@@ -66,13 +77,10 @@ impl Operation {
         }
     }
     fn handle(&self) -> u64 {
-        match self.intent {
-            Intent::Cancel(h) | Intent::Replace(h, _) => h,
-            _ => self.ticket,
-        }
+        self.intent.handle().unwrap_or(self.ticket)
     }
     fn cancel(&self) -> bool {
-        matches!(self.intent, Intent::Cancel(_))
+        matches!(self.intent, Intent::Cancel(_) | Intent::PrepareReplace(_))
     }
 }
 
@@ -348,7 +356,7 @@ impl Driver {
         if job.leg.returned {
             return Err(runtime("策略已退出"));
         }
-        if let Intent::Cancel(h) | Intent::Replace(h, _) = intent {
+        if let Some(h) = intent.handle() {
             book.require_handle(leg, h)?;
             if job.leg.leave.get(&h) == Some(&LeaveOrder::CancelUnconfirmed) {
                 return Err(runtime("撤单尚未核清，禁止重复撤单和替换"));
@@ -744,7 +752,7 @@ impl Job {
         }
         if now >= op.deadline {
             // 撤单排队或回执传输期间可能已成交。先读终态与逐笔，过期只禁止新发送。
-            if op.pieces.is_none() && matches!(op.intent, Intent::Replace(..) | Intent::Cancel(_)) {
+            if op.pieces.is_none() && op.intent.handle().is_some() {
                 let status = book.order_view(self.leg.id, op.handle(), false)?.1;
                 if matches!(status, "filled" | "cancelled" | "rejected") {
                     if op.cancel() || status == "filled" {
@@ -781,7 +789,7 @@ impl Job {
             }
             return Ok(Some(Action::Exercise(action.clone(), qty, check)));
         }
-        if op.pieces.is_none() && matches!(op.intent, Intent::Replace(..) | Intent::Cancel(_)) {
+        if op.pieces.is_none() && op.intent.handle().is_some() {
             let handle = op.handle();
             let mut unresolved = None;
             for (key, _) in book.leg_orders(self.leg.id, Some(handle)) {
@@ -790,7 +798,7 @@ impl Job {
                     if op.cancels.insert(key.1.clone()) {
                         return Ok(Some(Action::Cancel(
                             key.clone(),
-                            !op.cancel() && op.cancels.len() == 1,
+                            !matches!(op.intent, Intent::Cancel(_)) && op.cancels.len() == 1,
                         )));
                     }
                     unresolved.get_or_insert_with(|| Action::Reconcile(key.clone()));

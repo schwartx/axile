@@ -213,6 +213,7 @@ pub(super) fn intent(kind: &str, handle: u64, q: Request) -> PyResult<Intent> {
         "submit" => Intent::Submit(q),
         "replace" => Intent::Replace(handle, q),
         "cancel" => Intent::Cancel(handle),
+        "prepare_replace" => Intent::PrepareReplace(handle),
         _ => return Err(PyValueError::new_err("未知委托操作")),
     })
 }

@@ -136,9 +136,10 @@ class OrderHandle:
         outcome, _, _ = await self._ctx._watch("order_quote" if or_quote else "order", self._handle, timeout)
         return outcome
 
-    async def cancel(self, *, timeout: float = 10) -> str:
-        """等到撤单核清或已成交。未确认时抛出 ExecutionError 并保留占用。"""
-        await self._ctx._intent("cancel", self._handle, deadline=self._ctx.now + timeout)
+    async def cancel(self, *, timeout: float = 10, for_replace: bool = False) -> str:
+        """等到撤单核清或已成交。准备改价时先检查下单额度，未确认时保留占用。"""
+        kind = "prepare_replace" if for_replace else "cancel"
+        await self._ctx._intent(kind, self._handle, deadline=self._ctx.now + timeout)
         return self.status
 
     async def replace(
@@ -293,7 +294,9 @@ class AlgorithmContext:
         deadline: float | None = None,
     ) -> int:
         quote = None
-        if kind != "cancel":
+        if kind == "prepare_replace":
+            self._evidence.set(None)
+        elif kind in ("submit", "replace"):
             validate_order_numbers(quantity, price)
             quote = self._evidence.get()
             if quote is None:
