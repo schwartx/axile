@@ -336,7 +336,7 @@ class ExecutionLoop:
                 try:
                     reply = await asyncio.shield(task)
                 except asyncio.CancelledError:
-                    await task
+                    await asyncio.gather(task, return_exceptions=True)
                     raise
         except ExecutionTerminated as exc:
             if cmd.kind == "stop" or cmd.kind.startswith("cleanup_") or self.book.execution != self.execution_id:
