@@ -117,16 +117,9 @@ async def preview_portfolio(runtime, request, *, preview=False):
             if account.portfolio_id is None:
                 raise ValueError("账户未绑定组合")
             request.portfolio_id = account.portfolio_id
-        if not runtime.ready:
-            if preview and not request.trial:
-                raise ConnectionError("账户账本尚未就绪")
-            portfolio, _ = await _calculate(None, request, account, preview)
-            if not preview:
-                return portfolio
-            result = pb.RebalancePlan(portfolio=portfolio)
-            if not portfolio.HasField("validation_error_json"):
-                result.planning_error = "请连接账户后预览调仓"
-            return result
+        ready = runtime.ready
+        if not ready and preview and not request.trial:
+            raise ConnectionError("账户账本尚未就绪")
 
         deadline = clock_monotonic() + PORTFOLIO_FUNCTION_TIMEOUT_SECONDS
 
@@ -134,11 +127,16 @@ async def preview_portfolio(runtime, request, *, preview=False):
             if clock_monotonic() >= deadline:
                 raise TimeoutError("组合计算超时")
 
-        portfolio, target = await _calculate(runtime, request, account, preview, checkpoint)
+        portfolio, target = await _calculate(
+            runtime if ready else None, request, account, preview, checkpoint if ready else None
+        )
         if not preview:
             return portfolio
         result = pb.RebalancePlan(portfolio=portfolio)
         if target is None:
+            return result
+        if not ready:
+            result.planning_error = "请连接账户后预览调仓"
             return result
         try:
             rows = await native_call(
@@ -151,7 +149,7 @@ async def preview_portfolio(runtime, request, *, preview=False):
         return result
 
 
-async def _calculate(runtime, request, account, preview, checkpoint=None):
+async def _calculate(runtime, request, account, preview, checkpoint):
     """读取选定组合并计算一次目标。"""
     from axile.server.portfolio_function import PortfolioFunctionError
 
