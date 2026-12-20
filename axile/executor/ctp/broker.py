@@ -31,7 +31,7 @@ from axile.executor.algorithms.utils.clock import (
     clock_now_ms,
     get_default_clock,
 )
-from axile.executor.broker import Broker
+from axile.executor.broker import Broker, planning_references
 from axile.executor.connection_state import connection_error_scope, preserve_connection_failure
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import OrderType
@@ -1355,28 +1355,18 @@ class CTPBroker(Broker):
         """读取已订阅的必需行情。"""
         return self._get_planning_market_data(symbols, ())[0]
 
-    def _reference_quotes(self, market_data, reference_symbols):
-        if not reference_symbols:
-            return None
-        cached = {
-            symbol: quote
-            for symbol in reference_symbols
-            if symbol not in market_data and (quote := self._quotes.get(symbol)) is not None
-        }
-        return market_data | cached
-
     def _get_planning_market_data(
         self, symbols: list[str], reference_symbols: tuple[str, ...]
-    ) -> tuple[dict[str, PriceData], dict[str, PriceData] | None]:
+    ) -> tuple[dict[str, PriceData], dict[str, PriceData]]:
         """等待必需行情，并在同一次持锁期间读取已有的参考报价。"""
         if not symbols:
             if reference_symbols and self._lock.acquire(blocking=False):
                 try:
                     if not self._closed and not self._invalid_reason and self._market_status == "ready":
-                        return {}, self._reference_quotes({}, reference_symbols)
+                        return {}, planning_references({}, reference_symbols, self._quotes)
                 finally:
                     self._lock.release()
-            return {}, None
+            return {}, {}
         self.initialize_websocket(symbols)
         deadline = clock_monotonic() + self._timeout
         while clock_monotonic() < deadline:
@@ -1388,7 +1378,7 @@ class CTPBroker(Broker):
                     raise CtpRequestError(f"行情订阅失败: {errors}")
                 if all(x in self._subscription_acks and self._quote_error(x) is None for x in symbols):
                     market_data = {x: self._quotes[x] for x in symbols}
-                    return market_data, self._reference_quotes(market_data, reference_symbols)
+                    return market_data, planning_references(market_data, reference_symbols, self._quotes)
             get_default_clock().sleep(0.05)
         with self._lock:
             diagnostics = {symbol: self._quote_diagnostic(symbol) for symbol in symbols}

@@ -109,7 +109,7 @@ def plan(pump, owner, cmd: Any) -> tuple:
     for symbol, weight, _ in candidates:
         rule = rules[symbol]
         quote = quotes.get(symbol)
-        reference = captured.get(symbol) if captured else None
+        reference = captured.get(symbol)
         if symbol in unchanged:
             error = None
             price = reference.reference_price if reference else 0.0
@@ -176,7 +176,7 @@ def _planning_market_data(owner, blocking: list[str], reference_symbols: tuple[s
     if owner.channel_type in ("ctp", "tq"):
         catalog_execution.prepare_quotes(owner, blocking)
         return owner.broker._get_planning_market_data(blocking, reference_symbols)
-    return (owner.get_market_data(blocking) if blocking else {}), None
+    return (owner.get_market_data(blocking) if blocking else {}), {}
 
 
 def single_close_offset(runtime, symbol, sell, volume):

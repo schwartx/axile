@@ -15,6 +15,13 @@ if TYPE_CHECKING:
     from axile.server._native._trading import AccountAssets, Order, PriceData, Trade
 
 
+def planning_references(market_data, symbols, cache):
+    """在渠道读取快照时用缓存补齐非必需参考价，不等待新行情。"""
+    if not symbols:
+        return {}
+    return market_data | {s: q for s in symbols if s not in market_data and (q := cache.get(s)) is not None}
+
+
 def _ignore(*args, **kwargs):
     pass
 
@@ -152,11 +159,6 @@ class Broker(ABC):
     def query_recent_trades(self, symbol: str | None = None) -> list[Trade]:
         """外部渠道未实现历史查询时明确报告能力缺失。"""
         raise NotImplementedError
-
-    def _get_planning_market_data(
-        self, symbols: list[str], reference_symbols: tuple[str, ...]
-    ) -> tuple[dict[str, PriceData], dict[str, PriceData] | None]:
-        return (dict(self.get_market_data(symbols)) if symbols else {}), None
 
     def _normalize_symbol(self, symbol: str):
         """返回当前渠道在统一层使用的规范 symbol."""

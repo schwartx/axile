@@ -10,7 +10,7 @@ from typing import cast
 from uuid import uuid4
 
 from axile.channels.market_data import MarketDataStatus
-from axile.executor.broker import Broker
+from axile.executor.broker import Broker, planning_references
 from axile.executor.constants.trading import OrderDirection, OrderType
 from axile.executor.instrument_catalog_records import Instrument, normalize_catalog_symbol
 from axile.executor.market_data_validation import MarketDataUnavailableError
@@ -139,16 +139,11 @@ class TQBroker(Broker):
 
     def _get_planning_market_data(
         self, symbols: list[str], reference_symbols: tuple[str, ...]
-    ) -> tuple[dict[str, PriceData], dict[str, PriceData] | None]:
+    ) -> tuple[dict[str, PriceData], dict[str, PriceData]]:
         market_data = self.get_market_data(symbols) if symbols else {}
         if reference_symbols and self._require_runtime().market_synchronized:
-            references = {
-                symbol: quote
-                for symbol in reference_symbols
-                if symbol not in market_data and (quote := self._quotes.get(symbol)) is not None
-            }
-            return market_data, market_data | references
-        return market_data, None
+            return market_data, planning_references(market_data, reference_symbols, self._quotes)
+        return market_data, {}
 
     def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:
         """按需读取当前虚拟盘口。"""
