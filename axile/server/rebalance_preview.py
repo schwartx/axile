@@ -14,6 +14,7 @@ from axile.executor.models.execution_result import TargetSizingDecision
 from axile.executor.models.portfolio_target import PortfolioTarget, normalize_target_weights
 from axile.executor.planning import market_window
 from axile.executor.pricing import ConvertedPricing
+from axile.executor.session_closed import COMMON_SESSION_CLOSED
 from axile.server._native._trading import position_targets, preview_weights, product_deadlines
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.transport import encode
@@ -32,13 +33,12 @@ def _rows(owner, assets, target, channel, rules, forbidden, risk):
         closed.update(
             values.keys() - product_deadlines(market_window(market, now), list(values.keys() - closed)).keys()
         )
-    blocks = {s: ("COMMON.SESSION.CLOSED", "休市，保留原仓") if s in closed else None for s in values}
-    symbols = [s for s, value in values.items() if value and not blocks[s]]
+    symbols = [s for s, value in values.items() if value and s not in closed]
     quotes = owner.get_market_data(symbols) if symbols else {}
     inputs = []
     decisions = {}
     for symbol, value in values.items():
-        if blocks[symbol]:
+        if symbol in closed:
             continue
         rule = dict(rules.get(symbol, {}))
         if target.mode == "quantity":
@@ -54,16 +54,16 @@ def _rows(owner, assets, target, channel, rules, forbidden, risk):
     for symbol, _, spec in inputs:
         if isinstance(spec, ConvertedPricing):
             spec.annotate(decisions[symbol])
-    rows = [_row(s, decisions.get(s), blocks[s], channel) for s in values]
-    for symbol in sorted((held | target.targets.keys() | set(target.closed_symbols)) - values.keys()):
-        reason = "休市，保留原仓" if symbol in target.closed_symbols else "禁止交易，保留原仓"
+    rows = [_row(s, decisions.get(s), s in closed, channel) for s in values]
+    for symbol in sorted((held | target.targets.keys() | closed) - values.keys()):
+        reason = "休市，保留原仓" if symbol in closed else "禁止交易，保留原仓"
         rows.append(dict(symbol=symbol, error=reason, delta=None))
     return rows
 
 
-def _row(symbol, decision, block, channel):
-    if block:
-        return dict(symbol=symbol, reason_code=block[0], error=block[1], delta=None)
+def _row(symbol, decision, closed, channel):
+    if closed:
+        return dict(symbol=symbol, reason_code=COMMON_SESSION_CLOSED, error="休市，保留原仓", delta=None)
     current, target = decision.current_quantity, decision.target_quantity
     if channel == "gm" and ((target or 0) < 0 or (current or 0) < 0):
         return dict(symbol=symbol, current_quantity=current, error="股票多头账户不能持有或建立空仓", delta=None)
