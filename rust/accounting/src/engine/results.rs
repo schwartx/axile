@@ -156,6 +156,7 @@ impl Driver {
             )
         });
         let refresh = self.refresh_error.as_ref().or(unavailable.as_ref());
+        let degraded = refresh.is_some() && book.settled();
         let mut rows = Vec::new();
         for (symbol, target, code, message, blocked) in &self.rejections {
             let orders = book.session.active(Some(symbol), true);
@@ -179,12 +180,7 @@ impl Driver {
             let task = job.plan.baseline.map(|_| &job.plan);
             let start = job.plan.baseline;
             let target = job.opening.or_else(|| task.and_then(|t| t.goal()));
-            let (net, outcome) = book.settlement(
-                &job.symbol,
-                task,
-                &evidence,
-                refresh.is_some() && book.account.settled(None),
-            );
+            let (net, outcome) = book.settlement(&job.symbol, task, &evidence, degraded);
             let (expected, confirmed, terminal, progress, rejected, reached) = outcome;
             let actual = (net.is_finite() && confirmed != Some(false)).then_some(net);
             let mut failure = job.error.clone();
