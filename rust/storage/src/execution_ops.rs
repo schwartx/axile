@@ -94,7 +94,7 @@ pub fn persist_execution_state(path: &str, request: &Value) -> Result<Value, Ana
 }
 
 pub(crate) fn persist_in(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
-    let record = if let Some(id) = request.get("staged_id") {
+    let mut record = if let Some(id) = request.get("staged_id") {
         let id = id.as_i64().ok_or_else(|| facts_error("无效暂存记录"))?;
         let row = record_row(connection, id)?;
         if row.get("execution_id") != request.get("execution_id")
@@ -118,10 +118,11 @@ pub(crate) fn persist_in(connection: &Connection, request: &Value) -> Result<Val
     if request["stage_only"] == true {
         return Ok(record);
     }
-    if request.get("staged_id").is_none() {
-        finalize_staged_result(connection, &record, request)?;
+    if request.get("staged_id").is_none() && record["result_staged"] == 1 {
+        let id = record["id"].as_i64().unwrap();
+        finalize_staged_result(connection, id, request)?;
+        record = Value::Object(record_row(connection, id)?);
     }
-    let record = Value::Object(record_row(connection, record["id"].as_i64().unwrap())?);
     if let Some(execution_id) = record["execution_id"].as_str() {
         let status = record["task_status"]
             .as_str()
@@ -175,12 +176,9 @@ fn execution_write_error(mut error: AnalysisError) -> AnalysisError {
 
 fn finalize_staged_result(
     connection: &Connection,
-    record: &Value,
+    record_id: i64,
     request: &Value,
 ) -> Result<(), AnalysisError> {
-    if record["result_staged"] != true && record["result_staged"] != 1 {
-        return Ok(());
-    }
     let is_success = integer(request, "is_success")?;
     if !matches!(is_success, 0 | 1) {
         return Err(facts_error("执行成功标识必须为 0 或 1"));
@@ -189,7 +187,6 @@ fn finalize_staged_result(
     if raw_input.is_some_and(|value| !value.is_object()) {
         return Err(facts_error("执行输入必须是对象"));
     }
-    let record_id = record["id"].as_i64().unwrap();
     let raw_result = &request["raw_result"];
     attach_inputs(connection, request, record_id, raw_input, raw_result)?;
 
