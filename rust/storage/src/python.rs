@@ -420,23 +420,9 @@ fn account_target_view(
     let result = py
         .detach(|| {
             let request = business_request("account_target_view", request_json)?;
-            let channel = request["channel"].as_str().ok_or_else(|| {
-                AnalysisError::new("INVALID_REQUEST", "target channel must be a string")
-            })?;
-            let account_id = request["pairs"][0]["account_id"].as_i64().ok_or_else(|| {
-                AnalysisError::new("INVALID_REQUEST", "target account id must be an integer")
-            })?;
             with_target_canonicalizer(Some(&canonicalize), |aliases| {
                 crate::with_read_snapshot(Path::new(path), |connection| {
-                    let mut targets = crate::target_ops::account_targets_on(
-                        connection,
-                        &request["pairs"],
-                        aliases,
-                        |_| channel,
-                    )?;
-                    Ok(targets
-                        .remove(&account_id.to_string())
-                        .expect("requested account target"))
+                    crate::target_ops::account_target_on(connection, &request, aliases)
                 })
             })
         })

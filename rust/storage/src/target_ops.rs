@@ -398,92 +398,40 @@ fn target_history(
     views(connection, heads)
 }
 
-pub(crate) fn account_targets_on<'a>(
+pub(crate) fn account_target_on(
     connection: &Connection,
-    pairs: &Value,
+    request: &Value,
     canonicalize: Option<&crate::target_view::Canonicalize<'_>>,
-    channel: impl Fn(i64) -> &'a str,
-) -> Result<Map<String, Value>, AnalysisError> {
-    map_account_targets(connection, pairs, |account_id, snapshot| {
-        crate::target_view::project(
-            snapshot,
-            channel(account_id),
-            canonicalize,
-            || {
-                if snapshot["execution_id"].is_null()
-                    && snapshot["normalized_weights"]
-                        .as_object()
-                        .is_some_and(Map::is_empty)
-                {
-                    return Ok(Vec::new());
-                }
-                target_history(connection, account_id, snapshot)
-            },
-            |execution| {
-                crate::execution_reads::target_sizing_on(connection, execution, Some(account_id))
-            },
-        )
-    })
-}
-
-fn map_account_targets(
-    connection: &Connection,
-    pairs: &Value,
-    mut project: impl FnMut(i64, &Value) -> Result<Value, AnalysisError>,
-) -> Result<Map<String, Value>, AnalysisError> {
-    let pairs = pairs
-        .as_array()
-        .ok_or_else(|| invalid("pairs 必须是数组"))?;
-    let mut seen = std::collections::HashSet::new();
-    for pair in pairs {
-        let account_id = integer(pair, "account_id")?;
-        integer(pair, "portfolio_id")?;
-        optional_integer(pair, "snapshot_id")?;
-        if !seen.insert(account_id) {
-            return Err(invalid("pairs 包含重复账户"));
-        }
-    }
-    if pairs.is_empty() {
-        return Ok(Map::new());
-    }
-    let query = format!("WITH pairs AS (SELECT json_extract(value,'$.account_id') AS account_id,
-            json_extract(value,'$.portfolio_id') AS portfolio_id,json_extract(value,'$.snapshot_id') AS snapshot_id FROM json_each(?1))
-        SELECT {HEAD_COLUMNS} FROM target_weight_snapshot WHERE id IN (
-            SELECT COALESCE(p.snapshot_id,(SELECT id FROM target_weight_snapshot
-                WHERE account_id=p.account_id AND portfolio_id=p.portfolio_id
-                    AND normalized_weights_kind NOT IN ('null','missing') ORDER BY id DESC LIMIT 1)) FROM pairs p)");
-    let mut statement = connection.prepare(&query).map_err(sql)?;
-    let heads = statement
-        .query_map([json!(pairs).to_string()], head)
-        .map_err(sql)?
-        .collect::<Result<_, _>>()
-        .map_err(sql)?;
-    let snapshots = views(connection, heads)?;
-    let mut result = Map::new();
-    for pair in pairs {
-        let selected = match optional_integer(pair, "snapshot_id")? {
-            Some(id) => Some(
-                snapshots
-                    .iter()
-                    .find(|snapshot| snapshot["id"] == id)
-                    .filter(|snapshot| {
-                        snapshot["account_id"] == pair["account_id"]
-                            && snapshot["portfolio_id"] == pair["portfolio_id"]
-                    })
-                    .ok_or_else(|| invalid("目标快照不存在或不属于请求账户及组合"))?,
-            ),
-            None => snapshots.iter().find(|snapshot| {
-                snapshot["account_id"] == pair["account_id"]
-                    && snapshot["portfolio_id"] == pair["portfolio_id"]
-            }),
-        };
-        let account_id = integer(pair, "account_id")?;
-        result.insert(
-            account_id.to_string(),
-            project(account_id, selected.unwrap_or(&Value::Null))?,
-        );
-    }
-    Ok(result)
+) -> Result<Value, AnalysisError> {
+    let account_id = integer(request, "account_id")?;
+    let snapshot = latest(
+        connection,
+        "id=?1 AND account_id=?2 AND portfolio_id=?3",
+        &[
+            integer(request, "snapshot_id")?,
+            account_id,
+            integer(request, "portfolio_id")?,
+        ],
+    )?
+    .ok_or_else(|| invalid("目标快照不存在或不属于请求账户及组合"))?;
+    crate::target_view::project(
+        &snapshot,
+        text(request, "channel")?,
+        canonicalize,
+        || {
+            if snapshot["execution_id"].is_null()
+                && snapshot["normalized_weights"]
+                    .as_object()
+                    .is_some_and(Map::is_empty)
+            {
+                return Ok(Vec::new());
+            }
+            target_history(connection, account_id, &snapshot)
+        },
+        |execution| {
+            crate::execution_reads::target_sizing_on(connection, execution, Some(account_id))
+        },
+    )
 }
 
 /// 独立追加拥有一次写事务；读取在同一个只读快照内加载头和明细。

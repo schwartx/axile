@@ -148,10 +148,8 @@ async def update_portfolio(
     return Response(value, media_type="application/json", status_code=200)
 
 
-async def _target_fields(portfolio: Portfolio, account: Account | None) -> dict[str, Any]:
+async def _target_fields(portfolio: Portfolio, account: Account) -> dict[str, Any]:
     """生成目标快照字段。"""
-    if account is None:
-        raise HTTPException(status_code=422, detail="保存或刷新生效目标需要真实账户，请先绑定或选择账户")
     try:
         raw_target = await calculate_portfolio_for_account(
             account, portfolio.custom_calc_py_code, portfolio_id=portfolio.id
@@ -216,7 +214,9 @@ async def refresh_target_snapshot(key: int, *, by_account: bool) -> dict[str, An
         if context[binding] != first[binding]:
             raise HTTPException(409, "账户与组合的绑定已变化，请重新刷新")
         portfolio = from_payload(Portfolio, context["portfolio"])
-        account = from_payload(Account, context["account"]) if context["account"] is not None else None
+        if context["account"] is None:
+            raise HTTPException(status_code=422, detail="保存或刷新生效目标需要真实账户，请先绑定或选择账户")
+        account = from_payload(Account, context["account"])
         fields = await _target_fields(portfolio, account)
         snapshot = await append_target_weight_snapshot(
             portfolio_id=portfolio_id, account_id=account_id, source="manual", by_account=by_account, **fields
