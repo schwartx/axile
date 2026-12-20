@@ -96,8 +96,6 @@ def cancel_order(
                 outcome="rejected" if rejected else outcome,
                 event_id=event_id if rejected or outcome == "blocked" else None,
             )
-            if rejected and not getattr(exc, "requires_session_recovery", False):
-                return False
             raise
         if canceled:
             runtime.ledger.expire_orders()
@@ -107,14 +105,19 @@ def cancel_order(
             )
         return canceled
 
-    return dispatch(
-        runtime,
-        "cancel_order",
-        send,
-        symbol=normalized_symbol,
-        ticket=_reservation,
-        metadata={"order_id": str(order_id)},
-    )
+    try:
+        return dispatch(
+            runtime,
+            "cancel_order",
+            send,
+            symbol=normalized_symbol,
+            ticket=_reservation,
+            metadata={"order_id": str(order_id)},
+        )
+    except Exception as exc:
+        if getattr(exc, "cancel_rejected", False) and not getattr(exc, "requires_session_recovery", False):
+            return False
+        raise
 
 
 def _send_cancel(runtime, symbol: str, order_id: str, authorize, event_id) -> bool:

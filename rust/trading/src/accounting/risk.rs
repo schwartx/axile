@@ -22,10 +22,8 @@ impl PublicRequests {
     fn available(&self, now: i64) -> bool {
         self.0.restricted_until(now).is_none()
     }
-    #[pyo3(signature=(kind,now,deadline))]
-    fn limited(&mut self, kind: &str, now: i64, deadline: Option<i64>) -> PyResult<Option<i64>> {
-        self.0.feedback(kind, now, deadline).map_err(error)?;
-        Ok(self.0.restricted_until(now))
+    fn limited(&mut self, scope: &str, until: i64) -> i64 {
+        self.0.feedback(scope, until)
     }
 }
 #[path = "projection.rs"]
@@ -370,7 +368,6 @@ impl PyRisk {
             ));
         }
         let result = (|| -> PyResult<_> {
-            io.call_method1("_started", (index,))?;
             let mirror = io.getattr("counter_mirror")?;
             if !mirror.is_none() {
                 // 先取出本次实际变动的累计桶，再释放风控借用。同步等待期间允许回报重入。
@@ -411,40 +408,9 @@ impl PyRisk {
         })();
         if let Err(err) = &result {
             // 在借用风控前读取异常，避免 Python 异常归一化期间重入。
-            let exception = err.value(io.py());
-            if let Ok(limit) = exception.getattr("rate_limit_observation") {
-                let (kind, now, deadline): (String, i64, Option<i64>) = limit.extract()?;
-                slf.try_borrow_mut()?
-                    .0
-                    .quota
-                    .feedback(&kind, now, deadline)
-                    .map_err(error)?;
-            }
-            if (native_request || op == "place_order")
-                && io.getattr("channel")?.extract::<String>()? == "ctp"
-            {
-                if let Ok(code) = exception
-                    .getattr("return_code")
-                    .and_then(|v| v.extract::<i32>())
-                {
-                    let now = io.call_method0("_now_ms")?.extract::<i64>()?;
-                    let attempts = io
-                        .call_method0("active_attempt_indices")?
-                        .extract::<Vec<usize>>()?;
-                    let fields = PyDict::new(io.py());
-                    fields.set_item("return_code", code)?;
-                    let mut book = slf.try_borrow_mut()?;
-                    if code == -3 {
-                        book.0
-                            .quota
-                            .feedback("ctp_second", now, None)
-                            .map_err(error)?;
-                    }
-                    for attempt in attempts {
-                        book.remember_fields(&id, attempt, &fields)?;
-                        book.control_outcome(&id, attempt, "broker_sync_rejected".into())?;
-                    }
-                }
+            if let Ok(limit) = err.value(io.py()).getattr("rate_limit_observation") {
+                let (scope, until): (String, i64) = limit.extract()?;
+                slf.try_borrow_mut()?.0.quota.feedback(&scope, until);
             }
         }
         let outcome = match op.as_str() {
@@ -456,7 +422,6 @@ impl PyRisk {
         };
         slf.try_borrow_mut()?
             .control_outcome(&id, index, outcome.into())?;
-        io.call_method1("_finished", (index,))?;
         result
     }
 }

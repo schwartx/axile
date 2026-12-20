@@ -101,7 +101,6 @@ class Quota:
     counter_mirror: Any = None
     risk: Any = field(default=None, init=False)
     _lock: Any = field(default_factory=Lock, init=False)
-    _active: Any = field(default_factory=lambda: ContextVar("control_call", default=()), init=False)
 
     @classmethod
     def standalone(cls, channel, run=None, *, risk=None, clock=None, checkpoint=None):
@@ -171,16 +170,6 @@ class Quota:
             operation=detail["operation"],
             symbol=detail.get("symbol"),
         )
-
-    def _started(self, index):
-        self._active.set((*self._active.get(), index))
-
-    def _finished(self, index):
-        self._active.set(tuple(i for i in self._active.get() if i != index))
-
-    def active_attempt_indices(self):
-        """返回当前调用栈中用于关联柜台回报的操作序号。"""
-        return self._active.get()
 
     def monitor_snapshot(self, display=True):
         """读取风控生成的监控快照。"""

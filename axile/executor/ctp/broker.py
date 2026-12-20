@@ -29,6 +29,7 @@ from axile.executor import catalog_execution
 from axile.executor.algorithms.utils.clock import (
     clock_monotonic,
     clock_now,
+    clock_now_ms,
     get_default_clock,
 )
 from axile.executor.broker import Broker
@@ -505,6 +506,8 @@ class CTPBroker(Broker):
         error = error_type(message, return_code=code, execution_error=f"{meaning}，请求未受理")
         if name == "ReqOrderAction":
             error.cancel_rejected = True
+        if code == -3:
+            error.rate_limit_observation = ("*", clock_now_ms() + 1000)
         if code == -2:
             self._invalidate_connection(
                 error,
