@@ -530,6 +530,13 @@ class ChannelPlugin:
     ) = None
     history_trades: Callable[[dict, list[dict], HistoryAdvance], list[dict]] | None = None
 
+    @property
+    def trading_broker_factory(self) -> Callable[[BaseAccountConfig], Broker] | None:
+        """只有能接收回报并读取资产的柜台才能用于交易。"""
+        if self.bind_channel is None or self.read_assets is None:
+            return None
+        return self.create_broker
+
     def __post_init__(self) -> None:
         """校验插件运行时契约中的基本不变量."""
         if self.schedule_settings_model is not None and not is_dataclass(self.schedule_settings_model):

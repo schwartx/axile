@@ -40,11 +40,12 @@ def _create(runtime: AccountRuntime) -> None:
         plugin = get_channel(account.trade_channel)
     except KeyError as exc:
         raise ValueError(f"未注册交易渠道: {account.trade_channel}") from exc
-    if plugin.create_broker is None or plugin.bind_channel is None or plugin.read_assets is None:
+    create_broker = plugin.trading_broker_factory
+    if create_broker is None:
         raise ValueError("该渠道不支持交易执行")
     config = parse_input(plugin.account_config_model, {**account.account_config, "channel_type": account.trade_channel})
     ledger = runtime.ledger
-    broker = plugin.create_broker(config)
+    broker = create_broker(config)
     _bind_channel(runtime, plugin, broker)
     if str(account.trade_channel) == "ctp":
         runtime.logger = runtime.logger.bind(account_id=account.id)
