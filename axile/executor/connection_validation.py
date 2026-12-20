@@ -44,23 +44,23 @@ def validation_progress(channel: str, report: ConnectionProgress) -> Iterator[No
 
 
 def validate_channel_connection(channel: str, config: BaseAccountConfig, report: ConnectionProgress) -> None:
-    """构造前注入观察者，完成真实核对后释放临时执行器。"""
+    """构造前注入观察者，完成真实核对后释放临时交易账户。"""
     plugin = get_channel(channel)
-    if plugin.create_broker is None or plugin.create_executor is None:
+    if plugin.create_broker is None or plugin.create_trading_account is None:
         raise ValueError("该渠道不支持连接交易账户")
     with validation_progress(channel, report):
         ledger = Ledger()
         catalog = LocalInstrumentCatalogProvider() if channel in ("ctp", "tq") else None
         broker = plugin.create_broker(config)
         try:
-            executor = plugin.create_executor(broker, ledger)
-            executor._instrument_provider = catalog
+            trading = plugin.create_trading_account(broker, ledger)
+            trading._instrument_provider = catalog
             if channel == "ctp":
                 from axile.executor.ctp.connection_validation import prepare_validation
 
-                prepare_validation(executor)
-            broker.connect(request=partial(dispatch, executor))
-            reconcile_account_connection(executor)
+                prepare_validation(trading)
+            broker.connect(request=partial(dispatch, trading))
+            reconcile_account_connection(trading)
         finally:
             ledger.on_change = None
             try:

@@ -3,17 +3,17 @@
 from collections.abc import Callable
 
 
-def reconcile_account_connection(executor: object, terminal_order: Callable | None = None) -> None:
+def reconcile_account_connection(trading: object, terminal_order: Callable | None = None) -> None:
     """资产和委托只查询一次；渠道已完成的对账快照可以复用。"""
-    monitor = executor.broker.connection
-    assets = getattr(executor, "get_account_assets", None)
-    orders = getattr(executor, "get_pending_orders", None)
-    recovery = getattr(executor, "_recovery_assets", None)
+    monitor = trading.broker.connection
+    assets = getattr(trading, "get_account_assets", None)
+    orders = getattr(trading, "get_pending_orders", None)
+    recovery = getattr(trading, "_recovery_assets", None)
     monitor.step("account_assets", "running")
     if callable(assets):
         snapshot = recovery if recovery is not None else assets()
         if recovery is not None:
-            executor._recovery_assets = None
+            trading._recovery_assets = None
         if getattr(snapshot, "source", None) in {"unavailable", "degraded"}:
             raise ConnectionError("账户连接恢复后尚未取得有效资产快照")
     asset_details = None
@@ -32,7 +32,7 @@ def reconcile_account_connection(executor: object, terminal_order: Callable | No
         }
     monitor.step("account_assets", "passed", asset_details)
     monitor.step("pending_orders", "running")
-    snapshot = getattr(executor, "order_snapshot", None)
+    snapshot = getattr(trading, "order_snapshot", None)
     current = snapshot() if snapshot is not None else None
     if callable(orders) and (current is None or not current["complete"]):
         orders(None)
@@ -41,7 +41,7 @@ def reconcile_account_connection(executor: object, terminal_order: Callable | No
     if current is not None and terminal_order is not None:
         unresolved = [order for order in current["data"] if not order.is_active()]
         for order in unresolved:
-            terminal_order(executor, order.symbol, order.order_id)
+            terminal_order(trading, order.symbol, order.order_id)
         if unresolved:
             current = snapshot()
 

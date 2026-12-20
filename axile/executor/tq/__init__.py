@@ -1,15 +1,15 @@
 """接入 TQ 交易 SDK。"""
 
 
-def create_executor(broker, ledger):
+def create_trading_account(broker, ledger):
     """创建尚未连接的 TQ 账户。"""
     from functools import partial
 
     from axile.common.trade_channel import TradeChannel
-    from axile.executor.core import Executor
+    from axile.executor.core import TradingAccount
     from axile.executor.tq import fills
 
-    executor = Executor(
+    trading = TradingAccount(
         TradeChannel("tq"),
         broker=broker,
         ledger=ledger,
@@ -19,11 +19,11 @@ def create_executor(broker, ledger):
     )
 
     def bind_catalog():
-        executor._instrument_provider.bind(partial(fills._query_catalog, executor), channel="tq")
+        trading._instrument_provider.bind(partial(fills._query_catalog, trading), channel="tq")
 
-    executor._accept_trade = bind_reports(broker, ledger, catalog=bind_catalog)
-    broker.on_quote = executor.on_quote
-    return executor
+    trading._accept_trade = bind_reports(broker, ledger, catalog=bind_catalog)
+    broker.on_quote = trading.on_quote
+    return trading
 
 
 def bind_reports(broker, ledger, *, catalog=None):

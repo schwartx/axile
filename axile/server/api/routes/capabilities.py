@@ -95,7 +95,7 @@ def list_channel_capabilities() -> list[dict[str, Any]]:
             ]
         missing = missing_packages(descriptor.channel)
         public.update(available=not missing, missing_packages=missing, install_extra=install_extra(descriptor.channel))
-        public["supports_trading"] = plugin.create_executor is not None
+        public["supports_trading"] = plugin.create_trading_account is not None
         public["signal_quotes"] = plugin.signal_quotes is not None
         public["signal_parameters"] = plugin.signal_parameters is not None
         public["history_repair"] = [

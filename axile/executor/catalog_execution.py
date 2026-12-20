@@ -21,7 +21,7 @@ def resolve_plan_symbols(owner, target, account, forbidden, risk, previous):
     rules = account.trade_rules or {}
     symbols = [*target.targets, *previous, *rules]
     symbols.extend(code for code in (*forbidden, *risk) if not scope(code))
-    resolve = owner.prepare_symbols(symbols, account.futures_close_policy)
+    resolve = owner.prepare_symbols(symbols)
     if not resolve:
         return target, rules, forbidden, risk, previous
 
@@ -45,17 +45,17 @@ def resolve_plan_symbols(owner, target, account, forbidden, risk, previous):
     return target, mapping(rules), codes(forbidden), codes(risk), mapping(previous)
 
 
-def ensure_instrument_symbols(executor, symbols: list[str], timeout: float | None = None) -> None:
+def ensure_instrument_symbols(trading, symbols: list[str], timeout: float | None = None) -> None:
     """递归补齐期权标的及组合腿，并保留本次的独立引用。"""
     if not symbols:
         return
-    broker = executor.broker
+    broker = trading.broker
 
     def checkpoint():
         broker._catalog_checkpoint()
-        executor.handle_termination_checkpoint()
+        trading.handle_termination_checkpoint()
 
-    if executor._catalog_frozen:
+    if trading.preview_frozen or (trading.executor and trading.executor.catalog_frozen):
         checkpoint()
         missing = [symbol for symbol in symbols if _catalog_record(broker, symbol) is None]
         if missing:
@@ -70,7 +70,7 @@ def ensure_instrument_symbols(executor, symbols: list[str], timeout: float | Non
         remaining = None if deadline is None else deadline - clock_monotonic()
         if remaining is not None and remaining <= 0:
             raise CatalogError("等待合约资料超时", "CATALOG.TIMEOUT")
-        rows = executor._instrument_provider.ensure(
+        rows = trading._instrument_provider.ensure(
             required, checkpoint, remaining, require_specs=broker._catalog_requires_specs
         )
         dependencies: list[str] = []
@@ -99,41 +99,42 @@ def _catalog_record(broker, symbol: str) -> Instrument | None:
     return matches[0] if matches else None
 
 
-def prepare_quotes(executor, symbols: list[str]) -> None:
+def prepare_quotes(trading, symbols: list[str]) -> None:
     """完整天勤行情代码可以直接订阅，CTP 需要先解析合约。"""
-    broker = executor.broker
-    if executor.channel_type == "tq":
+    broker = trading.broker
+    if trading.channel_type == "tq":
         missing = [s for s in symbols if "." not in s and _catalog_record(broker, s) is None]
     else:
         missing = [s for s in symbols if s not in broker._instruments]
-    ensure_instrument_symbols(executor, missing)
+    ensure_instrument_symbols(trading, missing)
 
 
-def prepare_symbols(executor, symbols, close_policy):
+def prepare_symbols(trading, symbols):
     """交易前一次加载所需合约资料。"""
-    broker = executor.broker
-    executor._futures_close_policy = close_policy
-    executor._catalog_frozen = False
+    broker = trading.broker
     broker._catalog_records = {}
     started = clock_monotonic()
-    executor._catalog_prepare_deadline = None if broker._catalog_requires_specs else started + 15.0
+    trading._catalog_prepare_deadline = None if broker._catalog_requires_specs else started + 15.0
     try:
-        executor.handle_termination_checkpoint()
-        if executor.channel_type == "ctp":
-            symbols.extend(p.symbol for p in executor.initial_account_assets().positions)
+        trading.handle_termination_checkpoint()
+        if trading.channel_type == "ctp":
+            symbols.extend(p.symbol for p in trading.initial_account_assets().positions)
         else:
             from axile.executor.tq.fills import _catalog_related_symbols
 
-            symbols.extend(_catalog_related_symbols(executor))
+            symbols.extend(_catalog_related_symbols(trading))
         remaining = (
             None
-            if executor._catalog_prepare_deadline is None
-            else max(0.0, executor._catalog_prepare_deadline - clock_monotonic())
+            if trading._catalog_prepare_deadline is None
+            else max(0.0, trading._catalog_prepare_deadline - clock_monotonic())
         )
-        ensure_instrument_symbols(executor, symbols, remaining)
+        ensure_instrument_symbols(trading, symbols, remaining)
         broker._catalog_checkpoint()
-        executor.handle_termination_checkpoint()
-        executor._catalog_frozen = True
+        trading.handle_termination_checkpoint()
+        if trading.executor:
+            trading.executor.catalog_frozen = True
+        else:
+            trading.preview_frozen = True
     finally:
-        executor._catalog_prepare_deadline = None
+        trading._catalog_prepare_deadline = None
     return broker._resolve_trade_symbol

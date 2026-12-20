@@ -15,10 +15,10 @@ from axile.domain.execution import ExecutionKind, ExecutionTerminateMode
 from axile.domain.execution import ExecutionTaskStatus as Status
 from axile.executor.algorithms.exceptions import execution_error_message
 from axile.executor.algorithms.utils.clock import clock_now
+from axile.executor.execution_pump import Executor
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
 from axile.executor.termination import (
     ExecutionTerminated,
-    ExecutionTerminationController,
 )
 from axile.server._native import _core
 from axile.server.account_runtime import account_pb2 as pb
@@ -220,8 +220,6 @@ async def _run(runtime, request, key, market):
                 raise RuntimeError("找不到已受理的执行")
             if row.status != Status.RUNNING or row.started_at is not None:
                 return
-            executor = runtime.executor
-            runtime.controller = ExecutionTerminationController()
             log_context = execution_log_context(
                 account_id=runtime.account_id,
                 account_name=account.name,
@@ -230,6 +228,7 @@ async def _run(runtime, request, key, market):
             )
             termination = None
             with logger.contextualize(**log_context):
+                runtime.trading.executor = Executor(runtime, key)
                 try:
                     logger.info("{}开始", action)
                     if missing_packages(account.trade_channel):
@@ -268,8 +267,7 @@ async def _run(runtime, request, key, market):
                 except ExecutionTerminated as exc:
                     termination = exc
                 finally:
-                    if executor.account_execution_id == key:
-                        await native_call(runtime.end_execution, executor)
+                    await native_call(runtime.end_execution)
 
                 if termination is not None:
                     current = await receipts.receipt(key) or row
@@ -292,7 +290,6 @@ def _release(runtime, key):
     if runtime.termination_timer:
         runtime.termination_timer.cancel()
         runtime.termination_timer = None
-    runtime.controller = None
     runtime.task = None
     runtime.state.finish(key)
 
@@ -340,8 +337,9 @@ async def terminate(runtime: AccountRuntime, request):
 def _interrupt(runtime: AccountRuntime, row):
     if runtime.state.progress.execution_id != row.execution_id or runtime.termination_timer:
         return
-    controller = runtime.controller
-    assert controller is not None
+    if runtime.executor is None:
+        return
+    controller = runtime.executor.controller
     controller.reason = row.cancel_reason
     controller.mode = row.terminate_mode.value
     controller.cancel_event.set()

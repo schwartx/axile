@@ -1,22 +1,22 @@
 """接入 GM 交易 SDK。"""
 
 
-def create_executor(broker, ledger):
+def create_trading_account(broker, ledger):
     """创建尚未连接的 GM 账户。"""
     from axile.common.trade_channel import TradeChannel
-    from axile.executor.core import Executor
+    from axile.executor.core import TradingAccount
     from axile.executor.gm import equity, reports
 
-    executor = Executor(
+    trading = TradingAccount(
         TradeChannel("gm"),
         broker=broker,
         ledger=ledger,
         read_account=reports.get_account_assets,
         value_account=equity.estimate_equity,
     )
-    executor._accept_trade = bind_reports(broker, ledger, closed=executor._callback_dispatcher.clear_all_callbacks)
-    broker.on_quote = executor.on_quote
-    return executor
+    trading._accept_trade = bind_reports(broker, ledger, closed=trading._callback_dispatcher.clear_all_callbacks)
+    broker.on_quote = trading.on_quote
+    return trading
 
 
 def bind_reports(broker, ledger, *, closed=None):

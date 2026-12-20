@@ -59,7 +59,7 @@ from axile.server._native._trading import AccountAssets, Order, PriceData, Trade
 def _close_offset(executor, symbol, sell, volume):
     if executor.ledger.execution is None:
         executor.get_account_assets()
-    return executor.single_close_offset(symbol, sell, volume, executor._futures_close_policy)
+    return executor.single_close_offset(symbol, sell, volume)
 
 
 def _idle_position_version(executor, *, reconciling: bool = False) -> tuple[int, int] | None:

@@ -194,10 +194,10 @@ def _local_broker(config):
     return LocalBroker(config)
 
 
-def _local_executor(broker, ledger):
-    from axile.executor.local.broker import create_executor
+def _local_account(broker, ledger):
+    from axile.executor.local.broker import create_trading_account
 
-    return create_executor(broker, ledger)
+    return create_trading_account(broker, ledger)
 
 
 def signal_plugin() -> ChannelPlugin:
@@ -223,6 +223,6 @@ def signal_plugin() -> ChannelPlugin:
         ),
         account_config_model=SignalAccountConfig,
         create_broker=_local_broker,
-        create_executor=_local_executor,
+        create_trading_account=_local_account,
         order_param_model=OrderParamModel.DIRECTIONAL,
     )

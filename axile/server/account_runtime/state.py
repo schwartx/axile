@@ -166,7 +166,7 @@ class AccountState:
             progress["steps"] = [_summary(step) for step in progress.get("steps", [])]
         status = "disconnected" if runtime.disconnected else session.status if session else "uninitialized"
         market = None
-        if not runtime.disconnected and (read := getattr(runtime.executor, "market_data_status", None)):
+        if not runtime.disconnected and (read := getattr(runtime.trading, "market_data_status", None)):
             try:
                 status_market = read()
             except Exception:
@@ -244,13 +244,13 @@ class AccountState:
             if self._expiry:
                 self._expiry.cancel()
                 self._expiry = None
-            executor = runtime.executor
-            estimate = getattr(executor, "estimate_equity", None)
+            trading = runtime.trading
+            estimate = getattr(trading, "estimate_equity", None)
             if estimate is None:
                 return
             try:
                 value = await native_call(estimate, subscribed=active and runtime.ready)
-                if active and runtime.ready and executor is runtime.executor:
+                if active and runtime.ready and trading is runtime.trading:
                     if value and (until := value.pop("valid_until", None)) is not None:
                         delay = until - get_default_clock().time() + 0.001
                         self._expiry = self.loop.call_later(max(0, delay), self.notify, Topic.ESTIMATE)
@@ -304,10 +304,10 @@ class AccountState:
             frame.activity_json = encode(display_fields(activity))
 
     def _current_orders(self, runtime):
-        executor = runtime.executor
-        tracked = list(getattr(executor, "_manual_cancel_observations", {}))
-        failures = cancellation_failures(executor, tracked, persist=False)
-        message = orders_message(runtime, executor.order_snapshot(), failures)
+        trading = runtime.trading
+        tracked = list(getattr(trading, "_manual_cancel_observations", {}))
+        failures = cancellation_failures(trading, tracked, persist=False)
+        message = orders_message(runtime, trading.order_snapshot(), failures)
         snapshot = order_snapshot(self.binding, message)
         return merge_snapshot(snapshot, runtime.receipts)
 

@@ -125,4 +125,4 @@ def plan_rebalance(owner, account, portfolio, request):
             risk,
         )
     finally:
-        owner._release_execution()
+        owner.preview_frozen = False

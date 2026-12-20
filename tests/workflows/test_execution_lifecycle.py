@@ -104,7 +104,7 @@ async def test_timeout_alert_recovers_as_unknown_without_repeating(runtime, nati
     monkeypatch.setattr(settings, "system_execution_notification_mode", "function")
     monkeypatch.setattr(notification_outbox, "recovering", True)
     key = (await execution.accept(runtime, _command("timeout"))).execution_id
-    await execution.begin(runtime, key)
+    await execution.begin(runtime, key, runtime.market_session())
     row = await receipts.receipt(key)
     assert row is not None
     timeout = ExecutionTerminated(reason="超时", mode="graceful", trigger=TERMINATION_TRIGGER_TIMEOUT)
@@ -137,7 +137,7 @@ async def test_busy_account_never_queues_or_replaces_execution(runtime):
     clear = pb.ExecuteRequest(command_id="clear", kind=pb.ExecuteRequest.CLEAR_POSITIONS, trigger_source="manual")
     with pytest.raises(execution.Busy):
         await execution.accept(runtime, clear)
-    await execution.begin(runtime, first.execution_id)
+    await execution.begin(runtime, first.execution_id, runtime.market_session())
     with pytest.raises(execution.Busy):
         await execution.accept(runtime, _command("second"))
     assert await service.Execute(request, web) == first
@@ -150,7 +150,7 @@ async def test_terminate_during_preparation_prevents_trading(runtime):
     assert (await receipts.receipt(first.execution_id)).status.value == "RUNNING"
     await execution.terminate(runtime, pb.TerminateRequest(execution_id=first.execution_id))
     with pytest.raises(execution.CancelledBeforeStart):
-        await execution.begin(runtime, first.execution_id)
+        await execution.begin(runtime, first.execution_id, runtime.market_session())
     assert (await receipts.receipt(first.execution_id)).status.value == "TERMINATED"
 
 
@@ -173,7 +173,8 @@ async def test_overdue_rebalances_collapse_without_moving_the_next_tick(runtime,
     monkeypatch.setattr(timer, "_accept", accepted)
     timer.changed.clear()
     await timer._dispatch(first.replace(minute=21, second=30))
-    accepted.assert_awaited_once_with(first.replace(minute=20))
+    point = first.replace(minute=20)
+    accepted.assert_awaited_once_with(point, runtime.market_session(point))
     assert timer.master == first.replace(minute=31)
 
 
@@ -223,8 +224,8 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     runtime = AccountRuntime(saved, begin_connection_instance(saved))
     runtime.quota = Mock(wait_ready=AsyncMock())
     await runtime.connect()
-    executor = runtime.executor
-    assert isinstance(runtime.broker, LocalBroker) and executor.broker is runtime.broker
+    assert runtime.executor is None
+    assert isinstance(runtime.broker, LocalBroker) and runtime.trading.broker is runtime.broker
 
     def quotes(code, symbols, timeout):
         return {
@@ -284,7 +285,7 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     assert json.loads(result.result_json)["account"]["long_leverage"] == 3
     after = await get_account(1)
     assert after and runtime.config.long_leverage == after.long_leverage == 3
-    assert isinstance(runtime.broker, LocalBroker) and runtime.executor is not executor
+    assert isinstance(runtime.broker, LocalBroker) and runtime.executor is None
     assert runtime.config is saved is runtime.broker.account is runtime.catalog.account
     assert runtime.broker.account.execution_timeout == after.execution_timeout == 65
     assert runtime.config.backtest_fee_rate == after.backtest_fee_rate == 0.001
@@ -293,7 +294,7 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     key = (trade.symbol, trade.order_id)
     before = runtime.ledger.order_trades(key)
     assert len(before) == 1
-    await asyncio.to_thread(runtime.executor.repair_order_trades, *key)
+    await asyncio.to_thread(runtime.trading.repair_order_trades, *key)
     assert len(runtime.ledger.order_trades(key)) == 1
     await asyncio.to_thread(runtime.broker.connect)
     assert runtime.broker.assets.contract_state and runtime.broker.assets.total_asset == 9999
@@ -302,6 +303,7 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     )
     assert not saved.is_started and runtime.schedule.master is None
     await runtime.task
+    assert runtime.executor is None
     stopped = await get_account(1)
     assert stopped and not stopped.is_started
     assert not runtime.broker.assets.positions and runtime.broker.assets.total_asset == pytest.approx(9997.001)

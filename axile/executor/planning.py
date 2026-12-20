@@ -42,7 +42,7 @@ def market_window(market: CalendarDayDecision, now: datetime):
 def prepare_sessions(pump, market) -> bool:
     """本轮引擎输入只构造一次，报单和重定价共用同一交易范围。"""
     prepared = _trading.prepare_execution(pump, market_window(market, clock_now(tz=SHANGHAI)))
-    pump.owner._prepared_execution = prepared
+    pump.prepared = prepared
     return prepared.all_closed
 
 
@@ -50,7 +50,7 @@ def require_order_time(owner, symbol, order_type):
     """独立报单在发送前判定；计划内报单只看本轮截止时间。"""
     channel = owner.channel_type
     now = clock_now(tz=SHANGHAI)
-    prepared = owner._prepared_execution
+    prepared = owner.executor.prepared if owner.executor else None
     if prepared is None:
         if channel not in ("ctp", "tq", "gm"):
             return
@@ -81,7 +81,7 @@ def require_cancel_time(owner, symbol):
     if owner.channel_type != "gm":
         return
     now = clock_now(tz=SHANGHAI)
-    prepared = owner._prepared_execution
+    prepared = owner.executor.prepared if owner.executor else None
     if can_cancel(stock_phase(now)):
         if prepared is not None and prepared.allows(symbol, now.timestamp()):
             return
@@ -93,17 +93,17 @@ def require_cancel_time(owner, symbol):
 def plan(pump, cmd: Any) -> tuple:
     """提交合约规格，按账本的清单获取报价。"""
     quantity = pump.target.mode == "quantity"
-    candidates = cmd.planning_inputs(quantity and pump.owner.order_param_model == OrderParamModel.OFFSET)
+    candidates = cmd.planning_inputs(quantity and pump.trading.order_param_model == OrderParamModel.OFFSET)
     rules = {symbol: dict(rule) for symbol, rule in pump.trade_rules.items()}
     facts = {}
     for symbol, weight, probe in candidates:
         rule = rules.setdefault(symbol, {})
         if quantity:
             rule["sizing_mode"] = "quantity"
-        pump.owner._prepare_trade_symbol(symbol)
-        spec = pump.owner.sizing_inputs(symbol, weight, 0.0, pump.snapshot, rule) if probe else None
+        pump.trading._prepare_trade_symbol(symbol)
+        spec = pump.trading.sizing_inputs(symbol, weight, 0.0, pump.snapshot, rule) if probe else None
         facts[symbol] = (rule.get("sizing_mode"), spec if isinstance(spec, Pricing) else None)
-    blocking, references, unchanged = cmd.quote_requests(pump.owner.ledger, facts)
+    blocking, references, unchanged = cmd.quote_requests(pump.trading.ledger, facts)
     quotes = _planning_market_data(pump, blocking, tuple(references))
     commands = []
     errors = []
@@ -113,9 +113,9 @@ def plan(pump, cmd: Any) -> tuple:
         if symbol in unchanged:
             reference = pump.reference_quotes.get(symbol)
             price = reference.reference_price if reference else 0.0
-            spec = pump.owner.sizing_inputs(symbol, weight, price, pump.snapshot, rule)
+            spec = pump.trading.sizing_inputs(symbol, weight, price, pump.snapshot, rule)
         else:
-            spec = pump.owner.pricing(symbol, weight, pump.snapshot, quote, rule)
+            spec = pump.trading.pricing(symbol, weight, pump.snapshot, quote, rule)
         active = isinstance(spec, Pricing)
         config = pump.algorithm_for(symbol)
         if active:
@@ -129,7 +129,7 @@ def plan(pump, cmd: Any) -> tuple:
         strategy.pricing = spec if isinstance(spec, ConvertedPricing) else None
         strategy.rejection = spec if isinstance(spec, TargetSizingDecision) else None
         if isinstance(spec, TargetSizingDecision):
-            error = pump.owner.market_data_error(quote, purpose="sizing") if quote else "缺少行情数据"
+            error = pump.trading.market_data_error(quote, purpose="sizing") if quote else "缺少行情数据"
             errors.append((symbol, spec.reason_code, spec.sizing_mode, error))
         else:
             commands.append(_strategy(pump, symbol, rule, config.get("params"), spec))
@@ -143,7 +143,7 @@ def _strategy(
     params: Any,
     spec: Pricing,
 ) -> tuple:
-    model = pump.owner.order_param_model
+    model = pump.trading.order_param_model
     offset = model == OrderParamModel.OFFSET
     settings = pump.config.futures_close_policy
     strategy = pump.strategies[symbol]
@@ -152,19 +152,19 @@ def _strategy(
     policy = None
     if (session_context := pump.gm_session) is not None:
         rule["gm_session"] = session_context
-    tick = strategy.tick = pump.owner.get_tick_size(symbol)
-    strategy.function = resolve_algorithm(name, pump.owner.channel_type, model)
+    tick = strategy.tick = pump.trading.get_tick_size(symbol)
+    strategy.function = resolve_algorithm(name, pump.trading.channel_type, model)
     strategy.params = params
     strategy.rules = rule
     if offset:
         policy = (
-            pump.owner.futures_exchange(symbol),
+            pump.trading.futures_exchange(symbol),
             settings.overrides,
             settings.fallback,
             settings.avoid_close_today,
         )
-        limit = pump.owner.get_order_volume_bounds(symbol, OrderType.LIMIT)
-        market = pump.owner.get_order_volume_bounds(symbol, OrderType.MARKET)
+        limit = pump.trading.get_order_volume_bounds(symbol, OrderType.LIMIT)
+        market = pump.trading.get_order_volume_bounds(symbol, OrderType.MARKET)
     cap = user_max_single_order_size(rule) if offset or spec.kind == "gm" else None
     return (symbol, spec, model.value, name, tick, limit, market, cap, policy)
 
@@ -175,4 +175,4 @@ def _planning_market_data(pump, blocking: list[str], reference_symbols: tuple[st
     def capture(_captured_at, quotes):
         pump.reference_quotes = quotes
 
-    return pump.owner._get_planning_market_data(blocking, reference_symbols, capture)
+    return pump.trading._get_planning_market_data(blocking, reference_symbols, capture)

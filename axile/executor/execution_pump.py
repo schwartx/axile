@@ -8,6 +8,7 @@ import traceback
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 
 from axile.common.order_param_model import OrderParamModel
@@ -24,7 +25,7 @@ from axile.executor.order_cancellation import CancelNotAllowedError
 from axile.executor.pricing import ConvertedPricing
 from axile.executor.quota import AccountControlBlockedError, account_control_scope, control_command
 from axile.executor.request import execution_timeout, product_key
-from axile.executor.termination import ExecutionTerminated
+from axile.executor.termination import ExecutionTerminated, ExecutionTerminationController
 from axile.server._native import _trading
 from axile.server._native._trading import PriceData
 
@@ -80,7 +81,7 @@ class Feed:
             self.pump.signal()
 
     def _trade(self, trade: MarketTrade) -> None:
-        if observe := getattr(self.pump.owner, "_replay_observer", None):
+        if observe := getattr(self.pump.trading, "_replay_observer", None):
             observe(
                 f"/market_trade/{self.symbol}",
                 {
@@ -98,7 +99,7 @@ class Feed:
         """按品种订阅盘口，接入期间只注册一次。"""
         if not self._observing:
             self._require_active()
-            self.pump.owner.register_price_callback_for_symbol(self._quote, self.symbol)
+            self.pump.trading.register_price_callback_for_symbol(self._quote, self.symbol)
             self._observing = True
 
     def _require_active(self) -> None:
@@ -119,7 +120,7 @@ class Feed:
         except ValueError as exc:
             raise MarketDataUnavailableError(self.symbol, str(exc)) from exc
         if incremental:
-            require = getattr(self.pump.owner.broker, "require_market_trades", None)
+            require = getattr(self.pump.trading.broker, "require_market_trades", None)
             if require is not None:
                 require(self.symbol)
             self.observe_quotes()
@@ -134,9 +135,9 @@ class Feed:
         """读取最新帧，下一次有新数据才重新通知账本。"""
         self._require_active()
         if self.pump.virtual and not self._observing:
-            self.state.refresh(self.pump.owner.get_market_data([self.symbol]).get(self.symbol))
+            self.state.refresh(self.pump.trading.get_market_data([self.symbol]).get(self.symbol))
         data = self.state.latest()
-        validate_quote(self.pump.owner, self.symbol, data, "sizing")
+        validate_quote(self.pump.trading, self.symbol, data, "sizing")
         assert data is not None
         return data
 
@@ -153,12 +154,12 @@ class Feed:
     def market_trades(self) -> None:
         """按需订阅市场逐笔。"""
         self._require_active()
-        subscribe = getattr(self.pump.owner._callback_dispatcher, "market_subscription", None)
+        subscribe = getattr(self.pump.trading._callback_dispatcher, "market_subscription", None)
         if subscribe is None:
             raise NotImplementedError("该渠道不提供逐笔市场成交")
         if self.state.open_market():
             try:
-                self.pump.owner.broker.require_market_trades(self.symbol)
+                self.pump.trading.broker.require_market_trades(self.symbol)
                 subscribe(self.symbol, self._trade)
             except Exception:
                 self.state.close_market()
@@ -167,9 +168,9 @@ class Feed:
     def close(self) -> None:
         """解除该执行腿的全部行情订阅。"""
         if self._observing:
-            self.pump.owner.unregister_price_callback_for_symbol(self._quote, self.symbol)
+            self.pump.trading.unregister_price_callback_for_symbol(self._quote, self.symbol)
         if self.state.close_market():
-            self.pump.owner._callback_dispatcher.market_subscription(self.symbol, None)
+            self.pump.trading._callback_dispatcher.market_subscription(self.symbol, None)
 
 
 class ExecutionLoop:
@@ -178,17 +179,20 @@ class ExecutionLoop:
     feed_type = Feed
     perform = perform
 
+    def report_progress(self, phase):
+        """仿真不发布实盘进度。"""
+
     def order_context(self, symbol):
         """返回委托关联的托管执行信息。"""
-        return {**self.owner.execution_context, "symbol": symbol, "algorithm": self.strategies[symbol].name}
+        return {**self.trading.execution_context, "symbol": symbol, "algorithm": self.strategies[symbol].name}
 
     virtual = False
 
-    def __init__(self, owner):
-        self.owner = owner
+    def __init__(self, trading, execution_id=None):
+        self.trading = trading
         self.clock = get_default_clock()
-        self.book = owner.ledger
-        self.execution_id = self.book.execution
+        self.book = trading.ledger
+        self.execution_id = execution_id or self.book.execution
         if not self.execution_id:
             raise RuntimeError("当前执行未绑定账户")
         self.reference_quotes = {}
@@ -251,7 +255,7 @@ class ExecutionLoop:
             if isinstance(exc, (MemoryError, ExecutionTerminated)) or getattr(exc, "requires_session_recovery", False):
                 raise
             issue = failure(exc)
-            self.owner.logger.exception("策略 {} 执行失败", cmd.symbol)
+            self.trading.logger.exception("策略 {} 执行失败", cmd.symbol)
         finally:
             for leg, future in self._waiting.values():
                 if leg == cmd.leg:
@@ -298,11 +302,11 @@ class ExecutionLoop:
                 raise
             reply = (failure(exc), None, None, [], None)
             if reply[0][0] in {"COMMON.ACCOUNT_CONTROL.REPLACE_DEFERRED", "COMMON.EXECUTION.CANCELLED"}:
-                self.owner.logger.info("执行操作 {} {} 未发送，{}", cmd.symbol, cmd.kind, reply[0][1])
+                self.trading.logger.info("执行操作 {} {} 未发送，{}", cmd.symbol, cmd.kind, reply[0][1])
             else:
-                self.owner.logger.exception("执行操作 {} {} 失败", cmd.symbol, cmd.kind)
+                self.trading.logger.exception("执行操作 {} {} 失败", cmd.symbol, cmd.kind)
         if self.book.execution != self.execution_id:
-            self.owner.handle_termination_checkpoint(cmd.symbol)
+            self.trading.handle_termination_checkpoint(cmd.symbol)
         self.book.respond(self.execution_id, cmd, reply, self.clock.monotonic())
 
     def _finished(self, task: asyncio.Task) -> None:
@@ -347,16 +351,16 @@ class ExecutionLoop:
 
     def run(self, *, deadline, persist, parallel=1) -> None:
         """驱动已绑定的账本，仿真与托管执行分别消费结算事实。"""
-        self.control = self.owner.get_control_session()
+        self.control = self.trading.get_control_session()
         if self.control is None:
             raise RuntimeError("交易执行必须绑定账户额度会话")
-        with account_control_scope(self.owner, self.control):
+        with account_control_scope(self.trading, self.control):
             self.book.start_engine(
                 self.execution_id,
                 deadline,
-                (getattr(self.owner, "orders_prechecked", False), persist),
+                (getattr(self.trading, "orders_prechecked", False), persist),
                 parallel,
-                self.target if self.virtual else self.owner._prepared_execution,
+                self.target if self.virtual else self.prepared,
                 self.control.instance_id,
             )
             try:
@@ -370,14 +374,14 @@ class ExecutionLoop:
         """消费账本命令和完成通知，直至账本完成执行。"""
         self._thread = threading.get_ident()
         self._loop = asyncio.get_running_loop()
-        controller = self.owner.controller
+        controller = self.trading.controller
 
         def wake(interrupted):
             if interrupted and controller:
                 controller.cancel_event.set()
             self.signal()
 
-        self.owner.on_change = self.signal
+        self.trading.on_change = self.signal
         self.book.on_change = wake
         wake_event = controller.cancel_event if controller else None
         if wake_event is not None:
@@ -388,9 +392,9 @@ class ExecutionLoop:
                 if self._error is not None:
                     raise self._error
                 if self.book.execution != self.execution_id:
-                    self.owner.handle_termination_checkpoint()
+                    self.trading.handle_termination_checkpoint()
                     raise RuntimeError("执行账本已切换")
-                if (mode := self.owner.get_termination_mode()) is not None:
+                if (mode := self.trading.get_termination_mode()) is not None:
                     self.book.stop_engine(self.execution_id, mode == "cancel_pending")
                     self._wake_calls()
                 commands, notices, wake, done, ticket = self.book.advance(
@@ -411,7 +415,7 @@ class ExecutionLoop:
                 self._active = False
             self._error = None
             self.book.on_change = None
-            self.owner.on_change = None
+            self.trading.on_change = None
             if wake_event is not None:
                 wake_event.notify = None
             if self._tasks:
@@ -424,15 +428,25 @@ class ExecutionLoop:
                 await asyncio.gather(*tasks, return_exceptions=True)
 
 
-class Execution(ExecutionLoop):
+class Executor(ExecutionLoop):
     """直接读取账户配置，按本轮选定的算法执行。"""
 
-    def __init__(self, account):
-        super().__init__(account.executor)
-        self.target = account.target
-        self.config = account.config
-        self.close_all_positions = account.clearing
-        self.forbidden_symbols, self.risk_symbols = account.risk.symbols(self.close_all_positions)
+    def __init__(self, runtime, execution_id):
+        super().__init__(runtime.trading, execution_id)
+        self.controller = ExecutionTerminationController()
+        self.execution_context = {}
+        self.prepared = None
+        self.catalog_frozen = False
+        self._report = partial(runtime.state.report, execution_id)
+        self.config = runtime.config
+        self.close_all_positions = runtime.clearing
+
+    def report_progress(self, phase: str):
+        """进度观察失败不改变交易结果。"""
+        try:
+            self._report(phase)
+        except Exception as exc:
+            self.trading.logger.warning("执行进度更新失败: {}", exc)
 
     def algorithm_for(self, symbol):
         """优先选用品种算法，未覆盖时使用账户算法。"""
@@ -445,8 +459,10 @@ class Execution(ExecutionLoop):
         """未实际下单的品种也使用本轮选中的算法记录。"""
         return str(self.algorithm_for(symbol).get("method") or self.algorithm.get("method", "SINGLE-MAKER"))
 
-    def prepare(self, evidence):
+    def prepare(self, runtime, evidence):
         """恢复证据不包含历史目标；仅清仓使用本次账本中的原仓位。"""
+        self.target = runtime.target
+        self.forbidden_symbols, self.risk_symbols = runtime.risk.symbols(self.close_all_positions)
         self.algorithm = evidence["algorithm"]
         self.product_algorithms = evidence.get("product_algorithms", {})
         self.pending_positions = evidence.get("pending_positions", {})
@@ -455,18 +471,18 @@ class Execution(ExecutionLoop):
         self.last_target = {}
         if self.close_all_positions:
             current, self.last_target = self.book.clear_targets(
-                self.owner.order_param_model in (OrderParamModel.OFFSET, OrderParamModel.POSITION_SIDE)
+                self.trading.order_param_model in (OrderParamModel.OFFSET, OrderParamModel.POSITION_SIDE)
             )
             self.target = PortfolioTarget(targets=current)
         if self.target is None:
             raise ValueError("账户尚未设置目标")
-        self.owner._ensure_connection()
-        if not self.owner.account_config:
+        self.trading._ensure_connection()
+        if not self.trading.account_config:
             raise ValueError("账户配置不能为空")
-        self.owner.controller.start(execution_timeout(self.config, self.close_all_positions))
+        self.controller.start(execution_timeout(self.config, self.close_all_positions))
         self.target, self.trade_rules, self.forbidden_symbols, self.risk_symbols, self.last_target = (
             resolve_plan_symbols(
-                self.owner,
+                self.trading,
                 self.target,
                 self.config,
                 self.forbidden_symbols,
@@ -474,6 +490,6 @@ class Execution(ExecutionLoop):
                 self.last_target,
             )
         )
-        self.snapshot = self.owner.initial_account_assets(
+        self.snapshot = self.trading.initial_account_assets(
             require_positions=bool(evidence.get("require_portfolio_positions")), quantity=self.target.mode == "quantity"
         )

@@ -10,15 +10,15 @@ from axile.executor.instrument_catalog import catalog_deadline, catalog_remainin
 from axile.executor.order_submission_context import get_order_submission_context
 from axile.executor.quota import dispatch, quota_wait_budget
 
-__all__ = ["create_executor", "OptionActionRecord", "OptionActionStatus", "OptionActionType"]
+__all__ = ["create_trading_account", "OptionActionRecord", "OptionActionStatus", "OptionActionType"]
 
 
-def create_executor(broker, ledger):
+def create_trading_account(broker, ledger):
     """创建尚未连接的 CTP 账户。"""
-    from axile.executor.core import Executor
+    from axile.executor.core import TradingAccount
     from axile.executor.ctp import settlement
 
-    executor = Executor(
+    trading = TradingAccount(
         TradeChannel("ctp"),
         broker=broker,
         ledger=ledger,
@@ -28,26 +28,26 @@ def create_executor(broker, ledger):
         initial_account=settlement.initial_account_assets,
         execution_query=settlement.read_execution_assets,
     )
-    executor._control_request_links = OrderedDict()
-    executor._accept_trade = bind_reports(
-        broker, ledger, links=executor._control_request_links, catalog=partial(_catalog, executor)
+    trading._control_request_links = OrderedDict()
+    trading._accept_trade = bind_reports(
+        broker, ledger, links=trading._control_request_links, catalog=partial(_catalog, trading)
     )
-    broker.on_quote = executor.on_quote
-    executor._validation_catalog = False
-    return executor
+    broker.on_quote = trading.on_quote
+    trading._validation_catalog = False
+    return trading
 
 
-def _require_new_order_ready(executor):
+def _require_new_order_ready(trading):
     """未归属成交只阻止新增委托，不阻止健康会话撤销已知订单。"""
     from axile.executor.ctp.errors import CtpRequestError, CtpSessionRecoveryRequired
 
-    controller = executor.controller
+    controller = trading.controller
     if controller is not None:
-        controller.checkpoint(executor.ledger)
+        controller.checkpoint(trading.ledger)
     context = get_order_submission_context() or {}
     bound = context.get("execution_id")
     try:
-        executor.ledger.require_order_session(bound or executor.execution_context.get("execution_id"), bool(bound))
+        trading.ledger.require_order_session(bound or trading.execution_context.get("execution_id"), bool(bound))
     except ValueError as exc:
         raise CtpRequestError(f"CTP {exc}") from exc
     except RuntimeError as exc:
@@ -79,23 +79,23 @@ def bind_reports(broker, ledger, *, links=None, catalog=None):
     return accept_trade
 
 
-def _catalog(executor, state, reason):
+def _catalog(trading, state, reason):
     """同步合约来源或报告加载进度。"""
     if state == "synchronized":
-        if executor._validation_catalog:
+        if trading._validation_catalog:
             from axile.executor.ctp.connection_validation import reconcile_sample
 
-            reconcile_sample(executor)
+            reconcile_sample(trading)
         else:
-            executor._instrument_provider.bind(partial(query_catalog, executor), channel="ctp")
+            trading._instrument_provider.bind(partial(query_catalog, trading), channel="ctp")
     elif state == "catalog_progress":
-        executor._instrument_provider.progress(reason)
+        trading._instrument_provider.progress(reason)
 
 
-def query_catalog(executor, symbols, timeout, *, by_product=False):
+def query_catalog(trading, symbols, timeout, *, by_product=False):
     """共用一次超时预算，每个原生查询单独计量。"""
-    broker = executor.broker
-    resident = getattr(executor, "resident_quota", None)
+    broker = trading.broker
+    resident = getattr(trading, "resident_quota", None)
     deadline = catalog_deadline(timeout)
     records = []
     for item in symbols if symbols is not None else [None]:
@@ -103,7 +103,7 @@ def query_catalog(executor, symbols, timeout, *, by_product=False):
         with resident.catalog(broker._catalog_checkpoint) if resident else nullcontext(), quota_wait_budget(deadline):
             records.extend(
                 dispatch(
-                    executor,
+                    trading,
                     "ReqQryInstrument",
                     lambda: broker.query_catalog(batch, catalog_remaining(deadline), by_product=by_product),
                 )
@@ -111,20 +111,18 @@ def query_catalog(executor, symbols, timeout, *, by_product=False):
     return records
 
 
-def query_signal_rates(executor, symbol):
+def query_signal_rates(trading, symbol):
     """每次费率查询分别申请额度。"""
-    broker = executor.broker
+    broker = trading.broker
     symbol = broker._normalize_ctp_symbol(symbol, rate_query=True)
     session = broker._rates_session
-    margin = dispatch(executor, "ReqQryInstrumentMarginRate", lambda: broker.query_margin_rates(symbol), symbol=symbol)
+    margin = dispatch(trading, "ReqQryInstrumentMarginRate", lambda: broker.query_margin_rates(symbol), symbol=symbol)
     if margin.pop("is_relative"):
-        exchange = dispatch(
-            executor, "ReqQryExchangeMarginRate", lambda: broker._exchange_margin(symbol), symbol=symbol
-        )
+        exchange = dispatch(trading, "ReqQryExchangeMarginRate", lambda: broker._exchange_margin(symbol), symbol=symbol)
         for key, base in exchange.items():
             margin[key] += base
     rates = dispatch(
-        executor, "ReqQryInstrumentCommissionRate", lambda: broker.query_commission_rates(symbol), symbol=symbol
+        trading, "ReqQryInstrumentCommissionRate", lambda: broker.query_commission_rates(symbol), symbol=symbol
     )
     if session is not broker._rates_session:
         raise ValueError("读取费率时 CTP 会话发生变化，请重试")

@@ -8,7 +8,7 @@ from openctp_ctp import thosttraderapi as td
 from axile.common.serialization import copy_data
 from axile.executor.algorithms.utils.clock import clock_now_ms
 from axile.executor.constants.trading import PositionDirection
-from axile.executor.ctp import _require_new_order_ready, create_executor, settlement
+from axile.executor.ctp import _require_new_order_ready, create_trading_account, settlement
 from axile.executor.ctp.broker import CTPBroker
 from axile.executor.ctp.errors import CtpRequestError
 from axile.ledger import AccountRevisionChanged, Ledger
@@ -19,7 +19,7 @@ from tests.support.account_snapshot import account_snapshot
 @pytest.fixture
 def broker():
     """创建无网络的 CTP 会话和原生委托成交样本。"""
-    executor = create_executor(CTPBroker(None), Ledger())
+    executor = create_trading_account(CTPBroker(None), Ledger())
     executor.broker._trading_day = "20260909"
     executor.broker._ready = executor.broker._trader_connected = True
     identity = dict(TradingDay="20260909", OrderRef="10", InstrumentID="ag2612", ExchangeID="SHFE", OrderSysID="100")

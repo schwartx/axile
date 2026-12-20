@@ -29,7 +29,7 @@ def answer(
 
 def perform(pump, cmd: Any) -> tuple:
     """按账本指令调用一次渠道操作，回执交还原始执行身份。"""
-    owner = pump.owner
+    owner = pump.trading
     match cmd.kind:
         case "plan":
             from axile.executor.planning import plan
@@ -67,8 +67,8 @@ def perform(pump, cmd: Any) -> tuple:
 
 
 def _subscribe(pump, symbols):
-    owner = pump.owner
-    owner.report_progress("executing")
+    owner = pump.trading
+    pump.report_progress("executing")
     owner.initialize_websocket(symbols)
     quotes = owner.get_market_data(symbols)
     for symbol in symbols:
@@ -76,7 +76,7 @@ def _subscribe(pump, symbols):
 
 
 def _refresh(pump):
-    pump.snapshot, issue = _read_result_assets(pump.owner)
+    pump.snapshot, issue = _read_result_assets(pump.trading)
     if issue:
         raise ExecutionError("COMMON.POSITION.UNCONFIRMED", issue, True)
 
@@ -89,7 +89,7 @@ def _cancel(pump, cmd):
     if not _authorize(pump, cmd):
         return
     with order_submission_context({}, validate=validate_cancel):
-        if not pump.owner.cancel_order(*cmd.key, _reservation=cmd.ticket):
+        if not pump.trading.cancel_order(*cmd.key, _reservation=cmd.ticket):
             raise ExecutionError("COMMON.CANCEL.FAILED", "撤单失败，订单终态尚未确认")
 
 
@@ -117,7 +117,7 @@ def validate_quote(owner, symbol: str, quote: PriceData | None, purpose: MarketD
 
 
 def _authorize(pump, cmd: Any, valuable: bool | None = None) -> bool:
-    return pump.owner.ledger.check_command(
+    return pump.trading.ledger.check_command(
         pump.execution_id, cmd, pump.clock.monotonic(), int(pump.clock.time() * 1000), valuable
     )
 
@@ -132,21 +132,21 @@ def _submit(pump, cmd: Any) -> str:
     if feed is None or quote is None:
         raise ExecutionError("COMMON.EXECUTION.CANCELLED", "发送请求已撤回", True)
     kwargs: dict[str, Any] = {}
-    if pump.owner.order_param_model == OrderParamModel.OFFSET:
+    if pump.trading.order_param_model == OrderParamModel.OFFSET:
         kwargs.update(offset_flag=offset, trade_rule=feed.rules)
     if side:
         kwargs.update(position_side=side, reduce_only=reduce_only)
 
     def validate() -> None:
-        pump.owner.handle_termination_checkpoint(symbol)
+        pump.trading.handle_termination_checkpoint(symbol)
         _authorize(pump, cmd)
-        validate_quote(pump.owner, symbol, quote, purpose)
+        validate_quote(pump.trading, symbol, quote, purpose)
 
     if (pricing := pump.strategies[symbol].pricing) is not None:
         kwargs["_conversion"] = pricing.conversion
     context = pump.order_context(symbol)
     with order_submission_context(context, validate=validate):
-        order = pump.owner.place_order(symbol, direction, kind, quantity, price, _reservation=cmd.ticket, **kwargs)
+        order = pump.trading.place_order(symbol, direction, kind, quantity, price, _reservation=cmd.ticket, **kwargs)
     _submitted(pump, cmd, order, context, side, parent)
     return order.order_id
 
@@ -154,7 +154,7 @@ def _submit(pump, cmd: Any) -> str:
 def _submitted(pump, cmd: Any, order: Any, context: dict, side: str | None, parent: tuple | None) -> None:
     symbol = cmd.symbol
     intent = f"{pump.execution_id}:{cmd.intent}"
-    pump.owner.register_order_metadata(
+    pump.trading.register_order_metadata(
         order.order_id,
         dict(
             execution_context=context,
@@ -174,7 +174,7 @@ def _save(pump, cmd: Any) -> None:
         details["start_volume"] = start
     if expected is not None:
         details["expected_volume"] = expected
-    context = pump.owner.execution_context
+    context = pump.trading.execution_context
     if not order_recovery.save_recovery(
         account_id=context["account_id"],
         execution_id=context["execution_id"],
@@ -189,21 +189,21 @@ def _save(pump, cmd: Any) -> None:
 def _exercise(pump, cmd: Any) -> tuple:
     action, qty, check = cmd.exercise
     if cmd.kind == "exercise":
-        _authorize(pump, cmd, pump.owner.broker.is_exercise_valuable(cmd.symbol) if check else None)
+        _authorize(pump, cmd, pump.trading.broker.is_exercise_valuable(cmd.symbol) if check else None)
         from axile.executor.ctp import _require_new_order_ready
         from axile.executor.quota import dispatch
 
         def exercise():
-            _require_new_order_ready(pump.owner)
-            pump.owner.ledger.invalidate_assets()
-            return pump.owner.broker.submit_option_action(
+            _require_new_order_ready(pump.trading)
+            pump.trading.ledger.invalidate_assets()
+            return pump.trading.broker.submit_option_action(
                 symbol=cmd.symbol, action=action, volume=qty, trade_rule=pump.strategies[cmd.symbol].rules
             )
 
         name = "ReqOptionSelfCloseInsert" if action == "self_close" else "ReqExecOrderInsert"
-        record = dispatch(pump.owner, name, exercise, symbol=cmd.symbol, metadata={"option_action": action})
+        record = dispatch(pump.trading, name, exercise, symbol=cmd.symbol, metadata={"option_action": action})
     else:
-        record = pump.owner.broker.get_option_action_status(action)
+        record = pump.trading.broker.get_option_action_status(action)
     if record is None:
         return answer()
     state = record.status.value
@@ -245,7 +245,7 @@ def _save_recovery(pump, cmd: Any) -> None:
             {"expected_volume": expected, "terminal_cursor": cursor, "reviewed_fills": fills},
         )
     written = order_recovery.save_recovery(
-        account_id=pump.owner.execution_context.get("account_id"),
+        account_id=pump.trading.execution_context.get("account_id"),
         execution_id=execution_id,
         algorithm=algorithm,
         symbol=symbol,

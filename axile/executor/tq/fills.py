@@ -65,7 +65,7 @@ def close_offset(executor, symbol, sell, volume):
     """独立平仓要求先取得持仓。"""
     if not executor.ledger.has_basis:
         executor.get_account_assets()
-    return executor.single_close_offset(symbol, sell, volume, executor._futures_close_policy)
+    return executor.single_close_offset(symbol, sell, volume)
 
 
 def record_trade(broker, ledger, trade: Trade) -> bool:

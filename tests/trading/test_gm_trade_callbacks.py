@@ -9,7 +9,7 @@ pytest.importorskip("gm.api")
 from gm.api import ExecType_Trade
 
 from axile.common.trade_channel import TradeChannel
-from axile.executor.core import Executor
+from axile.executor.core import TradingAccount
 from axile.executor.gm.common import convert_gm_trade_to_trade_record
 from axile.executor.gm.core import gm_strategy
 from axile.ledger import Ledger
@@ -34,7 +34,7 @@ def native_trade():
 
 def test_early_native_trade_callback_replays_after_canonical_order_is_added(monkeypatch, native_trade):
     """回报与查询共享成交身份，补齐委托后只记一次。"""
-    book = Executor(TradeChannel("gm"), ledger=Ledger())
+    book = TradingAccount(TradeChannel("gm"), ledger=Ledger())
     trades = []
     context = SimpleNamespace(
         broker=SimpleNamespace(on_trade=trades.append), stats={"execution_report_received": 0, "errors": 0}

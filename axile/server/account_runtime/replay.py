@@ -60,7 +60,7 @@ def sync_replay_connection(state: Any, ready: bool | None = None) -> None:
             return
         try:
             connected = state.replay_connection_ready and not state.disconnected
-            state.replay_recorder.attach(state.executor if connected else None, supported=state.replay_supported)
+            state.replay_recorder.attach(state.trading if connected else None, supported=state.replay_supported)
         except Exception:
             state.replay_error = "录制连接观察失败，交易继续运行"
 

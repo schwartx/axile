@@ -23,7 +23,7 @@ from axile.server.portfolio_function import (
 )
 
 if TYPE_CHECKING:
-    from axile.executor.core import Executor
+    from axile.executor.core import TradingAccount
     from axile.server.account_runtime.runtime import AccountRuntime
 
 PORTFOLIO_FUNCTION_TIMEOUT_SECONDS = 30.0
@@ -313,7 +313,7 @@ async def calculate_portfolio(
         )
 
     def calculate(executor):
-        ctp = cast("Executor", executor) if str(account.trade_channel) == "ctp" else None
+        ctp = cast("TradingAccount", executor) if str(account.trade_channel) == "ctp" else None
         reference = None
         if ctp is not None and not execution_id:
             from functools import partial

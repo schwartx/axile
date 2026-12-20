@@ -23,12 +23,12 @@ from axile.common.serialization import from_payload, to_payload
 from axile.domain.execution import ExecutionKind
 from axile.executor.algorithms.utils.clock import clock_async_sleep, clock_monotonic, clock_now, clock_now_iso
 from axile.executor.broker import Broker
-from axile.executor.core import Executor
-from axile.executor.execution_pump import Execution
+from axile.executor.core import TradingAccount
+from axile.executor.execution_pump import Executor
 from axile.executor.feishu_notifications import notification_fields
 from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.executor.planning import prepare_sessions
-from axile.executor.termination import ExecutionTerminated, ExecutionTerminationController
+from axile.executor.termination import ExecutionTerminated
 from axile.ledger import Ledger
 from axile.server.account_orders import merge_snapshot
 from axile.server.account_runtime import account_pb2 as pb
@@ -71,13 +71,13 @@ def _validate_cancel_request(request: pb.CancelRequest) -> None:
 
 
 class AccountRuntime:
-    """账户持有配置、目标、Broker、Ledger 和 Executor。资源锁只保护切换、人工委托和会话收尾。"""
+    """账户常驻柜台、账本和交易操作，执行器只存在于单次交易期间。资源锁只保护切换、人工委托和会话收尾。"""
 
     def __init__(self, account: Account, binding):
         self.target: PortfolioTarget | None = None
         self.broker: Broker | None = None
         self.ledger: Ledger | None = None
-        self.executor: Executor | None = None
+        self.trading: TradingAccount | None = None
         self.resource_lock = threading.RLock()
         from axile.server.account_runtime.schedule import Schedule
 
@@ -99,12 +99,10 @@ class AccountRuntime:
         self.order_lock = asyncio.Lock()
         self.receipts = {}
         self._commands = {}
-        self.execution: Execution | None = None
         self.task: asyncio.Task | None = None
         self.config_task: asyncio.Task | None = None
         self.repair = None
         self.terminating: asyncio.Task | None = None
-        self.controller: ExecutionTerminationController | None = None
         self.termination_timer: asyncio.TimerHandle | None = None
         self.closing = False
         self._retired = False
@@ -136,11 +134,16 @@ class AccountRuntime:
         return f"{self.state.binding.instance_id}:{self.generation}"
 
     @property
+    def executor(self) -> Executor | None:
+        """仅在本轮调仓或清仓期间存在。"""
+        return self.trading.executor if self.trading else None
+
+    @property
     def ready(self):
         """渠道登录、同代核对及 Ledger 可用性缺一不可。"""
         return (
             self.reconciled
-            and self.executor is not None
+            and self.trading is not None
             and not self.disconnected
             and not self.retired
             and not self.closing
@@ -275,7 +278,7 @@ class AccountRuntime:
         """断开只释放本代柜台资源。"""
         async with self.slot:
             await self.current()
-            if not self.disconnected or self.executor is not None:
+            if not self.disconnected or self.trading is not None:
                 await bounded(connection.disconnect, self, seconds=60)
 
     @property
@@ -290,22 +293,23 @@ class AccountRuntime:
     def bind_execution(self, account, execution_id, *, trigger_source, algorithm=None):
         """首次访问柜台时绑定本轮交易。组合计算后复核连接，只补齐实际下单信息。"""
         with self.resource_lock:
-            executor = connection.require_ready(self, account)
-            guard = executor.primary_quota
+            trading = connection.require_ready(self, account)
+            current = self.executor
+            if current is None or current.execution_id != execution_id:
+                raise RuntimeError("本轮执行已失效")
+            guard = trading.primary_quota
             if guard is not None:
-                if guard.execution_id != execution_id or executor.account_execution_id != execution_id:
+                if guard.execution_id != execution_id or trading.account_execution_id != execution_id:
                     raise RuntimeError("上一额度会话尚未提交")
-                executor.execution_context.update(algorithm=algorithm, trigger_source=trigger_source)
-                return executor
+                current.execution_context.update(algorithm=algorithm, trigger_source=trigger_source)
+                return trading
 
             self.ledger.prepare_execution(execution_id)
-            executor.execution_context = dict(
+            current.execution_context.update(
                 execution_id=execution_id, account_id=account.id, algorithm=algorithm, trigger_source=trigger_source
             )
-            executor.controller = self.controller
-            executor.progress_observer = partial(self.state.report, execution_id)
             self.risk.open(account, execution_id)
-            return executor
+            return trading
 
     def execute(self, row, evidence, notification, label, market):
         """只执行已受理的账户决策，不调用组合脚本或重新选择算法。"""
@@ -313,20 +317,21 @@ class AccountRuntime:
 
         account = self.config
         execution_id = row.execution_id
+        pump = self.executor
         if (
-            self.execution is not None
+            pump is None
+            or pump.execution_id != execution_id
             or self.state.progress.execution_id != execution_id
             or row.kind.value != self.state.progress.kind
         ):
             raise RuntimeError("执行与已受理命令不匹配")
-        executor = self.bind_execution(account, execution_id, trigger_source=row.trigger_source, algorithm=label)
+        trading = self.bind_execution(account, execution_id, trigger_source=row.trigger_source, algorithm=label)
         self.state.report(execution_id, "snapshot")
         reason = "failed"
         try:
             if self.clearing:
-                executor.initial_account_assets()
-            self.execution = pump = Execution(self)
-            pump.prepare(evidence)
+                trading.initial_account_assets()
+            pump.prepare(self, evidence)
             closed = prepare_sessions(pump, market)
             if pump.close_all_positions:
                 self.update_target(pump.target)
@@ -339,7 +344,7 @@ class AccountRuntime:
             facts = records.input_facts(
                 account, evidence, pump.target, pump.last_target, clear=pump.close_all_positions
             )
-            if skipped := executor._prepared_execution.closed_symbols:
+            if skipped := pump.prepared.closed_symbols:
                 facts["portfolio_closed_symbols"] = skipped
             facts.update(
                 trade_rules=pump.trade_rules, forbidden_symbols=pump.forbidden_symbols, risk_symbols=pump.risk_symbols
@@ -354,29 +359,26 @@ class AccountRuntime:
                 records.stage_termination(row, exc.raw_result)
             raise
         finally:
-            try:
-                self.execution = None
-                executor._release_execution()
-            finally:
-                replay.end_replay_execution(self, reason)
+            replay.end_replay_execution(self, reason)
 
-    def end_execution(self, executor):
-        """额度提交后解除本轮执行绑定，保留账户目标。"""
+    def end_execution(self):
+        """释放当轮执行，迟到回报仍由连接绑定的账本处理。"""
         with self.resource_lock:
             try:
-                self.risk.finish()
+                if self.trading.account_execution_id is not None:
+                    try:
+                        self.risk.finish()
+                    finally:
+                        self.ledger.end_execution()
             finally:
-                executor.progress_observer = None
-                executor.controller = None
-                executor.execution_context = {}
-                self.ledger.end_execution()
+                self.trading.executor = None
 
     def read_sync(self, account, query):
         """已占用账户槽的查询和组合试算共用只读路径。"""
         with self.resource_lock:
-            executor = connection.require_ready(self, account)
+            trading = connection.require_ready(self, account)
         with self.risk.operation(account, "account_assets"):
-            return query(executor)
+            return query(trading)
 
     async def read(self, query, *, seconds=30):
         """普通查询与执行互斥，gRPC 取消后仍等同步操作收尾。"""
@@ -388,11 +390,11 @@ class AccountRuntime:
 
         def run():
             with self.resource_lock:
-                executor = connection.require_ready(self, account)
+                trading = connection.require_ready(self, account)
                 if cancel_instance is not None and cancel_instance != self.order_instance:
                     raise ValueError("委托会话已变化，请重新核对")
                 with self.risk.orders(account, cancel=cancel_instance is not None):
-                    return operation(executor)
+                    return operation(trading)
 
         try:
             return await native_call(run)
@@ -410,14 +412,14 @@ class AccountRuntime:
                 raise NotImplementedError("该渠道暂不支持流水同步，请手工录入")
             if pb.ASSETS in facts:
                 observation = await bounded(
-                    self.read_sync, account, lambda executor: executor.get_account_assets(), seconds=30
+                    self.read_sync, account, lambda trading: trading.get_account_assets(), seconds=30
                 )
                 await save_manual_asset_snapshot(self.account_id, to_payload(observation, mode="json"))
             if pb.CASH_FLOWS not in facts:
                 return ""
             try:
                 rows = await bounded(
-                    self.read_sync, account, lambda executor: executor.get_account_cash_flows(), seconds=30
+                    self.read_sync, account, lambda trading: trading.get_account_cash_flows(), seconds=30
                 )
                 await save_cash_flows(account, rows)
                 return "updated"
@@ -436,10 +438,10 @@ class AccountRuntime:
         ]
         instance = self.order_instance
 
-        def query(executor):
+        def query(trading):
             if instance != self.order_instance:
                 raise ValueError("委托会话已变化")
-            return query_orders(self, executor, tracked)
+            return query_orders(self, trading, tracked)
 
         reply = await self.order_operation(await self.current(), query)
         if instance != self.order_instance:
@@ -468,7 +470,7 @@ class AccountRuntime:
                     await self.verify_orders()
                 if facts & {pb.ORDERS, pb.TRADES}:
                     errors = await self.order_operation(
-                        await self.current(), lambda executor: sync_activity(executor, symbol or None, facts)
+                        await self.current(), lambda trading: sync_activity(trading, symbol or None, facts)
                     )
                     result.errors.extend(errors)
         return result
@@ -513,7 +515,7 @@ class AccountRuntime:
             receipts[key] = receipt
             try:
                 reply = await self.order_operation(
-                    account, lambda executor: cancel_order(executor, request), cancel_instance=request.instance_id
+                    account, lambda trading: cancel_order(trading, request), cancel_instance=request.instance_id
                 )
                 if receipt["state"] not in {"terminal", "failed"}:
                     receipt.update(state=reply.state, message=reply.message)
@@ -534,14 +536,14 @@ class AccountRuntime:
 
     def _recovery_delay(self):
         """异常会话只等 SDK 回调、冷却结束或下一交易窗。"""
-        executor = self.executor
-        if executor:
+        trading = self.trading
+        if trading:
             if self.state.needs_reconciliation or not self.broker.is_connected():
                 if not self.ledger.error:
                     self.ledger.orders_uncertain("订单回报通道异常，委托状态待确认")
             if self.ready or self.broker.connection_recovery_in_progress():
                 return None
-        if self.unresolved_orders or (executor and executor.order_snapshot()["data"]):
+        if self.unresolved_orders or (trading and trading.order_snapshot()["data"]):
             return 0
         channel = market_channel(self.config)
         windows = schedule_windows(channel, GMSessionSettings.from_channel_options(self.config.channel_options))
@@ -633,21 +635,21 @@ class AccountRuntime:
 
 def _run_engine(pump, facts, row, notification, closed):
     """只在账户受理并冻结输入后进入，交易线程返回暂存回执。"""
-    executor = pump.owner
+    trading = pump.trading
     ledger = pump.book
-    controller = executor.controller
+    controller = pump.controller
     notify = None
     if facts.get("server_notification"):
         notify = (
-            partial(notification_fields, executor, facts, notification),
-            getattr(executor, "_get_operation_display", None),
+            partial(notification_fields, trading, facts, notification),
+            getattr(trading, "_get_operation_display", None),
         )
-    executor.handle_termination_checkpoint()
-    executor.report_progress("planning")
+    trading.handle_termination_checkpoint()
+    pump.report_progress("planning")
     if not closed:
         ledger.initial_execution(row.execution_id, bool(facts.get("require_portfolio_positions")))
-        pump.run(deadline=controller.deadline, parallel=executor._max_parallel_symbol_workers(), persist=True)
-        executor.report_progress("settling")
+        pump.run(deadline=controller.deadline, parallel=trading._max_parallel_symbol_workers(), persist=True)
+        pump.report_progress("settling")
     request = {
         "database": str(db.database_path()),
         "account_id": row.account_id,
@@ -655,7 +657,7 @@ def _run_engine(pump, facts, row, notification, closed):
         "created_at": now_str(),
         "raw_result": {
             "execution_kind": row.kind.value,
-            "channel_type": executor.channel_type,
+            "channel_type": trading.channel_type,
             "execution_time": controller.elapsed_seconds(),
             "memory": {},
         },

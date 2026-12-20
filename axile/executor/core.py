@@ -55,6 +55,7 @@ if TYPE_CHECKING:
     from loguru import Logger
 
     from axile.executor.ctp.broker import CTPBroker
+    from axile.executor.execution_pump import Executor
     from axile.executor.gm.broker import GMBroker
     from axile.executor.tq.broker import TQBroker
     from axile.server.account_runtime.quota import Risk
@@ -80,17 +81,15 @@ def _system_max_parallel_symbol_workers() -> int:
     return min(32, max(8, _available_cpu_count() * 4))
 
 
-class Executor:
-    """实盘与仿真共享的运行时和订单操作。"""
+class TradingAccount:
+    """常驻账户操作。登录、人工委托与查询均可独立于算法执行使用。"""
 
     ledger: Ledger
     channel_type: TradeChannel
     _validation_catalog: bool
     logger: Logger
     account_config: AccountConfig | None
-    controller: ExecutionTerminationController | None = None
     primary_quota: Quota | None = None
-    progress_observer: Callable[[str], None] | None = None
 
     resident_quota: Risk
     _callback_dispatcher: CallbackDispatcher
@@ -298,19 +297,17 @@ class Executor:
         initial_account=None,
         execution_query=None,
     ) -> None:
-        """使用当前账户连接的账本初始化执行编排。"""
+        """装配当前连接共用的查询、行情与交易操作。"""
+        self.executor: Executor | None = None
         self.broker = broker
         self._accept_trade: Callable[[Trade], bool]
-        self._prepared_execution = None
         self._instrument_provider = None
-        self._catalog_frozen = False
+        self.preview_frozen = False
         self._catalog_prepare_deadline = None
-        self._futures_close_policy = FuturesClosePolicy()
         self._callback_dispatcher = CallbackDispatcher()
         self.channel_type = channel_type
         self.logger = logger
         self.account_config = broker.account_config if broker is not None else account_config
-        self.execution_context: ObjectDict = {}
         self.ledger = ledger
         self.control_lock = RLock()
         self.control_signals: dict[int, Event] = {}
@@ -333,8 +330,9 @@ class Executor:
             record_quote(self, quote)
             self._callback_dispatcher.dispatch_price_data(quote)
 
-    def single_close_offset(self, symbol, sell, volume, policy):
+    def single_close_offset(self, symbol, sell, volume):
         """按账户持仓和当前交易所规则选择平仓标志。"""
+        policy = self.executor.config.futures_close_policy if self.executor else FuturesClosePolicy()
         return self.ledger.single_close_offset(
             symbol, sell, volume, (self.futures_exchange(symbol), policy.overrides, policy.fallback)
         )
@@ -371,6 +369,16 @@ class Executor:
         self.ledger.changed(AccountEvent.QUOTE)
 
     @property
+    def controller(self) -> ExecutionTerminationController | None:
+        """只在执行期间接受终止请求。"""
+        return self.executor.controller if self.executor else None
+
+    @property
+    def execution_context(self) -> ObjectDict:
+        """手工操作不继承已结束批次的委托归属。"""
+        return self.executor.execution_context if self.executor else {}
+
+    @property
     def account_execution_id(self) -> str | None:
         """资金链、预执行和规划共用的执行编号。"""
         value = self.execution_context.get("execution_id")
@@ -397,14 +405,6 @@ class Executor:
         if self.controller and (active := self.controller.active(self.ledger)):
             return active[1]
         return None
-
-    def report_progress(self, phase: str) -> None:
-        """进度观察失败不改变交易结果。"""
-        if observer := self.progress_observer:
-            try:
-                observer(phase)
-            except Exception as exc:
-                self.logger.warning("执行进度更新失败: {}", exc)
 
     def register_order_metadata(self, order_id: str, metadata: ObjectDict) -> None:
         """登记执行归属，已终结的委托无需再等待确认。"""
@@ -547,22 +547,16 @@ class Executor:
             return self.broker._market_data_matches_order_symbol(symbol, quote)
         return quote.symbol == self._market_data_order_symbols(symbol)[1]
 
-    def prepare_symbols(self, symbols, close_policy):
+    def prepare_symbols(self, symbols):
         """渠道按需加载合约并返回代码解析函数。"""
         if self.broker is not None:
             if self.channel_type in ("ctp", "tq"):
                 from axile.executor import catalog_execution
 
-                return catalog_execution.prepare_symbols(self, symbols, close_policy)
+                return catalog_execution.prepare_symbols(self, symbols)
             if self.channel_type == "gm":
                 return self._normalize_symbol
         return None
-
-    def _release_execution(self) -> None:
-        """清除本轮准备状态，保留连接和柜台合约资料。"""
-        self._prepared_execution = None
-        self._catalog_frozen = False
-        self._futures_close_policy = FuturesClosePolicy()
 
     def sizing_inputs(
         self, symbol: str, weight: float, price: float, assets: AccountAssets, rule: dict[str, object]

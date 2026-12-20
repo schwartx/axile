@@ -13,7 +13,7 @@ from axile.common.serialization import copy_data, encode_fields, from_payload, t
 from axile.executor.broker import Broker
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import OrderDirection, OrderType, PositionDirection
-from axile.executor.core import Executor
+from axile.executor.core import TradingAccount
 from axile.executor.local.contracts import ContractSimulation
 from axile.executor.local.quotes import _read_channel_quotes, read_custom_quotes
 from axile.executor.local.sources import signal_market_config
@@ -25,18 +25,18 @@ from axile.server.db.models.base import now_str
 from axile.server.native_store import native_operation_sync
 
 
-def create_executor(broker, ledger):
+def create_trading_account(broker, ledger):
     """用公共执行器连接本地撮合与账本。"""
-    executor = Executor(
+    trading = TradingAccount(
         broker.account_config.channel_type,
         broker=broker,
         ledger=ledger,
         read_account=read_account,
         linear_pricing=LocalBroker.sizing_inputs,
     )
-    executor._accept_trade = bind_reports(broker, ledger)
-    broker.on_quote = executor._callback_dispatcher.dispatch_price_data
-    return executor
+    trading._accept_trade = bind_reports(broker, ledger)
+    broker.on_quote = trading._callback_dispatcher.dispatch_price_data
+    return trading
 
 
 def bind_reports(broker, ledger):
@@ -52,17 +52,17 @@ def record_trade(broker, ledger, trade, order=None):
     )
 
 
-def read_account(executor, *, positions):
+def read_account(trading, *, positions):
     """本地撮合和账户校准共用一次加锁的资产读取。"""
-    broker = executor.broker
+    broker = trading.broker
     with broker.lock:
         if positions == "local":
             assets = broker.assets
-            executor.refresh_cash(executor.ledger.revision, assets.total_asset, assets.available_cash)
+            trading.refresh_cash(trading.ledger.revision, assets.total_asset, assets.available_cash)
             return assets
-        execution = executor.account_execution_id
+        execution = trading.account_execution_id
         assets = broker.get_account_assets(execution=execution)
-        return executor.remember_assets(assets, execution, confirmed=list(broker.trades.values()))
+        return trading.remember_assets(assets, execution, confirmed=list(broker.trades.values()))
 
 
 class LocalBroker(Broker):
