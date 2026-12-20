@@ -275,16 +275,7 @@ pub(crate) fn list_json(path: &str, request: &Value) -> Result<Vec<u8>> {
     let limit = request["limit"].as_i64().unwrap_or(100).clamp(1, 500);
     let skip = request["skip"].as_i64().unwrap_or(0).max(0);
     crate::with_read_snapshot(Path::new(path), |c| {
-        if !c
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM account WHERE id=?1)",
-                [account],
-                |r| r.get::<_, bool>(0),
-            )
-            .map_err(sql)?
-        {
-            return Err(AnalysisError::new("ACCOUNT_NOT_FOUND", "账户不存在"));
-        }
+        super::require_archive_state_on(c, account)?;
         let predicate = if filter.is_empty() {
             "?2=''"
         } else if category.is_some() {
