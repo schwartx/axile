@@ -63,8 +63,11 @@ _ORDER_STATUS = {
 
 def to_order(row: object, *, trading_day: str, front_id: int, session_id: int) -> Order:
     """转换原生报单回报或查询帧。"""
-    row_front = int(_value(row, "FrontID", front_id) or front_id)
-    row_session = int(_value(row, "SessionID", session_id) or session_id)
+    # 显式的零值要保留，撤单时据此改用交易所委托键。
+    front = _value(row, "FrontID", None)
+    session = _value(row, "SessionID", None)
+    row_front = int(front_id if front in (None, "") else front)
+    row_session = int(session_id if session in (None, "") else session)
     order_ref = str(_value(row, "OrderRef", "") or "")
     day = str(_value(row, "TradingDay", trading_day) or trading_day)
     volume = _float(row, "VolumeTotalOriginal")
