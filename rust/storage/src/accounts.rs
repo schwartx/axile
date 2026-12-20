@@ -853,18 +853,15 @@ pub fn account_archive(path: &str, request: &Value) -> Result<Value, AnalysisErr
         if !account["archived_at"].is_null() == archive {
             return Ok(account);
         }
-        if archive {
-            let busy: bool = connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM execution_receipt WHERE account_id=?1 AND outcome IS NULL)
-                 OR EXISTS(SELECT 1 FROM supplement_group WHERE account_id=?1 AND status IN ('active','cancelling'))",
-                [account_id], |row| row.get(0),
-            ).map_err(sql)?;
-            if account["is_started"] == true || busy {
-                return Err(AnalysisError::new(
-                    "ACCOUNT_CONFLICT",
-                    "请先暂停账户并处理完执行中、排队中和补单任务，再归档",
-                ));
-            }
+        if archive
+            && (account["is_started"] == true
+                || account["has_pending_supplement"] == true
+                || crate::receipts::busy(&connection, account_id)?)
+        {
+            return Err(AnalysisError::new(
+                "ACCOUNT_CONFLICT",
+                "请先暂停账户并处理完执行中、排队中和补单任务，再归档",
+            ));
         }
         let stamp = crate::time_us::parse(now).map_err(invalid)?;
         connection
