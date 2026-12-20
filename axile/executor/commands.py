@@ -164,24 +164,19 @@ def _submit(pump, owner, cmd: Any) -> str:
         _prepared=pump.prepared,
         **kwargs,
     )
-    _submitted(pump, owner, cmd, order, context, side, parent)
-    return order.order_id
-
-
-def _submitted(pump, owner, cmd: Any, order: Any, context: dict, side: str | None, parent: tuple | None) -> None:
-    symbol = cmd.symbol
-    intent = f"{pump.execution_id}:{cmd.intent}"
-    register_order_metadata(
-        owner,
+    terminal = owner.ledger.record_metadata(
         order.order_id,
         dict(
             execution_context=context,
             symbol=symbol,
-            intent_id=intent,
+            intent_id=f"{pump.execution_id}:{cmd.intent}",
             position_side=side,
             parent_order_id=parent[0] if parent else None,
         ),
     )
+    if terminal is None and (expect_ack := getattr(owner.broker, "expect_order_ack", None)):
+        expect_ack(symbol, order.order_id)
+    return order.order_id
 
 
 def _require_ctp_order_ready(runtime, execution_id=None):
@@ -254,15 +249,6 @@ def _read_result_assets(owner, pump) -> tuple[AccountAssets, str | None]:
             raise
         owner.logger.exception("执行收尾持仓查询失败")
         return AccountAssets.unavailable(), execution_error_message(exc, "最终持仓查询")
-
-
-def register_order_metadata(runtime, order_id: str, metadata: dict[str, object]) -> None:
-    """登记执行归属，已终结的委托无需再等待确认。"""
-    terminal = runtime.ledger.record_metadata(order_id, metadata)
-    if expect_ack := getattr(runtime.broker, "expect_order_ack", None):
-        symbol = metadata["symbol"]
-        if terminal is None:
-            expect_ack(str(symbol), order_id)
 
 
 @replay_operation("place_order")
