@@ -409,10 +409,9 @@ impl Account {
         }
         // 整份核对通过后才接纳新增逐笔。历史先到时原地转为已记账实体。
         for (row, _) in fills {
-            let id = row.0.clone();
-            let key = (id.0.clone(), row.1 .0.clone());
-            if !self.trades.contains_key(&id) {
-                if let Some(old) = activity.trades.get(&id) {
+            let id = &row.0;
+            if !self.trades.contains_key(id) {
+                if let Some(old) = activity.trades.get(id) {
                     *old.write() = Trade::from_row(&row);
                     activity.version += 1;
                     self.trades.insert(id.clone(), old.clone());
@@ -426,10 +425,11 @@ impl Account {
             let Some(entity) = self.book_fill(&row, false, unit) else {
                 continue;
             };
+            let key = (id.0.clone(), row.1 .0);
             if let Some(order) = self.orders.get(&key) {
-                order.write().attach(id, entity.clone());
+                order.write().attach(row.0, entity);
             } else {
-                self.unbound.entry(key).or_default().push(id);
+                self.unbound.entry(key).or_default().push(row.0);
             }
         }
         true
