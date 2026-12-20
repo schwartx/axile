@@ -443,17 +443,15 @@ impl Driver {
         Ok(())
     }
     /// 报撤进入额度队列、重新获准和实际发送共用同一份意图。已终态的撤单无需再发。
-    pub fn check_command(
+    fn check_command(
         &self,
         book: &Resident,
-        run: &str,
         leg: u64,
         ticket: u64,
         now: f64,
         cancel: Option<&Key>,
         place_wait: Option<f64>,
     ) -> Result<bool, Failure> {
-        self.require_owner(book, run)?;
         let limit = self.deadline.unwrap_or(f64::INFINITY);
         if let Some(key) = cancel {
             if book.session.is_terminal(key) {

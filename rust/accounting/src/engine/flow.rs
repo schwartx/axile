@@ -83,7 +83,7 @@ impl Driver {
                 wait = Self::place_wait(risk, session, &k.0, &session.window(wall)?);
             }
         }
-        self.check_command(book, run, leg, ticket, now, cancel, wait)
+        self.check_command(book, leg, ticket, now, cancel, wait)
     }
     fn place_wait(
         risk: &Risk,
@@ -178,10 +178,10 @@ impl Driver {
                 } else {
                     None
                 };
-                self.check_command(book, run, cmd.leg, cmd.ticket, now, Some(key), wait)
+                self.check_command(book, cmd.leg, cmd.ticket, now, Some(key), wait)
             }
             Action::Submit(_) => {
-                self.check_command(book, run, cmd.leg, cmd.ticket, now, None, None)?;
+                self.check_command(book, cmd.leg, cmd.ticket, now, None, None)?;
                 book.check_reservation(&cmd.symbol, cmd.ticket)?;
                 Ok(true)
             }
