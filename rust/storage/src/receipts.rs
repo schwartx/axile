@@ -168,12 +168,17 @@ pub fn cancel(path: &str, r: &Value) -> Result<Value> {
     let db = open_writer(Path::new(path))?;
     immediate(&db, || {
         let key = text(r, "execution_id")?;
-        let changed = db.execute("UPDATE execution_receipt SET cancel_requested_at_us=?,cancel_reason=?,terminate_mode=? WHERE execution_id=? AND outcome IS NULL AND cancel_requested_at_us IS NULL",params![moment(r,"now")?,r["reason"].as_str(),text(r,"mode")?,key]).map_err(sql)?;
-        // 读取凭据后交易线程可能已启动；只有事务内仍未开跑才允许直接写终态。
-        if changed == 1
-            && r["record"].is_object()
-            && get(&db, key)?.is_some_and(|row| row["started_at"].is_null())
-        {
+        let before_start: Option<bool> = db
+            .query_row(
+                "UPDATE execution_receipt SET cancel_requested_at_us=?,cancel_reason=?,terminate_mode=?
+                 WHERE execution_id=? AND outcome IS NULL AND cancel_requested_at_us IS NULL
+                 RETURNING started_at_us IS NULL",
+                params![moment(r, "now")?, r["reason"].as_str(), text(r, "mode")?, key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql)?;
+        if before_start == Some(true) && r["record"].is_object() {
             crate::execution_ops::persist_in(&db, &r["record"])?;
         }
         Ok(get(&db, key)?.unwrap_or_default())
