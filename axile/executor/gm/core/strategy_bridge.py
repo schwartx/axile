@@ -20,7 +20,9 @@ import traceback
 from collections.abc import Callable
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
+from contextvars import copy_context
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from types import FrameType
 from typing import TYPE_CHECKING, Any, TypeAlias
@@ -93,31 +95,18 @@ def _normalize_startup_error(error: Exception) -> GMBridgeStartupError:
 
 @dataclass(slots=True)
 class GMBridgeRequest:
-    """
-    Bridge 线程里执行的单个 GM 请求.
-
-    Attributes
-    ----------
-    operation : GMBridgeOperation
-        待在 GM runtime 上下文中执行的白名单操作。
-    kwargs : dict[str, Any]
-        直接传给 SDK 或订阅操作的关键字参数。
-    future : Future[GMBridgeResult]
-        回填执行结果的 Future；调用方超时后会将其取消。
-    deadline : float | None
-        请求的绝对过期时刻（``clock_monotonic()`` 时基）；``None`` 表示不过期。
-        消费端在真正调用 SDK 前会二次校验该字段，兜住「调用方刚超时、
-        消费端已把请求取出队列」这段无法用取消标志覆盖的竞态窗口。
-    """
+    """GM 线程出队时在调用方上下文中授权，只有 kwargs 会交给 SDK。"""
 
     operation: GMBridgeOperation
     kwargs: dict[str, Any]
     future: Future[GMBridgeResult]
     deadline: float | None = None
+    authorize: Callable[[], None] | None = None
 
-    def is_expired(self) -> bool:
-        """在调用 SDK 前按同一单调时钟检查排队时限。"""
-        return self.deadline is not None and clock_monotonic() >= self.deadline
+    def check_deadline(self) -> None:
+        """已出队的请求不能靠取消 Future 阻止发送。"""
+        if self.deadline is not None and clock_monotonic() >= self.deadline:
+            raise TimeoutError(f"GM bridge 请求已过期，跳过执行: operation={self.operation}")
 
 
 class GMStrategyBridge:
@@ -450,6 +439,8 @@ class GMStrategyBridge:
         self,
         operation: GMBridgeOperation,
         timeout: float | None = 30.0,
+        *,
+        authorize: Callable[[], None] | None = None,
         **kwargs: Any,
     ) -> GMBridgeResult:
         """在 bridge 的 run() 上下文里执行 GM 请求."""
@@ -461,18 +452,14 @@ class GMStrategyBridge:
             kwargs=kwargs,
             future=Future(),
             deadline=None if timeout is None else clock_monotonic() + timeout,
+            authorize=partial(copy_context().run, authorize) if authorize is not None else None,
         )
         self._request_queue.put(bridge_request)
 
         try:
             return bridge_request.future.result(timeout=timeout)
         except FutureTimeoutError as exc:
-            # 超时后必须让请求失效：``Future.result(timeout=...)`` 超时只是让调用方
-            # 放弃等待，Future 仍是 PENDING，消费端 (`_process_bridge_requests`) 的
-            # `future.cancelled()` 守卫因此恒为 False——GM runtime 恢复后仍会照常
-            # 执行这笔已被判定失败的请求，若为下单/撤单即可能重复下单或错误撤单。
-            # PENDING 态 cancel() 必然成功，直接关掉「请求仍在队列里」这一主导窗口；
-            # 已被取出、尚未 dispatch 的残留窗口由消费端的 deadline 二次校验兜底。
+            # 未出队的请求直接取消，已出队的由 SDK 线程在发包前检查时限。
             bridge_request.future.cancel()
             raise TimeoutError(f"GM bridge 调用超时: operation={bridge_request.operation}, timeout={timeout}") from exc
 

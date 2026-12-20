@@ -416,6 +416,8 @@ class GMBroker(Broker):
         order_type: OrderType,
         volume: float,
         price: float = 0,
+        *,
+        authorize=None,
         **_kwargs: object,
     ) -> Order:
         """下单，返回统一订单模型."""
@@ -437,6 +439,7 @@ class GMBroker(Broker):
 
         order_result = self._request(
             "order_volume",
+            authorize=authorize,
             symbol=gm_symbol,
             volume=gm_volume,
             side=side,

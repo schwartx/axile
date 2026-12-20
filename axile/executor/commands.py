@@ -432,6 +432,7 @@ def _send_order(
 
         if direction == OrderDirection.SELL:
             reports.check_sell(runtime, symbol, int(volume))
+        kwargs["authorize"] = authorize
     elif runtime.channel_type == "tq":
         from axile.executor.tq import fills
 
@@ -441,7 +442,7 @@ def _send_order(
         )
     else:
         kwargs["quantity_aligned"] = runtime.ledger.execution is not None
-    authorize()
+        authorize()
     order = runtime.broker.place_order(
         symbol=symbol, direction=direction, order_type=order_type, volume=volume, price=price, **kwargs
     )
