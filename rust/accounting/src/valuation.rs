@@ -162,13 +162,11 @@ impl Resident {
     }
     pub fn estimate_wallet(&mut self, now: i64, age: u64) -> Option<WalletView<'_>> {
         let marks = &self.channels.marks;
-        if !self.valid()
-            || self
-                .symbols()
-                .iter()
-                .any(|s| marks.get(*s).is_none_or(|p| now.abs_diff(p.1) > age))
-        {
-            return None;
+        let live = self.account.valid_live()?;
+        for leg in &live.book.legs {
+            if now.abs_diff(marks.get(&leg.symbol)?.1) > age {
+                return None;
+            }
         }
         let pending = !self.settled();
         let live = self.account.live.as_mut().unwrap();
