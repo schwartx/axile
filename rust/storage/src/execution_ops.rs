@@ -263,17 +263,10 @@ fn persist_execute_record_in(
     head.insert("is_success".into(), json!(is_success));
     head.insert("created_at".into(), json!(created_at));
     head.insert("facts_complete".into(), json!(false));
+    head.insert("result_staged".into(), json!(request["stage_only"] == true));
 
     result_head::insert_execution(connection, &head)?;
     let record_id = connection.last_insert_rowid();
-    if request["stage_only"] == true {
-        connection
-            .execute(
-                "UPDATE executerecord SET result_staged=1 WHERE id=?1",
-                [record_id],
-            )
-            .map_err(sql)?;
-    }
     let input_id = attach_inputs(connection, request, record_id, raw_input, raw_result)?;
     let root_asset_id = match (input_id, raw_result.as_object()) {
         (Some(input_id), Some(payload))

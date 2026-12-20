@@ -254,7 +254,7 @@ pub(crate) fn insert_execution(
             ("created_at", "text"),
         ][..],
         EXECUTION_HEAD_COLUMNS,
-        &[("facts_complete", "boolean")],
+        &[("facts_complete", "boolean"), ("result_staged", "boolean")],
     ]
     .concat();
     super::insert_rows(
