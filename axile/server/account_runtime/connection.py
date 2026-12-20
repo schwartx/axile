@@ -150,7 +150,7 @@ def close(runtime: AccountRuntime):
 
 
 def _reconcile(runtime):
-    from axile.executor.connection_reconciliation import reconcile_account_connection
+    from axile.executor.connection_reconciliation import confirm_orders, reconcile_account_connection
 
     reconcile_account_connection(runtime)
     # 使用钱包余额校准的渠道不会随持仓返回逐笔，重连时补查柜台可见窗口。
@@ -159,8 +159,7 @@ def _reconcile(runtime):
 
         for issue in sync_activity(runtime, None, frozenset({pb.TRADES})):
             logger.warning("账户成交补查未完成 {}", issue)
-    snapshot = runtime.ledger.order_view()
-    if not snapshot["complete"] or not runtime.broker.is_connected() or runtime.ledger.error:
+    if not confirm_orders(runtime.broker, runtime.ledger):
         runtime.ledger.orders_uncertain("委托尚未完成核对")
         raise AccountConnectionUnavailable("订单回报通道或跨会话委托尚未核清")
 
