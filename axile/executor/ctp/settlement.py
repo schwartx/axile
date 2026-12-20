@@ -34,7 +34,7 @@ from axile.executor.ctp.errors import (
     CtpSessionRecoveryRequired,
 )
 from axile.executor.ctp.market_data import quote_request
-from axile.executor.ctp.order_identity import insert_error_detail, resolve_insert_reject_order_id
+from axile.executor.ctp.order_identity import insert_error_detail, insert_reject_identity, stable_order_id
 from axile.executor.ctp.quote_time import resolve_quote_time
 from axile.executor.ctp.requests import (
     OFFSETS,
@@ -153,21 +153,6 @@ def record_trade(broker, ledger, trade: Trade) -> bool:
         )
 
 
-def _order_fields(ledger, symbol, order_id):
-    fields = ledger.ctp_order_fields((symbol, order_id))
-    if fields is None:
-        return {}
-    (front, session, ref, sys_id, offset), exchange = fields
-    return {
-        "front_id": front,
-        "session_id": session,
-        "order_ref": ref,
-        "order_sys_id": sys_id,
-        "exchange_id": exchange,
-        "offset_flag": offset,
-    }
-
-
 def _accept_report(broker, ledger, row):
     with broker._lock:
         if broker._closed or broker._invalid_reason:
@@ -187,17 +172,24 @@ def _reject_report(broker, ledger, row, info, *, source: str) -> None:
     with broker._lock:
         if broker._closed or broker._invalid_reason:
             return
-        order_id = resolve_insert_reject_order_id(
+        identity = insert_reject_identity(
             row=row,
             trading_day=broker._trading_day,
             front_id=broker._front_id,
             session_id=broker._session_id,
         )
-        if not order_id:
+        if identity is None:
             broker.logger.error(f"报单拒绝无法关联订单: ErrorID={error_id}, {error_msg}, source={source}")
             return
         symbol = str(getattr(row, "InstrumentID", "") or "")
-        key = _order_fields(ledger, symbol, order_id)
+        order_id = stable_order_id(broker._trading_day, *identity)
+        fields = ledger.ctp_order_fields((symbol, order_id))
+        if fields is None:
+            front, session, ref = identity
+            sys_id = offset = ""
+            exchange = str(getattr(row, "ExchangeID", "") or "")
+        else:
+            (front, session, ref, sys_id, offset), exchange = fields
         direction = getattr(row, "Direction", None)
         if direction == td.THOST_FTDC_D_Sell:
             direction_value = OrderDirection.SELL.value
@@ -215,7 +207,7 @@ def _reject_report(broker, ledger, row, info, *, source: str) -> None:
             price = float(getattr(row, "LimitPrice", 0) or 0)
         except (TypeError, ValueError):
             price = 0.0
-        offset = str(getattr(row, "CombOffsetFlag", key.get("offset_flag", "")) or "")
+        offset = str(getattr(row, "CombOffsetFlag", offset) or "")
         rejected = Order(
             order_id=order_id,
             symbol=symbol,
@@ -226,14 +218,8 @@ def _reject_report(broker, ledger, row, info, *, source: str) -> None:
             status=OrderStatus.REJECTED,
             trading_day=broker._trading_day,
             offset=OFFSETS.get(offset, ""),
-            exchange_id=key.get("exchange_id", str(getattr(row, "ExchangeID", "") or "")),
-            ctp_key=(
-                int(key.get("front_id", getattr(row, "FrontID", broker._front_id))),
-                int(key.get("session_id", getattr(row, "SessionID", broker._session_id))),
-                key.get("order_ref", str(getattr(row, "OrderRef", "") or "")),
-                key.get("order_sys_id", ""),
-                offset,
-            ),
+            exchange_id=exchange,
+            ctp_key=(front, session, ref, sys_id, offset),
             raw=encode_fields({"error_id": error_id, "error_msg": error_msg, "reject_source": source}),
         )
         broker.logger.error(f"报单拒绝已关联订单 {order_id}: ErrorID={error_id}, {error_msg}, source={source}")

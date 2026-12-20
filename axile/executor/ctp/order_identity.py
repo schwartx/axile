@@ -33,14 +33,14 @@ def _row_value(row: object | None, name: str, default: object = "") -> object:
     return getattr(row, name, default)
 
 
-def resolve_insert_reject_order_id(
+def insert_reject_identity(
     *,
     row: object | None,
     trading_day: str,
     front_id: int,
     session_id: int,
-) -> str | None:
-    """用报单错误帧上的 OrderRef 关联稳定订单 ID。
+) -> tuple[int, int, str] | None:
+    """解析报单错误帧上的前置、会话和委托引用。
 
     显式会话字段优先；缺失时使用当前发单会话。尚未登记时由跟踪器缓冲早到拒单，绝不跨会话搜索 OrderRef。
     """
@@ -60,12 +60,11 @@ def resolve_insert_reject_order_id(
         if not minimum <= number <= 2**31 - 1:
             return None
         resolved.append(number)
-    # 完整身份既是已登记订单的查询键，也是早到拒单的缓冲键。
-    return stable_order_id(day, resolved[0], resolved[1], order_ref)
+    return resolved[0], resolved[1], order_ref
 
 
 __all__ = [
     "insert_error_detail",
-    "resolve_insert_reject_order_id",
+    "insert_reject_identity",
     "stable_order_id",
 ]
