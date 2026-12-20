@@ -417,7 +417,6 @@ def execute(runtime, row, evidence, notification, label, market, target):
 
 def _run_engine(runtime, pump, facts, row, notification, closed):
     """只在账户受理并冻结输入后进入，交易线程返回暂存回执。"""
-    pump.controller.checkpoint(pump.book)
     pump.run_prepared(
         closed,
         bool(facts.get("require_portfolio_positions")),
