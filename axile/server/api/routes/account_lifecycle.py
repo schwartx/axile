@@ -46,13 +46,28 @@ router = APIRouter()
 _list_changes: set[asyncio.Event] = set()
 
 
-async def _account_lifecycle(name: str, request: dict[str, object]) -> Any:
-    """写入完成后唤醒列表。原生调用会等事务结束才传播取消，此时也要重新核对。"""
+async def _account_lifecycle(
+    name: str, request: dict[str, object], lock: AsyncExitStack | None = None
+) -> dict[str, Any]:
+    """事务结束后唤醒列表，只有提交成功才切换常驻进程。"""
     try:
-        return await _account_operation(name, request)
+        result = await _account_operation(name, request)
     finally:
         for changed in _list_changes:
             changed.set()
+
+    if name == "account_delete" or request.get("archived"):
+        await get_supervisor().stop_locked(cast(int, request["account_id"]))
+        if name == "account_delete":
+            return {"message": "成功删除账户"}
+    elif lock is not None:
+        await lock.aclose()  # 复制或恢复已提交，启动进程前释放原锁。
+    if name == "account_create":
+        from axile.server.execution.notification_outbox import wake_notifications
+
+        result = result["account"]
+        wake_notifications(result["id"])
+    return await _account_response(result)
 
 
 async def watch_accounts(request, send):
@@ -86,21 +101,6 @@ class AccountCopyRequest:
     name: Annotated[str, Meta(min_length=1)]
 
     __forbid_unknown__ = True
-
-
-async def _create_resident(
-    name: str, request: dict[str, object], source: AsyncExitStack | None = None
-) -> dict[str, Any]:
-    """写入和启动常驻进程一起收尾，调用方断开也不留下无人接管的账户。"""
-    from axile.server.execution.notification_outbox import wake_notifications
-
-    result = await _account_lifecycle(name, request)
-    if source is not None:
-        await source.aclose()  # 副本已提交，新账户启动无需占用来源账户。
-    if name == "account_create":
-        result = result["account"]
-        wake_notifications(result["id"])
-    return await _account_response(result)
 
 
 async def _account_response(account: dict[str, Any]) -> dict[str, Any]:
@@ -146,7 +146,7 @@ async def create_account(
         normalize_futures_controls(account_data, account.trade_channel)
         account_data.update(account_config=account_config, execution_notification_code=code)
         request = {"account": account_data, "idempotency_key": idempotency_key, "now": now_str()}
-        return await finish_before_cancel(_create_resident("account_create", request))
+        return await finish_before_cancel(_account_lifecycle("account_create", request))
     except (AccountControlConfigError, ValueError) as exc:
         logger.exception(f"创建账户失败: {exc}")
         raise HTTPException(
@@ -196,7 +196,7 @@ async def copy_account(
                 "account_config": config,
                 "now": now_str(),
             }
-            return await finish_before_cancel(_create_resident("account_copy", data, source_lock))
+            return await finish_before_cancel(_account_lifecycle("account_copy", data, source_lock))
         except AccountControlConfigError as exc:
             raise HTTPException(status_code=422, detail=exc.details) from exc
         except ValueError as exc:
@@ -205,18 +205,13 @@ async def copy_account(
 
 async def _set_account_archived(account_id: int, *, archived: bool) -> dict[str, Any]:
     """归档停止进程，恢复时按持久化配置重新启动。"""
-    async with get_supervisor().lifecycle(account_id):
+    async with AsyncExitStack() as lock:
+        await lock.enter_async_context(get_supervisor().lifecycle(account_id))
         if not await try_register_account_asset_refresh(account_id):
             raise HTTPException(409, detail="账户正在执行或刷新，请结束后再归档或恢复")
-        try:
-            result = await _account_lifecycle(
-                "account_archive", {"account_id": account_id, "archived": archived, "now": now_str()}
-            )
-        finally:
-            clear_account_asset_refresh(account_id)
-        if archived:
-            await get_supervisor().stop_locked(account_id)
-    return await _account_response(result)
+        lock.callback(clear_account_asset_refresh, account_id)
+        data = {"account_id": account_id, "archived": archived, "now": now_str()}
+        return await finish_before_cancel(_account_lifecycle("account_archive", data, lock))
 
 
 @router.post("/{account_id}/restart", status_code=204)
@@ -245,6 +240,4 @@ async def delete_account(account_id: int) -> dict[str, Any]:
     """删除账户."""
     # 先等锁再读库，避免删除期间旧的对齐任务重新启动账户进程。
     async with get_supervisor().lifecycle(account_id):
-        await _account_lifecycle("account_delete", {"account_id": account_id})
-        await get_supervisor().stop_locked(account_id)
-    return {"message": "成功删除账户"}
+        return await finish_before_cancel(_account_lifecycle("account_delete", {"account_id": account_id}))
