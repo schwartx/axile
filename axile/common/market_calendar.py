@@ -12,7 +12,6 @@ from axile.channels.gm_sessions import GMSessionSettings
 from axile.channels.schedule_clock import SCHEDULER_TIMEZONE, ClockWindow, parse_hhmm, window_contains
 from axile.common.china_futures import is_regular_night_session_transition, next_trading_day, night_start
 from axile.common.china_stock import STOCK_REGULAR_WINDOWS, STOCK_SPECIAL_WINDOWS
-from axile.common.serialization import copy_data
 from axile.common.trade_channel import TradeChannel
 from axile.common.trading_calendar import CHINA_CALENDAR_ID, is_trading_day
 
@@ -131,69 +130,46 @@ def evaluate_channel_calendar_moment(
 
 
 def _moment(channel, current, descriptor, outside):
-    if outside:
-        # 只把「今日开市」改写成市场缝；日历不可用 / 休市日保持原判定，避免盖掉 fail-open。
-        decision = evaluate_channel_calendar_day(channel, current.date())
-        if decision.status is CalendarDecisionStatus.AVAILABLE_OPEN:
-            return copy_data(
-                decision,
-                update={
-                    "status": CalendarDecisionStatus.AVAILABLE_CLOSED,
-                    "effective_is_open": False,
-                    "reason_code": "CALENDAR.SESSION_CLOSED",
-                },
-            )
-        return decision
     session_start = (
         night_start(current)
-        if descriptor.schedule.kind == "cn_futures" and descriptor.schedule.night is not None
+        if not outside and descriptor.schedule.kind == "cn_futures" and descriptor.schedule.night is not None
         else None
     )
     if session_start is None:
         decision = evaluate_channel_calendar_day(channel, current.date())
-        if decision.status is CalendarDecisionStatus.AVAILABLE_CLOSED:
-            return copy_data(decision, update={"reason_code": "CALENDAR.CLOSED"})
+        if outside and decision.status is CalendarDecisionStatus.AVAILABLE_OPEN:
+            decision.status = CalendarDecisionStatus.AVAILABLE_CLOSED
+            decision.effective_is_open = False
+            decision.reason_code = "CALENDAR.SESSION_CLOSED"
+        elif not outside and decision.status is CalendarDecisionStatus.AVAILABLE_CLOSED:
+            decision.reason_code = "CALENDAR.CLOSED"
         return decision
 
-    nominal_day = session_start + timedelta(days=1)
-    start_decision = evaluate_channel_calendar_day(channel, session_start)
-    if start_decision.status is CalendarDecisionStatus.NOT_REQUIRED:
-        return copy_data(start_decision, update={"day": nominal_day})
-    if start_decision.status is CalendarDecisionStatus.UNAVAILABLE:
-        return copy_data(start_decision, update={"day": nominal_day})
-    if start_decision.status is CalendarDecisionStatus.AVAILABLE_CLOSED:
-        return copy_data(start_decision, update={"reason_code": "CALENDAR.NO_NIGHT_SESSION"})
+    start = evaluate_channel_calendar_day(channel, session_start)
+    if start.status in (CalendarDecisionStatus.NOT_REQUIRED, CalendarDecisionStatus.UNAVAILABLE):
+        start.day = session_start + timedelta(days=1)
+        return start
+    if start.status is CalendarDecisionStatus.AVAILABLE_CLOSED:
+        start.reason_code = "CALENDAR.NO_NIGHT_SESSION"
+        return start
 
     def is_open(day: date) -> bool | None:
         nonlocal candidate
         candidate = evaluate_channel_calendar_day(channel, day)
         return candidate.effective_is_open
 
-    candidate = start_decision
+    candidate = start
     trading_day = next_trading_day(session_start, is_open)
     if candidate.status is CalendarDecisionStatus.UNAVAILABLE:
         return candidate
-    if trading_day is not None:
-        if is_regular_night_session_transition(session_start, trading_day):
-            return candidate
-        return copy_data(
-            candidate,
-            update={
-                "status": CalendarDecisionStatus.AVAILABLE_CLOSED,
-                "effective_is_open": False,
-                "reason_code": "CALENDAR.NO_NIGHT_SESSION",
-            },
-        )
-
-    return copy_data(
-        start_decision,
-        update={
-            "day": nominal_day,
-            "status": CalendarDecisionStatus.AVAILABLE_CLOSED,
-            "effective_is_open": False,
-            "reason_code": "CALENDAR.NO_NIGHT_SESSION",
-        },
-    )
+    if trading_day is None:
+        candidate.day = session_start + timedelta(days=1)
+    elif is_regular_night_session_transition(session_start, trading_day):
+        return candidate
+    candidate.status = CalendarDecisionStatus.AVAILABLE_CLOSED
+    candidate.effective_is_open = False
+    candidate.reason_code = "CALENDAR.NO_NIGHT_SESSION"
+    return candidate
 
 
 __all__ = [
