@@ -964,7 +964,6 @@ pub(crate) fn stop_for_clear(
     account_id: i64,
     now: &str,
 ) -> Result<(), AnalysisError> {
-    ensure_current_on(connection, account_id)?;
     crate::supplements::cancel_groups_in_connection(
         connection,
         account_id,
