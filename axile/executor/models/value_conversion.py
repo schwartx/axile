@@ -7,9 +7,11 @@ from typing import Annotated
 from msgspec import Meta
 
 from axile.common.serialization import provided_fields
+from axile.server._native import native_model
 
 
 @dataclass(kw_only=True, frozen=True)
+@native_model
 class PriceValueConversion:
     """一单位原生价格对应的账户计价金额；不改变报单与成交价格。"""
 

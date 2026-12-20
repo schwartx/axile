@@ -1,5 +1,5 @@
 //! 账户执行结论取自同一批品种结果，保留委托和首笔行情的原生快照。
-use super::{assets::PyAssets, facts::PyOrder, price::PyPrice};
+use super::{assets::PyAssets, codec::{AlgorithmResult, member}, facts::PyOrder, price::PyPrice};
 use axile_accounting::conclusion::{self, Evidence, CLOSED};
 use pyo3::{
     prelude::*,
@@ -100,9 +100,11 @@ pub(super) fn symbols(
     for (row, decision, sizing) in summary.rows {
         let (symbol, state, (start, target, final_volume, expected, confirmed), issue, orders) =
             row;
-        let fields = PyDict::new(py);
+        let result = Bound::new(py, AlgorithmResult)?;
+        let fields = result.getattr("__dict__")?.cast_into::<PyDict>()?;
         fields.set_item("symbol", &symbol)?;
-        fields.set_item("status", state)?;
+        fields.set_item("status", member(py, "ExecutionStatus", state)?)?;
+        fields.set_item("outcome", member(py, "ExecutionOutcome", execution_outcome(state, false)?)?)?;
         fields.set_item("start_volume", start)?;
         fields.set_item("target_volume", target)?;
         fields.set_item("final_volume", final_volume)?;
@@ -116,7 +118,7 @@ pub(super) fn symbols(
         )?;
         fields.set_item("error", decision.error)?;
 
-        fields.set_item("reason_family", decision.family)?;
+        fields.set_item("reason_family", decision.family.map(|key| member(py, "ExecutionReasonFamily", key)).transpose()?)?;
         strategy_fields(
             &fields,
             &symbol,
@@ -127,12 +129,8 @@ pub(super) fn symbols(
             sizing.as_ref(),
         )?;
 
-        if let Some(assets) = assets {
-            fields.set_item("account_assets", assets)?;
-        } else {
-            fields.set_item("outcome", execution_outcome(state, false)?)?;
-        }
-        results.set_item(symbol, fields)?;
+        fields.set_item("account_assets", assets)?;
+        results.set_item(symbol, result)?;
     }
     Ok(results.unbind())
 }
@@ -174,7 +172,12 @@ fn strategy_fields(
         if !rejected.is_none() {
             fields.set_item("sizing", rejected)?;
         } else if let Some(size) = sizing {
-            fields.set_item("sizing", super::engine::sizing_fields(py, symbol, size)?)?;
+            let sizing = super::engine::sizing_model(py, symbol, size)?;
+            let pricing = s.getattr("pricing")?;
+            if !pricing.is_none() {
+                pricing.getattr("annotate")?.call1((&sizing,))?;
+            }
+            fields.set_item("sizing", sizing)?;
         }
     }
     Ok(())
@@ -218,7 +221,7 @@ fn payload(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
             .map(Value::Array);
     }
     if let Ok(order) = obj.cast::<PyOrder>() {
-        return Ok(order.get().record());
+        return payload(order.get().to_dict(obj.py())?.as_any());
     }
     macro_rules! snapshot {
         ($($kind:ty),*) => {
@@ -257,26 +260,16 @@ pub(super) fn stage_summary(
     strategies: &Bound<'_, PyDict>,
     mut quotes: Quotes,
     inputs: &Bound<'_, PyAny>,
-) -> PyResult<(Py<PyDict>, Py<PyAssets>)> {
-    let data = request.copy()?;
-    let result = request
-        .as_any()
-        .get_item("raw_result")?
-        .cast_into::<PyDict>()?
-        .copy()?;
-    data.set_item("raw_result", &result)?;
-    result.set_item("status", summary.status)?;
-    result.set_item("error", &summary.error)?;
-    result.set_item("reason_code", &summary.reason_code)?;
-    result.set_item("outcome_reason", &summary.outcome_reason)?;
+    notification: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Py<PyAny>> {
+    let mut data = payload(request)?;
+    let result = &mut data["raw_result"];
+    result["status"] = json!(summary.status);
+    result["error"] = json!(summary.error);
+    result["reason_code"] = json!(summary.reason_code);
+    result["outcome_reason"] = json!(summary.outcome_reason);
     if summary.empty_clear && assets.get().empty() {
-        let memory = result
-            .as_any()
-            .get_item("memory")?
-            .cast_into::<PyDict>()?
-            .copy()?;
-        memory.set_item("message", "当前账户无持仓，无需清仓")?;
-        result.set_item("memory", memory)?;
+        result["memory"]["message"] = json!("当前账户无持仓，无需清仓");
     }
     let assets = if summary.unavailable {
         Py::new(request.py(), PyAssets::unavailable(request.py())?)?
@@ -284,31 +277,16 @@ pub(super) fn stage_summary(
         assets
     };
     let rows = symbols(summary, strategies, &mut quotes, Some(inputs), None)?;
-    result.set_item("symbol_results", rows)?;
-    let references = PyDict::new(request.py());
+    result["symbol_results"] = payload(&rows.into_bound(request.py()))?;
     for (symbol, quote) in quotes {
         let q = quote.get();
         let price = q.reference_price();
         if price != 0. {
-            let row = PyDict::new(request.py());
-            row.set_item("price", price)?;
-            row.set_item("timestamp", q.timestamp)?;
-            references.set_item(symbol, row)?;
+            result["replay_reference_quotes"][symbol] =
+                json!({"price":price,"timestamp":q.timestamp});
         }
     }
-    if !references.is_empty() {
-        result.set_item("replay_reference_quotes", references)?;
-    }
-    Ok((data.unbind(), assets))
-}
-
-#[pyfunction]
-pub(super) fn _stage(
-    request: &Bound<'_, PyDict>,
-    assets: Py<PyAssets>,
-    notification: Option<&Bound<'_, PyAny>>,
-) -> PyResult<Py<PyAny>> {
-    stage(request.py(), payload(request)?, assets, notification)
+    stage(request.py(), data, assets, notification)
 }
 
 fn stage(
@@ -358,7 +336,7 @@ pub(super) fn stage_closed(
         let orders = groups.entry(row.0 .0.clone()).or_default();
         let mut order = PyOrder::from(row);
         order.execution_id = execution;
-        orders.push(order.record());
+        orders.push(payload(order.to_dict(py)?.as_any())?);
     }
     let mut symbols = serde_json::Map::new();
     for (symbol, orders) in groups {

@@ -4,7 +4,7 @@ use axile_accounting::engine::{
 };
 use axile_accounting::resident::Key;
 use axile_accounting::sizing::Sizing;
-use pyo3::types::PyDict;
+use super::codec::{member, TargetSizingDecision};
 use pyo3::{exceptions::PyValueError, prelude::*};
 use std::collections::HashMap;
 
@@ -65,13 +65,14 @@ super::facts::view! { PyProgress {
     }
 }
 
-pub(super) fn sizing_fields<'py>(
+pub(super) fn sizing_model<'py>(
     py: Python<'py>,
     symbol: &str,
     sizing: &Sizing,
-) -> PyResult<Bound<'py, PyDict>> {
+) -> PyResult<Bound<'py, TargetSizingDecision>> {
     let (equity, raw, target, current, step, unit, value, minimum, reason) = sizing.values;
-    let fields = PyDict::new(py);
+    let model = Bound::new(py, TargetSizingDecision)?;
+    let fields = model.getattr("__dict__")?;
     fields.set_item("symbol", symbol)?;
     fields.set_item("sizing_mode", &sizing.mode)?;
     fields.set_item("account_weight", sizing.weight)?;
@@ -92,9 +93,9 @@ pub(super) fn sizing_fields<'py>(
     } else {
         "UNAVAILABLE"
     };
-    fields.set_item("status", status)?;
+    fields.set_item("status", member(py, "TargetSizingStatus", status)?)?;
     fields.set_item("value_conversion", py.None())?;
-    Ok(fields)
+    Ok(model)
 }
 
 type BrokerSubmission = (

@@ -1,5 +1,5 @@
-//! 账本快照只读取原生字段；公开枚举和模型由 Python 在返回边界装配。
-use super::facts::PyOrder;
+//! 原生模型与 Python 共用一份实例字段。枚举和时钟在模块初始化时绑定。
+
 use axile_accounting::assets::{Conversion, Index};
 use pyo3::{
     exceptions::PyValueError,
@@ -7,43 +7,64 @@ use pyo3::{
     types::{PyDict, PyList, PyTuple},
 };
 
+type Bindings = (Py<PyAny>, Py<PyAny>, Py<PyDict>);
+static BINDINGS: pyo3::sync::PyOnceLock<Bindings> = pyo3::sync::PyOnceLock::new();
+
+#[pyfunction]
+pub(super) fn _bind(py: Python<'_>, clock: Py<PyAny>, restore: Py<PyAny>, enums: Py<PyDict>) {
+    BINDINGS.get_or_init(py, || (clock, restore, enums));
+}
+
+fn bindings(py: Python<'_>) -> &'static Bindings {
+    BINDINGS.get(py).expect("原生交易模块尚未初始化")
+}
+
+pub(super) fn member<'py>(py: Python<'py>, name: &str, key: &str) -> PyResult<Bound<'py, PyAny>> {
+    bindings(py).2.bind(py).as_any().get_item(name)?.get_item(key)
+}
+
+pub(super) fn restore(py: Python<'_>) -> &Py<PyAny> {
+    &bindings(py).1
+}
+
 pub(super) fn observed(py: Python<'_>, time: Option<String>) -> PyResult<String> {
-    if let Some(time) = time {
-        return Ok(time);
-    }
-    let us = py
-        .get_type::<PyOrder>()
-        .getattr("_clock_us")?
-        .call0()?
-        .extract()?;
+    if let Some(time) = time { return Ok(time); }
+    let us = bindings(py).0.call0(py)?.extract(py)?;
     axile_storage::utc_observation(us).map_err(PyValueError::new_err)
 }
 
+// Python 调用方使用 dataclass 的初始化签名，Rust 直接写入同一个对象。
+macro_rules! model {
+    ($name:ident) => {
+        #[pyclass(dict, module = "axile.server._native._trading")]
+        pub(super) struct $name;
+
+        #[pymethods]
+        impl $name {
+            #[new]
+            #[pyo3(signature=(**_kwargs))]
+            fn new(_kwargs: Option<&Bound<'_, PyDict>>) -> Self { Self }
+            fn __getnewargs__<'py>(&self, py: Python<'py>) -> Bound<'py, PyTuple> { PyTuple::empty(py) }
+        }
+    };
+}
+model!(PriceValueConversion);
+model!(TargetSizingDecision);
+model!(AlgorithmResult);
+
+const INDEX_FIELDS: [&str; 8] = [
+    "symbol", "index", "ask_rate", "time_ms", "received_at", "source", "valuation_type", "assumed_at",
+];
+
 #[pyfunction]
 pub(super) fn index_row(index: &Bound<'_, PyAny>) -> PyResult<Index> {
-    Ok((
-        index.get_item("symbol")?.extract()?,
-        index.get_item("index")?.extract()?,
-        index.get_item("ask_rate")?.extract()?,
-        index.get_item("time_ms")?.extract()?,
-        index.get_item("received_at")?.extract()?,
-        index.get_item("source")?.extract()?,
-        index.get_item("valuation_type")?.extract()?,
-        index.get_item("assumed_at")?.extract()?,
-    ))
+    let fields = INDEX_FIELDS.map(|name| index.get_item(name)).into_iter().collect::<PyResult<Vec<_>>>()?;
+    PyTuple::new(index.py(), fields)?.extract()
 }
 
 pub(super) fn index_dict<'py>(py: Python<'py>, row: &Index) -> PyResult<Bound<'py, PyDict>> {
-    let out = PyDict::new(py);
-    out.set_item("symbol", &row.0)?;
-    out.set_item("index", row.1)?;
-    out.set_item("ask_rate", row.2)?;
-    out.set_item("time_ms", row.3)?;
-    out.set_item("received_at", row.4)?;
-    out.set_item("source", &row.5)?;
-    out.set_item("valuation_type", &row.6)?;
-    out.set_item("assumed_at", row.7)?;
-    Ok(out)
+    use pyo3::types::IntoPyDict;
+    INDEX_FIELDS.into_iter().zip(row.into_pyobject(py)?.iter()).into_py_dict(py)
 }
 
 #[pyfunction]
@@ -79,29 +100,31 @@ pub(super) fn decode_index(py: Python<'_>, row: Index) -> PyResult<Py<PyDict>> {
 }
 
 #[pyfunction]
-pub(super) fn _decode_conversion(
-    py: Python<'_>,
-    value: Option<Conversion>,
-) -> PyResult<Option<Py<PyDict>>> {
+pub(super) fn decode_conversion(py: Python<'_>, value: Option<Conversion>) -> PyResult<Option<Py<PriceValueConversion>>> {
     evidence(py, &value)
 }
 
-pub(super) fn evidence(py: Python<'_>, value: &Option<Conversion>) -> PyResult<Option<Py<PyDict>>> {
-    let Some((price, currency, rate, indices)) = value else {
-        return Ok(None);
-    };
+pub(super) fn evidence(py: Python<'_>, value: &Option<Conversion>) -> PyResult<Option<Py<PriceValueConversion>>> {
+    let Some(fields) = conversion_dict(py, value)? else { return Ok(None) };
+    let model = Bound::new(py, PriceValueConversion)?;
+    model.getattr("__dict__")?.cast::<PyDict>()?.update(fields.as_mapping())?;
+    Ok(Some(model.unbind()))
+}
+
+pub(super) fn conversion_dict<'py>(py: Python<'py>, value: &Option<Conversion>) -> PyResult<Option<Bound<'py, PyDict>>> {
+    let Some(value) = value else { return Ok(None) };
     let reference = PyDict::new(py);
-    if let Some((quote, base, generation)) = indices {
+    if let Some((quote, base, generation)) = &value.3 {
         reference.set_item("quote_index", index_dict(py, quote)?)?;
         reference.set_item("base_index", index_dict(py, base)?)?;
         reference.set_item("generation", generation)?;
     }
     let out = PyDict::new(py);
-    out.set_item("price_currency", price)?;
-    out.set_item("value_currency", currency)?;
-    out.set_item("rate", rate)?;
+    out.set_item("price_currency", &value.0)?;
+    out.set_item("value_currency", &value.1)?;
+    out.set_item("rate", value.2)?;
     out.set_item("reference", reference)?;
-    Ok(Some(out.unbind()))
+    Ok(Some(out))
 }
 
 // 合约状态由字典、列表、元组和标量组成，保留同一状态中共享的容器。

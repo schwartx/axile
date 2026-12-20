@@ -1,5 +1,5 @@
 //! 账本行的不可变 Python 视图。查询结果拥有该时点的数据，不能借用随后会更新的实体。
-use super::codec::{conversion, evidence, observed};
+use super::codec::{conversion, evidence, member, observed, PriceValueConversion};
 use axile_accounting::activity::{self, CtpKey, OrderRow, TradeRow};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
@@ -43,6 +43,10 @@ macro_rules! snapshot {
                 $(out.set_item(stringify!($extra), $value)?;)*
                 Ok(out)
             }
+            fn __reduce__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, pyo3::types::PyTuple>> {
+                let py = slf.py();
+                (super::codec::restore(py), (slf.get_type(), slf.get()._snapshot(py)?)).into_pyobject(py)
+            }
             fn __copy__(slf: Py<Self>) -> Py<Self> { slf }
             fn __deepcopy__(slf: Py<Self>, _memo: &Bound<'_, PyDict>) -> Py<Self> { slf }
             $($methods)*
@@ -51,7 +55,8 @@ macro_rules! snapshot {
 }
 pub(super) use snapshot;
 
-#[pyclass(frozen, name = "Order", module = "axile.server._native._trading")]
+#[derive(Clone)]
+#[pyclass(frozen, skip_from_py_object, name = "Order", module = "axile.server._native._trading")]
 pub(super) struct PyOrder {
     pub row: OrderRow,
     #[pyo3(get)]
@@ -67,53 +72,7 @@ impl From<OrderRow> for PyOrder {
     }
 }
 
-impl PyOrder {
-    fn snapshot(&self) -> Self {
-        Self {
-            row: self.row.clone(),
-            execution_id: self.execution_id.clone(),
-        }
-    }
-}
-
-// 同一组字段同时定义 Python 查询视图和原生持久化证据。
-macro_rules! fact {
-    ($class:ident {
-        $($name:ident : $ty:ty = ($($index:tt),+),)*
-    } $($rest:tt)*) => {
-        snapshot! { $class { $($name: $ty = ($($index),+),)* } $($rest)* }
-        impl $class {
-            fn fields(&self) -> serde_json::Value {
-                serde_json::json!({$(stringify!($name): self.$name(),)*})
-            }
-        }
-    };
-}
-
-impl PyOrder {
-    pub(super) fn record(&self) -> serde_json::Value {
-        use serde_json::json;
-        let mut row = self.fields();
-        row["direction"] = json!(self.row.1 .0);
-        row["order_type"] = json!(self.row.1 .1);
-        row["execution_id"] = json!(self.execution_id);
-        row["value_conversion"] =
-            self.row
-                .2
-                .conversion
-                .as_ref()
-                .map_or(serde_json::Value::Null, |value| {
-                    json!({"price_currency":value.0,"value_currency":value.1,"rate":value.2,
-                   "reference":axile_storage::conversion_reference(value)})
-                });
-        row["raw"] = json!(self.raw());
-        row["remaining_volume"] = json!(self.remaining_volume());
-        row["filled_ratio"] = json!(self.filled_ratio());
-        row
-    }
-}
-
-fact! { PyOrder {
+snapshot! { PyOrder {
     symbol: str = (0,0),
     account_id: Option<String> = (2,account_id),
     order_id: str = (0,1),
@@ -136,10 +95,10 @@ fact! { PyOrder {
     position_side: str = (2,position_side),
     last_msg: str = (2,last_msg),
 } [] |order, py| {
-    direction: order._direction(),
-    order_type: order._order_type(),
+    direction: order.direction(py)?,
+    order_type: order.order_type(py)?,
     execution_id: &order.execution_id,
-    value_conversion: order._value_conversion(py)?,
+    value_conversion: super::codec::conversion_dict(py, &order.row.2.conversion)?,
     raw: order.raw(),
 }
     #[classattr]
@@ -226,25 +185,32 @@ fact! { PyOrder {
         })
     }
 
+    #[classattr]
+    fn create(py: Python<'_>) -> Bound<'_, pyo3::types::PyType> { py.get_type::<Self>() }
+
     // 仅比较入账事实。
     fn __eq__(&self, other: &Self) -> bool {
         self.row.0 == other.row.0 && self.row.1 == other.row.1 && self.row.2 == other.row.2
     }
     fn with_conversion(&self, value: &Bound<'_, PyAny>) -> PyResult<Self> {
-        let mut next = self.snapshot();
+        let mut next = self.clone();
         next.row.2.conversion = conversion(Some(value))?;
         Ok(next)
     }
     #[getter]
-    fn _direction(&self) -> &str { &self.row.1 .0 }
+    fn direction<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        member(py, "OrderDirection", &self.row.1 .0)
+    }
     #[getter]
-    fn _order_type(&self) -> &str { &self.row.1 .1 }
+    fn order_type<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        member(py, "OrderType", &self.row.1 .1)
+    }
     #[getter]
     fn raw(&self) -> &str {
         self.row.3.for_display()
     }
     #[getter]
-    fn _value_conversion(&self, py: Python<'_>) -> PyResult<Option<Py<PyDict>>> {
+    fn value_conversion(&self, py: Python<'_>) -> PyResult<Option<Py<PriceValueConversion>>> {
         evidence(py, &self.row.2.conversion)
     }
     #[getter]
@@ -263,7 +229,7 @@ fact! { PyOrder {
     fn __json_properties__() -> (&'static str, &'static str) {
         ("remaining_volume", "filled_ratio")
     }
-    fn _order_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+    pub(super) fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let out = self._snapshot(py)?;
         out.set_item("remaining_volume", self.remaining_volume())?;
         out.set_item("filled_ratio", self.filled_ratio())?;
@@ -316,7 +282,7 @@ snapshot! { PyTrade {
     order_sys_id: str = (2,order_sys_id),
     offset_flag: str = (2,offset_flag),
 } [] |trade, py| {
-    value_conversion: trade._value_conversion(py)?,
+    value_conversion: super::codec::conversion_dict(py, &trade.row.2.conversion)?,
     raw: trade.raw(),
 }
     #[new]
@@ -386,6 +352,9 @@ snapshot! { PyTrade {
         })
     }
 
+    #[classattr]
+    fn create(py: Python<'_>) -> Bound<'_, pyo3::types::PyType> { py.get_type::<Self>() }
+
     // 仅比较入账事实。
     fn __eq__(&self, other: &Self) -> bool {
         self.row.0 == other.row.0 && self.row.1 == other.row.1 && self.row.2 == other.row.2
@@ -395,7 +364,7 @@ snapshot! { PyTrade {
         self.row.3.for_display()
     }
     #[getter]
-    fn _value_conversion(&self, py: Python<'_>) -> PyResult<Option<Py<PyDict>>> {
+    fn value_conversion(&self, py: Python<'_>) -> PyResult<Option<Py<PriceValueConversion>>> {
         evidence(py, &self.row.2.conversion)
     }
     fn __repr__(&self) -> String {

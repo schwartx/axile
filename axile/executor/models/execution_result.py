@@ -12,6 +12,7 @@ from msgspec import UNSET, Meta
 
 from axile.domain.execution import ExecutionReasonFamily
 from axile.executor.models.value_conversion import PriceValueConversion
+from axile.server._native import native_model
 from axile.server._native._trading import AccountAssets, Order, PriceData, execution_outcome
 from axile.server._native._trading import is_success_status as is_success_status
 
@@ -65,6 +66,7 @@ class TargetSizingStatus(StrEnum):
 
 
 @dataclass(kw_only=True)
+@native_model
 class TargetSizingDecision:
     """单品种从账户目标到可执行数量的结构化换算证据."""
 
@@ -90,6 +92,7 @@ class TargetSizingDecision:
 
 
 @dataclass(kw_only=True)
+@native_model
 class AlgorithmResult:
     """
     单个品种的算法执行结果.

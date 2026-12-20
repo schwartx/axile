@@ -295,7 +295,10 @@ snapshot! { PyPrice {
         self.book_valid() && self.reference_price()>0.
     }
     #[getter]
-    fn _timestamp_seconds(&self) -> f64 { self.timestamp as f64 / 1000. }
+    fn timestamp_datetime<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PyDateTime>> {
+        pyo3::types::PyDateTime::from_timestamp(py, self.timestamp as f64 / 1000., None)
+    }
+    fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> { self._snapshot(py) }
     fn validate(&self) -> PyResult<()> {
         if self
             .row

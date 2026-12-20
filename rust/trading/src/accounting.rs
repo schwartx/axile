@@ -14,7 +14,6 @@ mod risk;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 
-
 type TradeFeed = std::sync::Arc<axile_storage::TradeSender>;
 
 /// 进程持有关闭函数；账本只交付成交变化，不管理写入线程。
@@ -54,7 +53,10 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "SESSION_CLOSED_MESSAGE",
         axile_accounting::conclusion::CLOSED_MESSAGE,
     )?;
-    m.add_function(wrap_pyfunction!(output::_stage, m)?)?;
+    m.add_class::<codec::PriceValueConversion>()?;
+    m.add_class::<codec::TargetSizingDecision>()?;
+    m.add_class::<codec::AlgorithmResult>()?;
+    m.add_function(wrap_pyfunction!(codec::_bind, m)?)?;
     m.add_function(wrap_pyfunction!(output::session_closed_scope, m)?)?;
     m.add_function(wrap_pyfunction!(output::normal_session_skip, m)?)?;
     m.add_function(wrap_pyfunction!(output::execution_outcome, m)?)?;
@@ -72,7 +74,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(codec::index_row, m)?)?;
     m.add_function(wrap_pyfunction!(codec::decode_index, m)?)?;
     m.add_function(wrap_pyfunction!(codec::conversion, m)?)?;
-    m.add_function(wrap_pyfunction!(codec::_decode_conversion, m)?)?;
+    m.add_function(wrap_pyfunction!(codec::decode_conversion, m)?)?;
     m.add_class::<facts::PyOrder>()?;
     m.add_class::<facts::PyTrade>()?;
     m.add_class::<assets::PyFee>()?;

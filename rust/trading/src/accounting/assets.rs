@@ -154,7 +154,7 @@ snapshot! { PyPosition {
     quote_timestamp: Option<i64> = (9,6,5),
     quote_update_time: Option<String> = (9,6,6),
 } [] |position, py| {
-    direction: position._direction(),
+    direction: position.direction(py)?,
     isolated: position.isolated,
     fee_rows: position.fee_rows().iter().map(|f| f._snapshot(py)).collect::<PyResult<Vec<_>>>()?,
     raw: position.raw(),
@@ -167,101 +167,90 @@ snapshot! { PyPosition {
     const NET: &'static str = "净";
 
     #[new]
-    #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature=(*, symbol, volume, available_volume, direction, market_value, avg_price=None,
-        isolated=None, today_volume=None, frozen=None, position_cost=None, previous_settlement_price=None,
-        position_profit=None, volume_multiple=None, last_price=None, trading_day="", exchange_id="",
-        native_symbol="", quote_asset=None, fee_rows=None, combination_origin=None, valuation_reason=None,
-        valuation_source=None, valuation_reference=false, quote_trading_day=None, quote_timestamp=None,
-        quote_update_time=None, raw=""))]
-    fn new(
-        symbol: String,
-        volume: f64,
-        available_volume: f64,
-        direction: &str,
-        market_value: Option<f64>,
-        avg_price: Option<f64>,
-        isolated: Option<f64>,
-        today_volume: Option<f64>,
-        frozen: Option<f64>,
-        position_cost: Option<f64>,
-        previous_settlement_price: Option<f64>,
-        position_profit: Option<f64>,
-        volume_multiple: Option<f64>,
-        last_price: Option<f64>,
-        trading_day: &str,
-        exchange_id: &str,
-        native_symbol: &str,
-        quote_asset: Option<String>,
-        fee_rows: Option<Vec<Py<PyFee>>>,
-        combination_origin: Option<String>,
-        valuation_reason: Option<String>,
-        valuation_source: Option<String>,
-        valuation_reference: bool,
-        quote_trading_day: Option<String>,
-        quote_timestamp: Option<i64>,
-        quote_update_time: Option<String>,
-        raw: &str,
-    ) -> PyResult<Self> {
-        let long = match direction {
+    #[pyo3(signature=(**kwargs), text_signature="(*, symbol, volume, available_volume, direction, market_value, avg_price=None, \
+        isolated=None, today_volume=None, frozen=None, position_cost=None, previous_settlement_price=None, \
+        position_profit=None, volume_multiple=None, last_price=None, trading_day='', exchange_id='', \
+        native_symbol='', quote_asset=None, fee_rows=None, combination_origin=None, valuation_reason=None, \
+        valuation_source=None, valuation_reference=False, quote_trading_day=None, quote_timestamp=None, \
+        quote_update_time=None, raw='')")]
+    fn new(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        Self::from_fields(kwargs.ok_or_else(|| pyo3::exceptions::PyTypeError::new_err("缺少持仓字段 symbol"))?, true)
+    }
+    #[getter]
+    fn direction<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let value = if self.net { Self::NET } else if self.row.1 { Self::LONG } else { Self::SHORT };
+        super::codec::member(py, "PositionDirection", value)
+    }
+    #[getter]
+    fn fee_rows(&self) -> Vec<PyFee> { fee_views(&self.row.9 .5) }
+    #[getter]
+    fn raw(&self) -> &str { self.row.6.for_display() }
+}
+
+impl PyPosition {
+    fn from_fields(fields: &Bound<'_, PyDict>, require_value: bool) -> PyResult<Self> {
+        use pyo3::exceptions::PyTypeError;
+        let names = fields.py().get_type::<Self>().getattr("__snapshot_fields__")?;
+        for key in fields.keys().iter() {
+            if !names.contains(&key)? {
+                return Err(PyTypeError::new_err(format!("未知持仓字段 {key}")));
+            }
+        }
+        macro_rules! required {
+            ($key:literal) => { fields.get_item($key)?.ok_or_else(|| PyTypeError::new_err(concat!("缺少持仓字段 ", $key)))?.extract()? };
+        }
+        macro_rules! field {
+            ($key:literal) => { fields.get_item($key)?.map(|v| v.extract()).transpose()?.unwrap_or_default() };
+        }
+        let direction: String = required!("direction");
+        let market_value = if require_value { required!("market_value") } else { field!("market_value") };
+        let long = match direction.as_str() {
             Self::LONG => true,
             Self::SHORT | Self::NET => false,
             _ => return Err(PyValueError::new_err("持仓方向无效")),
         };
         let snapshot = (
-            today_volume,
-            position_cost,
-            previous_settlement_price,
-            position_profit,
-            volume_multiple,
+            field!("today_volume"),
+            field!("position_cost"),
+            field!("previous_settlement_price"),
+            field!("position_profit"),
+            field!("volume_multiple"),
             false,
         );
         let observation = (
-            combination_origin,
-            valuation_reason,
-            valuation_source,
-            valuation_reference,
-            quote_trading_day,
-            quote_timestamp,
-            quote_update_time,
+            field!("combination_origin"),
+            field!("valuation_reason"),
+            field!("valuation_source"),
+            field!("valuation_reference"),
+            field!("quote_trading_day"),
+            field!("quote_timestamp"),
+            field!("quote_update_time"),
         );
         let facts = (
             snapshot,
-            trading_day.into(),
-            exchange_id.into(),
-            native_symbol.into(),
-            frozen,
-            fees(fee_rows),
+            field!("trading_day"),
+            field!("exchange_id"),
+            field!("native_symbol"),
+            field!("frozen"),
+            fees(field!("fee_rows")),
             observation,
         );
         Ok(Self {
             row: (
-                symbol,
+                required!("symbol"),
                 long,
-                volume,
-                available_volume,
+                required!("volume"),
+                required!("available_volume"),
                 market_value,
-                avg_price,
-                raw.into(),
-                last_price,
-                quote_asset,
+                field!("avg_price"),
+                fields.get_item("raw")?.map(|v| v.extract::<String>()).transpose()?.unwrap_or_default().as_str().into(),
+                field!("last_price"),
+                field!("quote_asset"),
                 facts,
             ),
             net: direction == Self::NET,
-            isolated,
+            isolated: field!("isolated"),
         })
-    }
-    #[getter]
-    fn _direction(&self) -> &'static str {
-        if self.net { Self::NET } else if self.row.1 { Self::LONG } else { Self::SHORT }
-    }
-    #[getter]
-    fn fee_rows(&self) -> Vec<PyFee> {
-        fee_views(&self.row.9 .5)
-    }
-    #[getter]
-    fn raw(&self) -> &str {
-        self.row.6.for_display()
     }
 }
 
@@ -441,26 +430,21 @@ snapshot! { PyAssets {
         py: Python<'py>,
         available_cash: f64,
         total_asset: f64,
-        positions_data: Vec<Py<PyPosition>>,
+        positions_data: Vec<Bound<'py, PyAny>>,
         channel_type: &str,
         currency: &str,
     ) -> PyResult<Self> {
-        let mut funds: axile_accounting::assets::Funds = Default::default();
-        funds.1 = channel_type.into();
-        funds.9 = true;
-        let mut result = Self {
-            row: (
-                total_asset,
-                available_cash,
-                None,
-                currency.into(),
-                (observed(py, None)?, 0.),
-                "real".into(),
-                funds,
-            ),
-            positions: positions_data,
-            contract: None,
-        };
+        let positions = positions_data.into_iter().map(|item| {
+            if let Ok(fields) = item.cast::<PyDict>() {
+                Py::new(py, PyPosition::from_fields(fields, false)?)
+            } else {
+                Ok(item.extract()?)
+            }
+        }).collect::<PyResult<_>>()?;
+        let mut result = Self::new(
+            py, available_cash, total_asset, None, Some(positions), currency, None, "real",
+            channel_type, "", None, None, None, None, None, None, None, true, "",
+        )?;
         result.row.2 = result.get_total_position_value();
         Ok(result)
     }
