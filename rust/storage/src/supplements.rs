@@ -130,10 +130,7 @@ fn enabled(account: &Value) -> bool {
         && truthy(&account["portfolio_id"])
 }
 
-pub(crate) fn steps_for_group(
-    connection: &Connection,
-    group_id: &str,
-) -> Result<Vec<Value>, AnalysisError> {
+fn steps_for_group(connection: &Connection, group_id: &str) -> Result<Vec<Value>, AnalysisError> {
     rows(
         connection,
         "SELECT * FROM supplement_step WHERE group_id=?1 ORDER BY \"index\"",
@@ -285,15 +282,11 @@ fn revoke_cancelled_receipts(
     Ok(())
 }
 
-pub(crate) fn supplement_context(group: &Value, step: &Value) -> Value {
+fn supplement_context(group: &Value, step: &Value) -> Value {
     json!({"group_id":group["id"],"base_scheduled_at":group["base_scheduled_at"],"scheduled_at":step["scheduled_at"],"index":step["index"],"configured_count":group["configured_count"],"effective_count":group["effective_count"],"is_last":step["index"]==group["effective_count"],"group_status":group["status"],"end_reason":group["end_reason"]})
 }
 
-pub(crate) fn settle_groups(
-    connection: &Connection,
-    account_id: i64,
-    now: &str,
-) -> Result<(), AnalysisError> {
+fn settle_groups(connection: &Connection, account_id: i64, now: &str) -> Result<(), AnalysisError> {
     let groups = rows(connection,"SELECT * FROM supplement_group WHERE account_id=?1 AND status IN ('active','cancelling') ORDER BY rowid",[account_id],"supplement_group")?;
     for mut group in groups {
         let group_id = text(&group, "id")?.to_owned();
