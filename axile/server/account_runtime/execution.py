@@ -149,9 +149,10 @@ async def begin(runtime, execution_id, market, *, algorithm=None):
         raise CancelledBeforeStart
 
 
-async def _record_failure(runtime, key, facts, action, exc):
+async def _record_failure(runtime, pump, facts, action, exc):
     from axile.server.execution.rebalance import PortfolioCalculationError
 
+    key = pump.execution_id
     try:
         original = (
             exc.__cause__
@@ -163,7 +164,7 @@ async def _record_failure(runtime, key, facts, action, exc):
         await records.finish(
             runtime.account_id,
             key,
-            exception_details(original),
+            {**exception_details(original), "execution_kind": pump.kind.value},
             error=msg,
             raw_input=facts,
         )
@@ -301,7 +302,7 @@ async def _run(runtime, pump, market):
     except Exception as exc:
         if evidence is not None:
             evidence = records.input_facts(account, evidence, target, {}, clear=clear)
-        await _record_failure(runtime, key, evidence, action, exc)
+        await _record_failure(runtime, pump, evidence, action, exc)
     finally:
         runtime.executor = None
         runtime.task = None
