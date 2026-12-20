@@ -9,8 +9,8 @@ from typing import Any
 from uuid import uuid4
 
 from axile.executor import quota
+from axile.executor.algorithms.utils.clock import clock_now_us
 from axile.executor.market_data_validation import DEFAULT_QUOTE_MAX_AGE_SECONDS
-from axile.executor.quote_quality import quote_observation
 
 
 def replay_observer(owner):
@@ -27,9 +27,7 @@ def record_quote(owner, quote):
     try:
         bids, asks = ([{"price": p, "quantity": q} for p, q in side] for side in (quote.bids, quote.asks))
         depth = {"bid": len(bids), "ask": len(asks)}
-        quality = quote_observation(bids, asks, validity_us=int(DEFAULT_QUOTE_MAX_AGE_SECONDS * 1_000_000))
-        if quote.valid_until_us:
-            quality["valid_until_us"] = quote.valid_until_us
+        received = clock_now_us()
         observe(
             f"/quote/{quote.symbol}",
             {
@@ -40,7 +38,9 @@ def record_quote(owner, quote):
                 "asks": asks,
                 "available_depth": depth,
                 "depth_coverage": {"kind": "top_n", **depth, "unlisted": "unknown"},
-                **quality,
+                "book_valid": quote.book_valid,
+                "received_time_us": received,
+                "valid_until_us": quote.valid_until_us or received + int(DEFAULT_QUOTE_MAX_AGE_SECONDS * 1_000_000),
                 "last_price": quote.last_price,
                 "last_price_kind": quote.price_basis or "trade",
                 "volume": quote.known_volume,
