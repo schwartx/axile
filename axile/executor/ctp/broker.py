@@ -120,7 +120,6 @@ class _PendingQuery:
     done: threading.Event
     error: Exception | None = None
     idle: QueryIdleClock | None = None
-    timeout: float | None = None
     request_id: int | None = None
 
 
@@ -539,14 +538,13 @@ class CTPBroker(Broker):
         wait_seconds = self._timeout if timeout is None else timeout
         with self.connection.accessing(), self._query_slot(None if name == "ReqQryInstrument" else wait_seconds):
             pending = _PendingQuery([], threading.Event())
-            pending.timeout = wait_seconds
             if name == "ReqQryInstrument":
-                pending.idle = QueryIdleClock(clock_monotonic)
+                pending.idle = QueryIdleClock(clock_monotonic, wait_seconds)
             try:
                 self._send(name, req, stage=pending)
                 if pending.idle is not None:
                     pending.idle.sent()
-                self._wait_query(pending, name, timeout=wait_seconds)
+                self._wait_query(pending, name, wait_seconds)
                 if pending.error:
                     raise pending.error
                 return list(pending.rows)
@@ -555,10 +553,9 @@ class CTPBroker(Broker):
                 if pending.request_id is not None:
                     self._pending_queries.pop(pending.request_id, None)
 
-    def _wait_query(self, pending, name, *, timeout=None):
-        wait_seconds = self._timeout if timeout is None else timeout
-        deadline = clock_monotonic() + wait_seconds
+    def _wait_query(self, pending, name, wait_seconds):
         if pending.idle is None:
+            deadline = clock_monotonic() + wait_seconds
             while not pending.done.is_set():
                 remaining = max(0.0, deadline - clock_monotonic())
                 if get_default_clock().event_wait(pending.done, min(0.05, remaining)):
@@ -569,7 +566,7 @@ class CTPBroker(Broker):
             return
         while not pending.done.is_set() and not get_default_clock().event_wait(pending.done, 0.05):
             self._catalog_checkpoint()
-            if pending.idle.timed_out(wait_seconds, pending.done):
+            if pending.idle.timed_out(pending.done):
                 raise TimeoutError(f"{name}超时：连续 {wait_seconds:g} 秒无回调")
         self.logger.info(
             "CTP 合约查询完成 | records={} max_idle={:.3f}s local_processing={:.3f}s",
@@ -1295,7 +1292,7 @@ class CTPBroker(Broker):
         p = self._pending_queries.get(rid)
         if not p or p.done.is_set():
             return
-        if p.idle is not None and not p.idle.enter(self._timeout if p.timeout is None else p.timeout):
+        if p.idle is not None and not p.idle.enter():
             return
         try:
             with self._lock:
