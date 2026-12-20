@@ -31,11 +31,11 @@ def verify_trading(module):
         raise RuntimeError('Missing futures close presets')
     if not all(callable(getattr(module.AccountLedger, method, None)) for method in ('bind_replay', 'initial_execution')):
         raise RuntimeError('Missing account ledger')
-    if not all(callable(getattr(module, name, None)) for name in ('OrderSweep','preview_weights','clear_targets','stage_closed','futures_scope')):
+    if not all(callable(getattr(module, name, None)) for name in ('OrderSweep','preview_weights','clear_targets','closed_result','stage_execution','futures_scope')):
         raise RuntimeError('Missing account operations')
     if not all(callable(getattr(module.Risk, method, None)) for method in ('control_baseline', 'open_control', 'control_snapshot', 'control_records', 'dispatch')):
         raise RuntimeError('Missing account risk control')
-    if not all(callable(getattr(module.Executor, method, None)) for method in ('advance', 'respond', 'strategy_position', 'stage_execution', 'execution_symbols')):
+    if not all(callable(getattr(module.Executor, method, None)) for method in ('advance', 'respond', 'strategy_position', 'execution_result')):
         raise RuntimeError('Missing execution engine')
     if not all(callable(getattr(module.MarketFeed, method, None)) for method in ('quote', 'watch', 'request')):
         raise RuntimeError('Missing execution market feed')
