@@ -132,8 +132,8 @@ class Risk:
             f"catalog-{uuid4().hex}",
             operation="instrument_catalog",
             primary=False,
+            checkpoint=lambda _symbol: checkpoint(),
         )
-        guard.termination_checkpoint = lambda _symbol: checkpoint()
         try:
             with account_control_scope(guard):
                 yield
