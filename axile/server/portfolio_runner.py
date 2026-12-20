@@ -24,6 +24,8 @@ from axile.server.portfolio_function import (
 )
 
 if TYPE_CHECKING:
+    from multiprocessing.process import BaseProcess
+
     from axile.server.account_runtime.runtime import AccountRuntime
 
 PORTFOLIO_FUNCTION_TIMEOUT_SECONDS = 30.0
@@ -88,19 +90,14 @@ def _run_sample_portfolio_child(
         connection.close()
 
 
-def _stop_process(process: object) -> None:
-    """终止并收割仍在运行的样例子进程."""
-    is_alive = getattr(process, "is_alive")
-    join = getattr(process, "join")
-    terminate = getattr(process, "terminate")
-    if is_alive():
-        terminate()
-        join(timeout=2.0)
-    if is_alive():
-        kill = getattr(process, "kill", None)
-        if callable(kill):
-            kill()
-        join(timeout=2.0)
+def _stop_process(process: BaseProcess) -> None:
+    """终止并回收仍在运行的试跑进程。"""
+    if process.is_alive():
+        process.terminate()
+        process.join(timeout=2.0)
+    if process.is_alive():
+        process.kill()
+        process.join(timeout=2.0)
 
 
 def calculate_sample_portfolio(
