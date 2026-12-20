@@ -218,18 +218,16 @@ def _stop(pump, unconfirmed: bool, cancellations: list[tuple]) -> None:
     try:
         pump.checkpoint()
     except ExecutionTerminated as exc:
-        if exc.mode == "cancel_pending":
-            exc.cancel_unconfirmed = unconfirmed
-            exc.cancel_attempted = any(row[1] != "restricted" for row in cancellations)
-            for (symbol, order_id), status, reason, terminal, error in cancellations:
-                key = f"{symbol}:{order_id}"
-                exc.cancel_outcomes[key] = dict(
-                    request_status=status, reason=reason, terminal=terminal, query_error=error
-                )
-                if not terminal:
-                    exc.cancel_details[key] = error or reason
-                if status == "failed":
-                    exc.cancel_failed_order_ids.append(order_id)
+        # 撤单后可能断线，按清理回执保留已发生的操作。
+        exc.cancel_unconfirmed = unconfirmed
+        exc.cancel_attempted = any(row[1] != "restricted" for row in cancellations)
+        for (symbol, order_id), status, reason, terminal, error in cancellations:
+            key = f"{symbol}:{order_id}"
+            exc.cancel_outcomes[key] = dict(request_status=status, reason=reason, terminal=terminal, query_error=error)
+            if not terminal:
+                exc.cancel_details[key] = error or reason
+            if status == "failed":
+                exc.cancel_failed_order_ids.append(order_id)
         raise
     raise ExecutionTerminated(reason="执行已到截止时间", mode="graceful", trigger="timeout")
 
