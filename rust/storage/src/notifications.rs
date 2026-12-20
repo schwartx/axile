@@ -181,16 +181,14 @@ pub(crate) fn pending_system_accounts(connection: &Connection) -> Result<Vec<i64
 
 fn record_account_in_connection(
     connection: &Connection,
-    request: &Value,
+    event: &Value,
+    execution: Option<&str>,
 ) -> Result<Value, AnalysisError> {
-    let account_id = id(request, "account_id")?;
-    let finished = crate::time_us::parse(text(request, "finished_at")?).map_err(invalid)?;
-    let event_type = text(request, "event_type")?;
-    let ok = request["ok"]
-        .as_bool()
-        .ok_or_else(|| invalid("ok must be a boolean"))?;
-    let execution = optional_text(request, "execution_id")?;
-    let error = optional_text(request, "error")?;
+    let account_id = id(event, "account_id")?;
+    let finished = crate::time_us::parse(text(event, "finished_at")?).map_err(invalid)?;
+    let event_type = text(event, "event_type")?;
+    let ok = event["status"] == "succeeded";
+    let error = optional_text(event, "error")?;
     let changed = connection.execute(
         "INSERT INTO account_notification_state(account_id,last_success_at_us,execution_id, \
          last_attempt_event_type,last_attempt_at_us,last_attempt_execution_id,last_attempt_ok,last_attempt_error) \
@@ -298,11 +296,6 @@ fn execution_id(connection: &Connection, event: &Value) -> Result<Option<String>
         .map(Option::flatten)
 }
 
-fn account_result(event: &Value, execution_id: Option<&str>, ok: bool) -> Value {
-    json!({"account_id":event["account_id"],"execution_id":execution_id,
-        "event_type":event["event_type"],"finished_at":event["finished_at"],"ok":ok,"error":event["error"]})
-}
-
 pub fn finish(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let record_summary = match &request["record_summary"] {
         Value::Null => true,
@@ -318,14 +311,7 @@ pub fn finish(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     if record_summary && !system_event(&event) {
         if let Err(error) = immediate(&connection, || {
             let execution_id = execution_id(&connection, &event)?;
-            record_account_in_connection(
-                &connection,
-                &account_result(
-                    &event,
-                    execution_id.as_deref(),
-                    request["ok"].as_bool().unwrap(),
-                ),
-            )
+            record_account_in_connection(&connection, &event, execution_id.as_deref())
         }) {
             result["summary_error"] = json!(error.error);
         }
@@ -376,10 +362,7 @@ pub fn recover(path: &str, request: &Value) -> Result<Value, AnalysisError> {
                     &json!({"finished_at":finished,"event_type":event["event_type"],"execution_id":execution_id,"account_id":event["account_id"],"ok":null,"error":UNKNOWN}),
                 )
             } else {
-                record_account_in_connection(
-                    &connection,
-                    &account_result(&event, execution_id.as_deref(), false),
-                )
+                record_account_in_connection(&connection, &event, execution_id.as_deref())
             }
         });
         if let Err(error) = result {
