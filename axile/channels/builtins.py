@@ -53,6 +53,7 @@ from axile.channels.schedule_clock import (
 )
 from axile.channels.simulation import simulation_account_preset
 from axile.common.order_param_model import OrderParamModel
+from axile.executor.ctp import bind_channel as _bind_ctp
 from axile.executor.futures_close_policy import close_capability
 from axile.executor.models.account_config import BaseAccountConfig, CTPAccountConfig, GMAccountConfig, TQAccountConfig
 
@@ -135,12 +136,6 @@ def _estimate_ctp(runtime, *, subscribed):
     from axile.executor.ctp.settlement import estimate_equity
 
     return estimate_equity(runtime, subscribed=subscribed)
-
-
-def _bind_ctp(runtime):
-    from axile.executor.ctp import bind_channel
-
-    bind_channel(runtime)
 
 
 def _configure_ctp_market_data(values: Mapping[str, object]):
