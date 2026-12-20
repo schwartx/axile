@@ -1,4 +1,4 @@
-//! Python 历史 JSON 的非有限数只在词法层放行，字符串保持原义。
+//! 与 Python 互通的 JSON 编解码。历史非有限数只在词法层放行，字符串保持原义。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -8,6 +8,106 @@ type Result<T> = std::result::Result<T, String>;
 
 fn error(message: impl Into<String>) -> String {
     message.into()
+}
+
+// 保持 Python JSON 的插入顺序和浮点拼写。
+pub(crate) fn wire(value: &Value) -> Result<String> {
+    Ok(match value {
+        Value::Null => "null".into(),
+        Value::Bool(b) => b.to_string(),
+        Value::String(s) => serde_json::to_string(s).map_err(invalid)?,
+        Value::Number(n) => number_wire(n)?,
+        Value::Array(values) => format!(
+            "[{}]",
+            values
+                .iter()
+                .map(wire)
+                .collect::<Result<Vec<_>>>()?
+                .join(",")
+        ),
+        Value::Object(map) => format!(
+            "{{{}}}",
+            map.iter()
+                .map(|(key, value)| Ok(format!(
+                    "{}:{}",
+                    serde_json::to_string(key).map_err(invalid)?,
+                    wire(value)?
+                )))
+                .collect::<Result<Vec<_>>>()?
+                .join(",")
+        ),
+    })
+}
+fn number_wire(n: &serde_json::Number) -> Result<String> {
+    let raw = n.to_string();
+    let digits = raw.strip_prefix('-').unwrap_or(&raw);
+    // 大整数属于冻结证据与哈希，先转 f64 会改变原值。
+    if !digits.is_empty() && digits.bytes().all(|value| value.is_ascii_digit()) {
+        return Ok(if raw == "-0" { "0".into() } else { raw });
+    }
+    Ok({
+        let f = n
+            .as_f64()
+            .filter(|value| value.is_finite())
+            .ok_or_else(|| invalid("invalid float"))?;
+        let raw = serde_json::Number::from_f64(f)
+            .ok_or_else(|| invalid("invalid float"))?
+            .to_string();
+        let negative = raw.starts_with('-');
+        let unsigned = raw.trim_start_matches('-');
+        let (mantissa, explicit) = if let Some((a, b)) = unsigned.split_once(['e', 'E']) {
+            (a, b.parse::<i32>().map_err(invalid)?)
+        } else {
+            (unsigned, 0)
+        };
+        let decimal = mantissa.find('.').unwrap_or(mantissa.len()) as i32;
+        let digits = mantissa.replace('.', "");
+        let first = digits.find(|c| c != '0');
+        if let Some(first) = first {
+            let exponent = explicit + decimal - first as i32 - 1;
+            let significant = digits[first..].trim_end_matches('0');
+            let sign = if negative { "-" } else { "" };
+            if !(-4..16).contains(&exponent) {
+                let mut m = significant[..1].to_string();
+                if significant.len() > 1 {
+                    m.push('.');
+                    m.push_str(&significant[1..]);
+                }
+                format!(
+                    "{sign}{m}e{}{:02}",
+                    if exponent < 0 { "-" } else { "+" },
+                    exponent.abs()
+                )
+            } else {
+                let point = exponent + 1;
+                let mut fixed = if point <= 0 {
+                    format!("0.{}{}", "0".repeat((-point) as usize), significant)
+                } else if point as usize >= significant.len() {
+                    format!(
+                        "{}{}.0",
+                        significant,
+                        "0".repeat(point as usize - significant.len())
+                    )
+                } else {
+                    format!(
+                        "{}.{}",
+                        &significant[..point as usize],
+                        &significant[point as usize..]
+                    )
+                };
+                fixed.insert_str(0, sign);
+                fixed
+            }
+        } else if f.is_sign_negative() {
+            "-0.0".into()
+        } else {
+            "0.0".into()
+        }
+    })
+}
+
+fn invalid(message: impl std::fmt::Display) -> String {
+    format!("INVALID_DATA: {message}")
 }
 
 pub fn number_value(value: f64) -> Value {

@@ -160,7 +160,7 @@ impl<'a> Budget<'a> {
         }
         self.check(
             0,
-            (business_detail::wire(value).map_err(invalid)?.len() + spaces(value)) as u64,
+            (crate::json_codec::wire(value).map_err(invalid)?.len() + spaces(value)) as u64,
         )
     }
 }
