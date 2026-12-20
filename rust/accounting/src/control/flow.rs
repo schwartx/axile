@@ -7,12 +7,7 @@ use chrono_tz::Tz;
 pub type Ticket = (i64, u64);
 pub type Operation = (i64, Rules, Option<Rules>, Option<i64>, Vec<String>);
 pub type Groups = BTreeMap<String, (Rules, Vec<String>)>;
-pub type Policy = (
-    String,
-    Operations,
-    BTreeMap<String, Rules>,
-    BTreeMap<String, BTreeSet<String>>,
-);
+pub type Policy = (String, Operations, BTreeMap<String, Rules>);
 pub type Operations = BTreeMap<String, Operation>;
 pub type Warning = (i64, i64, i64, i64);
 pub type Receipt = (Request, i64, Vec<(i64, Hit)>, Option<Hit>, Option<Warning>);
@@ -42,14 +37,8 @@ pub struct ControlSession {
 
 impl ControlSession {
     pub fn from_policy(policy: Policy, source: String) -> LedgerResult<Self> {
-        let (zone, mut operations, limits, memberships) = policy;
+        let (zone, operations, limits) = policy;
         let timezone = zone.parse().map_err(|_| invalid("流控时区无效"))?;
-        for (op, groups) in memberships {
-            operations
-                .entry(op)
-                .or_insert_with(|| (100, [None; 3], None, None, Vec::new()))
-                .4 = groups.into_iter().collect();
-        }
         let mut groups: Groups = limits
             .into_iter()
             .map(|(key, rules)| (key, (rules, Vec::new())))
@@ -535,12 +524,7 @@ impl Risk {
 #[test]
 fn broker_cooldown_invalidates_a_handoff_before_send() {
     let mut book = Risk::default();
-    let policy = (
-        "UTC".into(),
-        Operations::new(),
-        BTreeMap::new(),
-        BTreeMap::new(),
-    );
+    let policy = ("UTC".into(), Operations::new(), BTreeMap::new());
     let session = ControlSession::from_policy(policy, "algorithm".into()).unwrap();
     book.controls.insert("run".into(), session);
     let ticket = book
