@@ -94,7 +94,6 @@ from axile.executor.ctp_input_validation import (
     validate_instrument,
 )
 from axile.executor.ctp_query_wait import QueryIdleClock
-from axile.executor.futures_combination import is_combination_instrument
 from axile.executor.instrument_catalog import catalog_deadline, catalog_remaining
 from axile.executor.instrument_catalog_records import Instrument, from_ctp
 from axile.executor.market_data_validation import (
@@ -664,11 +663,7 @@ class CTPBroker(Broker):
                         and record.extra.get("ProductID") == request.ProductID
                     )
                 else:
-                    records.extend(
-                        record
-                        for record in converted
-                        if record is not None and (symbols is not None or record.kind != "COMBINE")
-                    )
+                    records.extend(record for record in converted if record is not None)
             return records
         finally:
             state.active = False
@@ -775,12 +770,7 @@ class CTPBroker(Broker):
 
     def query_positions(self):
         """读取柜台原始持仓行。"""
-        rows = self._query("ReqQryInvestorPosition", build_query_positions(self._config()))
-        for row in rows:
-            symbol = str(getattr(row, "InstrumentID", "") or "")
-            if getattr(row, "Position", 0) and is_combination_instrument(symbol):
-                raise CtpRequestError(f"账户包含不支持的组合持仓: {symbol}")
-        return rows
+        return self._query("ReqQryInvestorPosition", build_query_positions(self._config()))
 
     def query_cash(self):
         """读取本交易日资金行。"""
