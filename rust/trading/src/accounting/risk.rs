@@ -1,5 +1,5 @@
 //! 账户流控会话、等待队列与审计。等待期间不持有原生对象借用。
-use super::ledger::error;
+use super::{engine::PyCommand, executor::PyExecutor, ledger::error};
 use axile_accounting::control::{
     AuditRow, Bucket, ControlSession, Hit, Progress, QueueRow, Quota, Window,
 };
@@ -101,29 +101,28 @@ impl PyRisk {
         id: &str,
         request: (Option<u64>, String, Option<String>, Option<String>),
         source: &str,
-        deadlines: Vec<f64>,
-        budget: Option<&Bound<'_, PyAny>>,
+        active: Option<(Bound<'_, PyExecutor>, Bound<'_, PyCommand>)>,
         checkpoint: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<(usize, Option<Hit>)> {
         let (command, op, symbol, order) = request;
         let validate =
             || -> PyResult<(Option<f64>, bool, Option<axile_accounting::control::Ticket>)> {
-                if let Some(validate) = budget {
-                    return validate
-                        .call1((
-                            id,
-                            &op,
-                            symbol.as_deref(),
-                            &deadlines,
-                            command,
-                            order.as_deref(),
-                        ))?
-                        .extract();
+                if let Some((engine, cmd)) = &active {
+                    let engine = engine.try_borrow()?;
+                    let driver = &engine.0;
+                    let (limit, cleanup) = driver
+                        .authorize_request(&cmd.try_borrow()?.0, id, &op, symbol.as_deref())
+                        .map_err(error)?;
+                    let ticket = command
+                        .map(|n| driver.operation_key(id, n, order.as_deref()))
+                        .transpose()
+                        .map_err(error)?;
+                    return Ok((limit, cleanup, ticket));
                 }
                 if command.is_some() {
                     return Err(PyRuntimeError::new_err("缺少预留额度凭据"));
                 }
-                Ok((deadlines.iter().copied().reduce(f64::min), false, None))
+                Ok((None, false, None))
             };
         let (deadline, cleanup, ticket) = validate()?;
         let clock = io.getattr("wait_clock")?;
@@ -160,7 +159,7 @@ impl PyRisk {
                     Progress::Timeout => {
                         return Err(pyo3::exceptions::PyTimeoutError::new_err(
                             "等待账户流控额度超时",
-                        ))
+                        ));
                     }
                     Progress::Complete(i, hit) => return Ok((i, hit)),
                     Progress::Wait(delay) => {
@@ -355,14 +354,13 @@ impl PyRisk {
         Ok(())
     }
     // 只在队列取得许可后调用 SDK；阻塞、重入回调和结果投递期间不借用风控。
-    #[pyo3(signature=(io, request, source, deadlines, budget, call, metadata))]
+    #[pyo3(signature=(io, request, source, active, call, metadata))]
     fn dispatch(
         slf: &Bound<'_, Self>,
         io: &Bound<'_, PyAny>,
         request: (Option<u64>, String, Option<String>, Option<String>),
         source: &str,
-        deadlines: Vec<f64>,
-        budget: Option<&Bound<'_, PyAny>>,
+        active: Option<(Bound<'_, PyExecutor>, Bound<'_, PyCommand>)>,
         call: &Bound<'_, PyAny>,
         metadata: &Bound<'_, PyDict>,
     ) -> PyResult<Py<PyAny>> {
@@ -379,8 +377,7 @@ impl PyRisk {
             &id,
             request,
             source,
-            deadlines,
-            budget,
+            active,
             (!checkpoint.is_none()).then_some(&checkpoint),
         )?;
         slf.try_borrow_mut()?

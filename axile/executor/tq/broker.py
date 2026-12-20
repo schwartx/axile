@@ -227,13 +227,13 @@ class TQBroker(Broker):
         runtime.call(cancel)
         return True
 
-    def _query_order_rows(self, *, timeout: float | None = None) -> list[dict[str, object]]:
+    def _query_order_rows(self) -> list[dict[str, object]]:
         runtime = self._require_runtime()
 
         def query(api):
             return [snapshot_entity(row) for row in getattr(api, "get_order")().values()]
 
-        return runtime.call(query) if timeout is None else runtime.call(query, timeout=timeout, read_only=True)
+        return runtime.call(query)
 
     def _query_trade_rows(self) -> list[dict[str, object]]:
         """仅转换业务查询使用的快照。"""
@@ -243,11 +243,11 @@ class TQBroker(Broker):
 
         return self._require_runtime().call(query)
 
-    def get_pending_orders(self, symbol: str | None = None, *, timeout: float | None = None) -> list[Order]:
+    def get_pending_orders(self, symbol: str | None = None) -> list[Order]:
         """查询未完成委托，可按品种筛选。"""
         runtime = self._require_runtime()
         symbol = normalize_catalog_symbol(symbol) if symbol is not None else None
-        rows = self._query_order_rows(timeout=timeout)
+        rows = self._query_order_rows()
         orders = [to_order(row, runtime.resolver) for row in rows]
         return [
             order
@@ -255,10 +255,10 @@ class TQBroker(Broker):
             if symbol is None or order.symbol == symbol or normalize_catalog_symbol(order.native_symbol) == symbol
         ]
 
-    def reconcile_terminal_order(self, symbol: str, order_id: str, *, timeout: float | None = None) -> Order | None:
+    def reconcile_terminal_order(self, symbol: str, order_id: str) -> Order | None:
         """读取 SDK 订单真实终态；缺失订单保持未知。"""
         runtime = self._require_runtime()
-        rows = self._query_order_rows(timeout=timeout)
+        rows = self._query_order_rows()
         for row in rows:
             order = to_order(row, runtime.resolver)
             if order.order_id == order_id and order.symbol == symbol:

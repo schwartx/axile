@@ -170,9 +170,6 @@ class Broker(ABC):
         """检查报价是否属于公开下单品种。"""
         return quote.symbol == self._market_data_order_symbols(symbol)[1]
 
-    def check_query_deadline(self) -> None:
-        """检查渠道特有的查询时限。"""
-
     def get_min_notional(self, symbol: str):
         """获取交易品种下单的最小名义价值."""
         _ = symbol

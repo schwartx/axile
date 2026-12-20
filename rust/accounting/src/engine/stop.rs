@@ -11,7 +11,6 @@ pub enum Cleanup {
 pub(super) struct Shutdown {
     symbols: VecDeque<String>,
     queried: bool,
-    deadline: f64,
     orders: VecDeque<Key>,
     cancels: Vec<Cancellation>,
     unconfirmed: bool,
@@ -24,27 +23,21 @@ impl Shutdown {
             ..Default::default()
         }
     }
-    pub(super) fn next(&mut self, book: &Resident, now: f64) -> Action {
+    pub(super) fn next(&mut self, book: &Resident) -> Action {
         while let Some(symbol) = self.symbols.front() {
             if !self.queried {
-                self.deadline = now + 4.;
                 self.queried = true;
-                return Action::Cleanup(Cleanup::Query(symbol.clone()), self.deadline);
+                return Action::Cleanup(Cleanup::Query(symbol.clone()));
             }
             while let Some(key) = self.orders.front() {
                 if book.session.is_terminal(key) {
                     self.orders.pop_front();
                     continue;
                 }
-                if now >= self.deadline {
-                    self.unconfirmed = true;
-                    self.orders.clear();
-                    break;
-                }
                 if self.cancels.last().is_some_and(|r| r.0 == *key) {
-                    return Action::Cleanup(Cleanup::Reconcile(key.clone()), self.deadline);
+                    return Action::Cleanup(Cleanup::Reconcile(key.clone()));
                 }
-                return Action::Cleanup(Cleanup::Cancel(key.clone()), self.deadline);
+                return Action::Cleanup(Cleanup::Cancel(key.clone()));
             }
             self.symbols.pop_front();
             self.queried = false;

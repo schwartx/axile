@@ -10,7 +10,6 @@ import msgspec
 from axile.channels.rebalance_signal import SignalAccountConfig, signal_market_descriptor
 from axile.common.order_param_model import OrderParamModel
 from axile.common.serialization import copy_data, encode_fields, from_payload, to_payload
-from axile.executor.algorithms.utils.clock import remaining_timeout
 from axile.executor.broker import Broker
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import OrderDirection, OrderType, PositionDirection
@@ -127,16 +126,12 @@ class LocalBroker(Broker):
         """仅从行情配置取数，缺失或过期不能成交。"""
         source = self.config.quote_source
         if source.kind == "custom":
-            rows = read_custom_quotes(source.code, symbols, remaining_timeout(self.account.execution_timeout))
+            rows = read_custom_quotes(source.code, symbols, self.account.execution_timeout)
         else:
             state = self.assets.contract_state or {}
             starts = {leg["symbol"]: leg.get("time", 0) for leg in state.get("legs", {}).values()}
             rows = _read_channel_quotes(
-                source,
-                symbols,
-                remaining_timeout(self.account.execution_timeout),
-                market_config=self.market_config,
-                starts=starts,
+                source, symbols, self.account.execution_timeout, market_config=self.market_config, starts=starts
             )
         self.quotes.update(rows)
         for quote in rows.values():
@@ -152,7 +147,7 @@ class LocalBroker(Broker):
         """产品规则来自本地设置，分档参数由来源账户只读提供。"""
         if self.config.follow_account_id is not None:
             return self.catalog.contract_parameters(self.config.follow_account_id, symbols)
-        return product_rules.reader()(symbols, remaining_timeout(self.account.execution_timeout))
+        return product_rules.reader()(symbols)
 
     def get_tick_size(self, symbol):
         """读取盘口的最小价格变动单位。"""

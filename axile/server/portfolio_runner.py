@@ -14,7 +14,7 @@ from axile.channels.simulation import SimulationAccount
 from axile.common.python_output import capture_python_output
 from axile.common.serialization import copy_data
 from axile.executor import asset_observations
-from axile.executor.algorithms.utils.clock import clock_monotonic, operation_budget
+from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.server._native._trading import PriceData
 from axile.server.context import Context, ContextSettings
@@ -252,12 +252,8 @@ async def calculate_portfolio(
         short_leverage=overrides.get("short_leverage", short),
         weight_precision=account.weight_precision,
     )
-    controller = runtime.executor.controller if execution_id else None
-    if controller is not None:
-        deadline = controller.deadline
-    elif deadline is None:
+    if not execution_id and deadline is None:
         deadline = clock_monotonic() + PORTFOLIO_FUNCTION_TIMEOUT_SECONDS
-    assert deadline is not None
     if not execution_id and not runtime.ready:
         from axile.channels import get_channel
         from axile.server.connection_state import AccountConnectionUnavailable
@@ -277,7 +273,7 @@ async def calculate_portfolio(
             timeout=deadline - clock_monotonic(),
         )
 
-    def calculate(owner: AccountRuntime, read_assets=None):
+    def calculate(owner: AccountRuntime, read_assets=None, *, checkpoint):
         reference = None
         if str(account.trade_channel) == "ctp" and not execution_id:
             from axile.executor.ctp.settlement import get_valuation_quote
@@ -299,16 +295,13 @@ async def calculate_portfolio(
         target.reference_quotes = context.reference_quotes
         return target
 
-    def checkpoint():
-        if controller is not None:
-            if controller.cancel_event.is_set() or clock_monotonic() >= deadline:
-                controller.checkpoint(runtime.ledger)
-        elif clock_monotonic() >= deadline:
-            raise TimeoutError("组合计算超时")
-
     if not execution_id:
-        with operation_budget(deadline):
-            return await native_call(runtime.read_sync, account, calculate)
+
+        def checkpoint():
+            if clock_monotonic() >= deadline:
+                raise TimeoutError("组合计算超时")
+
+        return await native_call(runtime.read_sync, account, partial(calculate, checkpoint=checkpoint))
 
     def run():
         from axile.server.account_runtime.execution import bind_execution
@@ -317,11 +310,11 @@ async def calculate_portfolio(
         pump.controller.checkpoint(runtime.ledger)
         return calculate(
             runtime,
-            partial(asset_observations.initial_assets, runtime, execution_id, deadline=pump.controller.deadline),
+            partial(asset_observations.initial_assets, runtime, execution_id),
+            checkpoint=partial(pump.controller.checkpoint, runtime.ledger),
         )
 
-    with operation_budget(deadline):
-        return await native_call(run)
+    return await native_call(run)
 
 
 __all__ = [

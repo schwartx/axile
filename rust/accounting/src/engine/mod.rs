@@ -135,7 +135,7 @@ pub enum Action {
     /// 查询行权状态
     QueryExercise(String),
     /// 清理执行
-    Cleanup(Cleanup, f64),
+    Cleanup(Cleanup),
     /// 停止执行
     Stop(bool, Vec<Cancellation>),
 }

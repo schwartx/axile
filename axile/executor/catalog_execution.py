@@ -7,12 +7,10 @@ from dataclasses import replace
 
 from axile.channels.algorithm_scopes import is_futures_product_scope
 from axile.executor import asset_observations, quota
-from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.futures_combination import parse_combination_legs
 from axile.executor.instrument_catalog import CatalogError
 from axile.executor.instrument_catalog_records import Instrument, normalize_catalog_symbol
 
-_prepare_deadline: ContextVar[float | None] = ContextVar("catalog_prepare_deadline", default=None)
 catalog_frozen = ContextVar("catalog_frozen", default=False)
 
 
@@ -76,16 +74,10 @@ def load_symbols(broker, catalog, symbols, check_catalog, timeout=None):
     """加载所需合约及关联标的。"""
     if not symbols:
         return
-    if timeout is None and not broker._catalog_requires_specs:
-        timeout = 15.0
-    deadline = None if timeout is None else clock_monotonic() + timeout
     required = list(dict.fromkeys(symbols))
     while True:
         check_catalog()
-        remaining = None if deadline is None else deadline - clock_monotonic()
-        if remaining is not None and remaining <= 0:
-            raise CatalogError("等待合约资料超时", "CATALOG.TIMEOUT")
-        rows = catalog.ensure(required, check_catalog, remaining, require_specs=broker._catalog_requires_specs)
+        rows = catalog.ensure(required, check_catalog, timeout, require_specs=broker._catalog_requires_specs)
         dependencies: list[str] = []
         for record in rows.values():
             underlying = str(record.extra.get("UnderlyingInstrID", "") or "")
@@ -128,30 +120,23 @@ def prepare_symbols(runtime, symbols, execution):
     """交易前一次加载所需合约资料。"""
     broker = runtime.broker
     broker._catalog_records = {}
-    started = clock_monotonic()
-    deadline = None if broker._catalog_requires_specs else started + 15.0
-    token = _prepare_deadline.set(deadline)
-    try:
-        _check_catalog(runtime)
-        if runtime.channel_type == "ctp":
-            assets = (
-                asset_observations.initial_assets(runtime, execution)
-                if execution is not None
-                else runtime.ledger.read_assets(None, execution=None)
-            )
-            symbols.extend(p.symbol for p in assets.positions)
-        else:
-            from axile.executor.tq.fills import _catalog_related_symbols
+    _check_catalog(runtime)
+    if runtime.channel_type == "ctp":
+        assets = (
+            asset_observations.initial_assets(runtime, execution)
+            if execution is not None
+            else runtime.ledger.read_assets(None, execution=None)
+        )
+        symbols.extend(p.symbol for p in assets.positions)
+    else:
+        from axile.executor.tq.fills import _catalog_related_symbols
 
-            symbols.extend(_catalog_related_symbols(runtime))
-        remaining = None if deadline is None else max(0.0, deadline - clock_monotonic())
-        ensure_instrument_symbols(runtime, symbols, remaining)
-        broker._catalog_checkpoint()
-        _check_catalog(runtime)
-        if execution is not None:
-            catalog_frozen.set(True)
-    finally:
-        _prepare_deadline.reset(token)
+        symbols.extend(_catalog_related_symbols(runtime))
+    ensure_instrument_symbols(runtime, symbols)
+    broker._catalog_checkpoint()
+    _check_catalog(runtime)
+    if execution is not None:
+        catalog_frozen.set(True)
     return broker._resolve_trade_symbol
 
 
@@ -164,15 +149,3 @@ def _check_catalog(runtime):
     guard = quota.get_control_session(runtime)
     if guard and guard.termination_checkpoint:
         guard.termination_checkpoint(None)
-    else:
-        checkpoint(runtime.broker, None)
-
-
-def checkpoint(broker, executor, symbol=None):
-    """执行终止、合约加载和柜台请求分别遵守各自的截止时间。"""
-    if executor:
-        executor.controller.checkpoint(executor.book)
-    deadline = _prepare_deadline.get()
-    if deadline is not None and clock_monotonic() >= deadline:
-        raise TimeoutError("等待合约资料超时")
-    broker.check_query_deadline()

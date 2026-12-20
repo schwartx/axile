@@ -10,13 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import uuid4
 
-from axile.executor.algorithms.utils.clock import (
-    clock_monotonic,
-    clock_now_iso,
-    get_default_clock,
-    operation_budget,
-    operation_deadlines,
-)
+from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso, get_default_clock
 from axile.executor.instrument_catalog_records import Instrument, catalog_year, normalize_catalog_symbol
 
 type Query = Callable[[list[str] | None, float | None], list[Instrument]]
@@ -40,11 +34,8 @@ class CatalogError(RuntimeError):
 
 
 def catalog_deadline(timeout: float | None) -> float | None:
-    """合约查询沿用当前操作期限，来源调用只能缩短等待时间。"""
-    deadlines = operation_deadlines.get()
-    if timeout is not None:
-        deadlines = (*deadlines, clock_monotonic() + timeout)
-    return min(deadlines, default=None)
+    """目录服务只限制本次查询的等待时间。"""
+    return None if timeout is None else clock_monotonic() + timeout
 
 
 def catalog_remaining(deadline: float | None) -> float | None:
@@ -305,9 +296,8 @@ class InstrumentCatalog:
     ) -> dict[str, Instrument]:
         """有界查询指定原会话，跳过共享缓存和补齐任务，不改写缓存。"""
         deadline = catalog_deadline(timeout)
-        with operation_budget(deadline):
-            rows, _ = self._load(symbols, deadline, require_specs=require_specs, source_name=source_name)
-            catalog_remaining(deadline)
+        rows, _ = self._load(symbols, deadline, require_specs=require_specs, source_name=source_name)
+        catalog_remaining(deadline)
         return {
             symbol: next(row for row in rows if normalize_catalog_symbol(symbol) in {row.key, row.symbol})
             for symbol in symbols
@@ -319,8 +309,7 @@ class InstrumentCatalog:
 
         def invoke() -> None:
             try:
-                with operation_budget(deadline):
-                    attempt.rows = query(symbols, catalog_remaining(deadline))
+                attempt.rows = query(symbols, timeout)
             except Exception as exc:
                 attempt.error = exc
             finally:
@@ -431,8 +420,7 @@ class InstrumentCatalog:
         deadline: float | None,
     ) -> None:
         try:
-            with operation_budget(deadline):
-                rows, channel = self._load(symbols, deadline, require_specs=require_specs, source_name=source_name)
+            rows, channel = self._load(symbols, deadline, require_specs=require_specs, source_name=source_name)
             with self._lock:
                 if not self._closed:
                     catalog_remaining(deadline)

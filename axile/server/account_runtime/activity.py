@@ -13,7 +13,7 @@ from loguru import logger
 from axile.channels import get_channel
 from axile.common.serialization import to_payload
 from axile.executor import asset_observations
-from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso
+from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.executor.order_queries import query_recent_orders, query_recent_trades
 from axile.server._native._trading import Trade
 from axile.server.account_runtime import account_pb2 as pb
@@ -99,11 +99,7 @@ def sync_activity(runtime: Any, symbol: str | None, facts: frozenset[int]) -> li
         if len(symbols) > 8:
             errors.append("品种较多，本次仅核对前8个品种；可指定品种继续核对")
         symbols = symbols[:8]
-    deadline = clock_monotonic() + 20
     for item in symbols:
-        if clock_monotonic() >= deadline:
-            errors.append("核对时间已达上限，剩余品种未核对")
-            break
         _query_symbol(queries, item, errors)
     ledger.mark_query(symbol or "", (f"{labels}：{scope}", errors, clock_now_iso(tz=UTC)))
     runtime.state.notify(pb.WatchRequest.ACTIVITY)

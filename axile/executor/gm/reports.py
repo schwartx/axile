@@ -9,10 +9,9 @@ from typing import Literal
 from axile.common.china_stock import SHANGHAI, stock_phase
 from axile.common.serialization import encode_fields
 from axile.executor import market_data_validation, order_queries
-from axile.executor.algorithms.utils.clock import clock_monotonic, get_default_clock
+from axile.executor.algorithms.utils.clock import get_default_clock
 from axile.executor.market_data_validation import MarketDataPurpose
 from axile.executor.quota import dispatch
-from axile.executor.termination_cleanup import cleanup_timeout
 from axile.server._native._trading import (
     AccountAssets,
     Order,
@@ -20,17 +19,14 @@ from axile.server._native._trading import (
 )
 
 
-def get_account_assets(
-    runtime, *, execution, deadline, positions: Literal["local", "broker"] = "broker"
-) -> AccountAssets:
-    """获取账户资产，持仓与资金查询共用执行剩余时间。"""
+def get_account_assets(runtime, *, execution, positions: Literal["local", "broker"] = "broker") -> AccountAssets:
+    """按账本版本核对账户资产。"""
     return _assets(
         runtime.broker,
         runtime.ledger,
         partial(dispatch, runtime),
         positions,
         execution,
-        deadline,
     )
 
 
@@ -42,24 +38,16 @@ def probe(broker, ledger, guard):
     bind_reports(broker, ledger)
     broker.connect(request=send)
     broker.connection.step("account_assets", "running")
-    return _assets(broker, ledger, send, "broker", None, None)
+    return _assets(broker, ledger, send, "broker", None)
 
 
-def _assets(broker, ledger, send, positions, execution, deadline):
+def _assets(broker, ledger, send, positions, execution):
     if not broker.account_id:
         raise ValueError("账户ID未初始化")
 
-    def query_timeout() -> float:
-        if deadline is None:
-            return 10.0
-        remaining = deadline - clock_monotonic()
-        if remaining <= 0:
-            raise TimeoutError("GM 资产查询已到截止时间")
-        return min(10.0, remaining)
-
     if positions == "local":
         revision = ledger.revision
-        total, available, diagnostics = send("query_account", lambda: broker._query_cash(query_timeout()))
+        total, available, diagnostics = send("query_account", broker._query_cash)
         return ledger.apply_cash(
             revision,
             total,
@@ -71,14 +59,14 @@ def _assets(broker, ledger, send, positions, execution, deadline):
     order_queries.sync_orders(
         ledger,
         send,
-        lambda: ledger.stock_reports(broker._query_order_records(timeout=query_timeout())),
+        lambda: ledger.stock_reports(broker._query_order_records()),
         drop_missing=True,
     )
     revision = ledger.revision
-    fills = send("query_trades", lambda: broker._query_trade_records(timeout=query_timeout()))
+    fills = send("query_trades", broker._query_trade_records)
     fills = ledger.stock_reports(fills)
-    positions_raw = send("query_positions", lambda: broker._query_positions(query_timeout()))
-    cash = send("query_account", lambda: broker._query_cash(query_timeout()))
+    positions_raw = send("query_positions", broker._query_positions)
+    cash = send("query_account", broker._query_cash)
     assets = broker._assets(positions_raw, cash)
     ledger.remember_assets(assets, execution, revision=revision, confirmed=fills)
     return assets
@@ -104,7 +92,7 @@ def query_recent_orders(runtime, symbol=None):
 
 def get_pending_orders(runtime, symbol=None):
     """关联未完成委托。"""
-    return runtime.ledger.stock_reports(runtime.broker.get_pending_orders(symbol, timeout=cleanup_timeout() or 10.0))
+    return runtime.ledger.stock_reports(runtime.broker.get_pending_orders(symbol))
 
 
 def query_recent_trades(runtime, symbol=None):

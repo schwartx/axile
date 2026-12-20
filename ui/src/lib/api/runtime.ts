@@ -73,9 +73,7 @@ export async function command<K extends Unary>(
       send?.({ ...request, payload: undefined })
       reject(signal?.reason ?? new DOMException('账户请求超时，操作结果未确认', 'TimeoutError'))
     }
-    // 仅结束页面等待，已提交的柜台操作仍由账户进程收尾。
-    const limit = timeoutMs ?? (['connect', 'disconnect', 'sync', 'cancelOrder', 'getMarginRates', 'getCommissionRates'].includes(key) ? 30_000 : undefined)
-    const timer = limit === undefined ? undefined : setTimeout(cancel, limit)
+    const timer = timeoutMs === undefined ? undefined : setTimeout(cancel, timeoutMs)
     signal?.addEventListener('abort', cancel)
     listeners.set(id, { request, receive: (data, status) => {
       finish()

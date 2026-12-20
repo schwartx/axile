@@ -8,7 +8,7 @@ from axile.common.china_stock import SHANGHAI
 from axile.common.market_calendar import evaluate_channel_calendar_moment
 from axile.common.serialization import to_payload
 from axile.executor import pricing
-from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now, operation_budget
+from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now
 from axile.executor.catalog_execution import catalog_frozen, resolve_plan_symbols
 from axile.executor.models.execution_result import TargetSizingDecision
 from axile.executor.models.portfolio_target import PortfolioTarget, normalize_target_weights
@@ -129,10 +129,9 @@ async def preview_rebalance(runtime, request):
             result.planning_error = "请连接账户后预览调仓"
             return result
         try:
-            with operation_budget(deadline):
-                rows = await native_call(
-                    runtime.read_sync, account, lambda owner: plan_rebalance(owner, account, portfolio, request)
-                )
+            rows = await native_call(
+                runtime.read_sync, account, lambda owner: plan_rebalance(owner, account, portfolio, request)
+            )
             if clock_monotonic() >= deadline:
                 raise TimeoutError("调仓预览超时")
             result.rows_json = encode(rows)

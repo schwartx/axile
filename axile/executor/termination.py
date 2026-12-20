@@ -119,7 +119,7 @@ class ExecutionTerminationController:
 
     @property
     def deadline(self) -> float | None:
-        """策略与 SDK 共享同一绝对期限。"""
+        """本轮执行的截止时间，供执行引擎调度。"""
         return self._started + self._timeout if self._timeout > 0 else None
 
     def elapsed_seconds(self) -> float:

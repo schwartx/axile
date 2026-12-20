@@ -19,11 +19,11 @@ def closeable_volume(volume: float, frozen: float) -> float:
     return max(0.0, volume - frozen)
 
 
-def get_account_assets(runtime, *, positions="broker", execution=None, deadline=None):
+def get_account_assets(runtime, *, positions="broker", execution=None):
     """普通查询不借用执行身份，执行入口显式传入本轮参数。"""
     if positions == "broker" and runtime.channel_type in ("gm", "tq") and runtime.ledger.execution is not None:
         return runtime.ledger.read_assets(None, execution=execution)
-    return runtime.plugin.read_assets(runtime, positions=positions, execution=execution, deadline=deadline)
+    return runtime.plugin.read_assets(runtime, positions=positions, execution=execution, deadline=None)
 
 
 def get_account_cash_flows(runtime) -> list[ChannelCashFlow]:
@@ -42,7 +42,7 @@ def get_income_statement(runtime, day: str) -> list[IncomeEntry]:
     raise NotImplementedError("该渠道暂不支持损益流水查询")
 
 
-def initial_assets(runtime, expected, *, deadline=None, require_positions=False, quantity=False):
+def initial_assets(runtime, expected, *, require_positions=False, quantity=False):
     """本轮已校准的持仓直接复用。只有第一次读取可以建立基准。"""
     ledger = runtime.ledger
     if runtime.channel_type == "ctp":
@@ -74,7 +74,7 @@ def initial_assets(runtime, expected, *, deadline=None, require_positions=False,
         from axile.executor.tq import fills
 
         return fills.get_account_assets(runtime, execution=expected, valuation_cache_only=True)
-    return get_account_assets(runtime, execution=expected, deadline=deadline)
+    return get_account_assets(runtime, execution=expected)
 
 
 def sync_ctp_positions(runtime, execution=None, version=None):

@@ -50,7 +50,7 @@ def reader():
     """为本轮计算固定一份参数快照。"""
     snapshot = saved()
 
-    def read(symbols: list[str], remaining: float) -> dict:
+    def read(symbols: list[str]) -> dict:
         result = {}
         for symbol in symbols:
             exchange, _, contract = symbol.rpartition(".")

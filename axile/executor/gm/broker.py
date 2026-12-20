@@ -38,7 +38,6 @@ from loguru import logger
 from axile.channels.market_data import MarketDataStatus
 from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
 from axile.common.serialization import encode_fields
-from axile.executor.algorithms.utils.clock import remaining_timeout
 from axile.executor.broker import Broker
 from axile.executor.connection_state import preserve_connection_failure
 from axile.executor.constants.order_status import OrderStatus
@@ -211,7 +210,7 @@ class GMBroker(Broker):
         # GM 对无效账户也可能返回空列表；空持仓/订单不能证明账户有效。
         if operation == "get_cash" and kwargs.get("account_id") in {None, self.account_id}:
             with self.connection.accessing():
-                cash = bridge.call(operation, timeout=remaining_timeout(timeout), **kwargs)
+                cash = bridge.call(operation, timeout=timeout, **kwargs)
                 returned_account = cash.get("account_id") if isinstance(cash, dict) else None
                 if not cash or returned_account not in {None, "", self.account_id}:
                     error = RuntimeError(
@@ -228,7 +227,7 @@ class GMBroker(Broker):
                     logger.error("{}", error)
                     raise error
                 return cash
-        return bridge.call(operation, timeout=remaining_timeout(timeout), **kwargs)
+        return bridge.call(operation, timeout=timeout, **kwargs)
 
     def is_monitoring(self) -> bool:
         """检查是否正在监控."""
@@ -242,17 +241,17 @@ class GMBroker(Broker):
 
     def get_account_assets(self) -> AccountAssets:
         """直接查询柜台持仓和资金。"""
-        return self._assets(self._query_positions(10.0), self._query_cash(10.0))
+        return self._assets(self._query_positions(), self._query_cash())
 
     def query_trades(self, symbol: str, order_id: str) -> list[Trade]:
         """按原生委托号查询成交。"""
         return [t for t in self.query_recent_trades(symbol) if t.order_id == order_id]
 
-    def _query_cash(self, timeout):
-        return _gm_cash_snapshot(self._request("get_cash", account_id=self.account_id, timeout=timeout))
+    def _query_cash(self):
+        return _gm_cash_snapshot(self._request("get_cash", account_id=self.account_id, timeout=10.0))
 
-    def _query_positions(self, timeout):
-        return self._request("get_position", account_id=self.account_id, timeout=timeout)
+    def _query_positions(self):
+        return self._request("get_position", account_id=self.account_id, timeout=10.0)
 
     def _assets(self, raw_positions, cash):
         total_asset, available_cash, cash_diagnostics = cash
@@ -358,7 +357,7 @@ class GMBroker(Broker):
 
         return market_data
 
-    def _query_unfinished_order_records(self, account_id: str | None = None, *, timeout=10.0) -> list[Order]:
+    def _query_unfinished_order_records(self, account_id: str | None = None) -> list[Order]:
         """获取账户级 unfinished-order 统一订单快照，不处理账户控制."""
         query_account_id = account_id or self.account_id
         if not query_account_id:
@@ -367,12 +366,12 @@ class GMBroker(Broker):
             from_gm_order(order)
             for order in cast(
                 "list[dict[str, Any]]",
-                self._request("get_unfinished_orders", account_id=self.account_id, timeout=timeout),
+                self._request("get_unfinished_orders", account_id=self.account_id, timeout=10.0),
             )
             if order.get("account_id") == query_account_id
         ]
 
-    def _query_trade_records(self, account_id: str | None = None, *, timeout: float = 10.0) -> list[Trade]:
+    def _query_trade_records(self, account_id: str | None = None) -> list[Trade]:
         """获取账户级 execution reports 统一成交快照，不处理账户控制."""
         query_account_id = account_id or self.account_id
         if not query_account_id:
@@ -381,13 +380,13 @@ class GMBroker(Broker):
             converted
             for trade in cast(
                 "list[dict[str, Any]]",
-                self._request("get_execution_reports", account_id=self.account_id, timeout=timeout),
+                self._request("get_execution_reports", account_id=self.account_id, timeout=10.0),
             )
             if trade.get("account_id") == query_account_id
             and (converted := convert_gm_trade_to_trade_record(trade)) is not None
         ]
 
-    def _query_order_records(self, account_id: str | None = None, *, timeout: float = 10.0) -> list[Order]:
+    def _query_order_records(self, account_id: str | None = None) -> list[Order]:
         """获取账户级 all-orders 统一订单快照，不处理账户控制."""
         query_account_id = account_id or self.account_id
         if not query_account_id:
@@ -396,7 +395,7 @@ class GMBroker(Broker):
             from_gm_order(order)
             for order in cast(
                 "list[dict[str, Any]]",
-                self._request("get_orders", account_id=self.account_id, timeout=timeout),
+                self._request("get_orders", account_id=self.account_id, timeout=10.0),
             )
             if order.get("account_id") == query_account_id
         ]
@@ -409,7 +408,7 @@ class GMBroker(Broker):
         """读取 GM 当前可查询的账户成交。"""
         return [trade for trade in self._query_trade_records() if symbol is None or trade.symbol == symbol]
 
-    def cancel_order(self, symbol: str, order_id: str, *, timeout=10.0) -> bool:
+    def cancel_order(self, symbol: str, order_id: str) -> bool:
         """
         撤销指定订单.
 
@@ -431,7 +430,7 @@ class GMBroker(Broker):
 
         self._request(
             "order_cancel",
-            timeout=timeout,
+            timeout=10.0,
             wait_cancel_orders=[{"cl_ord_id": order_id, "account_id": self.account_id}],
         )
         logger.info(f"撤销订单请求已提交: {symbol} 订单ID {order_id}")
@@ -500,7 +499,7 @@ class GMBroker(Broker):
 
         positions = cast(
             "list[Any]",
-            self._query_positions(10.0),
+            self._query_positions(),
         )
         if not positions:
             return 0.0
@@ -514,13 +513,9 @@ class GMBroker(Broker):
             available_long_volume += _gm_available_volume(pos_dict)
         return available_long_volume
 
-    def get_pending_orders(self, symbol: str | None = None, *, timeout=10.0) -> list[Order]:
+    def get_pending_orders(self, symbol: str | None = None) -> list[Order]:
         """获取未完成订单."""
-        return [
-            order
-            for order in self._query_unfinished_order_records(timeout=timeout)
-            if symbol is None or order.symbol == symbol
-        ]
+        return [order for order in self._query_unfinished_order_records() if symbol is None or order.symbol == symbol]
 
     def get_tick_size(self, symbol: str) -> float | None:
         """获取品种的最小价格变动单位."""

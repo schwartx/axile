@@ -15,7 +15,7 @@ from loguru import logger
 from axile.channels import get_channel
 from axile.common.serialization import to_payload
 from axile.executor import asset_observations, ctp
-from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_ms
+from axile.executor.algorithms.utils.clock import clock_now_ms
 from axile.executor.instrument_catalog import CatalogError
 from axile.server._native import _core
 from axile.server.account_config import apply_config
@@ -279,7 +279,7 @@ class AccountService(AccountServiceServicer):
 
     async def GetInstruments(self, request, context):
         """初始化中也能独立查询柜台，不能等交易槽位。"""
-        return await native_call(self.runtime.catalog.fetch, request, context.time_remaining())
+        return await native_call(self.runtime.catalog.fetch, request)
 
     async def _ctp(self, query):
         if str(self.runtime.config.trade_channel) != "ctp":
@@ -313,19 +313,18 @@ class AccountService(AccountServiceServicer):
         return pb.Settlement(statement_json=encode(data))
 
     async def GetValuationQuotes(self, request, context):
-        """在 RPC 剩余预算内获取可用的估值行情。"""
+        """请求取消后停止查询后续品种。"""
         try:
             await self.runtime.require_idle()
         except Busy:
             return pb.Quotes()
-        deadline = clock_monotonic() + (context.time_remaining() or 5)
 
         from axile.executor.ctp.settlement import get_valuation_quote
 
         def quotes(owner):
             rows = {}
             for symbol in request.symbols:
-                if clock_monotonic() >= deadline:
+                if context.cancelled():
                     break
                 try:
                     rows[symbol] = encode(to_payload(get_valuation_quote(owner, symbol), mode="json"))
@@ -337,8 +336,7 @@ class AccountService(AccountServiceServicer):
 
     async def GetProductInstruments(self, request, context):
         """按品种查询合约。"""
-        timeout = context.time_remaining() or 5
-        rows = await self._ctp(lambda owner: ctp.query_catalog(owner, list(request.symbols), timeout, by_product=True))
+        rows = await self._ctp(lambda owner: ctp.query_catalog(owner, list(request.symbols), by_product=True))
         return pb.Instruments(rows=[wire(row) for row in rows])
 
     async def Watch(self, requests, context):

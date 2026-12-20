@@ -262,9 +262,9 @@ impl PyCommand {
             Action::RefreshCash => "refresh_cash",
             Action::Exercise(..) => "exercise",
             Action::QueryExercise(_) => "query_exercise",
-            Action::Cleanup(Cleanup::Query(_), _) => "cleanup_query",
-            Action::Cleanup(Cleanup::Cancel(_), _) => "cleanup_cancel",
-            Action::Cleanup(Cleanup::Reconcile(_), _) => "cleanup_reconcile",
+            Action::Cleanup(Cleanup::Query(_)) => "cleanup_query",
+            Action::Cleanup(Cleanup::Cancel(_)) => "cleanup_cancel",
+            Action::Cleanup(Cleanup::Reconcile(_)) => "cleanup_reconcile",
             Action::Stop(..) => "stop",
         }
     }
@@ -290,8 +290,8 @@ impl PyCommand {
     #[getter]
     fn key(&self) -> Option<Key> {
         match &self.0.action {
-            Action::Cleanup(Cleanup::Query(s), _) => Some((s.clone(), String::new())),
-            Action::Cleanup(Cleanup::Cancel(k) | Cleanup::Reconcile(k), _)
+            Action::Cleanup(Cleanup::Query(s)) => Some((s.clone(), String::new())),
+            Action::Cleanup(Cleanup::Cancel(k) | Cleanup::Reconcile(k))
             | Action::Cancel(k, _)
             | Action::Reconcile(k)
             | Action::Trades(k) => Some(k.clone()),
@@ -334,14 +334,6 @@ impl PyCommand {
             Action::Exercise(a, q, _) => Some((a, *q, self.0.requires_valuation())),
             Action::QueryExercise(id) => Some((id, 0, false)),
             _ => None,
-        }
-    }
-    #[getter]
-    fn cleanup_deadline(&self) -> Option<f64> {
-        if let Action::Cleanup(_, deadline) = &self.0.action {
-            Some(*deadline)
-        } else {
-            None
         }
     }
     #[getter]

@@ -9,7 +9,6 @@ import traceback
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from functools import partial
 from typing import Any
 
 from axile.channels import get_channel
@@ -18,14 +17,14 @@ from axile.domain.execution import ExecutionKind
 from axile.executor.algorithms.core.base import AlgorithmFunc
 from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError, MarketTrade
 from axile.executor.algorithms.exceptions import execution_error_message
-from axile.executor.algorithms.utils.clock import get_default_clock, operation_budget
+from axile.executor.algorithms.utils.clock import get_default_clock
 from axile.executor.commands import validate_quote
 from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.executor.models.execution_result import TargetSizingDecision
 from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.executor.order_cancellation import CancelNotAllowedError
 from axile.executor.pricing import ConvertedPricing
-from axile.executor.quota import AccountControlBlockedError, account_control_scope, command_budget
+from axile.executor.quota import AccountControlBlockedError, account_control_scope
 from axile.executor.replay_actions import replay_observer
 from axile.executor.request import product_key
 from axile.executor.termination import ExecutionTerminated, ExecutionTerminationController
@@ -284,13 +283,10 @@ class ExecutionLoop:
         self.engine.strategy_finished(self.execution_id, cmd.leg, issue)
 
     def _perform(self, perform, cmd: Any) -> tuple:
-        token = command_budget.set(partial(self.engine.request_budget, cmd))
         try:
-            deadline = self.controller.deadline if self.controller and not cmd.kind.startswith("cleanup_") else None
-            with operation_budget(deadline):
+            with account_control_scope(self.control, command=(self.engine, cmd)):
                 return perform(cmd)
         finally:
-            command_budget.reset(token)
             self.control._signal(self.engine.discard_operation(cmd.ticket, self.control._now_ms()))
 
     async def _command(self, perform, make_feed, logger, cmd: Any) -> None:
@@ -524,7 +520,7 @@ class Executor(ExecutionLoop):
 
         self.controller.checkpoint(self.book)
         if self.close_all_positions:
-            self.snapshot = read_assets(deadline=self.controller.deadline)
+            self.snapshot = read_assets()
 
         self.forbidden_symbols, self.risk_symbols = limits
         self.algorithm = evidence["algorithm"]
@@ -548,7 +544,6 @@ class Executor(ExecutionLoop):
         )
         if not self.close_all_positions:
             self.snapshot = read_assets(
-                deadline=self.controller.deadline,
                 require_positions=bool(evidence.get("require_portfolio_positions")),
                 quantity=self.target.mode == "quantity",
             )

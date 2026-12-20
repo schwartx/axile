@@ -6,7 +6,6 @@ from axile.executor import order_queries, quota
 from axile.executor.quota import dispatch
 from axile.executor.replay_actions import replay_operation
 from axile.executor.termination import ExecutionTerminated
-from axile.executor.termination_cleanup import cleanup_timeout
 from axile.server._native import _trading
 
 
@@ -154,8 +153,6 @@ def _send_cancel(runtime, symbol: str, order_id: str, authorize, event_id) -> bo
     authorize()
     if runtime.plugin.cancel_returns_order:
         return _cancel_and_confirm(runtime, symbol, order_id)
-    if runtime.channel_type == "gm":
-        return runtime.broker.cancel_order(symbol, order_id, timeout=cleanup_timeout() or 10.0)
     return runtime.broker.cancel_order(symbol, order_id)
 
 

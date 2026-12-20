@@ -5,17 +5,15 @@ from __future__ import annotations
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from functools import partial
 from threading import Event, Lock
 from typing import Any
 from uuid import uuid4
 from weakref import finalize, ref
 
-from axile.executor.algorithms.utils.clock import get_default_clock, operation_deadlines
+from axile.executor.algorithms.utils.clock import get_default_clock
 from axile.server._native import _trading
 
 _scope: ContextVar[tuple | None] = ContextVar("quota_scope", default=None)
-command_budget: ContextVar[object | None] = ContextVar("command_budget", default=None)
 
 
 class AccountControlBlockedError(RuntimeError):
@@ -46,9 +44,12 @@ class AccountControlBlockedError(RuntimeError):
 
 
 @contextmanager
-def account_control_scope(guard, *, source=None):
+def account_control_scope(guard, *, source=None, command=None):
     """来源只在当前调用生效，账户归属由绑定的原生风控确定。"""
-    token = _scope.set((guard, source or guard.operation_source))
+    scope = _scope.get()
+    if command is None and scope and scope[0] is guard:
+        command = scope[2]
+    token = _scope.set((guard, source or guard.operation_source, command))
     try:
         yield
     finally:
@@ -63,9 +64,7 @@ def dispatch(owner, operation, call, *, symbol=None, ticket=None, metadata=None)
         session = resident.background(owner.config)
     else:
         if guard is None:
-            from axile.executor.catalog_execution import checkpoint
-
-            guard = Quota.standalone(owner.channel_type, checkpoint=partial(checkpoint, owner.broker, None))
+            guard = Quota.standalone(owner.channel_type)
         session = nullcontext(guard)
     with session as guard, account_control_scope(guard):
         return guard.dispatch(operation, call, symbol=symbol, ticket=ticket, metadata=metadata)
@@ -93,7 +92,7 @@ class Quota:
     _active: Any = field(default_factory=lambda: ContextVar("control_call", default=()), init=False)
 
     @classmethod
-    def standalone(cls, channel, run=None, *, risk=None, clock=None, checkpoint=None):
+    def standalone(cls, channel, run=None, *, risk=None, clock=None):
         """为不持久化的独立调用直接绑定风控。"""
         from axile.server._native import _core
 
@@ -103,7 +102,6 @@ class Quota:
             channel=channel,
             policy=_core.AccountControlPolicy(timezone="UTC"),
             wait_clock=clock or get_default_clock(),
-            termination_checkpoint=checkpoint,
         )
         guard.bind(risk)
         return guard
@@ -140,12 +138,12 @@ class Quota:
 
             operation, call = control_request(self, operation, call, fields)
 
+        scope = _scope.get()
         return self.risk.dispatch(
             self,
             (ticket, operation, symbol, fields.get("order_id")),
             self.operation_source,
-            operation_deadlines.get(),
-            command_budget.get(),
+            scope[2] if scope and scope[0] is self else None,
             call,
             fields,
         )

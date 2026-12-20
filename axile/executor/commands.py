@@ -27,7 +27,6 @@ from axile.executor.order_input_validation import normalize_order_enums
 from axile.executor.quota import AccountControlBlockedError, dispatch
 from axile.executor.replay_actions import replay_operation
 from axile.executor.termination import ExecutionTerminated
-from axile.executor.termination_cleanup import termination_cleanup_scope
 from axile.server._native._trading import AccountAssets, Order, PriceData
 
 
@@ -111,14 +110,13 @@ def _cancel(pump, owner, cmd):
 
 def _cleanup(owner, cmd, prepared):
     symbol, order_id = cmd.key
-    with termination_cleanup_scope(cmd.cleanup_deadline):
-        if cmd.kind == "cleanup_query":
-            order_queries.refresh_pending_orders(owner, symbol)
-        elif cmd.kind == "cleanup_cancel":
-            if not order_cancellation.cancel_order(owner, symbol, order_id, _prepared=prepared):
-                raise ExecutionError("COMMON.CANCEL.FAILED", "撤单失败，订单终态尚未确认")
-        else:
-            order_queries.reconcile_terminal_order(owner, symbol, order_id)
+    if cmd.kind == "cleanup_query":
+        order_queries.refresh_pending_orders(owner, symbol)
+    elif cmd.kind == "cleanup_cancel":
+        if not order_cancellation.cancel_order(owner, symbol, order_id, _prepared=prepared):
+            raise ExecutionError("COMMON.CANCEL.FAILED", "撤单失败，订单终态尚未确认")
+    else:
+        order_queries.reconcile_terminal_order(owner, symbol, order_id)
 
 
 def validate_quote(owner, symbol: str, quote: PriceData | None, purpose: MarketDataPurpose) -> None:
@@ -260,7 +258,6 @@ def _read_result_assets(owner, pump) -> tuple[AccountAssets, str | None]:
             owner,
             positions="local",
             execution=pump.execution_id,
-            deadline=pump.controller.deadline if pump.controller else None,
         ).settlement_snapshot()
     except (ExecutionTerminated, MemoryError):
         raise

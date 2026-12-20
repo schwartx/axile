@@ -183,7 +183,7 @@ def _create_gm_broker(config: BaseAccountConfig):
 def _read_gm(runtime, *, positions, execution, deadline):
     from axile.executor.gm.reports import get_account_assets
 
-    return get_account_assets(runtime, positions=positions, execution=execution, deadline=deadline)
+    return get_account_assets(runtime, positions=positions, execution=execution)
 
 
 def _estimate_gm(runtime, *, subscribed):
