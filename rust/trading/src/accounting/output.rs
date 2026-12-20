@@ -91,7 +91,7 @@ pub(super) fn symbols(
     strategies: &Bound<'_, PyDict>,
     quotes: &mut Quotes,
     inputs: Option<&Bound<'_, PyAny>>,
-    assets: &Py<PyAssets>,
+    assets: Option<&Py<PyAssets>>,
 ) -> PyResult<Py<PyDict>> {
     let py = strategies.py();
 
@@ -127,20 +127,12 @@ pub(super) fn symbols(
             sizing.as_ref(),
         )?;
 
-        let model = py.import("axile.executor.models.execution_result")?;
-        fields.set_item("account_assets", assets)?;
-        fields.set_item("status", model.getattr("ExecutionStatus")?.call1((state,))?)?;
-
-        if let Some(family) = decision.family {
-            fields.set_item(
-                "reason_family",
-                model.getattr("ExecutionReasonFamily")?.call1((family,))?,
-            )?;
+        if let Some(assets) = assets {
+            fields.set_item("account_assets", assets)?;
+        } else {
+            fields.set_item("outcome", execution_outcome(state, false)?)?;
         }
-        results.set_item(
-            symbol,
-            model.getattr("AlgorithmResult")?.call((), Some(&fields))?,
-        )?;
+        results.set_item(symbol, fields)?;
     }
     Ok(results.unbind())
 }
@@ -182,12 +174,7 @@ fn strategy_fields(
         if !rejected.is_none() {
             fields.set_item("sizing", rejected)?;
         } else if let Some(size) = sizing {
-            let sizing = super::engine::sizing_model(py, symbol, size)?;
-            let pricing = s.getattr("pricing")?;
-            if !pricing.is_none() {
-                pricing.call_method1("annotate", (&sizing,))?;
-            }
-            fields.set_item("sizing", sizing)?;
+            fields.set_item("sizing", super::engine::sizing_fields(py, symbol, size)?)?;
         }
     }
     Ok(())
@@ -230,20 +217,37 @@ fn payload(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
             .collect::<PyResult<Vec<_>>>()
             .map(Value::Array);
     }
-    let py = obj.py();
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("mode", "json")?;
-    let value = py.import("axile.common.serialization")?.call_method(
-        "to_payload",
-        (obj,),
-        Some(&kwargs),
-    )?;
-    if value.is(obj) {
-        return Err(pyo3::exceptions::PyTypeError::new_err(
-            "无法转换交易扩展字段",
-        ));
+    if let Ok(order) = obj.cast::<PyOrder>() {
+        return Ok(order.get().record());
     }
-    payload(&value)
+    macro_rules! snapshot {
+        ($($kind:ty),*) => {
+            $(if let Ok(view) = obj.cast::<$kind>() {
+                return payload(view.get()._snapshot(obj.py())?.as_any());
+            })*
+        };
+    }
+    snapshot!(
+        PyPrice,
+        PyAssets,
+        super::assets::PyPosition,
+        super::assets::PyFee,
+        super::facts::PyTrade
+    );
+    if let Ok(fields) = obj.getattr("__dataclass_fields__") {
+        let mut out = serde_json::Map::new();
+        for (key, field) in fields.cast::<PyDict>()?.iter() {
+            let metadata = field.getattr("metadata")?;
+            if !metadata.contains("exclude")? || !metadata.get_item("exclude")?.is_truthy()? {
+                let name: String = key.extract()?;
+                out.insert(name.clone(), payload(&obj.getattr(name)?)?);
+            }
+        }
+        return Ok(Value::Object(out));
+    }
+    Err(pyo3::exceptions::PyTypeError::new_err(
+        "无法转换交易扩展字段",
+    ))
 }
 
 pub(super) fn stage_summary(
@@ -253,64 +257,58 @@ pub(super) fn stage_summary(
     strategies: &Bound<'_, PyDict>,
     mut quotes: Quotes,
     inputs: &Bound<'_, PyAny>,
-    notification: Option<&Bound<'_, PyAny>>,
-) -> PyResult<Py<PyAny>> {
-    let mut data = payload(request)?;
-    let result = &mut data["raw_result"];
-    result["status"] = json!(summary.status);
-    result["error"] = json!(summary.error);
-    result["reason_code"] = json!(summary.reason_code);
-    result["outcome_reason"] = json!(summary.outcome_reason);
+) -> PyResult<(Py<PyDict>, Py<PyAssets>)> {
+    let data = request.copy()?;
+    let result = request
+        .as_any()
+        .get_item("raw_result")?
+        .cast_into::<PyDict>()?
+        .copy()?;
+    data.set_item("raw_result", &result)?;
+    result.set_item("status", summary.status)?;
+    result.set_item("error", &summary.error)?;
+    result.set_item("reason_code", &summary.reason_code)?;
+    result.set_item("outcome_reason", &summary.outcome_reason)?;
     if summary.empty_clear && assets.get().empty() {
-        result["memory"]["message"] = json!("当前账户无持仓，无需清仓");
+        let memory = result
+            .as_any()
+            .get_item("memory")?
+            .cast_into::<PyDict>()?
+            .copy()?;
+        memory.set_item("message", "当前账户无持仓，无需清仓")?;
+        result.set_item("memory", memory)?;
     }
     let assets = if summary.unavailable {
         Py::new(request.py(), PyAssets::unavailable(request.py())?)?
     } else {
         assets
     };
-    let mut symbols = serde_json::Map::new();
-    for (
-        (symbol, state, (start, target, end, expected, confirmed), issue, orders),
-        decision,
-        sizing,
-    ) in summary.rows
-    {
-        let fields = PyDict::new(request.py());
-        strategy_fields(
-            &fields,
-            &symbol,
-            strategies,
-            &mut quotes,
-            Some(inputs),
-            decision.confirmation,
-            sizing.as_ref(),
-        )?;
-        let mut row = json!({"symbol":symbol,"status":state,"start_volume":start,"target_volume":target,
-            "final_volume":end,"expected_volume":expected,"position_confirmed":confirmed,
-            "reason_code":issue.as_ref().map(|v|&v.0),"outcome_reason":issue.as_ref().map(|v|&v.1),
-            "error":decision.error,"outcome":execution_outcome(state,false)?,"reason_family":decision.family});
-        row.as_object_mut()
-            .unwrap()
-            .append(payload(&fields)?.as_object_mut().unwrap());
-        row["orders"] = Value::Array(
-            orders
-                .into_iter()
-                .map(|o| PyOrder::from(o).record())
-                .collect(),
-        );
-        symbols.insert(symbol, row);
-    }
-    result["symbol_results"] = Value::Object(symbols);
+    let rows = symbols(summary, strategies, &mut quotes, Some(inputs), None)?;
+    result.set_item("symbol_results", rows)?;
+    let references = PyDict::new(request.py());
     for (symbol, quote) in quotes {
         let q = quote.get();
         let price = q.reference_price();
         if price != 0. {
-            result["replay_reference_quotes"][symbol] =
-                json!({"price":price,"timestamp":q.timestamp});
+            let row = PyDict::new(request.py());
+            row.set_item("price", price)?;
+            row.set_item("timestamp", q.timestamp)?;
+            references.set_item(symbol, row)?;
         }
     }
-    stage(request.py(), data, assets, notification)
+    if !references.is_empty() {
+        result.set_item("replay_reference_quotes", references)?;
+    }
+    Ok((data.unbind(), assets))
+}
+
+#[pyfunction]
+pub(super) fn _stage(
+    request: &Bound<'_, PyDict>,
+    assets: Py<PyAssets>,
+    notification: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Py<PyAny>> {
+    stage(request.py(), payload(request)?, assets, notification)
 }
 
 fn stage(
@@ -334,15 +332,7 @@ fn stage(
         .to_owned();
     let receipt = py
         .detach(move || axile_storage::stage_execution(&path, data))
-        .map_err(|e| -> PyErr {
-            match py
-                .import("axile.server._native._core")
-                .and_then(|m| m.getattr("NativeError")?.call1((e.code, e.error)))
-            {
-                Ok(exc) => PyErr::from_value(exc),
-                Err(err) => err,
-            }
-        })?;
+        .map_err(|e| axile_storage::python::NativeError::new_err((e.code, e.error)))?;
     let out = PyDict::new(py);
     out.set_item("record_id", receipt["record_id"].as_i64())?;
     out.set_item("status", receipt["status"].as_str())?;

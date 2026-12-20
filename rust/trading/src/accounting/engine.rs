@@ -65,13 +65,11 @@ super::facts::view! { PyProgress {
     }
 }
 
-// 在账本借用结束后才实例化公共 Python 模型。
-pub(super) fn sizing_model<'py>(
+pub(super) fn sizing_fields<'py>(
     py: Python<'py>,
     symbol: &str,
     sizing: &Sizing,
-) -> PyResult<Bound<'py, PyAny>> {
-    let model = py.import("axile.executor.models.execution_result")?;
+) -> PyResult<Bound<'py, PyDict>> {
     let (equity, raw, target, current, step, unit, value, minimum, reason) = sizing.values;
     let fields = PyDict::new(py);
     fields.set_item("symbol", symbol)?;
@@ -94,13 +92,9 @@ pub(super) fn sizing_model<'py>(
     } else {
         "UNAVAILABLE"
     };
-    fields.set_item(
-        "status",
-        model.getattr("TargetSizingStatus")?.getattr(status)?,
-    )?;
-    model
-        .getattr("TargetSizingDecision")?
-        .call((), Some(&fields))
+    fields.set_item("status", status)?;
+    fields.set_item("value_conversion", py.None())?;
+    Ok(fields)
 }
 
 type BrokerSubmission = (

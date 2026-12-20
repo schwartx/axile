@@ -154,7 +154,7 @@ fn naive(value: &str) -> Result<NaiveDateTime, String> {
 }
 
 /// Naive historical values use the host timezone at that date, including DST.
-pub(crate) fn parse(value: &str) -> Result<i64, String> {
+pub fn parse(value: &str) -> Result<i64, String> {
     let normalized = value.replacen(' ', "T", 1);
     if let Ok(value) = DateTime::parse_from_rfc3339(&normalized) {
         return Ok(value.timestamp_micros());
@@ -212,6 +212,17 @@ pub(crate) fn parse(value: &str) -> Result<i64, String> {
         .checked_mul(1_000_000)
         .and_then(|v| v.checked_add(i64::from(value.nanosecond() / 1000)))
         .ok_or_else(|| "local time overflows microseconds".into())
+}
+
+pub fn utc_observation(value: i64) -> Result<String, String> {
+    let precision = if value % 1_000_000 == 0 {
+        SecondsFormat::Secs
+    } else {
+        SecondsFormat::Micros
+    };
+    DateTime::<Utc>::from_timestamp_micros(value)
+        .map(|v| v.to_rfc3339_opts(precision, false))
+        .ok_or_else(|| "microsecond timestamp is out of range".into())
 }
 
 pub(crate) fn format(value: i64) -> Result<String, String> {

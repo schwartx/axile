@@ -168,7 +168,7 @@ impl PyExecutor {
         self.0.engine_deadline(run).map_err(error)
     }
     #[pyo3(signature=(run, strategies, assets, inputs=None))]
-    fn execution_symbols(
+    fn _execution_symbols(
         slf: &Bound<'_, Self>,
         run: &str,
         strategies: &Bound<'_, PyDict>,
@@ -196,12 +196,11 @@ impl PyExecutor {
                 strategies,
                 &mut Default::default(),
                 inputs,
-                &assets,
+                Some(&assets),
             )?,
         ))
     }
-    #[allow(clippy::too_many_arguments)]
-    fn stage_execution(
+    fn _stage_summary(
         slf: &Bound<'_, Self>,
         run: &str,
         request: &Bound<'_, PyDict>,
@@ -209,8 +208,7 @@ impl PyExecutor {
         strategies: &Bound<'_, PyDict>,
         references: &Bound<'_, PyDict>,
         assets: Py<PyAssets>,
-        notification: Option<&Bound<'_, PyAny>>,
-    ) -> PyResult<Py<PyAny>> {
+    ) -> PyResult<(Py<PyDict>, Py<PyAssets>)> {
         let summary = {
             let engine = slf.try_borrow()?;
             let book = engine.1.try_borrow(slf.py())?;
@@ -223,7 +221,6 @@ impl PyExecutor {
             strategies,
             references.extract()?,
             inputs,
-            notification,
         )
     }
     fn strategy_position(&self, py: Python<'_>, run: &str, leg: u64) -> PyResult<PyProgress> {
@@ -341,7 +338,7 @@ pub(super) fn preview_weights<'py>(
     for (symbol, size) in rows {
         out.set_item(
             symbol,
-            super::engine::sizing_model(book.py(), symbol, &size)?,
+            super::engine::sizing_fields(book.py(), symbol, &size)?,
         )?;
     }
     Ok(out)
