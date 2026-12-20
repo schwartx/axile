@@ -2,8 +2,8 @@
 
 from axile.channels.gm_sessions import GMSessionSettings
 from axile.channels.rebalance_signal import schedule_channel
+from axile.common.china_stock import STOCK_SPECIAL_WINDOWS
 from axile.common.cron import Cron
-from axile.common.serialization import to_payload
 
 
 def effective_cron(cron_expr: str, channel: object, sessions: GMSessionSettings | None = None) -> Cron | None:
@@ -11,9 +11,10 @@ def effective_cron(cron_expr: str, channel: object, sessions: GMSessionSettings 
     if not cron_expr or not cron_expr.strip():
         return None
     if str(channel) == "gm" and sessions is not None:
-        for value in to_payload(sessions).values():
-            if value["enabled"]:
-                hour, minute = value["time"].split(":")
+        for name in STOCK_SPECIAL_WINDOWS:
+            session = getattr(sessions, name)
+            if session.enabled:
+                hour, minute = session.time.split(":")
                 cron_expr += f"|{int(minute)} {int(hour)} * * *"
     return Cron(cron_expr)
 
