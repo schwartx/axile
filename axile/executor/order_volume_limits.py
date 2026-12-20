@@ -1,7 +1,4 @@
-"""CTP 单笔数量限制：解析渠道规格并在 SDK 边界校验。
-
-本模块不依赖 openctp SDK，便于离线单测。
-"""
+"""期货单笔数量限制，解析渠道规格并在 SDK 边界校验。"""
 
 from __future__ import annotations
 
@@ -74,6 +71,11 @@ def effective_max_order_volume(
     return bounds if cap is None else _trading.volume_bounds(bounds, cap)
 
 
+def is_order_lot_count(volume: object) -> bool:
+    """委托手数接受正整数和整数值浮点数。"""
+    return isinstance(volume, int | float) and not isinstance(volume, bool) and volume > 0 and volume.is_integer()
+
+
 def ensure_order_volume_allowed(
     volume: float,
     *,
@@ -82,12 +84,7 @@ def ensure_order_volume_allowed(
     trade_rule: dict[str, Any] | None = None,
 ) -> int:
     """在原生发单前校验单笔数量，通过则返回 int(volume)。"""
-    if (
-        not isinstance(volume, (int, float))
-        or isinstance(volume, bool)
-        or not float(volume).is_integer()
-        or volume <= 0
-    ):
+    if not is_order_lot_count(volume):
         raise ValueError("CTP 下单数量必须为正整数")
     lots = int(volume)
     minimum, maximum = effective_max_order_volume(instrument, order_type, trade_rule)
@@ -102,5 +99,6 @@ __all__ = [
     "contract_volume_bounds",
     "effective_max_order_volume",
     "ensure_order_volume_allowed",
+    "is_order_lot_count",
     "user_max_single_order_size",
 ]
