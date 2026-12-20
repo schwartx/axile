@@ -258,8 +258,8 @@ pub(super) fn closed_result(
                 fields.set_item("status", "BLOCKED")?;
                 fields.set_item("outcome", "blocked")?;
                 fields.set_item("reason_code", CLOSED)?;
-                fields.set_item("error", "非交易时段，仍有未决委托")?;
-                fields.set_item("outcome_reason", "非交易时段，仍有未决委托")?;
+                fields.set_item("error", issue)?;
+                fields.set_item("outcome_reason", issue)?;
                 let orders = PyList::empty(py);
                 fields.set_item("orders", &orders)?;
                 symbols.set_item(symbol, fields)?;
