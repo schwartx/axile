@@ -71,6 +71,7 @@ class CatalogLimits:
 @dataclass
 class _Attempt:
     deadline: float | None = None
+    source_name: str | None = None
     done: threading.Event = field(default_factory=threading.Event)
     rows: list[Instrument] | None = None
     error: Exception | None = None
@@ -261,7 +262,7 @@ class InstrumentCatalog:
                     raise CatalogError(f"共享目录缺少合约资料: {', '.join(missing)}", "CATALOG.NOT_FOUND")
                 waited_for_fill = True
                 fresh, waits = [], []
-                batch = _Attempt(deadline=deadline)
+                batch = _Attempt(deadline=deadline, source_name=source_name)
                 for symbol in missing:
                     attempt = self._pending_attempt(symbol, require_specs)
                     if attempt is None:
@@ -271,7 +272,7 @@ class InstrumentCatalog:
                 if fresh:
                     threading.Thread(
                         target=self._fill,
-                        args=(fresh, batch, require_specs, source_name, deadline),
+                        args=(fresh, batch, require_specs),
                         daemon=True,
                         name="instrument-demand",
                     ).start()
@@ -286,7 +287,8 @@ class InstrumentCatalog:
                 if checkpoint is not None:
                     checkpoint()
                 catalog_remaining(deadline)
-                if attempt.error is not None:
+                # 成功的静态资料可跨账户复用，其他会话失败时仍由本账户补齐。
+                if attempt.error is not None and (source_name is None or attempt.source_name == source_name):
                     raise attempt.error
             # 刷新可能替换了等待期间的结果；在同一锁内复制全部必要资料。
             catalog_remaining(deadline)
@@ -411,19 +413,14 @@ class InstrumentCatalog:
             causes=errors,
         )
 
-    def _fill(
-        self,
-        symbols: list[str],
-        attempt: _Attempt,
-        require_specs: bool,
-        source_name: str | None,
-        deadline: float | None,
-    ) -> None:
+    def _fill(self, symbols: list[str], attempt: _Attempt, require_specs: bool) -> None:
         try:
-            rows, channel = self._load(symbols, deadline, require_specs=require_specs, source_name=source_name)
+            rows, channel = self._load(
+                symbols, attempt.deadline, require_specs=require_specs, source_name=attempt.source_name
+            )
             with self._lock:
                 if not self._closed:
-                    catalog_remaining(deadline)
+                    catalog_remaining(attempt.deadline)
                     for row in rows:
                         current = self._rows.get(row.key)
                         if row.has_specs or current is None or not current.has_specs:
