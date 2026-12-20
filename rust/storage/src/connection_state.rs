@@ -1,6 +1,5 @@
 //! 主服务连接历史；worker 观察仍通过内存和 IPC 传入。
 
-use std::collections::BTreeSet;
 use std::path::Path;
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -52,25 +51,11 @@ fn optional_object(value: &Value, key: &str) -> Result<Option<String>, AnalysisE
     }
 }
 
-fn sorted(value: &Value) -> Value {
-    match value {
-        Value::Object(values) => Value::Object(
-            values
-                .keys()
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .map(|key| (key.clone(), sorted(&values[key])))
-                .collect(),
-        ),
-        Value::Array(values) => Value::Array(values.iter().map(sorted).collect()),
-        _ => value.clone(),
-    }
-}
-
 /// 与 Python json.dumps(sort_keys=True, ensure_ascii=False) 的签名保持兼容。
 pub fn config_key(channel: &str, config: &Value) -> Result<String, AnalysisError> {
-    let wire = crate::json_codec::dumps(&sorted(&json!([channel, config])))
-        .map_err(AnalysisError::from)?;
+    let mut value = json!([channel, config]);
+    value.sort_all_objects();
+    let wire = crate::json_codec::dumps(&value).map_err(AnalysisError::from)?;
     Ok(format!("{:x}", Sha256::digest(wire.as_bytes())))
 }
 
