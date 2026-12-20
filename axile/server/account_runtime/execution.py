@@ -127,6 +127,7 @@ async def accept(runtime: AccountRuntime, request: pb.ExecuteRequest, *, market=
     finally:
         if not occupied and runtime.task is owner:
             runtime.task = None
+            runtime.state.maintenance.set()
 
 
 async def begin(runtime, execution_id, market, *, algorithm=None):
