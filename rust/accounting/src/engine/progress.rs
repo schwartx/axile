@@ -496,29 +496,25 @@ impl Driver {
                 continue;
             }
             if job.progress(book, now, batch)? {
-                if job.rules.managed() && job.error.is_none() && !job.resting {
+                let next_leg = if job.error.is_some() || job.resting {
+                    false
+                } else if job.rules.managed() {
                     match job.plan.futures_step(book, &job.symbol, true) {
-                        Ok(true) => {
-                            job.launch(book, now, batch);
-                            continue;
-                        }
+                        Ok(next) => next,
                         Err(e) => {
                             job.fail(e.into());
-                            continue;
+                            false
                         }
-                        Ok(false) => {}
                     }
-                }
-                if job.rules.dual
-                    && job.rules.clear
-                    && job.error.is_none()
-                    && !job.resting
-                    && job.leg.buy
-                    && book
-                        .position_quantities(&job.symbol)
-                        .is_ok_and(|p| p.2 == 0. && p.1 > 0.)
-                {
-                    job.launch(book, now, batch);
+                } else {
+                    job.rules.dual
+                        && job.rules.clear
+                        && job.leg.buy
+                        && book
+                            .position_quantities(&job.symbol)
+                            .is_ok_and(|p| p.2 == 0. && p.1 > 0.)
+                };
+                if next_leg && job.launch(book, now, batch) {
                     continue;
                 }
                 capacity += 1;
