@@ -784,12 +784,12 @@ impl Resident {
         self.session.activity.symbols()
     }
 
-    pub fn observe_order(&mut self, row: OrderRow) -> LedgerResult<()> {
+    pub fn observe_order(&mut self, row: OrderRow) {
         let (key, fields, info, raw) = row;
         // 历史查询不允许覆盖柜台实时回报。
         if let Some(entity) = self.session.reference(&key) {
             self.session.activity.observe(key, entity);
-            return Ok(());
+            return;
         }
         let activity = &mut self.session.activity;
         let entity = activity.orders.get(&key).cloned().unwrap_or_default();
@@ -797,13 +797,12 @@ impl Resident {
             let mut old = entity.write();
             if (old.terminal() && !crate::activity::terminal(&fields.4)) || old.fields.5 > fields.5
             {
-                return Ok(());
+                return;
             }
             let next = Order::merge(Some(&old), fields, info, raw);
             old.update(next);
         }
         activity.observe(key, entity);
-        Ok(())
     }
 
     /// 补查只补活动明细。持仓已由柜台校准，历史成交不能再增减持仓。

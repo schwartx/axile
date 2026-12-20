@@ -502,8 +502,8 @@ impl PyLedger {
     fn activity_symbols(&self) -> Vec<String> {
         self.0.activity_symbols()
     }
-    fn observe_order(&mut self, row: &PyOrder) -> PyResult<()> {
-        self.0.observe_order(row.row.clone()).map_err(error)
+    fn observe_order(&mut self, row: &PyOrder) {
+        self.0.observe_order(row.row.clone());
     }
     #[setter]
     fn set_trade_unit(&mut self, value: f64) {
