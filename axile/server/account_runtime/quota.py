@@ -195,7 +195,7 @@ class Risk:
 
 def flush(guard: Quota, *, close: bool):
     """借用执行会话只保存诊断。提交回执来自同一批实际写入的累计桶。"""
-    records = guard.risk.control_records(guard)
+    records = guard.risk.control_records(guard, close)
     watermarks, error = _core.control_flush(database_path(), guard, records, clock_now_ms(), clock_now_iso(), close)
     if error:
         logger.error("额度已保存，预警等待重试: {}", error)

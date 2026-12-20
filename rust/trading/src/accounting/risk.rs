@@ -167,8 +167,21 @@ impl PyRisk {
     ) -> PyResult<Vec<Bound<'py, PyDict>>> {
         history(py, policy, baseline, ms)
     }
-    fn control_records<'py>(&self, io: &Bound<'py, PyAny>) -> PyResult<Records<'py>> {
-        self.records_for(io)
+    fn control_records<'py>(&self, io: &Bound<'py, PyAny>, close: bool) -> PyResult<Records<'py>> {
+        let id = io.getattr("instance_id")?.extract::<String>()?;
+        let session = self.0.control(&id).map_err(error)?;
+        let mut records = Vec::new();
+        for (&i, row) in &session.events {
+            if ControlSession::diagnostic(row) {
+                records.push(self.event(io, &id, session, i, row)?);
+            }
+        }
+        let deltas = if close {
+            Self::deltas_for(session, io, &id, None)?
+        } else {
+            Vec::new()
+        };
+        Ok((deltas, records))
     }
     fn enqueue(
         &mut self,

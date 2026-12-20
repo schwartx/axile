@@ -101,17 +101,6 @@ impl PyRisk {
             )
             .collect()
     }
-    pub(super) fn records_for<'py>(&self, io: &Bound<'py, PyAny>) -> PyResult<Records<'py>> {
-        let id = io.getattr("instance_id")?.extract::<String>()?;
-        let session = self.0.control(&id).map_err(error)?;
-        let mut records = Vec::new();
-        for (&i, row) in &session.events {
-            if ControlSession::diagnostic(row) {
-                records.push(self.event(io, &id, session, i, row)?);
-            }
-        }
-        Ok((Self::deltas_for(session, io, &id, None)?, records))
-    }
     pub(super) fn event<'py>(
         &self,
         io: &Bound<'py, PyAny>,
