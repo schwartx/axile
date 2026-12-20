@@ -117,6 +117,30 @@ fn summarize(
     (status, message, code)
 }
 
+impl Resident {
+    fn result_orders(&self, symbol: &str) -> (Vec<OrderRow>, Vec<crate::execution::Evidence>) {
+        let mut owned: Vec<_> = self
+            .session
+            .execution
+            .owned
+            .iter()
+            .filter(|(k, _)| k.0 == symbol)
+            .collect();
+        owned.sort_unstable_by_key(|(_, o)| o.seq);
+        let mut orders = Vec::new();
+        let mut evidence = Vec::new();
+        for (key, _) in owned {
+            if let Some(o) = self.account.orders.get(key) {
+                let o = o.read();
+                orders.push(o.row(key));
+                evidence.push(o.evidence(key));
+            }
+        }
+        self.session.activity.enrich(&mut orders, &self.account);
+        (orders, evidence)
+    }
+}
+
 impl Driver {
     pub fn engine_results(&self, book: &Resident, run: &str) -> LedgerResult<Summary> {
         self.require_owner(book, run)?;
@@ -149,24 +173,7 @@ impl Driver {
             ));
         }
         for job in &self.jobs {
-            let mut owned: Vec<_> = book
-                .session
-                .execution
-                .owned
-                .iter()
-                .filter(|(k, _)| k.0 == job.symbol)
-                .collect();
-            owned.sort_unstable_by_key(|(_, o)| o.seq);
-            let mut orders = Vec::new();
-            let mut evidence = Vec::new();
-            for (key, _) in &owned {
-                if let Some(o) = book.account.orders.get(*key) {
-                    let o = o.read();
-                    orders.push(o.row(key));
-                    evidence.push(o.evidence(key));
-                }
-            }
-            book.session.activity.enrich(&mut orders, &book.account);
+            let (orders, evidence) = book.result_orders(&job.symbol);
             let task = job.plan.baseline.map(|_| &job.plan);
             let start = job.plan.baseline;
             let target = job.opening.or_else(|| task.and_then(|t| t.goal()));
