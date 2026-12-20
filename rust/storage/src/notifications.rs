@@ -337,29 +337,26 @@ pub fn pending(path: &str, _: &Value) -> Result<Value, AnalysisError> {
 pub fn recover(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let finished = crate::time_us::parse(text(request, "finished_at")?).map_err(invalid)?;
     let connection = open_writer(Path::new(path))?;
-    let (unknown, accounts) = immediate(&connection, || {
-        let mut statement = connection.prepare("SELECT sequence,account_id,event_type,status,finished_at_us,error FROM notification_event WHERE status='calling' ORDER BY sequence").map_err(database)?;
+    let (mut unknown, accounts) = immediate(&connection, || {
+        let mut statement = connection.prepare(
+            "UPDATE notification_event SET status='unknown',finished_at_us=?1,error=?2 WHERE status='calling' \
+             RETURNING sequence,account_id,event_type,status,finished_at_us,error",
+        ).map_err(database)?;
         let rows = statement
-            .query_map([], result_row)
+            .query_map(params![finished, UNKNOWN], result_row)
             .map_err(database)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(database)?;
-        connection.execute("UPDATE notification_event SET status='unknown',finished_at_us=?1,error=?2 WHERE status='calling'",params![finished,UNKNOWN]).map_err(database)?;
-        let accounts = pending_accounts(&connection)?;
-        Ok((rows, accounts))
+        Ok((rows, pending_accounts(&connection)?))
     })?;
     let mut summary_errors = Vec::new();
-    let finished = crate::time_us::format(finished).map_err(invalid)?;
+    unknown.sort_unstable_by_key(|event| event["sequence"].as_i64());
     for mut event in unknown {
-        event["finished_at"] = json!(&finished);
-        event["error"] = json!(UNKNOWN);
         let result = immediate(&connection, || {
             let execution_id = execution_id(&connection, &event)?;
             if system_event(&event) {
-                record_system_in_connection(
-                    &connection,
-                    &json!({"finished_at":finished,"event_type":event["event_type"],"execution_id":execution_id,"account_id":event["account_id"],"ok":null,"error":UNKNOWN}),
-                )
+                event["execution_id"] = json!(execution_id);
+                record_system_in_connection(&connection, &event)
             } else {
                 record_account_in_connection(&connection, &event, execution_id.as_deref())
             }
