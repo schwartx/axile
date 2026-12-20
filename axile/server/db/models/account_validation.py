@@ -108,13 +108,13 @@ def _validate_algorithm_config(config: Optional[Dict[str, Any]], field_label: st
     if not isinstance(config, dict):
         raise ValueError(f"{field_label}必须是对象")
     method = config.get("method")
-    if not method:
-        raise ValueError(f"{field_label}缺少 method")
+    if not isinstance(method, str) or not method.strip():
+        raise ValueError(f"{field_label}的 method 必须是非空字符串")
 
     from axile.executor.algorithms.core.base import get_algorithm_metadata
 
     try:
-        meta = get_algorithm_metadata(str(method))
+        meta = get_algorithm_metadata(method)
     except ValueError:
         # 未知算法：边界不拦，交由执行期校验，避免误伤未注册的插件/测试算法。
         return config
