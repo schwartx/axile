@@ -72,7 +72,7 @@ def _assets(broker, ledger, send, positions, execution):
     return assets
 
 
-def check_sell(runtime, symbol: str, volume: int) -> None:
+def check_sell(runtime, symbol: str, volume: float) -> None:
     """核对 A 股可卖量，查询柜台期间也可能开始新一轮执行。"""
     if not symbol.endswith((".SH", ".SZ", ".BJ")):
         return

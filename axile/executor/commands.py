@@ -399,7 +399,7 @@ def _send_order(
         from axile.executor.gm import reports
 
         if direction == OrderDirection.SELL:
-            reports.check_sell(runtime, symbol, int(volume))
+            reports.check_sell(runtime, symbol, volume)
         kwargs["authorize"] = authorize
     elif runtime.channel_type == "tq":
         from axile.executor.tq import fills

@@ -1,4 +1,4 @@
-"""期货单笔数量限制，解析渠道规格并在 SDK 边界校验。"""
+"""单笔委托数量限制，解析渠道规格并在 SDK 边界校验。"""
 
 from __future__ import annotations
 
@@ -71,8 +71,8 @@ def effective_max_order_volume(
     return bounds if cap is None else _trading.volume_bounds(bounds, cap)
 
 
-def is_order_lot_count(volume: object) -> bool:
-    """委托手数接受正整数和整数值浮点数。"""
+def is_positive_integer_volume(volume: object) -> bool:
+    """数量接受正整数和整数值浮点数。"""
     return isinstance(volume, int | float) and not isinstance(volume, bool) and volume > 0 and volume.is_integer()
 
 
@@ -84,7 +84,7 @@ def ensure_order_volume_allowed(
     trade_rule: dict[str, Any] | None = None,
 ) -> int:
     """在原生发单前校验单笔数量，通过则返回 int(volume)。"""
-    if not is_order_lot_count(volume):
+    if not is_positive_integer_volume(volume):
         raise ValueError("CTP 下单数量必须为正整数")
     lots = int(volume)
     minimum, maximum = effective_max_order_volume(instrument, order_type, trade_rule)
@@ -99,6 +99,6 @@ __all__ = [
     "contract_volume_bounds",
     "effective_max_order_volume",
     "ensure_order_volume_allowed",
-    "is_order_lot_count",
+    "is_positive_integer_volume",
     "user_max_single_order_size",
 ]

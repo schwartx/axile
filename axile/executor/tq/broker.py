@@ -15,7 +15,7 @@ from axile.executor.constants.trading import OrderDirection, OrderType
 from axile.executor.instrument_catalog_records import Instrument, normalize_catalog_symbol
 from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.executor.models.account_config import TQAccountConfig
-from axile.executor.order_volume_limits import is_order_lot_count
+from axile.executor.order_volume_limits import is_positive_integer_volume
 from axile.executor.tq.converters import to_account_assets, to_order, to_price_data, to_trade
 from axile.executor.tq.runtime import TQRuntime, snapshot_entity
 from axile.server._native._trading import AccountAssets, Order, PriceData, Trade
@@ -183,7 +183,7 @@ class TQBroker(Broker):
         """提交委托并返回柜台订单。"""
         runtime = self._require_runtime()
         _require_order_transport(symbol, runtime)
-        if not is_order_lot_count(volume):
+        if not is_positive_integer_volume(volume):
             raise ValueError("TqSdk 委托数量必须为正整数手")
         tq_symbol = runtime.resolver.to_tq(symbol, for_trade=True)
         offset_flag = str(kwargs.get("offset_flag", "open"))

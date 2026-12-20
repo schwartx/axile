@@ -52,6 +52,7 @@ from axile.executor.gm.core.api_bridge import GM_MARKET_OPERATIONS, GMSdkOperati
 from axile.executor.gm.core.strategy_bridge import GMStrategyBridge
 from axile.executor.gm_terminal import gm_rpc_port, launch_gm_terminal, wait_for_gm_port
 from axile.executor.models.account_config import GMAccountConfig
+from axile.executor.order_volume_limits import is_positive_integer_volume
 from axile.executor.position_attributes import native_number, native_position_attributes
 from axile.server._native._trading import (
     AccountAssets,
@@ -422,6 +423,8 @@ class GMBroker(Broker):
         **_kwargs: object,
     ) -> Order:
         """下单，返回统一订单模型."""
+        if not is_positive_integer_volume(volume):
+            raise ValueError("GM 委托数量必须为正整数")
         if order_type == OrderType.LIMIT and (not math.isfinite(price) or price <= 0):
             raise ValueError("限价委托需要有效的正数报价")
         if not self.account_id:
@@ -432,7 +435,6 @@ class GMBroker(Broker):
         gm_order_type = OrderType_Limit if order_type == OrderType.LIMIT else OrderType_Market
         order_price = price if order_type == OrderType.LIMIT and price > 0 else 0
         gm_symbol = GM_SYMBOL_RESOLVER.to_gm(symbol)
-        gm_volume = int(volume)
         logger.info(
             f"准备下单: symbol={symbol}, volume={volume}, "
             f"side={'买开' if side == OrderSide_Buy else '卖平'}, order_type={order_type}, 价格={order_price}"
@@ -442,7 +444,7 @@ class GMBroker(Broker):
             "order_volume",
             authorize=authorize,
             symbol=gm_symbol,
-            volume=gm_volume,
+            volume=int(volume),
             side=side,
             order_type=gm_order_type,
             position_effect=position_effect,
