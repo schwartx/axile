@@ -556,7 +556,7 @@ class Executor(ExecutionLoop):
 
     def method(self, symbol):
         """未实际下单的品种也使用本轮选中的算法记录。"""
-        return str(self.algorithm_for(symbol).get("method") or self.algorithm.get("method", "SINGLE-MAKER"))
+        return str(self.algorithm_for(symbol)["method"])
 
     def prepare(self, evidence, market, *, target: PortfolioTarget | None, limits, model, read_assets, resolve):
         """准备本轮资产、执行计划与交易时段。"""
@@ -567,7 +567,8 @@ class Executor(ExecutionLoop):
             self.snapshot = read_assets()
 
         self.forbidden_symbols, self.risk_symbols = limits
-        self.algorithm = evidence["algorithm"]
+        # 历史账户允许空配置，未单独覆盖的品种沿用原默认算法。
+        self.algorithm = evidence["algorithm"] or {"method": "SINGLE-MAKER"}
         self.product_algorithms = evidence.get("product_algorithms", {})
         self.gm_session = evidence.get("gm_session")
         self.last_target = {}

@@ -122,7 +122,7 @@ def plan(pump, owner, cmd: Any) -> tuple:
         else:
             rejection = spec
             errors.append((symbol, spec.reason_code, spec.sizing_mode, error))
-        name = str(config.get("method") or pump.algorithm.get("method", "SINGLE-MAKER"))
+        name = str(config["method"])
         strategy = pump.strategies.get(symbol)
         if strategy is None:
             strategy = pump.strategies[symbol] = Strategy(name)

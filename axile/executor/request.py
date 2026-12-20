@@ -22,7 +22,7 @@ class AlgorithmParamsError(Exception):
 
 def resolve_params(algorithm: TradeAlgorithm) -> TradeAlgorithm:
     """仅在实际执行品种上实例化算法参数。"""
-    algorithm_name = str(algorithm.get("method", "SINGLE-MAKER"))
+    algorithm_name = str(algorithm["method"])
     params_raw = algorithm.get("params")
     if params_raw is not None and is_dataclass(params_raw):
         return algorithm
