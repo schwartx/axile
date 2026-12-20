@@ -120,9 +120,7 @@ def _cleanup(owner, cmd, prepared):
 
 def validate_quote(owner, symbol: str, quote: PriceData | None, purpose: MarketDataPurpose) -> None:
     """在行情消费和实际发送边界校验品种与有效期。"""
-    error = (
-        "行情品种不匹配" if quote is not None and quote.symbol != symbol else quote_error(owner, quote, purpose=purpose)
-    )
+    error = quote_error(owner, quote, symbol=symbol, purpose=purpose)
     if error is not None:
         raise MarketDataUnavailableError(symbol, error)
 
@@ -423,7 +421,7 @@ def _send_order(
             volume,
             price,
             authorize=authorize,
-            validate_quote=partial(quote_error, runtime),
+            validate_quote=partial(quote_error, runtime, symbol=symbol),
             execution_id=runtime.ledger.execution,
             **kwargs,
         )

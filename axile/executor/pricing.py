@@ -84,11 +84,7 @@ def pricing_with_reason(
     if quote is None:
         code, error = "COMMON.SIZING.MISSING_MARKET_DATA", "缺少行情数据"
     else:
-        error = (
-            "行情品种不匹配"
-            if quote.symbol != symbol
-            else market_data_validation.quote_error(runtime, quote, purpose="sizing")
-        )
+        error = market_data_validation.quote_error(runtime, quote, symbol=symbol, purpose="sizing")
         if error is None:
             return sizing_inputs(runtime, symbol, weight, quote.last_price, assets, rule, quote=quote), None
         code = (

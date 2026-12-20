@@ -65,9 +65,16 @@ def market_data_error(
 
 
 def quote_error(
-    runtime, quote: PriceData | None, *, purpose: MarketDataPurpose = "order", now: float | None = None
+    runtime,
+    quote: PriceData | None,
+    *,
+    symbol: str | None = None,
+    purpose: MarketDataPurpose = "order",
+    now: float | None = None,
 ) -> str | None:
-    """复用追价的默认时效；具体渠道可补充交易日和盘口约束。"""
+    """先核对统一品种，再由各渠道解释交易日、时效和盘口。"""
+    if symbol is not None and quote is not None and quote.symbol != symbol:
+        return "行情品种不匹配"
     if runtime.channel_type in ("ctp", "sim"):
         return runtime.broker.market_data_error(quote, purpose=purpose, now=now)
     if runtime.channel_type == "gm":
