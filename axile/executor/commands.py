@@ -430,7 +430,7 @@ def _send_order(
     elif runtime.channel_type == "tq":
         from axile.executor.tq import fills
 
-        fills.prepare_order(runtime, symbol, order_type, volume, kwargs.get("trade_rule"))
+        fills.prepare_order(runtime, symbol, volume, kwargs.get("trade_rule"))
         return runtime.broker.place_order(
             symbol, direction, order_type, volume, price, offset_flag=kwargs["offset_flag"], authorize=authorize
         )

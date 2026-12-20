@@ -52,8 +52,10 @@ def contract_volume_bounds(instrument: object | None, order_type: OrderType | st
 
 def user_max_single_order_size(trade_rule: dict[str, Any] | None) -> int | None:
     """读取用户 ``max_single_order_size``；未设置返回 None。"""
-    if not trade_rule:
+    if trade_rule is None:
         return None
+    if not isinstance(trade_rule, dict):
+        raise ValueError("trade_rule 必须是字典")
     return _as_positive_int(trade_rule.get("max_single_order_size"), field="max_single_order_size")
 
 

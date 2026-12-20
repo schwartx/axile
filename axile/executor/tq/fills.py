@@ -5,8 +5,9 @@ from __future__ import annotations
 from functools import partial
 from typing import Literal
 
-from axile.executor import catalog_execution, planning
+from axile.executor import catalog_execution
 from axile.executor.account_estimate import estimate_last
+from axile.executor.order_volume_limits import user_max_single_order_size
 from axile.executor.quota import dispatch
 from axile.executor.tq.converters import to_order
 from axile.server._native._trading import AccountAssets, Trade
@@ -94,9 +95,9 @@ def _catalog_related_symbols(runtime) -> list[str]:
     return dispatch(runtime, "query_positions", runtime.broker._require_runtime().catalog_related_symbols)
 
 
-def prepare_order(runtime, symbol, order_type, volume, trade_rule):
+def prepare_order(runtime, symbol, volume, trade_rule):
     """检查天勤单笔数量并补齐合约。"""
-    _, maximum = planning.get_order_volume_bounds(runtime, symbol, order_type, trade_rule)
+    maximum = user_max_single_order_size(trade_rule)
     if maximum is not None and volume > maximum:
         raise ValueError(f"TqSdk 委托数量 {volume} 超过单笔上限 {maximum}")
     catalog_execution.ensure_instrument_symbols(runtime, [symbol])
