@@ -460,6 +460,7 @@ class GMBroker(Broker):
         position_effect = PositionEffect_Open if direction == OrderDirection.BUY else PositionEffect_Close
         gm_order_type = OrderType_Limit if order_type == OrderType.LIMIT else OrderType_Market
         order_price = price if order_type == OrderType.LIMIT and price > 0 else 0
+        gm_symbol = GM_SYMBOL_RESOLVER.to_gm(symbol)
         gm_volume = int(volume)
         logger.info(
             f"准备下单: symbol={symbol}, volume={volume}, "
@@ -468,7 +469,7 @@ class GMBroker(Broker):
 
         order_result = self._request(
             "order_volume",
-            symbol=GM_SYMBOL_RESOLVER.to_gm(symbol),
+            symbol=gm_symbol,
             volume=gm_volume,
             side=side,
             order_type=gm_order_type,
@@ -478,13 +479,24 @@ class GMBroker(Broker):
             timeout=10.0,
         )
 
-        provisional_order = self._build_provisional_order_from_submit_result(
-            result=order_result,
+        if not order_result or "cl_ord_id" not in order_result[0]:
+            raise ValueError("下单结果缺少 cl_ord_id，无法构建临时订单")
+
+        cl_ord_id = str(order_result[0]["cl_ord_id"])
+        provisional_order = Order(
+            order_id=cl_ord_id,
+            exchange_order_id=str(order_result[0].get("order_id") or ""),
+            client_order_id=cl_ord_id,
+            offset="CLOSE" if direction == OrderDirection.SELL else "OPEN",
             symbol=symbol,
-            direction=direction,
-            order_type=order_type,
-            volume=volume,
+            direction=direction.value,
+            order_type=order_type.value,
+            volume=float(volume),
             price=order_price,
+            status=OrderStatus.SUBMITTED,
+            create_time="",
+            update_time="",
+            native_symbol=gm_symbol,
         )
         logger.info(
             f"委托已提交，返回临时订单视图: "
@@ -592,35 +604,3 @@ class GMBroker(Broker):
             )
             logger.exception(f"启动掘金终端失败: {e}")
             raise
-
-    def _build_provisional_order_from_submit_result(
-        self,
-        *,
-        result: list[dict[str, Any]],
-        symbol: str,
-        direction: OrderDirection,
-        order_type: OrderType,
-        volume: float,
-        price: float,
-    ) -> Order:
-        """根据下单返回的 cl_ord_id 构建可追踪的临时订单视图."""
-        if not result or "cl_ord_id" not in result[0]:
-            raise ValueError("下单结果缺少 cl_ord_id，无法构建临时订单")
-
-        cl_ord_id = str(result[0]["cl_ord_id"])
-        provisional_order = Order(
-            order_id=cl_ord_id,
-            exchange_order_id=str(result[0].get("order_id") or ""),
-            client_order_id=cl_ord_id,
-            offset="CLOSE" if direction == OrderDirection.SELL else "OPEN",
-            symbol=symbol,
-            direction=direction.value,
-            order_type=order_type.value,
-            volume=float(volume),
-            price=float(price),
-            status=OrderStatus.SUBMITTED,
-            create_time="",
-            update_time="",
-            native_symbol=GM_SYMBOL_RESOLVER.to_gm(symbol),
-        )
-        return provisional_order
