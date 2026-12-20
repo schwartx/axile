@@ -199,7 +199,7 @@ def _read_local(runtime, *, positions, execution):
 
 
 def _local_sizing(broker, symbol, weight, price, assets, rule):
-    return broker.sizing_inputs(symbol, weight, price, assets, rule)
+    return broker.sizing_inputs(symbol, price, rule)
 
 
 def _bind_local(runtime):

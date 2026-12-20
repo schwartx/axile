@@ -153,7 +153,7 @@ class LocalBroker(Broker):
         self.ensure_quotes([symbol])
         return self.quotes[symbol].price_tick or (0.01 if self.stock else None)
 
-    def sizing_inputs(self, symbol, weight, price, assets, rule):
+    def sizing_inputs(self, symbol, price, rule):
         """按交易市场提供委托手数和合约乘数。"""
         mode = "quantity" if rule.get("sizing_mode") == "quantity" else "weight"
         if self.stock:
