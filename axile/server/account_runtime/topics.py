@@ -95,10 +95,10 @@ async def _previous_target(account, snapshot, closed):
     canonicalize = get_channel(account.trade_channel).canonicalize_symbol
     before_id = snapshot["id"]
     while previous := await get_previous_account_target_snapshots(
-        account.id, snapshot["portfolio_id"], before_id=before_id
+        account.id, snapshot["portfolio_id"], before_id=before_id, target_mode=snapshot["target_mode"]
     ):
         for candidate in previous:
-            if candidate["target_mode"] != snapshot["target_mode"] or candidate.get("portfolio_closed_symbols"):
+            if candidate.get("portfolio_closed_symbols"):
                 continue
             target = await read_account_target(account, candidate)
             if target["quantities"] is not None and closed.issuperset(map(canonicalize, target["quantities"])):

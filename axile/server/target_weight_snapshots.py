@@ -63,16 +63,16 @@ async def get_previous_account_target_snapshots(
     portfolio_id: int,
     *,
     before_id: int,
-    limit: int = 50,
+    target_mode: TargetMode,
 ) -> list[dict[str, Any]]:
-    """读取同一账户组合下早于指定快照的近期执行目标。"""
+    """读取同一账户、组合与目标模式下早于指定编号的执行目标。"""
     return await native_operation(
         "target_operation",
         {
             "op": "previous_account",
             "account_id": account_id,
             "portfolio_id": portfolio_id,
-            "before_id": before_id,
-            "limit": limit,
+            "id": before_id,
+            "target_mode": target_mode,
         },
     )

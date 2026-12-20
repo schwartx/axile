@@ -357,28 +357,7 @@ pub(crate) fn latest_account_target_snapshot(
     )
 }
 
-pub(crate) fn previous_account_target_snapshots(
-    connection: &Connection,
-    account_id: i64,
-    portfolio_id: i64,
-    before_id: i64,
-    limit: i64,
-) -> Result<Vec<Value>, AnalysisError> {
-    let query = format!("SELECT {HEAD_COLUMNS} FROM target_weight_snapshot WHERE account_id=?1 AND portfolio_id=?2 AND normalized_weights_kind NOT IN ('null','missing') AND execution_id IS NOT NULL AND id<?3 ORDER BY id DESC LIMIT ?4");
-    let mut statement = connection.prepare(&query).map_err(sql)?;
-    let heads = statement
-        .query_map(params![account_id, portfolio_id, before_id, limit], head)
-        .map_err(sql)?
-        .collect::<Result<_, _>>()
-        .map_err(sql)?;
-    views(connection, heads)
-}
-
-fn target_history(
-    connection: &Connection,
-    account_id: i64,
-    snapshot: &Value,
-) -> Result<Vec<Value>, AnalysisError> {
+fn target_history(connection: &Connection, snapshot: &Value) -> Result<Vec<Value>, AnalysisError> {
     let query = format!(
         "SELECT {HEAD_COLUMNS} FROM target_weight_snapshot
         WHERE account_id=?1 AND portfolio_id=?2 AND id<?3 AND target_mode=?4
@@ -389,7 +368,7 @@ fn target_history(
     let heads = statement
         .query_map(
             params![
-                account_id,
+                integer(snapshot, "account_id")?,
                 integer(snapshot, "portfolio_id")?,
                 integer(snapshot, "id")?,
                 text(snapshot, "target_mode")?
@@ -430,7 +409,7 @@ pub(crate) fn account_target_on(
             {
                 return Ok(Vec::new());
             }
-            target_history(connection, account_id, &snapshot)
+            target_history(connection, &snapshot)
         },
         |execution| {
             crate::execution_reads::target_sizing_on(connection, execution, Some(account_id))
@@ -460,13 +439,7 @@ pub fn target_operation(path: &str, request: &Value) -> Result<Value, AnalysisEr
             integer(request, "portfolio_id")?,
         )?
         .unwrap_or(Value::Null)),
-        "previous_account" => Ok(Value::Array(previous_account_target_snapshots(
-            &connection,
-            integer(request, "account_id")?,
-            integer(request, "portfolio_id")?,
-            integer(request, "before_id")?,
-            optional_integer(request, "limit")?.unwrap_or(50),
-        )?)),
+        "previous_account" => Ok(Value::Array(target_history(&connection, request)?)),
         _ => Err(invalid("未知目标权重快照操作")),
     }
 }
