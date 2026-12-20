@@ -69,14 +69,17 @@ def _read_pending(runtime, symbol: str | None = None) -> list[Order]:
 
 
 def query_trades(runtime, symbol, order_id, _reservation=None):
-    """补查与组合查询使用同一笔授权。"""
-    symbol = runtime.broker._normalize_symbol(symbol)
+    """按规范标的和委托号读取逐笔。"""
+    return _query_trades(runtime, runtime.broker._normalize_symbol(symbol), order_id, _reservation)
+
+
+def _query_trades(runtime, symbol, order_id, reservation):
     return dispatch(
         runtime,
         "query_trades",
         lambda: _read_trades(runtime, symbol, order_id),
         symbol=symbol,
-        ticket=_reservation,
+        ticket=reservation,
         metadata={"order_id": str(order_id)},
     )
 
@@ -137,7 +140,8 @@ def _accept_order_query(
 
 def repair_order_trades(runtime, symbol: str, order_id: str, *, reservation: int | None = None) -> None:
     """执行账本下发的成交补查，按实时成交入口逐笔交付。"""
-    rows = query_trades(runtime, symbol, order_id, reservation)
+    symbol = runtime.broker._normalize_symbol(symbol)
+    rows = _query_trades(runtime, symbol, order_id, reservation)
     deliver_trades(runtime.broker, rows, symbol, order_id)
 
 
