@@ -270,23 +270,18 @@ fn revoke_cancelled_receipts(
     reason: &str,
     now: &str,
 ) -> Result<(), AnalysisError> {
-    let queued = rows(
-        connection,
-        "SELECT * FROM execution_receipt WHERE account_id=?1 AND started_at_us IS NULL AND outcome IS NULL",
-        [account_id],
-        "execution_receipt",
-    )?;
-    for row in queued {
-        let execution_id = text(&row, "execution_id")?;
-        let row = crate::receipts::get(connection, execution_id)?.unwrap();
-        if truthy(&row["independent_request"]) {
-            continue;
-        }
-        let steps = linked_steps(connection, execution_id)?;
-        if !steps.is_empty() && steps.iter().all(|step| step["status"] == "cancelled") {
-            connection.execute("UPDATE execution_receipt SET outcome='TERMINATED',finished_at_us=?2,cancel_requested_at_us=?2,cancel_reason=?3 WHERE execution_id=?1 AND started_at_us IS NULL AND outcome IS NULL",params![execution_id,moment(now)?,reason]).map_err(database)?;
-        }
-    }
+    connection
+        .execute(
+            "UPDATE execution_receipt AS r
+             SET outcome='TERMINATED', finished_at_us=?2, cancel_requested_at_us=?2, cancel_reason=?3
+             WHERE account_id=?1 AND started_at_us IS NULL AND outcome IS NULL
+               AND independent_request=0
+               AND EXISTS (SELECT 1 FROM supplement_step WHERE execution_id=r.execution_id)
+               AND NOT EXISTS (SELECT 1 FROM supplement_step
+                               WHERE execution_id=r.execution_id AND status!='cancelled')",
+            params![account_id, moment(now)?, reason],
+        )
+        .map_err(database)?;
     Ok(())
 }
 
