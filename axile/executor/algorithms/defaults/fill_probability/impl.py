@@ -30,7 +30,7 @@ def choose_price(quote: Quote, buy: bool, tick: float, seconds: float, params: F
     sign = 1 if buy else -1
     spread = round(sign * (opposite[0] - own[0]) / tick)
     best_price, best_saving = opposite[0], 0.0
-    for distance in sorted({spread, spread - 1}):
+    for distance in (spread - 1, spread):
         if distance <= 0:
             continue
         rate = params.touch_rate * exp(-params.decay * (distance - 1))
