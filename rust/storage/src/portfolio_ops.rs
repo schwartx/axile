@@ -283,8 +283,10 @@ fn target_public(snapshot: Option<Value>) -> Result<Value, AnalysisError> {
         "quantities":null, "strategy_weights":null,"account_weights":null,"sizing":null,
         "calculated_at":snapshot["calculated_at"],"source":snapshot["source"],
         "execution_id":snapshot["execution_id"],"context_account_id":snapshot["account_id"]});
-    if let Some(prices) = snapshot.get("sizing_prices") {
-        result["sizing_prices"] = prices.clone();
+    for field in ["sizing_prices", "portfolio_closed_symbols"] {
+        if let Some(value) = snapshot.get(field) {
+            result[field] = value.clone();
+        }
     }
     Ok(result)
 }

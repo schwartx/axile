@@ -113,7 +113,7 @@ def target_snapshot_public(
         "strategy_weights": strategy_weights if mode == "weight" else None,
         "account_weights": account_weights if mode == "weight" else None,
         "sizing": sizing,
-        **({"sizing_prices": snapshot["sizing_prices"]} if "sizing_prices" in snapshot else {}),
+        **{key: snapshot[key] for key in ("sizing_prices", "portfolio_closed_symbols") if key in snapshot},
         "calculated_at": snapshot["calculated_at"],
         "source": cast(Literal["manual", "execution", "signal"], snapshot["source"]),
         "execution_id": snapshot["execution_id"],

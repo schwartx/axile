@@ -168,6 +168,7 @@ async def _target_fields(portfolio: Portfolio, account: Account | None) -> dict[
     return {
         "target_mode": raw_target.mode,
         "raw_weights": raw_target.targets,
+        "portfolio_closed_symbols": raw_target.closed_symbols,
         "normalized_weights": _normalize_rebalance_target(account, raw_target.targets, target_mode=raw_target.mode),
         **({"reference_quotes": raw_target.reference_quotes} if raw_target.reference_quotes else {}),
     }
