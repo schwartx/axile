@@ -48,6 +48,10 @@ impl Shutdown {
         if let Some(symbol) = self.symbols.pop_front() {
             return Action::Cleanup(Cleanup::Query(symbol));
         }
+        self.finish(book)
+    }
+
+    pub(super) fn finish(&mut self, book: &Resident) -> Action {
         for row in &mut self.cancels {
             row.3 = book.session.is_terminal(&row.0);
             self.unconfirmed |= !row.3;

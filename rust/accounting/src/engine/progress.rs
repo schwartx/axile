@@ -583,6 +583,8 @@ impl Driver {
                         self.shutdown
                             .get_or_insert_with(|| stop::Shutdown::new(&self.jobs, book))
                             .next(book)
+                    } else if let Some(shutdown) = self.shutdown.as_mut() {
+                        shutdown.finish(book)
                     } else {
                         Action::Stop(false, vec![])
                     };
