@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
 from msgspec import Meta
 
 type ClosePriority = Literal["yesterday_first", "today_first"]
 type CloseMode = Literal["rules"]
+LockProduct = Literal["IF", "IH", "IC", "IM"]
+_LOCK_PRODUCTS = get_args(LockProduct)
 
 
 @dataclass(kw_only=True, frozen=True)
@@ -19,8 +21,8 @@ class FuturesClosePolicy:
     fallback: ClosePriority = "yesterday_first"
     overrides: Annotated[dict[str, ClosePriority], Meta(max_length=200)] = field(default_factory=dict)
 
-    avoid_close_today: Annotated[list[Literal["IF", "IH", "IC", "IM"]], Meta(max_length=4)] = field(
-        default_factory=lambda: ["IC", "IF", "IH", "IM"]
+    avoid_close_today: Annotated[list[LockProduct], Meta(max_length=len(_LOCK_PRODUCTS))] = field(
+        default_factory=lambda: sorted(_LOCK_PRODUCTS)
     )
 
     @classmethod
@@ -66,5 +68,5 @@ def close_capability() -> FuturesCloseCapability:
         modes=["rules"],
         preset_version=_trading.PRESET_VERSION,
         notice=_trading.PRESET_NOTICE,
-        avoid_close_today_products=["IF", "IH", "IC", "IM"],
+        avoid_close_today_products=list(_LOCK_PRODUCTS),
     )
