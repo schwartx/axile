@@ -402,7 +402,7 @@ class ExecutionLoop:
             pass
 
     def _wake_calls(self):
-        self.control.wake()
+        self.control.risk.wake()
 
     def run(self, control, *, perform, make_feed, logger, deadline, allow_resting, parallel=1) -> None:
         """驱动本轮执行引擎，仿真与托管执行分别消费结算事实。"""

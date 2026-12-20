@@ -244,11 +244,6 @@ class Quota:
             frame["actual_policy"] = self.policy.model_dump()
         return frame
 
-    def wake(self):
-        """唤醒账户风控的所有等待者。"""
-        if self.risk is not None:
-            self.risk.wake()
-
     def _listen(self, ticket):
         event = getattr(self.wait_clock, "event", Event)()
         self.risk.signals[ticket] = event
