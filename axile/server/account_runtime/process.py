@@ -8,7 +8,7 @@ import json
 import os
 import sys
 import threading
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 
@@ -40,8 +40,8 @@ async def _serve(account_id, handshake, output, lost, register):
     import grpc
 
     from axile.executor.algorithms.utils.clock import clock_now_ms
+    from axile.server._native import _trading
     from axile.server.account_runtime.account_pb2_grpc import add_AccountServiceServicer_to_server
-    from axile.server.account_runtime.activity import collect_trades
     from axile.server.account_runtime.changes import listen
     from axile.server.account_runtime.execution import terminate
     from axile.server.account_runtime.recovery import recover_interrupted
@@ -61,7 +61,7 @@ async def _serve(account_id, handshake, output, lost, register):
     database = Path(database_path()).resolve(strict=True)
     if str(database) != handshake["database"]:
         raise RuntimeError("主进程和账户数据库不一致")
-    with _exclusive(database, account_id):
+    with _exclusive(database, account_id), ExitStack() as lifetime:
         setup_logging()
         from axile.server.algorithm_loading import (
             load_configured_algorithm_directories,
@@ -91,7 +91,8 @@ async def _serve(account_id, handshake, output, lost, register):
         transport = grpc.LocalConnectionType.UDS if socket else grpc.LocalConnectionType.LOCAL_TCP
         port = server.add_secure_port(socket or "127.0.0.1:0", grpc.local_server_credentials(transport))
         tasks = []
-        collector = asyncio.create_task(collect_trades(runtime))
+        lifetime.enter_context(listen(service.database_changed))
+        close_storage = _trading.start_account_storage(runtime.ledger, database, account_id)
         try:
             await server.start()
             output.write(f"{port} {binding.instance_id} {binding.config_key}\n")
@@ -103,8 +104,7 @@ async def _serve(account_id, handshake, output, lost, register):
                 asyncio.create_task(lost.wait()),
                 asyncio.create_task(runtime.schedule.run()),
             ]
-            with listen(service.database_changed):
-                completed, _ = await asyncio.wait([*tasks, collector], return_when=asyncio.FIRST_COMPLETED)
+            completed, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in completed:
                 task.result()
             runtime.closing = True
@@ -135,10 +135,7 @@ async def _serve(account_id, handshake, output, lost, register):
                     async with runtime.slot:
                         await native_call(runtime.close)
                 finally:
-                    # 柜台停止回报后再取最后一批，写入失败必须传播。
-                    collector.cancel()
-                    with suppress(asyncio.CancelledError):
-                        await collector
+                    await native_call(close_storage)
             finally:
                 # 目录注销和最后一批额度确认必须先完成，再结束常驻流。
                 runtime.catalog.end_stream()

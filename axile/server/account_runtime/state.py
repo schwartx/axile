@@ -47,7 +47,6 @@ class AccountState:
         self.loop = asyncio.get_running_loop()
         self.maintenance = asyncio.Event()
         self.trace = asyncio.Event()
-        self.trades = asyncio.Event()
         self.progress = pb.Progress()
         self.revision = 0
         self.readers: dict[int, set[asyncio.Event]] = {}

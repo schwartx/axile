@@ -13,13 +13,12 @@ from loguru import logger
 from axile.channels import get_channel
 from axile.common.serialization import to_payload
 from axile.executor import asset_observations
-from axile.executor.algorithms.utils.clock import clock_async_sleep, clock_monotonic, clock_now_iso
+from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso
 from axile.executor.order_queries import query_recent_orders, query_recent_trades
 from axile.server._native._trading import Trade
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import orders
 from axile.server.account_runtime.transport import Busy
-from axile.server.native_store import native_call, native_operation_sync
 
 
 def _trade(trade: Trade) -> dict[str, Any]:
@@ -57,34 +56,6 @@ def _time(value: str | None) -> float:
         return 0
 
 
-def save_trades(account_id, rows):
-    """将账本给出的整批成交交给账户存储事务。"""
-    trades = [(to_payload(t, mode="json"), owner, unit) for t, owner, unit in rows]
-    native_operation_sync("save_account_trades", {"account_id": account_id, "trades": trades})
-
-
-async def collect_trades(runtime):
-    """实时、校准和补查共用一个写入任务。只有写入失败才重试。"""
-    changed = runtime.state.trades
-    rows = []
-    try:
-        while True:
-            await changed.wait()
-            changed.clear()
-            rows = runtime.ledger.take_account_trades()
-            while rows:
-                try:
-                    await native_call(save_trades, runtime.account_id, rows)
-                    rows = []
-                except Exception:
-                    logger.exception("账户成交保存失败，保留本批重试")
-                    await clock_async_sleep(1)
-    finally:
-        rows.extend(runtime.ledger.take_account_trades())
-        if rows:
-            await native_call(save_trades, runtime.account_id, rows)
-
-
 def sync_activity(runtime: Any, symbol: str | None, facts: frozenset[int]) -> list[str]:
     """只补查指定事实，查询失败保留账本原有记录。"""
     ledger = runtime.ledger
@@ -106,7 +77,6 @@ def sync_activity(runtime: Any, symbol: str | None, facts: frozenset[int]) -> li
                     ledger.historical_trade(row)
                 except ValueError as exc:
                     errors.append(str(exc))
-            runtime.state.loop.call_soon_threadsafe(runtime.state.trades.set)
 
         queries.append(("成交", partial(query_recent_trades, runtime), observe_trades))
     labels = "、".join(row[0] for row in queries)

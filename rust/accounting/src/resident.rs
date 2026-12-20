@@ -27,10 +27,10 @@ pub struct Resident {
     pub(crate) serial: u64,
     trading_day: String,
     pub trade_unit: Option<f64>,
-    prior_trades: Vec<(TradeRow, Option<String>, Option<f64>)>,
     pub channels: crate::channels::Channels,
 }
 
+pub type AccountTrade = (TradeRow, Option<String>, Option<f64>);
 pub type Key = (String, String);
 
 pub enum TradeTerms {
@@ -176,7 +176,6 @@ impl Resident {
             serial: 0,
             trading_day: String::new(),
             trade_unit: None,
-            prior_trades: Vec::new(),
             channels: Default::default(),
         }
     }
@@ -296,8 +295,6 @@ impl Resident {
     pub fn trading_day(&mut self, day: String) {
         if !self.trading_day.is_empty() && self.trading_day != day {
             self.disconnect(Some("交易日切换，等待账户同步".into()), None);
-            // 跨日前解析尚未取走的成交，避免新交易日复用委托号。
-            self.prior_trades = self.take_account_trades();
             self.account.reset_day();
             let mut next = Session::new(self.session.version + 1, self.session.error.take());
             next.activity.version = self.session.activity.version + 1;
@@ -914,8 +911,8 @@ impl Resident {
         self.session.pending_fills.iter().map(|(key, _)| key)
     }
 
-    pub fn take_account_trades(&mut self) -> Vec<(TradeRow, Option<String>, Option<f64>)> {
-        let mut rows = std::mem::take(&mut self.prior_trades);
+    pub fn take_account_trades(&mut self) -> Vec<AccountTrade> {
+        let mut rows = Vec::with_capacity(self.account.changed_trades.len());
         for (key, entity) in std::mem::take(&mut self.account.changed_trades) {
             let trade = entity.read();
             let order_key = (key.0.clone(), trade.fields.0.clone());

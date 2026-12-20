@@ -111,8 +111,6 @@ def _bind_notifications(runtime, broker, ledger):
         if source == AccountEvent.SESSION:
             runtime.state.session_changed()
         else:
-            if source == AccountEvent.ORDER:
-                runtime.state.loop.call_soon_threadsafe(runtime.state.trades.set)
             runtime.state.notify(*topics[source])
 
     def market_changed():

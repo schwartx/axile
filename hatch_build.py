@@ -24,8 +24,8 @@ name = Path(sys.argv[1]).name.split('.')[0]
 spec = importlib.util.spec_from_file_location(name, sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
-if name == '_trading':
-    if not all(callable(getattr(module, entry, None)) for entry in ('mark_contracts', 'settle_follow', 'AccountLedger', 'ReplayCapture', 'prepare_execution', 'product_deadlines', 'volume_bounds')):
+def verify_trading(module):
+    if not all(callable(getattr(module, entry, None)) for entry in ('start_account_storage', 'mark_contracts', 'settle_follow', 'AccountLedger', 'ReplayCapture', 'prepare_execution', 'product_deadlines', 'volume_bounds')):
         raise RuntimeError('Missing trading functions')
     if not module.futures_close_presets(True) or not module.futures_close_presets(False):
         raise RuntimeError('Missing futures close presets')
@@ -43,7 +43,7 @@ if name == '_trading':
     valuation, session = module.mark_contracts({"wallet": 1, "legs": {}}, {}, False)
     if valuation["equity"] != 1 or session.settle({}, {})["equity"] != 1:
         raise RuntimeError('Incompatible contract simulation API')
-    sys.exit(0)
+verify_trading(module._trading)
 if getattr(module, 'ANALYSIS_FACT_SCHEMA', None) != 42:
     raise RuntimeError('Native extension requires analysis fact schema 42')
 if getattr(module, 'PUBLIC_HEAD', None) != '0052':
@@ -95,10 +95,9 @@ class NativeAnalysisBuildHook(BuildHookInterface):
     def initialize(self, version: str, build_data: dict[str, Any]) -> None:
         """Include validated native artifacts with the crate's CPython 3.12 stable ABI tag."""
         native_dir = Path(self.root) / "axile" / "server" / "_native"
-        for module in ("_core", "_trading"):
-            extension = native_dir / (module + (".pyd" if os.name == "nt" else ".abi3.so"))
-            verify_native_extension(extension)
-            build_data.setdefault("force_include", {})[str(extension)] = extension.relative_to(self.root).as_posix()
+        extension = native_dir / ("_core.pyd" if os.name == "nt" else "_core.abi3.so")
+        verify_native_extension(extension)
+        build_data.setdefault("force_include", {})[str(extension)] = extension.relative_to(self.root).as_posix()
         # A local build has not been audited for manylinux/musllinux compliance.
         platform = next(tag.platform for tag in sys_tags() if not tag.platform.startswith(("manylinux", "musllinux")))
         build_data["pure_python"] = False

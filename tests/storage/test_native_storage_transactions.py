@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from axile.server._native import _core
+from axile.server._native import _core, _trading
 from axile.server.account_runtime import recovery
 from axile.server.execution import notification_outbox, receipts, supplements
 from tests.conftest import native_store_call
@@ -30,7 +30,7 @@ _RESULT = {
         "A": {
             "symbol": "A",
             "status": "SUCCEEDED",
-            "orders": [{"order_id": "o1", "direction": "BUY", "volume": 2, "price": 40.0}],
+            "orders": [{"symbol": "A", "order_id": "o1", "direction": "BUY", "volume": 2, "price": 40.0}],
             "trades": [{"trade_id": "t1", "order_id": "o1", "trade_price": 40.0, "trade_volume": 2}],
         }
     },
@@ -130,9 +130,15 @@ def test_terminal_transition_supplement_and_outbox_are_atomic(database: Path, st
     if stage == "facts_complete":
         record = _rows(database, "executerecord")[0]
         fill = dict(_RESULT["symbol_results"]["A"]["trades"][0], symbol="A", trade_time=_LATER)
-        payload = {"account_id": 1, "trades": [[fill, execution_id, 1]]}
-        assert native_store_call(database, "save_account_trades", payload) == 1
-        assert native_store_call(database, "save_account_trades", payload) == 0
+        ledger = _trading.AccountLedger()
+        close_storage = _trading.start_account_storage(ledger, database, 1)
+        try:
+            trade = _trading.Trade(**fill)
+            ledger.historical_trade(trade)
+            ledger.historical_trade(trade)
+        finally:
+            close_storage()
+        assert len(_rows(database, "account_trade")) == 1
         assert _rows(database, "executerecord") == [record]
         result = read_detail(database, 1, record["id"])["result"]
         assert [row["trade_id"] for row in result["symbol_results"]["A"]["trades"]] == ["t1"]

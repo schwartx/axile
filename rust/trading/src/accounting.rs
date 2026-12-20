@@ -8,8 +8,37 @@ mod output;
 mod price;
 mod replay;
 mod request;
+use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
+
+/// 进程持有关闭函数；账本只交付成交变化，不管理写入线程。
+#[pyfunction]
+fn start_account_storage(
+    py: Python<'_>,
+    ledger: Py<ledger::PyLedger>,
+    path: std::path::PathBuf,
+    account_id: i64,
+) -> PyResult<Bound<'_, pyo3::types::PyCFunction>> {
+    let (send, worker) = axile_storage::start_trade_writer(path, account_id)?;
+    ledger.try_borrow_mut(py)?.3 = Some(send);
+    let worker = std::sync::Mutex::new(Some(worker));
+    pyo3::types::PyCFunction::new_closure(py, None, None, move |args, _| -> PyResult<()> {
+        let py = args.py();
+        {
+            let mut book = ledger.try_borrow_mut(py)?;
+            book.publish_trades()?;
+            book.3 = None;
+        }
+        let Some(worker) = worker.lock().unwrap().take() else {
+            return Ok(());
+        };
+        // 提交通知可能正等 Python 锁。
+        py.detach(move || worker.join())
+            .map_err(|_| PyRuntimeError::new_err("账户成交写入线程异常退出"))?
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    })
+}
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add(
@@ -57,6 +86,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<engine::PyQuantities>()?;
     m.add_class::<engine::PyProgress>()?;
     m.add_class::<ledger::PublicRequests>()?;
+    m.add_function(wrap_pyfunction!(start_account_storage, m)?)?;
     m.add_class::<ledger::PyLedger>()
 }
 

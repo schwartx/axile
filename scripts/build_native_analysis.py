@@ -28,7 +28,7 @@ def main() -> None:
     args = parser.parse_args()
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
-    target_dir = args.target_dir or ROOT / "rust" / "storage" / "target"
+    target_dir = args.target_dir or ROOT / "rust" / "trading" / "target"
     target_dir = target_dir.expanduser()
     if not target_dir.is_absolute():
         target_dir = ROOT / target_dir
@@ -39,33 +39,31 @@ def main() -> None:
     temporary_dir = native / f".stage-{os.getpid()}"
     temporary_dir.mkdir()
     try:
-        for crate, module in (("storage", "_core"), ("trading", "_trading")):
-            # Trading 依赖 Storage 的 rlib。两个独立锁文件不能共用同名产物。
-            output = target_dir / "trading" if crate == "trading" else target_dir
-            if not args.no_build:
-                manifest = ROOT / "rust" / crate / "Cargo.toml"
-                command = [
-                    "cargo",
-                    "build",
-                    "--locked",
-                    "--manifest-path",
-                    str(manifest),
-                    "--target-dir",
-                    str(output),
-                ]
-                if not args.debug:
-                    command.append("--release")
-                command.extend(["--lib", "--features", "python"])
-                subprocess.run(command, check=True, cwd=ROOT, timeout=args.timeout)
-            library = {"win32": f"axile_{crate}.dll", "darwin": f"libaxile_{crate}.dylib"}.get(
-                sys.platform, f"libaxile_{crate}.so"
-            )
-            staged = temporary_dir / (module + (".pyd" if os.name == "nt" else ".abi3.so"))
-            shutil.copy2(output / profile / library, staged)
-            verify(staged)
-        for staged in temporary_dir.iterdir():
-            staged.replace(native / staged.name)
-            print(f"Staged native extension: {native / staged.name}")
+        if not args.no_build:
+            manifest = ROOT / "rust" / "trading" / "Cargo.toml"
+            command = [
+                "cargo",
+                "build",
+                "--locked",
+                "--manifest-path",
+                str(manifest),
+                "--target-dir",
+                str(target_dir),
+                "--lib",
+                "--features",
+                "python",
+            ]
+            if not args.debug:
+                command.append("--release")
+            subprocess.run(command, check=True, cwd=ROOT, timeout=args.timeout)
+        library = {"win32": "axile_trading.dll", "darwin": "libaxile_trading.dylib"}.get(
+            sys.platform, "libaxile_trading.so"
+        )
+        staged = temporary_dir / ("_core.pyd" if os.name == "nt" else "_core.abi3.so")
+        shutil.copy2(target_dir / profile / library, staged)
+        verify(staged)
+        staged.replace(native / staged.name)
+        print(f"Staged native extension: {native / staged.name}")
     finally:
         shutil.rmtree(temporary_dir)
 

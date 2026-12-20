@@ -591,7 +591,6 @@ business_operations! { register_business_operations, business_operation, PyAny;
     execution_read => crate::execution_reads::execution_read,
     control_monitor_recover => crate::control_monitor::control_monitor_recover,
     save_call_limits => crate::control_monitor::save_call_limits,
-    save_account_trades => crate::business_facts_ops::result_trades::save_account_trades,
     order_execution_links => crate::execution_reads::order_execution_links,
     transfer_data => crate::transfer_ops::transfer,
     maintenance_replay_report => crate::maintenance_ops::replay_report,
@@ -819,8 +818,7 @@ fn settlement_trading_day(content: &str, day: &str) -> PyResult<String> {
         .map_err(pyo3::exceptions::PyValueError::new_err)
 }
 
-#[pymodule]
-fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
+pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(control_open, m)?)?;
     m.add_function(wrap_pyfunction!(control_flush, m)?)?;
     m.add_function(wrap_pyfunction!(control_recover, m)?)?;

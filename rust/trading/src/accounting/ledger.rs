@@ -108,6 +108,7 @@ pub(super) struct PyLedger(
     pub(super) Resident,
     HashMap<String, Projection>,
     pub(super) Option<super::replay::Binding>,
+    pub(super) Option<std::sync::mpsc::Sender<Vec<AccountTrade>>>,
 );
 
 #[derive(FromPyObject)]
@@ -448,9 +449,21 @@ impl PyLedger {
         });
     }
 
-    fn effects(&mut self, py: Python<'_>, before: Cursor) -> Effects {
+    pub(super) fn publish_trades(&mut self) -> PyResult<()> {
+        if let Some(send) = &self.3 {
+            let rows = self.0.take_account_trades();
+            if !rows.is_empty() {
+                send.send(rows)
+                    .map_err(|_| PyRuntimeError::new_err("账户成交接收端已退出"))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn effects(&mut self, py: Python<'_>, before: Cursor) -> PyResult<Effects> {
+        self.publish_trades()?;
         self.capture_resolved(py, before.1);
-        self.0.changed_since(before.0)
+        Ok(self.0.changed_since(before.0))
     }
 }
 
@@ -459,7 +472,7 @@ impl PyLedger {
     #[new]
     #[pyo3(signature = (started=None))]
     fn new(started: Option<String>) -> Self {
-        Self(Resident::new(started), HashMap::new(), None)
+        Self(Resident::new(started), HashMap::new(), None, None)
     }
 
     #[pyo3(signature=(capture=None))]
@@ -907,8 +920,10 @@ impl PyLedger {
     fn needs_fills(&self, totals: &PyTurnover) -> bool {
         self.0.needs_fills(&totals.0)
     }
-    fn trading_day(&mut self, day: String) {
+    fn trading_day(&mut self, day: String) -> PyResult<()> {
+        self.publish_trades()?;
         self.0.trading_day(day);
+        Ok(())
     }
     #[pyo3(signature = (message=None, started=None))]
     fn disconnect(&mut self, py: Python<'_>, message: Option<String>, started: Option<String>) {
@@ -1005,6 +1020,7 @@ impl PyLedger {
             .install_assets(basis, session, confirmed, market)
             .map_err(error)?;
         if installed {
+            self.publish_trades()?;
             self.capture_assets(py);
             self.capture_resolved(py, pending);
         }
@@ -1134,7 +1150,7 @@ impl PyLedger {
                 self.capture(py, None, |c| c.missing(&key));
             }
         }
-        Ok((accepted, self.effects(py, before)))
+        Ok((accepted, self.effects(py, before)?))
     }
     fn confirm_order(
         &mut self,
@@ -1157,7 +1173,7 @@ impl PyLedger {
             accepted,
             terminal.map(PyOrder::from),
             repair,
-            self.effects(py, before),
+            self.effects(py, before)?,
         ))
     }
     #[pyo3(signature = (row, closing, queried, sampled, watermark=None))]
@@ -1178,7 +1194,7 @@ impl PyLedger {
         if accepted {
             self.capture_order(py, row, "report");
         }
-        Ok((accepted, self.effects(py, before)))
+        Ok((accepted, self.effects(py, before)?))
     }
     fn remember_metadata(&mut self, key: Key, data: PyOrderMetadata) -> PyResult<Option<PyOrder>> {
         let (execution_id, intent_id, parent_order_id, position_side, context) = data;
@@ -1192,6 +1208,7 @@ impl PyLedger {
                 context: Box::new(context),
             },
         );
+        self.publish_trades()?;
         self.terminal_order(key)
     }
     fn metadata(
@@ -1215,14 +1232,8 @@ impl PyLedger {
         self.0.trade_unit = Some(value);
     }
     fn historical_trade(&mut self, row: &PyTrade) -> PyResult<()> {
-        self.0.historical_trade(row.row.clone()).map_err(error)
-    }
-    fn take_account_trades(&mut self) -> Vec<(PyTrade, Option<String>, Option<f64>)> {
-        self.0
-            .take_account_trades()
-            .into_iter()
-            .map(|(row, id, unit)| (row.into(), id, unit))
-            .collect()
+        self.0.historical_trade(row.row.clone()).map_err(error)?;
+        self.publish_trades()
     }
     fn order_trades(&self, key: Key) -> Vec<PyTrade> {
         views(self.0.order_trades(key))
@@ -1319,7 +1330,7 @@ impl PyLedger {
                 book.capture(py, None, |c| c.order(&order, "report"));
             }
         }
-        Ok((delivered, book.effects(py, before)))
+        Ok((delivered, book.effects(py, before)?))
     }
     #[getter]
     fn symbols(&self) -> Vec<&str> {
@@ -1446,7 +1457,7 @@ impl PyLedger {
                 }
             }
         }
-        Ok((deliver.then_some(fact), self.effects(py, before)))
+        Ok((deliver.then_some(fact), self.effects(py, before)?))
     }
 
     #[pyo3(signature = (rows, key=None))]
@@ -1468,7 +1479,7 @@ impl PyLedger {
                 .map_err(error)?;
             facts.retain(|fact| matches!(fact, ClientReport::Trade(t) if t.get().row.0.0 == symbol && t.get().row.1.0 == canonical));
         }
-        Ok((facts, self.effects(py, before)))
+        Ok((facts, self.effects(py, before)?))
     }
     fn sell_requires_query(&self) -> bool {
         self.0.sell_requires_query()
@@ -1492,7 +1503,7 @@ impl PyLedger {
             .submitted(symbol, token, row.row.clone(), sampled)
             .map_err(command_error)?;
         self.capture_order(py, row, "submitted");
-        Ok(self.effects(py, before))
+        self.effects(py, before)
     }
     fn ctp_order_fields(&self, key: Key) -> Option<(axile_accounting::activity::CtpKey, String)> {
         self.0.ctp_order_fields(&key)
@@ -1517,7 +1528,7 @@ impl PyLedger {
                 .map_err(error)?;
         }
         self.0.settle_trades().map_err(error)?;
-        Ok(self.effects(py, before))
+        self.effects(py, before)
     }
     fn missing_order_identities(&self, trades: Vec<Py<PyTrade>>) -> bool {
         trades
