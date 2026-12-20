@@ -391,7 +391,7 @@ impl Account {
             if stored.as_ref().is_some_and(|t| !t.agrees(&row.1, &row.2)) {
                 return false;
             }
-            if stored.as_ref().is_none_or(|t| t.booked.is_none()) {
+            if traded.is_none() && stored.as_ref().is_none_or(|t| t.booked.is_none()) {
                 *changes.entry((key.0.clone(), *long)).or_default() +=
                     if *opening { qty } else { -qty };
             }
