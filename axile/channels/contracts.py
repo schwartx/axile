@@ -19,9 +19,8 @@ from axile.executor.models.account_config import BaseAccountConfig
 if TYPE_CHECKING:
     from axile.channels.market_data import MarketDataConfiguration
     from axile.executor.broker import Broker
-    from axile.executor.core import TradingAccount
-    from axile.ledger import Ledger
     from axile.server._native._trading import PriceData
+    from axile.server.account_runtime.runtime import AccountRuntime
 
 type ChannelId = str
 # 每批报告已核对的合约分钟数或委托数，包含查询后无法补齐的项。
@@ -41,7 +40,7 @@ class ConnectionProgress(Protocol):
 
 
 type ConnectionValidator = Callable[[BaseAccountConfig, ConnectionProgress], None]
-type TradingAccountFactory = Callable[["Broker", "Ledger"], "TradingAccount"]
+type BindChannel = Callable[["AccountRuntime"], None]
 type CanonicalizeSymbol = Callable[[str], str]
 type QuantizeTargetQuantity = Callable[[float, float, float], float]
 
@@ -461,7 +460,7 @@ class ChannelPlugin:
         用于验证渠道账户配置的 Pydantic 模型。
     create_broker : Callable
         创建未登录的柜台实例。
-    create_trading_account : TradingAccountFactory
+    bind_channel : BindChannel
         绑定本次连接的柜台、账本、查询和交易操作。
     execution_backend : ExecutionBackend
         执行阻塞渠道逻辑所用的隔离后端。
@@ -491,7 +490,7 @@ class ChannelPlugin:
     descriptor: ChannelDescriptor
     account_config_model: type[BaseAccountConfig]
     create_broker: Callable[[BaseAccountConfig], Broker] | None = None
-    create_trading_account: TradingAccountFactory | None = None
+    bind_channel: BindChannel | None = None
     execution_backend: ExecutionBackend = "process"
     required_modules: tuple[str, ...] = ()
     install_extra: str | None = None
@@ -504,7 +503,7 @@ class ChannelPlugin:
     signal_quotes: (
         Callable[[list[str], MarketDataConfiguration | None, dict[str, int]], dict[str, PriceData]] | None
     ) = None
-    signal_parameters: Callable[[TradingAccount, list[str]], dict[str, dict]] | None = None
+    signal_parameters: Callable[[AccountRuntime, list[str]], dict[str, dict]] | None = None
     connect_account: Callable[[BaseAccountConfig], None] | None = None
     validate_connection: ConnectionValidator | None = None
     schedule_settings_model: type | None = None

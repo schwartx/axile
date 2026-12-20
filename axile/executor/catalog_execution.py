@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from axile.channels.algorithm_scopes import is_futures_product_scope
+from axile.executor import asset_observations
 from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.futures_combination import parse_combination_legs
 from axile.executor.instrument_catalog import CatalogError
@@ -21,8 +22,11 @@ def resolve_plan_symbols(owner, target, account, forbidden, risk, previous):
     rules = account.trade_rules or {}
     symbols = [*target.targets, *previous, *rules]
     symbols.extend(code for code in (*forbidden, *risk) if not scope(code))
-    resolve = owner.prepare_symbols(symbols)
-    if not resolve:
+    if futures:
+        resolve = prepare_symbols(owner, symbols)
+    elif owner.channel_type == "gm":
+        resolve = owner.broker._normalize_symbol
+    else:
         return target, rules, forbidden, risk, previous
 
     def mapping(values):
@@ -45,18 +49,18 @@ def resolve_plan_symbols(owner, target, account, forbidden, risk, previous):
     return target, mapping(rules), codes(forbidden), codes(risk), mapping(previous)
 
 
-def ensure_instrument_symbols(trading, symbols: list[str], timeout: float | None = None) -> None:
+def ensure_instrument_symbols(runtime, symbols: list[str], timeout: float | None = None) -> None:
     """递归补齐期权标的及组合腿，并保留本次的独立引用。"""
     if not symbols:
         return
-    broker = trading.broker
+    broker = runtime.broker
 
-    def checkpoint():
+    def check_catalog():
         broker._catalog_checkpoint()
-        trading.handle_termination_checkpoint()
+        checkpoint(runtime)
 
-    if trading.preview_frozen or (trading.executor and trading.executor.catalog_frozen):
-        checkpoint()
+    if runtime.preview_frozen or (runtime.executor and runtime.executor.catalog_frozen):
+        check_catalog()
         missing = [symbol for symbol in symbols if _catalog_record(broker, symbol) is None]
         if missing:
             raise CatalogError(f"执行固定资料中缺少合约: {', '.join(dict.fromkeys(missing))}")
@@ -66,13 +70,11 @@ def ensure_instrument_symbols(trading, symbols: list[str], timeout: float | None
     deadline = None if timeout is None else clock_monotonic() + timeout
     required = list(dict.fromkeys(symbols))
     while True:
-        checkpoint()
+        check_catalog()
         remaining = None if deadline is None else deadline - clock_monotonic()
         if remaining is not None and remaining <= 0:
             raise CatalogError("等待合约资料超时", "CATALOG.TIMEOUT")
-        rows = trading._instrument_provider.ensure(
-            required, checkpoint, remaining, require_specs=broker._catalog_requires_specs
-        )
+        rows = runtime.catalog.ensure(required, check_catalog, remaining, require_specs=broker._catalog_requires_specs)
         dependencies: list[str] = []
         for record in rows.values():
             underlying = str(record.extra.get("UnderlyingInstrID", "") or "")
@@ -99,42 +101,58 @@ def _catalog_record(broker, symbol: str) -> Instrument | None:
     return matches[0] if matches else None
 
 
-def prepare_quotes(trading, symbols: list[str]) -> None:
+def prepare_quotes(runtime, symbols: list[str]) -> None:
     """完整天勤行情代码可以直接订阅，CTP 需要先解析合约。"""
-    broker = trading.broker
-    if trading.channel_type == "tq":
+    if runtime.channel_type not in ("ctp", "tq") or runtime.catalog is None or not symbols:
+        return
+    broker = runtime.broker
+    if runtime.channel_type == "tq":
         missing = [s for s in symbols if "." not in s and _catalog_record(broker, s) is None]
     else:
         missing = [s for s in symbols if s not in broker._instruments]
-    ensure_instrument_symbols(trading, missing)
+    ensure_instrument_symbols(runtime, missing)
 
 
-def prepare_symbols(trading, symbols):
+def prepare_symbols(runtime, symbols):
     """交易前一次加载所需合约资料。"""
-    broker = trading.broker
+    broker = runtime.broker
     broker._catalog_records = {}
     started = clock_monotonic()
-    trading._catalog_prepare_deadline = None if broker._catalog_requires_specs else started + 15.0
+    runtime._catalog_prepare_deadline = None if broker._catalog_requires_specs else started + 15.0
     try:
-        trading.handle_termination_checkpoint()
-        if trading.channel_type == "ctp":
-            symbols.extend(p.symbol for p in trading.initial_account_assets().positions)
+        checkpoint(runtime)
+        if runtime.channel_type == "ctp":
+            symbols.extend(p.symbol for p in asset_observations.initial_assets(runtime).positions)
         else:
             from axile.executor.tq.fills import _catalog_related_symbols
 
-            symbols.extend(_catalog_related_symbols(trading))
+            symbols.extend(_catalog_related_symbols(runtime))
         remaining = (
             None
-            if trading._catalog_prepare_deadline is None
-            else max(0.0, trading._catalog_prepare_deadline - clock_monotonic())
+            if runtime._catalog_prepare_deadline is None
+            else max(0.0, runtime._catalog_prepare_deadline - clock_monotonic())
         )
-        ensure_instrument_symbols(trading, symbols, remaining)
+        ensure_instrument_symbols(runtime, symbols, remaining)
         broker._catalog_checkpoint()
-        trading.handle_termination_checkpoint()
-        if trading.executor:
-            trading.executor.catalog_frozen = True
+        checkpoint(runtime)
+        if runtime.executor:
+            runtime.executor.catalog_frozen = True
         else:
-            trading.preview_frozen = True
+            runtime.preview_frozen = True
     finally:
-        trading._catalog_prepare_deadline = None
+        runtime._catalog_prepare_deadline = None
     return broker._resolve_trade_symbol
+
+
+def _prepare_trade_symbol(runtime, symbol):
+    if runtime.channel_type == "tq" and _catalog_record(runtime.broker, symbol) is None:
+        ensure_instrument_symbols(runtime, [symbol])
+
+
+def checkpoint(runtime, symbol=None):
+    """执行终止、合约加载和柜台请求分别遵守各自的截止时间。"""
+    if runtime.executor:
+        runtime.executor.controller.checkpoint(runtime.ledger)
+    if runtime._catalog_prepare_deadline is not None and clock_monotonic() >= runtime._catalog_prepare_deadline:
+        raise TimeoutError("等待合约资料超时")
+    runtime.broker.check_query_deadline()

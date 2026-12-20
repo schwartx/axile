@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso
+from axile.executor.order_recovery import query_recent_orders, query_recent_trades
 from axile.server._native._trading import Trade
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.orders import public_order
@@ -47,15 +49,17 @@ def _time(value: str | None) -> float:
         return 0
 
 
-def sync_activity(executor: Any, symbol: str | None, facts: frozenset[int]) -> list[str]:
+def sync_activity(runtime: Any, symbol: str | None, facts: frozenset[int]) -> list[str]:
     """只补查指定事实，查询失败保留账本原有记录。"""
-    ledger = executor.ledger
-    channel = str(executor.channel_type)
+    ledger = runtime.ledger
+    channel = str(runtime.channel_type)
     queries = []
     if pb.ORDERS in facts:
-        queries.append(("委托", executor.query_recent_orders, ledger.observe_order))
+        queries.append(("委托", partial(query_recent_orders, runtime), ledger.observe_order))
     if pb.TRADES in facts:
-        queries.append(("成交", executor.query_recent_trades, lambda row: ledger.observe_trade(row, historical=True)))
+        queries.append(
+            ("成交", partial(query_recent_trades, runtime), lambda row: ledger.observe_trade(row, historical=True))
+        )
     errors: list[str] = []
     labels = "、".join(row[0] for row in queries)
     if channel not in {"ctp", "tq", "gm"}:

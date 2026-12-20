@@ -14,7 +14,7 @@ from loguru import logger
 
 from axile.channels import get_channel
 from axile.common.serialization import parse_input, to_payload
-from axile.executor import ctp
+from axile.executor import asset_observations, ctp
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_ms
 from axile.executor.instrument_catalog import CatalogError
 from axile.executor.quota import dispatch
@@ -243,7 +243,7 @@ class AccountService(AccountServiceServicer):
     async def GetIncomeStatement(self, request, context):
         """读取指定日期的收益明细。"""
         await self.runtime.require_idle()
-        rows = await self.runtime.read(lambda executor: executor.get_income_statement(request.day))
+        rows = await self.runtime.read(lambda executor: asset_observations.get_income_statement(executor, request.day))
         return pb.IncomeStatement(rows=[pb.Income(**to_payload(row, mode="json")) for row in rows])
 
     async def StageCorrections(self, request, context):

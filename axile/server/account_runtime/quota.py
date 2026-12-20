@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import threading
 from contextlib import contextmanager
+from functools import partial
 from uuid import uuid4
 
 from loguru import logger
 
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso, clock_now_ms
+from axile.executor.catalog_execution import checkpoint
 from axile.executor.quota import Quota, account_control_scope, quota_wait_budget
 from axile.server._native import _core
 from axile.server.account_runtime import account_pb2 as pb
@@ -22,6 +24,7 @@ class Risk:
     def __init__(self, runtime):
         self.runtime = runtime
         self._lock = threading.RLock()
+        self.primary = None
         self._idle = None
         self._users = 0
         self._due = 0
@@ -33,7 +36,6 @@ class Risk:
 
     def open(self, account, execution_id, *, operation=None, primary=True):
         """仅在首次装入或额度窗口切换时从存储恢复历史。"""
-        trading = self.runtime.trading
         guard = Quota(
             account_id=account.id,
             execution_id=execution_id,
@@ -41,11 +43,11 @@ class Risk:
             policy=_core.resolve_control_policy(account.account_control_preset, account.account_control_override),
             context_kind="execution" if operation is None else "account_operation",
             source=operation or "algorithm",
-            termination_checkpoint=trading.handle_termination_checkpoint if primary else None,
+            termination_checkpoint=partial(checkpoint, self.runtime) if primary else None,
             counter_mirror=self.runtime.quota,
         )
         with self._lock:
-            active = trading.primary_quota
+            active = self.primary
             if primary and active is not None:
                 raise RuntimeError("上一额度会话尚未提交")
             _core.control_open(
@@ -55,7 +57,7 @@ class Risk:
                 self.runtime.ledger,
                 active.instance_id if active else None,
             )
-            guard.bind(trading)
+            guard.bind(self.runtime.ledger)
             try:
                 guard.counter_mirror(
                     guard.instance_id,
@@ -72,7 +74,7 @@ class Risk:
                 self.runtime.retired = True
                 raise
             if primary:
-                trading.primary_quota = guard
+                self.primary = guard
             providers.register(guard, primary=primary)
         return guard
 
@@ -90,12 +92,12 @@ class Risk:
     def finish(self):
         """调用方持有资源锁。提交失败时保留交易结果，禁止继续复用本实例。"""
         try:
-            close_session(self.runtime.trading.primary_quota)
+            close_session(self.primary)
         except Exception:
             self.runtime.retired = True
             logger.exception("账户会话提交失败，暂停新请求并保留原交易结果")
         finally:
-            self.runtime.trading.primary_quota = None
+            self.primary = None
             state = self.runtime.state
             state.loop.call_soon_threadsafe(state.maintenance.set)
 
@@ -103,11 +105,11 @@ class Risk:
     def orders(self, account, *, cancel: bool):
         """调用者持有账户资源锁，与交易收尾互斥。借用会话只刷诊断，不结束交易。"""
         source = "manual_cancel" if cancel else "order_query"
-        active = self.runtime.trading.primary_quota
+        active = self.primary
         guard = active or self.open(account, f"orders-{uuid4().hex}", operation=source, primary=False)
         try:
             with (
-                account_control_scope(self.runtime.trading, guard, source=source),
+                account_control_scope(self.runtime, guard, source=source),
                 quota_wait_budget(clock_monotonic() + 20),
             ):
                 yield
@@ -128,7 +130,7 @@ class Risk:
         )
         guard.termination_checkpoint = lambda _symbol: checkpoint()
         try:
-            with account_control_scope(self.runtime.trading, guard):
+            with account_control_scope(self.runtime, guard):
                 yield
         finally:
             close_session(guard)

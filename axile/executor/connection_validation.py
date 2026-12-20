@@ -12,7 +12,6 @@ from axile.executor.connection_progress import (
     connection_step_error,
 )
 from axile.executor.connection_reconciliation import reconcile_account_connection
-from axile.executor.instrument_catalog import LocalInstrumentCatalogProvider
 from axile.executor.models.account_config import BaseAccountConfig
 from axile.executor.quota import dispatch
 from axile.ledger import Ledger
@@ -46,25 +45,21 @@ def validation_progress(channel: str, report: ConnectionProgress) -> Iterator[No
 def validate_channel_connection(channel: str, config: BaseAccountConfig, report: ConnectionProgress) -> None:
     """构造前注入观察者，完成真实核对后释放临时交易账户。"""
     plugin = get_channel(channel)
-    if plugin.create_broker is None or plugin.create_trading_account is None:
+    if plugin.create_broker is None or plugin.bind_channel is None:
         raise ValueError("该渠道不支持连接交易账户")
     with validation_progress(channel, report):
-        ledger = Ledger()
-        catalog = LocalInstrumentCatalogProvider() if channel in ("ctp", "tq") else None
+        from axile.server.account_runtime.connection import bind_channel
+        from axile.server.account_runtime.runtime import AccountRuntime
+
+        runtime = AccountRuntime()
         broker = plugin.create_broker(config)
         try:
-            trading = plugin.create_trading_account(broker, ledger)
-            trading._instrument_provider = catalog
+            bind_channel(runtime, plugin, broker, Ledger())
             if channel == "ctp":
                 from axile.executor.ctp.connection_validation import prepare_validation
 
-                prepare_validation(trading)
-            broker.connect(request=partial(dispatch, trading))
-            reconcile_account_connection(trading)
+                prepare_validation(runtime)
+            broker.connect(request=partial(dispatch, runtime))
+            reconcile_account_connection(runtime)
         finally:
-            ledger.on_change = None
-            try:
-                if catalog is not None:
-                    catalog.close()
-            finally:
-                broker.close()
+            runtime.close()

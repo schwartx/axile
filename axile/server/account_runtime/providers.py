@@ -43,7 +43,7 @@ def finish(guard: Quota, *, committed: bool) -> None:
         if guard.account_id is None or _guards.get(guard.account_id) is not guard:
             return
     try:
-        frame = guard.monitor_snapshot() if guard.port is not None else None
+        frame = guard.monitor_snapshot() if guard.ledger is not None else None
     except Exception:
         logger.exception("流控最终监控快照失败，已提交计数不受影响")
         frame = None
@@ -62,7 +62,7 @@ def snapshot(account_id: int, *, display: bool = True) -> dict[str, Any] | None:
         final = _final.get(account_id)
         updates = list(_updates.get(account_id, ()))
     if guard is not None:
-        if guard.port is None:
+        if guard.ledger is None:
             return None
         frame = guard.monitor_snapshot(display=display)
     elif final is not None:

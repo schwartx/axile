@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from datetime import UTC
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from copy import deepcopy
+from datetime import UTC, datetime
 from enum import Enum, auto
+from threading import RLock
 from typing import Any
 from uuid import uuid4
 
@@ -12,7 +15,7 @@ from loguru import logger
 
 from axile.executor import order_recovery
 from axile.executor.algorithms.utils.clock import clock_now_iso
-from axile.server._native._trading import AccountLedger, Order, Trade
+from axile.server._native._trading import AccountAssets, AccountLedger, Order, Trade
 
 
 class AccountEvent(Enum):
@@ -53,7 +56,7 @@ def _save_terminal(order: Order, context: dict[str, Any]) -> bool:
 class Ledger(AccountLedger):
     """每个账户连接共用一个原生账本。在写入结束后分别通知账户和执行端。"""
 
-    __slots__ = ("on_change", "on_event", "on_disconnect")
+    __slots__ = ("on_change", "on_event", "on_disconnect", "control_lock", "control_signals")
 
     on_change: Callable[[bool], None] | None
 
@@ -62,6 +65,8 @@ class Ledger(AccountLedger):
         return super().__new__(cls, clock_now_iso(tz=UTC))
 
     def __init__(self):
+        self.control_lock = RLock()
+        self.control_signals = {}
         self.on_change = None
         self.on_event: Callable[[AccountEvent], None] | None = None
         self.on_disconnect: Callable[[str], None] | None = None
@@ -165,3 +170,104 @@ class Ledger(AccountLedger):
             self.finish_delivery(order, context, written)
         if wake is not None:
             self.orders_changed(wake)
+
+    @contextmanager
+    def sending_order(self, symbol: str, reservation: int | None) -> Iterator[None]:
+        """标记渠道发送窗口，退出时处理尚未归属的回报。"""
+        execution = self.begin_send(symbol, reservation)
+        try:
+            yield
+        finally:
+            self.orders_changed(self.end_send(symbol, execution))
+
+    def register_submission(self, symbol: str, order_id: str, context: dict[str, object]) -> None:
+        """提交时冻结执行归属，补领早于登记到达的终态。"""
+        if context.get("execution_id") and context.get("account_id") is not None and context.get("algorithm"):
+            self.deliver_effects(self.register_terminal((symbol, order_id), dict(context)))
+
+    def remember_assets(
+        self,
+        assets: AccountAssets,
+        execution: str | None,
+        *,
+        revision: int | None = None,
+        confirmed: list[Trade] | None = None,
+        ctp: tuple | None = None,
+        trading_day: str | None = None,
+    ) -> AccountAssets:
+        """将同一观测时点的资产、持仓和成交交给账本采纳。"""
+        if not self.install_assets(
+            assets,
+            trading_day,
+            (execution, revision),
+            confirmed,
+            ctp,
+        ):
+            raise AccountRevisionChanged("账户执行已开始或委托成交未对齐，无法采纳本次快照")
+        self.changed(AccountEvent.ORDER if confirmed is not None else AccountEvent.BALANCE)
+        return assets
+
+    def apply_cash(
+        self,
+        revision: int,
+        total: float,
+        available: float,
+        *,
+        trading_day: str = "",
+        commission: float | None = None,
+        commission_currency: str | None = None,
+        cash_balance: tuple[float | None, float | None] | None = None,
+        raw: str = "",
+    ) -> AccountAssets:
+        """资金与对应的核对字段按同一账户版本更新。"""
+        stamp = clock_now_iso(tz=UTC)
+        update = (
+            (stamp, datetime.fromisoformat(stamp).timestamp() * 1000),
+            raw,
+            trading_day,
+            commission,
+            commission_currency,
+            cash_balance,
+        )
+        row = self.refresh_cash(revision, (total, available), update)
+        if row is None:
+            raise AccountRevisionChanged("资金查询期间委托或成交发生变化，请重新读取账户")
+        self.changed(AccountEvent.BALANCE)
+        return row
+
+    def accept_submission(self, symbol: str, token: int | None, order: Order) -> None:
+        """将发送回执绑定到本轮预留。"""
+        self.deliver_effects(self.submitted(symbol, token, order, clock_now_iso(tz=UTC)))
+
+    def order_view(self) -> dict[str, Any]:
+        """返回挂单、最近终态和同步进度。"""
+        active, resolved, complete, error, version, sampled = self.order_snapshot()
+        return {
+            "data": active,
+            "resolved": resolved,
+            "complete": complete,
+            "error": error,
+            "version": version,
+            "sampled_at": sampled,
+        }
+
+    def record_metadata(self, order_id: str, metadata: dict[str, Any]) -> Order | None:
+        """按品种和委托号冻结执行归属，动态上下文不经过 JSON。"""
+        context = deepcopy(metadata.get("execution_context") or {})
+        symbol = str(metadata.get("symbol") or "")
+        return self.remember_metadata(
+            (symbol, order_id),
+            (
+                context.pop("execution_id", None),
+                metadata.get("intent_id"),
+                metadata.get("parent_order_id"),
+                metadata.get("position_side"),
+                (symbol, context),
+            ),
+        )
+
+    def accept_confirmation(self, key, report, watermark, *, project):
+        """接纳柜台查询结果，交付终态并返回成交补查要求。"""
+        _, terminal, repair, effects = self.confirm_order(key, report, watermark, clock_now_iso(tz=UTC), project)
+        self.deliver_effects(effects)
+        return terminal, repair

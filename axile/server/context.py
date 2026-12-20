@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
+from axile.executor import pricing
 from axile.executor.constants.trading import PositionDirection
 from axile.executor.models.execution_result import TargetSizingDecision
 from axile.executor.models.portfolio_target import PortfolioTarget
@@ -128,10 +129,10 @@ class Context:
 
     def size_weights(self, weights: dict[str, float]) -> dict[str, TargetSizingDecision]:
         """在一次只读账本访问中换算账户权重，不应用杠杆或权重精度，不更改执行计划。"""
-        from axile.executor.core import TradingAccount
+        from axile.server.account_runtime.runtime import AccountRuntime
 
         owner = self._executor
-        if not isinstance(owner, TradingAccount):
+        if not isinstance(owner, AccountRuntime):
             raise ValueError("按账户权重换算数量需要已连接的交易账户")
         weights = PortfolioTarget.validate_targets(weights)
         assets = self.account
@@ -144,7 +145,7 @@ class Context:
             quote = (
                 self.get_quote(symbol) if weight and self._use_reference_quotes else self._quotes.get((symbol, False))
             )
-            spec = owner.pricing(symbol, weight, assets, quote, {})
+            spec = pricing.pricing(owner, symbol, weight, assets, quote, {})
             if isinstance(spec, TargetSizingDecision):
                 raise ValueError(f"{symbol} 无法换算账户权重，{spec.reason_code}")
             inputs.append((symbol, weight, spec))

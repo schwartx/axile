@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import partial
 from threading import Event, Lock
 from typing import Any
 from uuid import uuid4
@@ -47,7 +48,7 @@ class AccountControlBlockedError(RuntimeError):
 
 
 def scoped_session(owner):
-    """读取当前执行器的局部额度会话。"""
+    """读取当前调用的局部额度会话。"""
     scope = _scope.get()
     return scope[1] if scope and scope[0] is owner else None
 
@@ -55,11 +56,11 @@ def scoped_session(owner):
 @contextmanager
 def account_control_scope(owner, guard, *, source=None):
     """只切换当前调用的会话和来源，账本在会话创建时绑定。"""
+    if guard.ledger is not owner.ledger:
+        raise RuntimeError("流控会话不属于当前账户账本")
     if source is None and scoped_session(owner) is guard:
         yield
         return
-    if guard.port is not owner:
-        raise RuntimeError("流控会话不属于当前账户账本")
     token = _scope.set((owner, guard, source or guard.operation_source))
     try:
         yield
@@ -78,10 +79,9 @@ def quota_wait_budget(*deadlines):
 
 
 def dispatch(owner, operation, call, *, symbol=None, ticket=None, metadata=None):
-    """通过执行器的额度会话调度渠道调用。"""
-    getter = getattr(owner, "get_control_session", None)
-    guard = getter() if getter else None
-    resident = getattr(owner, "resident_quota", None)
+    """按当前账户操作的额度会话调度渠道调用。"""
+    guard = get_control_session(owner)
+    resident = getattr(owner, "risk", None)
     if guard is None and resident is not None:
         session = resident.background()
     else:
@@ -108,13 +108,14 @@ class Quota:
     monitor_incomplete: bool = False
     monitor_outcome_sink: Any = None
     counter_mirror: Any = None
-    port: Any = field(default=None, init=False)
+    ledger: Any = field(default=None, init=False)
     _lock: Any = field(default_factory=Lock, init=False)
     _active: Any = field(default_factory=lambda: ContextVar("control_call", default=()), init=False)
 
     @classmethod
     def standalone(cls, owner, run, clock):
         """创建不持久化的独立额度会话。"""
+        from axile.executor.catalog_execution import checkpoint
         from axile.server._native import _core
 
         guard = cls(
@@ -123,24 +124,22 @@ class Quota:
             channel=owner.channel_type,
             policy=_core.AccountControlPolicy(timezone="UTC"),
             wait_clock=clock,
-            termination_checkpoint=owner.handle_termination_checkpoint,
+            termination_checkpoint=partial(checkpoint, owner),
         )
-        guard.bind(owner)
+        guard.bind(owner.ledger)
         return guard
 
-    def bind(self, port):
+    def bind(self, ledger):
         """将会话绑定至唯一的账户账本。"""
         with self._lock:
-            if self.port is port:
+            if self.ledger is ledger:
                 return
-            if self.port is not None:
+            if self.ledger is not None:
                 raise RuntimeError("流控会话不能切换账本")
             identity = (str(self.account_id) if self.account_id is not None else None, self.channel)
-            port.ledger.open_control(
-                self.instance_id, identity, self.source, self.policy, self._now_ms(), self.baseline
-            )
-            finalize(self, port.ledger.close_control, self.instance_id)
-            self.port = port
+            ledger.open_control(self.instance_id, identity, self.source, self.policy, self._now_ms(), self.baseline)
+            finalize(self, ledger.close_control, self.instance_id)
+            self.ledger = ledger
             self.baseline = None
 
     @property
@@ -165,7 +164,7 @@ class Quota:
                     return send(*args)
                 except CtpRequestError as exc:
                     if exc.return_code == -3:
-                        self.port.ledger.broker_limit("ctp_second", self._now_ms())
+                        self.ledger.broker_limit("ctp_second", self._now_ms())
                     if exc.return_code is not None:
                         for index in self.active_attempt_indices():
                             self.update_event_outcome(
@@ -173,7 +172,7 @@ class Quota:
                             )
                     raise
 
-        return self.port.ledger.dispatch(
+        return self.ledger.dispatch(
             self,
             (ticket, operation, symbol, fields.get("order_id")),
             self.operation_source,
@@ -202,7 +201,7 @@ class Quota:
 
     def pin_attempts(self, indices, pinned: bool) -> None:
         """柜台请求仍可能收到回报时保留其额度记录。"""
-        self.port.ledger.control_pin(self.instance_id, indices, pinned)
+        self.ledger.control_pin(self.instance_id, indices, pinned)
 
     def active_attempt_indices(self):
         """返回当前调用栈中用于关联柜台回报的操作序号。"""
@@ -211,11 +210,11 @@ class Quota:
     def current_wait(self):
         """读取当前操作的等待时长和命中规则。"""
         indices = self._active.get()
-        return self.port.ledger.control_wait(self.instance_id, indices[-1]) if indices else (0, ())
+        return self.ledger.control_wait(self.instance_id, indices[-1]) if indices else (0, ())
 
     def update_event_outcome(self, index, *, outcome, metadata=None):
         """将异步回报交给账本并通知监控端。"""
-        event = self.port.ledger.control_update(self, index, outcome, metadata or {})
+        event = self.ledger.control_update(self, index, outcome, metadata or {})
         if event and self.monitor_outcome_sink:
             try:
                 self.monitor_outcome_sink(event)
@@ -224,44 +223,50 @@ class Quota:
 
     def monitor_snapshot(self, display=True):
         """读取账本生成的监控快照。"""
-        return self.port.ledger.control_snapshot(self, display)
+        return self.ledger.control_snapshot(self, display)
 
     def flush_records(self):
         """导出待持久化的计数增量和诊断记录。"""
-        if self.port is None or self.account_id is None or self.execution_id is None:
+        if self.ledger is None or self.account_id is None or self.execution_id is None:
             return [], []
-        return self.port.ledger.control_records(self)
+        return self.ledger.control_records(self)
 
     def discard(self, ticket):
         """释放未发送的请求并唤醒后继请求。"""
-        self._signal(self.port.ledger.discard_operation(ticket, self._now_ms()))
+        self._signal(self.ledger.discard_operation(ticket, self._now_ms()))
 
     def wake(self):
         """唤醒账户账本的所有等待者。"""
-        if self.port is not None:
-            with self.port.control_lock:
-                for event in self.port.control_signals.values():
+        if self.ledger is not None:
+            with self.ledger.control_lock:
+                for event in self.ledger.control_signals.values():
                     event.set()
 
     def _listen(self, ticket):
         event = getattr(self.wait_clock, "event", Event)()
-        with self.port.control_lock:
-            self.port.control_signals[ticket] = event
+        with self.ledger.control_lock:
+            self.ledger.control_signals[ticket] = event
         return event
 
     def _unlisten(self, ticket, next_ticket):
-        with self.port.control_lock:
-            self.port.control_signals.pop(ticket, None)
+        with self.ledger.control_lock:
+            self.ledger.control_signals.pop(ticket, None)
         self._signal(next_ticket)
 
     def notify_external(self, ticket):
         """唤醒指定请求并返回是否存在等待者。"""
-        with self.port.control_lock:
-            event = self.port.control_signals.get(ticket)
+        with self.ledger.control_lock:
+            event = self.ledger.control_signals.get(ticket)
         if event is not None:
             event.set()
         return event is not None
 
     def _signal(self, ticket):
-        if ticket is not None and not self.notify_external(ticket) and self.port.on_change is not None:
-            self.port.on_change()
+        if ticket is not None and not self.notify_external(ticket) and self.ledger.on_change is not None:
+            self.ledger.on_change(False)
+
+
+def get_control_session(owner):
+    """优先使用当前调用借用的额度，否则使用账户主会话。"""
+    resident = getattr(owner, "risk", None)
+    return scoped_session(owner) or (resident.primary if resident is not None else owner.primary_quota)

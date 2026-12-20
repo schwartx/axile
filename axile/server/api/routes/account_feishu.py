@@ -19,7 +19,6 @@ from axile.common.serialization import provided_fields, to_payload
 from axile.executor.algorithms.utils import clock_now
 from axile.executor.constants.trading import OrderDirection, OrderType
 from axile.executor.feishu_notifications import (
-    LoggerLike,
     notification_fields,
 )
 from axile.executor.models.execution_result import AlgorithmResult, ExecutionStatus
@@ -55,27 +54,6 @@ class AccountNotificationFunctionTestRequest:
     code: str
     event_type: Literal["execution.finished", "supplement.cancelled"] = "execution.finished"
     feishu_key: str | None = None
-
-
-class _TestNotificationSource:
-    """测试卡片构造所需的最小账户视图；账户名带「样例」后缀以免与真实执行混淆。"""
-
-    def __init__(self, account_mark: str) -> None:
-        self._account_mark = account_mark
-        self.logger: LoggerLike = _TestLogger()
-
-    def _get_account_mark(self) -> str:
-        return f"{self._account_mark}（样例）"
-
-
-class _TestLogger:
-    """把测试卡片构造日志接到服务端 Loguru."""
-
-    def info(self, message: object, *args: object, **kwargs: object) -> None:
-        logger.info(str(message), *args, **kwargs)
-
-    def error(self, message: object, *args: object, **kwargs: object) -> None:
-        logger.error(str(message), *args, **kwargs)
 
 
 class _SampleLeg(NamedTuple):
@@ -177,7 +155,6 @@ async def _load_sample_target_weights(account: Account) -> dict[str, float]:
 
 
 async def _sample_card(
-    source: _TestNotificationSource,
     account: Account,
     assets: AccountAssets,
 ) -> dict[str, object]:
@@ -193,7 +170,9 @@ async def _sample_card(
         _holding_weights(assets),
     )
     symbols = _sample_symbol_results(legs, algorithm)
-    fields = notification_fields(source, facts, None, assets)
+    fields = notification_fields(
+        facts, None, assets, logger=logger, account_mark=lambda: f"{account.name}（样例）", execution={}
+    )
     fields["result"] = {
         "inputs": fields.pop("inputs"),
         "account_assets": fields.pop("assets"),
@@ -219,8 +198,6 @@ async def _build_test_card(
     account: Account,
 ) -> dict[str, object]:
     """读取当前账户资产并构造默认样例卡片。"""
-    source = _TestNotificationSource(account.name)
-
     account_id = account.id
     if account_id is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="账户不存在")
@@ -232,7 +209,7 @@ async def _build_test_card(
         logger.warning(f"账户飞书测试读取权益失败: account_id={account.id}, error={exc}")
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="账户权益查询失败，请检查渠道连接") from exc
 
-    return await _sample_card(source, account, assets)
+    return await _sample_card(account, assets)
 
 
 @router.post("/{account_id}/feishu/test", response_model=None)

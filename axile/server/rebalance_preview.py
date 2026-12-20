@@ -6,6 +6,7 @@ from decimal import Decimal
 from axile.common.china_stock import SHANGHAI
 from axile.common.market_calendar import evaluate_channel_calendar_moment
 from axile.common.serialization import to_payload
+from axile.executor import pricing
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.catalog_execution import resolve_plan_symbols
 from axile.executor.models.execution_result import TargetSizingDecision
@@ -63,7 +64,7 @@ def _rows(owner, assets, target, channel, rules, forbidden, risk):
         rule = dict(rules.get(symbol, {}))
         if target.mode == "quantity":
             rule["sizing_mode"] = "quantity"
-        spec = owner.pricing(symbol, value, assets, quotes.get(symbol), rule)
+        spec = pricing.pricing(owner, symbol, value, assets, quotes.get(symbol), rule)
         if isinstance(spec, TargetSizingDecision):
             decisions[symbol] = spec
         else:

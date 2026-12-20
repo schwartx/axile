@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import json
-from collections import OrderedDict
 from datetime import UTC
 from math import isfinite
 from typing import Any, cast
 
+from axile.executor import order_cancellation, order_recovery, quota
 from axile.executor.algorithms.utils.clock import clock_now_iso
-from axile.executor.quota import Quota
 from axile.server._native import _core
 from axile.server._native._trading import Order
 from axile.server.account_runtime import account_pb2 as pb
@@ -55,12 +54,9 @@ def public_order(order: Order) -> dict[str, Any]:
     }
 
 
-def terminal_order(executor: Any, symbol: str, order_id: str) -> Order | None:
+def terminal_order(runtime: Any, symbol: str, order_id: str) -> Order | None:
     """只有渠道返回明确终态才确认结束，查不到订单不推断撤单成功。"""
-    reconcile = getattr(executor, "reconcile_terminal_order", None)
-    if not callable(reconcile):
-        return None
-    order = cast(Order | None, reconcile(symbol, order_id))
+    order = order_recovery.reconcile_terminal_order(runtime, symbol, order_id)
     return (
         order
         if order is not None and order.is_completed() and order.order_id == order_id and order.symbol == symbol
@@ -68,9 +64,8 @@ def terminal_order(executor: Any, symbol: str, order_id: str) -> Order | None:
     )
 
 
-def _observe_cancellation(executor: Any, symbol: str, order_id: str) -> None:
-    getter = getattr(executor, "get_control_session", None)
-    guard = cast(Quota | None, getter() if callable(getter) else None)
+def _observe_cancellation(runtime: Any, symbol: str, order_id: str) -> None:
+    guard = quota.get_control_session(runtime)
     if guard is None:
         return
     records = cast(list[dict[str, Any]], guard.monitor_snapshot()["records"])
@@ -86,18 +81,16 @@ def _observe_cancellation(executor: Any, symbol: str, order_id: str) -> None:
     )
     if event is None:
         return
-    observations = getattr(executor, "_manual_cancel_observations", None)
-    if observations is None:
-        observations = executor._manual_cancel_observations = OrderedDict()
+    observations = runtime._manual_cancel_observations
     observations[symbol, order_id] = (guard, event["event_uid"])
     observations.move_to_end((symbol, order_id))
     while len(observations) > 512:
         observations.popitem(last=False)
 
 
-def cancellation_failures(executor: Any, tracked: list, *, persist: bool = True) -> list[dict[str, Any]]:
+def cancellation_failures(runtime: Any, tracked: list, *, persist: bool = True) -> list[dict[str, Any]]:
     """仅读取本轮跟踪订单的失败回报，显式核对时更新持久化结果。"""
-    observations = getattr(executor, "_manual_cancel_observations", {})
+    observations = runtime._manual_cancel_observations
     events, failures = [], []
     for symbol, order_id in tracked:
         observation = observations.get((symbol, order_id))
@@ -140,10 +133,10 @@ def orders_message(runtime, snapshot, failures) -> pb.Orders:
     )
 
 
-def query_orders(runtime, executor, tracked: list[tuple[str, str]]) -> pb.Orders:
+def query_orders(runtime, tracked: list[tuple[str, str]]) -> pb.Orders:
     """刷新挂单，核实不在挂单中的待确认委托。"""
-    executor.get_pending_orders(None)
-    snapshot = executor.order_snapshot()
+    runtime.get_pending_orders(None)
+    snapshot = runtime.ledger.order_view()
     if tracked:
         active = {(o.symbol, o.order_id) for o in snapshot["data"] if not o.is_completed()}
         resolved = {}
@@ -151,39 +144,39 @@ def query_orders(runtime, executor, tracked: list[tuple[str, str]]) -> pb.Orders
             if key in active:
                 continue
             try:
-                terminal = terminal_order(executor, *key)
+                terminal = terminal_order(runtime, *key)
             except Exception:
                 # 单笔核实失败仍返回其余快照，未确认的委托保持未知。
                 continue
             if terminal is not None:
                 resolved[key] = terminal
-        snapshot = executor.order_snapshot()
+        snapshot = runtime.ledger.order_view()
         for order in snapshot["resolved"]:
             resolved.setdefault((order.symbol, order.order_id), order)
         snapshot["resolved"] = list(resolved.values())
     snapshot["sampled_at"] = clock_now_iso(tz=UTC)
-    return orders_message(runtime, snapshot, cancellation_failures(executor, tracked))
+    return orders_message(runtime, snapshot, cancellation_failures(runtime, tracked))
 
 
-def cancel_order(executor, request: pb.CancelRequest) -> pb.Cancellation:
+def cancel_order(runtime, request: pb.CancelRequest) -> pb.Cancellation:
     """仅对已确认活跃的委托报撤，柜台受理不等于订单已撤销。"""
     key = request.order.symbol, request.order.order_id
-    snapshot = executor.order_snapshot()
+    snapshot = runtime.ledger.order_view()
     if not snapshot["complete"]:
-        executor.get_pending_orders(None)
-        snapshot = executor.order_snapshot()
+        runtime.get_pending_orders(None)
+        snapshot = runtime.ledger.order_view()
     order = next((o for o in snapshot["data"] if (o.symbol, o.order_id) == key and not o.is_completed()), None)
     if order is None:
-        order = terminal_order(executor, *key)
+        order = terminal_order(runtime, *key)
         state = "terminal" if order else "unknown"
         message = "订单已结束，未提交撤单" if order else "未找到当前委托，订单状态待确认；未提交撤单"
     elif not order.is_active():
         state, message = "unknown", "订单状态未知，未提交撤单"
     else:
         try:
-            submitted = executor.cancel_order(*key)
+            submitted = order_cancellation.cancel_order(runtime, *key)
         finally:
-            _observe_cancellation(executor, *key)
+            _observe_cancellation(runtime, *key)
         state = "submitted" if submitted else "failed"
         message = "撤单请求已提交，等待实际回报" if submitted else "撤单请求未提交成功"
     return pb.Cancellation(

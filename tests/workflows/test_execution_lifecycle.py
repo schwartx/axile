@@ -225,7 +225,7 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     runtime.quota = Mock(wait_ready=AsyncMock())
     await runtime.connect()
     assert runtime.executor is None
-    assert isinstance(runtime.broker, LocalBroker) and runtime.trading.broker is runtime.broker
+    assert isinstance(runtime.broker, LocalBroker) and runtime.executor is None
 
     def quotes(code, symbols, timeout):
         return {
@@ -294,7 +294,9 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     key = (trade.symbol, trade.order_id)
     before = runtime.ledger.order_trades(key)
     assert len(before) == 1
-    await asyncio.to_thread(runtime.trading.repair_order_trades, *key)
+    from axile.executor.order_recovery import repair_order_trades
+
+    await asyncio.to_thread(repair_order_trades, runtime, *key)
     assert len(runtime.ledger.order_trades(key)) == 1
     await asyncio.to_thread(runtime.broker.connect)
     assert runtime.broker.assets.contract_state and runtime.broker.assets.total_asset == 9999

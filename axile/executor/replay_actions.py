@@ -8,6 +8,7 @@ from math import isfinite
 from typing import Any
 from uuid import uuid4
 
+from axile.executor import quota
 from axile.executor.market_data_validation import DEFAULT_QUOTE_MAX_AGE_SECONDS
 from axile.executor.order_submission_context import get_order_submission_context
 from axile.executor.quote_quality import quote_observation
@@ -57,7 +58,7 @@ def _intent_value(value: object) -> object:
 
 def _action_context(owner: Any) -> dict[str, object]:
     try:
-        guard = owner.get_control_session()
+        guard = quota.get_control_session(owner)
         if guard is not None and guard.operation_source == "manual_cancel":
             return {"origin": "manual"}
         context = get_order_submission_context()

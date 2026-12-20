@@ -93,3 +93,17 @@ class CallbackDispatcher:
         with self._callbacks_lock:
             self._price_callbacks.clear()
         logger.info("已清除所有回调函数")
+
+
+def on_quote(runtime, ledger, quote=None, *, notify=True):
+    """仅交付当前连接的行情，并保留原有录制和通知顺序。"""
+    from axile.executor.replay_actions import record_quote
+    from axile.ledger import AccountEvent
+
+    if runtime.ledger is not ledger:
+        return
+    if notify:
+        ledger.changed(AccountEvent.QUOTE)
+    if quote is not None:
+        record_quote(runtime, quote)
+        runtime._callback_dispatcher.dispatch_price_data(quote)

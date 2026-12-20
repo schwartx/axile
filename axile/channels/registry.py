@@ -30,9 +30,7 @@ def _register_unchecked(plugin: ChannelPlugin, *, source: str) -> None:
     channel = plugin.descriptor.channel
     existing = _registry.get(channel)
     if existing is not None:
-        raise DuplicateChannelError(
-            f"交易渠道 {channel!r} 重复注册：已有 {existing.create_trading_account!r}，新来源为 {source}"
-        )
+        raise DuplicateChannelError(f"交易渠道 {channel!r} 重复注册：已有 {existing.bind_channel!r}，新来源为 {source}")
     _registry[channel] = plugin
 
 

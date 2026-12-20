@@ -1,8 +1,11 @@
 """行情使用前的公共校验；渠道负责解释自己的时间和市场规则。"""
 
+from __future__ import annotations
+
 import math
 from typing import Literal
 
+from axile.executor.algorithms.utils.clock import get_default_clock
 from axile.server._native._trading import PriceData
 
 MarketDataPurpose = Literal["sizing", "order"]
@@ -59,3 +62,30 @@ def market_data_error(
     if not quote.book_valid:
         return "缺少真实盘口"
     return None
+
+
+def quote_error(
+    runtime, quote: PriceData | None, *, purpose: MarketDataPurpose = "order", now: float | None = None
+) -> str | None:
+    """复用追价的默认时效；具体渠道可补充交易日和盘口约束。"""
+    if runtime.channel_type in ("ctp", "sim"):
+        return runtime.broker.market_data_error(quote, purpose=purpose, now=now)
+    if runtime.channel_type == "gm":
+        from axile.executor.gm import reports
+
+        return reports.market_data_error(runtime, quote, purpose=purpose, now=now)
+    return _default_market_data_error(runtime, quote, purpose=purpose, now=now)
+
+
+def _default_market_data_error(
+    runtime, quote: PriceData | None, *, purpose: MarketDataPurpose = "order", now: float | None = None
+):
+    # 无账户连接的回放执行器按回放时间校验，防止使用未来行情。
+    live_account = runtime.broker.account_config is not None
+    return market_data_error(
+        quote,
+        now=get_default_clock().time() if now is None else now,
+        max_age=DEFAULT_QUOTE_MAX_AGE_SECONDS,
+        purpose=purpose,
+        future_tolerance=QUOTE_FUTURE_TOLERANCE_SECONDS if live_account else 0.0,
+    )

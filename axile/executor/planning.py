@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
+from axile.channels import get_channel
 from axile.common.china_stock import AUCTION_PHASES, SHANGHAI, can_cancel, stock_phase
 from axile.common.market_calendar import CalendarDayDecision, evaluate_channel_calendar_moment, schedule_windows
 from axile.common.order_param_model import OrderParamModel
+from axile.executor import catalog_execution, market_data_validation, pricing, quota
 from axile.executor.algorithms.core.base import resolve_algorithm
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.commands import answer
 from axile.executor.constants.trading import OrderType
 from axile.executor.execution_pump import Strategy
+from axile.executor.futures_close_policy import FuturesClosePolicy
 from axile.executor.models.execution_result import TargetSizingDecision
 from axile.executor.order_cancellation import CancelNotAllowedError
 from axile.executor.order_volume_limits import user_max_single_order_size
@@ -64,12 +68,12 @@ def require_order_time(owner, symbol, order_type):
         message = "集合竞价仅允许限价委托"
     else:
         message = SESSION_CLOSED_MESSAGE
-    guard = owner.get_control_session()
+    guard = quota.get_control_session(owner)
     raise AccountControlBlockedError(
         message,
         reason_code=COMMON_SESSION_CLOSED,
         account_id=guard.account_id if guard else None,
-        execution_id=owner.account_execution_id,
+        execution_id=(owner.executor.execution_id if owner.executor else None),
         channel=channel,
         operation="place_order",
         symbol=symbol,
@@ -93,17 +97,17 @@ def require_cancel_time(owner, symbol):
 def plan(pump, cmd: Any) -> tuple:
     """提交合约规格，按账本的清单获取报价。"""
     quantity = pump.target.mode == "quantity"
-    candidates = cmd.planning_inputs(quantity and pump.trading.order_param_model == OrderParamModel.OFFSET)
+    candidates = cmd.planning_inputs(quantity and order_param_model(pump.runtime) == OrderParamModel.OFFSET)
     rules = {symbol: dict(rule) for symbol, rule in pump.trade_rules.items()}
     facts = {}
     for symbol, weight, probe in candidates:
         rule = rules.setdefault(symbol, {})
         if quantity:
             rule["sizing_mode"] = "quantity"
-        pump.trading._prepare_trade_symbol(symbol)
-        spec = pump.trading.sizing_inputs(symbol, weight, 0.0, pump.snapshot, rule) if probe else None
+        catalog_execution._prepare_trade_symbol(pump.runtime, symbol)
+        spec = pricing.sizing_inputs(pump.runtime, symbol, weight, 0.0, pump.snapshot, rule) if probe else None
         facts[symbol] = (rule.get("sizing_mode"), spec if isinstance(spec, Pricing) else None)
-    blocking, references, unchanged = cmd.quote_requests(pump.trading.ledger, facts)
+    blocking, references, unchanged = cmd.quote_requests(pump.runtime.ledger, facts)
     quotes = _planning_market_data(pump, blocking, tuple(references))
     commands = []
     errors = []
@@ -113,9 +117,9 @@ def plan(pump, cmd: Any) -> tuple:
         if symbol in unchanged:
             reference = pump.reference_quotes.get(symbol)
             price = reference.reference_price if reference else 0.0
-            spec = pump.trading.sizing_inputs(symbol, weight, price, pump.snapshot, rule)
+            spec = pricing.sizing_inputs(pump.runtime, symbol, weight, price, pump.snapshot, rule)
         else:
-            spec = pump.trading.pricing(symbol, weight, pump.snapshot, quote, rule)
+            spec = pricing.pricing(pump.runtime, symbol, weight, pump.snapshot, quote, rule)
         active = isinstance(spec, Pricing)
         config = pump.algorithm_for(symbol)
         if active:
@@ -129,7 +133,9 @@ def plan(pump, cmd: Any) -> tuple:
         strategy.pricing = spec if isinstance(spec, ConvertedPricing) else None
         strategy.rejection = spec if isinstance(spec, TargetSizingDecision) else None
         if isinstance(spec, TargetSizingDecision):
-            error = pump.trading.market_data_error(quote, purpose="sizing") if quote else "缺少行情数据"
+            error = (
+                market_data_validation.quote_error(pump.runtime, quote, purpose="sizing") if quote else "缺少行情数据"
+            )
             errors.append((symbol, spec.reason_code, spec.sizing_mode, error))
         else:
             commands.append(_strategy(pump, symbol, rule, config.get("params"), spec))
@@ -143,7 +149,7 @@ def _strategy(
     params: Any,
     spec: Pricing,
 ) -> tuple:
-    model = pump.trading.order_param_model
+    model = order_param_model(pump.runtime)
     offset = model == OrderParamModel.OFFSET
     settings = pump.config.futures_close_policy
     strategy = pump.strategies[symbol]
@@ -152,19 +158,19 @@ def _strategy(
     policy = None
     if (session_context := pump.gm_session) is not None:
         rule["gm_session"] = session_context
-    tick = strategy.tick = pump.trading.get_tick_size(symbol)
-    strategy.function = resolve_algorithm(name, pump.trading.channel_type, model)
+    tick = strategy.tick = tick_size(pump.runtime, symbol)
+    strategy.function = resolve_algorithm(name, pump.runtime.channel_type, model)
     strategy.params = params
     strategy.rules = rule
     if offset:
         policy = (
-            pump.trading.futures_exchange(symbol),
+            futures_exchange(pump.runtime, symbol),
             settings.overrides,
             settings.fallback,
             settings.avoid_close_today,
         )
-        limit = pump.trading.get_order_volume_bounds(symbol, OrderType.LIMIT)
-        market = pump.trading.get_order_volume_bounds(symbol, OrderType.MARKET)
+        limit = get_order_volume_bounds(pump.runtime, symbol, OrderType.LIMIT)
+        market = get_order_volume_bounds(pump.runtime, symbol, OrderType.MARKET)
     cap = user_max_single_order_size(rule) if offset or spec.kind == "gm" else None
     return (symbol, spec, model.value, name, tick, limit, market, cap, policy)
 
@@ -175,4 +181,63 @@ def _planning_market_data(pump, blocking: list[str], reference_symbols: tuple[st
     def capture(_captured_at, quotes):
         pump.reference_quotes = quotes
 
-    return pump.trading._get_planning_market_data(blocking, reference_symbols, capture)
+    return _get_planning_market_data(pump.runtime, blocking, reference_symbols, capture)
+
+
+def single_close_offset(runtime, symbol, sell, volume):
+    """按账户持仓和当前交易所规则选择平仓标志。"""
+    policy = runtime.executor.config.futures_close_policy if runtime.executor else FuturesClosePolicy()
+    return runtime.ledger.single_close_offset(
+        symbol, sell, volume, (futures_exchange(runtime, symbol), policy.overrides, policy.fallback)
+    )
+
+
+def futures_exchange(runtime, symbol):
+    """期货合约所属交易所。"""
+    catalog_execution._prepare_trade_symbol(runtime, symbol)
+    return runtime.broker.futures_exchange(symbol)
+
+
+def get_order_volume_bounds(runtime, symbol, order_type=OrderType.LIMIT, trade_rule=None):
+    """合并交易所限制与本轮用户上限。"""
+    from axile.executor.order_volume_limits import effective_max_order_volume, user_max_single_order_size
+
+    if trade_rule is not None and not isinstance(trade_rule, dict):
+        raise ValueError("trade_rule 必须是字典")
+    if runtime.channel_type == "tq":
+        return 1, user_max_single_order_size(trade_rule)
+    if runtime.channel_type == "ctp":
+        return effective_max_order_volume(runtime.broker._instruments.get(symbol), order_type, trade_rule)
+    raise NotImplementedError("此渠道没有期货合约")
+
+
+def _get_planning_market_data(
+    runtime,
+    symbols: list[str],
+    reference_symbols: tuple[str, ...],
+    capture_references: Callable[[float, dict[str, PriceData]], None],
+) -> dict[str, PriceData]:
+    """同步读取必需报价和同一时刻已有的参考价。"""
+    if runtime.channel_type in ("ctp", "tq"):
+        catalog_execution.prepare_quotes(runtime, symbols)
+        quotes, references = runtime.broker._get_planning_market_data(symbols, reference_symbols)
+        if references is not None:
+            capture_references(*references)
+        return quotes
+    return dict(runtime.get_market_data(symbols)) if symbols else {}
+
+
+def order_param_model(runtime) -> OrderParamModel:
+    """返回当前渠道的订单参数模型."""
+    if runtime.channel_type in ("sim", "rebalance_signal"):
+        return runtime.broker.order_param_model
+    try:
+        return get_channel(runtime.channel_type).order_param_model
+    except KeyError:
+        return OrderParamModel.UNKNOWN
+
+
+def tick_size(runtime, symbol):
+    """按需加载合约后读取报价步长。"""
+    catalog_execution.prepare_quotes(runtime, [symbol])
+    return runtime.broker.get_tick_size(symbol)

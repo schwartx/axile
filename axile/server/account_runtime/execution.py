@@ -228,7 +228,7 @@ async def _run(runtime, request, key, market):
             )
             termination = None
             with logger.contextualize(**log_context):
-                runtime.trading.executor = Executor(runtime, key)
+                runtime.executor = Executor(runtime, key)
                 try:
                     logger.info("{}开始", action)
                     if missing_packages(account.trade_channel):

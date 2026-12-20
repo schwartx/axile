@@ -120,10 +120,10 @@ def _create_ctp_broker(config: BaseAccountConfig):
     return CTPBroker(config)
 
 
-def _create_ctp_account(broker, ledger):
-    from axile.executor.ctp import create_trading_account
+def _bind_ctp(runtime):
+    from axile.executor.ctp import bind_channel
 
-    return create_trading_account(broker, ledger)
+    bind_channel(runtime)
 
 
 def _configure_ctp_market_data(values: Mapping[str, object]):
@@ -162,10 +162,10 @@ def _create_gm_broker(config: BaseAccountConfig):
     return GMBroker(config)
 
 
-def _create_gm_trading_account(broker, ledger):
-    from axile.executor.gm import create_trading_account
+def _bind_gm(runtime):
+    from axile.executor.gm import bind_channel
 
-    return create_trading_account(broker, ledger)
+    bind_channel(runtime)
 
 
 def _create_tq_broker(config: BaseAccountConfig):
@@ -176,10 +176,10 @@ def _create_tq_broker(config: BaseAccountConfig):
     return TQBroker(config)
 
 
-def _create_tq_account(broker, ledger):
-    from axile.executor.tq import create_trading_account
+def _bind_tq(runtime):
+    from axile.executor.tq import bind_channel
 
-    return create_trading_account(broker, ledger)
+    bind_channel(runtime)
 
 
 def _ctp_plugin() -> ChannelPlugin:
@@ -301,7 +301,7 @@ def _ctp_plugin() -> ChannelPlugin:
         ),
         account_config_model=CTPAccountConfig,
         create_broker=_create_ctp_broker,
-        create_trading_account=_create_ctp_account,
+        bind_channel=_bind_ctp,
         configure_market_data=_configure_ctp_market_data,
         validate_connection=_validate_ctp_connection,
         execution_backend="process",
@@ -433,7 +433,7 @@ def _gm_plugin() -> ChannelPlugin:
         ),
         account_config_model=GMAccountConfig,
         create_broker=_create_gm_broker,
-        create_trading_account=_create_gm_trading_account,
+        bind_channel=_bind_gm,
         configure_market_data=_configure_gm_market_data,
         execution_backend="process",
         required_modules=("gm",),
@@ -559,7 +559,7 @@ def _tq_plugin() -> ChannelPlugin:
         ),
         account_config_model=TQAccountConfig,
         create_broker=_create_tq_broker,
-        create_trading_account=_create_tq_account,
+        bind_channel=_bind_tq,
         configure_market_data=_configure_tq_market_data,
         execution_backend="process",
         required_modules=("tqsdk",),

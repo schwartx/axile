@@ -11,6 +11,7 @@ from axile.common.trading_calendar import is_trading_day
 from axile.executor.account_estimate import estimate_last
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.position_attributes import native_number
+from axile.ledger import AccountEvent
 from axile.server._native._trading import (
     PriceData,
 )
@@ -66,10 +67,10 @@ class GMEquity:
         self._subscribe(self.requested, trading)
 
 
-def _stock_tick(executor, quote):
+def _stock_tick(ledger, quote):
     if (price := native_number(quote.last_price)) is not None:
-        executor.ledger.stock_tick(quote.symbol, price, quote.timestamp, quote.update_time)
-        executor.quote_received()
+        ledger.stock_tick(quote.symbol, price, quote.timestamp, quote.update_time)
+        ledger.changed(AccountEvent.QUOTE)
 
 
 def estimate_equity(executor, *, subscribed: bool = True) -> dict[str, object] | None:
@@ -80,7 +81,7 @@ def estimate_equity(executor, *, subscribed: bool = True) -> dict[str, object] |
     if context is None or context.account_id != executor.broker.account_id:
         return None
     wanted = set(executor.ledger.symbols) if subscribed and executor.ledger.valid else set()
-    context.equity.select(wanted, partial(_stock_tick, executor), executor.ledger.clear_stock_ticks)
+    context.equity.select(wanted, partial(_stock_tick, executor.ledger), executor.ledger.clear_stock_ticks)
 
     if not subscribed:
         return None
