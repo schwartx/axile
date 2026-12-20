@@ -125,11 +125,12 @@ fn value(row: &Row<'_>, index: usize) -> Result<Value, AnalysisError> {
 }
 
 fn object(text: &str) -> Result<Map<String, Value>, AnalysisError> {
-    serde_json::from_str::<Value>(text)
-        .map_err(|error| AnalysisError::caused_by("ACCOUNT_DATA", error))?
-        .as_object()
-        .cloned()
-        .ok_or_else(|| AnalysisError::new("ACCOUNT_DATA", "账户配置必须是对象"))
+    let data = serde_json::from_str(text)
+        .map_err(|error| AnalysisError::caused_by("ACCOUNT_DATA", error))?;
+    match data {
+        Value::Object(values) => Ok(values),
+        _ => Err(AnalysisError::new("ACCOUNT_DATA", "账户配置必须是对象")),
+    }
 }
 
 pub(crate) fn normalize_schedule(values: &mut Map<String, Value>) -> Result<(), AnalysisError> {
