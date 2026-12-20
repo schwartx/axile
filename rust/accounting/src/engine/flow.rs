@@ -126,20 +126,18 @@ impl Driver {
         } else if self.stop.is_some() {
             return Err(invalid("执行已中断"));
         } else {
-            (self.command_deadline(&self.run, cmd)?, false)
+            (self.command_deadline(cmd)?, false)
         };
         let reserved = ticket.map(|n| self.operation_key(n, order)).transpose()?;
         Ok((deadline, cleanup, reserved))
     }
-    fn command_deadline(&self, run: &str, cmd: &Command) -> LedgerResult<Option<f64>> {
+    fn command_deadline(&self, cmd: &Command) -> LedgerResult<Option<f64>> {
         if matches!(&cmd.action, Action::Stop(..) | Action::Cleanup(_)) {
             return Ok(None);
         }
-        self.require(run)?;
-        let driver = self;
-        let mut until = driver.deadline.unwrap_or(f64::INFINITY);
+        let mut until = self.deadline.unwrap_or(f64::INFINITY);
         if cmd.leg != 0 {
-            if let Some(op) = driver.job(cmd.leg)?.leg.operations.front() {
+            if let Some(op) = self.job(cmd.leg)?.leg.operations.front() {
                 until = until.min(op.deadline);
             }
         }
@@ -149,7 +147,6 @@ impl Driver {
         &self,
         book: &Resident,
         risk: &Risk,
-        run: &str,
         cmd: &Command,
         now: f64,
         usage: &ControlSession,
@@ -160,7 +157,7 @@ impl Driver {
                 if self.stop.is_some() {
                     return Ok(false);
                 }
-                if let Some(deadline) = self.command_deadline(run, cmd)? {
+                if let Some(deadline) = self.command_deadline(cmd)? {
                     Self::budget(deadline, now)?;
                 }
                 Ok(match &cmd.action {
@@ -230,7 +227,7 @@ impl Driver {
         // 优先级相同则按入队序号。只有可以立即执行的操作才分配渠道线程。
         for key in keys {
             let cmd = self.quota_waits.remove(&key).unwrap();
-            let check = self.eligible(book, risk, run, &cmd, now, &risk.controls[&id], &window);
+            let check = self.eligible(book, risk, &cmd, now, &risk.controls[&id], &window);
             let failure = if matches!(&check, Ok(true)) {
                 let usage = risk.controls.get_mut(&id).unwrap();
                 let source = usage.source.clone();
@@ -239,7 +236,7 @@ impl Driver {
                         if let Some(ms) = wait {
                             batch.by(now + ms as f64 / 1000.)
                         }
-                        if let Some(until) = self.command_deadline(run, &cmd)? {
+                        if let Some(until) = self.command_deadline(&cmd)? {
                             batch.by(until)
                         }
                         self.quota_waits.insert(key, cmd);
