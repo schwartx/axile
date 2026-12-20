@@ -97,13 +97,13 @@ impl Targets {
     ) -> Vec<Candidate> {
         let mut seen = HashSet::new();
         let mut result = Vec::new();
-        let mut append = |symbol: &String, weight: f64| {
-            if !include(symbol) || !seen.insert(symbol.clone()) || self.excluded(symbol) {
+        let mut append = |symbol, weight| {
+            if !include(symbol) || !seen.insert(symbol) || self.excluded(symbol) {
                 return;
             }
             let risk = self.matches(symbol, &self.risk);
             result.push((
-                symbol.clone(),
+                symbol.to_owned(),
                 if risk { 0. } else { weight },
                 risk,
                 self.closed.contains(symbol)
