@@ -57,7 +57,7 @@ class ExecutionTerminated(RuntimeError):
         acked_at: str | None = None,
         trigger: str = TERMINATION_TRIGGER_OPERATOR,
         forced: bool = False,
-        cancel_attempted: bool | None = None,
+        cancel_attempted: bool = False,
         cancel_unconfirmed: bool = False,
         cancel_details: dict[str, str] | None = None,
         cancel_outcomes: dict[str, dict[str, object]] | None = None,

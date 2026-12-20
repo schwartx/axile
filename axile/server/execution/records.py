@@ -158,7 +158,6 @@ def _termination(
     result = {}
     record_conclusion(result, False, True, "")
     cancel = mode == ExecutionTerminateMode.CANCEL_PENDING.value
-    attempted = feedback.cancel_attempted if feedback else False
     result["execution_kind"] = row.kind.value
     result["termination"] = {
         "reason": reason,
@@ -167,7 +166,7 @@ def _termination(
         "requested_at": row.cancel_requested_at or now,
         "acked_at": feedback.acked_at if feedback else None,
         "finished_at": now,
-        "cancel_attempted": cancel if attempted is None else attempted,
+        "cancel_attempted": feedback.cancel_attempted if feedback else False,
         "cancel_failed_order_ids": feedback.cancel_failed_order_ids if feedback else [],
         "forced": feedback.forced if feedback else interrupted,
         "cancel_unconfirmed": feedback.cancel_unconfirmed if feedback else interrupted and cancel,
