@@ -31,7 +31,7 @@ class AccountRevisionChanged(RuntimeError):
 class Ledger(AccountLedger):
     """每个账户进程持有一个原生账本。在写入结束后分别通知账户和执行端。"""
 
-    __slots__ = ("on_change", "on_event", "on_disconnect")
+    __slots__ = ("cancel_requests", "on_change", "on_event", "on_disconnect")
 
     on_change: Callable[[bool], None] | None
 
@@ -40,6 +40,7 @@ class Ledger(AccountLedger):
         return super().__new__(cls, clock_now_iso(tz=UTC))
 
     def __init__(self):
+        self.cancel_requests: dict[tuple[str, str], object] = {}
         self.on_change = None
         self.on_event: Callable[[AccountEvent], None] | None = None
         self.on_disconnect: Callable[[str], None] | None = None

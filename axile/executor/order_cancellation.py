@@ -109,6 +109,13 @@ def cancel_order(
             )
         return canceled
 
+    # 人工与策略共用同一委托的发送权，调用结束后仍以柜台回报为准。
+    requests = runtime.ledger.cancel_requests
+    key = (normalized_symbol, order_id)
+    if requests.setdefault(key, send) is not send:
+        if event_id is not None:
+            raise CancelNotAllowedError("该委托已有撤单请求在途，本次未重复提交")
+        return False
     try:
         return dispatch(
             runtime,
@@ -122,6 +129,8 @@ def cancel_order(
         if getattr(exc, "cancel_rejected", False) and not getattr(exc, "requires_session_recovery", False):
             return False
         raise
+    finally:
+        del requests[key]
 
 
 def _send_cancel(runtime, symbol: str, order_id: str, authorize, event_id) -> bool:
