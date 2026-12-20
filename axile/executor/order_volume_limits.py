@@ -38,8 +38,7 @@ def contract_volume_bounds(instrument: object | None, order_type: OrderType | st
     """
     if instrument is None:
         return None, None
-    kind = order_type.value if isinstance(order_type, OrderType) else str(order_type)
-    if kind == OrderType.MARKET.value:
+    if order_type == OrderType.MARKET:
         min_name, max_name = "MinMarketOrderVolume", "MaxMarketOrderVolume"
     else:
         min_name, max_name = "MinLimitOrderVolume", "MaxLimitOrderVolume"
