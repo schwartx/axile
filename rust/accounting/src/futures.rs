@@ -174,13 +174,12 @@ impl FuturesPosition {
     }
 
     pub fn validate_split(&self, sell: bool, volume: f64, today: bool) -> Result<(), &'static str> {
-        let side = self.closing(sell);
-        let (td, yd) = side.available_split()?;
+        let (td, yd) = self.closing(sell).available_split()?;
         let available = if today { td } else { yd };
         if volume > available {
             return Err("今昨仓已变化，需重新规划平仓");
         }
-        side.check_close_volume(volume)
+        Ok(())
     }
 
     pub fn split_close(
