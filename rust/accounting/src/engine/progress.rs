@@ -139,7 +139,7 @@ impl Driver {
             }
             let mut job = Job {
                 plan: Default::default(),
-                symbol: symbol.clone(),
+                symbol,
                 rules,
                 option,
                 queue: Queue::Finished,
@@ -150,7 +150,7 @@ impl Driver {
                 opening: None,
             };
             match job.plan.dispatch(
-                symbol.clone(),
+                &job.symbol,
                 target,
                 position,
                 job.rules.clear && (job.rules.dual || job.rules.offset),
@@ -623,13 +623,8 @@ impl Job {
         }
         .ok_or_else(|| runtime("缺少阶段目标"))?;
         if self.rules.managed() {
-            self.plan.start_futures(
-                book,
-                symbol.clone(),
-                target,
-                self.rules.clear,
-                self.rules.protect,
-            )?;
+            self.plan
+                .start_futures(book, symbol, target, self.rules.clear, self.rules.protect)?;
             if !self.plan.futures_step(book, symbol, false)? {
                 self.queue = Queue::Finished;
             }

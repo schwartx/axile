@@ -122,7 +122,7 @@ impl Resident {
 impl SymbolExecution {
     pub(crate) fn dispatch(
         &mut self,
-        symbol: String,
+        symbol: &str,
         target: f64,
         position: crate::sizing::PlanPosition,
         clear: bool,
@@ -371,12 +371,12 @@ impl SymbolExecution {
     pub(crate) fn start_futures(
         &mut self,
         book: &Resident,
-        symbol: String,
+        symbol: &str,
         target: f64,
         clear: bool,
         protect: bool,
     ) -> LedgerResult<()> {
-        let (goal, legs) = book.plan_target(&symbol, target, clear)?;
+        let (goal, legs) = book.plan_target(symbol, target, clear)?;
         self.phase_target = None;
         self.futures = Some(FuturesRun {
             protect,
