@@ -163,7 +163,7 @@ def _termination(
         "reason": reason,
         "mode": mode,
         "trigger": feedback.trigger if feedback else TERMINATION_TRIGGER_OPERATOR,
-        "requested_at": row.cancel_requested_at or now,
+        "requested_at": row.cancel_requested_at if feedback or interrupted else now,
         "acked_at": feedback.acked_at if feedback else None,
         "finished_at": now,
         "cancel_attempted": feedback.cancel_attempted if feedback else False,
@@ -204,8 +204,9 @@ async def finish_termination(row: Receipt, feedback: ExecutionTerminated | None 
     """执行线程的反馈优先。进程中断没有撤单反馈，不能推断已经撤单。"""
     reason = feedback.reason if feedback and feedback.reason is not None else row.cancel_reason
     mode = (feedback.mode if feedback else None) or (row.terminate_mode or ExecutionTerminateMode.GRACEFUL).value
-    result = _termination(row, reason, mode, now_str(), feedback=feedback, interrupted=feedback is None)
-    request = _record(row.account_id, row.execution_id, result, False, now_str())
+    now = now_str()
+    result = _termination(row, reason, mode, now, feedback=feedback, interrupted=feedback is None)
+    request = _record(row.account_id, row.execution_id, result, False, now)
     if feedback and feedback.trigger == TERMINATION_TRIGGER_TIMEOUT:
         from axile.common.config import settings
         from axile.common.notification_context import EXECUTION_TIMEOUT_EVENT
