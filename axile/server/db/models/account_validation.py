@@ -78,33 +78,10 @@ def _validate_cron_expr(value: Optional[str]) -> Optional[str]:
     return value
 
 
-def _validate_algorithm_config(config: Optional[Dict[str, Any]], field_label: str) -> Optional[Dict[str, Any]]:
-    """
-    按算法注册表校验 ``{"method", "params"}`` 配置的参数是否越界.
-
-    仅当 ``method`` 命中注册表且声明了 ``params_class`` 时才校验 ``params``；未知算法
-    留给执行期处理（避免误伤插件/测试用的非注册算法）。
-
-    Parameters
-    ----------
-    config : dict | None
-        算法配置，形如 ``{"method": ..., "params": {...}}``；``None`` 直接放行。
-    field_label : str
-        字段中文名，用于错误信息（如「下单算法」「清仓算法」）。
-
-    Returns
-    -------
-    dict | None
-        原样返回入参，校验通过。
-
-    Raises
-    ------
-    ValueError
-        ``config`` 非对象、缺 ``method``，或 ``params`` 不满足算法参数模型约束（越界等）
-        时抛出，在 HTTP 输入入口返回 422。
-    """
+def _validate_algorithm_config(config: dict[str, Any] | None, field_label: str) -> None:
+    """已注册算法沿用执行时的参数模型，未加载的插件留到执行时确认。"""
     if config is None:
-        return config
+        return
     if not isinstance(config, dict):
         raise ValueError(f"{field_label}必须是对象")
     method = config.get("method")
@@ -116,13 +93,11 @@ def _validate_algorithm_config(config: Optional[Dict[str, Any]], field_label: st
     try:
         meta = get_algorithm_metadata(method)
     except ValueError:
-        # 未知算法：边界不拦，交由执行期校验，避免误伤未注册的插件/测试算法。
-        return config
+        return
     try:
         meta.parse_params(config.get("params"))
     except (ValueError, TypeError) as exc:
         raise ValueError(f"{field_label}参数不合法：{exc}") from exc
-    return config
 
 
 def _check_algorithm_channel_compat(

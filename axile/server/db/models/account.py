@@ -123,18 +123,11 @@ class AccountBase:
         """校验定时表达式可解析；空串（仅手动触发）放行."""
         return _validate_cron_expr(value)
 
-    @classmethod
-    def _check_algorithm_field(cls, value: Dict[str, Any]) -> Dict[str, Any]:
-        """按注册表校验下单算法参数是否越界."""
-        validated = _validate_algorithm_config(value, "下单算法")
-        if validated is None:
+    def _check_algorithm_field(self) -> None:
+        """按注册表校验下单算法参数。"""
+        if self.algorithm is None:
             raise ValueError("下单算法不能为空")
-        return validated
-
-    @classmethod
-    def _check_empty_positions_algorithm_field(cls, value: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-        """按注册表校验清仓算法参数是否越界."""
-        return _validate_algorithm_config(value, "清仓算法")
+        _validate_algorithm_config(self.algorithm, "下单算法")
 
     def validate(self) -> None:
         """在输入入口检查本对象的业务约束。"""
@@ -150,13 +143,9 @@ class AccountBase:
         if "cron_expr" in fields:
             object.__setattr__(self, "cron_expr", self._check_cron_expr(self.cron_expr))
         if "algorithm" in fields:
-            object.__setattr__(self, "algorithm", self._check_algorithm_field(self.algorithm))
+            self._check_algorithm_field()
         if "empty_positions_algorithm" in fields:
-            object.__setattr__(
-                self,
-                "empty_positions_algorithm",
-                self._check_empty_positions_algorithm_field(self.empty_positions_algorithm),
-            )
+            _validate_algorithm_config(self.empty_positions_algorithm, "清仓算法")
         validate_algorithm_schedule(self.algorithm_schedule)
         self.product_algorithms = validate_scheduled_algorithm_channels(
             self.trade_channel, self.algorithm_schedule, self.product_algorithms
@@ -203,10 +192,10 @@ class Account(AccountBase):
     risk_symbols: list[str] | None = None
     feishu_key: str | None = None
 
-    @classmethod
-    def _check_algorithm_field(cls, value: dict[str, Any]) -> dict[str, Any]:
-        """允许历史未配置账户的空算法，已配置算法保留参数校验。"""
-        return super()._check_algorithm_field(value) if value else value
+    def _check_algorithm_field(self) -> None:
+        """允许历史账户未配置下单算法。"""
+        if self.algorithm:
+            super()._check_algorithm_field()
 
 
 @dataclass(kw_only=True)
