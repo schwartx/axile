@@ -8,46 +8,37 @@ from loguru import logger
 from axile.server._native._trading import PriceData
 
 type PriceDataCallback = Callable[[PriceData], None]
+type Subscription = tuple[PriceDataCallback, frozenset[str]]
 
 
-type Subscription[T] = tuple[T, frozenset[str]]
+def _subscription(callback: PriceDataCallback, symbols: Iterable[str] | None) -> Subscription:
+    return callback, frozenset(symbol for symbol in symbols or () if symbol)
 
 
 class CallbackDispatcher:
     """在锁内读取监听者列表，释放锁后交付行情。"""
 
     def __init__(self) -> None:
-        self._price_callbacks: list[Subscription[PriceDataCallback]] = []
+        self._price_callbacks: list[Subscription] = []
         self._callbacks_lock = threading.Lock()
-
-        self._stats = {
-            "price_updates_received": 0,
-        }
-
-    @staticmethod
-    def _subscription[T](callback: T, symbols: Iterable[str] | None) -> Subscription[T]:
-        return callback, frozenset(symbol for symbol in symbols or () if symbol)
-
-    def _register[T](self, callbacks: list[T], callback: T) -> None:
-        with self._callbacks_lock:
-            if callback not in callbacks:
-                callbacks.append(callback)
-
-    def _unregister[T](self, callbacks: list[T], callback: T) -> None:
-        with self._callbacks_lock:
-            if callback in callbacks:
-                callbacks.remove(callback)
+        self._stats = {"price_updates_received": 0}
 
     def register_price_callback(self, callback: PriceDataCallback, symbols: Iterable[str] | None = None) -> None:
-        """注册行情回调。"""
-        self._register(self._price_callbacks, self._subscription(callback, symbols))
+        """相同回调和品种集合只登记一次。"""
+        item = _subscription(callback, symbols)
+        with self._callbacks_lock:
+            if item not in self._price_callbacks:
+                self._price_callbacks.append(item)
 
     def unregister_price_callback(self, callback: PriceDataCallback, symbols: Iterable[str] | None = None) -> None:
-        """注销行情回调。"""
-        self._unregister(self._price_callbacks, self._subscription(callback, symbols))
+        """只移除匹配的订阅。"""
+        item = _subscription(callback, symbols)
+        with self._callbacks_lock:
+            if item in self._price_callbacks:
+                self._price_callbacks.remove(item)
 
     @staticmethod
-    def _notify(callbacks: list[Subscription[PriceDataCallback]], value: PriceData) -> None:
+    def _notify(callbacks: list[Subscription], value: PriceData) -> None:
         for callback, symbols in callbacks:
             if symbols and value.symbol not in symbols:
                 continue
