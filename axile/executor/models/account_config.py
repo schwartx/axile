@@ -197,26 +197,15 @@ class CTPAccountConfig(BaseAccountConfig):
 
     def validate(self) -> None:
         """在输入入口检查本对象的业务约束。"""
-        if "broker_id" in provided_fields(self):
-            object.__setattr__(self, "broker_id", self.validate_required_field(self.broker_id, "broker_id"))
-        if "investor_id" in provided_fields(self):
-            object.__setattr__(self, "investor_id", self.validate_required_field(self.investor_id, "investor_id"))
-        if "password" in provided_fields(self):
-            object.__setattr__(self, "password", self.validate_required_field(self.password, "password"))
-        if "auth_code" in provided_fields(self):
-            object.__setattr__(self, "auth_code", self.validate_required_field(self.auth_code, "auth_code"))
-        if "app_id" in provided_fields(self):
-            object.__setattr__(self, "app_id", self.validate_required_field(self.app_id, "app_id"))
-        if "td_front" in provided_fields(self):
-            object.__setattr__(self, "td_front", self.validate_front(self.td_front))
-        if "md_front" in provided_fields(self):
-            object.__setattr__(self, "md_front", self.validate_front(self.md_front))
+        for name in ("broker_id", "investor_id", "password", "auth_code", "app_id"):
+            self.validate_required_field(getattr(self, name), name)
+        self.td_front = self.validate_front(self.td_front)
+        self.md_front = self.validate_front(self.md_front)
 
     @classmethod
     def prepare(cls, value):
-        """在输入入口归一化历史字段和渠道标识。"""
-        value = cls.set_channel_type(value)
-        return value
+        """在输入入口补齐渠道标识。"""
+        return cls.set_channel_type(value)
 
 
 @dataclass(kw_only=True)
