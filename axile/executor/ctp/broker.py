@@ -56,10 +56,10 @@ from axile.executor.ctp.options import (
     OptionActionStatus,
     OptionActionType,
     accept_option_action,
+    apply_option_report,
     build_option_cancel,
     build_option_insert,
     fail_option_action,
-    finish_option_action,
     option_ref,
 )
 from axile.executor.ctp.order_identity import insert_error_detail, stable_order_id
@@ -1677,7 +1677,7 @@ class CTPBroker(Broker):
         r = self._option_actions.get(ref)
         if not r:
             return
-        self._option_actions[ref] = finish_option_action(r, row)
+        self._option_actions[ref] = apply_option_report(r, row)
 
     def _option_cancel_response(self, row, info):
         ref = option_ref(row)

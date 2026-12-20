@@ -114,23 +114,33 @@ def fail_option_action(record: OptionActionRecord, info: object, source: str) ->
         record,
         status=OptionActionStatus.FAILED,
         error_id=int(getattr(info, "ErrorID", 0) or 0),
-        error_msg=str(getattr(info, "ErrorMsg", "") or ""),
+        error_msg=str(getattr(info, "ErrorMsg", "") or getattr(info, "StatusMsg", "") or ""),
         error_source=source,
         finish_time=clock_now_iso(),
     )
 
 
-def finish_option_action(record: OptionActionRecord, row: object) -> OptionActionRecord:
-    """根据原生回报返回已执行或已放弃的期权指令终态。"""
-    extra = dict(record.extra)
-    extra.update(
-        {
-            "exchange_id": str(getattr(row, "ExchangeID", "") or ""),
-            "exec_order_sys_id": str(getattr(row, "ExecOrderSysID", "") or "").strip(),
-            "option_self_close_sys_id": str(getattr(row, "OptionSelfCloseSysID", "") or "").strip(),
-        }
-    )
-    status = OptionActionStatus.ABANDONED if record.action is OptionActionType.ABANDON else OptionActionStatus.EXECUTED
+def apply_option_report(record: OptionActionRecord, row: object) -> OptionActionRecord:
+    """按柜台执行结果更新期权指令，未决回报只补撤销所需的标识。"""
+    extra = {
+        **record.extra,
+        "exchange_id": str(getattr(row, "ExchangeID", "") or ""),
+        "exec_order_sys_id": str(getattr(row, "ExecOrderSysID", "") or "").strip(),
+        "option_self_close_sys_id": str(getattr(row, "OptionSelfCloseSysID", "") or "").strip(),
+    }
+    result = getattr(row, "ExecResult", "")
+    if result == td.THOST_FTDC_OER_OK:
+        status = (
+            OptionActionStatus.ABANDONED if record.action is OptionActionType.ABANDON else OptionActionStatus.EXECUTED
+        )
+    elif result == td.THOST_FTDC_OER_Canceled:
+        status = OptionActionStatus.CANCELLED
+    elif result in ("", td.THOST_FTDC_OER_NoExec, td.THOST_FTDC_OER_Unknown) and (
+        getattr(row, "OrderSubmitStatus", "") != td.THOST_FTDC_OSS_InsertRejected
+    ):
+        return replace(record, extra=extra)
+    else:
+        return fail_option_action(replace(record, extra=extra), row, "exchange")
     return replace(record, status=status, finish_time=clock_now_iso(), extra=extra)
 
 
