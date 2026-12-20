@@ -49,7 +49,7 @@ class AccountRuntime:
         self._callback_dispatcher = None
         from axile.server.account_runtime.schedule import Schedule
 
-        self.reconciled_revision = None
+        self.reconciled_revision: int | None = None
         self.connection_error: BaseException | None = None
         self.next_connect_at = 0.0
         self.retry_at = 0.0
