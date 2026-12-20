@@ -439,20 +439,22 @@ snapshot! { PyAssets {
         result.row.2 = result.get_total_position_value();
         Ok(result)
     }
-    fn settlement_snapshot(slf:Py<Self>,py:Python<'_>)->PyResult<(Py<Self>,Option<&'static str>)>{
-        let assets=slf.get();
-        let issue=Some("最终持仓尚未确认");
-        if assets.positions.iter().any(|p|!p.get().row.2.is_finite()){
-            return Ok((Py::new(py,Self::unavailable(py)?)?,issue));
+    fn settlement_snapshot(slf: Py<Self>, py: Python<'_>) -> PyResult<(Py<Self>, Option<&'static str>)> {
+        let assets = slf.get();
+        let issue = "最终持仓尚未确认";
+        if assets.positions.iter().any(|p| !p.get().row.2.is_finite()) {
+            return Ok((Py::new(py, Self::unavailable(py)?)?, Some(issue)));
         }
-        let degraded=axile_accounting::assets::DEGRADED_SOURCES.contains(&assets.row.5.as_str());
-        Ok((slf,if degraded {issue} else {None}))
+        let unconfirmed = !assets.positions_known()
+            || axile_accounting::assets::DEGRADED_SOURCES.contains(&assets.row.5.as_str());
+        Ok((slf, unconfirmed.then_some(issue)))
     }
     #[staticmethod]
     pub(super) fn unavailable(py: Python<'_>) -> PyResult<Self> {
-        let mut assets = Self::create(py, 0., 0., Vec::new(), "", "CNY")?;
-        assets.row.5 = "unavailable".into();
-        Ok(assets)
+        Self::new(
+            py, 0., 0., None, None, "CNY", None, "unavailable", "", "",
+            None, None, None, None, None, None, None, false, "",
+        )
     }
     #[getter]
     fn positions(&self, py: Python<'_>) -> Vec<Py<PyPosition>> {
