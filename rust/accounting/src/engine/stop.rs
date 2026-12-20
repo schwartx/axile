@@ -10,7 +10,6 @@ pub enum Cleanup {
 #[derive(Default)]
 pub(super) struct Shutdown {
     symbols: VecDeque<String>,
-    queried: bool,
     orders: VecDeque<Key>,
     cancels: Vec<Cancellation>,
     unconfirmed: bool,
@@ -36,23 +35,18 @@ impl Shutdown {
         }
     }
     pub(super) fn next(&mut self, book: &Resident) -> Action {
-        while let Some(symbol) = self.symbols.front() {
-            if !self.queried {
-                self.queried = true;
-                return Action::Cleanup(Cleanup::Query(symbol.clone()));
+        while let Some(key) = self.orders.front() {
+            if book.session.is_terminal(key) {
+                self.orders.pop_front();
+                continue;
             }
-            while let Some(key) = self.orders.front() {
-                if book.session.is_terminal(key) {
-                    self.orders.pop_front();
-                    continue;
-                }
-                if self.cancels.last().is_some_and(|r| r.0 == *key) {
-                    return Action::Cleanup(Cleanup::Reconcile(key.clone()));
-                }
-                return Action::Cleanup(Cleanup::Cancel(key.clone()));
+            if self.cancels.last().is_some_and(|r| r.0 == *key) {
+                return Action::Cleanup(Cleanup::Reconcile(key.clone()));
             }
-            self.symbols.pop_front();
-            self.queried = false;
+            return Action::Cleanup(Cleanup::Cancel(key.clone()));
+        }
+        if let Some(symbol) = self.symbols.pop_front() {
+            return Action::Cleanup(Cleanup::Query(symbol));
         }
         for row in &mut self.cancels {
             row.3 = book.session.is_terminal(&row.0);
