@@ -363,28 +363,18 @@ class GMBroker(Broker):
         orders = (from_gm_order(row) for row in rows if row.get("account_id") == account_id)
         return [order for order in orders if symbol is None or order.symbol == symbol]
 
-    def _query_trade_records(self, account_id: str | None = None) -> list[Trade]:
-        """获取账户级 execution reports 统一成交快照，不处理账户控制."""
-        query_account_id = account_id or self.account_id
-        if not query_account_id:
-            return []
-        return [
-            converted
-            for trade in cast(
-                "list[dict[str, Any]]",
-                self._request("get_execution_reports", account_id=self.account_id, timeout=10.0),
-            )
-            if trade.get("account_id") == query_account_id
-            and (converted := convert_gm_trade_to_trade_record(trade)) is not None
-        ]
-
     def query_recent_orders(self, symbol: str | None = None) -> list[Order]:
         """读取 GM 当前可查询的账户委托。"""
         return self._query_order_records(symbol)
 
     def query_recent_trades(self, symbol: str | None = None) -> list[Trade]:
         """读取 GM 当前可查询的账户成交。"""
-        return [trade for trade in self._query_trade_records() if symbol is None or trade.symbol == symbol]
+        account_id = self.account_id
+        if not account_id:
+            return []
+        rows = self._request("get_execution_reports", account_id=account_id, timeout=10.0)
+        trades = (convert_gm_trade_to_trade_record(row) for row in rows if row.get("account_id") == account_id)
+        return [trade for trade in trades if trade is not None and (symbol is None or trade.symbol == symbol)]
 
     def cancel_order(self, symbol: str, order_id: str) -> bool:
         """

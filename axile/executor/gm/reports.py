@@ -63,7 +63,7 @@ def _assets(broker, ledger, send, positions, execution):
         drop_missing=True,
     )
     revision = ledger.revision
-    fills = send("query_trades", broker._query_trade_records)
+    fills = send("query_trades", broker.query_recent_trades)
     fills = ledger.stock_reports(fills)
     positions_raw = send("query_positions", broker._query_positions)
     cash = send("query_account", broker._query_cash)
