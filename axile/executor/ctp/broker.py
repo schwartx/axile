@@ -102,9 +102,7 @@ from axile.executor.market_data_validation import (
 )
 from axile.executor.models.account_config import CTPAccountConfig
 from axile.executor.order_input_validation import normalize_order_enums
-from axile.executor.order_volume_limits import (
-    ensure_order_volume_allowed,
-)
+from axile.executor.order_volume_limits import contract_volume_bounds, ensure_order_volume_allowed
 from axile.executor.quote_diagnostics import QuoteDiagnostics
 from axile.server._native import _trading
 from axile.server._native._trading import Order, PriceData
@@ -1441,6 +1439,11 @@ class CTPBroker(Broker):
     def futures_exchange(self, symbol: str) -> str:
         """返回账户执行规则所需的交易所代码。"""
         return str(getattr(self._instruments.get(symbol), "ExchangeID", ""))
+
+    def futures_volume_bounds(self, symbol: str):
+        """按同一份柜台合约返回限价、市价的数量限制。"""
+        instrument = self._instruments.get(symbol)
+        return contract_volume_bounds(instrument, OrderType.LIMIT), contract_volume_bounds(instrument, OrderType.MARKET)
 
     def _on_trade(self, row):
         with self._lock:

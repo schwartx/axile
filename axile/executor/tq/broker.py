@@ -164,6 +164,10 @@ class TQBroker(Broker):
         """返回账户执行规则所需的交易所代码。"""
         return self._require_runtime().resolver.to_tq(symbol, for_trade=True).split(".", 1)[0]
 
+    def futures_volume_bounds(self, symbol: str):
+        """天勤两类委托均从一手起。"""
+        return (1, None), (1, None)
+
     def place_order(
         self,
         symbol: str,

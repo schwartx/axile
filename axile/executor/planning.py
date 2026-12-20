@@ -146,7 +146,6 @@ def _strategy(
 ) -> tuple:
     model = order_param_model(owner)
     offset = model == OrderParamModel.OFFSET
-    settings = pump.config.futures_close_policy
     strategy = pump.strategies[symbol]
     name = strategy.name
     limit = market = (None, None)
@@ -158,14 +157,14 @@ def _strategy(
     strategy.params = params
     strategy.rules = rule
     if offset:
+        settings = pump.config.futures_close_policy
         policy = (
             owner.broker.futures_exchange(symbol),
             settings.overrides,
             settings.fallback,
             settings.avoid_close_today,
         )
-        limit = get_order_volume_bounds(owner, symbol, OrderType.LIMIT)
-        market = get_order_volume_bounds(owner, symbol, OrderType.MARKET)
+        limit, market = owner.broker.futures_volume_bounds(symbol)
     cap = user_max_single_order_size(rule) if offset or spec.kind == "gm" else None
     return (symbol, spec, model.value, name, tick, limit, market, cap, policy)
 
@@ -176,19 +175,6 @@ def _planning_market_data(owner, blocking: list[str], reference_symbols: tuple[s
         catalog_execution.prepare_quotes(owner, blocking)
         return owner.broker._get_planning_market_data(blocking, reference_symbols)
     return (owner.get_market_data(blocking) if blocking else {}), {}
-
-
-def get_order_volume_bounds(runtime, symbol, order_type=OrderType.LIMIT, trade_rule=None):
-    """合并交易所限制与本轮用户上限。"""
-    from axile.executor.order_volume_limits import effective_max_order_volume, user_max_single_order_size
-
-    if trade_rule is not None and not isinstance(trade_rule, dict):
-        raise ValueError("trade_rule 必须是字典")
-    if runtime.channel_type == "tq":
-        return 1, user_max_single_order_size(trade_rule)
-    if runtime.channel_type == "ctp":
-        return effective_max_order_volume(runtime.broker._instruments.get(symbol), order_type, trade_rule)
-    raise NotImplementedError("此渠道没有期货合约")
 
 
 def order_param_model(runtime) -> OrderParamModel:
