@@ -101,8 +101,6 @@ class AccountState:
             self.session_changed()
         else:
             self.notify(Topic.CONNECTION)
-            if observation.kind == "connection" and observation.status == "ok" and self.needs_reconciliation:
-                self.loop.call_soon_threadsafe(self.maintenance.set)
             if self.needs_reconciliation:
                 self.loop.call_soon_threadsafe(self.maintenance.set)
 
