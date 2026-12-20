@@ -55,7 +55,6 @@ pub struct Rules {
     pub offset: bool,
     pub dual: bool,
     pub stock: bool,
-    pub protect: bool,
     pub clear: bool,
     pub step: Option<f64>,
     pub min_notional: f64,
@@ -247,7 +246,7 @@ struct Job {
 
 impl Rules {
     fn managed(&self) -> bool {
-        self.offset && (self.clear || self.protect)
+        self.offset && (self.clear || self.close.as_ref().is_some_and(|policy| policy.protect))
     }
 }
 

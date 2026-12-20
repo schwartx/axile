@@ -39,6 +39,7 @@ pub(crate) fn policy(
     exchange: &str,
     overrides: &std::collections::HashMap<String, String>,
     fallback: String,
+    avoid: &[String],
 ) -> Policy {
     let product = futures_product(symbol);
     let priority = product.as_deref().and_then(|code| {
@@ -57,7 +58,7 @@ pub(crate) fn policy(
         .any(|name| name == exchange);
     Policy {
         split,
-        product,
+        protect: product.as_ref().is_some_and(|p| avoid.contains(p)),
         today_first,
     }
 }

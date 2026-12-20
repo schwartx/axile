@@ -639,7 +639,7 @@ impl PyLedger {
         policy: (String, HashMap<String, String>, String),
     ) -> PyResult<&'static str> {
         let (exchange, overrides, fallback) = policy;
-        let rules = crate::futures_close::policy(symbol, &exchange, &overrides, fallback);
+        let rules = crate::futures_close::policy(symbol, &exchange, &overrides, fallback, &[]);
         axile_accounting::futures::single_offset(&self.0, symbol, sell, volume, &rules)
             .map_err(PyValueError::new_err)
     }

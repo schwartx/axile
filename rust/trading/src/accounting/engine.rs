@@ -155,21 +155,16 @@ pub(super) fn volume_bounds(bounds: Bounds, cap: Option<u64>) -> PyResult<Bounds
 fn plan(
     (symbol, pricing, model, method, tick, limit, market, cap, policy): PlanRow,
 ) -> PyResult<Plan> {
-    let offset = model == "offset";
-    let mut protect = false;
     let close = policy.map(|(exchange, overrides, fallback, avoid)| {
-        let policy = crate::futures_close::policy(&symbol, &exchange, &overrides, fallback);
-        protect = policy.product.as_ref().is_some_and(|p| avoid.contains(p));
-        policy
+        crate::futures_close::policy(&symbol, &exchange, &overrides, fallback, &avoid)
     });
     Ok(Plan {
         symbol,
         pricing,
         option: method == "CTP_OPTION_EXERCISE",
         rules: Rules {
-            offset,
+            offset: model == "offset",
             dual: model == "position_side",
-            protect,
             tick,
             limit: volume_bounds(limit, cap)?,
             market: volume_bounds(market, cap)?,

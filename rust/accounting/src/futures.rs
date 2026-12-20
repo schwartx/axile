@@ -223,7 +223,7 @@ pub fn product(symbol: &str) -> Option<String> {
 
 pub struct Policy {
     pub split: bool,
-    pub product: Option<String>,
+    pub protect: bool,
     // 无效顺序延迟到实际平仓时拒绝，开仓不读取它。
     pub today_first: Option<bool>,
 }
