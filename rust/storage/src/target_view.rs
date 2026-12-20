@@ -47,10 +47,19 @@ fn symbol<'a>(aliases: &'a HashMap<String, String>, name: &'a str) -> &'a str {
     aliases.get(name).map_or(name, String::as_str)
 }
 
-fn weights(value: &Value, aliases: &HashMap<String, String>) -> Map<String, Value> {
-    fields(value)
-        .map(|(key, number)| (symbol(aliases, key).to_owned(), number.clone()))
-        .collect()
+fn weights(value: &Value, aliases: &HashMap<String, String>) -> Option<Map<String, Value>> {
+    let mut result = Map::new();
+    for (key, number) in value.as_object()? {
+        let weight = number.as_f64()?;
+        if !weight.is_finite() {
+            return None;
+        }
+        let previous = result.insert(symbol(aliases, key).to_owned(), number.clone());
+        if previous.is_some_and(|other| other.as_f64() != Some(weight)) {
+            return None;
+        }
+    }
+    Some(result)
 }
 
 fn mode(snapshot: &Value) -> &str {
@@ -282,11 +291,11 @@ fn equal_targets(
     targets: &Map<String, Value>,
     aliases: &HashMap<String, String>,
 ) -> bool {
-    if mode(previous) != mode_name || !valid_targets(&previous["normalized_weights"]) {
+    let Some(prior) = weights(&previous["normalized_weights"], aliases) else {
         return false;
-    }
-    let prior = weights(&previous["normalized_weights"], aliases);
-    targets.len() == prior.len()
+    };
+    mode(previous) == mode_name
+        && targets.len() == prior.len()
         && targets.iter().all(|(key, value)| {
             value
                 .as_f64()
@@ -351,18 +360,6 @@ pub(crate) fn project(
             Value::Null,
         ));
     }
-    if !valid_targets(&snapshot["normalized_weights"])
-        || (!snapshot["raw_weights"].is_null() && !valid_targets(&snapshot["raw_weights"]))
-    {
-        let mut view = empty();
-        view["target_mode"] = json!(mode(snapshot));
-        view["calculated_at"] = snapshot["calculated_at"].clone();
-        view["sizing"] = json!({
-            "status":"unavailable","rows":{}, "execution_id":snapshot["execution_id"],
-            "calculated_at":snapshot["calculated_at"]
-        });
-        return Ok(view);
-    }
     let current = snapshot["execution_id"]
         .as_str()
         .map(&mut read_sizing)
@@ -376,7 +373,21 @@ pub(crate) fn project(
         sizing_keys(snapshot, &current),
     )?;
     let normalized = weights(&snapshot["normalized_weights"], &aliases);
-    let raw = weights(&snapshot["raw_weights"], &aliases);
+    let raw = if snapshot["raw_weights"].is_null() {
+        Some(Map::new())
+    } else {
+        weights(&snapshot["raw_weights"], &aliases)
+    };
+    let (Some(normalized), Some(raw)) = (normalized, raw) else {
+        let mut view = empty();
+        view["target_mode"] = json!(mode(snapshot));
+        view["calculated_at"] = snapshot["calculated_at"].clone();
+        view["sizing"] = json!({
+            "status":"unavailable","rows":{}, "execution_id":snapshot["execution_id"],
+            "calculated_at":snapshot["calculated_at"]
+        });
+        return Ok(view);
+    };
     let mut projection = sizing(snapshot, &current, &aliases, &raw, &normalized);
     let mut used_execution = &snapshot["execution_id"];
     let mut used_at = &snapshot["calculated_at"];
