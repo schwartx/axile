@@ -22,6 +22,9 @@ if TYPE_CHECKING:
     from axile.server._native._trading import PriceData
     from axile.server.account_runtime.runtime import AccountRuntime
 
+DEFAULT_EXECUTION_TIMEOUT_SECONDS = 180
+DEFAULT_CLEAR_TIMEOUT_SECONDS = 120
+
 type ChannelId = str
 # 每批报告已核对的合约分钟数或委托数，包含查询后无法补齐的项。
 type HistoryAdvance = Callable[[int], None]
@@ -94,7 +97,7 @@ class ChannelDefaults:
     long_leverage: Annotated[float, Meta(ge=0)]
     short_leverage: Annotated[float, Meta(ge=0)]
     execution_timeout: Annotated[int, Meta(ge=1)]
-    clear_timeout: Annotated[int, Meta(ge=1)] = 120
+    clear_timeout: Annotated[int, Meta(ge=1)] = DEFAULT_CLEAR_TIMEOUT_SECONDS
     trade_algorithm: AlgorithmReference | None
     empty_positions_algorithm: AlgorithmReference | None = None
 

@@ -5,13 +5,13 @@ from typing import Annotated, Any, Dict, List, Optional
 
 from msgspec import UNSET, Meta, UnsetType
 
+from axile.channels.contracts import DEFAULT_CLEAR_TIMEOUT_SECONDS, DEFAULT_EXECUTION_TIMEOUT_SECONDS
 from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.channels.schedule_settings import validate_schedule_options
 from axile.common.serialization import provided_fields
 from axile.common.trade_channel import TradeChannel
 from axile.executor.futures_close_policy import FuturesClosePolicy
 from axile.executor.models.cash_flow import CashFlowInput
-from axile.executor.request import DEFAULT_EXECUTION_TIMEOUT_SECONDS
 from axile.server.db.models.account_settings import SupplementSettings
 from axile.server.db.models.account_validation import (
     _validate_algorithm_config,
@@ -111,7 +111,7 @@ class AccountBase:
             description=f"调仓总超时（秒），默认 {DEFAULT_EXECUTION_TIMEOUT_SECONDS}。到期停止发新单，保留已有挂单",
         ),
     ] = field(default=DEFAULT_EXECUTION_TIMEOUT_SECONDS)
-    clear_timeout: Annotated[int, Meta(ge=1, description="清仓总超时（秒）")] = 120
+    clear_timeout: Annotated[int, Meta(ge=1, description="清仓总超时（秒）")] = DEFAULT_CLEAR_TIMEOUT_SECONDS
 
     @classmethod
     def _check_leverage_fields(cls, value: Optional[float]) -> Optional[float]:

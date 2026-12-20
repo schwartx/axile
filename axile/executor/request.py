@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from axile.channels import get_channel
 
-DEFAULT_EXECUTION_TIMEOUT_SECONDS = 180
-
 
 def execution_timeout(account, clear):
     """清仓沿用独立超时，不套用调仓限制。"""
