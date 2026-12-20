@@ -439,7 +439,7 @@ pub struct Risk {
 
 pub enum Progress {
     Wait(Option<f64>),
-    Complete(usize, Option<Hit>),
+    Complete(usize),
     Timeout,
 }
 
@@ -511,9 +511,8 @@ impl Risk {
             }
             Admission::Ready => unreachable!(),
             Admission::Done(receipt) => {
-                let blocked = receipt.3.clone();
                 let index = session.record(receipt, source, order.map(str::to_owned), deadline);
-                Ok(Progress::Complete(index, blocked))
+                Ok(Progress::Complete(index))
             }
         }
     }
@@ -531,7 +530,8 @@ fn broker_cooldown_invalidates_a_handoff_before_send() {
     let result = book
         .progress_operation("run", ticket, "algorithm", None, 100, 0.)
         .unwrap();
-    assert!(matches!(result, Progress::Complete(0, None)));
+    assert!(matches!(result, Progress::Complete(0)));
+    assert!(book.controls["run"].events[&0].0 .3.is_none());
 
     book.quota.feedback("*", 200);
     let session = book.controls.get_mut("run").unwrap();

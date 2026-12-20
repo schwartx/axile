@@ -204,7 +204,7 @@ impl PyRisk {
                 "等待账户流控额度超时",
             )),
             Progress::Wait(delay) => Ok((None, delay, self.0.quota.next(ms))),
-            Progress::Complete(index, _) => Ok((Some(index), None, None)),
+            Progress::Complete(index) => Ok((Some(index), None, None)),
         }
     }
     fn release(&mut self, key: Ticket, ms: i64) -> Option<u64> {
