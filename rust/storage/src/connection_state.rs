@@ -296,7 +296,7 @@ fn enqueue_connection_failure_on(
     connection: &Connection,
     account_id: i64,
     key: &str,
-) -> Result<Option<Value>, AnalysisError> {
+) -> Result<Value, AnalysisError> {
     let (last_success, raw_failure, name): (Option<i64>, String, String) = connection
         .query_row(
             "SELECT s.last_success_at_us,s.last_failure,a.name
@@ -345,7 +345,7 @@ fn enqueue_connection_failure_on(
         .as_object_mut()
         .ok_or_else(|| invalid("last_failure.error must be an object or null"))?
         .insert("connection_event_id".to_owned(), json!(event_id));
-    Ok(Some(failure))
+    Ok(failure)
 }
 
 fn observe_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
@@ -435,14 +435,17 @@ fn observe_on(connection: &Connection, request: &Value) -> Result<Value, Analysi
                 return Ok(json!({"applied": true}));
             }
         }
-        if let Some(failure) = enqueue_connection_failure_on(connection, account_id, key)? {
-            connection
-                .execute(
-                    "UPDATE account_connection_state SET error=?2,last_failure=?3 WHERE account_id=?1",
-                    params![account_id, failure["error"].to_string(), failure.to_string()],
-                )
-                .map_err(database_error)?;
-        }
+        let failure = enqueue_connection_failure_on(connection, account_id, key)?;
+        connection
+            .execute(
+                "UPDATE account_connection_state SET error=?2,last_failure=?3 WHERE account_id=?1",
+                params![
+                    account_id,
+                    failure["error"].to_string(),
+                    failure.to_string()
+                ],
+            )
+            .map_err(database_error)?;
     }
     Ok(json!({"applied": changed != 0}))
 }
@@ -473,14 +476,13 @@ pub fn connection_end(database: &str, request: &Value) -> Result<Value, Analysis
             )
             .map_err(database_error)?;
         if changed != 0 && failure.is_some() {
-            if let Some(failure) = enqueue_connection_failure_on(&connection, account_id, key)? {
-                connection
-                    .execute(
-                        "UPDATE account_connection_state SET last_failure=?2 WHERE account_id=?1",
-                        params![account_id, failure.to_string()],
-                    )
-                    .map_err(database_error)?;
-            }
+            let failure = enqueue_connection_failure_on(&connection, account_id, key)?;
+            connection
+                .execute(
+                    "UPDATE account_connection_state SET last_failure=?2 WHERE account_id=?1",
+                    params![account_id, failure.to_string()],
+                )
+                .map_err(database_error)?;
         }
         Ok(json!({"applied": changed != 0}))
     })
