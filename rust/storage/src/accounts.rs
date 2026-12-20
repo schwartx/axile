@@ -256,6 +256,10 @@ pub(crate) fn ensure_current_on(
         .optional()
         .map_err(sql)?
         .unwrap_or(false);
+    ensure_not_archived(archived)
+}
+
+fn ensure_not_archived(archived: bool) -> Result<(), AnalysisError> {
     if archived {
         return Err(AnalysisError::new(
             "ACCOUNT_CONFLICT",
@@ -598,7 +602,7 @@ pub fn account_copy(path: &str, request: &Value) -> Result<Value, AnalysisError>
     let connection = writer_scope::open_writer(Path::new(path))?;
     writer_scope::immediate(&connection, || {
         let mut source = require_on(&connection, source_id)?;
-        ensure_current_on(&connection, source_id)?;
+        ensure_not_archived(!source["archived_at"].is_null())?;
         if source["is_started"] == true {
             return Err(AnalysisError::new(
                 "ACCOUNT_CONFLICT",
@@ -730,7 +734,7 @@ pub fn account_update(path: &str, request: &Value) -> Result<Value, AnalysisErro
     let connection = writer_scope::open_writer(Path::new(path))?;
     writer_scope::immediate(&connection, || {
         let previous = require_on(&connection, account_id)?;
-        ensure_current_on(&connection, account_id)?;
+        ensure_not_archived(!previous["archived_at"].is_null())?;
         if crate::receipts::busy(&connection, account_id)? {
             return Err(AnalysisError::new(
                 "ACCOUNT_CONFLICT",
