@@ -40,7 +40,6 @@ from axile.executor.ctp import control_request
 from axile.executor.ctp.connection import initialization_problem, report_ctp_failure, report_ctp_stage
 from axile.executor.ctp.connection_details import step_details
 from axile.executor.ctp.converters import (
-    stable_order_id,
     to_account_assets,
     to_order,
     to_price_data,
@@ -63,6 +62,7 @@ from axile.executor.ctp.options import (
     finish_option_action,
     option_ref,
 )
+from axile.executor.ctp.order_identity import insert_error_detail, stable_order_id
 from axile.executor.ctp.query_wait import QueryIdleClock
 from axile.executor.ctp.quote_time import normalize_quote_time
 from axile.executor.ctp.quote_validation import (
@@ -103,9 +103,6 @@ from axile.executor.market_data_validation import (
 )
 from axile.executor.models.account_config import CTPAccountConfig
 from axile.executor.order_input_validation import normalize_order_enums
-from axile.executor.order_insert_rejects import (
-    insert_error_detail,
-)
 from axile.executor.order_volume_limits import (
     ensure_order_volume_allowed,
 )

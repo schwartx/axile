@@ -17,6 +17,7 @@ from axile.executor.channel_fields import field_float as _float
 from axile.executor.channel_fields import field_value as _value
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import OrderDirection, OrderType, PositionDirection
+from axile.executor.ctp.order_identity import stable_order_id
 from axile.executor.ctp.position_attributes import ctp_position_fields, ctp_position_totals
 from axile.executor.ctp.requests import OFFSETS
 from axile.executor.position_attributes import native_number, native_position_attributes
@@ -41,11 +42,6 @@ def _time(day: str, clock: str, millisec: int = 0) -> str:
     except ValueError:
         return ""
     return parsed.replace(tzinfo=_SHANGHAI, microsecond=millisec * 1000).isoformat()
-
-
-def stable_order_id(trading_day: str, front_id: int, session_id: int, order_ref: str) -> str:
-    """构造不随交易所系统编号变化的订单标识。"""
-    return f"{trading_day}:{front_id}:{session_id}:{order_ref}"
 
 
 _ORDER_STATUS = {

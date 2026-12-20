@@ -1,12 +1,14 @@
-"""CTP 异步报单拒绝：从错误回报解析订单身份并构造拒绝终态字段。
-
-不依赖 openctp SDK，便于离线单测。
-"""
+"""CTP 普通委托和异步拒单共用的订单身份。"""
 
 from __future__ import annotations
 
 import re
 from typing import Mapping
+
+
+def stable_order_id(trading_day: str, front_id: int, session_id: int, order_ref: str) -> str:
+    """构造不随交易所系统编号变化的订单标识。"""
+    return f"{trading_day}:{front_id}:{session_id}:{order_ref}"
 
 
 def insert_error_detail(info: object | None) -> tuple[int, str] | None:
@@ -37,7 +39,6 @@ def resolve_insert_reject_order_id(
     trading_day: str,
     front_id: int,
     session_id: int,
-    stable_order_id,
 ) -> str | None:
     """用报单错误帧上的 OrderRef 关联稳定订单 ID。
 
@@ -60,10 +61,11 @@ def resolve_insert_reject_order_id(
             return None
         resolved.append(number)
     # 完整身份既是已登记订单的查询键，也是早到拒单的缓冲键。
-    return str(stable_order_id(day, resolved[0], resolved[1], order_ref))
+    return stable_order_id(day, resolved[0], resolved[1], order_ref)
 
 
 __all__ = [
     "insert_error_detail",
     "resolve_insert_reject_order_id",
+    "stable_order_id",
 ]

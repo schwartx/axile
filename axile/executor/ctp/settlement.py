@@ -25,7 +25,6 @@ from axile.executor.ctp.broker import (
 )
 from axile.executor.ctp.converters import (
     account_fields,
-    stable_order_id,
     to_account_assets,
     to_trade,
     value_positions,
@@ -36,16 +35,13 @@ from axile.executor.ctp.errors import (
     CtpSessionRecoveryRequired,
 )
 from axile.executor.ctp.market_data import quote_request
+from axile.executor.ctp.order_identity import insert_error_detail, resolve_insert_reject_order_id
 from axile.executor.ctp.quote_time import resolve_quote_time
 from axile.executor.ctp.requests import (
     OFFSETS,
 )
 from axile.executor.market_data_validation import (
     market_data_error as validate_quote,
-)
-from axile.executor.order_insert_rejects import (
-    insert_error_detail,
-    resolve_insert_reject_order_id,
 )
 from axile.ledger import AccountRevisionChanged
 from axile.server._native._trading import AccountAssets, Order, PriceData, Trade
@@ -202,7 +198,6 @@ def _reject_report(broker, ledger, row, info, *, source: str) -> None:
             trading_day=broker._trading_day,
             front_id=broker._front_id,
             session_id=broker._session_id,
-            stable_order_id=stable_order_id,
         )
         if not order_id:
             broker.logger.error(f"报单拒绝无法关联订单: ErrorID={error_id}, {error_msg}, source={source}")
