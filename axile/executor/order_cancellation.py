@@ -127,12 +127,7 @@ def _send_cancel(runtime, symbol: str, order_id: str, authorize, event_id) -> bo
 
         validate_instrument(symbol)
         validate_cancel_id(order_id)
-        key = settlement._order_fields(runtime.ledger, symbol, order_id)
-        if not key:
-            order_queries.refresh_pending_orders(runtime, symbol)
-            key = settlement._order_fields(runtime.ledger, symbol, order_id)
-        if not key:
-            raise ValueError(f"找不到订单撤单键: {order_id}")
+        key = settlement.cancel_order_key(runtime, symbol, order_id)
         broker = runtime.broker
 
         def cancel():

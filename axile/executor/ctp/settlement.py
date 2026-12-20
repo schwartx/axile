@@ -145,6 +145,19 @@ def record_trade(broker, ledger, trade: Trade) -> bool:
         )
 
 
+def cancel_order_key(runtime, symbol: str, order_id: str) -> dict[str, object]:
+    """原单缺失时先补查，再提取 CTP 撤单需要的会话号和交易所标识。"""
+    key = (symbol, order_id)
+    fields = runtime.ledger.ctp_order_fields(key)
+    if fields is None:
+        order_queries.refresh_pending_orders(runtime, symbol)
+        fields = runtime.ledger.ctp_order_fields(key)
+    if fields is None:
+        raise ValueError(f"找不到订单撤单键: {order_id}")
+    (front, session, ref, sys_id, _), exchange = fields
+    return dict(front_id=front, session_id=session, order_ref=ref, order_sys_id=sys_id, exchange_id=exchange)
+
+
 def _accept_report(broker, ledger, row):
     with broker._lock:
         if broker._closed or broker._invalid_reason:
