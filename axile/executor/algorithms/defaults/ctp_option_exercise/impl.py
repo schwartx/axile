@@ -1,7 +1,7 @@
 """CTP 期权策略仅决定指令及价值检查要求。"""
 
 from dataclasses import dataclass, field
-from typing import Annotated
+from typing import Annotated, Literal
 
 from msgspec import Meta
 
@@ -27,7 +27,7 @@ class CTPOptionExerciseParams(BaseAlgorithmParams):
     ] = field(default=60)
 
     action: Annotated[
-        str,
+        Literal["exercise", "abandon", "self_close"],
         Meta(
             title="指令类型",
             description="行权、放弃或自对冲；按指定张数执行。",
