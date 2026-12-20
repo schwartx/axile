@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use rusqlite::{params, Connection, OptionalExtension, ToSql};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
 
 use crate::error::AnalysisError;
@@ -65,21 +65,6 @@ fn event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     Ok(event)
 }
 
-fn event(
-    connection: &Connection,
-    column: &'static str,
-    key: impl ToSql,
-) -> Result<Option<Value>, AnalysisError> {
-    connection
-        .query_row(
-            &format!("SELECT {EVENT_COLUMNS} FROM notification_event WHERE {column}=?1"),
-            [key],
-            event_row,
-        )
-        .optional()
-        .map_err(database)
-}
-
 /// 在执行、补发或控制事实的事务内入队；已冻结的上下文不被覆盖。
 pub(crate) fn enqueue_in_connection(
     connection: &Connection,
@@ -108,9 +93,14 @@ pub(crate) fn enqueue_in_connection(
     if inserted == 1 {
         return Ok(());
     }
-    let existing = event(connection, "id", event_id)?
-        .ok_or_else(|| database(rusqlite::Error::QueryReturnedNoRows))?;
-    if existing["account_id"] != account_id || existing["event_type"] != event_type {
+    let matches = connection
+        .query_row(
+            "SELECT account_id=?2 AND event_type=?3 FROM notification_event WHERE id=?1",
+            params![event_id, account_id, event_type],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(database)?;
+    if !matches {
         return Err(invalid(
             "notification identity conflicts with the existing event",
         ));
