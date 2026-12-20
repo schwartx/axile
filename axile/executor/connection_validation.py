@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from functools import partial
 
 from axile.channels import get_channel
 from axile.channels.contracts import ConnectionProgress
@@ -11,7 +12,10 @@ from axile.executor.connection_progress import (
     connection_step_error,
 )
 from axile.executor.connection_reconciliation import reconcile_account_connection
+from axile.executor.instrument_catalog import LocalInstrumentCatalogProvider
 from axile.executor.models.account_config import BaseAccountConfig
+from axile.executor.quota import dispatch
+from axile.ledger import Ledger
 
 
 @contextmanager
@@ -41,15 +45,26 @@ def validation_progress(channel: str, report: ConnectionProgress) -> Iterator[No
 
 def validate_channel_connection(channel: str, config: BaseAccountConfig, report: ConnectionProgress) -> None:
     """构造前注入观察者，完成真实核对后释放临时执行器。"""
-    executor = None
+    plugin = get_channel(channel)
+    if plugin.create_broker is None or plugin.create_executor is None:
+        raise ValueError("该渠道不支持连接交易账户")
     with validation_progress(channel, report):
+        ledger = Ledger()
+        catalog = LocalInstrumentCatalogProvider() if channel in ("ctp", "tq") else None
+        broker = plugin.create_broker(config)
         try:
-            factory = get_channel(channel).create_executor
-            if factory is None:
-                raise ValueError("该渠道不支持连接交易账户")
-            executor = factory(config)
-            executor.connect()
+            executor = plugin.create_executor(broker, ledger)
+            executor._instrument_provider = catalog
+            if channel == "ctp":
+                from axile.executor.ctp.connection_validation import prepare_validation
+
+                prepare_validation(executor)
+            broker.connect(request=partial(dispatch, executor))
             reconcile_account_connection(executor)
         finally:
-            if executor is not None:
-                executor.close()
+            ledger.on_change = None
+            try:
+                if catalog is not None:
+                    catalog.close()
+            finally:
+                broker.close()

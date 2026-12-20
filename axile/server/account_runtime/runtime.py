@@ -22,12 +22,14 @@ from axile.common.market_calendar import CalendarDecisionStatus, evaluate_channe
 from axile.common.serialization import from_payload, to_payload
 from axile.domain.execution import ExecutionKind
 from axile.executor.algorithms.utils.clock import clock_async_sleep, clock_monotonic, clock_now, clock_now_iso
+from axile.executor.broker import Broker
 from axile.executor.core import Executor
 from axile.executor.execution_pump import Execution
 from axile.executor.feishu_notifications import notification_fields
 from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.executor.planning import prepare_sessions
 from axile.executor.termination import ExecutionTerminated, ExecutionTerminationController
+from axile.ledger import Ledger
 from axile.server.account_orders import merge_snapshot
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import connection, replay
@@ -69,10 +71,12 @@ def _validate_cancel_request(request: pb.CancelRequest) -> None:
 
 
 class AccountRuntime:
-    """账户持有配置、目标和当前 Executor。资源锁只保护切换、人工委托和会话收尾。"""
+    """账户持有配置、目标、Broker、Ledger 和 Executor。资源锁只保护切换、人工委托和会话收尾。"""
 
     def __init__(self, account: Account, binding):
         self.target: PortfolioTarget | None = None
+        self.broker: Broker | None = None
+        self.ledger: Ledger | None = None
         self.executor: Executor | None = None
         self.resource_lock = threading.RLock()
         from axile.server.account_runtime.schedule import Schedule
@@ -127,11 +131,6 @@ class AccountRuntime:
         return self.state.binding.account_id
 
     @property
-    def ledger(self):
-        """只暴露当前连接代的账本，绝不复用已失效的原生回调。"""
-        return self.executor.ledger if self.executor is not None else None
-
-    @property
     def order_instance(self):
         """进程与渠道会话的联合身份。"""
         return f"{self.state.binding.instance_id}:{self.generation}"
@@ -148,9 +147,11 @@ class AccountRuntime:
             and not self.unresolved_orders
             and self.connection_error is None
             and not self.state.needs_reconciliation
-            and self.reconciled_revision == getattr(self.executor, "connection_revision", None)
-            and not getattr(self.executor, "connection_recovery_in_progress", False)
-            and not self.executor.ledger.error
+            and self.broker is not None
+            and self.reconciled_revision == self.broker.connection_revision()
+            and not self.broker.connection_recovery_in_progress()
+            and self.ledger is not None
+            and not self.ledger.error
         )
 
     def market_session(self, point=None, *, clear=False):
@@ -297,7 +298,7 @@ class AccountRuntime:
                 executor.execution_context.update(algorithm=algorithm, trigger_source=trigger_source)
                 return executor
 
-            executor.ledger.prepare_execution(execution_id)
+            self.ledger.prepare_execution(execution_id)
             executor.execution_context = dict(
                 execution_id=execution_id, account_id=account.id, algorithm=algorithm, trigger_source=trigger_source
             )
@@ -368,7 +369,7 @@ class AccountRuntime:
                 executor.progress_observer = None
                 executor.controller = None
                 executor.execution_context = {}
-                executor.ledger.end_execution()
+                self.ledger.end_execution()
 
     def read_sync(self, account, query):
         """已占用账户槽的查询和组合试算共用只读路径。"""
@@ -535,10 +536,10 @@ class AccountRuntime:
         """异常会话只等 SDK 回调、冷却结束或下一交易窗。"""
         executor = self.executor
         if executor:
-            if self.state.needs_reconciliation or not executor.is_connected():
-                if not executor.ledger.error:
-                    executor.invalidate_orders("订单回报通道异常，委托状态待确认")
-            if self.ready or getattr(executor, "connection_recovery_in_progress", False):
+            if self.state.needs_reconciliation or not self.broker.is_connected():
+                if not self.ledger.error:
+                    self.ledger.orders_uncertain("订单回报通道异常，委托状态待确认")
+            if self.ready or self.broker.connection_recovery_in_progress():
                 return None
         if self.unresolved_orders or (executor and executor.order_snapshot()["data"]):
             return 0

@@ -81,7 +81,6 @@ pub struct Session {
     pub(crate) identity_conflict: bool,
     pub(crate) retry_pending: bool,
     pub(crate) pending_fills: Vec<(FillKey, crate::resident::TradeTerms)>,
-    pub trade_events: Vec<crate::activity::TradeRow>,
     terminal: BTreeMap<u64, Key>,
     pub version: u64,
     pub baseline: u64,

@@ -83,7 +83,7 @@ class TQBroker(Broker):
             raise RuntimeError("TqSdk 配置不可用")
         return self.account_config
 
-    def connect(self) -> None:
+    def connect(self, *, request=None) -> None:
         """建立账户会话。"""
         account_config = self.account_config
         if not isinstance(account_config, TQAccountConfig):
@@ -91,6 +91,8 @@ class TQBroker(Broker):
         self.connection.step("api_connection", "running")
         self._open(account_config, self, self.connection)
         self._sdk_keys: dict[str, set[str] | None] = {"order": set(), "trade": set()}
+        self._require_runtime().install_catalog([])
+        self.on_connection("catalog_ready")
 
     def _install_catalog(self, rows) -> None:
         self._require_runtime().install_catalog(list(self._catalog_records.values()))
@@ -333,7 +335,6 @@ class TQBroker(Broker):
         keys = {str(k) for k in rows if not str(k).startswith("_")}
         replacing = kind == "order" and self._require_runtime().synchronized and (reset or bool(previous - keys))
         current = []
-        changed_indices = []
         delivered = True
         for key, value in rows.items():
             if str(key) not in keys:
@@ -342,15 +343,13 @@ class TQBroker(Broker):
             if changed or replacing:
                 row = snapshot_entity(value)
                 if replacing:
-                    if changed:
-                        changed_indices.append(len(current))
                     current.append(row)
                 else:
                     delivered &= self._receive(kind, row)
         if replacing:
             delivered = self._receive(
                 "orders.reset",
-                {"rows": current, "changed": changed_indices},
+                {"rows": current},
             )
         self._sdk_keys[kind] = keys if delivered else None
 
@@ -374,7 +373,7 @@ class TQBroker(Broker):
             self.connection.market_changed()
         elif kind == "orders.reset":
             rows = cast(list[dict[str, object]], row["rows"])
-            self.on_order(rows, changed=set(cast(list[int], row["changed"])))
+            self.on_order(rows, reset=True)
         elif kind == "trade":
             self.on_trade(to_trade(row, runtime.resolver))
         elif kind == "notification":

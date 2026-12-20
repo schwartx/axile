@@ -180,12 +180,19 @@ async def test_overdue_rebalances_collapse_without_moving_the_next_tick(runtime,
 @pytest.mark.anyio
 async def test_virtual_broker_preview_fill_restore_and_clear(native_database, monkeypatch):
     """缺少该回归时，普通执行快照可能覆盖虚拟柜台的手续费、持仓成本和结算游标。"""
+    from datetime import datetime
+
+    from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
     from axile.common.serialization import to_payload
     from axile.executor.algorithms.utils.clock import clock_now_ms
     from axile.executor.local.broker import LocalBroker
     from axile.server._native._trading import PriceData
     from axile.server.db.models import Account
 
+    point = datetime(2026, 12, 18, 10, 0, tzinfo=SCHEDULER_TIMEZONE)
+    monkeypatch.setattr(execution, "clock_now", lambda tz: point)
+    monkeypatch.setattr("axile.executor.planning.clock_now", lambda tz: point)
+    monkeypatch.setattr("axile.server.account_runtime.runtime.clock_now", lambda tz: point)
     monkeypatch.setattr(db, "database_path", lambda: str(native_database))
     monkeypatch.setattr("axile.server.account_runtime.quota.database_path", lambda: str(native_database))
     sql(
@@ -217,7 +224,7 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     runtime.quota = Mock(wait_ready=AsyncMock())
     await runtime.connect()
     executor = runtime.executor
-    assert isinstance(executor, LocalBroker)
+    assert isinstance(runtime.broker, LocalBroker) and executor.broker is runtime.broker
 
     def quotes(code, symbols, timeout):
         return {
@@ -255,7 +262,7 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     )
     plan = await AccountService(runtime).PlanRebalance(pb.PortfolioRequest(portfolio_id=1), None)
     assert json.loads(plan.rows_json)[0]["delta"] == 10
-    assert not executor.orders and len(rows(native_database, "account_asset_snapshot")) == 1
+    assert not runtime.broker.orders and len(rows(native_database, "account_asset_snapshot")) == 1
     await runtime.disconnect()
     assert runtime.executor is None
     # 调仓已受理但尚未登录，此时 slot 仍空闲，配置不能抢先落库。
@@ -277,14 +284,19 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     assert json.loads(result.result_json)["account"]["long_leverage"] == 3
     after = await get_account(1)
     assert after and runtime.config.long_leverage == after.long_leverage == 3
-    assert isinstance(runtime.executor, LocalBroker) and runtime.executor is not executor
-    executor = runtime.executor
-    assert runtime.config is saved is executor.account is runtime.catalog.account
-    assert executor.account.execution_timeout == after.execution_timeout == 65
+    assert isinstance(runtime.broker, LocalBroker) and runtime.executor is not executor
+    assert runtime.config is saved is runtime.broker.account is runtime.catalog.account
+    assert runtime.broker.account.execution_timeout == after.execution_timeout == 65
     assert runtime.config.backtest_fee_rate == after.backtest_fee_rate == 0.001
-    assert executor.assets.total_asset == 9999 and executor.assets.available_cash == 9899
-    await asyncio.to_thread(executor._initialize_connection, executor.config)
-    assert executor.assets.contract_state and executor.assets.total_asset == 9999
+    assert runtime.broker.assets.total_asset == 9999 and runtime.broker.assets.available_cash == 9899
+    trade = next(iter(runtime.broker.trades.values()))
+    key = (trade.symbol, trade.order_id)
+    before = runtime.ledger.order_trades(key)
+    assert len(before) == 1
+    await asyncio.to_thread(runtime.executor.repair_order_trades, *key)
+    assert len(runtime.ledger.order_trades(key)) == 1
+    await asyncio.to_thread(runtime.broker.connect)
+    assert runtime.broker.assets.contract_state and runtime.broker.assets.total_asset == 9999
     await execution.accept(
         runtime, pb.ExecuteRequest(kind=pb.ExecuteRequest.CLEAR_POSITIONS, trigger_source="manual", command_id="clear")
     )
@@ -292,4 +304,4 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     await runtime.task
     stopped = await get_account(1)
     assert stopped and not stopped.is_started
-    assert not executor.assets.positions and executor.assets.total_asset == pytest.approx(9997.001)
+    assert not runtime.broker.assets.positions and runtime.broker.assets.total_asset == pytest.approx(9997.001)

@@ -122,7 +122,6 @@ impl Resident {
         report: Option<(OrderRow, String)>,
     ) -> LedgerResult<bool> {
         row.0 .3 = row.0 .3.trim().to_owned();
-        let deferred = row.1 .0.is_empty();
         if let Some((order, _)) = &report {
             if order.0 .0 != row.0 .0
                 || !compatible(&row.1 .0, &order.0 .1)
@@ -171,24 +170,7 @@ impl Resident {
         }
         self.session.pending_fills.retain(|(key, _)| key != &row.0);
         self.settle_trades()?;
-        if deferred {
-            self.deliver_resolved(row, terms, report)
-        } else {
-            self.book_trade(row, terms, report)
-        }
-    }
-
-    fn deliver_resolved(
-        &mut self,
-        row: TradeRow,
-        terms: TradeTerms,
-        report: Option<(OrderRow, String)>,
-    ) -> LedgerResult<bool> {
-        let delivered = self.book_trade(row.clone(), terms, report)?;
-        if delivered {
-            self.session.trade_events.push(row);
-        }
-        Ok(delivered)
+        self.book_trade(row, terms, report)
     }
 
     pub fn settle_trades(&mut self) -> LedgerResult<()> {
@@ -200,7 +182,7 @@ impl Resident {
             let mut row = self.account.trades[&key].read().row(&key);
             if let Some(id) = self.trade_order(&row) {
                 row.1 .0 = id;
-                self.deliver_resolved(row, terms, None)?;
+                self.book_trade(row, terms, None)?;
             } else {
                 self.session.pending_fills.push((key, terms));
             }

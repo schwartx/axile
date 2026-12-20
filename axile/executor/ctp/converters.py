@@ -120,8 +120,8 @@ def to_order(row: object, *, trading_day: str, front_id: int, session_id: int) -
     )
 
 
-def to_trade(row: object, *, trading_day: str, resolved_order_id: str = "") -> Trade:
-    """转换原生成交帧并保持稳定订单关联。"""
+def to_trade(row: object, *, trading_day: str) -> Trade:
+    """保留柜台成交标识，不推断本地委托编号。"""
     day = str(_value(row, "TradingDay", trading_day) or trading_day)
     order_ref = str(_value(row, "OrderRef", "") or "")
     price = _price(row, "Price")
@@ -134,7 +134,6 @@ def to_trade(row: object, *, trading_day: str, resolved_order_id: str = "") -> T
     return Trade(
         trade_id=str(_value(row, "TradeID", "") or ""),
         symbol=str(_value(row, "InstrumentID", "") or ""),
-        order_id=resolved_order_id,
         trade_time=trade_time,
         trading_day=day,
         raw=encode_fields({"order_ref": order_ref, "event_date": trade_day, "event_clock": trade_clock}),

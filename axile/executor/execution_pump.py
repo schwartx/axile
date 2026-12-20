@@ -370,8 +370,15 @@ class ExecutionLoop:
         """消费账本命令和完成通知，直至账本完成执行。"""
         self._thread = threading.get_ident()
         self._loop = asyncio.get_running_loop()
-        self.owner.on_change = self.signal
         controller = self.owner.controller
+
+        def wake(interrupted):
+            if interrupted and controller:
+                controller.cancel_event.set()
+            self.signal()
+
+        self.owner.on_change = self.signal
+        self.book.on_change = wake
         wake_event = controller.cancel_event if controller else None
         if wake_event is not None:
             wake_event.notify = self.signal
@@ -403,6 +410,7 @@ class ExecutionLoop:
             with self._posting:
                 self._active = False
             self._error = None
+            self.book.on_change = None
             self.owner.on_change = None
             if wake_event is not None:
                 wake_event.notify = None

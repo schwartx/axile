@@ -7,7 +7,6 @@ from typing import Literal
 
 from axile.common.china_stock import SHANGHAI, stock_phase
 from axile.common.serialization import encode_fields
-from axile.executor.account_orders import AccountEvent
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso
 from axile.executor.constants.trading import OrderDirection
 from axile.executor.gm.broker import _is_gm_ashare_symbol
@@ -57,7 +56,7 @@ def get_account_assets(executor, *, positions: Literal["local", "broker"] = "bro
         orders = dispatch(
             executor, "query_order", lambda: executor.broker._query_order_records(timeout=query_timeout())
         )
-        executor.reconcile_orders(_reports(executor, orders), watermark, drop_missing=True)
+        executor.ledger.accept_orders(_reports(executor, orders), watermark, drop_missing=True)
     revision = executor.ledger.revision
     fills = dispatch(executor, "query_trades", lambda: executor.broker._query_trade_records(timeout=query_timeout()))
     fills = _reports(executor, fills)
@@ -70,48 +69,30 @@ def get_account_assets(executor, *, positions: Literal["local", "broker"] = "bro
 
 def _identify[T: (Order, Trade)](executor, row: T) -> T:
     fact, effects = executor.ledger.stock_report(row)
-    executor.deliver_effects(effects)
+    executor.ledger.deliver_effects(effects)
     return fact
 
 
-def dispatch_order_update(executor, order: Order) -> None:
-    """只接收本账户委托，先关联回报再通知监听者。"""
-    if order.account_id != executor.broker.account_id:
-        return
-    try:
-        order, effects = executor.ledger.stock_report(order, clock_now_iso(tz=UTC))
-        executor.deliver_effects(effects)
-    except Exception:
-        executor.logger.exception("内部订单观察者执行失败")
-    executor._callback_dispatcher.dispatch_order_update(order)
+def on_order(broker, ledger, order: Order) -> None:
+    """只向账本提交本账户委托。"""
+    if order.account_id == broker.account_id:
+        _, effects = ledger.stock_report(order, clock_now_iso(tz=UTC))
+        ledger.deliver_effects(effects)
 
 
-def accept_trade(executor, trade: Trade) -> Trade | None:
-    """将同一份规范化成交交给账本及外部回调。"""
-    if trade.account_id != executor.broker.account_id:
-        return None
-    trade, effects = executor.ledger.stock_report(trade, clock_now_iso(tz=UTC))
-    executor.deliver_effects(effects)
-    if trade is not None:
-        executor.account_changed(AccountEvent.TRADE)
-    return trade
+def record_trade(broker, ledger, trade: Trade) -> bool:
+    """提交本账户的逐笔成交。"""
+    if trade.account_id != broker.account_id:
+        return False
+    accepted, effects = ledger.stock_report(trade, clock_now_iso(tz=UTC))
+    ledger.deliver_effects(effects)
+    return accepted is not None
 
 
 def _reports(executor, rows, key=None):
     facts, effects = executor.ledger.stock_reports(rows, key)
-    executor.deliver_effects(effects)
+    executor.ledger.deliver_effects(effects)
     return facts
-
-
-def record_trade(executor, trade):
-    """仅交付本账户的新成交。"""
-    return accept_trade(executor, trade) is not None
-
-
-def on_trade(executor, trade):
-    """只分发本账户新成交。"""
-    if (accepted := accept_trade(executor, trade)) is not None:
-        executor._callback_dispatcher.dispatch_trade_record(accepted)
 
 
 def check_sell(executor, symbol, direction, volume):

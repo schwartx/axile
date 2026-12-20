@@ -5,7 +5,7 @@
 
 Examples
 --------
->>> from axile.executor.gm import create_executor
+>>> from axile.executor.gm.broker import GMBroker
 >>> from axile.executor.models.account_config import GMAccountConfig
 >>> config = GMAccountConfig(
 ...     connection_mode="terminal",
@@ -13,10 +13,10 @@ Examples
 ...     token="your_token",
 ...     terminal_path="C:/goldminer3",
 ... )
->>> executor = create_executor(config)
->>> executor.connect()
->>> executor.initialize_websocket()
->>> executor.close()
+>>> broker = GMBroker(config)
+>>> broker.connect()
+>>> broker.initialize_websocket()
+>>> broker.close()
 """
 
 from __future__ import annotations
@@ -149,7 +149,7 @@ class GMBroker(Broker):
         """将 GM 或 Tushare A 股代码统一为 Tushare 格式."""
         return GM_SYMBOL_RESOLVER.normalize(symbol)
 
-    def connect(self) -> None:
+    def connect(self, *, request=None) -> None:
         """初始化并建立GM连接."""
         account_config = self.account_config
         if not isinstance(account_config, GMAccountConfig):
