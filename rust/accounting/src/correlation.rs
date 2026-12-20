@@ -81,6 +81,18 @@ impl Resident {
         self.session.identity_conflict || !self.session.pending_fills.is_empty()
     }
 
+    fn prepare_fill(&self, row: &mut TradeRow) -> Result<Option<String>, ()> {
+        row.0 .3 = row.0 .3.trim().to_owned();
+        if row.2.exchange_order_id.is_empty() {
+            if let Some(old) = self.account.trades.get(&row.0) {
+                row.2
+                    .exchange_order_id
+                    .clone_from(&old.read().info.exchange_order_id);
+            }
+        }
+        self.resolve_fill(row)
+    }
+
     // Ok(None) 只表示尚无归属，冲突不能按缺失处理。
     fn resolve_fill(&self, row: &TradeRow) -> Result<Option<String>, ()> {
         let mut id = row.1 .0.clone();
@@ -121,7 +133,6 @@ impl Resident {
         terms: TradeTerms,
         report: Option<(OrderRow, String)>,
     ) -> LedgerResult<bool> {
-        row.0 .3 = row.0 .3.trim().to_owned();
         if let Some((order, _)) = &report {
             if order.0 .0 != row.0 .0
                 || !compatible(&row.1 .0, &order.0 .1)
@@ -132,15 +143,7 @@ impl Resident {
             }
             row.1 .0.clone_from(&order.0 .1);
         }
-        if let Some(old) = self.account.trades.get(&row.0) {
-            let t = old.read();
-            if row.2.exchange_order_id.is_empty() {
-                row.2
-                    .exchange_order_id
-                    .clone_from(&t.info.exchange_order_id);
-            }
-        }
-        let Ok(id) = self.resolve_fill(&row) else {
+        let Ok(id) = self.prepare_fill(&mut row) else {
             return self.conflict();
         };
         let Some(id) = id else {
@@ -194,16 +197,7 @@ impl Resident {
     pub(crate) fn align_fills(&self, rows: &mut [TradeRow]) -> Option<HashMap<Identity, String>> {
         let mut ids = HashMap::new();
         for row in rows.iter_mut() {
-            row.0 .3 = row.0 .3.trim().to_owned();
-            if let Some(old) = self.account.trades.get(&row.0) {
-                let old = old.read();
-                if row.2.exchange_order_id.is_empty() {
-                    row.2
-                        .exchange_order_id
-                        .clone_from(&old.info.exchange_order_id);
-                }
-            }
-            if let Some(id) = self.resolve_fill(row).ok()? {
+            if let Some(id) = self.prepare_fill(row).ok()? {
                 if let Some(key) = trade_identity(row) {
                     if ids.entry(key).or_insert_with(|| id.clone()) != &id {
                         return None;
