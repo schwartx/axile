@@ -1,5 +1,6 @@
 //! Python 只持有账户级账本。各渠道独立提供账户观测和行情。
 mod assets;
+mod codec;
 mod engine;
 mod executor;
 mod facts;
@@ -12,7 +13,6 @@ mod request;
 mod risk;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
 
 type TradeFeed = std::sync::Arc<axile_storage::TradeSender>;
 
@@ -53,6 +53,10 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "SESSION_CLOSED_MESSAGE",
         axile_accounting::conclusion::CLOSED_MESSAGE,
     )?;
+    m.add_class::<codec::PriceValueConversion>()?;
+    m.add_class::<codec::TargetSizingDecision>()?;
+    m.add_class::<codec::AlgorithmResult>()?;
+    m.add_function(wrap_pyfunction!(codec::_bind, m)?)?;
     m.add_function(wrap_pyfunction!(output::session_closed_scope, m)?)?;
     m.add_function(wrap_pyfunction!(output::normal_session_skip, m)?)?;
     m.add_function(wrap_pyfunction!(output::execution_outcome, m)?)?;
@@ -67,6 +71,10 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(engine::volume_bounds, m)?)?;
     m.add_function(wrap_pyfunction!(request::matches_symbol_control, m)?)?;
     m.add_class::<gm::GMSymbolResolver>()?;
+    m.add_function(wrap_pyfunction!(codec::index_row, m)?)?;
+    m.add_function(wrap_pyfunction!(codec::decode_index, m)?)?;
+    m.add_function(wrap_pyfunction!(codec::conversion, m)?)?;
+    m.add_function(wrap_pyfunction!(codec::decode_conversion, m)?)?;
     m.add_class::<facts::PyOrder>()?;
     m.add_class::<facts::PyTrade>()?;
     m.add_class::<assets::PyFee>()?;
@@ -97,23 +105,4 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<executor::PySweep>()?;
     m.add_function(wrap_pyfunction!(start_account_storage, m)?)?;
     m.add_class::<ledger::PyLedger>()
-}
-
-fn copy_fields(py: Python<'_>, fields: Option<&Bound<'_, PyDict>>) -> PyResult<Py<PyDict>> {
-    let Some(fields) = fields else {
-        return Ok(PyDict::new(py).unbind());
-    };
-    if fields.iter().all(|(_, v)| {
-        v.is_none()
-            || v.is_exact_instance_of::<pyo3::types::PyString>()
-            || v.is_exact_instance_of::<pyo3::types::PyFloat>()
-            || v.is_exact_instance_of::<pyo3::types::PyInt>()
-            || v.is_exact_instance_of::<pyo3::types::PyBool>()
-    }) {
-        return Ok(fields.copy()?.unbind());
-    }
-    py.import("copy")?
-        .call_method1("deepcopy", (fields,))?
-        .extract()
-        .map_err(Into::into)
 }
