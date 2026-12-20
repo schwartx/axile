@@ -332,6 +332,7 @@ pub(crate) fn valid_fill(fields: &Fill) -> bool {
     fields.2.is_finite() && fields.2 > 0. && fields.3.is_finite() && fields.3 > 0.
 }
 
+#[derive(Default)]
 pub struct Trade {
     // 首次记账顺序只在账户会话内有效，活动明细后补不改变交付顺序。
     pub(crate) booked: Option<usize>,
@@ -349,10 +350,7 @@ impl Trade {
             fields: row.1.clone(),
             info: row.2.clone(),
             raw: row.3.clone(),
-            version: 0,
-            booked: None,
-            unit: None,
-            delivered: false,
+            ..Self::default()
         }
     }
 
@@ -445,17 +443,7 @@ impl Activity {
         }
         self.version += 1;
         let version = if historical { 0 } else { self.version };
-        let entity = booked.or_else(|| previous.cloned()).unwrap_or_else(|| {
-            Shared::new(Trade {
-                fields: fields.clone(),
-                info: info.clone(),
-                raw: RawPayload::default(),
-                version,
-                booked: None,
-                unit: None,
-                delivered: false,
-            })
-        });
+        let entity = booked.or_else(|| previous.cloned()).unwrap_or_default();
         {
             let mut t = entity.write();
             if t.booked.is_some() && (!historical || t.version == 0) {
