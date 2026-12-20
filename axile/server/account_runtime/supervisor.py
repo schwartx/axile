@@ -137,12 +137,15 @@ class AccountSupervisor:
         """同一账户的创建与退出共用生命周期锁。"""
         return self._locks[account_id]
 
+    def _require_open(self):
+        if self._closed:
+            raise RuntimeError("账户主管已关闭")
+
     async def get(self, account_id: int, *, wait: bool = True) -> AccountProcess:
         """按需创建，存活实例直接复用。"""
         if account_id <= 0:
             raise LookupError("账户不存在")
-        if self._closed:
-            raise RuntimeError("账户主管已关闭")
+        self._require_open()
         if current := self.current(account_id):
             return current
         lock = self.lifecycle(account_id)
@@ -161,8 +164,7 @@ class AccountSupervisor:
         if current := self.current(account_id):
             return current
         await self.stop_locked(account_id)
-        if self._closed:
-            raise RuntimeError("账户主管已关闭")
+        self._require_open()
         return await self._start(account_id)
 
     async def _start(self, account_id):
@@ -190,6 +192,7 @@ class AccountSupervisor:
         self.processes[account_id] = handle
         handle.stopped = asyncio.create_task(_reap(handle))
         handle.stopped.add_done_callback(self._notify)
+        self._require_open()  # 握手期间可能已关闭，保留句柄供 shutdown 回收。
         self._notify()
         handle.recovery = asyncio.create_task(self._recover(handle))
         handle.streams.append(asyncio.create_task(handle.mirror.watch(handle)))
