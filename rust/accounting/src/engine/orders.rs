@@ -645,22 +645,16 @@ impl Job {
             return Ok(pieces);
         }
         // 所有原单共享同一批今昨仓，先按总可补量规划一次，再按原单额度切分。
-        let decision = if closing && self.rules.offset {
+        let mut legs = if closing && self.rules.offset {
             let p = self
                 .rules
                 .close
                 .as_ref()
                 .ok_or_else(|| Failure::failed("缺少交易所平仓规则"))?;
-            Some(
-                crate::futures::plan_close(book, &self.symbol, !buy, total, p)
-                    .map_err(Failure::failed)?,
-            )
+            crate::futures::plan_close(book, &self.symbol, !buy, total, p)
+                .map_err(Failure::failed)?
         } else {
-            None
-        };
-        let mut legs = match decision {
-            Some(close) => close.3,
-            None => vec![(total, if closing { "close" } else { "open" })],
+            vec![(total, if closing { "close" } else { "open" })]
         };
         for (parent, mut amount) in limits {
             for (capacity, offset) in &mut legs {
