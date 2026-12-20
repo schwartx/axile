@@ -56,6 +56,7 @@ from axile.common.order_param_model import OrderParamModel
 from axile.executor.ctp import bind_channel as _bind_ctp
 from axile.executor.futures_close_policy import close_capability
 from axile.executor.models.account_config import BaseAccountConfig, CTPAccountConfig, GMAccountConfig, TQAccountConfig
+from axile.executor.tq import bind_channel as _bind_tq
 
 _LEVERAGE = ChannelLeverage(min=0, max=125, step=0.1)
 _SINGLE_MAKER = AlgorithmReference(method="SINGLE-MAKER", params={})
@@ -211,12 +212,6 @@ def _estimate_tq(runtime, *, subscribed):
     from axile.executor.tq.fills import estimate_equity
 
     return estimate_equity(runtime, subscribed=subscribed)
-
-
-def _bind_tq(runtime):
-    from axile.executor.tq import bind_channel
-
-    bind_channel(runtime)
 
 
 def _ctp_plugin() -> ChannelPlugin:
