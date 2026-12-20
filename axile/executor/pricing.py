@@ -82,11 +82,14 @@ def pricing(
         )
     else:
         return sizing_inputs(runtime, symbol, weight, quote.last_price, assets, rule)
+    mode = str(rule.get("sizing_mode", "weight"))
     return TargetSizingDecision(
         symbol=symbol,
+        sizing_mode=mode,
         status=TargetSizingStatus.UNAVAILABLE,
         reason_code=code,
-        account_weight=weight,
+        account_weight=0.0 if mode == "quantity" else weight,
+        raw_quantity=weight if mode == "quantity" else None,
         equity=assets.total_asset,
     )
 
