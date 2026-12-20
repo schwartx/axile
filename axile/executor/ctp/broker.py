@@ -974,7 +974,7 @@ class CTPBroker(Broker):
         self._require_session_ready(symbol)
         if symbol not in self._instruments:
             raise ValueError(f"未知 CTP 合约: {symbol}")
-        if not isinstance(volume, int) or volume <= 0:
+        if not isinstance(volume, int) or isinstance(volume, bool) or volume <= 0:
             raise ValueError("期权指令数量必须为正整数")
         c = self._config()
         ref = self._new_ref()
