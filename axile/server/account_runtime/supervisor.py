@@ -265,6 +265,8 @@ class AccountSupervisor:
             await asyncio.shield(handle.stopped)
         await handle.mirror.recover(handle.process)
         del self.processes[account_id]
+        if handle.recovery and handle.recovery is not asyncio.current_task():
+            handle.recovery.cancel()
 
     async def shutdown(self):
         """停止受理，等待所有正在创建或退出的账户回收。"""
