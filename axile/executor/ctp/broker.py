@@ -6,7 +6,6 @@ import shutil
 import tempfile
 import threading
 from collections import OrderedDict
-from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
@@ -360,7 +359,7 @@ class CTPBroker(Broker):
         if stage.error:
             raise stage.error
 
-    def _install_catalog(self, rows: Mapping[str, Instrument]) -> None:
+    def _install_catalog(self) -> None:
         self._instruments = {row.symbol: row.ctp() for row in self._catalog_records.values()}
 
     def _catalog_checkpoint(self):

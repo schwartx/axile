@@ -86,7 +86,7 @@ def load_symbols(broker, catalog, symbols, check_catalog):
         missing = [symbol for symbol in dict.fromkeys(dependencies) if symbol not in available]
         if not missing:
             broker._catalog_records.update(available)
-            broker._install_catalog(rows)
+            broker._install_catalog()
             return
         required = list(dict.fromkeys([*required, *missing]))
 

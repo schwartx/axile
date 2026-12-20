@@ -92,7 +92,7 @@ class TQBroker(Broker):
         runtime.on_quote = self._receive_quote
         self.on_connection("catalog_ready")
 
-    def _install_catalog(self, rows) -> None:
+    def _install_catalog(self) -> None:
         self._require_runtime().install_catalog(list(self._catalog_records.values()))
 
     def _require_runtime(self) -> TQRuntime:
