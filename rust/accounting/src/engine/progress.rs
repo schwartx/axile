@@ -557,15 +557,11 @@ impl Driver {
                     if self.drive_jobs(book, now, &mut batch)? {
                         break;
                     }
-                    if self.stage == Stage::Reduce && !self.reduced {
-                        if self.jobs.iter().any(|j| j.queue == Queue::Open) {
-                            self.open(book);
-                        } else {
-                            self.stage = Stage::Finish;
-                        }
+                    self.stage = if self.stage == Stage::Reduce && !self.reduced {
+                        Stage::Settle
                     } else {
-                        self.stage = Stage::Refresh;
-                    }
+                        Stage::Refresh
+                    };
                 }
                 Stage::Refresh => {
                     if book.readable(None) {
