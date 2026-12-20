@@ -38,7 +38,7 @@ from axile.server.db.models import now_str
 from axile.server.db.models.base import new_execution_id
 from axile.server.error_details import exception_details
 from axile.server.execution import receipts, records, supplements
-from axile.server.execution.inputs import clear_algorithm
+from axile.server.execution.inputs import admission_algorithm, clear_algorithm
 from axile.server.execution.notification_data import load_notification_snapshot
 from axile.server.native_store import native_call, native_operation
 from axile.server.target_weight_snapshots import append_target_weight_snapshot
@@ -63,15 +63,10 @@ async def _save_acceptance(runtime, request, execution_id, kind, market):
         "channel": account.trade_channel,
         "trigger_source": "empty_positions" if clear else request.trigger_source,
         "supplement_step_id": step,
+        "algorithm": admission_algorithm(account, clear=clear),
     }
     if step:
         data.update(supplements.calendar_context(account, market))
-    if clear:
-        data["algorithm"] = str(clear_algorithm(account).get("method", "SINGLE-MAKER"))
-    else:
-        from axile.server.execution.rebalance import admission_algorithm
-
-        data["algorithm"] = admission_algorithm(account)
     accepted = await native_operation("execution_accepted", data)
     if accepted and clear:
         # 停调度和受理已在同一事务提交，不再发第二次配置写入。

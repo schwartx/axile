@@ -61,6 +61,15 @@ def clear_algorithm(account: Account) -> dict[str, object]:
     return dict(to_payload(default, mode="python"))
 
 
+def admission_algorithm(account: Account, *, clear: bool) -> str | None:
+    """受理时只记已确定的算法，动态调仓等实际执行再选择。"""
+    if not clear and (account.algorithm_schedule or account.product_algorithms):
+        return None
+    algorithm = clear_algorithm(account) if clear else account.algorithm
+    method = algorithm.get("method")
+    return str(method) if method else None
+
+
 def public_account(account):
     """通知与执行审计共用的公开账户字段。"""
     return {

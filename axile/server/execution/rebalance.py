@@ -15,13 +15,6 @@ from axile.server.portfolio_runner import calculate_portfolio
 from axile.server.target_weight_snapshots import get_execution_target_snapshot
 
 
-def admission_algorithm(account) -> str | None:
-    """动态算法等到实际执行时选择。"""
-    if account.algorithm_schedule or account.product_algorithms or not account.algorithm:
-        return None
-    return str(account.algorithm["method"])
-
-
 async def _portfolio_target(runtime, account, execution_id):
     context = await native_operation("portfolio_operation", {"op": "bound_context", "account_id": account.id})
     portfolio_id = context["portfolio_id"]
