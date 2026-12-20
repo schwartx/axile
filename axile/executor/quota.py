@@ -170,9 +170,7 @@ class Quota:
                 outcome = "submitted"
             else:
                 result = call()
-                fetched = operation in ("query_order", "query_trades") or (
-                    operation in ("query_account", "query_positions") and "request_name" not in fields
-                )
+                fetched = operation in ("query_order", "query_trades", "query_account", "query_positions")
                 outcome = "fetched" if fetched else "accepted"
             order = result.order_id if operation == "place_order" and result is not None else None
             self.risk.finish(session, index, outcome, order)
