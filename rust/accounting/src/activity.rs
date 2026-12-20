@@ -1,5 +1,5 @@
 //! 连接级历史。实时回报和历史视图共享可更新的实体，单独查询历史不参与记账。
-use crate::resident::{Key, LedgerResult};
+use crate::resident::Key;
 use crate::session::{Fields, Fill, FillKey};
 use crate::RawPayload;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -494,7 +494,7 @@ pub(crate) fn average((qty, amount): (f64, f64), reported: f64) -> Option<f64> {
 type AverageKey = (String, String, String, String);
 
 impl Activity {
-    pub fn enrich(&self, rows: &mut [OrderRow], account: &crate::Account) -> LedgerResult<()> {
+    pub fn enrich(&self, rows: &mut [OrderRow], account: &crate::Account) {
         let mut pending = Vec::new();
         for (key, fields, info, _) in rows {
             if info.avg_from_trades {
@@ -526,7 +526,7 @@ impl Activity {
             }
         }
         if pending.is_empty() {
-            return Ok(());
+            return;
         }
         let mut totals = HashMap::<AverageKey, (f64, f64)>::new();
         for (key, t) in self.trades.iter() {
@@ -550,6 +550,5 @@ impl Activity {
                 info.avg_from_trades = true;
             }
         }
-        Ok(())
     }
 }

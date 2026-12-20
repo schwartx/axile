@@ -655,19 +655,12 @@ impl Resident {
         self.read_assets(None, None).map(Some)
     }
 
-    pub fn terminal_order(&self, key: Key) -> LedgerResult<Option<OrderRow>> {
-        let Some(mut row) = self
-            .session
-            .get(&key)
-            .filter(|o| o.terminal())
-            .map(|o| o.row(&key))
-        else {
-            return Ok(None);
-        };
+    pub fn terminal_order(&self, key: Key) -> Option<OrderRow> {
+        let mut row = self.session.get(&key).filter(|o| o.terminal())?.row(&key);
         self.session
             .activity
-            .enrich(std::slice::from_mut(&mut row), &self.account)?;
-        Ok(Some(row))
+            .enrich(std::slice::from_mut(&mut row), &self.account);
+        Some(row)
     }
 
     pub fn pending(&self, symbol: Option<&str>) -> Vec<OrderRow> {
@@ -696,9 +689,9 @@ impl Resident {
             || self.session.has_outstanding()
     }
 
-    pub fn closed_session(&self) -> LedgerResult<ClosedSession> {
+    pub fn closed_session(&self) -> ClosedSession {
         let mut active = self.session.active(None, true);
-        self.session.activity.enrich(&mut active, &self.account)?;
+        self.session.activity.enrich(&mut active, &self.account);
         let closed = crate::conclusion::CLOSED;
         let (code, issue) = if !self.unknown.is_empty() || self.blocked() {
             (
@@ -715,26 +708,26 @@ impl Resident {
         } else {
             (closed, None)
         };
-        Ok((code, issue, self.with_execution(active)))
+        (code, issue, self.with_execution(active))
     }
 
-    pub fn order_snapshot(&self) -> LedgerResult<OrderView> {
+    pub fn order_snapshot(&self) -> OrderView {
         let mut active = self.session.active(None, true);
         let complete =
             self.session.complete && active.iter().all(|r| crate::activity::active(&r.1 .4));
         let count = active.len();
         active.extend(self.session.resolved());
-        self.session.activity.enrich(&mut active, &self.account)?;
+        self.session.activity.enrich(&mut active, &self.account);
         let resolved = active.split_off(count);
         let active = self.with_execution(active);
-        Ok((
+        (
             active,
             resolved,
             complete,
             self.session.error.clone(),
             self.order_snapshot_version(),
             self.session.sampled.clone(),
-        ))
+        )
     }
 
     pub fn expire_orders(&mut self) {
@@ -927,7 +920,7 @@ impl Resident {
         self.session.activity.queries.insert(symbol, query);
     }
 
-    pub fn activity_snapshot(&self, symbol: Option<&str>) -> LedgerResult<ActivityView> {
+    pub fn activity_snapshot(&self, symbol: Option<&str>) -> ActivityView {
         let a = &self.session.activity;
         let mut orders: Vec<_> = a
             .orders
@@ -941,8 +934,8 @@ impl Resident {
             .filter(|(_, f)| symbol.is_none_or(|s| s == f.3))
             .map(|(_, f)| f.clone())
             .collect();
-        a.enrich(&mut orders, &self.account)?;
-        Ok((
+        a.enrich(&mut orders, &self.account);
+        (
             orders,
             a.records(symbol),
             failures,
@@ -950,7 +943,7 @@ impl Resident {
             LIMIT,
             a.dropped,
             a.queries.get(symbol.unwrap_or_default()).cloned(),
-        ))
+        )
     }
 
     pub fn set_cash(&mut self, cash: (f64, f64)) -> LedgerResult<()> {

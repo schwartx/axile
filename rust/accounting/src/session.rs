@@ -359,7 +359,7 @@ impl Resident {
                 order.terminal() && order.gap() == Some(crate::reports::Gap::Trades)
             });
         let terminal = if project {
-            self.terminal_order(key)?
+            self.terminal_order(key)
         } else {
             None
         };

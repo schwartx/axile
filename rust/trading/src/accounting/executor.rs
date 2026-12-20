@@ -260,7 +260,7 @@ pub(super) fn clear_targets(
 }
 #[pyfunction]
 pub(super) fn closed_result(book: &Bound<'_, PyLedger>) -> PyResult<Py<PyDict>> {
-    let closed = book.try_borrow()?.0.closed_session().map_err(error)?;
+    let closed = book.try_borrow()?.0.closed_session();
     super::output::closed_result(book.py(), closed)
 }
 // A portfolio preview is one read of the resident ledger. It cannot start or alter a plan.

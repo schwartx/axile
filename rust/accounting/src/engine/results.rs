@@ -166,7 +166,7 @@ impl Driver {
                     evidence.push(o.evidence(key));
                 }
             }
-            book.session.activity.enrich(&mut orders, &book.account)?;
+            book.session.activity.enrich(&mut orders, &book.account);
             let task = job.plan.baseline.map(|_| &job.plan);
             let start = job.plan.baseline;
             let target = job.opening.or_else(|| task.and_then(|t| t.goal()));

@@ -362,12 +362,8 @@ impl PyLedger {
         }
         Ok(result)
     }
-    fn terminal_order(&self, key: Key) -> PyResult<Option<PyOrder>> {
-        Ok(self
-            .0
-            .terminal_order(key)
-            .map_err(error)?
-            .map(PyOrder::from))
+    fn terminal_order(&self, key: Key) -> Option<PyOrder> {
+        self.0.terminal_order(key).map(PyOrder::from)
     }
     fn pending(&self, symbol: Option<&str>) -> Vec<PyOrder> {
         views(self.0.pending(symbol))
@@ -376,9 +372,8 @@ impl PyLedger {
     fn order_snapshot_version(&self) -> u64 {
         self.0.order_snapshot_version()
     }
-    fn order_snapshot(&self) -> PyResult<OrderView<PyOrder, PyOrder>> {
-        let (active, resolved, complete, issue, version, sampled) =
-            self.0.order_snapshot().map_err(error)?;
+    fn order_snapshot(&self) -> OrderView<PyOrder, PyOrder> {
+        let (active, resolved, complete, issue, version, sampled) = self.0.order_snapshot();
         let active = active
             .into_iter()
             .map(|(row, execution)| {
@@ -387,7 +382,7 @@ impl PyLedger {
                 order
             })
             .collect();
-        Ok((active, views(resolved), complete, issue, version, sampled))
+        (active, views(resolved), complete, issue, version, sampled)
     }
     fn expire_orders(&mut self, py: Python<'_>) {
         self.0.expire_orders();
@@ -486,7 +481,7 @@ impl PyLedger {
             },
         );
         self.publish_trades()?;
-        self.terminal_order(key)
+        Ok(self.terminal_order(key))
     }
     fn metadata(
         &self,
@@ -524,10 +519,10 @@ impl PyLedger {
     fn mark_query(&mut self, symbol: String, query: Query) {
         self.0.mark_query(symbol, query)
     }
-    fn activity_snapshot(&self, symbol: Option<&str>) -> PyResult<ActivityView<PyOrder, PyTrade>> {
+    fn activity_snapshot(&self, symbol: Option<&str>) -> ActivityView<PyOrder, PyTrade> {
         let (orders, trades, failures, started, capacity, dropped, query) =
-            self.0.activity_snapshot(symbol).map_err(error)?;
-        Ok((
+            self.0.activity_snapshot(symbol);
+        (
             views(orders),
             views(trades),
             failures,
@@ -535,7 +530,7 @@ impl PyLedger {
             capacity,
             dropped,
             query,
-        ))
+        )
     }
     #[setter]
     fn set_cash(&mut self, cash: (f64, f64)) -> PyResult<()> {
