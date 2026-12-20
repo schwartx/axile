@@ -139,7 +139,7 @@ class TQBroker(Broker):
 
     def _get_planning_market_data(
         self, symbols: list[str], reference_symbols: tuple[str, ...]
-    ) -> tuple[dict[str, PriceData], tuple[float, dict[str, PriceData]] | None]:
+    ) -> tuple[dict[str, PriceData], dict[str, PriceData] | None]:
         market_data = self.get_market_data(symbols) if symbols else {}
         if reference_symbols and self._require_runtime().market_synchronized:
             references = {
@@ -147,7 +147,7 @@ class TQBroker(Broker):
                 for symbol in reference_symbols
                 if symbol not in market_data and (quote := self._quotes.get(symbol)) is not None
             }
-            return market_data, (self.market_data_now(), market_data | references)
+            return market_data, market_data | references
         return market_data, None
 
     def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:

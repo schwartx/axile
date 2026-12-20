@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -173,12 +172,14 @@ def _strategy(
 
 
 def _planning_market_data(pump, owner, blocking: list[str], reference_symbols: tuple[str, ...]) -> dict[str, PriceData]:
-    """按引擎提供的清单取价。"""
-
-    def capture(_captured_at, quotes):
-        pump.reference_quotes = quotes
-
-    return _get_planning_market_data(owner, blocking, reference_symbols, capture)
+    """按引擎提供的清单取价，记录与必需行情同时取得的参考报价。"""
+    if owner.channel_type in ("ctp", "tq"):
+        catalog_execution.prepare_quotes(owner, blocking)
+        quotes, references = owner.broker._get_planning_market_data(blocking, reference_symbols)
+        if references is not None:
+            pump.reference_quotes = references
+        return quotes
+    return owner.get_market_data(blocking) if blocking else {}
 
 
 def single_close_offset(runtime, symbol, sell, volume):
@@ -206,22 +207,6 @@ def get_order_volume_bounds(runtime, symbol, order_type=OrderType.LIMIT, trade_r
     if runtime.channel_type == "ctp":
         return effective_max_order_volume(runtime.broker._instruments.get(symbol), order_type, trade_rule)
     raise NotImplementedError("此渠道没有期货合约")
-
-
-def _get_planning_market_data(
-    runtime,
-    symbols: list[str],
-    reference_symbols: tuple[str, ...],
-    capture_references: Callable[[float, dict[str, PriceData]], None],
-) -> dict[str, PriceData]:
-    """同步读取必需报价和同一时刻已有的参考价。"""
-    if runtime.channel_type in ("ctp", "tq"):
-        catalog_execution.prepare_quotes(runtime, symbols)
-        quotes, references = runtime.broker._get_planning_market_data(symbols, reference_symbols)
-        if references is not None:
-            capture_references(*references)
-        return quotes
-    return dict(runtime.get_market_data(symbols)) if symbols else {}
 
 
 def order_param_model(runtime) -> OrderParamModel:

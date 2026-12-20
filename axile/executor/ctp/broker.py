@@ -1358,17 +1358,16 @@ class CTPBroker(Broker):
     def _reference_quotes(self, market_data, reference_symbols):
         if not reference_symbols:
             return None
-        now = self.market_data_now()
         cached = {
             symbol: quote
             for symbol in reference_symbols
             if symbol not in market_data and (quote := self._quotes.get(symbol)) is not None
         }
-        return now, market_data | cached
+        return market_data | cached
 
     def _get_planning_market_data(
         self, symbols: list[str], reference_symbols: tuple[str, ...]
-    ) -> tuple[dict[str, PriceData], tuple[float, dict[str, PriceData]] | None]:
+    ) -> tuple[dict[str, PriceData], dict[str, PriceData] | None]:
         """等待必需行情，并在同一次持锁期间读取已有的参考报价。"""
         if not symbols:
             if reference_symbols and self._lock.acquire(blocking=False):

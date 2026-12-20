@@ -155,7 +155,7 @@ class Broker(ABC):
 
     def _get_planning_market_data(
         self, symbols: list[str], reference_symbols: tuple[str, ...]
-    ) -> tuple[dict[str, PriceData], tuple[float, dict[str, PriceData]] | None]:
+    ) -> tuple[dict[str, PriceData], dict[str, PriceData] | None]:
         return (dict(self.get_market_data(symbols)) if symbols else {}), None
 
     def _normalize_symbol(self, symbol: str):
