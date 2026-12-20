@@ -154,7 +154,7 @@ def _strategy(
     policy = None
     if (session_context := pump.gm_session) is not None:
         rule["gm_session"] = session_context
-    tick = strategy.tick = tick_size(owner, symbol, strategy.initial)
+    tick = strategy.tick = tick_size(owner, symbol, strategy.initial or strategy.reference)
     strategy.function = resolve_algorithm(name, owner.channel_type, model)
     strategy.params = params
     strategy.rules = rule
