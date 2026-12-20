@@ -85,11 +85,11 @@ fn account_schedule(
     account_id: i64,
 ) -> Result<Option<Value>, AnalysisError> {
     let row = connection.query_row(
-        "SELECT a.trade_channel,a.portfolio_id,s.schedule,a.market FROM account a JOIN account_settings s ON s.account_id=a.id WHERE a.id=?1",
+        "SELECT a.trade_channel,a.portfolio_id,s.schedule FROM account a JOIN account_settings s ON s.account_id=a.id WHERE a.id=?1",
         [account_id],
-        |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?)),
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?, row.get::<_, String>(2)?)),
     ).optional().map_err(database)?;
-    row.map(|(channel, portfolio, schedule, market)| {
+    row.map(|(channel, portfolio, schedule)| {
         let mut schedule: Value =
             serde_json::from_str(&schedule).map_err(|error| invalid(error.to_string()))?;
         crate::accounts::normalize_schedule(
@@ -97,7 +97,7 @@ fn account_schedule(
                 .as_object_mut()
                 .ok_or_else(|| invalid("排程配置必须是对象"))?,
         )?;
-        Ok(json!({"trade_channel":channel,"portfolio_id":portfolio,"schedule":schedule,"market":market}))
+        Ok(json!({"trade_channel":channel,"portfolio_id":portfolio,"schedule":schedule}))
     })
     .transpose()
 }

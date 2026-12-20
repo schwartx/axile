@@ -33,12 +33,10 @@ async def create_group(account: Account, base: datetime, next_base: datetime | N
     """保存最早补发时刻，原生事务重验配置并按主调仓点去重。"""
     from axile.server.supplement_plan import plan_steps
 
-    account_id = account.id
     assert account.supplement is not None
     planned, expires = plan_steps(account.supplement, base, next_base, closes_at)
     group = {
         "id": new_execution_id(),
-        "account_id": account_id,
         "fingerprint": fingerprint(account),
         "base_scheduled_at": base.isoformat(),
         "expires_at": expires.isoformat(),
@@ -49,7 +47,7 @@ async def create_group(account: Account, base: datetime, next_base: datetime | N
         {"id": new_execution_id(), "group_id": group["id"], "index": index, "scheduled_at": when.isoformat()}
         for index, when in enumerate(planned)
     ]
-    return await native_operation("supplement_create_group", {"account_id": account_id, "group": group, "steps": steps})
+    return await native_operation("supplement_create_group", {"account_id": account.id, "group": group, "steps": steps})
 
 
 async def cancel_groups(account_id: int, reason: str, *, pending_step: str | None = None) -> bool:
