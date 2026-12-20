@@ -370,29 +370,6 @@ pub(crate) fn previous_account_target_snapshots(
     views(connection, heads)
 }
 
-fn sizing_complete(snapshot: &Value, evidence: &Value) -> bool {
-    if snapshot["source"] != "execution" || evidence["record_id"].is_null() {
-        return false;
-    }
-    let Some(weights) = snapshot["normalized_weights"].as_object() else {
-        return false;
-    };
-    let Some(rows) = evidence["sizings"].as_object() else {
-        return false;
-    };
-    if rows.is_empty() && !weights.is_empty() {
-        return false;
-    }
-    let mode = snapshot["target_mode"].as_str().unwrap_or("weight");
-    weights
-        .iter()
-        .all(|(key, value)| value.as_f64().is_some_and(f64::is_finite) && rows.contains_key(key))
-        && rows
-            .values()
-            .all(|row| crate::target_view::ready_row(row, mode))
-        && snapshot.get("audit_evidence").is_none()
-}
-
 fn target_history(
     connection: &Connection,
     account_id: i64,
@@ -419,59 +396,6 @@ fn target_history(
         .collect::<Result<_, _>>()
         .map_err(sql)?;
     views(connection, heads)
-}
-
-fn account_bundle(connection: &Connection, snapshot: Value) -> Result<Value, AnalysisError> {
-    if snapshot.is_null() {
-        return Ok(json!({"snapshot":null,"previous":[],"executions":{}}));
-    }
-    let account_id = integer(&snapshot, "account_id")?;
-    let mut executions = Map::new();
-    let mut load_history = snapshot["normalized_weights"]
-        .as_object()
-        .is_some_and(|weights| !weights.is_empty());
-    if let Some(execution_id) = snapshot["execution_id"].as_str() {
-        let evidence =
-            crate::execution_reads::target_sizing_on(connection, execution_id, Some(account_id))?;
-        let inflight = evidence["record_id"].is_null()
-            && (!evidence["input_id"].is_null()
-                || evidence["artifact_versions"]["target_snapshot"]
-                    .as_i64()
-                    .is_some_and(|version| version >= 2));
-        load_history = !inflight && !sizing_complete(&snapshot, &evidence);
-        executions.insert(execution_id.into(), evidence);
-    }
-    let candidates = if load_history {
-        target_history(connection, account_id, &snapshot)?
-    } else {
-        Vec::new()
-    };
-    let mut previous = Vec::new();
-    for prior in candidates {
-        let execution_id = text(&prior, "execution_id")?;
-        let evidence =
-            crate::execution_reads::target_sizing_on(connection, execution_id, Some(account_id))?;
-        // 原始证据包保留该快照之前的候选，供使用别名的调用方自行比较。
-        let complete_match = prior["normalized_weights"] == snapshot["normalized_weights"]
-            && sizing_complete(&prior, &evidence);
-        executions.insert(execution_id.into(), evidence);
-        previous.push(prior);
-        if complete_match {
-            break;
-        }
-    }
-    Ok(json!({"snapshot":snapshot,"previous":previous,"executions":executions}))
-}
-
-/// 调用方在同一读事务内批量获取目标及冻结换算证据，不重建执行结果。
-pub(crate) fn account_evidence_on(
-    connection: &Connection,
-    pairs: &Value,
-) -> Result<Value, AnalysisError> {
-    map_account_targets(connection, pairs, |_, snapshot| {
-        account_bundle(connection, snapshot.clone())
-    })
-    .map(Value::Object)
 }
 
 pub(crate) fn account_targets_on<'a>(
@@ -574,7 +498,6 @@ pub fn target_operation(path: &str, request: &Value) -> Result<Value, AnalysisEr
     let connection = crate::storage_connection::open_reader(Path::new(path))?;
     connection.execute_batch("BEGIN DEFERRED;").map_err(sql)?;
     match operation {
-        "account_evidence" => account_evidence_on(&connection, &request["pairs"]),
         "execution" => Ok(
             execution_target_snapshot(&connection, text(request, "execution_id")?)?
                 .unwrap_or(Value::Null),

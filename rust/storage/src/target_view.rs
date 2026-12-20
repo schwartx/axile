@@ -157,25 +157,6 @@ fn row(raw: &Value, kind: &str) -> Option<Value> {
     Some(result)
 }
 
-pub(crate) fn ready_row(raw: &Value, kind: &str) -> bool {
-    raw["status"] == "SIZED"
-        && raw
-            .get("sizing_mode")
-            .and_then(Value::as_str)
-            .unwrap_or("weight")
-            == kind
-        && raw["target_quantity"].as_f64().is_some_and(f64::is_finite)
-        && raw["reason_code"].is_string()
-        && NUMBER_FIELDS
-            .iter()
-            .chain(["account_weight"].iter())
-            .all(|field| {
-                let value = &raw[*field];
-                value.is_null() || value.as_f64().is_some_and(f64::is_finite)
-            })
-        && conversion(&raw["value_conversion"]).is_some()
-}
-
 fn rows(
     evidence: &Value,
     kind: &str,
