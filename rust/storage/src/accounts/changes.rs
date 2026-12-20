@@ -151,7 +151,6 @@ fn sensitive(key: &str) -> bool {
             "accesskey",
             "pwd",
             "authkey",
-            "authorizationcode",
             "密码",
             "密钥",
             "授权码",
@@ -174,15 +173,17 @@ fn redact(value: &mut Value) {
         _ => (),
     }
 }
-fn public_value(field: &str, raw: Option<String>) -> Result<Value> {
-    let Some(raw) = raw else {
-        return Ok(json!({"missing":true}));
-    };
-    if matches!(
+fn hidden_field(field: &str) -> bool {
+    matches!(
         field.split('.').next(),
         Some("account_config" | "channel_options" | "execution_notification_code")
     ) || field.split('.').any(sensitive)
-    {
+}
+fn public_value(hidden: bool, raw: Option<String>) -> Result<Value> {
+    let Some(raw) = raw else {
+        return Ok(json!({"missing":true}));
+    };
+    if hidden {
         return Ok(json!({"hidden":true}));
     }
     let mut v = serde_json::from_str(&raw).map_err(|_| invalid("历史配置格式错误"))?;
@@ -321,8 +322,9 @@ pub(crate) fn list_json(path: &str, request: &Value) -> Result<Vec<u8>> {
                 groups.push(json!({"change_id":group,"created_at":time_us::read(row,1).map_err(sql)?,"items":[]}));
             }
             let field: String = row.get(2).map_err(sql)?;
-            let old = public_value(&field, row.get(3).map_err(sql)?)?;
-            let new = public_value(&field, row.get(4).map_err(sql)?)?;
+            let hidden = hidden_field(&field);
+            let old = public_value(hidden, row.get(3).map_err(sql)?)?;
+            let new = public_value(hidden, row.get(4).map_err(sql)?)?;
             groups.last_mut().unwrap()["items"]
                 .as_array_mut()
                 .unwrap()
