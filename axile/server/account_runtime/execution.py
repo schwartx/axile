@@ -327,12 +327,15 @@ async def terminate(runtime: AccountRuntime, request):
                 raise LookupError("账户没有此执行")
             selected = [row]
         else:
-            cancelled = await supplements.cancel_groups(runtime.account_id, reason or "terminated")
+            # 撤回补发会直接结束准备中的回执，先保留要通知的执行身份。
             selected = await receipts.open_receipts(runtime.account_id)
+            cancelled = await supplements.cancel_groups(runtime.account_id, reason or "terminated")
         for row in selected:
             state = await records.cancel_receipt(row, reason, mode)
-            if state.status == Status.TERMINATING or (state.status == Status.TERMINATED and state.terminate_mode):
-                _interrupt(runtime, state)
+            if state.status == Status.TERMINATING or (
+                row.status == Status.RUNNING and state.status == Status.TERMINATED
+            ):
+                _interrupt(runtime, state, mode)
             primary = primary or state
     finally:
         runtime.terminating = None
@@ -348,13 +351,13 @@ async def terminate(runtime: AccountRuntime, request):
     )
 
 
-def _interrupt(runtime: AccountRuntime, row):
+def _interrupt(runtime: AccountRuntime, row, mode):
     current = runtime.executor
     if current is None or current.execution_id != row.execution_id:
         return
     controller = current.controller
     controller.reason = row.cancel_reason
-    controller.mode = row.terminate_mode.value
+    controller.mode = (row.terminate_mode or mode).value
     controller.cancel_event.set()
 
 
