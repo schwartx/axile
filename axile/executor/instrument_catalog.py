@@ -391,7 +391,7 @@ class InstrumentCatalog:
                         matches = [r for r in rows if symbol in {r.key, r.symbol}]
                         if not matches:
                             raise CatalogError(f"合约资料不存在: {symbol}", "CATALOG.NOT_FOUND")
-                        if len(matches) > 1:
+                        if any(row != matches[0] for row in matches[1:]):
                             raise CatalogError(f"合约代码存在交易所歧义: {symbol}", "CATALOG.AMBIGUOUS")
                 return rows, source.channel
             except Exception as exc:
