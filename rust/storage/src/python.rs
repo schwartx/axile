@@ -270,23 +270,21 @@ fn control_open(
         .extract::<String>()?;
     let (day, start, end) =
         crate::control_monitor::effective_window(now, &zone).map_err(PyTypeError::new_err)?;
-    let request = serde_json::json!({
-        "account_id": crate::control_policy_python::input(&io.getattr("account_id")?)?,
-        "control_date": day, "start_ms": start, "end_ms": end, "active_instance_id": active
-    });
     let cached = risk
         .call_method1("control_baseline", (&day, &zone))?
         .extract::<Option<bool>>()?;
-    let baseline = py
-        .detach(|| {
-            let baseline = if cached.is_none() {
-                Some(crate::control_store::load_baseline(path, &request)?)
-            } else {
-                None
-            };
-            Ok::<_, AnalysisError>(baseline)
-        })
-        .map_err(raise)?;
+    let baseline = if cached.is_none() {
+        let request = serde_json::json!({
+            "account_id": crate::control_policy_python::input(&io.getattr("account_id")?)?,
+            "control_date": day, "start_ms": start, "end_ms": end, "active_instance_id": active
+        });
+        Some(
+            py.detach(|| crate::control_store::load_baseline(path, &request))
+                .map_err(raise)?,
+        )
+    } else {
+        None
+    };
     io.setattr("started_at_ms", now)?;
     io.setattr(
         "monitor_incomplete",
