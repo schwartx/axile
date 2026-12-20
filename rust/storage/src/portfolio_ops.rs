@@ -216,15 +216,7 @@ fn context_on(connection: &Connection, request: &Value) -> Result<Value, Analysi
     let account_id = match explicit {
         Some(Value::Null) => None,
         Some(_) => Some(integer(request, "account_id")?),
-        None => connection
-            .query_row(
-                "SELECT a.id FROM account a WHERE a.archived_at_us IS NULL AND a.portfolio_id=?1
-             ORDER BY a.id DESC LIMIT 1",
-                [id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(sql)?,
+        None => target_ops::target_account_on(connection, id, None)?,
     };
     let account = match account_id {
         None => Value::Null,

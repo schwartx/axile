@@ -10,7 +10,7 @@ from axile.channels import get_channel
 from axile.channels.simulation import SimulationAccount, validate_leverage
 from axile.common.serialization import copy_data, from_payload, to_payload
 from axile.executor.models.portfolio_target import apply_symbol_controls
-from axile.server._native import _core
+from axile.server._native._core import NativeError
 from axile.server.api.inputs import json_body
 from axile.server.db.models import Portfolio, PortfolioCreate, PortfolioUpdate, ValidateCustomCalcRequest
 from axile.server.db.models.account import Account
@@ -37,7 +37,7 @@ router = APIRouter(prefix="/portfolio", tags=["portfolio"])
 async def _portfolio_native(name: str, request: object) -> Any:
     try:
         return await native_operation(name, request)
-    except _core.NativeError as exc:
+    except NativeError as exc:
         code, detail = exc.args
         http_status = {
             "NOT_FOUND": 404,
@@ -218,11 +218,15 @@ async def refresh_target_snapshot(key: int, *, by_account: bool) -> dict[str, An
         account = from_payload(Account, context["account"]) if context["account"] is not None else None
         fields = await _target_fields(portfolio, account)
         snapshot = await append_target_weight_snapshot(
-            portfolio_id=portfolio_id, account_id=account_id, source="manual", **fields
+            portfolio_id=portfolio_id, account_id=account_id, source="manual", by_account=by_account, **fields
         )
         if by_account:
             return await read_account_target(account, snapshot)
         return target_snapshot_public(snapshot, weight_kind="raw")
+    except NativeError as exc:
+        if exc.args[0] != "ACCOUNT_CONFLICT":
+            raise
+        raise HTTPException(409, exc.args[1]) from exc
     finally:
         clear_target_refresh(portfolio_id, account_id)
 

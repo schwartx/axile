@@ -22,6 +22,7 @@ async def append_target_weight_snapshot(
     target_mode: TargetMode = "weight",
     normalized_weights: dict[str, float] | None,
     source: Literal["manual", "execution"],
+    by_account: bool = True,
     execution_id: str | None = None,
     signal_quantities: dict[str, float] | None = None,
     sizing_prices: dict[str, float] | None = None,
@@ -33,6 +34,7 @@ async def append_target_weight_snapshot(
         "target_operation",
         {
             "op": "append",
+            "by_account": by_account,
             "portfolio_id": portfolio_id,
             "account_id": account_id,
             "raw_weights": raw_weights,

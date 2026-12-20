@@ -227,7 +227,25 @@ fn views(connection: &Connection, heads: Vec<Value>) -> Result<Vec<Value>, Analy
         .collect()
 }
 
-/// 复用调用方事务；组合试跑与执行终态可以一起保存快照及明细。
+/// 组合入口选取最新的在用账户，账户入口只核对指定账户。
+pub(crate) fn target_account_on(
+    connection: &Connection,
+    portfolio_id: i64,
+    account_id: Option<i64>,
+) -> Result<Option<i64>, AnalysisError> {
+    connection
+        .query_row(
+            "SELECT a.id FROM account a JOIN portfolio p ON p.id=a.portfolio_id
+             WHERE p.id=?1 AND p.archived_at_us IS NULL AND a.archived_at_us IS NULL
+               AND (?2 IS NULL OR a.id=?2) ORDER BY a.id DESC LIMIT 1",
+            params![portfolio_id, account_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql)
+}
+
+/// 在写入快照和明细的同一事务中核对绑定。
 pub(crate) fn append_target_snapshot(
     connection: &Connection,
     request: &Value,
@@ -242,6 +260,15 @@ pub(crate) fn append_target_snapshot(
     };
     if !matches!(source, "manual" | "execution" | "signal") {
         return Err(invalid("目标权重快照来源无效"));
+    }
+    if source == "manual" {
+        let selected = account_id.filter(|_| request["by_account"] != false);
+        if target_account_on(connection, portfolio_id, selected)? != account_id {
+            return Err(AnalysisError::new(
+                "ACCOUNT_CONFLICT",
+                "账户与组合的绑定已变化，请重新刷新",
+            ));
+        }
     }
     let calculated_at_us =
         crate::time_us::parse(text(request, "calculated_at")?).map_err(invalid)?;
