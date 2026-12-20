@@ -341,7 +341,8 @@ class LocalBroker(Broker):
 
     def reconcile_terminal_order(self, symbol, order_id, **kwargs):
         """返回本地委托终态。"""
-        return self.orders.get(order_id)
+        order = self.orders.get(order_id)
+        return order if order is not None and order.symbol == symbol else None
 
     def query_trades(self, symbol, order_id):
         """查询指定委托的成交。"""
