@@ -224,9 +224,8 @@ pub fn product(symbol: &str) -> Option<String> {
 pub struct Policy {
     pub split: bool,
     pub product: Option<String>,
-    pub custom: Option<String>,
-    pub preset: Option<&'static str>,
-    pub fallback: String,
+    // 无效顺序延迟到实际平仓时拒绝，开仓不读取它。
+    pub today_first: Option<bool>,
 }
 
 pub fn plan_close(
@@ -239,14 +238,7 @@ pub fn plan_close(
     if !volume.is_finite() || volume <= 0. {
         return Err(format!("{symbol}: 平仓量必须是有限正数"));
     }
-    let priority = policy
-        .custom
-        .as_deref()
-        .or(policy.preset)
-        .unwrap_or(&policy.fallback);
-    if !matches!(priority, "today_first" | "yesterday_first") {
-        return Err("无效的平仓顺序".into());
-    }
+    let today_first = policy.today_first.ok_or("无效的平仓顺序")?;
     if !policy.split {
         let (_, _, _, long, short) = ledger
             .position_quantities(symbol)
@@ -259,7 +251,7 @@ pub fn plan_close(
     ledger
         .account
         .futures(symbol, Some(sell))
-        .and_then(|p| p.split_close(sell, volume, priority == "today_first"))
+        .and_then(|p| p.split_close(sell, volume, today_first))
         .map_err(|e| format!("{symbol}: {e}"))
 }
 

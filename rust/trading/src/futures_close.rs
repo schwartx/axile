@@ -41,20 +41,24 @@ pub(crate) fn policy(
     fallback: String,
 ) -> Policy {
     let product = futures_product(symbol);
-    let custom = product
-        .as_ref()
-        .and_then(|code| overrides.get(code))
-        .cloned();
-    let preset = product.as_deref().and_then(futures_close_priority);
+    let priority = product.as_deref().and_then(|code| {
+        overrides
+            .get(code)
+            .map(String::as_str)
+            .or_else(|| futures_close_priority(code))
+    });
+    let today_first = match priority.unwrap_or(&fallback) {
+        TODAY => Some(true),
+        YESTERDAY => Some(false),
+        _ => None,
+    };
     let split = include_str!(concat!(env!("OUT_DIR"), "/exchanges.txt"))
         .split(',')
         .any(|name| name == exchange);
     Policy {
         split,
         product,
-        custom,
-        preset,
-        fallback,
+        today_first,
     }
 }
 
