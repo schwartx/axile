@@ -54,17 +54,22 @@ def _uncertain(ledger):
         ledger.orders_uncertain("账户连接异常，委托状态待确认")
 
 
-def ready(runtime: AccountRuntime) -> bool:
-    """只认可已核对的当前柜台会话，SDK 自行恢复期间不可用。"""
+def ready_broker(runtime: AccountRuntime):
+    """只返回已核对的当前柜台会话，SDK 自行恢复期间不可用。"""
     broker = runtime.broker
-    return (
-        broker is not None
+    if (
+        not runtime.retired
+        and not runtime.closing
+        and broker is not None
         and not runtime.state.disconnected
         and runtime.connection_error is None
         and not runtime.state.needs_reconciliation
         and runtime.reconciled_revision == broker.connection_revision()
         and not broker.connection_recovery_in_progress()
-    )
+        and not runtime.ledger.error
+    ):
+        return broker
+    return None
 
 
 def recovery_delay(runtime):
@@ -205,7 +210,8 @@ def _failed(runtime: AccountRuntime, error: BaseException) -> None:
 def require_ready(runtime: AccountRuntime, account):
     """调用方持有资源锁；只读请求不得创建、登录或恢复交易账户。"""
     _advance_day(runtime)
-    if not runtime.ready:
+    broker = ready_broker(runtime)
+    if broker is None:
         raise AccountConnectionUnavailable("账户尚未完成核对")
     if (
         account.id != runtime.account_id
@@ -213,13 +219,13 @@ def require_ready(runtime: AccountRuntime, account):
     ):
         raise unavailable(runtime)
     try:
-        connected = runtime.broker.is_connected()
+        connected = broker.is_connected()
     except Exception as exc:
         _uncertain(runtime.ledger)
         _failed(runtime, exc)
         raise unavailable(runtime) from exc
     # 检查连接时可能触发断流回调，交由已有恢复流程核对，避免额外冷却。
-    if not runtime.ready:
+    if ready_broker(runtime) is not broker:
         raise AccountConnectionUnavailable("账户尚未完成核对")
     if connected:
         return

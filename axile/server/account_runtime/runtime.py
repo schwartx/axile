@@ -103,7 +103,7 @@ class AccountRuntime:
     @property
     def ready(self):
         """渠道登录、同代核对及 Ledger 可用性缺一不可。"""
-        return not self.retired and not self.closing and connection.ready(self) and not self.ledger.error
+        return connection.ready_broker(self) is not None
 
     def require_active(self):
         """进程内读取沿用已绑定实例，停用后拒绝新请求。"""
