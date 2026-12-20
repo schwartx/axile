@@ -15,7 +15,6 @@ from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.commands import answer
 from axile.executor.constants.trading import OrderType
 from axile.executor.execution_pump import Strategy
-from axile.executor.futures_close_policy import FuturesClosePolicy
 from axile.executor.order_cancellation import CancelNotAllowedError
 from axile.executor.order_volume_limits import user_max_single_order_size
 from axile.executor.pricing import ConvertedPricing, Pricing
@@ -177,14 +176,6 @@ def _planning_market_data(owner, blocking: list[str], reference_symbols: tuple[s
         catalog_execution.prepare_quotes(owner, blocking)
         return owner.broker._get_planning_market_data(blocking, reference_symbols)
     return (owner.get_market_data(blocking) if blocking else {}), {}
-
-
-def single_close_offset(runtime, symbol, sell, volume):
-    """按账户持仓和当前交易所规则选择平仓标志。"""
-    policy = runtime.config.futures_close_policy if runtime.ledger.execution is not None else FuturesClosePolicy()
-    return runtime.ledger.single_close_offset(
-        symbol, sell, volume, (futures_exchange(runtime, symbol), policy.overrides, policy.fallback)
-    )
 
 
 def futures_exchange(runtime, symbol):

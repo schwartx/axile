@@ -382,11 +382,9 @@ def _send_order(
     if runtime.channel_type == "sim":
         return runtime.broker.place_order(authorize, symbol, direction, order_type, volume, price, **kwargs)
     if runtime.channel_type in {"ctp", "tq"}:
-        from axile.executor.futures_order_intent import is_close_intent
-        from axile.executor.planning import single_close_offset
+        from axile.executor.futures_order_intent import single_order_offset
 
-        ctp = runtime.channel_type == "ctp"
-        if ctp:
+        if runtime.channel_type == "ctp":
             from axile.executor.ctp_input_validation import validate_instrument
 
             validate_instrument(symbol)
@@ -395,12 +393,7 @@ def _send_order(
         else:
             infer_offset = kwargs.get("offset_flag") is None
         if infer_offset:
-            if is_close_intent(direction, kwargs.get("position_side")):
-                if runtime.ledger.execution is None and (ctp or not runtime.ledger.has_basis):
-                    asset_observations.get_account_assets(runtime)
-                kwargs["offset_flag"] = single_close_offset(runtime, symbol, direction == OrderDirection.SELL, volume)
-            elif not ctp:
-                kwargs["offset_flag"] = "0"
+            kwargs["offset_flag"] = single_order_offset(runtime, symbol, direction, volume, kwargs.get("position_side"))
 
     if runtime.channel_type == "ctp":
         from axile.executor.ctp.errors import CtpRequestError
