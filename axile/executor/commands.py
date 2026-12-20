@@ -372,14 +372,22 @@ def _send_order(
             from axile.executor.ctp_input_validation import validate_instrument
 
             validate_instrument(symbol)
-            catalog_execution.ensure_instrument_symbols(runtime, [symbol])
             infer_offset = "offset_flag" not in kwargs and "offset" not in kwargs
         else:
+            from axile.executor.order_volume_limits import user_max_single_order_size
+
+            maximum = user_max_single_order_size(kwargs.get("trade_rule"))
+            if maximum is not None and volume > maximum:
+                raise ValueError(f"TqSdk 委托数量 {volume} 超过单笔上限 {maximum}")
             infer_offset = kwargs.get("offset_flag") is None
+        catalog_execution.ensure_instrument_symbols(runtime, [symbol])
         if infer_offset:
             kwargs["offset_flag"] = single_order_offset(runtime, symbol, direction, volume, kwargs.get("position_side"))
 
-    if runtime.channel_type == "ctp":
+        if runtime.channel_type == "tq":
+            return runtime.broker.place_order(
+                symbol, direction, order_type, volume, price, offset_flag=kwargs["offset_flag"], authorize=authorize
+            )
         broker = runtime.broker
         req, order = broker.prepare_order(symbol, direction, order_type, volume, price, **kwargs)
         return broker.send_prepared_order(req, order, authorize=partial(authorize, order))
@@ -401,13 +409,6 @@ def _send_order(
         if direction == OrderDirection.SELL:
             reports.check_sell(runtime, symbol, volume)
         kwargs["authorize"] = authorize
-    elif runtime.channel_type == "tq":
-        from axile.executor.tq import fills
-
-        fills.prepare_order(runtime, symbol, volume, kwargs.get("trade_rule"))
-        return runtime.broker.place_order(
-            symbol, direction, order_type, volume, price, offset_flag=kwargs["offset_flag"], authorize=authorize
-        )
     else:
         kwargs["quantity_aligned"] = runtime.ledger.execution is not None
         authorize()

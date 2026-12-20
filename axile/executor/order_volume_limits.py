@@ -46,7 +46,7 @@ def contract_volume_bounds(instrument: object | None, order_type: OrderType | st
     return minimum, maximum
 
 
-def user_max_single_order_size(trade_rule: dict[str, Any] | None) -> int | None:
+def user_max_single_order_size(trade_rule: object) -> int | None:
     """读取用户 ``max_single_order_size``；未设置返回 None。"""
     if trade_rule is None:
         return None
