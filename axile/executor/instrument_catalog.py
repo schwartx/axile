@@ -68,7 +68,7 @@ class CatalogLimits:
         return cls(source=source, refresh=refresh)
 
 
-@dataclass
+@dataclass(eq=False)
 class _Attempt:
     deadline: float | None = None
     source_name: str | None = None
@@ -276,7 +276,7 @@ class InstrumentCatalog:
                         daemon=True,
                         name="instrument-demand",
                     ).start()
-            for attempt in waits:
+            for attempt in dict.fromkeys(waits):
                 while not attempt.done.is_set():
                     if checkpoint is not None:
                         checkpoint()
