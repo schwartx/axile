@@ -491,7 +491,8 @@ pub fn connection_recover(database: &str, _request: &Value) -> Result<Value, Ana
     immediate(&connection, || {
         let changed = connection
             .execute(
-                "UPDATE account_connection_state SET instance_id='',sequence=0",
+                "UPDATE account_connection_state SET instance_id='',sequence=0
+                 WHERE instance_id<>'' OR sequence<>0",
                 [],
             )
             .map_err(database_error)?;
