@@ -196,7 +196,7 @@ def convert_gm_trade_to_trade_record(trade: dict[str, Any]) -> Trade | None:
             trade_price=trade_price,
         ),
         symbol=GM_SYMBOL_RESOLVER.to_axile(gm_symbol),
-        order_id=str(trade.get("cl_ord_id") or trade.get("order_id") or ""),
+        order_id=_get_gm_actionable_order_id(trade),
         trade_time=trade_time or "",
         trade_volume=trade_volume,
         trade_price=trade_price,
@@ -216,11 +216,9 @@ def from_gm_order(order: dict[str, Any]) -> Order:
     if isinstance(create_time, datetime):
         create_time = create_time.isoformat()
 
-    actionable_order_id = _get_gm_actionable_order_id(order)
-
     gm_symbol = str(order.get("symbol", ""))
     return Order(
-        order_id=actionable_order_id,
+        order_id=_get_gm_actionable_order_id(order),
         offset=_effect(order),
         position_side={1: "LONG", 2: "SHORT"}.get(order.get("position_side"), ""),
         account_id=order.get("account_id"),
