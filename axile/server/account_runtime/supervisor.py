@@ -238,7 +238,6 @@ class AccountSupervisor:
             handle.stopping = True
             with suppress(ProcessLookupError):
                 handle.process.kill()
-            await handle.stopped
             await self.get_locked(account_id)
 
     async def stop_locked(self, account_id: int):
@@ -246,7 +245,7 @@ class AccountSupervisor:
         handle = self.processes.get(account_id)
         if not handle:
             return
-        if handle.alive():
+        if handle.alive() and not handle.stopping:
             try:
                 await handle.stub.Shutdown(pb.Empty(), timeout=3)
             except grpc.aio.AioRpcError:
