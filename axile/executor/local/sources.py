@@ -1,6 +1,6 @@
 """信号服务按需读取合约参数。私有参数只通过来源账户进程查询。"""
 
-from axile.channels import get_channel
+from axile.channels import ChannelDescriptor, get_channel
 from axile.channels.market_data import MarketDataConfiguration, MarketDataUnavailable
 from axile.channels.rebalance_signal import SignalAccountConfig, SignalQuoteSource, signal_market_descriptor
 from axile.server.db.models.account import Account
@@ -15,16 +15,15 @@ async def _source(account_id: int, channel: str) -> Account:
     return account
 
 
-async def _parameter_account(config: SignalAccountConfig, market: str) -> Account | None:
-    descriptor = signal_market_descriptor(market)
+def parameter_account_id(config: SignalAccountConfig, descriptor: ChannelDescriptor) -> int | None:
+    """国内期货用本地品种规则，股票无需合约参数。"""
     if descriptor.market in ("ashare", "ctp"):
         return None
     if config.follow_account_id is None:
         raise ValueError("请选择合约参数账户")
-    channel = descriptor.channel
-    if get_channel(channel).signal_parameters is None:
+    if get_channel(descriptor.channel).signal_parameters is None:
         raise ValueError("该市场不支持从账户读取合约参数")
-    return await _source(config.follow_account_id, channel)
+    return config.follow_account_id
 
 
 async def validate_signal_sources(config: SignalAccountConfig, market: str) -> None:
@@ -32,7 +31,9 @@ async def validate_signal_sources(config: SignalAccountConfig, market: str) -> N
     source = config.quote_source
     if source.kind == "ctp" and source.account_id is not None:
         await _source(source.account_id, "ctp")
-    await _parameter_account(config, market)
+    descriptor = signal_market_descriptor(market)
+    if (account_id := parameter_account_id(config, descriptor)) is not None:
+        await _source(account_id, descriptor.channel)
 
 
 async def signal_market_config(

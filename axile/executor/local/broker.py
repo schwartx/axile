@@ -15,7 +15,7 @@ from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import OrderDirection, OrderType, PositionDirection
 from axile.executor.local.contracts import ContractSimulation
 from axile.executor.local.quotes import _read_channel_quotes, read_custom_quotes
-from axile.executor.local.sources import signal_market_config
+from axile.executor.local.sources import parameter_account_id, signal_market_config
 from axile.executor.pricing import Pricing
 from axile.server import product_rules
 from axile.server._native import _trading
@@ -66,7 +66,9 @@ class LocalBroker(Broker):
         """仅使用运行时绑定的账户编号，开户配置不能指定账本。"""
         self.account_id = account_id
         self.market = market
-        self.stock = signal_market_descriptor(self.market).market == "ashare"
+        descriptor = signal_market_descriptor(market)
+        self.stock = descriptor.market == "ashare"
+        self.parameter_account_id = parameter_account_id(self.config, descriptor)
         self.catalog = catalog
 
     def connect(self, *, request=None):
@@ -88,7 +90,7 @@ class LocalBroker(Broker):
                 market_value=None,
                 source="signal_opening",
             )
-        self.market_config = asyncio.run(signal_market_config(self.config.quote_source, self.config.follow_account_id))
+        self.market_config = asyncio.run(signal_market_config(self.config.quote_source, self.parameter_account_id))
         self.connected = True
 
     @property
@@ -142,8 +144,8 @@ class LocalBroker(Broker):
 
     def contract_parameters(self, symbols):
         """产品规则来自本地设置，分档参数由来源账户只读提供。"""
-        if self.config.follow_account_id is not None:
-            return self.catalog.contract_parameters(self.config.follow_account_id, symbols)
+        if self.parameter_account_id is not None:
+            return self.catalog.contract_parameters(self.parameter_account_id, symbols)
         return product_rules.reader()(symbols)
 
     def get_tick_size(self, symbol):
@@ -160,7 +162,7 @@ class LocalBroker(Broker):
         simulation.prepare([symbol])
         contract = simulation.contract(symbol)
         return Pricing(
-            "ctp" if self.config.follow_account_id is None else "spot",
+            "ctp" if self.parameter_account_id is None else "spot",
             mode,
             price,
             contract["unit"],
