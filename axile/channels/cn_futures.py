@@ -127,11 +127,6 @@ def signal_contract_rules(symbol: str, quote: PriceData, params: dict) -> dict:
         raise ValueError(f"{symbol} 来源账户缺少多空保证金或开平仓费率")
     if rules.get("isolated"):
         raise ValueError("国内期货仅支持账户保证金模式")
-    unit = signal_contract_multiplier(symbol, rules.get("volume_multiple"))
-    del rules["volume_multiple"]
-    return {
-        **rules,
-        "unit": unit,
-        "day": str(day),
-        "step": 1.0,
-    }
+    unit = signal_contract_multiplier(symbol, rules.pop("volume_multiple", None))
+    rules.update(unit=unit, day=str(day), step=1.0)
+    return rules
