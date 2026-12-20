@@ -180,9 +180,8 @@ class LocalBroker(Broker):
             p.symbol: p.volume if p.direction == PositionDirection.LONG else -p.volume for p in self.assets.positions
         }
 
-    def _stock(self, targets, symbol=None, price=None):
-        previous = self._quantities()
-        prices = {s: price if s == symbol else self.quotes[s].last_price for s in previous.keys() | targets.keys()}
+    def _stock(self, previous, targets, symbol=None, price=None):
+        prices = {s: price if s == symbol else self.quotes[s].last_price for s in targets}
         status, equity, cash, fee, value, values = _trading.settle_follow(
             self.assets.total_asset, self.assets.available_cash, self.config.follow_fee_bps, previous, targets, prices
         )
@@ -230,7 +229,8 @@ class LocalBroker(Broker):
             self.quotes.clear()
             self.ensure_quotes([p.symbol for p in self.assets.positions])
             if self.stock:
-                assets, _, _ = self._stock(self._quantities())
+                current = self._quantities()
+                assets, _, _ = self._stock(current, current)
             else:
                 simulation = self._contracts()
                 assets = simulation.mark()
@@ -244,10 +244,11 @@ class LocalBroker(Broker):
         quantities = self._quantities()
         key = f"{symbol}:{side}" if self.config.follow_hedge else symbol
         change = volume if direction == OrderDirection.BUY else -volume
-        quantities[key] = quantities.get(key, 0) + (-change if self.config.follow_hedge and side == "SHORT" else change)
+        target = quantities.get(key, 0) + (-change if self.config.follow_hedge and side == "SHORT" else change)
         if self.stock:
-            assets, fee, error = self._stock(quantities, symbol, price)
+            assets, fee, error = self._stock(quantities, quantities | {key: target}, symbol, price)
             return assets, fee, error, 1.0, volume, price, direction == OrderDirection.BUY
+        quantities[key] = target
         simulation = self._contracts()
         valuation = simulation.mark()
         if simulation.liquidation:
