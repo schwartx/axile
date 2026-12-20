@@ -6,7 +6,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Literal, cast
 
-from axile.common.serialization import parse_input, provided_fields, to_payload
+from axile.common.serialization import parse_input, to_payload
 from axile.server._native._trading import position_targets
 
 TargetMode = Literal["weight", "quantity"]
@@ -54,23 +54,24 @@ class PortfolioTarget:
         """旧字典按权重解释，显式返回值必须完整声明口径与目标。"""
         if isinstance(result, cls):
             payload = to_payload(result, exclude={"targets"})
-            payload["targets"] = cls.validate_targets(result.targets)
+            payload["targets"] = result.targets
             return parse_input(cls, payload)
         if not isinstance(result, dict):
             raise TypeError(f"calculate_portfolio 必须返回目标字典，实际返回 {type(result).__name__}")
         if isinstance(result.get("mode"), str) or isinstance(result.get("targets"), dict):
             if set(result) != {"mode", "targets"}:
                 raise ValueError("显式组合目标必须且只能包含 mode 和 targets")
-            normalized = result | {"targets": cls.validate_targets(result["targets"])}
-            return parse_input(cls, normalized)
+            return parse_input(cls, result)
         return cls(targets=cls.validate_targets(result))
 
     __forbid_unknown__ = True
 
-    def validate(self) -> None:
-        """在输入入口检查本对象的业务约束。"""
-        if "targets" in provided_fields(self):
-            object.__setattr__(self, "targets", self.validate_targets(self.targets))
+    @classmethod
+    def prepare(cls, value: dict) -> dict:
+        """在类型转换前检查原始目标，避免自动接受其他数值类型。"""
+        if "targets" not in value:
+            return value
+        return value | {"targets": cls.validate_targets(value["targets"])}
 
 
 def apply_symbol_controls(
