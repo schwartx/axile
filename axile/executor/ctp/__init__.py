@@ -6,6 +6,23 @@ from functools import partial
 from axile.executor import quota
 
 
+def validation_quota() -> quota.Quota:
+    """为临时样本查询提供独立内存身份，启用 CTP 原生限额。"""
+    from uuid import uuid4
+
+    from axile.server._native._core import resolve_control_policy
+
+    identity = uuid4()
+    guard = quota.Quota(
+        account_id=identity.int,
+        execution_id=f"connection-validation-{identity.hex}",
+        channel="ctp",
+        policy=resolve_control_policy("ctp"),
+    )
+    guard.bind()
+    return guard
+
+
 def bind_channel(runtime):
     """连接柜台回报与账本。"""
     runtime.logger = runtime.logger.bind(account_id=runtime.account_id)

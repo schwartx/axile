@@ -5,6 +5,7 @@ from contextlib import contextmanager
 
 from axile.channels import get_channel
 from axile.channels.contracts import ConnectionProgress
+from axile.executor import ctp
 from axile.executor.connection_progress import (
     ConnectionProgressTracker,
     connection_progress_scope,
@@ -44,10 +45,6 @@ def validation_progress(channel: str, report: ConnectionProgress) -> Iterator[No
 
 def validate_channel_connection(channel: str, config: BaseAccountConfig, report: ConnectionProgress, probe) -> None:
     """独立验证实际柜台，不创建常驻账户或执行器。"""
-    from uuid import uuid4
-
-    from axile.server._native import _core
-
     plugin = get_channel(channel)
     if plugin.create_broker is None:
         raise ValueError("该渠道不支持连接交易账户")
@@ -55,18 +52,7 @@ def validate_channel_connection(channel: str, config: BaseAccountConfig, report:
         broker = plugin.create_broker(config)
         try:
             ledger = Ledger()
-            if channel == "ctp":
-                # 样本查询需要有效的内存身份，才能启用 CTP 原生限额。
-                identity = uuid4()
-                guard = Quota(
-                    account_id=identity.int,
-                    execution_id=f"connection-validation-{identity.hex}",
-                    channel=channel,
-                    policy=_core.resolve_control_policy(channel),
-                )
-                guard.bind()
-            else:
-                guard = Quota.standalone(channel)
+            guard = ctp.validation_quota() if channel == "ctp" else Quota.standalone(channel)
             monitor = broker.connection
             report_assets(monitor, probe(broker, ledger, guard))
             sync_orders(ledger, guard.dispatch, broker.get_pending_orders)
