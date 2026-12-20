@@ -44,10 +44,8 @@ class ExecutionTerminated(RuntimeError):
 
     Notes
     -----
-    ``trigger`` 与 ``mode`` 是**正交**的两个维度：``mode`` 只回答「要不要撤挂单」，
-    ``trigger`` 只回答「是谁终止的」。总超时在检查点终止本轮执行，其 ``mode`` 为 ``graceful``
-    （不撤单，残留挂单交由下次执行开工前的 ``cancel_all_orders`` 清理）；人工终止的
-    ``mode`` 由调用方指定。因此**不能靠 ``mode`` 反推 ``trigger``**，反之亦然。
+    ``trigger`` 记录终止来源，``mode`` 决定是否请求撤单。人工终止时由调用方指定模式。
+    断线、外部委托和总超时使用 ``graceful``，本轮停止发新单，未决委托仍由账本跟踪。
     """
 
     def __init__(
