@@ -1,7 +1,7 @@
 //! 账户流控会话、等待队列与审计。等待期间不持有原生对象借用。
 use super::ledger::error;
 use axile_accounting::control::{
-    AuditRow, Bucket, ControlSession, Hit, Progress, QueueRow, Quota, Ticket, Window,
+    AuditRow, Bucket, ControlSession, Hit, Policy, Progress, QueueRow, Quota, Ticket, Window,
 };
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
@@ -83,24 +83,18 @@ impl Baseline {
     }
 }
 
-#[pyclass(name = "Risk", module = "axile.server._native._trading")]
+#[derive(Default)]
+#[pyclass(subclass, name = "Risk", module = "axile.server._native._trading")]
 pub(super) struct PyRisk(
     pub(super) axile_accounting::control::Risk,
     HashMap<String, RequestFields>,
-    #[pyo3(get, name = "signals")] Py<PyDict>,
-    #[pyo3(get, set, name = "on_change")] Option<Py<PyAny>>,
 );
 
 #[pymethods]
 impl PyRisk {
     #[new]
-    fn new(py: Python<'_>) -> Self {
-        Self(
-            Default::default(),
-            Default::default(),
-            PyDict::new(py).unbind(),
-            None,
-        )
+    fn new() -> Self {
+        Self::default()
     }
     fn interrupt(&mut self) {
         self.0.interrupt();
@@ -115,11 +109,11 @@ impl PyRisk {
     }
     #[pyo3(signature=(id, identity, source, policy, ms, baseline=None))]
     fn open_control(
-        slf: &Bound<'_, Self>,
+        &mut self,
         id: String,
         identity: (Option<String>, String),
         source: String,
-        policy: &Bound<'_, PyAny>,
+        policy: Policy,
         ms: i64,
         baseline: Option<Baseline>,
     ) -> PyResult<()> {
@@ -130,56 +124,48 @@ impl PyRisk {
         }) {
             return Err(PyValueError::new_err("无效额度时间桶"));
         }
-        let input = policy.call_method0("flow_input")?.extract()?;
-        let session = ControlSession::from_policy(input, source).map_err(error)?;
+        let session = ControlSession::from_policy(policy, source).map_err(error)?;
         let w = session.window(ms).map_err(error)?;
-        let mut risk = slf.try_borrow_mut()?;
         if let (Some(account), channel) = identity {
-            risk.0.quota.bind((account, channel)).map_err(error)?;
+            self.0.quota.bind((account, channel)).map_err(error)?;
         }
-        risk.0.quota.prune(&w);
+        self.0.quota.prune(&w);
         if let Some(baseline) = baseline {
             if baseline.control_date != w.0 {
                 return Err(PyValueError::new_err("额度基线已跨日，请重新准备"));
             }
-            risk.0.quota.baseline = Some((
+            self.0.quota.baseline = Some((
                 w.0.clone(),
                 session.timezone.name().into(),
                 baseline.incomplete,
             ));
-            baseline.restore(&mut risk.0.quota, &w);
+            baseline.restore(&mut self.0.quota, &w);
         }
-        risk.1.insert(id.clone(), RequestFields::default());
-        risk.0.controls.insert(id, session);
+        self.1.insert(id.clone(), RequestFields::default());
+        self.0.controls.insert(id, session);
         Ok(())
     }
     fn close_control(&mut self, id: &str) {
         self.1.remove(id);
         self.0.controls.remove(id);
     }
-    #[pyo3(signature=(io,display=true))]
+    #[pyo3(signature=(io,ms,display=true))]
     fn control_snapshot<'py>(
-        slf: &Bound<'py, Self>,
+        &mut self,
         io: &Bound<'py, PyAny>,
+        ms: i64,
         display: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let ms = io.call_method0("_now_ms")?.extract()?;
-        let frame = slf.try_borrow_mut()?.snapshot_for(io, ms, display)?;
-        if display {
-            frame.set_item(
-                "actual_policy",
-                io.getattr("policy")?.call_method0("model_dump")?,
-            )?;
-        }
-        Ok(frame)
+        self.snapshot_for(io, ms, display)
     }
     #[staticmethod]
     fn control_history<'py>(
-        policy: &Bound<'py, PyAny>,
+        py: Python<'py>,
+        policy: Policy,
         baseline: Baseline,
         ms: i64,
     ) -> PyResult<Vec<Bound<'py, PyDict>>> {
-        history(policy, baseline, ms)
+        history(py, policy, baseline, ms)
     }
     fn control_records<'py>(&self, io: &Bound<'py, PyAny>) -> PyResult<Records<'py>> {
         self.records_for(io)

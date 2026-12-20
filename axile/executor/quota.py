@@ -82,6 +82,21 @@ def dispatch(owner, operation, call, *, symbol=None, ticket=None, metadata=None)
         return guard.dispatch(operation, call, symbol=symbol, ticket=ticket, metadata=metadata)
 
 
+class AccountRisk(_trading.Risk):
+    """同一账户的所有额度会话共享等待事件和执行唤醒回调。"""
+
+    __slots__ = ("signals", "on_change")
+
+    def __init__(self):
+        self.signals = {}
+        self.on_change = None
+
+    def wake(self):
+        """唤醒账户内所有等待者。"""
+        for event in tuple(self.signals.values()):
+            event.set()
+
+
 @dataclass(eq=False, kw_only=True)
 class Quota:
     """会话持有渠道回调，额度状态由账户风控独占。"""
@@ -122,13 +137,15 @@ class Quota:
         """将会话绑定至唯一的账户风控。"""
         with self._lock:
             if risk is None:
-                risk = _trading.Risk()
+                risk = AccountRisk()
             if self.risk is risk:
                 return
             if self.risk is not None:
                 raise RuntimeError("流控会话不能切换风控")
             identity = (str(self.account_id) if self.account_id is not None else None, self.channel)
-            risk.open_control(self.instance_id, identity, self.source, self.policy, self._now_ms(), self.baseline)
+            risk.open_control(
+                self.instance_id, identity, self.source, self.policy.flow_input(), self._now_ms(), self.baseline
+            )
             finalize(self, risk.close_control, self.instance_id)
             self.risk = risk
             self.baseline = None
@@ -239,7 +256,10 @@ class Quota:
 
     def monitor_snapshot(self, display=True):
         """读取风控生成的监控快照。"""
-        return self.risk.control_snapshot(self, display)
+        frame = self.risk.control_snapshot(self, self._now_ms(), display)
+        if display:
+            frame["actual_policy"] = self.policy.model_dump()
+        return frame
 
     def flush_records(self):
         """导出待持久化的计数增量和诊断记录。"""
@@ -250,8 +270,7 @@ class Quota:
     def wake(self):
         """唤醒账户风控的所有等待者。"""
         if self.risk is not None:
-            for event in tuple(self.risk.signals.values()):
-                event.set()
+            self.risk.wake()
 
     def _listen(self, ticket):
         event = getattr(self.wait_clock, "event", Event)()

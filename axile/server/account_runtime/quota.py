@@ -9,8 +9,8 @@ from uuid import uuid4
 from loguru import logger
 
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso, clock_now_ms
-from axile.executor.quota import Quota, account_control_scope, quota_wait_budget
-from axile.server._native import _core, _trading
+from axile.executor.quota import AccountRisk, Quota, account_control_scope, quota_wait_budget
+from axile.server._native import _core
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import providers
 from axile.server.account_runtime.mirror import QuotaStream
@@ -26,7 +26,7 @@ class Risk:
         self._resource_lock = resource_lock
         self._retire = retire
         self._wake = wake
-        self.native = _trading.Risk()
+        self.native = AccountRisk()
         self._lock = threading.RLock()
         self.primary = None
         self._idle = None
@@ -36,8 +36,7 @@ class Risk:
     def interrupt(self):
         """断开连接时撤销未使用的额度许可，唤醒所有在途请求。"""
         self.native.interrupt()
-        for event in tuple(self.native.signals.values()):
-            event.set()
+        self.native.wake()
 
     @staticmethod
     def symbols(config, clear):

@@ -350,17 +350,16 @@ impl PyRisk {
 }
 
 pub(super) fn history<'py>(
-    policy: &Bound<'py, PyAny>,
+    py: Python<'py>,
+    policy: Policy,
     baseline: Baseline,
     ms: i64,
 ) -> PyResult<Vec<Bound<'py, PyDict>>> {
-    let session =
-        ControlSession::from_policy(policy.call_method0("flow_input")?.extract()?, String::new())
-            .map_err(error)?;
+    let session = ControlSession::from_policy(policy, String::new()).map_err(error)?;
     let window = session.window(ms).map_err(error)?;
     let mut quota = Quota::default();
     baseline.restore(&mut quota, &window);
-    rules(policy.py(), &quota, &session, &window, &[])
+    rules(py, &quota, &session, &window, &[])
 }
 
 fn rules<'py>(
