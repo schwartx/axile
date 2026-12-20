@@ -71,10 +71,8 @@ def _row(symbol, decision, block, channel):
     return {**to_payload(decision, mode="json"), "delta": delta}
 
 
-def plan_rebalance(owner, account, portfolio, request):
+def plan_rebalance(owner, account, target: PortfolioTarget, request):
     """以组合原始结果计算目标净仓；不拆单、不撤单、不写执行快照。"""
-    target = PortfolioTarget.from_result({"mode": portfolio.mode, "targets": dict(portfolio.targets)})
-    target.closed_symbols = list(portfolio.closed_symbols)
     if target.mode == "weight":
         long, short = resolve_account_leverages(account)
         target = replace(
@@ -122,7 +120,7 @@ async def preview_portfolio(runtime, request, *, preview=False):
         if not runtime.ready:
             if preview and not request.trial:
                 raise ConnectionError("账户账本尚未就绪")
-            portfolio = await _calculate(None, request, account, preview)
+            portfolio, _ = await _calculate(None, request, account, preview)
             if not preview:
                 return portfolio
             result = pb.RebalancePlan(portfolio=portfolio)
@@ -136,15 +134,15 @@ async def preview_portfolio(runtime, request, *, preview=False):
             if clock_monotonic() >= deadline:
                 raise TimeoutError("组合计算超时")
 
-        portfolio = await _calculate(runtime, request, account, preview, checkpoint)
+        portfolio, target = await _calculate(runtime, request, account, preview, checkpoint)
         if not preview:
             return portfolio
         result = pb.RebalancePlan(portfolio=portfolio)
-        if portfolio.HasField("validation_error_json"):
+        if target is None:
             return result
         try:
             rows = await native_call(
-                runtime.read_sync, account, lambda owner: plan_rebalance(owner, account, portfolio, request)
+                runtime.read_sync, account, lambda owner: plan_rebalance(owner, account, target, request)
             )
             checkpoint()
             result.rows_json = encode(rows)
@@ -178,13 +176,13 @@ async def _calculate(runtime, request, account, preview, checkpoint=None):
     except PortfolioFunctionError as exc:
         from axile.server.error_details import json_error_value
 
-        return pb.Portfolio(
-            output=output, validation_error_json=encode(json_error_value({"message": str(exc), **vars(exc)}))
-        )
-    return pb.Portfolio(
+        error = encode(json_error_value({"message": str(exc), **vars(exc)}))
+        return pb.Portfolio(output=output, validation_error_json=error), None
+    portfolio = pb.Portfolio(
         mode=target.mode,
         targets=target.targets,
         closed_symbols=target.closed_symbols,
         reference_quotes_json=encode(target.reference_quotes),
         output=output,
     )
+    return portfolio, target
