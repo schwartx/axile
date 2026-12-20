@@ -30,11 +30,11 @@ pub struct Ownership {
 #[derive(Default)]
 pub struct Execution {
     pub id: Option<String>,
-    pub(crate) driver: Option<crate::engine::Driver>,
+    pub(crate) command_owner: Option<u64>,
     pub interruption: Option<String>,
     // 迟到回报沿用原执行腿及逻辑委托身份。
     pub owned: HashMap<Key, Ownership>,
-    pub symbols: HashMap<String, crate::execution::SymbolExecution>,
+    pub(crate) reservations: HashMap<String, crate::execution::Reservation>,
     pub cancelling: HashMap<Key, f64>,
     pub sending: HashMap<String, usize>,
     pub unclaimed: HashSet<Key>,
@@ -353,7 +353,7 @@ impl Resident {
         } else {
             false
         };
-        let query_trades = self.session.execution.driver.is_none()
+        let query_trades = self.session.execution.command_owner.is_none()
             && !self.session.execution.cancelling.contains_key(&key)
             && self.session.get(&key).is_some_and(|order| {
                 order.terminal() && order.gap() == Some(crate::reports::Gap::Trades)

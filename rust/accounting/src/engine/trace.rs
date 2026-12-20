@@ -153,6 +153,21 @@ impl<T: Capture> Capture for Option<T> {
 impl Capture for String {
     fn capture(&self, _: &str) {}
 }
+impl Capture for &super::Resident {
+    fn capture(&self, _: &str) {}
+}
+impl Capture for &mut super::Resident {
+    fn capture(&self, _: &str) {}
+}
+impl Capture for &super::Risk {
+    fn capture(&self, _: &str) {}
+}
+impl Capture for &mut super::Risk {
+    fn capture(&self, _: &str) {}
+}
+impl Capture for super::Driver {
+    fn capture(&self, _: &str) {}
+}
 impl Capture for () {
     fn capture(&self, _: &str) {}
 }

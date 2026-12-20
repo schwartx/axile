@@ -26,7 +26,6 @@ from axile.executor.connection_state import (
 from axile.ledger import AccountEvent
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.orders import terminal_order
-from axile.server.account_runtime.quota import close_session
 from axile.server.connection_state import AccountConnectionUnavailable, connection_config_key
 
 if TYPE_CHECKING:
@@ -65,8 +64,7 @@ def ready(runtime: AccountRuntime) -> bool:
     broker = runtime.broker
     return (
         broker is not None
-        and runtime.reconciled
-        and not runtime.disconnected
+        and not runtime.state.disconnected
         and runtime.connection_error is None
         and not runtime.state.needs_reconciliation
         and runtime.reconciled_revision == broker.connection_revision()
@@ -89,7 +87,7 @@ def _bind_notifications(runtime, broker, ledger):
     """按连接隔离柜台状态和账本变化。"""
 
     def observe(observation):
-        if runtime.closing or runtime.disconnected or runtime.broker is not broker:
+        if runtime.closing or runtime.state.disconnected or runtime.broker is not broker:
             return
         runtime.state.observe(observation)
         if observation.status == "error" or (observation.status == "recovering" and runtime.state.needs_reconciliation):
@@ -106,7 +104,7 @@ def _bind_notifications(runtime, broker, ledger):
     }
 
     def changed(source):
-        if runtime.closing or runtime.disconnected or runtime.broker is not broker:
+        if runtime.closing or runtime.state.disconnected or runtime.broker is not broker:
             return
         if source == AccountEvent.SESSION:
             runtime.state.session_changed()
@@ -114,7 +112,7 @@ def _bind_notifications(runtime, broker, ledger):
             runtime.state.notify(*topics[source])
 
     def market_changed():
-        if not runtime.closing and not runtime.disconnected and runtime.broker is broker:
+        if not runtime.closing and not runtime.state.disconnected and runtime.broker is broker:
             runtime.state.notify(topic.CONNECTION, topic.ESTIMATE)
 
     ledger.on_event = changed
@@ -128,18 +126,13 @@ def _release(runtime):
     runtime.plugin = None
     runtime.equity = None
     runtime._callback_dispatcher = None
-    runtime.risk.request_links = None
     if broker is None:
         return
     ledger.disconnected("账户连接已释放")
     ledger.on_change = ledger.on_event = ledger.on_disconnect = None
     runtime.state.cancel_observations.clear()
     try:
-        try:
-            close_session(runtime.risk.primary)
-        finally:
-            runtime.risk.primary = None
-            runtime.risk.flush_idle(force=True)
+        runtime.risk.close()
     finally:
         broker.close()
 
@@ -200,7 +193,7 @@ def _observe(runtime: AccountRuntime, status: ConnectionStatus, message: str | N
 def unavailable(runtime: AccountRuntime) -> AccountConnectionUnavailable:
     """保留原始失败证据和剩余冷却时间。"""
     remaining = max(0, runtime.next_connect_at - clock_monotonic())
-    if runtime.disconnected:
+    if runtime.state.disconnected:
         message = "账户连接已主动断开，请重新连接；当前委托状态待确认"
     elif remaining > 0:
         message = f"账户连接恢复冷却中，{math.ceil(remaining)} 秒后可重试；当前委托状态待确认"
@@ -248,7 +241,13 @@ class RestartRequired(ConnectionError):
 
 async def maintain(runtime: AccountRuntime):
     """仅在会话异常时恢复。后台重试节流与柜台连接失败的冷却各自生效。"""
-    if not runtime.connection_attempted or runtime.disconnected or runtime.closing or runtime.task or runtime.ready:
+    if (
+        (runtime.broker is None and runtime.connection_error is None)
+        or runtime.state.disconnected
+        or runtime.closing
+        or runtime.task
+        or runtime.ready
+    ):
         return None
     due = max(runtime.retry_at, runtime.next_connect_at)
     if due > clock_monotonic():
@@ -259,7 +258,7 @@ async def maintain(runtime: AccountRuntime):
             return None
         if delay > 0:
             return clock_monotonic() + delay
-        if runtime.task or runtime.slot.locked() or runtime.disconnected or runtime.retired or runtime.closing:
+        if runtime.task or runtime.slot.locked() or runtime.state.disconnected or runtime.retired or runtime.closing:
             return clock_monotonic()
         runtime.retry_at = clock_monotonic() + RECONNECT_COOLDOWN_SECONDS
         await runtime.connect()
@@ -305,12 +304,11 @@ def _connect(runtime: AccountRuntime, force: bool):
         if not force and clock_monotonic() < runtime.next_connect_at:
             raise unavailable(runtime) from runtime.connection_error
 
-        runtime.reconciled = False
         if runtime.broker is not None and runtime.broker.connection_recovery_in_progress():
             raise AccountConnectionUnavailable("渠道正在恢复连接")
         try:
             connected = runtime.broker is not None and runtime.broker.is_connected()
-            if runtime.connection_attempted and not connected:
+            if (runtime.broker is not None or runtime.connection_error is not None) and not connected:
                 if not force:
                     raise RestartRequired("交易会话已失效，需重建账户进程")
                 _release_session(runtime)
@@ -360,8 +358,6 @@ def _progress(runtime, connected):
 def _establish(runtime: AccountRuntime, connected: bool):
     if not connected:
         _observe(runtime, "connecting")
-        runtime.connection_attempted = True
-        runtime.disconnected = False
         runtime.reconciled_revision = None
         _create(runtime)
 
@@ -377,9 +373,7 @@ def _establish(runtime: AccountRuntime, connected: bool):
         if connected and revision != runtime.reconciled_revision:
             runtime.generation += 1
         runtime.reconciled_revision = revision
-        runtime.reconciled = True
-        runtime.disconnected = False
-        runtime.connection_error, runtime.next_connect_at = None, 0
+        runtime.connection_error, runtime.next_connect_at, runtime.retry_at = None, 0, 0
         _observe(runtime, "ok")
 
 
@@ -390,16 +384,13 @@ def _release_session(runtime: AccountRuntime):
     except BaseException:
         runtime.retire()
         raise
-    runtime.connection_attempted = False
     runtime.reconciled_revision = None
 
 
 def disconnect(runtime: AccountRuntime):
     """释放当前会话，下次交易按需连接。"""
     with runtime.resource_lock:
-        runtime.disconnected = True
-        runtime.reconciled = False
-        runtime.connection_error, runtime.next_connect_at = None, 0
+        runtime.connection_error, runtime.next_connect_at, runtime.retry_at = None, 0, 0
         _observe(runtime, "disconnected", "账户连接已主动断开")
         _release_session(runtime)
 
@@ -436,9 +427,6 @@ def interrupt(runtime, broker, reason):
     """断线时中断当前执行并唤醒这次连接的额度等待者。"""
     if runtime.broker is not broker:
         return
-    if runtime.executor:
+    if runtime.executor and runtime.executor.execution_context:
         runtime.executor.controller.disconnect(reason)
-    ledger = runtime.ledger
-    with ledger.control_lock:
-        for event in ledger.control_signals.values():
-            event.set()
+    runtime.risk.interrupt()

@@ -19,8 +19,6 @@ pub fn runtime(s: impl Into<String>) -> Error {
     Error::Runtime(s.into())
 }
 pub struct Resident {
-    pub quota: crate::control::Quota,
-    pub controls: std::collections::BTreeMap<String, crate::control::ControlSession>,
     pub account: Account,
     pub session: Session,
     pub unknown: std::collections::HashSet<String>,
@@ -168,8 +166,6 @@ impl Resident {
         session.sampled = started.unwrap_or_default();
         session.activity.started.clone_from(&session.sampled);
         Self {
-            quota: Default::default(),
-            controls: Default::default(),
             account: Account::default(),
             session,
             unknown: Default::default(),
@@ -292,8 +288,9 @@ impl Resident {
         !self.session.pending_fills.is_empty() || self.account.needs_fills(totals.volume)
     }
 
-    pub fn trading_day(&mut self, day: String) {
-        if !self.trading_day.is_empty() && self.trading_day != day {
+    pub fn trading_day(&mut self, day: String) -> bool {
+        let changed = !self.trading_day.is_empty() && self.trading_day != day;
+        if changed {
             self.disconnect(Some("交易日切换，等待账户同步".into()), None);
             self.account.reset_day();
             let mut next = Session::new(self.session.version + 1, self.session.error.take());
@@ -302,14 +299,10 @@ impl Resident {
             self.session = next;
         }
         self.trading_day = day;
+        changed
     }
 
     pub fn disconnect(&mut self, message: Option<String>, started: Option<String>) {
-        self.release_queued();
-        self.quota.interrupt();
-        for session in self.controls.values_mut() {
-            session.interrupt();
-        }
         self.account.invalidate();
         if self.execution().is_some() {
             self.session.execution.interruption = Some("账户连接中断".into());
@@ -330,7 +323,7 @@ impl Resident {
     pub fn prepare_execution(&mut self, id: &str) -> LedgerResult<()> {
         let run = &self.session.execution;
         if run.id.as_deref().is_some_and(|owner| owner != id) {
-            if run.driver.is_some() || !run.sending.is_empty() || !run.owned.is_empty() {
+            if run.command_owner.is_some() || !run.sending.is_empty() || !run.owned.is_empty() {
                 return Err(runtime("上一轮账户执行尚未结束"));
             }
             self.end_execution();
@@ -343,7 +336,6 @@ impl Resident {
     }
 
     fn set_execution(&mut self, id: Option<String>) {
-        self.release_queued();
         self.session.execution = session::Execution {
             id,
             ..Default::default()
@@ -359,21 +351,16 @@ impl Resident {
         let run = &mut self.session.execution;
         if run.id.is_some() {
             run.unclaimed.remove(&key);
-            let seq = run
-                .symbols
-                .get(&key.0)
-                .and_then(|s| s.reservation)
-                .map_or(run.owned.len() as u64, |r| r.token);
-            let (leg, handle, parent) = run
-                .driver
-                .as_ref()
-                .and_then(|d| d.submission(&key.0))
+            let reserved = run.reservations.get(&key.0);
+            let seq = reserved.map_or(run.owned.len() as u64, |r| r.token);
+            let (leg, handle, parent) = reserved
+                .map(|r| (r.leg, r.handle, r.parent.as_ref().map(|p| p.0.clone())))
                 .unwrap_or_default();
             run.owned.entry(key).or_insert(session::Ownership {
                 seq,
                 leg,
                 handle,
-                parent: parent.map(|p| p.0),
+                parent,
             });
         }
     }
@@ -387,14 +374,14 @@ impl Resident {
             return Ok(None);
         };
         self.require_run(Some(&id))?;
-        if let Some(d) = self.session.execution.driver.as_ref() {
-            if d.submission(&symbol).is_none()
-                || !self.session.execution.symbols[&symbol]
-                    .reservation
-                    .is_some_and(|r| Some(r.token) == reservation)
-            {
-                return Err(runtime("账户执行期间只允许当前执行命令下单"));
-            }
+        let run = &self.session.execution;
+        if run.command_owner.is_some()
+            && !run
+                .reservations
+                .get(&symbol)
+                .is_some_and(|r| Some(r.token) == reservation)
+        {
+            return Err(runtime("账户执行期间只允许当前执行命令下单"));
         }
         *self.session.execution.sending.entry(symbol).or_default() += 1;
         Ok(Some(id))
@@ -574,6 +561,7 @@ impl Resident {
             basis.0 .1,
             totals.map(|t| t.volume),
             confirmed,
+            revision.is_some() && ctp.is_none(),
             &mut self.session.activity,
         ) {
             return Ok(false);
@@ -1018,24 +1006,12 @@ impl Resident {
     pub fn submit(&mut self, key: Key, volume: f64) -> bool {
         if !self.account.submit(key.clone(), volume) {
             self.release_replacement(&key.0, volume);
-            if let Some(order) = self
-                .session
-                .execution
-                .symbols
-                .get_mut(&key.0)
-                .and_then(|s| s.reservation.as_mut())
-            {
+            if let Some(order) = self.session.execution.reservations.get_mut(&key.0) {
                 order.state = crate::execution::SendState::Reserved;
             }
             return false;
         }
-        if let Some(r) = self
-            .session
-            .execution
-            .symbols
-            .get_mut(&key.0)
-            .and_then(|t| t.reservation.as_mut())
-        {
+        if let Some(r) = self.session.execution.reservations.get_mut(&key.0) {
             r.state = crate::execution::SendState::Registered;
         }
         self.register_submission(key);

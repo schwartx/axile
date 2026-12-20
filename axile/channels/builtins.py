@@ -122,7 +122,7 @@ def _create_ctp_broker(config: BaseAccountConfig):
     return CTPBroker(config)
 
 
-def _read_ctp(runtime, *, positions):
+def _read_ctp(runtime, *, positions, execution, deadline):
     from axile.executor.ctp.settlement import get_account_assets
 
     return get_account_assets(runtime, positions=positions)
@@ -177,10 +177,10 @@ def _create_gm_broker(config: BaseAccountConfig):
     return GMBroker(config)
 
 
-def _read_gm(runtime, *, positions):
+def _read_gm(runtime, *, positions, execution, deadline):
     from axile.executor.gm.reports import get_account_assets
 
-    return get_account_assets(runtime, positions=positions)
+    return get_account_assets(runtime, positions=positions, execution=execution, deadline=deadline)
 
 
 def _estimate_gm(runtime, *, subscribed):
@@ -203,10 +203,10 @@ def _create_tq_broker(config: BaseAccountConfig):
     return TQBroker(config)
 
 
-def _read_tq(runtime, *, positions):
+def _read_tq(runtime, *, positions, execution, deadline):
     from axile.executor.tq.fills import get_account_assets
 
-    return get_account_assets(runtime, positions=positions)
+    return get_account_assets(runtime, positions=positions, execution=execution)
 
 
 def _estimate_tq(runtime, *, subscribed):

@@ -6,7 +6,6 @@ from functools import partial
 
 from axile.executor.ctp.options import OptionActionRecord, OptionActionStatus, OptionActionType
 from axile.executor.instrument_catalog import catalog_deadline, catalog_remaining
-from axile.executor.order_submission_context import get_order_submission_context
 from axile.executor.quota import dispatch, quota_wait_budget
 
 __all__ = ["bind_channel", "OptionActionRecord", "OptionActionStatus", "OptionActionType"]
@@ -17,26 +16,7 @@ def bind_channel(runtime):
     broker, ledger = runtime.broker, runtime.ledger
 
     runtime.risk.request_links = OrderedDict()
-    bind_reports(broker, ledger, links=runtime.risk.request_links, catalog=partial(_catalog, runtime, ledger))
-
-
-def _require_new_order_ready(runtime):
-    """未归属成交只阻止新增委托，不阻止健康会话撤销已知订单。"""
-    from axile.executor.ctp.errors import CtpRequestError, CtpSessionRecoveryRequired
-
-    controller = runtime.executor.controller if runtime.executor else None
-    if controller is not None:
-        controller.checkpoint(runtime.ledger)
-    context = get_order_submission_context() or {}
-    bound = context.get("execution_id")
-    try:
-        runtime.ledger.require_order_session(
-            bound or (runtime.executor.execution_id if runtime.executor else None), bool(bound)
-        )
-    except ValueError as exc:
-        raise CtpRequestError(f"CTP {exc}") from exc
-    except RuntimeError as exc:
-        raise CtpSessionRecoveryRequired("本轮持仓账本失效，禁止新单") from exc
+    bind_reports(broker, ledger, links=runtime.risk.request_links, catalog=partial(_catalog, runtime))
 
 
 def bind_reports(broker, ledger, *, links=None, catalog=None):
@@ -65,10 +45,8 @@ def bind_reports(broker, ledger, *, links=None, catalog=None):
     broker.on_account_change = ledger.invalidate_assets
 
 
-def _catalog(trading, ledger, state, reason):
+def _catalog(trading, state, reason):
     """同步合约来源或报告加载进度。"""
-    if trading.ledger is not ledger:
-        return
     if state == "synchronized":
         trading.catalog.bind(partial(query_catalog, trading), channel="ctp")
     elif state == "catalog_progress":
@@ -83,7 +61,10 @@ def query_catalog(trading, symbols, timeout, *, by_product=False):
     records = []
     for item in symbols if symbols is not None else [None]:
         batch = None if item is None else [item]
-        with resident.catalog(broker._catalog_checkpoint) if resident else nullcontext(), quota_wait_budget(deadline):
+        with (
+            resident.catalog(trading.config, broker._catalog_checkpoint) if resident else nullcontext(),
+            quota_wait_budget(deadline),
+        ):
             records.extend(
                 dispatch(
                     trading,

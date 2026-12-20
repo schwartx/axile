@@ -44,7 +44,7 @@ def record_trade(broker, ledger, trade, order=None):
     )
 
 
-def read_account(trading, *, positions):
+def read_account(trading, *, positions, execution):
     """本地撮合和账户校准共用一次加锁的资产读取。"""
     broker = trading.broker
     with broker.lock:
@@ -52,9 +52,10 @@ def read_account(trading, *, positions):
             assets = broker.assets
             trading.ledger.apply_cash(trading.ledger.revision, assets.total_asset, assets.available_cash)
             return assets
-        execution = trading.executor.execution_id if trading.executor else None
+        # 撮合、入账和资产读取共用这把锁。新柜台实例的成交列表不能代表整日成交。
+        revision = trading.ledger.revision
         assets = broker.get_account_assets(execution=execution)
-        return trading.ledger.remember_assets(assets, execution, confirmed=list(broker.trades.values()))
+        return trading.ledger.remember_assets(assets, execution, revision=revision)
 
 
 class LocalBroker(Broker):

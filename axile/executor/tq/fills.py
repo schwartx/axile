@@ -20,7 +20,7 @@ def estimate_equity(runtime, *, subscribed: bool = True):
     return estimate_last(runtime.ledger, runtime.broker._quotes) if subscribed else None
 
 
-def get_account_assets(runtime, *, positions: Literal["local", "broker"] = "broker") -> AccountAssets:
+def get_account_assets(runtime, *, execution=None, positions: Literal["local", "broker"] = "broker") -> AccountAssets:
     """执行期复用本轮持仓，单独更新资金时核对查询版本。"""
     if positions == "local":
         revision = runtime.ledger.revision
@@ -29,12 +29,10 @@ def get_account_assets(runtime, *, positions: Literal["local", "broker"] = "brok
         return runtime.ledger.apply_cash(revision, cash.total_asset, cash.available_cash)
     if runtime.ledger.execution is not None:
         return runtime.ledger.read_assets(None, execution=runtime.ledger.execution)
-    return _get_account_assets(runtime, valuation_cache_only=False)
+    return _get_account_assets(runtime, execution=execution, valuation_cache_only=False)
 
 
-def _get_account_assets(runtime, *, valuation_cache_only):
-
-    execution = runtime.executor.execution_id if runtime.executor else None
+def _get_account_assets(runtime, *, execution, valuation_cache_only):
 
     return _observe(
         runtime.broker,
@@ -46,8 +44,9 @@ def _get_account_assets(runtime, *, valuation_cache_only):
     )
 
 
-def probe(broker, ledger, send):
+def probe(broker, ledger, guard):
     """登录并用本地目录核对本次持仓。"""
+    send = guard.dispatch
     from axile.executor.instrument_catalog import LocalInstrumentCatalogProvider
     from axile.executor.tq import bind_reports
 
@@ -129,12 +128,6 @@ def _query_catalog(broker, send, symbols, timeout):
 
 def _catalog_related_symbols(runtime) -> list[str]:
     return dispatch(runtime, "query_positions", runtime.broker._require_runtime().catalog_related_symbols)
-
-
-def _load_initial_assets(runtime, quantity: bool) -> AccountAssets:
-    if quantity:
-        return _get_account_assets(runtime, valuation_cache_only=True)
-    return get_account_assets(runtime)
 
 
 def prepare_order(runtime, symbol, direction, order_type, volume, kwargs):

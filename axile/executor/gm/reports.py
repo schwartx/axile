@@ -22,21 +22,23 @@ from axile.server._native._trading import (
 )
 
 
-def get_account_assets(runtime, *, positions: Literal["local", "broker"] = "broker") -> AccountAssets:
+def get_account_assets(
+    runtime, *, execution, deadline, positions: Literal["local", "broker"] = "broker"
+) -> AccountAssets:
     """获取账户资产，持仓与资金查询共用执行剩余时间。"""
-    pump = runtime.executor
     return _assets(
         runtime.broker,
         runtime.ledger,
         partial(dispatch, runtime),
         positions,
-        pump.execution_id if pump else None,
-        pump.controller.deadline if pump else None,
+        execution,
+        deadline,
     )
 
 
-def probe(broker, ledger, send):
+def probe(broker, ledger, guard):
     """登录后使用与生产相同的资金和持仓核对。"""
+    send = guard.dispatch
     from axile.executor.gm import bind_reports
 
     bind_reports(broker, ledger)

@@ -11,7 +11,7 @@ from axile.executor.constants.trading import PositionDirection
 from axile.executor.models.execution_result import TargetSizingDecision
 from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.executor.pricing import ConvertedPricing, Pricing
-from axile.server._native._trading import AccountAssets, Order, Position, PriceData, Trade
+from axile.server._native._trading import AccountAssets, Order, Position, PriceData, Trade, preview_weights
 
 if TYPE_CHECKING:
     from axile.server.account_runtime.runtime import AccountRuntime
@@ -151,7 +151,7 @@ class Context:
             if isinstance(spec, TargetSizingDecision):
                 raise ValueError(f"{symbol} 无法换算账户权重，{spec.reason_code}")
             inputs.append((symbol, weight, spec))
-        rows = owner.ledger.preview_weights(inputs)
+        rows = preview_weights(owner.ledger, inputs)
         for symbol, _, spec in inputs:
             if isinstance(spec, ConvertedPricing):
                 spec.annotate(rows[symbol])

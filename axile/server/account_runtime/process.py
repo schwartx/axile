@@ -81,7 +81,7 @@ async def _serve(account_id, handshake, output, lost, register):
         await recover_interrupted(account_id)
         runtime = AccountRuntime(account, binding)
         if not handshake.get("diagnostic"):
-            runtime.schedule.configure(account)
+            runtime.schedule.configure()
         service = AccountService(runtime)
         server = grpc.aio.server(interceptors=[Authorization(handshake["token"])], options=OPTIONS)
         add_AccountServiceServicer_to_server(service, server)
@@ -99,26 +99,26 @@ async def _serve(account_id, handshake, output, lost, register):
             output.close()
             tasks = [
                 asyncio.create_task(runtime.maintain()),
-                asyncio.create_task(collect_trace(runtime.state)),
+                asyncio.create_task(collect_trace(runtime)),
                 asyncio.create_task(service.shutdown.wait()),
                 asyncio.create_task(lost.wait()),
-                asyncio.create_task(runtime.schedule.run()),
+                asyncio.create_task(runtime.schedule.run(runtime)),
             ]
             completed, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in completed:
                 task.result()
             runtime.closing = True
-            if lost.is_set() and runtime.task and not runtime.state.progress.execution_id:
+            if lost.is_set() and runtime.task and runtime.executor is None:
                 await asyncio.gather(asyncio.shield(runtime.task), return_exceptions=True)
             if lost.is_set() and runtime.terminating:
                 await asyncio.gather(asyncio.shield(runtime.terminating), return_exceptions=True)
-            if lost.is_set() and runtime.task and runtime.state.progress.execution_id:
+            if lost.is_set() and runtime.executor is not None:
                 from axile.server.account_runtime import account_pb2 as pb
 
                 await terminate(
                     runtime,
                     pb.TerminateRequest(
-                        execution_id=runtime.state.progress.execution_id,
+                        execution_id=runtime.executor.execution_id,
                         reason="主进程已退出",
                         mode=pb.TerminateRequest.CANCEL_PENDING,
                     ),
@@ -139,7 +139,7 @@ async def _serve(account_id, handshake, output, lost, register):
             finally:
                 # 目录注销和最后一批额度确认必须先完成，再结束常驻流。
                 runtime.catalog.end_stream()
-                runtime.quota.end_stream()
+                runtime.risk.stream.end_stream()
                 runtime.state.end_stream()
                 await server.stop(0.2)
 

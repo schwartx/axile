@@ -35,9 +35,9 @@ async def runtime(native_database, monkeypatch):
     monkeypatch.setattr(execution, "_run", AsyncMock())
     binding = begin_connection_instance(account)
     assert binding is not None
-    monkeypatch.setattr(AccountRuntime, "ready", property(lambda runtime: runtime.reconciled))
+    monkeypatch.setattr(AccountRuntime, "ready", property(lambda runtime: runtime.reconciled_revision is not None))
     runtime = AccountRuntime(account, binding)
-    runtime.reconciled = True
+    runtime.reconciled_revision = 0
     return runtime
 
 
@@ -77,7 +77,7 @@ async def test_not_ready_frame_revokes_trusted_orders_despite_sdk_login(runtime,
     await runtime.state._attach_ledger(runtime, frame, request)
     assert json.loads(frame.current_orders_json)["complete"]
 
-    runtime.reconciled = False
+    runtime.reconciled_revision = None
     frame = pb.AccountUpdate(connection=runtime.state.connection(runtime))
     await runtime.state._attach_ledger(runtime, frame, request)
     assert not frame.HasField("current_orders_json")
@@ -169,13 +169,13 @@ async def test_overdue_rebalances_collapse_without_moving_the_next_tick(runtime,
     account.portfolio_id = 1
     account.cron_expr = "16,18,20,31 9 * * *"
     timer = runtime.schedule
-    timer.configure(account)
+    timer.configure()
     accepted = AsyncMock(return_value=True)
     monkeypatch.setattr(timer, "_accept", accepted)
     timer.changed.clear()
-    await timer._dispatch(first.replace(minute=21, second=30))
+    await timer._dispatch(runtime, first.replace(minute=21, second=30))
     point = first.replace(minute=20)
-    accepted.assert_awaited_once_with(point, market_session(runtime.config, point))
+    accepted.assert_awaited_once_with(runtime, point, market_session(runtime.config, point))
     assert timer.master == first.replace(minute=31)
 
 
@@ -223,7 +223,7 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     saved = await get_account(1)
     assert saved is not None
     runtime = AccountRuntime(saved, begin_connection_instance(saved))
-    runtime.quota = Mock(wait_ready=AsyncMock())
+    runtime.risk.stream = Mock(wait_ready=AsyncMock())
     await runtime.connect()
     assert runtime.executor is None
     assert isinstance(runtime.broker, LocalBroker) and runtime.executor is None
@@ -269,7 +269,7 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     assert runtime.executor is None
     # 调仓已受理但尚未登录，此时 slot 仍空闲，配置不能抢先落库。
     ready = asyncio.Event()
-    runtime.quota.wait_ready.side_effect = ready.wait
+    runtime.risk.stream.wait_ready.side_effect = ready.wait
     await execution.accept(runtime, _command("buy"))
     trade = runtime.task
     service = AccountService(runtime)
@@ -299,7 +299,12 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
 
     await asyncio.to_thread(repair_order_trades, runtime, *key)
     assert len(runtime.ledger.order_trades(key)) == 1
-    await asyncio.to_thread(runtime.broker.connect)
+    ledger = runtime.ledger
+    broker = runtime.broker
+    await runtime.disconnect()
+    await runtime.connect()
+    assert runtime.executor is None and runtime.broker is not broker
+    assert runtime.ledger is ledger and len(ledger.order_trades(key)) == 1
     assert runtime.broker.assets.contract_state and runtime.broker.assets.total_asset == 9999
     await execution.accept(
         runtime, pb.ExecuteRequest(kind=pb.ExecuteRequest.CLEAR_POSITIONS, trigger_source="manual", command_id="clear")

@@ -64,11 +64,11 @@ def validate_channel_connection(channel: str, config: BaseAccountConfig, report:
                     policy=_core.resolve_control_policy(channel),
                     termination_checkpoint=lambda symbol=None: broker.check_query_deadline(),
                 )
-                guard.bind(ledger)
+                guard.bind()
             else:
-                guard = Quota.standalone(ledger, channel, checkpoint=lambda symbol=None: broker.check_query_deadline())
+                guard = Quota.standalone(channel, checkpoint=lambda symbol=None: broker.check_query_deadline())
             monitor = broker.connection
-            report_assets(monitor, probe(broker, ledger, guard.dispatch))
+            report_assets(monitor, probe(broker, ledger, guard))
             if not ledger.complete:
                 watermark = ledger.order_version
                 orders = guard.dispatch("query_order", broker.get_pending_orders)

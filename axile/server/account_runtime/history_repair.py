@@ -7,8 +7,10 @@ from fastapi import HTTPException
 from msgspec import Meta
 
 from axile.channels import get_channel
-from axile.common.serialization import to_payload
+from axile.common.serialization import parse_input, to_payload
 from axile.executor.algorithms.utils.clock import clock_now_iso
+from axile.server.account_runtime import account_pb2 as pb
+from axile.server.account_runtime.transport import Busy
 from axile.server.connection_state import ConnectionBinding
 from axile.server.db.models.performance import RangeKey
 from axile.server.history_repair import HistoryProgress, fetch_quotes
@@ -169,3 +171,19 @@ class Corrections:
             data["config_key"] = self.config_key
             data["now"] = clock_now_iso()
         return await save(account_id, binding, **data)
+
+    async def correct(self, runtime, progress_id, data, *, automatic):
+        """修复期间占用唯一进度位置，配置保存和另一轮修复不得抢占。"""
+        account = await runtime.current()
+        await runtime.require_idle()
+        if runtime.repair or runtime.config_task:
+            raise Busy("账户正在修复历史数据或保存配置")
+        progress = runtime.repair = HistoryProgress(progress_id, lambda: runtime.state.notify(pb.WatchRequest.REPAIR))
+        progress.changed()
+        try:
+            if automatic:
+                return await repair(runtime, account, parse_input(HistoryRepair, data), progress)
+            return await self.apply(account.id, parse_input(ManualQuotes, data), runtime.state.binding)
+        finally:
+            runtime.repair = None
+            progress.changed()

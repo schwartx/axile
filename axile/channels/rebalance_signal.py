@@ -194,10 +194,10 @@ def _local_broker(config):
     return LocalBroker(config)
 
 
-def _read_local(runtime, *, positions):
+def _read_local(runtime, *, positions, execution, deadline):
     from axile.executor.local.broker import read_account
 
-    return read_account(runtime, positions=positions)
+    return read_account(runtime, positions=positions, execution=execution)
 
 
 def _local_sizing(broker, symbol, weight, price, assets, rule):

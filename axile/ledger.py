@@ -7,7 +7,6 @@ from contextlib import contextmanager
 from copy import deepcopy
 from datetime import UTC, datetime
 from enum import Enum, auto
-from threading import RLock
 from typing import Any
 from uuid import uuid4
 
@@ -32,7 +31,7 @@ class AccountRevisionChanged(RuntimeError):
 class Ledger(AccountLedger):
     """每个账户进程持有一个原生账本。在写入结束后分别通知账户和执行端。"""
 
-    __slots__ = ("on_change", "on_event", "on_disconnect", "control_lock", "control_signals")
+    __slots__ = ("on_change", "on_event", "on_disconnect")
 
     on_change: Callable[[bool], None] | None
 
@@ -41,8 +40,6 @@ class Ledger(AccountLedger):
         return super().__new__(cls, clock_now_iso(tz=UTC))
 
     def __init__(self):
-        self.control_lock = RLock()
-        self.control_signals = {}
         self.on_change = None
         self.on_event: Callable[[AccountEvent], None] | None = None
         self.on_disconnect: Callable[[str], None] | None = None
@@ -69,11 +66,21 @@ class Ledger(AccountLedger):
         self.changed(AccountEvent.SESSION)
         self.orders_changed(False)
 
+    def trading_day(self, day: str) -> bool:
+        """首个交易日只登记日期，跨日才撤销旧会话许可并唤醒等待者。"""
+        if not super().trading_day(day):
+            return False
+        self._session_invalidated("交易日切换，等待账户同步")
+        return True
+
     def disconnected(self, reason: str) -> None:
         """中止当前执行，保留当日委托与成交。"""
+        self.disconnect(reason, clock_now_iso(tz=UTC))
+        self._session_invalidated(reason)
+
+    def _session_invalidated(self, reason):
         if interrupt := self.on_disconnect:
             interrupt(reason)
-        self.disconnect(reason, clock_now_iso(tz=UTC))
         self.changed(AccountEvent.SESSION)
         self.orders_changed(False)
 

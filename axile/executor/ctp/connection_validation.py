@@ -40,8 +40,9 @@ def _load_sample(broker, send) -> dict[str, InstrumentRecord]:
     return catalog
 
 
-def probe(broker, ledger, send):
+def probe(broker, ledger, guard):
     """在结算确认后、放行启动成交前核对样本合约。"""
+    send = guard.dispatch
     from axile.executor.ctp import bind_reports
 
     snapshot = None

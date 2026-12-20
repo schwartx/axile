@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 from dataclasses import fields
 from hashlib import sha256
 from typing import Any, cast
 
+from loguru import logger
 from msgspec import UNSET
 
 from axile.channels import get_channel, list_channels
@@ -24,6 +27,7 @@ from axile.common.trade_channel import TradeChannel
 from axile.executor.local.sources import validate_signal_sources
 from axile.server._native import _core
 from axile.server.account_runtime import account_pb2 as pb
+from axile.server.account_runtime.transport import Busy, encode
 from axile.server.connection_state import connection_config_key
 from axile.server.db.models import Account, AccountUpdate, now_str
 from axile.server.db.models.account import AccountControlConfigError, validate_scheduled_algorithm_channels
@@ -114,6 +118,41 @@ def normalize_futures_controls(data: dict[str, Any], channel: str, previous: Acc
 _CONFIG_TYPES = {field.name: field.type for field in fields(Account)}
 
 
+async def apply_config(runtime, patch_json):
+    """等待在途操作结束后保存配置，回执由 RPC 调用方保管。"""
+    try:
+        # 受理、登录和收尾不一定持有 slot。排程和保存共用这把锁，避免补发抢先。
+        async with runtime.schedule.dispatch_lock:
+            while active := runtime.task or runtime.terminating:
+                await asyncio.wait([active])
+            async with runtime.slot, runtime.order_lock:
+                if runtime.closing or runtime.retired or runtime.repair:
+                    raise Busy("账户状态已改变，请重新保存")
+                return await _save_config(runtime, patch_json)
+    except Busy as exc:
+        error = str(exc)
+    except _core.NativeError as exc:
+        if exc.args[0] in {"ACCOUNT_CONFLICT", "ACCOUNT_INPUT", "PORTFOLIO_NOT_FOUND"}:
+            error = getattr(exc, "details", None) or exc.args[1]
+        else:
+            logger.exception("账户配置保存异常 account_id={}", runtime.account_id)
+            error = "保存结果未确认，请刷新账户核对"
+    except Exception:
+        logger.exception("账户配置应用异常 account_id={}", runtime.account_id)
+        error = "保存结果未确认，请刷新账户核对"
+    return pb.CommandResult(result_json=encode({"error": error}))
+
+
+async def _save_config(runtime, patch_json):
+    try:
+        patch = parse_input(AccountUpdate, json.loads(patch_json))
+        data = await prepare_patch(runtime.config, patch)
+    except (AccountControlConfigError, ValueError, TypeError) as exc:
+        return pb.CommandResult(result_json=encode({"error": account_input_error_detail(exc, None)}))
+    account = await update_config(runtime, data)
+    return pb.CommandResult(result_json=encode({"account": account}))
+
+
 async def update_config(runtime, data):
     """持有账户槽提交局部修改。事务成功后同步更新唯一的账户对象。"""
     changes = {key: from_payload(_CONFIG_TYPES[key], value) for key, value in data.items()}
@@ -140,7 +179,7 @@ async def update_config(runtime, data):
             setattr(account, name, value)
         account.updated_at = saved["updated_at"]
         if changes.keys() & {"is_started", "cron_expr", "supplement", "channel_options", "portfolio_id", "market"}:
-            runtime.schedule.configure(account)
+            runtime.schedule.configure()
         if "replay_recording_enabled" in changes:
             await native_call(runtime.replay_recorder.configure, account.replay_recording_enabled)
         runtime.state.notify(pb.WatchRequest.BASIC)

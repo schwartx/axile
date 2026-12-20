@@ -21,7 +21,21 @@ def closeable_volume(volume: float, frozen: float) -> float:
 
 def get_account_assets(runtime, *, positions="broker"):
     """通过已注册的渠道读取资产。"""
-    return runtime.plugin.read_assets(runtime, positions=positions)
+    # 受理早于登录。连接核对不能提前认领执行的持仓基准。
+    current = runtime.executor
+    context = current.execution_context if current else {}
+    if (
+        runtime.channel_type == "ctp"
+        and positions == "broker"
+        and context.get("trigger_source") in {"portfolio_calculation", "empty_positions"}
+    ):
+        return initial_assets(runtime)
+    return runtime.plugin.read_assets(
+        runtime,
+        positions=positions,
+        execution=context.get("execution_id"),
+        deadline=current.controller.deadline if context else None,
+    )
 
 
 def get_account_cash_flows(runtime) -> list[ChannelCashFlow]:
@@ -51,9 +65,8 @@ def initial_assets(runtime, *, require_positions=False, quantity=False):
 
 def load_assets(runtime, *, require_positions=False, quantity=False):
     """优先读取本轮账本，缺少初始持仓时才向柜台查询。"""
-    execution = runtime.ledger.initial_execution(
-        (runtime.executor.execution_id if runtime.executor else None), require_positions
-    )
+    expected = runtime.executor.execution_id
+    execution = runtime.ledger.initial_execution(expected, require_positions)
     if execution is not None:
         if runtime.channel_type == "ctp":
             from axile.executor.ctp import settlement
@@ -63,9 +76,9 @@ def load_assets(runtime, *, require_positions=False, quantity=False):
     if runtime.channel_type == "ctp":
         from axile.executor.ctp import settlement
 
-        return settlement.load_initial_assets(runtime, quantity)
-    if runtime.channel_type == "tq":
+        return settlement.load_initial_assets(runtime, expected)
+    if runtime.channel_type == "tq" and quantity:
         from axile.executor.tq import fills
 
-        return fills._load_initial_assets(runtime, quantity)
+        return fills._get_account_assets(runtime, execution=expected, valuation_cache_only=True)
     return get_account_assets(runtime)

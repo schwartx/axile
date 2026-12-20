@@ -23,7 +23,7 @@ from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_
 from axile.executor.termination import (
     ExecutionTerminated,
 )
-from axile.server._native import _core
+from axile.server._native import _core, _trading
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import connection
 from axile.server.account_runtime.runtime import AccountRuntime, bounded
@@ -116,8 +116,16 @@ async def accept(runtime: AccountRuntime, request: pb.ExecuteRequest, *, market=
             if exc.args[0] in ("SUPPLEMENT_NOT_RUNNABLE", "SCHEDULE_STOPPED"):
                 raise Busy("调度请求已失效") from exc
             raise
-        runtime.state.begin(key, kind)
-        runtime.catalog.last_execution = runtime.state.progress.changed_at
+        runtime.executor = Executor(
+            runtime.config,
+            runtime.ledger,
+            key,
+            kind=kind,
+            loop=runtime.state.loop,
+            notify=partial(runtime.state.notify, pb.WatchRequest.EXECUTION),
+        )
+        runtime.catalog.last_execution = runtime.executor.changed_at
+        runtime.state.execution_changed()
         runtime.task = asyncio.create_task(_run(runtime, request, key, market))
         return pb.ExecutionAccepted(execution_id=key)
     finally:
@@ -127,7 +135,7 @@ async def accept(runtime: AccountRuntime, request: pb.ExecuteRequest, *, market=
 
 async def begin(runtime, execution_id, market, *, algorithm=None):
     """组合准备期间仍可取消。实际交易前核验当前实例和补发步骤。"""
-    if runtime.state.progress.execution_id != execution_id or not runtime.ready:
+    if runtime.executor is None or runtime.executor.execution_id != execution_id or not runtime.ready:
         raise AccountConnectionUnavailable("账户未就绪")
     context = supplements.calendar_context(runtime.config, market)
     if not await native_operation(
@@ -205,20 +213,17 @@ def bind_execution(runtime, account, execution_id, *, trigger_source, algorithm=
             raise RuntimeError("上一额度会话尚未提交")
         current.set_context(trigger_source, algorithm)
         if guard is None:
-            runtime.risk.open(account, execution_id)
+            runtime.risk.open(account, execution_id, checkpoint=partial(current.checkpoint, runtime))
 
 
 def _end_execution(runtime):
     """释放当轮执行，迟到回报仍由连接绑定的账本处理。"""
     with runtime.resource_lock:
-        try:
-            if runtime.executor.execution_context:
-                try:
-                    runtime.risk.finish()
-                finally:
-                    runtime.ledger.end_execution()
-        finally:
-            runtime.executor = None
+        if runtime.executor.execution_context:
+            try:
+                runtime.risk.finish()
+            finally:
+                runtime.ledger.end_execution()
 
 
 async def _run(runtime, request, key, market):
@@ -240,7 +245,7 @@ async def _run(runtime, request, key, market):
         gm_session = None
         if market.channel == "gm" and not clear:
             gm_session = {"phase": stock_phase(now), "trading_day": market.day.isoformat()}
-        await asyncio.wait_for(runtime.quota.wait_ready(), 10)
+        await asyncio.wait_for(runtime.risk.stream.wait_ready(), 10)
         await runtime.connect()
         async with runtime.slot:
             account = await runtime.current()
@@ -259,7 +264,6 @@ async def _run(runtime, request, key, market):
             )
             termination = None
             with logger.contextualize(**log_context):
-                runtime.executor = Executor(runtime, key, clear=clear)
                 try:
                     logger.info("{}开始", action)
                     if missing_packages(account.trade_channel):
@@ -312,16 +316,11 @@ async def _run(runtime, request, key, market):
             facts = records.input_facts(account, facts, target, {}, clear=clear)
         await _record_failure(runtime, key, facts, action, exc)
     finally:
-        _release(runtime, key)
-
-
-def _release(runtime, key):
-    """执行收尾后释放唯一执行位置。"""
-    if runtime.termination_timer:
-        runtime.termination_timer.cancel()
-        runtime.termination_timer = None
-    runtime.task = None
-    runtime.state.finish(key)
+        if timer := runtime.executor.termination_timer:
+            timer.cancel()
+        runtime.executor = None
+        runtime.task = None
+        runtime.state.execution_changed()
 
 
 async def terminate(runtime: AccountRuntime, request):
@@ -335,7 +334,7 @@ async def terminate(runtime: AccountRuntime, request):
     runtime.terminating = asyncio.current_task()
     try:
         # 只等待已占位的受理写入，不等待交易任务结束。
-        if runtime.task and not runtime.state.progress.execution_id:
+        if runtime.task and runtime.executor is None:
             await asyncio.gather(asyncio.shield(runtime.task), return_exceptions=True)
         if request.HasField("execution_id"):
             row = await receipts.receipt(request.execution_id, runtime.account_id)
@@ -365,16 +364,14 @@ async def terminate(runtime: AccountRuntime, request):
 
 
 def _interrupt(runtime: AccountRuntime, row):
-    if runtime.state.progress.execution_id != row.execution_id or runtime.termination_timer:
+    current = runtime.executor
+    if current is None or current.execution_id != row.execution_id or current.termination_timer:
         return
-    if runtime.executor is None:
-        return
-    controller = runtime.executor.controller
+    controller = current.controller
     controller.reason = row.cancel_reason
     controller.mode = row.terminate_mode.value
     controller.cancel_event.set()
-    runtime.state.progress.status = Status.TERMINATING.value
-    runtime.termination_timer = asyncio.get_running_loop().call_later(5, os._exit, 125)
+    current.termination_timer = asyncio.get_running_loop().call_later(5, os._exit, 125)
 
 
 def execute(runtime, row, evidence, notification, label, market, target):
@@ -382,18 +379,13 @@ def execute(runtime, row, evidence, notification, label, market, target):
     account = runtime.config
     execution_id = row.execution_id
     pump = runtime.executor
-    if (
-        pump is None
-        or pump.execution_id != execution_id
-        or runtime.state.progress.execution_id != execution_id
-        or row.kind.value != runtime.state.progress.kind
-    ):
+    if pump is None or pump.execution_id != execution_id or row.kind != pump.kind:
         raise RuntimeError("执行与已受理命令不匹配")
     bind_execution(runtime, account, execution_id, trigger_source=row.trigger_source, algorithm=label)
-    runtime.state.report(execution_id, "snapshot")
+    pump.report_progress("snapshot")
     reason = "failed"
     try:
-        closed = pump.prepare(evidence, market, target=target)
+        closed = pump.prepare(runtime, evidence, market, target=target)
         symbols = (
             tuple(p.symbol for p in pump.snapshot.positions) if pump.close_all_positions else tuple(pump.target.targets)
         )
@@ -405,7 +397,7 @@ def execute(runtime, row, evidence, notification, label, market, target):
             trade_rules=pump.trade_rules, forbidden_symbols=pump.forbidden_symbols, risk_symbols=pump.risk_symbols
         )
         records.freeze_input(row, facts, to_payload(pump.snapshot, mode="json"))
-        staged = _run_engine(pump, facts, row, notification, closed)
+        staged = _run_engine(runtime, pump, facts, row, notification, closed)
         reason = staged["status"]
         return staged
     except ExecutionTerminated as exc:
@@ -417,9 +409,8 @@ def execute(runtime, row, evidence, notification, label, market, target):
         runtime.replay_recorder.end_execution(execution_id, {"ending_reason": reason})
 
 
-def _run_engine(pump, facts, row, notification, closed):
+def _run_engine(runtime, pump, facts, row, notification, closed):
     """只在账户受理并冻结输入后进入，交易线程返回暂存回执。"""
-    runtime = pump.runtime
     ledger = pump.book
     controller = pump.controller
     notify = None
@@ -431,7 +422,7 @@ def _run_engine(pump, facts, row, notification, closed):
             logger=runtime.logger,
             account_mark=runtime.broker.account_mark,
         )
-    pump.run_prepared(closed, bool(facts.get("require_portfolio_positions")))
+    pump.run_prepared(runtime, closed, bool(facts.get("require_portfolio_positions")))
     request = {
         "database": str(db.database_path()),
         "account_id": row.account_id,
@@ -445,7 +436,7 @@ def _run_engine(pump, facts, row, notification, closed):
         },
     }
     if closed:
-        return ledger.stage_closed(request, notify)
-    return ledger.stage_execution(
+        return _trading.stage_closed(ledger, request, notify)
+    return pump.engine.stage_execution(
         row.execution_id, request, pump.method, pump.strategies, pump.reference_quotes, pump.snapshot, notify
     )

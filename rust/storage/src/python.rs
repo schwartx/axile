@@ -261,7 +261,7 @@ fn control_open(
     path: &str,
     io: &Bound<'_, PyAny>,
     now: i64,
-    ledger: &Bound<'_, PyAny>,
+    risk: &Bound<'_, PyAny>,
     active: Option<String>,
 ) -> PyResult<()> {
     let zone = io
@@ -274,7 +274,7 @@ fn control_open(
         "account_id": crate::control_policy_python::input(&io.getattr("account_id")?)?,
         "control_date": day, "start_ms": start, "end_ms": end, "active_instance_id": active
     });
-    let cached = ledger
+    let cached = risk
         .call_method1("control_baseline", (&day, &zone))?
         .extract::<Option<bool>>()?;
     let baseline = py

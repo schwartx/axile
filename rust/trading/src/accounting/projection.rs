@@ -2,7 +2,7 @@ use super::*;
 use axile_accounting::control::{Receipt, Rules};
 
 #[derive(Default)]
-pub(super) struct Projection {
+pub(super) struct RequestFields {
     seq: u64,
     fields: HashMap<usize, Py<PyDict>>,
 }
@@ -28,7 +28,7 @@ pub(super) fn wait_info(receipt: &Receipt) -> (i64, Vec<String>) {
     )
 }
 
-impl PyLedger {
+impl PyRisk {
     fn control_deltas(
         &self,
         id: &str,

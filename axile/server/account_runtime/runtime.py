@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from functools import partial
 from typing import TYPE_CHECKING
 
 from loguru import logger
@@ -16,9 +17,9 @@ from axile.executor.quota import dispatch
 from axile.executor.replay_actions import record_quote
 from axile.ledger import Ledger
 from axile.server._native._trading import PriceData
+from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import connection, replay
 from axile.server.account_runtime.catalog import CatalogProvider
-from axile.server.account_runtime.mirror import QuotaStream
 from axile.server.account_runtime.quota import Risk
 from axile.server.account_runtime.state import AccountState
 from axile.server.account_runtime.timeouts import watch_deadline
@@ -50,22 +51,23 @@ class AccountRuntime:
         self.equity = None
         self.executor: Executor | None = None
         self.resource_lock = threading.RLock()
-        self.reconciled = False
         self.config = account
         self.plugin: ChannelPlugin | None = None
         self._callback_dispatcher = None
         from axile.server.account_runtime.schedule import Schedule
 
-        self.schedule = Schedule(self)
-        self.disconnected = False
-        self.connection_attempted = False
         self.reconciled_revision = None
         self.connection_error: BaseException | None = None
         self.next_connect_at = 0.0
         self.retry_at = 0.0
         self.state = AccountState(binding)
-        self.quota = QuotaStream(binding)
-        self.risk = Risk(self)
+        self.schedule = Schedule(account, partial(self.state.notify, pb.WatchRequest.SCHEDULE))
+        self.risk = Risk(
+            binding,
+            self.resource_lock,
+            self.retire,
+            partial(self.state.loop.call_soon_threadsafe, self.state.maintenance.set),
+        )
         self.catalog = CatalogProvider(account)
         self.generation = 0
         self.slot = asyncio.Lock()
@@ -74,7 +76,6 @@ class AccountRuntime:
         self.config_task: asyncio.Task | None = None
         self.repair = None
         self.terminating: asyncio.Task | None = None
-        self.termination_timer: asyncio.TimerHandle | None = None
         self.closing = False
         self.retired = False
         self.replay_recorder = replay.create_recorder(account, self.state)
@@ -155,7 +156,7 @@ class AccountRuntime:
         """断开只释放本代柜台资源。"""
         async with self.slot:
             await self.current()
-            if not self.disconnected or self.broker is not None:
+            if not self.state.disconnected or self.broker is not None:
                 await bounded(connection.disconnect, self, seconds=60)
 
     def read_sync(self, account, query):

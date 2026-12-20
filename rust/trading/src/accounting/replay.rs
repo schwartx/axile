@@ -195,7 +195,7 @@ impl Binding {
 }
 impl PyLedger {
     pub(super) fn capture_invalidated(&self, py: Python<'_>) {
-        if self.2.is_some() {
+        if self.1.is_some() {
             for key in self.0.session.active_keys() {
                 self.capture(py, None, |c| c.missing(key));
             }
@@ -207,7 +207,7 @@ impl PyLedger {
         paired: Option<&PyOrder>,
         build: impl FnOnce(&mut Snapshot<'_>) -> Option<Input>,
     ) {
-        let Some(binding) = &self.2 else { return };
+        let Some(binding) = &self.1 else { return };
         if binding.failed.load(Ordering::Relaxed) {
             return;
         }

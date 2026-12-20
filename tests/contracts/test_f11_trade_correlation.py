@@ -8,8 +8,9 @@ from openctp_ctp import thosttraderapi as td
 from axile.common.serialization import copy_data
 from axile.executor import pricing
 from axile.executor.algorithms.utils.clock import clock_now_ms
+from axile.executor.commands import _require_ctp_order_ready
 from axile.executor.constants.trading import PositionDirection
-from axile.executor.ctp import _require_new_order_ready, settlement
+from axile.executor.ctp import settlement
 from axile.executor.ctp.broker import CTPBroker
 from axile.executor.ctp.errors import CtpRequestError
 from axile.ledger import AccountRevisionChanged, Ledger
@@ -72,13 +73,13 @@ def test_trade_before_order_is_retained_blocks_new_orders_and_replayed_once(brok
     assert not runtime.ledger.order_trades(key)
     assert runtime.ledger.orders_blocked()
     with pytest.raises(CtpRequestError, match="未归属"):
-        _require_new_order_ready(runtime)
+        _require_ctp_order_ready(runtime)
     runtime.broker.on_order(changed(broker.order, OrderSysID="late", OrderRef="11"))
     assert [trade.order_id for trade in runtime.ledger.order_trades(key)] == ["20260909:7:1:11"]
     runtime.broker._on_trade(trade)
     runtime.broker.on_order(changed(broker.order, OrderSysID="late", OrderRef="11"))
     assert len(runtime.ledger.order_trades(key)) == 1
-    _require_new_order_ready(runtime)
+    _require_ctp_order_ready(runtime)
 
 
 def test_standard_reports_need_no_channel_identity():
@@ -118,7 +119,7 @@ def test_ambiguous_mapping_cannot_overwrite_previous_identity(broker):
         settlement.identify_trade(runtime.ledger, runtime.broker._convert_trade(broker.trade))
     assert runtime.ledger.orders_blocked()
     with pytest.raises(CtpRequestError, match="歧义"):
-        _require_new_order_ready(runtime)
+        _require_ctp_order_ready(runtime)
 
 
 def market_quote(symbol: str) -> PriceData:

@@ -1,20 +1,12 @@
 //! Python 仅负责参数提取与错误类型映射。
-use super::engine::{
-    answer, failure, Answer, ErrorRow, Notification, PyCommand, PyOrderState, PyProgress,
-    PyQuantities,
-};
+use super::engine::PyQuantities;
 use super::{
     assets::{PyAssets, PyPosition},
     facts::{PyOrder, PyTrade},
 };
 use axile_accounting::channels::{BalanceUpdate, WalletDetail, WalletFunds, WalletSnapshot};
-use axile_accounting::control::{
-    AuditRow, Bucket, ControlSession, Hit, Progress, QueueRow, Quota, Window,
-};
-use axile_accounting::engine::{self, Intent};
-use axile_accounting::execution::Positions;
+use axile_accounting::engine;
 use axile_accounting::session::{FillKey, OrderMetadata};
-use axile_accounting::sizing::Specification;
 use axile_accounting::valuation;
 use axile_accounting::{
     activity::{Failure, Query},
@@ -22,7 +14,6 @@ use axile_accounting::{
     resident::*,
     WalletRow,
 };
-use pyo3::types::PyDict;
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
@@ -50,37 +41,7 @@ fn order_metadata(py: Python<'_>, row: &OrderMetadata) -> PyOrderMetadata {
     )
 }
 
-// 公共端点按网络出口共享限流，账户签名请求仍使用 Resident。
-#[pyclass(name = "PublicRequests", module = "axile.server._native._trading")]
-#[derive(Default)]
-pub(super) struct PublicRequests(Quota);
-#[pymethods]
-impl PublicRequests {
-    #[new]
-    fn new() -> Self {
-        Self::default()
-    }
-    fn available(&self, now: i64) -> bool {
-        self.0.restricted_until(now).is_none()
-    }
-    #[pyo3(signature=(kind,now,deadline))]
-    fn limited(&mut self, kind: &str, now: i64, deadline: Option<i64>) -> PyResult<Option<i64>> {
-        self.0.feedback(kind, now, deadline).map_err(error)?;
-        Ok(self.0.restricted_until(now))
-    }
-}
-#[path = "projection.rs"]
-mod projection;
-use projection::*;
-type Advance = (
-    Vec<PyCommand>,
-    Vec<Notification>,
-    Option<f64>,
-    bool,
-    Option<u64>,
-);
-
-fn views<T, V: From<T>>(rows: Vec<T>) -> Vec<V> {
+pub(super) fn views<T, V: From<T>>(rows: Vec<T>) -> Vec<V> {
     rows.into_iter().map(V::from).collect()
 }
 
@@ -92,11 +53,11 @@ pub(super) fn error(e: Error) -> PyErr {
 }
 
 // PyErr 延迟到归还账本借用后再构造 Python 异常。不能在这里触发可能释放 GIL 的异常归一化。
-pyo3::create_exception!(_trading, LedgerCommandError, PyRuntimeError);
+pyo3::create_exception!(_trading, CommandError, PyRuntimeError);
 
 fn command_error(e: Error) -> PyErr {
     let f = engine::Failure::from(e);
-    LedgerCommandError::new_err((f.message, f.code, f.retry_after))
+    CommandError::new_err((f.message, f.code, f.retry_after))
 }
 
 #[pyclass(
@@ -106,64 +67,9 @@ fn command_error(e: Error) -> PyErr {
 )]
 pub(super) struct PyLedger(
     pub(super) Resident,
-    HashMap<String, Projection>,
     pub(super) Option<super::replay::Binding>,
     pub(super) Option<std::sync::mpsc::Sender<Vec<AccountTrade>>>,
 );
-
-#[derive(FromPyObject)]
-#[pyo3(from_item_all)]
-struct Baseline {
-    #[pyo3(default)]
-    incomplete: bool,
-    control_date: String,
-    counters: Vec<Counter>,
-    recent_allowed: Vec<Allowed>,
-}
-#[derive(FromPyObject)]
-#[pyo3(from_item_all)]
-struct Counter {
-    symbol: Option<String>,
-    bucket_type: String,
-    bucket_start: String,
-    operation: String,
-    delta_count: i64,
-}
-#[derive(FromPyObject)]
-#[pyo3(from_item_all)]
-struct Allowed {
-    symbol: Option<String>,
-    operation: String,
-    occurred_at_ms: i64,
-}
-impl Baseline {
-    fn restore(self, quota: &mut Quota, window: &Window) {
-        let date = self.control_date;
-        let counts = self
-            .counters
-            .into_iter()
-            .filter(|row| {
-                date == window.0 && (row.bucket_type == "day" || row.bucket_start == window.2)
-            })
-            .map(|row| {
-                (
-                    (
-                        date.clone(),
-                        row.symbol,
-                        row.bucket_type,
-                        row.bucket_start,
-                        row.operation,
-                    ),
-                    row.delta_count,
-                )
-            });
-        let recent = self
-            .recent_allowed
-            .into_iter()
-            .map(|row| ((row.symbol, row.operation), row.occurred_at_ms));
-        quota.load(counts, recent);
-    }
-}
 
 #[derive(FromPyObject)]
 enum FillTerms {
@@ -185,35 +91,9 @@ type Cursor = ((u64, u64, bool), Vec<FillKey>);
 type Effects = Option<bool>;
 type Confirmation = (bool, Option<PyOrder>, bool, Effects);
 
-fn ctp_operation(name: &str, action: Option<&str>) -> PyResult<&'static str> {
-    Ok(match name {
-        "ReqAuthenticate" => "authenticate",
-        "ReqUserLogin" => "trader_login",
-        "ReqSettlementInfoConfirm" => "confirm_settlement",
-        "ReqOrderAction" => "cancel_order_ctp",
-        "ReqQryInstrument" => "query_instruments",
-        "ReqQryInstrumentCommissionRate" => "query_commission_rates",
-        "ReqQryInstrumentMarginRate" | "ReqQryExchangeMarginRate" => "query_margin_rates",
-        "ReqQryTradingAccount" | "ReqQryTransferSerial" => "query_account",
-        "ReqQryInvestorPosition" => "query_positions",
-        "ReqQryDepthMarketData" => "query_depth_market_data",
-        "ReqQryOrder" => "query_orders",
-        "ReqQryTrade" => "ctp_query_trades",
-        "ReqQrySettlementInfoConfirm" => "query_settlement_status",
-        "ReqQrySettlementInfo" => "query_settlement_info",
-        "ReqOptionSelfCloseInsert" => "option_self_close",
-        "ReqOptionSelfCloseAction" => "cancel_option_self_close",
-        "ReqExecOrderInsert" if action == Some("exercise") => "option_exercise",
-        "ReqExecOrderInsert" if action == Some("abandon") => "option_abandon",
-        "ReqExecOrderAction" if action == Some("exercise") => "cancel_option_exercise",
-        "ReqExecOrderAction" if action == Some("abandon") => "cancel_option_abandon",
-        _ => return Err(PyValueError::new_err(format!("未知 CTP 指令: {name}"))),
-    })
-}
-
 impl PyLedger {
     fn capture_assets(&self, py: Python<'_>) {
-        if self.2.is_some() {
+        if self.1.is_some() {
             if let Ok(view) = self.0.read_assets(None, self.0.execution()) {
                 self.capture(py, None, |c| c.assets(view));
             }
@@ -233,138 +113,6 @@ impl PyLedger {
         });
     }
 
-    // Python 提供时钟和 I/O 唤醒对象；等待、回调时没有 PyLedger 借用。
-    fn authorize(
-        slf: &Bound<'_, Self>,
-        io: &Bound<'_, PyAny>,
-        id: &str,
-        request: (Option<u64>, String, Option<String>, Option<String>),
-        source: &str,
-        deadlines: Vec<f64>,
-        cmd: Option<&PyCommand>,
-        checkpoint: Option<&Bound<'_, PyAny>>,
-    ) -> PyResult<(usize, Option<Hit>)> {
-        let (command, op, symbol, order) = request;
-        let (deadline, cleanup) = slf
-            .try_borrow()?
-            .0
-            .request_budget(cmd.map(|c| &c.0), id, &op, symbol.as_deref(), deadlines)
-            .map_err(error)?;
-        let clock = io.getattr("wait_clock")?;
-        let wall = || io.call_method0("_now_ms")?.extract::<i64>();
-        let now = || clock.call_method0("monotonic")?.extract::<f64>();
-        let start = wall()?;
-        let key = slf
-            .try_borrow_mut()?
-            .0
-            .enqueue_operation(
-                id,
-                command,
-                &op,
-                symbol.as_deref(),
-                order.as_deref(),
-                start,
-                deadline,
-            )
-            .map_err(error)?;
-        let mut ms = start;
-        let mut listener = None;
-        let result: PyResult<(usize, Option<Hit>)> = (|| {
-            loop {
-                if let Some(event) = &listener {
-                    let event: &Bound<'_, PyAny> = event;
-                    event.call_method0("clear")?;
-                }
-                if let Some(check) = checkpoint.filter(|_| !cleanup) {
-                    check.call1((symbol.as_deref(),))?;
-                }
-                ms = wall()?;
-                let t = now()?;
-                if let Some(ticket) = command {
-                    slf.try_borrow()?
-                        .0
-                        .operation_key(id, ticket, order.as_deref())
-                        .map_err(error)?;
-                }
-                let progress = slf
-                    .try_borrow_mut()?
-                    .0
-                    .progress_operation(id, key, source, order.as_deref(), ms, t)
-                    .map_err(error)?;
-                match progress {
-                    Progress::Timeout => {
-                        return Err(pyo3::exceptions::PyTimeoutError::new_err(
-                            "等待账户流控额度超时",
-                        ))
-                    }
-                    Progress::Complete(i, hit) => return Ok((i, hit)),
-                    Progress::Wait(delay) => {
-                        // 先注册再重读，覆盖注册期间释放额度或中断的情况。
-                        let Some(event) = &listener else {
-                            listener = Some(io.call_method1("_listen", (key.1,))?);
-                            continue;
-                        };
-                        let next = slf.try_borrow()?.0.quota.next(ms);
-                        io.call_method1("_signal", (next,))?;
-                        if let Some(seconds) = delay {
-                            let signaled = clock
-                                .call_method1("event_wait", (event, seconds))?
-                                .is_truthy()?;
-                            if !signaled && now()? <= t && wall()? <= ms {
-                                return Err(pyo3::exceptions::PyTimeoutError::new_err(
-                                    "流控等待已达到时钟边界",
-                                ));
-                            }
-                        } else {
-                            event.call_method0("wait")?;
-                        }
-                    }
-                }
-            }
-        })();
-        let next = slf.try_borrow_mut()?.0.quota.release(key, ms);
-        if listener.is_some() {
-            io.call_method1("_unlisten", (key.1, next))?;
-        } else if next.is_some() {
-            io.call_method1("_signal", (next,))?;
-        }
-        result
-    }
-    // 发送可能切换到 SDK 专用线程，固定原始会话和收据，不再从 Python 上下文查找。
-    fn send_validator<'py>(
-        slf: &Bound<'py, Self>,
-        io: &Bound<'_, PyAny>,
-        id: String,
-        index: usize,
-    ) -> PyResult<Bound<'py, pyo3::types::PyCFunction>> {
-        let book = slf.clone().unbind();
-        let clock = io.clone().unbind();
-        pyo3::types::PyCFunction::new_closure(
-            slf.py(),
-            None,
-            None,
-            move |args, _| -> PyResult<Py<PyAny>> {
-                let io = clock.bind(args.py());
-                let ms = io.call_method0("_now_ms")?.extract()?;
-                let now = io
-                    .getattr("wait_clock")?
-                    .call_method0("monotonic")?
-                    .extract()?;
-                book.bind(args.py())
-                    .try_borrow_mut()?
-                    .confirm_operation(&id, index, ms, now)?;
-                Ok(args.py().None())
-            },
-        )
-    }
-    fn confirm_operation(&mut self, id: &str, index: usize, ms: i64, now: f64) -> PyResult<()> {
-        let b = &mut self.0;
-        let session = b
-            .controls
-            .get_mut(id)
-            .ok_or_else(|| PyRuntimeError::new_err("流控会话已结束"))?;
-        b.quota.confirm(session, index, ms, now).map_err(error)
-    }
     fn identify_stock(&mut self, py: Python<'_>, mut fact: ClientReport) -> PyResult<ClientReport> {
         let (symbol, id, client, exchange) = match &fact {
             ClientReport::Order(o) => {
@@ -415,7 +163,7 @@ impl PyLedger {
     }
     // 回放只需检查本次调用前尚未归属的键，不保留第二份成交。
     fn cursor(&self) -> Cursor {
-        let pending = if self.2.is_some() {
+        let pending = if self.1.is_some() {
             self.0.pending_fill_keys().cloned().collect()
         } else {
             Vec::new()
@@ -450,7 +198,7 @@ impl PyLedger {
     }
 
     pub(super) fn publish_trades(&mut self) -> PyResult<()> {
-        if let Some(send) = &self.3 {
+        if let Some(send) = &self.2 {
             let rows = self.0.take_account_trades();
             if !rows.is_empty() {
                 send.send(rows)
@@ -472,13 +220,13 @@ impl PyLedger {
     #[new]
     #[pyo3(signature = (started=None))]
     fn new(started: Option<String>) -> Self {
-        Self(Resident::new(started), HashMap::new(), None, None)
+        Self(Resident::new(started), None, None)
     }
 
     #[pyo3(signature=(capture=None))]
     fn bind_replay(&mut self, py: Python<'_>, capture: Option<Py<super::replay::Capture>>) {
-        self.2 = capture.map(|handle| super::replay::Binding::new(py, handle));
-        if self.2.is_some() {
+        self.1 = capture.map(|handle| super::replay::Binding::new(py, handle));
+        if self.1.is_some() {
             self.capture_assets(py);
             for row in self.0.pending(None) {
                 self.capture(py, None, |c| c.order(&PyOrder::from(row), "report"));
@@ -486,444 +234,15 @@ impl PyLedger {
         }
     }
 
-    #[staticmethod]
-    fn futures_scope(symbol: &str, products: Vec<(String, String)>) -> Option<String> {
-        engine::futures_scope(symbol, &products)
-    }
-    #[pyo3(signature=(run,deadline,flags,parallel,request,control))]
-    fn start_engine(
-        &mut self,
-        run: &str,
-        deadline: Option<f64>,
-        flags: (bool, bool),
-        parallel: usize,
-        request: &Bound<'_, PyAny>,
-        control: String,
-    ) -> PyResult<()> {
-        self.0
-            .start_engine(
-                run,
-                deadline,
-                flags,
-                parallel,
-                super::request::start(request)?,
-                control,
-            )
-            .map_err(error)
-    }
-    fn control_baseline(&self, day: &str, zone: &str) -> Option<bool> {
-        self.0
-            .quota
-            .baseline
-            .as_ref()
-            .filter(|(date, tz, _)| date == day && tz == zone)
-            .map(|(_, _, incomplete)| *incomplete)
-    }
-    #[pyo3(signature=(id, identity, source, policy, ms, baseline=None))]
-    fn open_control(
-        slf: &Bound<'_, Self>,
-        id: String,
-        identity: (Option<String>, String),
-        source: String,
-        policy: &Bound<'_, PyAny>,
-        ms: i64,
-        baseline: Option<Baseline>,
-    ) -> PyResult<()> {
-        if baseline.as_ref().is_some_and(|b| {
-            b.counters
-                .iter()
-                .any(|r| !matches!(r.bucket_type.as_str(), "day" | "minute"))
-        }) {
-            return Err(PyValueError::new_err("无效额度时间桶"));
-        }
-        let input = policy.call_method0("flow_input")?.extract()?;
-        let session = ControlSession::from_policy(input, source).map_err(error)?;
-        let w = session.window(ms).map_err(error)?;
-        let mut ledger = slf.try_borrow_mut()?;
-        if let (Some(account), channel) = identity {
-            ledger.0.quota.bind((account, channel)).map_err(error)?;
-        }
-        ledger.0.quota.prune(&w);
-        if let Some(baseline) = baseline {
-            if baseline.control_date != w.0 {
-                return Err(PyValueError::new_err("额度基线已跨日，请重新准备"));
-            }
-            ledger.0.quota.baseline = Some((
-                w.0.clone(),
-                session.timezone.name().into(),
-                baseline.incomplete,
-            ));
-            baseline.restore(&mut ledger.0.quota, &w);
-        }
-        ledger.1.insert(id.clone(), Projection::default());
-        ledger.0.controls.insert(id, session);
-        Ok(())
-    }
-    fn close_control(&mut self, id: &str) {
-        self.1.remove(id);
-        self.0.controls.remove(id);
-    }
-    #[pyo3(signature=(io,display=true))]
-    fn control_snapshot<'py>(
-        slf: &Bound<'py, Self>,
-        io: &Bound<'py, PyAny>,
-        display: bool,
-    ) -> PyResult<Bound<'py, PyDict>> {
-        let ms = io.call_method0("_now_ms")?.extract()?;
-        let frame = slf.try_borrow_mut()?.snapshot_for(io, ms, display)?;
-        if display {
-            frame.set_item(
-                "actual_policy",
-                io.getattr("policy")?.call_method0("model_dump")?,
-            )?;
-        }
-        Ok(frame)
-    }
-    #[staticmethod]
-    fn control_history<'py>(
-        policy: &Bound<'py, PyAny>,
-        baseline: Baseline,
-        ms: i64,
-    ) -> PyResult<Vec<Bound<'py, PyDict>>> {
-        history(policy, baseline, ms)
-    }
-    fn control_records<'py>(&self, io: &Bound<'py, PyAny>) -> PyResult<Records<'py>> {
-        self.records_for(io)
-    }
-    fn control_wait(&self, id: &str, index: usize) -> PyResult<(i64, Vec<String>)> {
-        let row = self
-            .0
-            .control(id)
-            .map_err(error)?
-            .events
-            .get(&index)
-            .ok_or_else(|| PyValueError::new_err("流控记录已过期"))?;
-        Ok(wait_info(&row.0))
-    }
-    fn control_pin(&mut self, id: &str, indices: Vec<usize>, active: bool) -> PyResult<()> {
-        let session = self
-            .0
-            .controls
-            .get_mut(id)
-            .ok_or_else(|| PyRuntimeError::new_err("流控会话已结束"))?;
-        for index in indices {
-            session.pin(index, active);
-        }
-        Ok(())
-    }
-    fn control_update<'py>(
-        &mut self,
-        io: &Bound<'py, PyAny>,
-        index: usize,
-        outcome: String,
-        metadata: &Bound<'py, PyDict>,
-    ) -> PyResult<Option<Bound<'py, PyDict>>> {
-        self.update_for(io, index, outcome, metadata)
-    }
-    fn control_outcome(&mut self, id: &str, index: usize, outcome: String) -> PyResult<()> {
-        self.0
-            .controls
-            .get_mut(id)
-            .ok_or_else(|| PyRuntimeError::new_err("流控会话已结束"))?
-            .outcome(index, outcome);
-        Ok(())
-    }
-    // 只在队列取得许可后调用 SDK；阻塞、重入回调和结果投递期间不借用账本。
-    #[pyo3(signature=(io, request, source, deadlines, cmd, call, metadata))]
-    fn dispatch(
-        slf: &Bound<'_, Self>,
-        io: &Bound<'_, PyAny>,
-        request: (Option<u64>, String, Option<String>, Option<String>),
-        source: &str,
-        deadlines: Vec<f64>,
-        cmd: Option<&PyCommand>,
-        call: &Bound<'_, PyAny>,
-        metadata: &Bound<'_, PyDict>,
-    ) -> PyResult<Py<PyAny>> {
-        let id = io.getattr("instance_id")?.extract::<String>()?;
-        let mut request = request;
-        let native_request = request.1.starts_with("Req");
-        if native_request {
-            let action = metadata
-                .call_method1("pop", ("option_action", slf.py().None()))?
-                .extract::<Option<String>>()?;
-            let operation = ctp_operation(&request.1, action.as_deref())?;
-            metadata.set_item("request_name", &request.1)?;
-            metadata.set_item("group", axile_accounting::control::CTP_GROUP)?;
-            request.1 = operation.to_owned();
-        }
-        let op = request.1.clone();
-        if !axile_accounting::control::operations().any(|key| key == op) {
-            return Err(PyValueError::new_err(format!("未知账户指令: {op}")));
-        }
-        let checkpoint = io.getattr("termination_checkpoint")?;
-        let (index, blocked) = Self::authorize(
-            slf,
-            io,
-            &id,
-            request,
-            source,
-            deadlines,
-            cmd,
-            (!checkpoint.is_none()).then_some(&checkpoint),
-        )?;
-        slf.try_borrow_mut()?
-            .remember_fields(&id, index, metadata)?;
-        if let Some(hit) = blocked {
-            let (detail, message) = slf.try_borrow()?.blocked_for(io, &id, index, &hit)?;
-            return Err(PyErr::from_value(
-                io.call_method1("_blocked", (detail, message))?,
-            ));
-        }
-        let result = (|| -> PyResult<_> {
-            io.call_method1("_started", (index,))?;
-            let mirror = io.getattr("counter_mirror")?;
-            if !mirror.is_none() {
-                // 先取出本次实际变动的累计桶，再释放账本借用。同步等待期间允许回报重入。
-                let (deltas, warning) = {
-                    let book = slf.try_borrow()?;
-                    let session = book.0.control(&id).map_err(error)?;
-                    let row = &session.events[&index];
-                    let warning = if row.0 .4.is_some() {
-                        Some(book.event(io, &id, session, index, row)?)
-                    } else {
-                        None
-                    };
-                    (book.deltas_for(io, &id, Some(index))?, warning)
-                };
-                mirror.call1((&id, deltas, warning))?;
-            }
-            let result = if matches!(op.as_str(), "place_order" | "cancel_order") {
-                let confirm = Self::send_validator(slf, io, id.clone(), index)?;
-                call.call1((confirm,))?
-            } else {
-                call.call0()?
-            };
-            if op == "place_order" && !result.is_none() {
-                let order = result.getattr("order_id")?.extract::<String>()?;
-                let mut book = slf.try_borrow_mut()?;
-                let session = book
-                    .0
-                    .controls
-                    .get_mut(&id)
-                    .ok_or_else(|| PyRuntimeError::new_err("流控会话已结束"))?;
-                session
-                    .events
-                    .get_mut(&index)
-                    .ok_or_else(|| PyRuntimeError::new_err("流控记录已过期"))?
-                    .3 = Some(order);
-            }
-            Ok(result.unbind())
-        })();
-        let outcome = match op.as_str() {
-            _ if result.is_err() => "downstream_error",
-            "place_order" | "cancel_order" => "submitted",
-            "query_order" | "query_trades" => "fetched",
-            "query_account" | "query_positions" if !native_request => "fetched",
-            _ => "accepted",
-        };
-        slf.try_borrow_mut()?
-            .control_outcome(&id, index, outcome.into())?;
-        io.call_method1("_finished", (index,))?;
-        result
-    }
-    fn check_broker_limit(&self, now: i64) -> PyResult<()> {
-        if let Some(until) = self.0.quota.restricted_until(now) {
-            return Err(PyRuntimeError::new_err(format!(
-                "柜台限流尚未解除，到期时间 {until}"
-            )));
-        }
-        Ok(())
-    }
-    fn discard_operation(&mut self, ticket: u64, ms: i64) -> Option<u64> {
-        self.0.discard_operation(ticket, ms)
-    }
-    #[pyo3(signature=(kind,now,deadline=None))]
-    fn broker_limit(&mut self, kind: &str, now: i64, deadline: Option<i64>) -> PyResult<()> {
-        self.0.quota.feedback(kind, now, deadline).map_err(error)
-    }
-
-    fn advance(&mut self, run: &str, now: f64, wall: i64) -> PyResult<Advance> {
-        let batch = self.0.advance(run, now, wall).map_err(error)?;
-        let commands = batch.commands.into_iter().map(PyCommand).collect();
-        let notices = batch
-            .completed
-            .into_iter()
-            .map(|n| {
-                (
-                    n.ticket,
-                    n.status,
-                    n.handle,
-                    n.error
-                        .map(|f| (f.code, f.message, f.blocked, f.retry_after)),
-                    n.trade.map(PyTrade::from),
-                )
-            })
-            .collect();
-        Ok((
-            commands,
-            notices,
-            batch.wake,
-            batch.finished,
-            self.0.quota.next(wall),
-        ))
-    }
-    fn respond(&mut self, run: &str, cmd: &PyCommand, reply: Answer, now: f64) -> PyResult<()> {
-        self.0
-            .respond(run, &cmd.0, answer(reply)?, now)
-            .map_err(error)
-    }
-    fn strategy_finished(&mut self, run: &str, leg: u64, issue: Option<ErrorRow>) -> PyResult<()> {
-        self.0
-            .strategy_finished(run, leg, issue.map(failure))
-            .map_err(error)
-    }
-    fn stop_engine(&mut self, run: &str, cancel: bool) -> PyResult<()> {
-        self.0.stop_engine(run, cancel).map_err(error)
-    }
-    fn check_command(
-        &self,
-        run: &str,
-        cmd: &PyCommand,
-        now: f64,
-        wall: i64,
-        valuable: Option<bool>,
-    ) -> PyResult<bool> {
-        self.0
-            .authorize_command(run, &cmd.0, now, wall, valuable)
-            .map_err(|e| LedgerCommandError::new_err((e.message, e.code, e.retry_after)))
-    }
-    fn engine_deadline(&self, run: &str) -> PyResult<Option<f64>> {
-        self.0.engine_deadline(run).map_err(error)
-    }
-    #[pyo3(signature=(run, strategies, assets, inputs=None))]
-    fn execution_symbols(
-        slf: &Bound<'_, Self>,
-        run: &str,
-        strategies: &Bound<'_, PyDict>,
-        assets: &Bound<'_, PyAny>,
-        inputs: Option<&Bound<'_, PyAny>>,
-    ) -> PyResult<(&'static str, Py<PyDict>)> {
-        let summary = slf.borrow().0.engine_results(run).map_err(error)?;
-        let status = summary.status;
-        let assets: Py<PyAssets> = if assets.is_callable() {
-            if let Some(issue) = summary.refresh_error.as_deref().filter(|s| !s.is_empty()) {
-                return Err(PyRuntimeError::new_err(issue.to_owned()));
-            }
-            assets.call0()?.extract()?
-        } else {
-            assets.extract()?
-        };
-        Ok((
-            status,
-            super::output::symbols(
-                summary,
-                strategies,
-                &mut Default::default(),
-                inputs,
-                &assets,
-            )?,
-        ))
-    }
-    #[allow(clippy::too_many_arguments)]
-    fn stage_execution(
-        slf: &Bound<'_, Self>,
-        run: &str,
-        request: &Bound<'_, PyDict>,
-        inputs: &Bound<'_, PyAny>,
-        strategies: &Bound<'_, PyDict>,
-        references: &Bound<'_, PyDict>,
-        assets: Py<PyAssets>,
-        notification: Option<&Bound<'_, PyAny>>,
-    ) -> PyResult<Py<PyAny>> {
-        let summary = slf.borrow().0.engine_results(run).map_err(error)?;
-        super::output::stage_summary(
-            request,
-            assets,
-            summary,
-            strategies,
-            references.extract()?,
-            inputs,
-            notification,
-        )
-    }
-    fn strategy_position(&self, run: &str, leg: u64) -> PyResult<PyProgress> {
-        self.0
-            .strategy_position(run, leg)
-            .map(|row| PyProgress { row })
-            .map_err(error)
-    }
-    fn strategy_volume(
-        &mut self,
-        run: &str,
-        leg: u64,
-        volume: Option<f64>,
-        cumulative_at: Option<i64>,
-    ) -> PyResult<Option<f64>> {
-        self.0
-            .strategy_volume(run, leg, volume, cumulative_at)
-            .map_err(error)
-    }
-    fn strategy_orders(&self, run: &str, leg: u64) -> PyResult<Vec<u64>> {
-        self.0.strategy_orders(run, leg).map_err(error)
-    }
-    fn strategy_trades(&self, run: &str, leg: u64, handle: Option<u64>) -> PyResult<Vec<PyTrade>> {
-        self.0
-            .strategy_trades(run, leg, handle)
-            .map(views)
-            .map_err(error)
-    }
-    fn strategy_order(&self, run: &str, leg: u64, handle: u64) -> PyResult<PyOrderState> {
-        self.0
-            .strategy_order(run, leg, handle)
-            .map(|row| PyOrderState { row })
-            .map_err(error)
-    }
-    fn withdraw(&mut self, run: &str, leg: u64, ticket: u64) {
-        self.0.withdraw(run, leg, ticket)
-    }
-    fn request_exercise(
-        &mut self,
-        run: &str,
-        leg: u64,
-        request: (String, u64, bool, f64),
-        deadline: f64,
-    ) -> PyResult<u64> {
-        let (action, qty, check, interval) = request;
-        self.0
-            .request(
-                run,
-                leg,
-                Intent::Exercise(action, qty, check, interval),
-                Some(deadline),
-            )
-            .map_err(error)
-    }
-    #[staticmethod]
-    fn linear_order(
-        volume: f64,
-        step: f64,
-        buy: bool,
-        closing: bool,
-    ) -> PyResult<(f64, &'static str)> {
-        Ok((
-            axile_accounting::sizing::quantize(volume, step).map_err(error)?,
-            engine::position_side(buy, closing),
-        ))
-    }
-    fn clear_targets(&self, include_frozen: bool) -> PyResult<(Positions, Positions)> {
-        self.0.clear_targets(include_frozen).map_err(error)
-    }
     fn missing_orders(&self) -> Vec<(&str, &str)> {
         self.0.missing_orders()
     }
     fn needs_fills(&self, totals: &PyTurnover) -> bool {
         self.0.needs_fills(&totals.0)
     }
-    fn trading_day(&mut self, day: String) -> PyResult<()> {
+    fn trading_day(&mut self, day: String) -> PyResult<bool> {
         self.publish_trades()?;
-        self.0.trading_day(day);
-        Ok(())
+        Ok(self.0.trading_day(day))
     }
     #[pyo3(signature = (message=None, started=None))]
     fn disconnect(&mut self, py: Python<'_>, message: Option<String>, started: Option<String>) {
@@ -1142,7 +461,7 @@ impl PyLedger {
                 sampled,
             )
             .map_err(error)?;
-        if self.2.is_some() {
+        if self.1.is_some() {
             for &index in &accepted {
                 self.capture_order(py, rows[index].get(), "report");
             }
@@ -1320,7 +639,7 @@ impl PyLedger {
             .0
             .record_trade(row.row.clone(), terms, report)
             .map_err(error)?;
-        if book.2.is_some() {
+        if book.1.is_some() {
             let changed = paired
                 .filter(|_| book.0.order_version() != version)
                 .and_then(|order| book.current_order(order));
@@ -1373,44 +692,6 @@ impl PyLedger {
     fn unsettled(&self) -> bool {
         self.0.unsettled()
     }
-    fn stage_closed(
-        slf: &Bound<'_, Self>,
-        request: &Bound<'_, PyDict>,
-        notification: Option<&Bound<'_, PyAny>>,
-    ) -> PyResult<Py<PyAny>> {
-        let closed = slf.borrow().0.closed_session().map_err(error)?;
-        super::output::stage_closed(slf.py(), closed, request, notification)
-    }
-    // A portfolio preview is one read of the resident ledger. It cannot start or alter a plan.
-    fn preview_weights<'py>(
-        slf: &Bound<'py, Self>,
-        inputs: Vec<(String, f64, Specification)>,
-    ) -> PyResult<Bound<'py, PyDict>> {
-        let rows = {
-            let ledger = slf.borrow();
-            let planning = ledger.0.planning(inputs.iter().map(|row| row.0.as_str()));
-            inputs
-                .iter()
-                .map(|(symbol, weight, spec)| {
-                    planning
-                        .preview(symbol, *weight, spec)
-                        .map(|size| (symbol, size))
-                        .map_err(error)
-                })
-                .collect::<PyResult<Vec<_>>>()?
-        };
-        let out = PyDict::new(slf.py());
-        for (symbol, size) in rows {
-            out.set_item(
-                symbol,
-                super::engine::sizing_model(slf.py(), symbol, &size)?,
-            )?;
-        }
-        Ok(out)
-    }
-    fn begin_cancel(&mut self) -> PyResult<PySweep> {
-        self.0.begin_sweep().map(PySweep).map_err(error)
-    }
     fn sending(&mut self, symbol: &str, token: u64) -> PyResult<()> {
         self.0.sending(symbol, token).map_err(command_error)
     }
@@ -1451,7 +732,7 @@ impl PyLedger {
                             None,
                         )
                         .map_err(error)?;
-                    if deliver && self.2.is_some() {
+                    if deliver && self.1.is_some() {
                         self.capture_fill(py, trade.get(), None, None, &mut before.1);
                     }
                 }
@@ -1620,29 +901,6 @@ impl PyLedger {
             self.capture(py, None, |c| c.wallet(positions.iter(), &updates));
         }
         Ok(accepted)
-    }
-}
-
-#[pyclass(name = "OrderSweep", module = "axile.server._native._trading")]
-struct PySweep(engine::Sweep);
-
-#[pymethods]
-impl PySweep {
-    fn advance(&mut self, book: &PyLedger, issue: Option<ErrorRow>) -> Option<PyCommand> {
-        self.0.respond(issue.map(failure));
-        self.0.next(&book.0, false).map(|action| {
-            PyCommand(engine::Command {
-                ticket: 0,
-                symbol: String::new(),
-                leg: 0,
-                action,
-            })
-        })
-    }
-
-    fn finish(&self, book: &mut PyLedger) -> (HashMap<Key, f64>, Option<(bool, String)>) {
-        let pending = self.0.pending(&book.0);
-        (book.0.cancel_deltas(), pending)
     }
 }
 

@@ -6,7 +6,6 @@ from contextlib import contextmanager
 from functools import partial
 from math import isfinite
 from typing import Any, Literal, cast
-from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from openctp_ctp import thosttraderapi as td
@@ -83,11 +82,6 @@ def get_account_assets(runtime, *, positions: Literal["local", "broker"] = "brok
     """读取虚拟交易所当前资金和持仓观测。"""
     if positions == "local":
         return read_execution_assets(runtime, runtime.ledger.execution, refresh_cash=True)
-    if runtime.executor and runtime.executor.execution_context.get("trigger_source") in {
-        "portfolio_calculation",
-        "empty_positions",
-    }:
-        return asset_observations.initial_assets(runtime)
     if runtime.ledger.execution is not None:
         return read_execution_assets(runtime, runtime.ledger.execution)
     return _sync_account(runtime)
@@ -242,9 +236,8 @@ def initial_account_assets(runtime, *, require_positions=False, quantity=False) 
         raise
 
 
-def load_initial_assets(runtime, quantity: bool) -> AccountAssets:
+def load_initial_assets(runtime, execution: str) -> AccountAssets:
     """读取无挂单时的起始持仓。"""
-    execution = (runtime.executor.execution_id if runtime.executor else None) or uuid4().hex
     version = _idle_position_version(runtime, reconciling=True)
     if version is None:
         order_cancellation.cancel_all_orders(runtime)

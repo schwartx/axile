@@ -673,6 +673,7 @@ impl Account {
         available: f64,
         traded: Option<f64>,
         confirmed: Option<Vec<ConfirmedFill>>,
+        same_revision: bool,
         activity: &mut Activity,
     ) -> bool {
         let total = traded.unwrap_or_default();
@@ -685,6 +686,16 @@ impl Account {
         }
         let aligned = match confirmed {
             Some(fills) => self.confirm(&book, traded, fills, activity),
+            // 同步撮合以同一修订的持仓校准。未决委托、未入账成交或持仓差异均不能放行。
+            None if same_revision => {
+                self.unbound.is_empty()
+                    && self.trades.len() == self.booked_count
+                    && self.orders.values().all(|entity| {
+                        let o = entity.read();
+                        o.terminal() && o.aligned()
+                    })
+                    && self.confirm_positions(&book, HashMap::new())
+            }
             None => {
                 !self.needs_fills(total)
                     && self

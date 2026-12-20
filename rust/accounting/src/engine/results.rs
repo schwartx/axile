@@ -117,22 +117,22 @@ fn summarize(
     (status, message, code)
 }
 
-impl Resident {
-    pub fn engine_results(&self, run: &str) -> LedgerResult<Summary> {
-        let d = self.driver(run)?;
-        if d.stage != Stage::Finish {
+impl Driver {
+    pub fn engine_results(&self, book: &Resident, run: &str) -> LedgerResult<Summary> {
+        self.require_owner(book, run)?;
+        if self.stage != Stage::Finish {
             return Err(runtime("账户尚未完成执行"));
         }
-        let unavailable = (!self.readable(None)).then(|| {
+        let unavailable = (!book.readable(None)).then(|| {
             Failure::blocked(
                 "COMMON.POSITION.UNCONFIRMED",
                 "委托与成交尚未核清，暂不可用整户持仓",
             )
         });
-        let refresh = d.refresh_error.as_ref().or(unavailable.as_ref());
+        let refresh = self.refresh_error.as_ref().or(unavailable.as_ref());
         let mut rows = Vec::new();
-        for (symbol, target, code, message, blocked) in &d.rejections {
-            let orders = self.pending(Some(symbol));
+        for (symbol, target, code, message, blocked) in &self.rejections {
+            let orders = book.pending(Some(symbol));
             let status = if code == CLOSED && orders.is_empty() {
                 "NOOP"
             } else if *blocked {
@@ -148,8 +148,8 @@ impl Resident {
                 orders,
             ));
         }
-        for job in &d.jobs {
-            let mut owned: Vec<_> = self
+        for job in &self.jobs {
+            let mut owned: Vec<_> = book
                 .session
                 .execution
                 .owned
@@ -160,20 +160,21 @@ impl Resident {
             let mut orders = Vec::new();
             let mut evidence = Vec::new();
             for (key, _) in &owned {
-                if let Some(o) = self.account.orders.get(*key) {
+                if let Some(o) = book.account.orders.get(*key) {
                     let o = o.read();
                     orders.push(o.row(key));
                     evidence.push(o.evidence(key));
                 }
             }
-            self.session.activity.enrich(&mut orders, &self.account)?;
-            let task = self.session.execution.symbols.get(&job.symbol);
-            let start = task.map(|t| t.baseline);
+            book.session.activity.enrich(&mut orders, &book.account)?;
+            let task = job.plan.baseline.map(|_| &job.plan);
+            let start = job.plan.baseline;
             let target = job.opening.or_else(|| task.and_then(|t| t.goal()));
-            let (net, outcome) = self.settlement(
+            let (net, outcome) = book.settlement(
                 &job.symbol,
+                task,
                 &evidence,
-                refresh.is_some() && self.account.settled(None),
+                refresh.is_some() && book.account.settled(None),
             );
             let (expected, confirmed, terminal, progress, rejected, reached) = outcome;
             let actual = (net.is_finite() && confirmed != Some(false)).then_some(net);
@@ -234,11 +235,11 @@ impl Resident {
                 orders,
             ));
         }
-        if d.clearing && refresh.is_none() {
-            let mut remaining: Vec<_> = self
+        if self.clearing && refresh.is_none() {
+            let mut remaining: Vec<_> = book
                 .held_symbols()?
                 .into_iter()
-                .filter(|s| !d.targets.excluded(s) && !rows.iter().any(|r| &r.0 == s))
+                .filter(|s| !self.targets.excluded(s) && !rows.iter().any(|r| &r.0 == s))
                 .collect();
             remaining.sort_unstable();
             for s in remaining {
@@ -256,7 +257,7 @@ impl Resident {
             }
         }
         let (status, error, code) = summarize(&rows, refresh);
-        let empty_clear = d.clearing && rows.is_empty() && refresh.is_none();
+        let empty_clear = self.clearing && rows.is_empty() && refresh.is_none();
         let outcome = crate::conclusion::outcome_from_status(status);
         let skipped = if crate::conclusion::success(status) {
             rows.iter().filter(|r| skipped(r)).count()
@@ -273,7 +274,7 @@ impl Resident {
         let rows = rows
             .into_iter()
             .map(|row| {
-                let plan = d.evidence.get(&row.0);
+                let plan = self.evidence.get(&row.0);
                 let decision = crate::conclusion::decision(
                     &row,
                     plan.is_some_and(|p| p.strategy),

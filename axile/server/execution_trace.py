@@ -131,17 +131,17 @@ def collect(pid: int | None = None) -> None:
                 logger.exception("Trace 流不可读: {}", path.parent.name)
 
 
-async def collect_trace(state):
+async def collect_trace(runtime):
     """执行期的 Trace 采集独立于业务状态，不触发账户检查。"""
     from axile.executor.algorithms.utils.clock import clock_async_sleep
 
     while True:
-        await state.trace.wait()
-        state.trace.clear()
+        await runtime.state.trace.wait()
+        runtime.state.trace.clear()
         await asyncio.to_thread(collect_process, os.getpid())
-        if state.progress.execution_id:
+        if runtime.executor is not None:
             await clock_async_sleep(1, background=True)
-            state.trace.set()
+            runtime.state.trace.set()
 
 
 def collect_process(pid: int) -> None:

@@ -70,9 +70,9 @@ class Broker(ABC):
         finally:
             self._close()
 
-    def connection_revision(self) -> int | None:
-        """SDK 会话代次。"""
-        return None
+    def connection_revision(self) -> int:
+        """不支持原生重连的渠道在同一实例内代次固定。"""
+        return 0
 
     def connection_recovery_in_progress(self) -> bool:
         """SDK 是否正在自行恢复。"""

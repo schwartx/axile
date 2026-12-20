@@ -22,10 +22,7 @@ from axile.server.account_runtime.orders import cancellation_failures, order_sna
 from axile.server.account_runtime.topics import Topic, position_fields, read_topic
 from axile.server.account_runtime.transport import encode
 from axile.server.connection_state import ConnectionBinding, record_connection_observation
-from axile.server.db.models import now_str
 from axile.server.native_store import native_call
-
-PHASE_ORDER = ("triggered", "snapshot", "planning", "executing", "settling")
 
 
 class AccountState:
@@ -47,7 +44,6 @@ class AccountState:
         self.loop = asyncio.get_running_loop()
         self.maintenance = asyncio.Event()
         self.trace = asyncio.Event()
-        self.progress = pb.Progress()
         self.revision = 0
         self.readers: dict[int, set[asyncio.Event]] = {}
         self._pending: set[int] = set()
@@ -112,44 +108,22 @@ class AccountState:
                 self.loop.call_soon_threadsafe(self.maintenance.set)
 
     @property
+    def disconnected(self):
+        """主动断开由最后一次会话观察确定。"""
+        with self._lock:
+            return self._session is not None and self._session.status == "disconnected"
+
+    @property
     def needs_reconciliation(self) -> bool:
         """原生连接故障恢复后仍需一次真实核对，成功回调不能直接恢复会话就绪。"""
         with self._lock:
             return self._session is not None and self._session.status in {"error", "recovering"}
 
-    def begin(self, execution_id, kind):
-        """新的执行拥有独立的阶段身份。"""
-        self.progress = pb.Progress(
-            execution_id=execution_id,
-            phase="triggered",
-            changed_at=now_str(),
-            status="RUNNING",
-            kind=kind.value,
-        )
+    def execution_changed(self):
+        """受理和释放执行槽时唤醒订阅者、维护和追踪任务。"""
         self.notify(Topic.EXECUTION)
         self.maintenance.set()
         self.trace.set()
-
-    def report(self, execution_id, phase):
-        """从渠道线程投递阶段，所有写操作在账户事件循环内排序。"""
-        self.loop.call_soon_threadsafe(self._advance, execution_id, phase)
-
-    def _advance(self, execution_id, phase):
-        if execution_id != self.progress.execution_id or phase not in PHASE_ORDER:
-            return
-        if PHASE_ORDER.index(phase) > PHASE_ORDER.index(self.progress.phase):
-            self.progress.phase = phase
-            self.progress.changed_at = now_str()
-            self.notify(Topic.EXECUTION)
-
-    def finish(self, execution_id):
-        """清空已结束的进度，拒绝其迟到回调。"""
-        if self.progress.execution_id == execution_id:
-            self.progress.Clear()
-            self.progress.changed_at = now_str()
-            self.notify(Topic.EXECUTION)
-            self.maintenance.set()
-            self.trace.set()
 
     def connection_table(self, run_id: str, step_id: str) -> dict | None:
         """只返回同一次连接已生成的步骤表，不触发柜台查询。"""
@@ -169,9 +143,9 @@ class AccountState:
         if progress:
             progress = _summary(progress)
             progress["steps"] = [_summary(step) for step in progress.get("steps", [])]
-        status = "disconnected" if runtime.disconnected else session.status if session else "uninitialized"
+        status = session.status if session else "uninitialized"
         market = None
-        if not runtime.disconnected and (read := getattr(runtime.broker, "market_data_status", None)):
+        if status != "disconnected" and (read := getattr(runtime.broker, "market_data_status", None)):
             try:
                 status_market = read()
             except Exception:
@@ -270,7 +244,12 @@ class AccountState:
             frame.generation = runtime.generation
             frame.connection.CopyFrom(self.connection(runtime))
         elif topic == Topic.EXECUTION:
-            frame.execution.CopyFrom(self.progress)
+            if current := runtime.executor:
+                frame.execution.execution_id = current.execution_id
+                frame.execution.phase = current.phase
+                frame.execution.changed_at = current.changed_at
+                frame.execution.kind = current.kind.value
+                frame.execution.status = "TERMINATING" if current.controller.mode else "RUNNING"
             frame.execution.sampled_at_ms = clock_now_ms()
         elif topic == Topic.ESTIMATE:
             frame.generation = runtime.generation

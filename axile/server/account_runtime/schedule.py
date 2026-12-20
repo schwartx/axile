@@ -70,9 +70,10 @@ def _prepare_after(now: datetime) -> datetime:
 class Schedule(Scheduler):
     """一个账户一个唤醒点，交易执行与补发串行。"""
 
-    def __init__(self, runtime):
+    def __init__(self, account, notify):
         super().__init__()
-        self.runtime = runtime
+        self.account = account
+        self._notify = notify
         self.cron: Cron | None = None
         self.master: datetime | None = None
         self.prepare: datetime | None = None
@@ -82,7 +83,7 @@ class Schedule(Scheduler):
 
     async def _scheduled_market(self, point, now):
         """只在原排程窗口内追调，过期或休市保留跳过记录。"""
-        market = market_session(self.runtime.config, point)
+        market = market_session(self.account, point)
         if market.allows(now):
             return market
         reason = market.reason_code or "CALENDAR.SESSION_CLOSED"
@@ -91,7 +92,7 @@ class Schedule(Scheduler):
         await native_operation(
             "record_schedule_skip",
             {
-                "account_id": self.runtime.account_id,
+                "account_id": self.account.id,
                 "channel": market.channel,
                 "triggered_at": point.isoformat(),
                 "calendar_id": market.calendar_id or "",
@@ -104,15 +105,16 @@ class Schedule(Scheduler):
 
     def stop(self):
         """清仓受理后立即撤销自动调度。"""
-        self.runtime.config.is_started = False
+        self.account.is_started = False
         self.cron = None
         self.master = self.prepare = self.pending = None
         self.refresh = False
         self.changed.set()
-        self.runtime.state.notify(pb.WatchRequest.SCHEDULE)
+        self._notify()
 
-    def configure(self, account):
+    def configure(self):
         """按已保存的配置重算排程，规则未变时保留到期点。"""
+        account = self.account
         now = _now()
         cron = account_cron(account)
         if cron != self.cron:
@@ -122,21 +124,20 @@ class Schedule(Scheduler):
         self.pending = None
         self.refresh = bool(account.supplement and cron)
         self.changed.set()
-        self.runtime.state.notify(pb.WatchRequest.SCHEDULE)
+        self._notify()
 
-    def idle(self) -> bool:
+    def idle(self, runtime) -> bool:
         """整库传输仅在无追单且下一分钟没有交易或盘前准备时启动。"""
-        r = self.runtime
         if (
-            r.task
-            or r.terminating
-            or r.slot.locked()
-            or r.closing
-            or r.retired
+            runtime.task
+            or runtime.terminating
+            or runtime.slot.locked()
+            or runtime.closing
+            or runtime.retired
             or self.pending
             or self.refresh
             or self.dispatch_lock.locked()
-            or r.config_task
+            or runtime.config_task
         ):
             return False
         cutoff = _now() + timedelta(minutes=1)
@@ -153,20 +154,19 @@ class Schedule(Scheduler):
             )
         return min(points, default=None)
 
-    async def run(self):
+    async def run(self, runtime):
         """等待配置、最近到期点或当前执行结束。"""
-        r = self.runtime
         while True:
             self.changed.clear()
             try:
-                if r.closing or r.retired:
+                if runtime.closing or runtime.retired:
                     await self.changed.wait()
                     continue
-                if task := r.config_task or r.task or r.terminating:
+                if task := runtime.config_task or runtime.task or runtime.terminating:
                     await asyncio.wait([task])
                     continue
                 if self.refresh:
-                    group = await supplements.pending_group(r.account_id)
+                    group = await supplements.pending_group(runtime.account_id)
                     if not self.changed.is_set():
                         self.pending = group
                         self.refresh = False
@@ -175,17 +175,16 @@ class Schedule(Scheduler):
                 if deadline is None or deadline > _now():
                     await self._wait(deadline)
                     continue
-                if r.slot.locked():
-                    async with r.slot:
+                if runtime.slot.locked():
+                    async with runtime.slot:
                         continue
                 async with self.dispatch_lock:
-                    await self._dispatch(_now())
+                    await self._dispatch(runtime, _now())
             except Exception:
-                logger.exception("账户排程处理失败 account_id={}", r.account_id)
+                logger.exception("账户排程处理失败 account_id={}", runtime.account_id)
                 await self._wait(_now() + timedelta(seconds=5))
 
-    async def _dispatch(self, now):
-        r = self.runtime
+    async def _dispatch(self, runtime, now):
         if self.pending and now >= datetime.fromisoformat(self.pending["group"]["expires_at"]):
             self.refresh = True
             return
@@ -193,46 +192,45 @@ class Schedule(Scheduler):
             point = self.cron.latest_due(self.master, now)
             following = self.cron.next(point, exclusive=True)
             if market := await self._scheduled_market(point, now):
-                if r.config.supplement:
-                    group = await supplements.create_group(r.config, point, following, market.closes_at)
+                if runtime.config.supplement:
+                    group = await supplements.create_group(runtime.config, point, following, market.closes_at)
                     if self.changed.is_set():
                         return
                     self.pending = group
                     if group:
-                        await self._accept(point, market, group["steps"][0]["id"])
+                        await self._accept(runtime, point, market, group["steps"][0]["id"])
                         self.refresh = True
-                elif not await self._accept(point, market):
+                elif not await self._accept(runtime, point, market):
                     return
             if not self.changed.is_set():
                 self.master = following
-                r.state.notify(pb.WatchRequest.SCHEDULE)
+                self._notify()
             return
         if self.pending:
             step = self.pending["steps"][0]
             point = datetime.fromisoformat(step["scheduled_at"]).astimezone(SCHEDULER_TIMEZONE)
             if point <= now:
                 if not (market := await self._scheduled_market(point, now)):
-                    await supplements.cancel_groups(r.account_id, "schedule_interrupted", pending_step=step["id"])
+                    await supplements.cancel_groups(runtime.account_id, "schedule_interrupted", pending_step=step["id"])
                 else:
-                    await self._accept(point, market, step["id"])
+                    await self._accept(runtime, point, market, step["id"])
                 self.refresh = True
                 return
         if self.prepare and self.prepare <= now:
             from axile.server.execution.catalog_preheat import preheat_window
 
             self.prepare = _prepare_after(now)
-            if preheat_window(now) and r.ready:
+            if preheat_window(now) and runtime.ready:
                 from axile.server.settlement_fees import sync_latest_fees
 
-                await r.catalog.update_priority(preheat=True)
-                if r.config.trade_channel == "ctp" and not r.task and not r.slot.locked():
-                    await sync_latest_fees(r)
+                await runtime.catalog.update_priority(preheat=True)
+                if runtime.config.trade_channel == "ctp" and not runtime.task and not runtime.slot.locked():
+                    await sync_latest_fees(runtime)
 
-    async def _accept(self, point, market, step_id=None):
+    async def _accept(self, runtime, point, market, step_id=None):
         from axile.server.account_runtime.execution import accept
 
-        r = self.runtime
-        command_id = step_id or uuid5(NAMESPACE_URL, f"axile:{r.account_id}:{point.isoformat()}").hex
+        command_id = step_id or uuid5(NAMESPACE_URL, f"axile:{runtime.account_id}:{point.isoformat()}").hex
         request = pb.ExecuteRequest(
             kind=pb.ExecuteRequest.REBALANCE,
             trigger_source="scheduler",
@@ -241,8 +239,8 @@ class Schedule(Scheduler):
         )
         try:
             # terminate 等待的是本次受理，不得等待常驻调度协程。
-            await asyncio.create_task(accept(r, request, market=market))
+            await asyncio.create_task(accept(runtime, request, market=market))
         except Busy:
             # 有新的手动任务抢先占位时仍保留到期点。配置失效时由账户停止旧排程。
-            return not (r.config_task or r.task or r.terminating or r.slot.locked())
+            return not (runtime.config_task or runtime.task or runtime.terminating or runtime.slot.locked())
         return True

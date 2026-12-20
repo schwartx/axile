@@ -8,6 +8,7 @@ from axile.executor.quota import dispatch
 from axile.executor.replay_actions import replay_operation
 from axile.executor.termination import ExecutionTerminated
 from axile.executor.termination_cleanup import cleanup_timeout
+from axile.server._native import _trading
 
 
 class CancelNotAllowedError(RuntimeError):
@@ -30,7 +31,7 @@ def cancel_all_orders(runtime) -> dict[tuple[str, str], float]:
     from axile.executor.execution_pump import failure
 
     order_queries.refresh_pending_orders(runtime, None)
-    sweep = runtime.ledger.begin_cancel()
+    sweep = _trading.OrderSweep(runtime.ledger)
     issue = None
     try:
         while (cmd := sweep.advance(runtime.ledger, issue)) is not None:

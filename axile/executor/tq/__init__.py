@@ -10,8 +10,6 @@ def bind_channel(runtime):
     from axile.executor.tq import fills
 
     def bind_catalog():
-        if runtime.ledger is not ledger:
-            return
         runtime.catalog.bind(partial(fills._query_catalog, broker, partial(dispatch, runtime)), channel="tq")
 
     bind_reports(broker, ledger, catalog=bind_catalog)

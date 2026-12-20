@@ -102,7 +102,7 @@ class OrderHandle:
     def snapshot(self) -> OrderState:
         """一次取得拆单及改价后的汇总状态。"""
         ctx = self._ctx
-        return ctx._pump.book.strategy_order(ctx._pump.execution_id, ctx._leg, self._handle)
+        return ctx._pump.engine.strategy_order(ctx._pump.execution_id, ctx._leg, self._handle)
 
     @property
     def status(self) -> str:
@@ -161,14 +161,14 @@ class AlgorithmContext:
         self.rules = feed.rules
         self.memory = memory
         self.tick_size = feed.tick
-        self._deadline = pump.book.engine_deadline(pump.execution_id)
+        self._deadline = pump.engine.engine_deadline(pump.execution_id)
         self.initial, self.target, self.start, self.buy, self.closing, self.clearing = self.progress().setup
         # 并发任务各自沿用作出决策时的原始行情，不能用别的协程的新帧刷新旧报价。
         self._evidence: ContextVar[PriceData | None] = ContextVar("quote", default=None)
 
     def progress(self) -> Progress:
         """一次读取同一时点的执行量和持仓。remaining 含在途量，available 扣除冻结与步长约束。"""
-        return self._pump.book.strategy_position(self._pump.execution_id, self._leg)
+        return self._pump.engine.strategy_position(self._pump.execution_id, self._leg)
 
     @property
     def position(self) -> PositionQuantities:
@@ -207,11 +207,12 @@ class AlgorithmContext:
     def orders(self) -> list[OrderHandle]:
         """按首次报单顺序返回本腿逻辑委托句柄。"""
         return [
-            OrderHandle(self, handle) for handle in self._pump.book.strategy_orders(self._pump.execution_id, self._leg)
+            OrderHandle(self, handle)
+            for handle in self._pump.engine.strategy_orders(self._pump.execution_id, self._leg)
         ]
 
     def _trades(self, handle: int | None) -> list[Trade]:
-        return self._pump.book.strategy_trades(self._pump.execution_id, self._leg, handle)
+        return self._pump.engine.strategy_trades(self._pump.execution_id, self._leg, handle)
 
     @property
     def trades(self) -> list[Trade]:
@@ -306,7 +307,7 @@ class AlgorithmContext:
             if market:
                 price = quote.last_price
         ident = self._feed.state.request(
-            self._pump.book,
+            self._pump.engine,
             kind,
             handle,
             (quantity, 0.0 if price is None else price, market, retain),
@@ -333,7 +334,7 @@ class AlgorithmContext:
 
     async def exercise(self, action: str, *, check_value: bool, interval: float, timeout: float) -> None:
         """提交渠道期权指令并等待柜台终态。"""
-        ticket = self._pump.book.request_exercise(
+        ticket = self._pump.engine.request_exercise(
             self._pump.execution_id, self._leg, (action, int(self.target), check_value, interval), self.now + timeout
         )
         await self._pump.suspend(ticket, self._leg)
