@@ -829,7 +829,11 @@ pub fn account_update(path: &str, request: &Value) -> Result<Value, AnalysisErro
             &current,
             data.keys().map(String::as_str),
         )?;
-        public_account(current, request)
+        let instance_changed = current["connection_state"]["instance_id"] != request["instance_id"];
+        Ok(json!({
+            "account": public_account(current, request)?,
+            "instance_changed": instance_changed,
+        }))
     })
 }
 
