@@ -169,12 +169,11 @@ pub(crate) fn ready_row(raw: &Value, kind: &str) -> bool {
 
 fn rows(
     evidence: &Value,
-    snapshot: &Value,
+    kind: &str,
     aliases: &HashMap<String, String>,
+    strategy: &Map<String, Value>,
+    targets: &Map<String, Value>,
 ) -> Map<String, Value> {
-    let strategy = weights(&snapshot["raw_weights"], aliases);
-    let targets = weights(&snapshot["normalized_weights"], aliases);
-    let kind = mode(snapshot);
     let mut rows = Map::new();
     for (key, raw) in fields(&evidence["sizings"]) {
         let Some(mut row) = row(raw, kind) else {
@@ -219,7 +218,13 @@ struct Sizing {
     inflight: bool,
 }
 
-fn sizing(snapshot: &Value, evidence: &Value, aliases: &HashMap<String, String>) -> Sizing {
+fn sizing(
+    snapshot: &Value,
+    evidence: &Value,
+    aliases: &HashMap<String, String>,
+    strategy: &Map<String, Value>,
+    required: &Map<String, Value>,
+) -> Sizing {
     let mut result = Sizing {
         status: if snapshot["source"] == "manual" || snapshot["execution_id"].is_null() {
             "pending_execution"
@@ -246,8 +251,7 @@ fn sizing(snapshot: &Value, evidence: &Value, aliases: &HashMap<String, String>)
         };
         return result;
     }
-    result.rows = rows(evidence, snapshot, aliases);
-    let required = weights(&snapshot["normalized_weights"], aliases);
+    result.rows = rows(evidence, mode(snapshot), aliases, strategy, required);
     let quantities: Map<String, Value> = result
         .rows
         .iter()
@@ -372,7 +376,8 @@ pub(crate) fn project(
         sizing_keys(snapshot, &current),
     )?;
     let normalized = weights(&snapshot["normalized_weights"], &aliases);
-    let mut projection = sizing(snapshot, &current, &aliases);
+    let raw = weights(&snapshot["raw_weights"], &aliases);
+    let mut projection = sizing(snapshot, &current, &aliases, &raw, &normalized);
     let mut used_execution = &snapshot["execution_id"];
     let mut used_at = &snapshot["calculated_at"];
     let history;
@@ -401,9 +406,8 @@ pub(crate) fn project(
                 canonicalize,
                 sizing_keys(prior, &evidence),
             )?;
-            let mut candidate = sizing(prior, &evidence, &aliases);
+            let candidate = sizing(prior, &evidence, &aliases, &raw, &normalized);
             if candidate.quantities.is_some() {
-                candidate.rows = rows(&evidence, snapshot, &aliases);
                 projection = candidate;
                 used_execution = &prior["execution_id"];
                 used_at = &prior["calculated_at"];
@@ -414,7 +418,6 @@ pub(crate) fn project(
             projection.status = "pending_execution";
         }
     }
-    let raw = weights(&snapshot["raw_weights"], &aliases);
     Ok(public(
         snapshot,
         Value::Object(normalized),
