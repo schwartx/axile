@@ -129,7 +129,7 @@ class OrderHandle:
         return self._ctx._trades(self._handle)
 
     async def wait(self, timeout: float | None = None, *, or_quote: bool = False) -> str:
-        """等到终态与逐笔核清，返回 filled、cancelled、rejected 或 timeout。超时不撤单。"""
+        """已核清的 filled、cancelled、rejected 优先。or_quote 允许未读行情返回 quote，timeout 不撤单。"""
         if or_quote:
             self._ctx._feed.observe_quotes()
         outcome, _, _ = await self._ctx._watch("order_quote" if or_quote else "order", self._handle, timeout)
