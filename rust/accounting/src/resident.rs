@@ -3,9 +3,7 @@ use crate::activity::{Failure, Order, OrderRow, Query, TradeRow, LIMIT};
 use crate::assets::{Basis, BasisRow, Detail, Header};
 use crate::futures::TargetPlan;
 use crate::session::{self, OrderMetadata, Session};
-use crate::{
-    Account, AccountLedger, Holding, Leg, Mark, Market, Offset, Snapshot, WalletKey, WalletRow,
-};
+use crate::{Account, AccountLedger, Holding, Leg, Mark, Market, Offset, Snapshot};
 #[derive(Debug)]
 pub enum Error {
     Invalid(String),
@@ -195,37 +193,6 @@ impl Resident {
             .futures(symbol, None)
             .and_then(|p| p.validate_order(sell, volume, close, protect_today))
             .map_err(|error| invalid(format!("{symbol}: {error}")))
-    }
-
-    /// 整份 REST 快照带资金；用户流只替换变化行，不给可用资金补猜测值。
-    pub(crate) fn sync_wallet(
-        &mut self,
-        balance: f64,
-        rows: &[WalletRow],
-        snapshot: Option<((f64, f64), std::collections::HashMap<WalletKey, i64>)>,
-        update: Option<(i64, bool)>,
-    ) -> LedgerResult<()> {
-        if !balance.is_finite()
-            || snapshot
-                .as_ref()
-                .is_some_and(|((total, available), _)| !total.is_finite() || !available.is_finite())
-            || rows.iter().any(|(_, side, amount, price, _)| {
-                !amount.is_finite()
-                    || (*amount != 0. && side.is_some_and(|long| long != (*amount > 0.)))
-                    || (*amount != 0. && price.is_some_and(|v| !v.is_finite() || v <= 0.))
-            })
-        {
-            return Err(invalid("钱包观测无效"));
-        }
-        if let Some((cash, times)) = snapshot {
-            if !self.account.sync_wallet(cash, rows, times) {
-                return Err(invalid("钱包快照早于已确认的成交"));
-            }
-        }
-        let live = self.account.live.as_mut().unwrap();
-        live.update_wallet(balance, rows, update);
-        self.account.revision += 1;
-        Ok(())
     }
 
     // 无法计量的原始回报仅供审计，不占用成交编号。后续完整逐笔仍须记账。

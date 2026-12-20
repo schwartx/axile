@@ -477,6 +477,7 @@ impl Account {
     pub fn sync_wallet(
         &mut self,
         cash: (f64, f64),
+        balance: f64,
         rows: &[crate::WalletRow],
         times: HashMap<crate::WalletKey, i64>,
     ) -> bool {
@@ -499,6 +500,7 @@ impl Account {
                 live.freeze(symbol, side, frozen);
             }
         }
+        live.update_wallet(balance, rows, None);
         self.invalid = false;
         true
     }
