@@ -16,7 +16,6 @@ import os
 import queue
 import sys
 import threading
-import time
 import traceback
 from collections.abc import Callable
 from concurrent.futures import Future
@@ -106,7 +105,7 @@ class GMBridgeRequest:
     future : Future[GMBridgeResult]
         回填执行结果的 Future；调用方超时后会将其取消。
     deadline : float | None
-        请求的绝对过期时刻（``time.monotonic()`` 时基）；``None`` 表示不过期。
+        请求的绝对过期时刻（``clock_monotonic()`` 时基）；``None`` 表示不过期。
         消费端在真正调用 SDK 前会二次校验该字段，兜住「调用方刚超时、
         消费端已把请求取出队列」这段无法用取消标志覆盖的竞态窗口。
     """
@@ -116,23 +115,9 @@ class GMBridgeRequest:
     future: Future[GMBridgeResult]
     deadline: float | None = None
 
-    def is_expired(self, now: float | None = None) -> bool:
-        """
-        判断请求是否已越过 deadline.
-
-        Parameters
-        ----------
-        now : float | None, optional
-            用于比较的当前时刻（``time.monotonic()`` 时基）；缺省时取当前时刻。
-
-        Returns
-        -------
-        bool
-            已过期返回 ``True``；未设置 deadline 时恒为 ``False``。
-        """
-        if self.deadline is None:
-            return False
-        return (time.monotonic() if now is None else now) >= self.deadline
+    def is_expired(self) -> bool:
+        """在调用 SDK 前按同一单调时钟检查排队时限。"""
+        return self.deadline is not None and clock_monotonic() >= self.deadline
 
 
 class GMStrategyBridge:
@@ -177,7 +162,7 @@ class GMStrategyBridge:
         self._token = token
         self._account_id = account_id
         self._broker = broker
-        self._strategy_id = strategy_id or f"axile_callback_{int(time.time())}"
+        self._strategy_id = strategy_id or f"axile_callback_{int(get_default_clock().time())}"
         self._serv_addr = serv_addr
         self._subscribe_symbols = subscribe_symbols or []
         self.connection_monitor = connection or ConnectionMonitor()
@@ -201,7 +186,7 @@ class GMStrategyBridge:
         }
         self._startup_state: dict[str, GMStartupStateValue] = {
             "phase": "initialized",
-            "history": [{"phase": "initialized", "ts": time.time()}],
+            "history": [{"phase": "initialized", "ts": get_default_clock().time()}],
         }
 
         logger.info(f"StrategyBridge 初始化: strategy_id={self._strategy_id}")
@@ -375,7 +360,7 @@ class GMStrategyBridge:
 
     def _update_startup_state(self, phase: str, **details: GMStartupStateValue) -> None:
         """记录 bridge 启动阶段."""
-        entry: GMStartupHistoryEntry = {"phase": phase, "ts": time.time()}
+        entry: GMStartupHistoryEntry = {"phase": phase, "ts": get_default_clock().time()}
         if details:
             entry.update(details)
         history = self._startup_state.setdefault("history", [])
@@ -475,7 +460,7 @@ class GMStrategyBridge:
             operation=operation,
             kwargs=kwargs,
             future=Future(),
-            deadline=None if timeout is None else time.monotonic() + timeout,
+            deadline=None if timeout is None else clock_monotonic() + timeout,
         )
         self._request_queue.put(bridge_request)
 

@@ -9,7 +9,6 @@ Axile GM Callback Bridge Strategy.
 # pyright: reportAttributeAccessIssue=false, reportUndefinedVariable=false, reportCallIssue=false, reportArgumentType=false
 
 import queue
-import time
 from datetime import datetime
 from typing import Any, Literal, TypeAlias
 
@@ -19,7 +18,7 @@ from gm.csdk.c_sdk import TickLikeDict2  # type: ignore
 from gm.model import DictLikeAccountStatus, DictLikeExecRpt, DictLikeOrder  # type: ignore
 from gm.model.storage import Context  # type: ignore
 
-from axile.executor.algorithms.utils.clock import clock_monotonic
+from axile.executor.algorithms.utils.clock import clock_monotonic, get_default_clock
 from axile.executor.gm.common import (
     AccConnectionState,
     convert_gm_trade_to_trade_record,
@@ -61,7 +60,7 @@ def _update_startup_phase(phase: str, **details: _StartupDetailValue) -> None:
         return
     state = context.startup_state
 
-    entry: dict[str, _StartupDetailValue] = {"phase": phase, "ts": time.time()}
+    entry: dict[str, _StartupDetailValue] = {"phase": phase, "ts": get_default_clock().time()}
     if details:
         entry.update(details)
 
