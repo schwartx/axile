@@ -1,4 +1,4 @@
-"""渠道调用上下文与账户风控的等待信号。"""
+"""账户请求调度与渠道调用。"""
 
 from __future__ import annotations
 
@@ -150,15 +150,81 @@ class Quota:
 
             operation = control_request(operation, fields)
 
-        return self.risk.dispatch(
-            self,
-            (ticket, operation, symbol, fields.get("order_id")),
-            self.operation_source,
-            quota_deadlines.get(),
-            command_budget.get(),
-            call,
-            fields,
-        )
+        index = self._authorize(operation, symbol, ticket, fields.get("order_id"))
+        blocked = self.risk.control_fields(self, index, fields)
+        if blocked is not None:
+            raise self._blocked(*blocked)
+
+        # SDK 可能切换线程，发送许可必须绑定到原会话和本次请求。
+        session = self.instance_id
+
+        def confirm():
+            self.risk.confirm(session, index, self._now_ms(), self.wait_clock.monotonic())
+
+        try:
+            if self.counter_mirror is not None:
+                self.counter_mirror(session, *self.risk.control_mirror(self, index))
+            if operation in ("place_order", "cancel_order"):
+                result = call(confirm)
+                outcome = "submitted"
+            else:
+                result = call()
+                fetched = operation in ("query_order", "query_trades") or (
+                    operation in ("query_account", "query_positions") and "request_name" not in fields
+                )
+                outcome = "fetched" if fetched else "accepted"
+            order = result.order_id if operation == "place_order" and result is not None else None
+            self.risk.finish(session, index, outcome, order)
+        except BaseException as exc:
+            self.risk.finish(session, index, "downstream_error", limit=getattr(exc, "rate_limit_observation", None))
+            raise
+        return result
+
+    def _authorize(self, operation, symbol, ticket, order):
+        budget = command_budget.get()
+        deadlines = quota_deadlines.get()
+        session = self.instance_id
+        source = self.operation_source
+        checkpoint = self.termination_checkpoint
+        if budget is None:
+            if ticket is not None:
+                raise RuntimeError("缺少预留额度凭据")
+            deadline, cleanup, reserved = min(deadlines, default=None), False, None
+        else:
+            validate = partial(budget, session, operation, symbol, deadlines, ticket, order)
+            deadline, cleanup, reserved = validate()
+
+        clock = self.wait_clock
+        ms = self._now_ms()
+        key = self.risk.enqueue(session, reserved, operation, symbol, ms, deadline)
+        event = None
+        try:
+            while True:
+                if event is not None:
+                    event.clear()
+                if checkpoint is not None and not cleanup:
+                    checkpoint(symbol)
+                ms = self._now_ms()
+                now = clock.monotonic()
+                if reserved is not None:
+                    validate()
+                index, delay, next_ticket = self.risk.poll(session, key, source, order, ms, now)
+                if index is not None:
+                    return index
+                if event is None:
+                    # 先注册再重查，避免漏掉注册期间的额度释放或中断。
+                    event = self._listen(key[1])
+                    continue
+                self._signal(next_ticket)
+                if delay is None:
+                    event.wait()
+                elif not clock.event_wait(event, delay) and clock.monotonic() <= now and self._now_ms() <= ms:
+                    raise TimeoutError("流控等待已达到时钟边界")
+        finally:
+            next_ticket = self.risk.release(key, ms)
+            if event is not None:
+                self.risk.signals.pop(key[1], None)
+            self._signal(next_ticket)
 
     def _blocked(self, detail, message):
         return AccountControlBlockedError(
@@ -191,10 +257,6 @@ class Quota:
         event = getattr(self.wait_clock, "event", Event)()
         self.risk.signals[ticket] = event
         return event
-
-    def _unlisten(self, ticket, next_ticket):
-        self.risk.signals.pop(ticket, None)
-        self._signal(next_ticket)
 
     def notify_external(self, ticket):
         """唤醒指定请求并返回是否存在等待者。"""
