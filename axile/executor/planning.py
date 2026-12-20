@@ -17,7 +17,6 @@ from axile.executor.commands import answer
 from axile.executor.constants.trading import OrderType
 from axile.executor.execution_pump import Strategy
 from axile.executor.futures_close_policy import FuturesClosePolicy
-from axile.executor.models.execution_result import TargetSizingDecision
 from axile.executor.order_cancellation import CancelNotAllowedError
 from axile.executor.order_volume_limits import user_max_single_order_size
 from axile.executor.pricing import ConvertedPricing, Pricing
@@ -119,21 +118,22 @@ def plan(pump, owner, cmd: Any) -> tuple:
             spec = pricing.sizing_inputs(owner, symbol, weight, price, pump.snapshot, rule)
         else:
             spec, error = pricing.pricing_with_reason(owner, symbol, weight, pump.snapshot, quote, rule)
-        active = isinstance(spec, Pricing)
         config = pump.algorithm_for(symbol)
-        if active:
+        if isinstance(spec, Pricing):
+            rejection = None
             config = resolve_params(config)
+        else:
+            rejection = spec
+            errors.append((symbol, spec.reason_code, spec.sizing_mode, error))
         name = str(config.get("method") or pump.algorithm.get("method", "SINGLE-MAKER"))
         strategy = pump.strategies.get(symbol)
         if strategy is None:
             strategy = pump.strategies[symbol] = Strategy(name)
-        if active or (strategy.function is None and quote is not None):
+        if rejection is None or (strategy.function is None and quote is not None):
             strategy.initial = quote
         strategy.pricing = spec if isinstance(spec, ConvertedPricing) else None
-        strategy.rejection = spec if isinstance(spec, TargetSizingDecision) else None
-        if isinstance(spec, TargetSizingDecision):
-            errors.append((symbol, spec.reason_code, spec.sizing_mode, error))
-        else:
+        strategy.rejection = rejection
+        if rejection is None:
             commands.append(_strategy(pump, owner, symbol, rule, config.get("params"), spec))
     return answer(plans=commands, errors=errors)
 
