@@ -56,7 +56,8 @@ function sessionScopeOf(state: ViewState, reasonCode: string, taskStatus: unknow
     if (skipped.length) return skipped.length === results.length ? 'all' : 'partial'
     return !results.length && state === 'NOOP' && reasonCode === SESSION_CLOSED ? 'all' : null
   }
-  if (!['BLOCKED', 'PARTIAL'].includes(state)) return null
+  // 摘要不带委托明细，不能把已判失败的挂单归为休市跳过。
+  if (taskStatus === 'FAILED' || !['BLOCKED', 'PARTIAL'].includes(state)) return null
   const closed = results.filter(result => result.status === 'BLOCKED')
   if (results.length && !closed.length) return null
   const sessionOnly = results.every(result => ['SUCCEEDED', 'NOOP'].includes(text(result.status)) || (
