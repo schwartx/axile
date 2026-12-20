@@ -163,7 +163,8 @@ class AccountSupervisor:
         """复用调用方持有的生命周期锁。"""
         if current := self.current(account_id):
             return current
-        await self.stop_locked(account_id)
+        if account_id in self.processes:
+            await self.stop_locked(account_id)
         self._require_open()
         return await self._start(account_id)
 
@@ -213,7 +214,10 @@ class AccountSupervisor:
     async def ensure_resident(self, account_id: int):
         """首次创建失败时在后台重试，已提交的账户无需再次创建。"""
         try:
-            await self.get(account_id)
+            async with self.lifecycle(account_id):
+                if self._retries.get(account_id) is asyncio.current_task():
+                    del self._retries[account_id]
+                await self.get_locked(account_id)
         except LookupError:
             return
         except Exception:
@@ -223,9 +227,7 @@ class AccountSupervisor:
 
     async def _retry(self, account_id):
         await clock_async_sleep(5)
-        self._retries.pop(account_id, None)
-        if not self._closed:
-            await self.ensure_resident(account_id)
+        await self.ensure_resident(account_id)
 
     async def stop(self, account_id: int):
         """有在途任务时由账户拒绝主动关闭。"""
@@ -245,6 +247,8 @@ class AccountSupervisor:
 
     async def stop_locked(self, account_id: int):
         """调用方已持有该账户的生命周期锁。"""
+        if retry := self._retries.pop(account_id, None):
+            retry.cancel()
         handle = self.processes.get(account_id)
         if not handle:
             return
