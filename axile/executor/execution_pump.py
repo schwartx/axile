@@ -325,7 +325,7 @@ class ExecutionLoop:
             with account_control_scope(self.control, command=(self.engine, cmd)):
                 return perform(cmd)
         finally:
-            self.control._signal(self.engine.discard_operation(cmd.ticket, self.control._now_ms()))
+            self.control.risk.signal(self.engine.discard_operation(cmd.ticket, self.control._now_ms()))
 
     async def _command(self, perform, make_feed, logger, cmd: Any) -> None:
         try:
