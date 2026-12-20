@@ -118,16 +118,12 @@ def normalize_futures_controls(data: dict[str, Any], channel: str, previous: Acc
     if channel not in {"ctp", "tq"}:
         return
     for field in ("forbidden_symbols", "risk_symbols"):
-        if not data.get(field):
+        if not (values := data.get(field)):
             continue
+        plugin = get_channel(channel)
         existing = set(getattr(previous, field, None) or [])
-        normalized = []
-        for code in data[field]:
-            if code not in existing:
-                code = normalize_algorithm_scope(get_channel(channel), code)
-            if code not in normalized:
-                normalized.append(code)
-        data[field] = normalized
+        normalized = (code if code in existing else normalize_algorithm_scope(plugin, code) for code in values)
+        data[field] = list(dict.fromkeys(normalized))
 
 
 _CONFIG_TYPES = {field.name: field.type for field in fields(Account)}
