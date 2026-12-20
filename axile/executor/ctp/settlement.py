@@ -222,10 +222,16 @@ def query_recent_trades(runtime, symbol=None):
     """查询当前交易日柜台逐笔成交，沿用完整订单身份关联。"""
     broker = runtime.broker
     trades = dispatch(runtime, "ReqQryTrade", lambda: broker.query_recent_trades(symbol))
-    # 正式登录不预加载历史委托，遇到旧会话成交才补齐订单身份。
-    if runtime.ledger.missing_order_identities(trades):
+
+    def identified():
+        return [identify_trade(runtime.ledger, trade) for trade in trades]
+
+    try:
+        return identified()
+    except CtpRequestError:
+        # 正式登录不预加载历史委托，遇到旧会话成交才补齐订单身份。
         _index_order_identities(runtime, order_queries.query_recent_orders(runtime, symbol))
-    return [identify_trade(runtime.ledger, trade) for trade in trades]
+    return identified()
 
 
 def query_repair_trades(runtime) -> list[dict]:

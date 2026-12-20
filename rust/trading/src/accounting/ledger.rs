@@ -762,11 +762,6 @@ impl PyLedger {
         self.0.settle_trades().map_err(error)?;
         self.effects(py, before)
     }
-    fn missing_order_identities(&self, trades: Vec<Py<PyTrade>>) -> bool {
-        trades
-            .iter()
-            .any(|trade| self.0.trade_order(&trade.get().row).is_none())
-    }
     fn identify_trade(&self, trade: &PyTrade) -> PyResult<PyTrade> {
         let mut row = trade.row.clone();
         row.0 .3 = row.0 .3.trim().to_owned();
