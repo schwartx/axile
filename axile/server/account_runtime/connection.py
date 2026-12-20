@@ -29,12 +29,13 @@ from axile.server.account_runtime.orders import settle_cancellations
 from axile.server.connection_state import AccountConnectionUnavailable, connection_config_key
 
 if TYPE_CHECKING:
+    from axile.executor.broker import Broker
     from axile.server.account_runtime.runtime import AccountRuntime
 
 RECONNECT_COOLDOWN_SECONDS = 30.0
 
 
-def _create(runtime: AccountRuntime) -> None:
+def _create(runtime: AccountRuntime) -> Broker:
     account = runtime.config
     try:
         plugin = get_channel(account.trade_channel)
@@ -47,6 +48,7 @@ def _create(runtime: AccountRuntime) -> None:
     broker = create_broker(config)
     _bind_channel(runtime, plugin, broker)
     _bind_notifications(runtime)
+    return broker
 
 
 def _uncertain(ledger):
@@ -325,11 +327,12 @@ def _connect(runtime: AccountRuntime, force: bool):
         if not force and clock_monotonic() < runtime.next_connect_at:
             raise unavailable(runtime) from runtime.connection_error
 
-        if runtime.broker is not None and runtime.broker.connection_recovery_in_progress():
+        broker = runtime.broker
+        if broker is not None and broker.connection_recovery_in_progress():
             raise AccountConnectionUnavailable("渠道正在恢复连接")
         try:
-            connected = runtime.broker is not None and runtime.broker.is_connected()
-            if (runtime.broker is not None or runtime.connection_error is not None) and not connected:
+            connected = broker if broker is not None and broker.is_connected() else None
+            if connected is None and (broker is not None or runtime.connection_error is not None):
                 if not force:
                     raise RestartRequired("交易会话已失效，需重建账户进程")
                 _release_session(runtime)
@@ -337,7 +340,7 @@ def _connect(runtime: AccountRuntime, force: bool):
                 try:
                     _establish(runtime, connected)
                 except BaseException:
-                    if not connected and runtime.broker is not None:
+                    if connected is None and runtime.broker is not None:
                         try:
                             close(runtime)
                         except Exception:
@@ -355,17 +358,17 @@ def _connect(runtime: AccountRuntime, force: bool):
 
 @contextmanager
 def _progress(runtime, connected):
-    tracker = runtime.broker.connection.progress if connected else None
-    if not connected or tracker is None or tracker.run.status != "running":
+    tracker = connected.connection.progress if connected is not None else None
+    if tracker is None or tracker.run.status != "running":
         tracker = ConnectionProgressTracker(
             str(runtime.config.trade_channel),
-            "recovery" if connected else "connect",
+            "recovery" if connected is not None else "connect",
             observer=lambda data: runtime.state.observe(
                 ConnectionObservation("connecting", clock_now_iso(), kind="progress", progress=data)
             ),
         )
     with connection_progress_scope(tracker):
-        if connected:
+        if connected is not None:
             tracker.step("recover_connection", "running")
             tracker.step("recover_connection", "passed")
         try:
@@ -376,22 +379,23 @@ def _progress(runtime, connected):
             raise
 
 
-def _establish(runtime: AccountRuntime, connected: bool):
-    if not connected:
+def _establish(runtime: AccountRuntime, connected: Broker | None):
+    broker = connected
+    if broker is None:
         _observe(runtime, "connecting")
         runtime.reconciled_revision = None
-        _create(runtime)
+        broker = _create(runtime)
 
     with runtime.risk.operation(runtime.config, "connection_prepare") as guard:
-        if not connected:
-            runtime.broker.connect(request=guard.dispatch)
-        if not runtime.broker.is_connected():
+        if connected is None:
+            broker.connect(request=guard.dispatch)
+        if not broker.is_connected():
             raise ConnectionError("账户连接初始化结束，但交易通道尚未就绪")
-        revision = runtime.broker.connection_revision()
+        revision = broker.connection_revision()
         _reconcile(runtime)
-        if revision != runtime.broker.connection_revision():
+        if runtime.broker is not broker or revision != broker.connection_revision():
             raise AccountConnectionUnavailable("核对期间连接已变化，请重新核对")
-        if not connected or revision != runtime.reconciled_revision:
+        if revision != runtime.reconciled_revision:
             runtime.state.cancel_commands = {}
             runtime.generation += 1
         runtime.reconciled_revision = revision
