@@ -248,7 +248,7 @@ model!(AccountControlPolicy, {
     }
 });
 model!(EffectiveAccountControlPolicy, {
-    fn flow_input(&self) -> Policy {
+    pub(crate) fn flow_input(&self) -> Policy {
         let mut policy = control_input(&self.timezone, &self.operations, &self.groups);
         policy.3.clone_from(&self.operation_groups);
         policy

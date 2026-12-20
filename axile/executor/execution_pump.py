@@ -14,14 +14,19 @@ from typing import Any
 
 from axile.channels import get_channel
 from axile.common.order_param_model import OrderParamModel
-from axile.domain.execution import ExecutionKind
+from axile.domain.execution import ExecutionKind, ExecutionReasonFamily
 from axile.executor.algorithms.core.base import AlgorithmFunc
 from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError, MarketTrade
 from axile.executor.algorithms.exceptions import execution_error_message
 from axile.executor.algorithms.utils.clock import get_default_clock
 from axile.executor.commands import validate_quote
 from axile.executor.market_data_validation import MarketDataUnavailableError
-from axile.executor.models.execution_result import TargetSizingDecision
+from axile.executor.models.execution_result import (
+    AlgorithmResult,
+    ExecutionOutcome,
+    ExecutionStatus,
+    TargetSizingDecision,
+)
 from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.executor.order_cancellation import CancelNotAllowedError
 from axile.executor.pricing import ConvertedPricing
@@ -66,6 +71,39 @@ class Strategy:
     memory: dict[str, Any] = field(default_factory=dict)
     rejection: TargetSizingDecision | None = None
     pricing: ConvertedPricing | None = None
+
+
+def execution_result(engine, run, strategies, assets, method=None):
+    """在原生结论上补齐策略信息，保留渠道对定量结果的标注。"""
+    result = engine.execution_result(run, assets)
+    for symbol, row in result["symbol_results"].items():
+        strategy = strategies.get(symbol)
+        if row.pop("confirmation") and method is not None:
+            row["algorithm"] = "POSITION-CONFIRMATION"
+        elif strategy is not None:
+            row["algorithm"] = strategy.name
+        else:
+            row["algorithm"] = method(symbol) if method else ""
+        row["first_tick"] = strategy.initial if strategy else None
+        row["memory"] = strategy.memory if strategy else {}
+        if strategy is None or strategy.rejection is not None:
+            row["sizing"] = strategy.rejection if strategy else None
+        elif strategy.pricing is not None and row["sizing"] is not None:
+            strategy.pricing.annotate(row["sizing"])
+    return result
+
+
+def execution_symbols(engine, run, strategies, assets, method=None):
+    """为仿真和独立执行构造与服务端同源的品种结果。"""
+    result = execution_result(engine, run, strategies, assets, method)
+    symbols = {}
+    for symbol, row in result["symbol_results"].items():
+        row["status"] = ExecutionStatus(row["status"])
+        if row["reason_family"] is not None:
+            row["reason_family"] = ExecutionReasonFamily(row["reason_family"])
+        row["outcome"] = ExecutionOutcome(row["outcome"])
+        symbols[symbol] = AlgorithmResult(**row, account_assets=result["account_assets"])
+    return symbols
 
 
 class Feed:

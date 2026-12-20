@@ -38,7 +38,7 @@ def test_overnight_plan_never_liquidates_an_unmentioned_day_only_holding():
     assert plan.allows("au2612", midnight + 95399)
     assert not plan.allows("au2612", midnight + 95400)
     risk = _trading.Risk()
-    risk.open_control("local", (None, "sim"), "algorithm", _core.AccountControlPolicy(timezone="UTC"), 0)
+    risk.open_control("local", (None, "sim"), "algorithm", _core.AccountControlPolicy(timezone="UTC").flow_input(), 0)
     engine = _trading.Executor(book, risk, "run", None, (False, False), 1, plan, "local")
     commands, *_ = engine.advance("run", 0.0, 0)
     assert commands[0].planning_inputs(False) == [("au2612", 1.0, False)]
