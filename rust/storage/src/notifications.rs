@@ -246,10 +246,10 @@ pub fn get_system(path: &str, _request: &Value) -> Result<Value, AnalysisError> 
 }
 
 /// 只终结仍在 calling 的事件；发送摘要由入口在这次提交之后独立保存。
-pub(crate) fn finish_in_connection(
+fn finish_in_connection(
     connection: &Connection,
     request: &Value,
-) -> Result<Value, AnalysisError> {
+) -> Result<Option<Value>, AnalysisError> {
     let sequence = id(request, "sequence")?;
     let finished = crate::time_us::parse(text(request, "finished_at")?).map_err(invalid)?;
     let ok = request["ok"]
@@ -261,7 +261,7 @@ pub(crate) fn finish_in_connection(
          RETURNING sequence,account_id,event_type,status,finished_at_us,error",
         params![sequence,if ok {"succeeded"} else {"failed"},finished,error],
         result_row,
-    ).optional().map_err(database).map(|row|row.unwrap_or(Value::Null))
+    ).optional().map_err(database)
 }
 
 fn result_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
@@ -303,10 +303,9 @@ pub fn finish(path: &str, request: &Value) -> Result<Value, AnalysisError> {
         _ => return Err(invalid("record_summary must be a boolean")),
     };
     let connection = open_writer(Path::new(path))?;
-    let event = immediate(&connection, || finish_in_connection(&connection, request))?;
-    if event.is_null() {
+    let Some(event) = immediate(&connection, || finish_in_connection(&connection, request))? else {
         return Ok(json!({"updated":false}));
-    }
+    };
     let mut result = json!({"updated":true,"status":event["status"],"finished_at":event["finished_at"],"summary_error":null});
     if record_summary && !system_event(&event) {
         if let Err(error) = immediate(&connection, || {
