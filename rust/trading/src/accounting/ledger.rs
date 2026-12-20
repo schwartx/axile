@@ -769,17 +769,14 @@ impl PyLedger {
     fn orders_blocked(&self) -> bool {
         self.0.blocked()
     }
-    #[allow(clippy::too_many_arguments)]
     fn estimate_ctp(
         &mut self,
         revision: u64,
         day: String,
         limit: f64,
         inputs: HashMap<String, valuation::CtpInput>,
-    ) -> PyResult<Option<valuation::CtpView<'_>>> {
-        self.0
-            .estimate_ctp(revision, day, limit, inputs)
-            .map_err(error)
+    ) -> Option<valuation::CtpView<'_>> {
+        self.0.estimate_ctp(revision, day, limit, inputs)
     }
     fn wallet_mark(&mut self, symbol: String, price: f64, time: i64, now: i64, age: u64) {
         self.0.wallet_mark(symbol, price, time, now, age)
@@ -787,12 +784,8 @@ impl PyLedger {
     fn clear_marks(&mut self, symbol: Option<&str>) {
         self.0.clear_marks(symbol)
     }
-    fn estimate_wallet(
-        &mut self,
-        now: i64,
-        age: u64,
-    ) -> PyResult<Option<valuation::WalletView<'_>>> {
-        self.0.estimate_wallet(now, age).map_err(error)
+    fn estimate_wallet(&mut self, now: i64, age: u64) -> Option<valuation::WalletView<'_>> {
+        self.0.estimate_wallet(now, age)
     }
     fn wallet_snapshot(
         &mut self,
