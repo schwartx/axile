@@ -17,9 +17,21 @@ pub(super) struct Shutdown {
 }
 
 impl Shutdown {
-    pub(super) fn new(jobs: &[Job]) -> Self {
+    pub(super) fn new(jobs: &[Job], book: &Resident) -> Self {
+        let run = &book.session.execution;
+        let sent: HashSet<_> = run
+            .owned
+            .keys()
+            .chain(run.cancelling.keys())
+            .map(|k| &k.0)
+            .chain(&book.unknown)
+            .collect();
         Self {
-            symbols: jobs.iter().map(|j| j.symbol.clone()).collect(),
+            symbols: jobs
+                .iter()
+                .filter(|j| sent.contains(&j.symbol))
+                .map(|j| j.symbol.clone())
+                .collect(),
             ..Default::default()
         }
     }

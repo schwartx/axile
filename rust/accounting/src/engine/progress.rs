@@ -581,7 +581,7 @@ impl Driver {
                     }
                     let command = if self.stop == Some(true) && book.interruption().is_none() {
                         self.shutdown
-                            .get_or_insert_with(|| stop::Shutdown::new(&self.jobs))
+                            .get_or_insert_with(|| stop::Shutdown::new(&self.jobs, book))
                             .next(book)
                     } else {
                         Action::Stop(false, vec![])
