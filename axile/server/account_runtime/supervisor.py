@@ -158,11 +158,11 @@ class AccountSupervisor:
 
     async def get_locked(self, account_id: int) -> AccountProcess:
         """复用调用方持有的生命周期锁。"""
-        if self._closed:
-            raise RuntimeError("账户主管已关闭")
         if current := self.current(account_id):
             return current
         await self.stop_locked(account_id)
+        if self._closed:
+            raise RuntimeError("账户主管已关闭")
         return await self._start(account_id)
 
     async def _start(self, account_id):
