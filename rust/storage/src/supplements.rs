@@ -358,16 +358,15 @@ pub fn cancel_groups(path: &str, request: &Value) -> Result<Value, AnalysisError
     })
 }
 
-pub(crate) fn validate_on(connection: &Connection, request: &Value) -> Result<bool, AnalysisError> {
-    let execution_id = text(request, "execution_id")?;
+pub(crate) fn validate_on(
+    connection: &Connection,
+    request: &Value,
+    execution_id: &str,
+    account_id: i64,
+    independent: bool,
+) -> Result<bool, AnalysisError> {
     let steps = linked_steps(connection, execution_id)?;
-    if steps.is_empty() {
-        return Ok(true);
-    }
-    let row = crate::receipts::get(connection, execution_id)?
-        .ok_or_else(|| invalid("execution receipt does not exist"))?;
-    let account_id = integer(&row, "account_id")?;
-    let mut valid = truthy(&row["independent_request"]);
+    let mut valid = independent || steps.is_empty();
     let mut invalid_groups = Vec::new();
     for step in steps {
         let current = step["status"] != "cancelled"

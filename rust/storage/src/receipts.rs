@@ -142,10 +142,20 @@ pub fn start(path: &str, r: &Value) -> Result<Value> {
     immediate(&db, || {
         let account = check_owner(&db, r)?;
         let key = text(r, "execution_id")?;
-        let waiting: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM execution_receipt WHERE execution_id=? AND account_id=? AND started_at_us IS NULL AND cancel_requested_at_us IS NULL AND outcome IS NULL)",
-            params![key,account],|row|row.get(0)).map_err(sql)?;
-        if !waiting || !crate::supplements::validate_on(&db, r)? {
+        let Some(independent) = db
+            .query_row(
+                "SELECT independent_request FROM execution_receipt
+                 WHERE execution_id=? AND account_id=? AND started_at_us IS NULL
+                   AND cancel_requested_at_us IS NULL AND outcome IS NULL",
+                params![key, account],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql)?
+        else {
+            return Ok(Value::Bool(false));
+        };
+        if !crate::supplements::validate_on(&db, r, key, account, independent)? {
             return Ok(Value::Bool(false));
         }
         let n=db.execute("UPDATE execution_receipt SET started_at_us=?,algorithm=coalesce(?,algorithm) WHERE execution_id=? AND account_id=? AND outcome IS NULL AND started_at_us IS NULL",
