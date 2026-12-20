@@ -47,7 +47,7 @@ class ConnectionObservation:
     message: str | None = None
     error: dict[str, object] | None = None
     label: str | None = None
-    presentation: dict[str, object] | None = None
+    presentation: PresentationInput = None
     kind: Literal["connection", "access", "session", "progress"] = "connection"
 
     progress: dict[str, object] | None = None
@@ -240,9 +240,7 @@ class ConnectionMonitor:
         raw = str(getattr(error, "technical_detail", None) or error)
         message = str(getattr(error, "execution_error", None) or raw or type(error).__name__)
         details = _failure_evidence(error, message, raw)
-        observation = ConnectionObservation(
-            "error", clock_now_iso(), message, details, label, presentation_snapshot(presentation)
-        )
+        observation = ConnectionObservation("error", clock_now_iso(), message, details, label, presentation)
         setattr(error, "_connection_observation", observation)
         self._publish(observation)
 
