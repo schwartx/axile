@@ -10,7 +10,6 @@ from urllib.parse import urlsplit
 
 from msgspec import Meta
 
-from axile.common.serialization import provided_fields
 from axile.common.trade_channel import TradeChannel
 from axile.executor.ctp_input_validation import validate_credential
 
@@ -314,6 +313,9 @@ class GMAccountConfig(BaseAccountConfig):
         return cls.set_channel_type(value)
 
 
+_TQ_LIVE_CREDENTIALS = ("broker_name", "account_id", "account_password")
+
+
 @dataclass(kw_only=True)
 class TQAccountConfig(BaseAccountConfig):
     """天勤 TqSdk 账户配置."""
@@ -348,7 +350,7 @@ class TQAccountConfig(BaseAccountConfig):
         normalized["channel_type"] = TradeChannel("tq")
         mode = normalized.get("account_mode")
         if mode != "live":
-            for key in ("broker_name", "account_id", "account_password"):
+            for key in _TQ_LIVE_CREDENTIALS:
                 normalized.pop(key, None)
         if mode != "sim":
             normalized.pop("initial_balance", None)
@@ -357,32 +359,23 @@ class TQAccountConfig(BaseAccountConfig):
     def validate_mode_fields(self) -> "TQAccountConfig":
         """校验实盘模式的交易账户凭据."""
         if self.account_mode == "live":
-            missing = [name for name in ("broker_name", "account_id", "account_password") if not getattr(self, name)]
+            missing = [name for name in _TQ_LIVE_CREDENTIALS if not getattr(self, name)]
             if missing:
                 raise ValueError(f"TqAccount 模式缺少必填字段: {', '.join(missing)}")
         return self
 
     def validate(self) -> None:
         """在输入入口检查本对象的业务约束。"""
-        if "tq_username" in provided_fields(self):
-            object.__setattr__(self, "tq_username", self.validate_tq_credential(self.tq_username, "tq_username"))
-        if "tq_password" in provided_fields(self):
-            object.__setattr__(self, "tq_password", self.validate_tq_credential(self.tq_password, "tq_password"))
-        if "broker_name" in provided_fields(self):
-            object.__setattr__(self, "broker_name", self.validate_live_credential(self.broker_name, "broker_name"))
-        if "account_id" in provided_fields(self):
-            object.__setattr__(self, "account_id", self.validate_live_credential(self.account_id, "account_id"))
-        if "account_password" in provided_fields(self):
-            object.__setattr__(
-                self, "account_password", self.validate_live_credential(self.account_password, "account_password")
-            )
+        self.validate_tq_credential(self.tq_username, "tq_username")
+        self.validate_tq_credential(self.tq_password, "tq_password")
+        for name in _TQ_LIVE_CREDENTIALS:
+            self.validate_live_credential(getattr(self, name), name)
         self.validate_mode_fields()
 
     @classmethod
     def prepare(cls, value):
-        """在输入入口归一化历史字段和渠道标识。"""
-        value = cls.set_channel_type(value)
-        return value
+        """按账户模式清除不适用的凭据和初始资金。"""
+        return cls.set_channel_type(value)
 
 
 AccountConfig = BaseAccountConfig
