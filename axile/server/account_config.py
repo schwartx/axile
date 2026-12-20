@@ -18,7 +18,6 @@ from axile.channels.rebalance_signal import (
     SIGNAL_CHANNEL,
     SignalAccountConfig,
     signal_market_descriptor,
-    validate_signal_quote_market,
 )
 from axile.common.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATION_CODE
 from axile.common.notification_function import validate_notification_function
@@ -69,9 +68,10 @@ async def validate_channel_account_config(
     try:
         validated = parse_input(plugin.account_config_model, config)
         if isinstance(validated, SignalAccountConfig):
-            validate_signal_quote_market(market, validated.quote_source.kind, validated.quote_source.channel)
+            descriptor = signal_market_descriptor(market)
+            validated.quote_source.validate_market(descriptor)
             if check_sources:
-                await validate_signal_sources(validated, market)
+                await validate_signal_sources(validated, descriptor)
     except ValueError as exc:
         raise ValueError(f"account_config: {exc}") from exc
     normalized = cast(

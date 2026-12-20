@@ -43,16 +43,6 @@ def schedule_channel(account) -> str:
     return account.trade_channel
 
 
-def validate_signal_quote_market(market: str, kind: str, channel: str = "") -> None:
-    """校验账户的预置行情与所选市场一致。"""
-    descriptor = signal_market_descriptor(market)
-    if kind == "channel":
-        if channel != descriptor.channel:
-            raise ValueError("渠道行情与组合市场不匹配")
-    elif kind != "custom" and _QUOTE_MARKETS[kind] != descriptor.market:
-        raise ValueError("所选行情来源不支持该市场")
-
-
 class SignalAccountContext(TypedDict):
     """账户取数函数收到的账户和市场信息。"""
 
@@ -105,6 +95,14 @@ class SignalQuoteSource:
     code: str = ""
 
     __forbid_unknown__ = True
+
+    def validate_market(self, descriptor: ChannelDescriptor) -> None:
+        """校验预置行情与所选市场一致。"""
+        if self.kind == "channel":
+            if self.channel != descriptor.channel:
+                raise ValueError("渠道行情与组合市场不匹配")
+        elif self.kind != "custom" and _QUOTE_MARKETS[self.kind] != descriptor.market:
+            raise ValueError("所选行情来源不支持该市场")
 
     def gm_values(self) -> dict[str, object]:
         """使用与掘金独立行情相同的连接字段。"""

@@ -2,7 +2,7 @@
 
 from axile.channels import ChannelDescriptor, get_channel
 from axile.channels.market_data import MarketDataConfiguration, MarketDataUnavailable
-from axile.channels.rebalance_signal import SignalAccountConfig, SignalQuoteSource, signal_market_descriptor
+from axile.channels.rebalance_signal import SignalAccountConfig, SignalQuoteSource
 from axile.server.db.models.account import Account
 from axile.server.market_data import market_config
 from axile.server.repositories import get_account
@@ -26,12 +26,11 @@ def parameter_account_id(config: SignalAccountConfig, descriptor: ChannelDescrip
     return config.follow_account_id
 
 
-async def validate_signal_sources(config: SignalAccountConfig, market: str) -> None:
+async def validate_signal_sources(config: SignalAccountConfig, descriptor: ChannelDescriptor) -> None:
     """保存时核对引用，使用时仍按最新账户配置读取。"""
     source = config.quote_source
     if source.kind == "ctp" and source.account_id is not None:
         await _source(source.account_id, "ctp")
-    descriptor = signal_market_descriptor(market)
     if (account_id := parameter_account_id(config, descriptor)) is not None:
         await _source(account_id, descriptor.channel)
 
