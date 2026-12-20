@@ -303,7 +303,6 @@ impl Driver {
                         ));
                         continue;
                     }
-                    rules.protect &= rules.offset && !rules.clear;
                     rules.step = if rules.offset || rules.stock {
                         Some(1.)
                     } else {
@@ -624,7 +623,7 @@ impl Job {
         .ok_or_else(|| runtime("缺少阶段目标"))?;
         if self.rules.managed() {
             self.plan
-                .start_futures(book, symbol, target, self.rules.clear, self.rules.protect)?;
+                .start_futures(book, symbol, target, self.rules.clear)?;
             if !self.plan.futures_step(book, symbol, false)? {
                 self.queue = Queue::Finished;
             }

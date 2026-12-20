@@ -374,12 +374,12 @@ impl SymbolExecution {
         symbol: &str,
         target: f64,
         clear: bool,
-        protect: bool,
     ) -> LedgerResult<()> {
         let (goal, legs) = book.plan_target(symbol, target, clear)?;
         self.phase_target = None;
         self.futures = Some(FuturesRun {
-            protect,
+            // 只有清仓和保护今仓的调仓进入分腿计划。
+            protect: !clear,
             target: goal,
             legs: legs.into(),
         });
