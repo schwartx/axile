@@ -195,16 +195,12 @@ fn payload(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
         super::assets::PyFee,
         super::facts::PyTrade
     );
-    if let Ok(fields) = obj.getattr("__dataclass_fields__") {
-        let mut out = serde_json::Map::new();
-        for (key, field) in fields.cast::<PyDict>()?.iter() {
-            let metadata = field.getattr("metadata")?;
-            if !metadata.contains("exclude")? || !metadata.get_item("exclude")?.is_truthy()? {
-                let name: String = key.extract()?;
-                out.insert(name.clone(), payload(&obj.getattr(name)?)?);
-            }
-        }
-        return Ok(Value::Object(out));
+    if obj.get_type().hasattr("__dataclass_fields__")? {
+        let data = obj
+            .py()
+            .import("axile.common.serialization")?
+            .call_method1("to_payload", (obj,))?;
+        return payload(&data);
     }
     Err(pyo3::exceptions::PyTypeError::new_err(
         "无法转换交易扩展字段",
