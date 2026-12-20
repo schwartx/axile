@@ -76,8 +76,7 @@ class Instrument:
 
     def expired(self) -> bool:
         """日期型到期信息在到期日结束后才失效。"""
-        now = clock_now(tz=_SHANGHAI)
-        return bool(self.expiry and self.expiry < now.strftime("%Y%m%d"))
+        return bool(self.expiry and self.expiry < clock_now(tz=_SHANGHAI).strftime("%Y%m%d"))
 
     @property
     def has_specs(self) -> bool:
