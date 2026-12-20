@@ -505,7 +505,7 @@ impl Driver {
             if job.progress(book, now, batch)? {
                 if job.rules.managed() && job.error.is_none() && !job.resting {
                     match job.plan.futures_step(book, &job.symbol, true) {
-                        Ok(Some(_)) => {
+                        Ok(true) => {
                             job.launch(book, now, batch);
                             continue;
                         }
@@ -513,7 +513,7 @@ impl Driver {
                             job.fail(e.into());
                             continue;
                         }
-                        _ => {}
+                        Ok(false) => {}
                     }
                 }
                 if job.rules.dual
@@ -630,7 +630,7 @@ impl Job {
                 self.rules.clear,
                 self.rules.protect,
             )?;
-            if self.plan.futures_step(book, symbol, false)?.is_none() {
+            if !self.plan.futures_step(book, symbol, false)? {
                 self.queue = Queue::Finished;
             }
         } else if matches!(self.queue, Queue::Reduce(_)) && !(self.rules.dual && self.rules.clear) {

@@ -360,8 +360,6 @@ impl Resident {
     }
 }
 
-pub type LegCommand = (bool, &'static str, f64);
-
 #[derive(Default)]
 pub struct FuturesRun {
     protect: bool,
@@ -393,7 +391,7 @@ impl SymbolExecution {
         book: &Resident,
         symbol: &str,
         advance: bool,
-    ) -> LedgerResult<Option<LegCommand>> {
+    ) -> LedgerResult<bool> {
         book.require_run(None)?;
         let (_, long, short, ..) = book.position_quantities(symbol)?;
         let position = (long, short);
@@ -417,21 +415,17 @@ impl SymbolExecution {
             }
             plan.legs.pop_front();
         }
-        let next = plan
-            .legs
-            .front()
-            .map(|(buy, offset, (long, short))| (*buy, *offset, long - short));
-        let protect = plan.protect;
-        if let Some((buy, offset, target)) = next {
-            book.validate_futures_order(
-                symbol,
-                !buy,
-                (target - (long - short)).abs(),
-                offset != "open",
-                protect,
-            )?;
-        }
-        Ok(next)
+        let Some(&(buy, offset, (next_long, next_short))) = plan.legs.front() else {
+            return Ok(false);
+        };
+        book.validate_futures_order(
+            symbol,
+            !buy,
+            ((next_long - next_short) - (long - short)).abs(),
+            offset != "open",
+            plan.protect,
+        )?;
+        Ok(true)
     }
 }
 
