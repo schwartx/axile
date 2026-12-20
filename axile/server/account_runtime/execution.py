@@ -196,13 +196,13 @@ async def _finish_closed(runtime, pump):
     await records.finish(runtime.account_id, pump.execution_id, result, error=issue)
 
 
-def bind_execution(runtime, account, execution_id, *, trigger_source, algorithm=None):
+def bind_execution(runtime, account, execution_id, *, kind, trigger_source, algorithm=None):
     """首次访问柜台时绑定本轮交易。组合计算后复核连接，只补齐实际下单信息。"""
     with runtime.resource_lock:
-        connection.require_ready(runtime, account)
         current = runtime.executor
-        if current is None or current.execution_id != execution_id:
-            raise RuntimeError("本轮执行已失效")
+        if current is None or current.execution_id != execution_id or current.kind != kind:
+            raise RuntimeError("执行与已受理命令不匹配")
+        connection.require_ready(runtime, account)
         guard = runtime.risk.primary
         if guard is None:
             runtime.ledger.prepare_execution(execution_id)
@@ -365,10 +365,9 @@ def execute(runtime, row, evidence, notification, label, market, target):
     """只执行已受理的账户决策，不调用组合脚本或重新选择算法。"""
     account = runtime.config
     execution_id = row.execution_id
-    pump = runtime.executor
-    if pump is None or pump.execution_id != execution_id or row.kind != pump.kind:
-        raise RuntimeError("执行与已受理命令不匹配")
-    bind_execution(runtime, account, execution_id, trigger_source=row.trigger_source, algorithm=label)
+    pump = bind_execution(
+        runtime, account, execution_id, kind=row.kind, trigger_source=row.trigger_source, algorithm=label
+    )
     pump.report_progress("snapshot")
     reason = "failed"
     token = catalog_execution.catalog_frozen.set(False)

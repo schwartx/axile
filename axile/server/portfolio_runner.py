@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, cast
 from axile.channels.market_data import MarketDataUnavailable
 from axile.channels.simulation import SimulationAccount
 from axile.common.python_output import capture_python_output
+from axile.domain.execution import ExecutionKind
 from axile.executor import asset_observations
 from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.models.portfolio_target import PortfolioTarget
@@ -277,7 +278,9 @@ async def calculate_portfolio(
     def run():
         from axile.server.account_runtime.execution import bind_execution
 
-        pump = bind_execution(runtime, account, execution_id, trigger_source="portfolio_calculation")
+        pump = bind_execution(
+            runtime, account, execution_id, kind=ExecutionKind.REBALANCE, trigger_source="portfolio_calculation"
+        )
         pump.controller.checkpoint(runtime.ledger)
         return calculate(
             runtime,
