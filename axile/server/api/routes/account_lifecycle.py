@@ -131,8 +131,10 @@ async def create_account(
             opening = cast("dict[str, Any]", account_config["manual_assets"])
             if account.initial_deposit is None or account.initial_deposit.amount != opening["total_asset"]:
                 raise ValueError("虚拟柜台期初入金必须与期初权益一致")
-        _check_algorithm_channel_compat(account.algorithm, str(account.trade_channel), "下单算法")
-        _check_algorithm_channel_compat(account.empty_positions_algorithm, str(account.trade_channel), "清仓算法")
+        _check_algorithm_channel_compat(account.algorithm, account.trade_channel, account.market, "下单算法")
+        _check_algorithm_channel_compat(
+            account.empty_positions_algorithm, account.trade_channel, account.market, "清仓算法"
+        )
         account_data = to_payload(account, mode="json")
         normalize_notification(account_data, account)
         normalize_futures_controls(account_data, account.trade_channel)
@@ -178,8 +180,10 @@ async def copy_account(
             config = await validate_channel_account_config(
                 payload.trade_channel, payload.account_config, payload.market
             )
-            _check_algorithm_channel_compat(payload.algorithm, str(payload.trade_channel), "下单算法")
-            _check_algorithm_channel_compat(payload.empty_positions_algorithm, str(payload.trade_channel), "清仓算法")
+            _check_algorithm_channel_compat(payload.algorithm, payload.trade_channel, payload.market, "下单算法")
+            _check_algorithm_channel_compat(
+                payload.empty_positions_algorithm, payload.trade_channel, payload.market, "清仓算法"
+            )
             data = {
                 "account_id": account_id,
                 "name": request.name.strip(),

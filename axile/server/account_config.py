@@ -220,14 +220,15 @@ async def prepare_patch(current: Account, patch: AccountUpdate) -> dict[str, Any
     if data.keys() & {"trade_channel", "channel_options", "market"}:
         validate_gm_schedule(channel, market, data.get("channel_options", current.channel_options))
     if data.keys() & {"trade_channel", "algorithm"}:
-        _check_algorithm_channel_compat(data.get("algorithm", current.algorithm), channel, "下单算法")
+        _check_algorithm_channel_compat(data.get("algorithm", current.algorithm), channel, market, "下单算法")
     if data.keys() & {"trade_channel", "empty_positions_algorithm"}:
         _check_algorithm_channel_compat(
-            data.get("empty_positions_algorithm", current.empty_positions_algorithm), channel, "清仓算法"
+            data.get("empty_positions_algorithm", current.empty_positions_algorithm), channel, market, "清仓算法"
         )
     if data.keys() & {"trade_channel", "algorithm_schedule", "product_algorithms"}:
         products = validate_scheduled_algorithm_channels(
             channel,
+            market,
             current.algorithm_schedule if patch.algorithm_schedule is UNSET else patch.algorithm_schedule,
             current.product_algorithms if patch.product_algorithms is UNSET else patch.product_algorithms,
         )

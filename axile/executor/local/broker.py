@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import msgspec
 
-from axile.channels.rebalance_signal import SignalAccountConfig, signal_market_descriptor
+from axile.channels.rebalance_signal import SignalAccountConfig, signal_market_descriptor, signal_order_model
 from axile.common.order_param_model import OrderParamModel
 from axile.common.serialization import copy_data, encode_fields, from_payload, to_payload
 from axile.executor.broker import Broker
@@ -67,7 +67,7 @@ class LocalBroker(Broker):
         self.account_id = account_id
         self.market = market
         descriptor = signal_market_descriptor(market)
-        self.stock = descriptor.market == "ashare"
+        self.order_param_model = signal_order_model(descriptor)
         self.parameter_account_id = parameter_account_id(self.config, descriptor)
         self.catalog = catalog
 
@@ -94,9 +94,9 @@ class LocalBroker(Broker):
         self.connected = True
 
     @property
-    def order_param_model(self):
-        """合约由执行引擎区分买卖与开平，股票只提交买卖方向。"""
-        return OrderParamModel.DIRECTIONAL if self.stock else OrderParamModel.POSITION_SIDE
+    def stock(self):
+        """股票柜台按买卖方向处理持仓和结算。"""
+        return self.order_param_model is OrderParamModel.DIRECTIONAL
 
     def is_connected(self):
         """返回当前模拟会话的连接状态。"""

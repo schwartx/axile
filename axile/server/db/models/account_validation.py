@@ -80,12 +80,13 @@ def _validate_algorithm_config(config: dict[str, Any] | None, field_label: str) 
         raise ValueError(f"{field_label}参数不合法：{exc}") from exc
 
 
-def _check_algorithm_channel_compat(config: dict[str, Any] | None, channel: str, field_label: str) -> None:
+def _check_algorithm_channel_compat(config: dict[str, Any] | None, channel: str, market: str, field_label: str) -> None:
     """本进程未加载的插件由执行时校验。"""
     if not config or not (method := config.get("method")):
         return
 
     from axile.channels import get_channel
+    from axile.channels.rebalance_signal import SIGNAL_CHANNEL, signal_market_descriptor, signal_order_model
     from axile.common.order_param_model import OrderParamModel
     from axile.executor.algorithms.core.base import get_algorithm_metadata
 
@@ -94,7 +95,11 @@ def _check_algorithm_channel_compat(config: dict[str, Any] | None, channel: str,
     except ValueError:
         return
     try:
-        model = get_channel(channel).order_param_model
+        model = (
+            signal_order_model(signal_market_descriptor(market))
+            if channel == SIGNAL_CHANNEL
+            else get_channel(channel).order_param_model
+        )
     except KeyError:
         return
     meta.check_channel(channel, None if model is OrderParamModel.UNKNOWN else model, field_label)

@@ -42,21 +42,21 @@ class AccountControlConfigError(Exception):
         return {"code": self.code, "path": self.path, "message": self.message}
 
 
-def validate_scheduled_algorithm_channels(channel, schedule, products):
+def validate_scheduled_algorithm_channels(channel, market, schedule, products):
     """创建、复制和局部更新后的完整账户统一校验时段算法渠道。"""
     from axile.server.db.models.account_validation import _check_algorithm_channel_compat
 
     for rule in schedule:
-        _check_algorithm_channel_compat(rule.algorithm, str(channel), "时段算法")
+        _check_algorithm_channel_compat(rule.algorithm, channel, market, "时段算法")
     if products:
         from axile.channels import get_channel
         from axile.channels.algorithm_scopes import normalize_algorithm_scopes
 
         normalized = normalize_algorithm_scopes(get_channel(channel), products)
         for product, profile in normalized.items():
-            _check_algorithm_channel_compat(profile.algorithm, str(channel), f"{product} 默认算法")
+            _check_algorithm_channel_compat(profile.algorithm, channel, market, f"{product} 默认算法")
             for rule in profile.algorithm_schedule:
-                _check_algorithm_channel_compat(rule.algorithm, str(channel), f"{product} 时段算法")
+                _check_algorithm_channel_compat(rule.algorithm, channel, market, f"{product} 时段算法")
         return normalized
     return products
 
@@ -143,7 +143,7 @@ class AccountBase:
             _validate_algorithm_config(self.empty_positions_algorithm, "清仓算法")
         validate_algorithm_schedule(self.algorithm_schedule)
         self.product_algorithms = validate_scheduled_algorithm_channels(
-            self.trade_channel, self.algorithm_schedule, self.product_algorithms
+            self.trade_channel, self.market, self.algorithm_schedule, self.product_algorithms
         )
 
 

@@ -36,6 +36,11 @@ def signal_market_descriptor(market: str) -> ChannelDescriptor:
     raise ValueError("请选择已注册的调仓信号市场")
 
 
+def signal_order_model(descriptor: ChannelDescriptor) -> OrderParamModel:
+    """股票按买卖方向下单，合约按持仓方向下单。"""
+    return OrderParamModel.DIRECTIONAL if descriptor.market == "ashare" else OrderParamModel.POSITION_SIDE
+
+
 def schedule_channel(account) -> str:
     """本地柜台按所选市场的交易日和时段执行。"""
     if account.trade_channel == SIGNAL_CHANNEL:
@@ -237,5 +242,4 @@ def signal_plugin() -> ChannelPlugin:
         bind_channel=_bind_local,
         read_assets=_read_local,
         sizing_inputs=_local_sizing,
-        order_param_model=OrderParamModel.DIRECTIONAL,
     )
