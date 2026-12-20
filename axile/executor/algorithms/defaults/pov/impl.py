@@ -105,26 +105,13 @@ class PovParams(BaseAlgorithmParams):
         ),
     ] = field(default=True)
 
-    def _validate_duration(self) -> "PovParams":
-        """
-        校验时间上限至少容纳一个轮询间隔.
-
-        Returns
-        -------
-        PovParams
-            通过校验的参数对象。
-
-        Raises
-        ------
-        ValueError
-            ``max_duration`` 小于 ``interval_seconds`` 时抛出。
-        """
+    def validate(self) -> None:
+        """限制跟量时限，使其至少容纳一个决策间隔。"""
         if self.max_duration < self.interval_seconds:
             raise ValueError(
                 f"max_duration（{self.max_duration}秒）不应小于 interval_seconds"
                 f"（{self.interval_seconds}秒），否则无法完成一个轮询。"
             )
-        return self
 
     def __str__(self) -> str:
         """便于记录日志的字符串表示."""
@@ -136,10 +123,6 @@ class PovParams(BaseAlgorithmParams):
             f"price_strategy={self.price_strategy}, "
             f"complete_on_timeout={self.complete_on_timeout})"
         )
-
-    def validate(self) -> None:
-        """在输入入口检查本对象的业务约束。"""
-        self._validate_duration()
 
 
 def compute_participation_want(
