@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from functools import partial
 from typing import Any
-from uuid import uuid4
 
 from axile.common.order_param_model import OrderParamModel
 from axile.executor import (
@@ -436,9 +435,10 @@ def _send_order(
     elif runtime.channel_type == "tq":
         from axile.executor.tq import fills
 
-        fills.prepare_order(runtime, symbol, order_type, volume, kwargs)
-        kwargs["order_id"] = uuid4().hex
-        return runtime.broker.place_order(symbol, direction, order_type, volume, price, authorize=authorize, **kwargs)
+        fills.prepare_order(runtime, symbol, order_type, volume, kwargs.get("trade_rule"))
+        return runtime.broker.place_order(
+            symbol, direction, order_type, volume, price, offset_flag=kwargs["offset_flag"], authorize=authorize
+        )
     else:
         kwargs["quantity_aligned"] = runtime.ledger.execution is not None
     authorize()
