@@ -374,6 +374,10 @@ impl PyLedger {
     fn order_snapshot_version(&self) -> u64 {
         self.0.order_snapshot_version()
     }
+    #[getter]
+    fn has_outstanding_orders(&self) -> bool {
+        self.0.session.has_outstanding()
+    }
     fn order_snapshot(&self) -> OrderView<PyOrder, PyOrder> {
         let (active, resolved, complete, issue, version, sampled) = self.0.order_snapshot();
         let active = active

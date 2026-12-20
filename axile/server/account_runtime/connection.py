@@ -76,7 +76,7 @@ def recovery_delay(runtime):
 
     if runtime.ready or (runtime.broker is not None and runtime.broker.connection_recovery_in_progress()):
         return None
-    if runtime.ledger.order_snapshot()[0]:
+    if runtime.ledger.has_outstanding_orders:
         return 0
     return opening_delay(runtime.config)
 

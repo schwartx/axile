@@ -131,7 +131,7 @@ impl Session {
         self.complete && !self.has_outstanding()
     }
 
-    pub(crate) fn has_outstanding(&self) -> bool {
+    pub fn has_outstanding(&self) -> bool {
         self.reports.len() != self.terminal.len()
     }
 

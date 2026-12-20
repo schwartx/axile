@@ -184,7 +184,7 @@ async def _finish_closed(runtime, key, clear):
     account = runtime.config
     ledger = runtime.ledger
     code, issue = COMMON_SESSION_CLOSED, None
-    if ledger.order_snapshot()[0]:
+    if ledger.has_outstanding_orders:
         code, issue = "COMMON.ORDER.TERMINAL_UNCONFIRMED", "非交易时段，仍有未决委托"
     elif ledger.unsettled():
         code, issue = "COMMON.POSITION.UNCONFIRMED", "非交易时段，仍有成交后的持仓待核对"
