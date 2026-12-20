@@ -44,27 +44,12 @@ def get_income_statement(runtime, day: str) -> list[IncomeEntry]:
 
 def initial_assets(runtime, expected, *, require_positions=False, quantity=False):
     """本轮已校准的持仓直接复用。只有第一次读取可以建立基准。"""
-    ledger = runtime.ledger
     if runtime.channel_type == "ctp":
         from axile.executor.ctp import settlement
-        from axile.executor.ctp.errors import CtpRequestError
-        from axile.executor.order_cancellation import cancel_all_orders
 
-        runtime.broker._require_session_ready()
-        try:
-            execution = ledger.initial_execution(expected, require_positions)
-        except RuntimeError as exc:
-            if require_positions:
-                raise CtpRequestError(str(exc)) from exc
-            raise
-        if execution is not None:
-            return settlement.read_execution_assets(runtime, execution)
-        if not settlement.orders_idle(runtime, reconciling=True):
-            cancel_all_orders(runtime)
-            if not settlement.orders_idle(runtime, reconciling=True):
-                raise CtpRequestError("上轮委托或成交尚未核清，已阻断本次下单")
-        return settlement.sync_positions(runtime, expected)
+        return settlement.initial_assets(runtime, expected, require_positions)
 
+    ledger = runtime.ledger
     execution = ledger.initial_execution(expected, require_positions)
     if execution is not None:
         return ledger.read_assets(None, execution=execution)

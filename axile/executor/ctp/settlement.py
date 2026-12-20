@@ -9,7 +9,7 @@ from axile.common.china_futures import (
     get_product_sessions,
 )
 from axile.common.trading_calendar import is_trading_day
-from axile.executor import catalog_execution, order_queries
+from axile.executor import catalog_execution, order_cancellation, order_queries
 from axile.executor.algorithms.utils.clock import clock_now, clock_now_iso
 from axile.executor.ctp import dispatch
 from axile.executor.ctp.broker import (
@@ -53,6 +53,24 @@ def _index_order_identities(runtime, orders: list[Order]) -> None:
 
 def _query_cash(runtime):
     return dispatch(runtime, "ReqQryTradingAccount", runtime.broker.query_cash)[-1]
+
+
+def initial_assets(runtime, expected, require_positions):
+    """首次校准前清理上轮委托，执行中只读本轮持仓。"""
+    runtime.broker._require_session_ready()
+    try:
+        execution = runtime.ledger.initial_execution(expected, require_positions)
+    except RuntimeError as exc:
+        if require_positions:
+            raise CtpRequestError(str(exc)) from exc
+        raise
+    if execution is not None:
+        return read_execution_assets(runtime, execution)
+    if not orders_idle(runtime, reconciling=True):
+        order_cancellation.cancel_all_orders(runtime)
+        if not orders_idle(runtime, reconciling=True):
+            raise CtpRequestError("上轮委托或成交尚未核清，已阻断本次下单")
+    return sync_positions(runtime, expected)
 
 
 def sync_positions(runtime, execution=None):
