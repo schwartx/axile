@@ -74,7 +74,7 @@ async def _target(account):
         return target
     canonicalize = get_channel(account.trade_channel).canonicalize_symbol
     quotes = snapshot.get("reference_quotes", {})
-    if account.trade_channel == "ctp" and snapshot["source"] == "manual" and snapshot["target_mode"] == "quantity":
+    if account.trade_channel == "ctp" and target["source"] == "manual" and target["target_mode"] == "quantity":
         target["strategy_quantity"] = True
         target["quantities"] = snapshot["normalized_weights"]
     symbols = (
