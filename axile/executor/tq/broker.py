@@ -220,7 +220,7 @@ class TQBroker(Broker):
         result = runtime.call(partial(copy_context().run, submit))
         return to_order({**result, "offset": offset}, runtime.resolver)
 
-    def cancel_order(self, symbol: str, order_id: str) -> bool:
+    def cancel_order(self, symbol: str, order_id: str, *, authorize=None) -> bool:
         """按委托编号提交撤单。"""
         runtime = self._require_runtime()
 
@@ -228,9 +228,11 @@ class TQBroker(Broker):
             if not runtime.synchronized:
                 raise ConnectionError("天勤交易会话尚未同步")
 
+            if authorize is not None:
+                authorize()
             return getattr(api, "cancel_order")(order_id)
 
-        runtime.call(cancel)
+        runtime.call(partial(copy_context().run, cancel))
         return True
 
     def _query_order_rows(self) -> list[dict[str, object]]:
