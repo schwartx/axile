@@ -58,6 +58,13 @@ class AlgorithmMetadata:
     params_class: type | None = None
     slots: frozenset[AlgorithmSlot] | None = None
 
+    def check_channel(self, channel: str, model: OrderParamModel | None, label: str = "算法") -> None:
+        """保存和执行共用渠道限制，尚未声明的委托模型留到执行时核对。"""
+        if self.channels is not None and channel not in self.channels:
+            raise ValueError(f"{label} {self.name} 不支持渠道 {channel}，仅支持 {sorted(self.channels)}")
+        if model is not None and self.order_param_models is not None and model.value not in self.order_param_models:
+            raise ValueError(f"{label} {self.name} 不支持委托模型 {model.value}")
+
     def parse_params(self, params: object) -> object:
         """参数缺省时用模型默认值，未声明模型的算法自行解释原始参数。"""
         if self.params_class is None or isinstance(params, self.params_class):
@@ -241,10 +248,7 @@ def get_algorithm_metadata(name: str) -> AlgorithmMetadata:
 def resolve_algorithm_metadata(name: str, channel: str, model: OrderParamModel) -> AlgorithmMetadata:
     """按渠道与委托模型检查算法，执行函数和参数取自同一份注册信息。"""
     meta = get_algorithm_metadata(name)
-    if meta.channels is not None and channel not in meta.channels:
-        raise ValueError(f"算法 {name} 不支持渠道 {channel}，仅支持 {sorted(meta.channels)}")
-    if meta.order_param_models is not None and model.value not in meta.order_param_models:
-        raise ValueError(f"算法 {name} 不支持委托模型 {model.value}")
+    meta.check_channel(channel, model)
     return meta
 
 

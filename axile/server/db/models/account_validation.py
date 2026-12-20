@@ -1,7 +1,7 @@
 """账户配置在 API 和持久化模型之间共享的校验。"""
 
 import math
-from typing import Any, Dict, Optional
+from typing import Any, Optional
 
 # 账户级杠杆的通用粗粒度上限；更严格的渠道限制由渠道插件和执行器兜底。
 _MAX_LEVERAGE = 125.0
@@ -80,65 +80,21 @@ def _validate_algorithm_config(config: dict[str, Any] | None, field_label: str) 
         raise ValueError(f"{field_label}参数不合法：{exc}") from exc
 
 
-def _check_algorithm_channel_compat(
-    config: Optional[Dict[str, Any]],
-    channel: Optional[str],
-    field_label: str,
-) -> Optional[Dict[str, Any]]:
-    """
-    校验算法的订单参数模型与渠道声明是否兼容.
-
-    Parameters
-    ----------
-    config : dict | None
-        算法配置，形如 ``{"method": ..., "params": {...}}``；``None`` 直接放行。
-    channel : str | None
-        生效后的渠道标识；``None`` 直接放行。
-    field_label : str
-        字段中文名，用于错误信息（如「下单算法」「清仓算法」）。
-
-    Returns
-    -------
-    dict | None
-        原样返回入参，校验通过。
-
-    Raises
-    ------
-    ValueError
-        算法声明了具体参数模型而渠道模型不在其适配集合内时抛出，
-        经 Pydantic/路由包装为 422。
-
-    Notes
-    -----
-    与 ``channels`` 限制正交：channels 约束"能不能跑",本校验约束"跑的时候
-    下单参数语义能不能被渠道满足"。未知算法、未注册渠道、渠道未声明模型
-    （UNKNOWN）一律放行,交由执行期校验/兜底,避免误伤插件。
-    """
-    if config is None or channel is None:
-        return config
-    method = config.get("method") if isinstance(config, dict) else None
-    if not method:
-        return config
+def _check_algorithm_channel_compat(config: dict[str, Any] | None, channel: str, field_label: str) -> None:
+    """本进程未加载的插件由执行时校验。"""
+    if not config or not (method := config.get("method")):
+        return
 
     from axile.channels import get_channel
     from axile.common.order_param_model import OrderParamModel
     from axile.executor.algorithms.core.base import get_algorithm_metadata
 
     try:
-        meta = get_algorithm_metadata(str(method))
+        meta = get_algorithm_metadata(method)
     except ValueError:
-        return config
-    if meta.order_param_models is None:
-        return config
+        return
     try:
-        channel_model = get_channel(str(channel)).order_param_model
+        model = get_channel(channel).order_param_model
     except KeyError:
-        return config
-    if channel_model is OrderParamModel.UNKNOWN:
-        return config
-    if str(channel_model) not in meta.order_param_models:
-        supported = sorted(meta.order_param_models)
-        raise ValueError(
-            f"{field_label}{method} 未适配渠道 {channel} 的订单参数模型({channel_model})，该算法仅适配: {supported}"
-        )
-    return config
+        return
+    meta.check_channel(channel, None if model is OrderParamModel.UNKNOWN else model, field_label)
