@@ -129,15 +129,14 @@ impl Basis {
     }
 
     pub fn details(&self, symbol: Option<&str>) -> Vec<Detail> {
-        let copy = Detail::clone;
         match symbol {
-            None => self.rows.iter().map(copy).collect(),
+            None => self.rows.clone(),
             Some(s) => self
                 .symbols
                 .get(s)
                 .into_iter()
                 .flatten()
-                .map(|&i| copy(&self.rows[i]))
+                .map(|&i| self.rows[i].clone())
                 .collect(),
         }
     }
