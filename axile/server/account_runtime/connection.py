@@ -44,10 +44,9 @@ def _create(runtime: AccountRuntime) -> None:
     if create_broker is None:
         raise ValueError("该渠道不支持交易执行")
     config = parse_input(plugin.account_config_model, {**account.account_config, "channel_type": account.trade_channel})
-    ledger = runtime.ledger
     broker = create_broker(config)
     _bind_channel(runtime, plugin, broker)
-    _bind_notifications(runtime, broker, ledger)
+    _bind_notifications(runtime)
 
 
 def _uncertain(ledger):
@@ -79,11 +78,15 @@ def recovery_delay(runtime):
     return opening_delay(runtime.config)
 
 
-def _bind_notifications(runtime, broker, ledger):
+def _bind_notifications(runtime):
     """按连接隔离柜台状态和账本变化。"""
+    broker, ledger = runtime.broker, runtime.ledger
+
+    def active():
+        return not runtime.closing and not runtime.state.disconnected and runtime.broker is broker
 
     def observe(observation):
-        if runtime.closing or runtime.state.disconnected or runtime.broker is not broker:
+        if not active():
             return
         runtime.state.observe(observation)
         if observation.status == "error" or (observation.status == "recovering" and runtime.state.needs_reconciliation):
@@ -100,7 +103,7 @@ def _bind_notifications(runtime, broker, ledger):
     }
 
     def changed(source):
-        if runtime.closing or runtime.state.disconnected or runtime.broker is not broker:
+        if not active():
             return
         if runtime.state.cancel_commands and source in (AccountEvent.ORDER, AccountEvent.FAILURE):
             runtime.state.loop.call_soon_threadsafe(settle_cancellations, runtime)
@@ -110,7 +113,7 @@ def _bind_notifications(runtime, broker, ledger):
             runtime.state.notify(*topics[source])
 
     def market_changed():
-        if not runtime.closing and not runtime.state.disconnected and runtime.broker is broker:
+        if active():
             runtime.state.notify(topic.CONNECTION, topic.ESTIMATE)
 
     ledger.on_event = changed
