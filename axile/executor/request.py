@@ -17,7 +17,11 @@ def execution_timeout(account, clear):
 
 
 class AlgorithmParamsError(Exception):
-    """算法参数不合法时必须在规划阶段失败。"""
+    """算法配置错误在规划前拦截，底层解析细节留在异常链。"""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.execution_error = message
 
 
 def resolve_params(algorithm: TradeAlgorithm) -> TradeAlgorithm:
@@ -44,7 +48,7 @@ def resolve_params(algorithm: TradeAlgorithm) -> TradeAlgorithm:
     try:
         return {**algorithm, "params": parse_input(params_class, params_dict)}
     except (ValueError, TypeError) as exc:
-        raise AlgorithmParamsError(f"算法 {algorithm_name!r} 的参数非法: {exc}") from exc
+        raise AlgorithmParamsError(f"算法 {algorithm_name!r} 的参数非法") from exc
 
 
 def product_key(channel, symbol):

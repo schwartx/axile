@@ -17,9 +17,9 @@ from axile.server.target_weight_snapshots import get_execution_target_snapshot
 
 def admission_algorithm(account) -> str | None:
     """动态算法等到实际执行时选择。"""
-    if account.algorithm_schedule or account.product_algorithms:
+    if account.algorithm_schedule or account.product_algorithms or not account.algorithm:
         return None
-    return str(account.algorithm.get("method", "SINGLE-MAKER"))
+    return str(account.algorithm["method"])
 
 
 async def _portfolio_target(runtime, account, execution_id):

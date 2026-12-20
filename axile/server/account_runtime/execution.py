@@ -21,7 +21,7 @@ from axile.executor.commands import perform
 from axile.executor.execution_pump import Executor, Feed, execution_result
 from axile.executor.feishu_notifications import notification_fields
 from axile.executor.instrument_catalog import CatalogError
-from axile.executor.request import execution_timeout
+from axile.executor.request import AlgorithmParamsError, execution_timeout
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
 from axile.executor.termination import ExecutionTerminated
 from axile.server._native import _core, _trading
@@ -289,7 +289,9 @@ async def _run(runtime, request, key, market):
                             evidence["require_portfolio_positions"] = True
                     facts = evidence
                     notification = await load_notification_snapshot(account, evidence.get("last_target"))
-                    label = "按品种" if evidence.get("product_algorithms") else evidence["algorithm"]["method"]
+                    label = "按品种" if evidence.get("product_algorithms") else evidence["algorithm"].get("method")
+                    if not label:
+                        raise AlgorithmParamsError(f"账户未配置{action}算法")
                     controller.checkpoint(runtime.ledger)
                     await begin(runtime, key, market, algorithm=label)
                     if snapshot:
