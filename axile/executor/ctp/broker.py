@@ -63,6 +63,7 @@ from axile.executor.ctp.options import (
     finish_option_action,
     option_ref,
 )
+from axile.executor.ctp.query_wait import QueryIdleClock
 from axile.executor.ctp.quote_time import normalize_quote_time
 from axile.executor.ctp.quote_validation import (
     fresh_valuation_quote_error,
@@ -95,7 +96,6 @@ from axile.executor.ctp_input_validation import (
     validate_config,
     validate_instrument,
 )
-from axile.executor.ctp_query_wait import QueryIdleClock
 from axile.executor.instrument_catalog_records import Instrument, from_ctp
 from axile.executor.market_data_validation import (
     DEFAULT_QUOTE_MAX_AGE_SECONDS,
