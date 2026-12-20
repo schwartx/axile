@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import is_dataclass
+from typing import TYPE_CHECKING
 
 from axile.channels import get_channel
 from axile.common.serialization import parse_input
 
+if TYPE_CHECKING:
+    from axile.executor.algorithms.core.base import AlgorithmMetadata
+
 DEFAULT_EXECUTION_TIMEOUT_SECONDS = 180
-TradeAlgorithm = dict[str, object]
 
 
 def execution_timeout(account, clear):
@@ -24,31 +27,14 @@ class AlgorithmParamsError(Exception):
         self.execution_error = message
 
 
-def resolve_params(algorithm: TradeAlgorithm) -> TradeAlgorithm:
+def resolve_params(meta: AlgorithmMetadata, params: object) -> object:
     """仅在实际执行品种上实例化算法参数。"""
-    algorithm_name = str(algorithm["method"])
-    params_raw = algorithm.get("params")
-    if params_raw is not None and is_dataclass(params_raw):
-        return algorithm
-
+    if meta.params_class is None or is_dataclass(params):
+        return params
     try:
-        from axile.executor.algorithms.core.base import get_algorithm_metadata
-
-        meta = get_algorithm_metadata(algorithm_name)
-        params_class = meta.params_class
-    except (ImportError, ValueError):
-        return algorithm
-
-    if params_class is None:
-        return algorithm
-
-    if not isinstance(params_raw, dict):
-        params_raw = {}
-    params_dict: dict[str, object] = params_raw
-    try:
-        return {**algorithm, "params": parse_input(params_class, params_dict)}
+        return parse_input(meta.params_class, params if isinstance(params, dict) else {})
     except (ValueError, TypeError) as exc:
-        raise AlgorithmParamsError(f"算法 {algorithm_name!r} 的参数非法") from exc
+        raise AlgorithmParamsError(f"算法 {meta.name!r} 的参数非法") from exc
 
 
 def product_key(channel, symbol):

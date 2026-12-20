@@ -232,14 +232,19 @@ def get_algorithm_metadata(name: str) -> AlgorithmMetadata:
     return _algorithm_registry[name]
 
 
-def resolve_algorithm(name: str, channel: str, model: OrderParamModel) -> AlgorithmFunc:
-    """解析插件并按渠道和委托参数模型检查能力。"""
+def resolve_algorithm_metadata(name: str, channel: str, model: OrderParamModel) -> AlgorithmMetadata:
+    """按渠道与委托模型检查算法，执行函数和参数取自同一份注册信息。"""
     meta = get_algorithm_metadata(name)
     if meta.channels is not None and channel not in meta.channels:
         raise ValueError(f"算法 {name} 不支持渠道 {channel}，仅支持 {sorted(meta.channels)}")
     if meta.order_param_models is not None and model.value not in meta.order_param_models:
         raise ValueError(f"算法 {name} 不支持委托模型 {model.value}")
-    return meta.func
+    return meta
+
+
+def resolve_algorithm(name: str, channel: str, model: OrderParamModel) -> AlgorithmFunc:
+    """返回适用于当前渠道和委托参数模型的算法函数。"""
+    return resolve_algorithm_metadata(name, channel, model).func
 
 
 def list_algorithms() -> list[str]:

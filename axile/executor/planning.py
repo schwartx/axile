@@ -10,7 +10,7 @@ from axile.common.china_stock import AUCTION_PHASES, SHANGHAI, can_cancel, stock
 from axile.common.market_calendar import CalendarDayDecision, evaluate_channel_calendar_moment, schedule_windows
 from axile.common.order_param_model import OrderParamModel
 from axile.executor import catalog_execution, pricing, quota
-from axile.executor.algorithms.core.base import resolve_algorithm
+from axile.executor.algorithms.core.base import resolve_algorithm_metadata
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.commands import answer
 from axile.executor.constants.trading import OrderType
@@ -118,7 +118,6 @@ def plan(pump, owner, cmd: Any) -> tuple:
         config = pump.algorithm_for(symbol)
         if isinstance(spec, Pricing):
             rejection = None
-            config = resolve_params(config)
         else:
             rejection = spec
             errors.append((symbol, spec.reason_code, spec.sizing_mode, error))
@@ -152,9 +151,10 @@ def _strategy(
     policy = None
     if (session_context := pump.gm_session) is not None:
         rule["gm_session"] = session_context
+    meta = resolve_algorithm_metadata(name, owner.channel_type, model)
+    strategy.params = resolve_params(meta, params)
     tick = strategy.tick = tick_size(owner, symbol, strategy.initial or strategy.reference)
-    strategy.function = resolve_algorithm(name, owner.channel_type, model)
-    strategy.params = params
+    strategy.function = meta.func
     strategy.rules = rule
     if offset:
         settings = pump.config.futures_close_policy
