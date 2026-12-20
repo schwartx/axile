@@ -275,15 +275,15 @@ async def _run(runtime, pump, market):
                     if clear:
                         evidence["algorithm"] = clear_algorithm(account)
                         target = None
-                        if account.execution_notification_code:
-                            evidence["server_notification"] = True
                     else:
                         target, snapshot, raw = await rebalance.calculate_target(runtime, account, key)
-                        evidence = await rebalance.prepare_rebalance(account, raw, key, target.mode)
+                        evidence = await rebalance.prepare_rebalance(account, raw, target.mode)
                         if gm_session is not None:
                             evidence["gm_session"] = gm_session
                         if snapshot:
                             evidence["require_portfolio_positions"] = True
+                    if account.execution_notification_code or not row.independent_request:
+                        evidence["server_notification"] = True
                     facts = evidence
                     notification = await load_notification_snapshot(account, evidence.get("last_target"))
                     label = "按品种" if evidence.get("product_algorithms") else evidence["algorithm"].get("method")
