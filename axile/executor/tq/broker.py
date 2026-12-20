@@ -43,13 +43,6 @@ class TQBroker(Broker):
 
     runtime: TQRuntime | None = None
 
-    def _open(self, config, events, connection) -> None:
-        runtime = TQRuntime(lambda: self._build_api(config), connection=connection)
-        self.runtime = runtime
-        runtime.on_event = events._receive
-        runtime.on_collection = events._pump_collection
-        runtime.on_quote = events._receive_quote
-
     def _close(self) -> None:
         if self.runtime is not None:
             self.runtime.close()
@@ -91,9 +84,12 @@ class TQBroker(Broker):
         if not isinstance(account_config, TQAccountConfig):
             raise TypeError("账户需要 TQAccountConfig")
         self.connection.step("api_connection", "running")
-        self._open(account_config, self, self.connection)
         self._sdk_keys: dict[str, set[str] | None] = {"order": set(), "trade": set()}
-        self._require_runtime().install_catalog([])
+        runtime = self.runtime = TQRuntime(lambda: self._build_api(account_config), connection=self.connection)
+        runtime.install_catalog([])
+        runtime.on_event = self._receive
+        runtime.on_collection = self._pump_collection
+        runtime.on_quote = self._receive_quote
         self.on_connection("catalog_ready")
 
     def _install_catalog(self, rows) -> None:
