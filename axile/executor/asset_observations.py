@@ -60,9 +60,9 @@ def initial_assets(runtime, expected, *, require_positions=False, quantity=False
             raise
         if execution is not None:
             return settlement.read_execution_assets(runtime, execution)
-        if settlement.idle_position_version(runtime, reconciling=True) is None:
+        if not settlement.orders_idle(runtime, reconciling=True):
             cancel_all_orders(runtime)
-            if settlement.idle_position_version(runtime, reconciling=True) is None:
+            if not settlement.orders_idle(runtime, reconciling=True):
                 raise CtpRequestError("上轮委托或成交尚未核清，已阻断本次下单")
         return sync_ctp_positions(runtime, expected)
 

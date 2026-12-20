@@ -245,8 +245,8 @@ impl PyLedger {
             }
         }
     }
-    fn idle_version(&self, reconciling: bool) -> Option<(u64, u64)> {
-        self.0.idle_version(reconciling)
+    fn orders_idle(&self, reconciling: bool) -> bool {
+        self.0.orders_idle(reconciling)
     }
     fn initial_execution(&self, expected: Option<&str>, portfolio: bool) -> PyResult<Option<&str>> {
         self.0.initial_execution(expected, portfolio).map_err(error)

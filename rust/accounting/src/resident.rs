@@ -428,9 +428,8 @@ impl Resident {
         self.session.invalidate(message);
     }
 
-    pub fn idle_version(&self, reconciling: bool) -> Option<(u64, u64)> {
-        (!self.blocked() && self.session.idle() && (reconciling || self.settled()))
-            .then_some((self.revision(), self.session.version))
+    pub fn orders_idle(&self, reconciling: bool) -> bool {
+        !self.blocked() && self.session.idle() && (reconciling || self.settled())
     }
 
     pub fn initial_execution(

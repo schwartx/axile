@@ -64,10 +64,10 @@ def perform(pump, owner, cmd: Any) -> tuple:
             return _exercise(pump, owner, cmd)
         case "check_orders":
             from axile.executor.ctp.errors import CtpRequestError
-            from axile.executor.ctp.settlement import idle_position_version
+            from axile.executor.ctp.settlement import orders_idle
 
             pump.checkpoint()
-            if idle_position_version(owner) is None:
+            if not orders_idle(owner):
                 raise CtpRequestError("规划后出现未决委托或成交，请重新执行")
         case "refresh_cash":
             _refresh(pump, owner)

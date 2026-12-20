@@ -47,12 +47,10 @@ from axile.ledger import AccountRevisionChanged
 from axile.server._native._trading import AccountAssets, Order, PriceData, Trade
 
 
-def idle_position_version(runtime, *, reconciling: bool = False) -> tuple[int, int] | None:
-    """登记账户无挂单时的回报水位，报撤请求从发送时起即使旧快照失效。"""
+def orders_idle(runtime, *, reconciling: bool = False) -> bool:
+    """确认交易在线且无未决委托，核对持仓前允许成交尚未结清。"""
     with runtime.broker._lock:
-        if not runtime.broker.is_connected():
-            return None
-        return runtime.ledger.idle_version(reconciling)
+        return runtime.broker.is_connected() and runtime.ledger.orders_idle(reconciling)
 
 
 def _index_order_identities(runtime, orders: list[Order]) -> None:
