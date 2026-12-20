@@ -120,11 +120,17 @@ async def calculate_target(runtime, account: Account, execution_id):
     return target, snapshot_data, raw.targets
 
 
-async def prepare_rebalance(account: Account, curr_target, execution_id, target_mode: TargetMode) -> dict[str, Any]:
-    """按实际交易时刻选择策略与通知依据，不重新计算目标。"""
+async def _load_last_target_snapshot(account: Account, target_mode: TargetMode = "weight") -> dict[str, object]:
+    """读取同组合、同单位下可比较的上次成功目标。"""
     previous = await native_operation(
         "execution_read", {"op": "last_target", "account_id": account.id, "target_mode": target_mode}
     )
+    return previous["target"] or {}
+
+
+async def prepare_rebalance(account: Account, curr_target, execution_id, target_mode: TargetMode) -> dict[str, Any]:
+    """按实际交易时刻选择策略与通知依据，不重新计算目标。"""
+    last_target = await _load_last_target_snapshot(account, target_mode)
     is_supplement_step = bool(
         account.supplement and await native_operation("supplement_has_execution_steps", {"execution_id": execution_id})
     )
@@ -132,7 +138,7 @@ async def prepare_rebalance(account: Account, curr_target, execution_id, target_
     long_leverage, short_leverage = resolve_account_leverages(account)
     # 历史目标供记录和通知对比，旧合约不参与渠道解析。
     evidence = {
-        "last_target": previous["target"] or {},
+        "last_target": last_target,
         "algorithm": algorithm,
         "product_algorithms": products,
         "algorithm_selection": algorithm_selection,
