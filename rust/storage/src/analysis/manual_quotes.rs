@@ -96,7 +96,7 @@ pub(super) fn uncollected_assets(
            AND NOT EXISTS(SELECT 1 FROM executerecord later WHERE later.account_id=e.account_id
                AND later.created_at_us=e.created_at_us AND later.result_staged=0 AND later.id>e.id)
            AND NOT EXISTS(SELECT 1 FROM execution_order WHERE record_id=e.id)
-           AND NOT EXISTS(SELECT 1 FROM account_trade WHERE record_id=e.id)
+           AND NOT EXISTS(SELECT 1 FROM account_trade t WHERE t.account_id=e.account_id AND t.execution_id=e.execution_id)
            AND NOT EXISTS(SELECT 1 FROM execution_symbol_result WHERE record_id=e.id)
            AND NOT EXISTS(SELECT 1 FROM business_asset_binding WHERE record_id=e.id)
            AND NOT EXISTS(SELECT 1 FROM execution_asset_reference WHERE record_id=e.id)
@@ -210,7 +210,7 @@ fn fee_rows(
     c: &Connection,
     state: &State,
 ) -> Result<Vec<(i64, i64, crate::ctp_fees::Fee)>, AnalysisError> {
-    let mut stmt=c.prepare("SELECT e.id,e.created_at_us FROM executerecord e WHERE e.account_id=?1 AND e.channel_type='ctp' AND e.result_staged=0 AND e.created_at_us BETWEEN ?2 AND ?3 AND EXISTS (SELECT 1 FROM account_trade t WHERE t.record_id=e.id) ORDER BY e.created_at_us,e.id").map_err(sql)?;
+    let mut stmt=c.prepare("SELECT e.id,e.created_at_us FROM executerecord e WHERE e.account_id=?1 AND e.channel_type='ctp' AND e.result_staged=0 AND e.created_at_us BETWEEN ?2 AND ?3 AND EXISTS (SELECT 1 FROM account_trade t WHERE t.account_id=e.account_id AND t.execution_id=e.execution_id) ORDER BY e.created_at_us,e.id").map_err(sql)?;
     let mut cursor = stmt
         .query(params![
             state.account_id,

@@ -211,15 +211,15 @@ pub(crate) const FILLS:&str="SELECT coalesce(t.trade_time_us,r.created_at_us),CO
             WHERE pr.account_id=t.account_id AND sr.map_key=t.symbol AND previous.unit_multiplier>0
               AND pr.created_at_us<=coalesce(t.trade_time_us,r.created_at_us)
             ORDER BY pr.created_at_us DESC,pr.id DESC LIMIT 1
-        )),t.extra,coalesce(-f.amount,t.fee),CASE WHEN f.amount IS NOT NULL THEN 'value' ELSE t.fee_state END,coalesce(f.currency,t.fee_currency),
-        CASE WHEN v.state='malformed' AND v.malformed_value='null' THEN 0 ELSE t.conversion_recorded END,
-        coalesce(v.rate,json_extract(t.extra,'$.conversion.rate')),coalesce(v.value_currency,json_extract(t.extra,'$.conversion.value_currency')),
-        (SELECT o.direction FROM execution_order o WHERE o.record_id=t.record_id AND o.order_id=t.order_id ORDER BY o.ordinal DESC LIMIT 1),t.record_id,t.path,
-        coalesce(v.price_currency,json_extract(t.extra,'$.conversion.price_currency')),t.trade_key
-        FROM account_trade t LEFT JOIN executerecord r ON t.record_id=r.id
-        LEFT JOIN execution_symbol_sizing z ON z.record_id=t.record_id AND z.path=substr(t.collection_path,1,length(t.collection_path)-7) || '/sizing'
-        LEFT JOIN account_income_adjustment f ON f.record_id=t.record_id AND f.trade_path=t.path AND f.account_id=t.account_id
-        LEFT JOIN business_trade_conversion v ON v.record_id=t.record_id AND v.trade_path=t.path
+        )),t.extra,coalesce(-f.amount,t.fee),CASE WHEN f.amount IS NOT NULL OR t.fee IS NOT NULL THEN 'value' ELSE 'absent' END,coalesce(f.currency,t.fee_currency),
+        t.rate IS NOT NULL OR t.price_currency IS NOT NULL OR t.value_currency IS NOT NULL,
+        t.rate,t.value_currency,
+        (SELECT o.direction FROM execution_order o WHERE o.record_id=r.id AND o.order_id=t.order_id ORDER BY o.ordinal DESC LIMIT 1),r.id,t.trade_key,
+        t.price_currency,t.trade_key
+        FROM account_trade t LEFT JOIN executerecord r ON t.account_id=r.account_id AND t.execution_id=r.execution_id
+        LEFT JOIN execution_symbol_result s ON s.record_id=r.id AND s.map_key=t.symbol
+        LEFT JOIN execution_symbol_sizing z ON z.record_id=r.id AND z.path=s.path||'/sizing'
+        LEFT JOIN account_income_adjustment f ON t.account_id=f.account_id AND t.trade_key=f.trade_key
         WHERE t.account_id=?1 AND t.supplement IS NULL
           AND coalesce(t.trade_time_us,r.created_at_us)>?2 AND coalesce(t.trade_time_us,r.created_at_us)<=?3
-        ORDER BY 1,t.record_id,t.ordinal";
+        ORDER BY 1,r.id,t.trade_key";

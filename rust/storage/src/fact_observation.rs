@@ -37,11 +37,11 @@ impl<'a> ObservationReader<'a> {
                          AND ((e.display_status='NOOP' AND e.is_success=1)
                               OR (e.display_status='BLOCKED' AND e.task_status='SKIPPED'))
                          AND NOT EXISTS(SELECT 1 FROM execution_order WHERE record_id=e.id AND path='/orders')
-                         AND NOT EXISTS(SELECT 1 FROM account_trade WHERE record_id=e.id AND collection_path='/trades')
+                         AND NOT EXISTS(SELECT 1 FROM account_trade t WHERE t.account_id=e.account_id AND t.execution_id=e.execution_id)
                     THEN (SELECT count(*) FROM execution_symbol_result WHERE record_id=e.id) END,
                     e.display_status IS 'BLOCKED' AND e.reason_code IS 'COMMON.POSITION.UNCONFIRMED'
                       AND NOT EXISTS(SELECT 1 FROM execution_order WHERE record_id=e.id)
-                      AND NOT EXISTS(SELECT 1 FROM account_trade WHERE record_id=e.id)
+                      AND NOT EXISTS(SELECT 1 FROM account_trade t WHERE t.account_id=e.account_id AND t.execution_id=e.execution_id)
                       AND NOT EXISTS(SELECT 1 FROM execution_symbol_result s WHERE s.record_id=e.id
                           AND (s.status IS NOT 'BLOCKED' OR s.reason_code IS NOT 'COMMON.POSITION.UNCONFIRMED'))
                  FROM executerecord e LEFT JOIN execution_input i ON i.id=e.input_id AND i.account_id=e.account_id
@@ -51,11 +51,11 @@ impl<'a> ObservationReader<'a> {
             snapshot: connection.prepare("SELECT id,normalized_weights_kind,target_mode FROM target_weight_snapshot WHERE account_id=?1 AND execution_id=?2 ORDER BY id DESC LIMIT 1")?,
             snapshot_weights: connection.prepare("SELECT map_key,value FROM target_weight_snapshot_weight WHERE snapshot_id=?1 AND role='normalized_weights' ORDER BY map_key")?,
             closed_symbols: connection.prepare(
-                "SELECT s.map_key FROM execution_symbol_result s
+                "SELECT s.map_key FROM execution_symbol_result s JOIN executerecord e ON e.id=s.record_id
                  WHERE s.record_id=?1 AND s.map_key!='' AND s.reason_code='COMMON.SESSION.CLOSED'
                    AND s.status IN ('NOOP','BLOCKED')
                    AND NOT EXISTS(SELECT 1 FROM execution_order o WHERE o.record_id=s.record_id AND o.path=s.path || '/orders')
-                   AND NOT EXISTS(SELECT 1 FROM account_trade t WHERE t.record_id=s.record_id AND t.collection_path=s.path || '/trades')",
+                   AND NOT EXISTS(SELECT 1 FROM account_trade t WHERE t.account_id=e.account_id AND t.execution_id=e.execution_id AND t.symbol=s.map_key)",
             )?,
             assets: connection.prepare("SELECT a.total_asset FROM business_asset_binding b JOIN business_asset_snapshot a ON a.asset_id=b.asset_id WHERE b.record_id=?1 AND b.path='/account_assets' AND a.observation_valid=1
                  UNION ALL SELECT a.total_asset FROM execution_asset_reference ref

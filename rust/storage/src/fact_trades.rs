@@ -41,23 +41,22 @@ impl<'a> TradeReader<'a> {
         Ok(Self { connection,statement: connection.prepare(
             "SELECT s.map_key,t.trade_time_us,t.trade_price,t.trade_volume,
                 z.unit_multiplier * CASE
-                    WHEN NOT t.conversion_recorded OR (v.state='malformed' AND v.malformed_value='null') THEN 1
-                    WHEN v.rate>0 THEN v.rate END,
+                    WHEN t.rate IS NULL AND t.price_currency IS NULL AND t.value_currency IS NULL THEN 1
+                    WHEN t.rate>0 THEN t.rate END,
                 COALESCE((SELECT lower(o.direction) FROM execution_order o
-                    WHERE o.record_id=t.record_id AND o.path=s.path || '/orders'
+                    WHERE o.record_id=s.record_id AND o.path=s.path || '/orders'
                         AND o.order_id=t.order_id ORDER BY o.ordinal DESC LIMIT 1),'none'),
                 CASE WHEN json_type(t.extra,'$.direction')='text' THEN json_extract(t.extra,'$.direction') END,
                 CASE WHEN f.amount IS NOT NULL THEN -f.amount
                     WHEN json_type(t.extra,'$.commission') IN ('integer','real','text')
                     THEN json_extract(t.extra,'$.commission') END,coalesce(f.currency,t.fee_currency),
-                CASE WHEN json_type(t.extra,'$.offset_flag') IS NOT NULL THEN t.collection_path || '/' || t.ordinal END
+                CASE WHEN json_type(t.extra,'$.offset_flag') IS NOT NULL THEN t.trade_key END
              FROM execution_symbol_result s
-             JOIN business_trade_collection c ON c.record_id=s.record_id AND c.parent_path=s.path AND c.state='array'
-             JOIN account_trade t ON t.record_id=c.record_id AND t.collection_path=c.path
-             LEFT JOIN account_income_adjustment f ON f.record_id=t.record_id AND f.trade_path=t.path
-             LEFT JOIN business_trade_conversion v ON v.record_id=t.record_id AND v.trade_path=t.path
+             JOIN executerecord e ON e.id=s.record_id
+             JOIN account_trade t ON t.account_id=e.account_id AND t.execution_id=e.execution_id AND t.symbol=s.map_key AND t.supplement IS NULL
+             LEFT JOIN account_income_adjustment f ON t.account_id=f.account_id AND t.trade_key=f.trade_key
              LEFT JOIN execution_symbol_sizing z ON z.record_id=s.record_id AND z.path=s.path || '/sizing'
-             WHERE s.record_id=?1 ORDER BY s.ordinal,t.ordinal LIMIT ?2"
+             WHERE s.record_id=?1 ORDER BY s.ordinal,t.trade_time_us,t.trade_key LIMIT ?2"
         )? })
     }
 
@@ -141,7 +140,7 @@ impl<'a> TradeReader<'a> {
             if let Some(path) = path.filter(|_| fee.is_none()) {
                 if resolved.is_none() {
                     resolved = Some(
-                        crate::ctp_fees::by_path(connection, record).map_err(|e| e.to_string())?,
+                        crate::ctp_fees::by_trade(connection, record).map_err(|e| e.to_string())?,
                     );
                 }
                 if let Some(group) = resolved.as_ref().and_then(|map| map.get(&path)) {
@@ -182,22 +181,19 @@ mod tests {
 
     #[test]
     fn direct_trade_facts_preserve_unknown_zero_rebates_and_estimated_time() {
-        use crate::business_facts_ops::{result_symbols, result_trades};
+        use crate::business_facts_ops::result_symbols;
         let connection = crate::migrations::test_database();
         connection.execute_batch(
-            "INSERT INTO executerecord(id, account_id, is_success, created_at_us) VALUES(1,1,1,0)"
+            "INSERT INTO executerecord(id,account_id,execution_id,is_success,created_at_us) VALUES(1,1,'test',1,0)"
         ).unwrap();
         let result = serde_json::json!({"symbol_results":{"A":{
-            "sizing":{"unit_multiplier":2},
-            "trades":[
-                {"trade_price":101,"trade_volume":3,"value_conversion":{"rate":1.5},
-                 "extra":{"commission":0,"direction":"buy"}},
-                {"trade_time":"2026-01-01T09:00:00+08:00","extra":{"commission":-0.5}},
-                {"extra":{"commission":true}}
-            ]
+            "sizing":{"unit_multiplier":2}
         }}});
         result_symbols::write_result_symbols(&connection, 1, &result).unwrap();
-        result_trades::insert_trades(&connection, 1, result.as_object().unwrap()).unwrap();
+        connection.execute_batch(r#"INSERT INTO account_trade(account_id,execution_id,symbol,trade_key,trade_price,trade_volume,rate,extra,trade_time_us)
+            VALUES(1,'test','A','1',101,3,1.5,'{"commission":0,"direction":"buy"}',NULL),
+            (1,'test','A','3',NULL,NULL,NULL,'{"commission":true}',1767230000000000),
+            (1,'test','A','2',NULL,NULL,NULL,'{"commission":-0.5}',1767229200000000)"#).unwrap();
         let mut reader = TradeReader::new(&connection).unwrap();
         let trades = reader
             .read(1, 1767315600000000, &Default::default())

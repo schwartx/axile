@@ -238,12 +238,11 @@ fn apply_fills(
                 continue;
             };
             if current != Some(record) {
-                resolved = crate::ctp_fees::by_path(source, record).map_err(sql)?;
+                resolved = crate::ctp_fees::by_trade(source, record).map_err(sql)?;
                 current = Some(record);
                 seen.clear();
             }
-            let path = row.get::<_, String>(15).map_err(sql)?;
-            if let Some(group) = resolved.get(&path) {
+            if let Some(group) = resolved.get(&key) {
                 let count = seen.entry(group.id.clone()).or_default();
                 *count += 1;
                 if *count == group.count

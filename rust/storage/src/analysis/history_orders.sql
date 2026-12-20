@@ -50,6 +50,6 @@ WITH records AS (
 SELECT record_id,symbol,order_id,direction,volume,price,position_side,price_currency,value_currency,
        rate,created_at_us,execution_kind
 FROM orders o WHERE volume>0 AND price>0 AND symbol IS NOT NULL AND direction IN ('BUY','SELL')
-  AND NOT EXISTS (SELECT 1 FROM account_trade t WHERE t.account_id=?1 AND (t.record_id=o.record_id OR t.execution_id=(SELECT execution_id FROM records WHERE id=o.record_id))
+  AND NOT EXISTS (SELECT 1 FROM account_trade t WHERE t.account_id=?1 AND t.execution_id=(SELECT execution_id FROM records WHERE id=o.record_id)
      AND t.symbol=o.symbol AND CAST(json_extract(t.order_id,'$') AS TEXT)=o.order_id)
 ORDER BY created_at_us,ordinal

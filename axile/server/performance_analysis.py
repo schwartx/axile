@@ -51,8 +51,8 @@ def ensure_native_capabilities() -> None:
     )
     if getattr(_core, "ANALYSIS_FACT_SCHEMA", None) != 42:
         raise RuntimeError("Native analysis extension requires direct business facts schema 0035; rebuild the wheel")
-    if getattr(_core, "PUBLIC_HEAD", None) != "0051":
-        raise RuntimeError("Native analysis extension requires migration head 0051; rebuild the wheel")
+    if getattr(_core, "PUBLIC_HEAD", None) != "0052":
+        raise RuntimeError("Native analysis extension requires migration head 0052; rebuild the wheel")
     missing = [name for name in required if not callable(getattr(_core, name, None))]
     if missing:
         raise RuntimeError(f"Native analysis extension must export {', '.join(missing)}; rebuild the wheel")

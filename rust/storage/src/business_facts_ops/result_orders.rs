@@ -24,7 +24,7 @@ const ORDER_FIELDS: &[(&str, &str)] = &[
     ("filled_ratio", "number"),
     ("extra", "json"),
 ];
-pub(super) const CONVERSION_FIELDS: &[(&str, &str)] = &[
+pub(crate) const CONVERSION_FIELDS: &[(&str, &str)] = &[
     ("price_currency", "text"),
     ("value_currency", "text"),
     ("rate", "number"),
@@ -227,29 +227,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn missing_order_or_trade_conversion_blocks_partial_history() {
+    fn missing_order_blocks_partial_history() {
         let db = crate::migrations::test_database();
         db.execute_batch(
-            "INSERT INTO executerecord(id,account_id,is_success,created_at_us) VALUES(1,1,1,0);",
+            "INSERT INTO executerecord(id,account_id,is_success,created_at_us) VALUES(1,1,1,0)",
         )
         .unwrap();
-        let payload = json!({
-            "orders": [{}, {}],
-            "trades": [{"value_conversion": {"rate": 7}}]
-        });
-        let facts = payload.as_object().unwrap();
-        insert_orders(&db, 1, facts).unwrap();
-        super::super::result_trades::insert_trades(&db, 1, facts).unwrap();
-        for (trades, delete) in [
-            (false, "DELETE FROM execution_order WHERE ordinal=1"),
-            (true, "DELETE FROM business_trade_conversion"),
-        ] {
-            crate::business_detail::collections(&db, &json!(1), &mut Map::new(), trades).unwrap();
-            assert_eq!(db.execute(delete, []).unwrap(), 1);
-            assert!(
-                crate::business_detail::collections(&db, &json!(1), &mut Map::new(), trades)
-                    .is_err()
-            );
-        }
+        let payload = json!({"orders":[{},{}]});
+        insert_orders(&db, 1, payload.as_object().unwrap()).unwrap();
+        let read = || crate::business_detail::collections(&db, &json!(1), &mut Map::new(), false);
+        read().unwrap();
+        assert_eq!(
+            db.execute("DELETE FROM execution_order WHERE ordinal=1", [])
+                .unwrap(),
+            1
+        );
+        assert!(read().is_err());
     }
 }

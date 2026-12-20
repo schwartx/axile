@@ -28,9 +28,6 @@ pub(crate) fn validate_since(
                          WHERE t.record_id=e.id AND t.path=s.path || '/first_tick'))
                      OR (s.sizing_recorded=1 AND NOT EXISTS (SELECT 1 FROM execution_symbol_sizing z
                          WHERE z.record_id=e.id AND z.path=s.path || '/sizing'))))
-             OR EXISTS (SELECT 1 FROM business_trade_collection c
-                 WHERE c.record_id=e.id AND c.state='array' AND c.member_count IS NOT
-                     (SELECT COUNT(*) FROM account_trade t WHERE t.record_id=e.id AND t.collection_path=c.path))
          ) ORDER BY e.id LIMIT 1",
         [account, after], |row| row.get::<_, i64>(0),
     ).optional().map_err(|error| format!("SOURCE_FACTS_READ: {error}"))?;

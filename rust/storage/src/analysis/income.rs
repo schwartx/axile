@@ -66,17 +66,16 @@ fn preview(c: &Connection, account: i64, key: &str, q: &Value) -> Result<Value, 
         }
     }
     let excluded = count - entries.len();
-    let mut fills = rows(c, "SELECT t.record_id,t.path,t.symbol,CAST(json_extract(t.trade_id,'$') AS TEXT) trade_id,
+    let mut fills = rows(c, "SELECT t.trade_key,t.symbol,CAST(json_extract(t.trade_id,'$') AS TEXT) trade_id,
         t.trade_time_us,f.external_id AS adjustment,coalesce(-f.amount,t.fee) fee,coalesce(f.currency,t.fee_currency) fee_currency,
         coalesce(json_extract(t.extra,'$.realized_pnl'),
             CASE WHEN json_valid(json_extract(t.extra,'$.raw'))
             THEN json_extract(json_extract(t.extra,'$.raw'),'$.realized_pnl') END) realized,
-        coalesce(v.rate,json_extract(t.extra,'$.conversion.rate')) AS rate,coalesce(v.price_currency,json_extract(t.extra,'$.conversion.price_currency')) AS price_currency,coalesce(v.value_currency,json_extract(t.extra,'$.conversion.value_currency')) AS value_currency,t.record_id IS NULL AS external
+        t.rate AS rate,t.price_currency AS price_currency,t.value_currency AS value_currency,0 AS external
         FROM account_trade t JOIN account a ON a.id=t.account_id
-        LEFT JOIN business_trade_conversion v ON v.record_id=t.record_id AND v.trade_path=t.path
-        LEFT JOIN account_income_adjustment f ON f.record_id=t.record_id AND f.trade_path=t.path
+        LEFT JOIN account_income_adjustment f ON t.account_id=f.account_id AND t.trade_key=f.trade_key
         WHERE t.account_id=?1 AND a.trade_channel=?2 AND t.supplement IS NULL
-        AND t.trade_time_us>=?3 AND t.trade_time_us<?4 ORDER BY t.trade_time_us,t.record_id,t.path",
+        AND t.trade_time_us>=?3 AND t.trade_time_us<?4 ORDER BY t.trade_time_us,t.trade_key",
         &[&account,&state.trade_channel,&start,&end])?;
     for trade in super::external::saved(c, account, start - 1, end - 1)? {
         if let Some(history) = trade.history {
@@ -216,16 +215,31 @@ fn insert_adjustment(
     at: i64,
     amount: f64,
 ) -> Result<(), AnalysisError> {
-    let record = item["record_id"].as_i64();
-    let path = item["path"].as_str();
-    let inserted=c.execute("INSERT INTO account_income_adjustment
-        SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12
-        WHERE ?3!='fee' OR EXISTS(SELECT 1 FROM executerecord e JOIN account_trade t ON e.id=t.record_id
-        WHERE e.account_id=?1 AND e.result_staged=0 AND t.record_id=?10 AND t.path=?11 AND t.symbol=?5
-        AND CAST(json_extract(t.trade_id,'$') AS TEXT)=?13)
+    let key = item["trade_key"].as_str();
+    let inserted = c
+        .execute(
+            "INSERT INTO account_income_adjustment
+        SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11
+        WHERE ?3!='fee' OR EXISTS(SELECT 1 FROM account_trade t
+        WHERE t.account_id=?1 AND t.trade_key=?10 AND t.symbol=?5
+        AND CAST(json_extract(t.trade_id,'$') AS TEXT)=?12)
         ON CONFLICT DO NOTHING",
-        params![account,item["key"].as_str(),item["entry_type"].as_str(),at,item["symbol"].as_str(),amount,
-        item["currency"].as_str(),item["rate"].as_f64(),item["value_currency"].as_str(),record,path,item["rate_at_us"].as_i64(),item["trade_id"].as_str()]).map_err(sql)?;
+            params![
+                account,
+                item["key"].as_str(),
+                item["entry_type"].as_str(),
+                at,
+                item["symbol"].as_str(),
+                amount,
+                item["currency"].as_str(),
+                item["rate"].as_f64(),
+                item["value_currency"].as_str(),
+                key,
+                item["rate_at_us"].as_i64(),
+                item["trade_id"].as_str()
+            ],
+        )
+        .map_err(sql)?;
     if inserted != 1 {
         return Err(invalid("流水或成交已变化，请重新核对"));
     }

@@ -23,17 +23,17 @@ SELECT t.rowid,t.account_id,t.trade_time_us,
  json_object('key',json_array(t.account_id,coalesce(t.symbol,s.map_key),t.order_id,t.trade_id,t.trade_time_us),
  'execution',t.execution_id,'account',a.name,'symbol',coalesce(t.symbol,s.map_key),
  'direction',coalesce(json_extract(t.extra,'$.direction'),(SELECT direction FROM execution_order o
- WHERE o.record_id=t.record_id AND o.order_id=t.order_id AND o.path=coalesce(s.path,'')||'/orders' LIMIT 1)),
- 'volume',t.trade_volume,'price',t.trade_price,'price_currency',v.price_currency,'value_currency',v.value_currency,
+ WHERE o.record_id=e.id AND o.order_id=t.order_id AND o.path=coalesce(s.path,'')||'/orders' LIMIT 1)),
+ 'volume',t.trade_volume,'price',t.trade_price,'price_currency',t.price_currency,'value_currency',t.value_currency,
  'value',coalesce(t.trade_volume*t.trade_price*coalesce(z.unit_multiplier,json_extract(t.extra,'$.multiplier')),json_extract(t.extra,'$.raw_trade_data.amount')) *
-    CASE WHEN NOT t.conversion_recorded OR (v.state='malformed' AND v.malformed_value='null') THEN 1
-         WHEN v.rate>0 THEN v.rate END)
+    CASE WHEN t.rate IS NULL AND t.price_currency IS NULL AND t.value_currency IS NULL THEN 1
+         WHEN t.rate>0 THEN t.rate END)
 FROM account_trade t JOIN account a ON a.id=t.account_id
-LEFT JOIN business_trade_conversion v ON v.record_id=t.record_id AND v.trade_path=t.path
-LEFT JOIN execution_symbol_result s ON s.record_id=t.record_id AND t.collection_path=s.path||'/trades'
+LEFT JOIN executerecord e ON t.account_id=e.account_id AND t.execution_id=e.execution_id
+LEFT JOIN execution_symbol_result s ON s.record_id=e.id AND s.map_key=t.symbol
 LEFT JOIN execution_symbol_sizing z ON z.record_id=s.record_id AND z.path=s.path||'/sizing'
 WHERE t.rowid>?1 AND t.rowid<=?2 AND t.account_id IN (SELECT value FROM json_each(?3))
-AND t.supplement IS NULL AND t.state='object' AND t.trade_time_us IS NOT NULL ORDER BY t.rowid LIMIT 128";
+AND t.supplement IS NULL AND t.trade_time_us IS NOT NULL ORDER BY t.rowid LIMIT 128";
 
 const EXECUTION: &str = "
 SELECT n.sequence,n.account_id,n.created_at_us,

@@ -7,8 +7,7 @@ use rusqlite::{params, Connection, ErrorCode};
 use serde_json::{json, Map, Value};
 
 use crate::business_facts_ops::{
-    self as facts, facts_error, result_extensions, result_head, result_orders, result_symbols,
-    result_trades, sql,
+    self as facts, facts_error, result_extensions, result_head, result_orders, result_symbols, sql,
 };
 use crate::error::AnalysisError;
 
@@ -308,7 +307,6 @@ fn persist_execute_record_in(
             root_asset_id.as_deref(),
         )?;
         result_orders::insert_orders(connection, record_id, payload)?;
-        result_trades::insert_trades(connection, record_id, payload)?;
     }
     result_extensions::write_result_extensions(connection, record_id, raw_result)?;
     connection

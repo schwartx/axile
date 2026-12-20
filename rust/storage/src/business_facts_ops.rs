@@ -399,10 +399,7 @@ pub(crate) fn insert_rows(
         .collect::<Vec<_>>()
         .join(",");
     let marks = vec!["?"; columns.len()].join(",");
-    let mut sql_text = format!("INSERT INTO {table} ({names}) VALUES ({marks})");
-    if table == "account_trade" {
-        sql_text.push_str(result_trades::ATTACH_AUDIT);
-    }
+    let sql_text = format!("INSERT INTO {table} ({names}) VALUES ({marks})");
     let mut statement = connection.prepare_cached(&sql_text).map_err(sql)?;
     for (index, row) in rows.iter().enumerate() {
         let encoded;

@@ -22,8 +22,6 @@ fn limits(plan: &Plan, days: Option<u32>, now: i64) -> (i64, i64) {
 const RECORD_TABLES: &[&str] = &[
     "business_asset_binding",
     "business_asset_snapshot",
-    "business_trade_collection",
-    "business_trade_conversion",
     "execution_extension",
     "execution_order",
     "execution_order_collection",

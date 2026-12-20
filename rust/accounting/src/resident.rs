@@ -911,17 +911,30 @@ impl Resident {
         } else {
             0
         };
-        let end = self.account.booked_count;
+        let mut end = self.account.booked_count;
         let mut rows = Vec::new();
         if end > start {
-            for (key, trade) in &self.account.trades {
-                let trade = trade.read();
-                if trade.booked.is_some_and(|i| i >= start) {
-                    let owner = self
-                        .order_metadata(&(key.0.clone(), trade.fields.0.clone()))
-                        .and_then(|m| m.execution_id.clone());
-                    rows.push((trade.row(key), owner, trade.unit));
+            let run = &self.session.execution;
+            for (key, entity) in &self.account.trades {
+                let trade = entity.read();
+                let Some(seq) = trade.booked.filter(|i| *i >= start) else {
+                    continue;
+                };
+                let order_key = (key.0.clone(), trade.fields.0.clone());
+                // SDK 可以在返回委托号之前推送成交。发送结束会再次唤醒读取者。
+                if run.sending.contains_key(&key.0) {
+                    end = end.min(seq);
+                    continue;
                 }
+                let owner = self
+                    .order_metadata(&order_key)
+                    .and_then(|m| m.execution_id.clone())
+                    .or_else(|| run.owned.get(&order_key).and(run.id.as_ref()).cloned());
+                let row = self.account.orders.get(&order_key).map_or_else(
+                    || trade.row(key),
+                    |order| order.read().fill_row(key, &trade),
+                );
+                rows.push((row, owner, trade.unit));
             }
         }
         ((self.trading_day.clone(), end), rows)

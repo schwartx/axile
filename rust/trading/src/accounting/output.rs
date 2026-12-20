@@ -337,12 +337,15 @@ pub(super) fn stage_summary(
                 .map(|o| PyOrder::from(o).record())
                 .collect(),
         );
-        row["trades"] = Value::Array(
-            trades
-                .into_iter()
-                .map(|t| PyTrade::from(t).record())
-                .collect(),
-        );
+        // 即时通知可展示当时已知的成交。历史详情始终从账户成交读取。
+        if notification.is_some() {
+            row["trades"] = Value::Array(
+                trades
+                    .into_iter()
+                    .map(|t| PyTrade::from(t).record())
+                    .collect(),
+            );
+        }
         symbols.insert(symbol, row);
     }
     result["symbol_results"] = Value::Object(symbols);

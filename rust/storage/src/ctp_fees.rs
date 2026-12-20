@@ -232,7 +232,10 @@ impl Fee {
     }
 }
 
-pub(crate) fn by_path(c: &Connection, record: i64) -> rusqlite::Result<BTreeMap<String, GroupFee>> {
+pub(crate) fn by_trade(
+    c: &Connection,
+    record: i64,
+) -> rusqlite::Result<BTreeMap<String, GroupFee>> {
     let mut map = BTreeMap::new();
     for fee in resolve(c, record)? {
         if let Some(total) = fee.resolved(record) {
@@ -311,9 +314,9 @@ struct Execution {
 
 fn execution(c: &Connection, record: i64) -> rusqlite::Result<Option<Execution>> {
     let mut stmt = c.prepare_cached(
-        "SELECT t.path,t.symbol,t.trade_id,t.trade_volume,t.trade_price,t.extra,t.fee_state,t.fee,t.fee_currency,e.account_id
-         FROM account_trade t JOIN executerecord e ON e.id=t.record_id
-         WHERE t.record_id=?1 AND e.channel_type='ctp' AND e.result_staged=0 ORDER BY t.path")?;
+        "SELECT t.trade_key,t.symbol,t.trade_id,t.trade_volume,t.trade_price,t.extra,CASE WHEN t.fee IS NULL THEN 'absent' ELSE 'value' END,t.fee,t.fee_currency,e.account_id
+         FROM account_trade t JOIN executerecord e ON t.account_id=e.account_id AND t.execution_id=e.execution_id
+         WHERE e.id=?1 AND e.channel_type='ctp' AND e.result_staged=0 AND t.supplement IS NULL ORDER BY t.trade_time_us,t.trade_key")?;
     let mut trades = stmt.query([record])?;
     let mut execution = Execution::default();
     let mut ids = BTreeSet::new();
@@ -618,7 +621,7 @@ pub(crate) fn exclude_baseline_fills(
         // A timed fill can explain the same counters. Keep the statement in doubt in that case.
         let recorded = c
             .prepare_cached(
-                "SELECT 1 FROM account_trade t JOIN executerecord e ON e.id=t.record_id
+                "SELECT 1 FROM account_trade t JOIN executerecord e ON t.account_id=e.account_id AND t.execution_id=e.execution_id
           WHERE e.account_id=?1 AND e.result_staged=0 AND e.created_at_us<=?2 AND t.symbol=?3
           AND json_extract(t.extra,'$.trading_day')=?4 AND json_extract(t.extra,'$.direction')=?5
           AND (json_extract(t.extra,'$.offset_flag')='0')=?6

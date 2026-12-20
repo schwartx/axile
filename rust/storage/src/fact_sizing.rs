@@ -39,16 +39,16 @@ impl<'a> SizingReader<'a> {
                     WHEN s.algorithm='POSITION-CONFIRMATION' AND s.status='NOOP'
                        AND s.target_volume IS NULL AND z.status IS NULL
                        AND NOT EXISTS(SELECT 1 FROM execution_order o WHERE o.record_id=s.record_id AND o.symbol=s.map_key)
-                       AND NOT EXISTS(SELECT 1 FROM account_trade t WHERE t.record_id=s.record_id AND t.symbol=s.map_key)
+                       AND NOT EXISTS(SELECT 1 FROM account_trade t WHERE t.account_id=e.account_id AND t.execution_id=e.execution_id AND t.symbol=s.map_key)
                      THEN 'confirmed'
                     WHEN s.status='PARTIAL' AND z.sizing_mode='quantity' AND z.status='UNAVAILABLE'
                        AND z.current_quantity=0 AND z.target_quantity IS NULL AND z.raw_quantity=s.target_volume
                        AND json_extract(s.audit_evidence,'$.unrecognized_fields.start_volume')*s.target_volume<0
                        AND z.unit_notional>0 AND abs(s.target_volume)*z.unit_notional<z.min_notional
-                       AND EXISTS(SELECT 1 FROM account_trade t WHERE t.record_id=s.record_id
+                       AND EXISTS(SELECT 1 FROM account_trade t WHERE t.account_id=e.account_id AND t.execution_id=e.execution_id
                                   AND t.symbol=s.map_key AND t.trade_volume>0) THEN 'closed'
                 END END
-             FROM execution_symbol_result s
+             FROM execution_symbol_result s JOIN executerecord e ON e.id=s.record_id
              LEFT JOIN execution_symbol_sizing z ON z.record_id=s.record_id AND z.path=s.path || '/sizing'
              LEFT JOIN execution_symbol_conversion c ON c.record_id=s.record_id AND c.path=z.path || '/value_conversion'
              WHERE s.record_id=?1 ORDER BY s.ordinal"
@@ -150,7 +150,6 @@ mod tests {
 
     #[test]
     fn confirmed_close_keeps_other_targets_without_inventing_the_reverse_leg() {
-        use crate::business_facts_ops::result_trades;
         let db = crate::migrations::test_database();
         db.execute_batch(
             "INSERT INTO executerecord(id,account_id,is_success,created_at_us) VALUES(1,1,0,0)",
@@ -167,7 +166,8 @@ mod tests {
                 "position_confirmed":true,"expected_volume":0,"sizing":null}
         }});
         write_result_symbols(&db, 1, &result).unwrap();
-        result_trades::insert_trades(&db, 1, result.as_object().unwrap()).unwrap();
+        db.execute_batch("UPDATE executerecord SET execution_id='case' WHERE id=1;
+        INSERT INTO account_trade(account_id,execution_id,trade_key,symbol,trade_volume) VALUES(1,'case','1','A',2)").unwrap();
         let mut reader = super::SizingReader::new(&db).unwrap();
         let closed = Default::default();
         let prices = Default::default();

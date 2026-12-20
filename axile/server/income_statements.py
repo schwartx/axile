@@ -108,7 +108,7 @@ def _trade_status(item: dict, matches: list[dict], duplicate: bool) -> str | Non
         return "一致"
     if fill.get("external"):
         return "补录成交手续费待核对"
-    item.update(record_id=fill["record_id"], path=fill["path"])
+    item["trade_key"] = fill["trade_key"]
     if item["currency"] != item["value_currency"]:
         if fill["price_currency"] != item["currency"] or fill["value_currency"] != item["value_currency"]:
             return "缺少成交汇率"
