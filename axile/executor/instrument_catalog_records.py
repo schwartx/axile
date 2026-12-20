@@ -81,15 +81,19 @@ class Instrument:
     @property
     def has_specs(self) -> bool:
         """CTP 使用目录前需要完整的乘数和价格步长。"""
-        return all(value is not None and math.isfinite(value) and value > 0 for value in (self.multiplier, self.tick))
+        return self._valid_specs(required=True)
+
+    def _valid_specs(self, *, required: bool) -> bool:
+        return all(
+            not required if value is None else math.isfinite(value) and value > 0
+            for value in (self.multiplier, self.tick)
+        )
 
     def validate(self, *, require_specs: bool = False) -> None:
         """允许只有代码的目录记录；渠道需要时单独检查规格。"""
         if self.exchange not in EXCHANGES or not self.symbol or self.kind not in {"FUTURE", "OPTION"}:
             raise ValueError(f"无效合约标识或类型: {self.key}")
-        if (require_specs and not self.has_specs) or any(
-            value is not None and (not math.isfinite(value) or value <= 0) for value in (self.multiplier, self.tick)
-        ):
+        if not self._valid_specs(required=require_specs):
             raise ValueError(f"合约基础规格缺失: {self.key}")
         if self.expired():
             raise ValueError(f"合约已下市: {self.key}")
