@@ -1661,7 +1661,7 @@ class CTPBroker(Broker):
         if r:
             if _error(info, "期权指令"):
                 self._option_actions[ref] = fail_option_action(r, info, "front")
-            else:
+            elif r.status is OptionActionStatus.PENDING:
                 self._option_actions[ref] = accept_option_action(r)
 
     def _option_error(self, row, info):
