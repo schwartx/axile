@@ -25,6 +25,15 @@ class ProductSession:
     time_begin: time
     time_end: time
 
+    @property
+    def is_night(self) -> bool:
+        """晚间开场和跨午夜时段都属于夜盘。"""
+        return self.time_begin >= time(17) or self.time_end < self.time_begin
+
+    def contains(self, clock: time) -> bool:
+        """按本地时钟判断，含开场、排除收盘时刻。"""
+        return window_contains(self.time_begin, self.time_end, clock)
+
 
 class SessionStatus(StrEnum):
     """期货品种的时段状态，不含渠道错误码。"""
@@ -137,19 +146,15 @@ def decide_product_session(
         return SessionStatus.NO_SESSION_TABLE
 
     current_time = now.timetz().replace(tzinfo=None)
-    session = next((item for item in sessions if window_contains(item.time_begin, item.time_end, current_time)), None)
+    session = next((item for item in sessions if item.contains(current_time)), None)
     if session is None:
         return SessionStatus.CLOSED
     try:
-        if _is_night_session(session):
+        if session.is_night:
             return _decide_night_session(now, calendar_is_open)
         return _decision_from_calendar(calendar_is_open(now.date()))
     except Exception:  # noqa: BLE001 - 期货报单层对日历故障必须 fail-closed
         return SessionStatus.CALENDAR_UNAVAILABLE
-
-
-def _is_night_session(session: ProductSession) -> bool:
-    return session.time_begin >= time(17) or session.time_end < session.time_begin
 
 
 def _decide_night_session(
@@ -191,7 +196,7 @@ def valuation_session(
     """只供展示。夜盘开始即切换交易日，周末和长假不按自然日清零。"""
     decision = decide_product_session(sessions, now=now, calendar_is_open=calendar_is_open)
     if now.date() >= trading_day:
-        night = next((item for item in sessions if _is_night_session(item)), None)
+        night = next((item for item in sessions if item.is_night), None)
         if now.date() > trading_day or (night and now.time() >= night.time_begin):
             following = next_trading_day(trading_day, calendar_is_open)
             if following is None:
