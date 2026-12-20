@@ -1,7 +1,6 @@
 """合约跟随的数据适配。估值和逐笔委托共享原生结算规则。"""
 
 from datetime import datetime, timedelta
-from itertools import batched
 from typing import Any
 
 from axile.channels import get_channel
@@ -9,7 +8,6 @@ from axile.channels.rebalance_signal import SignalAccountConfig, signal_market_d
 from axile.common.serialization import copy_data, encode_fields
 from axile.executor.constants.trading import PositionDirection
 from axile.server._native._trading import AccountAssets, Position
-from axile.server.portfolio_runner import QUERY_BATCH_SIZE
 
 
 def _positions(data: dict) -> list[Position]:
@@ -59,8 +57,8 @@ class ContractSimulation:
         if not symbols:
             return
         missing = [symbol for symbol in symbols if symbol not in self.parameters]
-        for batch in batched(missing, QUERY_BATCH_SIZE):
-            self.parameters.update(self.queries.contract_parameters(list(batch)))
+        if missing:
+            self.parameters.update(self.queries.contract_parameters(missing))
         self.queries.ensure_quotes(symbols)
 
     def _opening(self, assets: AccountAssets, anchors: dict[str, float]) -> dict:

@@ -7,6 +7,7 @@ import concurrent.futures
 import json
 from collections.abc import Callable
 from functools import cache
+from itertools import batched
 from uuid import uuid4
 
 import grpc
@@ -20,6 +21,7 @@ from axile.executor.instrument_catalog import (
 )
 from axile.executor.instrument_catalog_records import Instrument
 from axile.server.account_runtime import account_pb2 as pb
+from axile.server.portfolio_runner import QUERY_BATCH_SIZE
 
 
 def wire(row: Instrument) -> pb.Instrument:
@@ -135,8 +137,11 @@ class CatalogProvider:
 
     def contract_parameters(self, account_id, symbols):
         """经现有目录流请求另一个账户提供的只读参数。"""
-        reply = self._request(pb.CatalogDemand(parameter_account_id=account_id, symbols=symbols), 60)
-        return json.loads(reply.parameters_json)
+        parameters = {}
+        for batch in batched(symbols, QUERY_BATCH_SIZE):
+            reply = self._request(pb.CatalogDemand(parameter_account_id=account_id, symbols=batch), 60)
+            parameters.update(json.loads(reply.parameters_json))
+        return parameters
 
     def bind(self, query: Callable[[list[str] | None], list[Instrument]], *, channel: str = "") -> None:
         """绑定每次实际登录的来源身份。"""
