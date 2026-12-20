@@ -28,11 +28,10 @@ def validate_config(config: object) -> None:
 
 
 def validate_instrument(value: object, *, allow_all: bool = False) -> str:
-    """接受单合约和套利组合；空串仅用于显式全量查询。"""
+    """校验合约代码格式，空串仅用于显式全量查询。"""
     if value == "" and allow_all:
         return ""
-    leg = r"[A-Za-z][A-Za-z0-9]*(?:-[CPcp]-[0-9]+(?:\.[0-9]+)?)?"
-    pattern = rf"(?:{leg}|(?:SP|SPC|SPD|IPS) {leg}&{leg})"
+    pattern = r"[A-Za-z][A-Za-z0-9]*(?:-[CPcp]-[0-9]+(?:\.[0-9]+)?)?"
     if not isinstance(value, str) or len(value) > 80 or re.fullmatch(pattern, value) is None:
         raise CTPInputValidationError("合约代码格式不正确或超过允许长度")
     return value

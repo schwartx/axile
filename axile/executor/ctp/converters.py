@@ -19,7 +19,6 @@ from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import OrderDirection, OrderType, PositionDirection
 from axile.executor.ctp.position_attributes import ctp_position_fields, ctp_position_totals
 from axile.executor.ctp.requests import OFFSETS
-from axile.executor.futures_combination import split_combination_position
 from axile.executor.position_attributes import native_number, native_position_attributes
 from axile.server._native._trading import AccountAssets, Order, Position, PositionFee, PriceData, Trade
 
@@ -220,15 +219,9 @@ def to_account_assets(
     progress: Callable[[], None] | None = None,
 ) -> AccountAssets:
     """聚合资金与原生持仓帧为统一账户快照。"""
-    expanded: list[object] = []
-    for row in position_rows:
-        split = split_combination_position(row)
-        expanded.extend(split if split is not None else [row])
-        if progress is not None:
-            progress()
     groups: dict[tuple[str, PositionDirection], dict[str, Any]] = {}
     closed_fees = []
-    for row in expanded:
+    for row in position_rows:
         symbol = str(_value(row, "InstrumentID", "") or "")
         native_direction = str(_value(row, "PosiDirection", "") or "")
         direction = PositionDirection.LONG if native_direction == td.THOST_FTDC_PD_Long else PositionDirection.SHORT
@@ -236,7 +229,7 @@ def to_account_assets(
         volume = _position_quantity(row, "Position")
         if volume == 0:
             # 清仓分项仍可能带有当日累计手续费，不加入可交易持仓。
-            if not _value(row, "combination_origin") and (
+            if (
                 native_number(_value(row, "Commission")) is not None
                 or _value(row, "OpenVolume")
                 or _value(row, "CloseVolume")
@@ -248,7 +241,7 @@ def to_account_assets(
             continue
         group = groups.setdefault(
             key,
-            {"volume": 0.0, "today": 0.0, "frozen": 0.0, "origin": None, "native": []},
+            {"volume": 0.0, "today": 0.0, "frozen": 0.0, "native": []},
         )
         group["native"].append(ctp_position_fields(row))
         today = _position_quantity(row, "TodayPosition")
@@ -260,7 +253,6 @@ def to_account_assets(
         # CTP 的冻结字段按平仓报单方向命名：卖出平多，买入平空。
         frozen_field = "ShortFrozen" if direction is PositionDirection.LONG else "LongFrozen"
         group["frozen"] += _float(row, frozen_field)
-        group["origin"] = _value(row, "combination_origin", group["origin"])
         if progress is not None:
             progress()
     positions: list[Position] = []
@@ -278,7 +270,6 @@ def to_account_assets(
                 direction=direction,
                 today_volume=group["today"],
                 frozen=group["frozen"],
-                combination_origin=group["origin"],
                 position_cost=native_number(attrs.get("position_cost")),
                 previous_settlement_price=native_number(attrs.get("previous_settlement_price")),
                 position_profit=native_number(attrs.get("position_profit")),
