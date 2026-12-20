@@ -412,13 +412,11 @@ impl Quota {
         }
         let entry = self.queue.remove(&key).unwrap();
         let (_, _, op, symbol, _) = &entry.request;
-        if hit.is_none() {
+        let warning = if hit.is_none() {
             let local = symbol
                 .clone()
                 .filter(|_| usage.operations.get(op).is_some_and(|o| o.2.is_some()));
             self.change(w, op, local, source, &mut usage.deltas);
-        }
-        let warning = if hit.is_none() {
             usage.warning(self, op, w)
         } else {
             None
