@@ -159,7 +159,7 @@ impl Driver {
         let refresh = self.refresh_error.as_ref().or(unavailable.as_ref());
         let mut rows = Vec::new();
         for (symbol, target, code, message, blocked) in &self.rejections {
-            let orders = book.pending(Some(symbol));
+            let orders = book.session.active(Some(symbol), true);
             let status = if code == CLOSED && orders.is_empty() {
                 "NOOP"
             } else if *blocked {
