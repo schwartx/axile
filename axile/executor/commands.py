@@ -70,8 +70,13 @@ def perform(pump, owner, cmd: Any) -> tuple:
                 raise CtpRequestError("规划后出现未决委托或成交，请重新执行")
         case "refresh_cash":
             _refresh(pump, owner)
-        case "cleanup_query" | "cleanup_cancel" | "cleanup_reconcile":
-            _cleanup(owner, cmd, pump.prepared)
+        case "cleanup_query":
+            order_queries.refresh_pending_orders(owner, cmd.key[0])
+        case "cleanup_cancel":
+            if not order_cancellation.cancel_order(owner, *cmd.key, _prepared=pump.prepared):
+                raise ExecutionError("COMMON.CANCEL.FAILED", "撤单失败，订单终态尚未确认")
+        case "cleanup_reconcile":
+            order_queries.reconcile_terminal_order(owner, *cmd.key)
         case "stop":
             _stop(pump, *cmd.cancellations)
         case _:
@@ -105,17 +110,6 @@ def _cancel(pump, owner, cmd):
         owner, *cmd.key, _reservation=cmd.ticket, _validate=validate_cancel, _prepared=pump.prepared
     ):
         raise ExecutionError("COMMON.CANCEL.FAILED", "撤单失败，订单终态尚未确认")
-
-
-def _cleanup(owner, cmd, prepared):
-    symbol, order_id = cmd.key
-    if cmd.kind == "cleanup_query":
-        order_queries.refresh_pending_orders(owner, symbol)
-    elif cmd.kind == "cleanup_cancel":
-        if not order_cancellation.cancel_order(owner, symbol, order_id, _prepared=prepared):
-            raise ExecutionError("COMMON.CANCEL.FAILED", "撤单失败，订单终态尚未确认")
-    else:
-        order_queries.reconcile_terminal_order(owner, symbol, order_id)
 
 
 def validate_quote(owner, symbol: str, quote: PriceData | None, purpose: MarketDataPurpose) -> None:
