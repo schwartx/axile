@@ -398,9 +398,7 @@ impl Driver {
         now: f64,
     ) -> LedgerResult<()> {
         self.require_owner(book, run)?;
-        if let Some((key, _, _)) = self.dispatching.remove(&cmd.ticket) {
-            risk.quota.release(key, 0);
-        }
+        self.discard_operation(risk, cmd.ticket, 0);
         if cmd.leg == 0 {
             if self.pending != Some(cmd.ticket) {
                 return Err(runtime("失效的账户操作回执"));
