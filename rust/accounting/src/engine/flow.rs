@@ -4,9 +4,8 @@ use crate::control::{Admission, ControlSession};
 
 #[axile_trace::trace_impl(MAP_5)]
 impl Driver {
-    pub fn operation_key(
+    fn operation_key(
         &self,
-        id: &str,
         ticket: u64,
         order: Option<&str>,
     ) -> LedgerResult<crate::control::Ticket> {
@@ -14,7 +13,7 @@ impl Driver {
             .dispatching
             .get(&ticket)
             .ok_or_else(|| invalid("命令已失效"))?;
-        if self.control != id || expected.as_deref() != order || self.stop.is_some() {
+        if expected.as_deref() != order || self.stop.is_some() {
             return Err(invalid("执行已中断或流控身份不匹配"));
         }
         Ok(*key)
@@ -107,11 +106,13 @@ impl Driver {
         id: &str,
         op: &str,
         symbol: Option<&str>,
-    ) -> LedgerResult<(Option<f64>, bool)> {
+        ticket: Option<u64>,
+        order: Option<&str>,
+    ) -> LedgerResult<(Option<f64>, bool, Option<crate::control::Ticket>)> {
         if self.control != id {
             return Err(invalid("流控请求不属于当前执行"));
         }
-        if let Action::Cleanup(action) = &cmd.action {
+        let (deadline, cleanup) = if let Action::Cleanup(action) = &cmd.action {
             let expected = match action {
                 Cleanup::Query(s) => s,
                 Cleanup::Cancel(k) | Cleanup::Reconcile(k) => &k.0,
@@ -121,12 +122,14 @@ impl Driver {
             {
                 return Err(invalid("清理只允许本品种撤单和查询"));
             }
-            return Ok((None, true));
-        }
-        if self.stop.is_some() {
+            (None, true)
+        } else if self.stop.is_some() {
             return Err(invalid("执行已中断"));
-        }
-        Ok((self.command_deadline(&self.run, cmd)?, false))
+        } else {
+            (self.command_deadline(&self.run, cmd)?, false)
+        };
+        let reserved = ticket.map(|n| self.operation_key(n, order)).transpose()?;
+        Ok((deadline, cleanup, reserved))
     }
     fn command_deadline(&self, run: &str, cmd: &Command) -> LedgerResult<Option<f64>> {
         if matches!(&cmd.action, Action::Stop(..) | Action::Cleanup(_)) {

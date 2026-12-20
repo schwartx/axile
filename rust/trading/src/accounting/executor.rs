@@ -151,9 +151,9 @@ impl PyExecutor {
         command: Option<u64>,
         order: Option<&str>,
     ) -> PyResult<(Option<f64>, bool, Option<axile_accounting::control::Ticket>)> {
-        let (limit, cleanup) = self.0.authorize_request(&cmd.0, id, op, symbol).map_err(error)?;
-        let ticket = command.map(|n| self.0.operation_key(id, n, order)).transpose().map_err(error)?;
-        Ok((limit, cleanup, ticket))
+        self.0
+            .authorize_request(&cmd.0, id, op, symbol, command, order)
+            .map_err(error)
     }
     fn execution_result(
         slf: &Bound<'_, Self>,
