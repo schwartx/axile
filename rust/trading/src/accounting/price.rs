@@ -415,6 +415,10 @@ impl PyFeed {
     fn close_market(&mut self) -> bool {
         self.market.take().is_some()
     }
+    fn close(&mut self) -> bool {
+        self.streams.clear();
+        self.close_market()
+    }
     fn pop_trade(&mut self) -> Option<Py<PyAny>> {
         self.market.as_mut()?.pop_front()
     }

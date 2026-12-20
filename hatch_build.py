@@ -38,7 +38,7 @@ def verify_trading(module):
         raise RuntimeError('Missing account risk control')
     if not all(callable(getattr(module.Executor, method, None)) for method in ('advance', 'respond', 'strategy_position', 'execution_result')):
         raise RuntimeError('Missing execution engine')
-    if not all(callable(getattr(module.MarketFeed, method, None)) for method in ('quote', 'watch', 'request')):
+    if not all(callable(getattr(module.MarketFeed, method, None)) for method in ('quote', 'watch', 'request', 'close')):
         raise RuntimeError('Missing execution market feed')
     basis = module.AccountAssets(available_cash=1, total_asset=1, market_value=0, currency="USD", update_time="1970-01-01T00:00:00Z", source="live")
     if not module.AccountLedger().install_assets(basis, None, (None, None), None, None):

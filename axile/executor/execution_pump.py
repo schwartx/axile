@@ -126,10 +126,12 @@ class Feed:
         self._observing = False
 
     def _quote(self, raw: PriceData) -> None:
-        if self.state.quote(self.pump.engine, raw):
+        if self._active() and self.state.quote(self.pump.engine, raw):
             self.pump.signal()
 
     def _trade(self, trade: MarketTrade) -> None:
+        if not self._active():
+            return
         record_market_trade(self.owner, self.symbol, trade)
         if self.state.trade(self.pump.engine, trade):
             self.pump.signal()
@@ -141,8 +143,11 @@ class Feed:
             self.owner._callback_dispatcher.register_price_callback(self._quote, symbols=[self.symbol])
             self._observing = True
 
+    def _active(self) -> bool:
+        return self.pump.feeds.get(self.leg) is self
+
     def _require_active(self) -> None:
-        if self.pump.feeds.get(self.leg) is not self:
+        if not self._active():
             raise RuntimeError("策略已退出")
 
     def volume(self) -> float:
@@ -208,7 +213,8 @@ class Feed:
         """解除该执行腿的全部行情订阅。"""
         if self._observing:
             self.owner._callback_dispatcher.unregister_price_callback(self._quote, symbols=[self.symbol])
-        if self.state.close_market():
+            self._observing = False
+        if self.state.close():
             self.owner._callback_dispatcher.market_subscription(self.symbol, None)
 
 
