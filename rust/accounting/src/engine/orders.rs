@@ -103,6 +103,13 @@ impl Resident {
             .filter(move |(_, o)| o.leg == leg && handle.is_none_or(|h| h == o.handle))
     }
 
+    fn require_handle(&self, leg: u64, handle: u64) -> LedgerResult<()> {
+        if self.owned_orders(leg, Some(handle)).next().is_none() {
+            return Err(runtime("委托不属于当前执行"));
+        }
+        Ok(())
+    }
+
     fn leg_orders(&self, leg: u64, handle: Option<u64>) -> Vec<(&Key, &Ownership)> {
         let mut keys: Vec<_> = self.owned_orders(leg, handle).collect();
         keys.sort_unstable_by_key(|(_, o)| o.seq);
@@ -260,7 +267,7 @@ impl Driver {
     ) -> LedgerResult<u64> {
         self.require_owner(book, run)?;
         if let Condition::Order(h, _) = condition {
-            book.order_view(leg, h, false)?;
+            book.require_handle(leg, h)?;
         }
         let ticket = book.ticket();
         let job = self.job_mut(leg)?;
@@ -342,7 +349,7 @@ impl Driver {
             return Err(runtime("策略已退出"));
         }
         if let Intent::Cancel(h) | Intent::Replace(h, _) = intent {
-            book.order_view(leg, h, false)?;
+            book.require_handle(leg, h)?;
             if job.leg.leave.get(&h) == Some(&LeaveOrder::CancelUnconfirmed) {
                 return Err(runtime("撤单尚未核清，禁止重复撤单和替换"));
             }
