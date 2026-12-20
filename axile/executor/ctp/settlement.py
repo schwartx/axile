@@ -5,19 +5,14 @@ from __future__ import annotations
 from contextlib import contextmanager
 from functools import partial
 
-from openctp_ctp import thosttraderapi as td
-
 from axile.common.china_futures import (
     get_product_sessions,
 )
-from axile.common.serialization import encode_fields
 from axile.common.trading_calendar import is_trading_day
 from axile.executor import catalog_execution, order_queries
 from axile.executor.algorithms.utils.clock import (
     clock_now_iso,
 )
-from axile.executor.constants.order_status import OrderStatus
-from axile.executor.constants.trading import OrderDirection, OrderType
 from axile.executor.ctp import dispatch
 from axile.executor.ctp.broker import (
     _position_catalog_symbols,
@@ -25,6 +20,7 @@ from axile.executor.ctp.broker import (
 from axile.executor.ctp.converters import (
     account_fields,
     to_account_assets,
+    to_rejected_order,
     to_trade,
     value_positions,
 )
@@ -36,9 +32,6 @@ from axile.executor.ctp.errors import (
 from axile.executor.ctp.market_data import quote_request
 from axile.executor.ctp.order_identity import insert_error_detail, insert_reject_identity, stable_order_id
 from axile.executor.ctp.quote_time import resolve_quote_time
-from axile.executor.ctp.requests import (
-    OFFSETS,
-)
 from axile.executor.market_data_validation import (
     market_data_error as validate_quote,
 )
@@ -183,44 +176,12 @@ def _reject_report(broker, ledger, row, info, *, source: str) -> None:
             return
         symbol = str(getattr(row, "InstrumentID", "") or "")
         order_id = stable_order_id(broker._trading_day, *identity)
-        fields = ledger.ctp_order_fields((symbol, order_id))
+        key = (symbol, order_id)
+        fields = ledger.ctp_order_fields(key)
         if fields is None:
-            front, session, ref = identity
-            sys_id = offset = ""
-            exchange = str(getattr(row, "ExchangeID", "") or "")
-        else:
-            (front, session, ref, sys_id, offset), exchange = fields
-        direction = getattr(row, "Direction", None)
-        if direction == td.THOST_FTDC_D_Sell:
-            direction_value = OrderDirection.SELL.value
-        else:
-            direction_value = OrderDirection.BUY.value
-        price_type = getattr(row, "OrderPriceType", None)
-        order_type_value = (
-            OrderType.LIMIT.value if price_type == td.THOST_FTDC_OPT_LimitPrice else OrderType.MARKET.value
-        )
-        try:
-            volume = float(getattr(row, "VolumeTotalOriginal", 0) or 0)
-        except (TypeError, ValueError):
-            volume = 0.0
-        try:
-            price = float(getattr(row, "LimitPrice", 0) or 0)
-        except (TypeError, ValueError):
-            price = 0.0
-        offset = str(getattr(row, "CombOffsetFlag", offset) or "")
-        rejected = Order(
-            order_id=order_id,
-            symbol=symbol,
-            direction=direction_value,
-            order_type=order_type_value,
-            volume=volume,
-            price=price,
-            status=OrderStatus.REJECTED,
-            trading_day=broker._trading_day,
-            offset=OFFSETS.get(offset, ""),
-            exchange_id=exchange,
-            ctp_key=(front, session, ref, sys_id, offset),
-            raw=encode_fields({"error_id": error_id, "error_msg": error_msg, "reject_source": source}),
+            fields = ((*identity, "", ""), str(getattr(row, "ExchangeID", "") or ""))
+        rejected = to_rejected_order(
+            row, key=key, trading_day=broker._trading_day, fields=fields, error=detail, source=source
         )
         broker.logger.error(f"报单拒绝已关联订单 {order_id}: ErrorID={error_id}, {error_msg}, source={source}")
         ledger.accept_order(rejected)

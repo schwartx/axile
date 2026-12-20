@@ -118,6 +118,30 @@ def to_order(row: object, *, trading_day: str, front_id: int, session_id: int) -
     )
 
 
+def to_rejected_order(row: object, *, key, trading_day: str, fields, error, source: str) -> Order:
+    """拒单帧缺少普通回报的状态与系统号，优先沿用已登记的委托键。"""
+    symbol, order_id = key
+    (front, session, ref, sys_id, offset), exchange = fields
+    offset = str(_value(row, "CombOffsetFlag", offset) or "")
+    direction = OrderDirection.SELL if _value(row, "Direction") == td.THOST_FTDC_D_Sell else OrderDirection.BUY
+    price_type = OrderType.LIMIT if _value(row, "OrderPriceType") == td.THOST_FTDC_OPT_LimitPrice else OrderType.MARKET
+    error_id, error_msg = error
+    return Order(
+        order_id=order_id,
+        symbol=symbol,
+        direction=direction.value,
+        order_type=price_type.value,
+        volume=_float(row, "VolumeTotalOriginal"),
+        price=_price(row, "LimitPrice"),
+        status=OrderStatus.REJECTED,
+        trading_day=trading_day,
+        offset=OFFSETS.get(offset, ""),
+        exchange_id=exchange,
+        ctp_key=(front, session, ref, sys_id, offset),
+        raw=encode_fields({"error_id": error_id, "error_msg": error_msg, "reject_source": source}),
+    )
+
+
 def to_trade(row: object, *, trading_day: str) -> Trade:
     """保留柜台成交标识，不推断本地委托编号。"""
     day = str(_value(row, "TradingDay", trading_day) or trading_day)
