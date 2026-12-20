@@ -80,13 +80,13 @@ impl Targets {
         self.deadlines = Some(deadlines);
     }
 
-    pub fn matches(symbol: &str, codes: &HashSet<String>, products: &[(String, String)]) -> bool {
+    fn matches(&self, symbol: &str, codes: &HashSet<String>) -> bool {
         !codes.is_empty()
             && (codes.contains(symbol)
-                || futures_scope(symbol, products).is_some_and(|p| codes.contains(&p)))
+                || futures_scope(symbol, &self.products).is_some_and(|p| codes.contains(&p)))
     }
     pub(super) fn excluded(&self, symbol: &str) -> bool {
-        Self::matches(symbol, &self.forbidden, &self.products)
+        self.matches(symbol, &self.forbidden)
     }
 
     // 各入口只提供自己的品种范围。当前目标优先，补零项不能覆盖已有目标。
@@ -101,7 +101,7 @@ impl Targets {
             if !include(symbol) || !seen.insert(symbol.clone()) || self.excluded(symbol) {
                 return;
             }
-            let risk = Self::matches(symbol, &self.risk, &self.products);
+            let risk = self.matches(symbol, &self.risk);
             result.push((
                 symbol.clone(),
                 if risk { 0. } else { weight },

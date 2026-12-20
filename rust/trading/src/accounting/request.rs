@@ -53,21 +53,6 @@ pub(super) fn position_targets<'py>(
     Ok(result)
 }
 
-#[pyfunction]
-pub(super) fn matches_symbol_control(
-    py: Python<'_>,
-    channel: &str,
-    symbol: &str,
-    codes: Vec<String>,
-) -> PyResult<bool> {
-    let products = products(py, channel, !codes.is_empty())?;
-    Ok(engine::Targets::matches(
-        symbol,
-        &codes.into_iter().collect(),
-        &products,
-    ))
-}
-
 pub(super) fn start(request: &Bound<'_, PyAny>) -> PyResult<engine::Start> {
     if request.is_instance_of::<pyo3::types::PyList>() {
         let current: Targets = request.extract()?;
