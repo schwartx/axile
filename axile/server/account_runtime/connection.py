@@ -340,11 +340,10 @@ def _connect(runtime: AccountRuntime, force: bool):
                 try:
                     _establish(runtime, connected)
                 except BaseException:
-                    if connected is None and runtime.broker is not None:
+                    if connected is None:
                         try:
-                            close(runtime)
+                            _release_session(runtime)
                         except Exception:
-                            runtime.retire()
                             logger.exception("初始化失败后释放账户资源失败")
                     raise
                 tracker.step("ready", "running")
