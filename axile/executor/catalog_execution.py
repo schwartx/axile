@@ -81,11 +81,11 @@ def load_symbols(broker, catalog, symbols, check_catalog):
         for record in rows.values():
             underlying = str(record.extra.get("UnderlyingInstrID", "") or "")
             if record.kind == "OPTION" and underlying:
-                dependencies.append(f"{record.exchange}.{underlying.split('.')[-1]}")
-        available = {alias for row in rows.values() for alias in (row.key, row.symbol)}
+                dependencies.append(normalize_catalog_symbol(f"{record.exchange}.{underlying.split('.')[-1]}"))
+        available = {row.key: row for row in rows.values()}
         missing = [symbol for symbol in dict.fromkeys(dependencies) if symbol not in available]
         if not missing:
-            broker._catalog_records.update({row.key: row for row in rows.values()})
+            broker._catalog_records.update(available)
             broker._install_catalog(rows)
             return
         required = list(dict.fromkeys([*required, *missing]))
