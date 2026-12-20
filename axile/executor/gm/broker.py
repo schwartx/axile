@@ -479,13 +479,14 @@ class GMBroker(Broker):
             timeout=10.0,
         )
 
-        if not order_result or "cl_ord_id" not in order_result[0]:
+        result = order_result[0] if order_result else {}
+        cl_ord_id = str(result.get("cl_ord_id") or "")
+        if not cl_ord_id.strip():
             raise ValueError("下单结果缺少 cl_ord_id，无法构建临时订单")
 
-        cl_ord_id = str(order_result[0]["cl_ord_id"])
         provisional_order = Order(
             order_id=cl_ord_id,
-            exchange_order_id=str(order_result[0].get("order_id") or ""),
+            exchange_order_id=str(result.get("order_id") or ""),
             client_order_id=cl_ord_id,
             offset="CLOSE" if direction == OrderDirection.SELL else "OPEN",
             symbol=symbol,
