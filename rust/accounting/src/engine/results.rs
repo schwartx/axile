@@ -117,6 +117,15 @@ fn summarize(
 }
 
 impl Resident {
+    pub(super) fn settlement_issue(&self) -> Option<Failure> {
+        (!self.readable(None)).then(|| {
+            Failure::blocked(
+                "COMMON.POSITION.UNCONFIRMED",
+                "委托与成交尚未核清，暂不可用整户持仓",
+            )
+        })
+    }
+
     pub fn result_orders(
         &self,
         symbol: Option<&str>,
@@ -149,12 +158,7 @@ impl Driver {
         if self.stage != Stage::Finish {
             return Err(runtime("账户尚未完成执行"));
         }
-        let unavailable = (!book.readable(None)).then(|| {
-            Failure::blocked(
-                "COMMON.POSITION.UNCONFIRMED",
-                "委托与成交尚未核清，暂不可用整户持仓",
-            )
-        });
+        let unavailable = book.settlement_issue();
         let refresh = self.refresh_error.as_ref().or(unavailable.as_ref());
         let degraded = refresh.is_some() && book.settled();
         let mut rows = Vec::new();

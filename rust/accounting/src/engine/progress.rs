@@ -564,14 +564,11 @@ impl Driver {
                     };
                 }
                 Stage::Refresh => {
-                    if book.readable(None) {
-                        self.issue(book, Action::RefreshCash, &mut batch);
-                    } else {
-                        self.refresh_error = Some(Failure::blocked(
-                            "COMMON.POSITION.UNCONFIRMED",
-                            "委托与成交尚未核清，暂不可用整户持仓",
-                        ));
+                    if let Some(issue) = book.settlement_issue() {
+                        self.refresh_error = Some(issue);
                         self.stage = Stage::Settle;
+                    } else {
+                        self.issue(book, Action::RefreshCash, &mut batch);
                     }
                 }
                 Stage::Settle => self.settle(book),
