@@ -1,10 +1,10 @@
 """账户交易参数与算法选择。调仓计算目标，清仓从账本取仓位。"""
 
-from datetime import datetime
+from datetime import time
 from typing import Any
 
 from axile.channels import get_channel
-from axile.channels.schedule_clock import SCHEDULER_TIMEZONE, is_within_schedule_windows
+from axile.channels.schedule_clock import SCHEDULER_TIMEZONE, parse_hhmm, window_contains
 from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.server.db.models.account import Account
@@ -12,31 +12,29 @@ from axile.server.db.models.algorithm_schedule import AlgorithmSchedule
 
 
 def _select_algorithm(
-    algorithm: dict[str, Any], schedule: AlgorithmSchedule, selected_at: datetime
+    algorithm: dict[str, Any], schedule: AlgorithmSchedule, clock: time
 ) -> tuple[dict[str, Any], dict[str, object]]:
     """使用同一选择时刻解析完整配置，不合并其他范围的参数。"""
-    matched = next(
-        (rule for rule in schedule if is_within_schedule_windows(selected_at, [(rule.start, rule.end)])), None
-    )
-    return (matched.algorithm if matched is not None else algorithm), {
-        "start": matched.start if matched is not None else None,
-        "end": matched.end if matched is not None else None,
-    }
+    for rule in schedule:
+        if window_contains(parse_hhmm(rule.start), parse_hhmm(rule.end), clock):
+            return rule.algorithm, {"start": rule.start, "end": rule.end}
+    return algorithm, {"start": None, "end": None}
 
 
 def select_rebalance_algorithm(account: Account):
     """按同一个时刻选择账户与品种算法，保留选择依据，不复制或改动账户。"""
     selected_at = clock_now(tz=SCHEDULER_TIMEZONE)
+    clock = selected_at.time()
+    algorithm, period = _select_algorithm(account.algorithm, account.algorithm_schedule, clock)
     selection: dict[str, object] = {
         "selected_at": selected_at.isoformat(),
         "timezone": str(SCHEDULER_TIMEZONE),
+        **period,
     }
-    algorithm, period = _select_algorithm(account.algorithm, account.algorithm_schedule, selected_at)
-    selection.update(period)
     products = {}
     product_selection = {}
     for key, profile in account.product_algorithms.items():
-        selected, period = _select_algorithm(profile.algorithm, profile.algorithm_schedule, selected_at)
+        selected, period = _select_algorithm(profile.algorithm, profile.algorithm_schedule, clock)
         products[key] = {**selected, "params": selected.get("params") or {}}
         product_selection[key] = period
     if products:
