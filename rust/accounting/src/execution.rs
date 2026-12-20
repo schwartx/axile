@@ -166,13 +166,14 @@ impl SymbolExecution {
         target: f64,
     ) -> LedgerResult<&'static str> {
         let (current, long, short, free_long, free_short) = book.position_quantities(symbol)?;
-        if same(current, target) {
+        let (_, needs_open, done) = classify(current, long, short, target);
+        if done {
             return Ok("done");
         }
-        let delta = target - current;
-        if (target > long && !same(target, long)) || (target < -short && !same(target, -short)) {
+        if needs_open {
             return Ok("changed");
         }
+        let delta = target - current;
         let available = if delta < 0. { free_long } else { free_short };
         if available <= 0. {
             return Ok("frozen");
