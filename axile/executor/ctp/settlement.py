@@ -173,12 +173,9 @@ def _accept_report(broker, ledger, row):
         if broker._closed or broker._invalid_reason:
             return
         try:
-            o = broker._convert_order(row)
-            if not ledger.accept_order(o):
-                return
+            ledger.accept_order(broker._convert_order(row))
         except RuntimeError as exc:
             broker._invalidate_connection(str(exc))
-            return
 
 
 def _reject_report(broker, ledger, row, info, *, source: str) -> None:
