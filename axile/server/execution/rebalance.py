@@ -4,6 +4,7 @@ from typing import Any, cast
 
 import loguru
 
+from axile.common.serialization import parse_input
 from axile.executor.models.portfolio_target import PortfolioTarget, TargetMode, normalize_target_weights
 from axile.executor.termination import ExecutionTerminated
 from axile.server.db.models.account import Account
@@ -103,33 +104,33 @@ async def calculate_target(runtime, account: Account, execution_id):
             or snapshot["normalized_weights"] is None
         ):
             raise ValueError("执行目标快照不完整或不属于当前账户")
-        target_mode = snapshot.get("target_mode", "weight")
-        curr_target = snapshot["raw_weights"]
-        normalized_target = snapshot["normalized_weights"]
-        portfolio_id = None
-        closed_symbols = snapshot.get("portfolio_closed_symbols")
-    else:
-        portfolio_id, target = await _portfolio_target(runtime, account, execution_id)
-        curr_target = target.targets
-        target_mode = target.mode
-        normalized_target = _normalize_rebalance_target(account, curr_target, target_mode=target_mode)
-        closed_symbols = target.closed_symbols or None
-    target = PortfolioTarget.from_result(
-        PortfolioTarget(mode=target_mode, targets=normalized_target, closed_symbols=closed_symbols or [])
-    )
-    snapshot_data = None
-    if portfolio_id is not None:
-        snapshot_data = dict(
-            portfolio_id=portfolio_id,
-            account_id=account_id,
-            raw_weights=curr_target,
-            target_mode=target_mode,
-            normalized_weights=normalized_target,
-            source="execution",
-            execution_id=execution_id,
-            portfolio_closed_symbols=closed_symbols,
+        target = parse_input(
+            PortfolioTarget,
+            {
+                "mode": snapshot.get("target_mode", "weight"),
+                "targets": snapshot["normalized_weights"],
+                "closed_symbols": snapshot.get("portfolio_closed_symbols") or [],
+            },
         )
-    return target, snapshot_data, curr_target
+        return target, None, snapshot["raw_weights"]
+
+    portfolio_id, raw = await _portfolio_target(runtime, account, execution_id)
+    target = PortfolioTarget(
+        mode=raw.mode,
+        targets=_normalize_rebalance_target(account, raw.targets, target_mode=raw.mode),
+        closed_symbols=raw.closed_symbols,
+    )
+    snapshot_data = dict(
+        portfolio_id=portfolio_id,
+        account_id=account_id,
+        raw_weights=raw.targets,
+        target_mode=target.mode,
+        normalized_weights=target.targets,
+        source="execution",
+        execution_id=execution_id,
+        portfolio_closed_symbols=target.closed_symbols or None,
+    )
+    return target, snapshot_data, raw.targets
 
 
 async def prepare_rebalance(account: Account, curr_target, execution_id) -> dict[str, Any]:
