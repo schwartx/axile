@@ -86,14 +86,16 @@ def execution_result(engine, run, strategies, assets, method=None):
             row["algorithm"] = method(symbol) if method else ""
         row["first_tick"] = strategy.initial if strategy else None
         row["memory"] = strategy.memory if strategy else {}
-        if strategy and (quote := strategy.reference) and quote.reference_price:
+        if strategy is None:
+            continue
+        if (quote := strategy.reference) and quote.reference_price:
             if strategy.initial is None or not strategy.initial.book_valid:
                 result.setdefault("replay_reference_quotes", {})[symbol] = {
                     "price": quote.reference_price,
                     "timestamp": quote.timestamp,
                 }
-        if strategy is None or strategy.rejection is not None:
-            row["sizing"] = strategy.rejection if strategy else None
+        if strategy.rejection is not None:
+            row["sizing"] = strategy.rejection
         elif strategy.pricing is not None and row["sizing"] is not None:
             strategy.pricing.annotate(row["sizing"])
     return result
