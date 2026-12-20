@@ -1,6 +1,6 @@
 //! 账户持有队列及绝对计数。上下文只持有配置和本次落库的审计增量。
 use super::*;
-use crate::resident::{invalid, LedgerResult};
+use crate::resident::{invalid, runtime, LedgerResult};
 use chrono::{DateTime, Timelike, Utc};
 use chrono_tz::Tz;
 
@@ -101,13 +101,25 @@ impl ControlSession {
     pub fn interrupt(&mut self) {
         self.issued.clear();
     }
-    pub fn outcome(&mut self, index: usize, value: String) {
+    pub fn outcome(
+        &mut self,
+        index: usize,
+        value: String,
+        order: Option<String>,
+    ) -> LedgerResult<()> {
         self.issued.remove(&index);
         let Some(row) = self.events.get_mut(&index) else {
-            return;
+            return match order {
+                Some(_) => Err(runtime("流控记录已过期")),
+                None => Ok(()),
+            };
         };
         row.2 = value;
+        if order.is_some() {
+            row.3 = order;
+        }
         self.expire(index);
+        Ok(())
     }
     pub fn diagnostic((receipt, _, outcome, _): &AuditRow) -> bool {
         !receipt.2.is_empty()

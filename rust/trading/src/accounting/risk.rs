@@ -265,14 +265,6 @@ impl PyRisk {
             .controls
             .get_mut(id)
             .ok_or_else(|| PyRuntimeError::new_err("流控会话已结束"))?;
-        if let Some(order) = order {
-            session
-                .events
-                .get_mut(&index)
-                .ok_or_else(|| PyRuntimeError::new_err("流控记录已过期"))?
-                .3 = Some(order);
-        }
-        session.outcome(index, outcome);
-        Ok(())
+        session.outcome(index, outcome, order).map_err(error)
     }
 }
