@@ -306,54 +306,27 @@ fn append_target_snapshot(
     Ok(view)
 }
 
-fn latest(
+fn read_snapshot(
     connection: &Connection,
     condition: &str,
-    parameters: &[i64],
+    parameters: impl rusqlite::Params,
 ) -> Result<Option<Value>, AnalysisError> {
     let query = format!("SELECT {HEAD_COLUMNS} FROM target_weight_snapshot WHERE {condition} ORDER BY id DESC LIMIT 1");
     let head = connection
-        .query_row(&query, rusqlite::params_from_iter(parameters), head)
+        .query_row(&query, parameters, head)
         .optional()
         .map_err(sql)?;
     Ok(views(connection, head.into_iter().collect())?.pop())
-}
-
-fn execution_target_snapshot(
-    connection: &Connection,
-    execution_id: &str,
-) -> Result<Option<Value>, AnalysisError> {
-    let stored = connection
-        .query_row(
-            &format!("SELECT {HEAD_COLUMNS} FROM target_weight_snapshot WHERE execution_id=?1"),
-            [execution_id],
-            head,
-        )
-        .optional()
-        .map_err(sql)?;
-    Ok(views(connection, stored.into_iter().collect())?.pop())
 }
 
 pub(crate) fn latest_portfolio_target_snapshot(
     connection: &Connection,
     portfolio_id: i64,
 ) -> Result<Option<Value>, AnalysisError> {
-    latest(
+    read_snapshot(
         connection,
         "portfolio_id=?1 AND raw_weights_kind NOT IN ('null','missing')",
-        &[portfolio_id],
-    )
-}
-
-pub(crate) fn latest_account_target_snapshot(
-    connection: &Connection,
-    account_id: i64,
-    portfolio_id: i64,
-) -> Result<Option<Value>, AnalysisError> {
-    latest(
-        connection,
-        "account_id=?1 AND portfolio_id=?2 AND normalized_weights_kind NOT IN ('null','missing')",
-        &[account_id, portfolio_id],
+        [portfolio_id],
     )
 }
 
@@ -387,10 +360,10 @@ pub(crate) fn account_target_on(
     canonicalize: Option<&crate::target_view::Canonicalize<'_>>,
 ) -> Result<Value, AnalysisError> {
     let account_id = integer(request, "account_id")?;
-    let snapshot = latest(
+    let snapshot = read_snapshot(
         connection,
         "id=?1 AND account_id=?2 AND portfolio_id=?3",
-        &[
+        [
             integer(request, "snapshot_id")?,
             account_id,
             integer(request, "portfolio_id")?,
@@ -429,16 +402,16 @@ pub fn target_operation(path: &str, request: &Value) -> Result<Value, AnalysisEr
     let connection = crate::storage_connection::open_reader(Path::new(path))?;
     connection.execute_batch("BEGIN DEFERRED;").map_err(sql)?;
     match operation {
-        "execution" => Ok(
-            execution_target_snapshot(&connection, text(request, "execution_id")?)?
-                .unwrap_or(Value::Null),
-        ),
-        "latest_account" => Ok(latest_account_target_snapshot(
+        "execution" => Ok(read_snapshot(
             &connection,
-            integer(request, "account_id")?,
-            integer(request, "portfolio_id")?,
-        )?
-        .unwrap_or(Value::Null)),
+            "execution_id=?1",
+            [text(request, "execution_id")?],
+        )?.unwrap_or(Value::Null)),
+        "latest_account" => Ok(read_snapshot(
+            &connection,
+            "account_id=?1 AND portfolio_id=?2 AND normalized_weights_kind NOT IN ('null','missing')",
+            [integer(request, "account_id")?, integer(request, "portfolio_id")?],
+        )?.unwrap_or(Value::Null)),
         "previous_account" => Ok(Value::Array(target_history(&connection, request)?)),
         _ => Err(invalid("未知目标权重快照操作")),
     }
