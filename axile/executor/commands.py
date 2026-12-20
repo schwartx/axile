@@ -339,9 +339,11 @@ def place_order(
                         runtime.ledger.not_sent(registered)
                     else:
                         runtime.ledger.invalidate_assets()
-                unknown = not rejected
-                if reservation is not None:
-                    unknown = runtime.ledger.fail_send(normalized_symbol, reservation, rejected)
+                unknown = (
+                    not rejected
+                    if reservation is None
+                    else runtime.ledger.fail_send(normalized_symbol, reservation, rejected)
+                )
                 runtime.ledger.report_failure(
                     "place_order",
                     normalized_symbol,
