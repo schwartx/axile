@@ -605,6 +605,12 @@ pub fn account_copy(path: &str, request: &Value) -> Result<Value, AnalysisError>
                 "请先暂停来源账户的自动调度",
             ));
         }
+        if crate::receipts::busy(&connection, source_id)? {
+            return Err(AnalysisError::new(
+                "ACCOUNT_CONFLICT",
+                "来源账户仍有未结束的执行，请等待结束",
+            ));
+        }
         source["copied_from_account_id"] = json!(source_id);
         source["copied_from_account_name"] = source["name"].clone();
         source["name"] = json!(name);

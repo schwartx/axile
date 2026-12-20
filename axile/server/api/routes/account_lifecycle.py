@@ -35,7 +35,6 @@ from axile.server.db.models import AccountCreate
 from axile.server.db.models.account import AccountControlConfigError
 from axile.server.db.models.account_validation import _check_algorithm_channel_compat
 from axile.server.db.models.base import now_str
-from axile.server.execution import receipts
 from axile.server.execution.runtime_locks import (
     clear_account_asset_refresh,
     try_register_account_asset_refresh,
@@ -175,8 +174,6 @@ async def copy_account(
         source = await _get_account_or_404(account_id)
         if source.is_started:
             raise HTTPException(status_code=409, detail="请先暂停来源账户的自动调度")
-        if await receipts.busy(account_id):
-            raise HTTPException(status_code=409, detail="来源账户仍有未结束的执行，请等待结束")
 
         try:
             payload = parse_input(
