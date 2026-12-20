@@ -59,7 +59,7 @@ def _assets(broker, ledger, send, positions, execution):
     order_queries.sync_orders(
         ledger,
         send,
-        lambda: ledger.stock_reports(broker._query_order_records()),
+        lambda: ledger.stock_reports(broker.query_recent_orders()),
         drop_missing=True,
     )
     revision = ledger.revision

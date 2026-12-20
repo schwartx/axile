@@ -352,19 +352,16 @@ class GMBroker(Broker):
 
         return market_data
 
-    def _query_unfinished_order_records(self, account_id: str | None = None) -> list[Order]:
-        """获取账户级 unfinished-order 统一订单快照，不处理账户控制."""
-        query_account_id = account_id or self.account_id
-        if not query_account_id:
+    def _query_order_records(self, symbol: str | None = None, *, unfinished: bool = False) -> list[Order]:
+        """按同一账户和合约范围读取全部或未完成委托。"""
+        account_id = self.account_id
+        if not account_id:
             return []
-        return [
-            from_gm_order(order)
-            for order in cast(
-                "list[dict[str, Any]]",
-                self._request("get_unfinished_orders", account_id=self.account_id, timeout=10.0),
-            )
-            if order.get("account_id") == query_account_id
-        ]
+        rows = self._request(
+            "get_unfinished_orders" if unfinished else "get_orders", account_id=account_id, timeout=10.0
+        )
+        orders = (from_gm_order(row) for row in rows if row.get("account_id") == account_id)
+        return [order for order in orders if symbol is None or order.symbol == symbol]
 
     def _query_trade_records(self, account_id: str | None = None) -> list[Trade]:
         """获取账户级 execution reports 统一成交快照，不处理账户控制."""
@@ -381,23 +378,9 @@ class GMBroker(Broker):
             and (converted := convert_gm_trade_to_trade_record(trade)) is not None
         ]
 
-    def _query_order_records(self, account_id: str | None = None) -> list[Order]:
-        """获取账户级 all-orders 统一订单快照，不处理账户控制."""
-        query_account_id = account_id or self.account_id
-        if not query_account_id:
-            return []
-        return [
-            from_gm_order(order)
-            for order in cast(
-                "list[dict[str, Any]]",
-                self._request("get_orders", account_id=self.account_id, timeout=10.0),
-            )
-            if order.get("account_id") == query_account_id
-        ]
-
     def query_recent_orders(self, symbol: str | None = None) -> list[Order]:
         """读取 GM 当前可查询的账户委托。"""
-        return [order for order in self._query_order_records() if symbol is None or order.symbol == symbol]
+        return self._query_order_records(symbol)
 
     def query_recent_trades(self, symbol: str | None = None) -> list[Trade]:
         """读取 GM 当前可查询的账户成交。"""
@@ -523,7 +506,7 @@ class GMBroker(Broker):
 
     def get_pending_orders(self, symbol: str | None = None) -> list[Order]:
         """获取未完成订单."""
-        return [order for order in self._query_unfinished_order_records() if symbol is None or order.symbol == symbol]
+        return self._query_order_records(symbol, unfinished=True)
 
     def get_tick_size(self, symbol: str) -> float | None:
         """获取品种的最小价格变动单位."""
