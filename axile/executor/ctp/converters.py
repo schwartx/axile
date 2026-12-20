@@ -24,7 +24,7 @@ from axile.executor.position_attributes import native_number, native_position_at
 from axile.server._native._trading import AccountAssets, Order, Position, PositionFee, PriceData, Trade
 
 
-def _price(row: object, name: str) -> float:
+def price_field(row: object, name: str) -> float:
     """CTP 价格缺失使用 DBL_MAX；与数量等数值字段分开清洗。"""
     value = _float(row, name)
     return value if 0 < value < 1.7976931348623157e308 else 0.0
@@ -84,7 +84,7 @@ def to_order(row: object, *, trading_day: str, front_id: int, session_id: int) -
         direction=direction.value,
         order_type=price_type.value,
         volume=volume,
-        price=_price(row, "LimitPrice"),
+        price=price_field(row, "LimitPrice"),
         status=_ORDER_STATUS.get(_value(row, "OrderStatus"), OrderStatus.UNKNOWN),
         filled_volume=traded,
         avg_price=0.0,
@@ -132,7 +132,7 @@ def to_rejected_order(row: object, *, key, trading_day: str, fields, error, sour
         direction=direction.value,
         order_type=price_type.value,
         volume=_float(row, "VolumeTotalOriginal"),
-        price=_price(row, "LimitPrice"),
+        price=price_field(row, "LimitPrice"),
         status=OrderStatus.REJECTED,
         trading_day=trading_day,
         offset=OFFSETS.get(offset, ""),
@@ -146,7 +146,7 @@ def to_trade(row: object, *, trading_day: str) -> Trade:
     """保留柜台成交标识，不推断本地委托编号。"""
     day = str(_value(row, "TradingDay", trading_day) or trading_day)
     order_ref = str(_value(row, "OrderRef", "") or "")
-    price = _price(row, "Price")
+    price = price_field(row, "Price")
     volume = _float(row, "Volume")
     trade_day = str(_value(row, "TradeDate", "") or "")
     trade_clock = str(_value(row, "TradeTime", "") or "")
@@ -184,16 +184,16 @@ def to_price_data(row: object) -> PriceData:
     volume = native_number(_value(row, "Volume", None))
     return PriceData(
         symbol=str(_value(row, "InstrumentID", "") or ""),
-        last_price=_price(row, "LastPrice"),
+        last_price=price_field(row, "LastPrice"),
         bids=[
             (price, _float(row, f"BidVolume{level}"))
             for level in range(1, 6)
-            if (price := _price(row, f"BidPrice{level}")) > 0
+            if (price := price_field(row, f"BidPrice{level}")) > 0
         ],
         asks=[
             (price, _float(row, f"AskVolume{level}"))
             for level in range(1, 6)
-            if (price := _price(row, f"AskPrice{level}")) > 0
+            if (price := price_field(row, f"AskPrice{level}")) > 0
         ],
         volume=volume if volume is not None else 0.0,
         turnover=_float(row, "Turnover"),
@@ -201,8 +201,8 @@ def to_price_data(row: object) -> PriceData:
         update_time=update_time,
         volume_is_cumulative=True,
         volume_known=volume is not None,
-        lower_limit_price=_price(row, "LowerLimitPrice"),
-        upper_limit_price=_price(row, "UpperLimitPrice"),
+        lower_limit_price=price_field(row, "LowerLimitPrice"),
+        upper_limit_price=price_field(row, "UpperLimitPrice"),
         exchange_id=str(_value(row, "ExchangeID", "") or ""),
         trading_day=str(_value(row, "TradingDay", "") or ""),
         event_millisec=millisec,
@@ -337,7 +337,7 @@ def value_positions(
             reason = "missing_multiplier"
         elif quote is None and reason is None:
             reason = "missing_quote"
-        elif quote is not None and _price({"LastPrice": quote.last_price}, "LastPrice") <= 0:
+        elif quote is not None and price_field({"LastPrice": quote.last_price}, "LastPrice") <= 0:
             reason = "invalid_last_price"
         observations[symbol] = (
             multiplier,

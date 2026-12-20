@@ -59,6 +59,7 @@ from axile.executor.ctp.options import (
     build_option_cancel,
     build_option_insert,
     fail_option_action,
+    has_intrinsic_value,
     option_ref,
 )
 from axile.executor.ctp.order_identity import insert_error_detail, stable_order_id
@@ -1675,11 +1676,7 @@ class CTPBroker(Broker):
             raise ValueError(f"未知 CTP 合约: {symbol}")
         u = str(x.UnderlyingInstrID)
         prices = self.get_market_data([symbol, u])
-        return (
-            prices[u].last_price > float(x.StrikePrice)
-            if x.OptionsType == td.THOST_FTDC_CP_CallOptions
-            else prices[u].last_price < float(x.StrikePrice)
-        )
+        return has_intrinsic_value(x, prices[u].last_price)
 
     def account_mark(self):
         """返回渠道账户标识。"""

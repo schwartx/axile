@@ -10,6 +10,7 @@ from openctp_ctp import thosttraderapi as td
 
 from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.executor.ctp import option_insert_name
+from axile.executor.ctp.converters import price_field
 
 
 class OptionActionType(str, Enum):
@@ -47,6 +48,19 @@ class OptionActionRecord:
     submit_time: str | None = None
     finish_time: str | None = None
     extra: dict[str, object] = field(default_factory=dict)
+
+
+def has_intrinsic_value(instrument: object, underlying_price: float) -> bool:
+    """只用已识别的期权方向和有效行权价判断内在价值。"""
+    strike = price_field(instrument, "StrikePrice")
+    if not strike:
+        raise ValueError("期权行权价无效")
+    kind = getattr(instrument, "OptionsType", None)
+    if kind == td.THOST_FTDC_CP_CallOptions:
+        return underlying_price > strike
+    if kind == td.THOST_FTDC_CP_PutOptions:
+        return underlying_price < strike
+    raise ValueError("未知期权类型，无法判断行权价值")
 
 
 def build_option_insert(
