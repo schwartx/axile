@@ -435,13 +435,6 @@ def _run_engine(runtime, pump, facts, row, notification, closed):
         result = _trading.closed_result(pump.book)
     else:
         result = execution_result(pump.engine, row.execution_id, pump.strategies, pump.snapshot, pump.method)
-        for symbol, quote in pump.reference_quotes.items():
-            tick = result["symbol_results"].get(symbol, {}).get("first_tick")
-            if quote.reference_price and not (tick is not None and tick.book_valid):
-                result.setdefault("replay_reference_quotes", {})[symbol] = {
-                    "price": quote.reference_price,
-                    "timestamp": quote.timestamp,
-                }
     result.update(execution_kind=row.kind.value, channel_type=runtime.channel_type, execution_time=elapsed)
     fields = None
     if facts.get("server_notification"):

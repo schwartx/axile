@@ -23,7 +23,6 @@ from axile.executor.quota import AccountControlBlockedError
 from axile.executor.request import resolve_params
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
 from axile.server._native import _trading
-from axile.server._native._trading import PriceData
 
 type ObjectDict = dict[str, object]
 type TradeRule = ObjectDict
@@ -104,15 +103,15 @@ def plan(pump, owner, cmd: Any) -> tuple:
         spec = pricing.sizing_inputs(owner, symbol, weight, 0.0, pump.snapshot, rule) if probe else None
         facts[symbol] = (rule.get("sizing_mode"), spec if isinstance(spec, Pricing) else None)
     blocking, references, unchanged = cmd.quote_requests(pump.book, facts)
-    quotes = _planning_market_data(pump, owner, blocking, tuple(references))
+    quotes, captured = _planning_market_data(owner, blocking, tuple(references))
     commands = []
     errors = []
     for symbol, weight, _ in candidates:
         rule = rules[symbol]
         quote = quotes.get(symbol)
+        reference = captured.get(symbol) if captured else None
         if symbol in unchanged:
             error = None
-            reference = pump.reference_quotes.get(symbol)
             price = reference.reference_price if reference else 0.0
             spec = pricing.sizing_inputs(owner, symbol, weight, price, pump.snapshot, rule, quote=reference)
         else:
@@ -132,6 +131,7 @@ def plan(pump, owner, cmd: Any) -> tuple:
             strategy.initial = quote
         strategy.pricing = spec if isinstance(spec, ConvertedPricing) else None
         strategy.rejection = rejection
+        strategy.reference = reference
         if rejection is None:
             commands.append(_strategy(pump, owner, symbol, rule, config.get("params"), spec))
     return answer(plans=commands, errors=errors)
@@ -171,15 +171,12 @@ def _strategy(
     return (symbol, spec, model.value, name, tick, limit, market, cap, policy)
 
 
-def _planning_market_data(pump, owner, blocking: list[str], reference_symbols: tuple[str, ...]) -> dict[str, PriceData]:
-    """按引擎提供的清单取价，记录与必需行情同时取得的参考报价。"""
+def _planning_market_data(owner, blocking: list[str], reference_symbols: tuple[str, ...]):
+    """按引擎提供的清单取价，同时返回已有的参考报价。"""
     if owner.channel_type in ("ctp", "tq"):
         catalog_execution.prepare_quotes(owner, blocking)
-        quotes, references = owner.broker._get_planning_market_data(blocking, reference_symbols)
-        if references is not None:
-            pump.reference_quotes = references
-        return quotes
-    return owner.get_market_data(blocking) if blocking else {}
+        return owner.broker._get_planning_market_data(blocking, reference_symbols)
+    return (owner.get_market_data(blocking) if blocking else {}), None
 
 
 def single_close_offset(runtime, symbol, sell, volume):

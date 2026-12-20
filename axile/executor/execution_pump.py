@@ -70,6 +70,7 @@ class Strategy:
     memory: dict[str, Any] = field(default_factory=dict)
     rejection: TargetSizingDecision | None = None
     pricing: ConvertedPricing | None = None
+    reference: PriceData | None = None
 
 
 def execution_result(engine, run, strategies, assets, method=None):
@@ -85,6 +86,12 @@ def execution_result(engine, run, strategies, assets, method=None):
             row["algorithm"] = method(symbol) if method else ""
         row["first_tick"] = strategy.initial if strategy else None
         row["memory"] = strategy.memory if strategy else {}
+        if strategy and (quote := strategy.reference) and quote.reference_price:
+            if strategy.initial is None or not strategy.initial.book_valid:
+                result.setdefault("replay_reference_quotes", {})[symbol] = {
+                    "price": quote.reference_price,
+                    "timestamp": quote.timestamp,
+                }
         if strategy is None or strategy.rejection is not None:
             row["sizing"] = strategy.rejection if strategy else None
         elif strategy.pricing is not None and row["sizing"] is not None:
@@ -251,7 +258,6 @@ class ExecutionLoop:
         self.execution_id = execution_id or self.book.execution
         if not self.execution_id:
             raise RuntimeError("当前执行未绑定账户")
-        self.reference_quotes = {}
         self.strategies: dict[str, Strategy] = {}
         self.feeds: dict[int, Feed] = {}
         self._waiting: dict[int, tuple[int, asyncio.Future[tuple]]] = {}
