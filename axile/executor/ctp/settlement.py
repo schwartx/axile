@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from functools import partial
-from typing import Any, cast
 
 from openctp_ctp import thosttraderapi as td
 
@@ -62,17 +61,20 @@ def _index_order_identities(runtime, orders: list[Order]) -> None:
             raise CtpRequestError(str(exc)) from exc
 
 
+def _query_cash(runtime):
+    return dispatch(runtime, "ReqQryTradingAccount", runtime.broker.query_cash)[-1]
+
+
 def query_positions_and_cash(runtime):
     """按柜台协议读取资金和持仓并完成合约计价。"""
-    accounts = dispatch(runtime, "ReqQryTradingAccount", runtime.broker.query_cash)
+    account = _query_cash(runtime)
     positions = dispatch(runtime, "ReqQryInvestorPosition", runtime.broker.query_positions)
     catalog_execution.ensure_instrument_symbols(runtime, _position_catalog_symbols(positions))
     broker = runtime.broker
     quotes, errors = valuation_quotes(
         broker, partial(dispatch, runtime), positions, cache_only=runtime.ledger.execution is not None
     )
-    assets = to_account_assets(accounts[-1], positions, broker._instruments, quotes=quotes, quote_errors=errors)
-    return assets
+    return to_account_assets(account, positions, broker._instruments, quotes=quotes, quote_errors=errors)
 
 
 def _require_execution_ledger(runtime, execution: str | None) -> int:
@@ -103,10 +105,7 @@ def read_execution_assets(
     account = None
     if refresh_cash:
         revision = _require_execution_ledger(runtime, execution)
-        account = cast(
-            Any,
-            dispatch(runtime, "ReqQryTradingAccount", runtime.broker.query_cash)[-1],
-        )
+        account = _query_cash(runtime)
     with _execution_book(runtime, execution):
         if account is None:
             assets = runtime.ledger.read_assets(symbol, execution)
