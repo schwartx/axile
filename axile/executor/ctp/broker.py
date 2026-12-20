@@ -1490,9 +1490,6 @@ class CTPBroker(Broker):
         if e:
             self.logger.error(str(e))
 
-    def _on_order_insert_error(self, row, info, *, source):
-        self.on_order(row, insert_error=info, source=source)
-
     def get_tick_size(self, symbol):
         """返回实验最小报价单位。"""
         x = self._instruments.get(symbol)
