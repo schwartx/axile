@@ -22,7 +22,7 @@ from axile.executor.execution_pump import Executor, Feed, execution_result
 from axile.executor.feishu_notifications import notification_fields
 from axile.executor.instrument_catalog import CatalogError
 from axile.executor.request import AlgorithmParamsError, execution_timeout
-from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
+from axile.executor.session_closed import SESSION_CLOSED_MESSAGE
 from axile.executor.termination import ExecutionTerminated
 from axile.server._native import _core, _trading
 from axile.server.account_runtime import account_pb2 as pb
@@ -176,12 +176,7 @@ async def _record_failure(runtime, pump, facts, action, exc):
 async def _finish_closed(runtime, pump):
     """休市不连接柜台，已有未决委托或持仓仍按阻断收尾。"""
     account = runtime.config
-    ledger = runtime.ledger
-    code, issue = COMMON_SESSION_CLOSED, None
-    if ledger.has_outstanding_orders:
-        code, issue = "COMMON.ORDER.TERMINAL_UNCONFIRMED", "非交易时段，仍有未决委托"
-    elif ledger.unsettled():
-        code, issue = "COMMON.POSITION.UNCONFIRMED", "非交易时段，仍有成交后的持仓待核对"
+    code, issue = runtime.ledger.closed_reason()
     result = {
         "execution_kind": pump.kind.value,
         "channel_type": account.trade_channel,

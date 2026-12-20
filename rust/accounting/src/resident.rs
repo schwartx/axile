@@ -652,24 +652,16 @@ impl Resident {
             .collect()
     }
 
-    pub fn unsettled(&self) -> bool {
-        !self.unknown.is_empty()
-            || self.blocked()
-            || !self.settled()
-            || self.session.has_outstanding()
-    }
-
-    pub fn closed_session(&self) -> ClosedSession {
-        let mut active = self.session.active(None, true);
-        self.session.activity.enrich(&mut active, &self.account);
+    pub fn closed_reason(&self, orders_listed: bool) -> (&'static str, Option<&'static str>) {
         let closed = crate::conclusion::CLOSED;
-        let (code, issue) = if !self.unknown.is_empty() || self.blocked() {
-            (
-                "COMMON.ORDER.TERMINAL_UNCONFIRMED",
-                Some("非交易时段，仍有未决委托"),
-            )
-        } else if !active.is_empty() {
-            (closed, Some("非交易时段，仍有未决委托"))
+        let unknown = !self.unknown.is_empty() || self.blocked();
+        if unknown || self.session.has_outstanding() {
+            let code = if orders_listed && !unknown {
+                closed
+            } else {
+                "COMMON.ORDER.TERMINAL_UNCONFIRMED"
+            };
+            (code, Some("非交易时段，仍有未决委托"))
         } else if !self.settled() {
             (
                 "COMMON.POSITION.UNCONFIRMED",
@@ -677,7 +669,13 @@ impl Resident {
             )
         } else {
             (closed, None)
-        };
+        }
+    }
+
+    pub fn closed_session(&self) -> ClosedSession {
+        let mut active = self.session.active(None, true);
+        self.session.activity.enrich(&mut active, &self.account);
+        let (code, issue) = self.closed_reason(!active.is_empty());
         (code, issue, self.with_execution(active))
     }
 

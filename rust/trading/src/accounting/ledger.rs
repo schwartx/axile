@@ -643,8 +643,8 @@ impl PyLedger {
         axile_accounting::futures::single_offset(&self.0, symbol, sell, volume, &rules)
             .map_err(PyValueError::new_err)
     }
-    fn unsettled(&self) -> bool {
-        self.0.unsettled()
+    fn closed_reason(&self) -> (&'static str, Option<&'static str>) {
+        self.0.closed_reason(false)
     }
     fn sending(&mut self, symbol: &str, token: u64) -> PyResult<()> {
         self.0.sending(symbol, token).map_err(command_error)
