@@ -487,27 +487,17 @@ class CTPBroker(Broker):
             error.cancel_rejected = True
         if code == -3:
             error.rate_limit_observation = ("*", clock_now_ms() + 1000)
-        if code == -2:
+        if code in (-1, -2):
+            if code == -2:
+                label, reason = "前置请求队列超限", "柜台返回 -2，前置未处理请求队列超限"
+            else:
+                label, reason = "交易网络异常", "原生交易请求返回 -1，网络连接失败"
             self._invalidate_connection(
                 error,
                 connection_failure=True,
-                label="前置请求队列超限",
+                label=label,
                 presentation=lambda: _session_problem(
-                    "前置请求队列超限",
-                    "柜台返回 -2，前置未处理请求队列超限；当前会话需要重建。",
-                    {"原生请求": name, "返回码": code},
-                ),
-            )
-            raise error
-        if code == -1:
-            self._invalidate_connection(
-                error,
-                connection_failure=True,
-                label="交易网络异常",
-                presentation=lambda: _session_problem(
-                    "交易网络异常",
-                    "原生交易请求返回 -1，网络连接失败；当前会话需要重建。",
-                    {"原生请求": name, "返回码": code},
+                    label, f"{reason}；当前会话需要重建。", {"原生请求": name, "返回码": code}
                 ),
             )
         raise error
