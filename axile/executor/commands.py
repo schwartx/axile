@@ -196,10 +196,10 @@ def _require_ctp_order_ready(runtime, execution_id=None):
 def _exercise(pump, owner, cmd: Any) -> tuple:
     action, qty, check = cmd.exercise
     if cmd.kind == "exercise":
-        _authorize(pump, cmd, owner.broker.is_exercise_valuable(cmd.symbol) if check else None)
 
         def exercise():
             pump.checkpoint(cmd.symbol)
+            _authorize(pump, cmd, owner.broker.is_exercise_valuable(cmd.symbol) if check else None)
             _require_ctp_order_ready(owner, pump.execution_id)
             pump.book.invalidate_assets()
             return owner.broker.submit_option_action(symbol=cmd.symbol, action=action, volume=qty)
