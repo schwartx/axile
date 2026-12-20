@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import threading
-from collections import OrderedDict
 from contextlib import contextmanager
 from uuid import uuid4
 
@@ -29,55 +28,10 @@ class Risk:
         self._wake = wake
         self.native = _trading.Risk()
         self._lock = threading.RLock()
-        self._submissions = OrderedDict()
-        self._rejections = {}
         self.primary = None
         self._idle = None
         self._users = 0
         self._due = 0
-
-    def track(self, order_id, guard):
-        """报单按柜台委托号关联，撤单由柜台原路带回各自的请求上下文。"""
-        attempts = guard.audit_attempts(order_id)
-        with self._lock:
-            self._submissions[order_id] = attempts
-            if len(self._submissions) > 512:
-                self._submissions.popitem(last=False)
-
-    def outcome(self, order_id, result, metadata=None, *, attempts=None):
-        """只更新原请求的诊断。会话已结束或滚动记录过期时仍可保存拒绝。"""
-        if attempts is None:
-            with self._lock:
-                attempts = self._submissions.pop(order_id, None)
-        if not attempts or result is None:
-            return
-        session, records = attempts
-        guard = session()
-        for index, original in records.items():
-            event = guard.update_event_outcome(index, outcome=result, metadata=metadata) if guard else None
-            if result != "broker_rejected":
-                continue
-            if event is None:
-                event = original
-                event["outcome"] = result
-                event["metadata"].update(metadata or {})
-            with self._lock:
-                self._rejections[event["event_uid"]] = event
-        if result == "broker_rejected":
-            self._wake()
-
-    def _save_rejections(self):
-        # 柜台线程只提交回报，已有维护循环负责写入，退出时排空。
-        with self._lock:
-            events = list(self._rejections.values())
-        if events:
-            _core.control_update_event_outcomes(database_path(), events)
-            with self._lock:
-                for event in events:
-                    uid = event["event_uid"]
-                    if self._rejections.get(uid) is event:
-                        del self._rejections[uid]
-            providers.rejected(events[-1])
 
     def interrupt(self):
         """断开连接时撤销未使用的额度许可，唤醒所有在途请求。"""
@@ -214,20 +168,15 @@ class Risk:
     def close(self):
         """释放当前会话的额度记录，保留账户累计用量。"""
         self.interrupt()
-        with self._lock:
-            self._submissions.clear()
         try:
             close_session(self.primary)
         finally:
             self.primary = None
             self.flush_idle(force=True)
-            self._save_rejections()
 
     async def maintain(self):
-        """收到拒绝立即写入；空闲额度到期才提交。"""
+        """空闲额度到期才提交。"""
         try:
-            if self._rejections:
-                await native_call(self._save_rejections)
             with self._lock:
                 if not self._idle or self._users:
                     return None

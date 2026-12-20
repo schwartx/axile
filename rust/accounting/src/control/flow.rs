@@ -106,19 +106,14 @@ impl ControlSession {
         let Some(row) = self.events.get_mut(&index) else {
             return;
         };
-        if !matches!(row.2.as_str(), "broker_rejected" | "broker_sync_rejected") {
-            row.2 = value;
-        }
+        row.2 = value;
         self.expire(index);
     }
     pub fn diagnostic((receipt, _, outcome, _): &AuditRow) -> bool {
         !receipt.2.is_empty()
             || receipt.3.is_some()
             || receipt.4.is_some()
-            || matches!(
-                outcome.as_str(),
-                "broker_rejected" | "broker_sync_rejected" | "downstream_error"
-            )
+            || outcome == "downstream_error"
     }
     fn expire(&mut self, index: usize) {
         if index < self.sequence.saturating_sub(100)
@@ -211,18 +206,10 @@ impl Quota {
     pub fn restricted_until(&self, now: i64) -> Option<i64> {
         self.restricted.get("*").copied().filter(|t| *t > now)
     }
-    pub fn feedback(&mut self, kind: &str, now: i64, deadline: Option<i64>) -> LedgerResult<()> {
-        let (op, cooldown) = match kind {
-            "ctp_second" => ("ctp_td_global", 1000),
-            "request_limit" => ("*", 60_000),
-            "ban" => ("*", 1_200_000),
-            _ => return Err(invalid("未知柜台限流回报")),
-        };
-        let until = deadline.filter(|t| *t > now).unwrap_or(now + cooldown);
-        let op = op.to_owned();
-        let at = self.restricted.entry(op).or_default();
+    pub fn feedback(&mut self, scope: &str, until: i64) -> i64 {
+        let at = self.restricted.entry(scope.to_owned()).or_default();
         *at = (*at).max(until);
-        Ok(())
+        *at
     }
     pub fn release(&mut self, key: Ticket, now: i64) -> Option<u64> {
         self.schedule(key.0, key.1, now, None)
@@ -279,11 +266,6 @@ impl Quota {
         self.restricted
             .get("*")
             .into_iter()
-            .chain(
-                self.restricted
-                    .get("ctp_td_global")
-                    .filter(|_| self.identity.as_ref().is_some_and(|id| id.1 == "ctp")),
-            )
             .chain(
                 usage
                     .operations
@@ -381,18 +363,7 @@ impl Quota {
             return Ok(Admission::Wait(None));
         }
         let (_, _, op, symbol, _) = &self.queue[&key].request;
-        let mut hit = self.evaluate(usage, op, symbol.as_deref(), w);
-        // CTP 公开撤单及前置请求分别记账，先预判前置是否可发，避免提前占用撤单额度。
-        if op == "cancel_order" && self.identity.as_ref().is_some_and(|id| id.1 == "ctp") {
-            if let Some(native) = self.evaluate(usage, "cancel_order_ctp", symbol.as_deref(), w) {
-                if hit
-                    .as_ref()
-                    .is_none_or(|h| !h.2 .3 && (native.2 .3 || native.2 .4 > h.2 .4))
-                {
-                    hit = Some(native)
-                }
-            }
-        }
+        let hit = self.evaluate(usage, op, symbol.as_deref(), w);
         if let Some(h) = hit.as_ref().filter(|h| !h.2 .3) {
             let delay = h.2 .4;
             let entry = self.queue.get_mut(&key).unwrap();
@@ -540,9 +511,7 @@ fn broker_cooldown_invalidates_a_handoff_before_send() {
         .unwrap();
     assert!(matches!(result, Progress::Complete(0, None)));
 
-    book.quota
-        .feedback("request_limit", 101, Some(200))
-        .unwrap();
+    book.quota.feedback("*", 200);
     let session = book.controls.get_mut("run").unwrap();
     assert!(book.quota.confirm(session, 0, 102, 0.002).is_err());
     assert!(book.quota.confirm(session, 0, 201, 0.101).is_err());

@@ -370,18 +370,6 @@ fn control_recover(
     Ok(())
 }
 
-#[pyfunction]
-fn control_update_event_outcomes(
-    py: Python<'_>,
-    path: &str,
-    events: &Bound<'_, PyAny>,
-) -> PyResult<()> {
-    let request = crate::control_policy_python::input(events)?;
-    py.detach(|| crate::control_store::update_event_outcomes(path, &request))
-        .map_err(raise)?;
-    Ok(())
-}
-
 fn business_operation(
     py: Python<'_>,
     path: &str,
@@ -822,7 +810,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(control_open, m)?)?;
     m.add_function(wrap_pyfunction!(control_flush, m)?)?;
     m.add_function(wrap_pyfunction!(control_recover, m)?)?;
-    m.add_function(wrap_pyfunction!(control_update_event_outcomes, m)?)?;
     m.add_function(wrap_pyfunction!(instrument_specs_load, m)?)?;
     m.add_function(wrap_pyfunction!(instrument_specs_save, m)?)?;
     m.add_function(wrap_pyfunction!(settlement_trading_day, m)?)?;

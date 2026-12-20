@@ -29,6 +29,7 @@ from axile.executor import catalog_execution
 from axile.executor.algorithms.utils.clock import (
     clock_monotonic,
     clock_now,
+    clock_now_ms,
     get_default_clock,
 )
 from axile.executor.broker import Broker
@@ -346,8 +347,8 @@ class CTPBroker(Broker):
             with self._lock:
                 target = self._cancel_targets.pop(rid, None)
             if target:
-                symbol, order_id, context = target
-                self.on_order(row, cancel_error=((symbol, order_id), detail), context=context)
+                symbol, order_id, event_id = target
+                self.on_order(row, cancel_error=((symbol, order_id), detail), event_id=event_id)
         self._log_error(info, "撤单")
 
     def _report_stage_failure(self, stage, error, *, timeout=False):
@@ -499,8 +500,13 @@ class CTPBroker(Broker):
         }
         meaning = meanings.get(code, "柜台返回未知同步拒绝")
         message = f"{name}：{meaning}，返回码={code}，请求未受理、未自动重试"
+        error_type = CtpSessionRecoveryRequired if code == -2 else CtpRequestError
+        error = error_type(message, return_code=code, execution_error=f"{meaning}，请求未受理")
+        if name == "ReqOrderAction":
+            error.cancel_rejected = True
+        if code == -3:
+            error.rate_limit_observation = ("*", clock_now_ms() + 1000)
         if code == -2:
-            error = CtpSessionRecoveryRequired(message, return_code=code, execution_error=f"{meaning}，请求未受理")
             self._invalidate_connection(
                 error,
                 connection_failure=True,
@@ -512,7 +518,6 @@ class CTPBroker(Broker):
                 ),
             )
             raise error
-        error = CtpRequestError(message, return_code=code, execution_error=f"{meaning}，请求未受理")
         if code == -1:
             self._invalidate_connection(
                 error,
@@ -998,12 +1003,17 @@ class CTPBroker(Broker):
             offset=OFFSETS.get(offset, ""),
         )
 
-    def place_order(self, symbol, direction, order_type, volume, price=0, *, before_send=None, **kwargs):
+    def place_order(self, symbol, direction, order_type, volume, price=0, **kwargs):
         """先确认委托身份，再提交报单。"""
         with self._lock:
             req, order = self.prepare_order(symbol, direction, order_type, volume, price, **kwargs)
-            if before_send:
-                before_send(order)
+            return self.send_prepared_order(req, order)
+
+    def send_prepared_order(self, req, order):
+        """发送已准备的原生委托，拒绝跨交易会话使用旧委托编号。"""
+        with self._lock:
+            if order.trading_day != self._trading_day or order.ctp_key[:2] != (self._front_id, self._session_id):
+                raise CtpRequestError("CTP 委托准备后会话已变化，请重新报单")
             self._send("ReqOrderInsert", req)
             return order
 
@@ -1027,7 +1037,7 @@ class CTPBroker(Broker):
             )
             return self.build_order(symbol, direction, order_type, volume, price, offset)
 
-    def cancel_order(self, symbol, order_id, *, key=None, before_send=None):
+    def cancel_order(self, symbol, order_id, *, key=None, event_id=None):
         """用柜台撤单键或同交易日的稳定委托号撤单。"""
         validate_instrument(symbol)
         validate_cancel_id(order_id)
@@ -1042,8 +1052,7 @@ class CTPBroker(Broker):
             rid = self._next_id()
             # OnErrRtnOrderAction 只返回请求字段，没有独立的请求号参数。
             req.RequestID = rid
-            context = before_send() if before_send else None
-            self._cancel_targets[rid] = (symbol, order_id, context)
+            self._cancel_targets[rid] = (symbol, order_id, event_id)
             if len(self._cancel_targets) > 512:
                 self._cancel_targets.popitem(last=False)
             try:

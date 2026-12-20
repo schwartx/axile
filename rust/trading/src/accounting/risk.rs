@@ -22,10 +22,8 @@ impl PublicRequests {
     fn available(&self, now: i64) -> bool {
         self.0.restricted_until(now).is_none()
     }
-    #[pyo3(signature=(kind,now,deadline))]
-    fn limited(&mut self, kind: &str, now: i64, deadline: Option<i64>) -> PyResult<Option<i64>> {
-        self.0.feedback(kind, now, deadline).map_err(error)?;
-        Ok(self.0.restricted_until(now))
+    fn limited(&mut self, scope: &str, until: i64) -> i64 {
+        self.0.feedback(scope, until)
     }
 }
 #[path = "projection.rs"]
@@ -324,28 +322,6 @@ impl PyRisk {
     fn control_records<'py>(&self, io: &Bound<'py, PyAny>) -> PyResult<Records<'py>> {
         self.records_for(io)
     }
-    fn control_attempt<'py>(
-        &self,
-        io: &Bound<'py, PyAny>,
-        index: usize,
-    ) -> PyResult<Bound<'py, PyDict>> {
-        let id = io.getattr("instance_id")?.extract::<String>()?;
-        let session = self.0.control(&id).map_err(error)?;
-        let row = session
-            .events
-            .get(&index)
-            .ok_or_else(|| PyRuntimeError::new_err("流控请求未登记"))?;
-        self.event(io, &id, session, index, row)
-    }
-    fn control_update<'py>(
-        &mut self,
-        io: &Bound<'py, PyAny>,
-        index: usize,
-        outcome: String,
-        metadata: &Bound<'py, PyDict>,
-    ) -> PyResult<Option<Bound<'py, PyDict>>> {
-        self.update_for(io, index, outcome, metadata)
-    }
     fn control_outcome(&mut self, id: &str, index: usize, outcome: String) -> PyResult<()> {
         self.0
             .controls
@@ -392,7 +368,6 @@ impl PyRisk {
             ));
         }
         let result = (|| -> PyResult<_> {
-            io.call_method1("_started", (index,))?;
             let mirror = io.getattr("counter_mirror")?;
             if !mirror.is_none() {
                 // 先取出本次实际变动的累计桶，再释放风控借用。同步等待期间允许回报重入。
@@ -431,6 +406,13 @@ impl PyRisk {
             }
             Ok(result.unbind())
         })();
+        if let Err(err) = &result {
+            // 在借用风控前读取异常，避免 Python 异常归一化期间重入。
+            if let Ok(limit) = err.value(io.py()).getattr("rate_limit_observation") {
+                let (scope, until): (String, i64) = limit.extract()?;
+                slf.try_borrow_mut()?.0.quota.feedback(&scope, until);
+            }
+        }
         let outcome = match op.as_str() {
             _ if result.is_err() => "downstream_error",
             "place_order" | "cancel_order" => "submitted",
@@ -440,11 +422,6 @@ impl PyRisk {
         };
         slf.try_borrow_mut()?
             .control_outcome(&id, index, outcome.into())?;
-        io.call_method1("_finished", (index,))?;
         result
-    }
-    #[pyo3(signature=(kind,now,deadline=None))]
-    fn broker_limit(&mut self, kind: &str, now: i64, deadline: Option<i64>) -> PyResult<()> {
-        self.0.quota.feedback(kind, now, deadline).map_err(error)
     }
 }

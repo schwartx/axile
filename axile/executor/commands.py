@@ -12,7 +12,6 @@ from axile.executor import (
     catalog_execution,
     order_cancellation,
     order_queries,
-    quota,
 )
 from axile.executor.algorithms.core.context import ExecutionError
 from axile.executor.algorithms.exceptions import execution_error_message
@@ -412,24 +411,15 @@ def _send_order(
         from axile.executor.ctp.errors import CtpRequestError
 
         broker = runtime.broker
-        pending = None
-
-        def before_send(order):
-            nonlocal pending
-            authorize(order)
-            pending = (symbol, order.order_id)
-            runtime.risk.track(order.order_id, quota.get_control_session(runtime))
-
+        req, order = broker.prepare_order(symbol, direction, order_type, volume, price, **kwargs)
+        authorize(order)
         try:
-            return broker.place_order(symbol, direction, order_type, volume, price, before_send=before_send, **kwargs)
+            return broker.send_prepared_order(req, order)
         except CtpRequestError:
-            if pending:
-                runtime.ledger.not_sent(pending)
-                runtime.risk.outcome(pending[1], None)
+            runtime.ledger.not_sent((symbol, order.order_id))
             raise
         except Exception:
-            if pending:
-                runtime.ledger.invalidate_assets()
+            runtime.ledger.invalidate_assets()
             raise
     if runtime.channel_type == "rebalance_signal":
         return runtime.broker.place_order(

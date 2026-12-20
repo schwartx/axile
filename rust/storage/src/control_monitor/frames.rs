@@ -100,7 +100,7 @@ impl Cache {
             }
         }
         let saved = json!(policy);
-        let window = json!([fingerprint(&saved), minute, frame["last_rejection"]]);
+        let window = json!([fingerprint(&saved), minute]);
         Ok(json!({
             "account_id":id,"trade_channel":account["trade_channel"],"control_date":day,
             "timezone":policy.timezone,"start_ms":start,"end_ms":end,"now_ms":now,

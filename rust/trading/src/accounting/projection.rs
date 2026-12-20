@@ -101,34 +101,6 @@ impl PyRisk {
         }
         Ok(())
     }
-    pub(super) fn update_for<'py>(
-        &mut self,
-        io: &Bound<'py, PyAny>,
-        index: usize,
-        outcome: String,
-        metadata: &Bound<'py, PyDict>,
-    ) -> PyResult<Option<Bound<'py, PyDict>>> {
-        let id = io.getattr("instance_id")?.extract::<String>()?;
-        // 回报可能与 CTP 关联表淘汰并发，过期回报不再更新。
-        if !self
-            .0
-            .control(&id)
-            .map_err(error)?
-            .events
-            .contains_key(&index)
-        {
-            return Ok(None);
-        }
-        self.remember_fields(&id, index, metadata)?;
-        let rejected = matches!(outcome.as_str(), "broker_rejected" | "broker_sync_rejected");
-        self.control_outcome(&id, index, outcome)?;
-        if !rejected {
-            return Ok(None);
-        }
-        let session = self.0.control(&id).map_err(error)?;
-        self.event(io, &id, session, index, &session.events[&index])
-            .map(Some)
-    }
     pub(super) fn blocked_for<'py>(
         &self,
         io: &Bound<'py, PyAny>,
