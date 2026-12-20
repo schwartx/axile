@@ -136,6 +136,6 @@ def from_ctp(row: Mapping[str, object]) -> Instrument | None:
         _number(row.get("VolumeMultiple")),
         _number(row.get("PriceTick")),
         str(row.get("ExpireDate", "") or ""),
-        extra=MappingProxyType({k: v for k, v in row.items() if k not in excluded}),
+        extra={k: v for k, v in row.items() if k not in excluded},
     )
     return None if record.expired() else record
