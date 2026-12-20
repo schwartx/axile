@@ -36,7 +36,7 @@ class ConvertedPricing(Pricing):
             decision.value_conversion = self.conversion
 
 
-def futures_pricing(broker, channel, symbol, price, rule):
+def futures_pricing(broker, channel, symbol, price, rule, quote=None):
     """组合柜台合约规格和用户规则，保留两种期货渠道的定量精度。"""
     mode = str(rule.get("sizing_mode", "weight"))
     precision = None
@@ -52,7 +52,9 @@ def futures_pricing(broker, channel, symbol, price, rule):
             (int(v) for v in (native, rule.get("contract_multiplier")) if type(v) in (int, float) and v > 0), 0
         )
     else:
-        native = broker.contract_multiplier(symbol) if price and mode != "lots" else 0
+        native = 0
+        if price and mode != "lots":
+            native = (quote.volume_multiple if quote is not None else None) or broker.contract_multiplier(symbol)
         configured = rule.get("contract_multiplier", 0) if mode == "weight" else 0
         try:
             multiplier = float(cast(float | str, native or configured or 0))
@@ -88,7 +90,7 @@ def pricing_with_reason(
             else market_data_validation.quote_error(runtime, quote, purpose="sizing")
         )
         if error is None:
-            return sizing_inputs(runtime, symbol, weight, quote.last_price, assets, rule), None
+            return sizing_inputs(runtime, symbol, weight, quote.last_price, assets, rule, quote=quote), None
         code = (
             "COMMON.SIZING.INVALID_PRICE"
             if not math.isfinite(quote.last_price) or quote.last_price <= 0
@@ -108,13 +110,20 @@ def pricing_with_reason(
 
 
 def sizing_inputs(
-    runtime, symbol: str, weight: float, price: float, assets: AccountAssets, rule: dict[str, object]
+    runtime,
+    symbol: str,
+    weight: float,
+    price: float,
+    assets: AccountAssets,
+    rule: dict[str, object],
+    *,
+    quote: PriceData | None = None,
 ) -> Pricing | TargetSizingDecision:
     """读取渠道提供的外部定量条件。"""
     if runtime.channel_type in ("tq", "ctp"):
         from axile.executor.pricing import futures_pricing
 
-        return futures_pricing(runtime.broker, runtime.channel_type, symbol, price, rule)
+        return futures_pricing(runtime.broker, runtime.channel_type, symbol, price, rule, quote)
     if runtime.channel_type != "sim" and runtime.plugin.sizing_inputs is not None:
         return runtime.plugin.sizing_inputs(runtime.broker, symbol, weight, price, assets, rule)
     if runtime.channel_type == "gm":

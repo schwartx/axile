@@ -115,7 +115,7 @@ def plan(pump, owner, cmd: Any) -> tuple:
             error = None
             reference = pump.reference_quotes.get(symbol)
             price = reference.reference_price if reference else 0.0
-            spec = pricing.sizing_inputs(owner, symbol, weight, price, pump.snapshot, rule)
+            spec = pricing.sizing_inputs(owner, symbol, weight, price, pump.snapshot, rule, quote=reference)
         else:
             spec, error = pricing.pricing_with_reason(owner, symbol, weight, pump.snapshot, quote, rule)
         config = pump.algorithm_for(symbol)
