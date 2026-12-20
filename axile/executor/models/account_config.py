@@ -293,7 +293,7 @@ class GMAccountConfig(BaseAccountConfig):
         Raises
         ------
         ValueError
-            当 ``terminal_path`` 与 ``serv_addr`` 同时为空或同时存在时抛出。
+            当前连接模式缺少对应的终端目录或服务地址。
         """
         target = self.terminal_path if self.connection_mode == "terminal" else self.serv_addr
         if target is None:
@@ -302,21 +302,16 @@ class GMAccountConfig(BaseAccountConfig):
 
     def validate(self) -> None:
         """在输入入口检查本对象的业务约束。"""
-        if "account_id" in provided_fields(self):
-            object.__setattr__(self, "account_id", self.validate_required_field(self.account_id, "account_id"))
-        if "token" in provided_fields(self):
-            object.__setattr__(self, "token", self.validate_required_field(self.token, "token"))
-        if "terminal_path" in provided_fields(self):
-            object.__setattr__(self, "terminal_path", self.validate_terminal_path(self.terminal_path))
-        if "serv_addr" in provided_fields(self):
-            object.__setattr__(self, "serv_addr", self.validate_service_address(self.serv_addr))
+        self.validate_required_field(self.account_id, "account_id")
+        self.validate_required_field(self.token, "token")
+        self.terminal_path = self.validate_terminal_path(self.terminal_path)
+        self.serv_addr = self.validate_service_address(self.serv_addr)
         self.validate_connection_target()
 
     @classmethod
     def prepare(cls, value):
-        """在输入入口归一化历史字段和渠道标识。"""
-        value = cls.set_channel_type(value)
-        return value
+        """按连接模式清除另一种模式的地址。"""
+        return cls.set_channel_type(value)
 
 
 @dataclass(kw_only=True)
