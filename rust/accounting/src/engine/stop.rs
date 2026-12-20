@@ -62,11 +62,13 @@ impl Shutdown {
         match action {
             Cleanup::Query(symbol) => {
                 self.unconfirmed |= reply.failure.is_some() || book.unknown.contains(symbol);
-                let mut orders: Vec<_> = book
-                    .session
-                    .cancellation_basis()
-                    .into_keys()
-                    .filter(|k| k.0 == *symbol && book.session.execution.owned.contains_key(k))
+                let session = &book.session;
+                let mut orders: Vec<_> = session
+                    .execution
+                    .owned
+                    .keys()
+                    .filter(|k| k.0 == *symbol && session.get(k).is_some_and(|o| !o.terminal()))
+                    .cloned()
                     .collect();
                 orders.sort_unstable();
                 self.orders = orders.into();
