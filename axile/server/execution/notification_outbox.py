@@ -58,7 +58,7 @@ async def _dispatch(account_id: int) -> None:
                     "finished_at": clock_now().isoformat(),
                     "ok": result is None or result.ok,
                     "error": None if result is None else result.error,
-                    "record_summary": result is not None and event["event_type"] not in SYSTEM_NOTIFICATION_EVENTS,
+                    "record_summary": result is not None,
                 },
             )
             if receipt.get("summary_error"):
