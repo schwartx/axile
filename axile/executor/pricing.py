@@ -121,8 +121,6 @@ def sizing_inputs(
 ) -> Pricing | TargetSizingDecision:
     """读取渠道提供的外部定量条件。"""
     if runtime.channel_type in ("tq", "ctp"):
-        from axile.executor.pricing import futures_pricing
-
         return futures_pricing(runtime.broker, runtime.channel_type, symbol, price, rule, quote)
     if runtime.channel_type != "sim" and runtime.plugin.sizing_inputs is not None:
         return runtime.plugin.sizing_inputs(runtime.broker, symbol, weight, price, assets, rule)
