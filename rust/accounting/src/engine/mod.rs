@@ -10,8 +10,8 @@ use crate::reports::Gap;
 pub use progress::Sweep;
 pub use stop::{Cancellation, Cleanup};
 
-use crate::execution::{same, Positions};
-use crate::recovery::{Origin, Review};
+use crate::control::Risk;
+use crate::execution::same;
 use crate::resident::{invalid, runtime, Key, LedgerResult, Resident};
 pub use orders::{position_side, Condition, Intent, OrderView, PositionView, Submission};
 pub use results::{EvidenceView, ResultRow, Summary};
@@ -31,7 +31,7 @@ pub type Rejection = (String, Option<f64>, String, String, bool);
 enum Stage {
     Plan,
     Sweep,
-    Review,
+    AfterSweep,
     Replan,
     Reduce,
     Refresh,
@@ -122,18 +122,12 @@ pub enum Action {
     Reconcile(Key),
     /// 查询逐笔成交
     Trades(Key),
-    /// 保存终态
-    SaveTerminal(Origin, Box<crate::activity::OrderRow>),
-    /// 保存核对结果
-    SaveReview(Origin, Option<f64>, Positions),
     /// 订阅行情
     Subscribe(Vec<String>),
     /// 启动策略
     Launch,
     /// 提交委托
     Submit(Submission),
-    /// 保存订单快照
-    SaveOrders(Option<f64>, Option<f64>, Vec<(u64, EvidenceView)>),
     /// 刷新可用资金
     RefreshCash,
     /// 行权
@@ -239,6 +233,7 @@ struct Leg {
 }
 
 struct Job {
+    plan: crate::execution::SymbolExecution,
     symbol: String,
     rules: Rules,
     option: bool,
@@ -248,7 +243,6 @@ struct Job {
     error: Option<Failure>,
     resting: bool,
     opening: Option<f64>,
-    persist_failed: bool,
 }
 
 impl Rules {
@@ -258,12 +252,10 @@ impl Rules {
 }
 
 impl Job {
-    fn target(&self, book: &Resident) -> f64 {
-        self.leg.side_goal.unwrap_or_else(|| {
-            book.session.execution.symbols[&self.symbol]
-                .target()
-                .unwrap()
-        })
+    fn target(&self) -> f64 {
+        self.leg
+            .side_goal
+            .unwrap_or_else(|| self.plan.target().unwrap())
     }
     fn run(&self, stage: Stage) -> bool {
         matches!(
@@ -280,25 +272,23 @@ impl Job {
 #[derive(Default)]
 pub struct Start {
     pub targets: Targets,
-    pub positions: Positions,
-    pub reviews: VecDeque<Review>,
     pub clearing: bool,
 }
 
 pub struct Driver {
+    run: String,
+    owner: u64,
     stage: Stage,
     jobs: Vec<Job>,
     pending: Option<u64>,
     deadline: Option<f64>,
     parallel: usize,
-    reviews: VecDeque<Review>,
     clearing: bool,
     prechecked: bool,
-    persist: bool,
+    allow_resting: bool,
     replan: bool,
     reduced: bool,
     subscribed: bool,
-    unresolved: Positions,
     targets: Targets,
     evidence: HashMap<String, PlanEvidence>,
     rejections: Vec<Rejection>,
@@ -336,46 +326,42 @@ impl Driver {
 }
 
 #[axile_trace::trace_impl(MAP_1)]
-impl Resident {
+impl Driver {
     #[record(crate::engine::trace)]
     pub fn start_engine(
-        &mut self,
+        book: &mut Resident,
+        risk: &Risk,
         execution: &str,
         deadline: Option<f64>,
-        (prechecked, persist): (bool, bool),
+        (prechecked, allow_resting): (bool, bool),
         parallel: usize,
-        Start {
-            targets,
-            positions,
-            reviews,
-            clearing,
-        }: Start,
+        Start { targets, clearing }: Start,
         control: String,
-    ) -> LedgerResult<()> {
-        self.require_execution(Some(execution))?;
-        self.control(&control)?;
-        let slot = &mut self.session.execution.driver;
+    ) -> LedgerResult<Self> {
+        book.require_execution(Some(execution))?;
+        risk.control(&control)?;
         if parallel == 0 {
             return Err(invalid("渠道并发限制无效"));
         }
-        if slot.is_some() {
+        if book.session.execution.command_owner.is_some() {
             return Err(runtime("账户执行引擎已启动"));
         }
-        self.recovery.begin(positions);
-        *slot = Some(Driver {
+        let owner = book.ticket();
+        book.session.execution.command_owner = Some(owner);
+        Ok(Driver {
+            owner,
+            run: execution.into(),
             stage: Stage::Plan,
             jobs: vec![],
             pending: None,
             deadline,
             parallel,
-            reviews,
             clearing,
             prechecked,
-            persist,
+            allow_resting,
             replan: false,
             reduced: false,
             subscribed: false,
-            unresolved: Positions::new(),
             targets,
             evidence: HashMap::new(),
             rejections: vec![],
@@ -386,65 +372,53 @@ impl Resident {
             control,
             dispatching: HashMap::new(),
             quota_waits: Default::default(),
-        });
-        Ok(())
+        })
     }
 
-    fn driver(&self, run: &str) -> LedgerResult<&Driver> {
-        if self.execution() != Some(run) {
+    fn require_owner(&self, book: &Resident, run: &str) -> LedgerResult<()> {
+        if book.session.execution.command_owner != Some(self.owner) {
             return Err(runtime("账户执行已切换"));
         }
-        self.session
-            .execution
-            .driver
-            .as_ref()
-            .ok_or_else(|| runtime("执行引擎未启动"))
+        self.require(run)
     }
-
-    // 暂取调度器仅用于在同一 Rust 调用内互斥访问账本；不跨越 PyO3 边界。
-    fn with_driver<T>(
-        &mut self,
-        run: &str,
-        op: impl FnOnce(&mut Driver, &mut Resident) -> LedgerResult<T>,
-    ) -> LedgerResult<T> {
-        self.driver(run)?;
-        let mut driver = self.session.execution.driver.take().unwrap();
-        let result = op(&mut driver, self);
-        self.session.execution.driver = Some(driver);
-        result
+    fn require(&self, run: &str) -> LedgerResult<()> {
+        if self.run != run {
+            return Err(runtime("账户执行已切换"));
+        }
+        Ok(())
     }
     #[record(crate::engine::trace)]
     pub fn respond(
         &mut self,
+        book: &mut Resident,
+        risk: &mut Risk,
         run: &str,
         cmd: &Command,
         reply: Reply,
         now: f64,
     ) -> LedgerResult<()> {
-        self.with_driver(run, |d, book| {
-            if let Some((key, _, _)) = d.dispatching.remove(&cmd.ticket) {
-                book.quota.release(key, 0);
+        self.require_owner(book, run)?;
+        if let Some((key, _, _)) = self.dispatching.remove(&cmd.ticket) {
+            risk.quota.release(key, 0);
+        }
+        if cmd.leg == 0 {
+            if self.pending != Some(cmd.ticket) {
+                return Err(runtime("失效的账户操作回执"));
             }
-            if cmd.leg == 0 {
-                if d.pending != Some(cmd.ticket) {
-                    return Err(runtime("失效的账户操作回执"));
-                }
-                d.pending = None;
-                if d.stop.is_some()
-                    && !matches!(&cmd.action, Action::Cleanup(..) | Action::Stop(..))
-                {
-                    return Ok(());
-                }
-                return d.complete(book, &cmd.action, reply);
+            self.pending = None;
+            if self.stop.is_some() && !matches!(&cmd.action, Action::Cleanup(..) | Action::Stop(..))
+            {
+                return Ok(());
             }
-            let job = d.job_mut(cmd.leg)?;
-            if job.pending != Some(cmd.ticket) {
-                return Err(runtime("失效的品种操作回执"));
-            }
-            job.pending = None;
-            job.complete(book, &cmd.action, reply, now)?;
-            Ok(())
-        })
+            return self.complete(book, &cmd.action, reply);
+        }
+        let job = self.job_mut(cmd.leg)?;
+        if job.pending != Some(cmd.ticket) {
+            return Err(runtime("失效的品种操作回执"));
+        }
+        job.pending = None;
+        job.complete(book, &cmd.action, reply, now)?;
+        Ok(())
     }
     #[record(crate::engine::trace)]
     pub fn strategy_finished(
@@ -453,26 +427,25 @@ impl Resident {
         leg: u64,
         failure: Option<Failure>,
     ) -> LedgerResult<()> {
-        self.with_driver(run, |d, _| {
-            let job = d.job_mut(leg)?;
-            job.leg.returned = true;
-            job.leg.waits.clear();
-            if let Some(f) = failure {
-                job.error.get_or_insert(f);
-            }
-            Ok(())
-        })
+        self.require(run)?;
+        let job = self.job_mut(leg)?;
+        job.leg.returned = true;
+        job.leg.waits.clear();
+        if let Some(f) = failure {
+            job.error.get_or_insert(f);
+        }
+        Ok(())
     }
     #[record(crate::engine::trace)]
     pub fn stop_engine(&mut self, run: &str, cancel: bool) -> LedgerResult<()> {
-        self.with_driver(run, |d, _| {
-            d.stop.get_or_insert(cancel);
-            Ok(())
-        })
+        self.require(run)?;
+        self.stop.get_or_insert(cancel);
+        Ok(())
     }
     /// 报撤进入额度队列、重新获准和实际发送共用同一份意图。已终态的撤单无需再发。
     pub fn check_command(
         &self,
+        book: &Resident,
         run: &str,
         leg: u64,
         ticket: u64,
@@ -480,19 +453,19 @@ impl Resident {
         cancel: Option<&Key>,
         place_wait: Option<f64>,
     ) -> Result<bool, Failure> {
-        let d = self.driver(run)?;
-        let limit = d.deadline.unwrap_or(f64::INFINITY);
+        self.require_owner(book, run)?;
+        let limit = self.deadline.unwrap_or(f64::INFINITY);
         if let Some(key) = cancel {
-            if self.session.is_terminal(key) {
+            if book.session.is_terminal(key) {
                 return Ok(false);
             }
-            if leg == 0 && d.pending == Some(ticket) && d.stop.is_none() {
+            if leg == 0 && self.pending == Some(ticket) && self.stop.is_none() {
                 return Self::budget(limit, now).map(|_| true);
             }
         }
-        let job = d.job(leg)?;
+        let job = self.job(leg)?;
         let op = job.leg.operations.front().filter(|op| op.result.is_none());
-        let Some(op) = op.filter(|_| job.pending == Some(ticket) && d.stop.is_none()) else {
+        let Some(op) = op.filter(|_| job.pending == Some(ticket) && self.stop.is_none()) else {
             return Err(Failure::blocked(
                 "COMMON.EXECUTION.CANCELLED",
                 "发送意图已失效",
@@ -512,9 +485,15 @@ impl Resident {
             return Err(error);
         }
         if cancel.is_none() {
-            if let Some((id, fill)) = op.replacing.as_ref() {
+            if let Some((id, fill)) = book
+                .session
+                .execution
+                .reservations
+                .get(&job.symbol)
+                .and_then(|r| r.parent.as_ref())
+            {
                 let key = (job.symbol.clone(), id.clone());
-                let o = self.account.orders[&key].read();
+                let o = book.account.orders[&key].read();
                 let state = o.fill_state();
                 if !o.terminal()
                     || !state.aligned
@@ -523,7 +502,7 @@ impl Resident {
                     return Err(runtime("撤单后成交变化，补单额度已失效").into());
                 }
             }
-            self.check_submission(&job.symbol)?;
+            book.check_submission(&job.symbol)?;
         }
         Ok(true)
     }
@@ -537,6 +516,7 @@ impl Resident {
         Ok(deadline - now)
     }
     pub fn engine_deadline(&self, run: &str) -> LedgerResult<Option<f64>> {
-        Ok(self.driver(run)?.deadline)
+        self.require(run)?;
+        Ok(self.deadline)
     }
 }

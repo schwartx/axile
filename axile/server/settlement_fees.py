@@ -2,7 +2,6 @@
 
 from loguru import logger
 
-from axile.executor.quota import dispatch
 from axile.server.connection_state import connection_config_key
 from axile.server.db.models.account import Account
 from axile.server.native_store import native_operation
@@ -28,16 +27,13 @@ async def reconcile_fees(account: Account, result: dict) -> dict:
 
 async def sync_latest_fees(runtime) -> None:
     """盘前仅借用已就绪的会话，不主动登录柜台。"""
-    from axile.server.ctp_statements import archive_statements
+    from axile.server.ctp_statements import read_statement
 
+    if runtime.channel_type != "ctp" or runtime.task or runtime.slot.locked():
+        return
     account = runtime.config
     try:
-        result = await runtime.read(
-            lambda executor: dispatch(
-                executor, "ReqQrySettlementInfo", lambda: executor.broker.query_settlement_info("")
-            )
-        )
-        await archive_statements(account, result)
+        result = await read_statement(runtime, "")
         if result["documents"]:
             report = await reconcile_fees(account, result)
             logger.info("结算单手续费核对 account_id={} result={}", account.id, report)

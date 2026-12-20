@@ -4,9 +4,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::business_detail;
-use crate::business_facts_ops::{
-    encode, result_extensions, result_orders, result_symbols, result_trades,
-};
+use crate::business_facts_ops::{encode, result_extensions, result_orders, result_symbols};
 
 const TARGET_FIELDS: &[&str] = &[
     "curr_target",
@@ -248,7 +246,7 @@ fn result_children(record_id: i64, payload: &Value) -> Result<Vec<(&'static str,
             ("execution_order", orders),
         ]);
         let (collections, trades, conversions) =
-            result_trades::encode_trades(record_id, map).map_err(error)?;
+            trades::encode_trades(record_id, map).map_err(error)?;
         result.extend([
             ("business_trade_collection", collections),
             ("business_trade", trades),
@@ -351,8 +349,7 @@ fn backfill_records(connection: &Connection) -> Result<()> {
                     .map_err(write_error)?;
                 result_orders::insert_orders(connection, record_id, payload)
                     .map_err(write_error)?;
-                result_trades::insert_trades(connection, record_id, payload)
-                    .map_err(write_error)?;
+                trades::insert_trades(connection, record_id, payload).map_err(write_error)?;
             }
             result_extensions::write_result_extensions(connection, record_id, &raw_result)
                 .map_err(write_error)?;

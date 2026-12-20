@@ -4,33 +4,17 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Protocol
+from typing import TYPE_CHECKING
 
+from axile.executor import asset_observations, order_queries, pricing
 from axile.executor.constants.trading import PositionDirection
 from axile.executor.models.execution_result import TargetSizingDecision
 from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.executor.pricing import ConvertedPricing, Pricing
-from axile.server._native._trading import AccountAssets, Order, Position, PriceData, Trade
+from axile.server._native._trading import AccountAssets, Order, Position, PriceData, Trade, preview_weights
 
-
-class PortfolioExecutor(Protocol):
-    """组合上下文依赖的最小执行器查询协议."""
-
-    def get_account_assets(self) -> AccountAssets:
-        """获取统一账户资产."""
-        ...
-
-    def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:
-        """获取统一行情."""
-        ...
-
-    def get_pending_orders(self, symbol: str | None = None) -> list[Order]:
-        """获取未完成订单."""
-        ...
-
-    def query_trades(self, symbol: str, order_id: str) -> list[Trade]:
-        """查询成交记录."""
-        ...
+if TYPE_CHECKING:
+    from axile.server.account_runtime.runtime import AccountRuntime
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,36 +27,57 @@ class ContextSettings:
 
 
 class Context:
-    """向组合函数提供执行设置，并按需查询所选账户.
-
-    Notes
-    -----
-    ``executor`` 是账户进程内复用的真实对象。用户代码对它、回调或模块
-    全局状态的修改可能延续到后续成功请求；这是可信高级代码的既定能力。
-    """
+    """单次组合计算的账户和行情查询。"""
 
     def __init__(
         self,
-        executor: PortfolioExecutor | None = None,
+        runtime: AccountRuntime | None = None,
         *,
+        read_assets: Callable[[], AccountAssets] | None = None,
+        simulation: AccountAssets | None = None,
+        read_quotes: Callable[[list[str]], dict[str, PriceData]] | None = None,
         settings: ContextSettings | None = None,
         reference_quote_reader: Callable[[str], PriceData] | None = None,
         use_reference_quotes: bool = False,
     ) -> None:
         """初始化组合上下文."""
-        self._executor = executor
+        self._runtime = runtime
+        self._read_assets = read_assets
+        self._read_quotes = read_quotes
         self._settings = settings if settings is not None else ContextSettings()
-        self._account: AccountAssets | None = None
+        self._account = simulation
         self._reference_quote_reader = reference_quote_reader
         self._use_reference_quotes = use_reference_quotes
         self._quotes: dict[tuple[str, bool], PriceData] = {}
 
     @property
-    def executor(self) -> PortfolioExecutor:
-        """返回所选账户的执行器；无账户试跑不提供虚构数据。"""
-        if self._executor is None:
+    def executor(self) -> Context:
+        """旧脚本仍可通过 context.executor 调用查询方法。"""
+        if self._runtime is None and self._read_quotes is None:
             raise ValueError("读取账户、持仓、行情或订单数据需要先选择账户")
-        return self._executor
+        return self
+
+    def _require_account(self, data: str) -> AccountRuntime:
+        if self._runtime is None:
+            if self._read_quotes is None:
+                raise ValueError("读取账户、持仓、行情或订单数据需要先选择账户")
+            raise ValueError(f"读取{data}需要先连接交易账户")
+        return self._runtime
+
+    def get_account_assets(self) -> AccountAssets:
+        """预览只读已核对的账本，试跑和执行使用渠道资产入口。"""
+        if self._runtime is None and self._account is not None:
+            return self._account
+        runtime = self._require_account("资产或持仓")
+        if self._read_assets is not None:
+            return self._read_assets()
+        return asset_observations.get_account_assets(runtime)
+
+    def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:
+        """批量读取当前组合的行情源。"""
+        if self._read_quotes is not None:
+            return self._read_quotes(symbols)
+        return self._require_account("行情").get_market_data(symbols)
 
     @property
     def settings(self) -> ContextSettings:
@@ -83,7 +88,7 @@ class Context:
     def account(self) -> AccountAssets:
         """返回本次计算内缓存的统一账户快照."""
         if self._account is None:
-            self._account = self.executor.get_account_assets()
+            self._account = self.get_account_assets()
         return self._account
 
     @property
@@ -116,7 +121,7 @@ class Context:
         if read_reference is not None:
             quote = read_reference(symbol)
         else:
-            quotes = self.executor.get_market_data([symbol])
+            quotes = self.get_market_data([symbol])
             quote = quotes.get(symbol)
             if quote is None and len(quotes) == 1:
                 quote = next(iter(quotes.values()))
@@ -128,10 +133,8 @@ class Context:
 
     def size_weights(self, weights: dict[str, float]) -> dict[str, TargetSizingDecision]:
         """在一次只读账本访问中换算账户权重，不应用杠杆或权重精度，不更改执行计划。"""
-        from axile.executor.core import Executor
-
-        owner = self._executor
-        if not isinstance(owner, Executor):
+        owner = self._runtime
+        if owner is None:
             raise ValueError("按账户权重换算数量需要已连接的交易账户")
         weights = PortfolioTarget.validate_targets(weights)
         assets = self.account
@@ -144,11 +147,11 @@ class Context:
             quote = (
                 self.get_quote(symbol) if weight and self._use_reference_quotes else self._quotes.get((symbol, False))
             )
-            spec = owner.pricing(symbol, weight, assets, quote, {})
+            spec = pricing.pricing(owner, symbol, weight, assets, quote, {})
             if isinstance(spec, TargetSizingDecision):
                 raise ValueError(f"{symbol} 无法换算账户权重，{spec.reason_code}")
             inputs.append((symbol, weight, spec))
-        rows = owner.ledger.preview_weights(inputs)
+        rows = preview_weights(owner.ledger, inputs)
         for symbol, _, spec in inputs:
             if isinstance(spec, ConvertedPricing):
                 spec.annotate(rows[symbol])
@@ -169,11 +172,15 @@ class Context:
 
     def get_pending_orders(self, symbol: str | None = None) -> list[Order]:
         """返回当前账户的未完成订单."""
-        return self.executor.get_pending_orders(symbol)
+        if self._runtime is None and self._account is not None:
+            return []
+        return order_queries.get_pending_orders(self._require_account("委托"), symbol)
 
     def query_trades(self, symbol: str, order_id: str) -> list[Trade]:
         """返回指定订单的成交明细."""
-        return self.executor.query_trades(symbol, order_id)
+        if self._runtime is None and self._account is not None:
+            return []
+        return order_queries.query_trades(self._require_account("成交"), symbol, order_id)
 
 
-__all__ = ["Context", "ContextSettings", "PortfolioExecutor"]
+__all__ = ["Context", "ContextSettings"]

@@ -10,17 +10,15 @@ pub struct Sweep {
     unresolved: Vec<(Key, Failure)>,
 }
 
-impl Resident {
-    pub fn begin_sweep(&mut self) -> LedgerResult<Sweep> {
-        let run = &self.session.execution;
-        if run.driver.is_some() || !run.cancelling.is_empty() {
+impl Sweep {
+    pub fn begin(book: &mut Resident) -> LedgerResult<Sweep> {
+        let run = &book.session.execution;
+        if run.command_owner.is_some() || !run.cancelling.is_empty() {
             return Err(runtime("账户已有执行或撤单核对进行中"));
         }
-        Ok(Sweep::new(self))
+        Ok(Sweep::new(book))
     }
-}
 
-impl Sweep {
     fn new(book: &mut Resident) -> Self {
         Self {
             keys: book.begin_cancel().into(),
@@ -90,7 +88,6 @@ impl Sweep {
 impl Driver {
     fn load_plans(
         &mut self,
-        book: &mut Resident,
         plans: Vec<(Plan, f64, crate::sizing::PlanPosition)>,
         mut rejected: Vec<Rejection>,
         opening: bool,
@@ -98,7 +95,6 @@ impl Driver {
         if !opening {
             self.jobs.clear();
             self.rejections = std::mem::take(&mut rejected);
-            book.session.execution.symbols.clear();
         }
         for (
             Plan {
@@ -134,7 +130,7 @@ impl Driver {
                 if same(current, target) && !job.rules.managed() {
                     job.queue = Queue::Finished;
                     job.opening = None;
-                    book.begin_phase(&symbol, target);
+                    job.plan.begin_phase(target);
                 }
                 continue;
             }
@@ -142,6 +138,7 @@ impl Driver {
                 return Err(invalid("重复品种任务"));
             }
             let mut job = Job {
+                plan: Default::default(),
                 symbol: symbol.clone(),
                 rules,
                 option,
@@ -151,9 +148,8 @@ impl Driver {
                 error: None,
                 resting: false,
                 opening: None,
-                persist_failed: false,
             };
-            match book.dispatch(
+            match job.plan.dispatch(
                 symbol.clone(),
                 target,
                 position,
@@ -205,29 +201,14 @@ impl Driver {
         }
     }
 
-    fn prepare(&mut self, book: &mut Resident) {
-        let degraded = book.session.basis.as_ref().is_none_or(|b| b.degraded);
-        let pending = book.resolve(degraded);
-        if !pending.is_empty() {
-            self.block(Failure::blocked(
-                "COMMON.POSITION.UNCONFIRMED",
-                "上一轮成交后的持仓尚待核对，已阻断本次下单",
-            ));
-            self.unresolved = pending;
-            self.stage = Stage::Finish;
-        } else {
-            self.stage = Stage::Reduce;
-        }
-    }
-
-    fn block_review(&mut self, error: Failure) {
+    fn fail_sweep(&mut self, error: Failure) {
         self.block(error.clone());
         self.refresh_error = Some(error);
         self.stage = Stage::Finish;
     }
 
     fn sweep(&mut self, book: &mut Resident, batch: &mut Batch) -> LedgerResult<()> {
-        if self.prechecked && self.reviews.is_empty() {
+        if self.prechecked {
             self.issue(book, Action::CheckOrders, batch);
             return Ok(());
         }
@@ -238,9 +219,9 @@ impl Driver {
         if let Some(action) = sweep.next(book, true) {
             self.issue(book, action, batch);
         } else if let Some((_, error)) = sweep.unresolved.pop() {
-            self.block_review(error);
+            self.fail_sweep(error);
         } else {
-            self.stage = Stage::Review;
+            self.stage = Stage::AfterSweep;
         }
         Ok(())
     }
@@ -336,27 +317,26 @@ impl Driver {
                 if !inputs.is_empty() {
                     return Err(invalid("换算结果缺少本阶段品种"));
                 }
-                self.load_plans(book, sized, rejected, opening)?;
+                self.load_plans(sized, rejected, opening)?;
                 if opening {
                     self.stage = Stage::Open;
                 } else if self.replan {
-                    self.prepare(book);
+                    self.stage = Stage::Reduce;
                 } else {
                     let dispatch =
                         self.clearing || self.jobs.iter().any(|j| j.queue != Queue::Finished);
                     let eligible = dispatch
                         || (self.rejections.is_empty()
                             && self.jobs.iter().all(|j| j.error.is_none()));
-                    self.stage = if !self.reviews.is_empty()
-                        || (eligible && (dispatch || self.prechecked || !book.session.idle()))
-                    {
-                        Stage::Sweep
-                    } else {
-                        Stage::Review
-                    };
+                    self.stage =
+                        if eligible && (dispatch || self.prechecked || !book.session.idle()) {
+                            Stage::Sweep
+                        } else {
+                            Stage::AfterSweep
+                        };
                 }
             }
-            Action::CheckOrders => self.stage = Stage::Review,
+            Action::CheckOrders => self.stage = Stage::AfterSweep,
             Action::QueryOrders => {
                 if let Some(failure) = reply.failure {
                     self.block(failure.clone());
@@ -366,25 +346,8 @@ impl Driver {
                 }
                 self.sweep = Some(Sweep::new(book));
             }
-            Action::Reconcile(_) if self.stage == Stage::Review => {
-                if let Some(error) = reply.failure {
-                    self.block_review(error);
-                }
-            }
             Action::Cancel(..) | Action::Reconcile(_) | Action::Trades(_) => {
                 self.sweep.as_mut().unwrap().respond(reply.failure);
-            }
-            Action::SaveTerminal(..) | Action::SaveReview(..) => {
-                if let Some(error) = reply.failure {
-                    self.block_review(error);
-                } else if matches!(action, Action::SaveReview(..)) {
-                    self.reviews.pop_front();
-                    if self.reviews.is_empty() {
-                        book.settle_cancel()?;
-                        self.replan = true;
-                        self.stage = Stage::Replan;
-                    }
-                }
             }
             Action::Subscribe(_) => self.subscribed = true,
             Action::RefreshCash => {
@@ -401,7 +364,6 @@ impl Driver {
     }
 
     fn settle(&mut self, book: &mut Resident) {
-        book.finish_phase(self.refresh_error.is_some());
         if !self.jobs.iter().any(|j| j.queue == Queue::Open) {
             self.stage = Stage::Finish;
             return;
@@ -409,6 +371,62 @@ impl Driver {
         self.open(book)
     }
 
+    fn settle_cancel(&self, book: &mut Resident) -> LedgerResult<bool> {
+        let mut deltas = HashMap::<String, f64>::new();
+        for ((symbol, _), delta) in book.cancel_deltas() {
+            *deltas.entry(symbol).or_default() += delta;
+        }
+        for (symbol, delta) in &deltas {
+            let before = match self
+                .jobs
+                .iter()
+                .find(|job| job.symbol == *symbol)
+                .and_then(|job| job.plan.baseline)
+            {
+                Some(baseline) => baseline,
+                None => book
+                    .session
+                    .basis
+                    .as_ref()
+                    .ok_or_else(|| runtime("缺少撤单前持仓"))?
+                    .net(symbol),
+            };
+            if !same(book.position_quantities(symbol)?.0, before + delta) {
+                return Err(runtime("撤单期间成交尚未反映到持仓"));
+            }
+        }
+        Ok(!deltas.is_empty())
+    }
+    fn ready_for_opening(&self, book: &Resident) -> bool {
+        book.interruption().is_none()
+            && book.session.idle()
+            && book.account.readable(None)
+            && book.session.basis.as_ref().is_some_and(|b| !b.degraded)
+            && self.jobs.iter().all(|job| {
+                let task = &job.plan;
+                let symbol = &job.symbol;
+                task.goal().is_none_or(|goal| {
+                    book.position_quantities(symbol)
+                        .is_ok_and(|p| same(p.0, goal) && task.sides_reached(p))
+                })
+            })
+            && book.execution_orders().iter().all(|(symbol, rows)| {
+                book.settlement(
+                    symbol,
+                    self.jobs
+                        .iter()
+                        .find(|j| j.symbol == *symbol)
+                        .map(|j| &j.plan),
+                    rows,
+                    false,
+                )
+                .1
+                 .1 == Some(true)
+            })
+            && book.unknown.is_empty()
+            && !book.blocked()
+            && book.session.execution.reservations.is_empty()
+    }
     fn open(&mut self, book: &Resident) {
         // 未能定量的持仓不会创建减仓任务。除按交易时段隔离的品种外，不能假定它无需减仓。
         let unplanned = self.rejections.iter().any(|(symbol, _, code, ..)| {
@@ -418,7 +436,7 @@ impl Driver {
                     .is_ok_and(|p| p.1 == 0. && p.2 == 0.)
         });
         let failed = self.jobs.iter().any(|j| j.error.is_some() || j.resting);
-        if unplanned || failed || self.refresh_error.is_some() || !book.ready_for_opening() {
+        if unplanned || failed || self.refresh_error.is_some() || !self.ready_for_opening(book) {
             self.block(Failure::blocked(
                 "COMMON.POSITION.UNCONFIRMED",
                 "减仓未完成或持仓尚未核清，已阻断后续开仓",
@@ -486,9 +504,9 @@ impl Driver {
                 }
                 continue;
             }
-            if job.progress(book, now, self.persist, batch)? {
+            if job.progress(book, now, batch)? {
                 if job.rules.managed() && job.error.is_none() && !job.resting {
-                    match book.futures_step(&job.symbol, true) {
+                    match job.plan.futures_step(book, &job.symbol, true) {
                         Ok(Some(_)) => {
                             job.launch(book, now, batch);
                             continue;
@@ -526,7 +544,7 @@ impl Driver {
         Ok(self.jobs.iter().any(|j| j.run(self.stage)))
     }
 
-    pub(super) fn advance(&mut self, book: &mut Resident, now: f64) -> LedgerResult<Batch> {
+    pub(super) fn step(&mut self, book: &mut Resident, now: f64) -> LedgerResult<Batch> {
         let mut batch = Batch::default();
         if book.interruption().is_some() || self.deadline.is_some_and(|t| now >= t) {
             self.stop.get_or_insert(false);
@@ -540,20 +558,12 @@ impl Driver {
             match self.stage {
                 Stage::Plan | Stage::Replan | Stage::Reprice => self.plan(book, &mut batch)?,
                 Stage::Sweep => self.sweep(book, &mut batch)?,
-                Stage::Review => {
-                    if let Some(review) = self.reviews.front_mut() {
-                        match review.next(book) {
-                            Ok(action) => self.issue(book, action, &mut batch),
-                            Err(error) => self.block_review(Failure::blocked(
-                                "COMMON.ORDER.TERMINAL_UNCONFIRMED",
-                                Failure::from(error).message,
-                            )),
-                        }
-                    } else if book.settle_cancel()? {
+                Stage::AfterSweep => {
+                    if self.settle_cancel(book)? {
                         self.replan = true;
                         self.stage = Stage::Replan;
                     } else {
-                        self.prepare(book);
+                        self.stage = Stage::Reduce;
                     }
                 }
                 Stage::Reduce | Stage::Open => {
@@ -567,7 +577,6 @@ impl Driver {
                             self.stage = Stage::Finish;
                         }
                     } else {
-                        book.checkpoint_positions();
                         self.stage = Stage::Refresh;
                     }
                 }
@@ -612,16 +621,22 @@ impl Job {
         let target = if self.queue == Queue::Open {
             self.opening.take()
         } else {
-            book.session.execution.symbols[symbol].target()
+            self.plan.target()
         }
         .ok_or_else(|| runtime("缺少阶段目标"))?;
         if self.rules.managed() {
-            book.start_futures(symbol.clone(), target, self.rules.clear, self.rules.protect)?;
-            if book.futures_step(symbol, false)?.is_none() {
+            self.plan.start_futures(
+                book,
+                symbol.clone(),
+                target,
+                self.rules.clear,
+                self.rules.protect,
+            )?;
+            if self.plan.futures_step(book, symbol, false)?.is_none() {
                 self.queue = Queue::Finished;
             }
         } else if matches!(self.queue, Queue::Reduce(_)) && !(self.rules.dual && self.rules.clear) {
-            match book.reduction(symbol, target)? {
+            match self.plan.reduction(book, symbol, target)? {
                 "send" => {}
                 "done" => {
                     self.queue = if self.queue == Queue::Reduce(true) {
@@ -640,7 +655,7 @@ impl Job {
                 )),
             }
         } else {
-            book.begin_phase(symbol, target);
+            self.plan.begin_phase(target);
         }
         Ok(())
     }
@@ -658,9 +673,7 @@ impl Job {
         let target = if self.rules.dual && self.rules.clear && short > 0. {
             long
         } else {
-            book.session.execution.symbols[&self.symbol]
-                .target()
-                .unwrap()
+            self.plan.target().unwrap()
         };
         self.leg = Leg {
             id,

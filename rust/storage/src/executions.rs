@@ -94,6 +94,13 @@ fn records(
     page_ids: &str,
     arguments: impl rusqlite::Params + Copy,
 ) -> Result<Vec<Value>, String> {
+    let trades = if crate::business_facts_ops::result_trades::table(connection).map_err(database)?
+        == "account_trade"
+    {
+        "account_trade t WHERE t.account_id=r.account_id AND t.execution_id=r.execution_id AND t.supplement IS NULL"
+    } else {
+        "business_trade t WHERE t.record_id=r.id"
+    };
     let mut symbol_statement = connection.prepare(&format!(
         "WITH page AS ({page_ids})
          SELECT s.record_id,s.map_key AS symbol,s.node_kind,s.status,s.error,s.outcome,s.outcome_reason,s.reason_code
@@ -124,8 +131,8 @@ fn records(
         .prepare(&format!(
             "WITH page AS ({page_ids}) SELECT {headers},r.facts_complete,
          EXISTS(SELECT 1 FROM execution_symbol_collection c WHERE c.record_id=r.id AND c.path='/symbol_results' AND c.node_kind='object') AS has_symbol_results,
-         (SELECT COUNT(*) FROM business_trade t JOIN business_trade_collection c ON c.record_id=t.record_id AND c.path=t.collection_path JOIN execution_symbol_result s ON s.record_id=c.record_id AND s.path=c.parent_path WHERE t.record_id=r.id AND c.state='array') AS trade_count,
-         (SELECT COUNT(DISTINCT s.map_key) FROM business_trade t JOIN business_trade_collection c ON c.record_id=t.record_id AND c.path=t.collection_path JOIN execution_symbol_result s ON s.record_id=c.record_id AND s.path=c.parent_path WHERE t.record_id=r.id AND c.state='array' AND t.trade_volume>0) AS symbol_count
+         (SELECT COUNT(*) FROM {trades}) AS trade_count,
+         (SELECT COUNT(DISTINCT t.symbol) FROM {trades} AND t.trade_volume>0) AS symbol_count
          FROM page p JOIN executerecord r ON r.id=p.id ORDER BY r.id DESC"
         ))
         .map_err(database)?;

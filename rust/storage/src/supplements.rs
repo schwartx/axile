@@ -585,10 +585,11 @@ fn enqueue_execution_finished(
     steps: &[Value],
     groups: &Map<String, Value>,
     record: Option<i64>,
-    now: &str,
+    request: &Value,
 ) -> Result<(Option<Value>, bool), AnalysisError> {
     let execution_id = text(row, "execution_id")?;
     let account_id = integer(row, "account_id")?;
+    let now = text(request, "now")?;
     let ran = !row["started_at"].is_null() || row["status"] == "FAILED";
     let event_id = format!("execution:{execution_id}");
     let existing = if ran {
@@ -615,7 +616,13 @@ fn enqueue_execution_finished(
         }
         return Ok((Some(event), session_closed));
     }
-    let mut context = crate::notification_context::execution_context(row, account, detail, now);
+    let mut context = crate::notification_context::execution_context(
+        row,
+        account,
+        detail,
+        now,
+        &request["notification"],
+    );
     if !steps.is_empty() {
         context["execution"]["supplements"] = json!(steps
             .iter()
@@ -658,7 +665,7 @@ pub(crate) fn finish_supplement_execution(
         .optional()
         .map_err(database)?;
     let (_, session_closed) =
-        enqueue_execution_finished(connection, row, &account, &steps, &groups, record, now)?;
+        enqueue_execution_finished(connection, row, &account, &steps, &groups, record, request)?;
     if steps.is_empty() {
         return Ok(());
     }

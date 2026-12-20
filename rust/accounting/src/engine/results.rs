@@ -1,6 +1,6 @@
-//! 只在对外输出时生成订单及逐笔明细。结算直接读取执行归属和当前账本。
+//! 执行结论与委托。逐笔明细由账户账本提供。
 use super::*;
-use crate::activity::{OrderRow, TradeRow};
+use crate::activity::OrderRow;
 
 pub type EvidenceView = (String, String, String, String, f64, f64, String, f64);
 type Quantities = (
@@ -16,7 +16,6 @@ pub type ResultRow = (
     Quantities,
     Option<(String, String)>,
     Vec<OrderRow>,
-    Vec<TradeRow>,
 );
 
 /// 自有快照。外部模型和渠道回调只在释放账本借用后构造。
@@ -41,11 +40,7 @@ fn reason(row: &ResultRow) -> Option<&str> {
 }
 
 fn skipped(r: &ResultRow) -> bool {
-    crate::conclusion::normal_skip(
-        r.1,
-        reason(r) == Some(CLOSED),
-        !r.4.is_empty() || !r.5.is_empty(),
-    )
+    crate::conclusion::normal_skip(r.1, reason(r) == Some(CLOSED), !r.4.is_empty())
 }
 
 fn summarize(
@@ -58,9 +53,9 @@ fn summarize(
         .collect();
     let n = failed.len();
     let only_closed = n > 0
-        && failed.iter().all(|r| {
-            r.1 == "BLOCKED" && reason(r) == Some(CLOSED) && r.4.is_empty() && r.5.is_empty()
-        });
+        && failed
+            .iter()
+            .all(|r| r.1 == "BLOCKED" && reason(r) == Some(CLOSED) && r.4.is_empty());
     let success = rows.iter().any(|r| r.1 == "SUCCEEDED");
     let status = if rows.iter().any(|r| r.1 == "PARTIAL")
         || n > 0 && success
@@ -101,9 +96,7 @@ fn summarize(
                     .iter()
                     .all(|r| r.2 .3.is_some() && crate::conclusion::success(r.1)));
         if !independent && !matches!(status, "BLOCKED" | "FAILED") {
-            let progress = success
-                || status == "PARTIAL"
-                || rows.iter().any(|r| !r.4.is_empty() || !r.5.is_empty());
+            let progress = success || status == "PARTIAL" || rows.iter().any(|r| !r.4.is_empty());
             message.get_or_insert_with(|| err.message.clone());
             return (
                 if progress { "PARTIAL" } else { "FAILED" },
@@ -124,35 +117,22 @@ fn summarize(
     (status, message, code)
 }
 
-impl Resident {
-    pub(super) fn trade_rows<'a>(&self, keys: impl Iterator<Item = &'a Key>) -> Vec<TradeRow> {
-        let mut rows = Vec::new();
-        for k in keys {
-            let order = self.account.orders[k].read();
-            for (id, entity) in &order.fills {
-                let t = entity.read();
-                rows.push((t.booked, order.fill_row(id, &t)));
-            }
-        }
-        rows.sort_by_key(|row| row.0);
-        rows.into_iter().map(|(_, t)| t).collect()
-    }
-
-    pub fn engine_results(&self, run: &str) -> LedgerResult<Summary> {
-        let d = self.driver(run)?;
-        if d.stage != Stage::Finish {
+impl Driver {
+    pub fn engine_results(&self, book: &Resident, run: &str) -> LedgerResult<Summary> {
+        self.require_owner(book, run)?;
+        if self.stage != Stage::Finish {
             return Err(runtime("账户尚未完成执行"));
         }
-        let unavailable = (!self.readable(None)).then(|| {
+        let unavailable = (!book.readable(None)).then(|| {
             Failure::blocked(
                 "COMMON.POSITION.UNCONFIRMED",
                 "委托与成交尚未核清，暂不可用整户持仓",
             )
         });
-        let refresh = d.refresh_error.as_ref().or(unavailable.as_ref());
+        let refresh = self.refresh_error.as_ref().or(unavailable.as_ref());
         let mut rows = Vec::new();
-        for (symbol, target, code, message, blocked) in &d.rejections {
-            let orders = self.pending(Some(symbol));
+        for (symbol, target, code, message, blocked) in &self.rejections {
+            let orders = book.pending(Some(symbol));
             let status = if code == CLOSED && orders.is_empty() {
                 "NOOP"
             } else if *blocked {
@@ -166,11 +146,10 @@ impl Resident {
                 (None, *target, None, None, None),
                 Some((code.clone(), message.clone())),
                 orders,
-                vec![],
             ));
         }
-        for job in &d.jobs {
-            let mut owned: Vec<_> = self
+        for job in &self.jobs {
+            let mut owned: Vec<_> = book
                 .session
                 .execution
                 .owned
@@ -181,26 +160,21 @@ impl Resident {
             let mut orders = Vec::new();
             let mut evidence = Vec::new();
             for (key, _) in &owned {
-                if let Some(o) = self.account.orders.get(*key) {
+                if let Some(o) = book.account.orders.get(*key) {
                     let o = o.read();
                     orders.push(o.row(key));
                     evidence.push(o.evidence(key));
                 }
             }
-            self.session.activity.enrich(&mut orders, &self.account)?;
-            let trades = self.trade_rows(
-                owned
-                    .into_iter()
-                    .map(|(k, _)| k)
-                    .filter(|k| self.account.orders.contains_key(*k)),
-            );
-            let task = self.session.execution.symbols.get(&job.symbol);
-            let start = task.map(|t| t.baseline);
+            book.session.activity.enrich(&mut orders, &book.account)?;
+            let task = job.plan.baseline.map(|_| &job.plan);
+            let start = job.plan.baseline;
             let target = job.opening.or_else(|| task.and_then(|t| t.goal()));
-            let (net, outcome) = self.settlement(
+            let (net, outcome) = book.settlement(
                 &job.symbol,
+                task,
                 &evidence,
-                refresh.is_some() && self.account.settled(None),
+                refresh.is_some() && book.account.settled(None),
             );
             let (expected, confirmed, terminal, progress, rejected, reached) = outcome;
             let actual = (net.is_finite() && confirmed != Some(false)).then_some(net);
@@ -238,7 +212,7 @@ impl Resident {
                 };
             }
             let status = match &failure {
-                None if orders.is_empty() && trades.is_empty() && !job.leg.exercise_done => "NOOP",
+                None if orders.is_empty() && !job.leg.exercise_done => "NOOP",
                 None => "SUCCEEDED",
                 Some(_) if progress && task.is_some() => "PARTIAL",
                 Some(f)
@@ -259,34 +233,13 @@ impl Resident {
                 quantities,
                 failure.map(|f| (f.code, f.message)),
                 orders,
-                trades,
             ));
         }
-        for (symbol, qty) in &d.unresolved {
-            let issue = Some((
-                "COMMON.POSITION.UNCONFIRMED".to_owned(),
-                format!("前次执行预期持仓 {qty} 尚未确认"),
-            ));
-            if let Some(row) = rows.iter_mut().find(|r| r.0 == *symbol) {
-                row.1 = "BLOCKED";
-                row.3 = issue;
-                row.2 .2 = None;
-            } else {
-                rows.push((
-                    symbol.clone(),
-                    "BLOCKED",
-                    (None, None, None, None, None),
-                    issue,
-                    vec![],
-                    vec![],
-                ));
-            }
-        }
-        if d.clearing && refresh.is_none() {
-            let mut remaining: Vec<_> = self
+        if self.clearing && refresh.is_none() {
+            let mut remaining: Vec<_> = book
                 .held_symbols()?
                 .into_iter()
-                .filter(|s| !d.targets.excluded(s) && !rows.iter().any(|r| &r.0 == s))
+                .filter(|s| !self.targets.excluded(s) && !rows.iter().any(|r| &r.0 == s))
                 .collect();
             remaining.sort_unstable();
             for s in remaining {
@@ -300,30 +253,11 @@ impl Resident {
                     (None, Some(0.), None, None, None),
                     issue,
                     vec![],
-                    vec![],
-                ));
-            }
-        }
-        for (symbol, qty) in self.resolved_positions() {
-            if let Some(row) = rows.iter_mut().find(|r| r.0 == symbol) {
-                if row.4.is_empty() {
-                    row.2 .2 = Some(qty);
-                    row.2 .3 = Some(qty);
-                    row.2 .4 = Some(true);
-                }
-            } else {
-                rows.push((
-                    symbol,
-                    "NOOP",
-                    (None, None, Some(qty), Some(qty), Some(true)),
-                    None,
-                    vec![],
-                    vec![],
                 ));
             }
         }
         let (status, error, code) = summarize(&rows, refresh);
-        let empty_clear = d.clearing && rows.is_empty() && refresh.is_none();
+        let empty_clear = self.clearing && rows.is_empty() && refresh.is_none();
         let outcome = crate::conclusion::outcome_from_status(status);
         let skipped = if crate::conclusion::success(status) {
             rows.iter().filter(|r| skipped(r)).count()
@@ -340,7 +274,7 @@ impl Resident {
         let rows = rows
             .into_iter()
             .map(|row| {
-                let plan = d.evidence.get(&row.0);
+                let plan = self.evidence.get(&row.0);
                 let decision = crate::conclusion::decision(
                     &row,
                     plan.is_some_and(|p| p.strategy),

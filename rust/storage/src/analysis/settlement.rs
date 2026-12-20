@@ -63,13 +63,12 @@ pub(crate) fn amount(c: &Connection, account: i64, key: &str) -> rusqlite::Resul
 // A night session's calendar date can differ from its trading day.
 const FILLS: &str = "SELECT ctp_trade_key(json_extract(t.extra,'$.exchange_id') || ':' || ?2 || ':' || t.symbol || ':' || trim(json_extract(t.trade_id,'$'))),
  t.trade_price,t.trade_volume,json_extract(t.extra,'$.direction'),json_extract(t.extra,'$.offset_flag')
- FROM business_trade t JOIN executerecord e ON t.record_id=e.id
- WHERE e.account_id=?1 AND e.result_staged=0 AND e.channel_type='ctp'
+ FROM account_trade t WHERE t.account_id=?1
  AND json_extract(t.extra,'$.trading_day')=?2 AND t.trade_id IS NOT NULL
  UNION
- SELECT ctp_trade_key(trade_key),json_extract(payload,'$.price'),json_extract(payload,'$.volume'),
- CASE json_extract(payload,'$.direction') WHEN 'BUY' THEN '0' WHEN 'SELL' THEN '1' END,
- json_extract(payload,'$.offset') FROM account_external_trade WHERE account_id=?1
+ SELECT ctp_trade_key(json_extract(supplement,'$.key')),json_extract(supplement,'$.price'),json_extract(supplement,'$.volume'),
+ CASE json_extract(supplement,'$.direction') WHEN 'BUY' THEN '0' WHEN 'SELL' THEN '1' END,
+ json_extract(supplement,'$.offset') FROM account_trade WHERE supplement IS NOT NULL AND account_id=?1
  AND trade_key LIKE '%:' || ?2 || ':%'";
 
 struct Matches {

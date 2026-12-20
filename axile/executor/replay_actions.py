@@ -8,14 +8,20 @@ from math import isfinite
 from typing import Any
 from uuid import uuid4
 
+from axile.executor import quota
 from axile.executor.market_data_validation import DEFAULT_QUOTE_MAX_AGE_SECONDS
-from axile.executor.order_submission_context import get_order_submission_context
 from axile.executor.quote_quality import quote_observation
+
+
+def replay_observer(owner):
+    """固定当前录制段，避免晚到回执写入下一段。"""
+    recorder = getattr(owner, "replay_recorder", None)
+    return recorder.observer if recorder else None
 
 
 def record_quote(owner, quote):
     """只记录公共行情入口交付的标准报价。"""
-    observe = getattr(owner, "_replay_observer", None)
+    observe = replay_observer(owner)
     if observe is None:
         return
     try:
@@ -57,12 +63,9 @@ def _intent_value(value: object) -> object:
 
 def _action_context(owner: Any) -> dict[str, object]:
     try:
-        guard = owner.get_control_session()
+        guard = quota.get_control_session(owner)
         if guard is not None and guard.operation_source == "manual_cancel":
             return {"origin": "manual"}
-        context = get_order_submission_context()
-        if context and isinstance(context.get("execution_id"), str):
-            return {"execution_id": context["execution_id"], "origin": "execution"}
         if guard is not None and guard.context_kind == "execution" and isinstance(guard.execution_id, str):
             return {"execution_id": guard.execution_id, "origin": "execution"}
     except Exception:  # noqa: BLE001 - 读取旁路上下文不能改变报撤结果
@@ -79,7 +82,7 @@ def replay_operation[**P, R](operation: str) -> Callable[[Callable[P, R]], Calla
         @wraps(function)
         def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
             owner = args[0] if args else None
-            observe = getattr(owner, "_replay_observer", None)
+            observe = replay_observer(owner)
             if observe is None:
                 return function(*args, **kwargs)
             arguments = call_signature.bind_partial(*args, **kwargs).arguments

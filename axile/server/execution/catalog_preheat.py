@@ -51,3 +51,12 @@ def arm_catalog_preheat() -> None:
     window = preheat_window()
     if window is not None:
         get_catalog().arm_refresh(*window)
+
+
+async def preheat_account(runtime, now):
+    """在已连接账户的盘前窗口准备目录和结算资料。"""
+    from axile.server.settlement_fees import sync_latest_fees
+
+    if runtime.ready and preheat_window(now):
+        await runtime.catalog.update_priority(preheat=True)
+        await sync_latest_fees(runtime)

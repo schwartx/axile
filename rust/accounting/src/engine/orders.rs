@@ -11,7 +11,6 @@ pub type PositionView = (
     (f64, f64, f64, f64, bool),
 );
 pub type OrderView = (Vec<String>, &'static str, f64, f64, f64, f64, f64);
-type OrderOwnership = (u64, u64, Option<(String, f64)>);
 pub type QuoteRequest = (Option<f64>, f64, bool, bool);
 
 fn repair_fill(key: &Key, order: &Order) -> Option<Action> {
@@ -50,7 +49,6 @@ pub(super) struct Operation {
     next_check: f64,
     pieces: Option<VecDeque<Submission>>,
     exercise: Option<String>,
-    pub(super) replacing: Option<(String, f64)>,
     pub(super) result: Option<Result<&'static str, Failure>>,
 }
 
@@ -64,7 +62,6 @@ impl Operation {
             next_check: 0.,
             pieces: None,
             exercise: None,
-            replacing: None,
             result: None,
         }
     }
@@ -93,30 +90,7 @@ pub enum Condition {
     Order(u64, Option<bool>),
 }
 
-impl Driver {
-    // 发送登记可能由原生请求或先到的回执触发，归属在首次取得委托编号时确定。
-    pub(crate) fn submission(&self, symbol: &str) -> Option<OrderOwnership> {
-        let job = self
-            .jobs
-            .iter()
-            .find(|j| j.symbol == symbol && j.pending.is_some())?;
-        let op = job.leg.operations.front()?;
-        matches!(op.intent, Intent::Submit(_) | Intent::Replace(..))
-            .then(|| (job.leg.id, op.handle(), op.replacing.clone()))
-    }
-}
-
-#[axile_trace::trace_impl(MAP_2, ticket)]
 impl Resident {
-    pub(crate) fn replacement_basis(&self, symbol: &str) -> Option<(String, f64)> {
-        self.session
-            .execution
-            .driver
-            .as_ref()?
-            .submission(symbol)?
-            .2
-    }
-
     fn leg_orders(&self, leg: u64, handle: Option<u64>) -> Vec<(&Key, &Ownership)> {
         let mut keys: Vec<_> = self
             .session
@@ -149,49 +123,6 @@ impl Resident {
         let (id, trade) = &order.fills[index];
         let row = order.fill_row(id, &trade.read());
         Some(row)
-    }
-
-    pub fn strategy_orders(&self, run: &str, leg: u64) -> LedgerResult<Vec<u64>> {
-        self.driver(run)?.job(leg)?;
-        let mut seen = HashSet::new();
-        Ok(self
-            .leg_orders(leg, None)
-            .into_iter()
-            .filter_map(|(_, o)| seen.insert(o.handle).then_some(o.handle))
-            .collect())
-    }
-
-    pub fn strategy_trades(
-        &self,
-        run: &str,
-        leg: u64,
-        handle: Option<u64>,
-    ) -> LedgerResult<Vec<TradeRow>> {
-        self.driver(run)?.job(leg)?;
-        Ok(self.trade_rows(self.leg_orders(leg, handle).into_iter().map(|(k, _)| k)))
-    }
-
-    pub fn strategy_position(&self, run: &str, leg: u64) -> LedgerResult<PositionView> {
-        self.driver(run)?.job(leg)?.view(self)
-    }
-
-    pub fn strategy_volume(
-        &mut self,
-        run: &str,
-        leg: u64,
-        volume: Option<f64>,
-        cumulative_at: Option<i64>,
-    ) -> LedgerResult<Option<f64>> {
-        self.with_driver(run, |d, _| {
-            let leg = &mut d.job_mut(leg)?.leg;
-            leg.add_volume(volume, cumulative_at);
-            Ok(leg.market_volume)
-        })
-    }
-
-    pub fn strategy_order(&self, run: &str, leg: u64, handle: u64) -> LedgerResult<OrderView> {
-        self.driver(run)?.job(leg)?;
-        self.order_view(leg, handle, true)
     }
 
     fn order_view(&self, leg: u64, handle: u64, details: bool) -> LedgerResult<OrderView> {
@@ -248,40 +179,107 @@ impl Resident {
         };
         Ok((ids, state, quantity, filled, pending, price, initial_price))
     }
+}
+
+#[axile_trace::trace_impl(MAP_2, ticket)]
+impl Driver {
+    pub fn strategy_orders(&self, book: &Resident, run: &str, leg: u64) -> LedgerResult<Vec<u64>> {
+        self.require_owner(book, run)?;
+        self.job(leg)?;
+        let mut seen = HashSet::new();
+        Ok(book
+            .leg_orders(leg, None)
+            .into_iter()
+            .filter_map(|(_, o)| seen.insert(o.handle).then_some(o.handle))
+            .collect())
+    }
+
+    pub fn strategy_trades(
+        &self,
+        book: &Resident,
+        run: &str,
+        leg: u64,
+        handle: Option<u64>,
+    ) -> LedgerResult<Vec<TradeRow>> {
+        self.require_owner(book, run)?;
+        self.job(leg)?;
+        let mut rows = Vec::new();
+        for (key, _) in book.leg_orders(leg, handle) {
+            let order = book.account.orders[key].read();
+            for (id, entity) in &order.fills {
+                let trade = entity.read();
+                rows.push((trade.booked, order.fill_row(id, &trade)));
+            }
+        }
+        rows.sort_by_key(|row| row.0);
+        Ok(rows.into_iter().map(|(_, t)| t).collect())
+    }
+
+    pub fn strategy_position(
+        &self,
+        book: &Resident,
+        run: &str,
+        leg: u64,
+    ) -> LedgerResult<PositionView> {
+        self.require_owner(book, run)?;
+        self.job(leg)?.view(book)
+    }
+
+    pub fn strategy_volume(
+        &mut self,
+        run: &str,
+        leg: u64,
+        volume: Option<f64>,
+        cumulative_at: Option<i64>,
+    ) -> LedgerResult<Option<f64>> {
+        self.require(run)?;
+        let leg = &mut self.job_mut(leg)?.leg;
+        leg.add_volume(volume, cumulative_at);
+        Ok(leg.market_volume)
+    }
+
+    pub fn strategy_order(
+        &self,
+        book: &Resident,
+        run: &str,
+        leg: u64,
+        handle: u64,
+    ) -> LedgerResult<OrderView> {
+        self.require_owner(book, run)?;
+        self.job(leg)?;
+        book.order_view(leg, handle, true)
+    }
 
     pub fn watch(
         &mut self,
+        book: &mut Resident,
         run: &str,
         leg: u64,
         condition: Condition,
         deadline: Option<f64>,
     ) -> LedgerResult<u64> {
-        self.with_driver(run, |d, book| {
-            if let Condition::Order(h, _) = condition {
-                book.order_view(leg, h, false)?;
-            }
-            let ticket = book.ticket();
-            let job = d.job_mut(leg)?;
-            if job.leg.returned || deadline.is_some_and(|v| !v.is_finite()) {
-                return Err(invalid("等待请求无效"));
-            }
-            job.leg.waits.push(Wait {
-                ticket,
-                condition,
-                deadline: deadline.unwrap_or(f64::INFINITY),
-            });
-            Ok(ticket)
-        })
+        self.require_owner(book, run)?;
+        if let Condition::Order(h, _) = condition {
+            book.order_view(leg, h, false)?;
+        }
+        let ticket = book.ticket();
+        let job = self.job_mut(leg)?;
+        if job.leg.returned || deadline.is_some_and(|v| !v.is_finite()) {
+            return Err(invalid("等待请求无效"));
+        }
+        job.leg.waits.push(Wait {
+            ticket,
+            condition,
+            deadline: deadline.unwrap_or(f64::INFINITY),
+        });
+        Ok(ticket)
     }
 
     pub fn withdraw(&mut self, run: &str, leg: u64, ticket: u64) {
-        if self.execution() != Some(run) {
+        if self.run != run {
             return;
         }
-        let Some(driver) = self.session.execution.driver.as_mut() else {
-            return;
-        };
-        let Ok(job) = driver.job_mut(leg) else { return };
+        let Ok(job) = self.job_mut(leg) else { return };
         job.leg.waits.retain(|w| w.ticket != ticket);
         let ops = &mut job.leg.operations;
         let Some(index) = ops.iter().position(|o| o.ticket == ticket) else {
@@ -298,13 +296,10 @@ impl Resident {
     }
 
     pub fn market_event(&mut self, run: &str, leg: u64, trade: bool, volume: Option<f64>) -> bool {
-        if self.execution() != Some(run) {
+        if self.run != run {
             return false;
         }
-        let Some(d) = self.session.execution.driver.as_mut() else {
-            return false;
-        };
-        let Ok(job) = d.job_mut(leg) else {
+        let Ok(job) = self.job_mut(leg) else {
             return false;
         };
         job.leg.add_volume(volume, None);
@@ -324,57 +319,57 @@ impl Resident {
     #[record(crate::engine::trace)]
     pub fn request(
         &mut self,
+        book: &mut Resident,
         run: &str,
         leg: u64,
         intent: Intent,
         deadline: Option<f64>,
     ) -> LedgerResult<u64> {
-        self.with_driver(run, |d, book| {
-            let ticket = book.ticket();
-            if d.stop.is_some() {
-                return Err(runtime("执行正在终止"));
+        self.require_owner(book, run)?;
+        let ticket = book.ticket();
+        if self.stop.is_some() {
+            return Err(runtime("执行正在终止"));
+        }
+        if deadline.is_some_and(|t| !t.is_finite()) {
+            return Err(invalid("操作截止时间无效"));
+        }
+        let deadline = deadline
+            .unwrap_or(f64::INFINITY)
+            .min(self.deadline.unwrap_or(f64::INFINITY));
+        let allow_resting = self.allow_resting;
+        let job = self.job_mut(leg)?;
+        if job.leg.returned {
+            return Err(runtime("策略已退出"));
+        }
+        if let Intent::Cancel(h) | Intent::Replace(h, _) = intent {
+            book.order_view(leg, h, false)?;
+            if job.leg.leave.get(&h) == Some(&LeaveOrder::CancelUnconfirmed) {
+                return Err(runtime("撤单尚未核清，禁止重复撤单和替换"));
             }
-            if deadline.is_some_and(|t| !t.is_finite()) {
-                return Err(invalid("操作截止时间无效"));
+        }
+        if !matches!(intent, Intent::Cancel(_)) {
+            if let Some(e) = job.error.as_ref() {
+                return Err(runtime(e.message.clone()));
             }
-            let deadline = deadline
-                .unwrap_or(f64::INFINITY)
-                .min(d.deadline.unwrap_or(f64::INFINITY));
-            let persist = d.persist;
-            let job = d.job_mut(leg)?;
-            if job.leg.returned {
-                return Err(runtime("策略已退出"));
-            }
-            if let Intent::Cancel(h) | Intent::Replace(h, _) = intent {
-                book.order_view(leg, h, false)?;
-                if job.leg.leave.get(&h) == Some(&LeaveOrder::CancelUnconfirmed) {
-                    return Err(runtime("撤单尚未核清，禁止重复撤单和替换"));
-                }
-            }
-            if !matches!(intent, Intent::Cancel(_)) {
-                if let Some(e) = job.error.as_ref() {
-                    return Err(runtime(e.message.clone()));
-                }
-            }
-            if let Intent::Submit((qty, price, market, keep))
-            | Intent::Replace(_, (qty, price, market, keep)) = &intent
+        }
+        if let Intent::Submit((qty, price, market, keep))
+        | Intent::Replace(_, (qty, price, market, keep)) = &intent
+        {
+            if job.option
+                || !price.is_finite()
+                || (!*market && *price <= 0.)
+                || qty.is_some_and(|q| q <= 0. || !q.is_finite())
             {
-                if job.option
-                    || !price.is_finite()
-                    || (!*market && *price <= 0.)
-                    || qty.is_some_and(|q| q <= 0. || !q.is_finite())
-                {
-                    return Err(invalid("委托意图价格或数量无效"));
-                }
-                if *keep && (!persist || job.rules.clear) {
-                    return Err(runtime("保留挂单需要持久化审计，清仓不能保留挂单"));
-                }
+                return Err(invalid("委托意图价格或数量无效"));
             }
-            job.leg
-                .operations
-                .push_back(Operation::new(ticket, intent, deadline));
-            Ok(ticket)
-        })
+            if *keep && (!allow_resting || job.rules.clear) {
+                return Err(runtime("保留挂单需要持久化审计，清仓不能保留挂单"));
+            }
+        }
+        job.leg
+            .operations
+            .push_back(Operation::new(ticket, intent, deadline));
+        Ok(ticket)
     }
 }
 
@@ -411,8 +406,8 @@ pub fn position_side(buy: bool, closing: bool) -> &'static str {
 }
 
 impl Job {
-    fn closing(&self, book: &Resident, p: PositionQuantities) -> bool {
-        if book.opening_leg(&self.symbol, self.leg.buy) {
+    fn closing(&self, p: PositionQuantities) -> bool {
+        if self.plan.opening_leg(self.leg.buy) {
             return false;
         }
         if self.rules.dual || self.rules.offset {
@@ -452,7 +447,7 @@ impl Job {
 
     fn view(&self, book: &Resident) -> LedgerResult<PositionView> {
         let leg = &self.leg;
-        let target = self.target(book);
+        let target = self.target();
         let mut filled = 0.;
         let mut pending = 0.;
         let mut terminal = true;
@@ -471,7 +466,7 @@ impl Job {
                 pending += fill.remaining;
             }
         }
-        if let Some(order) = book.session.execution.symbols[&self.symbol].reservation {
+        if let Some(order) = book.session.execution.reservations.get(&self.symbol) {
             if order.state != crate::execution::SendState::Registered {
                 pending += order.qty;
             }
@@ -492,7 +487,7 @@ impl Job {
                 (filled, pending, remaining, 0., false),
             ));
         };
-        let closing = self.closing(book, p);
+        let closing = self.closing(p);
         let residual = if leg.buy { target - p.0 } else { p.0 - target };
         let mut available = (residual.min(remaining) - pending).max(0.);
         if closing {
@@ -718,7 +713,8 @@ impl Job {
     fn send(&mut self, action: Action, book: &mut Resident, batch: &mut Batch) -> LedgerResult<()> {
         let ticket = book.ticket();
         if let Action::Submit(piece) = &action {
-            book.reserve(&self.symbol, piece, ticket)?;
+            self.plan
+                .reserve(book, &self.symbol, piece, ticket, self.leg.id)?;
         }
         self.pending = Some(ticket);
         batch.commands.push(Command {
@@ -777,7 +773,7 @@ impl Job {
         }
         batch.by(op.deadline);
         if let Intent::Exercise(ref action, qty, check, _) = op.intent {
-            if !self.option || self.leg.exercise_done || qty as f64 != self.target(book) {
+            if !self.option || self.leg.exercise_done || qty as f64 != self.target() {
                 return Err(Failure::failed("期权指令与本轮账户目标不符"));
             }
             if let Some(id) = op.exercise.as_ref() {
@@ -822,7 +818,7 @@ impl Job {
             Intent::Submit(q) | Intent::Replace(_, q) => q,
             _ => unreachable!(),
         };
-        if self.leg.returned || self.persist_failed {
+        if self.leg.returned {
             return Err(Failure::failed("策略已退出或订单审计保存失败"));
         }
         if op.pieces.is_none() {
@@ -849,7 +845,6 @@ impl Job {
             return Ok(self.repair(book, now, batch));
         }
         let piece = pieces.pop_front().unwrap();
-        op.replacing = piece.parent.clone();
         Ok(Some(Action::Submit(piece)))
     }
 
@@ -861,24 +856,6 @@ impl Job {
         now: f64,
     ) -> LedgerResult<()> {
         match action {
-            Action::SaveOrders(_, _, updates) => {
-                if let Some(f) = reply.failure {
-                    self.persist_failed = true;
-                    self.error.get_or_insert(f);
-                } else {
-                    for (revision, row) in updates {
-                        if let Some(owner) = book
-                            .session
-                            .execution
-                            .owned
-                            .get_mut(&(row.0.clone(), row.1.clone()))
-                        {
-                            owner.saved = Some(*revision);
-                        }
-                    }
-                }
-                return Ok(());
-            }
             Action::Reconcile(_) | Action::Trades(_) => {
                 // 单笔查询刚揭示逐笔缺口时立即补查。同类请求失败或无进展时仍按原周期重试。
                 let missing = matches!(action, Action::Reconcile(key)
@@ -899,7 +876,7 @@ impl Job {
         if let Some(mut f) = reply.failure {
             // 行情或限频可在进入渠道发送窗口之前阻断，已分配的排队占用也必须释放。
             if matches!(action, Action::Submit(_)) {
-                if let Some(r) = book.session.execution.symbols[&self.symbol].reservation {
+                if let Some(r) = book.session.execution.reservations.get(&self.symbol) {
                     book.fail_send(&self.symbol, r.token, false)?;
                 }
             }
@@ -921,7 +898,7 @@ impl Job {
                 }
                 return Ok(());
             }
-            if book.recovery.unknown.contains(&self.symbol) {
+            if book.unknown.contains(&self.symbol) {
                 f.code = "COMMON.ORDER.SEND_UNKNOWN".into();
                 f.blocked = false;
                 self.error.get_or_insert(f.clone());
@@ -1001,73 +978,12 @@ impl Job {
         None
     }
 
-    fn checkpoint(&self, book: &Resident) -> Option<Action> {
-        let mut updates = Vec::new();
-        let mut initial = true;
-        for (k, owner) in &book.session.execution.owned {
-            if k.0 != self.symbol {
-                continue;
-            }
-            let order = book.account.orders.get(k)?.read();
-            initial &= owner.saved.is_none();
-            if owner.saved == Some(order.revision) {
-                continue;
-            }
-            let f = &order.fields;
-            let row = (
-                k.0.clone(),
-                k.1.clone(),
-                f.0.clone(),
-                f.1.clone(),
-                f.2,
-                f.3,
-                f.4.clone(),
-                order.effective(),
-            );
-            updates.push((order.revision, row));
-        }
-        if updates.is_empty() {
-            return None;
-        }
-        let start = book.session.execution.symbols[&self.symbol].baseline;
-        // 变化行与同一时刻的预期仓位原子入审计；跨阶段和改价都沿用本轮起点。
-        let expected = if updates
-            .iter()
-            .all(|(_, row)| crate::activity::terminal(&row.6))
-        {
-            let mut rows: Vec<_> = book
-                .session
-                .execution
-                .owned
-                .keys()
-                .filter(|k| k.0 == self.symbol)
-                .map(|k| book.account.orders[k].read().evidence(k))
-                .collect();
-            rows.sort_unstable_by(|a, b| a.1.cmp(&b.1));
-            crate::execution::confirmed_position(start, &rows)
-        } else {
-            None
-        };
-        Some(Action::SaveOrders(
-            initial.then_some(start),
-            expected,
-            updates,
-        ))
-    }
-
     pub(super) fn progress(
         &mut self,
         book: &mut Resident,
         now: f64,
-        persist: bool,
         batch: &mut Batch,
     ) -> LedgerResult<bool> {
-        if persist && !self.persist_failed {
-            if let Some(action) = self.checkpoint(book) {
-                self.send(action, book, batch)?;
-                return Ok(false);
-            }
-        }
         if book.account.invalid && self.error.is_none() {
             self.error = Some(Failure::blocked(
                 "COMMON.POSITION.UNCONFIRMED",

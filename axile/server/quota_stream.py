@@ -118,7 +118,7 @@ class AccountControlMonitor:
             dict(zip(account_ids, sources, strict=True)),
             clock_now_ms(),
             clock_now_iso(),
-            _trading.AccountLedger.control_history,
+            _trading.Risk.control_history,
             display,
             sessions,
         )

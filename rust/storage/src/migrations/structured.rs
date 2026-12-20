@@ -11,6 +11,7 @@ mod guards;
 pub(super) use guards::analysis_triggers;
 mod schema;
 mod times;
+mod trades;
 
 pub(super) use business::convert_result_ticks;
 

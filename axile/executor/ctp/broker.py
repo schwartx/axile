@@ -5,6 +5,7 @@ from __future__ import annotations
 import shutil
 import tempfile
 import threading
+from collections import OrderedDict
 from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -224,11 +225,6 @@ class CTPBroker(Broker):
 
     path: Path | None = None
 
-    @property
-    def trader_started(self) -> bool:
-        """交易 API 是否已创建。"""
-        return self._trader_api is not None
-
     def _open(self, config, events, connection) -> None:
         """连接交易前置。"""
         self.path = Path(tempfile.mkdtemp(prefix="axile-ctp-"))
@@ -309,6 +305,7 @@ class CTPBroker(Broker):
         self._market_start_lock = threading.Lock()
         self._query_lock = threading.Lock()
         self._request_id = 0
+        self._cancel_targets = OrderedDict()
         self._order_ref = 0
         self._trading_day = ""
         self._rates_session = object()
@@ -343,12 +340,16 @@ class CTPBroker(Broker):
             self._request_id += 1
             return self._request_id
 
-    def _on_control_action_error(self, row, info, request_id=None) -> None:
+    def _on_cancel_error(self, row, info, request_id=None) -> None:
         """撤单拒绝仅按请求身份关联，不能用订单号猜测多次撤单。"""
         detail = insert_error_detail(info)
         if detail is not None:
             rid = request_id or getattr(row, "RequestID", None)
-            self.on_order(row, cancel_error=detail, request_id=rid)
+            with self._lock:
+                target = self._cancel_targets.pop(rid, None)
+            if target:
+                symbol, order_id, context = target
+                self.on_order(row, cancel_error=((symbol, order_id), detail), context=context)
         self._log_error(info, "撤单")
 
     def _report_stage_failure(self, stage, error, *, timeout=False):
@@ -1011,13 +1012,12 @@ class CTPBroker(Broker):
         )
 
     def place_order(self, symbol, direction, order_type, volume, price=0, *, before_send=None, **kwargs):
-        """请求号和委托身份必须在同步回报可能到达之前确定。"""
+        """先确认委托身份，再提交报单。"""
         with self._lock:
             req, order = self.prepare_order(symbol, direction, order_type, volume, price, **kwargs)
-            rid = self._next_id()
             if before_send:
-                before_send(order, rid)
-            self._send("ReqOrderInsert", req, rid=rid)
+                before_send(order)
+            self._send("ReqOrderInsert", req)
             return order
 
     def prepare_order(self, symbol, direction, order_type, volume, price=0, **kwargs):
@@ -1053,9 +1053,17 @@ class CTPBroker(Broker):
             self._require_session_ready()
             req = build_order_cancel(self._config(), symbol=symbol, key=key)
             rid = self._next_id()
-            if before_send:
-                before_send(rid)
-            self._send("ReqOrderAction", req, rid=rid)
+            # OnErrRtnOrderAction 只返回请求字段，没有独立的请求号参数。
+            req.RequestID = rid
+            context = before_send() if before_send else None
+            self._cancel_targets[rid] = (symbol, order_id, context)
+            if len(self._cancel_targets) > 512:
+                self._cancel_targets.popitem(last=False)
+            try:
+                self._send("ReqOrderAction", req, rid=rid)
+            except CtpRequestError:
+                self._cancel_targets.pop(rid, None)
+                raise
         return True
 
     def submit_option_action(self, symbol, action, volume, **kwargs):
@@ -1138,6 +1146,7 @@ class CTPBroker(Broker):
                 )
                 return
             self._trading_day = str(row.TradingDay)
+            self.on_connection("trading_day", self._trading_day)
             self._rates_session = object()
             self._front_id = int(row.FrontID)
             self._session_id = int(row.SessionID)
@@ -1791,7 +1800,6 @@ class CTPBroker(Broker):
     def before_close(self):
         """标记交易和行情已断开，唤醒等待中的查询。"""
         with self._market_start_lock, self._lock:
-            self.on_connection("closed")
             self._ready = False
             self._set_market_status("disconnected")
         self._monitoring = False

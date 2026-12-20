@@ -6,9 +6,11 @@ import pytest
 from openctp_ctp import thosttraderapi as td
 
 from axile.common.serialization import copy_data
+from axile.executor import pricing
 from axile.executor.algorithms.utils.clock import clock_now_ms
+from axile.executor.commands import _require_ctp_order_ready
 from axile.executor.constants.trading import PositionDirection
-from axile.executor.ctp import _require_new_order_ready, create_executor, settlement
+from axile.executor.ctp import settlement
 from axile.executor.ctp.broker import CTPBroker
 from axile.executor.ctp.errors import CtpRequestError
 from axile.ledger import AccountRevisionChanged, Ledger
@@ -19,9 +21,13 @@ from tests.support.account_snapshot import account_snapshot
 @pytest.fixture
 def broker():
     """创建无网络的 CTP 会话和原生委托成交样本。"""
-    executor = create_executor(CTPBroker(None), Ledger())
-    executor.broker._trading_day = "20260909"
-    executor.broker._ready = executor.broker._trader_connected = True
+    from axile.executor.ctp import bind_reports
+
+    session = CTPBroker(None)
+    runtime = SimpleNamespace(broker=session, ledger=Ledger(), channel_type="ctp")
+    bind_reports(session, runtime.ledger)
+    session._trading_day = "20260909"
+    session._ready = session._trader_connected = True
     identity = dict(TradingDay="20260909", OrderRef="10", InstrumentID="ag2612", ExchangeID="SHFE", OrderSysID="100")
     order = SimpleNamespace(
         **identity,
@@ -34,10 +40,10 @@ def broker():
     )
     trade = SimpleNamespace(**identity, TradeID="T1", Volume=1, Price=9000)
     try:
-        settlement._index_order_identities(executor, [executor.broker._convert_order(order)])
-        yield SimpleNamespace(executor=executor, order=order, trade=trade)
+        settlement._index_order_identities(runtime, [session._convert_order(order)])
+        yield SimpleNamespace(runtime=runtime, order=order, trade=trade)
     finally:
-        executor.broker.close()
+        session.close()
 
 
 def changed(row, **fields):
@@ -47,33 +53,33 @@ def changed(row, **fields):
 
 def test_old_session_same_ref_uses_exchange_identity(broker):
     """跨会话委托引用相同时按交易所委托标识关联。"""
-    executor = broker.executor
+    runtime = broker.runtime
     # 当前会话复用 OrderRef，但系统编号不同。
-    executor.broker.on_order(changed(broker.order, SessionID=2, OrderSysID="new"))
-    executor.broker._on_trade(broker.trade)
-    executor.broker._on_trade(broker.trade)
-    executor.broker._on_trade(changed(broker.trade, TradeID="T2"))
-    received = executor.ledger.order_trades(("ag2612", "20260909:7:1:10"))
+    runtime.broker.on_order(changed(broker.order, SessionID=2, OrderSysID="new"))
+    runtime.broker._on_trade(broker.trade)
+    runtime.broker._on_trade(broker.trade)
+    runtime.broker._on_trade(changed(broker.trade, TradeID="T2"))
+    received = runtime.ledger.order_trades(("ag2612", "20260909:7:1:10"))
     assert [(t.trade_id, t.order_id) for t in received] == [("T1", "20260909:7:1:10"), ("T2", "20260909:7:1:10")]
 
 
 def test_trade_before_order_is_retained_blocks_new_orders_and_replayed_once(broker):
     """早到成交阻止新委托，关联成功后只入账一次。"""
-    executor = broker.executor
+    runtime = broker.runtime
     trade = changed(broker.trade, OrderSysID="late", TradeID="T2")
-    executor.broker._on_trade(trade)
-    executor.broker._on_trade(trade)
+    runtime.broker._on_trade(trade)
+    runtime.broker._on_trade(trade)
     key = ("ag2612", "20260909:7:1:11")
-    assert not executor.ledger.order_trades(key)
-    assert executor.ledger.orders_blocked()
+    assert not runtime.ledger.order_trades(key)
+    assert runtime.ledger.orders_blocked()
     with pytest.raises(CtpRequestError, match="未归属"):
-        _require_new_order_ready(executor)
-    executor.broker.on_order(changed(broker.order, OrderSysID="late", OrderRef="11"))
-    assert [trade.order_id for trade in executor.ledger.order_trades(key)] == ["20260909:7:1:11"]
-    executor.broker._on_trade(trade)
-    executor.broker.on_order(changed(broker.order, OrderSysID="late", OrderRef="11"))
-    assert len(executor.ledger.order_trades(key)) == 1
-    _require_new_order_ready(executor)
+        _require_ctp_order_ready(runtime)
+    runtime.broker.on_order(changed(broker.order, OrderSysID="late", OrderRef="11"))
+    assert [trade.order_id for trade in runtime.ledger.order_trades(key)] == ["20260909:7:1:11"]
+    runtime.broker._on_trade(trade)
+    runtime.broker.on_order(changed(broker.order, OrderSysID="late", OrderRef="11"))
+    assert len(runtime.ledger.order_trades(key)) == 1
+    _require_ctp_order_ready(runtime)
 
 
 def test_standard_reports_need_no_channel_identity():
@@ -95,8 +101,8 @@ def test_standard_reports_need_no_channel_identity():
 @pytest.mark.parametrize("change", [{"trade_volume": 2}, {"exchange_order_id": "100"}])
 def test_conflicting_pending_fill_cannot_use_a_known_order(broker, change):
     """同一成交不能在补齐委托时静默变更数量或归属。"""
-    ledger = broker.executor.ledger
-    trade = broker.executor.broker._convert_trade(changed(broker.trade, OrderSysID="late"))
+    ledger = broker.runtime.ledger
+    trade = broker.runtime.broker._convert_trade(changed(broker.trade, OrderSysID="late"))
     ledger.record_trade(trade, (10, False, True), None)
     with pytest.raises(RuntimeError, match="冲突"):
         ledger.record_trade(copy_data(trade, update=change), (10, False, True), None)
@@ -106,16 +112,14 @@ def test_conflicting_pending_fill_cannot_use_a_known_order(broker, change):
 
 def test_ambiguous_mapping_cannot_overwrite_previous_identity(broker):
     """有歧义的映射不能覆盖已确认的委托身份。"""
-    executor = broker.executor
+    runtime = broker.runtime
     with pytest.raises(CtpRequestError, match="歧义"):
-        settlement._index_order_identities(
-            executor, [executor.broker._convert_order(changed(broker.order, SessionID=9))]
-        )
+        settlement._index_order_identities(runtime, [runtime.broker._convert_order(changed(broker.order, SessionID=9))])
     with pytest.raises(CtpRequestError, match="唯一"):
-        settlement._convert_trade(executor, broker.trade)
-    assert executor.ledger.orders_blocked()
+        settlement.identify_trade(runtime.ledger, runtime.broker._convert_trade(broker.trade))
+    assert runtime.ledger.orders_blocked()
     with pytest.raises(CtpRequestError, match="歧义"):
-        _require_new_order_ready(executor)
+        _require_ctp_order_ready(runtime)
 
 
 def market_quote(symbol: str) -> PriceData:
@@ -138,27 +142,27 @@ def market_quote(symbol: str) -> PriceData:
 )
 def test_bad_quote_blocks_sizing_and_submission(broker, ages, day, last):
     """验证无效行情同时阻止定量和下单。"""
-    executor = broker.executor
-    executor.broker._instruments["ag2612"] = SimpleNamespace(PriceTick=1, VolumeMultiple=15)
+    runtime = broker.runtime
+    runtime.broker._instruments["ag2612"] = SimpleNamespace(PriceTick=1, VolumeMultiple=15)
     quote = market_quote("ag2612")
     now = quote.timestamp / 1000
     quote = quote.updated(trading_day="20260909", received_at=now, lower_limit_price=80, upper_limit_price=120)
-    executor.broker._quotes["ag2612"] = quote
-    assert executor.broker._quote_error("ag2612") is None
+    runtime.broker._quotes["ag2612"] = quote
+    assert runtime.broker._quote_error("ag2612") is None
     exchange_age, receive_age = ages
     quote = quote.updated(
         timestamp=int(quote.timestamp - exchange_age * 1000), received_at=now - receive_age, trading_day=day
     )
     quote = copy_data(quote, update={"last_price": last})
-    executor.broker._quotes["ag2612"] = quote
-    assert executor.pricing("ag2612", 0.5, account_snapshot(), quote, {}).status == "UNAVAILABLE"
+    runtime.broker._quotes["ag2612"] = quote
+    assert pricing.pricing(runtime, "ag2612", 0.5, account_snapshot(), quote, {}).status == "UNAVAILABLE"
     with pytest.raises(CtpRequestError, match="行情不可用于新单"):
-        executor.broker._validate_order_quote("ag2612", 100, td.THOST_FTDC_OPT_LimitPrice)
+        runtime.broker._validate_order_quote("ag2612", 100, td.THOST_FTDC_OPT_LimitPrice)
 
 
 def test_late_trade_already_in_account_snapshot_is_not_counted_twice(broker):
     """同一订单第二笔先到时，先到的成交量不能替代被快照覆盖的第一笔。"""
-    executor = broker.executor
+    runtime = broker.runtime
     order = changed(
         broker.order,
         CombOffsetFlag=td.THOST_FTDC_OF_Open,
@@ -172,20 +176,20 @@ def test_late_trade_already_in_account_snapshot_is_not_counted_twice(broker):
     fee = PositionFee(position.symbol, position.direction.value, 15, **attrs)
     updated = copy_data(position, update={"volume_multiple": 15, "position_cost": 135000, "fee_rows": [fee]})
     assets = copy_data(assets, update={"positions": [updated]})
-    executor.broker.on_order(order)
+    runtime.broker.on_order(order)
     ctp = (Turnover.aggregate(assets), clock_now_ms())
     with pytest.raises(AccountRevisionChanged):
-        executor.remember_assets(assets, None, trading_day=executor.broker._trading_day, ctp=ctp)
-    confirmed = [settlement._convert_trade(executor, trade)]
-    executor.remember_assets(assets, None, trading_day=executor.broker._trading_day, ctp=ctp, confirmed=confirmed)
+        runtime.ledger.remember_assets(assets, None, trading_day=runtime.broker._trading_day, ctp=ctp)
+    confirmed = [settlement.identify_trade(runtime.ledger, runtime.broker._convert_trade(trade))]
+    runtime.ledger.remember_assets(assets, None, trading_day=runtime.broker._trading_day, ctp=ctp, confirmed=confirmed)
 
-    assert executor.estimate_equity()["positions"][0]["volume"] == 1
-    executor.broker._on_trade(changed(trade, TradeID="T2", Price=9100))
-    executor.broker._on_trade(trade)
-    executor.broker._on_trade(trade)
-    executor.broker.on_order(changed(order, VolumeTraded=2, OrderStatus=td.THOST_FTDC_OST_AllTraded))
-    assert executor.estimate_equity()["positions"][0]["volume"] == 2
-    assert executor.ledger.positions()[0].position_cost == 271500
+    assert settlement.estimate_equity(runtime)["positions"][0]["volume"] == 1
+    runtime.broker._on_trade(changed(trade, TradeID="T2", Price=9100))
+    runtime.broker._on_trade(trade)
+    runtime.broker._on_trade(trade)
+    runtime.broker.on_order(changed(order, VolumeTraded=2, OrderStatus=td.THOST_FTDC_OST_AllTraded))
+    assert settlement.estimate_equity(runtime)["positions"][0]["volume"] == 2
+    assert runtime.ledger.positions()[0].position_cost == 271500
 
 
 def test_trade_identity_is_shared_by_orders_and_fills():

@@ -58,8 +58,7 @@ impl Shutdown {
     pub(super) fn complete(&mut self, book: &Resident, action: &Cleanup, reply: Reply) {
         match action {
             Cleanup::Query(symbol) => {
-                self.unconfirmed |=
-                    reply.failure.is_some() || book.recovery.unknown.contains(symbol);
+                self.unconfirmed |= reply.failure.is_some() || book.unknown.contains(symbol);
                 let mut orders: Vec<_> = book
                     .session
                     .cancellation_basis()

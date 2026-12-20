@@ -24,13 +24,19 @@ name = Path(sys.argv[1]).name.split('.')[0]
 spec = importlib.util.spec_from_file_location(name, sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
-if name == '_trading':
-    if not all(callable(getattr(module, entry, None)) for entry in ('mark_contracts', 'settle_follow', 'AccountLedger', 'ReplayCapture', 'prepare_execution', 'product_deadlines', 'volume_bounds')):
+def verify_trading(module):
+    if not all(callable(getattr(module, entry, None)) for entry in ('Risk', 'Executor', 'start_account_storage', 'mark_contracts', 'settle_follow', 'AccountLedger', 'ReplayCapture', 'prepare_execution', 'product_deadlines', 'volume_bounds')):
         raise RuntimeError('Missing trading functions')
     if not module.futures_close_presets(True) or not module.futures_close_presets(False):
         raise RuntimeError('Missing futures close presets')
-    if not all(callable(getattr(module.AccountLedger, method, None)) for method in ('bind_replay', 'control_baseline', 'open_control', 'control_snapshot', 'control_records', 'dispatch', 'start_engine', 'advance', 'respond', 'initial_execution', 'strategy_position', 'stage_execution', 'stage_closed', 'execution_symbols')):
-        raise RuntimeError('Missing resident execution engine')
+    if not all(callable(getattr(module.AccountLedger, method, None)) for method in ('bind_replay', 'initial_execution')):
+        raise RuntimeError('Missing account ledger')
+    if not all(callable(getattr(module, name, None)) for name in ('OrderSweep','preview_weights','clear_targets','stage_closed','futures_scope')):
+        raise RuntimeError('Missing account operations')
+    if not all(callable(getattr(module.Risk, method, None)) for method in ('control_baseline', 'open_control', 'control_snapshot', 'control_records', 'dispatch')):
+        raise RuntimeError('Missing account risk control')
+    if not all(callable(getattr(module.Executor, method, None)) for method in ('advance', 'respond', 'strategy_position', 'stage_execution', 'execution_symbols')):
+        raise RuntimeError('Missing execution engine')
     if not all(callable(getattr(module.MarketFeed, method, None)) for method in ('quote', 'watch', 'request')):
         raise RuntimeError('Missing execution market feed')
     basis = module.AccountAssets(available_cash=1, total_asset=1, market_value=0, currency="USD", update_time="1970-01-01T00:00:00Z", source="live")
@@ -43,11 +49,11 @@ if name == '_trading':
     valuation, session = module.mark_contracts({"wallet": 1, "legs": {}}, {}, False)
     if valuation["equity"] != 1 or session.settle({}, {})["equity"] != 1:
         raise RuntimeError('Incompatible contract simulation API')
-    sys.exit(0)
+verify_trading(module._trading)
 if getattr(module, 'ANALYSIS_FACT_SCHEMA', None) != 42:
     raise RuntimeError('Native extension requires analysis fact schema 42')
-if getattr(module, 'PUBLIC_HEAD', None) != '0050':
-    raise RuntimeError('Native extension requires public migration head 0050')
+if getattr(module, 'PUBLIC_HEAD', None) != '0052':
+    raise RuntimeError('Native extension requires public migration head 0052')
 if getattr(module, 'EXECUTION_REPLAY_SCHEMA', None) != 2 or not hasattr(module.ExecutionReplayWriter, 'append_bytes'):
     raise RuntimeError('Native extension requires execution replay schema 2')
 if getattr(module, 'TRANSFER_PACKAGE_VERSION', None) != 1:
@@ -95,10 +101,9 @@ class NativeAnalysisBuildHook(BuildHookInterface):
     def initialize(self, version: str, build_data: dict[str, Any]) -> None:
         """Include validated native artifacts with the crate's CPython 3.12 stable ABI tag."""
         native_dir = Path(self.root) / "axile" / "server" / "_native"
-        for module in ("_core", "_trading"):
-            extension = native_dir / (module + (".pyd" if os.name == "nt" else ".abi3.so"))
-            verify_native_extension(extension)
-            build_data.setdefault("force_include", {})[str(extension)] = extension.relative_to(self.root).as_posix()
+        extension = native_dir / ("_core.pyd" if os.name == "nt" else "_core.abi3.so")
+        verify_native_extension(extension)
+        build_data.setdefault("force_include", {})[str(extension)] = extension.relative_to(self.root).as_posix()
         # A local build has not been audited for manylinux/musllinux compliance.
         platform = next(tag.platform for tag in sys_tags() if not tag.platform.startswith(("manylinux", "musllinux")))
         build_data["pure_python"] = False

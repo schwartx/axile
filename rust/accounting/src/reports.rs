@@ -91,6 +91,8 @@ pub struct Account {
     unbound: HashMap<OrderKey, Vec<FillKey>>,
     pub(crate) trades: HashMap<FillKey, Shared<Trade>>,
     booked_count: usize,
+    // 只保留尚未取走的实体引用，补查不会推进记账序号。
+    pub(crate) changed_trades: HashMap<FillKey, Shared<Trade>>,
     // 柜台已返回更高的当日累计量，但无法取得覆盖明细时仍要拒绝后续旧快照。
     high_water: Option<f64>,
     pub invalid: bool,
@@ -98,7 +100,7 @@ pub struct Account {
 }
 
 impl Account {
-    pub fn disconnect(&mut self) {
+    pub fn reset_day(&mut self) {
         *self = Self {
             invalid: true,
             revision: self.revision + 1,
@@ -415,7 +417,12 @@ impl Account {
                     self.trades.insert(id.clone(), old.clone());
                 }
             }
-            let Some(entity) = self.book_fill(&row, false) else {
+            let unit = book
+                .legs
+                .iter()
+                .find(|leg| leg.symbol == id.0)
+                .and_then(|leg| leg.data.unit);
+            let Some(entity) = self.book_fill(&row, false, unit) else {
                 continue;
             };
             if let Some(order) = self.orders.get(&key) {
@@ -519,7 +526,12 @@ impl Account {
     }
 
     // 校准和实时入账都在同一实体上完成，待归属时 booked 为空。
-    fn book_fill(&mut self, row: &TradeRow, delivered: bool) -> Option<Shared<Trade>> {
+    fn book_fill(
+        &mut self,
+        row: &TradeRow,
+        delivered: bool,
+        unit: Option<f64>,
+    ) -> Option<Shared<Trade>> {
         let entity = self
             .trades
             .entry(row.0.clone())
@@ -534,15 +546,22 @@ impl Account {
             return None;
         }
         t.fields.0.clone_from(&row.1 .0);
+        t.unit = unit;
         t.booked = Some(self.booked_count);
         self.booked_count += 1;
         t.delivered = delivered;
+        self.changed_trades.insert(row.0.clone(), entity.clone());
         Some(entity.clone())
     }
 
-    fn record(&mut self, key: &OrderKey, row: &TradeRow) -> Result<&mut LiveLedger, bool> {
+    fn record(
+        &mut self,
+        key: &OrderKey,
+        row: &TradeRow,
+        unit: Option<f64>,
+    ) -> Result<&mut LiveLedger, bool> {
         let id = &row.0;
-        let Some(t) = self.book_fill(row, true) else {
+        let Some(t) = self.book_fill(row, true, unit) else {
             let mut old = self.trades[id].write();
             old.raw.refresh(row.3.clone());
             return Err(!std::mem::replace(&mut old.delivered, true));
@@ -579,7 +598,7 @@ impl Account {
         unit: Option<f64>,
         freeze_open: bool,
     ) -> bool {
-        let live = match self.record(&key, row) {
+        let live = match self.record(&key, row, unit) {
             Ok(live) => live,
             Err(deliver) => return deliver,
         };
@@ -612,9 +631,10 @@ impl Account {
         time: i64,
         asset: String,
     ) -> bool {
+        let unit = Some(1.);
         let change = if buy { row.1 .2 } else { -row.1 .2 };
         let price = row.1 .3;
-        let live = match self.record(&key, row) {
+        let live = match self.record(&key, row, unit) {
             Ok(live) => live,
             Err(deliver) => return deliver,
         };
@@ -653,6 +673,7 @@ impl Account {
         available: f64,
         traded: Option<f64>,
         confirmed: Option<Vec<ConfirmedFill>>,
+        same_revision: bool,
         activity: &mut Activity,
     ) -> bool {
         let total = traded.unwrap_or_default();
@@ -665,6 +686,16 @@ impl Account {
         }
         let aligned = match confirmed {
             Some(fills) => self.confirm(&book, traded, fills, activity),
+            // 同步撮合以同一修订的持仓校准。未决委托、未入账成交或持仓差异均不能放行。
+            None if same_revision => {
+                self.unbound.is_empty()
+                    && self.trades.len() == self.booked_count
+                    && self.orders.values().all(|entity| {
+                        let o = entity.read();
+                        o.terminal() && o.aligned()
+                    })
+                    && self.confirm_positions(&book, HashMap::new())
+            }
             None => {
                 !self.needs_fills(total)
                     && self

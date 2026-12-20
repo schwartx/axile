@@ -16,6 +16,7 @@ pub(crate) const INPUT_FACTS: &[&str] = &[
     "close_all_positions",
     "require_portfolio_positions",
     "portfolio_closed_symbols",
+    // 只为旧执行输入无损往返，新执行不再生成恢复字段。
     "pending_order_terminals",
     "pending_positions",
     "audit",

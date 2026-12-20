@@ -14,24 +14,23 @@ from axile.channels import get_channel
 from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now_ms, get_default_clock
 from axile.executor.connection_state import ConnectionObservation
-from axile.server.account_orders import link_executions, merge_snapshot
+from axile.server.account_orders import link_executions
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.activity import read_activity
-from axile.server.account_runtime.orders import cancellation_failures, order_snapshot, orders_message
+from axile.server.account_runtime.orders import current_orders
 from axile.server.account_runtime.topics import Topic, position_fields, read_topic
 from axile.server.account_runtime.transport import encode
 from axile.server.connection_state import ConnectionBinding, record_connection_observation
-from axile.server.db.models import now_str
 from axile.server.native_store import native_call
-
-PHASE_ORDER = ("triggered", "snapshot", "planning", "executing", "settling")
 
 
 class AccountState:
     """按主题合并唤醒。读者只保存内容摘要，首帧直接读事实源。"""
 
     def __init__(self, binding: ConnectionBinding):
+
         self.binding = binding
+        self.cancel_commands = {}
         self._lock = threading.RLock()
         self._sequence = 0
         self._latest: ConnectionObservation | None = None
@@ -42,7 +41,6 @@ class AccountState:
         self.loop = asyncio.get_running_loop()
         self.maintenance = asyncio.Event()
         self.trace = asyncio.Event()
-        self.progress = pb.Progress()
         self.revision = 0
         self.readers: dict[int, set[asyncio.Event]] = {}
         self._pending: set[int] = set()
@@ -65,7 +63,7 @@ class AccountState:
             self._pending.clear()
 
     def session_changed(self):
-        """会话切换会同时撤销旧代账本的可信性。"""
+        """会话切换会撤销资产和委托同步的可信性。"""
         self.notify(Topic.CONNECTION, Topic.ORDERS, Topic.ASSETS, Topic.ACTIVITY, Topic.ESTIMATE, Topic.RECORDING)
         self.loop.call_soon_threadsafe(self.maintenance.set)
 
@@ -103,8 +101,16 @@ class AccountState:
             self.session_changed()
         else:
             self.notify(Topic.CONNECTION)
+            if observation.kind == "connection" and observation.status == "ok" and self.needs_reconciliation:
+                self.loop.call_soon_threadsafe(self.maintenance.set)
             if self.needs_reconciliation:
                 self.loop.call_soon_threadsafe(self.maintenance.set)
+
+    @property
+    def disconnected(self):
+        """主动断开由最后一次会话观察确定。"""
+        with self._lock:
+            return self._session is not None and self._session.status == "disconnected"
 
     @property
     def needs_reconciliation(self) -> bool:
@@ -112,39 +118,11 @@ class AccountState:
         with self._lock:
             return self._session is not None and self._session.status in {"error", "recovering"}
 
-    def begin(self, execution_id, kind):
-        """新的执行拥有独立的阶段身份。"""
-        self.progress = pb.Progress(
-            execution_id=execution_id,
-            phase="triggered",
-            changed_at=now_str(),
-            status="RUNNING",
-            kind=kind.value,
-        )
+    def execution_changed(self):
+        """受理和释放执行槽时唤醒订阅者、维护和追踪任务。"""
         self.notify(Topic.EXECUTION)
         self.maintenance.set()
         self.trace.set()
-
-    def report(self, execution_id, phase):
-        """从渠道线程投递阶段，所有写操作在账户事件循环内排序。"""
-        self.loop.call_soon_threadsafe(self._advance, execution_id, phase)
-
-    def _advance(self, execution_id, phase):
-        if execution_id != self.progress.execution_id or phase not in PHASE_ORDER:
-            return
-        if PHASE_ORDER.index(phase) > PHASE_ORDER.index(self.progress.phase):
-            self.progress.phase = phase
-            self.progress.changed_at = now_str()
-            self.notify(Topic.EXECUTION)
-
-    def finish(self, execution_id):
-        """清空已结束的进度，拒绝其迟到回调。"""
-        if self.progress.execution_id == execution_id:
-            self.progress.Clear()
-            self.progress.changed_at = now_str()
-            self.notify(Topic.EXECUTION)
-            self.maintenance.set()
-            self.trace.set()
 
     def connection_table(self, run_id: str, step_id: str) -> dict | None:
         """只返回同一次连接已生成的步骤表，不触发柜台查询。"""
@@ -164,9 +142,9 @@ class AccountState:
         if progress:
             progress = _summary(progress)
             progress["steps"] = [_summary(step) for step in progress.get("steps", [])]
-        status = "disconnected" if runtime.disconnected else session.status if session else "uninitialized"
+        status = session.status if session else "uninitialized"
         market = None
-        if not runtime.disconnected and (read := getattr(runtime.executor, "market_data_status", None)):
+        if status != "disconnected" and (read := getattr(runtime.broker, "market_data_status", None)):
             try:
                 status_market = read()
             except Exception:
@@ -191,7 +169,7 @@ class AccountState:
                 progress_json=encode(progress) if progress is not None else None,
             ),
             ready=runtime.ready,
-            needs_reconciliation=self.needs_reconciliation or bool(runtime.unresolved_orders),
+            needs_reconciliation=self.needs_reconciliation,
             sequence=sequence,
             sampled_at_ms=clock_now_ms(),
         )
@@ -244,13 +222,13 @@ class AccountState:
             if self._expiry:
                 self._expiry.cancel()
                 self._expiry = None
-            executor = runtime.executor
-            estimate = getattr(executor, "estimate_equity", None)
+            broker = runtime.broker
+            estimate = runtime.plugin.estimate_equity if broker else None
             if estimate is None:
                 return
             try:
-                value = await native_call(estimate, subscribed=active and runtime.ready)
-                if active and runtime.ready and executor is runtime.executor:
+                value = await native_call(estimate, runtime, subscribed=active and runtime.ready)
+                if active and runtime.ready and broker is runtime.broker:
                     if value and (until := value.pop("valid_until", None)) is not None:
                         delay = until - get_default_clock().time() + 0.001
                         self._expiry = self.loop.call_later(max(0, delay), self.notify, Topic.ESTIMATE)
@@ -265,7 +243,12 @@ class AccountState:
             frame.generation = runtime.generation
             frame.connection.CopyFrom(self.connection(runtime))
         elif topic == Topic.EXECUTION:
-            frame.execution.CopyFrom(self.progress)
+            if current := runtime.executor:
+                frame.execution.execution_id = current.execution_id
+                frame.execution.phase = current.phase
+                frame.execution.changed_at = current.changed_at
+                frame.execution.kind = current.kind.value
+                frame.execution.status = "TERMINATING" if current.controller.mode else "RUNNING"
             frame.execution.sampled_at_ms = clock_now_ms()
         elif topic == Topic.ESTIMATE:
             frame.generation = runtime.generation
@@ -284,10 +267,9 @@ class AccountState:
         if not runtime.ready:
             return
         if request.topic == pb.WatchRequest.ORDERS:
-            snapshot = self._current_orders(runtime)
-            if snapshot is not None:
-                await link_executions(runtime.config, snapshot["data"])
-                frame.current_orders_json = encode(display_fields(snapshot))
+            snapshot = current_orders(runtime)
+            await link_executions(runtime.config, snapshot["data"])
+            frame.current_orders_json = encode(display_fields(snapshot))
         elif request.topic == pb.WatchRequest.ASSETS:
             try:
                 assets = runtime.ledger.read_assets(None, execution=None)
@@ -302,14 +284,6 @@ class AccountState:
             activity = read_activity(runtime, request.activity_symbol or None, request.activity_limit or 100)
             await link_executions(runtime.config, activity["orders"] + activity["ended_orders"])
             frame.activity_json = encode(display_fields(activity))
-
-    def _current_orders(self, runtime):
-        executor = runtime.executor
-        tracked = list(getattr(executor, "_manual_cancel_observations", {}))
-        failures = cancellation_failures(executor, tracked, persist=False)
-        message = orders_message(runtime, executor.order_snapshot(), failures)
-        snapshot = order_snapshot(self.binding, message)
-        return merge_snapshot(snapshot, runtime.receipts)
 
 
 def _content_key(frame):

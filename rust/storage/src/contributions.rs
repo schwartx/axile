@@ -119,9 +119,6 @@ pub(crate) fn positions(
 #[derive(Clone)]
 pub(crate) struct Fill {
     pub(crate) symbol: String,
-    pub(crate) id: Option<String>,
-    pub(crate) trading_day: String,
-    pub(crate) exchange_id: String,
     pub(crate) quantity: Option<f64>,
     pub(crate) amount: Option<f64>,
     pub(crate) fee: Option<f64>,
@@ -140,7 +137,7 @@ pub(crate) fn fill(row: &rusqlite::Row<'_>, channel: &str) -> rusqlite::Result<F
         .unwrap_or("")
         .to_ascii_lowercase();
     let order_direction: Option<String> = row.get(13)?;
-    let direction = if matches!(direction.as_str(), "buy" | "sell") {
+    let direction = if matches!(direction.as_str(), "buy" | "sell" | "0" | "1") {
         direction
     } else {
         order_direction.unwrap_or_default().to_ascii_lowercase()
@@ -150,8 +147,8 @@ pub(crate) fn fill(row: &rusqlite::Row<'_>, channel: &str) -> rusqlite::Result<F
         finite(raw_quantity)
             .filter(|v| *v > 0.0)
             .and_then(|v| match direction.as_str() {
-                "buy" => Some(v),
-                "sell" => Some(-v),
+                "buy" | "0" => Some(v),
+                "sell" | "1" => Some(-v),
                 _ => None,
             });
     let price: Option<f64> = row.get(4)?;
@@ -192,9 +189,6 @@ pub(crate) fn fill(row: &rusqlite::Row<'_>, channel: &str) -> rusqlite::Result<F
     };
     Ok(Fill {
         symbol: symbol.clone(),
-        id: row.get(2)?,
-        trading_day: extra["trading_day"].as_str().unwrap_or_default().into(),
-        exchange_id: extra["exchange_id"].as_str().unwrap_or_default().into(),
         quantity,
         amount,
         fee,
@@ -208,22 +202,24 @@ pub(crate) fn fill(row: &rusqlite::Row<'_>, channel: &str) -> rusqlite::Result<F
     })
 }
 
-pub(crate) const FILLS:&str="SELECT r.created_at_us,COALESCE(NULLIF(t.symbol,''),'[unknown]'),t.trade_id,t.trade_volume,t.trade_price,
-        COALESCE(z.unit_multiplier,(
+// 柜台时间决定成交归属区间。仅无时间的旧审计行沿用执行时间。
+pub(crate) const FILLS:&str="SELECT coalesce(t.trade_time_us,r.created_at_us),COALESCE(NULLIF(t.symbol,''),'[unknown]'),t.trade_id,t.trade_volume,t.trade_price,
+        COALESCE(z.unit_multiplier, json_extract(t.extra,'$.multiplier'),(
             SELECT previous.unit_multiplier FROM execution_symbol_sizing previous
             JOIN executerecord pr ON pr.id=previous.record_id
-            WHERE pr.account_id=r.account_id AND pr.result_staged=0
-              AND previous.path=substr(t.collection_path,1,length(t.collection_path)-7) || '/sizing'
-              AND previous.unit_multiplier>0
-              AND (pr.created_at_us<r.created_at_us
-                OR (pr.created_at_us=r.created_at_us AND pr.id<r.id))
+            JOIN execution_symbol_result sr ON sr.record_id=pr.id AND previous.path=sr.path || '/sizing'
+            WHERE pr.account_id=t.account_id AND sr.map_key=t.symbol AND previous.unit_multiplier>0
+              AND pr.created_at_us<=coalesce(t.trade_time_us,r.created_at_us)
             ORDER BY pr.created_at_us DESC,pr.id DESC LIMIT 1
-        )),t.extra,coalesce(-f.amount,t.fee),CASE WHEN f.amount IS NOT NULL THEN 'value' ELSE t.fee_state END,coalesce(f.currency,t.fee_currency),
-        CASE WHEN v.state='malformed' AND v.malformed_value='null' THEN 0 ELSE t.conversion_recorded END,
-        v.rate,v.value_currency,
-        (SELECT o.direction FROM execution_order o WHERE o.record_id=t.record_id AND o.order_id=t.order_id ORDER BY o.ordinal DESC LIMIT 1),r.id,t.path,v.price_currency
-        FROM executerecord r JOIN business_trade t ON t.record_id=r.id
-        LEFT JOIN execution_symbol_sizing z ON z.record_id=t.record_id AND z.path=substr(t.collection_path,1,length(t.collection_path)-7) || '/sizing'
-        LEFT JOIN account_income_adjustment f ON f.record_id=t.record_id AND f.trade_path=t.path AND f.account_id=r.account_id
-        LEFT JOIN business_trade_conversion v ON v.record_id=t.record_id AND v.trade_path=t.path
-        WHERE r.account_id=?1 AND r.result_staged=0 AND r.created_at_us>?2 ORDER BY r.created_at_us,r.id,t.ordinal";
+        )),t.extra,coalesce(-f.amount,t.fee),CASE WHEN f.amount IS NOT NULL OR t.fee IS NOT NULL THEN 'value' ELSE 'absent' END,coalesce(f.currency,t.fee_currency),
+        t.rate IS NOT NULL OR t.price_currency IS NOT NULL OR t.value_currency IS NOT NULL,
+        t.rate,t.value_currency,
+        (SELECT o.direction FROM execution_order o WHERE o.record_id=r.id AND o.order_id=t.order_id ORDER BY o.ordinal DESC LIMIT 1),r.id,t.trade_key,
+        t.price_currency,t.trade_key
+        FROM account_trade t LEFT JOIN executerecord r ON t.account_id=r.account_id AND t.execution_id=r.execution_id
+        LEFT JOIN execution_symbol_result s ON s.record_id=r.id AND s.map_key=t.symbol
+        LEFT JOIN execution_symbol_sizing z ON z.record_id=r.id AND z.path=s.path||'/sizing'
+        LEFT JOIN account_income_adjustment f ON t.account_id=f.account_id AND t.trade_key=f.trade_key
+        WHERE t.account_id=?1 AND t.supplement IS NULL
+          AND coalesce(t.trade_time_us,r.created_at_us)>?2 AND coalesce(t.trade_time_us,r.created_at_us)<=?3
+        ORDER BY 1,r.id,t.trade_key";

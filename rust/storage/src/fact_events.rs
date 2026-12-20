@@ -11,16 +11,16 @@ pub(crate) struct EventReader<'a> {
 impl<'a> EventReader<'a> {
     pub(crate) fn new(connection: &'a Connection) -> rusqlite::Result<Self> {
         Ok(Self {
-            malformed: connection.prepare("SELECT EXISTS(SELECT 1 FROM execution_symbol_collection WHERE record_id=?1 AND path='/symbol_results' AND node_kind!='object') OR EXISTS(SELECT 1 FROM execution_order_collection WHERE record_id=?1 AND kind='invalid') OR EXISTS(SELECT 1 FROM business_trade_collection WHERE record_id=?1 AND state!='array' AND malformed_value IS NOT NULL AND malformed_value!='null')")?,
+            malformed: connection.prepare("SELECT EXISTS(SELECT 1 FROM execution_symbol_collection WHERE record_id=?1 AND path='/symbol_results' AND node_kind!='object') OR EXISTS(SELECT 1 FROM execution_order_collection WHERE record_id=?1 AND kind='invalid')")?,
             symbols: connection.prepare(
                 "SELECT s.node_kind,s.status,s.reason_code,
                  EXISTS(SELECT 1 FROM execution_order o WHERE o.record_id=s.record_id AND o.path=s.path || '/orders'),
-                 EXISTS(SELECT 1 FROM business_trade t WHERE t.record_id=s.record_id AND t.collection_path=s.path || '/trades')
-                 FROM execution_symbol_result s WHERE s.record_id=?1 ORDER BY s.ordinal",
+                 EXISTS(SELECT 1 FROM account_trade t WHERE t.account_id=e.account_id AND t.execution_id=e.execution_id AND t.symbol=s.map_key)
+                 FROM execution_symbol_result s JOIN executerecord e ON e.id=s.record_id WHERE s.record_id=?1 ORDER BY s.ordinal",
             )?,
             root_orders: connection.prepare(
                 "SELECT EXISTS(SELECT 1 FROM execution_order WHERE record_id=?1 AND path='/orders')
-                    OR EXISTS(SELECT 1 FROM business_trade WHERE record_id=?1 AND collection_path='/trades')",
+                    OR EXISTS(SELECT 1 FROM account_trade t JOIN executerecord e ON t.account_id=e.account_id AND t.execution_id=e.execution_id WHERE e.id=?1 AND NOT EXISTS(SELECT 1 FROM execution_symbol_result s WHERE s.record_id=e.id AND s.map_key=t.symbol))",
             )?,
         })
     }

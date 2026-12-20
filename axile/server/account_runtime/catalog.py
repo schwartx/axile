@@ -56,6 +56,7 @@ class CatalogProvider:
         self.loop = asyncio.get_running_loop()
         self.account = account
         self.last_execution = ""
+        self._priority = None
         self.channel = ""
         self.epoch = ""
         self.query: Query | None = None
@@ -78,8 +79,10 @@ class CatalogProvider:
             self._connected.clear()
             self._stream = None
 
-    async def update_priority(self) -> None:
+    async def update_priority(self, *, preheat=False) -> None:
         """复用已建立的目录流更新来源优先级，未连接时由下一次注册携带。"""
+        if not preheat and self._priority == (self.account.is_started, self.last_execution):
+            return
         if not self.epoch or not self._connected.is_set():
             return
         try:
@@ -111,6 +114,7 @@ class CatalogProvider:
             except BaseException:
                 ended.set()
                 raise
+            self._priority = demand.enabled, demand.last_execution
             if reply.error:
                 raise CatalogError(reply.error, reply.reason_code, causes=json.loads(reply.causes_json))
             return reply

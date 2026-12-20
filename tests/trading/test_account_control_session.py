@@ -4,12 +4,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from axile.common.trade_channel import TradeChannel
 from axile.executor.algorithms.utils import clock as clock_module
-from axile.executor.core import Executor
 from axile.executor.quota import AccountControlBlockedError, Quota
-from axile.ledger import Ledger
-from axile.server._native import _core
+from axile.server._native import _core, _trading
 
 
 def order_guard(limits, clock):
@@ -36,7 +33,7 @@ def _reserve(guard):
 def quota_guard():
     """提供共享的账户额度。"""
     io = order_guard({"per_day": {"limit": 1, "on_trigger": "block"}}, clock_module.get_default_clock())
-    io.bind(Executor(TradeChannel("ctp"), ledger=Ledger()))
+    io.bind(_trading.Risk())
     return io
 
 

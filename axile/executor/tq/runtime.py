@@ -488,14 +488,13 @@ class TQRuntime:
                     self.synchronized = False
                     self._connection.failed(ConnectionError("天勤交易连接已断开，等待交易数据补齐"))
                     self._connection.begin_recovery()
-                    self._emit("connection", {"ready": False})
+                    self._emit("disconnected", {})
             elif code in {2019112901, 2019112902}:
                 self._disconnected_connections.discard(connection_id)
                 if not self._disconnected_connections:
                     self.synchronized = True
                     reset = reset or code == 2019112902
                     self._connection.succeeded()
-                    self._emit("connection", {"ready": True})
             else:
                 self._emit("notification", {**snapshot_entity(row), "notification_id": str(key)})
         self._notifications = current_ids
@@ -582,7 +581,7 @@ class TQRuntime:
         except BaseException as exc:  # noqa: BLE001 - 保存事件泵异常供同步调用方读取
             self._runtime_error = exc
             self.synchronized = False
-            self._emit("connection", {"ready": False})
+            self._emit("disconnected", {})
             report_tq_failure(self._connection, exc, "天勤运行时异常", "事件泵运行")
         finally:
             self._shutdown(api)

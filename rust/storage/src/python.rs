@@ -261,7 +261,7 @@ fn control_open(
     path: &str,
     io: &Bound<'_, PyAny>,
     now: i64,
-    ledger: &Bound<'_, PyAny>,
+    risk: &Bound<'_, PyAny>,
     active: Option<String>,
 ) -> PyResult<()> {
     let zone = io
@@ -274,7 +274,7 @@ fn control_open(
         "account_id": crate::control_policy_python::input(&io.getattr("account_id")?)?,
         "control_date": day, "start_ms": start, "end_ms": end, "active_instance_id": active
     });
-    let cached = ledger
+    let cached = risk
         .call_method1("control_baseline", (&day, &zone))?
         .extract::<Option<bool>>()?;
     let baseline = py
@@ -376,7 +376,7 @@ fn control_update_event_outcomes(
     path: &str,
     events: &Bound<'_, PyAny>,
 ) -> PyResult<()> {
-    let request = serde_json::json!({"events":crate::control_policy_python::input(events)?});
+    let request = crate::control_policy_python::input(events)?;
     py.detach(|| crate::control_store::update_event_outcomes(path, &request))
         .map_err(raise)?;
     Ok(())
@@ -579,7 +579,6 @@ business_operations! { register_business_operations, business_operation, PyAny;
     persist_execution_state => crate::execution_ops::persist_execution_state,
     asset_snapshot_write => crate::asset_ops::asset_snapshot_write,
     asset_snapshot_latest => crate::asset_ops::asset_snapshot_latest,
-    save_order_recovery => crate::execution_ops::save_order_recovery,
     analysis_context => crate::analysis_ops::context,
     analysis_calendar_save => crate::analysis_ops::save_calendar,
     analysis_commit_confirmed => crate::analysis_ops::commit_confirmed,
@@ -819,8 +818,7 @@ fn settlement_trading_day(content: &str, day: &str) -> PyResult<String> {
         .map_err(pyo3::exceptions::PyValueError::new_err)
 }
 
-#[pymodule]
-fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
+pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(control_open, m)?)?;
     m.add_function(wrap_pyfunction!(control_flush, m)?)?;
     m.add_function(wrap_pyfunction!(control_recover, m)?)?;

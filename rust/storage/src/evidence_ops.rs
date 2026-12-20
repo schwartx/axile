@@ -39,9 +39,6 @@ const FACTS: &[(&str, &str)] = &[
     ("execution_symbol_target", "record_id"),
     ("execution_order_collection", "record_id"),
     ("execution_order", "record_id"),
-    ("business_trade_collection", "record_id"),
-    ("business_trade", "record_id"),
-    ("business_trade_conversion", "record_id"),
     ("execution_extension", "record_id"),
 ];
 const RECORD_PRIVATE: &[&str] = &[
@@ -766,6 +763,16 @@ fn preflight_facts(
             table,
             &in_json(key),
             &[args.clone()],
+            budget,
+            &mut snapshot.counts,
+        )?;
+    }
+    if !record_ids.is_empty() {
+        preflight(
+            connection,
+            "account_trade",
+            "(account_id,execution_id) IN (SELECT account_id,execution_id FROM executerecord WHERE id IN (SELECT value FROM json_each(?)))",
+            std::slice::from_ref(&records),
             budget,
             &mut snapshot.counts,
         )?;

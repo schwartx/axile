@@ -5,14 +5,14 @@ from pathlib import Path
 
 import pytest
 
-from axile.server._native import _core
+from axile.server._native import _core, _trading
 from axile.server.account_runtime import recovery
 from axile.server.execution import notification_outbox, receipts, supplements
 from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import rows as _rows
 from tests.support._business_facts_test_support import sql as _sql
 from tests.support._execution_test_support import scheduled_account, seed_execution
-from tests.support._native_read_views import persist_terminal
+from tests.support._native_read_views import persist_terminal, read_detail
 from tests.support.sqlite_oracle import online, snapshot
 
 _NOW = "2026-10-23T09:30:00+08:00"
@@ -30,7 +30,7 @@ _RESULT = {
         "A": {
             "symbol": "A",
             "status": "SUCCEEDED",
-            "orders": [{"order_id": "o1", "direction": "BUY", "volume": 2, "price": 40.0}],
+            "orders": [{"symbol": "A", "order_id": "o1", "direction": "BUY", "volume": 2, "price": 40.0}],
             "trades": [{"trade_id": "t1", "order_id": "o1", "trade_price": 40.0, "trade_volume": 2}],
         }
     },
@@ -116,7 +116,7 @@ def test_terminal_transition_supplement_and_outbox_are_atomic(database: Path, st
 
     _sql(database, "DROP TRIGGER fail_finish")
     _terminal(database, execution_id)
-    assert _rows(database, "business_trade")[0]["trade_volume"] == 2
+    assert not _rows(database, "account_trade")
     assert _rows(database, "execution_receipt")[0]["outcome"] == "SUCCEEDED"
     assert _rows(database, "supplement_group")[0]["status"] == "completed"
     assert native_store_call(database, "notifications_pending", {}) == [1]
@@ -125,6 +125,23 @@ def test_terminal_transition_supplement_and_outbox_are_atomic(database: Path, st
     committed = _snapshot(database)
     _terminal(database, execution_id)
     assert _snapshot(database) == committed
+
+    # 收尾不写成交。迟到回报改变详情，不能改写已提交的执行结果。
+    if stage == "facts_complete":
+        record = _rows(database, "executerecord")[0]
+        fill = dict(_RESULT["symbol_results"]["A"]["trades"][0], symbol="A", trade_time=_LATER)
+        ledger = _trading.AccountLedger()
+        close_storage = _trading.start_account_storage(ledger, database, 1)
+        try:
+            trade = _trading.Trade(**fill)
+            ledger.historical_trade(trade)
+            ledger.historical_trade(trade)
+        finally:
+            close_storage()
+        assert len(_rows(database, "account_trade")) == 1
+        assert _rows(database, "executerecord") == [record]
+        result = read_detail(database, 1, record["id"])["result"]
+        assert [row["trade_id"] for row in result["symbol_results"]["A"]["trades"]] == ["t1"]
 
 
 @pytest.mark.parametrize("interrupted_status", ["RUNNING", "TERMINATING"])

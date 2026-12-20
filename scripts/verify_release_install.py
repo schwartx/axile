@@ -68,15 +68,16 @@ def main() -> None:
     assert wallet.execution_position("A", "run").net == -2
     wallet.wallet_mark("A", 96, 1, 1, 1)
     assert wallet.estimate_wallet(1, 1)[0][0] == 1010
-    wallet.open_control("local", (None, "sim"), "algorithm", _core.AccountControlPolicy(timezone="UTC"), 0)
-    wallet.start_engine("run", None, (False, False), 1, [("A", 0.0)], "local")
-    commands, _, _, _, _ = wallet.advance("run", 0.0, 0)
+    risk = _trading.Risk()
+    risk.open_control("local", (None, "sim"), "algorithm", _core.AccountControlPolicy(timezone="UTC"), 0)
+    engine = _trading.Executor(wallet, risk, "run", None, (False, False), 1, [("A", 0.0)], "local")
+    commands, _, _, _, _ = engine.advance("run", 0.0, 0)
     assert commands[0].kind == "plan" and commands[0].planning_inputs(False)[0][0] == "A"
     assert callable(_trading.settle_follow) and callable(_trading.mark_contracts)
     assert callable(_core.ExecutionReplayWriter.append_bytes)
     assert callable(_core.transfer_data)
     assert _core.TRANSFER_PACKAGE_VERSION == 1
-    assert _core.PUBLIC_HEAD == "0050"
+    assert _core.PUBLIC_HEAD == "0052"
     assert _core.ANALYSIS_FACT_SCHEMA == 42
     assert _core.EXECUTION_REPLAY_SCHEMA == 2
     assert callable(_core.instrument_specs_load)
@@ -96,10 +97,10 @@ def main() -> None:
         config.write_text(runtime_config(runtime), encoding="utf-8")
         os.environ["AXILE_CONFIG_TOML"] = str(config)
         _core.migration_upgrade(database, "{}")
-        assert _core.migration_current(database, "{}")["public"] == "0050"
+        assert _core.migration_current(database, "{}")["public"] == "0052"
         _core.migration_downgrade(database, '{"public":"0033"}')
         _core.migration_upgrade(database, "{}")
-        assert _core.migration_current(database, "{}")["public"] == "0050"
+        assert _core.migration_current(database, "{}")["public"] == "0052"
 
         from fastapi.testclient import TestClient
 

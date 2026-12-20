@@ -111,7 +111,7 @@ pub(crate) fn columns(table: &str) -> &'static [Column] {
         "execution_order" => {
             cols!("create_time"=>"create_time_us":Iso,"update_time"=>"update_time_us":Iso,"update_timestamp"=>"update_timestamp_us":Seconds)
         }
-        "business_trade" => cols!("trade_time"=>"trade_time_us":Iso),
+        "business_trade" | "account_trade" => cols!("trade_time"=>"trade_time_us":Iso),
         "account_analysis" => cols!("retry_at"=>"retry_at_us":Seconds),
         "analysis_state" => {
             cols!("computed_at"=>"computed_at_us":Iso,"start"=>"start_us":Iso,"last_time"=>"last_time_us":Iso,"baseline_time"=>"baseline_time_us":Iso,"skip_first"=>"skip_first_us":Iso,"skip_last"=>"skip_last_us":Iso,"target_skip_first"=>"target_skip_first_us":Iso,"target_skip_last"=>"target_skip_last_us":Iso,"executable_start"=>"executable_start_us":Iso,"target_start"=>"target_start_us":Iso,"contribution_time"=>"contribution_time_us":Iso)

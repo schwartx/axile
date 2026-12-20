@@ -1,9 +1,14 @@
 """渠道提供的原币约束与定量证据。执行目标仅由常驻账本从本轮输入换算。"""
 
+from __future__ import annotations
+
+import math
 from typing import NamedTuple, cast
 
-from axile.executor.models.execution_result import TargetSizingDecision
+from axile.executor import market_data_validation
+from axile.executor.models.execution_result import TargetSizingDecision, TargetSizingStatus
 from axile.executor.models.value_conversion import PriceValueConversion
+from axile.server._native._trading import AccountAssets, PriceData
 
 
 class Pricing(NamedTuple):
@@ -54,3 +59,61 @@ def futures_pricing(broker, channel, symbol, price, rule):
         except (TypeError, ValueError):
             multiplier = 0
     return Pricing(channel, mode, price, multiplier, step, precision)
+
+
+def pricing(
+    runtime,
+    symbol: str,
+    weight: float,
+    assets: AccountAssets,
+    quote: PriceData | None,
+    rule: dict[str, object],
+) -> Pricing | TargetSizingDecision:
+    """换算和校验共用同一帧，零目标不要求等到新报价。"""
+    if not weight:
+        return sizing_inputs(runtime, symbol, weight, 0.0, assets, rule)
+    if quote is None:
+        code = "COMMON.SIZING.MISSING_MARKET_DATA"
+    elif quote.symbol != symbol or market_data_validation.quote_error(runtime, quote, purpose="sizing"):
+        code = (
+            "COMMON.SIZING.INVALID_PRICE"
+            if not math.isfinite(quote.last_price) or quote.last_price <= 0
+            else "COMMON.MARKET_DATA.UNAVAILABLE"
+        )
+    else:
+        return sizing_inputs(runtime, symbol, weight, quote.last_price, assets, rule)
+    return TargetSizingDecision(
+        symbol=symbol,
+        status=TargetSizingStatus.UNAVAILABLE,
+        reason_code=code,
+        account_weight=weight,
+        equity=assets.total_asset,
+    )
+
+
+def sizing_inputs(
+    runtime, symbol: str, weight: float, price: float, assets: AccountAssets, rule: dict[str, object]
+) -> Pricing | TargetSizingDecision:
+    """读取渠道提供的外部定量条件。"""
+    if runtime.channel_type in ("tq", "ctp"):
+        from axile.executor.pricing import futures_pricing
+
+        return futures_pricing(runtime.broker, runtime.channel_type, symbol, price, rule)
+    if runtime.channel_type != "sim" and runtime.plugin.sizing_inputs is not None:
+        return runtime.plugin.sizing_inputs(runtime.broker, symbol, weight, price, assets, rule)
+    if runtime.channel_type == "gm":
+        mode = "quantity" if rule.get("sizing_mode") == "quantity" else "weight"
+        lot = rule.get("一手数量", 100)
+        return Pricing("gm", mode, price, step=float(lot) if isinstance(lot, int | float) else 100.0)
+    volume = rule.get("最小交易单位", 1)
+    step = float(volume) if isinstance(volume, int | float) and not isinstance(volume, bool) else 1.0
+    precision = rule.get("quantity_precision")
+    mode = "quantity" if rule.get("sizing_mode") == "quantity" else "weight"
+    return Pricing(
+        "spot",
+        mode,
+        price,
+        step=step,
+        precision=precision if type(precision) is int else None,
+        notional=runtime.broker.get_min_notional(symbol) if weight else None,
+    )

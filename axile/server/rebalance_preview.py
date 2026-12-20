@@ -1,45 +1,25 @@
 """只读调仓规划：复用交易渠道和常驻账本，不启动执行状态机。"""
 
+import json
 from dataclasses import replace
 from decimal import Decimal
 
 from axile.common.china_stock import SHANGHAI
 from axile.common.market_calendar import evaluate_channel_calendar_moment
 from axile.common.serialization import to_payload
+from axile.executor import pricing
 from axile.executor.algorithms.utils.clock import clock_now
-from axile.executor.catalog_execution import resolve_plan_symbols
+from axile.executor.catalog_execution import catalog_frozen, resolve_plan_symbols
 from axile.executor.models.execution_result import TargetSizingDecision
 from axile.executor.models.portfolio_target import PortfolioTarget, normalize_target_weights
 from axile.executor.planning import market_window
 from axile.executor.pricing import ConvertedPricing
-from axile.server._native._trading import position_targets, product_deadlines
-from axile.server.context import Context
+from axile.server._native._trading import position_targets, preview_weights, product_deadlines
+from axile.server.account_runtime import account_pb2 as pb
+from axile.server.account_runtime.transport import encode
 from axile.server.execution.inputs import resolve_account_leverages
-
-
-class PreviewContext(Context):
-    """组合公开接口只提供查询；与普通试跑一样，受信任的 Python 代码不是沙箱。"""
-
-    @property
-    def executor(self):
-        """避免把真实委托和撤单入口暴露给预览函数。"""
-        return self
-
-    def get_account_assets(self):
-        """读取已核对的常驻账本。"""
-        return self._executor.ledger.read_assets(None, execution=None)
-
-    def get_market_data(self, symbols):
-        """按需查询行情。"""
-        return self._executor.get_market_data(symbols)
-
-    def get_pending_orders(self, symbol=None):
-        """只查询委托。"""
-        return self._executor.get_pending_orders(symbol)
-
-    def query_trades(self, symbol, order_id):
-        """只查询成交。"""
-        return self._executor.query_trades(symbol, order_id)
+from axile.server.native_store import native_operation
+from axile.server.portfolio_runner import calculate_portfolio
 
 
 def _rows(owner, assets, target, channel, rules, forbidden, risk):
@@ -63,12 +43,12 @@ def _rows(owner, assets, target, channel, rules, forbidden, risk):
         rule = dict(rules.get(symbol, {}))
         if target.mode == "quantity":
             rule["sizing_mode"] = "quantity"
-        spec = owner.pricing(symbol, value, assets, quotes.get(symbol), rule)
+        spec = pricing.pricing(owner, symbol, value, assets, quotes.get(symbol), rule)
         if isinstance(spec, TargetSizingDecision):
             decisions[symbol] = spec
         else:
             inputs.append((symbol, value, spec))
-    decisions.update(owner.ledger.preview_weights(inputs))
+    decisions.update(preview_weights(owner.ledger, inputs))
     if held != owner.ledger.held_symbols():
         raise ValueError("预览期间持仓品种发生变化，请重新预览")
     for symbol, _, spec in inputs:
@@ -106,15 +86,16 @@ def plan_rebalance(owner, account, portfolio, request):
                 account.weight_precision,
             ),
         )
+    normalized, rules, forbidden, risk, _ = resolve_plan_symbols(
+        owner,
+        target,
+        account,
+        account.forbidden_symbols or [],
+        account.risk_symbols or [],
+        {},
+    )
+    token = catalog_frozen.set(account.trade_channel in ("ctp", "tq"))
     try:
-        normalized, rules, forbidden, risk, _ = resolve_plan_symbols(
-            owner,
-            target,
-            account,
-            account.forbidden_symbols or [],
-            account.risk_symbols or [],
-            {},
-        )
         return _rows(
             owner,
             owner.ledger.read_assets(None, execution=None),
@@ -125,4 +106,73 @@ def plan_rebalance(owner, account, portfolio, request):
             risk,
         )
     finally:
-        owner._release_execution()
+        catalog_frozen.reset(token)
+
+
+async def preview_rebalance(runtime, request):
+    """在同一账户槽内计算组合和预览，期间不能切换配置。"""
+    from axile.server.account_runtime.runtime import bounded
+
+    await runtime.require_idle()
+    async with runtime.slot:
+        account = await runtime.current()
+        if not request.HasField("draft_source") and not request.portfolio_id:
+            if account.portfolio_id is None:
+                raise ValueError("账户未绑定组合")
+            request.portfolio_id = account.portfolio_id
+        if not runtime.ready and not request.trial:
+            raise ConnectionError("账户账本尚未就绪")
+        portfolio = await preview_portfolio(runtime, request, account, preview=True)
+        result = pb.RebalancePlan(portfolio=portfolio)
+        if portfolio.HasField("validation_error_json"):
+            return result
+        if not runtime.ready:
+            result.planning_error = "请连接账户后预览调仓"
+            return result
+        try:
+            rows = await bounded(
+                runtime.read_sync,
+                account,
+                lambda owner: plan_rebalance(owner, account, portfolio, request),
+                seconds=30,
+            )
+            result.rows_json = encode(rows)
+        except (ValueError, RuntimeError, ConnectionError, TimeoutError) as exc:
+            result.planning_error = str(exc) or "调仓规划失败"
+        return result
+
+
+async def preview_portfolio(runtime, request, account, *, preview=False):
+    """读取选定组合并计算一次目标。"""
+    from axile.server.portfolio_function import PortfolioFunctionError
+
+    if request.HasField("draft_source"):
+        code = request.draft_source
+    else:
+        data = await native_operation("portfolio_query_json", {"op": "get", "portfolio_id": request.portfolio_id})
+        code = json.loads(data)["custom_calc_py_code"]
+    overrides = {key: getattr(request, key) for key in ("long_leverage", "short_leverage") if request.HasField(key)}
+    output = {} if request.capture_output else None
+    try:
+        target = await calculate_portfolio(
+            runtime,
+            account,
+            code,
+            trial=request.trial,
+            leverage_overrides=overrides,
+            output=output,
+            preview=preview,
+        )
+    except PortfolioFunctionError as exc:
+        from axile.server.error_details import json_error_value
+
+        return pb.Portfolio(
+            output=output, validation_error_json=encode(json_error_value({"message": str(exc), **vars(exc)}))
+        )
+    return pb.Portfolio(
+        mode=target.mode,
+        targets=target.targets,
+        closed_symbols=target.closed_symbols,
+        reference_quotes_json=encode(target.reference_quotes),
+        output=output,
+    )

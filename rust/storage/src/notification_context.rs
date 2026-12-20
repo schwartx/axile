@@ -16,14 +16,12 @@ pub(crate) fn build(request: &Value) -> Result<Value, AnalysisError> {
     let account = json!({"name":text("account_mark")?});
     let result = &request["result"];
     let inputs = &result["inputs"];
-    let operations = array(&request["trade_operations"]);
-    let mut context =
-        result_context(now, &account, result, inputs, operations).ok_or_else(|| {
-            AnalysisError::new(
-                "NOTIFICATION_INPUT",
-                "invalid execution notification result",
-            )
-        })?;
+    let mut context = result_context(now, &account, result, inputs).ok_or_else(|| {
+        AnalysisError::new(
+            "NOTIFICATION_INPUT",
+            "invalid execution notification result",
+        )
+    })?;
     let origin = request.get("execution").unwrap_or(&inputs["audit"]);
     for (key, source) in [
         ("id", "execution_id"),
@@ -70,7 +68,7 @@ pub(crate) fn preview(
     }
     let inputs = result.get("inputs").unwrap_or(&detail["input"]).clone();
     result["inputs"] = inputs;
-    let mut request = json!({"account_mark":account_mark,"now":now,"is_test":true,"trade_operations":[],"result":null});
+    let mut request = json!({"account_mark":account_mark,"now":now,"is_test":true,"result":null});
     request["result"] = result;
     let mut context = build(&request)?;
     context["execution"]["notified_at"] = json!(created_at);
@@ -318,16 +316,15 @@ fn legacy_variables(
     orders: &[Value],
     trades: &[Value],
     inputs: &Value,
-    operations: &[Value],
 ) -> Value {
     let total = number(&assets["total_assets"]);
     let usable = !positions.is_null();
     let legacy_positions = positions.as_array().map(|positions| positions.iter().filter(|position| number(&position["market_value"]).map_or(true,|value| !(value<=0.0))).map(|position| {
         json!({"symbol":position["symbol"],"direction":position["direction"],"market_value":decimal(&position["market_value"],2,"暂无有效行情"),"volume":decimal(&position["volume"],4,"0.0000"),"target_volume":decimal(&position["target_volume"],4,"0.0000"),"rate":match (number(&position["market_value"]),total) {(Some(value),Some(total)) if total>0.0=>format!("{}%",formatted_number(value/total*100.0,2)),_=>"—".into()}})
     }).collect::<Vec<_>>()).unwrap_or_else(|| vec![json!({"symbol":"未获取","direction":"—","market_value":"未获取","volume":"—","target_volume":"—","rate":"—"})]);
-    let legacy_trades: Vec<_> = trades.iter().enumerate().map(|(index,trade)| {
+    let legacy_trades: Vec<_> = trades.iter().map(|trade| {
         let order = orders.iter().rev().find(|order| order["symbol"]==trade["symbol"] && order["order_id"]==trade["order_id"]);
-        json!({"symbol":trade["symbol"],"dt":trade["trade_time"],"operate":operations.get(index).and_then(Value::as_str).unwrap_or_else(|| order.map(|order| if order["direction"]=="BUY" {"买入"} else {"卖出"}).unwrap_or("-")),"volume":decimal(&trade["trade_volume"],4,"0.0000"),"price":decimal(&trade["trade_price"],4,"0.0000"),"order_id":trade["order_id"],"trade_id":trade["trade_id"]})
+        json!({"symbol":trade["symbol"],"dt":trade["trade_time"],"operate":order.map(|order| if order["direction"]=="BUY" {"买入"} else {"卖出"}).unwrap_or("-"),"volume":decimal(&trade["trade_volume"],4,"0.0000"),"price":decimal(&trade["trade_price"],4,"0.0000"),"order_id":trade["order_id"],"trade_id":trade["trade_id"]})
     }).collect();
     json!({"account_mark":account["name"],"dt":now.get(..19).unwrap_or("").replace('T'," "),"algorithm":inputs["algorithm"].get("method").cloned().unwrap_or(json!("Unknown")),"total_assets":decimal(&assets["total_assets"],2,"未获取"),"available_cash":decimal(&assets["available_cash"],2,"未获取"),"market_value":decimal(&assets["market_value"],2,if usable {"暂无有效行情"} else {"未获取"}),"positions":legacy_positions,"trades":legacy_trades})
 }
@@ -374,13 +371,7 @@ fn complete_metadata(
     }
 }
 
-fn result_context(
-    now: &str,
-    account: &Value,
-    result: &Value,
-    inputs: &Value,
-    operations: &[Value],
-) -> Option<Value> {
+fn result_context(now: &str, account: &Value, result: &Value, inputs: &Value) -> Option<Value> {
     let asset = &result["account_assets"];
     let mut metadata = result_metadata(result, "");
     if number(&asset["total_asset"]).is_none()
@@ -427,9 +418,7 @@ fn result_context(
         .iter()
         .filter(|symbol| successful(&symbol["status"]))
         .count();
-    let defaults = legacy_variables(
-        account, now, &assets, &positions, &orders, &trades, inputs, operations,
-    );
+    let defaults = legacy_variables(account, now, &assets, &positions, &orders, &trades, inputs);
     let mut context = json!({"account":null,"execution":null,
         "strategy":{"algorithm":null,"symbol_algorithms":null,"trade_rules":null,"forbidden_symbols":null,"risk_symbols":null},
         "assets":null,"targets":{"current":null,"previous":null,"target_volume":null},"positions":null,
@@ -471,6 +460,7 @@ pub(crate) fn execution_context(
     account: &Value,
     mut detail: Option<Value>,
     now: &str,
+    notification: &Value,
 ) -> Value {
     let captured = detail
         .as_mut()
@@ -483,13 +473,22 @@ pub(crate) fn execution_context(
     let mut context = captured
         .map(Value::take)
         .or_else(|| {
-            detail.as_ref().and_then(|detail| {
+            detail.as_mut().and_then(|detail| {
+                // 通知在入队事务内读取成交，执行扩展不再存储成交副本。
+                if let Some(mark) = notification["account_mark"].as_str() {
+                    detail["result"]["account_assets"] = notification["assets"].clone();
+                    return result_context(
+                        notification["now"].as_str().unwrap_or(now),
+                        &json!({"name":mark}),
+                        &detail["result"],
+                        &notification["inputs"],
+                    );
+                }
                 result_context(
                     now,
                     account,
                     &detail["result"],
                     detail["result"].get("inputs").unwrap_or(&detail["input"]),
-                    &[],
                 )
             })
         })
@@ -550,7 +549,7 @@ mod tests {
                 "account_assets":{"total_asset":0,"available_cash":0,"market_value":null}
             }
         });
-        let context = execution_context(&row, &account, Some(detail), NOW);
+        let context = execution_context(&row, &account, Some(detail), NOW, &Value::Null);
         assert_eq!(
             context["strategy"]["algorithm"],
             json!({"method":"market","nested":{"safe":0}})

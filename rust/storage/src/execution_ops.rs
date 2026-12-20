@@ -7,8 +7,7 @@ use rusqlite::{params, Connection, ErrorCode};
 use serde_json::{json, Map, Value};
 
 use crate::business_facts_ops::{
-    self as facts, facts_error, result_extensions, result_head, result_orders, result_symbols,
-    result_trades, sql,
+    self as facts, facts_error, result_extensions, result_head, result_orders, result_symbols, sql,
 };
 use crate::error::AnalysisError;
 
@@ -32,44 +31,6 @@ fn optional_text<'a>(request: &'a Value, name: &str) -> Result<Option<&'a str>, 
         Some(Value::String(value)) => Ok(Some(value)),
         _ => Err(facts_error(format!("无效的 {name}"))),
     }
-}
-
-pub fn save_order_recovery(path: &str, request: &Value) -> Result<Value, AnalysisError> {
-    let account = integer(request, "account_id")?;
-    let execution = text(request, "execution_id")?;
-    let symbol = text(request, "symbol")?;
-    let kind = text(request, "kind")?;
-    let details = &request["details"];
-    if !details.is_object() {
-        return Err(facts_error("details 必须是对象"));
-    }
-    let occurred =
-        crate::time_us::from_millis(integer(request, "occurred_at_ms")?).map_err(facts_error)?;
-    let connection = crate::writer_scope::open_writer(Path::new(path))?;
-    crate::writer_scope::immediate(&connection, || {
-        if kind == "reconciled" {
-            let cursor = details["terminal_cursor"].as_i64().unwrap_or(0);
-            let changed: bool = connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM order_recovery_history e WHERE e.account_id=?1 AND e.execution_id=?2
-                  AND e.symbol=?3 AND e.id>?4 AND e.kind='terminal'
-                  AND json_extract(e.details,'$.order.filled_volume') > COALESCE(
-                      (SELECT value FROM json_each(?5) WHERE key=e.order_id),-1))",
-                params![account,execution,symbol,cursor,details["reviewed_fills"].to_string()],
-                |r| r.get(0),
-            ).map_err(sql)?;
-            if changed {
-                return Ok(Value::Bool(false));
-            }
-        }
-        // 新游标必须排在所有旧审计事实之后，即使交易时钟回拨。
-        connection.execute(
-            "INSERT INTO order_recovery(id,account_id,execution_id,algorithm,symbol,order_id,kind,details,occurred_at_us)
-             VALUES(max(coalesce((SELECT max(id) FROM execution_event),0),coalesce((SELECT max(id) FROM order_recovery),0))+1,
-                    ?1,?2,?3,?4,?5,?6,?7,?8)",
-            params![account,execution,text(request,"algorithm")?,symbol,optional_text(request,"order_id")?,kind,details.to_string(),occurred],
-        ).map_err(sql)?;
-        Ok(Value::Bool(true))
-    })
 }
 
 fn require_account(connection: &Connection, account_id: i64) -> Result<(), AnalysisError> {
@@ -112,35 +73,20 @@ pub fn stage_execution(path: &str, mut request: Value) -> Result<Value, Analysis
     if !request["raw_result"].is_object() || !request["raw_result"]["success"].is_boolean() {
         return Err(facts_error("缺少暂存交易结果或成功标识"));
     }
-    let mut result = request["raw_result"].take();
-    request["payload"] = result;
+    request["payload"] = request["raw_result"].take();
     facts::freeze_execution_after_assets(path, &request)?;
-    result = request["payload"].take();
-    let mut notification = request["notification"].take();
-    if notification.is_object() {
-        result["inputs"] = notification["inputs"].take();
-        let assets =
-            std::mem::replace(&mut result["account_assets"], notification["assets"].take());
-        notification["result"] = result;
-        let context = crate::notification_context::build(&notification);
-        result = notification["result"].take();
-        result
-            .as_object_mut()
-            .expect("validated result")
-            .remove("inputs");
-        result["account_assets"] = assets;
-        result["server_notification_context"] = context.unwrap_or_else(|_| json!({}));
-    }
-    let notify = result["server_notification_context"].is_object();
-    request["is_success"] = json!(i64::from(result["success"] == true));
-    request["raw_result"] = result;
+    request["raw_result"] = request["payload"].take();
+    request["is_success"] = json!(i64::from(request["raw_result"]["success"] == true));
     request["stage_only"] = json!(true);
     let record = persist_execution_state(path, &request)?;
-    Ok(json!({"record_id": record["id"], "status":record["status"], "server_notification":notify}))
+    Ok(json!({"record_id": record["id"], "status":record["status"]}))
 }
 
 /// 首条执行结果、任务终态、补发结算与待发通知在同一事务提交。
 pub fn persist_execution_state(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    if request["stage_only"] != true {
+        crate::storage_connection::await_trades(Path::new(path), integer(request, "account_id")?)?;
+    }
     let connection = crate::storage_connection::open_writer(Path::new(path), false)
         .map_err(execution_write_error)?;
     crate::writer_scope::immediate(&connection, || persist_in(&connection, request))
@@ -189,7 +135,8 @@ pub(crate) fn persist_in(connection: &Connection, request: &Value) -> Result<Val
             &json!({
                 "execution_id": execution_id, "account_id": record["account_id"],
                 "status": status, "error": record["display_error"], "finished_at": finished, "now": finished,
-                "server_notification": request["server_notification"] == true || request["raw_result"]["server_notification_context"].is_object()
+                "notification": request.get("notification"),
+                "server_notification": request["notification"].is_object() || request["server_notification"] == true || request["raw_result"]["server_notification_context"].is_object()
                     || request["raw_result"]["extra"]["server_notification_context"].is_object(),
             }),
         )?;
@@ -346,7 +293,6 @@ fn persist_execute_record_in(
             root_asset_id.as_deref(),
         )?;
         result_orders::insert_orders(connection, record_id, payload)?;
-        result_trades::insert_trades(connection, record_id, payload)?;
     }
     result_extensions::write_result_extensions(connection, record_id, raw_result)?;
     connection

@@ -36,7 +36,6 @@ pub struct ControlSession {
     pub source: String,
     pub events: BTreeMap<usize, AuditRow>,
     pub sequence: usize,
-    pins: BTreeMap<usize, usize>,
     pub expired: Vec<usize>,
     issued: BTreeMap<usize, Option<f64>>,
 }
@@ -71,7 +70,6 @@ impl ControlSession {
             source,
             events: BTreeMap::new(),
             sequence: 0,
-            pins: Default::default(),
             expired: Vec::new(),
             issued: Default::default(),
         })
@@ -124,7 +122,6 @@ impl ControlSession {
     }
     fn expire(&mut self, index: usize) {
         if index < self.sequence.saturating_sub(100)
-            && !self.pins.contains_key(&index)
             && self
                 .events
                 .get(&index)
@@ -134,18 +131,6 @@ impl ControlSession {
             self.expired.push(index);
         }
     }
-    pub fn pin(&mut self, index: usize, active: bool) {
-        if active {
-            *self.pins.entry(index).or_default() += 1;
-        } else if let Some(n) = self.pins.get_mut(&index) {
-            *n -= 1;
-            if *n == 0 {
-                self.pins.remove(&index);
-                self.expire(index);
-            }
-        }
-    }
-
     pub fn groups_for(&self, op: &str) -> Vec<String> {
         self.operations
             .get(op)
@@ -448,14 +433,25 @@ impl Quota {
     }
 }
 
-use crate::resident::Resident;
+#[derive(Default)]
+pub struct Risk {
+    pub quota: Quota,
+    pub controls: BTreeMap<String, ControlSession>,
+}
+
 pub enum Progress {
     Wait(Option<f64>),
     Complete(usize, Option<Hit>),
     Timeout,
 }
 
-impl Resident {
+impl Risk {
+    pub fn interrupt(&mut self) {
+        self.quota.interrupt();
+        for session in self.controls.values_mut() {
+            session.interrupt();
+        }
+    }
     pub fn control(&self, id: &str) -> LedgerResult<&ControlSession> {
         self.controls
             .get(id)
@@ -464,15 +460,14 @@ impl Resident {
     pub fn enqueue_operation(
         &mut self,
         id: &str,
-        command: Option<u64>,
+        reserved: Option<Ticket>,
         op: &str,
         symbol: Option<&str>,
-        order: Option<&str>,
         ms: i64,
         deadline: Option<f64>,
     ) -> LedgerResult<Ticket> {
-        let key = if let Some(ticket) = command {
-            self.operation_key(id, ticket, order)?
+        let key = if let Some(ticket) = reserved {
+            ticket
         } else {
             let session = self
                 .controls
@@ -528,7 +523,7 @@ impl Resident {
 
 #[test]
 fn broker_cooldown_invalidates_a_handoff_before_send() {
-    let mut book = Resident::new(None);
+    let mut book = Risk::default();
     let policy = (
         "UTC".into(),
         Operations::new(),
@@ -538,7 +533,7 @@ fn broker_cooldown_invalidates_a_handoff_before_send() {
     let session = ControlSession::from_policy(policy, "algorithm".into()).unwrap();
     book.controls.insert("run".into(), session);
     let ticket = book
-        .enqueue_operation("run", None, "place_order", Some("A"), None, 100, None)
+        .enqueue_operation("run", None, "place_order", Some("A"), 100, None)
         .unwrap();
     let result = book
         .progress_operation("run", ticket, "algorithm", None, 100, 0.)

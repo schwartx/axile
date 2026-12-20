@@ -94,6 +94,7 @@ dependencies = [
  "flate2",
  "fs2",
  "libc",
+ "pyo3",
  "regex",
  "rusqlite",
  "serde",

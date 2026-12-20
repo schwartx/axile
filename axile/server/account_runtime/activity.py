@@ -1,15 +1,24 @@
-"""读取本次账户连接的近期委托、成交和失败记录。"""
+"""账户事实同步与近期委托、成交、失败记录查询。"""
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from loguru import logger
+
+from axile.channels import get_channel
+from axile.common.serialization import to_payload
+from axile.executor import asset_observations
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso
+from axile.executor.order_queries import query_recent_orders, query_recent_trades
 from axile.server._native._trading import Trade
 from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime.orders import public_order
+from axile.server.account_runtime import orders
+from axile.server.account_runtime.transport import Busy
 
 
 def _trade(trade: Trade) -> dict[str, Any]:
@@ -47,22 +56,37 @@ def _time(value: str | None) -> float:
         return 0
 
 
-def sync_activity(executor: Any, symbol: str | None, facts: frozenset[int]) -> list[str]:
+def sync_activity(runtime: Any, symbol: str | None, facts: frozenset[int]) -> list[str]:
     """只补查指定事实，查询失败保留账本原有记录。"""
-    ledger = executor.ledger
-    channel = str(executor.channel_type)
+    ledger = runtime.ledger
+    channel = str(runtime.channel_type)
     queries = []
-    if pb.ORDERS in facts:
-        queries.append(("委托", executor.query_recent_orders, ledger.observe_order))
-    if pb.TRADES in facts:
-        queries.append(("成交", executor.query_recent_trades, lambda row: ledger.observe_trade(row, historical=True)))
     errors: list[str] = []
+    if pb.ORDERS in facts:
+
+        def observe_orders(rows):
+            for order in rows:
+                ledger.observe_order(order)
+
+        queries.append(("委托", partial(query_recent_orders, runtime), observe_orders))
+    if pb.TRADES in facts:
+
+        def observe_trades(rows):
+            for row in rows:
+                try:
+                    ledger.historical_trade(row)
+                except ValueError as exc:
+                    errors.append(str(exc))
+
+        queries.append(("成交", partial(query_recent_trades, runtime), observe_trades))
     labels = "、".join(row[0] for row in queries)
-    if channel not in {"ctp", "tq", "gm"}:
-        if symbol is None and _query_symbol(queries, None, errors, allow_unsupported=True):
-            scope = f"{labels}：渠道近期全账户记录，每类最多1000笔；时间范围由渠道提供；另含本次连接观测"
-            ledger.mark_query("", (scope, errors, clock_now_iso(tz=UTC)))
-            return errors
+    if channel in {"ctp", "tq", "gm"}:
+        symbols = [symbol]
+        scope = "柜台当前交易日记录 + 本次连接观测" if channel in {"ctp", "tq"} else "GM 当前可查询记录 + 本次连接观测"
+    elif symbol is None and _query_symbol(queries, None, errors, allow_unsupported=True):
+        symbols = []
+        scope = "渠道近期全账户记录，每类最多1000笔；时间范围由渠道提供；另含本次连接观测"
+    else:
         symbols = [symbol] if symbol else ledger.activity_symbols()
         if not symbol:
             try:
@@ -75,9 +99,6 @@ def sync_activity(executor: Any, symbol: str | None, facts: frozenset[int]) -> l
         if len(symbols) > 8:
             errors.append("品种较多，本次仅核对前8个品种；可指定品种继续核对")
         symbols = symbols[:8]
-    else:
-        symbols = [symbol]
-        scope = "柜台当前交易日记录 + 本次连接观测" if channel in {"ctp", "tq"} else "GM 当前可查询记录 + 本次连接观测"
     deadline = clock_monotonic() + 20
     for item in symbols:
         if clock_monotonic() >= deadline:
@@ -85,6 +106,7 @@ def sync_activity(executor: Any, symbol: str | None, facts: frozenset[int]) -> l
             break
         _query_symbol(queries, item, errors)
     ledger.mark_query(symbol or "", (f"{labels}：{scope}", errors, clock_now_iso(tz=UTC)))
+    runtime.state.notify(pb.WatchRequest.ACTIVITY)
     return errors
 
 
@@ -94,8 +116,7 @@ def _query_symbol(queries: list, symbol: str | None, errors: list[str], *, allow
     for label, query, observe in queries:
         try:
             rows = query(symbol)
-            for row in rows:
-                observe(row)
+            observe(rows)
             if len(rows) >= 1000:
                 errors.append(f"{symbol or '账户'}{label}记录较多，查询结果可能被渠道截断")
         except NotImplementedError:
@@ -113,13 +134,13 @@ def read_activity(runtime, symbol: str | None, limit: int) -> dict:
     rows, trade_rows, failure_rows, started, capacity, dropped, query = ledger.activity_snapshot(symbol)
     scope, errors, queried_at = query or ("本次连接观测记录，尚未核对渠道记录", [], None)
     names = ("event_id", "operation", "outcome", "symbol", "order_id", "message", "time")
-    orders = sorted(
-        [public_order(order) for order in rows],
+    order_rows = sorted(
+        [orders.public_order(order) for order in rows],
         key=lambda order: (_time(order["create_time"]), order["order_id"]),
         reverse=True,
     )
     trades = sorted(trade_rows, key=lambda trade: (_time(trade.trade_time), trade.trade_id), reverse=True)
-    ended_orders = [order for order in orders if order["status"] in {"已撤销", "已拒绝", "已过期"}]
+    ended_orders = [order for order in order_rows if order["status"] in {"已撤销", "已拒绝", "已过期"}]
     failures = sorted(
         (dict(zip(names, row, strict=True)) for row in failure_rows),
         key=lambda row: (_time(row["time"]), row["event_id"]),
@@ -127,7 +148,7 @@ def read_activity(runtime, symbol: str | None, limit: int) -> dict:
     )
     return {
         "channel": str(runtime.config.trade_channel),
-        "orders": orders[:limit],
+        "orders": order_rows[:limit],
         "ended_orders": ended_orders[:limit],
         "trades": [_trade(trade) for trade in trades[:limit]],
         "failures": failures[:limit],
@@ -138,7 +159,69 @@ def read_activity(runtime, symbol: str | None, limit: int) -> dict:
         "errors": errors + ([f"本次连接记录较多，每类仅保留最近{capacity}笔"] if dropped else []),
         "symbols": ledger.activity_symbols(),
         "limit": limit,
-        "truncated": any((len(rows) > limit for rows in (orders, ended_orders, trades, failures))),
+        "truncated": any((len(rows) > limit for rows in (order_rows, ended_orders, trades, failures))),
         "generation": runtime.generation,
-        "instance_id": runtime.order_instance,
+        "instance_id": orders.instance(runtime),
     }
+
+
+SYMBOL = re.compile(r"[A-Za-z0-9_.:/-]{0,100}")
+
+
+async def _sync_balances(runtime, facts):
+    from axile.server.account_cash_flows import save_cash_flows
+    from axile.server.account_runtime.runtime import bounded
+    from axile.server.asset_snapshots import save_manual_asset_snapshot
+
+    await runtime.require_idle()
+    async with runtime.slot:
+        account = await runtime.current()
+        if pb.CASH_FLOWS in facts and not get_channel(account.trade_channel).descriptor.cash_flow_sync:
+            raise NotImplementedError("该渠道暂不支持流水同步，请手工录入")
+        if pb.ASSETS in facts:
+            observation = await bounded(runtime.read_sync, account, asset_observations.get_account_assets, seconds=30)
+            await save_manual_asset_snapshot(runtime.account_id, to_payload(observation, mode="json"))
+        if pb.CASH_FLOWS not in facts:
+            return ""
+        try:
+            rows = await bounded(
+                runtime.read_sync,
+                account,
+                asset_observations.get_account_cash_flows,
+                seconds=30,
+            )
+            await save_cash_flows(account, rows)
+            return "updated"
+        except Exception:
+            if pb.ASSETS not in facts:
+                raise
+            logger.exception("资产已刷新，但账户流水同步失败 account_id={}", account.id)
+            return "failed"
+
+
+async def sync(runtime, request):
+    """同步指定事实，不排队重复查询柜台。"""
+    facts = frozenset(request.facts)
+    symbol = request.symbol
+    if (
+        not facts
+        or not facts <= {pb.ASSETS, pb.OPEN_ORDERS, pb.ORDERS, pb.TRADES, pb.CASH_FLOWS}
+        or (symbol and (not facts <= {pb.ORDERS, pb.TRADES} or not SYMBOL.fullmatch(symbol)))
+    ):
+        raise ValueError("无效的同步范围")
+    order_facts = facts & {pb.OPEN_ORDERS, pb.ORDERS, pb.TRADES}
+    result = pb.SyncResult()
+    if facts & {pb.ASSETS, pb.CASH_FLOWS}:
+        result.cash_flow_sync = await _sync_balances(runtime, facts)
+    if order_facts:
+        if runtime.order_lock.locked():
+            raise Busy("账户正在处理委托")
+        async with runtime.order_lock:
+            if pb.OPEN_ORDERS in facts:
+                await orders.verify_orders(runtime)
+            if facts & {pb.ORDERS, pb.TRADES}:
+                errors = await orders.operation(
+                    runtime, await runtime.current(), lambda runtime: sync_activity(runtime, symbol or None, facts)
+                )
+                result.errors.extend(errors)
+    return result

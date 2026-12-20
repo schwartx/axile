@@ -19,9 +19,8 @@ from axile.executor.models.account_config import BaseAccountConfig
 if TYPE_CHECKING:
     from axile.channels.market_data import MarketDataConfiguration
     from axile.executor.broker import Broker
-    from axile.executor.core import Executor
-    from axile.ledger import Ledger
     from axile.server._native._trading import PriceData
+    from axile.server.account_runtime.runtime import AccountRuntime
 
 type ChannelId = str
 # 每批报告已核对的合约分钟数或委托数，包含查询后无法补齐的项。
@@ -41,7 +40,7 @@ class ConnectionProgress(Protocol):
 
 
 type ConnectionValidator = Callable[[BaseAccountConfig, ConnectionProgress], None]
-type ExecutorFactory = Callable[["Broker", "Ledger"], "Executor"]
+type BindChannel = Callable[["AccountRuntime"], object | None]
 type CanonicalizeSymbol = Callable[[str], str]
 type QuantizeTargetQuantity = Callable[[float, float, float], float]
 
@@ -461,8 +460,14 @@ class ChannelPlugin:
         用于验证渠道账户配置的 Pydantic 模型。
     create_broker : Callable
         创建未登录的柜台实例。
-    create_executor : ExecutorFactory
-        使用账户提供的柜台和账本创建执行器。
+    bind_channel : BindChannel
+        接线柜台与账本，返回本次连接使用的估值资源。
+    read_assets, estimate_equity : Callable
+        资产校准与只读估值。函数在注册时确定，连接资源随当前账户传入。
+    read_income, sizing_inputs : Callable
+        渠道支持的流水查询和下单定量条件。
+    cancel_returns_order : bool
+        撤单应答是否携带可交给账本核对的委托回报。
     execution_backend : ExecutionBackend
         执行阻塞渠道逻辑所用的隔离后端。
     required_modules : tuple[str, ...]
@@ -491,7 +496,12 @@ class ChannelPlugin:
     descriptor: ChannelDescriptor
     account_config_model: type[BaseAccountConfig]
     create_broker: Callable[[BaseAccountConfig], Broker] | None = None
-    create_executor: ExecutorFactory | None = None
+    bind_channel: BindChannel | None = None
+    read_assets: Callable | None = None
+    estimate_equity: Callable | None = None
+    read_income: Callable | None = None
+    sizing_inputs: Callable | None = None
+    cancel_returns_order: bool = False
     execution_backend: ExecutionBackend = "process"
     required_modules: tuple[str, ...] = ()
     install_extra: str | None = None
@@ -504,7 +514,7 @@ class ChannelPlugin:
     signal_quotes: (
         Callable[[list[str], MarketDataConfiguration | None, dict[str, int]], dict[str, PriceData]] | None
     ) = None
-    signal_parameters: Callable[[Executor, list[str]], dict[str, dict]] | None = None
+    signal_parameters: Callable[[AccountRuntime, list[str]], dict[str, dict]] | None = None
     connect_account: Callable[[BaseAccountConfig], None] | None = None
     validate_connection: ConnectionValidator | None = None
     schedule_settings_model: type | None = None

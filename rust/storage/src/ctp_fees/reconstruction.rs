@@ -41,7 +41,7 @@ pub(crate) fn equity(
     let ambiguous: bool = c.query_row(
         "SELECT EXISTS(SELECT 1 FROM executerecord WHERE account_id=?1 AND id!=?2 AND created_at_us BETWEEN ?3 AND ?4)
          OR EXISTS(SELECT 1 FROM account_cash_flow WHERE account_id=?1 AND status='active' AND occurred_at_us BETWEEN ?3 AND ?4)
-         OR EXISTS(SELECT 1 FROM business_trade WHERE record_id=?2 AND (trade_time_us IS NULL OR trade_time_us<=?3 OR trade_time_us>?5))",
+         OR EXISTS(SELECT 1 FROM account_trade t JOIN executerecord e ON t.account_id=e.account_id AND t.execution_id=e.execution_id WHERE e.id=?2 AND (trade_time_us IS NULL OR trade_time_us<=?3 OR trade_time_us>?5))",
         params![account,record,before.time,after.time,at],|r| r.get(0)
     ).map_err(|e| e.to_string())?;
     if ambiguous {

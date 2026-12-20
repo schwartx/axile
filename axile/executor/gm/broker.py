@@ -428,17 +428,13 @@ class GMBroker(Broker):
             logger.warning("无法撤销订单：账户ID未设置")
             return False
 
-        try:
-            self._request(
-                "order_cancel",
-                timeout=timeout,
-                wait_cancel_orders=[{"cl_ord_id": order_id, "account_id": self.account_id}],
-            )
-            logger.info(f"撤销订单请求已提交: {symbol} 订单ID {order_id}")
-            return True
-        except Exception as e:
-            logger.error(f"撤销订单失败: {symbol} 订单ID {order_id}, 错误: {e}")
-            return False
+        self._request(
+            "order_cancel",
+            timeout=timeout,
+            wait_cancel_orders=[{"cl_ord_id": order_id, "account_id": self.account_id}],
+        )
+        logger.info(f"撤销订单请求已提交: {symbol} 订单ID {order_id}")
+        return True
 
     def connection_recovery_in_progress(self) -> bool:
         """策略桥仍在运行时由 SDK 恢复登录，避免宿主重复启动。"""

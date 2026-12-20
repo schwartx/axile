@@ -101,15 +101,17 @@ _TQ_STEPS = tuple(
 def _validate_gm_connection(config: BaseAccountConfig, report: ConnectionProgress) -> None:
     """在临时会话中复用 GM 工厂及真实账户核对。"""
     from axile.executor.connection_validation import validate_channel_connection
+    from axile.executor.gm.reports import probe
 
-    validate_channel_connection("gm", config, report)
+    validate_channel_connection("gm", config, report, probe)
 
 
 def _validate_tq_connection(config: BaseAccountConfig, report: ConnectionProgress) -> None:
     """在临时会话中复用 TQ 工厂及真实账户核对。"""
     from axile.executor.connection_validation import validate_channel_connection
+    from axile.executor.tq.fills import probe
 
-    validate_channel_connection("tq", config, report)
+    validate_channel_connection("tq", config, report, probe)
 
 
 def _create_ctp_broker(config: BaseAccountConfig):
@@ -120,10 +122,25 @@ def _create_ctp_broker(config: BaseAccountConfig):
     return CTPBroker(config)
 
 
-def _create_ctp_executor(broker, ledger):
-    from axile.executor.ctp import create_executor
+def _read_ctp(runtime, *, positions, execution, deadline):
+    from axile.executor import asset_observations
+    from axile.executor.ctp.settlement import read_execution_assets
 
-    return create_executor(broker, ledger)
+    if positions == "local" or runtime.ledger.execution is not None:
+        return read_execution_assets(runtime, execution, refresh_cash=positions == "local")
+    return asset_observations.sync_ctp_positions(runtime, execution)
+
+
+def _estimate_ctp(runtime, *, subscribed):
+    from axile.executor.ctp.settlement import estimate_equity
+
+    return estimate_equity(runtime, subscribed=subscribed)
+
+
+def _bind_ctp(runtime):
+    from axile.executor.ctp import bind_channel
+
+    bind_channel(runtime)
 
 
 def _configure_ctp_market_data(values: Mapping[str, object]):
@@ -150,8 +167,9 @@ def _configure_gm_market_data(values: Mapping[str, object]):
 def _validate_ctp_connection(config: BaseAccountConfig, report: ConnectionProgress) -> None:
     """延迟加载 SDK，并通过正常执行器验证一个临时会话。"""
     from axile.executor.connection_validation import validate_channel_connection
+    from axile.executor.ctp.connection_validation import probe
 
-    validate_channel_connection("ctp", config, report)
+    validate_channel_connection("ctp", config, report, probe)
 
 
 def _create_gm_broker(config: BaseAccountConfig):
@@ -162,10 +180,22 @@ def _create_gm_broker(config: BaseAccountConfig):
     return GMBroker(config)
 
 
-def _create_gm_executor(broker, ledger):
-    from axile.executor.gm import create_executor
+def _read_gm(runtime, *, positions, execution, deadline):
+    from axile.executor.gm.reports import get_account_assets
 
-    return create_executor(broker, ledger)
+    return get_account_assets(runtime, positions=positions, execution=execution, deadline=deadline)
+
+
+def _estimate_gm(runtime, *, subscribed):
+    from axile.executor.gm.equity import estimate_equity
+
+    return estimate_equity(runtime, subscribed=subscribed)
+
+
+def _bind_gm(runtime):
+    from axile.executor.gm import bind_reports
+
+    bind_reports(runtime.broker, runtime.ledger, closed=runtime._callback_dispatcher.clear_all_callbacks)
 
 
 def _create_tq_broker(config: BaseAccountConfig):
@@ -176,10 +206,22 @@ def _create_tq_broker(config: BaseAccountConfig):
     return TQBroker(config)
 
 
-def _create_tq_executor(broker, ledger):
-    from axile.executor.tq import create_executor
+def _read_tq(runtime, *, positions, execution, deadline):
+    from axile.executor.tq.fills import get_account_assets
 
-    return create_executor(broker, ledger)
+    return get_account_assets(runtime, positions=positions, execution=execution)
+
+
+def _estimate_tq(runtime, *, subscribed):
+    from axile.executor.tq.fills import estimate_equity
+
+    return estimate_equity(runtime, subscribed=subscribed)
+
+
+def _bind_tq(runtime):
+    from axile.executor.tq import bind_channel
+
+    bind_channel(runtime)
 
 
 def _ctp_plugin() -> ChannelPlugin:
@@ -301,7 +343,9 @@ def _ctp_plugin() -> ChannelPlugin:
         ),
         account_config_model=CTPAccountConfig,
         create_broker=_create_ctp_broker,
-        create_executor=_create_ctp_executor,
+        bind_channel=_bind_ctp,
+        read_assets=_read_ctp,
+        estimate_equity=_estimate_ctp,
         configure_market_data=_configure_ctp_market_data,
         validate_connection=_validate_ctp_connection,
         execution_backend="process",
@@ -433,7 +477,9 @@ def _gm_plugin() -> ChannelPlugin:
         ),
         account_config_model=GMAccountConfig,
         create_broker=_create_gm_broker,
-        create_executor=_create_gm_executor,
+        bind_channel=_bind_gm,
+        read_assets=_read_gm,
+        estimate_equity=_estimate_gm,
         configure_market_data=_configure_gm_market_data,
         execution_backend="process",
         required_modules=("gm",),
@@ -559,7 +605,9 @@ def _tq_plugin() -> ChannelPlugin:
         ),
         account_config_model=TQAccountConfig,
         create_broker=_create_tq_broker,
-        create_executor=_create_tq_executor,
+        bind_channel=_bind_tq,
+        read_assets=_read_tq,
+        estimate_equity=_estimate_tq,
         configure_market_data=_configure_tq_market_data,
         execution_backend="process",
         required_modules=("tqsdk",),

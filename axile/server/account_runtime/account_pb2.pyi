@@ -251,28 +251,6 @@ class OrderKey(_message.Message):
     order_id: str
     def __init__(self, symbol: _Optional[str] = ..., order_id: _Optional[str] = ...) -> None: ...
 
-class Orders(_message.Message):
-    __slots__ = ("instance_id", "generation", "version", "complete", "error", "sampled_at", "active_json", "resolved_json", "cancel_failures_json")
-    INSTANCE_ID_FIELD_NUMBER: _ClassVar[int]
-    GENERATION_FIELD_NUMBER: _ClassVar[int]
-    VERSION_FIELD_NUMBER: _ClassVar[int]
-    COMPLETE_FIELD_NUMBER: _ClassVar[int]
-    ERROR_FIELD_NUMBER: _ClassVar[int]
-    SAMPLED_AT_FIELD_NUMBER: _ClassVar[int]
-    ACTIVE_JSON_FIELD_NUMBER: _ClassVar[int]
-    RESOLVED_JSON_FIELD_NUMBER: _ClassVar[int]
-    CANCEL_FAILURES_JSON_FIELD_NUMBER: _ClassVar[int]
-    instance_id: str
-    generation: int
-    version: int
-    complete: bool
-    error: str
-    sampled_at: str
-    active_json: _containers.RepeatedScalarFieldContainer[bytes]
-    resolved_json: _containers.RepeatedScalarFieldContainer[bytes]
-    cancel_failures_json: _containers.RepeatedScalarFieldContainer[bytes]
-    def __init__(self, instance_id: _Optional[str] = ..., generation: _Optional[int] = ..., version: _Optional[int] = ..., complete: bool = ..., error: _Optional[str] = ..., sampled_at: _Optional[str] = ..., active_json: _Optional[_Iterable[bytes]] = ..., resolved_json: _Optional[_Iterable[bytes]] = ..., cancel_failures_json: _Optional[_Iterable[bytes]] = ...) -> None: ...
-
 class CancelRequest(_message.Message):
     __slots__ = ("order", "instance_id", "command_id")
     ORDER_FIELD_NUMBER: _ClassVar[int]
@@ -282,18 +260,6 @@ class CancelRequest(_message.Message):
     instance_id: str
     command_id: str
     def __init__(self, order: _Optional[_Union[OrderKey, _Mapping]] = ..., instance_id: _Optional[str] = ..., command_id: _Optional[str] = ...) -> None: ...
-
-class Cancellation(_message.Message):
-    __slots__ = ("command_id", "state", "message", "order_json")
-    COMMAND_ID_FIELD_NUMBER: _ClassVar[int]
-    STATE_FIELD_NUMBER: _ClassVar[int]
-    MESSAGE_FIELD_NUMBER: _ClassVar[int]
-    ORDER_JSON_FIELD_NUMBER: _ClassVar[int]
-    command_id: str
-    state: str
-    message: str
-    order_json: bytes
-    def __init__(self, command_id: _Optional[str] = ..., state: _Optional[str] = ..., message: _Optional[str] = ..., order_json: _Optional[bytes] = ...) -> None: ...
 
 class SyncRequest(_message.Message):
     __slots__ = ("facts", "symbol")

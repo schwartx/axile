@@ -1,117 +1,10 @@
-//! 仅提取交易引擎需要的目标、限制与恢复证据。
-use axile_accounting::{
-    engine,
-    execution::Evidence,
-    recovery::{Basis, Review},
-    resident::LedgerResult,
-};
+//! 仅提取交易引擎需要的目标与限制。
+use axile_accounting::engine;
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 type Targets = Vec<(String, f64)>;
-
-// 检查点与柜台终态只提供恢复证据，不构造实时委托或补造观测时间。
-#[derive(Clone, FromPyObject, IntoPyObject)]
-#[pyo3(from_item_all)]
-struct CheckpointOrder {
-    symbol: String,
-    order_id: String,
-    direction: String,
-    volume: f64,
-    filled_volume: f64,
-    status: String,
-    order_type: String,
-    price: f64,
-}
-
-#[derive(Clone, FromPyObject, IntoPyObject)]
-#[pyo3(from_item_all)]
-struct Checkpoint {
-    start_volume: Option<f64>,
-    orders: Option<Vec<CheckpointOrder>>,
-}
-
-impl Checkpoint {
-    fn basis(start: Option<f64>, orders: &Option<Vec<CheckpointOrder>>) -> Basis {
-        (
-            start,
-            orders
-                .iter()
-                .flatten()
-                .map(|o| {
-                    (
-                        o.symbol.clone(),
-                        o.order_id.clone(),
-                        o.direction.clone(),
-                        o.volume,
-                        o.filled_volume,
-                        o.status.clone(),
-                    )
-                })
-                .collect(),
-        )
-    }
-}
-
-#[derive(Clone, FromPyObject, IntoPyObject)]
-#[pyo3(from_item_all)]
-struct Terminal {
-    direction: String,
-    volume: f64,
-    filled_volume: f64,
-    terminal_status: String,
-}
-
-#[derive(Clone, FromPyObject, IntoPyObject)]
-#[pyo3(from_item_all)]
-struct RecoveryGroup {
-    execution_id: String,
-    symbol: String,
-    algorithm: String,
-    start_volume: Option<f64>,
-    orders: Option<Vec<CheckpointOrder>>,
-    pending: BTreeMap<String, Option<Terminal>>,
-    #[pyo3(default)]
-    terminal_cursor: u64,
-    #[pyo3(default)]
-    recorded_position: Option<Checkpoint>,
-}
-
-impl RecoveryGroup {
-    fn review(&self) -> LedgerResult<Review> {
-        let pending = self
-            .pending
-            .iter()
-            .map(|(id, terminal)| {
-                let evidence: Option<Evidence> = terminal.as_ref().map(|row| {
-                    (
-                        self.symbol.clone(),
-                        id.clone(),
-                        row.direction.rsplit('.').next().unwrap().to_owned(),
-                        row.volume,
-                        row.filled_volume,
-                        row.terminal_status.clone(),
-                    )
-                });
-                (id.clone(), evidence)
-            })
-            .collect();
-        Review::new(
-            (
-                self.execution_id.clone(),
-                self.algorithm.clone(),
-                self.symbol.clone(),
-                self.terminal_cursor,
-            ),
-            Checkpoint::basis(self.start_volume, &self.orders),
-            self.recorded_position
-                .as_ref()
-                .map(|r| Checkpoint::basis(r.start_volume, &r.orders)),
-            pending,
-        )
-    }
-}
 
 fn targets(fields: &Bound<'_, PyDict>) -> PyResult<Targets> {
     fields
@@ -215,19 +108,6 @@ fn execution_inputs(request: &Bound<'_, PyAny>) -> PyResult<engine::Start> {
         .keys()
         .extract::<Vec<String>>()?;
     let closed: Vec<String> = target.getattr("closed_symbols")?.extract()?;
-    let groups: Vec<RecoveryGroup> = request.getattr("pending_order_terminals")?.extract()?;
-    let mut positions = axile_accounting::execution::Positions::new();
-    for (key, value) in request
-        .getattr("pending_positions")?
-        .cast::<PyDict>()?
-        .iter()
-    {
-        let amount = value.extract::<f64>()?;
-        if value.is_instance_of::<pyo3::types::PyBool>() || !amount.is_finite() {
-            return Err(PyValueError::new_err("待核对持仓证据无效"));
-        }
-        positions.insert(key.extract()?, amount);
-    }
     let inputs: engine::Input = (
         current,
         previous,
@@ -238,12 +118,6 @@ fn execution_inputs(request: &Bound<'_, PyAny>) -> PyResult<engine::Start> {
     );
     Ok(engine::Start {
         targets: inputs.into(),
-        positions,
-        reviews: groups
-            .iter()
-            .map(RecoveryGroup::review)
-            .collect::<LedgerResult<_>>()
-            .map_err(super::ledger::error)?,
         clearing: request.getattr("close_all_positions")?.extract()?,
     })
 }

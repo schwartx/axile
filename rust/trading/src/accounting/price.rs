@@ -332,7 +332,8 @@ snapshot! { PyPrice {
 
 use super::{
     engine::{condition, intent, Request},
-    ledger::{error, PyLedger},
+    executor::PyExecutor,
+    ledger::error,
 };
 use std::collections::{HashMap, VecDeque};
 
@@ -368,7 +369,7 @@ impl PyFeed {
             decisions: HashMap::new(),
         }
     }
-    fn quote(&mut self, py: Python<'_>, book: &mut PyLedger, quote: Py<PyPrice>) -> bool {
+    fn quote(&mut self, py: Python<'_>, engine: &mut PyExecutor, quote: Py<PyPrice>) -> bool {
         let data = quote.get();
         if data.row.0 != self.symbol {
             return false;
@@ -385,14 +386,14 @@ impl PyFeed {
         }
         self.latest = Some(quote);
         self.unread = true;
-        notify && book.0.market_event(&self.run, self.leg, false, volume)
+        notify && engine.0.market_event(&self.run, self.leg, false, volume)
     }
-    fn trade(&mut self, book: &mut PyLedger, trade: Py<PyAny>) -> bool {
+    fn trade(&mut self, engine: &mut PyExecutor, trade: Py<PyAny>) -> bool {
         let Some(queue) = self.market.as_mut() else {
             return false;
         };
         queue.push_back(trade);
-        queue.len() == 1 && book.0.market_event(&self.run, self.leg, true, Some(0.))
+        queue.len() == 1 && engine.0.market_event(&self.run, self.leg, true, Some(0.))
     }
     fn latest(&mut self, py: Python<'_>) -> Option<Py<PyPrice>> {
         self.unread = false;
@@ -429,7 +430,8 @@ impl PyFeed {
     // 到达和等待登记均在同一借用内完成，避免在空队列检查后漏掉唤醒。
     fn watch(
         &self,
-        book: &mut PyLedger,
+        py: Python<'_>,
+        engine: &mut PyExecutor,
         kind: &str,
         index: u64,
         deadline: Option<f64>,
@@ -440,8 +442,10 @@ impl PyFeed {
             None if kind == "market" => self.market.as_ref().is_some_and(|q| !q.is_empty()),
             None => self.unread,
         };
-        book.0
+        engine
+            .0
             .watch(
+                &mut engine.1.try_borrow_mut(py)?.0,
                 &self.run,
                 self.leg,
                 condition(kind, index, ready)?,
@@ -449,7 +453,7 @@ impl PyFeed {
             )
             .map_err(error)
     }
-    fn volume(&mut self, book: &mut PyLedger) -> PyResult<(Option<f64>, bool)> {
+    fn volume(&mut self, engine: &mut PyExecutor) -> PyResult<(Option<f64>, bool)> {
         let q = self
             .latest
             .as_ref()
@@ -460,7 +464,7 @@ impl PyFeed {
         } else {
             (Some(0.), None)
         };
-        let total = book
+        let total = engine
             .0
             .strategy_volume(&self.run, self.leg, value, at)
             .map_err(error)?;
@@ -469,16 +473,23 @@ impl PyFeed {
     }
     fn request(
         &mut self,
-        book: &mut PyLedger,
+        py: Python<'_>,
+        engine: &mut PyExecutor,
         kind: &str,
         handle: u64,
         q: Request,
         deadline: Option<f64>,
         quote: Option<Py<PyPrice>>,
     ) -> PyResult<u64> {
-        let ticket = book
+        let ticket = engine
             .0
-            .request(&self.run, self.leg, intent(kind, handle, q)?, deadline)
+            .request(
+                &mut engine.1.try_borrow_mut(py)?.0,
+                &self.run,
+                self.leg,
+                intent(kind, handle, q)?,
+                deadline,
+            )
             .map_err(error)?;
         if let Some(data) = quote {
             self.decisions.insert(ticket, data);

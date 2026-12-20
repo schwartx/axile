@@ -5,7 +5,7 @@ use crate::{
     error::AnalysisError,
     result_reader::Point,
 };
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -112,13 +112,7 @@ pub(crate) fn advance(
         s.contribution_time = s.baseline_time;
         s.contribution_day = None;
     }
-    let bounded = contributions::FILLS.replace(
-        "ORDER BY r.created_at_us,r.id,t.ordinal",
-        "AND r.created_at_us<=?3 ORDER BY r.created_at_us,r.id,t.ordinal",
-    );
-    let first=contributions::FILLS.replace("ORDER BY r.created_at_us,r.id,t.ordinal","AND COALESCE(NULLIF(t.symbol,''),'[unknown]')=?3 AND t.trade_id=?4 AND COALESCE(json_extract(t.extra,'$.trading_day'),'')=?5 AND COALESCE(json_extract(t.extra,'$.exchange_id'),'')=?6 ORDER BY r.created_at_us,r.id,t.ordinal LIMIT 1");
-    let mut query = source.prepare(&bounded).map_err(sql)?;
-    let mut first = source.prepare(&first).map_err(sql)?;
+    let mut query = source.prepare(contributions::FILLS).map_err(sql)?;
     for point in points {
         let cutoff = point.observed_at;
         let after = s.contribution_time.unwrap_or(i64::MIN);
@@ -140,15 +134,7 @@ pub(crate) fn advance(
                 b.issues = b.before_issues;
             }
         }
-        apply_fills(
-            source,
-            &mut query,
-            &mut first,
-            s,
-            &mut balances,
-            &after,
-            &cutoff,
-        )?;
+        apply_fills(source, &mut query, s, &mut balances, &after, &cutoff)?;
         let trades = super::external::effective(source, s, after, cutoff)?;
         if !trades.is_empty() {
             for t in &trades {
@@ -214,7 +200,6 @@ pub(crate) fn advance(
 fn apply_fills(
     source: &Connection,
     query: &mut rusqlite::Statement<'_>,
-    first: &mut rusqlite::Statement<'_>,
     s: &State,
     balances: &mut BTreeMap<String, Balance>,
     after: &i64,
@@ -231,65 +216,33 @@ fn apply_fills(
         let b = balances
             .entry(t.symbol.clone())
             .or_insert_with(|| new_balance(s, &t.symbol, &t.product));
-        if let Some(id) =
-            t.id.as_ref()
-                .filter(|id| !matches!(id.as_str(), "null" | "\"\""))
-        {
-            let original = first
-                .query_row(
-                    params![
-                        s.account_id,
-                        i64::MIN,
-                        t.symbol,
-                        id,
-                        t.trading_day,
-                        t.exchange_id
-                    ],
-                    |r| {
-                        Ok((
-                            r.get::<_, i64>(14)?,
-                            r.get::<_, String>(15)?,
-                            contributions::fill(r, &s.trade_channel)?,
-                        ))
-                    },
-                )
-                .optional()
-                .map_err(sql)?;
-            if let Some((record, path, prior)) = original {
-                if record != row.get::<_, i64>(14).map_err(sql)?
-                    || path != row.get::<_, String>(15).map_err(sql)?
-                {
-                    if (
-                        t.quantity,
-                        t.amount,
-                        t.fee,
-                        &t.currency,
-                        &t.converted_currency,
-                    ) != (
-                        prior.quantity,
-                        prior.amount,
-                        prior.fee,
-                        &prior.currency,
-                        &prior.converted_currency,
-                    ) {
-                        b.issues += 1;
-                    }
-                    continue;
-                }
-            }
-        } else {
+        let key = row.get::<_, String>(17).map_err(sql)?;
+        if key.starts_with("audit:") {
+            b.issues += 1;
+            continue;
+        }
+        if key.starts_with("unidentified:") {
             b.issues += 1;
         }
         apply(b, &t, s.contribution_currency.as_deref());
         if s.trade_channel == "ctp" && t.fee.is_none() {
-            let record = row.get::<_, i64>(14).map_err(sql)?;
+            let Some(record) = row.get::<_, Option<i64>>(14).map_err(sql)? else {
+                if s.contribution_currency.as_deref() == Some("CNY") {
+                    if let Some(amount) =
+                        super::settlement::amount(source, s.account_id, &key).map_err(sql)?
+                    {
+                        b.fee += amount;
+                        b.fee_missing -= 1;
+                    }
+                }
+                continue;
+            };
             if current != Some(record) {
-                resolved = crate::ctp_fees::by_path(source, record).map_err(sql)?;
+                resolved = crate::ctp_fees::by_trade(source, record).map_err(sql)?;
                 current = Some(record);
                 seen.clear();
             }
-            let path = row.get::<_, String>(15).map_err(sql)?;
-            if let Some(group) = resolved.get(&path) {
+            if let Some(group) = resolved.get(&key) {
                 let count = seen.entry(group.id.clone()).or_default();
                 *count += 1;
                 if *count == group.count

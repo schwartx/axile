@@ -13,7 +13,6 @@ from axile.common.serialization import copy_data, encode_fields, from_payload, t
 from axile.executor.broker import Broker
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import OrderDirection, OrderType, PositionDirection
-from axile.executor.core import Executor
 from axile.executor.local.contracts import ContractSimulation
 from axile.executor.local.quotes import _read_channel_quotes, read_custom_quotes
 from axile.executor.local.sources import signal_market_config
@@ -25,24 +24,9 @@ from axile.server.db.models.base import now_str
 from axile.server.native_store import native_operation_sync
 
 
-def create_executor(broker, ledger):
-    """用公共执行器连接本地撮合与账本。"""
-    executor = Executor(
-        broker.account_config.channel_type,
-        broker=broker,
-        ledger=ledger,
-        read_account=read_account,
-        linear_pricing=LocalBroker.sizing_inputs,
-    )
-    executor._accept_trade = bind_reports(broker, ledger)
-    broker.on_quote = executor._callback_dispatcher.dispatch_price_data
-    return executor
-
-
 def bind_reports(broker, ledger):
     """独立接收本地成交。"""
-    broker.on_trade = accept_trade = partial(record_trade, broker, ledger)
-    return accept_trade
+    broker.on_trade = partial(record_trade, broker, ledger)
 
 
 def record_trade(broker, ledger, trade, order=None):
@@ -52,17 +36,18 @@ def record_trade(broker, ledger, trade, order=None):
     )
 
 
-def read_account(executor, *, positions):
+def read_account(trading, *, positions, execution):
     """本地撮合和账户校准共用一次加锁的资产读取。"""
-    broker = executor.broker
+    broker = trading.broker
     with broker.lock:
         if positions == "local":
             assets = broker.assets
-            executor.refresh_cash(executor.ledger.revision, assets.total_asset, assets.available_cash)
+            trading.ledger.apply_cash(trading.ledger.revision, assets.total_asset, assets.available_cash)
             return assets
-        execution = executor.account_execution_id
+        # 撮合、入账和资产读取共用这把锁。新柜台实例的成交列表不能代表整日成交。
+        revision = trading.ledger.revision
         assets = broker.get_account_assets(execution=execution)
-        return executor.remember_assets(assets, execution, confirmed=list(broker.trades.values()))
+        return trading.ledger.remember_assets(assets, execution, revision=revision)
 
 
 class LocalBroker(Broker):

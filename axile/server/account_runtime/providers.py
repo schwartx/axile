@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections import deque
 from threading import RLock
 from typing import Any
 
@@ -13,28 +12,20 @@ from axile.executor.quota import Quota
 _lock = RLock()
 _guards: dict[int, Quota] = {}
 _final: dict[int, dict[str, Any]] = {}
-_updates: dict[int, deque[dict[str, Any]]] = {}
+_last_rejection: dict[int, str] = {}
 
 
-def register(guard: Quota, *, primary: bool = True) -> None:
-    """所有会话接收迟到回报，只有主会话提供当前计数快照。"""
-    if guard.account_id is None:
-        return
+def register(guard: Quota) -> None:
+    """只有主会话提供当前计数。"""
+    with _lock:
+        _guards[guard.account_id] = guard
+        _final.pop(guard.account_id, None)
 
-    account_id = guard.account_id
 
-    def outcome(data: dict[str, Any]) -> None:
-        with _lock:
-            _updates.setdefault(account_id, deque(maxlen=100)).append(data)
-            final = _final.get(account_id)
-            if final is not None:
-                final["records"] = [data if row["event_uid"] == data["event_uid"] else row for row in final["records"]]
-
-    guard.monitor_outcome_sink = outcome
-    if primary:
-        with _lock:
-            _guards[account_id] = guard
-            _final.pop(account_id, None)
+def rejected(event):
+    """监控只需在下一次读取时刷新已提交的诊断。"""
+    with _lock:
+        _last_rejection[event["account_id"]] = event["event_uid"]
 
 
 def finish(guard: Quota, *, committed: bool) -> None:
@@ -43,7 +34,7 @@ def finish(guard: Quota, *, committed: bool) -> None:
         if guard.account_id is None or _guards.get(guard.account_id) is not guard:
             return
     try:
-        frame = guard.monitor_snapshot() if guard.port is not None else None
+        frame = guard.monitor_snapshot() if guard.risk is not None else None
     except Exception:
         logger.exception("流控最终监控快照失败，已提交计数不受影响")
         frame = None
@@ -60,16 +51,16 @@ def snapshot(account_id: int, *, display: bool = True) -> dict[str, Any] | None:
     with _lock:
         guard = _guards.get(account_id)
         final = _final.get(account_id)
-        updates = list(_updates.get(account_id, ()))
+        rejection = _last_rejection.get(account_id)
     if guard is not None:
-        if guard.port is None:
+        if guard.risk is None:
             return None
         frame = guard.monitor_snapshot(display=display)
     elif final is not None:
         frame = dict(final)
     else:
         return None
-    frame["outcome_updates"] = updates
+    frame["last_rejection"] = rejection
     return frame
 
 

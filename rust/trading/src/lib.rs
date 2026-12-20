@@ -112,6 +112,13 @@ mod python {
         })
     }
 
+    // 两组接口必须共享 SQLite 实例、连接池和提交监听器。
+    #[pymodule]
+    fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        axile_storage::python::register(m)?;
+        m.add_wrapped(pyo3::wrap_pymodule!(_trading))
+    }
+
     #[pymodule]
     fn _trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(trace_drain, m)?)?;

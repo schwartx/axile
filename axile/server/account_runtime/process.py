@@ -8,7 +8,7 @@ import json
 import os
 import sys
 import threading
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 
@@ -40,6 +40,7 @@ async def _serve(account_id, handshake, output, lost, register):
     import grpc
 
     from axile.executor.algorithms.utils.clock import clock_now_ms
+    from axile.server._native import _trading
     from axile.server.account_runtime.account_pb2_grpc import add_AccountServiceServicer_to_server
     from axile.server.account_runtime.changes import listen
     from axile.server.account_runtime.execution import terminate
@@ -51,6 +52,7 @@ async def _serve(account_id, handshake, output, lost, register):
     from axile.server.core.db import database_path
     from axile.server.core.log_config import setup_logging
     from axile.server.execution import notification_outbox
+    from axile.server.execution_trace import collect_trace
     from axile.server.native_store import native_call, native_operation
     from axile.server.repositories import get_account
 
@@ -59,7 +61,7 @@ async def _serve(account_id, handshake, output, lost, register):
     database = Path(database_path()).resolve(strict=True)
     if str(database) != handshake["database"]:
         raise RuntimeError("主进程和账户数据库不一致")
-    with _exclusive(database, account_id):
+    with _exclusive(database, account_id), ExitStack() as lifetime:
         setup_logging()
         from axile.server.algorithm_loading import (
             load_configured_algorithm_directories,
@@ -79,11 +81,7 @@ async def _serve(account_id, handshake, output, lost, register):
         await recover_interrupted(account_id)
         runtime = AccountRuntime(account, binding)
         if not handshake.get("diagnostic"):
-            runtime.schedule.configure(account)
-        # 同一数据库、账户和连接配置共用交接记录，读写均在账户独占锁内。
-        orders = database.with_name(f".{database.name}.{account_id}.{binding.config_key}.orders")
-        if orders.exists():
-            runtime.unresolved_orders.update((symbol, key) for symbol, key in json.loads(orders.read_bytes()))
+            runtime.schedule.configure()
         service = AccountService(runtime)
         server = grpc.aio.server(interceptors=[Authorization(handshake["token"])], options=OPTIONS)
         add_AccountServiceServicer_to_server(service, server)
@@ -93,33 +91,34 @@ async def _serve(account_id, handshake, output, lost, register):
         transport = grpc.LocalConnectionType.UDS if socket else grpc.LocalConnectionType.LOCAL_TCP
         port = server.add_secure_port(socket or "127.0.0.1:0", grpc.local_server_credentials(transport))
         tasks = []
+        lifetime.enter_context(listen(service.database_changed))
+        close_storage = _trading.start_account_storage(runtime.ledger, database, account_id)
         try:
             await server.start()
             output.write(f"{port} {binding.instance_id} {binding.config_key}\n")
             output.close()
             tasks = [
                 asyncio.create_task(runtime.maintain()),
-                asyncio.create_task(runtime.collect_trace()),
+                asyncio.create_task(collect_trace(runtime)),
                 asyncio.create_task(service.shutdown.wait()),
                 asyncio.create_task(lost.wait()),
-                asyncio.create_task(runtime.schedule.run()),
+                asyncio.create_task(runtime.schedule.run(runtime)),
             ]
-            with listen(service.database_changed):
-                completed, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            completed, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in completed:
                 task.result()
             runtime.closing = True
-            if lost.is_set() and runtime.task and not runtime.state.progress.execution_id:
+            if lost.is_set() and runtime.task and runtime.executor is None:
                 await asyncio.gather(asyncio.shield(runtime.task), return_exceptions=True)
             if lost.is_set() and runtime.terminating:
                 await asyncio.gather(asyncio.shield(runtime.terminating), return_exceptions=True)
-            if lost.is_set() and runtime.task and runtime.state.progress.execution_id:
+            if lost.is_set() and runtime.executor is not None:
                 from axile.server.account_runtime import account_pb2 as pb
 
                 await terminate(
                     runtime,
                     pb.TerminateRequest(
-                        execution_id=runtime.state.progress.execution_id,
+                        execution_id=runtime.executor.execution_id,
                         reason="主进程已退出",
                         mode=pb.TerminateRequest.CANCEL_PENDING,
                     ),
@@ -132,12 +131,15 @@ async def _serve(account_id, handshake, output, lost, register):
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             try:
-                async with runtime.slot:
-                    await native_call(runtime.close, orders)
+                try:
+                    async with runtime.slot:
+                        await native_call(runtime.close)
+                finally:
+                    await native_call(close_storage)
             finally:
                 # 目录注销和最后一批额度确认必须先完成，再结束常驻流。
                 runtime.catalog.end_stream()
-                runtime.quota.end_stream()
+                runtime.risk.stream.end_stream()
                 runtime.state.end_stream()
                 await server.stop(0.2)
 

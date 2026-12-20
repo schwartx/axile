@@ -1,7 +1,8 @@
 //! Bind the account capture to the same FIFO as executor events. Never
 //! serialize broker payloads, diagnostic strings or credentials from ledger rows.
-use super::{facts::PyOrder, ledger::PyLedger};
+use super::facts::{PyOrder, PyTrade};
 use axile_accounting::{activity, WalletRow};
+use axile_accounting::{resident::Resident, session::FillKey};
 use axile_replay::{Drain, RawWriter, Recorder, ReplayError};
 use pyo3::types::{PyBool, PyDict, PyInt, PyList, PyString};
 use pyo3::{
@@ -183,40 +184,126 @@ fn primitive(v: &Bound<'_, PyAny>, depth: u8) -> PyResult<Value> {
     Ok(v.extract::<f64>()?.into())
 }
 
+pub(super) type Cursor = (u64, Vec<FillKey>);
+
 pub(super) struct Binding {
     handle: Py<Capture>,
     failed: Arc<AtomicBool>,
 }
 impl Binding {
-    pub fn new(py: Python<'_>, handle: Py<Capture>) -> Self {
+    pub fn new(py: Python<'_>, handle: Py<Capture>, book: &Resident) -> Self {
         let failed = handle.borrow(py).failed.clone();
-        Self { handle, failed }
+        let binding = Self { handle, failed };
+        binding.capture_assets(book, py);
+        for row in book.pending(None) {
+            binding.capture(py, None, |c| c.order(&PyOrder::from(row), "report"));
+        }
+        binding
     }
-}
-impl PyLedger {
-    pub(super) fn capture_invalidated(&self, py: Python<'_>) {
-        if self.2.is_some() {
-            for key in self.0.session.active_keys() {
-                self.capture(py, None, |c| c.missing(key));
+    pub(super) fn capture_invalidated(&self, book: &Resident, py: Python<'_>) {
+        for key in book.session.active_keys() {
+            self.capture(py, None, |c| c.missing(key));
+        }
+    }
+    pub(super) fn capture_assets(&self, book: &Resident, py: Python<'_>) {
+        if let Ok(view) = book.read_assets(None, book.execution()) {
+            self.capture(py, None, |c| c.assets(view));
+        }
+    }
+    pub(super) fn cursor(&self, book: &Resident) -> Cursor {
+        (
+            book.order_version(),
+            book.pending_fill_keys().cloned().collect(),
+        )
+    }
+
+    pub(super) fn capture_orders(
+        &self,
+        book: &Resident,
+        py: Python<'_>,
+        rows: &[Py<PyOrder>],
+        accepted: &[usize],
+        missing: Vec<axile_accounting::resident::Key>,
+    ) {
+        for &index in accepted {
+            self.capture_order(book, py, rows[index].get(), "report");
+        }
+        for key in missing {
+            self.capture(py, None, |c| c.missing(&key));
+        }
+    }
+
+    fn current_order(&self, book: &Resident, row: &PyOrder) -> Option<PyOrder> {
+        let key = &row.row.0;
+        let current = book.session.get(key)?;
+        Some(PyOrder {
+            row: current.row(key),
+            execution_id: row.execution_id.clone(),
+        })
+    }
+    pub(super) fn capture_order(
+        &self,
+        book: &Resident,
+        py: Python<'_>,
+        row: &PyOrder,
+        phase: &'static str,
+    ) {
+        self.capture(py, None, |c| {
+            c.order(self.current_order(book, row).as_ref().unwrap_or(row), phase)
+        });
+    }
+
+    pub(super) fn capture_resolved(&self, book: &Resident, py: Python<'_>, (_, keys): Cursor) {
+        for key in keys {
+            if let Some(row) = book.booked_trade(&key) {
+                self.capture(py, None, |c| c.trade(&row, None));
             }
         }
     }
+
+    pub(super) fn capture_fill(
+        &self,
+        book: &Resident,
+        py: Python<'_>,
+        trade: &PyTrade,
+        paired: Option<&PyOrder>,
+        delivered: bool,
+        (version, pending): &mut Cursor,
+    ) {
+        let changed = paired
+            .filter(|_| book.order_version() != *version)
+            .and_then(|order| self.current_order(book, order));
+        if !delivered {
+            if let Some(order) = changed {
+                self.capture(py, None, |c| c.order(&order, "report"));
+            }
+            return;
+        }
+        let mut key = trade.row.0.clone();
+        key.3 = key.3.trim().to_owned();
+        pending.retain(|k| k != &key);
+        self.capture_resolved(book, py, (*version, std::mem::take(pending)));
+        let fact = book.booked_trade(&key);
+        self.capture(py, changed.as_ref(), |c| {
+            c.trade(fact.as_ref().unwrap_or(&trade.row), paired)
+        });
+    }
+
     pub(super) fn capture(
         &self,
         py: Python<'_>,
         paired: Option<&PyOrder>,
         build: impl FnOnce(&mut Snapshot<'_>) -> Option<Input>,
     ) {
-        let Some(binding) = &self.2 else { return };
-        if binding.failed.load(Ordering::Relaxed) {
+        if self.failed.load(Ordering::Relaxed) {
             return;
         }
-        let Ok(mut capture) = binding.handle.try_borrow_mut(py) else {
-            binding.failed.store(true, Ordering::Relaxed);
+        let Ok(mut capture) = self.handle.try_borrow_mut(py) else {
+            self.failed.store(true, Ordering::Relaxed);
             return;
         };
         if capture.deliver(py, paired, build).is_none() {
-            binding.failed.store(true, Ordering::Relaxed);
+            self.failed.store(true, Ordering::Relaxed);
             if let Some(queue) = capture.queue.as_mut() {
                 queue.abort();
             }

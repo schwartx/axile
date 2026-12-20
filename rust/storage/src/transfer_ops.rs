@@ -149,7 +149,10 @@ fn export_snapshot(path: &str, request: &Value) -> Result<Value, AnalysisError> 
         [],
     )
     .map_err(err)?;
-    for table in ["order_recovery", "execution_event", "execution_artifact"] {
+    c.execute("DELETE FROM account_trade WHERE NOT EXISTS (
+        SELECT 1 FROM executerecord e WHERE e.account_id=account_trade.account_id AND e.execution_id=account_trade.execution_id)
+        AND (trade_time_us IS NULL OR trade_time_us<?1 OR trade_time_us>=?2)",params![start,end]).map_err(err)?;
+    for table in ["execution_event", "execution_artifact"] {
         c.execute(&format!("DELETE FROM {} WHERE execution_id NOT IN (SELECT execution_id FROM executerecord WHERE execution_id IS NOT NULL)",quote(table)),[]).map_err(err)?;
     }
     c.execute_batch("COMMIT; PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE")
@@ -293,13 +296,82 @@ fn register_transfer_hash(c: &Connection) -> Result<(), AnalysisError> {
     Ok(())
 }
 
-// 只迁移仍与上次接收内容一致的行，保留接收端的独立修改冲突检查。
-pub(crate) fn migrate_binding_hashes(c: &Connection, upgrade: bool) -> Result<(), AnalysisError> {
+fn is_receiver(c: &Connection) -> Result<bool, AnalysisError> {
     let receiver: bool = c.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='transfer_rows')",
         [], |row| row.get(0),
     ).map_err(err)?;
-    if !receiver {
+    Ok(receiver)
+}
+
+// 主键随表变化。只更新与上次接收内容一致的校验记录，独立修改仍会触发冲突。
+pub(crate) fn ownership_hashes(c: &Connection, before: bool) -> Result<(), AnalysisError> {
+    if !is_receiver(c)? {
+        return Ok(());
+    }
+    register_transfer_hash(c)?;
+    if before {
+        c.execute_batch(
+            "CREATE TEMP TABLE trade_receipts(name TEXT,k TEXT, PRIMARY KEY(name,k)) WITHOUT ROWID",
+        )
+        .map_err(err)?;
+    }
+    for (table, key) in [
+        ("account_trade", "account_id,trade_key"),
+        ("account_income_adjustment", "account_id,external_id"),
+        ("execution_extension", "record_id"),
+    ] {
+        let cols: String = c
+            .query_row(
+                "SELECT group_concat(name,',' ORDER BY cid) FROM pragma_table_info(?1)",
+                [table],
+                |r| r.get(0),
+            )
+            .map_err(err)?;
+        let query = if before {
+            format!("INSERT INTO trade_receipts SELECT ?1,row_key FROM {table} JOIN transfer_rows ON table_name=?1 AND row_key=json_array({key}) WHERE row_hash=transfer_hash(json_array({cols}))")
+        } else {
+            format!("UPDATE transfer_rows SET row_hash=transfer_hash(json_array({cols})) FROM {table} JOIN trade_receipts ON name=?1 AND k=json_array({key}) WHERE table_name=name AND row_key=k")
+        };
+        c.execute(&query, [table]).map_err(err)?;
+    }
+    if !before {
+        c.execute_batch("DROP TABLE trade_receipts").map_err(err)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn migrate_trade_hashes(c: &Connection, upgrade: bool) -> Result<(), AnalysisError> {
+    if !is_receiver(c)? {
+        return Ok(());
+    }
+    register_transfer_hash(c)?;
+    let digest = |table: &str| -> Result<String, AnalysisError> {
+        c.query_row(
+            "SELECT group_concat(?1||'.'||name,',' ORDER BY cid) FROM pragma_table_info(?1)",
+            [table],
+            |r| r.get(0),
+        )
+        .map_err(err)
+    };
+    for (old, new, join, old_key, new_key) in [
+        ("business_trade","account_trade","business_trade.record_id=account_trade.record_id AND business_trade.path=account_trade.path","business_trade.record_id,business_trade.path","account_trade.account_id,account_trade.trade_key"),
+        ("account_external_trade","account_trade","account_external_trade.account_id=account_trade.account_id AND account_trade.trade_key='supplement:'||account_external_trade.trade_key","account_external_trade.account_id,account_external_trade.trade_key","account_trade.account_id,account_trade.trade_key"),
+        ("order_recovery","execution_event","execution_event.event_uid='legacy-recovery:'||order_recovery.id","order_recovery.id","execution_event.id")
+    ] {
+        let (from,to,before,after)=if upgrade {(old,new,old_key,new_key)} else {(new,old,new_key,old_key)};
+        let matched=format!("{old} JOIN {new} ON {join}");
+        c.execute(&format!("INSERT INTO transfer_rows SELECT ?2,json_array({after}),transfer_hash(json_array({})) FROM {matched}
+            JOIN transfer_rows r ON r.table_name=?1 AND r.row_key=json_array({before})
+            WHERE r.row_hash=transfer_hash(json_array({}))",digest(to)?,digest(from)?),[from,to]).map_err(err)?;
+        c.execute(&format!("DELETE FROM transfer_rows WHERE table_name=?1 AND row_key IN (SELECT json_array({before}) FROM {matched})"),[from]).map_err(err)?;
+    }
+    Ok(())
+}
+
+// 只迁移仍与上次接收内容一致的行，保留接收端的独立修改冲突检查。
+pub(crate) fn migrate_binding_hashes(c: &Connection, upgrade: bool) -> Result<(), AnalysisError> {
+    if !is_receiver(c)? {
         return Ok(());
     }
     register_transfer_hash(c)?;
@@ -454,16 +526,6 @@ fn prune_history(path: &str, request: &Value) -> Result<Value, AnalysisError> {
         .map_err(err)?;
     let c = &tx;
     idle(c)?;
-    // 清理不得改变恢复义务，包括删除新证据后重新暴露的旧检查点。
-    let accounts=c.prepare("SELECT DISTINCT account_id FROM executerecord WHERE execution_id IN (SELECT value FROM json_each(?1))").map_err(err)?
-        .query_map([request["executions"].to_string()],|r|r.get::<_,i64>(0)).map_err(err)?.collect::<Result<Vec<_>,_>>().map_err(err)?;
-    let recovery = || {
-        accounts
-            .iter()
-            .map(|&id| crate::execution_reads::pending_recovery(c, id))
-            .collect::<Result<Vec<_>, _>>()
-    };
-    let before = recovery()?;
     let mut removed = 0;
     for id in ids {
         let id = id.as_str().ok_or_else(|| err("无效执行 ID"))?;
@@ -477,12 +539,7 @@ fn prune_history(path: &str, request: &Value) -> Result<Value, AnalysisError> {
         }
         let count=c.execute("DELETE FROM executerecord WHERE execution_id=?1 AND id<(SELECT MAX(id) FROM executerecord) AND created_at_us<?2 AND NOT EXISTS(SELECT 1 FROM execution_receipt WHERE execution_id=?1 AND outcome IS NULL)",params![id,cutoff]).map_err(err)?;
         if count > 0 {
-            for table in [
-                "order_recovery",
-                "execution_event",
-                "execution_artifact",
-                "execution_receipt",
-            ] {
+            for table in ["execution_event", "execution_artifact", "execution_receipt"] {
                 c.execute(
                     &format!(
                         "DELETE FROM {0} WHERE execution_id=?1 AND id<(SELECT MAX(id) FROM {0})",
@@ -494,10 +551,6 @@ fn prune_history(path: &str, request: &Value) -> Result<Value, AnalysisError> {
             }
         }
         removed += count;
-    }
-    if removed > 0 && before != recovery()? {
-        tx.rollback().map_err(err)?;
-        return Ok(json!({"removed_executions":0}));
     }
     tx.commit().map_err(err)?;
     Ok(json!({"removed_executions":removed}))

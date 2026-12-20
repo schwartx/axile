@@ -11,8 +11,9 @@ from axile.common.config import settings
 from axile.executor.connection_state import ConnectionObservation
 from axile.executor.termination import TERMINATION_TRIGGER_TIMEOUT, ExecutionTerminated
 from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime import execution
+from axile.server.account_runtime import execution, orders
 from axile.server.account_runtime.runtime import AccountRuntime
+from axile.server.account_runtime.schedule import market_session
 from axile.server.account_runtime.service import AccountService
 from axile.server.api.routes.portfolio import refresh_portfolio_target_snapshot
 from axile.server.connection_state import begin_connection_instance
@@ -34,9 +35,9 @@ async def runtime(native_database, monkeypatch):
     monkeypatch.setattr(execution, "_run", AsyncMock())
     binding = begin_connection_instance(account)
     assert binding is not None
-    monkeypatch.setattr(AccountRuntime, "ready", property(lambda runtime: runtime.reconciled))
+    monkeypatch.setattr(AccountRuntime, "ready", property(lambda runtime: runtime.reconciled_revision is not None))
     runtime = AccountRuntime(account, binding)
-    runtime.reconciled = True
+    runtime.reconciled_revision = 0
     return runtime
 
 
@@ -68,15 +69,15 @@ async def test_target_refresh_rejects_changed_account_binding(native_database, m
 
 
 @pytest.mark.anyio
-async def test_not_ready_frame_revokes_trusted_orders_despite_sdk_login(runtime, monkeypatch):
+async def test_not_ready_frame_revokes_trusted_orders_despite_sdk_login(runtime):
     runtime.state.observe(ConnectionObservation("ok", now_str(), kind="session"))
-    monkeypatch.setattr(runtime.state, "_current_orders", lambda _: {"complete": True, "data": []})
+    runtime.ledger.accept_orders([], runtime.ledger.order_version, drop_missing=True)
     request = pb.WatchRequest(topic=pb.WatchRequest.ORDERS)
     frame = pb.AccountUpdate(connection=runtime.state.connection(runtime))
     await runtime.state._attach_ledger(runtime, frame, request)
     assert json.loads(frame.current_orders_json)["complete"]
 
-    runtime.reconciled = False
+    runtime.reconciled_revision = None
     frame = pb.AccountUpdate(connection=runtime.state.connection(runtime))
     await runtime.state._attach_ledger(runtime, frame, request)
     assert not frame.HasField("current_orders_json")
@@ -85,18 +86,33 @@ async def test_not_ready_frame_revokes_trusted_orders_despite_sdk_login(runtime,
 @pytest.mark.anyio
 async def test_manual_cancel_reaches_current_account_once(runtime, monkeypatch):
     service = AccountService(runtime)
-    operation = AsyncMock(return_value=pb.Cancellation(state="terminal", command_id="cancel"))
-    monkeypatch.setattr(runtime, "order_operation", operation)
+    operation = AsyncMock(return_value={"state": "submitted"})
+    monkeypatch.setattr(orders, "operation", operation)
     request = pb.CancelRequest(
-        instance_id=runtime.order_instance,
+        instance_id=orders.instance(runtime),
         command_id="cancel",
         order=pb.OrderKey(order_id="20261217:1:2:3", symbol="rb2610"),
     )
     first, retry = await asyncio.gather(service.CancelOrder(request, None), service.CancelOrder(request, None))
     assert first == retry
-    assert json.loads(first.result_json)["state"] == "terminal"
+    assert json.loads(first.result_json)["state"] == "submitted"
+    runtime.ledger.report_failure(
+        "cancel_order", request.order.symbol, request.order.order_id, "另一笔撤单", outcome="rejected"
+    )
+    orders.settle_cancellations(runtime)
+    assert await service.CancelOrder(request, None) == first
+    runtime.ledger.report_failure(
+        "cancel_order",
+        request.order.symbol,
+        request.order.order_id,
+        "拒绝",
+        outcome="rejected",
+        event_id=f"{request.instance_id}:{request.command_id}",
+    )
+    orders.settle_cancellations(runtime)
+    assert json.loads((await service.CancelOrder(request, None)).result_json)["state"] == "failed"
     operation.assert_awaited_once()
-    assert operation.await_args_list[0].kwargs["cancel_instance"] == runtime.order_instance
+    assert operation.await_args_list[0].kwargs["cancel_instance"] == orders.instance(runtime)
 
 
 @pytest.mark.anyio
@@ -104,7 +120,7 @@ async def test_timeout_alert_recovers_as_unknown_without_repeating(runtime, nati
     monkeypatch.setattr(settings, "system_execution_notification_mode", "function")
     monkeypatch.setattr(notification_outbox, "recovering", True)
     key = (await execution.accept(runtime, _command("timeout"))).execution_id
-    await execution.begin(runtime, key)
+    await execution.begin(runtime, key, market_session(runtime.config))
     row = await receipts.receipt(key)
     assert row is not None
     timeout = ExecutionTerminated(reason="超时", mode="graceful", trigger=TERMINATION_TRIGGER_TIMEOUT)
@@ -137,7 +153,7 @@ async def test_busy_account_never_queues_or_replaces_execution(runtime):
     clear = pb.ExecuteRequest(command_id="clear", kind=pb.ExecuteRequest.CLEAR_POSITIONS, trigger_source="manual")
     with pytest.raises(execution.Busy):
         await execution.accept(runtime, clear)
-    await execution.begin(runtime, first.execution_id)
+    await execution.begin(runtime, first.execution_id, market_session(runtime.config))
     with pytest.raises(execution.Busy):
         await execution.accept(runtime, _command("second"))
     assert await service.Execute(request, web) == first
@@ -150,7 +166,7 @@ async def test_terminate_during_preparation_prevents_trading(runtime):
     assert (await receipts.receipt(first.execution_id)).status.value == "RUNNING"
     await execution.terminate(runtime, pb.TerminateRequest(execution_id=first.execution_id))
     with pytest.raises(execution.CancelledBeforeStart):
-        await execution.begin(runtime, first.execution_id)
+        await execution.begin(runtime, first.execution_id, market_session(runtime.config))
     assert (await receipts.receipt(first.execution_id)).status.value == "TERMINATED"
 
 
@@ -168,12 +184,13 @@ async def test_overdue_rebalances_collapse_without_moving_the_next_tick(runtime,
     account.portfolio_id = 1
     account.cron_expr = "16,18,20,31 9 * * *"
     timer = runtime.schedule
-    timer.configure(account)
+    timer.configure()
     accepted = AsyncMock(return_value=True)
     monkeypatch.setattr(timer, "_accept", accepted)
     timer.changed.clear()
-    await timer._dispatch(first.replace(minute=21, second=30))
-    accepted.assert_awaited_once_with(first.replace(minute=20))
+    await timer._dispatch(runtime, first.replace(minute=21, second=30))
+    point = first.replace(minute=20)
+    accepted.assert_awaited_once_with(runtime, point, market_session(runtime.config, point))
     assert timer.master == first.replace(minute=31)
 
 
@@ -192,7 +209,7 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     point = datetime(2026, 12, 18, 10, 0, tzinfo=SCHEDULER_TIMEZONE)
     monkeypatch.setattr(execution, "clock_now", lambda tz: point)
     monkeypatch.setattr("axile.executor.planning.clock_now", lambda tz: point)
-    monkeypatch.setattr("axile.server.account_runtime.runtime.clock_now", lambda tz: point)
+    monkeypatch.setattr("axile.server.account_runtime.schedule.clock_now", lambda tz: point)
     monkeypatch.setattr(db, "database_path", lambda: str(native_database))
     monkeypatch.setattr("axile.server.account_runtime.quota.database_path", lambda: str(native_database))
     sql(
@@ -221,10 +238,10 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     saved = await get_account(1)
     assert saved is not None
     runtime = AccountRuntime(saved, begin_connection_instance(saved))
-    runtime.quota = Mock(wait_ready=AsyncMock())
+    runtime.risk.stream = Mock(wait_ready=AsyncMock())
     await runtime.connect()
-    executor = runtime.executor
-    assert isinstance(runtime.broker, LocalBroker) and executor.broker is runtime.broker
+    assert runtime.executor is None
+    assert isinstance(runtime.broker, LocalBroker) and runtime.executor is None
 
     def quotes(code, symbols, timeout):
         return {
@@ -267,7 +284,7 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     assert runtime.executor is None
     # 调仓已受理但尚未登录，此时 slot 仍空闲，配置不能抢先落库。
     ready = asyncio.Event()
-    runtime.quota.wait_ready.side_effect = ready.wait
+    runtime.risk.stream.wait_ready.side_effect = ready.wait
     await execution.accept(runtime, _command("buy"))
     trade = runtime.task
     service = AccountService(runtime)
@@ -284,7 +301,7 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     assert json.loads(result.result_json)["account"]["long_leverage"] == 3
     after = await get_account(1)
     assert after and runtime.config.long_leverage == after.long_leverage == 3
-    assert isinstance(runtime.broker, LocalBroker) and runtime.executor is not executor
+    assert isinstance(runtime.broker, LocalBroker) and runtime.executor is None
     assert runtime.config is saved is runtime.broker.account is runtime.catalog.account
     assert runtime.broker.account.execution_timeout == after.execution_timeout == 65
     assert runtime.config.backtest_fee_rate == after.backtest_fee_rate == 0.001
@@ -293,15 +310,23 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     key = (trade.symbol, trade.order_id)
     before = runtime.ledger.order_trades(key)
     assert len(before) == 1
-    await asyncio.to_thread(runtime.executor.repair_order_trades, *key)
+    from axile.executor.order_queries import repair_order_trades
+
+    await asyncio.to_thread(repair_order_trades, runtime, *key)
     assert len(runtime.ledger.order_trades(key)) == 1
-    await asyncio.to_thread(runtime.broker.connect)
+    ledger = runtime.ledger
+    broker = runtime.broker
+    await runtime.disconnect()
+    await runtime.connect()
+    assert runtime.executor is None and runtime.broker is not broker
+    assert runtime.ledger is ledger and len(ledger.order_trades(key)) == 1
     assert runtime.broker.assets.contract_state and runtime.broker.assets.total_asset == 9999
     await execution.accept(
         runtime, pb.ExecuteRequest(kind=pb.ExecuteRequest.CLEAR_POSITIONS, trigger_source="manual", command_id="clear")
     )
     assert not saved.is_started and runtime.schedule.master is None
     await runtime.task
+    assert runtime.executor is None
     stopped = await get_account(1)
     assert stopped and not stopped.is_started
     assert not runtime.broker.assets.positions and runtime.broker.assets.total_asset == pytest.approx(9997.001)

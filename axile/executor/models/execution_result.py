@@ -12,7 +12,7 @@ from msgspec import UNSET, Meta
 
 from axile.domain.execution import ExecutionReasonFamily
 from axile.executor.models.value_conversion import PriceValueConversion
-from axile.server._native._trading import AccountAssets, Order, PriceData, Trade, execution_outcome
+from axile.server._native._trading import AccountAssets, Order, PriceData, execution_outcome
 from axile.server._native._trading import is_success_status as is_success_status
 
 
@@ -102,8 +102,6 @@ class AlgorithmResult:
         实际执行的算法名称。
     orders : list[Order]
         该品种产生的订单列表。
-    trades : list[Trade]
-        该品种产生的成交明细列表。
     status : ExecutionStatus
         该品种的执行状态。
     error : str | None
@@ -127,7 +125,6 @@ class AlgorithmResult:
     symbol: Annotated[str, Meta(description="品种代码")] = field(default="")
     algorithm: Annotated[str, Meta(description="实际执行的算法名")] = field(default="")
     orders: Annotated[list[Order], Meta(description="该品种产生的订单")] = field(default_factory=list)
-    trades: Annotated[list[Trade], Meta(description="该品种产生的成交明细")] = field(default_factory=list)
     target_volume: Annotated[int | float | None, Meta(description="该品种目标持仓数量")] = field(default=None)
     sizing: Annotated[TargetSizingDecision | None, Meta(description="目标数量换算证据")] = field(default=None)
     first_tick: Annotated[PriceData | None, Meta(description="该品种首笔行情快照")] = field(default=None)

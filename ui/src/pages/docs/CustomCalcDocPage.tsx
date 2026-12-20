@@ -1,15 +1,15 @@
 import { TriangleAlert } from 'lucide-react'
 import { CodeBlock, DeveloperDoc, DocTable, InlineCode, RuleList, SectionTitle } from './DeveloperDoc'
-import { buildCustomCalcMarkdown, CALC_EXAMPLES, CONTEXT_FIELDS, CONTEXT_MODES, CONTRACT_CODE, CONTRACT_RULES, EXECUTION_TRIGGERS, EXECUTOR_RULES } from './customCalcMarkdown'
+import { buildCustomCalcMarkdown, CALC_EXAMPLES, CONTEXT_FIELDS, CONTEXT_MODES, CONTRACT_CODE, CONTRACT_RULES, EXECUTION_TRIGGERS, QUERY_RULES } from './customCalcMarkdown'
 
-const SECTIONS = [['execution', '何时执行'], ['contexts', '运行上下文'], ['contract', '函数契约'], ['api', 'Context API'], ['executor', '完整 executor'], ['examples', '示例']] as const
+const SECTIONS = [['execution', '何时执行'], ['contexts', '运行上下文'], ['contract', '函数契约'], ['api', 'Context API'], ['executor', '查询边界'], ['examples', '示例']] as const
 
 export function CustomCalcDocPage() {
   return (
     <DeveloperDoc
       category="组合"
       title="自定义组合函数"
-      intro={<>用 <InlineCode>calculate_portfolio(context)</InlineCode> 计算组合的原始目标权重。Context 提供跨渠道的统一查询；高级代码也可以直接使用当前账户的完整 executor。</>}
+      intro={<>用 <InlineCode>calculate_portfolio(context)</InlineCode> 计算组合的原始目标权重。Context 提供跨渠道的统一查询；高级代码也可以直接使用当前账户的查询边界。</>}
       sections={SECTIONS}
       markdown={buildCustomCalcMarkdown}
     >
@@ -22,7 +22,7 @@ export function CustomCalcDocPage() {
       <DocTable headers={['能力', '模拟账户', '真实账户']} rows={CONTEXT_MODES.map((mode) => [mode.item, mode.sample, mode.real])} />
       <div className="mt-4 rounded-[8px] border border-warn/35 bg-warn/5 px-4 py-3.5 text-[14.5px] leading-7 text-ink-2">
         <div className="flex items-center gap-2 font-[600] text-warn"><TriangleAlert size={16} />真实账户执行边界</div>
-        <p className="mt-1">“试跑”只表示 Axile 不会自动执行函数返回的目标；如果函数主动调用 executor 的交易方法，仍会产生真实交易。</p>
+        <p className="mt-1">试跑不会自动执行返回的目标。脚本仍能调用外部交易接口，请只运行可信脚本。</p>
       </div>
 
       <SectionTitle id="contract">函数契约</SectionTitle>
@@ -33,9 +33,9 @@ export function CustomCalcDocPage() {
       <p className="mt-2 text-[15px] leading-7 text-ink-2">优先使用这些跨渠道能力。账户和行情缓存只在当前一次函数调用中有效。</p>
       <DocTable headers={['字段或方法', '类型', '含义']} minWidth={760} rows={CONTEXT_FIELDS.map((field) => [<code key="name" className="font-mono text-[13px] text-ink-1">{field.name}</code>, <code key="type" className="font-mono text-[13px] text-ink-3">{field.type}</code>, field.desc])} />
 
-      <SectionTitle id="executor">完整 executor</SectionTitle>
-      <p className="mt-2 text-[15px] leading-7 text-ink-2">这是面向可信高级代码的入口，不是额外包装的只读接口。</p>
-      <RuleList items={EXECUTOR_RULES} />
+      <SectionTitle id="executor">查询边界</SectionTitle>
+      <p className="mt-2 text-[15px] leading-7 text-ink-2">组合查询接口不提供下单和撤单方法。</p>
+      <RuleList items={QUERY_RULES} />
 
       <SectionTitle id="examples">示例</SectionTitle>
       <div className="mt-4 flex flex-col gap-8">

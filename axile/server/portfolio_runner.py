@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from multiprocessing import get_context
 from multiprocessing.connection import Connection
 from typing import TYPE_CHECKING, cast
@@ -12,10 +13,11 @@ from axile.channels.market_data import MarketDataUnavailable
 from axile.channels.simulation import SimulationAccount
 from axile.common.python_output import capture_python_output
 from axile.common.serialization import copy_data
+from axile.executor import asset_observations
 from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.models.portfolio_target import PortfolioTarget
-from axile.server._native._trading import AccountAssets, Order, PriceData, Trade
-from axile.server.context import Context, ContextSettings, PortfolioExecutor
+from axile.server._native._trading import PriceData
+from axile.server.context import Context, ContextSettings
 from axile.server.portfolio_function import (
     PortfolioFunctionError,
     _error_from_exception,
@@ -23,7 +25,6 @@ from axile.server.portfolio_function import (
 )
 
 if TYPE_CHECKING:
-    from axile.executor.core import Executor
     from axile.server.account_runtime.runtime import AccountRuntime
 
 PORTFOLIO_FUNCTION_TIMEOUT_SECONDS = 30.0
@@ -34,67 +35,12 @@ PORTFOLIO_FUNCTION_IPC_GRACE_SECONDS = 5.0
 
 
 type QuoteReader = Callable[[list[str], float], dict[str, PriceData]]
-type ContractReader = Callable[[list[str], float], dict[str, dict]]
 QUERY_BATCH_SIZE = 50
 
 
 @dataclass(frozen=True, slots=True)
 class _QuoteRequest:
     symbols: list[str]
-    contracts: bool = False
-
-
-class _MarketPortfolioExecutor:
-    """通过父进程读取共享行情；账户读取需要就绪的交易会话。"""
-
-    def __init__(self, pipe: Connection) -> None:
-        self._pipe = pipe
-
-    def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:
-        return self._request(_QuoteRequest(symbols))
-
-    def contract_parameters(self, symbols: list[str]) -> dict[str, dict]:
-        """只请求参与跟随的合约参数，来源账户由父进程固定。"""
-        return self._request(_QuoteRequest(symbols, contracts=True))
-
-    def _request(self, request: _QuoteRequest) -> dict:
-        self._pipe.send(request)
-        result = self._pipe.recv()
-        if isinstance(result, Exception):
-            raise result
-        return result
-
-    def get_account_assets(self) -> AccountAssets:
-        raise ValueError("读取资产或持仓需要先连接交易账户")
-
-    def get_pending_orders(self, symbol: str | None = None) -> list[Order]:
-        raise ValueError("读取委托需要先连接交易账户")
-
-    def query_trades(self, symbol: str, order_id: str) -> list[Trade]:
-        raise ValueError("读取成交需要先连接交易账户")
-
-
-class SimulationPortfolioExecutor:
-    """仅实现 PortfolioExecutor 查询协议，不提供真实渠道或交易方法。"""
-
-    def __init__(self, snapshot: SimulationAccount) -> None:
-        self._snapshot = copy_data(snapshot, deep=True)
-        self._quotes = {quote.symbol: quote for quote in self._snapshot.quotes}
-
-    def get_account_assets(self) -> AccountAssets:
-        return self._snapshot.account
-
-    def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:
-        missing = [symbol for symbol in symbols if symbol not in self._quotes]
-        if missing:
-            raise ValueError(f"缺少模拟行情: {', '.join(missing)}")
-        return {symbol: self._quotes[symbol] for symbol in symbols}
-
-    def get_pending_orders(self, symbol: str | None = None) -> list[Order]:
-        return []
-
-    def query_trades(self, symbol: str, order_id: str) -> list[Trade]:
-        return []
 
 
 def _run_sample_portfolio_child(
@@ -109,13 +55,30 @@ def _run_sample_portfolio_child(
     output: dict[str, str] | None = {} if capture_output else None
     payload: object
     try:
-        executor: PortfolioExecutor | None = None
         if simulation_account is not None:
-            executor = SimulationPortfolioExecutor(simulation_account)
+            quotes = {q.symbol: q for q in simulation_account.quotes}
+
+            def simulated(symbols):
+                missing = [symbol for symbol in symbols if symbol not in quotes]
+                if missing:
+                    raise ValueError(f"缺少模拟行情: {', '.join(missing)}")
+                return {symbol: quotes[symbol] for symbol in symbols}
+
+            context = Context(settings=settings, simulation=simulation_account.account, read_quotes=simulated)
         elif read_market:
-            executor = _MarketPortfolioExecutor(connection)
+
+            def market(symbols):
+                connection.send(_QuoteRequest(symbols))
+                result = connection.recv()
+                if isinstance(result, Exception):
+                    raise result
+                return result
+
+            context = Context(settings=settings, read_quotes=market)
+        else:
+            context = Context(settings=settings)
         with capture_python_output(output):
-            result = calculate_portfolio_target(code, Context(executor, settings=settings))
+            result = calculate_portfolio_target(code, context)
         payload = {"mode": result.mode, "targets": result.targets}
     except BaseException as exc:  # noqa: BLE001 - 子进程边界统一回传结构化错误
         payload = exc if isinstance(exc, PortfolioFunctionError) else _error_from_exception(exc)
@@ -172,9 +135,7 @@ def calculate_market_portfolio(
     return _run_portfolio(code, settings, timeout=timeout, read_quotes=read_quotes, output=output)
 
 
-def _quote_reply(
-    request: _QuoteRequest, read_quotes: QuoteReader | None, remaining: float, read_contracts: ContractReader | None
-) -> dict | Exception:
+def _quote_reply(request: _QuoteRequest, read_quotes: QuoteReader | None, remaining: float) -> dict | Exception:
     symbols = request.symbols
     if (
         not isinstance(symbols, list)
@@ -185,17 +146,13 @@ def _quote_reply(
     ):
         return ValueError("行情查询需要 1 至 50 个有效合约代码")
     try:
-        if request.contracts:
-            if read_contracts is None:
-                raise ValueError("未配置合约参数来源")
-            return read_contracts(list(dict.fromkeys(symbols)), remaining)
         if read_quotes is None:
             raise ValueError("未配置独立行情")
         return read_quotes(list(dict.fromkeys(symbols)), min(remaining, 5.0))
     except (MarketDataUnavailable, ValueError, TimeoutError) as exc:
         return exc
     except Exception:  # noqa: BLE001 - IPC 只回传可展示的渠道错误
-        return MarketDataUnavailable("合约参数读取失败" if request.contracts else "独立行情查询失败")
+        return MarketDataUnavailable("独立行情查询失败")
 
 
 def _run_portfolio(
@@ -230,7 +187,6 @@ def run_portfolio_child(
     read_quotes: QuoteReader | None = None,
     *,
     name: str | None = None,
-    read_contracts: ContractReader | None = None,
     output: dict[str, str] | None = None,
 ) -> object:
     """执行子进程并按需转发取价请求，超时或失败时回收进程。"""
@@ -247,7 +203,7 @@ def run_portfolio_child(
                 remaining = deadline - clock_monotonic()
                 if remaining <= 0:
                     break
-                parent.send(_quote_reply(payload, read_quotes, remaining, read_contracts))
+                parent.send(_quote_reply(payload, read_quotes, remaining))
                 continue
             if output is not None:
                 payload, captured = cast("tuple[object, dict[str, str]]", payload)
@@ -312,22 +268,17 @@ async def calculate_portfolio(
             output=output,
         )
 
-    def calculate(executor):
-        ctp = cast("Executor", executor) if str(account.trade_channel) == "ctp" else None
+    def calculate(owner: AccountRuntime, read_assets=None):
         reference = None
-        if ctp is not None and not execution_id:
-            from functools import partial
-
+        if str(account.trade_channel) == "ctp" and not execution_id:
             from axile.executor.ctp.settlement import get_valuation_quote
 
-            reference = partial(get_valuation_quote, ctp)
-        context_type = Context
+            reference = partial(get_valuation_quote, owner)
         if preview:
-            from axile.server.rebalance_preview import PreviewContext
-
-            context_type = PreviewContext
-        context = context_type(
-            cast(PortfolioExecutor, executor),
+            read_assets = partial(owner.ledger.read_assets, None, execution=None)
+        context = Context(
+            owner,
+            read_assets=read_assets,
             settings=settings,
             reference_quote_reader=reference,
             use_reference_quotes=reference is not None and not trial and not preview,
@@ -343,7 +294,13 @@ async def calculate_portfolio(
         return await bounded(runtime.read_sync, account, calculate, seconds=PORTFOLIO_FUNCTION_TIMEOUT_SECONDS)
 
     def run():
-        return calculate(runtime.bind_execution(account, execution_id, trigger_source="portfolio_calculation"))
+        from axile.server.account_runtime.execution import bind_execution
+
+        pump = bind_execution(runtime, account, execution_id, trigger_source="portfolio_calculation")
+        return calculate(
+            runtime,
+            partial(asset_observations.initial_assets, runtime, execution_id, deadline=pump.controller.deadline),
+        )
 
     return await bounded(run, seconds=PORTFOLIO_FUNCTION_TIMEOUT_SECONDS)
 

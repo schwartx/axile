@@ -41,8 +41,6 @@ pub mod execution;
 pub mod resident;
 pub mod session;
 
-pub mod recovery;
-
 pub mod valuation;
 
 pub mod sizing;

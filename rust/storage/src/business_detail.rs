@@ -275,7 +275,11 @@ fn read_detail(
         }
         symbols(conn, &id, &mut result)?;
         collections(conn, &id, &mut result, false)?;
-        collections(conn, &id, &mut result, true)?;
+        if let Some(layout) = extension.get("legacy_trades") {
+            account_trades(conn, &id, layout, &mut result)?;
+        } else {
+            collections(conn, &id, &mut result, true)?;
+        }
         merge(&mut result, asset_fragment)?;
         merge(&mut result, fields(extension, &["memory", "extra"])?)?;
         if let Some(value) = result_input {
@@ -349,7 +353,9 @@ pub(crate) fn decode(row: &Row<'_>, table: &str) -> Result<Object, String> {
         // Frozen business0037 schema; algorithm is JSON only on execution_input.
         let json_column = matches!(
             (table, *name),
-            (_, "audit_evidence")
+            ("account_trade", "reference")
+                | ("execution_extension", "legacy_trades")
+                | (_, "audit_evidence")
                 | ("notification_event", "context")
                 | (
                     "executerecord",
@@ -401,7 +407,10 @@ pub(crate) fn decode(row: &Row<'_>, table: &str) -> Result<Object, String> {
                     "business_trade_collection" | "business_trade" | "business_trade_conversion",
                     "malformed_value"
                 )
-                | ("business_trade", "trade_id" | "order_id" | "extra")
+                | (
+                    "business_trade" | "account_trade",
+                    "trade_id" | "order_id" | "extra"
+                )
                 | ("execution_extension", "memory" | "extra" | "root_value")
         );
         let bool_column = matches!(
@@ -417,7 +426,7 @@ pub(crate) fn decode(row: &Row<'_>, table: &str) -> Result<Object, String> {
                 "execution_symbol_result",
                 "success" | "sizing_recorded" | "tick_recorded"
             ) | (
-                "execution_symbol_sizing" | "business_trade",
+                "execution_symbol_sizing" | "business_trade" | "account_trade",
                 "conversion_recorded"
             ) | ("execution_symbol_tick", "book_valid")
                 | ("business_asset_snapshot", "observation_valid")
@@ -1095,7 +1104,10 @@ pub(crate) fn collections(
     trade: bool,
 ) -> Result<(), String> {
     let (collection_table, item_table) = if trade {
-        ("business_trade_collection", "business_trade")
+        (
+            "business_trade_collection",
+            crate::business_facts_ops::result_trades::table(conn).map_err(|e| e.to_string())?,
+        )
     } else {
         ("execution_order_collection", "execution_order")
     };
@@ -1229,6 +1241,120 @@ pub(crate) fn collections(
     }
     if !trade && consumed != items.len() {
         return Err(invalid("orphan order facts"));
+    }
+    Ok(())
+}
+
+// 收尾结果只描述当时的决策。按账户和执行归属读取成交，迟到回报无需改写执行记录。
+fn account_trades(
+    conn: &Connection,
+    id: &Value,
+    layout: &Value,
+    result: &mut Object,
+) -> Result<(), String> {
+    let mut groups = std::collections::BTreeMap::<Option<String>, Value>::new();
+    if let Some(roots) = layout["collections"].as_array() {
+        for root in roots {
+            let value = if root["state"] == "array" {
+                json!([])
+            } else {
+                serde_json::from_str(root["malformed_value"].as_str().unwrap_or("null"))
+                    .map_err(invalid)?
+            };
+            groups.insert(root["map_key"].as_str().map(str::to_owned), value);
+        }
+    }
+    let mut stmt=conn.prepare("SELECT * FROM (SELECT t.*,m.value AS original,m.value->>'ordinal' AS original_order FROM executerecord e
+        JOIN execution_extension x ON x.record_id=e.id
+        JOIN account_trade t ON t.account_id=e.account_id AND t.execution_id=e.execution_id
+        LEFT JOIN json_each(x.legacy_trades,'$.items') m ON m.value->>'trade_key'=t.trade_key
+        WHERE e.id=?1 AND t.supplement IS NULL
+        UNION ALL SELECT t.*,m.value,m.value->>'ordinal' FROM executerecord e JOIN execution_extension x ON x.record_id=e.id
+        JOIN json_each(x.legacy_trades,'$.items') m JOIN account_trade t ON t.account_id=e.account_id AND t.trade_key=m.value->>'trade_key'
+        WHERE e.id=?1 AND t.execution_id IS NULL)
+        ORDER BY original_order IS NULL,original_order,trade_time_us,trade_key").map_err(db)?;
+    let mut rows = stmt
+        .query([id.as_i64().ok_or_else(|| invalid("invalid record"))?])
+        .map_err(db)?;
+    while let Some(row) = rows.next().map_err(db)? {
+        let mut t = decode(row, "account_trade")?;
+        let meta: Value =
+            serde_json::from_str(t["original"].as_str().unwrap_or("null")).map_err(invalid)?;
+        let symbol = t["symbol"]
+            .as_str()
+            .filter(|name| {
+                result
+                    .get("symbol_results")
+                    .and_then(|s| s.get(*name))
+                    .is_some_and(Value::is_object)
+            })
+            .map(str::to_owned);
+        let group = if let Some(path) = meta["collection_path"].as_str() {
+            layout["collections"]
+                .as_array()
+                .and_then(|roots| roots.iter().find(|r| r["path"] == path))
+                .and_then(|r| r["map_key"].as_str())
+                .map(str::to_owned)
+        } else {
+            symbol
+        };
+        let values = groups
+            .entry(group)
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .ok_or_else(|| invalid("invalid legacy trade collection"))?;
+        if meta["state"] == "malformed" {
+            values.push(
+                serde_json::from_str(meta["malformed_value"].as_str().unwrap_or("null"))
+                    .map_err(invalid)?,
+            );
+            continue;
+        }
+        if meta["implicit_symbol"] == 1 {
+            t["symbol"] = Value::Null;
+        }
+        let evidence = serde_json::from_str(meta["audit_evidence"].as_str().unwrap_or("{}"))
+            .map_err(invalid)?;
+        let mut view = columns(&t, TRADE, &evidence)?;
+        restore_facts(&mut view, TRADE_FACTS);
+        if view.contains_key("offset_flag") {
+            match view.get("direction").and_then(Value::as_str) {
+                Some("0") => view["direction"] = json!("BUY"),
+                Some("1") => view["direction"] = json!("SELL"),
+                _ => {}
+            }
+        }
+        for key in ["trade_id", "order_id"] {
+            let default = if t[key].is_null() { "absent" } else { "value" };
+            t.insert(
+                format!("{key}_state"),
+                json!(meta[format!("{key}_state")].as_str().unwrap_or(default)),
+            );
+        }
+        availability(&mut view, &t, &["trade_id", "order_id"])?;
+        if meta["conversion_state"] == "object" || !t["rate"].is_null() {
+            let evidence =
+                serde_json::from_str(meta["conversion_evidence"].as_str().unwrap_or("{}"))
+                    .map_err(invalid)?;
+            view.insert(
+                "value_conversion".into(),
+                Value::Object(columns(&t, CONVERSION, &evidence)?),
+            );
+        } else if meta["conversion_recorded"] == 1 {
+            view.insert(
+                "value_conversion".into(),
+                serde_json::from_str(meta["conversion_invalid"].as_str().unwrap_or("null"))
+                    .map_err(invalid)?,
+            );
+        }
+        values.push(Value::Object(view));
+    }
+    for (symbol, trades) in groups {
+        let path = symbol.map_or_else(
+            || "/trades".into(),
+            |s| pointer(&pointer("/symbol_results", &s), "trades"),
+        );
+        put(result, &path, trades)?;
     }
     Ok(())
 }

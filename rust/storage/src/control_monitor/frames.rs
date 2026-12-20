@@ -12,7 +12,6 @@ struct Cache {
     history: Value,
     previous: Value,
     warnings: BTreeSet<(String, String)>,
-    outcomes: BTreeMap<String, Value>,
 }
 
 #[pyclass]
@@ -88,12 +87,8 @@ impl Cache {
                     && (failed || frame["status"] == "incomplete")
             })
             .map(|s| &s["instance_id"]);
-        let mut updates = BTreeMap::new();
         let mut warnings = Vec::new();
         for source in sources.iter().rev().map(|s| &s[0]) {
-            for event in source["outcome_updates"].as_array().into_iter().flatten() {
-                updates.insert(text(event, "event_uid")?, event);
-            }
             let mut pending = Vec::new();
             for warning in source["quota_warnings"].as_array().into_iter().flatten() {
                 if !self.warnings.contains(&warning_key(source, warning)?) {
@@ -104,34 +99,19 @@ impl Cache {
                 warnings.push(json!({"instance_id":source["instance_id"],"warnings":pending}));
             }
         }
-        let outcomes: Vec<_> = updates
-            .into_iter()
-            .filter(|(uid, e)| self.outcomes.get(*uid) != Some(*e))
-            .map(|(_, e)| e)
-            .collect();
         let saved = json!(policy);
-        let window = json!([fingerprint(&saved), minute]);
+        let window = json!([fingerprint(&saved), minute, frame["last_rejection"]]);
         Ok(json!({
             "account_id":id,"trade_channel":account["trade_channel"],"control_date":day,
             "timezone":policy.timezone,"start_ms":start,"end_ms":end,"now_ms":now,
             "active_instance_id":frame["instance_id"],"mark_incomplete":mark,
             "live_sessions":account["live_sessions"],
-            "outcomes":outcomes,"warning_sources":warnings,
+            "warning_sources":warnings,
             "read_history":self.window!=window,"history_sessions":self.signature,
             "window":window,"saved_policy":saved,
         }))
     }
     fn acknowledge(&mut self, request: &Value, receipt: &Value) -> Result<(), AnalysisError> {
-        for event in request["outcomes"].as_array().unwrap() {
-            let uid = text(event, "event_uid")?;
-            if receipt["updated_uids"]
-                .as_array()
-                .unwrap()
-                .contains(&event["event_uid"])
-            {
-                self.outcomes.insert(uid.to_owned(), event.clone());
-            }
-        }
         if receipt["warnings_committed"] == true {
             for source in request["warning_sources"].as_array().unwrap() {
                 if receipt["accepted_warning_sources"]
@@ -144,15 +124,6 @@ impl Cache {
                     }
                 }
             }
-        }
-        if self.outcomes.len() > 1000 {
-            self.outcomes.retain(|uid, _| {
-                request["outcomes"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|event| event["event_uid"] == uid.as_str())
-            });
         }
         if self.warnings.len() > 2048 {
             self.warnings.clear();

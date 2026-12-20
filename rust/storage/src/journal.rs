@@ -184,10 +184,7 @@ pub fn page(
         r.display_error,r.display_outcome,r.display_outcome_reason,r.reason_code,r.execution_kind,
         r.execution_time_us,
         EXISTS(SELECT 1 FROM execution_symbol_collection c WHERE c.record_id=r.id AND c.path='/symbol_results' AND c.node_kind='object'),
-        (SELECT count(*) FROM business_trade t JOIN business_trade_collection c
-          ON c.record_id=t.record_id AND c.path=t.collection_path
-          JOIN execution_symbol_result s ON s.record_id=c.record_id AND s.path=c.parent_path
-          WHERE t.record_id=r.id AND c.state='array'),
+        (SELECT count(*) FROM account_trade t WHERE t.account_id=r.account_id AND t.execution_id=r.execution_id AND t.supplement IS NULL),
         p.kind,k.id,k.triggered_at_us,k.channel,k.calendar_id,k.calendar_day,k.calendar_label,k.reason_code
         FROM page p LEFT JOIN executerecord r ON p.kind=0 AND r.id=p.id
         LEFT JOIN schedule_skip k ON p.kind=1 AND k.id=p.id
