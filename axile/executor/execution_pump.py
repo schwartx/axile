@@ -417,7 +417,6 @@ class ExecutionLoop:
                 self.target if self.virtual else self.prepared,
                 self.control.instance_id,
             )
-            self.control.risk.on_change = self.signal
             try:
                 asyncio.run(self._dispatch(perform, make_feed, logger))
             except ExecutionTerminated as exc:
@@ -425,7 +424,6 @@ class ExecutionLoop:
                 traceback.clear_frames(exc.__traceback__)
                 raise
             finally:
-                self.control.risk.on_change = None
                 self.engine.release_queued()
 
     async def _dispatch(self, perform, make_feed, logger) -> None:
@@ -434,12 +432,13 @@ class ExecutionLoop:
         self._loop = asyncio.get_running_loop()
         controller = self.controller
 
-        def wake(interrupted):
+        def on_change(interrupted):
             if interrupted and controller:
                 controller.cancel_event.set()
             self.signal()
 
-        self.book.on_change = wake
+        self.book.on_change = on_change
+        self.control.risk.on_change = self.signal
         wake_event = controller.cancel_event if controller else None
         if wake_event is not None:
             wake_event.notify = self.signal
@@ -472,7 +471,7 @@ class ExecutionLoop:
                 self._active = False
             self._error = None
             self.book.on_change = None
-
+            self.control.risk.on_change = None
             if wake_event is not None:
                 wake_event.notify = None
             if self._tasks:
