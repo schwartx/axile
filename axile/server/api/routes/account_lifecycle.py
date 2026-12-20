@@ -15,13 +15,12 @@ from msgspec import Meta
 from axile.channels.rebalance_signal import (
     SIGNAL_CHANNEL,
 )
-from axile.common.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATION_CODE
-from axile.common.notification_function import validate_notification_function
-from axile.common.serialization import parse_input, provided_fields, to_payload
+from axile.common.serialization import parse_input, to_payload
 from axile.server._native import _core
 from axile.server.account_config import (
     account_input_error_detail,
     normalize_futures_controls,
+    normalize_notification,
     validate_channel_account_config,
     validate_gm_schedule,
     validate_preset,
@@ -134,16 +133,10 @@ async def create_account(
                 raise ValueError("虚拟柜台期初入金必须与期初权益一致")
         _check_algorithm_channel_compat(account.algorithm, str(account.trade_channel), "下单算法")
         _check_algorithm_channel_compat(account.empty_positions_algorithm, str(account.trade_channel), "清仓算法")
-        if account.execution_notification_code and account.execution_notification_code.strip():
-            validate_notification_function(account.execution_notification_code)
-        code = account.execution_notification_code
-        if code is not None and not code.strip():
-            code = None
-        if code is None and account.feishu_key and "execution_notification_code" not in provided_fields(account):
-            code = DEFAULT_ACCOUNT_NOTIFICATION_CODE
         account_data = to_payload(account, mode="json")
+        normalize_notification(account_data, account)
         normalize_futures_controls(account_data, account.trade_channel)
-        account_data.update(account_config=account_config, execution_notification_code=code)
+        account_data["account_config"] = account_config
         request = {"account": account_data, "idempotency_key": idempotency_key, "now": now_str()}
         return await finish_before_cancel(_account_lifecycle("account_create", request))
     except (AccountControlConfigError, ValueError) as exc:

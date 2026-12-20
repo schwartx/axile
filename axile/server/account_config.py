@@ -22,14 +22,14 @@ from axile.channels.rebalance_signal import (
 )
 from axile.common.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATION_CODE
 from axile.common.notification_function import validate_notification_function
-from axile.common.serialization import from_payload, parse_input, to_payload
+from axile.common.serialization import from_payload, parse_input, provided_fields, to_payload
 from axile.common.trade_channel import TradeChannel
 from axile.executor.local.sources import validate_signal_sources
 from axile.server._native import _core
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.transport import Busy, encode
 from axile.server.connection_state import connection_config_key
-from axile.server.db.models import Account, AccountUpdate, now_str
+from axile.server.db.models import Account, AccountCreate, AccountUpdate, now_str
 from axile.server.db.models.account import AccountControlConfigError, validate_scheduled_algorithm_channels
 from axile.server.db.models.account_validation import _check_algorithm_channel_compat
 from axile.server.native_store import native_call, native_operation
@@ -96,6 +96,21 @@ def account_input_error_detail(
         except AccountControlConfigError as config_error:
             return config_error.details
     return error.details if isinstance(error, AccountControlConfigError) else str(error)
+
+
+def normalize_notification(
+    data: dict[str, Any], source: AccountCreate | AccountUpdate, current: Account | None = None
+) -> None:
+    """仅在首次绑定飞书且未填写通知函数时启用默认值，显式留空表示停用。"""
+    field = "execution_notification_code"
+    if field in provided_fields(source):
+        code = data[field]
+        if code and code.strip():
+            validate_notification_function(code)
+        else:
+            data[field] = None
+    elif data.get("feishu_key") and not (current and (current.feishu_key or current.execution_notification_code)):
+        data[field] = DEFAULT_ACCOUNT_NOTIFICATION_CODE
 
 
 def normalize_futures_controls(data: dict[str, Any], channel: str, previous: Account | None = None) -> None:
@@ -230,18 +245,5 @@ async def prepare_patch(current: Account, patch: AccountUpdate) -> dict[str, Any
     normalize_futures_controls(data, channel, current)
     if "supplement" in data and data["supplement"] is not None and "cron_expr" not in data:
         raise ValueError("启用或修改补发时必须同时提交基础 cron_expr")
-    if (
-        isinstance(data.get("execution_notification_code"), str)
-        and not str(data["execution_notification_code"]).strip()
-    ):
-        data["execution_notification_code"] = None
-    if (
-        data.get("feishu_key")
-        and not current.feishu_key
-        and not current.execution_notification_code
-        and "execution_notification_code" not in data
-    ):
-        data["execution_notification_code"] = DEFAULT_ACCOUNT_NOTIFICATION_CODE
-    if code := data.get("execution_notification_code"):
-        validate_notification_function(code)
+    normalize_notification(data, patch, current)
     return data
