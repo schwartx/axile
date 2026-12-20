@@ -391,7 +391,10 @@ def _send_order(
 
             validate_instrument(symbol)
             catalog_execution.ensure_instrument_symbols(runtime, [symbol])
-        if kwargs.get("offset_flag") is None and not (ctp and "offset" in kwargs):
+            infer_offset = "offset_flag" not in kwargs and "offset" not in kwargs
+        else:
+            infer_offset = kwargs.get("offset_flag") is None
+        if infer_offset:
             if is_close_intent(direction, kwargs.get("position_side")):
                 if runtime.ledger.execution is None and (ctp or not runtime.ledger.has_basis):
                     asset_observations.get_account_assets(runtime)
