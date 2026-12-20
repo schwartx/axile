@@ -2,7 +2,6 @@
 use super::*;
 use crate::activity::OrderRow;
 
-pub type EvidenceView = (String, String, String, String, f64, f64, String, f64);
 type Quantities = (
     Option<f64>,
     Option<f64>,
