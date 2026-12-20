@@ -12,6 +12,7 @@ from axile.executor.connection_progress import (
 )
 from axile.executor.connection_reconciliation import confirm_orders, report_assets
 from axile.executor.models.account_config import BaseAccountConfig
+from axile.executor.order_queries import sync_orders
 from axile.executor.quota import Quota
 from axile.ledger import Ledger
 
@@ -68,10 +69,7 @@ def validate_channel_connection(channel: str, config: BaseAccountConfig, report:
                 guard = Quota.standalone(channel)
             monitor = broker.connection
             report_assets(monitor, probe(broker, ledger, guard))
-            if not ledger.complete:
-                watermark = ledger.order_version
-                orders = guard.dispatch("query_order", broker.get_pending_orders)
-                ledger.accept_orders(orders, watermark)
+            sync_orders(ledger, guard.dispatch, broker.get_pending_orders)
             if not confirm_orders(broker, ledger):
                 raise ConnectionError("订单回报通道或跨会话委托尚未核清")
         finally:
