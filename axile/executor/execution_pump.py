@@ -451,14 +451,23 @@ class Executor(ExecutionLoop):
 
     controller: ExecutionTerminationController
 
-    def __init__(self, runtime, execution_id):
+    def __init__(self, runtime, execution_id, *, clear: bool):
         super().__init__(runtime, execution_id)
         self.controller = ExecutionTerminationController()
         self.prepared = None
         self.catalog_frozen = False
         self._report = partial(runtime.state.report, execution_id)
         self.config = runtime.config
-        self.close_all_positions = runtime.clearing
+        self.close_all_positions = clear
+
+    def set_context(self, trigger_source, algorithm=None):
+        """同一轮先记录组合计算，再写入最终算法和触发来源。"""
+        self.execution_context.update(
+            execution_id=self.execution_id,
+            account_id=self.config.id,
+            trigger_source=trigger_source,
+            algorithm=algorithm,
+        )
 
     def report_progress(self, phase: str):
         """进度观察失败不改变交易结果。"""
@@ -487,14 +496,14 @@ class Executor(ExecutionLoop):
         """未实际下单的品种也使用本轮选中的算法记录。"""
         return str(self.algorithm_for(symbol).get("method") or self.algorithm.get("method", "SINGLE-MAKER"))
 
-    def prepare(self, evidence, market):
+    def prepare(self, evidence, market, *, target: PortfolioTarget | None):
         """准备本轮资产、执行计划与交易时段。"""
         from axile.executor import planning
 
         runtime = self.runtime
         if self.close_all_positions:
             asset_observations.initial_assets(runtime)
-        self.target = runtime.target
+
         self.forbidden_symbols, self.risk_symbols = runtime.risk.symbols(self.close_all_positions)
         self.algorithm = evidence["algorithm"]
         self.product_algorithms = evidence.get("product_algorithms", {})
@@ -506,8 +515,8 @@ class Executor(ExecutionLoop):
             current, self.last_target = self.book.clear_targets(
                 planning.order_param_model(self.runtime) in (OrderParamModel.OFFSET, OrderParamModel.POSITION_SIDE)
             )
-            self.target = PortfolioTarget(targets=current)
-        if self.target is None:
+            target = PortfolioTarget(targets=current)
+        if target is None:
             raise ValueError("账户尚未设置目标")
         if not self.runtime.broker.is_connected():
             raise ConnectionError("柜台连接无效，请检查网络和账户配置")
@@ -517,7 +526,7 @@ class Executor(ExecutionLoop):
         self.target, self.trade_rules, self.forbidden_symbols, self.risk_symbols, self.last_target = (
             resolve_plan_symbols(
                 self.runtime,
-                self.target,
+                target,
                 self.config,
                 self.forbidden_symbols,
                 self.risk_symbols,

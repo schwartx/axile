@@ -51,6 +51,7 @@ async def _serve(account_id, handshake, output, lost, register):
     from axile.server.core.db import database_path
     from axile.server.core.log_config import setup_logging
     from axile.server.execution import notification_outbox
+    from axile.server.execution_trace import collect_trace
     from axile.server.native_store import native_call, native_operation
     from axile.server.repositories import get_account
 
@@ -99,7 +100,7 @@ async def _serve(account_id, handshake, output, lost, register):
             output.close()
             tasks = [
                 asyncio.create_task(runtime.maintain()),
-                asyncio.create_task(runtime.collect_trace()),
+                asyncio.create_task(collect_trace(runtime.state)),
                 asyncio.create_task(service.shutdown.wait()),
                 asyncio.create_task(lost.wait()),
                 asyncio.create_task(runtime.schedule.run()),

@@ -140,7 +140,7 @@ def orders_message(runtime, snapshot, failures) -> pb.Orders:
 
 def query_orders(runtime, tracked: list[tuple[str, str]]) -> pb.Orders:
     """刷新挂单，核实不在挂单中的待确认委托。"""
-    runtime.get_pending_orders(None)
+    order_recovery.refresh_pending_orders(runtime)
     snapshot = runtime.ledger.order_view()
     if tracked:
         active = {(o.symbol, o.order_id) for o in snapshot["data"] if not o.is_completed()}
@@ -168,7 +168,7 @@ def cancel_order(runtime, request: pb.CancelRequest) -> pb.Cancellation:
     key = request.order.symbol, request.order.order_id
     snapshot = runtime.ledger.order_view()
     if not snapshot["complete"]:
-        runtime.get_pending_orders(None)
+        order_recovery.refresh_pending_orders(runtime)
         snapshot = runtime.ledger.order_view()
     order = next((o for o in snapshot["data"] if (o.symbol, o.order_id) == key and not o.is_completed()), None)
     if order is None:

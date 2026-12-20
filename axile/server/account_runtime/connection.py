@@ -33,7 +33,7 @@ from axile.server.connection_state import AccountConnectionUnavailable, connecti
 if TYPE_CHECKING:
     from axile.server.account_runtime.runtime import AccountRuntime
 
-_RECONNECT_COOLDOWN_SECONDS = 30.0
+RECONNECT_COOLDOWN_SECONDS = 30.0
 
 
 def _create(runtime: AccountRuntime) -> None:
@@ -56,6 +56,22 @@ def _create(runtime: AccountRuntime) -> None:
     runtime.generation += 1
 
 
+def _uncertain(ledger):
+    if ledger.complete or not ledger.error:
+        ledger.orders_uncertain("账户连接异常，委托状态待确认")
+
+
+def recovery_delay(runtime):
+    """异常会话只等 SDK 回调、冷却结束或下一交易窗。"""
+    from axile.server.account_runtime.schedule import opening_delay
+
+    if runtime.ready or (runtime.broker is not None and runtime.broker.connection_recovery_in_progress()):
+        return None
+    if runtime.unresolved_orders or (runtime.ledger and runtime.ledger.order_snapshot()[0]):
+        return 0
+    return opening_delay(runtime.config)
+
+
 def _bind_notifications(runtime, broker, ledger):
     """按连接隔离柜台状态和账本变化。"""
 
@@ -63,8 +79,9 @@ def _bind_notifications(runtime, broker, ledger):
         if runtime.closing or runtime.disconnected or runtime.ledger is not ledger:
             return
         runtime.state.observe(observation)
+        if observation.status == "error" or (observation.status == "recovering" and runtime.state.needs_reconciliation):
+            _uncertain(ledger)
         if observation.status == "error":
-            ledger.orders_uncertain("账户连接异常，委托状态待确认")
             replay.sync_replay_connection(runtime, False)
 
     topic = pb.WatchRequest
@@ -199,7 +216,7 @@ def unavailable(runtime: AccountRuntime) -> AccountConnectionUnavailable:
 
 def _failed(runtime: AccountRuntime, error: BaseException) -> None:
     runtime.connection_error = error
-    runtime.next_connect_at = clock_monotonic() + _RECONNECT_COOLDOWN_SECONDS
+    runtime.next_connect_at = clock_monotonic() + RECONNECT_COOLDOWN_SECONDS
     _observe(runtime, "cooldown", str(getattr(error, "execution_error", None) or "账户连接准备失败"))
 
 
@@ -215,6 +232,7 @@ def require_ready(runtime: AccountRuntime, account):
     try:
         connected = runtime.broker.is_connected()
     except Exception as exc:
+        _uncertain(runtime.ledger)
         _failed(runtime, exc)
         raise unavailable(runtime) from exc
     # 检查连接时可能触发断流回调，交由已有恢复流程核对，避免额外冷却。
@@ -222,6 +240,7 @@ def require_ready(runtime: AccountRuntime, account):
         raise AccountConnectionUnavailable("账户尚未完成核对")
     if connected:
         return
+    _uncertain(runtime.ledger)
     _failed(runtime, ConnectionError("账户交易连接已断开"))
     raise unavailable(runtime) from runtime.connection_error
 

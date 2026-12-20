@@ -1,6 +1,6 @@
 # Context 查询接口
 
-在 `calculate_portfolio(context)` 中，可以通过 Context 读取账户和行情的统一模型。常用查询可直接用下表中的跨渠道方法，需要渠道专有功能时再使用完整 executor。
+在 `calculate_portfolio(context)` 中，可以通过 Context 读取账户和行情的统一模型。下表列出跨渠道查询方法。
 
 ## 函数契约
 
@@ -28,7 +28,7 @@ def calculate_portfolio(context):
 | `get_price(symbol)` | `float` | 统一行情的最新成交价 |
 | `get_pending_orders(symbol=None)` | `list[Order]` | 查询未完成订单 |
 | `query_trades(symbol, order_id)` | `list[Trade]` | 查询指定订单的成交明细 |
-| `executor` | 当前渠道执行器 | 完整、共享且常驻的执行器对象 |
+| `get_market_data(symbols)` | 字典 | 按品种批量查询行情 |
 
 ![内置 Context API 的字段和方法说明](../assets/screenshots/08-reference/02-context-api.png)
 
@@ -36,7 +36,7 @@ def calculate_portfolio(context):
 
 `context.settings` 固定为本次计算的配置快照，不包含渠道凭据。无账户试跑默认使用多空杠杆 `1.0`、权重精度 `0.01`，多空杠杆可在工作台临时调整并还原，不提供保存到账户或连接操作。无账户试跑不提供虚构的资产、持仓、行情或订单；实际读取这些数据或 `context.executor` 时会报错，提示先选择账户。不依赖账户的函数可自行读取外部信号并返回权重或目标数量。权重模式仍会在执行层应用对应方向的账户杠杆和权重精度；数量模式直接指定最终目标数量，跳过这两项缩放。
 
-组合工作台的临时杠杆只覆盖本次试跑的 `settings.long_leverage` 和 `settings.short_leverage`，不修改账户配置、常驻执行器或已保存目标。调整后可直接试跑，确认后再显式保存到账户。未读取这两个字段的组合函数，其原始输出不会因临时杠杆而自动缩放。
+组合工作台的临时杠杆只覆盖本次试跑的 `settings.long_leverage` 和 `settings.short_leverage`，不修改账户配置或已保存目标。调整后可直接试跑，确认后再显式保存到账户。未读取这两个字段的组合函数，其原始输出不会因临时杠杆而自动缩放。
 
 | 模型 | 常用字段 |
 | --- | --- |
@@ -61,14 +61,10 @@ quote = context.get_quote("rb2701")
 
 已连接的 CTP 账户在手动重算目标或运行并保存组合时直接读取参考价，试跑可用 `allow_stale=True` 读取参考价。参考价优先取最近有效报价，缓存缺价时限时查询柜台快照。返回值保留行情时间，并设置 `extra["valuation_reference"] = True`。正式调仓使用渠道的默认取价规则。
 
-## 完整 executor
+## 查询边界
 
-::: warning executor 可以下单
-真实账户的交易会话就绪时，`context.executor` 是实际的渠道执行器。提交委托、执行调仓或清仓也会在试跑中产生真实交易。
+组合脚本直接通过 `context` 查询资产、行情、挂单和成交。旧脚本的 `context.executor` 指向同一个 Context。依赖常驻账户内部属性或交易方法的脚本需要调整。
 
-渠道支持独立行情时，交易会话断开后仍可试跑使用 `context.get_quote`、`context.get_price` 的函数。只有代码实际读取资产、持仓、委托或成交时，才会提示先连接交易账户。
-:::
-
-一次请求成功后，executor、回调和模块全局状态可能继续复用。修改属性、注册回调或启动永久线程时，要考虑对后续调用的影响。自行创建的资源应在 `finally` 中释放。脚本失败、超时或 Worker 异常后，系统会丢弃该 Worker，在下次调用时重建。
+预览从已核对的账本读取资产。试跑不会自动执行返回的目标。Python 代码仍在受信任的环境运行，请勿调用外部交易接口或遗留后台任务。
 
 完整定义见 [Context 源码](https://github.com/zengbin93/axile/blob/main/axile/server/context.py) 和[统一模型目录](https://github.com/zengbin93/axile/tree/main/axile/executor/models)。

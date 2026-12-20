@@ -94,7 +94,7 @@ def _order_set(ledger):
 def close_offset(runtime, symbol, sell, volume):
     """独立平仓要求先取得持仓。"""
     if not runtime.ledger.has_basis:
-        runtime.get_account_assets()
+        get_account_assets(runtime)
     return planning.single_close_offset(runtime, symbol, sell, volume)
 
 
@@ -126,7 +126,7 @@ def _catalog_related_symbols(runtime) -> list[str]:
 def _load_initial_assets(runtime, quantity: bool) -> AccountAssets:
     if quantity:
         return _get_account_assets(runtime, valuation_cache_only=True)
-    return runtime.get_account_assets()
+    return get_account_assets(runtime)
 
 
 def prepare_order(runtime, symbol, direction, order_type, volume, kwargs):

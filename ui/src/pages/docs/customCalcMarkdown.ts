@@ -11,9 +11,9 @@ export const EXECUTION_TRIGGERS = [
 
 export const CONTEXT_MODES: ContextMode[] = [
   { item: '账户与行情', sample: '渠道预设或用户配置的固定快照；未配置行情明确报错', real: '当前账户、持仓、行情和订单' },
-  { item: 'executor', sample: '仅提供资产、行情及空挂单 / 成交查询，不提供交易方法', real: '当前渠道完整的真实 executor' },
+  { item: '查询能力', sample: '仅提供资产、行情及空挂单 / 成交查询，不提供交易方法', real: '读取已连接账户的资产、行情、挂单和成交' },
   { item: '运行位置', sample: '一次性子进程', real: '账户的常驻 worker' },
-  { item: '渠道副作用', sample: '不连接真实渠道', real: '主动调用交易方法会立即作用于真实渠道' },
+  { item: '渠道副作用', sample: '不连接真实渠道', real: '查询可访问真实柜台并消耗查询额度' },
 ]
 
 export const CONTEXT_FIELDS: ContextField[] = [
@@ -25,7 +25,7 @@ export const CONTEXT_FIELDS: ContextField[] = [
   { name: 'get_price(symbol)', type: 'float', desc: '获取统一行情中的最新成交价' },
   { name: 'get_pending_orders(symbol=None)', type: 'list[Order]', desc: '查询全部或指定标的的未完成订单' },
   { name: 'query_trades(symbol, order_id)', type: 'list[Trade]', desc: '查询指定订单的成交明细' },
-  { name: 'executor', type: '渠道执行器', desc: '完整的当前账户渠道执行器，供高级代码直接使用' },
+  { name: 'get_market_data(symbols)', type: 'dict[str, PriceData]', desc: '按品种批量查询行情' },
 ]
 
 export const CONTRACT_CODE = `def calculate_portfolio(context):
@@ -50,16 +50,14 @@ export const CALC_EXAMPLES: CalcExample[] = [
     multiplier = float(quote.volume_multiple)
     price_tick = float(quote.price_tick)
     return {quote.symbol: min(1.0, 100.0 / (multiplier * price_tick))}` },
-  { key: 'executor', title: '直接使用渠道 executor', desc: '仅在通用 Context 无法表达渠道专有能力时使用；可用方法取决于当前渠道实现。', advanced: true, code: `def calculate_portfolio(context):
-    executor = context.executor
-    quote = executor.get_market_data(["600000.SH"])["600000.SH"]
+  { key: 'quotes', title: '批量查询行情', desc: '按品种代码读取返回的行情。', advanced: true, code: `def calculate_portfolio(context):
+    quote = context.get_market_data(["600000.SH"])["600000.SH"]
     return {quote.symbol: 0.5}` },
 ]
 
-export const EXECUTOR_RULES = [
-  '`context.executor` 不是只读代理，而是当前账户完整、共享且常驻的真实渠道执行器。',
-  '计算目标不会自动执行返回的权重；但代码主动调用 `execute`、`empty_positions` 或渠道下单方法会立即产生真实交易副作用。',
-  '成功执行后 executor、回调和模块全局状态会继续复用；不要无意修改属性、遗留回调或启动永久后台线程。',
+export const QUERY_RULES = [
+  '直接通过 Context 查询资产、行情、挂单和成交。旧脚本的 `context.executor` 指向同一个 Context。',
+  '预览从账本读取资产。真实账户的查询可能访问柜台并消耗查询额度。',
   '自行创建的资源应在 `finally` 中释放。试跑返回普通脚本错误后，账户保持连接。正式目标计算中的脚本错误、连接故障、函数超时或 worker 异常仍可能触发 worker 回收。',
 ]
 
@@ -97,7 +95,7 @@ ${modes}
 
 试跑默认使用对应渠道的模拟账户，可在横向设置弹窗编辑资金、持仓、行情、合约扩展字段和执行杠杆，并恢复渠道预设。配置仅保存在本浏览器，各渠道独立；修改配置后旧试跑结果标为过期。缺少行情明确报错，不自动生成价格。模拟结果不写入正式生效目标；正式刷新需要真实账户。
 
-> 真实账户“试跑”只表示 Axile 不会自动执行函数返回的目标；如果函数主动调用 executor 的交易方法，仍会产生真实交易。
+> 试跑不会自动执行返回的目标。脚本仍能调用外部交易接口，请只运行可信脚本。
 
 ## 函数契约
 
@@ -113,9 +111,9 @@ ${bullets(CONTRACT_RULES)}
 
 ${fields}
 
-## 完整 executor（高级）
+## 查询边界
 
-${bullets(EXECUTOR_RULES)}
+${bullets(QUERY_RULES)}
 
 ## 示例
 

@@ -13,6 +13,7 @@ from axile.executor.termination import TERMINATION_TRIGGER_TIMEOUT, ExecutionTer
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import execution
 from axile.server.account_runtime.runtime import AccountRuntime
+from axile.server.account_runtime.schedule import market_session
 from axile.server.account_runtime.service import AccountService
 from axile.server.api.routes.portfolio import refresh_portfolio_target_snapshot
 from axile.server.connection_state import begin_connection_instance
@@ -104,7 +105,7 @@ async def test_timeout_alert_recovers_as_unknown_without_repeating(runtime, nati
     monkeypatch.setattr(settings, "system_execution_notification_mode", "function")
     monkeypatch.setattr(notification_outbox, "recovering", True)
     key = (await execution.accept(runtime, _command("timeout"))).execution_id
-    await execution.begin(runtime, key, runtime.market_session())
+    await execution.begin(runtime, key, market_session(runtime.config))
     row = await receipts.receipt(key)
     assert row is not None
     timeout = ExecutionTerminated(reason="超时", mode="graceful", trigger=TERMINATION_TRIGGER_TIMEOUT)
@@ -137,7 +138,7 @@ async def test_busy_account_never_queues_or_replaces_execution(runtime):
     clear = pb.ExecuteRequest(command_id="clear", kind=pb.ExecuteRequest.CLEAR_POSITIONS, trigger_source="manual")
     with pytest.raises(execution.Busy):
         await execution.accept(runtime, clear)
-    await execution.begin(runtime, first.execution_id, runtime.market_session())
+    await execution.begin(runtime, first.execution_id, market_session(runtime.config))
     with pytest.raises(execution.Busy):
         await execution.accept(runtime, _command("second"))
     assert await service.Execute(request, web) == first
@@ -150,7 +151,7 @@ async def test_terminate_during_preparation_prevents_trading(runtime):
     assert (await receipts.receipt(first.execution_id)).status.value == "RUNNING"
     await execution.terminate(runtime, pb.TerminateRequest(execution_id=first.execution_id))
     with pytest.raises(execution.CancelledBeforeStart):
-        await execution.begin(runtime, first.execution_id, runtime.market_session())
+        await execution.begin(runtime, first.execution_id, market_session(runtime.config))
     assert (await receipts.receipt(first.execution_id)).status.value == "TERMINATED"
 
 
@@ -174,7 +175,7 @@ async def test_overdue_rebalances_collapse_without_moving_the_next_tick(runtime,
     timer.changed.clear()
     await timer._dispatch(first.replace(minute=21, second=30))
     point = first.replace(minute=20)
-    accepted.assert_awaited_once_with(point, runtime.market_session(point))
+    accepted.assert_awaited_once_with(point, market_session(runtime.config, point))
     assert timer.master == first.replace(minute=31)
 
 
@@ -193,7 +194,7 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     point = datetime(2026, 12, 18, 10, 0, tzinfo=SCHEDULER_TIMEZONE)
     monkeypatch.setattr(execution, "clock_now", lambda tz: point)
     monkeypatch.setattr("axile.executor.planning.clock_now", lambda tz: point)
-    monkeypatch.setattr("axile.server.account_runtime.runtime.clock_now", lambda tz: point)
+    monkeypatch.setattr("axile.server.account_runtime.schedule.clock_now", lambda tz: point)
     monkeypatch.setattr(db, "database_path", lambda: str(native_database))
     monkeypatch.setattr("axile.server.account_runtime.quota.database_path", lambda: str(native_database))
     sql(

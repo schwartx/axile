@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from axile.common.order_param_model import OrderParamModel
 from axile.executor import (
+    asset_observations,
     catalog_execution,
     order_cancellation,
     order_recovery,
@@ -285,7 +286,7 @@ def _read_result_assets(owner) -> tuple[AccountAssets, str | None]:
     if not owner.ledger.settled:
         return AccountAssets.unavailable(), "委托与成交尚未核清，暂不可用整户持仓"
     try:
-        return owner.get_account_assets(positions="local").settlement_snapshot()
+        return asset_observations.get_account_assets(owner, positions="local").settlement_snapshot()
     except (ExecutionTerminated, MemoryError):
         raise
     except Exception as exc:  # noqa: BLE001 - 收尾必须保留渠道 SDK 查询失败前的执行证据

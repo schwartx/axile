@@ -14,33 +14,7 @@ from axile.executor.models.portfolio_target import PortfolioTarget, normalize_ta
 from axile.executor.planning import market_window
 from axile.executor.pricing import ConvertedPricing
 from axile.server._native._trading import position_targets, product_deadlines
-from axile.server.context import Context
 from axile.server.execution.inputs import resolve_account_leverages
-
-
-class PreviewContext(Context):
-    """组合公开接口只提供查询；与普通试跑一样，受信任的 Python 代码不是沙箱。"""
-
-    @property
-    def executor(self):
-        """避免把真实委托和撤单入口暴露给预览函数。"""
-        return self
-
-    def get_account_assets(self):
-        """读取已核对的常驻账本。"""
-        return self._executor.ledger.read_assets(None, execution=None)
-
-    def get_market_data(self, symbols):
-        """按需查询行情。"""
-        return self._executor.get_market_data(symbols)
-
-    def get_pending_orders(self, symbol=None):
-        """只查询委托。"""
-        return self._executor.get_pending_orders(symbol)
-
-    def query_trades(self, symbol, order_id):
-        """只查询成交。"""
-        return self._executor.query_trades(symbol, order_id)
 
 
 def _rows(owner, assets, target, channel, rules, forbidden, risk):

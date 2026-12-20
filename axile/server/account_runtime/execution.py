@@ -25,8 +25,9 @@ from axile.executor.termination import (
 )
 from axile.server._native import _core
 from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime import replay
+from axile.server.account_runtime import connection, replay
 from axile.server.account_runtime.runtime import AccountRuntime, bounded
+from axile.server.account_runtime.schedule import market_session
 from axile.server.account_runtime.transport import Busy
 from axile.server.channel_capabilities import missing_packages
 from axile.server.connection_state import AccountConnectionUnavailable
@@ -104,7 +105,7 @@ async def accept(runtime: AccountRuntime, request: pb.ExecuteRequest, *, market=
             raise Busy("账户已有执行")
         await runtime.current()
         if market is None:
-            market = runtime.market_session(clear=kind == ExecutionKind.CLEAR_POSITIONS)
+            market = market_session(runtime.config, clear=kind == ExecutionKind.CLEAR_POSITIONS)
         key = new_execution_id()
         try:
             if not await _save_acceptance(runtime, request, key, kind, market):
@@ -195,6 +196,36 @@ async def _finish_closed(runtime, key, clear):
     await records.finish(runtime.account_id, key, result, error=issue)
 
 
+def bind_execution(runtime, account, execution_id, *, trigger_source, algorithm=None):
+    """首次访问柜台时绑定本轮交易。组合计算后复核连接，只补齐实际下单信息。"""
+    with runtime.resource_lock:
+        connection.require_ready(runtime, account)
+        current = runtime.executor
+        if current is None or current.execution_id != execution_id:
+            raise RuntimeError("本轮执行已失效")
+        guard = runtime.risk.primary
+        if guard is None:
+            runtime.ledger.prepare_execution(execution_id)
+        elif guard.execution_id != execution_id or not current.execution_context:
+            raise RuntimeError("上一额度会话尚未提交")
+        current.set_context(trigger_source, algorithm)
+        if guard is None:
+            runtime.risk.open(account, execution_id)
+
+
+def _end_execution(runtime):
+    """释放当轮执行，迟到回报仍由连接绑定的账本处理。"""
+    with runtime.resource_lock:
+        try:
+            if runtime.executor.execution_context:
+                try:
+                    runtime.risk.finish()
+                finally:
+                    runtime.ledger.end_execution()
+        finally:
+            runtime.executor = None
+
+
 async def _run(runtime, request, key, market):
     from axile.server.execution import rebalance
 
@@ -233,7 +264,7 @@ async def _run(runtime, request, key, market):
             )
             termination = None
             with logger.contextualize(**log_context):
-                runtime.executor = Executor(runtime, key)
+                runtime.executor = Executor(runtime, key, clear=clear)
                 try:
                     logger.info("{}开始", action)
                     if missing_packages(account.trade_channel):
@@ -258,8 +289,6 @@ async def _run(runtime, request, key, market):
                     await begin(runtime, key, market, algorithm=label)
                     if snapshot:
                         await append_target_weight_snapshot(**snapshot)
-                    if target is not None:
-                        runtime.update_target(target)
                     staged = await bounded(
                         execute,
                         runtime,
@@ -268,12 +297,13 @@ async def _run(runtime, request, key, market):
                         notification,
                         label,
                         market,
+                        target,
                         seconds=timeout + 60 if timeout and timeout > 0 else 600,
                     )
                 except ExecutionTerminated as exc:
                     termination = exc
                 finally:
-                    await native_call(runtime.end_execution)
+                    await native_call(_end_execution, runtime)
 
                 if termination is not None:
                     current = await receipts.receipt(key) or row
@@ -353,7 +383,7 @@ def _interrupt(runtime: AccountRuntime, row):
     runtime.termination_timer = asyncio.get_running_loop().call_later(5, os._exit, 125)
 
 
-def execute(runtime, row, evidence, notification, label, market):
+def execute(runtime, row, evidence, notification, label, market, target):
     """只执行已受理的账户决策，不调用组合脚本或重新选择算法。"""
     account = runtime.config
     execution_id = row.execution_id
@@ -365,13 +395,11 @@ def execute(runtime, row, evidence, notification, label, market):
         or row.kind.value != runtime.state.progress.kind
     ):
         raise RuntimeError("执行与已受理命令不匹配")
-    runtime.bind_execution(account, execution_id, trigger_source=row.trigger_source, algorithm=label)
+    bind_execution(runtime, account, execution_id, trigger_source=row.trigger_source, algorithm=label)
     runtime.state.report(execution_id, "snapshot")
     reason = "failed"
     try:
-        closed = pump.prepare(evidence, market)
-        if pump.close_all_positions:
-            runtime.update_target(pump.target)
+        closed = pump.prepare(evidence, market, target=target)
         symbols = (
             tuple(p.symbol for p in pump.snapshot.positions) if pump.close_all_positions else tuple(pump.target.targets)
         )

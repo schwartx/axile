@@ -68,4 +68,4 @@ def load_assets(runtime, *, require_positions=False, quantity=False):
         from axile.executor.tq import fills
 
         return fills._load_initial_assets(runtime, quantity)
-    return runtime.get_account_assets()
+    return get_account_assets(runtime)

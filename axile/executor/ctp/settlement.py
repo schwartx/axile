@@ -59,7 +59,7 @@ from axile.server._native._trading import AccountAssets, Order, PriceData, Trade
 
 def _close_offset(runtime, symbol, sell, volume):
     if runtime.ledger.execution is None:
-        runtime.get_account_assets()
+        get_account_assets(runtime)
     return planning.single_close_offset(runtime, symbol, sell, volume)
 
 
@@ -97,7 +97,7 @@ def get_account_assets(runtime, *, positions: Literal["local", "broker"] = "brok
 def _sync_account(runtime, *, execution: str | None = None, version: tuple[int, int] | None = None) -> AccountAssets:
     """只有完整且未跨越交易回报的柜台快照可以重置权益基准。"""
     if not runtime.ledger.complete:
-        runtime.get_pending_orders()
+        order_recovery.refresh_pending_orders(runtime)
     revision = runtime.ledger.revision
     accounts = dispatch(runtime, "ReqQryTradingAccount", runtime.broker.query_cash)
     positions = dispatch(runtime, "ReqQryInvestorPosition", runtime.broker.query_positions)
