@@ -12,7 +12,6 @@ from axile.executor.quota import Quota
 _lock = RLock()
 _guards: dict[int, Quota] = {}
 _final: dict[int, dict[str, Any]] = {}
-_last_rejection: dict[int, str] = {}
 
 
 def register(guard: Quota) -> None:
@@ -20,12 +19,6 @@ def register(guard: Quota) -> None:
     with _lock:
         _guards[guard.account_id] = guard
         _final.pop(guard.account_id, None)
-
-
-def rejected(event):
-    """监控只需在下一次读取时刷新已提交的诊断。"""
-    with _lock:
-        _last_rejection[event["account_id"]] = event["event_uid"]
 
 
 def finish(guard: Quota, *, committed: bool) -> None:
@@ -51,7 +44,6 @@ def snapshot(account_id: int, *, display: bool = True) -> dict[str, Any] | None:
     with _lock:
         guard = _guards.get(account_id)
         final = _final.get(account_id)
-        rejection = _last_rejection.get(account_id)
     if guard is not None:
         if guard.risk is None:
             return None
@@ -60,7 +52,6 @@ def snapshot(account_id: int, *, display: bool = True) -> dict[str, Any] | None:
         frame = dict(final)
     else:
         return None
-    frame["last_rejection"] = rejection
     return frame
 
 

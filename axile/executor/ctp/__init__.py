@@ -11,11 +11,11 @@ def bind_channel(runtime):
     """连接柜台回报与账本。"""
     broker, ledger = runtime.broker, runtime.ledger
 
-    bind_reports(broker, ledger, outcome=runtime.risk.outcome, catalog=partial(_catalog, runtime))
+    bind_reports(broker, ledger, catalog=partial(_catalog, runtime))
 
 
-def bind_reports(broker, ledger, *, outcome=None, catalog=None):
-    """独立接收委托、成交和连接状态；请求关联仅用于柜台回执。"""
+def bind_reports(broker, ledger, *, catalog=None):
+    """独立接收委托、成交和连接状态。"""
     from axile.executor.ctp import settlement
 
     def on_connection(state, reason=""):
@@ -28,7 +28,7 @@ def bind_reports(broker, ledger, *, outcome=None, catalog=None):
         elif catalog and state in ("catalog_progress", "synchronized"):
             catalog(state, reason)
 
-    broker.on_order = partial(settlement.on_order, broker, ledger, outcome)
+    broker.on_order = partial(settlement.on_order, broker, ledger)
     broker.on_trade = partial(settlement.record_trade, broker, ledger)
     broker.on_connection = on_connection
     broker.on_account_change = ledger.invalidate_assets

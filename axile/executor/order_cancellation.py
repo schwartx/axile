@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from axile.executor import order_queries, quota
+from axile.executor import order_queries
 from axile.executor.quota import dispatch
 from axile.executor.replay_actions import replay_operation
 from axile.executor.termination import ExecutionTerminated
@@ -138,7 +138,7 @@ def _send_cancel(runtime, symbol: str, order_id: str, authorize, event_id) -> bo
             nonlocal authorized
             authorize()
             authorized = True
-            return event_id, quota.get_control_session(runtime).audit_attempts(order_id)
+            return event_id
 
         def cancel():
             try:

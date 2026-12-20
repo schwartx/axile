@@ -395,13 +395,3 @@ fn insert_events(connection: &Connection, events: &[Value]) -> Result<(), Analys
     }
     Ok(())
 }
-
-pub fn update_event_outcomes(path: &str, events: &Value) -> Result<(), AnalysisError> {
-    let connection = writer_scope::open_writer(Path::new(path))?;
-    writer_scope::immediate(&connection, || {
-        insert_events(
-            &connection,
-            events.as_array().ok_or_else(|| invalid("events"))?,
-        )
-    })
-}

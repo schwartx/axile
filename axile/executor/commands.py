@@ -12,7 +12,6 @@ from axile.executor import (
     catalog_execution,
     order_cancellation,
     order_queries,
-    quota,
 )
 from axile.executor.algorithms.core.context import ExecutionError
 from axile.executor.algorithms.exceptions import execution_error_message
@@ -418,14 +417,12 @@ def _send_order(
             nonlocal pending
             authorize(order)
             pending = (symbol, order.order_id)
-            runtime.risk.track(order.order_id, quota.get_control_session(runtime))
 
         try:
             return broker.place_order(symbol, direction, order_type, volume, price, before_send=before_send, **kwargs)
         except CtpRequestError:
             if pending:
                 runtime.ledger.not_sent(pending)
-                runtime.risk.outcome(pending[1], None)
             raise
         except Exception:
             if pending:

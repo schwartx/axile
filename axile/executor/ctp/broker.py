@@ -348,8 +348,8 @@ class CTPBroker(Broker):
             with self._lock:
                 target = self._cancel_targets.pop(rid, None)
             if target:
-                symbol, order_id, context = target
-                self.on_order(row, cancel_error=((symbol, order_id), detail), context=context)
+                symbol, order_id, event_id = target
+                self.on_order(row, cancel_error=((symbol, order_id), detail), event_id=event_id)
         self._log_error(info, "撤单")
 
     def _report_stage_failure(self, stage, error, *, timeout=False):
@@ -1055,8 +1055,8 @@ class CTPBroker(Broker):
             rid = self._next_id()
             # OnErrRtnOrderAction 只返回请求字段，没有独立的请求号参数。
             req.RequestID = rid
-            context = before_send() if before_send else None
-            self._cancel_targets[rid] = (symbol, order_id, context)
+            event_id = before_send() if before_send else None
+            self._cancel_targets[rid] = (symbol, order_id, event_id)
             if len(self._cancel_targets) > 512:
                 self._cancel_targets.popitem(last=False)
             try:

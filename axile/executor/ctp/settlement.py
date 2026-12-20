@@ -203,7 +203,7 @@ def _order_fields(ledger, symbol, order_id):
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 
-def _accept_report(broker, ledger, outcome, row):
+def _accept_report(broker, ledger, row):
     with broker._lock:
         if broker._closed or broker._invalid_reason:
             return
@@ -214,11 +214,9 @@ def _accept_report(broker, ledger, outcome, row):
         except RuntimeError as exc:
             broker._invalidate_connection(str(exc))
             return
-    if outcome and o.status not in (OrderStatus.UNKNOWN, OrderStatus.SUBMITTED):
-        outcome(o.order_id, "broker_rejected" if o.status == OrderStatus.REJECTED else "broker_acknowledged")
 
 
-def _reject_report(broker, ledger, outcome, row, info, *, source: str) -> None:
+def _reject_report(broker, ledger, row, info, *, source: str) -> None:
     """把异步报单拒绝关联到稳定订单身份，并推进 REJECTED 终态。"""
     detail = insert_error_detail(info)
     if detail is None:
@@ -278,24 +276,18 @@ def _reject_report(broker, ledger, outcome, row, info, *, source: str) -> None:
             raw=encode_fields({"error_id": error_id, "error_msg": error_msg, "reject_source": source}),
         )
         broker.logger.error(f"报单拒绝已关联订单 {order_id}: ErrorID={error_id}, {error_msg}, source={source}")
-        if not ledger.accept_order(rejected):
-            return
-        if outcome:
-            outcome(order_id, "broker_rejected", {"error_id": error_id, "error_msg": error_msg})
+        ledger.accept_order(rejected)
 
 
-def on_order(broker, ledger, outcome, row, *, cancel_error=None, context=None, insert_error=None, source=None):
-    """柜台提供撤单身份，账本独立处理回报，额度只记录结果。"""
+def on_order(broker, ledger, row, *, cancel_error=None, event_id=None, insert_error=None, source=None):
+    """柜台提供委托及撤单身份，账本独立处理回报。"""
     if cancel_error is not None:
-        (symbol, order_id), (code, message) = cancel_error
-        event_id, attempts = context or (None, None)
+        (symbol, order_id), (_, message) = cancel_error
         ledger.report_failure("cancel_order", symbol, order_id, message, event_id=event_id, outcome="rejected")
-        if outcome and attempts:
-            outcome(order_id, "broker_rejected", {"error_id": code, "error_msg": message}, attempts=attempts)
     elif source is not None:
-        _reject_report(broker, ledger, outcome, row, insert_error, source=source)
+        _reject_report(broker, ledger, row, insert_error, source=source)
     else:
-        _accept_report(broker, ledger, outcome, row)
+        _accept_report(broker, ledger, row)
 
 
 def identify_trade(ledger, trade):

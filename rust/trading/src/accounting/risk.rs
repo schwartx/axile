@@ -324,26 +324,13 @@ impl PyRisk {
     fn control_records<'py>(&self, io: &Bound<'py, PyAny>) -> PyResult<Records<'py>> {
         self.records_for(io)
     }
-    fn control_attempt<'py>(
-        &self,
-        io: &Bound<'py, PyAny>,
-        index: usize,
-    ) -> PyResult<Bound<'py, PyDict>> {
-        let id = io.getattr("instance_id")?.extract::<String>()?;
-        let session = self.0.control(&id).map_err(error)?;
-        let row = session
-            .events
-            .get(&index)
-            .ok_or_else(|| PyRuntimeError::new_err("流控请求未登记"))?;
-        self.event(io, &id, session, index, row)
-    }
-    fn control_update<'py>(
+    fn control_update(
         &mut self,
-        io: &Bound<'py, PyAny>,
+        io: &Bound<'_, PyAny>,
         index: usize,
         outcome: String,
-        metadata: &Bound<'py, PyDict>,
-    ) -> PyResult<Option<Bound<'py, PyDict>>> {
+        metadata: &Bound<'_, PyDict>,
+    ) -> PyResult<()> {
         self.update_for(io, index, outcome, metadata)
     }
     fn control_outcome(&mut self, id: &str, index: usize, outcome: String) -> PyResult<()> {
