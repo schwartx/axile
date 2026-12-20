@@ -202,7 +202,7 @@ fn finalize_staged_result(
             "task_status" | "result_input_kind" | "result_input_value"
         ) || name.starts_with("termination_")
             || name == "execution_kind" && raw_result.get(name).is_some_and(|v| !v.is_null())
-            || name == "display_error" && failed
+            || name.starts_with("display_") && failed
     });
     crate::time_us::encode_columns("executerecord", &mut fields).map_err(facts_error)?;
     let mut update = String::from("UPDATE executerecord SET result_staged=0,is_success=?");
