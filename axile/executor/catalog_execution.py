@@ -22,7 +22,7 @@ def resolve_plan_symbols(owner, target, account, forbidden, risk, previous, *, e
 
     rules = account.trade_rules or {}
     symbols = [*target.targets, *previous, *rules]
-    symbols.extend(code for code in (*forbidden, *risk) if not scope(code))
+    symbols.extend(code for code in (*forbidden, *risk, *target.closed_symbols) if not scope(code))
     if futures:
         resolve = prepare_symbols(owner, symbols, execution)
     elif owner.channel_type == "gm":
@@ -46,7 +46,7 @@ def resolve_plan_symbols(owner, target, account, forbidden, risk, previous, *, e
     def codes(values):
         return list(dict.fromkeys(code if scope(code) else resolve(code) for code in values))
 
-    target = replace(target, targets=mapping(target.targets))
+    target = replace(target, targets=mapping(target.targets), closed_symbols=codes(target.closed_symbols))
     return target, mapping(rules), codes(forbidden), codes(risk), mapping(previous)
 
 
