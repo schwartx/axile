@@ -51,7 +51,7 @@ def resolve_plan_symbols(owner, target, account, forbidden, risk, previous, *, e
 
 
 def ensure_instrument_symbols(runtime, symbols: list[str]) -> None:
-    """递归补齐期权标的及组合腿，并保留本次的独立引用。"""
+    """递归补齐期权标的，并保留本次的独立引用。"""
     if not symbols:
         return
     broker = runtime.broker
