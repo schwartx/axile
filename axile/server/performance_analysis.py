@@ -28,7 +28,7 @@ def ensure_native_capabilities() -> None:
         "instrument_catalog_list",
         "instrument_catalog_delete",
         "execution_read",
-        "supplement_has_execution_steps",
+        "supplement_create_group",
         "analysis_update",
         "analysis_query",
         "analysis_save_quotes",

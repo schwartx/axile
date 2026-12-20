@@ -69,13 +69,6 @@ fn write(
     crate::writer_scope::immediate(&connection, || task(&connection))
 }
 
-fn read(
-    path: &str,
-    task: impl FnOnce(&Connection) -> Result<Value, AnalysisError>,
-) -> Result<Value, AnalysisError> {
-    crate::with_read_snapshot(Path::new(path), task)
-}
-
 fn moment(value: &str) -> Result<i64, AnalysisError> {
     crate::time_us::parse(value).map_err(invalid)
 }
@@ -214,19 +207,6 @@ pub fn create_group(path: &str, request: &Value) -> Result<Value, AnalysisError>
         Ok(
             json!({"group":load(connection,"supplement_group","id",&group["id"])? ,"steps":steps_for_group(connection,text(group,"id")?)?}),
         )
-    })
-}
-
-pub fn has_execution_steps(path: &str, request: &Value) -> Result<Value, AnalysisError> {
-    read(path, |connection| {
-        connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM supplement_step WHERE execution_id=?1)",
-                [text(request, "execution_id")?],
-                |row| row.get::<_, bool>(0),
-            )
-            .map(Value::Bool)
-            .map_err(database)
     })
 }
 

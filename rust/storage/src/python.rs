@@ -536,7 +536,6 @@ business_operations! { register_business_operations, business_operation, PyAny;
     execution_started => crate::receipts::start,
     execution_cancel_requested => crate::receipts::cancel,
     supplement_create_group => crate::supplements::create_group,
-    supplement_has_execution_steps => crate::supplements::has_execution_steps,
     supplement_cancel_groups => crate::supplements::cancel_groups,
     supplement_recover => crate::supplements::recover_supplements,
     resident_accounts => crate::schedule::resident_accounts,
