@@ -20,13 +20,10 @@ def bind_reports(broker, ledger, *, catalog=None):
     from functools import partial
 
     from axile.executor.tq import fills
-    from axile.ledger import AccountEvent
 
     def on_connection(state, reason=""):
         if state == "catalog_ready" and catalog:
             catalog()
-        elif state == "synchronized":
-            ledger.changed(AccountEvent.SESSION)
         elif state == "disconnected":
             ledger.disconnected(reason)
 

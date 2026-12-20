@@ -69,9 +69,9 @@ async def test_target_refresh_rejects_changed_account_binding(native_database, m
 
 
 @pytest.mark.anyio
-async def test_not_ready_frame_revokes_trusted_orders_despite_sdk_login(runtime, monkeypatch):
+async def test_not_ready_frame_revokes_trusted_orders_despite_sdk_login(runtime):
     runtime.state.observe(ConnectionObservation("ok", now_str(), kind="session"))
-    monkeypatch.setattr(runtime.state, "_current_orders", lambda _: {"complete": True, "data": []})
+    runtime.ledger.accept_orders([], runtime.ledger.order_version, drop_missing=True)
     request = pb.WatchRequest(topic=pb.WatchRequest.ORDERS)
     frame = pb.AccountUpdate(connection=runtime.state.connection(runtime))
     await runtime.state._attach_ledger(runtime, frame, request)
@@ -86,7 +86,7 @@ async def test_not_ready_frame_revokes_trusted_orders_despite_sdk_login(runtime,
 @pytest.mark.anyio
 async def test_manual_cancel_reaches_current_account_once(runtime, monkeypatch):
     service = AccountService(runtime)
-    operation = AsyncMock(return_value=pb.Cancellation(state="terminal", command_id="cancel"))
+    operation = AsyncMock(return_value={"state": "submitted"})
     monkeypatch.setattr(orders, "operation", operation)
     request = pb.CancelRequest(
         instance_id=orders.instance(runtime),
@@ -95,7 +95,12 @@ async def test_manual_cancel_reaches_current_account_once(runtime, monkeypatch):
     )
     first, retry = await asyncio.gather(service.CancelOrder(request, None), service.CancelOrder(request, None))
     assert first == retry
-    assert json.loads(first.result_json)["state"] == "terminal"
+    assert json.loads(first.result_json)["state"] == "submitted"
+    runtime.ledger.report_failure(
+        "cancel_order", request.order.symbol, request.order.order_id, "拒绝", outcome="rejected"
+    )
+    orders.settle_cancellations(runtime)
+    assert json.loads((await service.CancelOrder(request, None)).result_json)["state"] == "failed"
     operation.assert_awaited_once()
     assert operation.await_args_list[0].kwargs["cancel_instance"] == orders.instance(runtime)
 

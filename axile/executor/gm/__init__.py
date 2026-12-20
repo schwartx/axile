@@ -1,13 +1,6 @@
 """接入 GM 交易 SDK。"""
 
 
-def bind_channel(runtime):
-    """连接柜台回报与账本。"""
-    broker, ledger = runtime.broker, runtime.ledger
-
-    bind_reports(broker, ledger, closed=runtime._callback_dispatcher.clear_all_callbacks)
-
-
 def bind_reports(broker, ledger, *, closed=None):
     """将柜台回报直接交给账本。"""
     from functools import partial

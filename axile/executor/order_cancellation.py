@@ -89,7 +89,7 @@ def cancel_order(runtime, symbol: str, order_id: str, *, _reservation: int | Non
                 getattr(exc, "execution_error", None) or "撤单未确认成功，请核对订单状态",
                 outcome="rejected" if rejected else outcome,
             )
-            if rejected:
+            if rejected and not getattr(exc, "requires_session_recovery", False):
                 return False
             raise
         if canceled:
@@ -131,9 +131,7 @@ def _send_cancel(runtime, symbol: str, order_id: str, authorize) -> bool:
             nonlocal authorized
             authorize()
             authorized = True
-            settlement._link_control_request(
-                runtime.risk.request_links, quota.get_control_session(runtime), rid, "ReqOrderAction", order_id
-            )
+            runtime.risk.track(rid, quota.get_control_session(runtime))
 
         def cancel():
             try:

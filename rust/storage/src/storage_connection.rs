@@ -89,6 +89,7 @@ struct Session {
 #[derive(Debug, Default)]
 struct State {
     idle: Vec<Session>,
+    trades: std::collections::HashMap<(PathBuf, i64), std::sync::Weak<crate::TradeSender>>,
     epoch: u64,
 }
 
@@ -258,6 +259,42 @@ impl Registry {
 
 pub(crate) fn migration_guard(database: &Path) -> Result<MigrationGuard, AnalysisError> {
     registry().migration_guard(database)
+}
+
+pub(crate) fn register_trades(
+    path: &Path,
+    account: i64,
+    sender: &std::sync::Arc<crate::TradeSender>,
+) -> Result<(), AnalysisError> {
+    let key = (database_path(path)?, account);
+    let mut state = registry().lock()?;
+    state.trades.retain(|_, feed| feed.strong_count() > 0);
+    if state.trades.contains_key(&key) {
+        return Err(AnalysisError::new("ACCOUNT_TRADES", "账户成交写入已启动"));
+    }
+    state.trades.insert(key, std::sync::Arc::downgrade(sender));
+    Ok(())
+}
+
+/// 先等已接收的成交提交，再获取 SQLite 写锁构建终态通知。
+pub(crate) fn await_trades(path: &Path, account: i64) -> Result<(), AnalysisError> {
+    let key = (database_path(path)?, account);
+    let sender = registry()
+        .lock()?
+        .trades
+        .get(&key)
+        .and_then(std::sync::Weak::upgrade);
+    if let Some(sender) = sender {
+        let (ack, committed) = std::sync::mpsc::channel();
+        sender
+            .send((Vec::new(), Some(ack)))
+            .map_err(|_| AnalysisError::new("ACCOUNT_TRADES", "账户成交写入已退出"))?;
+        drop(sender);
+        committed
+            .recv_timeout(Duration::from_secs(30))
+            .map_err(|e| AnalysisError::caused_by("ACCOUNT_TRADES", e))?;
+    }
+    Ok(())
 }
 
 fn config(error: rusqlite::Error) -> AnalysisError {

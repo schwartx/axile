@@ -61,7 +61,7 @@ def ensure_instrument_symbols(runtime, symbols: list[str], timeout: float | None
 
     def check_catalog():
         broker._catalog_checkpoint()
-        checkpoint(runtime)
+        checkpoint(runtime.broker, runtime.executor)
 
     if preview_frozen.get() or (runtime.executor and runtime.executor.catalog_frozen):
         check_catalog()
@@ -132,7 +132,7 @@ def prepare_symbols(runtime, symbols):
     deadline = None if broker._catalog_requires_specs else started + 15.0
     token = _prepare_deadline.set(deadline)
     try:
-        checkpoint(runtime)
+        checkpoint(runtime.broker, runtime.executor)
         if runtime.channel_type == "ctp":
             symbols.extend(p.symbol for p in asset_observations.initial_assets(runtime).positions)
         else:
@@ -142,7 +142,7 @@ def prepare_symbols(runtime, symbols):
         remaining = None if deadline is None else max(0.0, deadline - clock_monotonic())
         ensure_instrument_symbols(runtime, symbols, remaining)
         broker._catalog_checkpoint()
-        checkpoint(runtime)
+        checkpoint(runtime.broker, runtime.executor)
         if runtime.executor:
             runtime.executor.catalog_frozen = True
     finally:
@@ -155,11 +155,11 @@ def _prepare_trade_symbol(runtime, symbol):
         ensure_instrument_symbols(runtime, [symbol])
 
 
-def checkpoint(runtime, symbol=None):
+def checkpoint(broker, executor, symbol=None):
     """执行终止、合约加载和柜台请求分别遵守各自的截止时间。"""
-    if runtime.executor:
-        runtime.executor.controller.checkpoint(runtime.ledger)
+    if executor:
+        executor.controller.checkpoint(executor.book)
     deadline = _prepare_deadline.get()
     if deadline is not None and clock_monotonic() >= deadline:
         raise TimeoutError("等待合约资料超时")
-    runtime.broker.check_query_deadline()
+    broker.check_query_deadline()

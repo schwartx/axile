@@ -84,6 +84,9 @@ pub fn stage_execution(path: &str, mut request: Value) -> Result<Value, Analysis
 
 /// 首条执行结果、任务终态、补发结算与待发通知在同一事务提交。
 pub fn persist_execution_state(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    if request["stage_only"] != true {
+        crate::storage_connection::await_trades(Path::new(path), integer(request, "account_id")?)?;
+    }
     let connection = crate::storage_connection::open_writer(Path::new(path), false)
         .map_err(execution_write_error)?;
     crate::writer_scope::immediate(&connection, || persist_in(&connection, request))

@@ -928,6 +928,21 @@ impl Resident {
             .map_or_else(Vec::new, |order| order.read().trades())
     }
 
+    pub fn cancel_rejection(&self, key: &Key) -> Option<(&str, &str)> {
+        self.session
+            .activity
+            .failures
+            .iter()
+            .filter_map(|(_, f)| {
+                (f.1 == "cancel_order"
+                    && matches!(f.2.as_str(), "rejected" | "blocked")
+                    && f.3 == key.0
+                    && f.4.as_deref() == Some(key.1.as_str()))
+                .then_some((f.0.as_str(), f.5.as_str()))
+            })
+            .last()
+    }
+
     pub fn record_failure(&mut self, failure: Failure) {
         let a = &mut self.session.activity;
         if a.failures.get(&failure.0).is_none() {

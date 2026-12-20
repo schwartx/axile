@@ -150,27 +150,10 @@ message Income {
 }
 message IncomeStatement { repeated Income rows = 1; }
 message OrderKey { string symbol = 1; string order_id = 2; }
-message Orders {
-  string instance_id = 1;
-  uint64 generation = 2;
-  uint64 version = 3;
-  bool complete = 4;
-  optional string error = 5;
-  string sampled_at = 6;
-  repeated bytes active_json = 7;
-  repeated bytes resolved_json = 8;
-  repeated bytes cancel_failures_json = 9;
-}
 message CancelRequest {
   OrderKey order = 1;
   string instance_id = 2;
   string command_id = 3;
-}
-message Cancellation {
-  string command_id = 1;
-  string state = 2;
-  string message = 3;
-  optional bytes order_json = 4;
 }
 enum Fact {
   FACT_UNSPECIFIED = 0;

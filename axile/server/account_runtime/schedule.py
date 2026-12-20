@@ -217,15 +217,10 @@ class Schedule(Scheduler):
                 self.refresh = True
                 return
         if self.prepare and self.prepare <= now:
-            from axile.server.execution.catalog_preheat import preheat_window
+            from axile.server.execution.catalog_preheat import preheat_account
 
             self.prepare = _prepare_after(now)
-            if preheat_window(now) and runtime.ready:
-                from axile.server.settlement_fees import sync_latest_fees
-
-                await runtime.catalog.update_priority(preheat=True)
-                if runtime.config.trade_channel == "ctp" and not runtime.task and not runtime.slot.locked():
-                    await sync_latest_fees(runtime)
+            await preheat_account(runtime, now)
 
     async def _accept(self, runtime, point, market, step_id=None):
         from axile.server.account_runtime.execution import accept

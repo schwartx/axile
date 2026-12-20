@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any
 from uuid import uuid4
 
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso, get_default_clock
@@ -541,45 +541,6 @@ class InstrumentCatalog:
             self._sources.clear()
         with self._signal_write_lock:
             self._save_signal_specs = None
-
-
-class InstrumentCatalogProvider(Protocol):
-    """本地和跨 worker 的统一目录边界。"""
-
-    def bind(self, query: Query, *, channel: str = "") -> None:
-        """注册当前已登录查询会话。"""
-        ...
-
-    def ensure(
-        self,
-        symbols: list[str],
-        checkpoint: Callable[[], None] | None = None,
-        timeout: float | None = None,
-        *,
-        require_specs: bool = False,
-    ) -> Mapping[str, Instrument]:
-        """读取或补齐少量合约。"""
-        ...
-
-    def ensure_with_status(
-        self,
-        symbols: list[str],
-        checkpoint: Callable[[], None] | None = None,
-        timeout: float | None = None,
-        *,
-        require_specs: bool = False,
-        cache_only: bool = False,
-    ) -> tuple[Mapping[str, Instrument], bool]:
-        """返回所需资料和是否等待了缺项补齐。"""
-        ...
-
-    def close(self) -> None:
-        """注销当前来源，不清除共享缓存。"""
-        ...
-
-    def progress(self, phase: str) -> None:
-        """报告连接初始化的实际进展。"""
-        ...
 
 
 class LocalInstrumentCatalogProvider:

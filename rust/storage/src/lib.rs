@@ -11,7 +11,9 @@ pub(crate) mod audit_ops;
 mod browser_feed;
 pub(crate) mod business_detail;
 pub(crate) mod business_facts_ops;
-pub use business_facts_ops::result_trades::{conversion_reference, start_trade_writer};
+pub use business_facts_ops::result_trades::{
+    conversion_reference, start_trade_writer, TradeSender,
+};
 pub mod calendar;
 pub(crate) mod cash_flows;
 pub(crate) mod connection_state;

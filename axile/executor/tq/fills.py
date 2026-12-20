@@ -64,14 +64,6 @@ def probe(broker, ledger, guard):
 
 
 def _observe(broker, ledger, send, ensure, execution, valuation_cache_only):
-    from zoneinfo import ZoneInfo
-
-    from axile.common.trading_calendar import trading_day
-    from axile.executor.algorithms.utils.clock import clock_now
-
-    local = clock_now(tz=ZoneInfo("Asia/Shanghai")).replace(tzinfo=None)
-    ledger.trading_day(trading_day(local).strftime("%Y%m%d"))
-
     def read(api):
         if ledger.complete:
             account, positions, fills, _ = broker.query_account(api, include_orders=False)
@@ -152,6 +144,7 @@ def on_order(broker, ledger, report, *, reset=False, cancel_error=None):
             str(report.get("instrument_id") or ""),
             str(report["order_id"]) if report.get("order_id") else None,
             cancel_error,
+            outcome="rejected",
             event_id=f"tq-notify-{report.get('notification_id')}",
         )
     elif reset:

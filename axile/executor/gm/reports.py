@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 from functools import partial
 from typing import Literal
 
 from axile.common.china_stock import SHANGHAI, stock_phase
 from axile.common.serialization import encode_fields
 from axile.executor import market_data_validation
-from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso, get_default_clock
+from axile.executor.algorithms.utils.clock import clock_monotonic, get_default_clock
 from axile.executor.constants.trading import OrderDirection
 from axile.executor.gm.broker import _is_gm_ashare_symbol
 from axile.executor.market_data_validation import MarketDataPurpose
@@ -48,10 +48,6 @@ def probe(broker, ledger, guard):
 
 
 def _assets(broker, ledger, send, positions, execution, deadline):
-    from zoneinfo import ZoneInfo
-
-    from axile.executor.algorithms.utils.clock import clock_now
-
     if not broker.account_id:
         raise ValueError("账户ID未初始化")
 
@@ -76,15 +72,14 @@ def _assets(broker, ledger, send, positions, execution, deadline):
 
     if ledger.execution is not None:
         return ledger.read_assets(None, execution=ledger.execution)
-    ledger.trading_day(clock_now(tz=ZoneInfo("Asia/Shanghai")).strftime("%Y%m%d"))
 
     if not ledger.complete:
         watermark = ledger.order_version
         orders = send("query_order", lambda: broker._query_order_records(timeout=query_timeout()))
-        ledger.accept_orders(_reports(ledger, orders), watermark, drop_missing=True)
+        ledger.accept_orders(ledger.stock_reports(orders), watermark, drop_missing=True)
     revision = ledger.revision
     fills = send("query_trades", lambda: broker._query_trade_records(timeout=query_timeout()))
-    fills = _reports(ledger, fills)
+    fills = ledger.stock_reports(fills)
     positions_raw = send("query_positions", lambda: broker._query_positions(query_timeout()))
     cash = send("query_account", lambda: broker._query_cash(query_timeout()))
     assets = broker._assets(positions_raw, cash)
@@ -92,32 +87,17 @@ def _assets(broker, ledger, send, positions, execution, deadline):
     return assets
 
 
-def _identify[T: (Order, Trade)](runtime, row: T) -> T:
-    fact, effects = runtime.ledger.stock_report(row)
-    runtime.ledger.deliver_effects(effects)
-    return fact
-
-
 def on_order(broker, ledger, order: Order) -> None:
     """只向账本提交本账户委托。"""
     if order.account_id == broker.account_id:
-        _, effects = ledger.stock_report(order, clock_now_iso(tz=UTC))
-        ledger.deliver_effects(effects)
+        ledger.stock_report(order, live=True)
 
 
 def record_trade(broker, ledger, trade: Trade) -> bool:
     """提交本账户的逐笔成交。"""
     if trade.account_id != broker.account_id:
         return False
-    accepted, effects = ledger.stock_report(trade, clock_now_iso(tz=UTC))
-    ledger.deliver_effects(effects)
-    return accepted is not None
-
-
-def _reports(ledger, rows, key=None):
-    facts, effects = ledger.stock_reports(rows, key)
-    ledger.deliver_effects(effects)
-    return facts
+    return ledger.stock_report(trade, live=True) is not None
 
 
 def check_sell(runtime, symbol, direction, volume):
@@ -131,22 +111,22 @@ def check_sell(runtime, symbol, direction, volume):
 
 def query_recent_orders(runtime, symbol=None):
     """关联柜台委托身份。"""
-    return _reports(runtime.ledger, runtime.broker.query_recent_orders(symbol))
+    return runtime.ledger.stock_reports(runtime.broker.query_recent_orders(symbol))
 
 
 def get_pending_orders(runtime, symbol=None):
     """关联未完成委托。"""
-    return _reports(runtime.ledger, runtime.broker.get_pending_orders(symbol, timeout=cleanup_timeout() or 10.0))
+    return runtime.ledger.stock_reports(runtime.broker.get_pending_orders(symbol, timeout=cleanup_timeout() or 10.0))
 
 
 def query_recent_trades(runtime, symbol=None):
     """关联柜台成交身份。"""
-    return _reports(runtime.ledger, runtime.broker.query_recent_trades(symbol))
+    return runtime.ledger.stock_reports(runtime.broker.query_recent_trades(symbol))
 
 
 def query_trades(runtime, symbol, order_id):
     """按统一委托编号筛选成交。"""
-    return _reports(runtime.ledger, runtime.broker.query_recent_trades(symbol), (symbol, order_id))
+    return runtime.ledger.stock_reports(runtime.broker.query_recent_trades(symbol), (symbol, order_id))
 
 
 def reconcile_terminal_order(runtime, symbol, order_id):

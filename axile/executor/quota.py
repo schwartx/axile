@@ -11,14 +11,12 @@ from typing import Any
 from uuid import uuid4
 from weakref import finalize
 
-from loguru import logger
-
 from axile.executor.algorithms.utils.clock import get_default_clock
 from axile.server._native import _trading
 
 _scope: ContextVar[tuple | None] = ContextVar("quota_scope", default=None)
 quota_deadlines: ContextVar[tuple[float, ...]] = ContextVar("quota_deadlines", default=())
-control_command: ContextVar[object | None] = ContextVar("control_command", default=None)
+command_budget: ContextVar[object | None] = ContextVar("command_budget", default=None)
 
 
 class AccountControlBlockedError(RuntimeError):
@@ -78,7 +76,7 @@ def dispatch(owner, operation, call, *, symbol=None, ticket=None, metadata=None)
         if guard is None:
             from axile.executor.catalog_execution import checkpoint
 
-            guard = Quota.standalone(owner.channel_type, checkpoint=partial(checkpoint, owner))
+            guard = Quota.standalone(owner.channel_type, checkpoint=partial(checkpoint, owner.broker, owner.executor))
         session = nullcontext(guard)
     with session as guard, account_control_scope(guard):
         return guard.dispatch(operation, call, symbol=symbol, ticket=ticket, metadata=metadata)
@@ -100,7 +98,6 @@ class Quota:
     instance_id: str = field(default_factory=lambda: uuid4().hex, init=False)
     started_at_ms: int | None = None
     monitor_incomplete: bool = False
-    monitor_outcome_sink: Any = None
     counter_mirror: Any = None
     risk: Any = field(default=None, init=False)
     _lock: Any = field(default_factory=Lock, init=False)
@@ -150,29 +147,16 @@ class Quota:
         """向风控提交渠道操作及其调用上下文。"""
         fields = dict(metadata or {})
         if self.channel == "ctp" and (operation == "place_order" or operation.startswith("Req")):
-            send = call
+            from axile.executor.ctp import control_request
 
-            def call(*args):
-                from axile.executor.ctp.errors import CtpRequestError
-
-                try:
-                    return send(*args)
-                except CtpRequestError as exc:
-                    if exc.return_code == -3:
-                        self.risk.broker_limit("ctp_second", self._now_ms())
-                    if exc.return_code is not None:
-                        for index in self.active_attempt_indices():
-                            self.update_event_outcome(
-                                index, outcome="broker_sync_rejected", metadata={"return_code": exc.return_code}
-                            )
-                    raise
+            operation, call = control_request(self, operation, call, fields)
 
         return self.risk.dispatch(
             self,
             (ticket, operation, symbol, fields.get("order_id")),
             self.operation_source,
             quota_deadlines.get(),
-            control_command.get(),
+            command_budget.get(),
             call,
             fields,
         )
@@ -202,19 +186,9 @@ class Quota:
         """返回当前调用栈中用于关联柜台回报的操作序号。"""
         return self._active.get()
 
-    def current_wait(self):
-        """读取当前操作的等待时长和命中规则。"""
-        indices = self._active.get()
-        return self.risk.control_wait(self.instance_id, indices[-1]) if indices else (0, ())
-
     def update_event_outcome(self, index, *, outcome, metadata=None):
-        """将异步回报交给风控并通知监控端。"""
-        event = self.risk.control_update(self, index, outcome, metadata or {})
-        if event and self.monitor_outcome_sink:
-            try:
-                self.monitor_outcome_sink(event)
-            except Exception:
-                logger.exception("流控结果监控回填失败")
+        """只返回需要单独记录的拒绝事件。"""
+        return self.risk.control_update(self, index, outcome, metadata or {})
 
     def monitor_snapshot(self, display=True):
         """读取风控生成的监控快照。"""

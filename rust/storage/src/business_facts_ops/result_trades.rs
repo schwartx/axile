@@ -67,28 +67,52 @@ pub fn conversion_reference(value: &Conversion) -> Value {
     )
 }
 
+pub type TradeSender = Sender<(Vec<AccountTrade>, Option<Sender<()>>)>;
 pub type TradeWriter = (
-    Sender<Vec<AccountTrade>>,
+    std::sync::Arc<TradeSender>,
     JoinHandle<Result<(), AnalysisError>>,
 );
 
 pub fn start_trade_writer(path: PathBuf, account: i64) -> std::io::Result<TradeWriter> {
-    let (send, receive) = mpsc::channel::<Vec<AccountTrade>>();
+    let (send, receive) = mpsc::channel();
+    let send = std::sync::Arc::new(send);
+    crate::storage_connection::register_trades(&path, account, &send)
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
     let worker = thread::Builder::new()
         .name("account-trades".into())
         .spawn(move || {
-            while let Ok(mut rows) = receive.recv() {
-                // 合并已排队的回报，持续有新成交时仍能及时提交。
-                rows.extend(receive.try_iter().take(128).flatten());
-                while let Err(error) = save_account_trades(&path, account, &rows) {
-                    eprintln!("账户 {account} 成交写入失败，保留本批重试: {error}");
-                    match receive.recv_timeout(Duration::from_secs(1)) {
-                        Ok(next) => rows.extend(next),
-                        Err(mpsc::RecvTimeoutError::Timeout) => (),
-                        Err(mpsc::RecvTimeoutError::Disconnected) => {
-                            return save_account_trades(&path, account, &rows)
+            while let Ok((mut rows, mut ack)) = receive.recv() {
+                for _ in 0..128 {
+                    if ack.is_some() {
+                        break;
+                    }
+                    let Ok((next, done)) = receive.try_recv() else {
+                        break;
+                    };
+                    rows.extend(next);
+                    ack = done;
+                }
+                let mut waiting: Vec<_> = ack.into_iter().collect();
+                if !rows.is_empty() {
+                    while let Err(error) = save_account_trades(&path, account, &rows) {
+                        eprintln!("账户 {account} 成交写入失败，保留本批重试: {error}");
+                        match receive.recv_timeout(Duration::from_secs(1)) {
+                            Ok((next, done)) => {
+                                rows.extend(next);
+                                if let Some(done) = done {
+                                    waiting.push(done);
+                                }
+                            }
+                            Err(mpsc::RecvTimeoutError::Timeout) => (),
+                            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                                save_account_trades(&path, account, &rows)?;
+                                break;
+                            }
                         }
                     }
+                }
+                for done in waiting {
+                    let _ = done.send(());
                 }
             }
             Ok(())

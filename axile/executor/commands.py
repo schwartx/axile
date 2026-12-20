@@ -112,7 +112,7 @@ def _cancel(pump, owner, cmd):
 
 def _cleanup(owner, cmd):
     symbol, order_id = cmd.key
-    with termination_cleanup_scope(owner.executor.controller if owner.executor else None, cmd.cleanup_deadline):
+    with termination_cleanup_scope(cmd.cleanup_deadline):
         if cmd.kind == "cleanup_query":
             order_queries.refresh_pending_orders(owner, symbol)
         elif cmd.kind == "cleanup_cancel":
@@ -155,7 +155,7 @@ def _submit(pump, owner, cmd: Any) -> str:
         kwargs.update(position_side=side, reduce_only=reduce_only)
 
     def validate() -> None:
-        pump.checkpoint(owner, symbol)
+        pump.checkpoint(symbol)
         _authorize(pump, cmd)
         validate_quote(owner, symbol, quote, purpose)
 
@@ -229,7 +229,7 @@ def _exercise(pump, owner, cmd: Any) -> tuple:
 
 def _stop(owner, unconfirmed: bool, cancellations: list[tuple]) -> None:
     try:
-        catalog_execution.checkpoint(owner)
+        catalog_execution.checkpoint(owner.broker, owner.executor)
     except ExecutionTerminated as exc:
         if exc.mode == "cancel_pending":
             exc.cancel_unconfirmed = unconfirmed
@@ -326,9 +326,10 @@ def place_order(
                     elif controlled:
                         runtime.ledger.check_submission(normalized_symbol)
                     if order is not None:
-                        from axile.executor.ctp import settlement
+                        if not runtime.ledger.submit((normalized_symbol, order.order_id), order.volume):
+                            from axile.executor.ctp.errors import CtpRequestError
 
-                        settlement._before_insert(runtime, normalized_symbol, order.order_id, order.volume)
+                            raise CtpRequestError("原委托不属于本轮或未核清、补单额度不足或报单编号重复，禁止下单")
                     try:
                         confirm()
                     except Exception:
@@ -395,18 +396,12 @@ def _send_order(
         broker = runtime.broker
         pending = None
 
-        def before_send(order, rid):
+        def before_send(order):
             nonlocal pending
             _require_ctp_order_ready(runtime)
             authorize(order)
             pending = (symbol, order.order_id)
-            settlement._link_control_request(
-                runtime.risk.request_links,
-                quota.get_control_session(runtime),
-                rid,
-                "ReqOrderInsert",
-                order.order_id,
-            )
+            runtime.risk.track(order.order_id, quota.get_control_session(runtime))
 
         try:
             return broker.place_order(symbol, direction, order_type, volume, price, before_send=before_send, **kwargs)
@@ -446,5 +441,5 @@ def _send_order(
         symbol=symbol, direction=direction, order_type=order_type, volume=volume, price=price, **kwargs
     )
     if runtime.channel_type == "gm":
-        order = reports._identify(runtime, order)
+        order = runtime.ledger.stock_report(order)
     return order

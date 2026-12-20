@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
-from collections import OrderedDict
 from dataclasses import asdict
 from hashlib import blake2b
 
@@ -15,10 +14,10 @@ from axile.channels import get_channel
 from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now_ms, get_default_clock
 from axile.executor.connection_state import ConnectionObservation
-from axile.server.account_orders import link_executions, merge_snapshot
+from axile.server.account_orders import link_executions
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.activity import read_activity
-from axile.server.account_runtime.orders import cancellation_failures, order_snapshot, orders_message
+from axile.server.account_runtime.orders import current_orders
 from axile.server.account_runtime.topics import Topic, position_fields, read_topic
 from axile.server.account_runtime.transport import encode
 from axile.server.connection_state import ConnectionBinding, record_connection_observation
@@ -31,9 +30,7 @@ class AccountState:
     def __init__(self, binding: ConnectionBinding):
 
         self.binding = binding
-        self.receipts = {}
         self.cancel_commands = {}
-        self.cancel_observations = OrderedDict()
         self._lock = threading.RLock()
         self._sequence = 0
         self._latest: ConnectionObservation | None = None
@@ -104,6 +101,8 @@ class AccountState:
             self.session_changed()
         else:
             self.notify(Topic.CONNECTION)
+            if observation.kind == "connection" and observation.status == "ok" and self.needs_reconciliation:
+                self.loop.call_soon_threadsafe(self.maintenance.set)
             if self.needs_reconciliation:
                 self.loop.call_soon_threadsafe(self.maintenance.set)
 
@@ -268,10 +267,9 @@ class AccountState:
         if not runtime.ready:
             return
         if request.topic == pb.WatchRequest.ORDERS:
-            snapshot = self._current_orders(runtime)
-            if snapshot is not None:
-                await link_executions(runtime.config, snapshot["data"])
-                frame.current_orders_json = encode(display_fields(snapshot))
+            snapshot = current_orders(runtime)
+            await link_executions(runtime.config, snapshot["data"])
+            frame.current_orders_json = encode(display_fields(snapshot))
         elif request.topic == pb.WatchRequest.ASSETS:
             try:
                 assets = runtime.ledger.read_assets(None, execution=None)
@@ -286,13 +284,6 @@ class AccountState:
             activity = read_activity(runtime, request.activity_symbol or None, request.activity_limit or 100)
             await link_executions(runtime.config, activity["orders"] + activity["ended_orders"])
             frame.activity_json = encode(display_fields(activity))
-
-    def _current_orders(self, runtime):
-        tracked = list(self.cancel_observations)
-        failures = cancellation_failures(runtime, tracked, persist=False)
-        message = orders_message(runtime, runtime.ledger.order_view(), failures)
-        snapshot = order_snapshot(self.binding, message)
-        return merge_snapshot(snapshot, self.receipts)
 
 
 def _content_key(frame):

@@ -17,7 +17,6 @@ from axile.common.serialization import to_payload
 from axile.executor import asset_observations, ctp
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_ms
 from axile.executor.instrument_catalog import CatalogError
-from axile.executor.quota import dispatch
 from axile.server._native import _core
 from axile.server.account_config import apply_config
 from axile.server.account_runtime import account_pb2 as pb
@@ -292,19 +291,11 @@ class AccountService(AccountServiceServicer):
         if len(symbol) > 32 or not re.fullmatch(r"[A-Za-z]+[0-9]{3,4}", symbol):
             raise ValueError("无效的期货合约")
         await self.runtime.require_idle()
-        return pb.Rates(rates_json=encode(await self._ctp(query)))
+        return pb.Rates(rates_json=encode(await self._ctp(lambda owner: query(owner, symbol))))
 
     async def GetMarginRates(self, request, context):
         """查询保证金率。"""
-        return await self._contract_rates(
-            request.symbol,
-            lambda owner: dispatch(
-                owner,
-                "ReqQryInstrumentMarginRate",
-                lambda: owner.broker.query_margin_rates(request.symbol),
-                symbol=request.symbol,
-            ),
-        )
+        return await self._contract_rates(request.symbol, ctp.query_margin_rates)
 
     async def GetSignalRates(self, request, context):
         """查询信号账户使用的费率。"""
@@ -313,26 +304,13 @@ class AccountService(AccountServiceServicer):
 
     async def GetCommissionRates(self, request, context):
         """查询手续费率。"""
-        return await self._contract_rates(
-            request.symbol,
-            lambda owner: dispatch(
-                owner,
-                "ReqQryInstrumentCommissionRate",
-                lambda: owner.broker.query_commission_rates(request.symbol),
-                symbol=request.symbol,
-            ),
-        )
+        return await self._contract_rates(request.symbol, ctp.query_commission_rates)
 
     async def GetSettlementInfo(self, request, context):
         """读取并归档结算单。"""
-        from axile.server.ctp_statements import archive_statements
+        from axile.server.ctp_statements import read_statement
 
-        data = await self._ctp(
-            lambda owner: dispatch(
-                owner, "ReqQrySettlementInfo", lambda: owner.broker.query_settlement_info(request.day)
-            )
-        )
-        await archive_statements(self.runtime.config, data)
+        data = await read_statement(self.runtime, request.day)
         return pb.Settlement(statement_json=encode(data))
 
     async def GetValuationQuotes(self, request, context):

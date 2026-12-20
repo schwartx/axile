@@ -1,4 +1,4 @@
-"""账户账本、回报接收与终态持久化。"""
+"""账户账本、标准回报与状态变更。"""
 
 from __future__ import annotations
 
@@ -111,7 +111,7 @@ class Ledger(AccountLedger):
     ) -> list[int]:
         """按查询起始版本合并委托，交付已采纳行的下标。"""
         accepted, effects = self.reconcile_orders(orders, watermark, drop_missing, symbol, clock_now_iso(tz=UTC))
-        self.deliver_effects(effects)
+        self._deliver_effects(effects)
         return accepted
 
     def accept_order(
@@ -124,7 +124,7 @@ class Ledger(AccountLedger):
     ) -> bool:
         """提交一条回报，返回账本是否采纳。"""
         accepted, effects = self.report(order, closing, queried, clock_now_iso(tz=UTC), watermark)
-        self.deliver_effects(effects)
+        self._deliver_effects(effects)
         return accepted
 
     def apply_trade(
@@ -137,15 +137,46 @@ class Ledger(AccountLedger):
         order: Order | None = None,
     ) -> bool:
         """提交单笔成交，仅首次交付时返回真。"""
-        delivered, effects = self.record_trade(
-            trade,
-            (unit, cash_stock, require_close_split),
-            (order, clock_now_iso(tz=UTC)) if order is not None else None,
-        )
-        self.deliver_effects(effects)
+        return self.accept_trade(trade, (unit, cash_stock, require_close_split), order)
+
+    def accept_trade(self, trade: Trade, terms: str | tuple, order: Order | None = None) -> bool:
+        """钱包与合约成交共用入账和变更交付。"""
+        report = (order, clock_now_iso(tz=UTC)) if order is not None else None
+        delivered, effects = self.record_trade(trade, terms, report)
+        self._deliver_effects(effects)
         return delivered
 
-    def deliver_effects(self, wake: bool | None) -> None:
+    def stock_report(self, row, *, live=False):
+        """统一客户委托号和交易所委托号，仅实时回报驱动入账。"""
+        fact, effects = super().stock_report(row, clock_now_iso(tz=UTC) if live else None)
+        self._deliver_effects(effects)
+        return fact
+
+    def stock_reports(self, rows, key=None):
+        """查询结果与实时回报共用身份规则。"""
+        facts, effects = super().stock_reports(rows, key)
+        self._deliver_effects(effects)
+        return facts
+
+    def index_order_identities(self, orders):
+        """补齐身份后自动交付已能归属的成交。"""
+        self._deliver_effects(super().index_order_identities(orders))
+
+    def wallet_snapshot(self, wallet, funds, details, revision, scope):
+        """仅发布实际采纳的账户基准。"""
+        view = super().wallet_snapshot(wallet, funds, details, revision, scope)
+        if view is not None:
+            self.changed(AccountEvent.BALANCE)
+        return view
+
+    def wallet_update(self, balances, positions, time, order):
+        """钱包变更由账本决定是否采纳。"""
+        if super().wallet_update(balances, positions, time, order):
+            self.changed(AccountEvent.BALANCE)
+            return True
+        return False
+
+    def _deliver_effects(self, wake: bool | None) -> None:
         """仅在账本发生变化时唤醒观察者。"""
         if wake is not None:
             self.orders_changed(wake)
@@ -211,7 +242,7 @@ class Ledger(AccountLedger):
 
     def accept_submission(self, symbol: str, token: int | None, order: Order) -> None:
         """将发送回执绑定到本轮预留。"""
-        self.deliver_effects(self.submitted(symbol, token, order, clock_now_iso(tz=UTC)))
+        self._deliver_effects(self.submitted(symbol, token, order, clock_now_iso(tz=UTC)))
 
     def order_view(self) -> dict[str, Any]:
         """返回挂单、最近终态和同步进度。"""
@@ -245,5 +276,5 @@ class Ledger(AccountLedger):
     def accept_confirmation(self, key, report, watermark, *, project):
         """接纳柜台查询结果并返回成交补查要求。"""
         _, terminal, repair, effects = self.confirm_order(key, report, watermark, clock_now_iso(tz=UTC), project)
-        self.deliver_effects(effects)
+        self._deliver_effects(effects)
         return terminal, repair

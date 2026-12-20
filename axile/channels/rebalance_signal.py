@@ -205,9 +205,12 @@ def _local_sizing(broker, symbol, weight, price, assets, rule):
 
 
 def _bind_local(runtime):
-    from axile.executor.local.broker import bind_channel
+    from axile.executor.local.broker import bind_reports
 
-    bind_channel(runtime)
+    broker = runtime.broker
+    broker.bind_account(runtime.config, runtime.catalog)
+    bind_reports(broker, runtime.ledger)
+    broker.on_quote = runtime._callback_dispatcher.dispatch_price_data
 
 
 def signal_plugin() -> ChannelPlugin:

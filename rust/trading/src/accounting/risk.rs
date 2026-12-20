@@ -1,5 +1,5 @@
 //! 账户流控会话、等待队列与审计。等待期间不持有原生对象借用。
-use super::{engine::PyCommand, executor::PyExecutor, ledger::error};
+use super::ledger::error;
 use axile_accounting::control::{
     AuditRow, Bucket, ControlSession, Hit, Progress, QueueRow, Quota, Window,
 };
@@ -85,32 +85,6 @@ impl Baseline {
     }
 }
 
-fn ctp_operation(name: &str, action: Option<&str>) -> PyResult<&'static str> {
-    Ok(match name {
-        "ReqAuthenticate" => "authenticate",
-        "ReqUserLogin" => "trader_login",
-        "ReqSettlementInfoConfirm" => "confirm_settlement",
-        "ReqOrderAction" => "cancel_order_ctp",
-        "ReqQryInstrument" => "query_instruments",
-        "ReqQryInstrumentCommissionRate" => "query_commission_rates",
-        "ReqQryInstrumentMarginRate" | "ReqQryExchangeMarginRate" => "query_margin_rates",
-        "ReqQryTradingAccount" | "ReqQryTransferSerial" => "query_account",
-        "ReqQryInvestorPosition" => "query_positions",
-        "ReqQryDepthMarketData" => "query_depth_market_data",
-        "ReqQryOrder" => "query_orders",
-        "ReqQryTrade" => "ctp_query_trades",
-        "ReqQrySettlementInfoConfirm" => "query_settlement_status",
-        "ReqQrySettlementInfo" => "query_settlement_info",
-        "ReqOptionSelfCloseInsert" => "option_self_close",
-        "ReqOptionSelfCloseAction" => "cancel_option_self_close",
-        "ReqExecOrderInsert" if action == Some("exercise") => "option_exercise",
-        "ReqExecOrderInsert" if action == Some("abandon") => "option_abandon",
-        "ReqExecOrderAction" if action == Some("exercise") => "cancel_option_exercise",
-        "ReqExecOrderAction" if action == Some("abandon") => "cancel_option_abandon",
-        _ => return Err(PyValueError::new_err(format!("未知 CTP 指令: {name}"))),
-    })
-}
-
 #[pyclass(name = "Risk", module = "axile.server._native._trading")]
 pub(super) struct PyRisk(
     pub(super) axile_accounting::control::Risk,
@@ -120,7 +94,7 @@ pub(super) struct PyRisk(
 );
 
 impl PyRisk {
-    // Python 提供时钟和 I/O 唤醒对象；等待、回调时没有 额度借用。
+    // Python 提供时钟和 I/O 唤醒对象；等待、回调时没有额度借用。
     fn authorize(
         slf: &Bound<'_, Self>,
         io: &Bound<'_, PyAny>,
@@ -128,33 +102,30 @@ impl PyRisk {
         request: (Option<u64>, String, Option<String>, Option<String>),
         source: &str,
         deadlines: Vec<f64>,
-        cmd: Option<(Bound<'_, PyExecutor>, Bound<'_, PyCommand>)>,
+        budget: Option<&Bound<'_, PyAny>>,
         checkpoint: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<(usize, Option<Hit>)> {
         let (command, op, symbol, order) = request;
-        let (deadline, cleanup) = if let Some((engine, cmd)) = &cmd {
-            engine
-                .try_borrow()?
-                .0
-                .request_budget(&cmd.try_borrow()?.0, id, &op, symbol.as_deref(), deadlines)
-                .map_err(error)?
-        } else {
-            (deadlines.into_iter().reduce(f64::min), false)
-        };
-        let ticket = || {
-            command
-                .map(|ticket| {
-                    let (engine, _) = cmd
-                        .as_ref()
-                        .ok_or_else(|| PyRuntimeError::new_err("执行命令已失效"))?;
-                    engine
-                        .try_borrow()?
-                        .0
-                        .operation_key(id, ticket, order.as_deref())
-                        .map_err(error)
-                })
-                .transpose()
-        };
+        let validate =
+            || -> PyResult<(Option<f64>, bool, Option<axile_accounting::control::Ticket>)> {
+                if let Some(validate) = budget {
+                    return validate
+                        .call1((
+                            id,
+                            &op,
+                            symbol.as_deref(),
+                            &deadlines,
+                            command,
+                            order.as_deref(),
+                        ))?
+                        .extract();
+                }
+                if command.is_some() {
+                    return Err(PyRuntimeError::new_err("缺少预留额度凭据"));
+                }
+                Ok((deadlines.iter().copied().reduce(f64::min), false, None))
+            };
+        let (deadline, cleanup, ticket) = validate()?;
         let clock = io.getattr("wait_clock")?;
         let wall = || io.call_method0("_now_ms")?.extract::<i64>();
         let now = || clock.call_method0("monotonic")?.extract::<f64>();
@@ -162,7 +133,7 @@ impl PyRisk {
         let key = slf
             .try_borrow_mut()?
             .0
-            .enqueue_operation(id, ticket()?, &op, symbol.as_deref(), start, deadline)
+            .enqueue_operation(id, ticket, &op, symbol.as_deref(), start, deadline)
             .map_err(error)?;
         let mut ms = start;
         let mut listener = None;
@@ -177,7 +148,9 @@ impl PyRisk {
                 }
                 ms = wall()?;
                 let t = now()?;
-                ticket()?;
+                if ticket.is_some() {
+                    validate()?;
+                }
                 let progress = slf
                     .try_borrow_mut()?
                     .0
@@ -351,16 +324,6 @@ impl PyRisk {
     fn control_records<'py>(&self, io: &Bound<'py, PyAny>) -> PyResult<Records<'py>> {
         self.records_for(io)
     }
-    fn control_wait(&self, id: &str, index: usize) -> PyResult<(i64, Vec<String>)> {
-        let row = self
-            .0
-            .control(id)
-            .map_err(error)?
-            .events
-            .get(&index)
-            .ok_or_else(|| PyValueError::new_err("流控记录已过期"))?;
-        Ok(wait_info(&row.0))
-    }
     fn control_pin(&mut self, id: &str, indices: Vec<usize>, active: bool) -> PyResult<()> {
         let session = self
             .0
@@ -390,29 +353,19 @@ impl PyRisk {
         Ok(())
     }
     // 只在队列取得许可后调用 SDK；阻塞、重入回调和结果投递期间不借用风控。
-    #[pyo3(signature=(io, request, source, deadlines, cmd, call, metadata))]
+    #[pyo3(signature=(io, request, source, deadlines, budget, call, metadata))]
     fn dispatch(
         slf: &Bound<'_, Self>,
         io: &Bound<'_, PyAny>,
         request: (Option<u64>, String, Option<String>, Option<String>),
         source: &str,
         deadlines: Vec<f64>,
-        cmd: Option<(Bound<'_, PyExecutor>, Bound<'_, PyCommand>)>,
+        budget: Option<&Bound<'_, PyAny>>,
         call: &Bound<'_, PyAny>,
         metadata: &Bound<'_, PyDict>,
     ) -> PyResult<Py<PyAny>> {
         let id = io.getattr("instance_id")?.extract::<String>()?;
-        let mut request = request;
-        let native_request = request.1.starts_with("Req");
-        if native_request {
-            let action = metadata
-                .call_method1("pop", ("option_action", slf.py().None()))?
-                .extract::<Option<String>>()?;
-            let operation = ctp_operation(&request.1, action.as_deref())?;
-            metadata.set_item("request_name", &request.1)?;
-            metadata.set_item("group", axile_accounting::control::CTP_GROUP)?;
-            request.1 = operation.to_owned();
-        }
+        let native_request = metadata.contains("request_name")?;
         let op = request.1.clone();
         if !axile_accounting::control::operations().any(|key| key == op) {
             return Err(PyValueError::new_err(format!("未知账户指令: {op}")));
@@ -425,7 +378,7 @@ impl PyRisk {
             request,
             source,
             deadlines,
-            cmd,
+            budget,
             (!checkpoint.is_none()).then_some(&checkpoint),
         )?;
         slf.try_borrow_mut()?
@@ -487,14 +440,6 @@ impl PyRisk {
             .control_outcome(&id, index, outcome.into())?;
         io.call_method1("_finished", (index,))?;
         result
-    }
-    fn check_broker_limit(&self, now: i64) -> PyResult<()> {
-        if let Some(until) = self.0.quota.restricted_until(now) {
-            return Err(PyRuntimeError::new_err(format!(
-                "柜台限流尚未解除，到期时间 {until}"
-            )));
-        }
-        Ok(())
     }
     #[pyo3(signature=(kind,now,deadline=None))]
     fn broker_limit(&mut self, kind: &str, now: i64, deadline: Option<i64>) -> PyResult<()> {

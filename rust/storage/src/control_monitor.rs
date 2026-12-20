@@ -1,4 +1,4 @@
-//! 监控的持久化输入、迟到结果、异常会话及额度预警。
+//! 监控的持久化输入、异常会话及额度预警。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -360,43 +360,8 @@ fn history_on(connection: &Connection, request: &Value) -> Result<Value, Analysi
     Ok(history)
 }
 
-fn closed_outcomes(
-    connection: &Connection,
-    account_id: i64,
-    request: &Value,
-) -> Result<Vec<Value>, AnalysisError> {
-    let mut owner = connection.prepare(
-        "SELECT status FROM account_control_session WHERE instance_id=?1 AND account_id=?2 AND execution_id=?3"
-    ).map_err(database)?;
-    let mut updates = Vec::new();
-    for update in request["outcomes"]
-        .as_array()
-        .ok_or_else(|| invalid("outcomes 必须是数组"))?
-    {
-        let uid = text(update, "event_uid")?;
-        let execution = text(update, "execution_id")?;
-        let Some((instance, _)) = uid
-            .strip_prefix(&format!("{execution}:"))
-            .and_then(|suffix| suffix.split_once(':'))
-        else {
-            continue;
-        };
-        let status: Option<String> = owner
-            .query_row(params![instance, account_id, execution], |row| row.get(0))
-            .optional()
-            .map_err(database)?;
-        if status.is_some_and(|status| status != "active") {
-            let mut update = update.clone();
-            update["account_id"] = json!(account_id);
-            updates.push(update);
-        }
-    }
-    Ok(updates)
-}
-
 fn refresh_on(connection: &Connection, requests: &[Value]) -> Result<Value, AnalysisError> {
     let mut data = Vec::new();
-    let mut updated_uids = Vec::new();
     let mut warnings = Vec::new();
     let mut accepted_warning_sources = Vec::new();
     let mut warning_error: Option<&str> = None;
@@ -417,25 +382,16 @@ fn refresh_on(connection: &Connection, requests: &[Value]) -> Result<Value, Anal
                 .map_err(database)?;
         }
         let sessions = sessions_on(connection, request)?;
-        let outcomes = closed_outcomes(connection, account_id, request)?;
-        let updated = if outcomes.is_empty() {
-            json!({"updated":0,"updated_uids":[]})
-        } else {
-            crate::control_store::update_event_outcomes_on(connection, &json!(outcomes))?
-        };
-        updated_uids.extend(updated["updated_uids"].as_array().unwrap().iter().cloned());
         let signature: Vec<Value> = sessions
             .iter()
             .map(|session| json!([session["instance_id"], session["status"]]))
             .collect();
-        let history = if request["read_history"] == true
-            || updated["updated"].as_u64().unwrap_or(0) != 0
-            || request["history_sessions"] != json!(signature)
-        {
-            history_on(connection, request)?
-        } else {
-            Value::Null
-        };
+        let history =
+            if request["read_history"] == true || request["history_sessions"] != json!(signature) {
+                history_on(connection, request)?
+            } else {
+                Value::Null
+            };
         let incomplete = if history.is_null() {
             crate::control_store::incomplete_history_on(connection, request)?
         } else {
@@ -472,38 +428,18 @@ fn refresh_on(connection: &Connection, requests: &[Value]) -> Result<Value, Anal
         }
         data.push(state);
     }
-    Ok(
-        json!({"data":data,"updated_uids":updated_uids,"warnings":warnings,
-            "accepted_warning_sources":accepted_warning_sources,"warning_error":warning_error}),
-    )
+    Ok(json!({"data":data,"warnings":warnings,
+            "accepted_warning_sources":accepted_warning_sources,"warning_error":warning_error}))
 }
 
 pub fn control_monitor_refresh(path: &str, request: &Value) -> Result<Value, AnalysisError> {
-    let mut requests = request["accounts"]
+    let requests = request["accounts"]
         .as_array()
-        .ok_or_else(|| invalid("accounts 必须是数组"))?
-        .clone();
+        .ok_or_else(|| invalid("accounts 必须是数组"))?;
     let created_at = text(request, "created_at")?;
-    // 活动会话的结果会随会话收尾提交；等待关闭期间不抢 SQLite 写锁。
-    if requests.iter().any(|row| {
-        row["outcomes"]
-            .as_array()
-            .is_some_and(|rows| !rows.is_empty())
-    }) {
-        let reader = crate::storage_connection::open_reader(Path::new(path))?;
-        for row in &mut requests {
-            if !row["mark_incomplete"].is_string() {
-                row["outcomes"] =
-                    json!(closed_outcomes(&reader, integer(row, "account_id")?, row)?);
-            }
-        }
-    }
-    let has_updates = requests.iter().any(|request| {
-        request["mark_incomplete"].is_string()
-            || request["outcomes"]
-                .as_array()
-                .is_some_and(|rows| !rows.is_empty())
-    });
+    let has_updates = requests
+        .iter()
+        .any(|row| row["mark_incomplete"].is_string());
     let has_warnings = requests.iter().any(|request| {
         request["warning_sources"]
             .as_array()
@@ -515,12 +451,12 @@ pub fn control_monitor_refresh(path: &str, request: &Value) -> Result<Value, Ana
         crate::storage_connection::open_reader(Path::new(path))?
     };
     let mut result = if has_updates {
-        crate::writer_scope::immediate(&connection, || refresh_on(&connection, &requests))?
+        crate::writer_scope::immediate(&connection, || refresh_on(&connection, requests))?
     } else {
         connection
             .execute_batch("BEGIN DEFERRED")
             .map_err(database)?;
-        let result = refresh_on(&connection, &requests)?;
+        let result = refresh_on(&connection, requests)?;
         connection.execute_batch("COMMIT").map_err(database)?;
         result
     };

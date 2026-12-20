@@ -5,6 +5,7 @@ from __future__ import annotations
 import shutil
 import tempfile
 import threading
+from collections import OrderedDict
 from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -224,11 +225,6 @@ class CTPBroker(Broker):
 
     path: Path | None = None
 
-    @property
-    def trader_started(self) -> bool:
-        """交易 API 是否已创建。"""
-        return self._trader_api is not None
-
     def _open(self, config, events, connection) -> None:
         """连接交易前置。"""
         self.path = Path(tempfile.mkdtemp(prefix="axile-ctp-"))
@@ -309,6 +305,7 @@ class CTPBroker(Broker):
         self._market_start_lock = threading.Lock()
         self._query_lock = threading.Lock()
         self._request_id = 0
+        self._cancel_targets = OrderedDict()
         self._order_ref = 0
         self._trading_day = ""
         self._rates_session = object()
@@ -343,12 +340,15 @@ class CTPBroker(Broker):
             self._request_id += 1
             return self._request_id
 
-    def _on_control_action_error(self, row, info, request_id=None) -> None:
+    def _on_cancel_error(self, row, info, request_id=None) -> None:
         """撤单拒绝仅按请求身份关联，不能用订单号猜测多次撤单。"""
         detail = insert_error_detail(info)
         if detail is not None:
             rid = request_id or getattr(row, "RequestID", None)
-            self.on_order(row, cancel_error=detail, request_id=rid)
+            with self._lock:
+                target = self._cancel_targets.pop(rid, None)
+            if target:
+                self.on_order(row, cancel_error=(target, detail), request_id=rid)
         self._log_error(info, "撤单")
 
     def _report_stage_failure(self, stage, error, *, timeout=False):
@@ -1011,13 +1011,12 @@ class CTPBroker(Broker):
         )
 
     def place_order(self, symbol, direction, order_type, volume, price=0, *, before_send=None, **kwargs):
-        """请求号和委托身份必须在同步回报可能到达之前确定。"""
+        """先确认委托身份，再提交报单。"""
         with self._lock:
             req, order = self.prepare_order(symbol, direction, order_type, volume, price, **kwargs)
-            rid = self._next_id()
             if before_send:
-                before_send(order, rid)
-            self._send("ReqOrderInsert", req, rid=rid)
+                before_send(order)
+            self._send("ReqOrderInsert", req)
             return order
 
     def prepare_order(self, symbol, direction, order_type, volume, price=0, **kwargs):
@@ -1055,6 +1054,9 @@ class CTPBroker(Broker):
             rid = self._next_id()
             if before_send:
                 before_send(rid)
+            self._cancel_targets[rid] = (symbol, order_id)
+            if len(self._cancel_targets) > 512:
+                self._cancel_targets.popitem(last=False)
             self._send("ReqOrderAction", req, rid=rid)
         return True
 

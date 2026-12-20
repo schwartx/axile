@@ -376,7 +376,7 @@ fn control_update_event_outcomes(
     path: &str,
     events: &Bound<'_, PyAny>,
 ) -> PyResult<()> {
-    let request = serde_json::json!({"events":crate::control_policy_python::input(events)?});
+    let request = crate::control_policy_python::input(events)?;
     py.detach(|| crate::control_store::update_event_outcomes(path, &request))
         .map_err(raise)?;
     Ok(())

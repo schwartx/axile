@@ -68,7 +68,7 @@ fn command_error(e: Error) -> PyErr {
 pub(super) struct PyLedger(
     pub(super) Resident,
     pub(super) Option<super::replay::Binding>,
-    pub(super) Option<std::sync::mpsc::Sender<Vec<AccountTrade>>>,
+    pub(super) Option<super::TradeFeed>,
 );
 
 #[derive(FromPyObject)]
@@ -92,27 +92,6 @@ type Effects = Option<bool>;
 type Confirmation = (bool, Option<PyOrder>, bool, Effects);
 
 impl PyLedger {
-    fn capture_assets(&self, py: Python<'_>) {
-        if self.1.is_some() {
-            if let Ok(view) = self.0.read_assets(None, self.0.execution()) {
-                self.capture(py, None, |c| c.assets(view));
-            }
-        }
-    }
-    fn current_order(&self, row: &PyOrder) -> Option<PyOrder> {
-        let key = &row.row.0;
-        let current = self.0.session.get(key)?;
-        Some(PyOrder {
-            row: current.row(key),
-            execution_id: row.execution_id.clone(),
-        })
-    }
-    fn capture_order(&self, py: Python<'_>, row: &PyOrder, phase: &'static str) {
-        self.capture(py, None, |c| {
-            c.order(self.current_order(row).as_ref().unwrap_or(row), phase)
-        });
-    }
-
     fn identify_stock(&mut self, py: Python<'_>, mut fact: ClientReport) -> PyResult<ClientReport> {
         let (symbol, id, client, exchange) = match &fact {
             ClientReport::Order(o) => {
@@ -171,37 +150,11 @@ impl PyLedger {
         (self.0.change_cursor(), pending)
     }
 
-    fn capture_resolved(&self, py: Python<'_>, keys: Vec<FillKey>) {
-        for key in keys {
-            if let Some(row) = self.0.booked_trade(&key) {
-                self.capture(py, None, |c| c.trade(&row, None));
-            }
-        }
-    }
-
-    fn capture_fill(
-        &self,
-        py: Python<'_>,
-        trade: &PyTrade,
-        paired: Option<&PyOrder>,
-        changed: Option<&PyOrder>,
-        pending: &mut Vec<FillKey>,
-    ) {
-        let mut key = trade.row.0.clone();
-        key.3 = key.3.trim().to_owned();
-        pending.retain(|k| k != &key);
-        self.capture_resolved(py, std::mem::take(pending));
-        let fact = self.0.booked_trade(&key);
-        self.capture(py, changed, |c| {
-            c.trade(fact.as_ref().unwrap_or(&trade.row), paired)
-        });
-    }
-
     pub(super) fn publish_trades(&mut self) -> PyResult<()> {
         if let Some(send) = &self.2 {
             let rows = self.0.take_account_trades();
             if !rows.is_empty() {
-                send.send(rows)
+                send.send((rows, None))
                     .map_err(|_| PyRuntimeError::new_err("账户成交接收端已退出"))?;
             }
         }
@@ -210,7 +163,9 @@ impl PyLedger {
 
     fn effects(&mut self, py: Python<'_>, before: Cursor) -> PyResult<Effects> {
         self.publish_trades()?;
-        self.capture_resolved(py, before.1);
+        if let Some(replay) = &self.1 {
+            replay.capture_resolved(&self.0, py, before.1);
+        }
         Ok(self.0.changed_since(before.0))
     }
 }
@@ -225,15 +180,8 @@ impl PyLedger {
 
     #[pyo3(signature=(capture=None))]
     fn bind_replay(&mut self, py: Python<'_>, capture: Option<Py<super::replay::Capture>>) {
-        self.1 = capture.map(|handle| super::replay::Binding::new(py, handle));
-        if self.1.is_some() {
-            self.capture_assets(py);
-            for row in self.0.pending(None) {
-                self.capture(py, None, |c| c.order(&PyOrder::from(row), "report"));
-            }
-        }
+        self.1 = capture.map(|handle| super::replay::Binding::new(py, handle, &self.0));
     }
-
     fn missing_orders(&self) -> Vec<(&str, &str)> {
         self.0.missing_orders()
     }
@@ -246,7 +194,9 @@ impl PyLedger {
     }
     #[pyo3(signature = (message=None, started=None))]
     fn disconnect(&mut self, py: Python<'_>, message: Option<String>, started: Option<String>) {
-        self.capture_invalidated(py);
+        if let Some(replay) = &self.1 {
+            replay.capture_invalidated(&self.0, py);
+        }
         self.0.disconnect(message, started);
     }
     #[getter]
@@ -289,7 +239,9 @@ impl PyLedger {
         let version = self.0.order_version();
         self.0.invalidate_orders(message);
         if version != self.0.order_version() {
-            self.capture_invalidated(py);
+            if let Some(replay) = &self.1 {
+                replay.capture_invalidated(&self.0, py);
+            }
         }
     }
     fn idle_version(&self, reconciling: bool) -> Option<(u64, u64)> {
@@ -340,8 +292,10 @@ impl PyLedger {
             .map_err(error)?;
         if installed {
             self.publish_trades()?;
-            self.capture_assets(py);
-            self.capture_resolved(py, pending);
+            if let Some(replay) = &self.1 {
+                replay.capture_assets(&self.0, py);
+                replay.capture_resolved(&self.0, py, pending);
+            }
         }
         Ok(installed)
     }
@@ -401,7 +355,9 @@ impl PyLedger {
             .map(|view| PyAssets::view(py, view))
             .transpose()?;
         if result.is_some() {
-            self.capture(py, None, |c| c.cash(cash, revision));
+            if let Some(replay) = &self.1 {
+                replay.capture(py, None, |c| c.cash(cash, revision));
+            }
         }
         Ok(result)
     }
@@ -434,7 +390,9 @@ impl PyLedger {
     }
     fn expire_orders(&mut self, py: Python<'_>) {
         self.0.expire_orders();
-        self.capture_invalidated(py);
+        if let Some(replay) = &self.1 {
+            replay.capture_invalidated(&self.0, py);
+        }
     }
     #[getter]
     fn invalidated_version(&self) -> u64 {
@@ -461,12 +419,12 @@ impl PyLedger {
                 sampled,
             )
             .map_err(error)?;
-        if self.1.is_some() {
+        if let Some(replay) = &self.1 {
             for &index in &accepted {
-                self.capture_order(py, rows[index].get(), "report");
+                replay.capture_order(&self.0, py, rows[index].get(), "report");
             }
             for key in missing {
-                self.capture(py, None, |c| c.missing(&key));
+                replay.capture(py, None, |c| c.missing(&key));
             }
         }
         Ok((accepted, self.effects(py, before)?))
@@ -486,7 +444,9 @@ impl PyLedger {
             .confirm_order(key, row.map(|o| o.row.clone()), watermark, sampled, project)
             .map_err(error)?;
         if let Some(row) = row.filter(|_| accepted) {
-            self.capture_order(py, row, "report");
+            if let Some(replay) = &self.1 {
+                replay.capture_order(&self.0, py, row, "report");
+            }
         }
         Ok((
             accepted,
@@ -511,7 +471,9 @@ impl PyLedger {
             .accept_report(row.row.clone(), closing, queried, false, watermark, sampled)
             .map_err(error)?;
         if accepted {
-            self.capture_order(py, row, "report");
+            if let Some(replay) = &self.1 {
+                replay.capture_order(&self.0, py, row, "report");
+            }
         }
         Ok((accepted, self.effects(py, before)?))
     }
@@ -556,6 +518,9 @@ impl PyLedger {
     }
     fn order_trades(&self, key: Key) -> Vec<PyTrade> {
         views(self.0.order_trades(key))
+    }
+    fn cancel_rejection(&self, key: Key) -> Option<(&str, &str)> {
+        self.0.cancel_rejection(&key)
     }
     fn record_failure(&mut self, failure: Failure) {
         self.0.record_failure(failure)
@@ -639,14 +604,14 @@ impl PyLedger {
             .0
             .record_trade(row.row.clone(), terms, report)
             .map_err(error)?;
-        if book.1.is_some() {
+        if let Some(replay) = &book.1 {
             let changed = paired
                 .filter(|_| book.0.order_version() != version)
-                .and_then(|order| book.current_order(order));
+                .and_then(|order| replay.current_order(&book.0, order));
             if delivered {
-                book.capture_fill(py, row, paired, changed.as_ref(), &mut before.1);
+                replay.capture_fill(&book.0, py, row, paired, changed.as_ref(), &mut before.1);
             } else if let Some(order) = changed {
-                book.capture(py, None, |c| c.order(&order, "report"));
+                replay.capture(py, None, |c| c.order(&order, "report"));
             }
         }
         Ok((delivered, book.effects(py, before)?))
@@ -714,7 +679,9 @@ impl PyLedger {
                         .accept_report(order.get().row.clone(), None, false, false, None, time)
                         .map_err(error)?
                     {
-                        self.capture_order(py, order.get(), "report");
+                        if let Some(replay) = &self.1 {
+                            replay.capture_order(&self.0, py, order.get(), "report");
+                        }
                     }
                 }
             }
@@ -732,8 +699,8 @@ impl PyLedger {
                             None,
                         )
                         .map_err(error)?;
-                    if deliver && self.1.is_some() {
-                        self.capture_fill(py, trade.get(), None, None, &mut before.1);
+                    if let Some(replay) = self.1.as_ref().filter(|_| deliver) {
+                        replay.capture_fill(&self.0, py, trade.get(), None, None, &mut before.1);
                     }
                 }
             }
@@ -783,7 +750,9 @@ impl PyLedger {
         self.0
             .submitted(symbol, token, row.row.clone(), sampled)
             .map_err(command_error)?;
-        self.capture_order(py, row, "submitted");
+        if let Some(replay) = &self.1 {
+            replay.capture_order(&self.0, py, row, "submitted");
+        }
         self.effects(py, before)
     }
     fn ctp_order_fields(&self, key: Key) -> Option<(axile_accounting::activity::CtpKey, String)> {
@@ -877,7 +846,9 @@ impl PyLedger {
             .map(|view| PyAssets::view(py, view))
             .transpose()?;
         if result.is_some() {
-            self.capture_assets(py);
+            if let Some(replay) = &self.1 {
+                replay.capture_assets(&self.0, py);
+            }
         }
         Ok(result)
     }
@@ -890,15 +861,15 @@ impl PyLedger {
         order: bool,
     ) -> PyResult<bool> {
         let event = self
-            .2
+            .1
             .as_ref()
-            .map(|_| (updates.clone(), positions.clone()));
+            .map(|replay| (replay, updates.clone(), positions.clone()));
         let accepted = self
             .0
             .wallet_update(updates, positions, time, order)
             .map_err(error)?;
-        if let Some((updates, positions)) = event.filter(|_| accepted) {
-            self.capture(py, None, |c| c.wallet(positions.iter(), &updates));
+        if let Some((replay, updates, positions)) = event.filter(|_| accepted) {
+            replay.capture(py, None, |c| c.wallet(positions.iter(), &updates));
         }
         Ok(accepted)
     }

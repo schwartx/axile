@@ -362,11 +362,8 @@ class TQBroker(Broker):
             self.on_quote(value)
         elif kind == "order":
             self.on_order(to_order(row, runtime.resolver))
-        elif kind == "connection":
-            if row.get("ready") is not True:
-                self.on_connection("disconnected", "天勤交易连接已断开，委托状态待确认")
-            else:
-                self.on_connection("synchronized")
+        elif kind == "disconnected":
+            self.on_connection("disconnected", "天勤交易连接已断开，委托状态待确认")
         elif kind == "market_connection":
             if row.get("ready") is not True:
                 self._quotes.clear()

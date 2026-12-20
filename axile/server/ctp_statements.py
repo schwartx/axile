@@ -30,3 +30,14 @@ async def archive_statements(account: Account, result: dict[str, object]) -> Non
     saved = await statement_operation(account, "save", documents=documents)
     for document in documents:
         document.update(saved)
+
+
+async def read_statement(runtime, day):
+    """手工查询和盘前校准共用同一读取与归档路径。"""
+    from axile.executor.ctp import query_statement
+
+    if runtime.channel_type != "ctp":
+        raise NotImplementedError("此账户不支持该查询")
+    result = await runtime.read(lambda owner: query_statement(owner, day))
+    await archive_statements(runtime.config, result)
+    return result

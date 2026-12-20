@@ -14,6 +14,8 @@ use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
+type TradeFeed = std::sync::Arc<axile_storage::TradeSender>;
+
 /// 进程持有关闭函数；账本只交付成交变化，不管理写入线程。
 #[pyfunction]
 fn start_account_storage(

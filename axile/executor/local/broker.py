@@ -24,14 +24,6 @@ from axile.server.db.models.base import now_str
 from axile.server.native_store import native_operation_sync
 
 
-def bind_channel(runtime):
-    """绑定柜台回报和渠道特有的查询能力。"""
-    broker, ledger = runtime.broker, runtime.ledger
-
-    bind_reports(broker, ledger)
-    broker.on_quote = runtime._callback_dispatcher.dispatch_price_data
-
-
 def bind_reports(broker, ledger):
     """独立接收本地成交。"""
     broker.on_trade = partial(record_trade, broker, ledger)

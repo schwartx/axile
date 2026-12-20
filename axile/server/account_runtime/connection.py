@@ -25,7 +25,7 @@ from axile.executor.connection_state import (
 )
 from axile.ledger import AccountEvent
 from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime.orders import terminal_order
+from axile.server.account_runtime.orders import settle_cancellations, terminal_order
 from axile.server.connection_state import AccountConnectionUnavailable, connection_config_key
 
 if TYPE_CHECKING:
@@ -48,10 +48,7 @@ def _create(runtime: AccountRuntime) -> None:
     _bind_channel(runtime, plugin, broker)
     if str(account.trade_channel) == "ctp":
         runtime.logger = runtime.logger.bind(account_id=account.id)
-    if bind := getattr(broker, "bind_account", None):
-        bind(account, runtime.catalog)
     _bind_notifications(runtime, broker, ledger)
-    runtime.generation += 1
 
 
 def _uncertain(ledger):
@@ -100,12 +97,14 @@ def _bind_notifications(runtime, broker, ledger):
         AccountEvent.QUOTE: (topic.ESTIMATE,),
         AccountEvent.BALANCE: (topic.ASSETS, topic.ESTIMATE),
         AccountEvent.ORDER: (topic.ORDERS, topic.ACTIVITY, topic.ASSETS, topic.ESTIMATE),
-        AccountEvent.FAILURE: (topic.ACTIVITY,),
+        AccountEvent.FAILURE: (topic.ACTIVITY, topic.ORDERS),
     }
 
     def changed(source):
         if runtime.closing or runtime.state.disconnected or runtime.broker is not broker:
             return
+        if runtime.state.cancel_commands and source in (AccountEvent.ORDER, AccountEvent.FAILURE):
+            runtime.state.loop.call_soon_threadsafe(settle_cancellations, runtime)
         if source == AccountEvent.SESSION:
             runtime.state.session_changed()
         else:
@@ -130,7 +129,6 @@ def _release(runtime):
         return
     ledger.disconnected("账户连接已释放")
     ledger.on_change = ledger.on_event = ledger.on_disconnect = None
-    runtime.state.cancel_observations.clear()
     try:
         runtime.risk.close()
     finally:
@@ -210,6 +208,7 @@ def _failed(runtime: AccountRuntime, error: BaseException) -> None:
 
 def require_ready(runtime: AccountRuntime, account):
     """调用方持有资源锁；只读请求不得创建、登录或恢复交易账户。"""
+    _advance_day(runtime)
     if not runtime.ready:
         raise AccountConnectionUnavailable("账户尚未完成核对")
     if (
@@ -290,9 +289,26 @@ async def connect(runtime: AccountRuntime, force: bool, *, connect_account: bool
     await bounded(_connect, runtime, force, seconds=60, progress=lambda: runtime.catalog.updated)
 
 
+def _advance_day(runtime):
+    """无柜台交易日事件的渠道在操作入口换日，先于核对、额度和执行绑定。"""
+    channel = runtime.channel_type
+    if channel not in ("gm", "tq"):
+        return
+    from zoneinfo import ZoneInfo
+
+    from axile.common.trading_calendar import trading_day
+    from axile.executor.algorithms.utils.clock import clock_now
+
+    local = clock_now(tz=ZoneInfo("Asia/Shanghai")).replace(tzinfo=None)
+    day = trading_day(local) if channel == "tq" else local.date()
+    if runtime.ledger.trading_day(day.strftime("%Y%m%d")):
+        runtime.reconciled_revision = None
+
+
 def _connect(runtime: AccountRuntime, force: bool):
     """账户槽已串行化连接尝试；资源锁隔离同步 SDK 和人工委托操作。"""
     with runtime.resource_lock:
+        _advance_day(runtime)
         if runtime.ready:
             try:
                 require_ready(runtime, runtime.config)
@@ -370,7 +386,8 @@ def _establish(runtime: AccountRuntime, connected: bool):
         _reconcile(runtime)
         if revision != runtime.broker.connection_revision():
             raise AccountConnectionUnavailable("核对期间连接已变化，请重新核对")
-        if connected and revision != runtime.reconciled_revision:
+        if not connected or revision != runtime.reconciled_revision:
+            runtime.state.cancel_commands = {}
             runtime.generation += 1
         runtime.reconciled_revision = revision
         runtime.connection_error, runtime.next_connect_at, runtime.retry_at = None, 0, 0

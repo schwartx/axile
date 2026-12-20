@@ -190,9 +190,9 @@ def _estimate_gm(runtime, *, subscribed):
 
 
 def _bind_gm(runtime):
-    from axile.executor.gm import bind_channel
+    from axile.executor.gm import bind_reports
 
-    bind_channel(runtime)
+    bind_reports(runtime.broker, runtime.ledger, closed=runtime._callback_dispatcher.clear_all_callbacks)
 
 
 def _create_tq_broker(config: BaseAccountConfig):

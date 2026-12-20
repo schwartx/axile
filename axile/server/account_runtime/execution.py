@@ -15,9 +15,11 @@ from axile.common.market_calendar import CalendarDecisionStatus
 from axile.common.serialization import to_payload
 from axile.domain.execution import ExecutionKind, ExecutionTerminateMode
 from axile.domain.execution import ExecutionTaskStatus as Status
+from axile.executor import asset_observations, catalog_execution, planning
 from axile.executor.algorithms.exceptions import execution_error_message
 from axile.executor.algorithms.utils.clock import clock_now
-from axile.executor.execution_pump import Executor
+from axile.executor.commands import perform
+from axile.executor.execution_pump import Executor, Feed
 from axile.executor.feishu_notifications import notification_fields
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
 from axile.executor.termination import (
@@ -213,7 +215,9 @@ def bind_execution(runtime, account, execution_id, *, trigger_source, algorithm=
             raise RuntimeError("上一额度会话尚未提交")
         current.set_context(trigger_source, algorithm)
         if guard is None:
-            runtime.risk.open(account, execution_id, checkpoint=partial(current.checkpoint, runtime))
+            runtime.risk.open(
+                account, execution_id, checkpoint=partial(catalog_execution.checkpoint, runtime.broker, current)
+            )
 
 
 def _end_execution(runtime):
@@ -385,7 +389,15 @@ def execute(runtime, row, evidence, notification, label, market, target):
     pump.report_progress("snapshot")
     reason = "failed"
     try:
-        closed = pump.prepare(runtime, evidence, market, target=target)
+        closed = pump.prepare(
+            evidence,
+            market,
+            target=target,
+            limits=runtime.risk.symbols(account, pump.close_all_positions),
+            model=planning.order_param_model(runtime),
+            read_assets=partial(asset_observations.initial_assets, runtime),
+            resolve=partial(catalog_execution.resolve_plan_symbols, runtime),
+        )
         symbols = (
             tuple(p.symbol for p in pump.snapshot.positions) if pump.close_all_positions else tuple(pump.target.targets)
         )
@@ -422,7 +434,15 @@ def _run_engine(runtime, pump, facts, row, notification, closed):
             logger=runtime.logger,
             account_mark=runtime.broker.account_mark,
         )
-    pump.run_prepared(runtime, closed, bool(facts.get("require_portfolio_positions")))
+    catalog_execution.checkpoint(runtime.broker, runtime.executor)
+    pump.run_prepared(
+        closed,
+        bool(facts.get("require_portfolio_positions")),
+        control=runtime.risk.primary,
+        perform=partial(perform, pump, runtime),
+        make_feed=partial(Feed, pump, runtime),
+        logger=runtime.logger,
+    )
     request = {
         "database": str(db.database_path()),
         "account_id": row.account_id,

@@ -73,7 +73,7 @@ def _index_order_identities(runtime, orders: list[Order]) -> None:
     """历史查询只补充成交关联，不覆盖实时委托状态。"""
     with runtime.broker._lock:
         try:
-            runtime.ledger.deliver_effects(runtime.ledger.index_order_identities(orders))
+            runtime.ledger.index_order_identities(orders)
         except RuntimeError as exc:
             raise CtpRequestError(str(exc)) from exc
 
@@ -248,71 +248,12 @@ def load_initial_assets(runtime, execution: str) -> AccountAssets:
 
 
 def _check_planned_orders(runtime):
-    catalog_execution.checkpoint(runtime)
+    catalog_execution.checkpoint(runtime.broker, runtime.executor)
     if _idle_position_version(runtime) is None:
         raise CtpRequestError("规划后出现未决委托或成交，请重新执行")
 
 
-def _link_control_request(links, guard, rid, name, identity) -> None:
-    """在发送前登记有界关联，回调可先于同步调用返回。"""
-    if guard is None or not hasattr(guard, "active_attempt_indices"):
-        return
-    indices = guard.active_attempt_indices()
-    if not indices:
-        return
-    ref = identity.rsplit(":", 1)[-1]
-    guard.pin_attempts(indices, True)
-    previous = links.pop(rid, None)
-    links[rid] = (guard, indices, name, ref, identity)
-    if len(links) > 512:
-        _, previous = links.popitem(last=False)
-    if previous is not None:
-        old, attempts, *_ = previous
-        old.pin_attempts(attempts, False)
-
-
-def _control_request_result(links, rid, outcome, metadata=None) -> None:
-    """只更新真实关联到的旧 guard，不消费或退回额度。"""
-    link = links.get(rid)
-    if link is not None:
-        guard, indices, _, _, _ = link
-        for index in indices:
-            guard.update_event_outcome(index, outcome=outcome, metadata=metadata)
-
-
-def _control_order_result(links, row, outcome, metadata=None, *, order_id=None) -> None:
-    ref = str(getattr(row, "OrderRef", ""))
-    if not ref:
-        return
-    matches = [
-        rid
-        for rid, (_, _, name, order_ref, identity) in list(links.items())
-        if name == "ReqOrderInsert" and ref == order_ref and order_id == identity
-    ]
-    if len(matches) == 1:
-        _control_request_result(links, matches[0], outcome, metadata)
-
-
-def _before_insert(runtime, symbol, order_id, volume):
-    if not runtime.ledger.submit((symbol, order_id), volume):
-        raise CtpRequestError("原委托不属于本轮或未核清、补单额度不足或报单编号重复，禁止下单")
-
-
-def _cancel_rejected(ledger, links, rid, row, detail):
-    _control_request_result(links, rid, "broker_rejected", {"error_id": detail[0], "error_msg": detail[1]})
-    link = links.get(rid)
-    if link is not None:
-        ledger.report_failure(
-            "cancel_order",
-            str(getattr(row, "InstrumentID", "")),
-            link[4],
-            detail[1],
-            event_id=f"ctp-cancel-{rid}",
-            outcome="rejected",
-        )
-
-
-def _accept_report(broker, ledger, links, row):
+def _accept_report(broker, ledger, outcome, row):
     with broker._lock:
         if broker._closed or broker._invalid_reason:
             return
@@ -323,16 +264,11 @@ def _accept_report(broker, ledger, links, row):
         except RuntimeError as exc:
             broker._invalidate_connection(str(exc))
             return
-    if o.status != OrderStatus.UNKNOWN:
-        _control_order_result(
-            links,
-            row,
-            "broker_rejected" if o.status == OrderStatus.REJECTED else "broker_acknowledged",
-            order_id=o.order_id,
-        )
+    if outcome and o.status != OrderStatus.UNKNOWN:
+        outcome(o.order_id, "broker_rejected" if o.status == OrderStatus.REJECTED else "broker_acknowledged")
 
 
-def _reject_report(broker, ledger, links, row, info, *, source: str) -> None:
+def _reject_report(broker, ledger, outcome, row, info, *, source: str) -> None:
     """把异步报单拒绝关联到稳定订单身份，并推进 REJECTED 终态。"""
     detail = insert_error_detail(info)
     if detail is None:
@@ -394,19 +330,21 @@ def _reject_report(broker, ledger, links, row, info, *, source: str) -> None:
         broker.logger.error(f"报单拒绝已关联订单 {order_id}: ErrorID={error_id}, {error_msg}, source={source}")
         if not ledger.accept_order(rejected):
             return
-        _control_order_result(
-            links, row, "broker_rejected", {"error_id": error_id, "error_msg": error_msg}, order_id=order_id
-        )
+        if outcome:
+            outcome(order_id, "broker_rejected", {"error_id": error_id, "error_msg": error_msg})
 
 
-def on_order(broker, ledger, links, row, *, cancel_error=None, request_id=None, insert_error=None, source=None):
-    """按柜台回报类型核对报撤结果。"""
+def on_order(broker, ledger, outcome, row, *, cancel_error=None, request_id=None, insert_error=None, source=None):
+    """柜台提供撤单身份，账本独立处理回报，额度只记录结果。"""
     if cancel_error is not None:
-        _cancel_rejected(ledger, links, request_id, row, cancel_error)
+        (symbol, order_id), (code, message) = cancel_error
+        ledger.report_failure("cancel_order", symbol, order_id, message, outcome="rejected")
+        if outcome:
+            outcome(request_id, "broker_rejected", {"error_id": code, "error_msg": message})
     elif source is not None:
-        _reject_report(broker, ledger, links, row, insert_error, source=source)
+        _reject_report(broker, ledger, outcome, row, insert_error, source=source)
     else:
-        _accept_report(broker, ledger, links, row)
+        _accept_report(broker, ledger, outcome, row)
 
 
 def identify_trade(ledger, trade):

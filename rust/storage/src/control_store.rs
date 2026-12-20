@@ -350,7 +350,10 @@ fn insert_events(connection: &Connection, events: &[Value]) -> Result<(), Analys
     let mut event_statement = connection.prepare_cached(
         "INSERT INTO account_control_event
          (account_id,execution_id,context_kind,source,control_date,seq,channel,operation,symbol,metadata,decision,counted,outcome,event_uid,created_at_us,occurred_at_us)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16) ON CONFLICT(event_uid) DO NOTHING",
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
+         ON CONFLICT(event_uid) DO UPDATE SET outcome=excluded.outcome,metadata=excluded.metadata
+         WHERE account_control_event.account_id=excluded.account_id
+           AND excluded.outcome IN ('broker_rejected','broker_sync_rejected')",
     ).map_err(sql)?;
     for row in events {
         let counted = row
@@ -393,47 +396,12 @@ fn insert_events(connection: &Connection, events: &[Value]) -> Result<(), Analys
     Ok(())
 }
 
-pub fn update_event_outcomes(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+pub fn update_event_outcomes(path: &str, events: &Value) -> Result<(), AnalysisError> {
     let connection = writer_scope::open_writer(Path::new(path))?;
     writer_scope::immediate(&connection, || {
-        update_event_outcomes_on(&connection, &request["events"])
+        insert_events(
+            &connection,
+            events.as_array().ok_or_else(|| invalid("events"))?,
+        )
     })
-}
-
-pub(crate) fn update_event_outcomes_on(
-    connection: &Connection,
-    events: &Value,
-) -> Result<Value, AnalysisError> {
-    let mut updated_uids = Vec::new();
-    let mut statement = connection
-        .prepare("UPDATE account_control_event SET outcome=?1,metadata=?2 WHERE event_uid=?3 AND (?4 IS NULL OR account_id=?4)")
-        .map_err(sql)?;
-    for row in events.as_array().ok_or_else(|| invalid("events"))? {
-        let account_id = row
-            .get("account_id")
-            .filter(|value| !value.is_null())
-            .map(|_| number(row, "account_id"))
-            .transpose()?;
-        let uid = text(row, "event_uid")?;
-        let updated = statement
-            .execute(params![
-                text(row, "outcome")?,
-                metadata(row)?,
-                uid,
-                account_id,
-            ])
-            .map_err(sql)?;
-        if updated == 0
-            && matches!(
-                text(row, "outcome")?,
-                "broker_rejected" | "broker_sync_rejected" | "downstream_error" | "policy_blocked"
-            )
-        {
-            insert_events(connection, std::slice::from_ref(row))?;
-        } else if updated == 0 {
-            continue;
-        }
-        updated_uids.push(uid);
-    }
-    Ok(json!({"updated": updated_uids.len(), "updated_uids": updated_uids}))
 }
