@@ -52,7 +52,7 @@ async def create_group(account: Account, base: datetime, next_base: datetime | N
 
 async def cancel_groups(account_id: int, reason: str, *, pending_step: str | None = None) -> bool:
     """人工终止覆盖账户全部补发组，调度中断由写事务复核触发步骤。"""
-    changed = await native_operation(
+    return await native_operation(
         "supplement_cancel_groups",
         {
             "account_id": account_id,
@@ -61,15 +61,6 @@ async def cancel_groups(account_id: int, reason: str, *, pending_step: str | Non
             "now": clock_now(tz=SCHEDULER_TIMEZONE).isoformat(),
         },
     )
-    await _after_cancel(account_id)
-    return changed
-
-
-async def _after_cancel(account_id: int) -> None:
-    """持久化提交成功后才允许消费通知与更新执行投影。"""
-    from axile.server.execution.notification_outbox import wake_notifications
-
-    wake_notifications(account_id)
 
 
 async def pending_group(account_id: int):
