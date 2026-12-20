@@ -978,7 +978,7 @@ class CTPBroker(Broker):
                 raise
         return True
 
-    def submit_option_action(self, symbol, action, volume, **kwargs):
+    def submit_option_action(self, symbol, action, volume):
         """提交期权指令。"""
         self._require_session_ready(symbol)
         if symbol not in self._instruments:

@@ -214,9 +214,7 @@ def _exercise(pump, owner, cmd: Any) -> tuple:
             pump.checkpoint(cmd.symbol)
             _require_ctp_order_ready(owner, pump.execution_id)
             pump.book.invalidate_assets()
-            return owner.broker.submit_option_action(
-                symbol=cmd.symbol, action=action, volume=qty, trade_rule=pump.strategies[cmd.symbol].rules
-            )
+            return owner.broker.submit_option_action(symbol=cmd.symbol, action=action, volume=qty)
 
         name = "ReqOptionSelfCloseInsert" if action == "self_close" else "ReqExecOrderInsert"
         record = ctp_dispatch(owner, name, exercise, symbol=cmd.symbol, action=action)
