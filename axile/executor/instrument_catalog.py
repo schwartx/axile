@@ -425,7 +425,6 @@ class InstrumentCatalog:
                         current = self._rows.get(row.key)
                         if row.has_specs or current is None or not current.has_specs:
                             self._rows[row.key] = row
-            attempt.rows = rows
             if channel == "ctp" and self._save_signal_specs is not None:
                 self.save_signal_specs(rows, channel)
         except Exception as exc:
