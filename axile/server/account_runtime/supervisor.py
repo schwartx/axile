@@ -79,7 +79,7 @@ async def _reap(handle):
 
 async def _bootstrap(account_id, process, unix_socket, diagnostic):
     token = secrets.token_urlsafe(32)
-    hello = {"token": token, "database": str(Path(database_path()).resolve(strict=True))}
+    hello: dict[str, str | bool] = {"token": token, "database": str(Path(database_path()).resolve(strict=True))}
     if diagnostic:
         hello["diagnostic"] = True
     socket = "unix:" + str(Path.cwd() / f"account-{process.pid}.sock") if unix_socket else None
