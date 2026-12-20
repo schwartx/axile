@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from typing import Annotated, Literal
 
 from msgspec import Meta
-
-from axile.common.serialization import provided_fields
 
 type ClosePriority = Literal["yesterday_first", "today_first"]
 type CloseMode = Literal["rules"]
@@ -34,27 +31,21 @@ class FuturesClosePolicy:
             return {**value, "avoid_close_today": sorted({product.upper() for product in products})}
         return value
 
-    @classmethod
-    def normalize_products(cls, value: object) -> object:
-        """拒绝月份合约键，并拒绝大小写别名产生的冲突。"""
-        if not isinstance(value, dict):
-            return value
+    __forbid_unknown__ = True
+
+    def validate(self) -> None:
+        """覆盖只接受字母品种代码，相同代码的不同写法不能冲突。"""
+        if not self.overrides:
+            return
         result = {}
-        for key, priority in value.items():
-            if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z]+", key):
+        for key, priority in self.overrides.items():
+            if not key.isascii() or not key.isalpha():
                 raise ValueError("平仓规则仅接受字母品种代码，例如 AG，不能填写 AG2611")
             product = key.upper()
             if product in result and result[product] != priority:
                 raise ValueError(f"{product}: 品种规则重复且冲突")
             result[product] = priority
-        return result
-
-    __forbid_unknown__ = True
-
-    def validate(self) -> None:
-        """在输入入口检查本对象的业务约束。"""
-        if "overrides" in provided_fields(self):
-            object.__setattr__(self, "overrides", self.normalize_products(self.overrides))
+        object.__setattr__(self, "overrides", result)
 
 
 @dataclass(kw_only=True)
