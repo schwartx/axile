@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
-from dataclasses import asdict
 from hashlib import blake2b
 
 from loguru import logger
@@ -37,7 +36,7 @@ class AccountState:
         self._progress: dict[str, object] | None = None
         self._session: ConnectionObservation | None = None
         self._last_success_at: str | None = None
-        self._last_failure: dict[str, object] | None = None
+        self._last_failure: ConnectionObservation | None = None
         self.loop = asyncio.get_running_loop()
         self.maintenance = asyncio.Event()
         self.trace = asyncio.Event()
@@ -90,12 +89,14 @@ class AccountState:
             if observation.kind == "access" and observation.status == "ok":
                 self._last_success_at = observation.observed_at
             if observation.status in {"error", "cooldown"}:
-                self._last_failure = {
-                    key: value for key, value in asdict(observation).items() if key not in {"status", "kind"}
-                }
+                self._last_failure = observation
             sequence = self._sequence
-            history = {"last_success_at": self._last_success_at, "last_failure": self._last_failure}
+            success, failure = self._last_success_at, self._last_failure
         if observation.kind == "session":
+            history: dict[str, object] = {"last_success_at": success}
+            # 会话故障由存储关联通知编号，只补交未独立落库的渠道故障。
+            if failure and failure.kind != "session":
+                history["last_failure"] = to_payload(failure, exclude={"status", "kind"})
             record_connection_observation(self.binding, sequence, observation, history=history)
         if observation.kind == "session" or observation.status in {"recovering", "error", "cooldown"}:
             self.session_changed()
@@ -151,7 +152,7 @@ class AccountState:
         return pb.Connection(
             market=market,
             last_success_at=self._last_success_at,
-            last_failure_at=self._last_failure and self._last_failure["observed_at"],
+            last_failure_at=self._last_failure and self._last_failure.observed_at,
             trading=pb.TradingConnection(
                 status=status,
                 session=pb.ConnectionSession(
