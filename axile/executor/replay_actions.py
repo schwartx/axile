@@ -10,7 +10,6 @@ from uuid import uuid4
 
 from axile.executor import quota
 from axile.executor.market_data_validation import DEFAULT_QUOTE_MAX_AGE_SECONDS
-from axile.executor.order_submission_context import get_order_submission_context
 from axile.executor.quote_quality import quote_observation
 
 
@@ -67,9 +66,6 @@ def _action_context(owner: Any) -> dict[str, object]:
         guard = quota.get_control_session(owner)
         if guard is not None and guard.operation_source == "manual_cancel":
             return {"origin": "manual"}
-        context = get_order_submission_context()
-        if context and isinstance(context.get("execution_id"), str):
-            return {"execution_id": context["execution_id"], "origin": "execution"}
         if guard is not None and guard.context_kind == "execution" and isinstance(guard.execution_id, str):
             return {"execution_id": guard.execution_id, "origin": "execution"}
     except Exception:  # noqa: BLE001 - 读取旁路上下文不能改变报撤结果

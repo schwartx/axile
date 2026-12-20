@@ -464,7 +464,6 @@ class Executor(ExecutionLoop):
         super().__init__(book, execution_id)
         self.controller = ExecutionTerminationController()
         self.prepared = None
-        self.catalog_frozen = False
         self.kind = kind
         self.phase = "triggered"
         self.changed_at = now_str()
@@ -548,6 +547,7 @@ class Executor(ExecutionLoop):
         )
         if not self.close_all_positions:
             self.snapshot = read_assets(
+                deadline=self.controller.deadline,
                 require_positions=bool(evidence.get("require_portfolio_positions")),
                 quantity=self.target.mode == "quantity",
             )

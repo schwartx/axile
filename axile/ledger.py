@@ -101,6 +101,18 @@ class Ledger(AccountLedger):
 
         self.changed(AccountEvent.FAILURE)
 
+    @contextmanager
+    def order_set(self, *, reset=False):
+        """与资产同批读取委托，完整时跳过，柜台重置时强制重建。"""
+        if self.complete and not reset:
+            yield None
+            return
+        try:
+            yield self.order_version
+        except (ValueError, TypeError, KeyError, RuntimeError):
+            self.orders_uncertain("委托截面不完整，等待重新同步")
+            raise
+
     def accept_orders(
         self,
         orders: list[Order],

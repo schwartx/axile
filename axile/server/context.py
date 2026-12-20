@@ -33,7 +33,7 @@ class Context:
         self,
         runtime: AccountRuntime | None = None,
         *,
-        preview: bool = False,
+        read_assets: Callable[[], AccountAssets] | None = None,
         simulation: AccountAssets | None = None,
         read_quotes: Callable[[list[str]], dict[str, PriceData]] | None = None,
         settings: ContextSettings | None = None,
@@ -42,7 +42,7 @@ class Context:
     ) -> None:
         """初始化组合上下文."""
         self._runtime = runtime
-        self._preview = preview
+        self._read_assets = read_assets
         self._read_quotes = read_quotes
         self._settings = settings if settings is not None else ContextSettings()
         self._account = simulation
@@ -69,8 +69,8 @@ class Context:
         if self._runtime is None and self._account is not None:
             return self._account
         runtime = self._require_account("资产或持仓")
-        if self._preview:
-            return runtime.ledger.read_assets(None, execution=None)
+        if self._read_assets is not None:
+            return self._read_assets()
         return asset_observations.get_account_assets(runtime)
 
     def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:

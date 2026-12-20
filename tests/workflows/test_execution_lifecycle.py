@@ -97,7 +97,17 @@ async def test_manual_cancel_reaches_current_account_once(runtime, monkeypatch):
     assert first == retry
     assert json.loads(first.result_json)["state"] == "submitted"
     runtime.ledger.report_failure(
-        "cancel_order", request.order.symbol, request.order.order_id, "拒绝", outcome="rejected"
+        "cancel_order", request.order.symbol, request.order.order_id, "另一笔撤单", outcome="rejected"
+    )
+    orders.settle_cancellations(runtime)
+    assert await service.CancelOrder(request, None) == first
+    runtime.ledger.report_failure(
+        "cancel_order",
+        request.order.symbol,
+        request.order.order_id,
+        "拒绝",
+        outcome="rejected",
+        event_id=f"{request.instance_id}:{request.command_id}",
     )
     orders.settle_cancellations(runtime)
     assert json.loads((await service.CancelOrder(request, None)).result_json)["state"] == "failed"

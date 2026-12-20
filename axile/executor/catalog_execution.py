@@ -6,17 +6,17 @@ from contextvars import ContextVar
 from dataclasses import replace
 
 from axile.channels.algorithm_scopes import is_futures_product_scope
-from axile.executor import asset_observations
+from axile.executor import asset_observations, quota
 from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.futures_combination import parse_combination_legs
 from axile.executor.instrument_catalog import CatalogError
 from axile.executor.instrument_catalog_records import Instrument, normalize_catalog_symbol
 
 _prepare_deadline: ContextVar[float | None] = ContextVar("catalog_prepare_deadline", default=None)
-preview_frozen = ContextVar("preview_frozen", default=False)
+catalog_frozen = ContextVar("catalog_frozen", default=False)
 
 
-def resolve_plan_symbols(owner, target, account, forbidden, risk, previous):
+def resolve_plan_symbols(owner, target, account, forbidden, risk, previous, *, execution=None):
     """预览与交易共用别名、品种限制和冲突检查。"""
     futures = account.trade_channel in ("ctp", "tq")
 
@@ -27,7 +27,7 @@ def resolve_plan_symbols(owner, target, account, forbidden, risk, previous):
     symbols = [*target.targets, *previous, *rules]
     symbols.extend(code for code in (*forbidden, *risk) if not scope(code))
     if futures:
-        resolve = prepare_symbols(owner, symbols)
+        resolve = prepare_symbols(owner, symbols, execution)
     elif owner.channel_type == "gm":
         resolve = owner.broker._normalize_symbol
     else:
@@ -61,9 +61,9 @@ def ensure_instrument_symbols(runtime, symbols: list[str], timeout: float | None
 
     def check_catalog():
         broker._catalog_checkpoint()
-        checkpoint(runtime.broker, runtime.executor)
+        _check_catalog(runtime)
 
-    if preview_frozen.get() or (runtime.executor and runtime.executor.catalog_frozen):
+    if catalog_frozen.get():
         check_catalog()
         missing = [symbol for symbol in symbols if _catalog_record(broker, symbol) is None]
         if missing:
@@ -124,7 +124,7 @@ def prepare_quotes(runtime, symbols: list[str]) -> None:
     ensure_instrument_symbols(runtime, missing)
 
 
-def prepare_symbols(runtime, symbols):
+def prepare_symbols(runtime, symbols, execution):
     """交易前一次加载所需合约资料。"""
     broker = runtime.broker
     broker._catalog_records = {}
@@ -132,9 +132,14 @@ def prepare_symbols(runtime, symbols):
     deadline = None if broker._catalog_requires_specs else started + 15.0
     token = _prepare_deadline.set(deadline)
     try:
-        checkpoint(runtime.broker, runtime.executor)
+        _check_catalog(runtime)
         if runtime.channel_type == "ctp":
-            symbols.extend(p.symbol for p in asset_observations.initial_assets(runtime).positions)
+            assets = (
+                asset_observations.initial_assets(runtime, execution)
+                if execution is not None
+                else runtime.ledger.read_assets(None, execution=None)
+            )
+            symbols.extend(p.symbol for p in assets.positions)
         else:
             from axile.executor.tq.fills import _catalog_related_symbols
 
@@ -142,9 +147,9 @@ def prepare_symbols(runtime, symbols):
         remaining = None if deadline is None else max(0.0, deadline - clock_monotonic())
         ensure_instrument_symbols(runtime, symbols, remaining)
         broker._catalog_checkpoint()
-        checkpoint(runtime.broker, runtime.executor)
-        if runtime.executor:
-            runtime.executor.catalog_frozen = True
+        _check_catalog(runtime)
+        if execution is not None:
+            catalog_frozen.set(True)
     finally:
         _prepare_deadline.reset(token)
     return broker._resolve_trade_symbol
@@ -153,6 +158,14 @@ def prepare_symbols(runtime, symbols):
 def _prepare_trade_symbol(runtime, symbol):
     if runtime.channel_type == "tq" and _catalog_record(runtime.broker, symbol) is None:
         ensure_instrument_symbols(runtime, [symbol])
+
+
+def _check_catalog(runtime):
+    guard = quota.get_control_session(runtime)
+    if guard and guard.termination_checkpoint:
+        guard.termination_checkpoint(None)
+    else:
+        checkpoint(runtime.broker, None)
 
 
 def checkpoint(broker, executor, symbol=None):

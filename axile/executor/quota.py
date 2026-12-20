@@ -9,7 +9,7 @@ from functools import partial
 from threading import Event, Lock
 from typing import Any
 from uuid import uuid4
-from weakref import finalize
+from weakref import finalize, ref
 
 from axile.executor.algorithms.utils.clock import get_default_clock
 from axile.server._native import _trading
@@ -76,7 +76,7 @@ def dispatch(owner, operation, call, *, symbol=None, ticket=None, metadata=None)
         if guard is None:
             from axile.executor.catalog_execution import checkpoint
 
-            guard = Quota.standalone(owner.channel_type, checkpoint=partial(checkpoint, owner.broker, owner.executor))
+            guard = Quota.standalone(owner.channel_type, checkpoint=partial(checkpoint, owner.broker, None))
         session = nullcontext(guard)
     with session as guard, account_control_scope(guard):
         return guard.dispatch(operation, call, symbol=symbol, ticket=ticket, metadata=metadata)
@@ -178,9 +178,14 @@ class Quota:
     def _finished(self, index):
         self._active.set(tuple(i for i in self._active.get() if i != index))
 
-    def pin_attempts(self, indices, pinned: bool) -> None:
-        """柜台请求仍可能收到回报时保留其额度记录。"""
-        self.risk.control_pin(self.instance_id, indices, pinned)
+    def audit_attempts(self, order_id):
+        """迟到拒绝只需原请求的审计字段，不延长额度会话的生命周期。"""
+        records = {}
+        for index in self.active_attempt_indices():
+            event = self.risk.control_attempt(self, index)
+            event["metadata"]["order_id"] = order_id
+            records[index] = event
+        return ref(self), records
 
     def active_attempt_indices(self):
         """返回当前调用栈中用于关联柜台回报的操作序号。"""

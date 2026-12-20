@@ -6,7 +6,7 @@ use super::{
 };
 use axile_accounting::channels::{BalanceUpdate, WalletDetail, WalletFunds, WalletSnapshot};
 use axile_accounting::engine;
-use axile_accounting::session::{FillKey, OrderMetadata};
+use axile_accounting::session::OrderMetadata;
 use axile_accounting::valuation;
 use axile_accounting::{
     activity::{Failure, Query},
@@ -87,7 +87,7 @@ enum ClientReport {
     Trade(Py<PyTrade>),
 }
 
-type Cursor = ((u64, u64, bool), Vec<FillKey>);
+type Cursor = ((u64, u64, bool), super::replay::Cursor);
 type Effects = Option<bool>;
 type Confirmation = (bool, Option<PyOrder>, bool, Effects);
 
@@ -142,12 +142,13 @@ impl PyLedger {
     }
     // 回放只需检查本次调用前尚未归属的键，不保留第二份成交。
     fn cursor(&self) -> Cursor {
-        let pending = if self.1.is_some() {
-            self.0.pending_fill_keys().cloned().collect()
-        } else {
-            Vec::new()
-        };
-        (self.0.change_cursor(), pending)
+        (
+            self.0.change_cursor(),
+            self.1
+                .as_ref()
+                .map(|replay| replay.cursor(&self.0))
+                .unwrap_or_default(),
+        )
     }
 
     pub(super) fn publish_trades(&mut self) -> PyResult<()> {
@@ -253,8 +254,8 @@ impl PyLedger {
     fn execution_revision(&mut self, execution: Option<&str>) -> PyResult<u64> {
         self.0.execution_revision(execution).map_err(error)
     }
-    fn require_order_session(&self, expected: Option<&str>, bound: bool) -> PyResult<()> {
-        self.0.require_order_session(expected, bound).map_err(error)
+    fn require_order_session(&self, expected: Option<&str>) -> PyResult<()> {
+        self.0.require_order_session(expected).map_err(error)
     }
     fn require_execution(&self, execution: Option<&str>) -> PyResult<()> {
         self.0.require_execution(execution).map_err(error)
@@ -420,12 +421,7 @@ impl PyLedger {
             )
             .map_err(error)?;
         if let Some(replay) = &self.1 {
-            for &index in &accepted {
-                replay.capture_order(&self.0, py, rows[index].get(), "report");
-            }
-            for key in missing {
-                replay.capture(py, None, |c| c.missing(&key));
-            }
+            replay.capture_orders(&self.0, py, &rows, &accepted, missing);
         }
         Ok((accepted, self.effects(py, before)?))
     }
@@ -519,8 +515,8 @@ impl PyLedger {
     fn order_trades(&self, key: Key) -> Vec<PyTrade> {
         views(self.0.order_trades(key))
     }
-    fn cancel_rejection(&self, key: Key) -> Option<(&str, &str)> {
-        self.0.cancel_rejection(&key)
+    fn cancel_rejection(&self, event_id: String) -> Option<&str> {
+        self.0.cancel_rejection(&event_id)
     }
     fn record_failure(&mut self, failure: Failure) {
         self.0.record_failure(failure)
@@ -585,7 +581,6 @@ impl PyLedger {
         let py = slf.py();
         let mut book = slf.try_borrow_mut()?;
         let paired = report.as_ref().map(|(o, _)| o.get());
-        let version = book.0.order_version();
         let mut before = book.cursor();
         let terms = match terms {
             FillTerms::Wallet(asset) => TradeTerms::Wallet(asset),
@@ -605,14 +600,7 @@ impl PyLedger {
             .record_trade(row.row.clone(), terms, report)
             .map_err(error)?;
         if let Some(replay) = &book.1 {
-            let changed = paired
-                .filter(|_| book.0.order_version() != version)
-                .and_then(|order| replay.current_order(&book.0, order));
-            if delivered {
-                replay.capture_fill(&book.0, py, row, paired, changed.as_ref(), &mut before.1);
-            } else if let Some(order) = changed {
-                replay.capture(py, None, |c| c.order(&order, "report"));
-            }
+            replay.capture_fill(&book.0, py, row, paired, delivered, &mut before.1);
         }
         Ok((delivered, book.effects(py, before)?))
     }
@@ -699,8 +687,8 @@ impl PyLedger {
                             None,
                         )
                         .map_err(error)?;
-                    if let Some(replay) = self.1.as_ref().filter(|_| deliver) {
-                        replay.capture_fill(&self.0, py, trade.get(), None, None, &mut before.1);
+                    if let Some(replay) = &self.1 {
+                        replay.capture_fill(&self.0, py, trade.get(), None, deliver, &mut before.1);
                     }
                 }
             }
@@ -855,20 +843,16 @@ impl PyLedger {
     fn wallet_update(
         &mut self,
         py: Python<'_>,
-        updates: Vec<BalanceUpdate>,
-        positions: Vec<WalletRow>,
+        mut updates: Vec<BalanceUpdate>,
+        mut positions: Vec<WalletRow>,
         time: i64,
         order: bool,
     ) -> PyResult<bool> {
-        let event = self
-            .1
-            .as_ref()
-            .map(|replay| (replay, updates.clone(), positions.clone()));
         let accepted = self
             .0
-            .wallet_update(updates, positions, time, order)
+            .wallet_update(&mut updates, &mut positions, time, order)
             .map_err(error)?;
-        if let Some((replay, updates, positions)) = event.filter(|_| accepted) {
+        if let Some(replay) = self.1.as_ref().filter(|_| accepted) {
             replay.capture(py, None, |c| c.wallet(positions.iter(), &updates));
         }
         Ok(accepted)

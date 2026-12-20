@@ -29,40 +29,42 @@ class Risk:
         self._wake = wake
         self.native = _trading.Risk()
         self._lock = threading.RLock()
-        self._attempts = OrderedDict()
+        self._submissions = OrderedDict()
         self._rejections = {}
         self.primary = None
         self._idle = None
         self._users = 0
         self._due = 0
 
-    def track(self, key, guard):
-        """保留在途操作对应的额度记录，以便同步调用返回前或会话结束后核对回执。"""
-        indices = guard.active_attempt_indices()
-        if not indices:
-            return
+    def track(self, order_id, guard):
+        """报单按柜台委托号关联，撤单由柜台原路带回各自的请求上下文。"""
+        attempts = guard.audit_attempts(order_id)
         with self._lock:
-            guard.pin_attempts(indices, True)
-            previous = self._attempts.pop(key, None)
-            self._attempts[key] = (guard, indices)
-            if len(self._attempts) > 512:
-                _, previous = self._attempts.popitem(last=False)
-            if previous:
-                old, attempts = previous
-                old.pin_attempts(attempts, False)
+            self._submissions[order_id] = attempts
+            if len(self._submissions) > 512:
+                self._submissions.popitem(last=False)
 
-    def outcome(self, key, result, metadata=None):
-        """更新同一请求的原始审计记录，不推断订单状态。"""
-        with self._lock:
-            link = self._attempts.get(key)
-        if link:
-            guard, indices = link
-            for index in indices:
-                event = guard.update_event_outcome(index, outcome=result, metadata=metadata)
-                if event:
-                    with self._lock:
-                        self._rejections[event["event_uid"]] = event
-                    self._wake()
+    def outcome(self, order_id, result, metadata=None, *, attempts=None):
+        """只更新原请求的诊断。会话已结束或滚动记录过期时仍可保存拒绝。"""
+        if attempts is None:
+            with self._lock:
+                attempts = self._submissions.pop(order_id, None)
+        if not attempts or result is None:
+            return
+        session, records = attempts
+        guard = session()
+        for index, original in records.items():
+            event = guard.update_event_outcome(index, outcome=result, metadata=metadata) if guard else None
+            if result != "broker_rejected":
+                continue
+            if event is None:
+                event = original
+                event["outcome"] = result
+                event["metadata"].update(metadata or {})
+            with self._lock:
+                self._rejections[event["event_uid"]] = event
+        if result == "broker_rejected":
+            self._wake()
 
     def _save_rejections(self):
         # 柜台线程只提交回报，已有维护循环负责写入，退出时排空。
@@ -213,9 +215,7 @@ class Risk:
         """释放当前会话的额度记录，保留账户累计用量。"""
         self.interrupt()
         with self._lock:
-            for guard, attempts in self._attempts.values():
-                guard.pin_attempts(attempts, False)
-            self._attempts.clear()
+            self._submissions.clear()
         try:
             close_session(self.primary)
         finally:

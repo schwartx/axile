@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from axile.executor import order_queries, quota
-from axile.executor.order_submission_context import get_order_submission_validator
 from axile.executor.quota import dispatch
 from axile.executor.replay_actions import replay_operation
 from axile.executor.termination import ExecutionTerminated
@@ -62,23 +61,30 @@ def cancel_all_orders(runtime) -> dict[tuple[str, str], float]:
 
 
 @replay_operation("cancel_order")
-def cancel_order(runtime, symbol: str, order_id: str, *, _reservation: int | None = None) -> bool:
+def cancel_order(
+    runtime,
+    symbol: str,
+    order_id: str,
+    *,
+    _reservation: int | None = None,
+    _validate=None,
+    _prepared=None,
+    event_id: str | None = None,
+) -> bool:
     """撤单受理后继续等待终态，未发送或结果未知时保留原委托。"""
     normalized_symbol = runtime.broker._normalize_symbol(symbol)
 
     def send(confirm):
+        def check_cancel():
+            from axile.executor.planning import require_cancel_time
+
+            if _validate is not None:
+                _validate()
+            require_cancel_time(runtime, normalized_symbol, _prepared)
+            confirm()
+
         try:
-            validator = get_order_submission_validator()
-
-            def check_cancel():
-                from axile.executor.planning import require_cancel_time
-
-                if validator is not None:
-                    validator()
-                require_cancel_time(runtime, normalized_symbol)
-                confirm()
-
-            canceled = _send_cancel(runtime, normalized_symbol, order_id, check_cancel)
+            canceled = _send_cancel(runtime, normalized_symbol, order_id, check_cancel, event_id)
         except Exception as exc:
             rejected = getattr(exc, "cancel_rejected", False)
             outcome = "blocked" if isinstance(exc, CancelNotAllowedError) else "unknown"
@@ -88,6 +94,7 @@ def cancel_order(runtime, symbol: str, order_id: str, *, _reservation: int | Non
                 order_id,
                 getattr(exc, "execution_error", None) or "撤单未确认成功，请核对订单状态",
                 outcome="rejected" if rejected else outcome,
+                event_id=event_id if rejected or outcome == "blocked" else None,
             )
             if rejected and not getattr(exc, "requires_session_recovery", False):
                 return False
@@ -110,7 +117,7 @@ def cancel_order(runtime, symbol: str, order_id: str, *, _reservation: int | Non
     )
 
 
-def _send_cancel(runtime, symbol: str, order_id: str, authorize) -> bool:
+def _send_cancel(runtime, symbol: str, order_id: str, authorize, event_id) -> bool:
     if runtime.channel_type == "ctp":
         from axile.executor.ctp import settlement
         from axile.executor.ctp_input_validation import validate_cancel_id, validate_instrument
@@ -127,11 +134,11 @@ def _send_cancel(runtime, symbol: str, order_id: str, authorize) -> bool:
 
         authorized = False
 
-        def before_send(rid):
+        def before_send():
             nonlocal authorized
             authorize()
             authorized = True
-            runtime.risk.track(rid, quota.get_control_session(runtime))
+            return event_id, quota.get_control_session(runtime).audit_attempts(order_id)
 
         def cancel():
             try:

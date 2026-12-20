@@ -1,11 +1,9 @@
 """正式连接与临时验证共用的账户就绪核对。"""
 
-from collections.abc import Callable
-
 from axile.executor import asset_observations, order_queries
 
 
-def reconcile_account_connection(runtime, terminal_order: Callable | None = None) -> None:
+def reconcile_account_connection(runtime) -> None:
     """资产和委托只查询一次；渠道已完成的对账快照可以复用。"""
     monitor = runtime.broker.connection
     monitor.step("account_assets", "running")
@@ -14,12 +12,11 @@ def reconcile_account_connection(runtime, terminal_order: Callable | None = None
     if not current["complete"]:
         order_queries.refresh_pending_orders(runtime)
         current = runtime.ledger.order_view()
-    if terminal_order is not None:
-        unresolved = [order for order in current["data"] if not order.is_active()]
-        for order in unresolved:
-            terminal_order(runtime, order.symbol, order.order_id)
-        if unresolved:
-            current = runtime.ledger.order_view()
+    unresolved = [order for order in current["data"] if not order.is_active()]
+    for order in unresolved:
+        order_queries.reconcile_terminal_order(runtime, order.symbol, order.order_id)
+    if unresolved:
+        current = runtime.ledger.order_view()
     report_orders(monitor, current)
 
 

@@ -8,10 +8,8 @@ from typing import Literal
 
 from axile.common.china_stock import SHANGHAI, stock_phase
 from axile.common.serialization import encode_fields
-from axile.executor import market_data_validation
+from axile.executor import market_data_validation, order_queries
 from axile.executor.algorithms.utils.clock import clock_monotonic, get_default_clock
-from axile.executor.constants.trading import OrderDirection
-from axile.executor.gm.broker import _is_gm_ashare_symbol
 from axile.executor.market_data_validation import MarketDataPurpose
 from axile.executor.quota import dispatch
 from axile.executor.termination_cleanup import cleanup_timeout
@@ -70,13 +68,12 @@ def _assets(broker, ledger, send, positions, execution, deadline):
             raw=encode_fields(diagnostics),
         )
 
-    if ledger.execution is not None:
-        return ledger.read_assets(None, execution=ledger.execution)
-
-    if not ledger.complete:
-        watermark = ledger.order_version
-        orders = send("query_order", lambda: broker._query_order_records(timeout=query_timeout()))
-        ledger.accept_orders(ledger.stock_reports(orders), watermark, drop_missing=True)
+    order_queries.sync_orders(
+        ledger,
+        send,
+        lambda: ledger.stock_reports(broker._query_order_records(timeout=query_timeout())),
+        drop_missing=True,
+    )
     revision = ledger.revision
     fills = send("query_trades", lambda: broker._query_trade_records(timeout=query_timeout()))
     fills = ledger.stock_reports(fills)
@@ -98,15 +95,6 @@ def record_trade(broker, ledger, trade: Trade) -> bool:
     if trade.account_id != broker.account_id:
         return False
     return ledger.stock_report(trade, live=True) is not None
-
-
-def check_sell(runtime, symbol, direction, volume):
-    """卖出前按需核对可卖数量。"""
-    if direction == OrderDirection.SELL and _is_gm_ashare_symbol(symbol):
-        available = None
-        if runtime.ledger.sell_requires_query():
-            available = dispatch(runtime, "query_positions", lambda: runtime.broker._get_available_long_volume(symbol))
-        runtime.ledger.check_sell(symbol, int(volume), available)
 
 
 def query_recent_orders(runtime, symbol=None):

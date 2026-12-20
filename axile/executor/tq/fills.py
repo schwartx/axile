@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 from functools import partial
 from typing import Literal
 
 from axile.executor import catalog_execution, planning
 from axile.executor.account_estimate import estimate_last
-from axile.executor.constants.trading import OrderDirection
-from axile.executor.futures_order_intent import is_close_intent
 from axile.executor.quota import dispatch, quota_wait_budget
 from axile.executor.tq.converters import to_order
 from axile.server._native._trading import AccountAssets, Trade
@@ -20,20 +17,15 @@ def estimate_equity(runtime, *, subscribed: bool = True):
     return estimate_last(runtime.ledger, runtime.broker._quotes) if subscribed else None
 
 
-def get_account_assets(runtime, *, execution=None, positions: Literal["local", "broker"] = "broker") -> AccountAssets:
+def get_account_assets(
+    runtime, *, execution=None, valuation_cache_only=False, positions: Literal["local", "broker"] = "broker"
+) -> AccountAssets:
     """执行期复用本轮持仓，单独更新资金时核对查询版本。"""
     if positions == "local":
         revision = runtime.ledger.revision
         sdk = runtime.broker._require_runtime()
         cash = dispatch(runtime, "query_account", sdk.query_cash)
         return runtime.ledger.apply_cash(revision, cash.total_asset, cash.available_cash)
-    if runtime.ledger.execution is not None:
-        return runtime.ledger.read_assets(None, execution=runtime.ledger.execution)
-    return _get_account_assets(runtime, execution=execution, valuation_cache_only=False)
-
-
-def _get_account_assets(runtime, *, execution, valuation_cache_only):
-
     return _observe(
         runtime.broker,
         runtime.ledger,
@@ -65,11 +57,9 @@ def probe(broker, ledger, guard):
 
 def _observe(broker, ledger, send, ensure, execution, valuation_cache_only):
     def read(api):
-        if ledger.complete:
-            account, positions, fills, _ = broker.query_account(api, include_orders=False)
-        else:
-            with _order_set(ledger) as watermark:
-                account, positions, fills, orders = broker.query_account(api, include_orders=True)
+        with ledger.order_set() as watermark:
+            account, positions, fills, orders = broker.query_account(api, include_orders=watermark is not None)
+            if watermark is not None:
                 ledger.accept_orders(orders, watermark, drop_missing=True)
         return account, positions, fills, ledger.revision
 
@@ -78,23 +68,6 @@ def _observe(broker, ledger, send, ensure, execution, valuation_cache_only):
     ensure(list(positions))
     assets = broker.value_positions(account, positions, valuation_cache_only=valuation_cache_only)
     return ledger.remember_assets(assets, execution, revision=revision, confirmed=fills)
-
-
-@contextmanager
-def _order_set(ledger):
-    """读取或核对失败时撤销旧的委托状态。"""
-    try:
-        yield ledger.order_version
-    except (ValueError, TypeError, KeyError, RuntimeError):
-        ledger.orders_uncertain("天勤委托截面不完整，等待重新同步")
-        raise
-
-
-def close_offset(runtime, symbol, sell, volume):
-    """独立平仓要求先取得持仓。"""
-    if not runtime.ledger.has_basis:
-        get_account_assets(runtime)
-    return planning.single_close_offset(runtime, symbol, sell, volume)
 
 
 def record_trade(broker, ledger, trade: Trade) -> bool:
@@ -122,14 +95,8 @@ def _catalog_related_symbols(runtime) -> list[str]:
     return dispatch(runtime, "query_positions", runtime.broker._require_runtime().catalog_related_symbols)
 
 
-def prepare_order(runtime, symbol, direction, order_type, volume, kwargs):
+def prepare_order(runtime, symbol, order_type, volume, kwargs):
     """确定天勤开平标志并检查单笔数量。"""
-    if kwargs.get("offset_flag") is None:
-        kwargs["offset_flag"] = (
-            close_offset(runtime, symbol, direction == OrderDirection.SELL, volume)
-            if is_close_intent(direction, kwargs.get("position_side"))
-            else "0"
-        )
     _, maximum = planning.get_order_volume_bounds(runtime, symbol, order_type, kwargs.pop("trade_rule", None))
     if maximum is not None and volume > maximum:
         raise ValueError(f"TqSdk 委托数量 {volume} 超过单笔上限 {maximum}")
@@ -149,7 +116,7 @@ def on_order(broker, ledger, report, *, reset=False, cancel_error=None):
         )
     elif reset:
         resolver = broker._require_runtime().resolver
-        with _order_set(ledger) as watermark:
+        with ledger.order_set(reset=True) as watermark:
             orders = [to_order(value, resolver) for value in report]
             ledger.accept_orders(orders, watermark, drop_missing=True)
     else:

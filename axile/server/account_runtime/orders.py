@@ -77,42 +77,20 @@ def public_order(order: Order) -> dict[str, Any]:
     }
 
 
-def terminal_order(runtime: Any, symbol: str, order_id: str) -> Order | None:
-    """只有渠道返回明确终态才确认结束，查不到订单不推断撤单成功。"""
-    order = order_queries.reconcile_terminal_order(runtime, symbol, order_id)
-    return (
-        order
-        if order is not None and order.is_completed() and order.order_id == order_id and order.symbol == symbol
-        else None
-    )
-
-
 def _pending(commands):
-    for key, (_, receipt, previous) in commands.items():
-        if key == receipt["request_id"] and receipt["state"] not in {"terminal", "failed"}:
-            yield (receipt["symbol"], receipt["order_id"]), receipt, previous
+    for command, receipt in commands.items():
+        if command == receipt["request_id"] and receipt["state"] not in {"terminal", "failed"}:
+            yield (receipt["symbol"], receipt["order_id"]), receipt
 
 
 def settle_cancellations(runtime):
-    """由账本变化推进回执。订阅和展示不会改变任何命令状态。"""
-    commands = runtime.state.cancel_commands
-    for key, receipt, previous in _pending(commands):
+    """委托终态来自账本，只有本次撤单的明确拒绝才能判失败。"""
+    for key, receipt in _pending(runtime.state.cancel_commands):
         terminal = runtime.ledger.terminal_order(key)
         if terminal is not None:
             receipt.update(state="terminal", message=f"订单实际状态：{terminal.status}", order=public_order(terminal))
-        elif (failure := runtime.ledger.cancel_rejection(key)) and failure[0] != previous:
-            receipt.update(state="failed", message=failure[1])
-    # 同一回执的重试标识一起回收，绝不淘汰仍在途的撤单。
-    ended = [
-        key
-        for key, (_, item, _) in commands.items()
-        if key == item["request_id"] and item["state"] in {"terminal", "failed"}
-    ]
-    expired = set(ended[:-50])
-    if expired:
-        for key, (_, item, _) in tuple(commands.items()):
-            if item["request_id"] in expired:
-                del commands[key]
+        elif rejection := runtime.ledger.cancel_rejection(f"{instance(runtime)}:{receipt['request_id']}"):
+            receipt.update(state="failed", message=rejection)
 
 
 def current_orders(runtime):
@@ -121,7 +99,7 @@ def current_orders(runtime):
     active = {(o.symbol, o.order_id): public_order(o) for o in snapshot["data"]}
     complete = snapshot["complete"] and all(not o["uncertain"] for o in active.values())
     items = []
-    for key, (_, item, _) in runtime.state.cancel_commands.items():
+    for key, item in runtime.state.cancel_commands.items():
         if key != item["request_id"]:
             continue
         if item["state"] not in {"terminal", "failed"}:
@@ -153,7 +131,7 @@ def query_orders(runtime, tracked):
     for key in tracked:
         if key not in active:
             try:
-                terminal_order(runtime, *key)
+                order_queries.reconcile_terminal_order(runtime, *key)
             except Exception:
                 logger.warning("撤单终态待核实 {}", key)
 
@@ -167,13 +145,15 @@ def cancel_order(runtime, request: pb.CancelRequest):
         snapshot = runtime.ledger.order_view()
     order = next((o for o in snapshot["data"] if (o.symbol, o.order_id) == key and not o.is_completed()), None)
     if order is None:
-        order = terminal_order(runtime, *key)
+        order = order_queries.reconcile_terminal_order(runtime, *key)
         state = "terminal" if order else "failed"
         message = "订单已结束，未提交撤单" if order else "未找到当前委托，订单状态待确认；未提交撤单"
     elif not order.is_active():
         state, message = "failed", "订单状态未知，未提交撤单"
     else:
-        submitted = order_cancellation.cancel_order(runtime, *key)
+        submitted = order_cancellation.cancel_order(
+            runtime, *key, event_id=f"{request.instance_id}:{request.command_id}"
+        )
         state = "submitted" if submitted else "failed"
         message = "撤单请求已提交，等待实际回报" if submitted else "撤单请求未提交成功"
     return {"state": state, "message": message, "order": public_order(order) if order else None}
@@ -193,7 +173,7 @@ def _validate_cancel_request(request: pb.CancelRequest) -> None:
 
 async def verify_orders(runtime):
     """显式同步挂单时核对未确认回执。"""
-    tracked = [key for key, _, _ in _pending(runtime.state.cancel_commands)]
+    tracked = [key for key, _ in _pending(runtime.state.cancel_commands)]
     expected = instance(runtime)
 
     def query(owner):
@@ -223,15 +203,14 @@ async def cancel(runtime, request):
             raise ValueError("委托会话已变化")
         key = request.command_id
         commands = runtime.state.cancel_commands
-        if previous := commands.get(key):
-            original, receipt, _ = previous
-            if original != request:
-                raise ValueError("同一请求标识不能用于不同订单或代际")
-            return receipt
         identity = (order.symbol, order.order_id)
-        for target, receipt, prior in _pending(commands):
+        if receipt := commands.get(key):
+            if identity != (receipt["symbol"], receipt["order_id"]):
+                raise ValueError("同一请求标识不能用于不同订单")
+            return receipt
+        for target, receipt in _pending(commands):
             if target == identity:
-                commands[key] = (request, receipt, prior)
+                commands[key] = receipt
                 return receipt
         receipt = {
             "request_id": key,
@@ -243,8 +222,7 @@ async def cancel(runtime, request):
             "order": None,
         }
         # 在 SDK 调用前占用命令标识；请求断开、发送超时都不能导致重发。
-        last = runtime.ledger.cancel_rejection(identity)
-        commands[key] = request, receipt, last[0] if last else None
+        commands[key] = receipt
         try:
             reply = await operation(
                 runtime, account, lambda runtime: cancel_order(runtime, request), cancel_instance=request.instance_id

@@ -218,6 +218,7 @@ def bind_execution(runtime, account, execution_id, *, trigger_source, algorithm=
             runtime.risk.open(
                 account, execution_id, checkpoint=partial(catalog_execution.checkpoint, runtime.broker, current)
             )
+        return current
 
 
 def _end_execution(runtime):
@@ -388,6 +389,7 @@ def execute(runtime, row, evidence, notification, label, market, target):
     bind_execution(runtime, account, execution_id, trigger_source=row.trigger_source, algorithm=label)
     pump.report_progress("snapshot")
     reason = "failed"
+    token = catalog_execution.catalog_frozen.set(False)
     try:
         closed = pump.prepare(
             evidence,
@@ -395,8 +397,8 @@ def execute(runtime, row, evidence, notification, label, market, target):
             target=target,
             limits=runtime.risk.symbols(account, pump.close_all_positions),
             model=planning.order_param_model(runtime),
-            read_assets=partial(asset_observations.initial_assets, runtime),
-            resolve=partial(catalog_execution.resolve_plan_symbols, runtime),
+            read_assets=partial(asset_observations.initial_assets, runtime, execution_id),
+            resolve=partial(catalog_execution.resolve_plan_symbols, runtime, execution=execution_id),
         )
         symbols = (
             tuple(p.symbol for p in pump.snapshot.positions) if pump.close_all_positions else tuple(pump.target.targets)
@@ -418,6 +420,7 @@ def execute(runtime, row, evidence, notification, label, market, target):
             records.stage_termination(row, exc.raw_result)
         raise
     finally:
+        catalog_execution.catalog_frozen.reset(token)
         runtime.replay_recorder.end_execution(execution_id, {"ending_reason": reason})
 
 
@@ -434,7 +437,7 @@ def _run_engine(runtime, pump, facts, row, notification, closed):
             logger=runtime.logger,
             account_mark=runtime.broker.account_mark,
         )
-    catalog_execution.checkpoint(runtime.broker, runtime.executor)
+    catalog_execution.checkpoint(runtime.broker, pump)
     pump.run_prepared(
         closed,
         bool(facts.get("require_portfolio_positions")),

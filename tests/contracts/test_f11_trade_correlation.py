@@ -24,7 +24,7 @@ def broker():
     from axile.executor.ctp import bind_reports
 
     session = CTPBroker(None)
-    runtime = SimpleNamespace(broker=session, ledger=Ledger(), executor=None, channel_type="ctp")
+    runtime = SimpleNamespace(broker=session, ledger=Ledger(), channel_type="ctp")
     bind_reports(session, runtime.ledger)
     session._trading_day = "20260909"
     session._ready = session._trader_connected = True

@@ -184,6 +184,8 @@ fn primitive(v: &Bound<'_, PyAny>, depth: u8) -> PyResult<Value> {
     Ok(v.extract::<f64>()?.into())
 }
 
+pub(super) type Cursor = (u64, Vec<FillKey>);
+
 pub(super) struct Binding {
     handle: Py<Capture>,
     failed: Arc<AtomicBool>,
@@ -208,7 +210,30 @@ impl Binding {
             self.capture(py, None, |c| c.assets(view));
         }
     }
-    pub(super) fn current_order(&self, book: &Resident, row: &PyOrder) -> Option<PyOrder> {
+    pub(super) fn cursor(&self, book: &Resident) -> Cursor {
+        (
+            book.order_version(),
+            book.pending_fill_keys().cloned().collect(),
+        )
+    }
+
+    pub(super) fn capture_orders(
+        &self,
+        book: &Resident,
+        py: Python<'_>,
+        rows: &[Py<PyOrder>],
+        accepted: &[usize],
+        missing: Vec<axile_accounting::resident::Key>,
+    ) {
+        for &index in accepted {
+            self.capture_order(book, py, rows[index].get(), "report");
+        }
+        for key in missing {
+            self.capture(py, None, |c| c.missing(&key));
+        }
+    }
+
+    fn current_order(&self, book: &Resident, row: &PyOrder) -> Option<PyOrder> {
         let key = &row.row.0;
         let current = book.session.get(key)?;
         Some(PyOrder {
@@ -228,7 +253,7 @@ impl Binding {
         });
     }
 
-    pub(super) fn capture_resolved(&self, book: &Resident, py: Python<'_>, keys: Vec<FillKey>) {
+    pub(super) fn capture_resolved(&self, book: &Resident, py: Python<'_>, (_, keys): Cursor) {
         for key in keys {
             if let Some(row) = book.booked_trade(&key) {
                 self.capture(py, None, |c| c.trade(&row, None));
@@ -242,15 +267,24 @@ impl Binding {
         py: Python<'_>,
         trade: &PyTrade,
         paired: Option<&PyOrder>,
-        changed: Option<&PyOrder>,
-        pending: &mut Vec<FillKey>,
+        delivered: bool,
+        (version, pending): &mut Cursor,
     ) {
+        let changed = paired
+            .filter(|_| book.order_version() != *version)
+            .and_then(|order| self.current_order(book, order));
+        if !delivered {
+            if let Some(order) = changed {
+                self.capture(py, None, |c| c.order(&order, "report"));
+            }
+            return;
+        }
         let mut key = trade.row.0.clone();
         key.3 = key.3.trim().to_owned();
         pending.retain(|k| k != &key);
-        self.capture_resolved(book, py, std::mem::take(pending));
+        self.capture_resolved(book, py, (*version, std::mem::take(pending)));
         let fact = book.booked_trade(&key);
-        self.capture(py, changed, |c| {
+        self.capture(py, changed.as_ref(), |c| {
             c.trade(fact.as_ref().unwrap_or(&trade.row), paired)
         });
     }

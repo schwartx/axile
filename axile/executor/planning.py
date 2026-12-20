@@ -50,11 +50,10 @@ def prepare_sessions(pump, market) -> bool:
     return prepared.all_closed
 
 
-def require_order_time(owner, symbol, order_type):
+def require_order_time(owner, symbol, order_type, prepared):
     """独立报单在发送前判定；计划内报单只看本轮截止时间。"""
     channel = owner.channel_type
     now = clock_now(tz=SHANGHAI)
-    prepared = owner.executor.prepared if owner.executor else None
     if prepared is None:
         if channel not in ("ctp", "tq", "gm"):
             return
@@ -73,19 +72,18 @@ def require_order_time(owner, symbol, order_type):
         message,
         reason_code=COMMON_SESSION_CLOSED,
         account_id=guard.account_id if guard else None,
-        execution_id=(owner.executor.execution_id if owner.executor else None),
+        execution_id=owner.ledger.execution,
         channel=channel,
         operation="place_order",
         symbol=symbol,
     )
 
 
-def require_cancel_time(owner, symbol):
+def require_cancel_time(owner, symbol, prepared):
     """撤单有独立规则，不能将期货新单的限制套用到撤单。"""
     if owner.channel_type != "gm":
         return
     now = clock_now(tz=SHANGHAI)
-    prepared = owner.executor.prepared if owner.executor else None
     if can_cancel(stock_phase(now)):
         if prepared is not None and prepared.allows(symbol, now.timestamp()):
             return
@@ -185,7 +183,7 @@ def _planning_market_data(pump, owner, blocking: list[str], reference_symbols: t
 
 def single_close_offset(runtime, symbol, sell, volume):
     """按账户持仓和当前交易所规则选择平仓标志。"""
-    policy = runtime.executor.config.futures_close_policy if runtime.executor else FuturesClosePolicy()
+    policy = runtime.config.futures_close_policy if runtime.ledger.execution is not None else FuturesClosePolicy()
     return runtime.ledger.single_close_offset(
         symbol, sell, volume, (futures_exchange(runtime, symbol), policy.overrides, policy.fallback)
     )

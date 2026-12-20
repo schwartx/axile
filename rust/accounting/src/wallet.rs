@@ -258,12 +258,12 @@ impl LiveLedger {
     pub fn update_wallet(
         &mut self,
         balance: f64,
-        changes: Vec<WalletRow>,
+        changes: &[WalletRow],
         update: Option<(i64, bool)>,
     ) {
         self.book.balance = balance;
         self.cache.clear();
-        for (symbol, side, amount, entry, asset) in changes {
+        for (symbol, side, amount, entry, asset) in changes.iter().cloned() {
             let key = (symbol, side);
             let index = self.wallet_leg(&key);
             if let Some((time, order)) = update {

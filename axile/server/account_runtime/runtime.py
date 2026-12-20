@@ -207,6 +207,6 @@ class AccountRuntime:
         """关闭本进程持有的资源。"""
         with self.resource_lock:
             try:
-                self.replay_recorder.close(timeout=None)
-            finally:
                 connection.close(self)
+            finally:
+                self.replay_recorder.close(timeout=None)

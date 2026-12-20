@@ -123,9 +123,12 @@ def _create_ctp_broker(config: BaseAccountConfig):
 
 
 def _read_ctp(runtime, *, positions, execution, deadline):
-    from axile.executor.ctp.settlement import get_account_assets
+    from axile.executor import asset_observations
+    from axile.executor.ctp.settlement import read_execution_assets
 
-    return get_account_assets(runtime, positions=positions)
+    if positions == "local" or runtime.ledger.execution is not None:
+        return read_execution_assets(runtime, execution, refresh_cash=positions == "local")
+    return asset_observations.sync_ctp_positions(runtime, execution)
 
 
 def _estimate_ctp(runtime, *, subscribed):

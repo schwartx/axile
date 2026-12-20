@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import math
 import traceback
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -25,7 +25,7 @@ from axile.executor.connection_state import (
 )
 from axile.ledger import AccountEvent
 from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime.orders import settle_cancellations, terminal_order
+from axile.server.account_runtime.orders import settle_cancellations
 from axile.server.connection_state import AccountConnectionUnavailable, connection_config_key
 
 if TYPE_CHECKING:
@@ -119,37 +119,31 @@ def _bind_notifications(runtime, broker, ledger):
     broker.connection.bind(observe)
 
 
-def _release(runtime):
-    broker, ledger = runtime.broker, runtime.ledger
-    runtime.broker = None
-    runtime.plugin = None
-    runtime.equity = None
-    runtime._callback_dispatcher = None
+def close(runtime: AccountRuntime):
+    """先停柜台并排空已接收的回报，旧回调只在解绑后失效。"""
+    broker = runtime.broker
     if broker is None:
         return
-    ledger.disconnected("账户连接已释放")
-    ledger.on_change = ledger.on_event = ledger.on_disconnect = None
-    try:
-        runtime.risk.close()
-    finally:
-        broker.close()
+    ledger = runtime.ledger
 
+    def unbind():
+        runtime.broker = None
+        runtime.plugin = runtime.equity = runtime._callback_dispatcher = None
+        ledger.on_change = ledger.on_event = ledger.on_disconnect = None
 
-def close(runtime: AccountRuntime):
-    """解除柜台绑定，保留进程账本。"""
-    try:
-        if runtime.broker is not None:
-            runtime.replay_recorder.attach(None)
-            if runtime.catalog is not None:
-                runtime.catalog.close()
-    finally:
-        _release(runtime)
+    with ExitStack() as cleanup:
+        cleanup.callback(runtime.risk.close)
+        cleanup.callback(runtime.replay_recorder.attach, None)
+        cleanup.callback(ledger.disconnected, "账户连接已释放")
+        cleanup.callback(unbind)
+        cleanup.callback(broker.close)
+        runtime.catalog.close()
 
 
 def _reconcile(runtime):
     from axile.executor.connection_reconciliation import reconcile_account_connection
 
-    reconcile_account_connection(runtime, terminal_order)
+    reconcile_account_connection(runtime)
     # 使用钱包余额校准的渠道不会随持仓返回逐笔，重连时补查柜台可见窗口。
     if runtime.plugin.history_trades is not None:
         from axile.server.account_runtime.activity import sync_activity
@@ -408,8 +402,8 @@ def disconnect(runtime: AccountRuntime):
     """释放当前会话，下次交易按需连接。"""
     with runtime.resource_lock:
         runtime.connection_error, runtime.next_connect_at, runtime.retry_at = None, 0, 0
-        _observe(runtime, "disconnected", "账户连接已主动断开")
         _release_session(runtime)
+        _observe(runtime, "disconnected", "账户连接已主动断开")
 
 
 def _bind_channel(runtime, plugin, broker):

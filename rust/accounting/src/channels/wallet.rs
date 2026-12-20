@@ -89,7 +89,7 @@ impl Resident {
             live.confirm_wallet(&rows, times, balance, cash)?;
             self.account.revision += 1;
         } else {
-            self.sync_wallet(balance, rows, Some((cash, times)), None)?;
+            self.sync_wallet(balance, &rows, Some((cash, times)), None)?;
         }
         let live = self.account.live.as_mut().unwrap();
         live.wallet.rates = rates;
@@ -144,8 +144,8 @@ impl Resident {
 
     pub fn wallet_update(
         &mut self,
-        updates: Vec<BalanceUpdate>,
-        positions: Vec<WalletRow>,
+        updates: &mut Vec<BalanceUpdate>,
+        positions: &mut Vec<WalletRow>,
         time: i64,
         order: bool,
     ) -> LedgerResult<bool> {
@@ -155,22 +155,24 @@ impl Resident {
             return Ok(false);
         };
         let mut balance = live.book().balance;
-        let mut accepted = Vec::new();
-        for (asset, value) in updates {
-            if !live.wallet.rates.includes(&asset) {
-                continue;
-            }
-            let (old, last) = live
+        updates.retain(|(asset, _)| {
+            live.wallet.rates.includes(asset)
+                && live
+                    .wallet
+                    .balances
+                    .get(asset)
+                    .is_none_or(|(_, last)| time >= *last)
+        });
+        for (asset, value) in updates.iter() {
+            let old = live
                 .wallet
                 .balances
-                .get(&asset)
+                .get(asset)
                 .copied()
-                .unwrap_or_default();
-            if time < last {
-                continue;
-            }
-            if value != old {
-                if !live.wallet.rates.incremental.contains(&asset) {
+                .unwrap_or_default()
+                .0;
+            if *value != old {
+                if !live.wallet.rates.incremental.contains(asset) {
                     return Err(invalid("抵押资产变动待核对"));
                 }
                 balance += (value - old)
@@ -178,31 +180,27 @@ impl Resident {
                         .wallet
                         .rates
                         .display
-                        .get(&asset)
+                        .get(asset)
                         .ok_or_else(|| invalid("缺少折算价格"))?;
             }
-            accepted.push((asset, value));
         }
         // 同一个推送可以包含新余额和过时的持仓，分别按资产、品种及持仓侧判断。
-        let changes: Vec<_> = positions
-            .into_iter()
-            .filter(|(s, side, ..)| !live.wallet.stale(&(s.clone(), *side), time))
-            .collect();
-        if changes.iter().any(|(_, _, amount, _, asset)| {
+        positions.retain(|(s, side, ..)| !live.wallet.stale(&(s.clone(), *side), time));
+        if positions.iter().any(|(_, _, amount, _, asset)| {
             *amount != 0. && !live.wallet.rates.display.contains_key(asset)
         }) {
             return Err(invalid("持仓缺少折算价格"));
         }
-        if accepted.is_empty() && changes.is_empty() {
+        if updates.is_empty() && positions.is_empty() {
             return Ok(false);
         }
-        self.sync_wallet(balance, changes, None, Some((time, order)))?;
+        self.sync_wallet(balance, positions, None, Some((time, order)))?;
         let live = self.account.live.as_mut().unwrap();
-        for (asset, value) in accepted {
+        for (asset, value) in updates.iter() {
             live.wallet
                 .unsettled
-                .retain(|(currency, stamp), _| currency != &asset || *stamp > time);
-            live.wallet.balances.insert(asset, (value, time));
+                .retain(|(currency, stamp), _| currency != asset || *stamp > time);
+            live.wallet.balances.insert(asset.clone(), (*value, time));
         }
         live.projected = true;
         Ok(true)

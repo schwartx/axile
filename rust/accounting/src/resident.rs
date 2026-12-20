@@ -201,7 +201,7 @@ impl Resident {
     pub(crate) fn sync_wallet(
         &mut self,
         balance: f64,
-        rows: Vec<WalletRow>,
+        rows: &[WalletRow],
         snapshot: Option<((f64, f64), std::collections::HashMap<WalletKey, i64>)>,
         update: Option<(i64, bool)>,
     ) -> LedgerResult<()> {
@@ -218,7 +218,7 @@ impl Resident {
             return Err(invalid("钱包观测无效"));
         }
         if let Some((cash, times)) = snapshot {
-            if !self.account.sync_wallet(cash, &rows, times) {
+            if !self.account.sync_wallet(cash, rows, times) {
                 return Err(invalid("钱包快照早于已确认的成交"));
             }
         }
@@ -461,8 +461,8 @@ impl Resident {
         Ok(self.revision())
     }
 
-    pub fn require_order_session(&self, expected: Option<&str>, bound: bool) -> LedgerResult<()> {
-        if bound || self.execution().is_some() {
+    pub fn require_order_session(&self, expected: Option<&str>) -> LedgerResult<()> {
+        if expected.is_some() || self.execution().is_some() {
             self.require_run(expected)?;
             if !self.valid() {
                 return Err(runtime("本轮持仓账本失效，禁止新单"));
@@ -928,19 +928,10 @@ impl Resident {
             .map_or_else(Vec::new, |order| order.read().trades())
     }
 
-    pub fn cancel_rejection(&self, key: &Key) -> Option<(&str, &str)> {
-        self.session
-            .activity
-            .failures
-            .iter()
-            .filter_map(|(_, f)| {
-                (f.1 == "cancel_order"
-                    && matches!(f.2.as_str(), "rejected" | "blocked")
-                    && f.3 == key.0
-                    && f.4.as_deref() == Some(key.1.as_str()))
-                .then_some((f.0.as_str(), f.5.as_str()))
-            })
-            .last()
+    pub fn cancel_rejection(&self, event_id: &String) -> Option<&str> {
+        let failure = self.session.activity.failures.get(event_id)?;
+        (failure.1 == "cancel_order" && matches!(failure.2.as_str(), "rejected" | "blocked"))
+            .then_some(failure.5.as_str())
     }
 
     pub fn record_failure(&mut self, failure: Failure) {

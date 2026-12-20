@@ -348,7 +348,8 @@ class CTPBroker(Broker):
             with self._lock:
                 target = self._cancel_targets.pop(rid, None)
             if target:
-                self.on_order(row, cancel_error=(target, detail), request_id=rid)
+                symbol, order_id, context = target
+                self.on_order(row, cancel_error=((symbol, order_id), detail), context=context)
         self._log_error(info, "撤单")
 
     def _report_stage_failure(self, stage, error, *, timeout=False):
@@ -1052,12 +1053,17 @@ class CTPBroker(Broker):
             self._require_session_ready()
             req = build_order_cancel(self._config(), symbol=symbol, key=key)
             rid = self._next_id()
-            if before_send:
-                before_send(rid)
-            self._cancel_targets[rid] = (symbol, order_id)
+            # OnErrRtnOrderAction 只返回请求字段，没有独立的请求号参数。
+            req.RequestID = rid
+            context = before_send() if before_send else None
+            self._cancel_targets[rid] = (symbol, order_id, context)
             if len(self._cancel_targets) > 512:
                 self._cancel_targets.popitem(last=False)
-            self._send("ReqOrderAction", req, rid=rid)
+            try:
+                self._send("ReqOrderAction", req, rid=rid)
+            except CtpRequestError:
+                self._cancel_targets.pop(rid, None)
+                raise
         return True
 
     def submit_option_action(self, symbol, action, volume, **kwargs):
@@ -1794,7 +1800,6 @@ class CTPBroker(Broker):
     def before_close(self):
         """标记交易和行情已断开，唤醒等待中的查询。"""
         with self._market_start_lock, self._lock:
-            self.on_connection("closed")
             self._ready = False
             self._set_market_status("disconnected")
         self._monitoring = False

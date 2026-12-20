@@ -3,11 +3,8 @@
 from contextlib import nullcontext
 from functools import partial
 
-from axile.executor.ctp.options import OptionActionRecord, OptionActionStatus, OptionActionType
 from axile.executor.instrument_catalog import catalog_deadline, catalog_remaining
 from axile.executor.quota import dispatch, quota_wait_budget
-
-__all__ = ["bind_channel", "OptionActionRecord", "OptionActionStatus", "OptionActionType"]
 
 
 def bind_channel(runtime):
@@ -28,8 +25,6 @@ def bind_reports(broker, ledger, *, outcome=None, catalog=None):
             ledger.disconnected(reason)
         elif state == "market_lost" and ledger.execution is not None:
             ledger.invalidate_assets()
-        elif state == "closed":
-            ledger.disconnected("CTP 连接已关闭")
         elif catalog and state in ("catalog_progress", "synchronized"):
             catalog(state, reason)
 

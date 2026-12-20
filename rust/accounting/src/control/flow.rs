@@ -36,7 +36,6 @@ pub struct ControlSession {
     pub source: String,
     pub events: BTreeMap<usize, AuditRow>,
     pub sequence: usize,
-    pins: BTreeMap<usize, usize>,
     pub expired: Vec<usize>,
     issued: BTreeMap<usize, Option<f64>>,
 }
@@ -71,7 +70,6 @@ impl ControlSession {
             source,
             events: BTreeMap::new(),
             sequence: 0,
-            pins: Default::default(),
             expired: Vec::new(),
             issued: Default::default(),
         })
@@ -124,7 +122,6 @@ impl ControlSession {
     }
     fn expire(&mut self, index: usize) {
         if index < self.sequence.saturating_sub(100)
-            && !self.pins.contains_key(&index)
             && self
                 .events
                 .get(&index)
@@ -134,18 +131,6 @@ impl ControlSession {
             self.expired.push(index);
         }
     }
-    pub fn pin(&mut self, index: usize, active: bool) {
-        if active {
-            *self.pins.entry(index).or_default() += 1;
-        } else if let Some(n) = self.pins.get_mut(&index) {
-            *n -= 1;
-            if *n == 0 {
-                self.pins.remove(&index);
-                self.expire(index);
-            }
-        }
-    }
-
     pub fn groups_for(&self, op: &str) -> Vec<String> {
         self.operations
             .get(op)

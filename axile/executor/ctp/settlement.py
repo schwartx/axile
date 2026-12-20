@@ -5,7 +5,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from functools import partial
 from math import isfinite
-from typing import Any, Literal, cast
+from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 from openctp_ctp import thosttraderapi as td
@@ -15,7 +15,7 @@ from axile.common.china_futures import (
 )
 from axile.common.serialization import encode_fields
 from axile.common.trading_calendar import is_trading_day
-from axile.executor import asset_observations, catalog_execution, order_cancellation, order_queries, planning
+from axile.executor import catalog_execution, order_queries
 from axile.executor.algorithms.utils.clock import (
     clock_now,
     clock_now_iso,
@@ -52,16 +52,10 @@ from axile.executor.order_insert_rejects import (
 )
 from axile.executor.quota import dispatch
 from axile.ledger import AccountRevisionChanged
-from axile.server._native._trading import AccountAssets, Order, PriceData, Trade, Turnover
+from axile.server._native._trading import AccountAssets, Order, PriceData, Trade
 
 
-def _close_offset(runtime, symbol, sell, volume):
-    if runtime.ledger.execution is None:
-        get_account_assets(runtime)
-    return planning.single_close_offset(runtime, symbol, sell, volume)
-
-
-def _idle_position_version(runtime, *, reconciling: bool = False) -> tuple[int, int] | None:
+def idle_position_version(runtime, *, reconciling: bool = False) -> tuple[int, int] | None:
     """登记账户无挂单时的回报水位，报撤请求从发送时起即使旧快照失效。"""
     with runtime.broker._lock:
         if not runtime.broker.is_connected():
@@ -78,20 +72,8 @@ def _index_order_identities(runtime, orders: list[Order]) -> None:
             raise CtpRequestError(str(exc)) from exc
 
 
-def get_account_assets(runtime, *, positions: Literal["local", "broker"] = "broker") -> AccountAssets:
-    """读取虚拟交易所当前资金和持仓观测。"""
-    if positions == "local":
-        return read_execution_assets(runtime, runtime.ledger.execution, refresh_cash=True)
-    if runtime.ledger.execution is not None:
-        return read_execution_assets(runtime, runtime.ledger.execution)
-    return _sync_account(runtime)
-
-
-def _sync_account(runtime, *, execution: str | None = None, version: tuple[int, int] | None = None) -> AccountAssets:
-    """只有完整且未跨越交易回报的柜台快照可以重置权益基准。"""
-    if not runtime.ledger.complete:
-        order_queries.refresh_pending_orders(runtime)
-    revision = runtime.ledger.revision
+def query_positions_and_cash(runtime):
+    """按柜台协议读取资金和持仓并完成合约计价。"""
     accounts = dispatch(runtime, "ReqQryTradingAccount", runtime.broker.query_cash)
     positions = dispatch(runtime, "ReqQryInvestorPosition", runtime.broker.query_positions)
     catalog_execution.ensure_instrument_symbols(runtime, _position_catalog_symbols(positions))
@@ -100,12 +82,15 @@ def _sync_account(runtime, *, execution: str | None = None, version: tuple[int, 
         broker, partial(dispatch, runtime), positions, cache_only=runtime.ledger.execution is not None
     )
     assets = to_account_assets(accounts[-1], positions, broker._instruments, quotes=quotes, quote_errors=errors)
-    totals = Turnover.aggregate(assets)
-    # 柜台缺少累计量时，交由账本按逐笔成交和持仓核对。
-    confirmed = query_recent_trades(runtime) if totals is None or runtime.ledger.needs_fills(totals) else None
+    return assets
+
+
+@contextmanager
+def verified_positions(runtime, assets, execution, version):
+    """在同一交易会话内核对日期、组合仓位及查询期间的柜台变动。"""
     with runtime.broker._lock:
         if execution is not None:
-            if version != _idle_position_version(runtime, reconciling=True):
+            if version != idle_position_version(runtime, reconciling=True):
                 raise CtpRequestError("读取初始持仓期间委托或成交发生变化，请重新执行")
             if is_degraded_snapshot_source(assets.source) or any(
                 not isfinite(p.volume)
@@ -116,14 +101,7 @@ def _sync_account(runtime, *, execution: str | None = None, version: tuple[int, 
                 raise CtpRequestError("初始持仓不完整或有组合仓位，无法建立本轮持仓账本")
         runtime.broker._require_session_ready()
         try:
-            return runtime.ledger.remember_assets(
-                assets,
-                trading_day=runtime.broker._trading_day,
-                ctp=(totals, clock_now(tz=_SHANGHAI).timestamp() * 1000),
-                confirmed=confirmed,
-                execution=execution,
-                revision=revision,
-            )
+            yield runtime.broker._trading_day, clock_now(tz=_SHANGHAI).timestamp() * 1000
         except AccountRevisionChanged as exc:
             raise CtpRequestError("柜台持仓与委托或逐笔成交尚未对齐，已阻断本次下单") from exc
 
@@ -225,34 +203,6 @@ def _order_fields(ledger, symbol, order_id):
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 
-def initial_account_assets(runtime, *, require_positions=False, quantity=False) -> AccountAssets:
-    """资金链、独立清仓和规划共用本轮唯一一次柜台持仓查询。"""
-    runtime.broker._require_session_ready()
-    try:
-        return asset_observations.load_assets(runtime, require_positions=require_positions, quantity=quantity)
-    except RuntimeError as exc:
-        if require_positions and not isinstance(exc, CtpRequestError):
-            raise CtpRequestError(str(exc)) from exc
-        raise
-
-
-def load_initial_assets(runtime, execution: str) -> AccountAssets:
-    """读取无挂单时的起始持仓。"""
-    version = _idle_position_version(runtime, reconciling=True)
-    if version is None:
-        order_cancellation.cancel_all_orders(runtime)
-        version = _idle_position_version(runtime, reconciling=True)
-    if version is None:
-        raise CtpRequestError("上轮委托或成交尚未核清，已阻断本次下单")
-    return _sync_account(runtime, execution=execution, version=version)
-
-
-def _check_planned_orders(runtime):
-    catalog_execution.checkpoint(runtime.broker, runtime.executor)
-    if _idle_position_version(runtime) is None:
-        raise CtpRequestError("规划后出现未决委托或成交，请重新执行")
-
-
 def _accept_report(broker, ledger, outcome, row):
     with broker._lock:
         if broker._closed or broker._invalid_reason:
@@ -264,7 +214,7 @@ def _accept_report(broker, ledger, outcome, row):
         except RuntimeError as exc:
             broker._invalidate_connection(str(exc))
             return
-    if outcome and o.status != OrderStatus.UNKNOWN:
+    if outcome and o.status not in (OrderStatus.UNKNOWN, OrderStatus.SUBMITTED):
         outcome(o.order_id, "broker_rejected" if o.status == OrderStatus.REJECTED else "broker_acknowledged")
 
 
@@ -334,13 +284,14 @@ def _reject_report(broker, ledger, outcome, row, info, *, source: str) -> None:
             outcome(order_id, "broker_rejected", {"error_id": error_id, "error_msg": error_msg})
 
 
-def on_order(broker, ledger, outcome, row, *, cancel_error=None, request_id=None, insert_error=None, source=None):
+def on_order(broker, ledger, outcome, row, *, cancel_error=None, context=None, insert_error=None, source=None):
     """柜台提供撤单身份，账本独立处理回报，额度只记录结果。"""
     if cancel_error is not None:
         (symbol, order_id), (code, message) = cancel_error
-        ledger.report_failure("cancel_order", symbol, order_id, message, outcome="rejected")
-        if outcome:
-            outcome(request_id, "broker_rejected", {"error_id": code, "error_msg": message})
+        event_id, attempts = context or (None, None)
+        ledger.report_failure("cancel_order", symbol, order_id, message, event_id=event_id, outcome="rejected")
+        if outcome and attempts:
+            outcome(order_id, "broker_rejected", {"error_id": code, "error_msg": message}, attempts=attempts)
     elif source is not None:
         _reject_report(broker, ledger, outcome, row, insert_error, source=source)
     else:

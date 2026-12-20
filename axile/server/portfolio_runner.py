@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from multiprocessing import get_context
 from multiprocessing.connection import Connection
 from typing import TYPE_CHECKING, cast
@@ -12,6 +13,7 @@ from axile.channels.market_data import MarketDataUnavailable
 from axile.channels.simulation import SimulationAccount
 from axile.common.python_output import capture_python_output
 from axile.common.serialization import copy_data
+from axile.executor import asset_observations
 from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.server._native._trading import PriceData
@@ -266,17 +268,17 @@ async def calculate_portfolio(
             output=output,
         )
 
-    def calculate(owner: AccountRuntime):
+    def calculate(owner: AccountRuntime, read_assets=None):
         reference = None
         if str(account.trade_channel) == "ctp" and not execution_id:
-            from functools import partial
-
             from axile.executor.ctp.settlement import get_valuation_quote
 
             reference = partial(get_valuation_quote, owner)
+        if preview:
+            read_assets = partial(owner.ledger.read_assets, None, execution=None)
         context = Context(
             owner,
-            preview=preview,
+            read_assets=read_assets,
             settings=settings,
             reference_quote_reader=reference,
             use_reference_quotes=reference is not None and not trial and not preview,
@@ -294,8 +296,11 @@ async def calculate_portfolio(
     def run():
         from axile.server.account_runtime.execution import bind_execution
 
-        bind_execution(runtime, account, execution_id, trigger_source="portfolio_calculation")
-        return calculate(runtime)
+        pump = bind_execution(runtime, account, execution_id, trigger_source="portfolio_calculation")
+        return calculate(
+            runtime,
+            partial(asset_observations.initial_assets, runtime, execution_id, deadline=pump.controller.deadline),
+        )
 
     return await bounded(run, seconds=PORTFOLIO_FUNCTION_TIMEOUT_SECONDS)
 

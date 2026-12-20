@@ -14,6 +14,31 @@ if TYPE_CHECKING:
     from axile.server._native._trading import Order
 
 
+def sync_orders(ledger, send, read, *, drop_missing=False, force=False, symbol=None):
+    """首次校准补齐委托，显式查询始终刷新。在取得许可后记录版本。"""
+    if not force and ledger.complete:
+        return
+
+    def refresh():
+        watermark = ledger.order_version
+        ledger.accept_orders(read(), watermark, drop_missing=drop_missing, symbol=symbol)
+
+    send("query_order", refresh, symbol=symbol, metadata={"query_scope": "snapshot" if symbol is None else "symbol"})
+
+
+def repair_missing_trades(broker, ledger, send):
+    """只有按单补查的渠道需要逐笔取回账本缺少的成交。"""
+    for symbol, order_id in ledger.missing_orders():
+        symbol = broker._normalize_symbol(symbol)
+        rows = send(
+            "query_trades",
+            partial(broker.query_trades, symbol, order_id),
+            symbol=symbol,
+            metadata={"order_id": str(order_id)},
+        )
+        deliver_trades(broker, rows, symbol, order_id)
+
+
 def get_pending_orders(runtime, symbol=None):
     """核对委托后返回对应品种的账本视图。"""
     normalized = refresh_pending_orders(runtime, symbol)
@@ -24,18 +49,12 @@ def refresh_pending_orders(runtime, symbol: str | None = None, *, _reservation: 
     """一次柜台查询更新同一账户委托索引，执行引擎无需导出订单列表。"""
     normalized = None if symbol is None else runtime.broker._normalize_symbol(symbol)
 
-    def refresh():
-        watermark = runtime.ledger.order_version
-        orders = _read_pending(runtime, normalized)
-        runtime.ledger.accept_orders(orders, watermark, symbol=normalized)
-
-    dispatch(
-        runtime,
-        "query_order",
-        refresh,
+    sync_orders(
+        runtime.ledger,
+        partial(dispatch, runtime, ticket=_reservation),
+        partial(_read_pending, runtime, normalized),
+        force=True,
         symbol=normalized,
-        ticket=_reservation,
-        metadata={"query_scope": "snapshot" if symbol is None else "symbol"},
     )
     return normalized
 
