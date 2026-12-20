@@ -1,4 +1,4 @@
-"""在公共报撤接口外侧观察调用，保留账户控制拒绝及同步身份。"""
+"""记录策略收到的公开行情和报撤操作，保留账户控制拒绝及同步身份。"""
 
 from collections.abc import Callable
 from enum import Enum
@@ -49,6 +49,21 @@ def record_quote(owner, quote):
         )
     except Exception:  # 录制失败不能中断策略回调
         return
+
+
+def record_market_trade(owner, symbol: str, trade) -> None:
+    """将市场逐笔的毫秒时间转成录制使用的微秒。"""
+    if observe := replay_observer(owner):
+        observe(
+            f"/market_trade/{symbol}",
+            {
+                "symbol": symbol,
+                "price": trade.price,
+                "quantity": trade.quantity,
+                "source_time_us": trade.timestamp * 1000,
+                "is_maker": trade.buyer_maker,
+            },
+        )
 
 
 def _intent_value(value: object) -> object:

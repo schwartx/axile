@@ -30,7 +30,7 @@ from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.executor.order_cancellation import CancelNotAllowedError
 from axile.executor.pricing import ConvertedPricing
 from axile.executor.quota import AccountControlBlockedError, account_control_scope
-from axile.executor.replay_actions import replay_observer
+from axile.executor.replay_actions import record_market_trade
 from axile.executor.request import product_key
 from axile.executor.termination import ExecutionTerminated, ExecutionTerminationController
 from axile.server._native import _trading
@@ -130,17 +130,7 @@ class Feed:
             self.pump.signal()
 
     def _trade(self, trade: MarketTrade) -> None:
-        if observe := replay_observer(self.owner):
-            observe(
-                f"/market_trade/{self.symbol}",
-                {
-                    "symbol": self.symbol,
-                    "price": trade.price,
-                    "quantity": trade.quantity,
-                    "source_time_us": trade.timestamp * 1000,
-                    "is_maker": trade.buyer_maker,
-                },
-            )
+        record_market_trade(self.owner, self.symbol, trade)
         if self.state.trade(self.pump.engine, trade):
             self.pump.signal()
 
