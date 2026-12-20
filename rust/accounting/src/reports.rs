@@ -189,15 +189,16 @@ impl Account {
     }
 
     /// 只处理柜台同步明确拒绝。超时或连接中断不能释放额度。
-    pub fn not_sent(&mut self, key: OrderKey) {
-        if !self.orders.get(&key).is_some_and(|o| {
+    pub fn not_sent(&mut self, key: &OrderKey) -> bool {
+        if !self.orders.get(key).is_some_and(|o| {
             let o = o.read();
-            o.status() == Status::Pending && o.traded() == 0.
+            !o.reported && o.fills.is_empty()
         }) {
-            return;
+            return false;
         }
-        self.orders.remove(&key);
+        self.orders.remove(key);
         self.revision += 1;
+        true
     }
 
     pub(crate) fn entity(&mut self, key: &OrderKey) -> Shared<Order> {

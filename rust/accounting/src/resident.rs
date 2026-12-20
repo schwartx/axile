@@ -1000,8 +1000,9 @@ impl Resident {
     }
 
     pub fn not_sent(&mut self, key: Key) {
-        self.session.execution.owned.remove(&key);
-        self.account.not_sent(key);
+        if self.account.not_sent(&key) {
+            self.session.execution.owned.remove(&key);
+        }
     }
 
     pub(crate) fn book_trade(&mut self, row: TradeRow, terms: TradeTerms) -> bool {
