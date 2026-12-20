@@ -132,20 +132,12 @@ def _send_cancel(runtime, symbol: str, order_id: str, authorize, event_id) -> bo
             raise ValueError(f"找不到订单撤单键: {order_id}")
         broker = runtime.broker
 
-        authorized = False
-
-        def before_send():
-            nonlocal authorized
-            authorize()
-            authorized = True
-            return event_id
-
         def cancel():
+            authorize()
             try:
-                return broker.cancel_order(symbol, order_id, key=key, before_send=before_send)
+                return broker.cancel_order(symbol, order_id, key=key, event_id=event_id)
             except Exception:
-                if authorized:
-                    runtime.ledger.invalidate_assets()
+                runtime.ledger.invalidate_assets()
                 raise
 
         return dispatch(runtime, "ReqOrderAction", cancel, symbol=symbol)
@@ -166,9 +158,9 @@ def _cancel_and_confirm(runtime, symbol: str, order_id: str) -> bool:
         reply = runtime.broker.cancel_order(symbol, order_id)
     except (MemoryError, ExecutionTerminated):
         raise
-    except Exception:
-        # 执行期间由账本调度核对；单独的撤单请求也必须有终态证据才能收敛。
-        if runtime.ledger.execution is not None:
+    except Exception as exc:
+        # 限流期间先反馈额度，不再立即发送核对请求。
+        if getattr(exc, "rate_limit_observation", None) is not None or runtime.ledger.execution is not None:
             raise
         if order_queries.reconcile_terminal_order(runtime, symbol, order_id) is None:
             raise

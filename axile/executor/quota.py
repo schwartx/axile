@@ -151,13 +151,21 @@ class Quota:
 
             operation, call = control_request(self, operation, call, fields)
 
+        def invoke(*args):
+            try:
+                return call(*args)
+            except Exception as exc:
+                if (limit := getattr(exc, "rate_limit_observation", None)) is not None:
+                    self.risk.broker_limit(*limit)
+                raise
+
         return self.risk.dispatch(
             self,
             (ticket, operation, symbol, fields.get("order_id")),
             self.operation_source,
             quota_deadlines.get(),
             command_budget.get(),
-            call,
+            invoke,
             fields,
         )
 

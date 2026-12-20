@@ -411,22 +411,15 @@ def _send_order(
         from axile.executor.ctp.errors import CtpRequestError
 
         broker = runtime.broker
-        pending = None
-
-        def before_send(order):
-            nonlocal pending
-            authorize(order)
-            pending = (symbol, order.order_id)
-
+        req, order = broker.prepare_order(symbol, direction, order_type, volume, price, **kwargs)
+        authorize(order)
         try:
-            return broker.place_order(symbol, direction, order_type, volume, price, before_send=before_send, **kwargs)
+            return broker.send_prepared_order(req, order)
         except CtpRequestError:
-            if pending:
-                runtime.ledger.not_sent(pending)
+            runtime.ledger.not_sent((symbol, order.order_id))
             raise
         except Exception:
-            if pending:
-                runtime.ledger.invalidate_assets()
+            runtime.ledger.invalidate_assets()
             raise
     if runtime.channel_type == "rebalance_signal":
         return runtime.broker.place_order(

@@ -1011,12 +1011,17 @@ class CTPBroker(Broker):
             offset=OFFSETS.get(offset, ""),
         )
 
-    def place_order(self, symbol, direction, order_type, volume, price=0, *, before_send=None, **kwargs):
+    def place_order(self, symbol, direction, order_type, volume, price=0, **kwargs):
         """先确认委托身份，再提交报单。"""
         with self._lock:
             req, order = self.prepare_order(symbol, direction, order_type, volume, price, **kwargs)
-            if before_send:
-                before_send(order)
+            return self.send_prepared_order(req, order)
+
+    def send_prepared_order(self, req, order):
+        """发送已准备的原生委托，拒绝跨交易会话使用旧委托编号。"""
+        with self._lock:
+            if order.trading_day != self._trading_day or order.ctp_key[:2] != (self._front_id, self._session_id):
+                raise CtpRequestError("CTP 委托准备后会话已变化，请重新报单")
             self._send("ReqOrderInsert", req)
             return order
 
@@ -1040,7 +1045,7 @@ class CTPBroker(Broker):
             )
             return self.build_order(symbol, direction, order_type, volume, price, offset)
 
-    def cancel_order(self, symbol, order_id, *, key=None, before_send=None):
+    def cancel_order(self, symbol, order_id, *, key=None, event_id=None):
         """用柜台撤单键或同交易日的稳定委托号撤单。"""
         validate_instrument(symbol)
         validate_cancel_id(order_id)
@@ -1055,7 +1060,6 @@ class CTPBroker(Broker):
             rid = self._next_id()
             # OnErrRtnOrderAction 只返回请求字段，没有独立的请求号参数。
             req.RequestID = rid
-            event_id = before_send() if before_send else None
             self._cancel_targets[rid] = (symbol, order_id, event_id)
             if len(self._cancel_targets) > 512:
                 self._cancel_targets.popitem(last=False)
