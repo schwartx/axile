@@ -12,7 +12,7 @@ from uuid import uuid4
 from weakref import finalize
 
 from axile.executor.algorithms.utils.clock import get_default_clock
-from axile.server._native import _trading
+from axile.server._native._trading import Risk
 
 _scope: ContextVar[tuple | None] = ContextVar("quota_scope", default=None)
 
@@ -71,7 +71,7 @@ def dispatch(owner, operation, call, *, symbol=None, ticket=None, metadata=None)
         return guard.dispatch(operation, call, symbol=symbol, ticket=ticket, metadata=metadata)
 
 
-class AccountRisk(_trading.Risk):
+class AccountRisk(Risk):
     """同一账户的所有额度会话共享等待事件和执行唤醒回调。"""
 
     __slots__ = ("signals", "on_change")
@@ -121,13 +121,13 @@ class Quota:
     @classmethod
     def standalone(cls, channel, run=None, *, risk=None, clock=None):
         """为不持久化的独立调用直接绑定风控。"""
-        from axile.server._native import _core
+        from axile.server._native._core import AccountControlPolicy
 
         guard = cls(
             account_id=None,
             execution_id=run,
             channel=channel,
-            policy=_core.AccountControlPolicy(timezone="UTC"),
+            policy=AccountControlPolicy(timezone="UTC"),
             wait_clock=clock or get_default_clock(),
         )
         guard.bind(risk)
