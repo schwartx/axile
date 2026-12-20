@@ -369,21 +369,19 @@ pub(crate) fn validate_on(
     let mut valid = independent || steps.is_empty();
     let mut invalid_groups = Vec::new();
     for step in steps {
-        let current = step["status"] != "cancelled"
-            && runnable_group(connection, &step, request, false)?.is_some();
-        valid |= current;
+        if step["status"] != "cancelled"
+            && runnable_group(connection, &step, request, false)?.is_some()
+        {
+            valid = true;
+            continue;
+        }
         connection
             .execute(
-                "UPDATE supplement_step SET status=?2 WHERE id=?1",
-                params![
-                    text(&step, "id")?,
-                    if current { "queued" } else { "cancelled" }
-                ],
+                "UPDATE supplement_step SET status='cancelled' WHERE id=?1",
+                [text(&step, "id")?],
             )
             .map_err(database)?;
-        if !current {
-            invalid_groups.push(text(&step, "group_id")?.to_owned())
-        }
+        invalid_groups.push(text(&step, "group_id")?.to_owned());
     }
     for group_id in invalid_groups {
         cancel_groups_in_connection(
