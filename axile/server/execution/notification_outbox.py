@@ -1,6 +1,8 @@
 """按账户顺序派发持久化通知，不重试失败或未知结果。"""
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 import loguru
 
@@ -19,13 +21,11 @@ _rerun: set[int] = set()
 
 def wake_notifications(account_id: int) -> None:
     """为账户启动一个按持久化顺序消费的通知运行器。"""
-    if recovering:
-        return
     task = _tasks.get(account_id)
-    if task is None or task.done():
-        _tasks[account_id] = asyncio.create_task(_dispatch(account_id))
-    else:
+    if recovering or (task is not None and not task.done()):
         _rerun.add(account_id)
+    else:
+        _tasks[account_id] = asyncio.create_task(_dispatch(account_id))
 
 
 async def _dispatch(account_id: int) -> None:
@@ -73,10 +73,18 @@ async def _dispatch(account_id: int) -> None:
             asyncio.get_running_loop().call_soon(wake_notifications, account_id)
 
 
-async def recover_notifications() -> None:
-    """恢复未开始事件；调用结果不明的事件永久标记 unknown。"""
-    result = await native_operation("notifications_recover", {"finished_at": clock_now().isoformat()})
+@asynccontextmanager
+async def recover_notifications() -> AsyncIterator[None]:
+    """启动收尾和通知恢复期间只记唤醒，避免新投递被判成上次中断。"""
+    global recovering
+    recovering = True
+    try:
+        yield
+        result = await native_operation("notifications_recover", {"finished_at": clock_now().isoformat()})
+    finally:
+        recovering = False
     for error in result["summary_errors"]:
         loguru.logger.warning("通知事件已保留为未知，恢复摘要失败: {}", error)
-    for account_id in result["account_ids"]:
+    for account_id in _rerun.union(result["account_ids"]):
+        _rerun.discard(account_id)
         wake_notifications(account_id)
