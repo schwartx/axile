@@ -118,13 +118,16 @@ fn summarize(
 }
 
 impl Resident {
-    fn result_orders(&self, symbol: &str) -> (Vec<OrderRow>, Vec<crate::execution::Evidence>) {
+    pub fn result_orders(
+        &self,
+        symbol: Option<&str>,
+    ) -> (Vec<OrderRow>, Vec<crate::execution::Evidence>) {
         let mut owned: Vec<_> = self
             .session
             .execution
             .owned
             .iter()
-            .filter(|(k, _)| k.0 == symbol)
+            .filter(|(k, _)| symbol.is_none_or(|s| k.0 == s))
             .collect();
         owned.sort_unstable_by_key(|(_, o)| o.seq);
         let mut orders = Vec::new();
@@ -173,7 +176,7 @@ impl Driver {
             ));
         }
         for job in &self.jobs {
-            let (orders, evidence) = book.result_orders(&job.symbol);
+            let (orders, evidence) = book.result_orders(Some(&job.symbol));
             let task = job.plan.baseline.map(|_| &job.plan);
             let start = job.plan.baseline;
             let target = job.opening.or_else(|| task.and_then(|t| t.goal()));

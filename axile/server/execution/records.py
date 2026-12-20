@@ -79,7 +79,9 @@ def _record(account_id, execution_id, result, success, created_at):
 
 def stage_termination(row: Receipt, result: dict[str, object]) -> None:
     """终止只保存已取得的部分事实，撤单反馈在最终事务提交。"""
-    request = _record(row.account_id, row.execution_id, {**result, "outcome": "terminated"}, False, now_str())
+    request = _record(
+        row.account_id, row.execution_id, {**to_payload(result, mode="json"), "outcome": "terminated"}, False, now_str()
+    )
     request["stage_only"] = True
     native_operation_sync("persist_execution_state", request)
 

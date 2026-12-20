@@ -422,6 +422,12 @@ class ExecutionLoop:
             except ExecutionTerminated as exc:
                 # 保留撤单证据，释放已退出的策略任务和行情引用。
                 traceback.clear_frames(exc.__traceback__)
+                symbols = {}
+                for order in self.book.execution_orders(self.execution_id):
+                    row = symbols.setdefault(order.symbol, {"symbol": order.symbol, "orders": []})
+                    row["orders"].append(order)
+                if symbols:
+                    exc.raw_result = {"symbol_results": symbols}
                 raise
             finally:
                 self.engine.release_queued()

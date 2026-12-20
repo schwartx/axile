@@ -207,6 +207,12 @@ impl PyLedger {
     fn prepare_execution(&mut self, id: &str) -> PyResult<()> {
         self.0.prepare_execution(id).map_err(error)
     }
+    fn execution_orders(&self, id: &str) -> Vec<PyOrder> {
+        if self.0.execution() != Some(id) {
+            return Vec::new();
+        }
+        views(self.0.result_orders(None).0)
+    }
     fn end_execution(&mut self) {
         self.0.end_execution();
     }
