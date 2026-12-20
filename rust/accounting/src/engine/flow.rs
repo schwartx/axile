@@ -47,42 +47,22 @@ impl Driver {
                 "期权无内在价值，已跳过行权",
             ));
         }
+        self.require_owner(book, run)?;
+        let mut wait = None;
         let cancel = if let Action::Cancel(key, _) = &cmd.action {
+            let (_, _, replace) = self
+                .dispatching
+                .get(&cmd.ticket)
+                .ok_or_else(|| invalid("发送请求已失效"))?;
+            let session = risk.control(&self.control)?;
+            if *replace {
+                wait = Self::place_wait(risk, session, &key.0, &session.window(wall)?);
+            }
             Some(key)
         } else {
             None
         };
-        self.final_check(book, risk, run, cmd.leg, cmd.ticket, now, wall, cancel)
-    }
-
-    pub fn final_check(
-        &self,
-        book: &Resident,
-        risk: &Risk,
-        run: &str,
-        leg: u64,
-        ticket: u64,
-        now: f64,
-        wall: i64,
-        cancel: Option<&Key>,
-    ) -> Result<bool, Failure> {
-        self.require_owner(book, run)?;
-        let mut wait = None;
-        if cancel.is_some() {
-            let id = &self.control;
-            let (_, _, replace) = self
-                .dispatching
-                .get(&ticket)
-                .ok_or_else(|| invalid("发送请求已失效"))?;
-            let session = risk
-                .controls
-                .get(id)
-                .ok_or_else(|| invalid("流控会话已结束"))?;
-            if let Some(k) = cancel.filter(|_| *replace) {
-                wait = Self::place_wait(risk, session, &k.0, &session.window(wall)?);
-            }
-        }
-        self.check_command(book, leg, ticket, now, cancel, wait)
+        self.check_command(book, cmd.leg, cmd.ticket, now, cancel, wait)
     }
     fn place_wait(
         risk: &Risk,
