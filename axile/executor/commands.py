@@ -23,7 +23,7 @@ from axile.executor.market_data_validation import (
 )
 from axile.executor.models.value_conversion import PriceValueConversion
 from axile.executor.order_input_validation import normalize_order_enums, validate_order_numbers
-from axile.executor.quota import AccountControlBlockedError, dispatch
+from axile.executor.quota import dispatch
 from axile.executor.replay_actions import replay_operation
 from axile.executor.termination import ExecutionTerminated
 from axile.server._native._trading import AccountAssets, Order, PriceData
@@ -251,6 +251,11 @@ def _read_result_assets(owner, pump) -> tuple[AccountAssets, str | None]:
         return AccountAssets.unavailable(), execution_error_message(exc, "最终持仓查询")
 
 
+def order_rejected(exc: Exception) -> bool:
+    """只接受柜台同步拒绝码或渠道确认的拒单。"""
+    return getattr(exc, "return_code", None) is not None or getattr(exc, "order_rejected", False)
+
+
 @replay_operation("place_order")
 def place_order(
     runtime,
@@ -328,15 +333,10 @@ def place_order(
                     order = order.with_conversion(_conversion)
                 runtime.ledger.accept_submission(normalized_symbol, reservation, order)
             except Exception as exc:
-                unknown = confirmed and not isinstance(exc, (MarketDataUnavailableError, AccountControlBlockedError))
+                rejected = not confirmed or order_rejected(exc)
+                unknown = not rejected
                 if reservation is not None:
-                    unknown = runtime.ledger.fail_send(
-                        normalized_symbol,
-                        reservation,
-                        not confirmed
-                        or getattr(exc, "return_code", None) is not None
-                        or getattr(exc, "order_rejected", False),
-                    )
+                    unknown = runtime.ledger.fail_send(normalized_symbol, reservation, rejected)
                 runtime.ledger.report_failure(
                     "place_order",
                     normalized_symbol,

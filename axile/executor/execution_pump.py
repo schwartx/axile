@@ -18,7 +18,7 @@ from axile.executor.algorithms.core.base import AlgorithmFunc
 from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError, MarketTrade
 from axile.executor.algorithms.exceptions import execution_error_message
 from axile.executor.algorithms.utils.clock import get_default_clock
-from axile.executor.commands import validate_quote
+from axile.executor.commands import order_rejected, validate_quote
 from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.executor.models.execution_result import (
     AlgorithmResult,
@@ -52,7 +52,7 @@ def failure(exc: Exception) -> Failure:
         return exc.reason_code, str(exc), True, None
     if isinstance(exc, AccountControlBlockedError):
         return exc.reason_code or "COMMON.ACCOUNT_CONTROL.BLOCKED", exc.execution_error, True, None
-    if getattr(exc, "return_code", None) is not None or getattr(exc, "order_rejected", False):
+    if order_rejected(exc):
         return "COMMON.ORDER.REJECTED", execution_error_message(exc, "报单"), False, None
     return "COMMON.EXECUTION.ERROR", execution_error_message(exc), False, None
 
