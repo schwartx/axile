@@ -14,11 +14,14 @@ def normalize_quote_time(quote: PriceData, product: tuple[str, str] | None) -> P
     native = quote.trading_day
     day = resolve_quote_trading_day(quote.update_time, native, sessions, is_trading_day)
     value, status, reason = resolve_quote_time(quote.update_time, day, sessions, is_trading_day)
+    timestamp = quote.timestamp if value else 0
+    if status == "normalized":
+        timestamp = int(datetime.fromisoformat(value).timestamp() * 1000)
     return quote.updated(
         raw_trading_day=native if day != native else quote.raw_trading_day,
         trading_day=day,
         update_time=value,
-        timestamp=int(datetime.fromisoformat(value).timestamp() * 1000) if value else 0,
+        timestamp=timestamp,
         event_time_status=status,
         normalized_date=value[:10] if value else "",
         event_time_reason=reason,
