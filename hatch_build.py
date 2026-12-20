@@ -33,7 +33,8 @@ def verify_trading(module):
         raise RuntimeError('Missing account ledger')
     if not all(callable(getattr(module, name, None)) for name in ('OrderSweep','preview_weights','clear_targets','stage_closed','futures_scope')):
         raise RuntimeError('Missing account operations')
-    if not all(callable(getattr(module.Risk, method, None)) for method in ('control_baseline', 'open_control', 'control_snapshot', 'control_records', 'dispatch')):
+    if not all(callable(getattr(module.Risk, method, None)) for method in ('control_baseline', 'open_control', 'control_snapshot', 'control_records',
+            'enqueue', 'poll', 'release', 'control_fields', 'control_mirror', 'confirm', 'finish')):
         raise RuntimeError('Missing account risk control')
     if not all(callable(getattr(module.Executor, method, None)) for method in ('advance', 'respond', 'strategy_position', 'stage_execution', 'execution_symbols')):
         raise RuntimeError('Missing execution engine')

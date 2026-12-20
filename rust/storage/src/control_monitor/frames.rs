@@ -380,7 +380,7 @@ impl QuotaMonitor {
                 Value::Null
             } else {
                 let result = history.call1((
-                    policies.remove(&id).unwrap(),
+                    policies.remove(&id).unwrap().flow_input(),
                     json_to_py(py, &cache.history)?,
                     now,
                 ))?;
