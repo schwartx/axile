@@ -113,13 +113,9 @@ _REQUESTS = {
 
 def control_request(name, fields):
     """映射柜台原生请求名及其额度组。"""
-    operation = name
-    if name.startswith("Req"):
-        action = fields.pop("option_action", None)
-        key = (name, action) if name in {"ReqExecOrderInsert", "ReqExecOrderAction"} else name
-        if key not in _REQUESTS:
-            raise ValueError(f"未知 CTP 指令: {name}")
-        operation = _REQUESTS[key]
-        fields.update(request_name=name, group="ctp_td_global")
-
-    return operation
+    action = fields.pop("option_action", None)
+    key = (name, action) if name in {"ReqExecOrderInsert", "ReqExecOrderAction"} else name
+    if key not in _REQUESTS:
+        raise ValueError(f"未知 CTP 指令: {name}")
+    fields.update(request_name=name, group="ctp_td_global")
+    return _REQUESTS[key]
