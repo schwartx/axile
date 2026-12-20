@@ -103,7 +103,9 @@ def _evaluate(code: str, context: Context) -> PortfolioTarget:
         raise ValueError("脚本必须定义 calculate_portfolio(context) 函数")
     if not accepts_context(function):
         raise TypeError("calculate_portfolio 必须是同步函数，且只能接收一个位置参数 context")
-    return PortfolioTarget.from_result(function(context))
+    target = PortfolioTarget.from_result(function(context))
+    target.reference_quotes = context.reference_quotes
+    return target
 
 
 __all__ = [

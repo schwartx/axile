@@ -80,8 +80,7 @@ def _run_sample_portfolio_child(
         else:
             context = Context(settings=settings)
         with capture_python_output(output):
-            result = calculate_portfolio_target(code, context)
-        payload = {"mode": result.mode, "targets": result.targets}
+            payload = calculate_portfolio_target(code, context)
     except BaseException as exc:  # noqa: BLE001 - 子进程边界统一回传结构化错误
         payload = exc if isinstance(exc, PortfolioFunctionError) else _error_from_exception(exc)
     try:
@@ -165,7 +164,7 @@ def _run_portfolio(
         ) from None
     except EOFError as exc:
         raise _error_from_exception(RuntimeError(f"组合试跑子进程异常退出: {exc}")) from exc
-    return PortfolioTarget.from_result(payload)
+    return cast(PortfolioTarget, payload)
 
 
 def run_portfolio_child(
@@ -274,9 +273,7 @@ async def calculate_portfolio(
         if execution_id:
             _ = context.account
         with capture_python_output(output):
-            target = calculate_portfolio_target(code, context, checkpoint=checkpoint)
-        target.reference_quotes = context.reference_quotes
-        return target
+            return calculate_portfolio_target(code, context, checkpoint=checkpoint)
 
     if not execution_id:
         return await native_call(runtime.read_sync, account, partial(calculate, checkpoint=checkpoint))
