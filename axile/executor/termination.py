@@ -5,18 +5,14 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC
 
-from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now
+from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso
 
 TERMINATION_TRIGGER_OPERATOR = "operator"
 TERMINATION_TRIGGER_DISCONNECT = "disconnect"
 TERMINATION_TRIGGER_EXTERNAL_ORDER = "external_order"
 TERMINATION_TRIGGER_TIMEOUT = "timeout"
-
-
-def termination_ack_now() -> str:
-    """沿用终止记录的本地 ISO 秒精度。"""
-    return clock_now().isoformat(timespec="seconds")
 
 
 class ExecutionTerminated(RuntimeError):
@@ -150,9 +146,9 @@ class ExecutionTerminationController:
         # 人工请求的首次确认独立于超时或断线，后到请求不能沿用更早的时间。
         with self._ack_lock:
             if trigger == TERMINATION_TRIGGER_OPERATOR:
-                self._operator_ack = self._operator_ack or termination_ack_now()
+                self._operator_ack = self._operator_ack or clock_now_iso(tz=UTC)
                 ack = self._operator_ack
             else:
-                self._stop_ack = self._stop_ack or termination_ack_now()
+                self._stop_ack = self._stop_ack or clock_now_iso(tz=UTC)
                 ack = self._stop_ack
         raise ExecutionTerminated(reason=reason, mode=mode, acked_at=ack, trigger=trigger)
