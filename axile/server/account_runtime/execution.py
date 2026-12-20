@@ -229,14 +229,12 @@ def _end_execution(runtime):
 async def _run(runtime, pump, market):
     from axile.server.execution import rebalance
 
-    facts = None
-    evidence: dict[str, Any] = {}
-    snapshot = None
+    evidence: dict[str, Any] | None = None
+    target = snapshot = None
     key = pump.execution_id
     clear = pump.close_all_positions
     action = "清仓" if clear else "调仓"
     try:
-        account = runtime.config
         now = clock_now(tz=SCHEDULER_TIMEZONE)
         if market.status == CalendarDecisionStatus.UNAVAILABLE:
             raise ValueError("交易日历不可用，无法确认交易时段")
@@ -270,8 +268,7 @@ async def _run(runtime, pump, market):
                     if missing_packages(account.trade_channel):
                         raise ValueError(f"请先安装 {str(account.trade_channel).upper()} 对应的依赖")
                     if clear:
-                        evidence["algorithm"] = clear_algorithm(account)
-                        target = None
+                        evidence = {"algorithm": clear_algorithm(account)}
                     else:
                         target, snapshot, raw = await rebalance.calculate_target(runtime, account, key)
                         evidence = await rebalance.prepare_rebalance(account, raw, target.mode)
@@ -281,7 +278,6 @@ async def _run(runtime, pump, market):
                             evidence["require_portfolio_positions"] = True
                     if account.execution_notification_code or not row.independent_request:
                         evidence["server_notification"] = True
-                    facts = evidence
                     notification = await load_notification_snapshot(account, evidence.get("last_target"))
                     label = "按品种" if evidence.get("product_algorithms") else evidence["algorithm"].get("method")
                     if not label:
@@ -306,9 +302,9 @@ async def _run(runtime, pump, market):
     except CancelledBeforeStart:
         return
     except Exception as exc:
-        if facts is not None:
-            facts = records.input_facts(account, facts, target, {}, clear=clear)
-        await _record_failure(runtime, key, facts, action, exc)
+        if evidence is not None:
+            evidence = records.input_facts(account, evidence, target, {}, clear=clear)
+        await _record_failure(runtime, key, evidence, action, exc)
     finally:
         runtime.executor = None
         runtime.task = None
