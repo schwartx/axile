@@ -8,9 +8,8 @@ from axile.executor import quota
 
 def bind_channel(runtime):
     """连接柜台回报与账本。"""
-    broker, ledger = runtime.broker, runtime.ledger
-
-    bind_reports(broker, ledger, catalog=partial(_catalog, runtime))
+    runtime.logger = runtime.logger.bind(account_id=runtime.account_id)
+    bind_reports(runtime.broker, runtime.ledger, catalog=partial(_catalog, runtime))
 
 
 def bind_reports(broker, ledger, *, catalog=None):

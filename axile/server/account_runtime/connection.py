@@ -47,8 +47,6 @@ def _create(runtime: AccountRuntime) -> None:
     ledger = runtime.ledger
     broker = create_broker(config)
     _bind_channel(runtime, plugin, broker)
-    if str(account.trade_channel) == "ctp":
-        runtime.logger = runtime.logger.bind(account_id=account.id)
     _bind_notifications(runtime, broker, ledger)
 
 
