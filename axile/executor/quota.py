@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import partial
 from threading import Event, Lock
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 from weakref import finalize
 
 from axile.executor.algorithms.utils.clock import get_default_clock
-from axile.server._native._trading import Risk
+from axile.server._native._trading import Order, Risk
 
 _scope: ContextVar[tuple | None] = ContextVar("quota_scope", default=None)
 
@@ -57,7 +58,7 @@ def account_control_scope(guard, *, source=None, command=None):
         _scope.reset(token)
 
 
-def dispatch(owner, operation, call, *, symbol=None, ticket=None, metadata=None):
+def dispatch[T](owner, operation, call: Callable[..., T], *, symbol=None, ticket=None, metadata=None) -> T:
     """按当前账户操作的额度会话调度渠道调用。"""
     guard = get_control_session(owner)
     resident = getattr(owner, "risk", None)
@@ -159,7 +160,7 @@ class Quota:
     def _now_ms(self):
         return int(self.wait_clock.time() * 1000)
 
-    def dispatch(self, operation, call, *, symbol=None, metadata=None, ticket=None):
+    def dispatch[T](self, operation, call: Callable[..., T], *, symbol=None, metadata=None, ticket=None) -> T:
         """向风控提交渠道操作及其调用上下文。"""
         fields = dict(metadata or {})
 
@@ -184,7 +185,7 @@ class Quota:
                 result = call()
                 fetched = operation in ("query_order", "query_trades", "query_account", "query_positions")
                 outcome = "fetched" if fetched else "accepted"
-            order = result.order_id if operation == "place_order" and result is not None else None
+            order = cast(Order, result).order_id if operation == "place_order" and result is not None else None
             self.risk.finish(session, index, outcome, order)
         except BaseException as exc:
             self.risk.finish(session, index, "downstream_error", limit=getattr(exc, "rate_limit_observation", None))
