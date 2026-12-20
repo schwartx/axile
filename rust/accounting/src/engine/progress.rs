@@ -134,9 +134,6 @@ impl Driver {
                 }
                 continue;
             }
-            if self.jobs.iter().any(|j| j.symbol == symbol) {
-                return Err(invalid("重复品种任务"));
-            }
             let mut job = Job {
                 plan: Default::default(),
                 symbol,
@@ -261,12 +258,9 @@ impl Driver {
                 let planning = book.planning(inputs.keys().map(|&symbol| symbol.as_str()));
                 let mut sized = Vec::with_capacity(plans.len());
                 for mut plan in plans {
-                    let (_, weight, risk, closed, _) = inputs
+                    let (_, weight, risk, ..) = inputs
                         .remove(&plan.symbol)
                         .ok_or_else(|| invalid("换算品种不属于本阶段"))?;
-                    if *closed {
-                        return Err(invalid("组合关闭的品种不能参与下单"));
-                    }
                     let rules = &mut plan.rules;
                     rules.clear = self.clearing || *risk;
                     let position = planning.position(&plan.symbol, !opening && rules.managed())?;
