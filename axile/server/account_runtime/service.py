@@ -281,6 +281,7 @@ class AccountService(AccountServiceServicer):
 
     async def GetInstruments(self, request, context):
         """初始化中也能独立查询柜台，不能等交易槽位。"""
+        self.runtime.require_active()
         return await native_call(self.runtime.catalog.fetch, request)
 
     async def _ctp(self, query):
