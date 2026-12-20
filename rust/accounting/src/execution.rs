@@ -468,24 +468,6 @@ pub(crate) struct Reservation {
     pub(crate) state: SendState,
 }
 
-impl Resident {
-    pub fn sell_requires_query(&self) -> bool {
-        self.execution().is_none()
-    }
-
-    pub fn check_sell(&self, symbol: &str, qty: f64, broker: Option<f64>) -> LedgerResult<()> {
-        let available = if self.sell_requires_query() {
-            broker.ok_or_else(|| runtime("卖平前账户执行已结束，请重新查询可平数量"))?
-        } else {
-            self.position_quantities(symbol)?.3
-        };
-        if available + 1e-9 >= qty {
-            return Ok(());
-        }
-        Err(crate::resident::invalid(format!("GM A股账户不支持空仓卖平或超出可平数量: symbol={symbol}, requested={qty}, available={available}")))
-    }
-}
-
 impl SymbolExecution {
     pub(crate) fn opening_leg(&self, buy: bool) -> bool {
         self.futures

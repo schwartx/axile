@@ -72,6 +72,26 @@ def _assets(broker, ledger, send, positions, execution):
     return assets
 
 
+def check_sell(runtime, symbol: str, volume: int) -> None:
+    """核对 A 股可卖量，查询柜台期间也可能开始新一轮执行。"""
+    if not symbol.endswith((".SH", ".SZ", ".BJ")):
+        return
+    ledger = runtime.ledger
+    available = None
+    if ledger.execution is None:
+        available = dispatch(runtime, "query_positions", partial(runtime.broker._get_available_long_volume, symbol))
+    if (execution := ledger.execution) is not None:
+        position = ledger.execution_position(symbol, execution)
+        available = position.available_long if position is not None else None
+    if available is None:
+        raise RuntimeError("卖平前账户执行已结束或持仓未核清，请重新查询可平数量")
+    if available + 1e-9 >= volume:
+        return
+    raise ValueError(
+        f"GM A股账户不支持空仓卖平或超出可平数量: symbol={symbol}, requested={volume}, available={available}"
+    )
+
+
 def on_order(broker, ledger, order: Order) -> None:
     """只向账本提交本账户委托。"""
     if order.account_id == broker.account_id:

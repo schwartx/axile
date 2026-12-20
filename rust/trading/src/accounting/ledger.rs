@@ -717,12 +717,6 @@ impl PyLedger {
         }
         Ok((facts, self.effects(py, before)?))
     }
-    fn sell_requires_query(&self) -> bool {
-        self.0.sell_requires_query()
-    }
-    fn check_sell(&self, symbol: &str, qty: f64, broker: Option<f64>) -> PyResult<()> {
-        self.0.check_sell(symbol, qty, broker).map_err(error)
-    }
     fn fail_send(&mut self, symbol: &str, token: u64, rejected: bool) -> PyResult<bool> {
         self.0.fail_send(symbol, token, rejected).map_err(error)
     }

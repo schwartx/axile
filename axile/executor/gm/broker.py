@@ -62,11 +62,6 @@ from axile.server._native._trading import (
 )
 
 
-def _is_gm_ashare_symbol(symbol: str) -> bool:
-    """判断是否为 Axile 统一格式的沪深北 A 股标的."""
-    return symbol.endswith((".SH", ".SZ", ".BJ"))
-
-
 def _gm_available_volume(position: dict[str, Any]) -> float:
     """读取 GM 当前真实可平数量."""
     raw_available = position["available_now"]

@@ -429,15 +429,10 @@ def _send_order(
             **kwargs,
         )
     if runtime.channel_type == "gm":
-        from axile.executor.gm.broker import _is_gm_ashare_symbol
+        from axile.executor.gm import reports
 
-        if direction == OrderDirection.SELL and _is_gm_ashare_symbol(symbol):
-            available = None
-            if runtime.ledger.sell_requires_query():
-                available = dispatch(
-                    runtime, "query_positions", lambda: runtime.broker._get_available_long_volume(symbol)
-                )
-            runtime.ledger.check_sell(symbol, int(volume), available)
+        if direction == OrderDirection.SELL:
+            reports.check_sell(runtime, symbol, int(volume))
     elif runtime.channel_type == "tq":
         from axile.executor.tq import fills
 
