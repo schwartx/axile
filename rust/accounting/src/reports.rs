@@ -27,9 +27,15 @@ pub(crate) enum Gap {
 
 impl Order {
     fn status(&self) -> Status {
-        if !self.reported {
+        if self.reported {
+            self.report_status()
+        } else {
             Status::Pending
-        } else if self.fields.4 == crate::activity::CANCELED {
+        }
+    }
+
+    fn report_status(&self) -> Status {
+        if self.fields.4 == crate::activity::CANCELED {
             Status::Canceled
         } else if self.terminal() {
             Status::Closed
@@ -296,13 +302,7 @@ impl Account {
     ) -> bool {
         let volume = next.fields.2;
         let filled = next.fields.5;
-        let status = if next.fields.4 == crate::activity::CANCELED {
-            Status::Canceled
-        } else if next.terminal() {
-            Status::Closed
-        } else {
-            Status::Active
-        };
+        let status = next.report_status();
         let entity = self.entity(key);
         let mut order = entity.write();
         if order.reported
@@ -323,12 +323,13 @@ impl Account {
             }
             return false;
         }
-        if (order.status() == status || order.terminal())
+        let current = order.status();
+        if (current == status || order.terminal())
             && order.fields.5 == filled
             && order.fields.2 == volume
             && (order.close.is_some() || close.is_none())
         {
-            if order.status() != status {
+            if current != status {
                 return false;
             }
             order.update(next);
@@ -438,7 +439,7 @@ impl Account {
         traded.is_none_or(|n| same(n, totals.values().sum()))
             && self.orders.iter().all(|(key, o)| {
                 let o = o.read();
-                o.status() != Status::Pending && same(o.fields.5, *totals.get(key).unwrap_or(&0.))
+                o.reported && same(o.fields.5, *totals.get(key).unwrap_or(&0.))
             })
     }
 
