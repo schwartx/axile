@@ -151,8 +151,16 @@ pub fn claim(path: &str, request: &Value) -> Result<Value, AnalysisError> {
         if !settings.is_object() {
             return Err(invalid("notification settings must be an object"));
         }
-        let mut current = event(&connection, "sequence", sequence)?
-            .ok_or_else(|| invalid("notification disappeared"))?;
+        let mut current = connection
+            .query_row(
+                &format!(
+                    "UPDATE notification_event SET status='calling' \
+                     WHERE sequence=?1 AND status='pending' RETURNING {EVENT_COLUMNS}"
+                ),
+                [sequence],
+                event_row,
+            )
+            .map_err(database)?;
         let context = current["context"]
             .as_object_mut()
             .ok_or_else(|| invalid("notification context must be an object"))?;
@@ -161,8 +169,6 @@ pub fn claim(path: &str, request: &Value) -> Result<Value, AnalysisError> {
             .or_insert_with(|| json!({"id":account_id,"name":name}));
         current["code"] = json!(optional_text(&settings, "execution_notification_code")?);
         current["feishu_key"] = json!(optional_text(&settings, "feishu_key")?);
-        connection.execute("UPDATE notification_event SET status='calling' WHERE sequence=?1 AND status='pending'", [sequence]).map_err(database)?;
-        current["status"] = json!("calling");
         Ok(current)
     })
 }
