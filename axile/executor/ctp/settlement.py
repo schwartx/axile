@@ -10,9 +10,7 @@ from axile.common.china_futures import (
 )
 from axile.common.trading_calendar import is_trading_day
 from axile.executor import catalog_execution, order_queries
-from axile.executor.algorithms.utils.clock import (
-    clock_now_iso,
-)
+from axile.executor.algorithms.utils.clock import clock_now, clock_now_iso
 from axile.executor.ctp import dispatch
 from axile.executor.ctp.broker import (
     _position_catalog_symbols,
@@ -35,7 +33,7 @@ from axile.executor.market_data_validation import (
     market_data_error as validate_quote,
 )
 from axile.ledger import AccountRevisionChanged
-from axile.server._native._trading import AccountAssets, Order, PriceData, Trade
+from axile.server._native._trading import AccountAssets, Order, PriceData, Trade, Turnover
 
 
 def orders_idle(runtime, *, reconciling: bool = False) -> bool:
@@ -57,16 +55,32 @@ def _query_cash(runtime):
     return dispatch(runtime, "ReqQryTradingAccount", runtime.broker.query_cash)[-1]
 
 
-def query_positions_and_cash(runtime):
-    """按柜台协议读取资金和持仓并完成合约计价。"""
-    account = _query_cash(runtime)
-    positions = dispatch(runtime, "ReqQryInvestorPosition", runtime.broker.query_positions)
-    catalog_execution.ensure_instrument_symbols(runtime, _position_catalog_symbols(positions))
+def sync_positions(runtime, execution=None):
+    """柜台分别查询持仓和资金时，按账本版本核对查询期间收到的回报。"""
+    ledger = runtime.ledger
+    if not ledger.complete:
+        order_queries.refresh_pending_orders(runtime)
+    revision = ledger.revision
     broker = runtime.broker
+    account = _query_cash(runtime)
+    positions = dispatch(runtime, "ReqQryInvestorPosition", broker.query_positions)
+    catalog_execution.ensure_instrument_symbols(runtime, _position_catalog_symbols(positions))
     quotes, errors = valuation_quotes(
-        broker, partial(dispatch, runtime), positions, cache_only=runtime.ledger.execution is not None
+        broker, partial(dispatch, runtime), positions, cache_only=ledger.execution is not None
     )
-    return to_account_assets(account, positions, broker._instruments, quotes=quotes, quote_errors=errors)
+    assets = to_account_assets(account, positions, broker._instruments, quotes=quotes, quote_errors=errors)
+    totals = Turnover.aggregate(assets)
+    fills = query_recent_trades(runtime) if totals is None or ledger.needs_fills(totals) else None
+    with broker._lock:
+        broker._require_session_ready()
+        return ledger.remember_assets(
+            assets,
+            trading_day=broker._trading_day,
+            ctp=(totals, clock_now().timestamp() * 1000),
+            confirmed=fills,
+            execution=execution,
+            revision=revision,
+        )
 
 
 def _require_execution_ledger(runtime, execution: str | None) -> int:

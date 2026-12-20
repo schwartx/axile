@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.ctp import dispatch as ctp_dispatch
 from axile.executor.models.cash_flow import ChannelCashFlow, IncomeEntry
 from axile.server._native._trading import DEGRADED_SOURCES
@@ -64,7 +63,7 @@ def initial_assets(runtime, expected, *, require_positions=False, quantity=False
             cancel_all_orders(runtime)
             if not settlement.orders_idle(runtime, reconciling=True):
                 raise CtpRequestError("上轮委托或成交尚未核清，已阻断本次下单")
-        return sync_ctp_positions(runtime, expected)
+        return settlement.sync_positions(runtime, expected)
 
     execution = ledger.initial_execution(expected, require_positions)
     if execution is not None:
@@ -74,28 +73,3 @@ def initial_assets(runtime, expected, *, require_positions=False, quantity=False
 
         return fills.get_account_assets(runtime, execution=expected, valuation_cache_only=True)
     return get_account_assets(runtime, execution=expected)
-
-
-def sync_ctp_positions(runtime, execution=None):
-    """柜台分别查询持仓和资金时，按账本版本核对查询期间收到的回报。"""
-    from axile.executor import order_queries
-    from axile.executor.ctp import settlement
-    from axile.server._native._trading import Turnover
-
-    ledger = runtime.ledger
-    if not ledger.complete:
-        order_queries.refresh_pending_orders(runtime)
-    revision = ledger.revision
-    assets = settlement.query_positions_and_cash(runtime)
-    totals = Turnover.aggregate(assets)
-    fills = settlement.query_recent_trades(runtime) if totals is None or ledger.needs_fills(totals) else None
-    with runtime.broker._lock:
-        runtime.broker._require_session_ready()
-        return ledger.remember_assets(
-            assets,
-            trading_day=runtime.broker._trading_day,
-            ctp=(totals, clock_now().timestamp() * 1000),
-            confirmed=fills,
-            execution=execution,
-            revision=revision,
-        )
