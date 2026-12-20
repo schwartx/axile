@@ -27,10 +27,9 @@ pub fn side(
     Some((!buy, false, today))
 }
 pub fn confirmed(
-    mut row: crate::activity::TradeRow,
+    row: crate::activity::TradeRow,
     cash_stock: bool,
 ) -> LedgerResult<crate::ConfirmedFill> {
-    row.0 .3 = row.0 .3.trim().to_owned();
     let (long, open, _) =
         side(&row, cash_stock).ok_or_else(|| invalid("无法核对成交的持仓方向和开平"))?;
     Ok((row, (long, open)))
