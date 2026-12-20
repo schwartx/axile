@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from axile.executor.algorithms.utils.clock import clock_now
+from axile.executor.ctp import dispatch as ctp_dispatch
 from axile.executor.models.cash_flow import ChannelCashFlow, IncomeEntry
-from axile.executor.quota import dispatch
 from axile.server._native._trading import DEGRADED_SOURCES
 
 DEGRADED_SNAPSHOT_SOURCES = frozenset(DEGRADED_SOURCES)
@@ -30,7 +30,7 @@ def get_account_assets(runtime, *, positions="broker", execution=None):
 def get_account_cash_flows(runtime) -> list[ChannelCashFlow]:
     """查询渠道可提供的已发生出入金；未支持的渠道明确拒绝。"""
     if runtime.channel_type == "ctp":
-        return dispatch(runtime, "ReqQryTransferSerial", runtime.broker.get_account_cash_flows)
+        return ctp_dispatch(runtime, "ReqQryTransferSerial", runtime.broker.get_account_cash_flows)
     if runtime.plugin.read_income is not None:
         return runtime.plugin.read_income(runtime)
     raise NotImplementedError("该渠道暂不支持出入金流水查询")

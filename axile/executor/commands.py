@@ -16,6 +16,7 @@ from axile.executor import (
 from axile.executor.algorithms.core.context import ExecutionError
 from axile.executor.algorithms.exceptions import execution_error_message
 from axile.executor.constants.trading import OrderDirection, OrderType
+from axile.executor.ctp import dispatch as ctp_dispatch
 from axile.executor.market_data_validation import (
     MarketDataPurpose,
     MarketDataUnavailableError,
@@ -218,7 +219,7 @@ def _exercise(pump, owner, cmd: Any) -> tuple:
             )
 
         name = "ReqOptionSelfCloseInsert" if action == "self_close" else "ReqExecOrderInsert"
-        record = dispatch(owner, name, exercise, symbol=cmd.symbol, metadata={"option_action": action})
+        record = ctp_dispatch(owner, name, exercise, symbol=cmd.symbol, action=action)
     else:
         record = owner.broker.get_option_action_status(action)
     if record is None:

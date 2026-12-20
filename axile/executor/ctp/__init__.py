@@ -3,7 +3,7 @@
 from contextlib import nullcontext
 from functools import partial
 
-from axile.executor.quota import dispatch
+from axile.executor import quota
 
 
 def bind_channel(runtime):
@@ -111,11 +111,14 @@ _REQUESTS = {
 }
 
 
-def control_request(name, fields):
-    """映射柜台原生请求名及其额度组。"""
-    action = fields.pop("option_action", None)
+def dispatch(runtime, name, call, *, symbol=None, action=None):
+    """借用账户当前额度发送 CTP 请求。"""
+    return control_request(partial(quota.dispatch, runtime), name, call, symbol=symbol, action=action)
+
+
+def control_request(send, name, call, *, symbol=None, action=None):
+    """连接、诊断和交易在申请额度前统一翻译原生请求。"""
     key = (name, action) if name in {"ReqExecOrderInsert", "ReqExecOrderAction"} else name
     if key not in _REQUESTS:
         raise ValueError(f"未知 CTP 指令: {name}")
-    fields.update(request_name=name, group="ctp_td_global")
-    return _REQUESTS[key]
+    return send(_REQUESTS[key], call, symbol=symbol, metadata={"request_name": name, "group": "ctp_td_global"})

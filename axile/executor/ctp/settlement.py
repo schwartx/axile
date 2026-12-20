@@ -19,6 +19,7 @@ from axile.executor.algorithms.utils.clock import (
 )
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import OrderDirection, OrderType
+from axile.executor.ctp import dispatch
 from axile.executor.ctp.broker import (
     _position_catalog_symbols,
 )
@@ -46,7 +47,6 @@ from axile.executor.order_insert_rejects import (
     insert_error_detail,
     resolve_insert_reject_order_id,
 )
-from axile.executor.quota import dispatch
 from axile.ledger import AccountRevisionChanged
 from axile.server._native._trading import AccountAssets, Order, PriceData, Trade
 

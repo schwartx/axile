@@ -5,6 +5,7 @@ from __future__ import annotations
 from functools import partial
 from typing import TYPE_CHECKING
 
+from axile.executor.ctp import dispatch as ctp_dispatch
 from axile.executor.quota import dispatch
 from axile.executor.termination import ExecutionTerminated
 from axile.server._native._trading import Order, Trade
@@ -112,7 +113,7 @@ def _read_order(runtime, symbol: str, order_id: str) -> Order | None:
 
         return reports.reconcile_terminal_order(runtime, symbol, order_id)
     if runtime.channel_type == "ctp":
-        return dispatch(runtime, "ReqQryOrder", partial(runtime.broker.reconcile_terminal_order, symbol, order_id))
+        return ctp_dispatch(runtime, "ReqQryOrder", partial(runtime.broker.reconcile_terminal_order, symbol, order_id))
     return runtime.broker.reconcile_terminal_order(symbol, order_id)
 
 
@@ -159,7 +160,7 @@ def _read_recent_orders(runtime, symbol: str | None = None) -> list[Order]:
     """外部渠道未实现历史查询时明确报告能力缺失。"""
     if runtime.channel_type == "ctp":
         broker = runtime.broker
-        return dispatch(runtime, "ReqQryOrder", partial(broker.query_recent_orders, symbol))
+        return ctp_dispatch(runtime, "ReqQryOrder", partial(broker.query_recent_orders, symbol))
     if runtime.channel_type == "gm":
         from axile.executor.gm import reports
 

@@ -36,6 +36,7 @@ from axile.executor.broker import Broker
 from axile.executor.connection_state import connection_error_scope, preserve_connection_failure
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import OrderType
+from axile.executor.ctp import control_request
 from axile.executor.ctp.connection import initialization_problem, report_ctp_failure, report_ctp_stage
 from axile.executor.ctp.connection_details import step_details
 from axile.executor.ctp.converters import (
@@ -385,7 +386,7 @@ class CTPBroker(Broker):
             if request is None:
                 send()
             else:
-                request(name, send)
+                control_request(request, name, send)
         self._require_active_connection()
 
     def _connection_requests(self):

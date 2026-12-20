@@ -150,10 +150,6 @@ class Quota:
     def dispatch(self, operation, call, *, symbol=None, metadata=None, ticket=None):
         """向风控提交渠道操作及其调用上下文。"""
         fields = dict(metadata or {})
-        if self.channel == "ctp" and operation.startswith("Req"):
-            from axile.executor.ctp import control_request
-
-            operation = control_request(operation, fields)
 
         index = self._authorize(operation, symbol, ticket, fields.get("order_id"))
         blocked = self.risk.control_fields(self, index, fields)
