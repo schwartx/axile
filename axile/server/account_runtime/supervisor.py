@@ -46,7 +46,7 @@ class AccountProcess:
     stopped: asyncio.Task = field(init=False)
     stopping: bool = False
     recovery: asyncio.Task | None = None
-    source: tuple[str, str, str] | None = None
+    source: str | None = None
 
     @property
     def instance_id(self):

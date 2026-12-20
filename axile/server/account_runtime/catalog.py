@@ -204,7 +204,6 @@ async def _share(process):
 
     catalog = get_catalog()
     stream = process.stub.ShareCatalog()
-    source = None
     query = None
     registered = None
     try:
@@ -215,17 +214,17 @@ async def _share(process):
             _priorities[key] = recent
             current = demand.source_epoch, enabled, recent
             if current != registered:
-                if registered is None or demand.source_epoch != registered[0]:
-                    if source:
-                        catalog.unregister(source)
-                    epoch = demand.source_epoch
-                    source = f"{process.instance_id}:{epoch}" if epoch else None
-                    process.source = (source, demand.channel, epoch) if source else None
+                epoch = demand.source_epoch
+                source = f"{process.instance_id}:{epoch}" if epoch else None
+                if source != process.source:
+                    if process.source:
+                        catalog.unregister(process.source)
+                    process.source = source
                     query = source_query(process, epoch, asyncio.get_running_loop()) if source else None
                 registered = current
                 if source and query:
                     catalog.register(source, query, channel=demand.channel, enabled=enabled, last_execution=recent)
-            if enabled and source and not demand.symbols:
+            if enabled and process.source and not demand.symbols:
                 arm_catalog_preheat()
             reply = pb.CatalogReply()
             if demand.symbols:
@@ -245,7 +244,7 @@ async def _share(process):
                             catalog.ensure_with_status,
                             list(demand.symbols),
                             timeout=demand.timeout if demand.HasField("timeout") else None,
-                            source_name=source,
+                            source_name=process.source,
                             require_specs=demand.require_specs,
                             cache_only=demand.cache_only,
                         )
@@ -259,9 +258,9 @@ async def _share(process):
             await stream.write(reply)
     finally:
         stream.cancel()
-        if source:
-            catalog.unregister(source)
-        process.source = None
+        if process.source:
+            catalog.unregister(process.source)
+            process.source = None
 
 
 def source_query(process, epoch, loop):

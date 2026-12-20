@@ -110,5 +110,5 @@ async def query_instruments(account, symbols, *, timeout=5.0, require_specs=Fals
     if not source:
         raise AccountConnectionUnavailable("账户目录会话尚未就绪，请先连接账户")
     query = catalog.ensure if use_cache else catalog.query_source
-    rows = await asyncio.to_thread(query, symbols, timeout=timeout, require_specs=require_specs, source_name=source[0])
+    rows = await asyncio.to_thread(query, symbols, timeout=timeout, require_specs=require_specs, source_name=source)
     return {symbol: row.wire() for symbol, row in rows.items()}
