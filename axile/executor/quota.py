@@ -85,6 +85,18 @@ class AccountRisk(_trading.Risk):
         for event in tuple(self.signals.values()):
             event.set()
 
+    def notify_external(self, ticket):
+        """唤醒指定请求并返回是否存在等待者。"""
+        event = self.signals.get(ticket)
+        if event is not None:
+            event.set()
+        return event is not None
+
+    def signal(self, ticket):
+        """额度队首没有渠道线程等待时，交给执行引擎推进。"""
+        if ticket is not None and not self.notify_external(ticket) and self.on_change is not None:
+            self.on_change()
+
 
 @dataclass(eq=False, kw_only=True)
 class Quota:
@@ -216,7 +228,7 @@ class Quota:
                     event = Event()
                     self.risk.signals[key[1]] = event
                     continue
-                self._signal(next_ticket)
+                self.risk.signal(next_ticket)
                 if delay is None:
                     event.wait()
                 elif not clock.event_wait(event, delay) and clock.monotonic() <= now and self._now_ms() <= ms:
@@ -225,7 +237,7 @@ class Quota:
             next_ticket = self.risk.release(key, ms)
             if event is not None:
                 self.risk.signals.pop(key[1], None)
-            self._signal(next_ticket)
+            self.risk.signal(next_ticket)
 
     def _blocked(self, detail, message):
         return AccountControlBlockedError(
@@ -244,17 +256,6 @@ class Quota:
         if display:
             frame["actual_policy"] = self.policy.model_dump()
         return frame
-
-    def notify_external(self, ticket):
-        """唤醒指定请求并返回是否存在等待者。"""
-        event = self.risk.signals.get(ticket)
-        if event is not None:
-            event.set()
-        return event is not None
-
-    def _signal(self, ticket):
-        if ticket is not None and not self.notify_external(ticket) and self.risk.on_change is not None:
-            self.risk.on_change()
 
 
 def get_control_session(owner):

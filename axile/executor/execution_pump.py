@@ -461,7 +461,7 @@ class ExecutionLoop:
                     self.execution_id, self.clock.monotonic(), int(self.clock.time() * 1000)
                 )
                 if ticket is not None:
-                    self.control.notify_external(ticket)
+                    self.control.risk.notify_external(ticket)
                 self._deliver(notices)
                 for cmd in commands:
                     task = self._loop.create_task(self._command(perform, make_feed, logger, cmd))
