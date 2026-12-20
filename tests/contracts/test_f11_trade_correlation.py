@@ -20,13 +20,11 @@ from tests.support.account_snapshot import account_snapshot
 @pytest.fixture
 def broker():
     """创建无网络的 CTP 会话和原生委托成交样本。"""
-    from axile.channels import get_channel
-    from axile.server.account_runtime.connection import bind_channel
-    from axile.server.account_runtime.runtime import AccountRuntime
+    from axile.executor.ctp import bind_reports
 
-    runtime = AccountRuntime()
     session = CTPBroker(None)
-    bind_channel(runtime, get_channel("ctp"), session, Ledger())
+    runtime = SimpleNamespace(broker=session, ledger=Ledger(), executor=None, channel_type="ctp")
+    bind_reports(session, runtime.ledger)
     session._trading_day = "20260909"
     session._ready = session._trader_connected = True
     identity = dict(TradingDay="20260909", OrderRef="10", InstrumentID="ag2612", ExchangeID="SHFE", OrderSysID="100")
@@ -44,7 +42,7 @@ def broker():
         settlement._index_order_identities(runtime, [session._convert_order(order)])
         yield SimpleNamespace(runtime=runtime, order=order, trade=trade)
     finally:
-        runtime.close()
+        session.close()
 
 
 def changed(row, **fields):
@@ -117,7 +115,7 @@ def test_ambiguous_mapping_cannot_overwrite_previous_identity(broker):
     with pytest.raises(CtpRequestError, match="歧义"):
         settlement._index_order_identities(runtime, [runtime.broker._convert_order(changed(broker.order, SessionID=9))])
     with pytest.raises(CtpRequestError, match="唯一"):
-        settlement._convert_trade(runtime, broker.trade)
+        settlement.identify_trade(runtime.ledger, runtime.broker._convert_trade(broker.trade))
     assert runtime.ledger.orders_blocked()
     with pytest.raises(CtpRequestError, match="歧义"):
         _require_new_order_ready(runtime)
@@ -181,7 +179,7 @@ def test_late_trade_already_in_account_snapshot_is_not_counted_twice(broker):
     ctp = (Turnover.aggregate(assets), clock_now_ms())
     with pytest.raises(AccountRevisionChanged):
         runtime.ledger.remember_assets(assets, None, trading_day=runtime.broker._trading_day, ctp=ctp)
-    confirmed = [settlement._convert_trade(runtime, trade)]
+    confirmed = [settlement.identify_trade(runtime.ledger, runtime.broker._convert_trade(trade))]
     runtime.ledger.remember_assets(assets, None, trading_day=runtime.broker._trading_day, ctp=ctp, confirmed=confirmed)
 
     assert settlement.estimate_equity(runtime)["positions"][0]["volume"] == 1

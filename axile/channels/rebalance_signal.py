@@ -194,6 +194,16 @@ def _local_broker(config):
     return LocalBroker(config)
 
 
+def _read_local(runtime, *, positions):
+    from axile.executor.local.broker import read_account
+
+    return read_account(runtime, positions=positions)
+
+
+def _local_sizing(broker, symbol, weight, price, assets, rule):
+    return broker.sizing_inputs(symbol, weight, price, assets, rule)
+
+
 def _bind_local(runtime):
     from axile.executor.local.broker import bind_channel
 
@@ -224,5 +234,7 @@ def signal_plugin() -> ChannelPlugin:
         account_config_model=SignalAccountConfig,
         create_broker=_local_broker,
         bind_channel=_bind_local,
+        read_assets=_read_local,
+        sizing_inputs=_local_sizing,
         order_param_model=OrderParamModel.DIRECTIONAL,
     )

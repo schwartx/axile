@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from functools import partial
 from typing import Any
 
 from loguru import logger
@@ -11,21 +12,25 @@ from loguru import logger
 from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
 from axile.common.china_stock import stock_phase
 from axile.common.market_calendar import CalendarDecisionStatus
+from axile.common.serialization import to_payload
 from axile.domain.execution import ExecutionKind, ExecutionTerminateMode
 from axile.domain.execution import ExecutionTaskStatus as Status
 from axile.executor.algorithms.exceptions import execution_error_message
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.execution_pump import Executor
+from axile.executor.feishu_notifications import notification_fields
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
 from axile.executor.termination import (
     ExecutionTerminated,
 )
 from axile.server._native import _core
 from axile.server.account_runtime import account_pb2 as pb
+from axile.server.account_runtime import replay
 from axile.server.account_runtime.runtime import AccountRuntime, bounded
 from axile.server.account_runtime.transport import Busy
 from axile.server.channel_capabilities import missing_packages
 from axile.server.connection_state import AccountConnectionUnavailable
+from axile.server.core import db
 from axile.server.core.log_config import execution_log_context
 from axile.server.db.models import now_str
 from axile.server.db.models.base import new_execution_id
@@ -256,7 +261,8 @@ async def _run(runtime, request, key, market):
                     if target is not None:
                         runtime.update_target(target)
                     staged = await bounded(
-                        runtime.execute,
+                        execute,
+                        runtime,
                         row,
                         evidence,
                         notification,
@@ -345,3 +351,83 @@ def _interrupt(runtime: AccountRuntime, row):
     controller.cancel_event.set()
     runtime.state.progress.status = Status.TERMINATING.value
     runtime.termination_timer = asyncio.get_running_loop().call_later(5, os._exit, 125)
+
+
+def execute(runtime, row, evidence, notification, label, market):
+    """只执行已受理的账户决策，不调用组合脚本或重新选择算法。"""
+    account = runtime.config
+    execution_id = row.execution_id
+    pump = runtime.executor
+    if (
+        pump is None
+        or pump.execution_id != execution_id
+        or runtime.state.progress.execution_id != execution_id
+        or row.kind.value != runtime.state.progress.kind
+    ):
+        raise RuntimeError("执行与已受理命令不匹配")
+    runtime.bind_execution(account, execution_id, trigger_source=row.trigger_source, algorithm=label)
+    runtime.state.report(execution_id, "snapshot")
+    reason = "failed"
+    try:
+        closed = pump.prepare(evidence, market)
+        if pump.close_all_positions:
+            runtime.update_target(pump.target)
+        symbols = (
+            tuple(p.symbol for p in pump.snapshot.positions) if pump.close_all_positions else tuple(pump.target.targets)
+        )
+        replay.begin_replay_execution(runtime, execution_id, symbols)
+        facts = records.input_facts(account, evidence, pump.target, pump.last_target, clear=pump.close_all_positions)
+        if skipped := pump.prepared.closed_symbols:
+            facts["portfolio_closed_symbols"] = skipped
+        facts.update(
+            trade_rules=pump.trade_rules, forbidden_symbols=pump.forbidden_symbols, risk_symbols=pump.risk_symbols
+        )
+        records.freeze_input(row, facts, to_payload(pump.snapshot, mode="json"))
+        staged = _run_engine(pump, facts, row, notification, closed)
+        reason = staged["status"]
+        return staged
+    except ExecutionTerminated as exc:
+        reason = "terminated"
+        if exc.raw_result is not None:
+            records.stage_termination(row, exc.raw_result)
+        raise
+    finally:
+        replay.end_replay_execution(runtime, reason)
+
+
+def _run_engine(pump, facts, row, notification, closed):
+    """只在账户受理并冻结输入后进入，交易线程返回暂存回执。"""
+    runtime = pump.runtime
+    ledger = pump.book
+    controller = pump.controller
+    notify = None
+    if facts.get("server_notification"):
+        notify = (
+            partial(
+                notification_fields,
+                facts,
+                notification,
+                logger=runtime.logger,
+                account_mark=runtime.broker.account_mark,
+                execution=pump.execution_context,
+            ),
+            None,
+        )
+    pump.run_prepared(closed, bool(facts.get("require_portfolio_positions")))
+    request = {
+        "database": str(db.database_path()),
+        "account_id": row.account_id,
+        "execution_id": row.execution_id,
+        "created_at": now_str(),
+        "raw_result": {
+            "execution_kind": row.kind.value,
+            "channel_type": runtime.channel_type,
+            "execution_time": controller.elapsed_seconds(),
+            "memory": {},
+        },
+    }
+    if closed:
+        return ledger.stage_closed(bool(pump.pending_order_terminals), bool(pump.pending_positions), request, notify)
+    return ledger.stage_execution(
+        row.execution_id, request, pump.method, pump.strategies, pump.reference_quotes, pump.snapshot, notify
+    )

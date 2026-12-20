@@ -442,7 +442,7 @@ def _send_order(
             authorize(order)
             pending = (symbol, order.order_id)
             settlement._link_control_request(
-                runtime._control_request_links,
+                runtime.risk.request_links,
                 quota.get_control_session(runtime),
                 rid,
                 "ReqOrderInsert",

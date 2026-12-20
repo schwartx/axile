@@ -69,7 +69,13 @@ def save_recovery(
         return False
 
 
-def refresh_pending_orders(runtime, symbol: str | None = None, *, _reservation: int | None = None) -> None:
+def get_pending_orders(runtime, symbol=None):
+    """核对委托后返回对应品种的账本视图。"""
+    normalized = refresh_pending_orders(runtime, symbol)
+    return runtime.ledger.pending(normalized)
+
+
+def refresh_pending_orders(runtime, symbol: str | None = None, *, _reservation: int | None = None) -> str | None:
     """一次柜台查询更新同一账户委托索引，执行引擎无需导出订单列表。"""
     normalized = None if symbol is None else runtime.broker._normalize_symbol(symbol)
 
@@ -86,6 +92,7 @@ def refresh_pending_orders(runtime, symbol: str | None = None, *, _reservation: 
         ticket=_reservation,
         metadata={"query_scope": "snapshot" if symbol is None else "symbol"},
     )
+    return normalized
 
 
 def _read_pending(runtime, symbol: str | None = None) -> list[Order]:
@@ -176,10 +183,15 @@ def _accept_order_query(
 def repair_order_trades(runtime, symbol: str, order_id: str, *, reservation: int | None = None) -> None:
     """执行账本下发的成交补查，按实时成交入口逐笔交付。"""
     rows = query_trades(runtime, symbol, order_id, reservation)
+    deliver_trades(runtime.broker, rows, symbol, order_id)
+
+
+def deliver_trades(broker, rows, symbol, order_id):
+    """按原委托身份校验补查结果并走实时回报入口。"""
     for trade in rows:
         if (trade.symbol, trade.order_id) != (symbol, order_id):
             raise ValueError("补查成交与查询委托身份不一致")
-        runtime.broker.on_trade(trade)
+        broker.on_trade(trade)
 
 
 def query_recent_orders(runtime, symbol: str | None = None) -> list[Order]:

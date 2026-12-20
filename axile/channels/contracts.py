@@ -40,7 +40,7 @@ class ConnectionProgress(Protocol):
 
 
 type ConnectionValidator = Callable[[BaseAccountConfig, ConnectionProgress], None]
-type BindChannel = Callable[["AccountRuntime"], None]
+type BindChannel = Callable[["AccountRuntime"], object | None]
 type CanonicalizeSymbol = Callable[[str], str]
 type QuantizeTargetQuantity = Callable[[float, float, float], float]
 
@@ -461,7 +461,13 @@ class ChannelPlugin:
     create_broker : Callable
         创建未登录的柜台实例。
     bind_channel : BindChannel
-        绑定本次连接的柜台、账本、查询和交易操作。
+        接线柜台与账本，返回本次连接使用的估值资源。
+    read_assets, estimate_equity : Callable
+        资产校准与只读估值。函数在注册时确定，连接资源随当前账户传入。
+    read_income, sizing_inputs : Callable
+        渠道支持的流水查询和下单定量条件。
+    cancel_returns_order : bool
+        撤单应答是否携带可交给账本核对的委托回报。
     execution_backend : ExecutionBackend
         执行阻塞渠道逻辑所用的隔离后端。
     required_modules : tuple[str, ...]
@@ -491,6 +497,11 @@ class ChannelPlugin:
     account_config_model: type[BaseAccountConfig]
     create_broker: Callable[[BaseAccountConfig], Broker] | None = None
     bind_channel: BindChannel | None = None
+    read_assets: Callable | None = None
+    estimate_equity: Callable | None = None
+    read_income: Callable | None = None
+    sizing_inputs: Callable | None = None
+    cancel_returns_order: bool = False
     execution_backend: ExecutionBackend = "process"
     required_modules: tuple[str, ...] = ()
     install_extra: str | None = None

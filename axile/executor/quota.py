@@ -85,7 +85,11 @@ def dispatch(owner, operation, call, *, symbol=None, ticket=None, metadata=None)
     if guard is None and resident is not None:
         session = resident.background()
     else:
-        session = nullcontext(guard or Quota.standalone(owner, None, get_default_clock()))
+        if guard is None:
+            from axile.executor.catalog_execution import checkpoint
+
+            guard = Quota.standalone(owner.ledger, owner.channel_type, checkpoint=partial(checkpoint, owner))
+        session = nullcontext(guard)
     with session as guard, account_control_scope(owner, guard):
         return guard.dispatch(operation, call, symbol=symbol, ticket=ticket, metadata=metadata)
 
@@ -113,20 +117,19 @@ class Quota:
     _active: Any = field(default_factory=lambda: ContextVar("control_call", default=()), init=False)
 
     @classmethod
-    def standalone(cls, owner, run, clock):
-        """创建不持久化的独立额度会话。"""
-        from axile.executor.catalog_execution import checkpoint
+    def standalone(cls, ledger, channel, run=None, *, clock=None, checkpoint=None):
+        """为不持久化的独立调用直接绑定账本。"""
         from axile.server._native import _core
 
         guard = cls(
             account_id=None,
             execution_id=run,
-            channel=owner.channel_type,
+            channel=channel,
             policy=_core.AccountControlPolicy(timezone="UTC"),
-            wait_clock=clock,
-            termination_checkpoint=partial(checkpoint, owner),
+            wait_clock=clock or get_default_clock(),
+            termination_checkpoint=checkpoint,
         )
-        guard.bind(owner.ledger)
+        guard.bind(ledger)
         return guard
 
     def bind(self, ledger):

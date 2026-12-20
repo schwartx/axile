@@ -24,6 +24,7 @@ class Risk:
     def __init__(self, runtime):
         self.runtime = runtime
         self._lock = threading.RLock()
+        self.request_links = None
         self.primary = None
         self._idle = None
         self._users = 0

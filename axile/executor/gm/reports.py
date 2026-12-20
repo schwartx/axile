@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from functools import partial
 from typing import Literal
 
 from axile.common.china_stock import SHANGHAI, stock_phase
@@ -23,10 +24,30 @@ from axile.server._native._trading import (
 
 def get_account_assets(runtime, *, positions: Literal["local", "broker"] = "broker") -> AccountAssets:
     """获取账户资产，持仓与资金查询共用执行剩余时间。"""
-    if not runtime.broker.account_id:
-        raise ValueError("账户ID未初始化")
+    pump = runtime.executor
+    return _assets(
+        runtime.broker,
+        runtime.ledger,
+        partial(dispatch, runtime),
+        positions,
+        pump.execution_id if pump else None,
+        pump.controller.deadline if pump else None,
+    )
 
-    deadline = runtime.executor.controller.deadline if runtime.executor else None
+
+def probe(broker, ledger, send):
+    """登录后使用与生产相同的资金和持仓核对。"""
+    from axile.executor.gm import bind_reports
+
+    bind_reports(broker, ledger)
+    broker.connect(request=send)
+    broker.connection.step("account_assets", "running")
+    return _assets(broker, ledger, send, "broker", None, None)
+
+
+def _assets(broker, ledger, send, positions, execution, deadline):
+    if not broker.account_id:
+        raise ValueError("账户ID未初始化")
 
     def query_timeout() -> float:
         if deadline is None:
@@ -37,11 +58,9 @@ def get_account_assets(runtime, *, positions: Literal["local", "broker"] = "brok
         return min(10.0, remaining)
 
     if positions == "local":
-        revision = runtime.ledger.revision
-        total, available, diagnostics = dispatch(
-            runtime, "query_account", lambda: runtime.broker._query_cash(query_timeout())
-        )
-        return runtime.ledger.apply_cash(
+        revision = ledger.revision
+        total, available, diagnostics = send("query_account", lambda: broker._query_cash(query_timeout()))
+        return ledger.apply_cash(
             revision,
             total,
             available,
@@ -49,20 +68,20 @@ def get_account_assets(runtime, *, positions: Literal["local", "broker"] = "brok
             raw=encode_fields(diagnostics),
         )
 
-    if runtime.ledger.execution is not None:
-        return runtime.ledger.read_assets(None, execution=runtime.ledger.execution)
-    execution = runtime.executor.execution_id if runtime.executor else None
-    if not runtime.ledger.complete:
-        watermark = runtime.ledger.order_version
-        orders = dispatch(runtime, "query_order", lambda: runtime.broker._query_order_records(timeout=query_timeout()))
-        runtime.ledger.accept_orders(_reports(runtime, orders), watermark, drop_missing=True)
-    revision = runtime.ledger.revision
-    fills = dispatch(runtime, "query_trades", lambda: runtime.broker._query_trade_records(timeout=query_timeout()))
-    fills = _reports(runtime, fills)
-    positions_raw = dispatch(runtime, "query_positions", lambda: runtime.broker._query_positions(query_timeout()))
-    cash = dispatch(runtime, "query_account", lambda: runtime.broker._query_cash(query_timeout()))
-    assets = runtime.broker._assets(positions_raw, cash)
-    runtime.ledger.remember_assets(assets, execution, revision=revision, confirmed=fills)
+    if ledger.execution is not None:
+        return ledger.read_assets(None, execution=ledger.execution)
+
+    if not ledger.complete:
+        watermark = ledger.order_version
+        orders = send("query_order", lambda: broker._query_order_records(timeout=query_timeout()))
+        ledger.accept_orders(_reports(ledger, orders), watermark, drop_missing=True)
+    revision = ledger.revision
+    fills = send("query_trades", lambda: broker._query_trade_records(timeout=query_timeout()))
+    fills = _reports(ledger, fills)
+    positions_raw = send("query_positions", lambda: broker._query_positions(query_timeout()))
+    cash = send("query_account", lambda: broker._query_cash(query_timeout()))
+    assets = broker._assets(positions_raw, cash)
+    ledger.remember_assets(assets, execution, revision=revision, confirmed=fills)
     return assets
 
 
@@ -88,9 +107,9 @@ def record_trade(broker, ledger, trade: Trade) -> bool:
     return accepted is not None
 
 
-def _reports(runtime, rows, key=None):
-    facts, effects = runtime.ledger.stock_reports(rows, key)
-    runtime.ledger.deliver_effects(effects)
+def _reports(ledger, rows, key=None):
+    facts, effects = ledger.stock_reports(rows, key)
+    ledger.deliver_effects(effects)
     return facts
 
 
@@ -105,22 +124,22 @@ def check_sell(runtime, symbol, direction, volume):
 
 def query_recent_orders(runtime, symbol=None):
     """关联柜台委托身份。"""
-    return _reports(runtime, runtime.broker.query_recent_orders(symbol))
+    return _reports(runtime.ledger, runtime.broker.query_recent_orders(symbol))
 
 
 def get_pending_orders(runtime, symbol=None):
     """关联未完成委托。"""
-    return _reports(runtime, runtime.broker.get_pending_orders(symbol, timeout=cleanup_timeout() or 10.0))
+    return _reports(runtime.ledger, runtime.broker.get_pending_orders(symbol, timeout=cleanup_timeout() or 10.0))
 
 
 def query_recent_trades(runtime, symbol=None):
     """关联柜台成交身份。"""
-    return _reports(runtime, runtime.broker.query_recent_trades(symbol))
+    return _reports(runtime.ledger, runtime.broker.query_recent_trades(symbol))
 
 
 def query_trades(runtime, symbol, order_id):
     """按统一委托编号筛选成交。"""
-    return _reports(runtime, runtime.broker.query_recent_trades(symbol), (symbol, order_id))
+    return _reports(runtime.ledger, runtime.broker.query_recent_trades(symbol), (symbol, order_id))
 
 
 def reconcile_terminal_order(runtime, symbol, order_id):

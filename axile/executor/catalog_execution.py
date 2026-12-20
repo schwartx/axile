@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from dataclasses import replace
 
 from axile.channels.algorithm_scopes import is_futures_product_scope
@@ -10,6 +11,9 @@ from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.futures_combination import parse_combination_legs
 from axile.executor.instrument_catalog import CatalogError
 from axile.executor.instrument_catalog_records import Instrument, normalize_catalog_symbol
+
+_prepare_deadline: ContextVar[float | None] = ContextVar("catalog_prepare_deadline", default=None)
+preview_frozen = ContextVar("preview_frozen", default=False)
 
 
 def resolve_plan_symbols(owner, target, account, forbidden, risk, previous):
@@ -59,11 +63,18 @@ def ensure_instrument_symbols(runtime, symbols: list[str], timeout: float | None
         broker._catalog_checkpoint()
         checkpoint(runtime)
 
-    if runtime.preview_frozen or (runtime.executor and runtime.executor.catalog_frozen):
+    if preview_frozen.get() or (runtime.executor and runtime.executor.catalog_frozen):
         check_catalog()
         missing = [symbol for symbol in symbols if _catalog_record(broker, symbol) is None]
         if missing:
             raise CatalogError(f"执行固定资料中缺少合约: {', '.join(dict.fromkeys(missing))}")
+        return
+    load_symbols(broker, runtime.catalog, symbols, check_catalog, timeout)
+
+
+def load_symbols(broker, catalog, symbols, check_catalog, timeout=None):
+    """加载所需合约及关联标的。"""
+    if not symbols:
         return
     if timeout is None and not broker._catalog_requires_specs:
         timeout = 15.0
@@ -74,7 +85,7 @@ def ensure_instrument_symbols(runtime, symbols: list[str], timeout: float | None
         remaining = None if deadline is None else deadline - clock_monotonic()
         if remaining is not None and remaining <= 0:
             raise CatalogError("等待合约资料超时", "CATALOG.TIMEOUT")
-        rows = runtime.catalog.ensure(required, check_catalog, remaining, require_specs=broker._catalog_requires_specs)
+        rows = catalog.ensure(required, check_catalog, remaining, require_specs=broker._catalog_requires_specs)
         dependencies: list[str] = []
         for record in rows.values():
             underlying = str(record.extra.get("UnderlyingInstrID", "") or "")
@@ -118,7 +129,8 @@ def prepare_symbols(runtime, symbols):
     broker = runtime.broker
     broker._catalog_records = {}
     started = clock_monotonic()
-    runtime._catalog_prepare_deadline = None if broker._catalog_requires_specs else started + 15.0
+    deadline = None if broker._catalog_requires_specs else started + 15.0
+    token = _prepare_deadline.set(deadline)
     try:
         checkpoint(runtime)
         if runtime.channel_type == "ctp":
@@ -127,20 +139,14 @@ def prepare_symbols(runtime, symbols):
             from axile.executor.tq.fills import _catalog_related_symbols
 
             symbols.extend(_catalog_related_symbols(runtime))
-        remaining = (
-            None
-            if runtime._catalog_prepare_deadline is None
-            else max(0.0, runtime._catalog_prepare_deadline - clock_monotonic())
-        )
+        remaining = None if deadline is None else max(0.0, deadline - clock_monotonic())
         ensure_instrument_symbols(runtime, symbols, remaining)
         broker._catalog_checkpoint()
         checkpoint(runtime)
         if runtime.executor:
             runtime.executor.catalog_frozen = True
-        else:
-            runtime.preview_frozen = True
     finally:
-        runtime._catalog_prepare_deadline = None
+        _prepare_deadline.reset(token)
     return broker._resolve_trade_symbol
 
 
@@ -153,6 +159,7 @@ def checkpoint(runtime, symbol=None):
     """执行终止、合约加载和柜台请求分别遵守各自的截止时间。"""
     if runtime.executor:
         runtime.executor.controller.checkpoint(runtime.ledger)
-    if runtime._catalog_prepare_deadline is not None and clock_monotonic() >= runtime._catalog_prepare_deadline:
+    deadline = _prepare_deadline.get()
+    if deadline is not None and clock_monotonic() >= deadline:
         raise TimeoutError("等待合约资料超时")
     runtime.broker.check_query_deadline()

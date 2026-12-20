@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import math
 import traceback
-from collections import OrderedDict
 from contextlib import contextmanager
 from functools import partial
 from typing import TYPE_CHECKING
@@ -43,12 +42,12 @@ def _create(runtime: AccountRuntime) -> None:
         plugin = get_channel(account.trade_channel)
     except KeyError as exc:
         raise ValueError(f"未注册交易渠道: {account.trade_channel}") from exc
-    if plugin.create_broker is None or plugin.bind_channel is None:
+    if plugin.create_broker is None or plugin.bind_channel is None or plugin.read_assets is None:
         raise ValueError("该渠道不支持交易执行")
     config = parse_input(plugin.account_config_model, {**account.account_config, "channel_type": account.trade_channel})
     ledger = Ledger()
     broker = plugin.create_broker(config)
-    bind_channel(runtime, plugin, broker, ledger)
+    _bind_channel(runtime, plugin, broker, ledger)
     if str(account.trade_channel) == "ctp":
         runtime.logger = runtime.logger.bind(account_id=account.id)
     if bind := getattr(broker, "bind_account", None):
@@ -96,16 +95,16 @@ def _bind_notifications(runtime, broker, ledger):
 def _release(runtime):
     broker, ledger = runtime.broker, runtime.ledger
     runtime.broker = runtime.ledger = None
-    runtime._value_account = runtime._read_account = None
+    runtime.plugin = None
+    runtime.equity = None
+    runtime._callback_dispatcher = None
+    runtime.risk.request_links = None
     if ledger is not None:
         ledger.on_change = ledger.on_event = ledger.on_disconnect = None
     if broker is None:
         return
-    runtime._manual_cancel_observations.clear()
+    runtime.state.cancel_observations.clear()
     try:
-        if runtime.temporary:
-            runtime.primary_quota = None
-            return
         try:
             close_session(runtime.risk.primary)
         finally:
@@ -118,9 +117,9 @@ def _release(runtime):
 def close(runtime: AccountRuntime, orders):
     """保留尚未核清的订单身份，旧代回调不能更新新连接。"""
     try:
-        if runtime.ledger is not None and not runtime.temporary:
+        if runtime.ledger is not None:
             runtime.unresolved_orders.update((row.symbol, row.order_id) for row in runtime.ledger.order_snapshot()[0])
-        if orders is not None and not runtime.temporary:
+        if orders is not None:
             if runtime.unresolved_orders:
                 temporary = orders.with_suffix(".tmp")
                 temporary.write_text(json.dumps(sorted(runtime.unresolved_orders)), encoding="ascii")
@@ -128,8 +127,7 @@ def close(runtime: AccountRuntime, orders):
             else:
                 orders.unlink(missing_ok=True)
         if runtime.broker is not None:
-            if not runtime.temporary:
-                replay.sync_replay_connection(runtime, False)
+            replay.sync_replay_connection(runtime, False)
             if runtime.catalog is not None:
                 runtime.catalog.close()
     finally:
@@ -347,25 +345,17 @@ def disconnect(runtime: AccountRuntime):
         _release_session(runtime)
 
 
-def bind_channel(runtime, plugin, broker, ledger):
+def _bind_channel(runtime, plugin, broker, ledger):
     """一次连接只绑定当前代的柜台、回报和行情。"""
     from axile.executor.callbacks import CallbackDispatcher, on_quote
 
+    runtime.plugin = plugin
     runtime.broker = broker
     runtime.ledger = ledger
-    runtime.channel_type = plugin.descriptor.channel
-    if runtime.temporary:
-        from axile.executor.instrument_catalog import LocalInstrumentCatalogProvider
-
-        runtime.catalog = LocalInstrumentCatalogProvider() if runtime.channel_type in ("ctp", "tq") else None
     runtime.logger = logger
-    runtime.primary_quota = None
-    runtime.preview_frozen = False
-    runtime._catalog_prepare_deadline = None
-    runtime._manual_cancel_observations = OrderedDict()
     runtime._callback_dispatcher = CallbackDispatcher()
     broker.on_quote = partial(on_quote, runtime, ledger)
-    plugin.bind_channel(runtime)
+    runtime.equity = plugin.bind_channel(runtime)
     ledger.on_disconnect = partial(interrupt, runtime, ledger)
 
 

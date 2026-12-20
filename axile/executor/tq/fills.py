@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from functools import partial
 from typing import Literal
 
 from axile.executor import catalog_execution, planning
@@ -35,20 +36,49 @@ def _get_account_assets(runtime, *, valuation_cache_only):
 
     execution = runtime.executor.execution_id if runtime.executor else None
 
-    def read(api):
-        if runtime.ledger.complete:
-            account, positions, fills, _ = runtime.broker.query_account(api, include_orders=False)
-        else:
-            with _order_set(runtime.ledger) as watermark:
-                account, positions, fills, orders = runtime.broker.query_account(api, include_orders=True)
-                runtime.ledger.accept_orders(orders, watermark, drop_missing=True)
-        return account, positions, fills, runtime.ledger.revision
+    return _observe(
+        runtime.broker,
+        runtime.ledger,
+        partial(dispatch, runtime),
+        partial(catalog_execution.ensure_instrument_symbols, runtime),
+        execution,
+        valuation_cache_only,
+    )
 
-    sdk = runtime.broker._require_runtime()
-    account, positions, fills, revision = dispatch(runtime, "query_account", lambda: sdk.call(read))
-    catalog_execution.ensure_instrument_symbols(runtime, list(positions))
-    assets = runtime.broker.value_positions(account, positions, valuation_cache_only=valuation_cache_only)
-    return runtime.ledger.remember_assets(assets, execution, revision=revision, confirmed=fills)
+
+def probe(broker, ledger, send):
+    """登录并用本地目录核对本次持仓。"""
+    from axile.executor.instrument_catalog import LocalInstrumentCatalogProvider
+    from axile.executor.tq import bind_reports
+
+    bind_reports(broker, ledger)
+    broker.connect(request=send)
+
+    broker.connection.step("account_assets", "running")
+    catalog = LocalInstrumentCatalogProvider()
+    try:
+        catalog.bind(partial(_query_catalog, broker, send), channel="tq")
+        ensure = partial(catalog_execution.load_symbols, broker, catalog, check_catalog=broker._catalog_checkpoint)
+        return _observe(broker, ledger, send, ensure, None, False)
+    finally:
+        catalog.close()
+
+
+def _observe(broker, ledger, send, ensure, execution, valuation_cache_only):
+    def read(api):
+        if ledger.complete:
+            account, positions, fills, _ = broker.query_account(api, include_orders=False)
+        else:
+            with _order_set(ledger) as watermark:
+                account, positions, fills, orders = broker.query_account(api, include_orders=True)
+                ledger.accept_orders(orders, watermark, drop_missing=True)
+        return account, positions, fills, ledger.revision
+
+    sdk = broker._require_runtime()
+    account, positions, fills, revision = send("query_account", lambda: sdk.call(read))
+    ensure(list(positions))
+    assets = broker.value_positions(account, positions, valuation_cache_only=valuation_cache_only)
+    return ledger.remember_assets(assets, execution, revision=revision, confirmed=fills)
 
 
 @contextmanager
@@ -79,12 +109,12 @@ def record_trade(broker, ledger, trade: Trade) -> bool:
     )
 
 
-def _query_catalog(runtime, symbols, timeout):
-    sdk = runtime.broker._require_runtime()
+def _query_catalog(broker, send, symbols, timeout):
+    sdk = broker._require_runtime()
     records = {}
     for deadline, request in sdk.catalog_requests(symbols, timeout):
         with quota_wait_budget(deadline):
-            for row in dispatch(runtime, "query_instruments", request):
+            for row in send("query_instruments", request):
                 records[row.key] = row
     return list(records.values())
 

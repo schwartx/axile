@@ -14,9 +14,15 @@ from axile.executor.order_submission_context import get_order_submission_context
 from axile.executor.quote_quality import quote_observation
 
 
+def replay_observer(owner):
+    """固定当前录制段，避免晚到回执写入下一段。"""
+    recorder = getattr(owner, "replay_recorder", None)
+    return recorder.observer if recorder else None
+
+
 def record_quote(owner, quote):
     """只记录公共行情入口交付的标准报价。"""
-    observe = getattr(owner, "_replay_observer", None)
+    observe = replay_observer(owner)
     if observe is None:
         return
     try:
@@ -80,7 +86,7 @@ def replay_operation[**P, R](operation: str) -> Callable[[Callable[P, R]], Calla
         @wraps(function)
         def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
             owner = args[0] if args else None
-            observe = getattr(owner, "_replay_observer", None)
+            observe = replay_observer(owner)
             if observe is None:
                 return function(*args, **kwargs)
             arguments = call_signature.bind_partial(*args, **kwargs).arguments

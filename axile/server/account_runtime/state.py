@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+from collections import OrderedDict
 from dataclasses import asdict
 from hashlib import blake2b
 
@@ -31,7 +32,11 @@ class AccountState:
     """按主题合并唤醒。读者只保存内容摘要，首帧直接读事实源。"""
 
     def __init__(self, binding: ConnectionBinding):
+
         self.binding = binding
+        self.receipts = {}
+        self.cancel_commands = {}
+        self.cancel_observations = OrderedDict()
         self._lock = threading.RLock()
         self._sequence = 0
         self._latest: ConnectionObservation | None = None
@@ -245,7 +250,7 @@ class AccountState:
                 self._expiry.cancel()
                 self._expiry = None
             broker = runtime.broker
-            estimate = getattr(runtime, "_value_account", None) if broker else None
+            estimate = runtime.plugin.estimate_equity if broker else None
             if estimate is None:
                 return
             try:
@@ -304,11 +309,11 @@ class AccountState:
             frame.activity_json = encode(display_fields(activity))
 
     def _current_orders(self, runtime):
-        tracked = list(runtime._manual_cancel_observations)
+        tracked = list(self.cancel_observations)
         failures = cancellation_failures(runtime, tracked, persist=False)
         message = orders_message(runtime, runtime.ledger.order_view(), failures)
         snapshot = order_snapshot(self.binding, message)
-        return merge_snapshot(snapshot, runtime.receipts)
+        return merge_snapshot(snapshot, self.receipts)
 
 
 def _content_key(frame):

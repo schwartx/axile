@@ -2,12 +2,8 @@
 
 
 def bind_channel(runtime):
-    """绑定柜台回报和渠道特有的查询能力。"""
+    """连接柜台回报与账本。"""
     broker, ledger = runtime.broker, runtime.ledger
-    from axile.executor.gm import equity, reports
-
-    runtime._read_account = reports.get_account_assets
-    runtime._value_account = equity.estimate_equity
 
     bind_reports(broker, ledger, closed=runtime._callback_dispatcher.clear_all_callbacks)
 

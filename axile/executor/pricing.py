@@ -99,8 +99,8 @@ def sizing_inputs(
         from axile.executor.pricing import futures_pricing
 
         return futures_pricing(runtime.broker, runtime.channel_type, symbol, price, rule)
-    if getattr(runtime, "_linear_pricing", None) is not None:
-        return runtime._linear_pricing(runtime.broker, symbol, weight, price, assets, rule)
+    if runtime.channel_type != "sim" and runtime.plugin.sizing_inputs is not None:
+        return runtime.plugin.sizing_inputs(runtime.broker, symbol, weight, price, assets, rule)
     if runtime.channel_type == "gm":
         mode = "quantity" if rule.get("sizing_mode") == "quantity" else "weight"
         lot = rule.get("一手数量", 100)

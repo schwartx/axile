@@ -3,51 +3,39 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import os
-import re
 import threading
-from collections.abc import Callable
 from dataclasses import fields
-from datetime import UTC, datetime, timedelta
-from functools import partial
+from datetime import datetime, timedelta
 from typing import Literal
 
 from loguru import logger
-from msgspec import ValidationError
 
-from axile.channels import get_channel
+from axile.channels import ChannelPlugin, get_channel
 from axile.channels.gm_sessions import GMSessionSettings
 from axile.channels.rebalance_signal import schedule_channel as market_channel
 from axile.channels.schedule_clock import SCHEDULER_TIMEZONE, parse_hhmm
 from axile.common.market_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
-from axile.common.serialization import from_payload, to_payload
+from axile.common.serialization import from_payload
 from axile.domain.execution import ExecutionKind
 from axile.executor import asset_observations, catalog_execution, order_recovery
-from axile.executor.algorithms.utils.clock import clock_async_sleep, clock_monotonic, clock_now, clock_now_iso
+from axile.executor.algorithms.utils.clock import clock_async_sleep, clock_monotonic, clock_now
 from axile.executor.broker import Broker
 from axile.executor.execution_pump import Executor
-from axile.executor.feishu_notifications import notification_fields
 from axile.executor.models.portfolio_target import PortfolioTarget
-from axile.executor.planning import prepare_sessions
 from axile.executor.quota import dispatch
 from axile.executor.replay_actions import record_quote
-from axile.executor.termination import ExecutionTerminated
 from axile.ledger import Ledger
 from axile.server._native._trading import AccountAssets, Order, PriceData, Trade
-from axile.server.account_orders import merge_snapshot
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import connection, replay
-from axile.server.account_runtime.activity import sync_activity
 from axile.server.account_runtime.catalog import CatalogProvider
 from axile.server.account_runtime.mirror import QuotaStream
-from axile.server.account_runtime.orders import cancel_order, order_snapshot, query_orders
 from axile.server.account_runtime.quota import Risk
 from axile.server.account_runtime.state import AccountState
 from axile.server.account_runtime.timeouts import watch_deadline
 from axile.server.account_runtime.transport import Busy
 from axile.server.connection_state import AccountConnectionUnavailable, connection_config_key
-from axile.server.core import db
 from axile.server.db.models import Account, now_str
 from axile.server.execution.receipts import busy
 from axile.server.native_store import native_call, native_operation
@@ -60,44 +48,26 @@ async def bounded(call, *args, seconds, progress=None):
 
 
 _CONFIG_TYPES = {field.name: field.type for field in fields(Account)}
-SYMBOL = re.compile(r"[A-Za-z0-9_.:/-]{0,100}")
-
-
-def _validate_cancel_request(request: pb.CancelRequest) -> None:
-    for name, value, limit in (
-        ("request_id", request.command_id, 100),
-        ("symbol", request.order.symbol, 100),
-        ("order_id", request.order.order_id, 200),
-    ):
-        if not value:
-            raise ValidationError(f"Expected `str` of length >= 1 - at `$.{name}`")
-        if len(value) > limit:
-            raise ValidationError(f"Expected `str` of length <= {limit} - at `$.{name}`")
 
 
 class AccountRuntime:
     """账户常驻柜台、账本和交易操作，执行器只存在于单次交易期间。资源锁只保护切换、人工委托和会话收尾。"""
 
-    channel_type: str
     logger = logger
-    _read_account: Callable
-    _value_account: Callable | None = None
-    _read_income: Callable | None = None
-    _confirm_cancel: Callable | None = None
-    _linear_pricing: Callable | None = None
 
-    def __init__(self, account: Account | None = None, binding=None):
-        """临时连接只装配柜台与账本。持久化账户另行启动调度、监控和录制。"""
+    def __init__(self, account: Account, binding):
+        """装配常驻账户资源。"""
         self.target: PortfolioTarget | None = None
         self.broker: Broker | None = None
         self.ledger: Ledger | None = None
+        self.equity = None
         self.executor: Executor | None = None
         self.resource_lock = threading.RLock()
         self.reconciled = False
-        self.temporary = account is None
-        if account is None:
-            return
         self.config = account
+        self.plugin: ChannelPlugin | None = None
+        self.channel_type = account.trade_channel
+        self._callback_dispatcher = None
         from axile.server.account_runtime.schedule import Schedule
 
         self.schedule = Schedule(self)
@@ -114,8 +84,6 @@ class AccountRuntime:
         self.unresolved_orders: set[tuple[str, str]] = set()
         self.slot = asyncio.Lock()
         self.order_lock = asyncio.Lock()
-        self.receipts = {}
-        self._commands = {}
         self.task: asyncio.Task | None = None
         self.config_task: asyncio.Task | None = None
         self.repair = None
@@ -132,7 +100,7 @@ class AccountRuntime:
 
     def get_account_assets(self, *, positions: Literal["local", "broker"] = "broker") -> AccountAssets:
         """读取账户资产。"""
-        return self._read_account(self, positions=positions)
+        return asset_observations.get_account_assets(self, positions=positions)
 
     def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:
         """获取市场行情。"""
@@ -146,12 +114,11 @@ class AccountRuntime:
 
     def get_pending_orders(self, symbol: str | None = None) -> list[Order]:
         """对外提供完成查询后的最新委托。"""
-        order_recovery.refresh_pending_orders(self, symbol)
-        return self.ledger.pending(None if symbol is None else self.broker._normalize_symbol(symbol))
+        return order_recovery.get_pending_orders(self, symbol)
 
-    def query_trades(self, symbol: str, order_id: str, *, _reservation: int | None = None) -> list[Trade]:
+    def query_trades(self, symbol: str, order_id: str) -> list[Trade]:
         """获取指定订单的成交明细."""
-        return order_recovery.query_trades(self, symbol, order_id, _reservation)
+        return order_recovery.query_trades(self, symbol, order_id)
 
     @property
     def retired(self):
@@ -344,56 +311,6 @@ class AccountRuntime:
             )
             self.risk.open(account, execution_id)
 
-    def execute(self, row, evidence, notification, label, market):
-        """只执行已受理的账户决策，不调用组合脚本或重新选择算法。"""
-        from axile.server.execution import records
-
-        account = self.config
-        execution_id = row.execution_id
-        pump = self.executor
-        if (
-            pump is None
-            or pump.execution_id != execution_id
-            or self.state.progress.execution_id != execution_id
-            or row.kind.value != self.state.progress.kind
-        ):
-            raise RuntimeError("执行与已受理命令不匹配")
-        self.bind_execution(account, execution_id, trigger_source=row.trigger_source, algorithm=label)
-        self.state.report(execution_id, "snapshot")
-        reason = "failed"
-        try:
-            if self.clearing:
-                asset_observations.initial_assets(self)
-            pump.prepare(evidence)
-            closed = prepare_sessions(pump, market)
-            if pump.close_all_positions:
-                self.update_target(pump.target)
-            symbols = (
-                tuple(p.symbol for p in pump.snapshot.positions)
-                if pump.close_all_positions
-                else tuple(pump.target.targets)
-            )
-            replay.begin_replay_execution(self, execution_id, symbols)
-            facts = records.input_facts(
-                account, evidence, pump.target, pump.last_target, clear=pump.close_all_positions
-            )
-            if skipped := pump.prepared.closed_symbols:
-                facts["portfolio_closed_symbols"] = skipped
-            facts.update(
-                trade_rules=pump.trade_rules, forbidden_symbols=pump.forbidden_symbols, risk_symbols=pump.risk_symbols
-            )
-            records.freeze_input(row, facts, to_payload(pump.snapshot, mode="json"))
-            staged = _run_engine(pump, facts, row, notification, closed)
-            reason = staged["status"]
-            return staged
-        except ExecutionTerminated as exc:
-            reason = "terminated"
-            if exc.raw_result is not None:
-                records.stage_termination(row, exc.raw_result)
-            raise
-        finally:
-            replay.end_replay_execution(self, reason)
-
     def end_execution(self):
         """释放当轮执行，迟到回报仍由连接绑定的账本处理。"""
         with self.resource_lock:
@@ -433,140 +350,6 @@ class AccountRuntime:
             return await native_call(run)
         finally:
             self.state.notify(pb.WatchRequest.ORDERS, pb.WatchRequest.ACTIVITY)
-
-    async def _sync_balances(self, facts):
-        from axile.server.account_cash_flows import save_cash_flows
-        from axile.server.asset_snapshots import save_manual_asset_snapshot
-
-        await self.require_idle()
-        async with self.slot:
-            account = await self.current()
-            if pb.CASH_FLOWS in facts and not get_channel(str(account.trade_channel)).descriptor.cash_flow_sync:
-                raise NotImplementedError("该渠道暂不支持流水同步，请手工录入")
-            if pb.ASSETS in facts:
-                observation = await bounded(self.read_sync, account, AccountRuntime.get_account_assets, seconds=30)
-                await save_manual_asset_snapshot(self.account_id, to_payload(observation, mode="json"))
-            if pb.CASH_FLOWS not in facts:
-                return ""
-            try:
-                rows = await bounded(
-                    self.read_sync,
-                    account,
-                    asset_observations.get_account_cash_flows,
-                    seconds=30,
-                )
-                await save_cash_flows(account, rows)
-                return "updated"
-            except Exception:
-                if pb.ASSETS not in facts:
-                    raise
-                logger.exception("资产已刷新，但账户流水同步失败 account_id={}", account.id)
-                return "failed"
-
-    async def verify_orders(self):
-        """显式同步挂单时核对未确认回执。"""
-        tracked = [
-            (item["symbol"], item["order_id"])
-            for item in self.receipts.values()
-            if item["state"] not in {"terminal", "failed"}
-        ]
-        instance = self.order_instance
-
-        def query(runtime):
-            if instance != self.order_instance:
-                raise ValueError("委托会话已变化")
-            return query_orders(runtime, tracked)
-
-        reply = await self.order_operation(await self.current(), query)
-        if instance != self.order_instance:
-            return
-        merge_snapshot(order_snapshot(self.state.binding, reply), self.receipts)
-
-    async def sync(self, request):
-        """同步指定事实，不排队重复查询柜台。"""
-        facts = frozenset(request.facts)
-        symbol = request.symbol
-        if (
-            not facts
-            or not facts <= {pb.ASSETS, pb.OPEN_ORDERS, pb.ORDERS, pb.TRADES, pb.CASH_FLOWS}
-            or (symbol and (not facts <= {pb.ORDERS, pb.TRADES} or not SYMBOL.fullmatch(symbol)))
-        ):
-            raise ValueError("无效的同步范围")
-        orders = facts & {pb.OPEN_ORDERS, pb.ORDERS, pb.TRADES}
-        result = pb.SyncResult()
-        if facts & {pb.ASSETS, pb.CASH_FLOWS}:
-            result.cash_flow_sync = await self._sync_balances(facts)
-        if orders:
-            if self.order_lock.locked():
-                raise Busy("账户正在处理委托")
-            async with self.order_lock:
-                if pb.OPEN_ORDERS in facts:
-                    await self.verify_orders()
-                if facts & {pb.ORDERS, pb.TRADES}:
-                    errors = await self.order_operation(
-                        await self.current(), lambda runtime: sync_activity(runtime, symbol or None, facts)
-                    )
-                    result.errors.extend(errors)
-        return result
-
-    async def cancel(self, request):
-        """登记回执后只发送一次，客户端重试复用回执。"""
-        account = await self.current()
-        _validate_cancel_request(request)
-        order = request.order
-        if account.trade_channel == "ctp":
-            from axile.executor.ctp_input_validation import validate_cancel_id
-
-            validate_cancel_id(order.order_id)
-        async with self.order_lock:
-            if request.instance_id != self.order_instance:
-                raise ValueError("委托会话已变化")
-            key = request.command_id
-            previous = self._commands.get(key)
-            if previous:
-                original, receipt = previous
-                if original != request:
-                    raise ValueError("同一请求标识不能用于不同订单或代际")
-                return receipt
-            receipts = self.receipts
-            for receipt in receipts.values():
-                if (receipt["symbol"], receipt["order_id"]) == (order.symbol, order.order_id) and receipt[
-                    "state"
-                ] not in {"terminal", "failed"}:
-                    self._commands[key] = request, receipt
-                    return receipt
-            receipt = {
-                "request_id": key,
-                "order_id": order.order_id,
-                "symbol": order.symbol,
-                "requested_at": clock_now_iso(tz=UTC),
-                "state": "submitting",
-                "message": "正在提交撤单请求",
-                "order": None,
-            }
-            # 在 SDK 调用前占用命令标识；请求断开、发送超时都不能导致重发。
-            self._commands[key] = request, receipt
-            receipts[key] = receipt
-            try:
-                reply = await self.order_operation(
-                    account, lambda runtime: cancel_order(runtime, request), cancel_instance=request.instance_id
-                )
-                if receipt["state"] not in {"terminal", "failed"}:
-                    receipt.update(state=reply.state, message=reply.message)
-                    if reply.HasField("order_json"):
-                        receipt["order"] = json.loads(reply.order_json)
-            except (asyncio.CancelledError, Exception) as exc:
-                if receipt["state"] not in {"terminal", "failed"}:
-                    receipt.update(state="unknown", message="撤单结果待确认，未自动重发")
-                if isinstance(exc, asyncio.CancelledError):
-                    raise
-                logger.exception("撤单结果待确认，未自动重发")
-            finally:
-                self.state.notify(pb.WatchRequest.ORDERS)
-            ended = [k for k, v in receipts.items() if v["state"] in {"terminal", "failed"}]
-            for old in ended[:-50]:
-                receipts.pop(old)
-            return receipt
 
     def _recovery_delay(self):
         """异常会话只等 SDK 回调、冷却结束或下一交易窗。"""
@@ -661,50 +444,6 @@ class AccountRuntime:
         """关闭本进程持有的资源。"""
         with self.resource_lock:
             try:
-                if not self.temporary:
-                    replay.close_replay(self)
+                replay.close_replay(self)
             finally:
                 connection.close(self, orders)
-
-
-def _run_engine(pump, facts, row, notification, closed):
-    """只在账户受理并冻结输入后进入，交易线程返回暂存回执。"""
-    runtime = pump.runtime
-    ledger = pump.book
-    controller = pump.controller
-    notify = None
-    if facts.get("server_notification"):
-        notify = (
-            partial(
-                notification_fields,
-                facts,
-                notification,
-                logger=runtime.logger,
-                account_mark=runtime.broker.account_mark,
-                execution=pump.execution_context,
-            ),
-            None,
-        )
-    catalog_execution.checkpoint(runtime)
-    pump.report_progress("planning")
-    if not closed:
-        ledger.initial_execution(row.execution_id, bool(facts.get("require_portfolio_positions")))
-        pump.run(deadline=controller.deadline, parallel=pump._max_parallel_symbol_workers(), persist=True)
-        pump.report_progress("settling")
-    request = {
-        "database": str(db.database_path()),
-        "account_id": row.account_id,
-        "execution_id": row.execution_id,
-        "created_at": now_str(),
-        "raw_result": {
-            "execution_kind": row.kind.value,
-            "channel_type": runtime.channel_type,
-            "execution_time": controller.elapsed_seconds(),
-            "memory": {},
-        },
-    }
-    if closed:
-        return ledger.stage_closed(bool(pump.pending_order_terminals), bool(pump.pending_positions), request, notify)
-    return ledger.stage_execution(
-        row.execution_id, request, pump.method, pump.strategies, pump.reference_quotes, pump.snapshot, notify
-    )

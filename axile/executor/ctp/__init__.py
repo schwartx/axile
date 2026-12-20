@@ -13,16 +13,11 @@ __all__ = ["bind_channel", "OptionActionRecord", "OptionActionStatus", "OptionAc
 
 
 def bind_channel(runtime):
-    """绑定柜台回报和渠道特有的查询能力。"""
+    """连接柜台回报与账本。"""
     broker, ledger = runtime.broker, runtime.ledger
-    from axile.executor.ctp import settlement
 
-    runtime._read_account = settlement.get_account_assets
-    runtime._value_account = settlement.estimate_equity
-
-    runtime._control_request_links = OrderedDict()
-    bind_reports(broker, ledger, links=runtime._control_request_links, catalog=partial(_catalog, runtime, ledger))
-    runtime._validation_catalog = False
+    runtime.risk.request_links = OrderedDict()
+    bind_reports(broker, ledger, links=runtime.risk.request_links, catalog=partial(_catalog, runtime, ledger))
 
 
 def _require_new_order_ready(runtime):
@@ -73,12 +68,7 @@ def _catalog(trading, ledger, state, reason):
     if trading.ledger is not ledger:
         return
     if state == "synchronized":
-        if trading._validation_catalog:
-            from axile.executor.ctp.connection_validation import reconcile_sample
-
-            reconcile_sample(trading)
-        else:
-            trading.catalog.bind(partial(query_catalog, trading), channel="ctp")
+        trading.catalog.bind(partial(query_catalog, trading), channel="ctp")
     elif state == "catalog_progress":
         trading.catalog.progress(reason)
 

@@ -61,7 +61,8 @@ class ReplayRecorder:
         self._now_us = now_us
         self._changed = changed
         self._condition = threading.Condition(threading.RLock())
-        self._owner: object | None = None
+        self._ledger = None
+        self.observer: Callable | None = None
         self._supported = True
         self._desired = False
         self._error: str | None = None
@@ -92,7 +93,7 @@ class ReplayRecorder:
             state = "disabled"
         elif not self._supported:
             state = "unsupported"
-        elif self._owner is None:
+        elif self._ledger is None:
             state = "waiting_connection"
         else:
             state = session.state if session else "starting"
@@ -125,13 +126,13 @@ class ReplayRecorder:
             return self._status_locked()
 
     def attach(
-        self, executor: object | None, context: Mapping[str, object] | None = None, *, supported: bool = True
+        self, ledger, context: Mapping[str, object] | None = None, *, supported: bool = True
     ) -> dict[str, object]:
         """绑定已有连接；换连接或解释上下文时关闭旧段，不查询或重连。"""
         frozen = self._freeze_context(context) if context is not None else None
         with self._condition:
             changed = (
-                executor is not self._owner
+                ledger is not self._ledger
                 or frozen is not None
                 and frozen != self._context
                 or supported != self._supported
@@ -139,7 +140,7 @@ class ReplayRecorder:
             if changed:
                 self._unbind_hook_locked()
                 self._stop_locked()
-                self._owner = executor
+                self._ledger = ledger
                 if frozen is not None:
                     self._context = frozen
             self._supported = bool(supported)
@@ -147,8 +148,8 @@ class ReplayRecorder:
             return self._status_locked()
 
     def _unbind_hook_locked(self) -> None:
-        if self._session is not None and self._owner is not None:
-            self._owner._replay_observer = None
+        if self._session is not None and self._ledger is not None:
+            self.observer = None
             if self._session.ledger is not None:
                 try:
                     self._session.ledger.bind_replay(None)
@@ -157,7 +158,7 @@ class ReplayRecorder:
                 self._session.ledger = None
 
     def _start_locked(self) -> None:
-        if self._closed or not self._desired or not self._supported or self._owner is None or self._error:
+        if self._closed or not self._desired or not self._supported or self._ledger is None or self._error:
             return
         if self._session is not None:
             return
@@ -165,7 +166,7 @@ class ReplayRecorder:
         # 普通实盘时钟由原生端直接读取；仿真和显式注入仍使用同一业务时钟。
         real = self._now_us is clock_now_us and type(get_default_clock()) is RealClock
         capture = ReplayCapture(None if real else self._now_us)
-        session = _Session(recording_id, self._freeze_context(self._context), capture, self._owner.ledger)
+        session = _Session(recording_id, self._freeze_context(self._context), capture, self._ledger)
         try:
             session.ledger.bind_replay(capture)
         except Exception:
@@ -178,7 +179,7 @@ class ReplayRecorder:
                 if self._session is session and not session.stopping:
                     self.observe(topic, data)
 
-        self._owner._replay_observer = observe_session
+        self.observer = observe_session
         for execution_id, symbols in self._executions.items():
             self.observe(
                 "/execution",
@@ -274,7 +275,6 @@ class ReplayRecorder:
         """只管理启动、注入时钟和关闭；事件队列与写盘由 Rust 独占。"""
         started = False
         try:
-            self._seed_context_metadata(session)
             writer = self._open_writer(session)
             if writer is None:
                 return
@@ -331,22 +331,6 @@ class ReplayRecorder:
                 session.waiting_for_writer = False
             return writer
 
-    def _seed_context_metadata(self, session: _Session) -> None:
-        with self._condition:
-            owner = self._owner if self._session is session and not session.stopping else None
-        config = getattr(owner, "account_config", None)
-        account_mode = getattr(config, "account_mode", None)
-        if account_mode in ("live", "kq", "sim"):
-            environment = "live" if account_mode == "live" else "demo"
-        else:
-            account_mode = None
-            environment = {"mainnet": "live", "testnet": "demo"}.get(getattr(config, "network", None), "unknown")
-        with self._condition:
-            if self._session is session:
-                session.context["environment"] = environment
-                if account_mode is not None:
-                    session.context["account_mode"] = account_mode
-
     def _queue_poll_locked(self, session: _Session) -> None:
         now = clock_monotonic()
         if session.stopping or now < session.next_poll:
@@ -368,7 +352,7 @@ class ReplayRecorder:
             self._closed = True
             self._desired = False
             self._unbind_hook_locked()
-            self._owner = None
+            self._ledger = None
             self._stop_locked()
             session = self._session
             thread = session.thread if session is not None else None

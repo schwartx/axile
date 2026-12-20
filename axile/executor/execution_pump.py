@@ -27,6 +27,7 @@ from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.executor.order_cancellation import CancelNotAllowedError
 from axile.executor.pricing import ConvertedPricing
 from axile.executor.quota import AccountControlBlockedError, account_control_scope, control_command
+from axile.executor.replay_actions import replay_observer
 from axile.executor.request import execution_timeout, product_key
 from axile.executor.termination import ExecutionTerminated, ExecutionTerminationController
 from axile.server._native import _trading
@@ -84,7 +85,7 @@ class Feed:
             self.pump.signal()
 
     def _trade(self, trade: MarketTrade) -> None:
-        if observe := getattr(self.pump.runtime, "_replay_observer", None):
+        if observe := replay_observer(self.pump.runtime):
             observe(
                 f"/market_trade/{self.symbol}",
                 {
@@ -486,11 +487,13 @@ class Executor(ExecutionLoop):
         """未实际下单的品种也使用本轮选中的算法记录。"""
         return str(self.algorithm_for(symbol).get("method") or self.algorithm.get("method", "SINGLE-MAKER"))
 
-    def prepare(self, evidence):
-        """仅清仓使用本次账本中的原仓位。"""
+    def prepare(self, evidence, market):
+        """准备本轮资产、执行计划与交易时段。"""
         from axile.executor import planning
 
         runtime = self.runtime
+        if self.close_all_positions:
+            asset_observations.initial_assets(runtime)
         self.target = runtime.target
         self.forbidden_symbols, self.risk_symbols = runtime.risk.symbols(self.close_all_positions)
         self.algorithm = evidence["algorithm"]
@@ -526,6 +529,16 @@ class Executor(ExecutionLoop):
             require_positions=bool(evidence.get("require_portfolio_positions")),
             quantity=self.target.mode == "quantity",
         )
+        return planning.prepare_sessions(self, market)
+
+    def run_prepared(self, closed, require_positions):
+        """只在交易时段内启动算法。"""
+        catalog_execution.checkpoint(self.runtime)
+        self.report_progress("planning")
+        if not closed:
+            self.book.initial_execution(self.execution_id, require_positions)
+            self.run(deadline=self.controller.deadline, parallel=self._max_parallel_symbol_workers(), persist=True)
+            self.report_progress("settling")
 
 
 def _available_cpu_count() -> int:

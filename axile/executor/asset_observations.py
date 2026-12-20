@@ -19,19 +19,24 @@ def closeable_volume(volume: float, frozen: float) -> float:
     return max(0.0, volume - frozen)
 
 
+def get_account_assets(runtime, *, positions="broker"):
+    """通过已注册的渠道读取资产。"""
+    return runtime.plugin.read_assets(runtime, positions=positions)
+
+
 def get_account_cash_flows(runtime) -> list[ChannelCashFlow]:
     """查询渠道可提供的已发生出入金；未支持的渠道明确拒绝。"""
     if runtime.channel_type == "ctp":
         return dispatch(runtime, "ReqQryTransferSerial", runtime.broker.get_account_cash_flows)
-    if getattr(runtime, "_read_income", None) is not None:
-        return runtime._read_income(runtime)
+    if runtime.plugin.read_income is not None:
+        return runtime.plugin.read_income(runtime)
     raise NotImplementedError("该渠道暂不支持出入金流水查询")
 
 
 def get_income_statement(runtime, day: str) -> list[IncomeEntry]:
     """查询上海自然日内的全部记账流水，不提交交易。"""
-    if getattr(runtime, "_read_income", None) is not None:
-        return runtime._read_income(runtime, day)
+    if runtime.plugin.read_income is not None:
+        return runtime.plugin.read_income(runtime, day)
     raise NotImplementedError("该渠道暂不支持损益流水查询")
 
 

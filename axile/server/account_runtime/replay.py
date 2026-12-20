@@ -19,8 +19,15 @@ def replay_root() -> Path:
 
 
 def replay_declaration(account: Account) -> tuple[dict[str, object], bool]:
-    """只从渠道描述读取计量单位与币种。"""
+    """从账户配置与渠道描述读取录制环境、计量单位和币种。"""
     context: dict[str, object] = {"channel": str(account.trade_channel)}
+    mode = account.account_config.get("account_mode")
+    if mode in ("live", "kq", "sim"):
+        context.update(account_mode=mode, environment="live" if mode == "live" else "demo")
+    else:
+        context["environment"] = {"mainnet": "live", "testnet": "demo"}.get(
+            account.account_config.get("network"), "unknown"
+        )
     supported = False
     try:
         descriptor = get_channel(str(account.trade_channel)).descriptor
@@ -60,7 +67,7 @@ def sync_replay_connection(state: Any, ready: bool | None = None) -> None:
             return
         try:
             connected = state.replay_connection_ready and not state.disconnected
-            state.replay_recorder.attach(state if connected else None, supported=state.replay_supported)
+            state.replay_recorder.attach(state.ledger if connected else None, supported=state.replay_supported)
         except Exception:
             state.replay_error = "录制连接观察失败，交易继续运行"
 

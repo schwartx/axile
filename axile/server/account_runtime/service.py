@@ -21,7 +21,7 @@ from axile.executor.quota import dispatch
 from axile.server._native import _core
 from axile.server.account_config import account_input_error_detail, prepare_patch, public_fields
 from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime import providers
+from axile.server.account_runtime import activity, orders, providers
 from axile.server.account_runtime.account_pb2_grpc import AccountServiceServicer
 from axile.server.account_runtime.catalog import wire
 from axile.server.account_runtime.changes import TOPICS
@@ -33,7 +33,7 @@ from axile.server.account_runtime.history_repair import (
     ManualQuotes,
     repair,
 )
-from axile.server.account_runtime.runtime import SYMBOL, AccountRuntime
+from axile.server.account_runtime.runtime import AccountRuntime
 from axile.server.account_runtime.state import display_fields
 from axile.server.account_runtime.transport import PROTOCOL_VERSION, Busy, encode, is_web
 from axile.server.db.models import AccountUpdate
@@ -44,7 +44,7 @@ from axile.server.portfolio_runner import calculate_portfolio
 
 def _valid_watch(request):
     if request.topic == pb.WatchRequest.ACTIVITY:
-        return SYMBOL.fullmatch(request.activity_symbol) and request.activity_limit <= 500
+        return activity.SYMBOL.fullmatch(request.activity_symbol) and request.activity_limit <= 500
     return (
         request.topic != pb.WatchRequest.UNSPECIFIED
         and request.topic in pb.WatchRequest.Topic.values()
@@ -544,9 +544,9 @@ class AccountService(AccountServiceServicer):
 
     async def Sync(self, request, context):
         """同步指定账本事实。"""
-        return await self.runtime.sync(request)
+        return await activity.sync(self.runtime, request)
 
     async def CancelOrder(self, request, context):
         """命令回执不包含渠道原始报文。"""
-        receipt = await self.runtime.cancel(request)
+        receipt = await orders.cancel(self.runtime, request)
         return pb.CommandResult(result_json=encode(display_fields(receipt)))

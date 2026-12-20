@@ -101,15 +101,17 @@ _TQ_STEPS = tuple(
 def _validate_gm_connection(config: BaseAccountConfig, report: ConnectionProgress) -> None:
     """在临时会话中复用 GM 工厂及真实账户核对。"""
     from axile.executor.connection_validation import validate_channel_connection
+    from axile.executor.gm.reports import probe
 
-    validate_channel_connection("gm", config, report)
+    validate_channel_connection("gm", config, report, probe)
 
 
 def _validate_tq_connection(config: BaseAccountConfig, report: ConnectionProgress) -> None:
     """在临时会话中复用 TQ 工厂及真实账户核对。"""
     from axile.executor.connection_validation import validate_channel_connection
+    from axile.executor.tq.fills import probe
 
-    validate_channel_connection("tq", config, report)
+    validate_channel_connection("tq", config, report, probe)
 
 
 def _create_ctp_broker(config: BaseAccountConfig):
@@ -118,6 +120,18 @@ def _create_ctp_broker(config: BaseAccountConfig):
     if not isinstance(config, CTPAccountConfig):
         raise TypeError("CTP 渠道需要 CTPAccountConfig")
     return CTPBroker(config)
+
+
+def _read_ctp(runtime, *, positions):
+    from axile.executor.ctp.settlement import get_account_assets
+
+    return get_account_assets(runtime, positions=positions)
+
+
+def _estimate_ctp(runtime, *, subscribed):
+    from axile.executor.ctp.settlement import estimate_equity
+
+    return estimate_equity(runtime, subscribed=subscribed)
 
 
 def _bind_ctp(runtime):
@@ -150,8 +164,9 @@ def _configure_gm_market_data(values: Mapping[str, object]):
 def _validate_ctp_connection(config: BaseAccountConfig, report: ConnectionProgress) -> None:
     """延迟加载 SDK，并通过正常执行器验证一个临时会话。"""
     from axile.executor.connection_validation import validate_channel_connection
+    from axile.executor.ctp.connection_validation import probe
 
-    validate_channel_connection("ctp", config, report)
+    validate_channel_connection("ctp", config, report, probe)
 
 
 def _create_gm_broker(config: BaseAccountConfig):
@@ -160,6 +175,18 @@ def _create_gm_broker(config: BaseAccountConfig):
     if not isinstance(config, GMAccountConfig):
         raise TypeError("GM 渠道需要 GMAccountConfig")
     return GMBroker(config)
+
+
+def _read_gm(runtime, *, positions):
+    from axile.executor.gm.reports import get_account_assets
+
+    return get_account_assets(runtime, positions=positions)
+
+
+def _estimate_gm(runtime, *, subscribed):
+    from axile.executor.gm.equity import estimate_equity
+
+    return estimate_equity(runtime, subscribed=subscribed)
 
 
 def _bind_gm(runtime):
@@ -174,6 +201,18 @@ def _create_tq_broker(config: BaseAccountConfig):
     if not isinstance(config, TQAccountConfig):
         raise TypeError("TQ 渠道需要 TQAccountConfig")
     return TQBroker(config)
+
+
+def _read_tq(runtime, *, positions):
+    from axile.executor.tq.fills import get_account_assets
+
+    return get_account_assets(runtime, positions=positions)
+
+
+def _estimate_tq(runtime, *, subscribed):
+    from axile.executor.tq.fills import estimate_equity
+
+    return estimate_equity(runtime, subscribed=subscribed)
 
 
 def _bind_tq(runtime):
@@ -302,6 +341,8 @@ def _ctp_plugin() -> ChannelPlugin:
         account_config_model=CTPAccountConfig,
         create_broker=_create_ctp_broker,
         bind_channel=_bind_ctp,
+        read_assets=_read_ctp,
+        estimate_equity=_estimate_ctp,
         configure_market_data=_configure_ctp_market_data,
         validate_connection=_validate_ctp_connection,
         execution_backend="process",
@@ -434,6 +475,8 @@ def _gm_plugin() -> ChannelPlugin:
         account_config_model=GMAccountConfig,
         create_broker=_create_gm_broker,
         bind_channel=_bind_gm,
+        read_assets=_read_gm,
+        estimate_equity=_estimate_gm,
         configure_market_data=_configure_gm_market_data,
         execution_backend="process",
         required_modules=("gm",),
@@ -560,6 +603,8 @@ def _tq_plugin() -> ChannelPlugin:
         account_config_model=TQAccountConfig,
         create_broker=_create_tq_broker,
         bind_channel=_bind_tq,
+        read_assets=_read_tq,
+        estimate_equity=_estimate_tq,
         configure_market_data=_configure_tq_market_data,
         execution_backend="process",
         required_modules=("tqsdk",),

@@ -27,8 +27,6 @@ from axile.server.native_store import native_operation_sync
 def bind_channel(runtime):
     """绑定柜台回报和渠道特有的查询能力。"""
     broker, ledger = runtime.broker, runtime.ledger
-    runtime._read_account = read_account
-    runtime._linear_pricing = LocalBroker.sizing_inputs
 
     bind_reports(broker, ledger)
     broker.on_quote = runtime._callback_dispatcher.dispatch_price_data

@@ -1,17 +1,24 @@
-"""读取本次账户连接的近期委托、成交和失败记录。"""
+"""账户事实同步与近期委托、成交、失败记录查询。"""
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from functools import partial
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from loguru import logger
+
+from axile.channels import get_channel
+from axile.common.serialization import to_payload
+from axile.executor import asset_observations
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso
 from axile.executor.order_recovery import query_recent_orders, query_recent_trades
 from axile.server._native._trading import Trade
 from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime.orders import public_order
+from axile.server.account_runtime.orders import public_order, verify_orders
+from axile.server.account_runtime.transport import Busy
 
 
 def _trade(trade: Trade) -> dict[str, Any]:
@@ -146,3 +153,65 @@ def read_activity(runtime, symbol: str | None, limit: int) -> dict:
         "generation": runtime.generation,
         "instance_id": runtime.order_instance,
     }
+
+
+SYMBOL = re.compile(r"[A-Za-z0-9_.:/-]{0,100}")
+
+
+async def _sync_balances(runtime, facts):
+    from axile.server.account_cash_flows import save_cash_flows
+    from axile.server.account_runtime.runtime import bounded
+    from axile.server.asset_snapshots import save_manual_asset_snapshot
+
+    await runtime.require_idle()
+    async with runtime.slot:
+        account = await runtime.current()
+        if pb.CASH_FLOWS in facts and not get_channel(account.trade_channel).descriptor.cash_flow_sync:
+            raise NotImplementedError("该渠道暂不支持流水同步，请手工录入")
+        if pb.ASSETS in facts:
+            observation = await bounded(runtime.read_sync, account, asset_observations.get_account_assets, seconds=30)
+            await save_manual_asset_snapshot(runtime.account_id, to_payload(observation, mode="json"))
+        if pb.CASH_FLOWS not in facts:
+            return ""
+        try:
+            rows = await bounded(
+                runtime.read_sync,
+                account,
+                asset_observations.get_account_cash_flows,
+                seconds=30,
+            )
+            await save_cash_flows(account, rows)
+            return "updated"
+        except Exception:
+            if pb.ASSETS not in facts:
+                raise
+            logger.exception("资产已刷新，但账户流水同步失败 account_id={}", account.id)
+            return "failed"
+
+
+async def sync(runtime, request):
+    """同步指定事实，不排队重复查询柜台。"""
+    facts = frozenset(request.facts)
+    symbol = request.symbol
+    if (
+        not facts
+        or not facts <= {pb.ASSETS, pb.OPEN_ORDERS, pb.ORDERS, pb.TRADES, pb.CASH_FLOWS}
+        or (symbol and (not facts <= {pb.ORDERS, pb.TRADES} or not SYMBOL.fullmatch(symbol)))
+    ):
+        raise ValueError("无效的同步范围")
+    orders = facts & {pb.OPEN_ORDERS, pb.ORDERS, pb.TRADES}
+    result = pb.SyncResult()
+    if facts & {pb.ASSETS, pb.CASH_FLOWS}:
+        result.cash_flow_sync = await _sync_balances(runtime, facts)
+    if orders:
+        if runtime.order_lock.locked():
+            raise Busy("账户正在处理委托")
+        async with runtime.order_lock:
+            if pb.OPEN_ORDERS in facts:
+                await verify_orders(runtime)
+            if facts & {pb.ORDERS, pb.TRADES}:
+                errors = await runtime.order_operation(
+                    await runtime.current(), lambda runtime: sync_activity(runtime, symbol or None, facts)
+                )
+                result.errors.extend(errors)
+    return result

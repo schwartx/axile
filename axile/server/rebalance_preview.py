@@ -8,7 +8,7 @@ from axile.common.market_calendar import evaluate_channel_calendar_moment
 from axile.common.serialization import to_payload
 from axile.executor import pricing
 from axile.executor.algorithms.utils.clock import clock_now
-from axile.executor.catalog_execution import resolve_plan_symbols
+from axile.executor.catalog_execution import preview_frozen, resolve_plan_symbols
 from axile.executor.models.execution_result import TargetSizingDecision
 from axile.executor.models.portfolio_target import PortfolioTarget, normalize_target_weights
 from axile.executor.planning import market_window
@@ -107,15 +107,16 @@ def plan_rebalance(owner, account, portfolio, request):
                 account.weight_precision,
             ),
         )
+    normalized, rules, forbidden, risk, _ = resolve_plan_symbols(
+        owner,
+        target,
+        account,
+        account.forbidden_symbols or [],
+        account.risk_symbols or [],
+        {},
+    )
+    token = preview_frozen.set(account.trade_channel in ("ctp", "tq"))
     try:
-        normalized, rules, forbidden, risk, _ = resolve_plan_symbols(
-            owner,
-            target,
-            account,
-            account.forbidden_symbols or [],
-            account.risk_symbols or [],
-            {},
-        )
         return _rows(
             owner,
             owner.ledger.read_assets(None, execution=None),
@@ -126,4 +127,4 @@ def plan_rebalance(owner, account, portfolio, request):
             risk,
         )
     finally:
-        owner.preview_frozen = False
+        preview_frozen.reset(token)

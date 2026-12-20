@@ -2,19 +2,17 @@
 
 
 def bind_channel(runtime):
-    """绑定柜台回报和渠道特有的查询能力。"""
+    """连接柜台回报与账本。"""
     broker, ledger = runtime.broker, runtime.ledger
     from functools import partial
 
+    from axile.executor.quota import dispatch
     from axile.executor.tq import fills
-
-    runtime._read_account = fills.get_account_assets
-    runtime._value_account = fills.estimate_equity
 
     def bind_catalog():
         if runtime.ledger is not ledger:
             return
-        runtime.catalog.bind(partial(fills._query_catalog, runtime), channel="tq")
+        runtime.catalog.bind(partial(fills._query_catalog, broker, partial(dispatch, runtime)), channel="tq")
 
     bind_reports(broker, ledger, catalog=bind_catalog)
 

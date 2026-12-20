@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from functools import partial
 from math import isfinite
 from typing import Any, Literal, cast
 from uuid import uuid4
@@ -100,10 +101,11 @@ def _sync_account(runtime, *, execution: str | None = None, version: tuple[int, 
     revision = runtime.ledger.revision
     accounts = dispatch(runtime, "ReqQryTradingAccount", runtime.broker.query_cash)
     positions = dispatch(runtime, "ReqQryInvestorPosition", runtime.broker.query_positions)
-    if not runtime._validation_catalog:
-        catalog_execution.ensure_instrument_symbols(runtime, _position_catalog_symbols(positions))
+    catalog_execution.ensure_instrument_symbols(runtime, _position_catalog_symbols(positions))
     broker = runtime.broker
-    quotes, errors = valuation_quotes(runtime, positions, cache_only=runtime.ledger.execution is not None)
+    quotes, errors = valuation_quotes(
+        broker, partial(dispatch, runtime), positions, cache_only=runtime.ledger.execution is not None
+    )
     assets = to_account_assets(accounts[-1], positions, broker._instruments, quotes=quotes, quote_errors=errors)
     totals = Turnover.aggregate(assets)
     confirmed = None
@@ -177,8 +179,7 @@ def read_execution_assets(
             assets = runtime.ledger.apply_cash(revision, account.Balance, account.Available, **account_fields(account))
     local = (runtime.broker._trading_day, clock_now_iso() if account is None else None)
     symbols = list(dict.fromkeys(pos.symbol for pos in assets.positions))
-    if not runtime._validation_catalog:
-        catalog_execution.ensure_instrument_symbols(runtime, symbols)
+    catalog_execution.ensure_instrument_symbols(runtime, symbols)
     quotes, errors = runtime.broker._valuation_for_symbols(symbols, cache_only=True)
     return value_positions(assets, runtime.broker._instruments, quotes, errors, local=local)
 
@@ -229,12 +230,6 @@ def _order_fields(ledger, symbol, order_id):
         "exchange_id": exchange,
         "offset_flag": offset,
     }
-
-
-def _session_orders(runtime, query):
-    watermark = runtime.ledger.order_version
-    orders = query()
-    runtime.ledger.accept_orders(orders, watermark)
 
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -430,14 +425,10 @@ def on_order(broker, ledger, links, row, *, cancel_error=None, request_id=None, 
         _accept_report(broker, ledger, links, row)
 
 
-def _convert_trade(runtime, row):
-    """成交必须由交易所订单键解析会话，禁止回退为当前 SessionID。"""
-    return _identify_trade(runtime, runtime.broker._convert_trade(row))
-
-
-def _identify_trade(runtime, trade):
+def identify_trade(ledger, trade):
+    """成交必须由交易所委托键解析，不能以当前会话代替。"""
     try:
-        return runtime.ledger.identify_trade(trade)
+        return ledger.identify_trade(trade)
     except RuntimeError as exc:
         raise CtpRequestError(str(exc)) from exc
 
@@ -449,7 +440,7 @@ def query_recent_trades(runtime, symbol=None):
     # 正式登录不预加载历史委托，遇到旧会话成交才补齐订单身份。
     if runtime.ledger.missing_order_identities(trades):
         _index_order_identities(runtime, order_recovery.query_recent_orders(runtime, symbol))
-    return [_identify_trade(runtime, trade) for trade in trades]
+    return [identify_trade(runtime.ledger, trade) for trade in trades]
 
 
 def query_repair_trades(runtime) -> list[dict]:
@@ -517,9 +508,8 @@ def get_valuation_quote(runtime, symbol: str) -> PriceData:
     return quote.updated(valuation_reference=True, **({"exchange_id": quote_exchange} if quote_exchange else {}))
 
 
-def valuation_quotes(runtime, positions, *, cache_only=False):
+def valuation_quotes(broker, send, positions, *, cache_only=False):
     """每个缺价合约单独获取一次查询额度。"""
-    broker = runtime.broker
     work = broker.valuation_requests(broker.position_symbols(positions), cache_only=cache_only)
     quote = None
     while True:
@@ -527,6 +517,4 @@ def valuation_quotes(runtime, positions, *, cache_only=False):
             symbol = work.send(quote)
         except StopIteration as done:
             return done.value
-        quote = dispatch(
-            runtime, "ReqQryDepthMarketData", lambda: broker._query_valuation_snapshot(symbol), symbol=symbol
-        )
+        quote = send("ReqQryDepthMarketData", lambda: broker._query_valuation_snapshot(symbol), symbol=symbol)

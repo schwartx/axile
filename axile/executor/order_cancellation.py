@@ -131,7 +131,7 @@ def _send_cancel(runtime, symbol: str, order_id: str, authorize) -> bool:
             authorize()
             authorized = True
             settlement._link_control_request(
-                runtime._control_request_links, quota.get_control_session(runtime), rid, "ReqOrderAction", order_id
+                runtime.risk.request_links, quota.get_control_session(runtime), rid, "ReqOrderAction", order_id
             )
 
         def cancel():
@@ -146,8 +146,26 @@ def _send_cancel(runtime, symbol: str, order_id: str, authorize) -> bool:
     if runtime.channel_type == "sim":
         return runtime.broker.cancel_order(symbol, order_id, authorize)
     authorize()
-    if getattr(runtime, "_confirm_cancel", None) is not None:
-        return runtime._confirm_cancel(runtime, symbol, order_id, lambda: runtime.broker.cancel_order(symbol, order_id))
+    if runtime.plugin.cancel_returns_order:
+        return _cancel_and_confirm(runtime, symbol, order_id)
     if runtime.channel_type == "gm":
         return runtime.broker.cancel_order(symbol, order_id, timeout=cleanup_timeout() or 10.0)
     return runtime.broker.cancel_order(symbol, order_id)
+
+
+def _cancel_and_confirm(runtime, symbol: str, order_id: str) -> bool:
+    """按撤单前的委托版本核对柜台应答。"""
+    watermark = runtime.ledger.order_version
+    try:
+        reply = runtime.broker.cancel_order(symbol, order_id)
+    except (MemoryError, ExecutionTerminated):
+        raise
+    except Exception:
+        # 执行期间由账本调度核对；单独的撤单请求也必须有终态证据才能收敛。
+        if runtime.ledger.execution is not None:
+            raise
+        if order_recovery.reconcile_terminal_order(runtime, symbol, order_id) is None:
+            raise
+    else:
+        order_recovery._accept_order_query(runtime, (symbol, order_id), reply, watermark, project=False)
+    return True
