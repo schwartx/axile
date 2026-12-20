@@ -313,6 +313,7 @@ impl Resident {
         Ok(order)
     }
 
+    /// 发送前按预留数量占用原单的剩余量，拆单共享同一额度。
     pub fn sending(&mut self, symbol: &str, token: u64) -> LedgerResult<()> {
         let order = self.check_reservation(symbol, token)?;
         if let Some((id, expected)) = &order.parent {
@@ -336,19 +337,7 @@ impl Resident {
             .state = SendState::Sending;
         Ok(())
     }
-    pub(crate) fn release_replacement(&self, symbol: &str, qty: f64) {
-        if let Some((id, _)) = self
-            .session
-            .execution
-            .reservations
-            .get(symbol)
-            .and_then(|r| r.parent.as_ref())
-        {
-            self.account.orders[&(symbol.to_owned(), id.clone())]
-                .write()
-                .replaced -= qty;
-        }
-    }
+
     pub fn fail_send(&mut self, symbol: &str, token: u64, rejected: bool) -> LedgerResult<bool> {
         let order = self
             .session
@@ -359,7 +348,7 @@ impl Resident {
             .ok_or_else(|| runtime("委托占用已失效"))?;
         let state = order.state;
         if rejected && state != SendState::Reserved {
-            self.release_replacement(symbol, order.qty);
+            order.release_replacement(symbol, &self.account);
         }
         self.session.execution.reservations.remove(symbol);
         if !rejected && state != SendState::Reserved {
@@ -466,6 +455,16 @@ pub(crate) struct Reservation {
     opening: bool,
     split: Option<bool>,
     pub(crate) state: SendState,
+}
+
+impl Reservation {
+    pub(crate) fn release_replacement(&self, symbol: &str, account: &crate::Account) {
+        if let Some((id, _)) = &self.parent {
+            account.orders[&(symbol.to_owned(), id.clone())]
+                .write()
+                .replaced -= self.qty;
+        }
+    }
 }
 
 impl SymbolExecution {

@@ -986,8 +986,8 @@ impl Resident {
 
     pub fn submit(&mut self, key: Key, volume: f64) -> bool {
         if !self.account.submit(key.clone(), volume) {
-            self.release_replacement(&key.0, volume);
             if let Some(order) = self.session.execution.reservations.get_mut(&key.0) {
+                order.release_replacement(&key.0, &self.account);
                 order.state = crate::execution::SendState::Reserved;
             }
             return false;

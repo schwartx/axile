@@ -165,7 +165,6 @@ impl Account {
         self.orders.get(key)?.read().replacement()
     }
 
-    /// 在原生发送的临界区内登记新单并占用原单的剩余量，拆单共享同一额度。
     pub fn submit(&mut self, key: OrderKey, volume: f64) -> bool {
         if self.invalid
             || self.reconciling()
