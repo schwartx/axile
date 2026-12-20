@@ -39,17 +39,12 @@ def _number(value: object) -> float:
     return float(value or 0)
 
 
-def catalog_year() -> int:
-    """取交易所本地年份，批量规范化合约代码时共用一次读数。"""
-    return clock_now(tz=_SHANGHAI).year
-
-
 def normalize_catalog_symbol(symbol: str, *, reference_year: int | None = None) -> str:
     """保留交易所限定，规范郑商所年份别名。"""
     exchange, separator, local = symbol.partition(".")
     if not separator:
         local, exchange = exchange, ""
-    local = canonicalize_cn_futures_symbol(local, reference_year=reference_year or catalog_year())
+    local = canonicalize_cn_futures_symbol(local, reference_year=reference_year)
     return f"{exchange}.{local}" if exchange else local
 
 

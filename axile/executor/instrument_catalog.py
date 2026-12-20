@@ -10,8 +10,9 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import uuid4
 
+from axile.channels.cn_futures import catalog_year
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso, get_default_clock
-from axile.executor.instrument_catalog_records import Instrument, catalog_year, normalize_catalog_symbol
+from axile.executor.instrument_catalog_records import Instrument, normalize_catalog_symbol
 
 type Query = Callable[[list[str] | None, float | None], list[Instrument]]
 type SaveSignalSpecs = Callable[[list[Instrument], str], dict[str, Any] | None]

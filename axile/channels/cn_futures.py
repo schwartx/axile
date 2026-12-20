@@ -8,10 +8,11 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime
 from typing import TYPE_CHECKING
 
+from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
 from axile.common.china_futures import FUTURES_PRODUCTS
+from axile.executor.algorithms.utils.clock import clock_now
 
 if TYPE_CHECKING:
     from axile.server._native._trading import PriceData
@@ -33,6 +34,11 @@ def czce_is_option_instrument(symbol: str) -> bool:
     local = symbol.split(".", 1)[-1]
     match = _CZCE_NATIVE_OPTION.fullmatch(local)
     return match is not None and match["product"] in _CZCE_PRODUCTS
+
+
+def catalog_year() -> int:
+    """按执行时钟读取交易所年份，批量处理合约时共用一次读数。"""
+    return clock_now(tz=SCHEDULER_TIMEZONE).year
 
 
 def canonicalize_cn_futures_symbol(symbol: str, *, reference_year: int | None = None) -> str:
@@ -58,7 +64,7 @@ def canonicalize_cn_futures_symbol(symbol: str, *, reference_year: int | None = 
     if product not in _CZCE_PRODUCTS:
         return symbol
     requested_year = 2000 + int(match.group("year"))
-    year = reference_year if reference_year is not None else datetime.now().year
+    year = reference_year if reference_year is not None else catalog_year()
     native_digit = requested_year % 10
     nearest_year = min(
         (candidate for candidate in range(2000, 2100) if candidate % 10 == native_digit),

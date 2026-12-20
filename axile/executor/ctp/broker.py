@@ -1340,9 +1340,7 @@ class CTPBroker(Broker):
         if not rate_query and symbol in self._instruments:
             return symbol
         trading_day = str(getattr(self, "_trading_day", ""))
-        reference_year = (
-            int(trading_day[:4]) if len(trading_day) >= 4 and trading_day[:4].isdigit() else clock_now().year
-        )
+        reference_year = int(trading_day[:4]) if len(trading_day) >= 4 and trading_day[:4].isdigit() else None
         native_symbol = canonicalize_cn_futures_symbol(symbol, reference_year=reference_year)
         if rate_query or native_symbol == symbol:
             return native_symbol
