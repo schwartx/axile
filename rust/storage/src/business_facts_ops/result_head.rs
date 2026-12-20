@@ -64,9 +64,6 @@ fn evidence(row: &Map<String, Value>) -> Option<Evidence> {
 }
 
 fn session_closed_scope(result: &Map<String, Value>) -> Option<&'static str> {
-    if result.get("task_status").and_then(Value::as_str) == Some("TERMINATED") {
-        return None;
-    }
     let empty = Map::new();
     let symbols = match result.get("symbol_results") {
         None => &empty,
