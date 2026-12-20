@@ -22,7 +22,7 @@ from axile.executor.market_data_validation import (
     quote_error,
 )
 from axile.executor.models.value_conversion import PriceValueConversion
-from axile.executor.order_input_validation import normalize_order_enums
+from axile.executor.order_input_validation import normalize_order_enums, validate_order_numbers
 from axile.executor.quota import AccountControlBlockedError, dispatch
 from axile.executor.replay_actions import replay_operation
 from axile.executor.termination import ExecutionTerminated
@@ -298,6 +298,7 @@ def place_order(
             try:
                 side, kind = normalize_order_enums(direction, order_type)
                 if validator is None:
+                    validate_order_numbers(volume, price)
                     catalog_execution._prepare_trade_symbol(runtime, normalized_symbol)
                     query_symbol, quote_symbol = runtime.broker._market_data_order_symbols(normalized_symbol)
                     quote = runtime.get_market_data([query_symbol]).get(quote_symbol)

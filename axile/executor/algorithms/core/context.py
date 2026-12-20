@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple, Self
 
+from axile.executor.order_input_validation import validate_order_numbers
 from axile.server._native._trading import OrderState, PositionQuantities, PriceData, Progress, Trade
 
 if TYPE_CHECKING:
@@ -293,6 +294,7 @@ class AlgorithmContext:
     ) -> int:
         quote = None
         if kind != "cancel":
+            validate_order_numbers(quantity, price)
             quote = self._evidence.get()
             if quote is None:
                 quote = self._feed.latest()
