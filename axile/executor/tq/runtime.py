@@ -7,14 +7,13 @@ import logging
 import queue
 import re
 import threading
-import time
 from collections.abc import Awaitable, Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Literal, TypeVar, cast
 
-from axile.executor.algorithms.utils.clock import clock_monotonic, get_default_clock
+from axile.executor.algorithms.utils.clock import RealClock, clock_monotonic, get_default_clock
 from axile.executor.connection_state import ConnectionMonitor
 from axile.executor.instrument_catalog_records import EXCHANGES, Instrument, normalize_catalog_symbol
 from axile.executor.tq.connection import report_tq_failure
@@ -552,6 +551,8 @@ class TQRuntime:
             self._stopped.set()
             return
         self._connection.step("event_pump", "passed")
+        # TqApi 内部用系统时间计算 wait_update 的剩余秒数。
+        sdk_clock = RealClock()
         self._ready.set()
         try:
             while True:
@@ -570,7 +571,7 @@ class TQRuntime:
                         else:
                             command.finish(result=result)
                 wait_update = getattr(api, "wait_update")
-                wait_update(deadline=time.time() + 0.05)
+                wait_update(deadline=sdk_clock.time() + 0.05)
                 self._pump_changes(api)
         except BaseException as exc:  # noqa: BLE001 - 保存事件泵异常供同步调用方读取
             self._runtime_error = exc
