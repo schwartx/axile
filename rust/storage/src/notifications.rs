@@ -84,7 +84,7 @@ fn event(
 pub(crate) fn enqueue_in_connection(
     connection: &Connection,
     request: &Value,
-) -> Result<Value, AnalysisError> {
+) -> Result<(), AnalysisError> {
     let event_id = text(request, "id")?;
     let account_id = id(request, "account_id")?;
     let event_type = text(request, "event_type")?;
@@ -92,16 +92,7 @@ pub(crate) fn enqueue_in_connection(
     if !request["context"].is_object() {
         return Err(invalid("context must be an object"));
     }
-    let existing = event(connection, "id", event_id)?;
-    if let Some(existing) = existing {
-        if existing["account_id"] != account_id || existing["event_type"] != event_type {
-            return Err(invalid(
-                "notification identity conflicts with the existing event",
-            ));
-        }
-        return Ok(existing);
-    }
-    connection
+    let inserted = connection
         .execute(
             "INSERT INTO notification_event(id,account_id,created_at_us,event_type,context,status) \
          VALUES (?1,?2,?3,?4,?5,'pending') ON CONFLICT(id) DO NOTHING",
@@ -114,6 +105,9 @@ pub(crate) fn enqueue_in_connection(
             ],
         )
         .map_err(database)?;
+    if inserted == 1 {
+        return Ok(());
+    }
     let existing = event(connection, "id", event_id)?
         .ok_or_else(|| database(rusqlite::Error::QueryReturnedNoRows))?;
     if existing["account_id"] != account_id || existing["event_type"] != event_type {
@@ -121,7 +115,7 @@ pub(crate) fn enqueue_in_connection(
             "notification identity conflicts with the existing event",
         ));
     }
-    Ok(existing)
+    Ok(())
 }
 
 pub fn claim(path: &str, request: &Value) -> Result<Value, AnalysisError> {
