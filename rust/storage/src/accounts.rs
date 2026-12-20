@@ -25,6 +25,14 @@ const IDENTITY: &[&str] = &[
     "created_at",
     "archived_at",
 ];
+const EDITABLE_IDENTITY: [&str; 6] = [
+    "name",
+    "market",
+    "trade_channel",
+    "brokerage",
+    "remark",
+    "portfolio_id",
+];
 const DEFAULT_CLEAR_TIMEOUT: u64 = 120;
 const EXECUTION: &[&str] = &[
     "account_control_preset",
@@ -378,19 +386,10 @@ fn insert_on(connection: &Connection, data: &Value, now: &str) -> Result<i64, An
     let portfolio_id = data["portfolio_id"].as_i64();
     let signal_market = (data["trade_channel"] == SIGNAL_CHANNEL).then_some(&data["market"]);
     validate_portfolio_on(connection, portfolio_id, signal_market)?;
-    let identity = [
-        "name",
-        "market",
-        "trade_channel",
-        "brokerage",
-        "remark",
-        "portfolio_id",
-        "copied_from_account_id",
-        "copied_from_account_name",
-    ];
-    let mut arguments = identity
-        .iter()
-        .map(|name| argument(&data[*name]))
+    let mut arguments = EDITABLE_IDENTITY
+        .into_iter()
+        .chain(["copied_from_account_id", "copied_from_account_name"])
+        .map(|name| argument(&data[name]))
         .collect::<Vec<_>>();
     arguments.push(SqlValue::Integer(
         crate::time_us::parse(now).map_err(invalid)?,
@@ -669,17 +668,8 @@ fn patch_on(
     let mut arguments = vec![SqlValue::Integer(
         crate::time_us::parse(now).map_err(invalid)?,
     )];
-    for name in IDENTITY.iter().filter(|name| {
-        !matches!(
-            **name,
-            "id" | "created_at"
-                | "updated_at"
-                | "copied_from_account_id"
-                | "copied_from_account_name"
-                | "archived_at"
-        )
-    }) {
-        if let Some(value) = data.get(*name) {
+    for name in EDITABLE_IDENTITY {
+        if let Some(value) = data.get(name) {
             arguments.push(argument(value));
             columns.push(format!("{name}=?{}", arguments.len()));
         }
