@@ -203,9 +203,16 @@ fn sizing_context(connection: &Connection, input_id: &str) -> Result<Value, Anal
 fn last_target(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
     let input: Option<Option<String>> = connection
         .query_row(
-            "SELECT input_id FROM executerecord WHERE account_id=?1 AND is_success=1 AND result_staged=0
-             ORDER BY id DESC LIMIT 1",
-            [integer(request, "account_id")?],
+            "SELECT r.input_id FROM (
+                 SELECT input_id,execution_id FROM executerecord
+                 WHERE account_id=?1 AND is_success=1 AND result_staged=0 ORDER BY id DESC LIMIT 1
+             ) r JOIN target_weight_snapshot s ON s.execution_id=r.execution_id AND s.account_id=?1
+             JOIN account a ON a.id=?1 AND a.portfolio_id=s.portfolio_id
+             WHERE s.target_mode=?2",
+            params![
+                integer(request, "account_id")?,
+                text(request, "target_mode")?
+            ],
             |row| row.get(0),
         )
         .optional()

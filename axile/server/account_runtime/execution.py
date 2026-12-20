@@ -282,7 +282,7 @@ async def _run(runtime, request, key, market):
                             evidence["server_notification"] = True
                     else:
                         target, snapshot, raw = await rebalance.calculate_target(runtime, account, key)
-                        evidence = await rebalance.prepare_rebalance(account, raw, key)
+                        evidence = await rebalance.prepare_rebalance(account, raw, key, target.mode)
                         if gm_session is not None:
                             evidence["gm_session"] = gm_session
                         if snapshot:

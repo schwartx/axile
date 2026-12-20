@@ -1,8 +1,6 @@
 """准备调仓目标、算法与执行输入。"""
 
-from typing import Any, cast
-
-import loguru
+from typing import Any
 
 from axile.common.serialization import parse_input
 from axile.executor.models.portfolio_target import PortfolioTarget, TargetMode, normalize_target_weights
@@ -82,17 +80,6 @@ def _normalize_rebalance_target(
     return normalize_target_weights(curr_target, long_leverage, short_leverage, account.weight_precision)
 
 
-async def _load_last_target_snapshot(account: Account) -> dict[str, object]:
-    """加载上一次成功调仓记录中的目标快照."""
-    try:
-        evidence = await native_operation("execution_read", {"op": "last_target", "account_id": account.id})
-    except Exception as e:
-        loguru.logger.opt(exception=e).error("{}", e)
-        raise
-
-    return cast("dict[str, object]", evidence["target"]) if evidence["present"] else {}
-
-
 async def calculate_target(runtime, account: Account, execution_id):
     """单独计算账户目标，不选算法、不下单。已冻结的执行不重复运行组合。"""
     account_id = account.id
@@ -133,9 +120,11 @@ async def calculate_target(runtime, account: Account, execution_id):
     return target, snapshot_data, raw.targets
 
 
-async def prepare_rebalance(account: Account, curr_target, execution_id) -> dict[str, Any]:
+async def prepare_rebalance(account: Account, curr_target, execution_id, target_mode: TargetMode) -> dict[str, Any]:
     """按实际交易时刻选择策略与通知依据，不重新计算目标。"""
-    last_target = await _load_last_target_snapshot(account) or {}
+    previous = await native_operation(
+        "execution_read", {"op": "last_target", "account_id": account.id, "target_mode": target_mode}
+    )
     is_supplement_step = bool(
         account.supplement and await native_operation("supplement_has_execution_steps", {"execution_id": execution_id})
     )
@@ -143,7 +132,7 @@ async def prepare_rebalance(account: Account, curr_target, execution_id) -> dict
     long_leverage, short_leverage = resolve_account_leverages(account)
     # 历史目标供记录和通知对比，旧合约不参与渠道解析。
     evidence = {
-        "last_target": last_target,
+        "last_target": previous["target"] or {},
         "algorithm": algorithm,
         "product_algorithms": products,
         "algorithm_selection": algorithm_selection,
