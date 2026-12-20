@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from axile.channels.cn_futures import canonicalize_cn_futures_symbol, czce_is_option_instrument
 from axile.executor.instrument_catalog_records import EXCHANGES, catalog_year, normalize_catalog_symbol
 
-_TRADE_CLASSES = frozenset({"FUTURE", "OPTION", "COMBINE"})
+_TRADE_CLASSES = frozenset({"FUTURE", "OPTION"})
 
 
 def axile_symbol(symbol: str, *, reference_year: int | None = None) -> str:

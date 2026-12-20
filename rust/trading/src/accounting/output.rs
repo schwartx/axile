@@ -1,12 +1,11 @@
 //! 账户执行结论取自同一批品种结果，保留委托和首笔行情的原生快照。
-use super::{assets::PyAssets, facts::PyOrder, price::PyPrice};
+use super::{assets::PyAssets, facts::PyOrder};
 use axile_accounting::conclusion::{self, Evidence, CLOSED};
 use pyo3::{
     prelude::*,
     types::{PyDict, PyList},
 };
 use serde_json::{json, Value};
-use std::collections::HashMap;
 
 #[pyfunction]
 pub(super) fn execution_outcome(status: &str, terminated: bool) -> PyResult<&'static str> {
@@ -84,17 +83,27 @@ pub(super) fn session_closed_scope(result: &Bound<'_, PyAny>) -> PyResult<Option
     Ok(head.scope(facts.into_iter().map(Some)))
 }
 
-type Quotes = HashMap<String, Py<PyPrice>>;
-
-pub(super) fn symbols(
+pub(super) fn execution_result(
+    py: Python<'_>,
     summary: axile_accounting::engine::Summary,
-    strategies: &Bound<'_, PyDict>,
-    quotes: &mut Quotes,
-    inputs: Option<&Bound<'_, PyAny>>,
-    assets: &Py<PyAssets>,
+    assets: Py<PyAssets>,
 ) -> PyResult<Py<PyDict>> {
-    let py = strategies.py();
-
+    let head = PyDict::new(py);
+    head.set_item("status", summary.status)?;
+    head.set_item("error", summary.error)?;
+    head.set_item("reason_code", summary.reason_code)?;
+    head.set_item("outcome_reason", summary.outcome_reason)?;
+    let memory = PyDict::new(py);
+    if summary.empty_clear && assets.get().empty() {
+        memory.set_item("message", "当前账户无持仓，无需清仓")?;
+    }
+    head.set_item("memory", memory)?;
+    let assets = if summary.unavailable {
+        Py::new(py, PyAssets::unavailable(py)?)?
+    } else {
+        assets
+    };
+    head.set_item("account_assets", assets)?;
     let results = PyDict::new(py);
 
     for (row, decision, sizing) in summary.rows {
@@ -117,83 +126,22 @@ pub(super) fn symbols(
         fields.set_item("error", decision.error)?;
 
         fields.set_item("reason_family", decision.family)?;
-        strategy_fields(
-            &fields,
-            &symbol,
-            strategies,
-            quotes,
-            inputs,
-            decision.confirmation,
-            sizing.as_ref(),
+        fields.set_item("outcome", execution_outcome(state, false)?)?;
+        fields.set_item("confirmation", decision.confirmation)?;
+        fields.set_item(
+            "sizing",
+            sizing
+                .as_ref()
+                .map(|size| super::engine::sizing_model(py, &symbol, size))
+                .transpose()?,
         )?;
-
-        let model = py.import("axile.executor.models.execution_result")?;
-        fields.set_item("account_assets", assets)?;
-        fields.set_item("status", model.getattr("ExecutionStatus")?.call1((state,))?)?;
-
-        if let Some(family) = decision.family {
-            fields.set_item(
-                "reason_family",
-                model.getattr("ExecutionReasonFamily")?.call1((family,))?,
-            )?;
-        }
-        results.set_item(
-            symbol,
-            model.getattr("AlgorithmResult")?.call((), Some(&fields))?,
-        )?;
+        results.set_item(symbol, fields)?;
     }
-    Ok(results.unbind())
+    head.set_item("symbol_results", results)?;
+    Ok(head.unbind())
 }
 
-fn strategy_fields(
-    fields: &Bound<'_, PyDict>,
-    symbol: &str,
-    strategies: &Bound<'_, PyDict>,
-    quotes: &mut Quotes,
-    inputs: Option<&Bound<'_, PyAny>>,
-    confirmation: bool,
-    sizing: Option<&axile_accounting::sizing::Sizing>,
-) -> PyResult<()> {
-    let py = strategies.py();
-    fields.set_item("algorithm", "")?;
-    fields.set_item("first_tick", py.None())?;
-    fields.set_item("memory", PyDict::new(py))?;
-    fields.set_item("sizing", py.None())?;
-
-    let strategy = strategies.get_item(symbol)?;
-    if confirmation && inputs.is_some() {
-        fields.set_item("algorithm", "POSITION-CONFIRMATION")?;
-    } else if let Some(s) = &strategy {
-        fields.set_item("algorithm", s.getattr("name")?)?;
-    } else if let Some(input) = inputs {
-        fields.set_item("algorithm", input.call1((symbol,))?)?;
-    }
-    if let Some(s) = strategy {
-        let tick = s.getattr("initial")?;
-        if !quotes.is_empty()
-            && !tick.is_none()
-            && tick.extract::<Py<PyPrice>>()?.get().book_valid()
-        {
-            quotes.remove(symbol);
-        }
-        fields.set_item("first_tick", tick)?;
-        fields.set_item("memory", s.getattr("memory")?)?;
-        let rejected = s.getattr("rejection")?;
-        if !rejected.is_none() {
-            fields.set_item("sizing", rejected)?;
-        } else if let Some(size) = sizing {
-            let sizing = super::engine::sizing_model(py, symbol, size)?;
-            let pricing = s.getattr("pricing")?;
-            if !pricing.is_none() {
-                pricing.call_method1("annotate", (&sizing,))?;
-            }
-            fields.set_item("sizing", sizing)?;
-        }
-    }
-    Ok(())
-}
-
-// 只读取渠道与算法提供的动态字段，不经过整份执行结果的 JSON 往返。
+// 委托沿用原生记录格式，不经 Python 序列化。
 fn payload(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     use pyo3::types::{PyBool, PyFloat, PyInt, PyString, PyTuple};
     if obj.is_none() {
@@ -223,6 +171,9 @@ fn payload(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
         }
         return Ok(Value::Object(out));
     }
+    if let Ok(order) = obj.cast::<PyOrder>() {
+        return Ok(order.borrow().record());
+    }
     if obj.is_instance_of::<PyList>() || obj.is_instance_of::<PyTuple>() {
         return obj
             .try_iter()?
@@ -246,88 +197,17 @@ fn payload(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     payload(&value)
 }
 
-pub(super) fn stage_summary(
-    request: &Bound<'_, PyDict>,
-    assets: Py<PyAssets>,
-    summary: axile_accounting::engine::Summary,
-    strategies: &Bound<'_, PyDict>,
-    mut quotes: Quotes,
-    inputs: &Bound<'_, PyAny>,
-    notification: Option<&Bound<'_, PyAny>>,
-) -> PyResult<Py<PyAny>> {
+#[pyfunction]
+pub(super) fn stage_execution(request: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>> {
+    let py = request.py();
     let mut data = payload(request)?;
     let result = &mut data["raw_result"];
-    result["status"] = json!(summary.status);
-    result["error"] = json!(summary.error);
-    result["reason_code"] = json!(summary.reason_code);
-    result["outcome_reason"] = json!(summary.outcome_reason);
-    if summary.empty_clear && assets.get().empty() {
-        result["memory"]["message"] = json!("当前账户无持仓，无需清仓");
-    }
-    let assets = if summary.unavailable {
-        Py::new(request.py(), PyAssets::unavailable(request.py())?)?
-    } else {
-        assets
-    };
-    let mut symbols = serde_json::Map::new();
-    for (
-        (symbol, state, (start, target, end, expected, confirmed), issue, orders),
-        decision,
-        sizing,
-    ) in summary.rows
-    {
-        let fields = PyDict::new(request.py());
-        strategy_fields(
-            &fields,
-            &symbol,
-            strategies,
-            &mut quotes,
-            Some(inputs),
-            decision.confirmation,
-            sizing.as_ref(),
-        )?;
-        let mut row = json!({"symbol":symbol,"status":state,"start_volume":start,"target_volume":target,
-            "final_volume":end,"expected_volume":expected,"position_confirmed":confirmed,
-            "reason_code":issue.as_ref().map(|v|&v.0),"outcome_reason":issue.as_ref().map(|v|&v.1),
-            "error":decision.error,"outcome":execution_outcome(state,false)?,"reason_family":decision.family});
-        row.as_object_mut()
-            .unwrap()
-            .append(payload(&fields)?.as_object_mut().unwrap());
-        row["orders"] = Value::Array(
-            orders
-                .into_iter()
-                .map(|o| PyOrder::from(o).record())
-                .collect(),
-        );
-        symbols.insert(symbol, row);
-    }
-    result["symbol_results"] = Value::Object(symbols);
-    for (symbol, quote) in quotes {
-        let q = quote.get();
-        let price = q.reference_price();
-        if price != 0. {
-            result["replay_reference_quotes"][symbol] =
-                json!({"price":price,"timestamp":q.timestamp});
-        }
-    }
-    stage(request.py(), data, assets, notification)
-}
-
-fn stage(
-    py: Python<'_>,
-    mut data: Value,
-    assets: Py<PyAssets>,
-    notification: Option<&Bound<'_, PyAny>>,
-) -> PyResult<Py<PyAny>> {
-    let result = &mut data["raw_result"];
-    let state = result["status"].as_str().unwrap();
+    let state = result["status"]
+        .as_str()
+        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("缺少执行状态"))?;
     let outcome = execution_outcome(state, false)?;
     result["success"] = json!(conclusion::success(state));
     result["outcome"] = json!(outcome);
-    result["account_assets"] = payload(assets.bind(py))?;
-    let fields = notification
-        .map(|notify| notify.call1((&assets,)))
-        .transpose()?;
     let path = data["database"]
         .as_str()
         .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("缺少数据库路径"))?
@@ -346,44 +226,50 @@ fn stage(
     let out = PyDict::new(py);
     out.set_item("record_id", receipt["record_id"].as_i64())?;
     out.set_item("status", receipt["status"].as_str())?;
-    out.set_item("notification", fields)?;
     Ok(out.into_any().unbind())
 }
 
-pub(super) fn stage_closed(
+pub(super) fn closed_result(
     py: Python<'_>,
     (code, issue, rows): axile_accounting::resident::ClosedSession,
-    request: &Bound<'_, PyDict>,
-    notification: Option<&Bound<'_, PyAny>>,
-) -> PyResult<Py<PyAny>> {
-    let mut data = payload(request)?;
-    let head = &mut data["raw_result"];
-    head["status"] = json!(if issue.is_some() { "BLOCKED" } else { "NOOP" });
-    head["reason_code"] = json!(code);
-    head["error"] = json!(issue);
-    head["outcome_reason"] = json!(issue.unwrap_or(conclusion::CLOSED_MESSAGE));
-    head["memory"]["message"] = json!(conclusion::CLOSED_MESSAGE);
-    let mut groups = HashMap::<String, Vec<Value>>::new();
+) -> PyResult<Py<PyDict>> {
+    let head = PyDict::new(py);
+    head.set_item("status", if issue.is_some() { "BLOCKED" } else { "NOOP" })?;
+    head.set_item("reason_code", code)?;
+    head.set_item("error", issue)?;
+    head.set_item(
+        "outcome_reason",
+        issue.unwrap_or(conclusion::CLOSED_MESSAGE),
+    )?;
+    let memory = PyDict::new(py);
+    memory.set_item("message", conclusion::CLOSED_MESSAGE)?;
+    head.set_item("memory", memory)?;
+    head.set_item("account_assets", PyAssets::unavailable(py)?)?;
+    let symbols = PyDict::new(py);
     for (row, execution) in rows {
-        let orders = groups.entry(row.0 .0.clone()).or_default();
+        let symbol = &row.0 .0;
+        let orders = match symbols.get_item(symbol)? {
+            Some(item) => item.get_item("orders")?.cast_into::<PyList>()?,
+            None => {
+                let fields = PyDict::new(py);
+                fields.set_item("symbol", symbol)?;
+                fields.set_item("status", "BLOCKED")?;
+                fields.set_item("outcome", "blocked")?;
+                fields.set_item("reason_code", CLOSED)?;
+                fields.set_item("error", "非交易时段，仍有未决委托")?;
+                fields.set_item("outcome_reason", "非交易时段，仍有未决委托")?;
+                let orders = PyList::empty(py);
+                fields.set_item("orders", &orders)?;
+                symbols.set_item(symbol, fields)?;
+                orders
+            }
+        };
         let mut order = PyOrder::from(row);
         order.execution_id = execution;
-        orders.push(order.record());
+        orders.append(order)?;
     }
-    let mut symbols = serde_json::Map::new();
-    for (symbol, orders) in groups {
-        let mut row = json!({"symbol":symbol,"status":"BLOCKED","outcome":"blocked",
-        "reason_code":CLOSED,"error":"非交易时段，仍有未决委托","outcome_reason":"非交易时段，仍有未决委托"});
-        row["orders"] = Value::Array(orders);
-        symbols.insert(symbol, row);
-    }
-    head["symbol_results"] = Value::Object(symbols);
-    stage(
-        py,
-        data,
-        Py::new(py, PyAssets::unavailable(py)?)?,
-        notification,
-    )
+    head.set_item("symbol_results", symbols)?;
+    Ok(head.unbind())
 }
 
 // 仅用于新写入。历史记录读取保留原始结论与缺省字段。

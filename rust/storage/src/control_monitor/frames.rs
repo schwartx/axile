@@ -100,7 +100,7 @@ impl Cache {
             }
         }
         let saved = json!(policy);
-        let window = json!([fingerprint(&saved), minute, frame["last_rejection"]]);
+        let window = json!([fingerprint(&saved), minute]);
         Ok(json!({
             "account_id":id,"trade_channel":account["trade_channel"],"control_date":day,
             "timezone":policy.timezone,"start_ms":start,"end_ms":end,"now_ms":now,
@@ -380,7 +380,7 @@ impl QuotaMonitor {
                 Value::Null
             } else {
                 let result = history.call1((
-                    policies.remove(&id).unwrap(),
+                    policies.remove(&id).unwrap().flow_input(),
                     json_to_py(py, &cache.history)?,
                     now,
                 ))?;

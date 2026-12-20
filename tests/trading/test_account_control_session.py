@@ -6,7 +6,7 @@ import pytest
 
 from axile.executor.algorithms.utils import clock as clock_module
 from axile.executor.quota import AccountControlBlockedError, Quota
-from axile.server._native import _core, _trading
+from axile.server._native import _core
 
 
 def order_guard(limits, clock):
@@ -33,7 +33,7 @@ def _reserve(guard):
 def quota_guard():
     """提供共享的账户额度。"""
     io = order_guard({"per_day": {"limit": 1, "on_trigger": "block"}}, clock_module.get_default_clock())
-    io.bind(_trading.Risk())
+    io.bind()
     return io
 
 

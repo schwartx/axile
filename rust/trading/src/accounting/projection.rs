@@ -101,34 +101,6 @@ impl PyRisk {
         }
         Ok(())
     }
-    pub(super) fn update_for<'py>(
-        &mut self,
-        io: &Bound<'py, PyAny>,
-        index: usize,
-        outcome: String,
-        metadata: &Bound<'py, PyDict>,
-    ) -> PyResult<Option<Bound<'py, PyDict>>> {
-        let id = io.getattr("instance_id")?.extract::<String>()?;
-        // 回报可能与 CTP 关联表淘汰并发，过期回报不再更新。
-        if !self
-            .0
-            .control(&id)
-            .map_err(error)?
-            .events
-            .contains_key(&index)
-        {
-            return Ok(None);
-        }
-        self.remember_fields(&id, index, metadata)?;
-        let rejected = matches!(outcome.as_str(), "broker_rejected" | "broker_sync_rejected");
-        self.control_outcome(&id, index, outcome)?;
-        if !rejected {
-            return Ok(None);
-        }
-        let session = self.0.control(&id).map_err(error)?;
-        self.event(io, &id, session, index, &session.events[&index])
-            .map(Some)
-    }
     pub(super) fn blocked_for<'py>(
         &self,
         io: &Bound<'py, PyAny>,
@@ -378,17 +350,16 @@ impl PyRisk {
 }
 
 pub(super) fn history<'py>(
-    policy: &Bound<'py, PyAny>,
+    py: Python<'py>,
+    policy: Policy,
     baseline: Baseline,
     ms: i64,
 ) -> PyResult<Vec<Bound<'py, PyDict>>> {
-    let session =
-        ControlSession::from_policy(policy.call_method0("flow_input")?.extract()?, String::new())
-            .map_err(error)?;
+    let session = ControlSession::from_policy(policy, String::new()).map_err(error)?;
     let window = session.window(ms).map_err(error)?;
     let mut quota = Quota::default();
     baseline.restore(&mut quota, &window);
-    rules(policy.py(), &quota, &session, &window, &[])
+    rules(py, &quota, &session, &window, &[])
 }
 
 fn rules<'py>(

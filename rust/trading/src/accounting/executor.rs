@@ -142,20 +142,29 @@ impl PyExecutor {
             )
             .map_err(|e| CommandError::new_err((e.message, e.code, e.retry_after)))
     }
-    #[pyo3(signature=(run, strategies, assets, inputs=None))]
-    fn execution_symbols(
+    fn authorize_request(
+        &self,
+        cmd: &PyCommand,
+        id: &str,
+        op: &str,
+        symbol: Option<&str>,
+        command: Option<u64>,
+        order: Option<&str>,
+    ) -> PyResult<(Option<f64>, bool, Option<axile_accounting::control::Ticket>)> {
+        let (limit, cleanup) = self.0.authorize_request(&cmd.0, id, op, symbol).map_err(error)?;
+        let ticket = command.map(|n| self.0.operation_key(id, n, order)).transpose().map_err(error)?;
+        Ok((limit, cleanup, ticket))
+    }
+    fn execution_result(
         slf: &Bound<'_, Self>,
         run: &str,
-        strategies: &Bound<'_, PyDict>,
         assets: &Bound<'_, PyAny>,
-        inputs: Option<&Bound<'_, PyAny>>,
-    ) -> PyResult<(&'static str, Py<PyDict>)> {
+    ) -> PyResult<Py<PyDict>> {
         let summary = {
             let engine = slf.try_borrow()?;
             let book = engine.1.try_borrow(slf.py())?;
             engine.0.engine_results(&book.0, run).map_err(error)?
         };
-        let status = summary.status;
         let assets: Py<PyAssets> = if assets.is_callable() {
             if let Some(issue) = summary.refresh_error.as_deref().filter(|s| !s.is_empty()) {
                 return Err(PyRuntimeError::new_err(issue.to_owned()));
@@ -164,42 +173,7 @@ impl PyExecutor {
         } else {
             assets.extract()?
         };
-        Ok((
-            status,
-            super::output::symbols(
-                summary,
-                strategies,
-                &mut Default::default(),
-                inputs,
-                &assets,
-            )?,
-        ))
-    }
-    #[allow(clippy::too_many_arguments)]
-    fn stage_execution(
-        slf: &Bound<'_, Self>,
-        run: &str,
-        request: &Bound<'_, PyDict>,
-        inputs: &Bound<'_, PyAny>,
-        strategies: &Bound<'_, PyDict>,
-        references: &Bound<'_, PyDict>,
-        assets: Py<PyAssets>,
-        notification: Option<&Bound<'_, PyAny>>,
-    ) -> PyResult<Py<PyAny>> {
-        let summary = {
-            let engine = slf.try_borrow()?;
-            let book = engine.1.try_borrow(slf.py())?;
-            engine.0.engine_results(&book.0, run).map_err(error)?
-        };
-        super::output::stage_summary(
-            request,
-            assets,
-            summary,
-            strategies,
-            references.extract()?,
-            inputs,
-            notification,
-        )
+        super::output::execution_result(slf.py(), summary, assets)
     }
     fn strategy_position(&self, py: Python<'_>, run: &str, leg: u64) -> PyResult<PyProgress> {
         self.0
@@ -285,13 +259,9 @@ pub(super) fn clear_targets(
     book.0.clear_targets(include_frozen).map_err(error)
 }
 #[pyfunction]
-pub(super) fn stage_closed(
-    book: &Bound<'_, PyLedger>,
-    request: &Bound<'_, PyDict>,
-    notification: Option<&Bound<'_, PyAny>>,
-) -> PyResult<Py<PyAny>> {
+pub(super) fn closed_result(book: &Bound<'_, PyLedger>) -> PyResult<Py<PyDict>> {
     let closed = book.try_borrow()?.0.closed_session().map_err(error)?;
-    super::output::stage_closed(book.py(), closed, request, notification)
+    super::output::closed_result(book.py(), closed)
 }
 // A portfolio preview is one read of the resident ledger. It cannot start or alter a plan.
 #[pyfunction]

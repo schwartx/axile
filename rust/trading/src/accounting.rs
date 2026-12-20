@@ -89,7 +89,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<risk::PublicRequests>()?;
     m.add_class::<risk::PyRisk>()?;
     m.add_function(wrap_pyfunction!(executor::preview_weights, m)?)?;
-    m.add_function(wrap_pyfunction!(executor::stage_closed, m)?)?;
+    m.add_function(wrap_pyfunction!(executor::closed_result, m)?)?;
+    m.add_function(wrap_pyfunction!(output::stage_execution, m)?)?;
     m.add_function(wrap_pyfunction!(executor::clear_targets, m)?)?;
     m.add_function(wrap_pyfunction!(executor::futures_scope, m)?)?;
     m.add_class::<executor::PyExecutor>()?;

@@ -14,9 +14,7 @@ from axile.executor.ctp.errors import (
     CtpRequestError,
 )
 from axile.executor.ctp.requests import (
-    build_query_account,
     build_query_orders,
-    build_query_positions,
     build_query_trades,
 )
 from axile.executor.instrument_catalog_records import InstrumentRecord
@@ -85,18 +83,12 @@ def reconcile_sample(broker, ledger, send):
         settlement.identify_trade(ledger, broker._convert_trade(row))
     broker.connection_records["query_trades"] = trades
     broker.connection.step("query_trades", "passed", step_details(broker, "query_trades"))
-    positions = send(
-        "ReqQryInvestorPosition",
-        lambda: broker._query_session_rows("query_positions", "ReqQryInvestorPosition", build_query_positions(c)),
-    )
+    broker.connection.step("query_positions", "running")
+    positions = send("ReqQryInvestorPosition", broker.query_positions)
     broker.connection_records["query_positions"] = positions
     broker.connection.step("query_positions", "passed", step_details(broker, "query_positions"))
-    accounts = send(
-        "ReqQryTradingAccount",
-        lambda: broker._query_session_rows("query_account", "ReqQryTradingAccount", build_query_account(c)),
-    )
-    if not accounts:
-        raise CtpRequestError("会话对账资金查询返回空结果")
+    broker.connection.step("query_account", "running")
+    accounts = send("ReqQryTradingAccount", broker.query_cash)
     broker.connection_records["query_account"] = accounts
     broker.connection.step("query_account", "passed", step_details(broker, "query_account"))
     quotes, quote_errors = settlement.valuation_quotes(broker, send, positions)

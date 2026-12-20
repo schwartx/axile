@@ -18,7 +18,7 @@ from axile.executor import asset_observations, catalog_execution, planning
 from axile.executor.algorithms.exceptions import execution_error_message
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.commands import perform
-from axile.executor.execution_pump import Executor, Feed
+from axile.executor.execution_pump import Executor, Feed, execution_result
 from axile.executor.feishu_notifications import notification_fields
 from axile.executor.instrument_catalog import CatalogError
 from axile.executor.request import execution_timeout
@@ -420,17 +420,7 @@ def execute(runtime, row, evidence, notification, label, market, target):
 
 def _run_engine(runtime, pump, facts, row, notification, closed):
     """只在账户受理并冻结输入后进入，交易线程返回暂存回执。"""
-    ledger = pump.book
-    controller = pump.controller
-    notify = None
-    if facts.get("server_notification"):
-        notify = partial(
-            notification_fields,
-            facts,
-            notification,
-            logger=runtime.logger,
-            account_mark=runtime.broker.account_mark,
-        )
+    pump.controller.checkpoint(pump.book)
     pump.run_prepared(
         closed,
         bool(facts.get("require_portfolio_positions")),
@@ -439,20 +429,37 @@ def _run_engine(runtime, pump, facts, row, notification, closed):
         make_feed=partial(Feed, pump, runtime),
         logger=runtime.logger,
     )
-    request = {
-        "database": str(db.database_path()),
-        "account_id": row.account_id,
-        "execution_id": row.execution_id,
-        "created_at": now_str(),
-        "raw_result": {
-            "execution_kind": row.kind.value,
-            "channel_type": runtime.channel_type,
-            "execution_time": controller.elapsed_seconds(),
-            "memory": {},
-        },
-    }
+    created_at = now_str()
+    elapsed = pump.controller.elapsed_seconds()
     if closed:
-        return _trading.stage_closed(ledger, request, notify)
-    return pump.engine.stage_execution(
-        row.execution_id, request, pump.method, pump.strategies, pump.reference_quotes, pump.snapshot, notify
+        result = _trading.closed_result(pump.book)
+    else:
+        result = execution_result(pump.engine, row.execution_id, pump.strategies, pump.snapshot, pump.method)
+        for symbol, quote in pump.reference_quotes.items():
+            tick = result["symbol_results"].get(symbol, {}).get("first_tick")
+            if quote.reference_price and not (tick is not None and tick.book_valid):
+                result.setdefault("replay_reference_quotes", {})[symbol] = {
+                    "price": quote.reference_price,
+                    "timestamp": quote.timestamp,
+                }
+    result.update(execution_kind=row.kind.value, channel_type=runtime.channel_type, execution_time=elapsed)
+    fields = None
+    if facts.get("server_notification"):
+        fields = notification_fields(
+            facts,
+            notification,
+            result["account_assets"],
+            logger=runtime.logger,
+            account_mark=runtime.broker.account_mark,
+        )
+    staged = _trading.stage_execution(
+        {
+            "database": str(db.database_path()),
+            "account_id": row.account_id,
+            "execution_id": row.execution_id,
+            "created_at": created_at,
+            "raw_result": result,
+        }
     )
+    staged["notification"] = fields
+    return staged

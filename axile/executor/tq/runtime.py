@@ -424,7 +424,7 @@ class TQRuntime:
         return value
 
     def catalog_requests(self, symbols: list[str] | None, timeout: float | None):
-        """按合约类别提供单次查询，三类共用同一个截止时间。"""
+        """按合约类别提供单次查询，两类共用同一个截止时间。"""
         deadline = clock_monotonic() + (self._command_timeout if timeout is None else timeout)
         requested = {normalize_catalog_symbol(symbol) for symbol in symbols} if symbols is not None else None
         products: set[str] = set()
@@ -434,7 +434,7 @@ class TQRuntime:
                 if match is None:
                     raise ValueError(f"无法解析天勤合约代码: {symbol}")
                 products.add(match.group())
-        for kind in ("FUTURE", "OPTION", "COMBINE"):
+        for kind in ("FUTURE", "OPTION"):
             filters = {"product_id": sorted(products)} if requested is not None and kind != "OPTION" else {}
             query = partial(self._query_catalog_kind, kind, filters, requested)
             yield partial(self._catalog_command, query, deadline)

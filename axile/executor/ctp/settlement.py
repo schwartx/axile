@@ -4,9 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from functools import partial
-from math import isfinite
 from typing import Any, cast
-from zoneinfo import ZoneInfo
 
 from openctp_ctp import thosttraderapi as td
 
@@ -17,10 +15,8 @@ from axile.common.serialization import encode_fields
 from axile.common.trading_calendar import is_trading_day
 from axile.executor import catalog_execution, order_queries
 from axile.executor.algorithms.utils.clock import (
-    clock_now,
     clock_now_iso,
 )
-from axile.executor.asset_observations import is_degraded_snapshot_source
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import OrderDirection, OrderType
 from axile.executor.ctp.broker import (
@@ -83,27 +79,6 @@ def query_positions_and_cash(runtime):
     )
     assets = to_account_assets(accounts[-1], positions, broker._instruments, quotes=quotes, quote_errors=errors)
     return assets
-
-
-@contextmanager
-def verified_positions(runtime, assets, execution, version):
-    """在同一交易会话内核对日期、组合仓位及查询期间的柜台变动。"""
-    with runtime.broker._lock:
-        if execution is not None:
-            if version != idle_position_version(runtime, reconciling=True):
-                raise CtpRequestError("读取初始持仓期间委托或成交发生变化，请重新执行")
-            if is_degraded_snapshot_source(assets.source) or any(
-                not isfinite(p.volume)
-                or p.combination_origin
-                or (p.trading_day or runtime.broker._trading_day) != runtime.broker._trading_day
-                for p in assets.positions
-            ):
-                raise CtpRequestError("初始持仓不完整或有组合仓位，无法建立本轮持仓账本")
-        runtime.broker._require_session_ready()
-        try:
-            yield runtime.broker._trading_day, clock_now(tz=_SHANGHAI).timestamp() * 1000
-        except AccountRevisionChanged as exc:
-            raise CtpRequestError("柜台持仓与委托或逐笔成交尚未对齐，已阻断本次下单") from exc
 
 
 def _require_execution_ledger(runtime, execution: str | None) -> int:
@@ -200,10 +175,7 @@ def _order_fields(ledger, symbol, order_id):
     }
 
 
-_SHANGHAI = ZoneInfo("Asia/Shanghai")
-
-
-def _accept_report(broker, ledger, outcome, row):
+def _accept_report(broker, ledger, row):
     with broker._lock:
         if broker._closed or broker._invalid_reason:
             return
@@ -214,11 +186,9 @@ def _accept_report(broker, ledger, outcome, row):
         except RuntimeError as exc:
             broker._invalidate_connection(str(exc))
             return
-    if outcome and o.status not in (OrderStatus.UNKNOWN, OrderStatus.SUBMITTED):
-        outcome(o.order_id, "broker_rejected" if o.status == OrderStatus.REJECTED else "broker_acknowledged")
 
 
-def _reject_report(broker, ledger, outcome, row, info, *, source: str) -> None:
+def _reject_report(broker, ledger, row, info, *, source: str) -> None:
     """把异步报单拒绝关联到稳定订单身份，并推进 REJECTED 终态。"""
     detail = insert_error_detail(info)
     if detail is None:
@@ -278,24 +248,18 @@ def _reject_report(broker, ledger, outcome, row, info, *, source: str) -> None:
             raw=encode_fields({"error_id": error_id, "error_msg": error_msg, "reject_source": source}),
         )
         broker.logger.error(f"报单拒绝已关联订单 {order_id}: ErrorID={error_id}, {error_msg}, source={source}")
-        if not ledger.accept_order(rejected):
-            return
-        if outcome:
-            outcome(order_id, "broker_rejected", {"error_id": error_id, "error_msg": error_msg})
+        ledger.accept_order(rejected)
 
 
-def on_order(broker, ledger, outcome, row, *, cancel_error=None, context=None, insert_error=None, source=None):
-    """柜台提供撤单身份，账本独立处理回报，额度只记录结果。"""
+def on_order(broker, ledger, row, *, cancel_error=None, event_id=None, insert_error=None, source=None):
+    """柜台提供委托及撤单身份，账本独立处理回报。"""
     if cancel_error is not None:
-        (symbol, order_id), (code, message) = cancel_error
-        event_id, attempts = context or (None, None)
+        (symbol, order_id), (_, message) = cancel_error
         ledger.report_failure("cancel_order", symbol, order_id, message, event_id=event_id, outcome="rejected")
-        if outcome and attempts:
-            outcome(order_id, "broker_rejected", {"error_id": code, "error_msg": message}, attempts=attempts)
     elif source is not None:
-        _reject_report(broker, ledger, outcome, row, insert_error, source=source)
+        _reject_report(broker, ledger, row, insert_error, source=source)
     else:
-        _accept_report(broker, ledger, outcome, row)
+        _accept_report(broker, ledger, row)
 
 
 def identify_trade(ledger, trade):

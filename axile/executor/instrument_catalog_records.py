@@ -13,7 +13,7 @@ from axile.channels.cn_futures import canonicalize_cn_futures_symbol
 from axile.executor.algorithms.utils.clock import clock_now
 
 EXCHANGES = ("CFFEX", "SHFE", "DCE", "CZCE", "INE", "GFEX")
-_CTP_CLASSES = {"1": "FUTURE", "2": "OPTION", "3": "COMBINE", "6": "OPTION"}
+_CTP_CLASSES = {"1": "FUTURE", "2": "OPTION", "6": "OPTION"}
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 
@@ -86,7 +86,7 @@ class Instrument:
 
     def validate(self, *, require_specs: bool = False) -> None:
         """允许只有代码的目录记录；渠道需要时单独检查规格。"""
-        if self.exchange not in EXCHANGES or not self.symbol or self.kind not in {"FUTURE", "OPTION", "COMBINE"}:
+        if self.exchange not in EXCHANGES or not self.symbol or self.kind not in {"FUTURE", "OPTION"}:
             raise ValueError(f"无效合约标识或类型: {self.key}")
         if (require_specs and not self.has_specs) or any(
             value is not None and (not math.isfinite(value) or value <= 0) for value in (self.multiplier, self.tick)
@@ -115,9 +115,7 @@ class Instrument:
                     **self.extra,
                     "InstrumentID": self.symbol,
                     "ExchangeID": self.exchange,
-                    "ProductClass": self.extra.get(
-                        "ProductClass", {"FUTURE": "1", "OPTION": "2", "COMBINE": "3"}[self.kind]
-                    ),
+                    "ProductClass": self.extra.get("ProductClass", {"FUTURE": "1", "OPTION": "2"}[self.kind]),
                     "VolumeMultiple": self.multiplier,
                     "PriceTick": self.tick,
                     "ExpireDate": self.expiry,
