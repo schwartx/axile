@@ -80,6 +80,9 @@ class AccountService(AccountServiceServicer):
             self.committed.clear()
             while self.pending:
                 await replies.put(pb.RuntimeFrame(method=self.pending.pop()))
+            if self.runtime.closing:
+                await replies.put(None)
+                return
 
     async def UpdateConfig(self, request, context):
         """只确认受理。客户端断开不会取消账户进程已经接手的保存。"""
