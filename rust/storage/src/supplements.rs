@@ -102,62 +102,26 @@ fn account_schedule(
     .transpose()
 }
 
-fn fingerprint_wire(value: &Value) -> Result<String, AnalysisError> {
-    Ok(match value {
-        Value::String(value) => serde_json::to_string(value)
-            .map_err(|error| invalid(error.to_string()))?
-            .chars()
-            .map(|character| {
-                if character < '\u{7f}' {
-                    character.to_string()
-                } else {
-                    character
-                        .encode_utf16(&mut [0; 2])
-                        .iter()
-                        .map(|unit| format!("\\u{unit:04x}"))
-                        .collect()
-                }
-            })
-            .collect(),
-        Value::Array(values) => format!(
-            "[{}]",
-            values
-                .iter()
-                .map(fingerprint_wire)
-                .collect::<Result<Vec<_>, _>>()?
-                .join(", ")
-        ),
-        Value::Object(values) => {
-            let mut keys: Vec<_> = values.keys().collect();
-            keys.sort();
-            format!(
-                "{{{}}}",
-                keys.into_iter()
-                    .map(|key| Ok(format!(
-                        "{}: {}",
-                        fingerprint_wire(&json!(key))?,
-                        fingerprint_wire(&values[key])?
-                    )))
-                    .collect::<Result<Vec<_>, AnalysisError>>()?
-                    .join(", ")
-            )
-        }
-        _ => value.to_string(),
-    })
-}
-
 fn fingerprint(account: &Value) -> Result<String, AnalysisError> {
-    let value = json!([
+    let mut value = json!([
         account["schedule"]["cron_expr"],
         account["schedule"]["supplement"],
         account["trade_channel"],
         account["portfolio_id"],
         account["schedule"]["channel_options"]
     ]);
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(fingerprint_wire(&value)?.as_bytes())
-    ))
+    value.sort_all_objects();
+    let wire = crate::json_codec::dumps(&value).map_err(AnalysisError::from)?;
+    // 既有补发指纹使用 json.dumps 默认的 ensure_ascii=True。
+    let mut ascii = String::with_capacity(wire.len());
+    for unit in wire.encode_utf16() {
+        if unit < 0x7f {
+            ascii.push(unit as u8 as char);
+        } else {
+            ascii.push_str(&format!("\\u{unit:04x}"));
+        }
+    }
+    Ok(format!("{:x}", Sha256::digest(ascii.as_bytes())))
 }
 
 fn enabled(account: &Value) -> bool {
