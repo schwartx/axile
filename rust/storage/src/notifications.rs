@@ -373,22 +373,27 @@ pub(crate) fn execution_detail(
     account_id: i64,
     record_id: i64,
 ) -> Result<Value, AnalysisError> {
-    let result = crate::business_detail::read_result(connection, account_id, record_id)
+    let mut result = crate::business_detail::read_result(connection, account_id, record_id)
         .map_err(AnalysisError::from)?;
     let needs_input = !result["extra"]["server_notification_context"]
         .as_object()
         .is_some_and(|context| !context.is_empty())
         && result.get("inputs").is_none();
-    let mut detail = Map::new();
-    detail.insert("result".into(), result);
-    let input = if needs_input {
+    let failed = result["task_status"] == "FAILED";
+    let input = if needs_input || failed {
         let record =
             crate::business_detail::load(connection, "executerecord", "id", &json!(record_id))
                 .map_err(AnalysisError::from)?
                 .into_iter()
                 .next()
                 .ok_or_else(|| invalid("execution record does not exist"))?;
-        if record.get("input_id").is_none_or(Value::is_null) {
+        // 暂存后中断时，通知沿用收尾结论，委托和成交仍取交易原始记录。
+        if failed && record["display_status"] == "FAILED" {
+            for field in ["status", "error", "outcome", "outcome_reason"] {
+                result[field] = record[&format!("display_{field}")].clone();
+            }
+        }
+        if !needs_input || record.get("input_id").is_none_or(Value::is_null) {
             Value::Null
         } else {
             crate::business_detail::input(connection, &record["input_id"], &record)
@@ -397,6 +402,8 @@ pub(crate) fn execution_detail(
     } else {
         Value::Null
     };
+    let mut detail = Map::new();
+    detail.insert("result".into(), result);
     detail.insert("input".into(), input);
     Ok(Value::Object(detail))
 }
