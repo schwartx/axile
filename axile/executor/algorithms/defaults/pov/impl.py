@@ -192,7 +192,7 @@ async def pov(ctx: AlgorithmContext) -> None:
             if ctx.finished:
                 break
     ctx.memory["market_volume_seen"] = ctx.market_volume
-    if params.complete_on_timeout and ctx.available > 0:
+    if params.complete_on_timeout and (available := ctx.available) > 0:
         price = best(ctx.quote, ctx.buy, params.price_strategy == "PASSIVE")
-        row = await execute_slice(ctx, ctx.available, price, ctx.now + wait)
+        row = await execute_slice(ctx, available, price, ctx.now + wait)
         details.append(dict(row, completion=True))
