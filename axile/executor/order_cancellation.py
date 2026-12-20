@@ -74,26 +74,31 @@ def cancel_order(
     normalized_symbol = runtime.broker._normalize_symbol(symbol)
 
     def send(confirm):
+        outcome = "blocked"
+
         def check_cancel():
+            nonlocal outcome
             from axile.executor.planning import require_cancel_time
 
             if _validate is not None:
                 _validate()
             require_cancel_time(runtime, normalized_symbol, _prepared)
             confirm()
+            outcome = "unknown"
 
         try:
             canceled = _send_cancel(runtime, normalized_symbol, order_id, check_cancel, event_id)
         except Exception as exc:
-            rejected = getattr(exc, "cancel_rejected", False)
-            outcome = "blocked" if isinstance(exc, CancelNotAllowedError) else "unknown"
+            if getattr(exc, "cancel_rejected", False):
+                outcome = "rejected"
+            message = "撤单请求未发送" if outcome == "blocked" else "撤单未确认成功，请核对订单状态"
             runtime.ledger.report_failure(
                 "cancel_order",
                 normalized_symbol,
                 order_id,
-                getattr(exc, "execution_error", None) or "撤单未确认成功，请核对订单状态",
-                outcome="rejected" if rejected else outcome,
-                event_id=event_id if rejected or outcome == "blocked" else None,
+                getattr(exc, "execution_error", None) or message,
+                outcome=outcome,
+                event_id=event_id if outcome != "unknown" else None,
             )
             raise
         if canceled:
