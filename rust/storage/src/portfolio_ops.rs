@@ -220,7 +220,7 @@ fn context_on(connection: &Connection, request: &Value) -> Result<Value, Analysi
     };
     let account = match account_id {
         None => Value::Null,
-        Some(id) => accounts::snapshot_on(connection, id)?.ok_or_else(|| {
+        Some(id) => accounts::current_snapshot_on(connection, id)?.ok_or_else(|| {
             AnalysisError::new(
                 "NOT_FOUND",
                 if explicit.is_some() {
@@ -231,16 +231,12 @@ fn context_on(connection: &Connection, request: &Value) -> Result<Value, Analysi
             )
         })?,
     };
-    if let Some(id) = account_id {
-        accounts::ensure_current_on(connection, id)?;
-    }
     Ok(json!({"portfolio": portfolio, "account_id": account_id, "account": account}))
 }
 
 fn bound_context_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
     let account_id = integer(request, "account_id")?;
-    accounts::ensure_current_on(connection, account_id)?;
-    let account = accounts::snapshot_on(connection, account_id)?;
+    let account = accounts::current_snapshot_on(connection, account_id)?;
     let portfolio_id = account.as_ref().and_then(|a| a["portfolio_id"].as_i64());
     let portfolio = portfolio_id
         .map(|id| portfolio_on(connection, id))
@@ -305,8 +301,7 @@ pub fn portfolio_operation(path: &str, request: &Value) -> Result<Value, Analysi
             "bound_context" => bound_context_on(&connection, request),
             _ => {
                 let id = integer(request, "account_id")?;
-                accounts::ensure_current_on(&connection, id)?;
-                accounts::snapshot_on(&connection, id)?
+                accounts::current_snapshot_on(&connection, id)?
                     .ok_or_else(|| AnalysisError::new("NOT_FOUND", "账户不存在"))
             }
         };

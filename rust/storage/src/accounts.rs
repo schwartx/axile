@@ -229,11 +229,19 @@ fn select_account(
         .transpose()
 }
 
-pub(crate) fn snapshot_on(
+fn snapshot_on(connection: &Connection, account_id: i64) -> Result<Option<Value>, AnalysisError> {
+    select_account(connection, account_id, false)
+}
+
+pub(crate) fn current_snapshot_on(
     connection: &Connection,
     account_id: i64,
 ) -> Result<Option<Value>, AnalysisError> {
-    select_account(connection, account_id, false)
+    let account = snapshot_on(connection, account_id)?;
+    if let Some(row) = &account {
+        ensure_not_archived(!row["archived_at"].is_null())?;
+    }
+    Ok(account)
 }
 
 pub(crate) fn load_on(
