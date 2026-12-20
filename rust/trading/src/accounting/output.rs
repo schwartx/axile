@@ -1,5 +1,5 @@
 //! 账户执行结论取自同一批品种结果，保留委托和首笔行情的原生快照。
-use super::{assets::PyAssets, facts::PyOrder};
+use super::{assets::PyAssets, facts::PyOrder, price::PyPrice};
 use axile_accounting::conclusion::{self, Evidence, CLOSED};
 use pyo3::{
     prelude::*,
@@ -171,9 +171,6 @@ fn payload(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
         }
         return Ok(Value::Object(out));
     }
-    if let Ok(order) = obj.cast::<PyOrder>() {
-        return Ok(order.borrow().record());
-    }
     if obj.is_instance_of::<PyList>() || obj.is_instance_of::<PyTuple>() {
         return obj
             .try_iter()?
@@ -181,20 +178,37 @@ fn payload(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
             .collect::<PyResult<Vec<_>>>()
             .map(Value::Array);
     }
-    let py = obj.py();
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("mode", "json")?;
-    let value = py.import("axile.common.serialization")?.call_method(
-        "to_payload",
-        (obj,),
-        Some(&kwargs),
-    )?;
-    if value.is(obj) {
-        return Err(pyo3::exceptions::PyTypeError::new_err(
-            "无法转换交易扩展字段",
-        ));
+    if let Ok(order) = obj.cast::<PyOrder>() {
+        return payload(order.get().to_dict(obj.py())?.as_any());
     }
-    payload(&value)
+    macro_rules! snapshot {
+        ($($kind:ty),*) => {
+            $(if let Ok(view) = obj.cast::<$kind>() {
+                return payload(view.get()._snapshot(obj.py())?.as_any());
+            })*
+        };
+    }
+    snapshot!(
+        PyPrice,
+        PyAssets,
+        super::assets::PyPosition,
+        super::assets::PyFee,
+        super::facts::PyTrade
+    );
+    if let Ok(fields) = obj.getattr("__dataclass_fields__") {
+        let mut out = serde_json::Map::new();
+        for (key, field) in fields.cast::<PyDict>()?.iter() {
+            let metadata = field.getattr("metadata")?;
+            if !metadata.contains("exclude")? || !metadata.get_item("exclude")?.is_truthy()? {
+                let name: String = key.extract()?;
+                out.insert(name.clone(), payload(&obj.getattr(name)?)?);
+            }
+        }
+        return Ok(Value::Object(out));
+    }
+    Err(pyo3::exceptions::PyTypeError::new_err(
+        "无法转换交易扩展字段",
+    ))
 }
 
 #[pyfunction]
@@ -214,15 +228,7 @@ pub(super) fn stage_execution(request: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>
         .to_owned();
     let receipt = py
         .detach(move || axile_storage::stage_execution(&path, data))
-        .map_err(|e| -> PyErr {
-            match py
-                .import("axile.server._native._core")
-                .and_then(|m| m.getattr("NativeError")?.call1((e.code, e.error)))
-            {
-                Ok(exc) => PyErr::from_value(exc),
-                Err(err) => err,
-            }
-        })?;
+        .map_err(|e| axile_storage::python::NativeError::new_err((e.code, e.error)))?;
     let out = PyDict::new(py);
     out.set_item("record_id", receipt["record_id"].as_i64())?;
     out.set_item("status", receipt["status"].as_str())?;

@@ -30,11 +30,6 @@ def _export_fields(cls: type) -> tuple[str, ...]:
     return names + getattr(cls, "__json_properties__", ())
 
 
-def _snapshot_reduce(snapshot: Any) -> tuple:
-    """跨进程只传递本次读取的值，不携带账本句柄。"""
-    return from_payload, (type(snapshot), to_payload(snapshot))
-
-
 def _snapshot_from_payload(cls: type, value: Any) -> Any:
     """恢复原生快照的嵌套对象，忽略输出时附加的派生属性。"""
     from axile.executor.models.value_conversion import PriceValueConversion

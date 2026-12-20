@@ -81,6 +81,7 @@ pub(crate) mod target_ops;
 mod target_view;
 pub(crate) mod time_check;
 pub(crate) mod time_us;
+pub use time_us::{parse as parse_time_us, utc_observation};
 pub(crate) mod transfer_ops;
 pub(crate) mod writer_scope;
 

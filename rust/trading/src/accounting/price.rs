@@ -120,7 +120,7 @@ snapshot! { PyPrice {
     valuation_reference, valuation_source, event_date, event_clock, event_millisec,
     event_time_source, event_time_status, event_time_reason, raw_trading_day, normalized_date,
     price_basis, last_trade_price, mark_price, quote_to_base_rate, follow_events,
-    sim_time_us, sim_seq, valid_until_us, field_quality, error]
+    sim_time_us, sim_seq, valid_until_us, field_quality, error] |_price, _py| {}
     #[new]
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature=(*, symbol, last_price, bids, asks, volume, timestamp, update_time, turnover=0.,
@@ -295,18 +295,10 @@ snapshot! { PyPrice {
         self.book_valid() && self.reference_price()>0.
     }
     #[getter]
-    fn timestamp_datetime<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        py.import("datetime")?
-            .getattr("datetime")?
-            .call_method1("fromtimestamp", (self.timestamp as f64 / 1000.,))
+    fn timestamp_datetime<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PyDateTime>> {
+        pyo3::types::PyDateTime::from_timestamp(py, self.timestamp as f64 / 1000., None)
     }
-    fn to_dict(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
-        Ok(slf
-            .py()
-            .import("axile.common.serialization")?
-            .call_method1("to_payload", (slf,))?
-            .unbind())
-    }
+    fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> { self._snapshot(py) }
     fn validate(&self) -> PyResult<()> {
         if self
             .row

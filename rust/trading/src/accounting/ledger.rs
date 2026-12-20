@@ -272,7 +272,7 @@ impl PyLedger {
         confirmed: Option<Vec<Py<PyTrade>>>,
         ctp: Option<PyCtpSnapshot<'_>>,
     ) -> PyResult<bool> {
-        let basis = assets.basis(py, trading_day)?;
+        let basis = assets.basis(trading_day)?;
         let confirmed = confirmed.map(|fills| {
             fills
                 .into_iter()
