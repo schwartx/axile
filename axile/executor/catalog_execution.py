@@ -21,9 +21,9 @@ def resolve_plan_symbols(owner, target, account, forbidden, risk, previous, *, e
         return futures and is_futures_product_scope(code)
 
     rules = account.trade_rules or {}
-    symbols = [*target.targets, *previous, *rules]
-    symbols.extend(code for code in (*forbidden, *risk, *target.closed_symbols) if not scope(code))
     if futures:
+        symbols = [*target.targets, *previous, *rules]
+        symbols.extend(code for code in (*forbidden, *risk, *target.closed_symbols) if not scope(code))
         resolve = prepare_symbols(owner, symbols, execution)
     elif owner.channel_type == "gm":
         resolve = owner.broker._normalize_symbol
