@@ -195,8 +195,9 @@ async def cancel(runtime, request):
     _validate_cancel_request(request)
     order = request.order
     if account.trade_channel == "ctp":
-        from axile.executor.ctp_input_validation import validate_cancel_id
+        from axile.executor.ctp_input_validation import validate_cancel_id, validate_instrument
 
+        validate_instrument(order.symbol)
         validate_cancel_id(order.order_id)
     async with runtime.order_lock:
         if request.instance_id != instance(runtime):
