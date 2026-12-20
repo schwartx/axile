@@ -17,15 +17,8 @@ def quote_error(
     """要求同交易日、新鲜双边盘口及有效涨跌停；缺一侧时保守阻断。"""
     if quote is None:
         return "missing_quote"
-    if quote.trading_day != trading_day:
-        return "trading_day_mismatch"
-    received = quote.received_at
-    if not isinstance(received, (int, float)) or not math.isfinite(received):
-        return "invalid_receive_time"
-    if quote_time_error(quote.timestamp, now=now, max_age=max_age) is not None:
-        return "stale_exchange_time"
-    if received <= 0 or not 0 <= now - received <= max_age:
-        return "stale_receive_time"
+    if error := _freshness_error(quote, now, trading_day, max_age):
+        return error
     if (
         not quote.book_valid
         or (quote.bids[0][1] if quote.bids else 0.0) <= 0
@@ -70,6 +63,10 @@ def fresh_valuation_quote_error(
     error = valuation_quote_error(quote)
     if error or quote is None:
         return error
+    return _freshness_error(quote, now, trading_day, max_age)
+
+
+def _freshness_error(quote: PriceData, now: float, trading_day: str, max_age: float) -> str | None:
     if quote.trading_day != trading_day:
         return "trading_day_mismatch"
     received = quote.received_at
