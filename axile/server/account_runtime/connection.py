@@ -213,6 +213,10 @@ def require_ready(runtime: AccountRuntime, account):
     broker = ready_broker(runtime)
     if broker is None:
         raise AccountConnectionUnavailable("账户尚未完成核对")
+    _confirm_connection(runtime, account, broker)
+
+
+def _confirm_connection(runtime, account, broker):
     if (
         account.id != runtime.account_id
         or connection_config_key(account.trade_channel, account.account_config) != runtime.state.binding.config_key
@@ -310,9 +314,9 @@ def _connect(runtime: AccountRuntime, force: bool):
     """账户槽已串行化连接尝试；资源锁隔离同步 SDK 和人工委托操作。"""
     with runtime.resource_lock:
         _advance_day(runtime)
-        if runtime.ready:
+        if (broker := ready_broker(runtime)) is not None:
             try:
-                require_ready(runtime, runtime.config)
+                _confirm_connection(runtime, runtime.config, broker)
             except AccountConnectionUnavailable:
                 if not force:
                     raise
