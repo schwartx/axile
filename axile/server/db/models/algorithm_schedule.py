@@ -70,7 +70,7 @@ class ProductAlgorithm:
     def validate_algorithm(cls, value: dict[str, Any]) -> dict[str, Any]:
         """复用完整算法的参数校验。"""
         _validate_algorithm_config(value, "品种默认算法")
-        return {**value, "params": value.get("params") or {}}
+        return value if value.get("params") is not None else {**value, "params": {}}
 
     __forbid_unknown__ = True
 

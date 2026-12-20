@@ -35,7 +35,7 @@ def select_rebalance_algorithm(account: Account):
     product_selection = {}
     for key, profile in account.product_algorithms.items():
         selected, period = _select_algorithm(profile.algorithm, profile.algorithm_schedule, clock)
-        products[key] = {**selected, "params": selected.get("params") or {}}
+        products[key] = selected if selected.get("params") is not None else {**selected, "params": {}}
         product_selection[key] = period
     if products:
         selection["product_algorithms"] = product_selection

@@ -6,7 +6,7 @@ from inspect import iscoroutinefunction
 from typing import Literal
 
 from axile.common.order_param_model import OrderParamModel
-from axile.common.serialization import parameter_schema, to_payload
+from axile.common.serialization import parameter_schema, parse_input, to_payload
 from axile.executor.algorithms.core.context import AlgorithmContext
 
 AlgorithmFunc = Callable[[AlgorithmContext], Awaitable[None]]
@@ -57,6 +57,12 @@ class AlgorithmMetadata:
     order_param_models: frozenset[str] | None = None
     params_class: type | None = None
     slots: frozenset[AlgorithmSlot] | None = None
+
+    def parse_params(self, params: object) -> object:
+        """参数缺省时用模型默认值，未声明模型的算法自行解释原始参数。"""
+        if self.params_class is None or isinstance(params, self.params_class):
+            return params
+        return parse_input(self.params_class, {} if params is None else params)
 
     def __str__(self) -> str:
         """返回紧凑的算法元数据字符串表示."""

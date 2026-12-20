@@ -3,8 +3,6 @@
 import math
 from typing import Any, Dict, Optional
 
-from axile.common.serialization import parse_input
-
 # 账户级杠杆的通用粗粒度上限；更严格的渠道限制由渠道插件和执行器兜底。
 _MAX_LEVERAGE = 125.0
 
@@ -112,7 +110,6 @@ def _validate_algorithm_config(config: Optional[Dict[str, Any]], field_label: st
     method = config.get("method")
     if not method:
         raise ValueError(f"{field_label}缺少 method")
-    params = config.get("params") or {}
 
     from axile.executor.algorithms.core.base import get_algorithm_metadata
 
@@ -121,12 +118,10 @@ def _validate_algorithm_config(config: Optional[Dict[str, Any]], field_label: st
     except ValueError:
         # 未知算法：边界不拦，交由执行期校验，避免误伤未注册的插件/测试算法。
         return config
-    if meta.params_class is not None:
-        try:
-            parse_input(meta.params_class, params)
-        except ValueError as exc:
-            detail = str(exc)
-            raise ValueError(f"{field_label}参数不合法：{detail}") from exc
+    try:
+        meta.parse_params(config.get("params"))
+    except (ValueError, TypeError) as exc:
+        raise ValueError(f"{field_label}参数不合法：{exc}") from exc
     return config
 
 

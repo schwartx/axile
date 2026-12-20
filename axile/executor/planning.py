@@ -19,7 +19,7 @@ from axile.executor.order_cancellation import CancelNotAllowedError
 from axile.executor.order_volume_limits import user_max_single_order_size
 from axile.executor.pricing import ConvertedPricing, Pricing
 from axile.executor.quota import AccountControlBlockedError
-from axile.executor.request import resolve_params
+from axile.executor.request import AlgorithmParamsError
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
 from axile.server._native import _trading
 
@@ -152,7 +152,10 @@ def _strategy(
     if (session_context := pump.gm_session) is not None:
         rule["gm_session"] = session_context
     meta = resolve_algorithm_metadata(name, owner.channel_type, model)
-    strategy.params = resolve_params(meta, params)
+    try:
+        strategy.params = meta.parse_params(params)
+    except (ValueError, TypeError) as exc:
+        raise AlgorithmParamsError(f"算法 {name!r} 的参数非法") from exc
     tick = strategy.tick = tick_size(owner, symbol, strategy.initial or strategy.reference)
     strategy.function = meta.func
     strategy.rules = rule

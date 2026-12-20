@@ -2,14 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import is_dataclass
-from typing import TYPE_CHECKING
-
 from axile.channels import get_channel
-from axile.common.serialization import parse_input
-
-if TYPE_CHECKING:
-    from axile.executor.algorithms.core.base import AlgorithmMetadata
 
 DEFAULT_EXECUTION_TIMEOUT_SECONDS = 180
 
@@ -25,16 +18,6 @@ class AlgorithmParamsError(Exception):
     def __init__(self, message: str):
         super().__init__(message)
         self.execution_error = message
-
-
-def resolve_params(meta: AlgorithmMetadata, params: object) -> object:
-    """仅在实际执行品种上实例化算法参数。"""
-    if meta.params_class is None or is_dataclass(params):
-        return params
-    try:
-        return parse_input(meta.params_class, params if isinstance(params, dict) else {})
-    except (ValueError, TypeError) as exc:
-        raise AlgorithmParamsError(f"算法 {meta.name!r} 的参数非法") from exc
 
 
 def product_key(channel, symbol):
