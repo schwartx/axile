@@ -144,7 +144,7 @@ def _send_cancel(runtime, symbol: str, order_id: str, authorize, event_id) -> bo
                 raise
 
         return ctp_dispatch(runtime, "ReqOrderAction", cancel, symbol=symbol)
-    if runtime.channel_type in {"sim", "tq"}:
+    if runtime.channel_type in {"sim", "tq", "gm"}:
         return runtime.broker.cancel_order(symbol, order_id, authorize=authorize)
     authorize()
     if runtime.plugin.cancel_returns_order:

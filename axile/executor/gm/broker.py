@@ -376,7 +376,7 @@ class GMBroker(Broker):
         trades = (convert_gm_trade_to_trade_record(row) for row in rows if row.get("account_id") == account_id)
         return [trade for trade in trades if trade is not None and (symbol is None or trade.symbol == symbol)]
 
-    def cancel_order(self, symbol: str, order_id: str) -> bool:
+    def cancel_order(self, symbol: str, order_id: str, *, authorize=None) -> bool:
         """
         撤销指定订单.
 
@@ -398,6 +398,7 @@ class GMBroker(Broker):
 
         self._request(
             "order_cancel",
+            authorize=authorize,
             timeout=10.0,
             wait_cancel_orders=[{"cl_ord_id": order_id, "account_id": self.account_id}],
         )
