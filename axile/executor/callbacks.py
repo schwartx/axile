@@ -36,22 +36,18 @@ class CallbackDispatcher:
         with self._callbacks_lock:
             self._price_callbacks = tuple(entry for entry in self._price_callbacks if entry != item)
 
-    @staticmethod
-    def _notify(callbacks: tuple[Subscription, ...], value: PriceData) -> None:
-        for callback, symbols in callbacks:
-            if symbols and value.symbol not in symbols:
-                continue
-            try:
-                callback(value)
-            except Exception:
-                logger.exception("回调执行失败")
-
     def dispatch_price_data(self, price_data: PriceData) -> None:
-        """分发行情。"""
+        """按品种过滤，单个监听者失败不影响后续交付。"""
         with self._callbacks_lock:
             self._stats["price_updates_received"] += 1
             callbacks = self._price_callbacks
-        self._notify(callbacks, price_data)
+        for callback, symbols in callbacks:
+            if symbols and price_data.symbol not in symbols:
+                continue
+            try:
+                callback(price_data)
+            except Exception:
+                logger.exception("回调执行失败")
 
     def get_callback_count(self) -> dict[str, int]:
         """
