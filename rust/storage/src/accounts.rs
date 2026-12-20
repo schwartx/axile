@@ -826,6 +826,12 @@ pub fn account_delete(path: &str, request: &Value) -> Result<Value, AnalysisErro
     let connection = crate::storage_connection::open_writer(Path::new(path), true)?;
     writer_scope::immediate(&connection, || {
         require_on(&connection, account_id)?;
+        if crate::receipts::busy(&connection, account_id)? {
+            return Err(AnalysisError::new(
+                "ACCOUNT_CONFLICT",
+                "账户正在执行，暂时无法删除",
+            ));
+        }
         // 先将独立摘要与执行记录解绑，再由外键级联清理账户拥有的全部状态。
         crate::execution_ops::delete_account_executions(&connection, account_id)?;
         connection
