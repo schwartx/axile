@@ -18,10 +18,10 @@ from axile.executor.local.sources import signal_market_config
 from axile.server._native._trading import PriceData
 from axile.server.api.inputs import json_body
 from axile.server.error_details import exception_details
+from axile.server.market_data import QUOTE_TIMEOUT
 from axile.server.tushare_quotes import read_tushare_quotes
 
 router = APIRouter()
-QUOTE_TEST_TIMEOUT = 5
 
 
 @dataclass(kw_only=True)
@@ -45,7 +45,7 @@ def _read_gm_test_quotes(source: SignalQuoteSource, symbols: list[str], errors: 
     if valid:
         with closing(source.gm_config().open()) as market:
             try:
-                return market.snapshot(valid, timeout=QUOTE_TEST_TIMEOUT, allow_partial=True)
+                return market.snapshot(valid, timeout=QUOTE_TIMEOUT, allow_partial=True)
             except (TimeoutError, MarketDataUnavailable) as exc:
                 errors.update({symbol: str(exc) for symbol in valid})
     return {}
@@ -64,17 +64,17 @@ def _test_quotes(
         quotes = _read_gm_test_quotes(source, symbols, errors)
         missing = "掘金未返回该标的行情"
     elif source.kind == "tushare":
-        quotes = read_tushare_quotes(source.url, source.token, symbols, QUOTE_TEST_TIMEOUT, allow_partial=True)
+        quotes = read_tushare_quotes(source.url, source.token, symbols, QUOTE_TIMEOUT, allow_partial=True)
         missing = "Tushare 未返回该标的行情"
     elif source.kind in ("ctp", "tq"):
         with closing((market_config or source.futures_config()).open()) as market:
-            quotes = market.snapshot(symbols, timeout=QUOTE_TEST_TIMEOUT)
+            quotes = market.snapshot(symbols, timeout=QUOTE_TIMEOUT)
         missing = "未返回该合约行情"
     elif source.kind == "channel":
-        quotes = _read_channel_quotes(source, symbols, QUOTE_TEST_TIMEOUT, market_config=market_config)
+        quotes = _read_channel_quotes(source, symbols, market_config=market_config)
         missing = "渠道未返回该标的行情"
     else:
-        quotes = read_custom_quotes(source.code, symbols, QUOTE_TEST_TIMEOUT)
+        quotes = read_custom_quotes(source.code, symbols)
         missing = "行情函数未返回该标的行情"
     return {
         "items": [

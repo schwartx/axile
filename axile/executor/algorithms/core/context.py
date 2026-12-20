@@ -8,7 +8,6 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import partial
-from math import inf
 from typing import TYPE_CHECKING, Any, NamedTuple, Self
 
 from axile.server._native._trading import OrderState, PositionQuantities, PriceData, Progress, Trade
@@ -161,7 +160,6 @@ class AlgorithmContext:
         self.rules = feed.rules
         self.memory = memory
         self.tick_size = feed.tick
-        self._deadline = pump.engine.engine_deadline(pump.execution_id)
         self.initial, self.target, self.start, self.buy, self.closing, self.clearing = self.progress().setup
         # 并发任务各自沿用作出决策时的原始行情，不能用别的协程的新帧刷新旧报价。
         self._evidence: ContextVar[PriceData | None] = ContextVar("quote", default=None)
@@ -228,11 +226,6 @@ class AlgorithmContext:
     def elapsed(self) -> float:
         """本腿已运行秒数。"""
         return self.now - self.start
-
-    @property
-    def time_left(self) -> float:
-        """距离账户截止时间的秒数，无截止时间时为正无穷。"""
-        return inf if self._deadline is None else max(0.0, self._deadline - self.now)
 
     @property
     def quote(self) -> Quote:

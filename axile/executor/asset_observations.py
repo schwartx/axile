@@ -23,7 +23,7 @@ def get_account_assets(runtime, *, positions="broker", execution=None):
     """普通查询不借用执行身份，执行入口显式传入本轮参数。"""
     if positions == "broker" and runtime.channel_type in ("gm", "tq") and runtime.ledger.execution is not None:
         return runtime.ledger.read_assets(None, execution=execution)
-    return runtime.plugin.read_assets(runtime, positions=positions, execution=execution, deadline=None)
+    return runtime.plugin.read_assets(runtime, positions=positions, execution=execution)
 
 
 def get_account_cash_flows(runtime) -> list[ChannelCashFlow]:

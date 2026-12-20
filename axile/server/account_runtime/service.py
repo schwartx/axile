@@ -32,7 +32,7 @@ from axile.server.account_runtime.runtime import AccountRuntime
 from axile.server.account_runtime.state import display_fields
 from axile.server.account_runtime.transport import PROTOCOL_VERSION, Busy, encode, is_web
 from axile.server.native_store import native_call
-from axile.server.rebalance_preview import preview_portfolio, preview_rebalance
+from axile.server.rebalance_preview import preview_portfolio
 
 
 def _valid_watch(request):
@@ -257,12 +257,11 @@ class AccountService(AccountServiceServicer):
 
     async def CalculatePortfolio(self, request, context):
         """计算已保存的组合，进程间只传组合 ID 和试算选项。"""
-        async with self.runtime.slot:
-            return await preview_portfolio(self.runtime, request, await self.runtime.current())
+        return await preview_portfolio(self.runtime, request)
 
     async def PlanRebalance(self, request, context):
         """在同一账户槽内运行一次组合，再从常驻账本规划净仓。"""
-        return await preview_rebalance(self.runtime, request)
+        return await preview_portfolio(self.runtime, request, preview=True)
 
     async def GetQuota(self, request, context):
         """仅本机额度监控读取最近一次采样，不访问柜台。"""

@@ -142,9 +142,6 @@ impl PyExecutor {
             )
             .map_err(|e| CommandError::new_err((e.message, e.code, e.retry_after)))
     }
-    fn engine_deadline(&self, run: &str) -> PyResult<Option<f64>> {
-        self.0.engine_deadline(run).map_err(error)
-    }
     #[pyo3(signature=(run, strategies, assets, inputs=None))]
     fn execution_symbols(
         slf: &Bound<'_, Self>,

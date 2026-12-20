@@ -515,8 +515,4 @@ impl Driver {
         }
         Ok(deadline - now)
     }
-    pub fn engine_deadline(&self, run: &str) -> LedgerResult<Option<f64>> {
-        self.require(run)?;
-        Ok(self.deadline)
-    }
 }

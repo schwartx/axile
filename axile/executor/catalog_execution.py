@@ -51,7 +51,7 @@ def resolve_plan_symbols(owner, target, account, forbidden, risk, previous, *, e
     return target, mapping(rules), codes(forbidden), codes(risk), mapping(previous)
 
 
-def ensure_instrument_symbols(runtime, symbols: list[str], timeout: float | None = None) -> None:
+def ensure_instrument_symbols(runtime, symbols: list[str]) -> None:
     """递归补齐期权标的及组合腿，并保留本次的独立引用。"""
     if not symbols:
         return
@@ -67,17 +67,17 @@ def ensure_instrument_symbols(runtime, symbols: list[str], timeout: float | None
         if missing:
             raise CatalogError(f"执行固定资料中缺少合约: {', '.join(dict.fromkeys(missing))}")
         return
-    load_symbols(broker, runtime.catalog, symbols, check_catalog, timeout)
+    load_symbols(broker, runtime.catalog, symbols, check_catalog)
 
 
-def load_symbols(broker, catalog, symbols, check_catalog, timeout=None):
+def load_symbols(broker, catalog, symbols, check_catalog):
     """加载所需合约及关联标的。"""
     if not symbols:
         return
     required = list(dict.fromkeys(symbols))
     while True:
         check_catalog()
-        rows = catalog.ensure(required, check_catalog, timeout, require_specs=broker._catalog_requires_specs)
+        rows = catalog.ensure(required, check_catalog, require_specs=broker._catalog_requires_specs)
         dependencies: list[str] = []
         for record in rows.values():
             underlying = str(record.extra.get("UnderlyingInstrID", "") or "")

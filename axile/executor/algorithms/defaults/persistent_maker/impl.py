@@ -16,4 +16,4 @@ async def persistent_maker(ctx: AlgorithmContext) -> None:
     """普通调仓保留未成交量，清仓使用对手价并在当轮收尾。"""
     order = await ctx.submit(price=best(ctx.quote, ctx.buy, not ctx.clearing), retain=not ctx.clearing)
     if ctx.clearing:
-        await order.wait(min(60.0, ctx.time_left))
+        await order.wait(60.0)
