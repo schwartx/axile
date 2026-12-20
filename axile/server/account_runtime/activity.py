@@ -15,7 +15,7 @@ from axile.common.serialization import to_payload
 from axile.executor import asset_observations
 from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.executor.order_queries import query_recent_orders, query_recent_trades
-from axile.server._native._trading import Trade
+from axile.server._native._trading import OrderStatus, Trade
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import orders
 from axile.server.account_runtime.transport import Busy
@@ -127,16 +127,13 @@ def _query_symbol(queries: list, symbol: str | None, errors: list[str], *, allow
 def read_activity(runtime, symbol: str | None, limit: int) -> dict:
     """订阅只读取账本，不触发任何渠道请求。"""
     ledger = runtime.ledger
-    rows, trade_rows, failure_rows, started, capacity, dropped, query = ledger.activity_snapshot(symbol)
+    order_rows, trades, failure_rows, started, capacity, dropped, query = ledger.activity_snapshot(symbol)
     scope, errors, queried_at = query or ("本次连接观测记录，尚未核对渠道记录", [], None)
     names = ("event_id", "operation", "outcome", "symbol", "order_id", "message", "time")
-    order_rows = sorted(
-        [orders.public_order(order) for order in rows],
-        key=lambda order: (_time(order["create_time"]), order["order_id"]),
-        reverse=True,
-    )
-    trades = sorted(trade_rows, key=lambda trade: (_time(trade.trade_time), trade.trade_id), reverse=True)
-    ended_orders = [order for order in order_rows if order["status"] in {"已撤销", "已拒绝", "已过期"}]
+    order_rows.sort(key=lambda order: (_time(order.create_time), order.order_id), reverse=True)
+    trades.sort(key=lambda trade: (_time(trade.trade_time), trade.trade_id), reverse=True)
+    ended = {OrderStatus.CANCELED, OrderStatus.REJECTED, OrderStatus.EXPIRED}
+    ended_orders = [order for order in order_rows if order.status in ended]
     failures = sorted(
         (dict(zip(names, row, strict=True)) for row in failure_rows),
         key=lambda row: (_time(row["time"]), row["event_id"]),
@@ -144,8 +141,8 @@ def read_activity(runtime, symbol: str | None, limit: int) -> dict:
     )
     return {
         "channel": str(runtime.config.trade_channel),
-        "orders": order_rows[:limit],
-        "ended_orders": ended_orders[:limit],
+        "orders": [orders.public_order(order) for order in order_rows[:limit]],
+        "ended_orders": [orders.public_order(order) for order in ended_orders[:limit]],
         "trades": [_trade(trade) for trade in trades[:limit]],
         "failures": failures[:limit],
         "scope": scope,
@@ -155,7 +152,7 @@ def read_activity(runtime, symbol: str | None, limit: int) -> dict:
         "errors": errors + ([f"本次连接记录较多，每类仅保留最近{capacity}笔"] if dropped else []),
         "symbols": ledger.activity_symbols(),
         "limit": limit,
-        "truncated": any((len(rows) > limit for rows in (order_rows, ended_orders, trades, failures))),
+        "truncated": any(len(rows) > limit for rows in (order_rows, trades, failures)),
         "generation": runtime.generation,
         "instance_id": orders.instance(runtime),
     }
