@@ -109,6 +109,9 @@ pub(crate) fn persist_in(connection: &Connection, request: &Value) -> Result<Val
             )
             .map_err(sql)?;
         Value::Object(row)
+    } else if request["stage_only"] != true && crate::receipts::finished(connection, request)? {
+        // 准备期补发可能已撤回且没有交易记录，迟到的收尾不能另写一份结果。
+        return crate::execution_reads::persisted_status(connection, request);
     } else {
         persist_execute_record_in(connection, request)?
     };

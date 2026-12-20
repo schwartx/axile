@@ -153,9 +153,6 @@ async def _record_failure(runtime, key, facts, action, exc):
     from axile.server.execution.rebalance import PortfolioCalculationError
 
     try:
-        row = await receipts.receipt(key)
-        if row and row.status not in (Status.RUNNING, Status.TERMINATING):
-            return
         original = (
             exc.__cause__
             if isinstance(exc, PortfolioCalculationError) and isinstance(exc.__cause__, Exception)

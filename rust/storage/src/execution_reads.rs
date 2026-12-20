@@ -88,7 +88,10 @@ pub(crate) fn record_status(
     Ok(payload)
 }
 
-fn persisted_status(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
+pub(crate) fn persisted_status(
+    connection: &Connection,
+    request: &Value,
+) -> Result<Value, AnalysisError> {
     let id = text(request, "execution_id")?;
     let receipt = crate::receipts::get(connection, id)?;
     let active = receipt.as_ref().is_some_and(|value| {

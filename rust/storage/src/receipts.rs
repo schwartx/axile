@@ -185,6 +185,16 @@ pub fn cancel(path: &str, r: &Value) -> Result<Value> {
     })
 }
 
+pub(crate) fn finished(db: &Connection, r: &Value) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM execution_receipt
+         WHERE execution_id=? AND account_id=? AND outcome IS NOT NULL)",
+        params![r["execution_id"].as_str(), r["account_id"].as_i64()],
+        |row| row.get(0),
+    )
+    .map_err(sql)
+}
+
 pub(crate) fn finish(db: &Connection, r: &Value) -> Result<()> {
     let key = text(r, "execution_id")?;
     let changed=db.execute("UPDATE execution_receipt SET outcome=?,finished_at_us=?,error=? WHERE execution_id=? AND account_id=? AND outcome IS NULL",
