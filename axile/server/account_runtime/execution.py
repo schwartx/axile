@@ -52,7 +52,8 @@ async def _save_acceptance(runtime, request, execution_id, kind, market):
     clear = kind == ExecutionKind.CLEAR_POSITIONS
     step = None if clear else request.supplement_step_id or None
     account = runtime.config
-    now = now_str()
+    context = supplements.calendar_context(account, market) if step else {}
+    now = context["now"] if step else now_str()
     data = {
         "account_id": runtime.account_id,
         "instance_id": runtime.state.binding.instance_id,
@@ -64,9 +65,8 @@ async def _save_acceptance(runtime, request, execution_id, kind, market):
         "trigger_source": "empty_positions" if clear else request.trigger_source,
         "supplement_step_id": step,
         "algorithm": admission_algorithm(account, clear=clear),
+        **context,
     }
-    if step:
-        data.update(supplements.calendar_context(account, market))
     accepted = await native_operation("execution_accepted", data)
     if accepted and clear:
         # 停调度和受理已在同一事务提交，不再发第二次配置写入。
@@ -142,7 +142,7 @@ async def begin(runtime, execution_id, market, *, algorithm=None):
             "account_id": runtime.account_id,
             "instance_id": runtime.state.binding.instance_id,
             "algorithm": algorithm,
-            "started_at": now_str(),
+            "started_at": context["now"],
             **context,
         },
     ):
