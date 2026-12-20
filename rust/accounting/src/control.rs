@@ -45,6 +45,10 @@ pub type Hit = (&'static str, String, (&'static str, i64, i64, bool, i64));
 pub type Window = (String, String, String, i64, i64);
 type Deltas = BTreeMap<(Bucket, String), (i64, i64)>;
 
+fn in_window((date, _, kind, start, _): &Bucket, w: &Window) -> bool {
+    date == &w.0 && (kind == "day" || start == &w.2)
+}
+
 fn buckets(w: &Window, op: &str, symbol: Option<&str>) -> [Bucket; 2] {
     [("day", &w.1), ("minute", &w.2)].map(|(kind, start)| {
         (
@@ -106,9 +110,7 @@ impl Quota {
                 self.baseline = None;
             }
             self.minute.clone_from(&w.2);
-            self.counts.retain(|(date, _, kind, start, _), _| {
-                date == &w.0 && (kind == "day" || start == &w.2)
-            });
+            self.counts.retain(|key, _| in_window(key, w));
             self.restricted.retain(|_, until| *until > w.3);
         }
     }
@@ -158,25 +160,10 @@ impl Quota {
         self.head(now)
     }
 
-    pub fn snapshot(&self, window: &Window) -> Self {
-        let counts = self
-            .counts
-            .iter()
-            .filter(|((date, _, kind, start, _), _)| {
-                date == &window.0 && (kind == "day" || start == &window.2)
-            })
-            .map(|(k, v)| (k.clone(), *v))
-            .collect();
-        Self {
-            counts,
-            last: self.last.clone(),
-            ..Default::default()
-        }
-    }
-    pub fn names(&self) -> (BTreeSet<&str>, BTreeSet<&str>) {
+    pub fn names(&self, w: &Window) -> (BTreeSet<&str>, BTreeSet<&str>) {
         let mut ops = BTreeSet::new();
         let mut symbols = BTreeSet::new();
-        for (_, symbol, _, _, op) in self.counts.keys() {
+        for (_, symbol, _, _, op) in self.counts.keys().filter(|key| in_window(key, w)) {
             ops.insert(op.as_str());
             if let Some(s) = symbol {
                 symbols.insert(s.as_str());

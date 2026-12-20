@@ -269,7 +269,7 @@ impl PyRisk {
             queue.push(item);
         }
         let rules = if display {
-            rules(py, &self.0.quota.snapshot(&w), session, &w, &waiting)?
+            rules(py, &self.0.quota, session, &w, &waiting)?
         } else {
             Vec::new()
         };
@@ -316,7 +316,7 @@ fn rules<'py>(
     w: &Window,
     waiting: &[QueueRow],
 ) -> PyResult<Vec<Bound<'py, PyDict>>> {
-    let (mut ops, mut symbols) = quota.names();
+    let (mut ops, mut symbols) = quota.names(w);
     ops.extend(session.operations.keys().map(String::as_str));
     ops.extend(["place_order", "cancel_order"]);
     symbols.extend(waiting.iter().filter_map(|(q, _)| q.3.as_deref()));
