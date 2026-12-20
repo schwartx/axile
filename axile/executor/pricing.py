@@ -69,21 +69,33 @@ def pricing(
     quote: PriceData | None,
     rule: dict[str, object],
 ) -> Pricing | TargetSizingDecision:
-    """换算和校验共用同一帧，零目标不要求等到新报价。"""
+    """返回预览和权重换算所需的定量条件或拒绝证据。"""
+    return pricing_with_reason(runtime, symbol, weight, assets, quote, rule)[0]
+
+
+def pricing_with_reason(
+    runtime, symbol: str, weight: float, assets: AccountAssets, quote: PriceData | None, rule: dict[str, object]
+) -> tuple[Pricing | TargetSizingDecision, str | None]:
+    """执行记录使用首次拒绝的原始原因，不再读钟校验同一帧。"""
     if not weight:
-        return sizing_inputs(runtime, symbol, weight, 0.0, assets, rule)
+        return sizing_inputs(runtime, symbol, weight, 0.0, assets, rule), None
     if quote is None:
-        code = "COMMON.SIZING.MISSING_MARKET_DATA"
-    elif quote.symbol != symbol or market_data_validation.quote_error(runtime, quote, purpose="sizing"):
+        code, error = "COMMON.SIZING.MISSING_MARKET_DATA", "缺少行情数据"
+    else:
+        error = (
+            "行情品种不匹配"
+            if quote.symbol != symbol
+            else market_data_validation.quote_error(runtime, quote, purpose="sizing")
+        )
+        if error is None:
+            return sizing_inputs(runtime, symbol, weight, quote.last_price, assets, rule), None
         code = (
             "COMMON.SIZING.INVALID_PRICE"
             if not math.isfinite(quote.last_price) or quote.last_price <= 0
             else "COMMON.MARKET_DATA.UNAVAILABLE"
         )
-    else:
-        return sizing_inputs(runtime, symbol, weight, quote.last_price, assets, rule)
     mode = str(rule.get("sizing_mode", "weight"))
-    return TargetSizingDecision(
+    decision = TargetSizingDecision(
         symbol=symbol,
         sizing_mode=mode,
         status=TargetSizingStatus.UNAVAILABLE,
@@ -92,6 +104,7 @@ def pricing(
         raw_quantity=weight if mode == "quantity" else None,
         equity=assets.total_asset,
     )
+    return decision, error
 
 
 def sizing_inputs(

@@ -10,7 +10,7 @@ from axile.channels import get_channel
 from axile.common.china_stock import AUCTION_PHASES, SHANGHAI, can_cancel, stock_phase
 from axile.common.market_calendar import CalendarDayDecision, evaluate_channel_calendar_moment, schedule_windows
 from axile.common.order_param_model import OrderParamModel
-from axile.executor import catalog_execution, market_data_validation, pricing, quota
+from axile.executor import catalog_execution, pricing, quota
 from axile.executor.algorithms.core.base import resolve_algorithm
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.commands import answer
@@ -113,11 +113,12 @@ def plan(pump, owner, cmd: Any) -> tuple:
         rule = rules[symbol]
         quote = quotes.get(symbol)
         if symbol in unchanged:
+            error = None
             reference = pump.reference_quotes.get(symbol)
             price = reference.reference_price if reference else 0.0
             spec = pricing.sizing_inputs(owner, symbol, weight, price, pump.snapshot, rule)
         else:
-            spec = pricing.pricing(owner, symbol, weight, pump.snapshot, quote, rule)
+            spec, error = pricing.pricing_with_reason(owner, symbol, weight, pump.snapshot, quote, rule)
         active = isinstance(spec, Pricing)
         config = pump.algorithm_for(symbol)
         if active:
@@ -131,7 +132,6 @@ def plan(pump, owner, cmd: Any) -> tuple:
         strategy.pricing = spec if isinstance(spec, ConvertedPricing) else None
         strategy.rejection = spec if isinstance(spec, TargetSizingDecision) else None
         if isinstance(spec, TargetSizingDecision):
-            error = market_data_validation.quote_error(owner, quote, purpose="sizing") if quote else "缺少行情数据"
             errors.append((symbol, spec.reason_code, spec.sizing_mode, error))
         else:
             commands.append(_strategy(pump, owner, symbol, rule, config.get("params"), spec))
