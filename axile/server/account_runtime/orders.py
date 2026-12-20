@@ -97,7 +97,7 @@ def current_orders(runtime):
     """在当前委托旁展示命令回执，缺失终态不能推断撤单成功。"""
     snapshot = runtime.ledger.order_view()
     active = {(o.symbol, o.order_id): public_order(o) for o in snapshot["data"]}
-    complete = snapshot["complete"] and all(not o["uncertain"] for o in active.values())
+    complete = snapshot["complete"]
     items = []
     for key, item in runtime.state.cancel_commands.items():
         if key != item["request_id"]:
