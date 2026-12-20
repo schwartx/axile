@@ -543,7 +543,7 @@ fn enqueue_execution_finished(
     steps: &[Value],
     groups: &Map<String, Value>,
     request: &Value,
-) -> Result<(Option<Value>, bool), AnalysisError> {
+) -> Result<bool, AnalysisError> {
     let execution_id = text(row, "execution_id")?;
     let account_id = integer(row, "account_id")?;
     let now = text(request, "now")?;
@@ -570,13 +570,13 @@ fn enqueue_execution_finished(
             .as_ref()
             .is_some_and(|detail| session_closed_all(&detail["result"]));
     if !ran {
-        return Ok((None, session_closed));
+        return Ok(session_closed);
     }
     if let Some(event) = existing {
         if event["account_id"] != row["account_id"] || event["event_type"] != "execution.finished" {
             return Err(invalid("notification and receipt identities differ"));
         }
-        return Ok((Some(event), session_closed));
+        return Ok(session_closed);
     }
     let mut context = crate::notification_context::execution_context(
         row,
@@ -596,8 +596,8 @@ fn enqueue_execution_finished(
     }
     let mut notification = json!({"id":event_id,"account_id":account_id,"event_type":"execution.finished","context":null,"created_at":now});
     notification["context"] = context;
-    let event = crate::notifications::enqueue_in_connection(connection, &notification)?;
-    Ok((Some(event), session_closed))
+    crate::notifications::enqueue_in_connection(connection, &notification)?;
+    Ok(session_closed)
 }
 
 /// 补发终态的步骤、通知、引用与组结算沿用同一个调用方事务。
@@ -618,7 +618,7 @@ pub(crate) fn finish_supplement_execution(
     };
     let now = text(request, "now")?;
     let groups = finish_steps(connection, execution_id, &steps)?;
-    let (_, session_closed) =
+    let session_closed =
         enqueue_execution_finished(connection, row, &account, &steps, &groups, request)?;
     if steps.is_empty() {
         return Ok(());
