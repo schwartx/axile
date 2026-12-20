@@ -424,16 +424,12 @@ def _run_engine(pump, facts, row, notification, closed):
     controller = pump.controller
     notify = None
     if facts.get("server_notification"):
-        notify = (
-            partial(
-                notification_fields,
-                facts,
-                notification,
-                logger=runtime.logger,
-                account_mark=runtime.broker.account_mark,
-                execution=pump.execution_context,
-            ),
-            None,
+        notify = partial(
+            notification_fields,
+            facts,
+            notification,
+            logger=runtime.logger,
+            account_mark=runtime.broker.account_mark,
         )
     pump.run_prepared(closed, bool(facts.get("require_portfolio_positions")))
     request = {

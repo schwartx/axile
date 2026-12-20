@@ -21,7 +21,6 @@ from axile.executor.constants.trading import OrderDirection, OrderType
 from axile.executor.feishu_notifications import (
     notification_fields,
 )
-from axile.executor.models.execution_result import AlgorithmResult, ExecutionStatus
 from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.server._native import _core
 from axile.server._native._trading import AccountAssets, Order, Trade
@@ -88,10 +87,10 @@ def _sample_legs(assets: AccountAssets) -> list[_SampleLeg]:
     return legs
 
 
-def _sample_symbol_results(legs: list[_SampleLeg], algorithm: str) -> dict[str, AlgorithmResult]:
+def _sample_symbol_results(legs: list[_SampleLeg], algorithm: str) -> dict[str, dict]:
     """把样例成交腿包装成品种级执行结果，字段口径与真实执行一致。"""
     trade_time = clock_now().strftime("%Y-%m-%d %H:%M:%S")
-    results: dict[str, AlgorithmResult] = {}
+    results: dict[str, dict] = {}
     for index, leg in enumerate(legs):
         order_id = f"sample-order-{index + 1}"
         order = Order(
@@ -114,14 +113,16 @@ def _sample_symbol_results(legs: list[_SampleLeg], algorithm: str) -> dict[str, 
             trade_price=leg.price,
             trade_value=leg.trade_volume * leg.price,
         )
-        results[leg.symbol] = AlgorithmResult(
-            symbol=leg.symbol,
-            algorithm=algorithm,
-            orders=[order],
-            trades=[trade],
-            target_volume=leg.target_volume,
-            status=ExecutionStatus.SUCCEEDED,
-        )
+        results[leg.symbol] = {
+            "symbol": leg.symbol,
+            "algorithm": algorithm,
+            "orders": [order],
+            "trades": [trade],
+            "target_volume": leg.target_volume,
+            "status": "SUCCEEDED",
+            "success": True,
+            "outcome": "completed",
+        }
     return results
 
 
@@ -171,15 +172,16 @@ async def _sample_card(
     )
     symbols = _sample_symbol_results(legs, algorithm)
     fields = notification_fields(
-        facts, None, assets, logger=logger, account_mark=lambda: f"{account.name}（样例）", execution={}
+        facts, None, assets, logger=logger, account_mark=lambda: f"{account.name}（样例）"
     )
+    fields["execution"] = {"execution_kind": "rebalance"}
     fields["result"] = {
         "inputs": fields.pop("inputs"),
         "account_assets": fields.pop("assets"),
         "symbol_results": to_payload(
             symbols,
             mode="json",
-            exclude={"__all__": {"memory": True, "orders": {"__all__": {"raw"}}, "trades": {"__all__": {"raw"}}}},
+            exclude={"__all__": {"orders": {"__all__": {"raw"}}, "trades": {"__all__": {"raw"}}}},
         ),
         "status": "SUCCEEDED",
         "success": True,

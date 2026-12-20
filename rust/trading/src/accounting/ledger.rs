@@ -1210,23 +1210,19 @@ impl PyLedger {
     fn observe_order(&mut self, row: &PyOrder) -> PyResult<()> {
         self.0.observe_order(row.row.clone()).map_err(error)
     }
-    fn historical_trade(&mut self, row: &PyTrade) -> PyResult<(PyTrade, Option<f64>)> {
-        self.0
-            .historical_trade(row.row.clone())
-            .map(|(row, unit)| (row.into(), unit))
-            .map_err(error)
+    #[setter]
+    fn set_trade_unit(&mut self, value: f64) {
+        self.0.trade_unit = Some(value);
     }
-    fn account_trades(
-        &self,
-        cursor: (String, usize),
-    ) -> ((String, usize), Vec<(PyTrade, Option<String>, Option<f64>)>) {
-        let (next, rows) = self.0.account_trades(cursor);
-        (
-            next,
-            rows.into_iter()
-                .map(|(row, id, unit)| (row.into(), id, unit))
-                .collect(),
-        )
+    fn historical_trade(&mut self, row: &PyTrade) -> PyResult<()> {
+        self.0.historical_trade(row.row.clone()).map_err(error)
+    }
+    fn take_account_trades(&mut self) -> Vec<(PyTrade, Option<String>, Option<f64>)> {
+        self.0
+            .take_account_trades()
+            .into_iter()
+            .map(|(row, id, unit)| (row.into(), id, unit))
+            .collect()
     }
     fn order_trades(&self, key: Key) -> Vec<PyTrade> {
         views(self.0.order_trades(key))

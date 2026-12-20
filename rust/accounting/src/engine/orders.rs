@@ -168,7 +168,16 @@ impl Resident {
         handle: Option<u64>,
     ) -> LedgerResult<Vec<TradeRow>> {
         self.driver(run)?.job(leg)?;
-        Ok(self.trade_rows(self.leg_orders(leg, handle).into_iter().map(|(k, _)| k)))
+        let mut rows = Vec::new();
+        for (key, _) in self.leg_orders(leg, handle) {
+            let order = self.account.orders[key].read();
+            for (id, entity) in &order.fills {
+                let trade = entity.read();
+                rows.push((trade.booked, order.fill_row(id, &trade)));
+            }
+        }
+        rows.sort_by_key(|row| row.0);
+        Ok(rows.into_iter().map(|(_, t)| t).collect())
     }
 
     pub fn strategy_position(&self, run: &str, leg: u64) -> LedgerResult<PositionView> {

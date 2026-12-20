@@ -346,8 +346,6 @@ pub fn execution_read(path: &str, request: &Value) -> Result<Value, AnalysisErro
 struct ExecutionLinks {
     account_id: i64,
     identities: Vec<(String, String)>,
-    #[serde(default)]
-    unique: bool,
 }
 
 /// 一次快照内按账户和完整订单身份查最新执行关联。
@@ -360,10 +358,24 @@ pub fn order_execution_links(path: &str, request: &Value) -> Result<Value, Analy
             "account_id 必须为正整数",
         ));
     }
-    if request.identities.is_empty() {
-        return Ok(json!([]));
-    }
     let connection = storage_connection::open_reader(Path::new(path))?;
+    Ok(json!(execution_links(
+        &connection,
+        request.account_id,
+        &request.identities,
+        false
+    )?))
+}
+
+pub(crate) fn execution_links(
+    connection: &Connection,
+    account: i64,
+    identities: &[(String, String)],
+    unique: bool,
+) -> Result<Vec<(String, String, Option<String>)>, AnalysisError> {
+    if identities.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut statement = connection
         .prepare(
             "WITH wanted(symbol,order_id) AS (
@@ -391,9 +403,9 @@ pub fn order_execution_links(path: &str, request: &Value) -> Result<Value, Analy
     let rows = statement
         .query_map(
             params![
-                request.account_id,
-                serde_json::to_string(&request.identities).expect("identities are serializable"),
-                request.unique
+                account,
+                serde_json::to_string(identities).expect("identities are serializable"),
+                unique
             ],
             |row| {
                 Ok((
@@ -406,5 +418,5 @@ pub fn order_execution_links(path: &str, request: &Value) -> Result<Value, Analy
         .map_err(sql)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(sql)?;
-    Ok(json!(rows))
+    Ok(rows)
 }

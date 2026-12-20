@@ -605,6 +605,7 @@ impl Resident {
             order.submitted = true;
             order.close_today = reservation.and_then(|r| r.split);
         }
+        self.refresh_order_trades(&key);
         self.register_submission(key);
         if token.is_some() {
             self.session

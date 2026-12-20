@@ -158,16 +158,6 @@ impl PyOrder {
     }
 }
 
-impl PyTrade {
-    pub(super) fn record(&self) -> serde_json::Value {
-        use serde_json::json;
-        let mut row = self.fields();
-        row["value_conversion"] = json!(self.row.2.conversion.as_ref().map(conversion_fields));
-        row["raw"] = json!(self.raw());
-        row
-    }
-}
-
 fact! { PyOrder {
     symbol: str = (0,0),
     account_id: Option<String> = (2,account_id),
@@ -355,7 +345,7 @@ impl From<TradeRow> for PyTrade {
     }
 }
 
-fact! { PyTrade {
+snapshot! { PyTrade {
     symbol: str = (0,0),
     account_id: Option<String> = (2,account_id),
     trading_day: str = (0,1),

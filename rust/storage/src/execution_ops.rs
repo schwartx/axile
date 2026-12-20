@@ -73,31 +73,13 @@ pub fn stage_execution(path: &str, mut request: Value) -> Result<Value, Analysis
     if !request["raw_result"].is_object() || !request["raw_result"]["success"].is_boolean() {
         return Err(facts_error("缺少暂存交易结果或成功标识"));
     }
-    let mut result = request["raw_result"].take();
-    request["payload"] = result;
+    request["payload"] = request["raw_result"].take();
     facts::freeze_execution_after_assets(path, &request)?;
-    result = request["payload"].take();
-    let mut notification = request["notification"].take();
-    if notification.is_object() {
-        result["inputs"] = notification["inputs"].take();
-        let assets =
-            std::mem::replace(&mut result["account_assets"], notification["assets"].take());
-        notification["result"] = result;
-        let context = crate::notification_context::build(&notification);
-        result = notification["result"].take();
-        result
-            .as_object_mut()
-            .expect("validated result")
-            .remove("inputs");
-        result["account_assets"] = assets;
-        result["server_notification_context"] = context.unwrap_or_else(|_| json!({}));
-    }
-    let notify = result["server_notification_context"].is_object();
-    request["is_success"] = json!(i64::from(result["success"] == true));
-    request["raw_result"] = result;
+    request["raw_result"] = request["payload"].take();
+    request["is_success"] = json!(i64::from(request["raw_result"]["success"] == true));
     request["stage_only"] = json!(true);
     let record = persist_execution_state(path, &request)?;
-    Ok(json!({"record_id": record["id"], "status":record["status"], "server_notification":notify}))
+    Ok(json!({"record_id": record["id"], "status":record["status"]}))
 }
 
 /// 首条执行结果、任务终态、补发结算与待发通知在同一事务提交。
@@ -150,7 +132,8 @@ pub(crate) fn persist_in(connection: &Connection, request: &Value) -> Result<Val
             &json!({
                 "execution_id": execution_id, "account_id": record["account_id"],
                 "status": status, "error": record["display_error"], "finished_at": finished, "now": finished,
-                "server_notification": request["server_notification"] == true || request["raw_result"]["server_notification_context"].is_object()
+                "notification": request.get("notification"),
+                "server_notification": request["notification"].is_object() || request["server_notification"] == true || request["raw_result"]["server_notification_context"].is_object()
                     || request["raw_result"]["extra"]["server_notification_context"].is_object(),
             }),
         )?;

@@ -222,7 +222,7 @@ class Ledger(AccountLedger):
         """按品种和委托号冻结执行归属，动态上下文不经过 JSON。"""
         context = deepcopy(metadata.get("execution_context") or {})
         symbol = str(metadata.get("symbol") or "")
-        return self.remember_metadata(
+        terminal = self.remember_metadata(
             (symbol, order_id),
             (
                 context.pop("execution_id", None),
@@ -232,6 +232,8 @@ class Ledger(AccountLedger):
                 (symbol, context),
             ),
         )
+        self.changed(AccountEvent.ORDER)
+        return terminal
 
     def accept_confirmation(self, key, report, watermark, *, project):
         """接纳柜台查询结果并返回成交补查要求。"""

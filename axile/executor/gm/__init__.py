@@ -20,6 +20,7 @@ def bind_reports(broker, ledger, *, closed=None):
         elif state == "closed" and closed:
             closed()
 
+    ledger.trade_unit = 1.0
     broker.on_order = partial(reports.on_order, broker, ledger)
     broker.on_trade = partial(reports.record_trade, broker, ledger)
     broker.on_connection = on_connection

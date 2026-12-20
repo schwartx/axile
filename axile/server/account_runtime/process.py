@@ -8,7 +8,7 @@ import json
 import os
 import sys
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 
@@ -91,6 +91,7 @@ async def _serve(account_id, handshake, output, lost, register):
         transport = grpc.LocalConnectionType.UDS if socket else grpc.LocalConnectionType.LOCAL_TCP
         port = server.add_secure_port(socket or "127.0.0.1:0", grpc.local_server_credentials(transport))
         tasks = []
+        collector = asyncio.create_task(collect_trades(runtime))
         try:
             await server.start()
             output.write(f"{port} {binding.instance_id} {binding.config_key}\n")
@@ -98,13 +99,12 @@ async def _serve(account_id, handshake, output, lost, register):
             tasks = [
                 asyncio.create_task(runtime.maintain()),
                 asyncio.create_task(collect_trace(runtime.state)),
-                asyncio.create_task(collect_trades(runtime)),
                 asyncio.create_task(service.shutdown.wait()),
                 asyncio.create_task(lost.wait()),
                 asyncio.create_task(runtime.schedule.run()),
             ]
             with listen(service.database_changed):
-                completed, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                completed, _ = await asyncio.wait([*tasks, collector], return_when=asyncio.FIRST_COMPLETED)
             for task in completed:
                 task.result()
             runtime.closing = True
@@ -131,8 +131,14 @@ async def _serve(account_id, handshake, output, lost, register):
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             try:
-                async with runtime.slot:
-                    await native_call(runtime.close)
+                try:
+                    async with runtime.slot:
+                        await native_call(runtime.close)
+                finally:
+                    # 柜台停止回报后再取最后一批，写入失败必须传播。
+                    collector.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await collector
             finally:
                 # 目录注销和最后一批额度确认必须先完成，再结束常驻流。
                 runtime.catalog.end_stream()

@@ -85,13 +85,13 @@ def stage_termination(row: Receipt, result: dict[str, object]) -> None:
 
 
 async def finish_staged(row: Receipt, staged):
-    """只提交已暂存的记录身份，不重传交易明细。"""
+    """传递暂存记录身份和通知所需的输入，不重传交易明细。"""
     return await _commit(
         {
             "account_id": row.account_id,
             "execution_id": row.execution_id,
             "staged_id": staged["record_id"],
-            "server_notification": staged["server_notification"],
+            "notification": staged["notification"],
         }
     )
 

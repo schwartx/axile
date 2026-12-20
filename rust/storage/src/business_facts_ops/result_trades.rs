@@ -50,6 +50,21 @@ pub fn save_account_trades(path: &str, request: &Value) -> Result<Value, Analysi
         .ok_or_else(|| facts_error("缺少成交明细"))?;
     let c = crate::writer_scope::open_writer(std::path::Path::new(path))?;
     crate::writer_scope::immediate(&c, || {
+        // 只在本次写事务内采用唯一的历史归属。没有委托证据也要保存成交。
+        let missing: Vec<_> = trades
+            .iter()
+            .filter(|item| item[1].is_null())
+            .filter_map(|item| {
+                let t = &item[0];
+                let order = t["order_id"].as_str().filter(|id| !id.is_empty())?;
+                Some((t["symbol"].as_str()?.to_owned(), order.to_owned()))
+            })
+            .collect();
+        let links: std::collections::HashMap<_, _> =
+            crate::execution_reads::execution_links(&c, account, &missing, true)?
+                .into_iter()
+                .filter_map(|(s, o, e)| Some(((s, o), e?)))
+                .collect();
         let mut count = 0;
         let mut statement=c.prepare_cached("INSERT INTO account_trade(account_id,trade_key,execution_id,symbol,trade_time_us,trade_id,order_id,trade_volume,trade_price,trade_value,extra,fee,fee_currency,price_currency,value_currency,rate,reference)
             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
@@ -98,7 +113,9 @@ pub fn save_account_trades(path: &str, request: &Value) -> Result<Value, Analysi
                 .execute(params![
                     account,
                     id,
-                    item[1].as_str(),
+                    item[1].as_str().or_else(|| links
+                        .get(&(symbol.to_owned(), t["order_id"].as_str()?.to_owned()))
+                        .map(String::as_str)),
                     symbol,
                     at,
                     t["trade_id"].to_string(),

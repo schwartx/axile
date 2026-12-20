@@ -13,7 +13,7 @@ from loguru import logger
 from axile.channels import get_channel
 from axile.common.serialization import to_payload
 from axile.executor import asset_observations
-from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso
+from axile.executor.algorithms.utils.clock import clock_async_sleep, clock_monotonic, clock_now_iso
 from axile.executor.order_queries import query_recent_orders, query_recent_trades
 from axile.server._native._trading import Trade
 from axile.server.account_runtime import account_pb2 as pb
@@ -57,45 +57,32 @@ def _time(value: str | None) -> float:
         return 0
 
 
-def save_trades(runtime, rows):
-    """同一批成交只按已知委托身份归属。手工成交允许没有执行。"""
-    if not rows:
-        return
-    account = runtime.account_id
-    missing = {(t.symbol, t.order_id) for t, execution, _ in rows if not execution and t.order_id}
-    links = {}
-    if missing:
-        linked = native_operation_sync(
-            "order_execution_links", {"account_id": account, "identities": sorted(missing), "unique": True}
-        )
-        links = {(s, o): e for s, o, e in linked}
-    trades = []
-    for t, execution, unit in rows:
-        if unit is None and runtime.channel_type in ("gm", "binance"):
-            unit = 1
-        trades.append((to_payload(t, mode="json"), execution or links.get((t.symbol, t.order_id)), unit or None))
-    native_operation_sync("save_account_trades", {"account_id": account, "trades": trades})
+def save_trades(account_id, rows):
+    """将账本给出的整批成交交给账户存储事务。"""
+    trades = [(to_payload(t, mode="json"), owner, unit) for t, owner, unit in rows]
+    native_operation_sync("save_account_trades", {"account_id": account_id, "trades": trades})
 
 
 async def collect_trades(runtime):
-    """只读账本已有入账序号，数据库写入不占柜台线程和执行槽。"""
-    cursor = ("", 0)
+    """实时、校准和补查共用一个写入任务。只有写入失败才重试。"""
     changed = runtime.state.trades
+    rows = []
     try:
         while True:
             await changed.wait()
             changed.clear()
-            end, rows = runtime.ledger.account_trades(cursor)
-            try:
-                if rows:
-                    await native_call(save_trades, runtime, rows)
-                cursor = end
-            except Exception:
-                logger.exception("账户成交保存失败，保留游标等待下一次回报或重新同步")
+            rows = runtime.ledger.take_account_trades()
+            while rows:
+                try:
+                    await native_call(save_trades, runtime.account_id, rows)
+                    rows = []
+                except Exception:
+                    logger.exception("账户成交保存失败，保留本批重试")
+                    await clock_async_sleep(1)
     finally:
-        _, rows = runtime.ledger.account_trades(cursor)
+        rows.extend(runtime.ledger.take_account_trades())
         if rows:
-            await native_call(save_trades, runtime, rows)
+            await native_call(save_trades, runtime.account_id, rows)
 
 
 def sync_activity(runtime: Any, symbol: str | None, facts: frozenset[int]) -> list[str]:
@@ -114,15 +101,12 @@ def sync_activity(runtime: Any, symbol: str | None, facts: frozenset[int]) -> li
     if pb.TRADES in facts:
 
         def observe_trades(rows):
-            accepted = []
             for row in rows:
                 try:
-                    trade, unit = ledger.historical_trade(row)
+                    ledger.historical_trade(row)
                 except ValueError as exc:
                     errors.append(str(exc))
-                    continue
-                accepted.append((trade, None, unit))
-            save_trades(runtime, accepted)
+            runtime.state.loop.call_soon_threadsafe(runtime.state.trades.set)
 
         queries.append(("成交", partial(query_recent_trades, runtime), observe_trades))
     labels = "、".join(row[0] for row in queries)

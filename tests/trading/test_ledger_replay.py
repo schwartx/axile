@@ -21,6 +21,8 @@ def test_retransmission_is_booked_and_recorded_once(tmp_path, early):
     )
     frame = (trade, (10, False, False), None if early else (order, ""))
 
+    ledger.prepare_execution("case")
+    sending = ledger.begin_send("A", None)
     first, effects = ledger.record_trade(*frame)
     if early:
         assert not first
@@ -30,10 +32,15 @@ def test_retransmission_is_booked_and_recorded_once(tmp_path, early):
     capture.finish(False)
 
     assert first and not duplicate
-    cursor, rows = ledger.account_trades(("", 0))
-    assert [trade.trade_id for trade, _, _ in rows] == ["T"]
+    rows = ledger.take_account_trades()
+    # 成交先于发送回执也要能保存，后续只补归属，不重复入账。
+    assert [(trade.trade_id, owner) for trade, owner, _ in rows] == [("T", None)]
+    ledger.end_send("A", sending)
+    ledger.remember_metadata(("A", "O"), ("case", None, None, None, ("A", {})))
+    ledger.end_execution()
+    assert [(t.trade_id, e) for t, e, _ in ledger.take_account_trades()] == [("T", "case")]
     ledger.disconnect("drop")
-    assert ledger.account_trades(cursor)[1] == []
+    assert ledger.take_account_trades() == []
     assert [trade.trade_id for trade in ledger.order_trades(("A", "O"))] == ["T"]
     assert json.loads(_core.execution_replay_rebuild(root, 1))["observations"] == 2
 

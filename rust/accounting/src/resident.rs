@@ -26,6 +26,8 @@ pub struct Resident {
     pub unknown: std::collections::HashSet<String>,
     pub(crate) serial: u64,
     trading_day: String,
+    pub trade_unit: Option<f64>,
+    prior_trades: Vec<(TradeRow, Option<String>, Option<f64>)>,
     pub channels: crate::channels::Channels,
 }
 
@@ -173,6 +175,8 @@ impl Resident {
             unknown: Default::default(),
             serial: 0,
             trading_day: String::new(),
+            trade_unit: None,
+            prior_trades: Vec::new(),
             channels: Default::default(),
         }
     }
@@ -292,6 +296,8 @@ impl Resident {
     pub fn trading_day(&mut self, day: String) {
         if !self.trading_day.is_empty() && self.trading_day != day {
             self.disconnect(Some("交易日切换，等待账户同步".into()), None);
+            // 跨日前解析尚未取走的成交，避免新交易日复用委托号。
+            self.prior_trades = self.take_account_trades();
             self.account.reset_day();
             let mut next = Session::new(self.session.version + 1, self.session.error.take());
             next.activity.version = self.session.activity.version + 1;
@@ -810,7 +816,16 @@ impl Resident {
         {
             self.session.version += 1;
         }
-        self.session.metadata.put(key, metadata, 4096);
+        self.session.metadata.put(key.clone(), metadata, 4096);
+        self.refresh_order_trades(&key);
+    }
+
+    pub(crate) fn refresh_order_trades(&mut self, key: &Key) {
+        if let Some(order) = self.account.orders.get(key) {
+            self.account
+                .changed_trades
+                .extend(order.read().fills.iter().cloned());
+        }
     }
 
     fn unique_metadata(&self, id: &str) -> Option<(&Key, &OrderMetadata)> {
@@ -862,7 +877,7 @@ impl Resident {
     }
 
     /// 补查只补活动明细。持仓已由柜台校准，历史成交不能再增减持仓。
-    pub fn historical_trade(&mut self, mut row: TradeRow) -> LedgerResult<(TradeRow, Option<f64>)> {
+    pub fn historical_trade(&mut self, mut row: TradeRow) -> LedgerResult<()> {
         row.0 .3 = row.0 .3.trim().to_owned();
         let key = row.0.clone();
         if key.3.is_empty() || !crate::activity::valid_fill(&row.1) {
@@ -890,54 +905,30 @@ impl Resident {
         let accepted = activity
             .trades
             .get(&key)
-            .ok_or_else(|| invalid("补查成交未被采纳"))?
-            .read();
-        Ok((accepted.row(&key), accepted.unit))
+            .ok_or_else(|| invalid("补查成交未被采纳"))?;
+        self.account.changed_trades.insert(key, accepted.clone());
+        Ok(())
     }
 
     pub fn pending_fill_keys(&self) -> impl Iterator<Item = &session::FillKey> {
         self.session.pending_fills.iter().map(|(key, _)| key)
     }
 
-    pub fn account_trades(
-        &self,
-        cursor: (String, usize),
-    ) -> (
-        (String, usize),
-        Vec<(TradeRow, Option<String>, Option<f64>)>,
-    ) {
-        let start = if cursor.0 == self.trading_day {
-            cursor.1
-        } else {
-            0
-        };
-        let mut end = self.account.booked_count;
-        let mut rows = Vec::new();
-        if end > start {
-            let run = &self.session.execution;
-            for (key, entity) in &self.account.trades {
-                let trade = entity.read();
-                let Some(seq) = trade.booked.filter(|i| *i >= start) else {
-                    continue;
-                };
-                let order_key = (key.0.clone(), trade.fields.0.clone());
-                // SDK 可以在返回委托号之前推送成交。发送结束会再次唤醒读取者。
-                if run.sending.contains_key(&key.0) {
-                    end = end.min(seq);
-                    continue;
-                }
-                let owner = self
-                    .order_metadata(&order_key)
-                    .and_then(|m| m.execution_id.clone())
-                    .or_else(|| run.owned.get(&order_key).and(run.id.as_ref()).cloned());
-                let row = self.account.orders.get(&order_key).map_or_else(
-                    || trade.row(key),
-                    |order| order.read().fill_row(key, &trade),
-                );
-                rows.push((row, owner, trade.unit));
-            }
+    pub fn take_account_trades(&mut self) -> Vec<(TradeRow, Option<String>, Option<f64>)> {
+        let mut rows = std::mem::take(&mut self.prior_trades);
+        for (key, entity) in std::mem::take(&mut self.account.changed_trades) {
+            let trade = entity.read();
+            let order_key = (key.0.clone(), trade.fields.0.clone());
+            let owner = self
+                .order_metadata(&order_key)
+                .and_then(|m| m.execution_id.clone());
+            let row = self.account.orders.get(&order_key).map_or_else(
+                || trade.row(&key),
+                |order| order.read().fill_row(&key, &trade),
+            );
+            rows.push((row, owner, trade.unit.or(self.trade_unit)));
         }
-        ((self.trading_day.clone(), end), rows)
+        rows
     }
 
     pub fn booked_trade(&self, key: &session::FillKey) -> Option<TradeRow> {

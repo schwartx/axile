@@ -35,7 +35,7 @@ def _select_notification_assets(
     return assets
 
 
-def notification_fields(facts, snapshot, assets, *, logger, account_mark, execution):
+def notification_fields(facts, snapshot, assets, *, logger, account_mark):
     """向原生通知构造器提供脱敏输入和备用资产。"""
     try:
         current = _select_notification_assets(logger, assets, snapshot) or assets
@@ -63,8 +63,6 @@ def notification_fields(facts, snapshot, assets, *, logger, account_mark, execut
         return {
             "inputs": inputs,
             "assets": to_payload(current, mode="json", exclude={"raw": True, "positions": {"__all__": {"raw"}}}),
-            "execution": execution
-            | {"execution_kind": "clear_positions" if facts.get("close_all_positions") else "rebalance"},
             "now": clock_now().isoformat(),
             "account_mark": account_mark(),
         }

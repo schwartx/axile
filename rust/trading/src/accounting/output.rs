@@ -1,9 +1,5 @@
-//! 账户执行结论取自同一批品种结果，保留委托、成交和首笔行情的原生快照。
-use super::{
-    assets::PyAssets,
-    facts::{PyOrder, PyTrade},
-    price::PyPrice,
-};
+//! 账户执行结论取自同一批品种结果，保留委托和首笔行情的原生快照。
+use super::{assets::PyAssets, facts::PyOrder, price::PyPrice};
 use axile_accounting::conclusion::{self, Evidence, CLOSED};
 use pyo3::{
     prelude::*,
@@ -102,14 +98,8 @@ pub(super) fn symbols(
     let results = PyDict::new(py);
 
     for (row, decision, sizing) in summary.rows {
-        let (
-            symbol,
-            state,
-            (start, target, final_volume, expected, confirmed),
-            issue,
-            orders,
-            trades,
-        ) = row;
+        let (symbol, state, (start, target, final_volume, expected, confirmed), issue, orders) =
+            row;
         let fields = PyDict::new(py);
         fields.set_item("symbol", &symbol)?;
         fields.set_item("status", state)?;
@@ -123,10 +113,6 @@ pub(super) fn symbols(
         fields.set_item(
             "orders",
             PyList::new(py, orders.into_iter().map(PyOrder::from))?,
-        )?;
-        fields.set_item(
-            "trades",
-            PyList::new(py, trades.into_iter().map(PyTrade::from))?,
         )?;
         fields.set_item("error", decision.error)?;
 
@@ -284,13 +270,8 @@ pub(super) fn stage_summary(
         assets
     };
     let mut symbols = serde_json::Map::new();
-    let display = notification
-        .map(|n| n.get_item(1))
-        .transpose()?
-        .filter(|v| !v.is_none());
-    let mut operations = Ok(Vec::new());
     for (
-        (symbol, state, (start, target, end, expected, confirmed), issue, orders, trades),
+        (symbol, state, (start, target, end, expected, confirmed), issue, orders),
         decision,
         sizing,
     ) in summary.rows
@@ -312,40 +293,12 @@ pub(super) fn stage_summary(
         row.as_object_mut()
             .unwrap()
             .append(payload(&fields)?.as_object_mut().unwrap());
-        if let (Some(display), Ok(values)) = (&display, &mut operations) {
-            let by_id: HashMap<_, _> = orders.iter().map(|o| (&o.0 .1, o)).collect();
-            for trade in &trades {
-                let Some(order) = by_id.get(&trade.1 .0) else {
-                    values.push("-".to_owned());
-                    continue;
-                };
-                match display
-                    .call1((PyOrder::from((**order).clone()),))
-                    .and_then(|v| v.extract::<String>())
-                {
-                    Ok(value) => values.push(value),
-                    Err(err) => {
-                        operations = Err(err);
-                        break;
-                    }
-                }
-            }
-        }
         row["orders"] = Value::Array(
             orders
                 .into_iter()
                 .map(|o| PyOrder::from(o).record())
                 .collect(),
         );
-        // 即时通知可展示当时已知的成交。历史详情始终从账户成交读取。
-        if notification.is_some() {
-            row["trades"] = Value::Array(
-                trades
-                    .into_iter()
-                    .map(|t| PyTrade::from(t).record())
-                    .collect(),
-            );
-        }
         symbols.insert(symbol, row);
     }
     result["symbol_results"] = Value::Object(symbols);
@@ -357,7 +310,7 @@ pub(super) fn stage_summary(
                 json!({"price":price,"timestamp":q.timestamp});
         }
     }
-    stage(request.py(), data, assets, notification, operations)
+    stage(request.py(), data, assets, notification)
 }
 
 fn stage(
@@ -365,7 +318,6 @@ fn stage(
     mut data: Value,
     assets: Py<PyAssets>,
     notification: Option<&Bound<'_, PyAny>>,
-    operations: PyResult<Vec<String>>,
 ) -> PyResult<Py<PyAny>> {
     let result = &mut data["raw_result"];
     let state = result["status"].as_str().unwrap();
@@ -373,19 +325,9 @@ fn stage(
     result["success"] = json!(conclusion::success(state));
     result["outcome"] = json!(outcome);
     result["account_assets"] = payload(assets.bind(py))?;
-    if let Some(notify) = notification {
-        match operations {
-            Err(err) => {
-                err.write_unraisable(py, Some(notify));
-                data["notification"] = json!({});
-            }
-            Ok(operations) => {
-                data["notification"] = payload(&notify.get_item(0)?.call1((&assets,))?)?;
-                data["notification"]["trade_operations"] =
-                    Value::Array(operations.into_iter().map(Value::String).collect());
-            }
-        }
-    }
+    let fields = notification
+        .map(|notify| notify.call1((&assets,)))
+        .transpose()?;
     let path = data["database"]
         .as_str()
         .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("缺少数据库路径"))?
@@ -404,10 +346,7 @@ fn stage(
     let out = PyDict::new(py);
     out.set_item("record_id", receipt["record_id"].as_i64())?;
     out.set_item("status", receipt["status"].as_str())?;
-    out.set_item(
-        "server_notification",
-        receipt["server_notification"].as_bool(),
-    )?;
+    out.set_item("notification", fields)?;
     Ok(out.into_any().unbind())
 }
 
@@ -433,7 +372,7 @@ pub(super) fn stage_closed(
     }
     let mut symbols = serde_json::Map::new();
     for (symbol, orders) in groups {
-        let mut row = json!({"symbol":symbol,"trades":[],"status":"BLOCKED","outcome":"blocked",
+        let mut row = json!({"symbol":symbol,"status":"BLOCKED","outcome":"blocked",
         "reason_code":CLOSED,"error":"非交易时段，仍有未决委托","outcome_reason":"非交易时段，仍有未决委托"});
         row["orders"] = Value::Array(orders);
         symbols.insert(symbol, row);
@@ -444,7 +383,6 @@ pub(super) fn stage_closed(
         data,
         Py::new(py, PyAssets::unavailable(py)?)?,
         notification,
-        Ok(vec![]),
     )
 }
 
