@@ -143,7 +143,7 @@ def cancel_order(runtime, request: pb.CancelRequest):
     if not snapshot["complete"]:
         order_queries.refresh_pending_orders(runtime)
         snapshot = runtime.ledger.order_view()
-    order = next((o for o in snapshot["data"] if (o.symbol, o.order_id) == key and not o.is_completed()), None)
+    order = next((o for o in snapshot["data"] if (o.symbol, o.order_id) == key), None)
     if order is None:
         order = order_queries.reconcile_terminal_order(runtime, *key)
         state = "terminal" if order else "failed"
