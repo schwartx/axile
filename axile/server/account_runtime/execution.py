@@ -243,9 +243,6 @@ async def _run(runtime, pump, market):
         if not market.allows(now):
             await _finish_closed(runtime, pump)
             return
-        gm_session = None
-        if market.channel == "gm" and not clear:
-            gm_session = {"phase": stock_phase(now), "trading_day": market.day.isoformat()}
         await asyncio.wait_for(runtime.risk.stream.wait_ready(), 10)
         await runtime.connect()
         async with runtime.slot:
@@ -278,8 +275,8 @@ async def _run(runtime, pump, market):
                     else:
                         target, snapshot, raw = await rebalance.calculate_target(runtime, account, key)
                         evidence = await rebalance.prepare_rebalance(account, raw, target.mode)
-                        if gm_session is not None:
-                            evidence["gm_session"] = gm_session
+                        if market.channel == "gm":
+                            evidence["gm_session"] = {"phase": stock_phase(now), "trading_day": market.day.isoformat()}
                         if snapshot:
                             evidence["require_portfolio_positions"] = True
                     if account.execution_notification_code or not row.independent_request:
