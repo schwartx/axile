@@ -422,15 +422,19 @@ class ExecutionLoop:
             except ExecutionTerminated as exc:
                 # 保留撤单证据，释放已退出的策略任务和行情引用。
                 traceback.clear_frames(exc.__traceback__)
-                symbols = {}
-                for order in self.book.execution_orders(self.execution_id):
-                    row = symbols.setdefault(order.symbol, {"symbol": order.symbol, "orders": []})
-                    row["orders"].append(order)
-                if symbols:
-                    exc.raw_result = {"symbol_results": symbols}
+                if result := self.partial_result():
+                    exc.raw_result = result
                 raise
             finally:
                 self.engine.release_queued()
+
+    def partial_result(self) -> dict[str, object]:
+        """只取本轮已报委托，不推算中断时的最终持仓。"""
+        symbols = {}
+        for order in self.book.execution_orders(self.execution_id):
+            row = symbols.setdefault(order.symbol, {"symbol": order.symbol, "orders": []})
+            row["orders"].append(order)
+        return {"symbol_results": symbols} if symbols else {}
 
     async def _dispatch(self, perform, make_feed, logger) -> None:
         """消费执行命令和完成通知，直至本轮结束。"""

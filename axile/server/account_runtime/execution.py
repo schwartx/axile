@@ -149,7 +149,7 @@ async def begin(runtime, execution_id, market, *, algorithm=None):
         raise CancelledBeforeStart
 
 
-async def _record_failure(runtime, pump, facts, action, exc):
+async def _record_failure(runtime, pump, facts, action, exc, *, partial_result):
     from axile.server.execution.rebalance import PortfolioCalculationError
 
     key = pump.execution_id
@@ -161,10 +161,12 @@ async def _record_failure(runtime, pump, facts, action, exc):
         )
         msg = execution_error_message(exc, action + "执行") if facts is not None else str(exc)
         logger.opt(exception=exc).error("账户 {} 执行 {} 失败 {}", runtime.account_id, key, msg)
+        result = exception_details(original)
+        result.update(to_payload(partial_result, mode="json"), execution_kind=pump.kind.value)
         await records.finish(
             runtime.account_id,
             key,
-            {**exception_details(original), "execution_kind": pump.kind.value},
+            result,
             error=msg,
             raw_input=facts,
         )
@@ -223,6 +225,7 @@ async def _run(runtime, pump, market):
     from axile.server.execution import rebalance
 
     evidence: dict[str, Any] | None = None
+    partial_result = {}
     target = snapshot = None
     key = pump.execution_id
     clear = pump.close_all_positions
@@ -282,6 +285,10 @@ async def _run(runtime, pump, market):
                     staged = await native_call(execute, runtime, row, evidence, notification, label, market, target)
                 except ExecutionTerminated as exc:
                     termination = exc
+                except Exception as exc:
+                    if pump.execution_context and not isinstance(exc, MemoryError):
+                        partial_result = pump.partial_result()
+                    raise
                 finally:
                     await native_call(_end_execution, runtime)
 
@@ -297,7 +304,7 @@ async def _run(runtime, pump, market):
     except Exception as exc:
         if evidence is not None:
             evidence = records.input_facts(account, evidence, target, {}, clear=clear)
-        await _record_failure(runtime, pump, evidence, action, exc)
+        await _record_failure(runtime, pump, evidence, action, exc, partial_result=partial_result)
     finally:
         runtime.executor = None
         runtime.task = None
