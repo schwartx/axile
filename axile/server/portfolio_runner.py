@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING, cast
 from axile.channels.market_data import MarketDataUnavailable
 from axile.channels.simulation import SimulationAccount
 from axile.common.python_output import capture_python_output
-from axile.common.serialization import copy_data
 from axile.executor import asset_observations
 from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.models.portfolio_target import PortfolioTarget
@@ -152,7 +151,7 @@ def _run_portfolio(
     try:
         payload = run_portfolio_child(
             _run_sample_portfolio_child,
-            (code, settings, copy_data(simulation_account, deep=True), read_quotes is not None, output is not None),
+            (code, settings, simulation_account, read_quotes is not None, output is not None),
             PORTFOLIO_FUNCTION_TIMEOUT_SECONDS,
             read_quotes,
             name="axile-portfolio-trial",
