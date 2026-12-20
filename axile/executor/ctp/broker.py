@@ -547,7 +547,7 @@ class CTPBroker(Broker):
                 self._wait_query(pending, name, wait_seconds)
                 if pending.error:
                     raise pending.error
-                return list(pending.rows)
+                return pending.rows
             finally:
                 pending.done.set()
                 if pending.request_id is not None:
