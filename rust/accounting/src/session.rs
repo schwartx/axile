@@ -450,9 +450,8 @@ impl Resident {
             self.session.execution.external(key.clone());
         }
         if changed || self.session.missing(&key) {
-            self.publish(key.clone(), sampled);
+            self.publish(key, sampled);
         }
-        if terminal {}
         Ok(true)
     }
 }
