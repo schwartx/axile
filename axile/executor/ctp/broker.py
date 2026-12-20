@@ -536,12 +536,8 @@ class CTPBroker(Broker):
             self._query_lock.release()
 
     def _query(self, name, req, *, timeout=None) -> list[Any]:
-        with self.connection.accessing():
-            return self._query_connected(name, req, timeout=timeout)
-
-    def _query_connected(self, name, req, *, timeout=None):
         wait_seconds = self._timeout if timeout is None else timeout
-        with self._query_slot(None if name == "ReqQryInstrument" else wait_seconds):
+        with self.connection.accessing(), self._query_slot(None if name == "ReqQryInstrument" else wait_seconds):
             pending = _PendingQuery([], threading.Event())
             pending.timeout = wait_seconds
             if name == "ReqQryInstrument":
