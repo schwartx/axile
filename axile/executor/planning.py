@@ -159,7 +159,7 @@ def _strategy(
     strategy.rules = rule
     if offset:
         policy = (
-            futures_exchange(owner, symbol),
+            owner.broker.futures_exchange(symbol),
             settings.overrides,
             settings.fallback,
             settings.avoid_close_today,
@@ -176,12 +176,6 @@ def _planning_market_data(owner, blocking: list[str], reference_symbols: tuple[s
         catalog_execution.prepare_quotes(owner, blocking)
         return owner.broker._get_planning_market_data(blocking, reference_symbols)
     return (owner.get_market_data(blocking) if blocking else {}), {}
-
-
-def futures_exchange(runtime, symbol):
-    """期货合约所属交易所。"""
-    catalog_execution._prepare_trade_symbol(runtime, symbol)
-    return runtime.broker.futures_exchange(symbol)
 
 
 def get_order_volume_bounds(runtime, symbol, order_type=OrderType.LIMIT, trade_rule=None):
