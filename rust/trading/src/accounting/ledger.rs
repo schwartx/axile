@@ -272,24 +272,26 @@ impl PyLedger {
         confirmed: Option<Vec<Py<PyTrade>>>,
         ctp: Option<PyCtpSnapshot<'_>>,
     ) -> PyResult<bool> {
-        let basis = assets.basis(trading_day)?;
+        let basis = assets.basis()?;
         let confirmed = confirmed.map(|fills| {
             fills
                 .into_iter()
                 .map(|trade| trade.get().row.clone())
                 .collect()
         });
-        let market = ctp.as_ref().map(|(totals, limit)| {
-            (
-                totals.as_ref().map(|t| &t.0),
-                trading_day.unwrap_or_default(),
-                *limit,
-            )
-        });
+        let market = ctp
+            .as_ref()
+            .map(|(totals, limit)| (totals.as_ref().map(|t| &t.0), *limit));
         let (_, pending) = self.cursor();
         let installed = self
             .0
-            .install_assets(basis, session, confirmed, market)
+            .install_assets(
+                basis,
+                trading_day.unwrap_or_default(),
+                session,
+                confirmed,
+                market,
+            )
             .map_err(error)?;
         if installed {
             self.publish_trades()?;

@@ -104,7 +104,7 @@ impl PyPosition {
     pub(super) fn live(
         (symbol, long, qty, today, cost, frozen, _, free, avg): PositionRow<'_>,
     ) -> Self {
-        let snapshot = (today, cost, None, None, None, false);
+        let snapshot = (today, cost, None, None, None);
         let facts = (
             snapshot,
             String::new(),
@@ -215,7 +215,6 @@ impl PyPosition {
             field!("previous_settlement_price"),
             field!("position_profit"),
             field!("volume_multiple"),
-            false,
         );
         let observation = (
             field!("combination_origin"),
@@ -291,22 +290,14 @@ impl PyAssets {
         })
     }
 
-    pub(super) fn basis(&self, day: Option<&str>) -> PyResult<BasisRow> {
+    pub(super) fn basis(&self) -> PyResult<BasisRow> {
         let mut header = self.row.clone();
         let micros = axile_storage::parse_time_us(&header.4 .0).map_err(PyValueError::new_err)?;
         header.4 .1 = micros as f64 / 1_000_000. * 1000.;
         let details = self
             .positions
             .iter()
-            .map(|position| {
-                let mut row = position.get().row.clone();
-                let (snapshot, observed, ..) = &mut row.9;
-                snapshot.2 = snapshot.2.filter(|v| *v != 0.);
-                snapshot.5 = day.is_some_and(|expected| {
-                    !expected.is_empty() && !observed.is_empty() && expected != observed
-                });
-                row
-            })
+            .map(|position| position.get().row.clone())
             .collect();
         Ok((header, details))
     }

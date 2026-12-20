@@ -59,9 +59,8 @@ pub type SnapshotRow = (
     Option<f64>,
     Option<f64>,
     Option<f64>,
-    bool,
 );
-pub type CtpSnapshot<'a> = (Option<&'a crate::channels::Turnover>, &'a str, f64);
+pub type CtpSnapshot<'a> = (Option<&'a crate::channels::Turnover>, f64);
 pub type PositionRow<'a> = (
     &'a str,
     bool,
@@ -95,11 +94,14 @@ pub(crate) fn sign(long: bool) -> i8 {
     }
 }
 
-fn snapshot(basis: &BasisRow) -> LedgerResult<AccountLedger> {
+fn snapshot(basis: &mut BasisRow, day: &str) -> LedgerResult<AccountLedger> {
     let mut book = AccountLedger::new(basis.0 .0, Vec::with_capacity(basis.1.len()));
-    for detail in &basis.1 {
+    for detail in &mut basis.1 {
         let (ref symbol, long, qty, available, _, _, _, price, ..) = *detail;
-        let (today, cost, previous_settlement, profit, unit, expired) = detail.9 .0;
+        let (facts, observed, ..) = &mut detail.9;
+        facts.2 = facts.2.filter(|v| *v != 0.);
+        let (today, cost, previous_settlement, profit, unit) = *facts;
+        let expired = !day.is_empty() && !observed.is_empty() && day != observed;
         if qty == 0. {
             continue;
         }
@@ -457,6 +459,7 @@ impl Resident {
     pub fn install_assets(
         &mut self,
         mut basis: BasisRow,
+        day: &str,
         (execution, revision): (Option<String>, Option<u64>),
         fills: Option<Vec<TradeRow>>,
         ctp: Option<CtpSnapshot<'_>>,
@@ -467,7 +470,7 @@ impl Resident {
         if revision.is_some_and(|r| r != self.account.revision) {
             return Ok(false);
         }
-        let market = ctp.map(|(_, day, limit)| {
+        let market = ctp.map(|(_, limit)| {
             let observed = if basis.0 .6 .2.is_empty() {
                 day.to_owned()
             } else {
@@ -479,7 +482,7 @@ impl Resident {
                 limit,
             )
         });
-        let book = snapshot(&basis)?;
+        let book = snapshot(&mut basis, day)?;
         let totals = ctp.as_ref().and_then(|(totals, ..)| *totals);
         let mut fills = fills;
         if self.session.identity_conflict
