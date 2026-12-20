@@ -348,13 +348,19 @@ fn enqueue_connection_failure_on(
     Ok(failure)
 }
 
-fn observe_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
-    let binding = request
+fn binding(request: &Value) -> Result<(i64, &str, &str), AnalysisError> {
+    let value = request
         .get("binding")
         .ok_or_else(|| invalid("binding is required"))?;
-    let account_id = account_id(binding)?;
-    let key = text(binding, "config_key")?;
-    let instance = text(binding, "instance_id")?;
+    Ok((
+        account_id(value)?,
+        text(value, "config_key")?,
+        text(value, "instance_id")?,
+    ))
+}
+
+fn observe_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
+    let (account_id, key, instance) = binding(request)?;
     let sequence = request
         .get("sequence")
         .and_then(Value::as_i64)
@@ -456,12 +462,7 @@ pub fn connection_observe(database: &str, request: &Value) -> Result<Value, Anal
 }
 
 pub fn connection_end(database: &str, request: &Value) -> Result<Value, AnalysisError> {
-    let binding = request
-        .get("binding")
-        .ok_or_else(|| invalid("binding is required"))?;
-    let account_id = account_id(binding)?;
-    let key = text(binding, "config_key")?;
-    let instance = text(binding, "instance_id")?;
+    let (account_id, key, instance) = binding(request)?;
     let failure = optional_object(request, "last_failure")?;
     let connection = open_writer(Path::new(database))?;
     immediate(&connection, || {
