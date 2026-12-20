@@ -6,7 +6,7 @@ from datetime import datetime
 from functools import partial
 from typing import Literal
 
-from axile.common.china_stock import SHANGHAI, stock_phase
+from axile.common.china_stock import AUCTION_PHASES, SHANGHAI, stock_phase
 from axile.common.serialization import encode_fields
 from axile.executor import market_data_validation, order_queries
 from axile.executor.algorithms.utils.clock import get_default_clock
@@ -142,7 +142,7 @@ def market_data_error(runtime, quote, *, purpose: MarketDataPurpose = "order", n
     quoted = datetime.fromtimestamp(quote.timestamp / 1000, SHANGHAI)
     if quoted.date() != current.date():
         return "行情不属于当前交易日"
-    if stock_phase(current) in {"opening_cancelable", "opening_locked", "closing_auction"}:
-        if stock_phase(quoted) != stock_phase(current):
-            return "行情不属于当前竞价阶段"
+    phase = stock_phase(current)
+    if phase in AUCTION_PHASES and stock_phase(quoted) != phase:
+        return "行情不属于当前竞价阶段"
     return None
