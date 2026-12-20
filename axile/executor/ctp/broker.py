@@ -501,8 +501,11 @@ class CTPBroker(Broker):
         }
         meaning = meanings.get(code, "柜台返回未知同步拒绝")
         message = f"{name}：{meaning}，返回码={code}，请求未受理、未自动重试"
+        error_type = CtpSessionRecoveryRequired if code == -2 else CtpRequestError
+        error = error_type(message, return_code=code, execution_error=f"{meaning}，请求未受理")
+        if name == "ReqOrderAction":
+            error.cancel_rejected = True
         if code == -2:
-            error = CtpSessionRecoveryRequired(message, return_code=code, execution_error=f"{meaning}，请求未受理")
             self._invalidate_connection(
                 error,
                 connection_failure=True,
@@ -514,7 +517,6 @@ class CTPBroker(Broker):
                 ),
             )
             raise error
-        error = CtpRequestError(message, return_code=code, execution_error=f"{meaning}，请求未受理")
         if code == -1:
             self._invalidate_connection(
                 error,

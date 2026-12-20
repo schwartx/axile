@@ -324,15 +324,6 @@ impl PyRisk {
     fn control_records<'py>(&self, io: &Bound<'py, PyAny>) -> PyResult<Records<'py>> {
         self.records_for(io)
     }
-    fn control_update(
-        &mut self,
-        io: &Bound<'_, PyAny>,
-        index: usize,
-        outcome: String,
-        metadata: &Bound<'_, PyDict>,
-    ) -> PyResult<()> {
-        self.update_for(io, index, outcome, metadata)
-    }
     fn control_outcome(&mut self, id: &str, index: usize, outcome: String) -> PyResult<()> {
         self.0
             .controls
@@ -418,6 +409,44 @@ impl PyRisk {
             }
             Ok(result.unbind())
         })();
+        if let Err(err) = &result {
+            // 在借用风控前读取异常，避免 Python 异常归一化期间重入。
+            let exception = err.value(io.py());
+            if let Ok(limit) = exception.getattr("rate_limit_observation") {
+                let (kind, now, deadline): (String, i64, Option<i64>) = limit.extract()?;
+                slf.try_borrow_mut()?
+                    .0
+                    .quota
+                    .feedback(&kind, now, deadline)
+                    .map_err(error)?;
+            }
+            if (native_request || op == "place_order")
+                && io.getattr("channel")?.extract::<String>()? == "ctp"
+            {
+                if let Ok(code) = exception
+                    .getattr("return_code")
+                    .and_then(|v| v.extract::<i32>())
+                {
+                    let now = io.call_method0("_now_ms")?.extract::<i64>()?;
+                    let attempts = io
+                        .call_method0("active_attempt_indices")?
+                        .extract::<Vec<usize>>()?;
+                    let fields = PyDict::new(io.py());
+                    fields.set_item("return_code", code)?;
+                    let mut book = slf.try_borrow_mut()?;
+                    if code == -3 {
+                        book.0
+                            .quota
+                            .feedback("ctp_second", now, None)
+                            .map_err(error)?;
+                    }
+                    for attempt in attempts {
+                        book.remember_fields(&id, attempt, &fields)?;
+                        book.control_outcome(&id, attempt, "broker_sync_rejected".into())?;
+                    }
+                }
+            }
+        }
         let outcome = match op.as_str() {
             _ if result.is_err() => "downstream_error",
             "place_order" | "cancel_order" => "submitted",
@@ -429,9 +458,5 @@ impl PyRisk {
             .control_outcome(&id, index, outcome.into())?;
         io.call_method1("_finished", (index,))?;
         result
-    }
-    #[pyo3(signature=(kind,now,deadline=None))]
-    fn broker_limit(&mut self, kind: &str, now: i64, deadline: Option<i64>) -> PyResult<()> {
-        self.0.quota.feedback(kind, now, deadline).map_err(error)
     }
 }

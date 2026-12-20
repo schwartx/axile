@@ -149,15 +149,7 @@ class Quota:
         if self.channel == "ctp" and (operation == "place_order" or operation.startswith("Req")):
             from axile.executor.ctp import control_request
 
-            operation, call = control_request(self, operation, call, fields)
-
-        def invoke(*args):
-            try:
-                return call(*args)
-            except Exception as exc:
-                if (limit := getattr(exc, "rate_limit_observation", None)) is not None:
-                    self.risk.broker_limit(*limit)
-                raise
+            operation = control_request(operation, fields)
 
         return self.risk.dispatch(
             self,
@@ -165,7 +157,7 @@ class Quota:
             self.operation_source,
             quota_deadlines.get(),
             command_budget.get(),
-            invoke,
+            call,
             fields,
         )
 
@@ -189,10 +181,6 @@ class Quota:
     def active_attempt_indices(self):
         """返回当前调用栈中用于关联柜台回报的操作序号。"""
         return self._active.get()
-
-    def update_event_outcome(self, index, *, outcome, metadata=None):
-        """记录当前同步 SDK 调用结果。"""
-        self.risk.control_update(self, index, outcome, metadata or {})
 
     def monitor_snapshot(self, display=True):
         """读取风控生成的监控快照。"""

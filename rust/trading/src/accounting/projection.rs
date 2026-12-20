@@ -101,17 +101,6 @@ impl PyRisk {
         }
         Ok(())
     }
-    pub(super) fn update_for(
-        &mut self,
-        io: &Bound<'_, PyAny>,
-        index: usize,
-        outcome: String,
-        metadata: &Bound<'_, PyDict>,
-    ) -> PyResult<()> {
-        let id = io.getattr("instance_id")?.extract::<String>()?;
-        self.remember_fields(&id, index, metadata)?;
-        self.control_outcome(&id, index, outcome)
-    }
     pub(super) fn blocked_for<'py>(
         &self,
         io: &Bound<'py, PyAny>,

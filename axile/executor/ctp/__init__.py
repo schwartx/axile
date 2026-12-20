@@ -125,8 +125,8 @@ _REQUESTS = {
 }
 
 
-def control_request(guard, name, send, fields):
-    """柜台请求名、选项和返回码只在 CTP 接入处解释。"""
+def control_request(name, fields):
+    """映射柜台原生请求名及其额度组。"""
     operation = name
     if name.startswith("Req"):
         action = fields.pop("option_action", None)
@@ -136,21 +136,4 @@ def control_request(guard, name, send, fields):
         operation = _REQUESTS[key]
         fields.update(request_name=name, group="ctp_td_global")
 
-    def call(*args):
-        from axile.executor.ctp.errors import CtpRequestError
-
-        try:
-            return send(*args)
-        except CtpRequestError as exc:
-            if exc.return_code == -3:
-                guard.risk.broker_limit("ctp_second", guard._now_ms())
-            if exc.return_code is not None:
-                if name == "ReqOrderAction":
-                    exc.cancel_rejected = True
-                for index in guard.active_attempt_indices():
-                    guard.update_event_outcome(
-                        index, outcome="broker_sync_rejected", metadata={"return_code": exc.return_code}
-                    )
-            raise
-
-    return operation, call
+    return operation
