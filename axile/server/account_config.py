@@ -1,7 +1,8 @@
-"""创建和编辑账户共用的配置校验与公开字段。"""
+"""账户配置校验、保存和运行中实例的变更处理。"""
 
 from __future__ import annotations
 
+from dataclasses import fields
 from hashlib import sha256
 from typing import Any, cast
 
@@ -22,9 +23,12 @@ from axile.common.serialization import from_payload, parse_input, to_payload
 from axile.common.trade_channel import TradeChannel
 from axile.executor.local.sources import validate_signal_sources
 from axile.server._native import _core
-from axile.server.db.models import Account, AccountUpdate
+from axile.server.account_runtime import account_pb2 as pb
+from axile.server.connection_state import connection_config_key
+from axile.server.db.models import Account, AccountUpdate, now_str
 from axile.server.db.models.account import AccountControlConfigError, validate_scheduled_algorithm_channels
 from axile.server.db.models.account_validation import _check_algorithm_channel_compat
+from axile.server.native_store import native_call, native_operation
 
 
 def public_fields(*, include_secrets: bool = False) -> dict[str, object]:
@@ -105,6 +109,49 @@ def normalize_futures_controls(data: dict[str, Any], channel: str, previous: Acc
             if code not in normalized:
                 normalized.append(code)
         data[field] = normalized
+
+
+_CONFIG_TYPES = {field.name: field.type for field in fields(Account)}
+
+
+async def update_config(runtime, data):
+    """持有账户槽提交局部修改。事务成功后同步更新唯一的账户对象。"""
+    changes = {key: from_payload(_CONFIG_TYPES[key], value) for key, value in data.items()}
+    saved = await native_operation(
+        "account_update",
+        {
+            "account_id": runtime.account_id,
+            "instance_id": runtime.state.binding.instance_id,
+            "patch": data,
+            "now": now_str(),
+            **public_fields(),
+        },
+    )
+    try:
+        account = runtime.config
+        if changes.keys() & {"trade_channel", "account_config"}:
+            channel = changes.get("trade_channel", account.trade_channel)
+            config = changes.get("account_config", account.account_config)
+            if connection_config_key(channel, config) != runtime.state.binding.config_key:
+                # 旧会话收尾仍使用原渠道和凭据，新实例从数据库读取新配置。
+                runtime.retire()
+                return saved
+        for name, value in changes.items():
+            setattr(account, name, value)
+        account.updated_at = saved["updated_at"]
+        if changes.keys() & {"is_started", "cron_expr", "supplement", "channel_options", "portfolio_id", "market"}:
+            runtime.schedule.configure(account)
+        if "replay_recording_enabled" in changes:
+            await native_call(runtime.replay_recorder.configure, account.replay_recording_enabled)
+        runtime.state.notify(pb.WatchRequest.BASIC)
+        if changes.keys() & {"portfolio_id", "market", "account_config"}:
+            runtime.state.notify(pb.WatchRequest.TARGET, pb.WatchRequest.PERFORMANCE)
+        if "is_started" in changes:
+            runtime.state.maintenance.set()
+    except Exception:
+        runtime.retire()
+        raise
+    return saved
 
 
 async def prepare_patch(current: Account, patch: AccountUpdate) -> dict[str, Any]:

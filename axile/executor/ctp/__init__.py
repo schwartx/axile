@@ -45,7 +45,9 @@ def bind_reports(broker, ledger, *, links=None, catalog=None):
     from axile.ledger import AccountEvent
 
     def on_connection(state, reason=""):
-        if state == "disconnected":
+        if state == "trading_day":
+            ledger.trading_day(reason)
+        elif state == "disconnected":
             ledger.disconnected(reason)
         elif state == "market_lost" and ledger.execution is not None:
             ledger.invalidate_assets()

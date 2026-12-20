@@ -47,6 +47,7 @@ class AccountState:
         self.loop = asyncio.get_running_loop()
         self.maintenance = asyncio.Event()
         self.trace = asyncio.Event()
+        self.trades = asyncio.Event()
         self.progress = pb.Progress()
         self.revision = 0
         self.readers: dict[int, set[asyncio.Event]] = {}
@@ -70,7 +71,7 @@ class AccountState:
             self._pending.clear()
 
     def session_changed(self):
-        """会话切换会同时撤销旧代账本的可信性。"""
+        """会话切换会撤销资产和委托同步的可信性。"""
         self.notify(Topic.CONNECTION, Topic.ORDERS, Topic.ASSETS, Topic.ACTIVITY, Topic.ESTIMATE, Topic.RECORDING)
         self.loop.call_soon_threadsafe(self.maintenance.set)
 
@@ -196,7 +197,7 @@ class AccountState:
                 progress_json=encode(progress) if progress is not None else None,
             ),
             ready=runtime.ready,
-            needs_reconciliation=self.needs_reconciliation or bool(runtime.unresolved_orders),
+            needs_reconciliation=self.needs_reconciliation,
             sequence=sequence,
             sampled_at_ms=clock_now_ms(),
         )

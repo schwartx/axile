@@ -15,12 +15,12 @@ impl<'a> EventReader<'a> {
             symbols: connection.prepare(
                 "SELECT s.node_kind,s.status,s.reason_code,
                  EXISTS(SELECT 1 FROM execution_order o WHERE o.record_id=s.record_id AND o.path=s.path || '/orders'),
-                 EXISTS(SELECT 1 FROM business_trade t WHERE t.record_id=s.record_id AND t.collection_path=s.path || '/trades')
+                 EXISTS(SELECT 1 FROM account_trade t WHERE t.record_id=s.record_id AND t.collection_path=s.path || '/trades')
                  FROM execution_symbol_result s WHERE s.record_id=?1 ORDER BY s.ordinal",
             )?,
             root_orders: connection.prepare(
                 "SELECT EXISTS(SELECT 1 FROM execution_order WHERE record_id=?1 AND path='/orders')
-                    OR EXISTS(SELECT 1 FROM business_trade WHERE record_id=?1 AND collection_path='/trades')",
+                    OR EXISTS(SELECT 1 FROM account_trade WHERE record_id=?1 AND collection_path='/trades')",
             )?,
         })
     }

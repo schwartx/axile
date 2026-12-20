@@ -176,13 +176,68 @@ pub(crate) fn encode_trades(
     Ok((collections, trades, conversions))
 }
 
+// 已发布的 0034–0050 也由同一套审计解码器读写。
+pub(crate) fn table(c: &Connection) -> rusqlite::Result<&'static str> {
+    c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='account_trade')",
+        [],
+        |r| {
+            Ok(if r.get::<_, bool>(0)? {
+                "account_trade"
+            } else {
+                "business_trade"
+            })
+        },
+    )
+}
+
+pub(crate) fn key(symbol: &str, id: &Value, extra: &Value) -> Option<String> {
+    let text = match id {
+        Value::String(v) => v.trim().to_string(),
+        Value::Number(v) => v.to_string(),
+        _ => return None,
+    };
+    if symbol.is_empty() || text.is_empty() {
+        return None;
+    }
+    if let (Some(exchange), Some(day)) =
+        (extra["exchange_id"].as_str(), extra["trading_day"].as_str())
+    {
+        if !exchange.is_empty() && !day.is_empty() {
+            return Some(crate::analysis::settlement::trade_key(&format!(
+                "{exchange}:{day}:{symbol}:{text}"
+            )));
+        }
+    }
+    Some(format!("{symbol}:{text}"))
+}
+
+// 同一成交先由账户落库时，执行收尾只能补归属、审计路径和缺失字段。
+pub(super) const ATTACH_AUDIT: &str = "
+    ON CONFLICT(account_id,trade_key) DO UPDATE SET
+        record_id=excluded.record_id, path=excluded.path, collection_path=excluded.collection_path,
+        ordinal=excluded.ordinal, audit_evidence=excluded.audit_evidence,
+        execution_id=coalesce(account_trade.execution_id,excluded.execution_id),
+        order_id=coalesce(nullif(nullif(account_trade.order_id,'null'),'\"\"'),excluded.order_id),
+        trade_time_us=coalesce(account_trade.trade_time_us,excluded.trade_time_us),
+        trade_value=coalesce(account_trade.trade_value,excluded.trade_value),
+        fee=coalesce(account_trade.fee,excluded.fee),
+        fee_currency=coalesce(account_trade.fee_currency,excluded.fee_currency),
+        fee_state=CASE WHEN account_trade.fee IS NOT NULL THEN account_trade.fee_state ELSE excluded.fee_state END,
+        extra=json_patch(coalesce(excluded.extra,'{}'),coalesce(account_trade.extra,'{}')),
+        conversion_recorded=max(account_trade.conversion_recorded,excluded.conversion_recorded)
+    WHERE account_trade.record_id IS NULL AND account_trade.path IS NULL
+      AND (account_trade.execution_id IS NULL OR account_trade.execution_id=excluded.execution_id)
+      AND account_trade.trade_volume=excluded.trade_volume AND account_trade.trade_price=excluded.trade_price
+      AND (account_trade.order_id IS NULL OR account_trade.order_id IN ('null','\"\"') OR account_trade.order_id=excluded.order_id)";
+
 /// 只使用调用方连接，不开启或提交事务。
 pub(crate) fn insert_trades(
     connection: &Connection,
     record_id: i64,
     payload: &Map<String, Value>,
 ) -> Result<(), AnalysisError> {
-    let (collections, trades, conversions) =
+    let (collections, mut trades, conversions) =
         encode_trades(record_id, payload).map_err(facts_error)?;
     super::insert_rows(
         connection,
@@ -200,34 +255,60 @@ pub(crate) fn insert_trades(
             ("audit_evidence", "json"),
         ],
     )?;
-    super::insert_rows(
-        connection,
-        "business_trade",
-        &trades,
-        &[
-            ("record_id", "integer"),
-            ("path", "text"),
-            ("collection_path", "text"),
-            ("ordinal", "integer"),
-            ("state", "text"),
-            ("malformed_value", "json"),
-            ("symbol", "text"),
-            ("trade_time", "text"),
-            ("trade_id", "json"),
-            ("order_id", "json"),
-            ("trade_volume", "number"),
-            ("trade_price", "number"),
-            ("trade_value", "number"),
-            ("extra", "json"),
-            ("trade_id_state", "text"),
-            ("order_id_state", "text"),
-            ("conversion_recorded", "boolean"),
-            ("fee", "number"),
-            ("fee_state", "text"),
-            ("fee_currency", "text"),
-            ("audit_evidence", "json"),
-        ],
-    )?;
+    let mut columns = vec![
+        ("record_id", "integer"),
+        ("path", "text"),
+        ("collection_path", "text"),
+        ("ordinal", "integer"),
+        ("state", "text"),
+        ("malformed_value", "json"),
+        ("symbol", "text"),
+        ("trade_time", "text"),
+        ("trade_id", "json"),
+        ("order_id", "json"),
+        ("trade_volume", "number"),
+        ("trade_price", "number"),
+        ("trade_value", "number"),
+        ("extra", "json"),
+        ("trade_id_state", "text"),
+        ("order_id_state", "text"),
+        ("conversion_recorded", "boolean"),
+        ("fee", "number"),
+        ("fee_state", "text"),
+        ("fee_currency", "text"),
+        ("audit_evidence", "json"),
+    ];
+    if !trades.is_empty() {
+        let table = table(connection).map_err(super::sql)?;
+        if table == "account_trade" {
+            let (account, execution): (i64, Option<String>) = connection
+                .query_row(
+                    "SELECT account_id,execution_id FROM executerecord WHERE id=?1",
+                    [record_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .map_err(super::sql)?;
+            columns.extend([
+                ("account_id", "integer"),
+                ("execution_id", "text"),
+                ("trade_key", "text"),
+            ]);
+            for row in &mut trades {
+                let k = key(
+                    row["symbol"].as_str().unwrap_or_default(),
+                    &row["trade_id"],
+                    &row["extra"],
+                )
+                .unwrap_or_else(|| {
+                    format!("unidentified:{record_id}:{}", row["path"].as_str().unwrap())
+                });
+                row.insert("account_id".into(), json!(account));
+                row.insert("execution_id".into(), json!(execution));
+                row.insert("trade_key".into(), json!(k));
+            }
+        }
+        super::insert_rows(connection, table, &trades, &columns)?;
+    }
     super::insert_rows(
         connection,
         "business_trade_conversion",
@@ -245,4 +326,72 @@ pub(crate) fn insert_trades(
         ],
     )?;
     Ok(())
+}
+
+/// 实时回报、首次校准与主动补查共用同一账户成交身份。
+pub fn save_account_trades(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    use rusqlite::params;
+    let account = request["account_id"]
+        .as_i64()
+        .ok_or_else(|| facts_error("缺少账户编号"))?;
+    let trades = request["trades"]
+        .as_array()
+        .ok_or_else(|| facts_error("缺少成交明细"))?;
+    let c = crate::writer_scope::open_writer(std::path::Path::new(path))?;
+    crate::writer_scope::immediate(&c, || {
+        let mut count = 0;
+        let mut statement=c.prepare_cached("INSERT INTO account_trade(account_id,trade_key,execution_id,symbol,trade_time_us,trade_id,order_id,trade_volume,trade_price,trade_value,extra,fee,fee_currency,fee_state,conversion_recorded)
+            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
+            ON CONFLICT(account_id,trade_key) DO UPDATE SET
+                execution_id=coalesce(account_trade.execution_id,excluded.execution_id),
+                fee=coalesce(account_trade.fee,excluded.fee),
+                fee_currency=coalesce(account_trade.fee_currency,excluded.fee_currency),
+                fee_state=CASE WHEN account_trade.fee IS NULL AND excluded.fee IS NOT NULL THEN 'value' ELSE account_trade.fee_state END,
+                extra=CASE WHEN account_trade.fee IS NULL AND excluded.fee IS NOT NULL
+                    THEN json_set(coalesce(account_trade.extra,'{}'),'$.commission',excluded.fee,'$.commission_asset',excluded.fee_currency)
+                    ELSE account_trade.extra END
+            WHERE ((account_trade.execution_id IS NULL AND excluded.execution_id IS NOT NULL AND account_trade.record_id IS NULL)
+                   OR (account_trade.fee IS NULL AND excluded.fee IS NOT NULL))
+              AND account_trade.trade_price=excluded.trade_price AND account_trade.trade_volume=excluded.trade_volume
+              AND (account_trade.order_id IS NULL OR account_trade.order_id IN ('null','\"\"') OR account_trade.order_id=excluded.order_id)").map_err(super::sql)?;
+        for item in trades {
+            let t = &item[0];
+            let symbol = t["symbol"].as_str().unwrap_or_default();
+            let id =
+                key(symbol, &t["trade_id"], t).ok_or_else(|| facts_error("柜台成交缺少身份"))?;
+            let at = crate::time_us::parse(t["trade_time"].as_str().unwrap_or_default())
+                .map_err(facts_error)?;
+            let mut row = trade_row(0, "", 0, t).map_err(facts_error)?;
+            if !item[2].is_null() {
+                row.get_mut("extra").unwrap()["multiplier"] = item[2].clone();
+            }
+            if !t["value_conversion"].is_null() {
+                row.get_mut("extra").unwrap()["conversion"] = t["value_conversion"].clone();
+            }
+            count += statement
+                .execute(params![
+                    account,
+                    id,
+                    item[1].as_str(),
+                    symbol,
+                    at,
+                    t["trade_id"].to_string(),
+                    t["order_id"].to_string(),
+                    t["trade_volume"].as_f64(),
+                    t["trade_price"].as_f64(),
+                    t["trade_value"].as_f64(),
+                    row["extra"].to_string(),
+                    row["fee"].as_f64(),
+                    row["fee_currency"].as_str(),
+                    row["fee_state"].as_str(),
+                    !t["value_conversion"].is_null()
+                ])
+                .map_err(super::sql)?;
+        }
+        if count > 0 {
+            c.execute("INSERT INTO account_analysis(account_id,source_version,dirty_record) VALUES(?1,1,0)
+            ON CONFLICT(account_id) DO UPDATE SET source_version=source_version+1,dirty_record=0,requested=1,failures=0,retry_at_us=0,error=NULL",[account]).map_err(super::sql)?;
+        }
+        Ok(json!(count))
+    })
 }

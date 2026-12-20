@@ -399,9 +399,11 @@ pub(crate) fn insert_rows(
         .collect::<Vec<_>>()
         .join(",");
     let marks = vec!["?"; columns.len()].join(",");
-    let mut statement = connection
-        .prepare_cached(&format!("INSERT INTO {table} ({names}) VALUES ({marks})"))
-        .map_err(sql)?;
+    let mut sql_text = format!("INSERT INTO {table} ({names}) VALUES ({marks})");
+    if table == "account_trade" {
+        sql_text.push_str(result_trades::ATTACH_AUDIT);
+    }
+    let mut statement = connection.prepare_cached(&sql_text).map_err(sql)?;
     for (index, row) in rows.iter().enumerate() {
         let encoded;
         let row = if index == 0 {
@@ -415,7 +417,9 @@ pub(crate) fn insert_rows(
             row
         };
         let values = bind_columns(row, columns)?;
-        statement.execute(params_from_iter(values)).map_err(sql)?;
+        if statement.execute(params_from_iter(values)).map_err(sql)? != 1 {
+            return Err(facts_error(format!("{table} 事实与已保存记录冲突")));
+        }
     }
     Ok(())
 }

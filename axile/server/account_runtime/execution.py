@@ -25,7 +25,7 @@ from axile.executor.termination import (
 )
 from axile.server._native import _core
 from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime import connection, replay
+from axile.server.account_runtime import connection
 from axile.server.account_runtime.runtime import AccountRuntime, bounded
 from axile.server.account_runtime.schedule import market_session
 from axile.server.account_runtime.transport import Busy
@@ -37,7 +37,7 @@ from axile.server.db.models import now_str
 from axile.server.db.models.base import new_execution_id
 from axile.server.error_details import exception_details
 from axile.server.execution import receipts, records, supplements
-from axile.server.execution.inputs import clear_algorithm, recovery_facts
+from axile.server.execution.inputs import clear_algorithm
 from axile.server.execution.notification_data import load_notification_snapshot
 from axile.server.native_store import native_call, native_operation
 from axile.server.target_weight_snapshots import append_target_weight_snapshot
@@ -166,23 +166,18 @@ async def _record_failure(runtime, key, facts, action, exc):
             raw_input=facts,
         )
     except Exception:
-        runtime.retired = True
+        runtime.retire()
         logger.exception("执行事务未能收尾 execution_id={}", key)
 
 
 async def _finish_closed(runtime, key, clear):
     """休市不连接柜台，已有未决委托或持仓仍按阻断收尾。"""
     account = runtime.config
-    pending = await recovery_facts(account)
     ledger = runtime.ledger
     code, issue = COMMON_SESSION_CLOSED, None
-    if (
-        runtime.unresolved_orders
-        or pending.get("pending_order_terminals")
-        or (ledger is not None and ledger.order_snapshot()[0])
-    ):
+    if ledger.order_snapshot()[0]:
         code, issue = "COMMON.ORDER.TERMINAL_UNCONFIRMED", "非交易时段，仍有未决委托"
-    elif pending.get("pending_positions") or (ledger is not None and ledger.needs_recovery()):
+    elif ledger.unsettled():
         code, issue = "COMMON.POSITION.UNCONFIRMED", "非交易时段，仍有成交后的持仓待核对"
     result = {
         "execution_kind": (ExecutionKind.CLEAR_POSITIONS if clear else ExecutionKind.REBALANCE).value,
@@ -281,7 +276,6 @@ async def _run(runtime, request, key, market):
                             evidence["gm_session"] = gm_session
                         if snapshot:
                             evidence["require_portfolio_positions"] = True
-                    evidence.update({k: v for k, v in (await recovery_facts(account)).items() if v})
                     facts = evidence
                     timeout = None if clear else account.execution_timeout
                     notification = await load_notification_snapshot(account, evidence.get("last_target"))
@@ -403,7 +397,7 @@ def execute(runtime, row, evidence, notification, label, market, target):
         symbols = (
             tuple(p.symbol for p in pump.snapshot.positions) if pump.close_all_positions else tuple(pump.target.targets)
         )
-        replay.begin_replay_execution(runtime, execution_id, symbols)
+        runtime.replay_recorder.begin_execution(execution_id, symbols)
         facts = records.input_facts(account, evidence, pump.target, pump.last_target, clear=pump.close_all_positions)
         if skipped := pump.prepared.closed_symbols:
             facts["portfolio_closed_symbols"] = skipped
@@ -420,7 +414,7 @@ def execute(runtime, row, evidence, notification, label, market, target):
             records.stage_termination(row, exc.raw_result)
         raise
     finally:
-        replay.end_replay_execution(runtime, reason)
+        runtime.replay_recorder.end_execution(execution_id, {"ending_reason": reason})
 
 
 def _run_engine(pump, facts, row, notification, closed):
@@ -455,7 +449,7 @@ def _run_engine(pump, facts, row, notification, closed):
         },
     }
     if closed:
-        return ledger.stage_closed(bool(pump.pending_order_terminals), bool(pump.pending_positions), request, notify)
+        return ledger.stage_closed(request, notify)
     return ledger.stage_execution(
         row.execution_id, request, pump.method, pump.strategies, pump.reference_quotes, pump.snapshot, notify
     )

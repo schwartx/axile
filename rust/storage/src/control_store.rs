@@ -219,7 +219,7 @@ pub(crate) fn incomplete_history_on(
         if context_kind(&context, &execution) == "account_operation"
             && matches!(
                 source.as_str(),
-                "account_assets" | "connection_prepare" | "instrument_catalog"
+                "account_query" | "account_assets" | "connection_prepare" | "instrument_catalog"
             )
         {
             continue;

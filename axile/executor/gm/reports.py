@@ -46,6 +46,10 @@ def probe(broker, ledger, send):
 
 
 def _assets(broker, ledger, send, positions, execution, deadline):
+    from zoneinfo import ZoneInfo
+
+    from axile.executor.algorithms.utils.clock import clock_now
+
     if not broker.account_id:
         raise ValueError("账户ID未初始化")
 
@@ -70,6 +74,7 @@ def _assets(broker, ledger, send, positions, execution, deadline):
 
     if ledger.execution is not None:
         return ledger.read_assets(None, execution=ledger.execution)
+    ledger.trading_day(clock_now(tz=ZoneInfo("Asia/Shanghai")).strftime("%Y%m%d"))
 
     if not ledger.complete:
         watermark = ledger.order_version

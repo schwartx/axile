@@ -47,7 +47,7 @@ impl Changes {
                     ("notification_event", row)
                 }
                 "execution_event" if action == Action::SQLITE_INSERT => ("execution_event", row),
-                "business_trade" if action == Action::SQLITE_INSERT => ("feed", 0),
+                "account_trade" if action == Action::SQLITE_INSERT => ("feed", 0),
                 "system_notification_state" => ("system_notification_state", 0),
                 _ => return,
             };

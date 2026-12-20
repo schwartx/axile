@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 
-from axile.executor import asset_observations, order_recovery
+from axile.executor import asset_observations, order_queries
 
 
 def reconcile_account_connection(runtime, terminal_order: Callable | None = None) -> None:
@@ -12,7 +12,7 @@ def reconcile_account_connection(runtime, terminal_order: Callable | None = None
     report_assets(monitor, asset_observations.get_account_assets(runtime))
     current = runtime.ledger.order_view()
     if not current["complete"]:
-        order_recovery.refresh_pending_orders(runtime)
+        order_queries.refresh_pending_orders(runtime)
         current = runtime.ledger.order_view()
     if terminal_order is not None:
         unresolved = [order for order in current["data"] if not order.is_active()]

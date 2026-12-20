@@ -151,7 +151,6 @@ impl Driver {
                 error: None,
                 resting: false,
                 opening: None,
-                persist_failed: false,
             };
             match book.dispatch(
                 symbol.clone(),
@@ -205,29 +204,14 @@ impl Driver {
         }
     }
 
-    fn prepare(&mut self, book: &mut Resident) {
-        let degraded = book.session.basis.as_ref().is_none_or(|b| b.degraded);
-        let pending = book.resolve(degraded);
-        if !pending.is_empty() {
-            self.block(Failure::blocked(
-                "COMMON.POSITION.UNCONFIRMED",
-                "上一轮成交后的持仓尚待核对，已阻断本次下单",
-            ));
-            self.unresolved = pending;
-            self.stage = Stage::Finish;
-        } else {
-            self.stage = Stage::Reduce;
-        }
-    }
-
-    fn block_review(&mut self, error: Failure) {
+    fn fail_sweep(&mut self, error: Failure) {
         self.block(error.clone());
         self.refresh_error = Some(error);
         self.stage = Stage::Finish;
     }
 
     fn sweep(&mut self, book: &mut Resident, batch: &mut Batch) -> LedgerResult<()> {
-        if self.prechecked && self.reviews.is_empty() {
+        if self.prechecked {
             self.issue(book, Action::CheckOrders, batch);
             return Ok(());
         }
@@ -238,9 +222,9 @@ impl Driver {
         if let Some(action) = sweep.next(book, true) {
             self.issue(book, action, batch);
         } else if let Some((_, error)) = sweep.unresolved.pop() {
-            self.block_review(error);
+            self.fail_sweep(error);
         } else {
-            self.stage = Stage::Review;
+            self.stage = Stage::AfterSweep;
         }
         Ok(())
     }
@@ -340,23 +324,22 @@ impl Driver {
                 if opening {
                     self.stage = Stage::Open;
                 } else if self.replan {
-                    self.prepare(book);
+                    self.stage = Stage::Reduce;
                 } else {
                     let dispatch =
                         self.clearing || self.jobs.iter().any(|j| j.queue != Queue::Finished);
                     let eligible = dispatch
                         || (self.rejections.is_empty()
                             && self.jobs.iter().all(|j| j.error.is_none()));
-                    self.stage = if !self.reviews.is_empty()
-                        || (eligible && (dispatch || self.prechecked || !book.session.idle()))
-                    {
-                        Stage::Sweep
-                    } else {
-                        Stage::Review
-                    };
+                    self.stage =
+                        if eligible && (dispatch || self.prechecked || !book.session.idle()) {
+                            Stage::Sweep
+                        } else {
+                            Stage::AfterSweep
+                        };
                 }
             }
-            Action::CheckOrders => self.stage = Stage::Review,
+            Action::CheckOrders => self.stage = Stage::AfterSweep,
             Action::QueryOrders => {
                 if let Some(failure) = reply.failure {
                     self.block(failure.clone());
@@ -366,25 +349,8 @@ impl Driver {
                 }
                 self.sweep = Some(Sweep::new(book));
             }
-            Action::Reconcile(_) if self.stage == Stage::Review => {
-                if let Some(error) = reply.failure {
-                    self.block_review(error);
-                }
-            }
             Action::Cancel(..) | Action::Reconcile(_) | Action::Trades(_) => {
                 self.sweep.as_mut().unwrap().respond(reply.failure);
-            }
-            Action::SaveTerminal(..) | Action::SaveReview(..) => {
-                if let Some(error) = reply.failure {
-                    self.block_review(error);
-                } else if matches!(action, Action::SaveReview(..)) {
-                    self.reviews.pop_front();
-                    if self.reviews.is_empty() {
-                        book.settle_cancel()?;
-                        self.replan = true;
-                        self.stage = Stage::Replan;
-                    }
-                }
             }
             Action::Subscribe(_) => self.subscribed = true,
             Action::RefreshCash => {
@@ -401,7 +367,6 @@ impl Driver {
     }
 
     fn settle(&mut self, book: &mut Resident) {
-        book.finish_phase(self.refresh_error.is_some());
         if !self.jobs.iter().any(|j| j.queue == Queue::Open) {
             self.stage = Stage::Finish;
             return;
@@ -486,7 +451,7 @@ impl Driver {
                 }
                 continue;
             }
-            if job.progress(book, now, self.persist, batch)? {
+            if job.progress(book, now, batch)? {
                 if job.rules.managed() && job.error.is_none() && !job.resting {
                     match book.futures_step(&job.symbol, true) {
                         Ok(Some(_)) => {
@@ -540,20 +505,12 @@ impl Driver {
             match self.stage {
                 Stage::Plan | Stage::Replan | Stage::Reprice => self.plan(book, &mut batch)?,
                 Stage::Sweep => self.sweep(book, &mut batch)?,
-                Stage::Review => {
-                    if let Some(review) = self.reviews.front_mut() {
-                        match review.next(book) {
-                            Ok(action) => self.issue(book, action, &mut batch),
-                            Err(error) => self.block_review(Failure::blocked(
-                                "COMMON.ORDER.TERMINAL_UNCONFIRMED",
-                                Failure::from(error).message,
-                            )),
-                        }
-                    } else if book.settle_cancel()? {
+                Stage::AfterSweep => {
+                    if book.settle_cancel()? {
                         self.replan = true;
                         self.stage = Stage::Replan;
                     } else {
-                        self.prepare(book);
+                        self.stage = Stage::Reduce;
                     }
                 }
                 Stage::Reduce | Stage::Open => {
@@ -567,7 +524,6 @@ impl Driver {
                             self.stage = Stage::Finish;
                         }
                     } else {
-                        book.checkpoint_positions();
                         self.stage = Stage::Refresh;
                     }
                 }

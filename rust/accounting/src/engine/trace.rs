@@ -32,8 +32,6 @@ fields!(
     MARKET = 19,
     HANDLE = 20,
     INTENT = 21,
-    STATUS = 22,
-    FILLED = 23,
     FINISHED = 24,
     CANCEL = 25,
     OFFSET = 26,
@@ -227,21 +225,6 @@ impl Capture for &Command {
             Action::Cancel(k, _) | Action::Reconcile(k) | Action::Trades(k) => {
                 value(SYMBOL, &k.0);
                 value(ORDER, &k.1)
-            }
-            Action::SaveOrders(_, _, rows) => {
-                for (_, r) in rows {
-                    if axile_trace::full() {
-                        break;
-                    }
-                    value(ORDER, &r.1);
-                    value(STATUS, &r.6);
-                    value(FILLED, &r.7)
-                }
-            }
-            Action::SaveTerminal(_, row) => {
-                value(SYMBOL, &row.0 .0);
-                value(ORDER, &row.0 .1);
-                value(STATUS, &row.1 .4)
             }
             _ => {}
         }

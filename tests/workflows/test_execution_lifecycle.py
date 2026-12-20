@@ -11,7 +11,7 @@ from axile.common.config import settings
 from axile.executor.connection_state import ConnectionObservation
 from axile.executor.termination import TERMINATION_TRIGGER_TIMEOUT, ExecutionTerminated
 from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime import execution
+from axile.server.account_runtime import execution, orders
 from axile.server.account_runtime.runtime import AccountRuntime
 from axile.server.account_runtime.schedule import market_session
 from axile.server.account_runtime.service import AccountService
@@ -87,9 +87,9 @@ async def test_not_ready_frame_revokes_trusted_orders_despite_sdk_login(runtime,
 async def test_manual_cancel_reaches_current_account_once(runtime, monkeypatch):
     service = AccountService(runtime)
     operation = AsyncMock(return_value=pb.Cancellation(state="terminal", command_id="cancel"))
-    monkeypatch.setattr(runtime, "order_operation", operation)
+    monkeypatch.setattr(orders, "operation", operation)
     request = pb.CancelRequest(
-        instance_id=runtime.order_instance,
+        instance_id=orders.instance(runtime),
         command_id="cancel",
         order=pb.OrderKey(order_id="20261217:1:2:3", symbol="rb2610"),
     )
@@ -97,7 +97,7 @@ async def test_manual_cancel_reaches_current_account_once(runtime, monkeypatch):
     assert first == retry
     assert json.loads(first.result_json)["state"] == "terminal"
     operation.assert_awaited_once()
-    assert operation.await_args_list[0].kwargs["cancel_instance"] == runtime.order_instance
+    assert operation.await_args_list[0].kwargs["cancel_instance"] == orders.instance(runtime)
 
 
 @pytest.mark.anyio
@@ -295,7 +295,7 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     key = (trade.symbol, trade.order_id)
     before = runtime.ledger.order_trades(key)
     assert len(before) == 1
-    from axile.executor.order_recovery import repair_order_trades
+    from axile.executor.order_queries import repair_order_trades
 
     await asyncio.to_thread(repair_order_trades, runtime, *key)
     assert len(runtime.ledger.order_trades(key)) == 1

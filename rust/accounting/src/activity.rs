@@ -318,16 +318,6 @@ impl Order {
         terminal(&self.fields.4)
     }
 
-    pub(crate) fn terminal_row(&self, key: &Key, filled: f64) -> OrderRow {
-        let mut row = self.row(key);
-        if filled > row.1 .5 {
-            row.1 .5 = filled;
-            row.1 .6 = average(self.priced_fills(), filled).unwrap_or_default();
-            row.2.avg_from_trades = row.1 .6 > 0.;
-        }
-        row
-    }
-
     pub fn row(&self, key: &Key) -> OrderRow {
         (
             key.clone(),
@@ -345,6 +335,7 @@ pub(crate) fn valid_fill(fields: &Fill) -> bool {
 pub struct Trade {
     // 首次记账顺序只在账户会话内有效，活动明细后补不改变交付顺序。
     pub(crate) booked: Option<usize>,
+    pub(crate) unit: Option<f64>,
     pub(crate) delivered: bool,
     pub fields: Fill,
     pub info: TradeInfo,
@@ -360,6 +351,7 @@ impl Trade {
             raw: row.3.clone(),
             version: 0,
             booked: None,
+            unit: None,
             delivered: false,
         }
     }
@@ -460,6 +452,7 @@ impl Activity {
                 raw: RawPayload::default(),
                 version,
                 booked: None,
+                unit: None,
                 delivered: false,
             })
         });

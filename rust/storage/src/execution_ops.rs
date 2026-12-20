@@ -34,44 +34,6 @@ fn optional_text<'a>(request: &'a Value, name: &str) -> Result<Option<&'a str>, 
     }
 }
 
-pub fn save_order_recovery(path: &str, request: &Value) -> Result<Value, AnalysisError> {
-    let account = integer(request, "account_id")?;
-    let execution = text(request, "execution_id")?;
-    let symbol = text(request, "symbol")?;
-    let kind = text(request, "kind")?;
-    let details = &request["details"];
-    if !details.is_object() {
-        return Err(facts_error("details 必须是对象"));
-    }
-    let occurred =
-        crate::time_us::from_millis(integer(request, "occurred_at_ms")?).map_err(facts_error)?;
-    let connection = crate::writer_scope::open_writer(Path::new(path))?;
-    crate::writer_scope::immediate(&connection, || {
-        if kind == "reconciled" {
-            let cursor = details["terminal_cursor"].as_i64().unwrap_or(0);
-            let changed: bool = connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM order_recovery_history e WHERE e.account_id=?1 AND e.execution_id=?2
-                  AND e.symbol=?3 AND e.id>?4 AND e.kind='terminal'
-                  AND json_extract(e.details,'$.order.filled_volume') > COALESCE(
-                      (SELECT value FROM json_each(?5) WHERE key=e.order_id),-1))",
-                params![account,execution,symbol,cursor,details["reviewed_fills"].to_string()],
-                |r| r.get(0),
-            ).map_err(sql)?;
-            if changed {
-                return Ok(Value::Bool(false));
-            }
-        }
-        // 新游标必须排在所有旧审计事实之后，即使交易时钟回拨。
-        connection.execute(
-            "INSERT INTO order_recovery(id,account_id,execution_id,algorithm,symbol,order_id,kind,details,occurred_at_us)
-             VALUES(max(coalesce((SELECT max(id) FROM execution_event),0),coalesce((SELECT max(id) FROM order_recovery),0))+1,
-                    ?1,?2,?3,?4,?5,?6,?7,?8)",
-            params![account,execution,text(request,"algorithm")?,symbol,optional_text(request,"order_id")?,kind,details.to_string(),occurred],
-        ).map_err(sql)?;
-        Ok(Value::Bool(true))
-    })
-}
-
 fn require_account(connection: &Connection, account_id: i64) -> Result<(), AnalysisError> {
     let exists: bool = connection
         .query_row(

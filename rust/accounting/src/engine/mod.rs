@@ -10,8 +10,7 @@ use crate::reports::Gap;
 pub use progress::Sweep;
 pub use stop::{Cancellation, Cleanup};
 
-use crate::execution::{same, Positions};
-use crate::recovery::{Origin, Review};
+use crate::execution::same;
 use crate::resident::{invalid, runtime, Key, LedgerResult, Resident};
 pub use orders::{position_side, Condition, Intent, OrderView, PositionView, Submission};
 pub use results::{EvidenceView, ResultRow, Summary};
@@ -31,7 +30,7 @@ pub type Rejection = (String, Option<f64>, String, String, bool);
 enum Stage {
     Plan,
     Sweep,
-    Review,
+    AfterSweep,
     Replan,
     Reduce,
     Refresh,
@@ -122,18 +121,12 @@ pub enum Action {
     Reconcile(Key),
     /// 查询逐笔成交
     Trades(Key),
-    /// 保存终态
-    SaveTerminal(Origin, Box<crate::activity::OrderRow>),
-    /// 保存核对结果
-    SaveReview(Origin, Option<f64>, Positions),
     /// 订阅行情
     Subscribe(Vec<String>),
     /// 启动策略
     Launch,
     /// 提交委托
     Submit(Submission),
-    /// 保存订单快照
-    SaveOrders(Option<f64>, Option<f64>, Vec<(u64, EvidenceView)>),
     /// 刷新可用资金
     RefreshCash,
     /// 行权
@@ -248,7 +241,6 @@ struct Job {
     error: Option<Failure>,
     resting: bool,
     opening: Option<f64>,
-    persist_failed: bool,
 }
 
 impl Rules {
@@ -280,8 +272,6 @@ impl Job {
 #[derive(Default)]
 pub struct Start {
     pub targets: Targets,
-    pub positions: Positions,
-    pub reviews: VecDeque<Review>,
     pub clearing: bool,
 }
 
@@ -291,14 +281,12 @@ pub struct Driver {
     pending: Option<u64>,
     deadline: Option<f64>,
     parallel: usize,
-    reviews: VecDeque<Review>,
     clearing: bool,
     prechecked: bool,
-    persist: bool,
+    allow_resting: bool,
     replan: bool,
     reduced: bool,
     subscribed: bool,
-    unresolved: Positions,
     targets: Targets,
     evidence: HashMap<String, PlanEvidence>,
     rejections: Vec<Rejection>,
@@ -342,14 +330,9 @@ impl Resident {
         &mut self,
         execution: &str,
         deadline: Option<f64>,
-        (prechecked, persist): (bool, bool),
+        (prechecked, allow_resting): (bool, bool),
         parallel: usize,
-        Start {
-            targets,
-            positions,
-            reviews,
-            clearing,
-        }: Start,
+        Start { targets, clearing }: Start,
         control: String,
     ) -> LedgerResult<()> {
         self.require_execution(Some(execution))?;
@@ -361,21 +344,18 @@ impl Resident {
         if slot.is_some() {
             return Err(runtime("账户执行引擎已启动"));
         }
-        self.recovery.begin(positions);
         *slot = Some(Driver {
             stage: Stage::Plan,
             jobs: vec![],
             pending: None,
             deadline,
             parallel,
-            reviews,
             clearing,
             prechecked,
-            persist,
+            allow_resting,
             replan: false,
             reduced: false,
             subscribed: false,
-            unresolved: Positions::new(),
             targets,
             evidence: HashMap::new(),
             rejections: vec![],

@@ -11,7 +11,7 @@ from typing import Any, cast
 from loguru import logger
 from msgspec import ValidationError
 
-from axile.executor import order_cancellation, order_recovery, quota
+from axile.executor import order_cancellation, order_queries, quota
 from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.server._native import _core
 from axile.server._native._trading import Order
@@ -19,6 +19,27 @@ from axile.server.account_orders import merge_snapshot
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.transport import encode
 from axile.server.core.db import database_path
+from axile.server.native_store import native_call
+
+
+def instance(runtime):
+    """进程与渠道会话的联合身份。"""
+    return f"{runtime.state.binding.instance_id}:{runtime.generation}"
+
+
+async def operation(runtime, account, call, *, cancel_instance: str | None = None):
+    """人工操作可与交易并行，借用期间禁止结束额度会话。"""
+    from axile.server.account_runtime.connection import require_ready
+
+    def run():
+        with runtime.resource_lock:
+            require_ready(runtime, account)
+            if cancel_instance is not None and cancel_instance != instance(runtime):
+                raise ValueError("委托会话已变化，请重新核对")
+            with runtime.risk.orders(account, cancel=cancel_instance is not None):
+                return call(runtime)
+
+    return await native_call(run)
 
 
 def public_order(order: Order) -> dict[str, Any]:
@@ -61,7 +82,7 @@ def public_order(order: Order) -> dict[str, Any]:
 
 def terminal_order(runtime: Any, symbol: str, order_id: str) -> Order | None:
     """只有渠道返回明确终态才确认结束，查不到订单不推断撤单成功。"""
-    order = order_recovery.reconcile_terminal_order(runtime, symbol, order_id)
+    order = order_queries.reconcile_terminal_order(runtime, symbol, order_id)
     return (
         order
         if order is not None and order.is_completed() and order.order_id == order_id and order.symbol == symbol
@@ -126,7 +147,7 @@ def cancellation_failures(runtime: Any, tracked: list, *, persist: bool = True) 
 def orders_message(runtime, snapshot, failures) -> pb.Orders:
     """主动查询和 Watch 共用账本版本、委托身份和公开字段。"""
     return pb.Orders(
-        instance_id=runtime.order_instance,
+        instance_id=instance(runtime),
         generation=runtime.generation,
         version=snapshot["version"],
         complete=snapshot["complete"],
@@ -140,7 +161,7 @@ def orders_message(runtime, snapshot, failures) -> pb.Orders:
 
 def query_orders(runtime, tracked: list[tuple[str, str]]) -> pb.Orders:
     """刷新挂单，核实不在挂单中的待确认委托。"""
-    order_recovery.refresh_pending_orders(runtime)
+    order_queries.refresh_pending_orders(runtime)
     snapshot = runtime.ledger.order_view()
     if tracked:
         active = {(o.symbol, o.order_id) for o in snapshot["data"] if not o.is_completed()}
@@ -168,7 +189,7 @@ def cancel_order(runtime, request: pb.CancelRequest) -> pb.Cancellation:
     key = request.order.symbol, request.order.order_id
     snapshot = runtime.ledger.order_view()
     if not snapshot["complete"]:
-        order_recovery.refresh_pending_orders(runtime)
+        order_queries.refresh_pending_orders(runtime)
         snapshot = runtime.ledger.order_view()
     order = next((o for o in snapshot["data"] if (o.symbol, o.order_id) == key and not o.is_completed()), None)
     if order is None:
@@ -227,17 +248,19 @@ async def verify_orders(runtime):
         for item in runtime.state.receipts.values()
         if item["state"] not in {"terminal", "failed"}
     ]
-    instance = runtime.order_instance
+    expected = instance(runtime)
 
     def query(owner):
-        if instance != runtime.order_instance:
+        if expected != instance(runtime):
             raise ValueError("委托会话已变化")
         return query_orders(owner, tracked)
 
-    reply = await runtime.order_operation(await runtime.current(), query)
-    if instance != runtime.order_instance:
+    reply = await operation(runtime, await runtime.current(), query)
+    if expected != instance(runtime):
         return
-    merge_snapshot(order_snapshot(runtime.state.binding, reply), runtime.state.receipts)
+    if tracked:
+        merge_snapshot(order_snapshot(runtime.state.binding, reply), runtime.state.receipts)
+        runtime.state.notify(pb.WatchRequest.ORDERS)
 
 
 async def cancel(runtime, request):
@@ -250,7 +273,7 @@ async def cancel(runtime, request):
 
         validate_cancel_id(order.order_id)
     async with runtime.order_lock:
-        if request.instance_id != runtime.order_instance:
+        if request.instance_id != instance(runtime):
             raise ValueError("委托会话已变化")
         key = request.command_id
         previous = runtime.state.cancel_commands.get(key)
@@ -280,8 +303,8 @@ async def cancel(runtime, request):
         runtime.state.cancel_commands[key] = request, receipt
         receipts[key] = receipt
         try:
-            reply = await runtime.order_operation(
-                account, lambda runtime: cancel_order(runtime, request), cancel_instance=request.instance_id
+            reply = await operation(
+                runtime, account, lambda runtime: cancel_order(runtime, request), cancel_instance=request.instance_id
             )
             if receipt["state"] not in {"terminal", "failed"}:
                 receipt.update(state=reply.state, message=reply.message)

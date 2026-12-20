@@ -224,7 +224,7 @@ class Schedule(Scheduler):
             if preheat_window(now) and r.ready:
                 from axile.server.settlement_fees import sync_latest_fees
 
-                await r.catalog.update_priority()
+                await r.catalog.update_priority(preheat=True)
                 if r.config.trade_channel == "ctp" and not r.task and not r.slot.locked():
                     await sync_latest_fees(r)
 

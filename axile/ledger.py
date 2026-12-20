@@ -11,9 +11,6 @@ from threading import RLock
 from typing import Any
 from uuid import uuid4
 
-from loguru import logger
-
-from axile.executor import order_recovery
 from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.server._native._trading import AccountAssets, AccountLedger, Order, Trade
 
@@ -32,29 +29,8 @@ class AccountRevisionChanged(RuntimeError):
     """查询期间账户已经更新，本次资金不能配给新持仓。"""
 
 
-def _save_terminal(order: Order, context: dict[str, Any]) -> bool:
-    execution_id = context.get("execution_id")
-    account_id = context.get("account_id")
-    algorithm = context.get("algorithm")
-    if not execution_id or not algorithm or isinstance(account_id, bool) or not isinstance(account_id, (int, str)):
-        return False
-    try:
-        return order_recovery.save_recovery(
-            account_id=int(account_id),
-            execution_id=str(execution_id),
-            algorithm=str(algorithm),
-            symbol=order.symbol,
-            order_id=order.order_id,
-            kind="terminal",
-            details=order_recovery.order_terminal_details(order, position_side=context.get("position_side")),
-        )
-    except Exception:
-        logger.exception("订单终态恢复记录写入失败 order_id={}", order.order_id)
-        return False
-
-
 class Ledger(AccountLedger):
-    """每个账户连接共用一个原生账本。在写入结束后分别通知账户和执行端。"""
+    """每个账户进程持有一个原生账本。在写入结束后分别通知账户和执行端。"""
 
     __slots__ = ("on_change", "on_event", "on_disconnect", "control_lock", "control_signals")
 
@@ -94,7 +70,7 @@ class Ledger(AccountLedger):
         self.orders_changed(False)
 
     def disconnected(self, reason: str) -> None:
-        """清除连接级数据并保留恢复约束。"""
+        """中止当前执行，保留当日委托与成交。"""
         if interrupt := self.on_disconnect:
             interrupt(reason)
         self.disconnect(reason, clock_now_iso(tz=UTC))
@@ -162,12 +138,8 @@ class Ledger(AccountLedger):
         self.deliver_effects(effects)
         return delivered
 
-    def deliver_effects(self, effects: tuple[bool | None, list[tuple[Order, Any]] | None]) -> None:
-        """只交付账本已领取的终态和已发生的状态变化。"""
-        wake, tasks = effects
-        for order, context in tasks or ():
-            written = _save_terminal(order, context)
-            self.finish_delivery(order, context, written)
+    def deliver_effects(self, wake: bool | None) -> None:
+        """仅在账本发生变化时唤醒观察者。"""
         if wake is not None:
             self.orders_changed(wake)
 
@@ -179,11 +151,6 @@ class Ledger(AccountLedger):
             yield
         finally:
             self.orders_changed(self.end_send(symbol, execution))
-
-    def register_submission(self, symbol: str, order_id: str, context: dict[str, object]) -> None:
-        """提交时冻结执行归属，补领早于登记到达的终态。"""
-        if context.get("execution_id") and context.get("account_id") is not None and context.get("algorithm"):
-            self.deliver_effects(self.register_terminal((symbol, order_id), dict(context)))
 
     def remember_assets(
         self,
@@ -267,7 +234,7 @@ class Ledger(AccountLedger):
         )
 
     def accept_confirmation(self, key, report, watermark, *, project):
-        """接纳柜台查询结果，交付终态并返回成交补查要求。"""
+        """接纳柜台查询结果并返回成交补查要求。"""
         _, terminal, repair, effects = self.confirm_order(key, report, watermark, clock_now_iso(tz=UTC), project)
         self.deliver_effects(effects)
         return terminal, repair

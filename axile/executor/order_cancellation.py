@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from axile.executor import order_recovery, quota
+from axile.executor import order_queries, quota
 from axile.executor.order_submission_context import get_order_submission_validator
 from axile.executor.quota import dispatch
 from axile.executor.replay_actions import replay_operation
@@ -29,7 +29,7 @@ def cancel_all_orders(runtime) -> dict[tuple[str, str], float]:
     """
     from axile.executor.execution_pump import failure
 
-    order_recovery.refresh_pending_orders(runtime, None)
+    order_queries.refresh_pending_orders(runtime, None)
     sweep = runtime.ledger.begin_cancel()
     issue = None
     try:
@@ -40,9 +40,9 @@ def cancel_all_orders(runtime) -> dict[tuple[str, str], float]:
                     if not cancel_order(runtime, *cmd.key):
                         issue = ("COMMON.CANCEL.FAILED", "撤单失败，订单终态尚未确认", True, None)
                 elif cmd.kind == "reconcile":
-                    order_recovery.reconcile_terminal_order(runtime, *cmd.key)
+                    order_queries.reconcile_terminal_order(runtime, *cmd.key)
                 else:
-                    order_recovery.repair_order_trades(runtime, *cmd.key)
+                    order_queries.repair_order_trades(runtime, *cmd.key)
             except (MemoryError, ExecutionTerminated):
                 raise
             except Exception as exc:
@@ -118,7 +118,7 @@ def _send_cancel(runtime, symbol: str, order_id: str, authorize) -> bool:
         validate_cancel_id(order_id)
         key = settlement._order_fields(runtime.ledger, symbol, order_id)
         if not key:
-            order_recovery.refresh_pending_orders(runtime, symbol)
+            order_queries.refresh_pending_orders(runtime, symbol)
             key = settlement._order_fields(runtime.ledger, symbol, order_id)
         if not key:
             raise ValueError(f"找不到订单撤单键: {order_id}")
@@ -164,8 +164,8 @@ def _cancel_and_confirm(runtime, symbol: str, order_id: str) -> bool:
         # 执行期间由账本调度核对；单独的撤单请求也必须有终态证据才能收敛。
         if runtime.ledger.execution is not None:
             raise
-        if order_recovery.reconcile_terminal_order(runtime, symbol, order_id) is None:
+        if order_queries.reconcile_terminal_order(runtime, symbol, order_id) is None:
             raise
     else:
-        order_recovery._accept_order_query(runtime, (symbol, order_id), reply, watermark, project=False)
+        order_queries._accept_order_query(runtime, (symbol, order_id), reply, watermark, project=False)
     return True

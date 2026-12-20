@@ -25,11 +25,16 @@ def test_retransmission_is_booked_and_recorded_once(tmp_path, early):
     if early:
         assert not first
         first, effects = ledger.report(order, None, False, "")
-    assert effects[0] is not None
+    assert effects is not None
     duplicate, _ = ledger.record_trade(*frame)
     capture.finish(False)
 
     assert first and not duplicate
+    cursor, rows = ledger.account_trades(("", 0))
+    assert [trade.trade_id for trade, _, _ in rows] == ["T"]
+    ledger.disconnect("drop")
+    assert ledger.account_trades(cursor)[1] == []
+    assert [trade.trade_id for trade in ledger.order_trades(("A", "O"))] == ["T"]
     assert json.loads(_core.execution_replay_rebuild(root, 1))["observations"] == 2
 
 

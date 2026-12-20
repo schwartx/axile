@@ -1,4 +1,4 @@
-"""已发布 0033 直接迁到当前 0050，失败不破坏业务事实或旧缓存。"""
+"""已发布 0033 直接迁到当前 0051，失败不破坏业务事实或旧缓存。"""
 
 import json
 import sqlite3
@@ -87,7 +87,7 @@ def test_downgrade_restores_business_documents_and_can_upgrade_again(old_databas
 
         assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
-    assert initialize_native_database(old_database)["public"] == "0050"
+    assert initialize_native_database(old_database)["public"] == "0051"
 
 
 @pytest.mark.parametrize("failure", ["invalid_document", "stamp"])
@@ -100,7 +100,7 @@ def test_failed_upgrade_restores_schema_business_data_and_old_cache(old_database
             )
         else:
             connection.execute(
-                "CREATE TRIGGER reject_final_revision BEFORE UPDATE ON alembic_version WHEN NEW.version_num='0050' "
+                "CREATE TRIGGER reject_final_revision BEFORE UPDATE ON alembic_version WHEN NEW.version_num='0051' "
                 "BEGIN SELECT RAISE(ABORT,'stamp rejected'); END"
             )
     before = _state(old_database)
@@ -127,4 +127,4 @@ def test_pending_facts_block_lossy_downgrade_before_any_change(old_database):
     with pytest.raises(_core.NativeError, match="unrepresented pending execution input"):
         native_store_call(old_database, "migration_downgrade", {"public": "0033"})
     assert _state(old_database) == before
-    assert native_store_call(old_database, "migration_current", {})["public"] == "0050"
+    assert native_store_call(old_database, "migration_current", {})["public"] == "0051"

@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from axile.executor import asset_observations, order_recovery, pricing
+from axile.executor import asset_observations, order_queries, pricing
 from axile.executor.constants.trading import PositionDirection
 from axile.executor.models.execution_result import TargetSizingDecision
 from axile.executor.models.portfolio_target import PortfolioTarget
@@ -174,13 +174,13 @@ class Context:
         """返回当前账户的未完成订单."""
         if self._runtime is None and self._account is not None:
             return []
-        return order_recovery.get_pending_orders(self._require_account("委托"), symbol)
+        return order_queries.get_pending_orders(self._require_account("委托"), symbol)
 
     def query_trades(self, symbol: str, order_id: str) -> list[Trade]:
         """返回指定订单的成交明细."""
         if self._runtime is None and self._account is not None:
             return []
-        return order_recovery.query_trades(self._require_account("成交"), symbol, order_id)
+        return order_queries.query_trades(self._require_account("成交"), symbol, order_id)
 
 
 __all__ = ["Context", "ContextSettings"]

@@ -1,4 +1,4 @@
-//! Account-level fills supplement analysis only. Never rewrite an execution.
+//! 历史补录与柜台成交共用账户存储。补录不得改变原执行审计。
 use super::{failure, settlement::trade_key, sql, State};
 use crate::{error::AnalysisError, time_us};
 use rusqlite::{params, Connection};
@@ -89,8 +89,8 @@ pub(super) fn order_gaps(c: &Connection, s: &State) -> Result<Value, AnalysisErr
     Ok(Value::Array(gaps))
 }
 
-const KNOWN: &str = "SELECT 1 FROM business_trade t JOIN executerecord r ON r.id=t.record_id
- WHERE r.account_id=?1 AND r.result_staged=0 AND t.symbol=?2
+const KNOWN: &str = "SELECT 1 FROM account_trade t
+ WHERE t.account_id=?1 AND t.symbol=?2
  AND ctp_trade_key(json_extract(t.extra,'$.exchange_id') || ':' || json_extract(t.extra,'$.trading_day')
  || ':' || t.symbol || ':' || trim(json_extract(t.trade_id,'$'))) = ?3";
 
@@ -103,12 +103,12 @@ pub(crate) fn saved(
     // Date-only trades belong to their trading day even if the last observation preceded close.
     let mut stmt = c
         .prepare(
-            "SELECT payload FROM account_external_trade WHERE account_id=?1
-      AND traded_at_us>?2 AND traded_at_us<=?3+86400000000
-      AND CASE WHEN json_extract(payload,'$.settlement_day') IS NULL THEN traded_at_us<=?3
-        ELSE json_extract(payload,'$.settlement_day')>coalesce(date(?2/1000000,'unixepoch','+8 hours'),'')
-         AND json_extract(payload,'$.settlement_day')<=coalesce(date(?3/1000000,'unixepoch','+8 hours'),'9999-12-31')
-      END ORDER BY traded_at_us,trade_key",
+            "SELECT supplement FROM account_trade WHERE supplement IS NOT NULL AND account_id=?1
+      AND trade_time_us>?2 AND trade_time_us<=?3+86400000000
+      AND CASE WHEN json_extract(supplement,'$.settlement_day') IS NULL THEN trade_time_us<=?3
+        ELSE json_extract(supplement,'$.settlement_day')>coalesce(date(?2/1000000,'unixepoch','+8 hours'),'')
+         AND json_extract(supplement,'$.settlement_day')<=coalesce(date(?3/1000000,'unixepoch','+8 hours'),'9999-12-31')
+      END ORDER BY trade_time_us,trade_key",
         )
         .map_err(sql)?;
     let mut cursor = stmt.query(params![account, after, until]).map_err(sql)?;
@@ -141,8 +141,8 @@ fn known(c: &Connection, account: i64, t: &Trade) -> Result<bool, AnalysisError>
     if let Some(h) = &t.history {
         return c
             .prepare_cached(
-                "SELECT 1 FROM business_trade t JOIN executerecord r ON r.id=t.record_id
-           WHERE r.account_id=?1 AND r.result_staged=0 AND t.symbol=?2
+                "SELECT 1 FROM account_trade t
+           WHERE t.account_id=?1 AND t.symbol=?2
            AND CAST(json_extract(t.trade_id,'$') AS TEXT)=?3",
             )
             .map_err(sql)?
@@ -156,7 +156,7 @@ fn known(c: &Connection, account: i64, t: &Trade) -> Result<bool, AnalysisError>
 }
 
 fn recorded(c: &Connection, account: i64, t: &Trade) -> Result<bool, AnalysisError> {
-    Ok(known(c,account,t)? || c.prepare_cached("SELECT 1 FROM account_external_trade WHERE account_id=?1 AND ctp_trade_key(trade_key)=?2")
+    Ok(known(c,account,t)? || c.prepare_cached("SELECT 1 FROM account_trade WHERE account_id=?1 AND ctp_trade_key(json_extract(supplement,'$.key'))=?2")
         .map_err(sql)?.exists(params![account,trade_key(&t.key)]).map_err(sql)?)
 }
 
@@ -219,8 +219,8 @@ pub(super) fn save(c: &Connection, state: &State, q: &Value) -> Result<(), Analy
         }
         let inserted = !recorded(c, account, &t)?
             && c.execute(
-                "INSERT INTO account_external_trade(account_id,trade_key,traded_at_us,payload)
-             VALUES(?1,?2,?3,?4) ON CONFLICT DO NOTHING",
+                "INSERT INTO account_trade(account_id,trade_key,trade_time_us,supplement,execution_id)
+             VALUES(?1,'supplement:'||?2,?3,?4,(SELECT execution_id FROM executerecord WHERE account_id=?1 AND id=json_extract(?4,'$.history.record_id'))) ON CONFLICT DO NOTHING",
                 params![account, t.key, time, json!(t).to_string()],
             )
             .map_err(sql)?
@@ -231,7 +231,7 @@ pub(super) fn save(c: &Connection, state: &State, q: &Value) -> Result<(), Analy
     }
     for key in q["remove_trades"].as_array().into_iter().flatten() {
         if c.execute(
-            "DELETE FROM account_external_trade WHERE account_id=?1 AND trade_key=?2",
+            "DELETE FROM account_trade WHERE account_id=?1 AND supplement IS NOT NULL AND trade_key='supplement:'||?2",
             params![account, key.as_str()],
         )
         .map_err(sql)?

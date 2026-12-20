@@ -312,7 +312,7 @@ struct Execution {
 fn execution(c: &Connection, record: i64) -> rusqlite::Result<Option<Execution>> {
     let mut stmt = c.prepare_cached(
         "SELECT t.path,t.symbol,t.trade_id,t.trade_volume,t.trade_price,t.extra,t.fee_state,t.fee,t.fee_currency,e.account_id
-         FROM business_trade t JOIN executerecord e ON e.id=t.record_id
+         FROM account_trade t JOIN executerecord e ON e.id=t.record_id
          WHERE t.record_id=?1 AND e.channel_type='ctp' AND e.result_staged=0 ORDER BY t.path")?;
     let mut trades = stmt.query([record])?;
     let mut execution = Execution::default();
@@ -618,11 +618,11 @@ pub(crate) fn exclude_baseline_fills(
         // A timed fill can explain the same counters. Keep the statement in doubt in that case.
         let recorded = c
             .prepare_cached(
-                "SELECT 1 FROM business_trade t JOIN executerecord e ON e.id=t.record_id
+                "SELECT 1 FROM account_trade t JOIN executerecord e ON e.id=t.record_id
           WHERE e.account_id=?1 AND e.result_staged=0 AND e.created_at_us<=?2 AND t.symbol=?3
           AND json_extract(t.extra,'$.trading_day')=?4 AND json_extract(t.extra,'$.direction')=?5
           AND (json_extract(t.extra,'$.offset_flag')='0')=?6
-          UNION ALL SELECT 1 FROM account_external_trade WHERE account_id=?1 AND traded_at_us<=?2
+          UNION ALL SELECT 1 FROM account_trade WHERE account_id=?1 AND trade_time_us<=?2
           AND json_extract(payload,'$.symbol')=?3 AND trade_key LIKE '%:'||?4||':%'
           AND json_extract(payload,'$.settlement_day') IS NULL
           AND (json_extract(payload,'$.direction')='BUY')=(?5='0')

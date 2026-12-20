@@ -30,8 +30,6 @@ def test_overnight_plan_never_liquidates_an_unmentioned_day_only_holding():
         last_target={},
         forbidden_symbols=[],
         risk_symbols=[],
-        pending_order_terminals=[],
-        pending_positions={},
         close_all_positions=False,
     )
     midnight = 86400

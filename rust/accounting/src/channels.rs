@@ -1,11 +1,9 @@
-//! 渠道只传入协议字段。交易日身份、余额增量与终态交付由账户管理。
+//! 渠道只传入协议字段。交易日身份、余额增量由账户管理。
 mod ctp;
-mod delivery;
 mod fills;
 pub mod gm;
 mod wallet;
 
-pub use delivery::{TerminalContext, TerminalDelivery};
 pub use fills::{confirmed, side, TotalsInput, Turnover};
 use std::collections::HashMap;
 pub use wallet::{BalanceUpdate, WalletDetail, WalletFunds, WalletSnapshot};

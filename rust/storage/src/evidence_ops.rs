@@ -40,7 +40,7 @@ const FACTS: &[(&str, &str)] = &[
     ("execution_order_collection", "record_id"),
     ("execution_order", "record_id"),
     ("business_trade_collection", "record_id"),
-    ("business_trade", "record_id"),
+    ("account_trade", "record_id"),
     ("business_trade_conversion", "record_id"),
     ("execution_extension", "record_id"),
 ];

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from functools import partial
-from typing import Any, cast
+from typing import Any
 from uuid import uuid4
 
 from axile.common.order_param_model import OrderParamModel
@@ -11,7 +11,7 @@ from axile.executor import (
     asset_observations,
     catalog_execution,
     order_cancellation,
-    order_recovery,
+    order_queries,
     quota,
 )
 from axile.executor.algorithms.core.context import ExecutionError
@@ -25,7 +25,6 @@ from axile.executor.market_data_validation import (
 from axile.executor.models.value_conversion import PriceValueConversion
 from axile.executor.order_input_validation import normalize_order_enums
 from axile.executor.order_submission_context import (
-    get_order_submission_context,
     get_order_submission_validator,
     order_submission_context,
 )
@@ -56,7 +55,7 @@ def perform(pump, cmd: Any) -> tuple:
 
             return plan(pump, cmd)
         case "query_orders":
-            order_recovery.refresh_pending_orders(owner, None, _reservation=cmd.ticket)
+            order_queries.refresh_pending_orders(owner, None, _reservation=cmd.ticket)
         case "subscribe":
             _subscribe(pump, cmd.symbols)
         case "submit":
@@ -64,19 +63,15 @@ def perform(pump, cmd: Any) -> tuple:
         case "cancel":
             _cancel(pump, cmd)
         case "reconcile":
-            order_recovery.reconcile_terminal_order(owner, *cmd.key, _reservation=cmd.ticket)
+            order_queries.reconcile_terminal_order(owner, *cmd.key, _reservation=cmd.ticket)
         case "trades":
-            order_recovery.repair_order_trades(owner, *cmd.key, reservation=cmd.ticket)
+            order_queries.repair_order_trades(owner, *cmd.key, reservation=cmd.ticket)
         case "exercise" | "query_exercise":
             return _exercise(pump, cmd)
-        case "save_orders":
-            _save(pump, cmd)
         case "check_orders":
             from axile.executor.ctp.settlement import _check_planned_orders
 
             _check_planned_orders(owner)
-        case "save_terminal" | "save_review":
-            _save_recovery(pump, cmd)
         case "refresh_cash":
             _refresh(pump)
         case "cleanup_query" | "cleanup_cancel" | "cleanup_reconcile":
@@ -120,12 +115,12 @@ def _cleanup(owner, cmd):
     symbol, order_id = cmd.key
     with termination_cleanup_scope(owner.executor.controller if owner.executor else None, cmd.cleanup_deadline):
         if cmd.kind == "cleanup_query":
-            order_recovery.refresh_pending_orders(owner, symbol)
+            order_queries.refresh_pending_orders(owner, symbol)
         elif cmd.kind == "cleanup_cancel":
             if not order_cancellation.cancel_order(owner, symbol, order_id):
                 raise ExecutionError("COMMON.CANCEL.FAILED", "撤单失败，订单终态尚未确认")
         else:
-            order_recovery.reconcile_terminal_order(owner, symbol, order_id)
+            order_queries.reconcile_terminal_order(owner, symbol, order_id)
 
 
 def validate_quote(owner, symbol: str, quote: PriceData | None, purpose: MarketDataPurpose) -> None:
@@ -190,26 +185,6 @@ def _submitted(pump, cmd: Any, order: Any, context: dict, side: str | None, pare
     )
 
 
-def _save(pump, cmd: Any) -> None:
-    start, expected, rows = cmd.changes
-    keys = ("symbol", "order_id", "direction", "order_type", "volume", "price", "status", "filled_volume")
-    details: dict[str, Any] = {"orders": [dict(zip(keys, row, strict=True)) for row in rows]}
-    if start is not None:
-        details["start_volume"] = start
-    if expected is not None:
-        details["expected_volume"] = expected
-    context = pump.execution_context
-    if not order_recovery.save_recovery(
-        account_id=context["account_id"],
-        execution_id=context["execution_id"],
-        algorithm=pump.strategies[cmd.symbol].name,
-        kind="checkpoint",
-        symbol=cmd.symbol,
-        details=details,
-    ):
-        raise ExecutionError("COMMON.POSITION.UNCONFIRMED", "待核对委托保存失败")
-
-
 def _exercise(pump, cmd: Any) -> tuple:
     action, qty, check = cmd.exercise
     if cmd.kind == "exercise":
@@ -255,32 +230,6 @@ def _stop(owner, unconfirmed: bool, cancellations: list[tuple]) -> None:
     raise ExecutionTerminated(reason="执行已到截止时间", mode="graceful", trigger="timeout")
 
 
-def _save_recovery(pump, cmd: Any) -> None:
-    """按原执行归属写入账本选定的终态和核对结果。"""
-    execution_id, algorithm, symbol, cursor = cmd.review_origin
-    if cmd.kind == "save_terminal":
-        order = cmd.review_order
-        kind, order_id, details = "terminal", order.order_id, order_recovery.order_terminal_details(order)
-    else:
-        expected, fills = cmd.reviewed_fills
-        kind, order_id, details = (
-            "reconciled",
-            None,
-            {"expected_volume": expected, "terminal_cursor": cursor, "reviewed_fills": fills},
-        )
-    written = order_recovery.save_recovery(
-        account_id=pump.execution_context.get("account_id"),
-        execution_id=execution_id,
-        algorithm=algorithm,
-        symbol=symbol,
-        kind=kind,
-        order_id=order_id,
-        details=details,
-    )
-    if not written:
-        raise ExecutionError("COMMON.ORDER.TERMINAL_UNCONFIRMED", "旧委托核对记录保存失败，已阻断本次下单", True)
-
-
 def _read_result_assets(owner) -> tuple[AccountAssets, str | None]:
     """收尾查询失败也保留已生成的品种与订单证据。"""
     if not owner.ledger.settled:
@@ -299,16 +248,8 @@ def _read_result_assets(owner) -> tuple[AccountAssets, str | None]:
 def register_order_metadata(runtime, order_id: str, metadata: dict[str, object]) -> None:
     """登记执行归属，已终结的委托无需再等待确认。"""
     terminal = runtime.ledger.record_metadata(order_id, metadata)
-    if runtime.channel_type == "sim":
-        runtime.ledger.register_submission(metadata["symbol"], order_id, metadata["execution_context"])
-    elif expect_ack := getattr(runtime.broker, "expect_order_ack", None):
+    if expect_ack := getattr(runtime.broker, "expect_order_ack", None):
         symbol = metadata["symbol"]
-        if context := metadata.get("execution_context"):
-            runtime.ledger.register_submission(
-                str(symbol),
-                order_id,
-                {**cast(dict[str, object], context), "position_side": metadata.get("position_side")},
-            )
         if terminal is None:
             expect_ack(str(symbol), order_id)
 
@@ -484,20 +425,9 @@ def _send_order(
     else:
         kwargs["quantity_aligned"] = runtime.ledger.execution is not None
     authorize()
-    if runtime.channel_type == "tq":
-        runtime.ledger.register_submission(
-            symbol,
-            str(kwargs["order_id"]),
-            get_order_submission_context() or (runtime.executor.execution_context if runtime.executor else {}),
-        )
     order = runtime.broker.place_order(
         symbol=symbol, direction=direction, order_type=order_type, volume=volume, price=price, **kwargs
     )
     if runtime.channel_type == "gm":
         order = reports._identify(runtime, order)
-        runtime.ledger.register_submission(
-            symbol,
-            order.order_id,
-            get_order_submission_context() or (runtime.executor.execution_context if runtime.executor else {}),
-        )
     return order

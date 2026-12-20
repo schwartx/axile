@@ -71,11 +71,11 @@ fn preview(c: &Connection, account: i64, key: &str, q: &Value) -> Result<Value, 
         coalesce(json_extract(t.extra,'$.realized_pnl'),
             CASE WHEN json_valid(json_extract(t.extra,'$.raw'))
             THEN json_extract(json_extract(t.extra,'$.raw'),'$.realized_pnl') END) realized,
-        v.rate,v.price_currency,v.value_currency
-        FROM executerecord e JOIN business_trade t ON t.record_id=e.id
+        coalesce(v.rate,json_extract(t.extra,'$.conversion.rate')) AS rate,coalesce(v.price_currency,json_extract(t.extra,'$.conversion.price_currency')) AS price_currency,coalesce(v.value_currency,json_extract(t.extra,'$.conversion.value_currency')) AS value_currency,t.record_id IS NULL AS external
+        FROM account_trade t JOIN account a ON a.id=t.account_id
         LEFT JOIN business_trade_conversion v ON v.record_id=t.record_id AND v.trade_path=t.path
         LEFT JOIN account_income_adjustment f ON f.record_id=t.record_id AND f.trade_path=t.path
-        WHERE e.account_id=?1 AND e.result_staged=0 AND e.channel_type=?2
+        WHERE t.account_id=?1 AND a.trade_channel=?2 AND t.supplement IS NULL
         AND t.trade_time_us>=?3 AND t.trade_time_us<?4 ORDER BY t.trade_time_us,t.record_id,t.path",
         &[&account,&state.trade_channel,&start,&end])?;
     for trade in super::external::saved(c, account, start - 1, end - 1)? {
@@ -220,7 +220,7 @@ fn insert_adjustment(
     let path = item["path"].as_str();
     let inserted=c.execute("INSERT INTO account_income_adjustment
         SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12
-        WHERE ?3!='fee' OR EXISTS(SELECT 1 FROM executerecord e JOIN business_trade t ON e.id=t.record_id
+        WHERE ?3!='fee' OR EXISTS(SELECT 1 FROM executerecord e JOIN account_trade t ON e.id=t.record_id
         WHERE e.account_id=?1 AND e.result_staged=0 AND t.record_id=?10 AND t.path=?11 AND t.symbol=?5
         AND CAST(json_extract(t.trade_id,'$') AS TEXT)=?13)
         ON CONFLICT DO NOTHING",

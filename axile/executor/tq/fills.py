@@ -65,6 +65,14 @@ def probe(broker, ledger, send):
 
 
 def _observe(broker, ledger, send, ensure, execution, valuation_cache_only):
+    from zoneinfo import ZoneInfo
+
+    from axile.common.trading_calendar import trading_day
+    from axile.executor.algorithms.utils.clock import clock_now
+
+    local = clock_now(tz=ZoneInfo("Asia/Shanghai")).replace(tzinfo=None)
+    ledger.trading_day(trading_day(local).strftime("%Y%m%d"))
+
     def read(api):
         if ledger.complete:
             account, positions, fills, _ = broker.query_account(api, include_orders=False)

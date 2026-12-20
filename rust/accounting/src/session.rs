@@ -24,7 +24,6 @@ pub struct Ownership {
     pub seq: u64,
     pub leg: u64,
     pub handle: u64,
-    pub saved: Option<u64>,
     pub parent: Option<String>,
 }
 
@@ -214,16 +213,10 @@ impl Resident {
         if client != old.1 {
             let key = (symbol, client.clone());
             self.account.bind_alias(&old, &key)?;
-            if let Some(pending) = self.recovery.pending.get_mut(&key.0) {
-                if let Some(minimum) = pending.orders.remove(&old) {
-                    pending.orders.insert(key.clone(), minimum);
-                }
-            }
             self.session.activity.orders.remove(&old);
             if let Some(report) = self.session.reports.remove(&old) {
                 self.session.terminal.remove(&report.changed);
                 self.publish(key.clone(), self.session.sampled.clone());
-                self.queue_terminal(&key);
             }
             let run = &mut self.session.execution;
             if let Some(phase) = run.owned.remove(&old) {
@@ -275,12 +268,7 @@ impl Resident {
         while session.terminal.len() > 4096 {
             let Some(version) = session.terminal.iter().find_map(|(version, key)| {
                 (!session.execution.owned.contains_key(key)
-                    && !session.execution.cancelling.contains_key(key)
-                    && !self
-                        .recovery
-                        .pending
-                        .get(&key.0)
-                        .is_some_and(|p| p.orders.contains_key(key)))
+                    && !session.execution.cancelling.contains_key(key))
                 .then_some(*version)
             }) else {
                 break;
@@ -363,7 +351,6 @@ impl Resident {
             }
             self.accept_report(row, None, true, false, Some(watermark), sampled)?
         } else {
-            self.queue_terminal(&key);
             false
         };
         let query_trades = self.session.execution.driver.is_none()
@@ -409,7 +396,6 @@ impl Resident {
             return Ok(false);
         }
         if !self.accepts(&key, fields.5, watermark) {
-            self.queue_terminal(&key);
             return Ok(false);
         }
         let previous = self.session.get(&key);
@@ -466,9 +452,7 @@ impl Resident {
         if changed || self.session.missing(&key) {
             self.publish(key.clone(), sampled);
         }
-        if terminal {
-            self.queue_terminal(&key);
-        }
+        if terminal {}
         Ok(true)
     }
 }

@@ -368,7 +368,7 @@ class ExecutionLoop:
     def _wake_calls(self):
         self.control.wake()
 
-    def run(self, *, deadline, persist, parallel=1) -> None:
+    def run(self, *, deadline, allow_resting, parallel=1) -> None:
         """驱动已绑定的账本，仿真与托管执行分别消费结算事实。"""
         self.control = quota.get_control_session(self.runtime)
         if self.control is None:
@@ -377,7 +377,7 @@ class ExecutionLoop:
             self.book.start_engine(
                 self.execution_id,
                 deadline,
-                (self.runtime.channel_type == "ctp", persist),
+                (self.runtime.channel_type == "ctp", allow_resting),
                 parallel,
                 self.target if self.virtual else self.prepared,
                 self.control.instance_id,
@@ -507,8 +507,6 @@ class Executor(ExecutionLoop):
         self.forbidden_symbols, self.risk_symbols = runtime.risk.symbols(self.close_all_positions)
         self.algorithm = evidence["algorithm"]
         self.product_algorithms = evidence.get("product_algorithms", {})
-        self.pending_positions = evidence.get("pending_positions", {})
-        self.pending_order_terminals = evidence.get("pending_order_terminals", [])
         self.gm_session = evidence.get("gm_session")
         self.last_target = {}
         if self.close_all_positions:
@@ -546,7 +544,9 @@ class Executor(ExecutionLoop):
         self.report_progress("planning")
         if not closed:
             self.book.initial_execution(self.execution_id, require_positions)
-            self.run(deadline=self.controller.deadline, parallel=self._max_parallel_symbol_workers(), persist=True)
+            self.run(
+                deadline=self.controller.deadline, parallel=self._max_parallel_symbol_workers(), allow_resting=True
+            )
             self.report_progress("settling")
 
 

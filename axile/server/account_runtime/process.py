@@ -41,6 +41,7 @@ async def _serve(account_id, handshake, output, lost, register):
 
     from axile.executor.algorithms.utils.clock import clock_now_ms
     from axile.server.account_runtime.account_pb2_grpc import add_AccountServiceServicer_to_server
+    from axile.server.account_runtime.activity import collect_trades
     from axile.server.account_runtime.changes import listen
     from axile.server.account_runtime.execution import terminate
     from axile.server.account_runtime.recovery import recover_interrupted
@@ -81,10 +82,6 @@ async def _serve(account_id, handshake, output, lost, register):
         runtime = AccountRuntime(account, binding)
         if not handshake.get("diagnostic"):
             runtime.schedule.configure(account)
-        # 同一数据库、账户和连接配置共用交接记录，读写均在账户独占锁内。
-        orders = database.with_name(f".{database.name}.{account_id}.{binding.config_key}.orders")
-        if orders.exists():
-            runtime.unresolved_orders.update((symbol, key) for symbol, key in json.loads(orders.read_bytes()))
         service = AccountService(runtime)
         server = grpc.aio.server(interceptors=[Authorization(handshake["token"])], options=OPTIONS)
         add_AccountServiceServicer_to_server(service, server)
@@ -101,6 +98,7 @@ async def _serve(account_id, handshake, output, lost, register):
             tasks = [
                 asyncio.create_task(runtime.maintain()),
                 asyncio.create_task(collect_trace(runtime.state)),
+                asyncio.create_task(collect_trades(runtime)),
                 asyncio.create_task(service.shutdown.wait()),
                 asyncio.create_task(lost.wait()),
                 asyncio.create_task(runtime.schedule.run()),
@@ -134,7 +132,7 @@ async def _serve(account_id, handshake, output, lost, register):
             await asyncio.gather(*tasks, return_exceptions=True)
             try:
                 async with runtime.slot:
-                    await native_call(runtime.close, orders)
+                    await native_call(runtime.close)
             finally:
                 # 目录注销和最后一批额度确认必须先完成，再结束常驻流。
                 runtime.catalog.end_stream()

@@ -7,9 +7,7 @@ use super::{
     assets::{PyAssets, PyPosition},
     facts::{PyOrder, PyTrade},
 };
-use axile_accounting::channels::{
-    BalanceUpdate, TerminalContext, WalletDetail, WalletFunds, WalletSnapshot,
-};
+use axile_accounting::channels::{BalanceUpdate, WalletDetail, WalletFunds, WalletSnapshot};
 use axile_accounting::control::{
     AuditRow, Bucket, ControlSession, Hit, Progress, QueueRow, Quota, Window,
 };
@@ -182,14 +180,9 @@ enum ClientReport {
     Trade(Py<PyTrade>),
 }
 
-type TerminalTask = (PyOrder, Py<PyAny>);
 type Cursor = ((u64, u64, bool), Vec<FillKey>);
-type Effects = (Option<bool>, Option<Vec<TerminalTask>>);
+type Effects = Option<bool>;
 type Confirmation = (bool, Option<PyOrder>, bool, Effects);
-
-fn terminal_context(output: &TerminalContext) -> &Py<PyAny> {
-    output.downcast_ref::<Py<PyAny>>().unwrap()
-}
 
 fn ctp_operation(name: &str, action: Option<&str>) -> PyResult<&'static str> {
     Ok(match name {
@@ -457,15 +450,7 @@ impl PyLedger {
 
     fn effects(&mut self, py: Python<'_>, before: Cursor) -> Effects {
         self.capture_resolved(py, before.1);
-        let wake = self.0.changed_since(before.0);
-        let ready = &mut self.0.delivery.ready;
-        let events = (!ready.is_empty()).then(|| {
-            ready
-                .drain(..)
-                .map(|(row, output)| (PyOrder::from(row), terminal_context(&output).clone_ref(py)))
-                .collect()
-        });
-        (wake, events)
+        self.0.changed_since(before.0)
     }
 }
 
@@ -922,6 +907,9 @@ impl PyLedger {
     fn needs_fills(&self, totals: &PyTurnover) -> bool {
         self.0.needs_fills(&totals.0)
     }
+    fn trading_day(&mut self, day: String) {
+        self.0.trading_day(day);
+    }
     #[pyo3(signature = (message=None, started=None))]
     fn disconnect(&mut self, py: Python<'_>, message: Option<String>, started: Option<String>) {
         self.capture_invalidated(py);
@@ -1222,10 +1210,23 @@ impl PyLedger {
     fn observe_order(&mut self, row: &PyOrder) -> PyResult<()> {
         self.0.observe_order(row.row.clone()).map_err(error)
     }
-    fn observe_trade(&mut self, row: &PyTrade, historical: bool) -> PyResult<()> {
+    fn historical_trade(&mut self, row: &PyTrade) -> PyResult<(PyTrade, Option<f64>)> {
         self.0
-            .observe_trade(row.row.clone(), historical)
+            .historical_trade(row.row.clone())
+            .map(|(row, unit)| (row.into(), unit))
             .map_err(error)
+    }
+    fn account_trades(
+        &self,
+        cursor: (String, usize),
+    ) -> ((String, usize), Vec<(PyTrade, Option<String>, Option<f64>)>) {
+        let (next, rows) = self.0.account_trades(cursor);
+        (
+            next,
+            rows.into_iter()
+                .map(|(row, id, unit)| (row.into(), id, unit))
+                .collect(),
+        )
     }
     fn order_trades(&self, key: Key) -> Vec<PyTrade> {
         views(self.0.order_trades(key))
@@ -1362,21 +1363,15 @@ impl PyLedger {
         axile_accounting::futures::single_offset(&self.0, symbol, sell, volume, &rules)
             .map_err(PyValueError::new_err)
     }
-    fn needs_recovery(&self) -> bool {
-        self.0.needs_recovery()
+    fn unsettled(&self) -> bool {
+        self.0.unsettled()
     }
     fn stage_closed(
         slf: &Bound<'_, Self>,
-        orders: bool,
-        positions: bool,
         request: &Bound<'_, PyDict>,
         notification: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Py<PyAny>> {
-        let closed = slf
-            .borrow()
-            .0
-            .closed_session(orders, positions)
-            .map_err(error)?;
+        let closed = slf.borrow().0.closed_session().map_err(error)?;
         super::output::stage_closed(slf.py(), closed, request, notification)
     }
     // A portfolio preview is one read of the resident ledger. It cannot start or alter a plan.
@@ -1618,16 +1613,6 @@ impl PyLedger {
             self.capture(py, None, |c| c.wallet(positions.iter(), &updates));
         }
         Ok(accepted)
-    }
-    fn register_terminal(&mut self, py: Python<'_>, key: Key, output: Py<PyAny>) -> Effects {
-        let before = self.cursor();
-        self.0.register_terminal(key, std::sync::Arc::new(output));
-        self.effects(py, before)
-    }
-    fn finish_delivery(&mut self, order: &PyOrder, origin: &Bound<'_, PyAny>, written: bool) {
-        self.0.delivery.finish(&order.row, written, |output| {
-            origin.is(terminal_context(output))
-        });
     }
 }
 

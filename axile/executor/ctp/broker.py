@@ -1138,6 +1138,7 @@ class CTPBroker(Broker):
                 )
                 return
             self._trading_day = str(row.TradingDay)
+            self.on_connection("trading_day", self._trading_day)
             self._rates_session = object()
             self._front_id = int(row.FrontID)
             self._session_id = int(row.SessionID)

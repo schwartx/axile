@@ -19,7 +19,7 @@ from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_ms
 from axile.executor.instrument_catalog import CatalogError
 from axile.executor.quota import dispatch
 from axile.server._native import _core
-from axile.server.account_config import account_input_error_detail, prepare_patch, public_fields
+from axile.server.account_config import account_input_error_detail, prepare_patch, update_config
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import activity, orders, providers
 from axile.server.account_runtime.account_pb2_grpc import AccountServiceServicer
@@ -155,7 +155,7 @@ class AccountService(AccountServiceServicer):
             data = await prepare_patch(r.config, patch)
         except (AccountControlConfigError, ValueError, TypeError) as exc:
             return pb.CommandResult(result_json=encode({"error": account_input_error_detail(exc, None)}))
-        account = await r.update_config(data, public_fields())
+        account = await update_config(r, data)
         return pb.CommandResult(result_json=encode({"account": account}))
 
     async def ScheduleIdle(self, request, context):
@@ -186,7 +186,7 @@ class AccountService(AccountServiceServicer):
 
     async def GetConnectionTable(self, request, context):
         """读取指定连接步骤的快照。"""
-        await self.runtime.current()
+        self.runtime.require_active()
         table = self.runtime.state.connection_table(request.run_id, request.step_id)
         if table is None:
             raise LookupError("连接过程记录不存在或已被替换")
@@ -233,7 +233,7 @@ class AccountService(AccountServiceServicer):
 
     async def GetAssets(self, request, context):
         """读取已核对会话的资产。"""
-        await self.runtime.current()
+        self.runtime.require_active()
         if not self.runtime.ready:
             raise ConnectionError("账户账本尚未就绪")
         assets = self.runtime.ledger.read_assets(None, execution=None)
@@ -309,10 +309,7 @@ class AccountService(AccountServiceServicer):
         """用户发起的成交核对。"""
         from axile.executor.ctp import settlement
 
-        trades = await self.runtime.order_operation(
-            await self.runtime.current(),
-            lambda executor: settlement.query_repair_trades(executor),
-        )
+        trades = await orders.operation(self.runtime, await self.runtime.current(), settlement.query_repair_trades)
         return pb.Trades(trades_json=[encode(row) for row in trades])
 
     async def CalculatePortfolio(self, request, context):
@@ -489,7 +486,8 @@ class AccountService(AccountServiceServicer):
 
     async def Watch(self, requests, context):
         """复用账户业务流。单项退订或请求错误只结束对应编号。"""
-        web = is_web(context.invocation_metadata())
+        if is_web(context.invocation_metadata()):
+            await self.runtime.current()
         replies = asyncio.Queue(maxsize=1)
         tasks = {}
 
@@ -505,7 +503,7 @@ class AccountService(AccountServiceServicer):
                 if previous := tasks.pop(key, None):
                     previous.cancel()
                 if frame.HasField("payload"):
-                    task = group.create_task(self._watch_one(frame, web, replies))
+                    task = group.create_task(self._watch_one(frame, replies))
                     tasks[key] = task
             await replies.put(None)
 
@@ -522,14 +520,13 @@ class AccountService(AccountServiceServicer):
                 for task in tasks.values():
                     task.cancel()
 
-    async def _watch_one(self, frame, web, replies):
+    async def _watch_one(self, frame, replies):
         key = frame.request_id
         try:
             request = pb.WatchRequest.FromString(frame.payload)
             if not _valid_watch(request):
                 raise DecodeError("无效的订阅主题或筛选范围")
-            if web:
-                await self.runtime.current()
+            self.runtime.require_active()
             async for update in self.runtime.state.watch(self.runtime, request):
                 await replies.put(pb.RuntimeFrame(request_id=key, payload=update.SerializeToString()))
                 del update

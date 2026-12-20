@@ -16,6 +16,7 @@ from axile.server._native import _core
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import providers
 from axile.server.core.db import database_path
+from axile.server.native_store import native_call
 
 
 class Risk:
@@ -72,7 +73,7 @@ class Risk:
                 )
             except RuntimeError:
                 # 未确认的会话可能已由主进程保管，先回收实例才能继续交易。
-                self.runtime.retired = True
+                self.runtime.retire()
                 raise
             if primary:
                 self.primary = guard
@@ -95,7 +96,7 @@ class Risk:
         try:
             close_session(self.primary)
         except Exception:
-            self.runtime.retired = True
+            self.runtime.retire()
             logger.exception("账户会话提交失败，暂停新请求并保留原交易结果")
         finally:
             self.primary = None
@@ -158,10 +159,19 @@ class Risk:
                     state = self.runtime.state
                     state.loop.call_soon_threadsafe(state.maintenance.set)
 
-    def deadline(self):
-        """本批次最后一次借用结束后才安排一次提交。"""
+    async def maintain(self):
+        """空闲额度到期就提交，仍在借用则由最后一个使用者唤醒。"""
         with self._lock:
-            return self._due if self._idle and not self._users else None
+            if not self._idle or self._users:
+                return None
+            if self._due > clock_monotonic():
+                return self._due
+        try:
+            await native_call(self.flush_idle)
+        except Exception:
+            logger.exception("后台额度提交失败，停止受理新请求")
+            self.runtime.retire()
+        return None
 
     def flush_idle(self, force=False):
         """批次使用完毕才提交，避免截断并行回调。"""

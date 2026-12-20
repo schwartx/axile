@@ -23,9 +23,10 @@ pub struct Resident {
     pub controls: std::collections::BTreeMap<String, crate::control::ControlSession>,
     pub account: Account,
     pub session: Session,
-    pub recovery: crate::execution::Recovery,
+    pub unknown: std::collections::HashSet<String>,
+    pub(crate) serial: u64,
+    trading_day: String,
     pub channels: crate::channels::Channels,
-    pub delivery: crate::channels::TerminalDelivery,
 }
 
 pub type Key = (String, String);
@@ -169,9 +170,10 @@ impl Resident {
             controls: Default::default(),
             account: Account::default(),
             session,
-            recovery: Default::default(),
+            unknown: Default::default(),
+            serial: 0,
+            trading_day: String::new(),
             channels: Default::default(),
-            delivery: Default::default(),
         }
     }
 
@@ -287,24 +289,33 @@ impl Resident {
         !self.session.pending_fills.is_empty() || self.account.needs_fills(totals.volume)
     }
 
+    pub fn trading_day(&mut self, day: String) {
+        if !self.trading_day.is_empty() && self.trading_day != day {
+            self.disconnect(Some("交易日切换，等待账户同步".into()), None);
+            self.account.reset_day();
+            let mut next = Session::new(self.session.version + 1, self.session.error.take());
+            next.activity.version = self.session.activity.version + 1;
+            next.execution = std::mem::take(&mut self.session.execution);
+            self.session = next;
+        }
+        self.trading_day = day;
+    }
+
     pub fn disconnect(&mut self, message: Option<String>, started: Option<String>) {
         self.release_queued();
         self.quota.interrupt();
         for session in self.controls.values_mut() {
             session.interrupt();
         }
-        self.freeze_recovery();
-        self.account.disconnect();
-        self.channels = Default::default();
-        let version = self.session.version + 1;
-        let activity_version = self.session.activity.version + 1;
-        self.session = Session::new(version, message);
+        self.account.invalidate();
+        if self.execution().is_some() {
+            self.session.execution.interruption = Some("账户连接中断".into());
+        }
+        self.session.invalidate(message.unwrap_or_default());
+        self.session.basis = None;
         self.session.sampled = started.unwrap_or_default();
-        self.session
-            .activity
-            .started
-            .clone_from(&self.session.sampled);
-        self.session.activity.version = activity_version;
+        self.session.activity.version += 1;
+        self.channels = Default::default();
     }
 
     pub fn execution(&self) -> Option<&str> {
@@ -359,7 +370,6 @@ impl Resident {
                 seq,
                 leg,
                 handle,
-                saved: None,
                 parent: parent.map(|p| p.0),
             });
         }
@@ -370,10 +380,6 @@ impl Resident {
         symbol: String,
         reservation: Option<u64>,
     ) -> LedgerResult<Option<String>> {
-        if self.session.execution.driver.is_none() && self.recovery.pending.contains_key(&symbol) {
-            self.check_submission(&symbol)?;
-            self.resolve(false);
-        }
         let Some(id) = self.session.execution.id.clone() else {
             return Ok(None);
         };
@@ -486,7 +492,7 @@ impl Resident {
     }
 
     pub fn check_submission(&self, symbol: &str) -> LedgerResult<()> {
-        if self.recovery.unknown.contains(symbol) {
+        if self.unknown.contains(symbol) {
             return Err(runtime("上次发送结果未确认"));
         }
         self.require_run(None)?;
@@ -496,7 +502,6 @@ impl Resident {
             self.account.settled(Some(symbol))
         };
         if !self.session.execution.cancelling.is_empty()
-            || !self.pending_matches(symbol)
             || !aligned
             || self.blocked()
             || self
@@ -597,7 +602,7 @@ impl Resident {
         }
         let basis = Basis::new(self.account.revision, basis);
         if self.session.idle() && !basis.degraded && !self.blocked() {
-            self.recovery.unknown.clear();
+            self.unknown.clear();
         }
         self.session.basis = Some(basis);
         self.set_execution(execution);
@@ -711,26 +716,25 @@ impl Resident {
             .collect()
     }
 
-    pub fn needs_recovery(&self) -> bool {
-        self.recovery.has_pending()
-            || !self.recovery.unknown.is_empty()
+    pub fn unsettled(&self) -> bool {
+        !self.unknown.is_empty()
             || self.blocked()
             || !self.settled()
             || self.session.has_outstanding()
     }
 
-    pub fn closed_session(&self, orders: bool, positions: bool) -> LedgerResult<ClosedSession> {
+    pub fn closed_session(&self) -> LedgerResult<ClosedSession> {
         let mut active = self.session.active(None, true);
         self.session.activity.enrich(&mut active, &self.account)?;
         let closed = crate::conclusion::CLOSED;
-        let (code, issue) = if orders || !self.recovery.unknown.is_empty() || self.blocked() {
+        let (code, issue) = if !self.unknown.is_empty() || self.blocked() {
             (
                 "COMMON.ORDER.TERMINAL_UNCONFIRMED",
                 Some("非交易时段，仍有未决委托"),
             )
         } else if !active.is_empty() {
             (closed, Some("非交易时段，仍有未决委托"))
-        } else if positions || self.recovery.has_pending() || !self.settled() {
+        } else if !self.settled() {
             (
                 "COMMON.POSITION.UNCONFIRMED",
                 Some("非交易时段，仍有成交后的持仓待核对"),
@@ -857,15 +861,70 @@ impl Resident {
         Ok(())
     }
 
-    pub fn observe_trade(&mut self, mut row: TradeRow, historical: bool) -> LedgerResult<()> {
+    /// 补查只补活动明细。持仓已由柜台校准，历史成交不能再增减持仓。
+    pub fn historical_trade(&mut self, mut row: TradeRow) -> LedgerResult<(TradeRow, Option<f64>)> {
         row.0 .3 = row.0 .3.trim().to_owned();
-        let booked = self.account.trades.get(&row.0).cloned();
-        self.session.activity.trade(row, historical, booked);
-        Ok(())
+        let key = row.0.clone();
+        if key.3.is_empty() || !crate::activity::valid_fill(&row.1) {
+            return Err(invalid("补查成交缺少身份或量价无效"));
+        }
+        let booked = self.account.trades.get(&key).cloned();
+        let activity = &mut self.session.activity;
+        if let Some(entity) = booked.as_ref().or_else(|| activity.trades.get(&key)) {
+            let mut known = entity.write();
+            if booked.is_some() && known.booked.is_none() {
+                return Err(invalid("补查成交尚待委托关联"));
+            }
+            if !known.agrees(&row.1, &row.2) {
+                return Err(invalid("补查成交与已有回报冲突"));
+            }
+            if known.info.commission.is_none() && row.2.commission.is_some() {
+                known.info.commission = row.2.commission;
+                known
+                    .info
+                    .commission_asset
+                    .clone_from(&row.2.commission_asset);
+            }
+        }
+        activity.trade(row, true, booked);
+        let accepted = activity
+            .trades
+            .get(&key)
+            .ok_or_else(|| invalid("补查成交未被采纳"))?
+            .read();
+        Ok((accepted.row(&key), accepted.unit))
     }
 
     pub fn pending_fill_keys(&self) -> impl Iterator<Item = &session::FillKey> {
         self.session.pending_fills.iter().map(|(key, _)| key)
+    }
+
+    pub fn account_trades(
+        &self,
+        cursor: (String, usize),
+    ) -> (
+        (String, usize),
+        Vec<(TradeRow, Option<String>, Option<f64>)>,
+    ) {
+        let start = if cursor.0 == self.trading_day {
+            cursor.1
+        } else {
+            0
+        };
+        let end = self.account.booked_count;
+        let mut rows = Vec::new();
+        if end > start {
+            for (key, trade) in &self.account.trades {
+                let trade = trade.read();
+                if trade.booked.is_some_and(|i| i >= start) {
+                    let owner = self
+                        .order_metadata(&(key.0.clone(), trade.fields.0.clone()))
+                        .and_then(|m| m.execution_id.clone());
+                    rows.push((trade.row(key), owner, trade.unit));
+                }
+            }
+        }
+        ((self.trading_day.clone(), end), rows)
     }
 
     pub fn booked_trade(&self, key: &session::FillKey) -> Option<TradeRow> {
@@ -983,7 +1042,6 @@ impl Resident {
     }
 
     pub fn not_sent(&mut self, key: Key) {
-        self.delivery.discard(&key);
         self.session.execution.owned.remove(&key);
         self.account.not_sent(key);
     }
@@ -1012,14 +1070,13 @@ impl Resident {
                 if self.account.revision != revision {
                     self.session.execution.external(key.clone());
                 }
-                self.observe_trade(row, false)?;
+                let booked = self.account.trades.get(&row.0).cloned();
+                self.session.activity.trade(row, false, booked);
             }
             delivered
         };
         if let Some((order, sampled)) = report {
             self.accept_report(order, None, false, false, None, sampled)?;
-        } else {
-            self.queue_terminal(&key);
         }
         Ok(delivered)
     }

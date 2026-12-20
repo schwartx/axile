@@ -262,26 +262,6 @@ impl Resident {
                 trades,
             ));
         }
-        for (symbol, qty) in &d.unresolved {
-            let issue = Some((
-                "COMMON.POSITION.UNCONFIRMED".to_owned(),
-                format!("前次执行预期持仓 {qty} 尚未确认"),
-            ));
-            if let Some(row) = rows.iter_mut().find(|r| r.0 == *symbol) {
-                row.1 = "BLOCKED";
-                row.3 = issue;
-                row.2 .2 = None;
-            } else {
-                rows.push((
-                    symbol.clone(),
-                    "BLOCKED",
-                    (None, None, None, None, None),
-                    issue,
-                    vec![],
-                    vec![],
-                ));
-            }
-        }
         if d.clearing && refresh.is_none() {
             let mut remaining: Vec<_> = self
                 .held_symbols()?
@@ -299,24 +279,6 @@ impl Resident {
                     "FAILED",
                     (None, Some(0.), None, None, None),
                     issue,
-                    vec![],
-                    vec![],
-                ));
-            }
-        }
-        for (symbol, qty) in self.resolved_positions() {
-            if let Some(row) = rows.iter_mut().find(|r| r.0 == symbol) {
-                if row.4.is_empty() {
-                    row.2 .2 = Some(qty);
-                    row.2 .3 = Some(qty);
-                    row.2 .4 = Some(true);
-                }
-            } else {
-                rows.push((
-                    symbol,
-                    "NOOP",
-                    (None, None, Some(qty), Some(qty), Some(true)),
-                    None,
                     vec![],
                     vec![],
                 ));

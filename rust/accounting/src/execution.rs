@@ -1,33 +1,9 @@
-//! 执行目标、跨轮恢复与同品种发送占用。委托和成交事实来自常驻账本。
+//! 执行目标、同品种发送占用。委托和成交事实来自常驻账本。
 use crate::resident::{runtime, LedgerResult, Resident};
-use std::collections::{HashMap, HashSet};
 
 pub type Dispatch = (Option<f64>, bool, bool);
 pub type Evidence = (String, String, String, f64, f64, String);
 pub type Positions = HashMap<String, f64>;
-
-#[derive(Default)]
-pub struct Recovery {
-    pub(crate) pending: HashMap<String, crate::recovery::Pending>,
-    pub(crate) resolved: Positions,
-    pub unknown: HashSet<String>,
-    serial: u64,
-}
-
-impl Recovery {
-    pub fn begin(&mut self, positions: Positions) {
-        self.resolved.clear();
-        for (symbol, qty) in positions {
-            self.pending
-                .entry(symbol)
-                .or_insert_with(|| crate::recovery::Pending::recorded(qty));
-        }
-    }
-
-    pub fn has_pending(&self) -> bool {
-        !self.pending.is_empty()
-    }
-}
 
 #[derive(Default)]
 pub struct SymbolExecution {
@@ -251,8 +227,8 @@ impl Resident {
 
     // 执行编号可在恢复时复用，命令、等待和订单句柄在同一常驻账本内不可复用。
     pub(crate) fn ticket(&mut self) -> u64 {
-        self.recovery.serial += 1;
-        self.recovery.serial
+        self.serial += 1;
+        self.serial
     }
 
     pub(crate) fn reserve(
@@ -296,9 +272,6 @@ impl Resident {
         symbol: &str,
         order: Reservation,
     ) -> LedgerResult<()> {
-        if order.opening && self.recovery.has_pending() {
-            return Err(runtime("减仓尚未核对，禁止开仓"));
-        }
         let task = &self.session.execution.symbols[symbol];
         let target = task.target().ok_or_else(|| runtime("委托目标已失效"))?;
         self.check_budget(symbol, order, target)?;
@@ -388,7 +361,7 @@ impl Resident {
             .ok_or_else(|| runtime("委托占用已失效"))?;
         task.reservation = None;
         if !rejected && order.state != SendState::Reserved {
-            self.recovery.unknown.insert(symbol.into());
+            self.unknown.insert(symbol.into());
             self.invalidate_orders("发送结果未知，等待柜台核对".into());
             return Ok(true);
         } else if order.state != SendState::Reserved {
@@ -438,7 +411,7 @@ impl Resident {
             && (!self.session.complete
                 || self.session.has_active(symbol)
                 || self.blocked()
-                || self.recovery.unknown.contains(symbol))
+                || self.unknown.contains(symbol))
         {
             return Err(runtime("委托或成交尚未核清，停止后续下单"));
         }
@@ -487,8 +460,11 @@ impl Resident {
                         .is_ok_and(|p| same(p.0, goal) && task.sides_reached(p))
                 })
             })
-            && self.recovery.pending.is_empty()
-            && self.recovery.unknown.is_empty()
+            && self
+                .execution_orders()
+                .iter()
+                .all(|(symbol, rows)| self.settlement(symbol, rows, false).1 .1 == Some(true))
+            && self.unknown.is_empty()
             && !self.blocked()
             && self
                 .session
@@ -639,5 +615,90 @@ impl Resident {
                 .reservation = None;
         }
         Ok(())
+    }
+}
+
+use crate::resident::Key;
+use std::collections::HashMap;
+impl Resident {
+    pub fn begin_cancel(&mut self) -> Vec<Key> {
+        let orders = self.session.cancellation_basis();
+        let mut keys: Vec<_> = orders.keys().cloned().collect();
+        keys.sort();
+        self.session.execution.cancelling = orders;
+        keys
+    }
+    pub fn cancel_deltas(&mut self) -> HashMap<Key, f64> {
+        std::mem::take(&mut self.session.execution.cancelling)
+            .into_iter()
+            .filter_map(|(key, old)| {
+                let order = self.session.get(&key)?;
+                let delta = order.effective() - old;
+                (order.terminal() && delta > 0.).then(|| (key, order.signed(delta)))
+            })
+            .collect()
+    }
+
+    pub fn settle_cancel(&mut self) -> LedgerResult<bool> {
+        let mut deltas = HashMap::<String, f64>::new();
+        for ((symbol, _), delta) in self.cancel_deltas() {
+            *deltas.entry(symbol).or_default() += delta;
+        }
+        for (symbol, delta) in &deltas {
+            let before = match self.session.execution.symbols.get(symbol) {
+                Some(task) => task.baseline,
+                None => self
+                    .session
+                    .basis
+                    .as_ref()
+                    .ok_or_else(|| runtime("缺少撤单前持仓"))?
+                    .net(symbol),
+            };
+            if !same(self.position_quantities(symbol)?.0, before + delta) {
+                return Err(runtime("撤单期间成交尚未反映到持仓"));
+            }
+        }
+        Ok(!deltas.is_empty())
+    }
+    fn execution_orders(&self) -> HashMap<String, Vec<Evidence>> {
+        let mut orders = HashMap::<String, Vec<Evidence>>::new();
+        for key in self.session.execution.owned.keys() {
+            if let Some(entity) = self.account.orders.get(key) {
+                orders
+                    .entry(key.0.clone())
+                    .or_default()
+                    .push(entity.read().evidence(key));
+            }
+        }
+        for group in orders.values_mut() {
+            group.sort_unstable_by(|a, b| a.1.cmp(&b.1));
+        }
+        orders
+    }
+    // 读仓失败只影响本品种的确认。成交证据和明确的策略错误仍应交付。
+    pub(crate) fn settlement(
+        &self,
+        symbol: &str,
+        rows: &[Evidence],
+        degraded: bool,
+    ) -> (f64, crate::execution::Outcome) {
+        let task = self.session.execution.symbols.get(symbol);
+        let position = if degraded
+            || self.interruption().is_some()
+            || self.blocked()
+            || self.session.basis.as_ref().is_some_and(|b| b.degraded)
+        {
+            None
+        } else {
+            self.position_quantities(symbol).ok()
+        };
+        let net = position.map_or(f64::NAN, |p| p.0);
+        let start = task.map_or(f64::NAN, |t| t.baseline);
+        let target = task.and_then(|t| t.goal());
+        let mut outcome = crate::execution::outcome(start, net, target, rows);
+        if let Some(t) = task.filter(|t| t.clear_sides || t.futures.is_some()) {
+            outcome.5 &= position.is_some_and(|p| t.sides_reached(p));
+        }
+        (net, outcome)
     }
 }

@@ -9,7 +9,6 @@ from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.server.db.models.account import Account
 from axile.server.db.models.algorithm_schedule import AlgorithmSchedule
-from axile.server.native_store import native_operation
 
 
 def _select_algorithm(
@@ -62,13 +61,6 @@ def clear_algorithm(account: Account) -> dict[str, object]:
     if default is None:
         return {"method": "SINGLE-MAKER", "params": {}}
     return dict(to_payload(default, mode="python"))
-
-
-async def recovery_facts(account):
-    """CTP 登录已核对；其他渠道保留待确认的订单和持仓。"""
-    if str(account.trade_channel) == "ctp":
-        return {}
-    return await native_operation("execution_read", {"op": "pending_recovery", "account_id": account.id})
 
 
 def public_account(account):

@@ -50,6 +50,7 @@ class ReplayRecorder:
         root: str | Path,
         context: Mapping[str, object] | None = None,
         *,
+        supported: bool = True,
         now_us: Callable[[], int] = clock_now_us,
         changed: Callable[[], None] = lambda: None,
     ) -> None:
@@ -63,7 +64,7 @@ class ReplayRecorder:
         self._condition = threading.Condition(threading.RLock())
         self._ledger = None
         self.observer: Callable | None = None
-        self._supported = True
+        self._supported = supported
         self._desired = False
         self._error: str | None = None
         self._session: _Session | None = None
@@ -120,31 +121,20 @@ class ReplayRecorder:
             if enabled:
                 self._error = None
                 self._start_locked()
+                self._changed()
             else:
                 self._unbind_hook_locked()
                 self._stop_locked()
             return self._status_locked()
 
-    def attach(
-        self, ledger, context: Mapping[str, object] | None = None, *, supported: bool = True
-    ) -> dict[str, object]:
-        """绑定已有连接；换连接或解释上下文时关闭旧段，不查询或重连。"""
-        frozen = self._freeze_context(context) if context is not None else None
+    def attach(self, ledger) -> dict[str, object]:
+        """只保存当前绑定。停用期间保留连接，重新启用无需查询柜台。"""
         with self._condition:
-            changed = (
-                ledger is not self._ledger
-                or frozen is not None
-                and frozen != self._context
-                or supported != self._supported
-            )
-            if changed:
+            if not self._closed and ledger is not self._ledger:
                 self._unbind_hook_locked()
-                self._stop_locked()
                 self._ledger = ledger
-                if frozen is not None:
-                    self._context = frozen
-            self._supported = bool(supported)
-            self._start_locked()
+                self._stop_locked()
+                self._start_locked()
             return self._status_locked()
 
     def _unbind_hook_locked(self) -> None:
@@ -165,9 +155,9 @@ class ReplayRecorder:
         recording_id = uuid4().hex
         # 普通实盘时钟由原生端直接读取；仿真和显式注入仍使用同一业务时钟。
         real = self._now_us is clock_now_us and type(get_default_clock()) is RealClock
-        capture = ReplayCapture(None if real else self._now_us)
-        session = _Session(recording_id, self._freeze_context(self._context), capture, self._ledger)
         try:
+            capture = ReplayCapture(None if real else self._now_us)
+            session = _Session(recording_id, self._context, capture, self._ledger)
             session.ledger.bind_replay(capture)
         except Exception:
             self._error = "replay_bind_error"
@@ -242,22 +232,26 @@ class ReplayRecorder:
         self, execution_id: str, symbols: Iterable[str], data: Mapping[str, object] | None = None
     ) -> None:
         """登记执行相关品种并记录开始，不发起行情订阅。"""
-        execution_symbols = set(symbols)
         with self._condition:
+            if not self._desired or self._closed:
+                return
+            execution_symbols = set(symbols)
             if execution_id not in self._executions and len(self._executions) >= MAX_IDENTITIES:
                 self._stop_locked("replay_interest_budget")
                 return
             self._executions[execution_id] = execution_symbols
-        self.observe(
-            "/execution",
-            {**(data or {}), "execution_id": execution_id, "phase": "start", "symbols": sorted(execution_symbols)},
-        )
+            self.observe(
+                "/execution",
+                {**(data or {}), "execution_id": execution_id, "phase": "start", "symbols": sorted(execution_symbols)},
+            )
 
     def end_execution(self, execution_id: str, data: Mapping[str, object] | None = None) -> None:
         """记录结束并保留已有订阅的五秒尾部；再迟成交仍接受。"""
-        self.observe("/execution", {**(data or {}), "execution_id": execution_id, "phase": "end"})
         with self._condition:
-            symbols = self._executions.pop(execution_id, set())
+            symbols = self._executions.pop(execution_id, None)
+            if symbols is None:
+                return
+            self.observe("/execution", {**(data or {}), "execution_id": execution_id, "phase": "end"})
             session = self._session
             if session is not None and not session.stopping:
                 try:

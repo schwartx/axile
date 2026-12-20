@@ -340,7 +340,7 @@ impl Resident {
             let deadline = deadline
                 .unwrap_or(f64::INFINITY)
                 .min(d.deadline.unwrap_or(f64::INFINITY));
-            let persist = d.persist;
+            let allow_resting = d.allow_resting;
             let job = d.job_mut(leg)?;
             if job.leg.returned {
                 return Err(runtime("策略已退出"));
@@ -366,7 +366,7 @@ impl Resident {
                 {
                     return Err(invalid("委托意图价格或数量无效"));
                 }
-                if *keep && (!persist || job.rules.clear) {
+                if *keep && (!allow_resting || job.rules.clear) {
                     return Err(runtime("保留挂单需要持久化审计，清仓不能保留挂单"));
                 }
             }
@@ -822,7 +822,7 @@ impl Job {
             Intent::Submit(q) | Intent::Replace(_, q) => q,
             _ => unreachable!(),
         };
-        if self.leg.returned || self.persist_failed {
+        if self.leg.returned {
             return Err(Failure::failed("策略已退出或订单审计保存失败"));
         }
         if op.pieces.is_none() {
@@ -861,24 +861,6 @@ impl Job {
         now: f64,
     ) -> LedgerResult<()> {
         match action {
-            Action::SaveOrders(_, _, updates) => {
-                if let Some(f) = reply.failure {
-                    self.persist_failed = true;
-                    self.error.get_or_insert(f);
-                } else {
-                    for (revision, row) in updates {
-                        if let Some(owner) = book
-                            .session
-                            .execution
-                            .owned
-                            .get_mut(&(row.0.clone(), row.1.clone()))
-                        {
-                            owner.saved = Some(*revision);
-                        }
-                    }
-                }
-                return Ok(());
-            }
             Action::Reconcile(_) | Action::Trades(_) => {
                 // 单笔查询刚揭示逐笔缺口时立即补查。同类请求失败或无进展时仍按原周期重试。
                 let missing = matches!(action, Action::Reconcile(key)
@@ -921,7 +903,7 @@ impl Job {
                 }
                 return Ok(());
             }
-            if book.recovery.unknown.contains(&self.symbol) {
+            if book.unknown.contains(&self.symbol) {
                 f.code = "COMMON.ORDER.SEND_UNKNOWN".into();
                 f.blocked = false;
                 self.error.get_or_insert(f.clone());
@@ -1001,73 +983,12 @@ impl Job {
         None
     }
 
-    fn checkpoint(&self, book: &Resident) -> Option<Action> {
-        let mut updates = Vec::new();
-        let mut initial = true;
-        for (k, owner) in &book.session.execution.owned {
-            if k.0 != self.symbol {
-                continue;
-            }
-            let order = book.account.orders.get(k)?.read();
-            initial &= owner.saved.is_none();
-            if owner.saved == Some(order.revision) {
-                continue;
-            }
-            let f = &order.fields;
-            let row = (
-                k.0.clone(),
-                k.1.clone(),
-                f.0.clone(),
-                f.1.clone(),
-                f.2,
-                f.3,
-                f.4.clone(),
-                order.effective(),
-            );
-            updates.push((order.revision, row));
-        }
-        if updates.is_empty() {
-            return None;
-        }
-        let start = book.session.execution.symbols[&self.symbol].baseline;
-        // 变化行与同一时刻的预期仓位原子入审计；跨阶段和改价都沿用本轮起点。
-        let expected = if updates
-            .iter()
-            .all(|(_, row)| crate::activity::terminal(&row.6))
-        {
-            let mut rows: Vec<_> = book
-                .session
-                .execution
-                .owned
-                .keys()
-                .filter(|k| k.0 == self.symbol)
-                .map(|k| book.account.orders[k].read().evidence(k))
-                .collect();
-            rows.sort_unstable_by(|a, b| a.1.cmp(&b.1));
-            crate::execution::confirmed_position(start, &rows)
-        } else {
-            None
-        };
-        Some(Action::SaveOrders(
-            initial.then_some(start),
-            expected,
-            updates,
-        ))
-    }
-
     pub(super) fn progress(
         &mut self,
         book: &mut Resident,
         now: f64,
-        persist: bool,
         batch: &mut Batch,
     ) -> LedgerResult<bool> {
-        if persist && !self.persist_failed {
-            if let Some(action) = self.checkpoint(book) {
-                self.send(action, book, batch)?;
-                return Ok(false);
-            }
-        }
         if book.account.invalid && self.error.is_none() {
             self.error = Some(Failure::blocked(
                 "COMMON.POSITION.UNCONFIRMED",

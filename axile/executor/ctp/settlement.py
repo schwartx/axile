@@ -16,7 +16,7 @@ from axile.common.china_futures import (
 )
 from axile.common.serialization import encode_fields
 from axile.common.trading_calendar import is_trading_day
-from axile.executor import asset_observations, catalog_execution, order_cancellation, order_recovery, planning
+from axile.executor import asset_observations, catalog_execution, order_cancellation, order_queries, planning
 from axile.executor.algorithms.utils.clock import (
     clock_now,
     clock_now_iso,
@@ -51,7 +51,6 @@ from axile.executor.order_insert_rejects import (
     insert_error_detail,
     resolve_insert_reject_order_id,
 )
-from axile.executor.order_submission_context import get_order_submission_context
 from axile.executor.quota import dispatch
 from axile.ledger import AccountRevisionChanged
 from axile.server._native._trading import AccountAssets, Order, PriceData, Trade, Turnover
@@ -97,7 +96,7 @@ def get_account_assets(runtime, *, positions: Literal["local", "broker"] = "brok
 def _sync_account(runtime, *, execution: str | None = None, version: tuple[int, int] | None = None) -> AccountAssets:
     """只有完整且未跨越交易回报的柜台快照可以重置权益基准。"""
     if not runtime.ledger.complete:
-        order_recovery.refresh_pending_orders(runtime)
+        order_queries.refresh_pending_orders(runtime)
     revision = runtime.ledger.revision
     accounts = dispatch(runtime, "ReqQryTradingAccount", runtime.broker.query_cash)
     positions = dispatch(runtime, "ReqQryInvestorPosition", runtime.broker.query_positions)
@@ -108,11 +107,8 @@ def _sync_account(runtime, *, execution: str | None = None, version: tuple[int, 
     )
     assets = to_account_assets(accounts[-1], positions, broker._instruments, quotes=quotes, quote_errors=errors)
     totals = Turnover.aggregate(assets)
-    confirmed = None
-    if totals is not None and runtime.ledger.needs_fills(totals):
-        confirmed = query_recent_trades(
-            runtime,
-        )
+    # 柜台缺少累计量时，交由账本按逐笔成交和持仓核对。
+    confirmed = query_recent_trades(runtime) if totals is None or runtime.ledger.needs_fills(totals) else None
     with runtime.broker._lock:
         if execution is not None:
             if version != _idle_position_version(runtime, reconciling=True):
@@ -307,11 +303,6 @@ def _control_order_result(links, row, outcome, metadata=None, *, order_id=None) 
 def _before_insert(runtime, symbol, order_id, volume):
     if not runtime.ledger.submit((symbol, order_id), volume):
         raise CtpRequestError("原委托不属于本轮或未核清、补单额度不足或报单编号重复，禁止下单")
-    runtime.ledger.register_submission(
-        symbol,
-        order_id,
-        get_order_submission_context() or (runtime.executor.execution_context if runtime.executor else {}),
-    )
 
 
 def _cancel_rejected(ledger, links, rid, row, detail):
@@ -439,7 +430,7 @@ def query_recent_trades(runtime, symbol=None):
     trades = dispatch(runtime, "ReqQryTrade", lambda: broker.query_recent_trades(symbol))
     # 正式登录不预加载历史委托，遇到旧会话成交才补齐订单身份。
     if runtime.ledger.missing_order_identities(trades):
-        _index_order_identities(runtime, order_recovery.query_recent_orders(runtime, symbol))
+        _index_order_identities(runtime, order_queries.query_recent_orders(runtime, symbol))
     return [identify_trade(runtime.ledger, trade) for trade in trades]
 
 

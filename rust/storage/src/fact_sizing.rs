@@ -39,13 +39,13 @@ impl<'a> SizingReader<'a> {
                     WHEN s.algorithm='POSITION-CONFIRMATION' AND s.status='NOOP'
                        AND s.target_volume IS NULL AND z.status IS NULL
                        AND NOT EXISTS(SELECT 1 FROM execution_order o WHERE o.record_id=s.record_id AND o.symbol=s.map_key)
-                       AND NOT EXISTS(SELECT 1 FROM business_trade t WHERE t.record_id=s.record_id AND t.symbol=s.map_key)
+                       AND NOT EXISTS(SELECT 1 FROM account_trade t WHERE t.record_id=s.record_id AND t.symbol=s.map_key)
                      THEN 'confirmed'
                     WHEN s.status='PARTIAL' AND z.sizing_mode='quantity' AND z.status='UNAVAILABLE'
                        AND z.current_quantity=0 AND z.target_quantity IS NULL AND z.raw_quantity=s.target_volume
                        AND json_extract(s.audit_evidence,'$.unrecognized_fields.start_volume')*s.target_volume<0
                        AND z.unit_notional>0 AND abs(s.target_volume)*z.unit_notional<z.min_notional
-                       AND EXISTS(SELECT 1 FROM business_trade t WHERE t.record_id=s.record_id
+                       AND EXISTS(SELECT 1 FROM account_trade t WHERE t.record_id=s.record_id
                                   AND t.symbol=s.map_key AND t.trade_volume>0) THEN 'closed'
                 END END
              FROM execution_symbol_result s
@@ -173,7 +173,7 @@ mod tests {
         let prices = Default::default();
         let targets = reader.read(1, &closed, &prices, true).unwrap().unwrap();
         assert_eq!(targets.units, [("A".into(), 0.0), ("B".into(), 4.0)].into());
-        db.execute("DELETE FROM business_trade", []).unwrap();
+        db.execute("DELETE FROM account_trade", []).unwrap();
         assert!(reader.read(1, &closed, &prices, true).unwrap().is_none());
     }
 

@@ -22,7 +22,6 @@ fn limits(plan: &Plan, days: Option<u32>, now: i64) -> (i64, i64) {
 const RECORD_TABLES: &[&str] = &[
     "business_asset_binding",
     "business_asset_snapshot",
-    "business_trade",
     "business_trade_collection",
     "business_trade_conversion",
     "execution_extension",
@@ -45,8 +44,8 @@ pub(super) fn execution_digest(connection: &Connection, schema: &str, id: &str) 
         .map(|table| (*table, "record_id IN (SELECT id FROM owner)"))
         .chain(
             [
+                "account_trade",
                 "executerecord",
-                "order_recovery",
                 "execution_event",
                 "execution_artifact",
                 "execution_receipt",
@@ -251,7 +250,7 @@ fn payload(
         let filter = match table.as_str() {
             "account" | "account_settings" | "portfolio" | "account_change" => "1",
             "executerecord" => "id IN (SELECT id FROM selected)",
-            "execution_receipt" | "order_recovery" | "execution_event" | "execution_artifact" | "target_weight_snapshot" =>
+            "account_trade" | "execution_receipt" | "execution_event" | "execution_artifact" | "target_weight_snapshot" =>
                 "execution_id IN (SELECT execution_id FROM selected)",
             "execution_input" => "id IN (SELECT id FROM inputs)",
             "execution_input_plan" | "execution_input_symbol" | "execution_input_target" =>

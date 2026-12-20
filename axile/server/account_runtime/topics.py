@@ -3,7 +3,6 @@
 from axile.channels import get_channel
 from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime.replay import replay_status
 from axile.server.account_runtime.transport import encode
 from axile.server.asset_snapshots import latest_asset_snapshot
 from axile.server.native_store import native_operation
@@ -134,7 +133,7 @@ async def read_topic(runtime, topic, frame):
     elif topic == Topic.TARGET:
         frame.target_json = encode(await _target(account))
     elif topic == Topic.RECORDING:
-        frame.recording.CopyFrom(replay_status(runtime))
+        frame.recording.CopyFrom(pb.ReplayStatus(**runtime.replay_recorder.status()))
     elif topic == Topic.REPAIR:
         progress = runtime.repair
         frame.repair.CopyFrom(

@@ -116,7 +116,7 @@ def test_terminal_transition_supplement_and_outbox_are_atomic(database: Path, st
 
     _sql(database, "DROP TRIGGER fail_finish")
     _terminal(database, execution_id)
-    assert _rows(database, "business_trade")[0]["trade_volume"] == 2
+    assert _rows(database, "account_trade")[0]["trade_volume"] == 2
     assert _rows(database, "execution_receipt")[0]["outcome"] == "SUCCEEDED"
     assert _rows(database, "supplement_group")[0]["status"] == "completed"
     assert native_store_call(database, "notifications_pending", {}) == [1]

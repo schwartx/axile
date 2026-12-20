@@ -398,10 +398,16 @@ pub(crate) fn decode(row: &Row<'_>, table: &str) -> Result<Object, String> {
                         | "conversion_evidence"
                 )
                 | (
-                    "business_trade_collection" | "business_trade" | "business_trade_conversion",
+                    "business_trade_collection"
+                        | "business_trade"
+                        | "account_trade"
+                        | "business_trade_conversion",
                     "malformed_value"
                 )
-                | ("business_trade", "trade_id" | "order_id" | "extra")
+                | (
+                    "business_trade" | "account_trade",
+                    "trade_id" | "order_id" | "extra"
+                )
                 | ("execution_extension", "memory" | "extra" | "root_value")
         );
         let bool_column = matches!(
@@ -417,7 +423,7 @@ pub(crate) fn decode(row: &Row<'_>, table: &str) -> Result<Object, String> {
                 "execution_symbol_result",
                 "success" | "sizing_recorded" | "tick_recorded"
             ) | (
-                "execution_symbol_sizing" | "business_trade",
+                "execution_symbol_sizing" | "business_trade" | "account_trade",
                 "conversion_recorded"
             ) | ("execution_symbol_tick", "book_valid")
                 | ("business_asset_snapshot", "observation_valid")
@@ -1095,7 +1101,10 @@ pub(crate) fn collections(
     trade: bool,
 ) -> Result<(), String> {
     let (collection_table, item_table) = if trade {
-        ("business_trade_collection", "business_trade")
+        (
+            "business_trade_collection",
+            crate::business_facts_ops::result_trades::table(conn).map_err(|e| e.to_string())?,
+        )
     } else {
         ("execution_order_collection", "execution_order")
     };

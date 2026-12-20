@@ -53,7 +53,7 @@ impl<'a> TradeReader<'a> {
                 CASE WHEN json_type(t.extra,'$.offset_flag') IS NOT NULL THEN t.collection_path || '/' || t.ordinal END
              FROM execution_symbol_result s
              JOIN business_trade_collection c ON c.record_id=s.record_id AND c.parent_path=s.path AND c.state='array'
-             JOIN business_trade t ON t.record_id=c.record_id AND t.collection_path=c.path
+             JOIN account_trade t ON t.record_id=c.record_id AND t.collection_path=c.path
              LEFT JOIN account_income_adjustment f ON f.record_id=t.record_id AND f.trade_path=t.path
              LEFT JOIN business_trade_conversion v ON v.record_id=t.record_id AND v.trade_path=t.path
              LEFT JOIN execution_symbol_sizing z ON z.record_id=s.record_id AND z.path=s.path || '/sizing'

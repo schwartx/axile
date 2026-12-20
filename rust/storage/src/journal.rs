@@ -184,7 +184,7 @@ pub fn page(
         r.display_error,r.display_outcome,r.display_outcome_reason,r.reason_code,r.execution_kind,
         r.execution_time_us,
         EXISTS(SELECT 1 FROM execution_symbol_collection c WHERE c.record_id=r.id AND c.path='/symbol_results' AND c.node_kind='object'),
-        (SELECT count(*) FROM business_trade t JOIN business_trade_collection c
+        (SELECT count(*) FROM account_trade t JOIN business_trade_collection c
           ON c.record_id=t.record_id AND c.path=t.collection_path
           JOIN execution_symbol_result s ON s.record_id=c.record_id AND s.path=c.parent_path
           WHERE t.record_id=r.id AND c.state='array'),
