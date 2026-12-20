@@ -845,8 +845,10 @@ impl Job {
             op.pieces = Some(pieces);
         }
         let pieces = op.pieces.as_mut().unwrap();
-        if !book.readable(Some(&self.symbol)) && self.repair_action(book).is_some() {
-            return Ok(self.repair(book, now, batch));
+        if !book.readable(Some(&self.symbol)) {
+            if let Some(request) = self.repair_action(book) {
+                return Ok(self.repair(request, now, batch));
+            }
         }
         let piece = pieces.pop_front().unwrap();
         Ok(Some(Action::Submit(piece)))
@@ -969,11 +971,7 @@ impl Job {
             })
     }
 
-    fn repair(&mut self, book: &Resident, now: f64, batch: &mut Batch) -> Option<Action> {
-        let Some(request) = self.repair_action(book) else {
-            self.leg.next_check = None;
-            return None;
-        };
+    fn repair(&mut self, request: Action, now: f64, batch: &mut Batch) -> Option<Action> {
         let next = *self.leg.next_check.get_or_insert(now + 0.5);
         if now >= next {
             return Some(request);
@@ -1044,7 +1042,11 @@ impl Job {
                 continue;
             }
             if !self.leg.returned && !book.account.invalid {
-                if let Some(action) = self.repair(book, now, batch) {
+                let Some(request) = self.repair_action(book) else {
+                    self.leg.next_check = None;
+                    return Ok(false);
+                };
+                if let Some(action) = self.repair(request, now, batch) {
                     self.send(action, book, batch)?;
                 }
                 return Ok(false);
