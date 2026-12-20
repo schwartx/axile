@@ -83,6 +83,7 @@ export function AccountAlgorithmSettings({ accountId, onSavingChange }: {
   const [inputRevision, setInputRevision] = useState(0)
   const [closePolicy, setClosePolicy] = useState(accountPreview?.futures_close_policy ?? defaultClosePolicy())
   const [replayRecording, setReplayRecording] = useState(accountPreview?.replay_recording_enabled ?? false)
+  const [clearSeconds, setClearSeconds] = useState(() => String(accountPreview?.clear_timeout ?? ''))
   const [executionTimeout, setExecutionTimeout] = useState(() => String(accountPreview?.execution_timeout ?? ''))
   const [saving, setSaving] = useState(false)
   useLayoutEffect(() => { onSavingChange?.(saving) }, [saving, onSavingChange])
@@ -103,6 +104,7 @@ export function AccountAlgorithmSettings({ accountId, onSavingChange }: {
     setScope('')
     setClosePolicy(acc.futures_close_policy ?? defaultClosePolicy())
     setReplayRecording(acc.replay_recording_enabled ?? false)
+    setClearSeconds(String(acc.clear_timeout))
     setExecutionTimeout(String(acc.execution_timeout ?? ''))
     setSaveError(null)
     return true
@@ -130,17 +132,20 @@ export function AccountAlgorithmSettings({ accountId, onSavingChange }: {
   const closeChanged = norm(closePolicy) !== norm(acc.futures_close_policy ?? defaultClosePolicy())
   const recordingPatch = replayRecordingPatch(replayRecording, acc.replay_recording_enabled)
   const recordingChanged = recordingPatch.replay_recording_enabled !== undefined
-  const timeoutErr = executionTimeoutError(executionTimeout, { allowEmpty: true })
+  const timeoutErr = executionTimeoutError(executionTimeout)
+  const clearErr = executionTimeoutError(clearSeconds)
+  const clearChanged = Number(clearSeconds) !== acc.clear_timeout
   const timeoutChanged = executionTimeout.trim() !== '' && Number(executionTimeout) !== acc.execution_timeout
-  const dirty = tradeChanged || emptyChanged || scheduleChanged || productsChanged || closeChanged || recordingChanged || timeoutChanged
+  const dirty = tradeChanged || emptyChanged || scheduleChanged || productsChanged || closeChanged || recordingChanged || timeoutChanged || clearChanged
 
   const productEditorKeys = Object.entries(products).flatMap(([key, profile]) => [`product:${key}`, ...profile.schedule.map(rule => rule.key)])
-  const err = timeoutErr ?? ['trade', 'empty', ...schedule.map(rule => rule.key), ...productEditorKeys].map(key => editorErrors[key]).find(Boolean)
+  const err = timeoutErr ?? clearErr ?? ['trade', 'empty', ...schedule.map(rule => rule.key), ...productEditorKeys].map(key => editorErrors[key]).find(Boolean)
     ?? algorithmScheduleErrors(schedule).find(Boolean) ?? algoParamError(trade) ?? algoParamError(empty)
     ?? productAlgorithmError(products)
   const changes: string[] = []
   if (recordingChanged) changes.push(`执行回放录制：${replayRecording ? '开启' : '关闭'}`)
   if (timeoutChanged) changes.push(timeoutErr ? '执行超时有误' : `执行超时 ${formatDuration(acc.execution_timeout)} → ${formatDuration(Number(executionTimeout))}`)
+  if (clearChanged) changes.push(clearErr ? '清仓超时有误' : '清仓超时 ' + formatDuration(acc.clear_timeout) + ' → ' + formatDuration(Number(clearSeconds)))
   if (closeChanged) changes.push('平仓规则已改')
   if (tradeChanged) changes.push('主交易算法已改')
   if (emptyChanged) changes.push(empty ? '清仓算法已改' : '清仓算法已清除')
@@ -151,6 +156,7 @@ export function AccountAlgorithmSettings({ accountId, onSavingChange }: {
     if (err) return toast(err)
     if (!dirty) return toast('没有改动')
     const patch: Partial<Account> = { ...recordingPatch }
+    if (clearChanged) patch.clear_timeout = Number(clearSeconds)
     if (timeoutChanged) patch.execution_timeout = Number(executionTimeout)
     if (tradeChanged) patch.algorithm = trade as unknown as Record<string, unknown>
     if (scheduleChanged) patch.algorithm_schedule = scheduleValue
@@ -179,13 +185,14 @@ export function AccountAlgorithmSettings({ accountId, onSavingChange }: {
       setEditorErrors({})
       setClosePolicy(updated.futures_close_policy ?? defaultClosePolicy())
       setReplayRecording(updated.replay_recording_enabled ?? false)
+      setClearSeconds(String(updated.clear_timeout))
       setExecutionTimeout(String(updated.execution_timeout ?? ''))
       // 保存响应直接写摘要缓存：返回详情时 hero「算法」值首帧即新值，FLIP 落地同文。
       writeAccountConfigSummary(accountId, updated, {
         showShortLeverage: descriptor.ui.show_short_leverage,
       })
-      toast(tradeChanged || emptyChanged || closeChanged || scheduleChanged || timeoutChanged || productsChanged
-        ? '已保存，后续调仓生效。'
+      toast(tradeChanged || emptyChanged || closeChanged || scheduleChanged || timeoutChanged || clearChanged || productsChanged
+        ? '已保存，下次执行生效。'
         : '录制设置已保存，实际状态请看录制开关旁的提示。')
     } catch (e) {
       if (alive.current) {
@@ -210,15 +217,19 @@ export function AccountAlgorithmSettings({ accountId, onSavingChange }: {
         <div className="min-w-0 @min-[46rem]/algorithm:col-start-2 @min-[46rem]/algorithm:row-start-1">
           <fieldset aria-label="通用" disabled={saving} className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2 border-b border-line py-2">
             <span className="inline-flex min-h-8 items-center text-sm font-semibold">通用</span>
-            <div data-setting="执行超时" role="group" aria-label="执行超时" className="flex min-h-8 flex-wrap items-center gap-x-2">
-              <label htmlFor="algorithm-execution-timeout" className="shrink-0 text-xs text-ink-2">执行超时</label>
-              <ExecutionTimeoutInput size="sm" id="algorithm-execution-timeout" describedBy="algorithm-execution-timeout-help"
-                value={executionTimeout} invalid={Boolean(timeoutErr)}
-                onChange={value => { setSaveError(null); setExecutionTimeout(value) }} />
-              <p id="algorithm-execution-timeout-help" role={timeoutErr ? 'alert' : undefined}
-                className={timeoutErr ? 'w-full text-xs text-warn' : 'sr-only'}>
-                {timeoutErr ?? '单次执行总上限，各品种共用。'}
-              </p>
+            <div className="grid gap-y-1">
+              {([
+                ['execution', '执行超时', executionTimeout, setExecutionTimeout, timeoutErr],
+                ['clear', '清仓超时', clearSeconds, setClearSeconds, clearErr],
+              ] as const).map(([key, label, value, setValue, error]) => {
+                const id = 'algorithm-' + key + '-timeout'
+                return <div key={key} data-setting={label} role="group" aria-label={label} className="flex min-h-8 flex-wrap items-center gap-x-2">
+                  <label htmlFor={id} className="shrink-0 text-xs text-ink-2">{label}</label>
+                  <ExecutionTimeoutInput size="sm" id={id} label={label} describedBy={error ? id + '-help' : undefined}
+                    value={value} invalid={Boolean(error)} onChange={next => { setSaveError(null); setValue(next) }} />
+                  {error && <p id={id + '-help'} role="alert" className="w-full text-xs text-warn">{error}</p>}
+                </div>
+              })}
             </div>
             <div data-setting="回放录制" role="group" aria-label="执行回放录制" className="grid min-h-8 grid-cols-[auto_auto_auto] items-center gap-x-1.5">
               <span className="text-xs text-ink-2">回放录制</span>

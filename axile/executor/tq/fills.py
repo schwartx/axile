@@ -7,7 +7,7 @@ from typing import Literal
 
 from axile.executor import catalog_execution, planning
 from axile.executor.account_estimate import estimate_last
-from axile.executor.quota import dispatch, quota_wait_budget
+from axile.executor.quota import dispatch
 from axile.executor.tq.converters import to_order
 from axile.server._native._trading import AccountAssets, Trade
 
@@ -81,13 +81,12 @@ def record_trade(broker, ledger, trade: Trade) -> bool:
     )
 
 
-def _query_catalog(broker, send, symbols, timeout):
+def _query_catalog(broker, send, symbols, timeout=None):
     sdk = broker._require_runtime()
     records = {}
-    for deadline, request in sdk.catalog_requests(symbols, timeout):
-        with quota_wait_budget(deadline):
-            for row in send("query_instruments", request):
-                records[row.key] = row
+    for request in sdk.catalog_requests(symbols, timeout):
+        for row in send("query_instruments", request):
+            records[row.key] = row
     return list(records.values())
 
 

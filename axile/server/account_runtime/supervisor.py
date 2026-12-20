@@ -229,6 +229,18 @@ class AccountSupervisor:
         async with self.lifecycle(account_id):
             await self.stop_locked(account_id)
 
+    async def restart(self, account_id: int, instance_id: str):
+        """用户明确要求强制重启。只回收确认过的实例，不等待卡住的业务 RPC。"""
+        async with self.lifecycle(account_id):
+            handle = self.current(account_id)
+            if handle is None or handle.instance_id != instance_id:
+                raise Busy("账户进程已切换，请刷新连接详情")
+            handle.stopping = True
+            with suppress(ProcessLookupError):
+                handle.process.kill()
+            await handle.stopped
+            await self.get_locked(account_id)
+
     async def stop_locked(self, account_id: int):
         """调用方已持有该账户的生命周期锁。"""
         handle = self.processes.get(account_id)

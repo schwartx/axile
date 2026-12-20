@@ -45,10 +45,9 @@ def probe(broker, ledger, guard):
 
     snapshot = None
 
-    def catalog(state, reason):
+    def catalog():
         nonlocal snapshot
-        if state == "synchronized":
-            snapshot = reconcile_sample(broker, ledger, send)
+        snapshot = reconcile_sample(broker, ledger, send)
 
     bind_reports(broker, ledger, catalog=catalog)
     broker.connect(request=send)
@@ -69,10 +68,7 @@ def reconcile_sample(broker, ledger, send):
             "ReqQryOrder",
             lambda: broker._query_session_rows("query_orders", "ReqQryOrder", build_query_orders(c)),
         )
-        converted_orders = []
-        for row in orders:
-            converted_orders.append(broker._convert_order(row))
-            broker._catalog_progress("对账记录", throttled=True)
+        converted_orders = [broker._convert_order(row) for row in orders]
         broker.connection_records["query_orders"] = orders
         broker.connection.step("query_orders", "passed", step_details(broker, "query_orders"))
         return converted_orders
@@ -85,7 +81,6 @@ def reconcile_sample(broker, ledger, send):
     )
     for row in trades:
         settlement.identify_trade(ledger, broker._convert_trade(row))
-        broker._catalog_progress("对账记录", throttled=True)
     broker.connection_records["query_trades"] = trades
     broker.connection.step("query_trades", "passed", step_details(broker, "query_trades"))
     broker.connection.step("query_positions", "running")
@@ -103,5 +98,4 @@ def reconcile_sample(broker, ledger, send):
         broker._instruments,
         quotes=quotes,
         quote_errors=quote_errors,
-        progress=lambda: broker._catalog_progress("持仓转换", throttled=True),
     )

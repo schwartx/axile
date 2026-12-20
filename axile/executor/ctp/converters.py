@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -216,7 +216,6 @@ def to_account_assets(
     *,
     quotes: Mapping[str, PriceData] | None = None,
     quote_errors: Mapping[str, str] | None = None,
-    progress: Callable[[], None] | None = None,
 ) -> AccountAssets:
     """聚合资金与原生持仓帧为统一账户快照。"""
     groups: dict[tuple[str, PositionDirection], dict[str, Any]] = {}
@@ -253,8 +252,6 @@ def to_account_assets(
         # CTP 的冻结字段按平仓报单方向命名：卖出平多，买入平空。
         frozen_field = "ShortFrozen" if direction is PositionDirection.LONG else "LongFrozen"
         group["frozen"] += _float(row, frozen_field)
-        if progress is not None:
-            progress()
     positions: list[Position] = []
     for (symbol, direction), group in groups.items():
         volume = group["volume"]
@@ -279,8 +276,6 @@ def to_account_assets(
                 raw=encode_fields({"position_attributes": attrs, "native_positions": group["native"]}),
             )
         )
-        if progress is not None:
-            progress()
     assets = AccountAssets(
         available_cash=_float(account, "Available"),
         total_asset=_float(account, "Balance"),

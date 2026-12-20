@@ -13,7 +13,7 @@ from loguru import logger
 from axile.channels import get_channel
 from axile.common.serialization import to_payload
 from axile.executor import asset_observations
-from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso
+from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.executor.order_queries import query_recent_orders, query_recent_trades
 from axile.server._native._trading import Trade
 from axile.server.account_runtime import account_pb2 as pb
@@ -99,11 +99,7 @@ def sync_activity(runtime: Any, symbol: str | None, facts: frozenset[int]) -> li
         if len(symbols) > 8:
             errors.append("品种较多，本次仅核对前8个品种；可指定品种继续核对")
         symbols = symbols[:8]
-    deadline = clock_monotonic() + 20
     for item in symbols:
-        if clock_monotonic() >= deadline:
-            errors.append("核对时间已达上限，剩余品种未核对")
-            break
         _query_symbol(queries, item, errors)
     ledger.mark_query(symbol or "", (f"{labels}：{scope}", errors, clock_now_iso(tz=UTC)))
     runtime.state.notify(pb.WatchRequest.ACTIVITY)
@@ -170,8 +166,8 @@ SYMBOL = re.compile(r"[A-Za-z0-9_.:/-]{0,100}")
 
 async def _sync_balances(runtime, facts):
     from axile.server.account_cash_flows import save_cash_flows
-    from axile.server.account_runtime.runtime import bounded
     from axile.server.asset_snapshots import save_manual_asset_snapshot
+    from axile.server.native_store import native_call
 
     await runtime.require_idle()
     async with runtime.slot:
@@ -179,16 +175,15 @@ async def _sync_balances(runtime, facts):
         if pb.CASH_FLOWS in facts and not get_channel(account.trade_channel).descriptor.cash_flow_sync:
             raise NotImplementedError("该渠道暂不支持流水同步，请手工录入")
         if pb.ASSETS in facts:
-            observation = await bounded(runtime.read_sync, account, asset_observations.get_account_assets, seconds=30)
+            observation = await native_call(runtime.read_sync, account, asset_observations.get_account_assets)
             await save_manual_asset_snapshot(runtime.account_id, to_payload(observation, mode="json"))
         if pb.CASH_FLOWS not in facts:
             return ""
         try:
-            rows = await bounded(
+            rows = await native_call(
                 runtime.read_sync,
                 account,
                 asset_observations.get_account_cash_flows,
-                seconds=30,
             )
             await save_cash_flows(account, rows)
             return "updated"

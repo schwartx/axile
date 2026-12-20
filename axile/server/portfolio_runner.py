@@ -28,13 +28,15 @@ if TYPE_CHECKING:
     from axile.server.account_runtime.runtime import AccountRuntime
 
 PORTFOLIO_FUNCTION_TIMEOUT_SECONDS = 30.0
-"""单次组合函数允许占用的最大墙钟时间."""
+"""手动试算、刷新或预览共用的时间上限。"""
 
 PORTFOLIO_FUNCTION_IPC_GRACE_SECONDS = 5.0
 """子进程返回结果和退出的通信余量."""
 
+PORTFOLIO_RPC_TIMEOUT = PORTFOLIO_FUNCTION_TIMEOUT_SECONDS + PORTFOLIO_FUNCTION_IPC_GRACE_SECONDS
 
-type QuoteReader = Callable[[list[str], float], dict[str, PriceData]]
+
+type QuoteReader = Callable[[list[str]], dict[str, PriceData]]
 QUERY_BATCH_SIZE = 50
 
 
@@ -106,7 +108,6 @@ def _stop_process(process: object) -> None:
 def calculate_sample_portfolio(
     code: str,
     *,
-    timeout: float = PORTFOLIO_FUNCTION_TIMEOUT_SECONDS,
     leverage_overrides: dict[str, float] | None = None,
     simulation_account: SimulationAccount | None = None,
     output: dict[str, str] | None = None,
@@ -118,24 +119,10 @@ def calculate_sample_portfolio(
         else {}
     )
     values.update(leverage_overrides or {})
-    return _run_portfolio(
-        code, ContextSettings(**values), timeout=timeout, simulation_account=simulation_account, output=output
-    )
+    return _run_portfolio(code, ContextSettings(**values), simulation_account=simulation_account, output=output)
 
 
-def calculate_market_portfolio(
-    code: str,
-    settings: ContextSettings,
-    read_quotes: QuoteReader,
-    *,
-    timeout: float = PORTFOLIO_FUNCTION_TIMEOUT_SECONDS,
-    output: dict[str, str] | None = None,
-) -> PortfolioTarget:
-    """在独立子进程按需取行情，复用主服务的行情源和配置。"""
-    return _run_portfolio(code, settings, timeout=timeout, read_quotes=read_quotes, output=output)
-
-
-def _quote_reply(request: _QuoteRequest, read_quotes: QuoteReader | None, remaining: float) -> dict | Exception:
+def _quote_reply(request: _QuoteRequest, read_quotes: QuoteReader | None) -> dict | Exception:
     symbols = request.symbols
     if (
         not isinstance(symbols, list)
@@ -148,7 +135,7 @@ def _quote_reply(request: _QuoteRequest, read_quotes: QuoteReader | None, remain
     try:
         if read_quotes is None:
             raise ValueError("未配置独立行情")
-        return read_quotes(list(dict.fromkeys(symbols)), min(remaining, 5.0))
+        return read_quotes(list(dict.fromkeys(symbols)))
     except (MarketDataUnavailable, ValueError, TimeoutError) as exc:
         return exc
     except Exception:  # noqa: BLE001 - IPC 只回传可展示的渠道错误
@@ -159,7 +146,6 @@ def _run_portfolio(
     code: str,
     settings: ContextSettings,
     *,
-    timeout: float,
     simulation_account: SimulationAccount | None = None,
     read_quotes: QuoteReader | None = None,
     output: dict[str, str] | None = None,
@@ -168,13 +154,15 @@ def _run_portfolio(
         payload = run_portfolio_child(
             _run_sample_portfolio_child,
             (code, settings, copy_data(simulation_account, deep=True), read_quotes is not None, output is not None),
-            timeout,
+            PORTFOLIO_FUNCTION_TIMEOUT_SECONDS,
             read_quotes,
             name="axile-portfolio-trial",
             output=output,
         )
     except TimeoutError:
-        raise _error_from_exception(TimeoutError(f"自定义组合函数执行超时（{timeout:g}s）")) from None
+        raise _error_from_exception(
+            TimeoutError(f"自定义组合函数执行超时（{PORTFOLIO_FUNCTION_TIMEOUT_SECONDS:g}s）")
+        ) from None
     except EOFError as exc:
         raise _error_from_exception(RuntimeError(f"组合试跑子进程异常退出: {exc}")) from exc
     return PortfolioTarget.from_result(payload)
@@ -194,16 +182,18 @@ def run_portfolio_child(
     parent, child = context.Pipe()
     process = context.Process(target=target, args=(child, *args), name=name, daemon=True)
     try:
+        deadline = clock_monotonic() + timeout
         process.start()
         child.close()
-        deadline = clock_monotonic() + timeout
         while (remaining := deadline - clock_monotonic()) > 0 and parent.poll(remaining):
             payload = parent.recv()
+            if clock_monotonic() >= deadline:
+                break
             if isinstance(payload, _QuoteRequest):
-                remaining = deadline - clock_monotonic()
-                if remaining <= 0:
+                reply = _quote_reply(payload, read_quotes)
+                if clock_monotonic() >= deadline:
                     break
-                parent.send(_quote_reply(payload, read_quotes, remaining))
+                parent.send(reply)
                 continue
             if output is not None:
                 payload, captured = cast("tuple[object, dict[str, str]]", payload)
@@ -228,7 +218,7 @@ def run_portfolio_child(
 
 
 async def calculate_portfolio(
-    runtime: AccountRuntime,
+    runtime: AccountRuntime | None,
     account,
     code,
     *,
@@ -237,9 +227,9 @@ async def calculate_portfolio(
     trial=False,
     output=None,
     preview=False,
+    checkpoint: Callable[[], None] | None = None,
 ):
     """复用同一轮的起始资产，离线试跑只提供独立行情。"""
-    from axile.server.account_runtime.runtime import bounded
     from axile.server.execution.inputs import resolve_account_leverages
     from axile.server.native_store import native_call
 
@@ -250,7 +240,7 @@ async def calculate_portfolio(
         short_leverage=overrides.get("short_leverage", short),
         weight_precision=account.weight_precision,
     )
-    if not execution_id and not runtime.ready:
+    if runtime is None:
         from axile.channels import get_channel
         from axile.server.connection_state import AccountConnectionUnavailable
         from axile.server.market_data import read_market_data
@@ -259,16 +249,14 @@ async def calculate_portfolio(
             raise AccountConnectionUnavailable("账户当前未就绪，无法读取组合资产")
 
         return await native_call(
-            calculate_market_portfolio,
+            _run_portfolio,
             code,
             settings,
-            lambda symbols, timeout: read_market_data(
-                str(account.trade_channel), account.account_config, symbols, timeout=timeout
-            ),
+            read_quotes=partial(read_market_data, str(account.trade_channel), account.account_config),
             output=output,
         )
 
-    def calculate(owner: AccountRuntime, read_assets=None):
+    def calculate(owner: AccountRuntime, read_assets=None, *, checkpoint):
         reference = None
         if str(account.trade_channel) == "ctp" and not execution_id:
             from axile.executor.ctp.settlement import get_valuation_quote
@@ -286,30 +274,32 @@ async def calculate_portfolio(
         if execution_id:
             _ = context.account
         with capture_python_output(output):
-            target = calculate_portfolio_target(code, context)
+            target = calculate_portfolio_target(code, context, checkpoint=checkpoint)
         target.reference_quotes = context.reference_quotes
         return target
 
     if not execution_id:
-        return await bounded(runtime.read_sync, account, calculate, seconds=PORTFOLIO_FUNCTION_TIMEOUT_SECONDS)
+        return await native_call(runtime.read_sync, account, partial(calculate, checkpoint=checkpoint))
 
     def run():
         from axile.server.account_runtime.execution import bind_execution
 
         pump = bind_execution(runtime, account, execution_id, trigger_source="portfolio_calculation")
+        pump.controller.checkpoint(runtime.ledger)
         return calculate(
             runtime,
-            partial(asset_observations.initial_assets, runtime, execution_id, deadline=pump.controller.deadline),
+            partial(asset_observations.initial_assets, runtime, execution_id),
+            checkpoint=partial(pump.controller.checkpoint, runtime.ledger),
         )
 
-    return await bounded(run, seconds=PORTFOLIO_FUNCTION_TIMEOUT_SECONDS)
+    return await native_call(run)
 
 
 __all__ = [
     "calculate_portfolio",
     "PORTFOLIO_FUNCTION_IPC_GRACE_SECONDS",
+    "PORTFOLIO_RPC_TIMEOUT",
     "PORTFOLIO_FUNCTION_TIMEOUT_SECONDS",
-    "calculate_market_portfolio",
     "calculate_sample_portfolio",
     "run_portfolio_child",
 ]

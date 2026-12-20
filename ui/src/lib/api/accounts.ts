@@ -275,6 +275,10 @@ export function createAccount(body: Record<string, unknown>): Promise<Account> {
   return apiSend<Account>('POST', '/account/', body)
 }
 
+export function restartAccount(id: number, instance: string) {
+  return apiSend<void>('POST', '/account/' + id + '/restart?instance_id=' + encodeURIComponent(instance))
+}
+
 export function copyAccount(id: number, name: string): Promise<Account> {
   return apiSend<Account>('POST', `/account/${id}/copy`, { name })
 }

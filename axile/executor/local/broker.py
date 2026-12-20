@@ -62,13 +62,12 @@ class LocalBroker(Broker):
         self.connected = False
         self.monitoring = False
 
-    def bind_account(self, account, catalog):
+    def bind_account(self, account_id, market, catalog):
         """仅使用运行时绑定的账户编号，开户配置不能指定账本。"""
-        self.account_id = account.id
-        self.market = account.market
+        self.account_id = account_id
+        self.market = market
         self.stock = signal_market_descriptor(self.market).market == "ashare"
         self.catalog = catalog
-        self.account = account
 
     def connect(self, *, request=None):
         """恢复上次结算后的资产，打开本地柜台。"""
@@ -126,13 +125,11 @@ class LocalBroker(Broker):
         """仅从行情配置取数，缺失或过期不能成交。"""
         source = self.config.quote_source
         if source.kind == "custom":
-            rows = read_custom_quotes(source.code, symbols, self.account.execution_timeout)
+            rows = read_custom_quotes(source.code, symbols)
         else:
             state = self.assets.contract_state or {}
             starts = {leg["symbol"]: leg.get("time", 0) for leg in state.get("legs", {}).values()}
-            rows = _read_channel_quotes(
-                source, symbols, self.account.execution_timeout, market_config=self.market_config, starts=starts
-            )
+            rows = _read_channel_quotes(source, symbols, market_config=self.market_config, starts=starts)
         self.quotes.update(rows)
         for quote in rows.values():
             self.on_quote(quote)
@@ -147,7 +144,7 @@ class LocalBroker(Broker):
         """产品规则来自本地设置，分档参数由来源账户只读提供。"""
         if self.config.follow_account_id is not None:
             return self.catalog.contract_parameters(self.config.follow_account_id, symbols)
-        return product_rules.reader()(symbols, self.account.execution_timeout)
+        return product_rules.reader()(symbols)
 
     def get_tick_size(self, symbol):
         """读取盘口的最小价格变动单位。"""

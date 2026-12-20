@@ -3,8 +3,7 @@
 from contextlib import nullcontext
 from functools import partial
 
-from axile.executor.instrument_catalog import catalog_deadline, catalog_remaining
-from axile.executor.quota import dispatch, quota_wait_budget
+from axile.executor.quota import dispatch
 
 
 def bind_channel(runtime):
@@ -25,8 +24,8 @@ def bind_reports(broker, ledger, *, catalog=None):
             ledger.disconnected(reason)
         elif state == "market_lost" and ledger.execution is not None:
             ledger.invalidate_assets()
-        elif catalog and state in ("catalog_progress", "synchronized"):
-            catalog(state, reason)
+        elif catalog and state == "synchronized":
+            catalog()
 
     broker.on_order = partial(settlement.on_order, broker, ledger)
     broker.on_trade = partial(settlement.record_trade, broker, ledger)
@@ -34,33 +33,20 @@ def bind_reports(broker, ledger, *, catalog=None):
     broker.on_account_change = ledger.invalidate_assets
 
 
-def _catalog(trading, state, reason):
-    """同步合约来源或报告加载进度。"""
-    if state == "synchronized":
-        trading.catalog.bind(partial(query_catalog, trading), channel="ctp")
-    elif state == "catalog_progress":
-        trading.catalog.progress(reason)
+def _catalog(trading):
+    """同步合约来源。"""
+    trading.catalog.bind(partial(query_catalog, trading), channel="ctp")
 
 
-def query_catalog(trading, symbols, timeout, *, by_product=False):
-    """共用一次超时预算，每个原生查询单独计量。"""
+def query_catalog(trading, symbols, *, by_product=False):
+    """每个柜台请求独立计量，等待响应由 CTP 管理。"""
     broker = trading.broker
     resident = getattr(trading, "risk", None)
-    deadline = catalog_deadline(timeout)
     records = []
-    for item in symbols if symbols is not None else [None]:
-        batch = None if item is None else [item]
-        with (
-            resident.catalog(trading.config, broker._catalog_checkpoint) if resident else nullcontext(),
-            quota_wait_budget(deadline),
-        ):
-            records.extend(
-                dispatch(
-                    trading,
-                    "ReqQryInstrument",
-                    lambda: broker.query_catalog(batch, catalog_remaining(deadline), by_product=by_product),
-                )
-            )
+    for symbol in symbols if symbols is not None else [None]:
+        with resident.catalog(trading.config, broker._catalog_checkpoint) if resident else nullcontext():
+            query = partial(broker.query_catalog, symbol, by_product=by_product)
+            records.extend(dispatch(trading, "ReqQryInstrument", query))
     return records
 
 

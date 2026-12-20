@@ -9,7 +9,7 @@ from uuid import uuid4
 from loguru import logger
 
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso, clock_now_ms
-from axile.executor.quota import AccountRisk, Quota, account_control_scope, quota_wait_budget
+from axile.executor.quota import AccountRisk, Quota, account_control_scope
 from axile.server._native import _core
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import providers
@@ -116,10 +116,7 @@ class Risk:
         active = self.primary
         guard = active or self.open(account, f"orders-{uuid4().hex}", operation=source, primary=False)
         try:
-            with (
-                account_control_scope(guard, source=source),
-                quota_wait_budget(clock_monotonic() + 20),
-            ):
+            with account_control_scope(guard, source=source):
                 yield
         finally:
             if active is None:

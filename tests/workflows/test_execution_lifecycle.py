@@ -243,7 +243,7 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     assert runtime.executor is None
     assert isinstance(runtime.broker, LocalBroker) and runtime.executor is None
 
-    def quotes(code, symbols, timeout):
+    def quotes(code, symbols):
         return {
             s: PriceData(
                 symbol=s,
@@ -289,11 +289,15 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     trade = runtime.task
     service = AccountService(runtime)
     receipt = await service.UpdateConfig(
-        pb.ConfigUpdate(patch_json=b'{"long_leverage":3,"execution_timeout":65,"backtest_fee_rate":0.001}'), None
+        pb.ConfigUpdate(
+            patch_json=b'{"long_leverage":3,"execution_timeout":65,"clear_timeout":90,"backtest_fee_rate":0.001}'
+        ),
+        None,
     )
     assert receipt.deferred and receipt.request_id
     before = await get_account(1)
     assert before and before.long_leverage == saved.long_leverage
+    assert before.clear_timeout == 120
     assert trade and runtime.config_task and not runtime.config_task.done()
     ready.set()
     await trade
@@ -302,8 +306,9 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     after = await get_account(1)
     assert after and runtime.config.long_leverage == after.long_leverage == 3
     assert isinstance(runtime.broker, LocalBroker) and runtime.executor is None
-    assert runtime.config is saved is runtime.broker.account is runtime.catalog.account
-    assert runtime.broker.account.execution_timeout == after.execution_timeout == 65
+    assert runtime.config is saved is runtime.catalog.account
+    assert runtime.config.execution_timeout == after.execution_timeout == 65
+    assert runtime.config.clear_timeout == after.clear_timeout == 90
     assert runtime.config.backtest_fee_rate == after.backtest_fee_rate == 0.001
     assert runtime.broker.assets.total_asset == 9999 and runtime.broker.assets.available_cash == 9899
     trade = next(iter(runtime.broker.trades.values()))

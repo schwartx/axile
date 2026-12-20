@@ -194,7 +194,7 @@ def _local_broker(config):
     return LocalBroker(config)
 
 
-def _read_local(runtime, *, positions, execution, deadline):
+def _read_local(runtime, *, positions, execution):
     from axile.executor.local.broker import read_account
 
     return read_account(runtime, positions=positions, execution=execution)
@@ -208,7 +208,7 @@ def _bind_local(runtime):
     from axile.executor.local.broker import bind_reports
 
     broker = runtime.broker
-    broker.bind_account(runtime.config, runtime.catalog)
+    broker.bind_account(runtime.account_id, runtime.config.market, runtime.catalog)
     bind_reports(broker, runtime.ledger)
     broker.on_quote = runtime._callback_dispatcher.dispatch_price_data
 

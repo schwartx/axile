@@ -278,7 +278,7 @@ export function signalAccountErrors(draft: SignalDraft, market?: string): Signal
     if (market !== '期货' && draft.followAccountId == null) {
       errors.contractSettings = '请选择合约参数账户'
     }
-    if (market === '期货' && executionTimeoutError(draft.executionTimeout)) errors.contractSettings = '取数与计算超时须为正整数秒'
+    if (market === '期货' && executionTimeoutError(draft.executionTimeout)) errors.contractSettings = '执行超时须为正整数秒'
     if (draft.followLeverage !== null && (!Number.isSafeInteger(Number(draft.followLeverage)) || Number(draft.followLeverage) < 1)) {
       errors.contractSettings = '合约杠杆须为正整数'
     }

@@ -12,7 +12,7 @@ from axile.channels.rebalance_signal import (
 )
 from axile.common.function_contract import accepts_context
 from axile.server._native._trading import PriceData
-from axile.server.market_data import read_configured_market_data
+from axile.server.market_data import QUOTE_TIMEOUT, read_configured_market_data
 from axile.server.portfolio_function import PortfolioFunctionError, _error_from_exception
 from axile.server.portfolio_runner import (
     run_portfolio_child,
@@ -53,7 +53,6 @@ def _custom_quotes(
 def _read_channel_quotes(
     source: SignalQuoteSource,
     symbols: list[str],
-    timeout: float,
     *,
     market_config: MarketDataConfiguration | None = None,
     starts: dict[str, int] | None = None,
@@ -63,11 +62,9 @@ def _read_channel_quotes(
         assert fetch is not None
         return _custom_quotes(lambda codes: fetch(codes, market_config, starts or {}), symbols)
     if source.kind == "gm":
-        return read_configured_market_data(("gm", source.gm_config()), symbols, timeout=timeout)
+        return read_configured_market_data(("gm", source.gm_config()), symbols)
     if source.kind in ("ctp", "tq"):
-        rows = read_configured_market_data(
-            (source.kind, market_config or source.futures_config()), symbols, timeout=timeout
-        )
+        rows = read_configured_market_data((source.kind, market_config or source.futures_config()), symbols)
         if source.kind == "tq":
             from datetime import datetime
 
@@ -89,7 +86,7 @@ def _read_channel_quotes(
                 ):
                     rows[key] = quote.updated(volume_multiple=instrument.multiplier, price_tick=instrument.tick)
         return rows
-    return read_tushare_quotes(source.url, source.token, symbols, timeout)
+    return read_tushare_quotes(source.url, source.token, symbols, QUOTE_TIMEOUT)
 
 
 def _read_quote_test(code: str, symbols: list[str]) -> dict[str, PriceData]:
@@ -105,12 +102,12 @@ def _run_test_child(pipe: Connection, read: Callable[[], object]) -> None:
         pipe.close()
 
 
-def read_custom_quotes(code: str, symbols: list[str], timeout: float) -> dict[str, PriceData]:
+def read_custom_quotes(code: str, symbols: list[str]) -> dict[str, PriceData]:
     """行情测试与实际取价共用进程隔离和超时回收。"""
     read = partial(_read_quote_test, code, symbols)
     try:
-        return cast(dict[str, PriceData], run_portfolio_child(_run_test_child, (read,), timeout))
+        return cast(dict[str, PriceData], run_portfolio_child(_run_test_child, (read,), QUOTE_TIMEOUT))
     except TimeoutError as error:
-        raise TimeoutError("调仓信号取数或计算超时") from error
+        raise TimeoutError("自定义行情查询超时") from error
     except (EOFError, BrokenPipeError) as error:
         raise ValueError("调仓信号计算进程异常退出") from error

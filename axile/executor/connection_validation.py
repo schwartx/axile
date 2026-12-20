@@ -62,11 +62,10 @@ def validate_channel_connection(channel: str, config: BaseAccountConfig, report:
                     execution_id=f"connection-validation-{identity.hex}",
                     channel=channel,
                     policy=_core.resolve_control_policy(channel),
-                    termination_checkpoint=lambda symbol=None: broker.check_query_deadline(),
                 )
                 guard.bind()
             else:
-                guard = Quota.standalone(channel, checkpoint=lambda symbol=None: broker.check_query_deadline())
+                guard = Quota.standalone(channel)
             monitor = broker.connection
             report_assets(monitor, probe(broker, ledger, guard))
             if not ledger.complete:

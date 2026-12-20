@@ -24,28 +24,6 @@ type Advance = (
 pub(super) struct PyExecutor(pub(super) Driver, pub(super) Py<PyLedger>, Py<PyRisk>);
 #[pymethods]
 impl PyExecutor {
-    #[pyo3(signature=(cmd,id,op,symbol,deadlines,ticket,order))]
-    fn request_budget(
-        &self,
-        cmd: &PyCommand,
-        id: &str,
-        op: &str,
-        symbol: Option<&str>,
-        deadlines: Vec<f64>,
-        ticket: Option<u64>,
-        order: Option<&str>,
-    ) -> PyResult<(Option<f64>, bool, Option<axile_accounting::control::Ticket>)> {
-        let (limit, cleanup) = self
-            .0
-            .request_budget(&cmd.0, id, op, symbol, deadlines)
-            .map_err(error)?;
-        let key = ticket
-            .map(|n| self.0.operation_key(id, n, order))
-            .transpose()
-            .map_err(error)?;
-        Ok((limit, cleanup, key))
-    }
-
     #[new]
     #[pyo3(signature=(book,risk,run,deadline,flags,parallel,request,control))]
     fn new(
@@ -164,8 +142,18 @@ impl PyExecutor {
             )
             .map_err(|e| CommandError::new_err((e.message, e.code, e.retry_after)))
     }
-    fn engine_deadline(&self, run: &str) -> PyResult<Option<f64>> {
-        self.0.engine_deadline(run).map_err(error)
+    fn authorize_request(
+        &self,
+        cmd: &PyCommand,
+        id: &str,
+        op: &str,
+        symbol: Option<&str>,
+        command: Option<u64>,
+        order: Option<&str>,
+    ) -> PyResult<(Option<f64>, bool, Option<axile_accounting::control::Ticket>)> {
+        let (limit, cleanup) = self.0.authorize_request(&cmd.0, id, op, symbol).map_err(error)?;
+        let ticket = command.map(|n| self.0.operation_key(id, n, order)).transpose().map_err(error)?;
+        Ok((limit, cleanup, ticket))
     }
     fn execution_result(
         slf: &Bound<'_, Self>,

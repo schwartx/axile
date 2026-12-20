@@ -24,6 +24,8 @@ from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.db.models.account import Account
 from axile.server.instrument_catalog import query_instruments
 
+QUOTE_TIMEOUT = 5.0
+
 _sources: dict[tuple[str, MarketDataConfiguration], MarketDataSource] = {}
 _lock = Lock()
 
@@ -37,14 +39,14 @@ def market_config(channel: str, values: Mapping[str, object]) -> MarketDataConfi
 
 
 def read_market_data(
-    channel: str, values: Mapping[str, object], symbols: Sequence[str], *, timeout: float
+    channel: str, values: Mapping[str, object], symbols: Sequence[str], *, timeout: float = QUOTE_TIMEOUT
 ) -> dict[str, PriceData]:
     """仅使用行情配置获取快照。"""
     return read_configured_market_data((channel, market_config(channel, values)), symbols, timeout=timeout)
 
 
 def read_configured_market_data(
-    key: tuple[str, MarketDataConfiguration], symbols: Sequence[str], *, timeout: float
+    key: tuple[str, MarketDataConfiguration], symbols: Sequence[str], *, timeout: float = QUOTE_TIMEOUT
 ) -> dict[str, PriceData]:
     """使用调用方已构建的配置，从共用行情会话读取快照。"""
     with _lock:

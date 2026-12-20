@@ -42,8 +42,8 @@ function MarginSettings({ value, onChange }: Pick<Props, 'value' | 'onChange'>) 
 
 function FuturesSettings({ value, onChange }: Pick<Props, 'value' | 'onChange'>) {
   return <>
-    <Row label="取数与计算超时">
-      <DurationInput ariaLabel="取数与计算超时" value={value.executionTimeout} min={1} step={30} size="sm"
+    <Row label="执行超时">
+      <DurationInput ariaLabel="执行超时" value={value.executionTimeout} min={1} step={30} size="sm"
         onChange={executionTimeout => onChange({ executionTimeout })} />
     </Row>
     <Row label="平仓顺序">

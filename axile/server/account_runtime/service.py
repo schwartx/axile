@@ -15,7 +15,7 @@ from loguru import logger
 from axile.channels import get_channel
 from axile.common.serialization import to_payload
 from axile.executor import asset_observations, ctp
-from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_ms
+from axile.executor.algorithms.utils.clock import clock_now_ms
 from axile.executor.instrument_catalog import CatalogError
 from axile.server._native import _core
 from axile.server.account_config import apply_config
@@ -32,7 +32,7 @@ from axile.server.account_runtime.runtime import AccountRuntime
 from axile.server.account_runtime.state import display_fields
 from axile.server.account_runtime.transport import PROTOCOL_VERSION, Busy, encode, is_web
 from axile.server.native_store import native_call
-from axile.server.rebalance_preview import preview_portfolio, preview_rebalance
+from axile.server.rebalance_preview import preview_portfolio
 
 
 def _valid_watch(request):
@@ -245,8 +245,7 @@ class AccountService(AccountServiceServicer):
         if provider is None:
             raise NotImplementedError("渠道不支持合约参数")
         await self.runtime.require_idle()
-        # 费率可能按合约逐笔查询，不与单次 SDK 调用共用一个硬超时。
-        values = await self.runtime.read(lambda owner: provider(owner, list(request.symbols)), seconds=60)
+        values = await self.runtime.read(lambda owner: provider(owner, list(request.symbols)))
         return pb.SignalParameters(parameters_json=encode(values))
 
     async def GetRepairTrades(self, request, context):
@@ -258,12 +257,11 @@ class AccountService(AccountServiceServicer):
 
     async def CalculatePortfolio(self, request, context):
         """计算已保存的组合，进程间只传组合 ID 和试算选项。"""
-        async with self.runtime.slot:
-            return await preview_portfolio(self.runtime, request, await self.runtime.current())
+        return await preview_portfolio(self.runtime, request)
 
     async def PlanRebalance(self, request, context):
         """在同一账户槽内运行一次组合，再从常驻账本规划净仓。"""
-        return await preview_rebalance(self.runtime, request)
+        return await preview_portfolio(self.runtime, request, preview=True)
 
     async def GetQuota(self, request, context):
         """仅本机额度监控读取最近一次采样，不访问柜台。"""
@@ -280,7 +278,7 @@ class AccountService(AccountServiceServicer):
 
     async def GetInstruments(self, request, context):
         """初始化中也能独立查询柜台，不能等交易槽位。"""
-        return await native_call(self.runtime.catalog.fetch, request, context.time_remaining())
+        return await native_call(self.runtime.catalog.fetch, request)
 
     async def _ctp(self, query):
         if str(self.runtime.config.trade_channel) != "ctp":
@@ -314,19 +312,18 @@ class AccountService(AccountServiceServicer):
         return pb.Settlement(statement_json=encode(data))
 
     async def GetValuationQuotes(self, request, context):
-        """在 RPC 剩余预算内获取可用的估值行情。"""
+        """请求取消后停止查询后续品种。"""
         try:
             await self.runtime.require_idle()
         except Busy:
             return pb.Quotes()
-        deadline = clock_monotonic() + (context.time_remaining() or 5)
 
         from axile.executor.ctp.settlement import get_valuation_quote
 
         def quotes(owner):
             rows = {}
             for symbol in request.symbols:
-                if clock_monotonic() >= deadline:
+                if context.cancelled():
                     break
                 try:
                     rows[symbol] = encode(to_payload(get_valuation_quote(owner, symbol), mode="json"))
@@ -338,8 +335,7 @@ class AccountService(AccountServiceServicer):
 
     async def GetProductInstruments(self, request, context):
         """按品种查询合约。"""
-        timeout = context.time_remaining() or 5
-        rows = await self._ctp(lambda owner: ctp.query_catalog(owner, list(request.symbols), timeout, by_product=True))
+        rows = await self._ctp(lambda owner: ctp.query_catalog(owner, list(request.symbols), by_product=True))
         return pb.Instruments(rows=[wire(row) for row in rows])
 
     async def Watch(self, requests, context):

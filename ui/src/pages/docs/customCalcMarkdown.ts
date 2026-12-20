@@ -58,7 +58,7 @@ export const CALC_EXAMPLES: CalcExample[] = [
 export const QUERY_RULES = [
   '直接通过 Context 查询资产、行情、挂单和成交。旧脚本的 `context.executor` 指向同一个 Context。',
   '预览从账本读取资产。真实账户的查询可能访问柜台并消耗查询额度。',
-  '自行创建的资源应在 `finally` 中释放。试跑返回普通脚本错误后，账户保持连接。正式目标计算中的脚本错误、连接故障、函数超时或 worker 异常仍可能触发 worker 回收。',
+  '自行创建的资源应在 `finally` 中释放。试跑和手动预览限时 30 秒，正式计算计入账户调仓总时限。超时会丢弃计算结果，保留账户进程。阻塞中的原生调用可能要等到返回后才能停止。',
 ]
 
 export const CONTRACT_RULES = [

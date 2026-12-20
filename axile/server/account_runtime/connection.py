@@ -266,7 +266,7 @@ async def maintain(runtime: AccountRuntime):
 
 async def connect(runtime: AccountRuntime, force: bool, *, connect_account: bool, cooldown: float):
     """串行连接。显式终端登录与柜台初始化各自享有完整超时。"""
-    from axile.server.account_runtime.runtime import bounded
+    from axile.server.native_store import native_call
 
     if connect_account and not force:
         raise ValueError("登录交易账户需要显式连接")
@@ -278,9 +278,8 @@ async def connect(runtime: AccountRuntime, force: bool, *, connect_account: bool
         if plugin.connect_account is None:
             raise NotImplementedError("当前渠道不支持连接交易账户")
         config = from_payload(plugin.account_config_model, runtime.config.account_config)
-        await bounded(plugin.connect_account, config, seconds=60)
-    runtime.catalog.updated = runtime.catalog.loop.time()
-    await bounded(_connect, runtime, force, seconds=60, progress=lambda: runtime.catalog.updated)
+        await native_call(plugin.connect_account, config)
+    await native_call(_connect, runtime, force)
 
 
 def _advance_day(runtime):

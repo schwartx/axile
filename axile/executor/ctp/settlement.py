@@ -330,7 +330,7 @@ def get_valuation_quote(runtime, symbol: str) -> PriceData:
         quote = broker._valuation_quotes.get(symbol)
     if validate_quote(quote, now=broker.market_data_now(), max_age=float("inf"), purpose="sizing"):
         if symbol not in broker._instruments:
-            catalog_execution.ensure_instrument_symbols(runtime, [symbol], timeout=min(broker._timeout, 3.0))
+            catalog_execution.ensure_instrument_symbols(runtime, [symbol])
         if symbol not in broker._instruments:
             raise ValueError(f"未知 CTP 合约: {symbol}")
         quote = dispatch(

@@ -179,7 +179,7 @@ class TQRuntime:
         """返回 owner thread 是否仍在运行."""
         return self._thread.is_alive() and not self._stopped.is_set()
 
-    def call(self, operation: Callable[[object], T], *, timeout: float | None = None, read_only: bool = False) -> T:
+    def call(self, operation: Callable[[object], T], *, timeout: float | None = None) -> T:
         """在 owner thread 执行命令，只读查询可在截止时放弃等待。"""
         if self._stopped.is_set():
             if self._runtime_error is not None:
@@ -190,13 +190,9 @@ class TQRuntime:
         if self._stopped.is_set():
             command.fail_pending(self._stopped_error())
         wait_timeout = self._command_timeout if timeout is None else timeout
-        if read_only:
-            wait_timeout = min(wait_timeout, self._command_timeout)
         if not command.done.wait(wait_timeout):
             if command.cancel():
                 raise TimeoutError("TqSdk 命令排队超时")
-            if read_only:
-                raise TimeoutError("TqSdk 查询等待超时")
             command.done.wait()
         if command.error is not None:
             if isinstance(command.error, MarketDataUnavailableError):
@@ -276,7 +272,7 @@ class TQRuntime:
         超时不取消共享订阅；失败合约记录诊断并省略，交由规划层处理缺失行情。
         已缓存快照保留 SDK 原始时间戳，不等待下一笔更新。
         """
-        deadline = time.monotonic() + timeout
+        deadline = clock_monotonic() + timeout
         self.subscribe(symbols)
         with self._quote_condition:
             states = {symbol: self._subscriptions[symbol] for symbol in dict.fromkeys(symbols)}
@@ -284,7 +280,7 @@ class TQRuntime:
                 if self._stopped.is_set():
                     raise self._stopped_error()
                 pending = {s: state for s, state in states.items() if state.snapshot is None and state.error is None}
-                remaining = deadline - time.monotonic()
+                remaining = deadline - clock_monotonic()
                 if not pending or remaining <= 0:
                     break
                 if threading.current_thread() is self._thread:
@@ -379,9 +375,7 @@ class TQRuntime:
 
     def query_catalog(self, symbols: list[str] | None, timeout: float | None) -> list[Instrument]:
         """在 owner 协程内查询基础资料，调用线程只等待有界结果。"""
-        return list(
-            {row.key: row for _, request in self.catalog_requests(symbols, timeout) for row in request()}.values()
-        )
+        return list({row.key: row for request in self.catalog_requests(symbols, timeout) for row in request()}.values())
 
     def query_product_info(self, products: list[str], timeout: float) -> list[dict]:
         """批量读取在市期货静态规格，无需建立逐合约行情订阅。"""
@@ -443,7 +437,7 @@ class TQRuntime:
         for kind in ("FUTURE", "OPTION"):
             filters = {"product_id": sorted(products)} if requested is not None and kind != "OPTION" else {}
             query = partial(self._query_catalog_kind, kind, filters, requested)
-            yield deadline, partial(self._catalog_command, query, deadline)
+            yield partial(self._catalog_command, query, deadline)
 
     async def _query_catalog_kind(self, kind, filters, requested, api: object, deadline: float) -> list[Instrument]:
         if clock_monotonic() >= deadline:

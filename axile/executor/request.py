@@ -13,7 +13,7 @@ TradeAlgorithm = dict[str, object]
 
 def execution_timeout(account, clear):
     """清仓沿用独立超时，不套用调仓限制。"""
-    return 10 * DEFAULT_EXECUTION_TIMEOUT_SECONDS if clear else account.execution_timeout
+    return account.clear_timeout if clear else account.execution_timeout
 
 
 class AlgorithmParamsError(Exception):

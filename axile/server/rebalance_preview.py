@@ -8,7 +8,7 @@ from axile.common.china_stock import SHANGHAI
 from axile.common.market_calendar import evaluate_channel_calendar_moment
 from axile.common.serialization import to_payload
 from axile.executor import pricing
-from axile.executor.algorithms.utils.clock import clock_now
+from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now
 from axile.executor.catalog_execution import catalog_frozen, resolve_plan_symbols
 from axile.executor.models.execution_result import TargetSizingDecision
 from axile.executor.models.portfolio_target import PortfolioTarget, normalize_target_weights
@@ -18,8 +18,8 @@ from axile.server._native._trading import position_targets, preview_weights, pro
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.transport import encode
 from axile.server.execution.inputs import resolve_account_leverages
-from axile.server.native_store import native_operation
-from axile.server.portfolio_runner import calculate_portfolio
+from axile.server.native_store import native_call, native_operation
+from axile.server.portfolio_runner import PORTFOLIO_FUNCTION_TIMEOUT_SECONDS, calculate_portfolio
 
 
 def _rows(owner, assets, target, channel, rules, forbidden, risk):
@@ -109,40 +109,51 @@ def plan_rebalance(owner, account, portfolio, request):
         catalog_frozen.reset(token)
 
 
-async def preview_rebalance(runtime, request):
+async def preview_portfolio(runtime, request, *, preview=False):
     """在同一账户槽内计算组合和预览，期间不能切换配置。"""
-    from axile.server.account_runtime.runtime import bounded
-
-    await runtime.require_idle()
+    if preview:
+        await runtime.require_idle()
     async with runtime.slot:
         account = await runtime.current()
-        if not request.HasField("draft_source") and not request.portfolio_id:
+        if preview and not request.HasField("draft_source") and not request.portfolio_id:
             if account.portfolio_id is None:
                 raise ValueError("账户未绑定组合")
             request.portfolio_id = account.portfolio_id
-        if not runtime.ready and not request.trial:
-            raise ConnectionError("账户账本尚未就绪")
-        portfolio = await preview_portfolio(runtime, request, account, preview=True)
+        if not runtime.ready:
+            if preview and not request.trial:
+                raise ConnectionError("账户账本尚未就绪")
+            portfolio = await _calculate(None, request, account, preview)
+            if not preview:
+                return portfolio
+            result = pb.RebalancePlan(portfolio=portfolio)
+            if not portfolio.HasField("validation_error_json"):
+                result.planning_error = "请连接账户后预览调仓"
+            return result
+
+        deadline = clock_monotonic() + PORTFOLIO_FUNCTION_TIMEOUT_SECONDS
+
+        def checkpoint():
+            if clock_monotonic() >= deadline:
+                raise TimeoutError("组合计算超时")
+
+        portfolio = await _calculate(runtime, request, account, preview, checkpoint)
+        if not preview:
+            return portfolio
         result = pb.RebalancePlan(portfolio=portfolio)
         if portfolio.HasField("validation_error_json"):
             return result
-        if not runtime.ready:
-            result.planning_error = "请连接账户后预览调仓"
-            return result
         try:
-            rows = await bounded(
-                runtime.read_sync,
-                account,
-                lambda owner: plan_rebalance(owner, account, portfolio, request),
-                seconds=30,
+            rows = await native_call(
+                runtime.read_sync, account, lambda owner: plan_rebalance(owner, account, portfolio, request)
             )
+            checkpoint()
             result.rows_json = encode(rows)
         except (ValueError, RuntimeError, ConnectionError, TimeoutError) as exc:
             result.planning_error = str(exc) or "调仓规划失败"
         return result
 
 
-async def preview_portfolio(runtime, request, account, *, preview=False):
+async def _calculate(runtime, request, account, preview, checkpoint=None):
     """读取选定组合并计算一次目标。"""
     from axile.server.portfolio_function import PortfolioFunctionError
 
@@ -162,6 +173,7 @@ async def preview_portfolio(runtime, request, account, *, preview=False):
             leverage_overrides=overrides,
             output=output,
             preview=preview,
+            checkpoint=checkpoint,
         )
     except PortfolioFunctionError as exc:
         from axile.server.error_details import json_error_value

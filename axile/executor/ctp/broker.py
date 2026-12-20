@@ -95,7 +95,6 @@ from axile.executor.ctp_input_validation import (
     validate_instrument,
 )
 from axile.executor.ctp_query_wait import QueryIdleClock
-from axile.executor.instrument_catalog import catalog_deadline, catalog_remaining
 from axile.executor.instrument_catalog_records import Instrument, from_ctp
 from axile.executor.market_data_validation import (
     DEFAULT_QUOTE_MAX_AGE_SECONDS,
@@ -289,11 +288,9 @@ class CTPBroker(Broker):
         self._market_api: Any = None
         self._trader_spi = self._market_spi = None
         self._catalog_records = {}
-        self._catalog_query_state = threading.local()
 
         self._pending_queries = {}
         self._instruments = {}
-        self._catalog_progress_at = 0.0
         self._quotes = {}
         self._valuation_quotes = {}
         self._quote_time_logged = set()
@@ -365,29 +362,12 @@ class CTPBroker(Broker):
             raise error
         if stage.error:
             raise stage.error
-        self._catalog_progress(name)
 
     def _install_catalog(self, rows: Mapping[str, Instrument]) -> None:
         self._instruments = {row.symbol: row.ctp() for row in self._catalog_records.values()}
 
-    def _catalog_progress(self, phase: str, *, throttled: bool = False) -> None:
-        if self._ready:
-            return
-        now = clock_monotonic()
-        if not throttled or now - self._catalog_progress_at >= 1:
-            self.on_connection("catalog_progress", phase)
-            self._catalog_progress_at = now
-
     def _catalog_checkpoint(self):
         self._require_active_connection()
-        state = self._catalog_query_state
-        fee_deadline = getattr(state, "fee_deadline", None)
-        if fee_deadline is not None and clock_monotonic() >= fee_deadline:
-            raise TimeoutError("手续费查询超时")
-        if getattr(state, "active", False):
-            if state.deadline is not None and clock_monotonic() >= state.deadline:
-                raise TimeoutError("合约资料查询超时")
-            return
 
     def _send_stage(self, name, request, stage):
         try:
@@ -480,7 +460,7 @@ class CTPBroker(Broker):
         self.connection.step("channel_ready", "passed", step_details(self, "channel_ready"))
         self.connection.succeeded()
 
-    def _send(self, name, req, *, rid=None, stage=None, deadline=None):
+    def _send(self, name, req, *, rid=None, stage=None):
         """每次分配一个请求号。先登记回调，再调用一次原生接口。"""
         if hasattr(req, "InstrumentID"):
             validate_instrument(
@@ -489,7 +469,7 @@ class CTPBroker(Broker):
             )
         if rid is None:
             rid = self._next_id()
-        with self._sending(name, req, rid, stage, deadline):
+        with self._sending(name, req, rid, stage):
             code = self.request(name, req, rid)
         if code == 0:
             return rid
@@ -532,19 +512,15 @@ class CTPBroker(Broker):
         raise error
 
     @contextmanager
-    def _sending(self, name, req, rid, stage, deadline):
+    def _sending(self, name, req, rid, stage):
         with self._lock:
             self._require_active_connection()
-            if name.startswith("ReqQry"):
-                self._catalog_checkpoint()
             if name in {"ReqOrderInsert", "ReqExecOrderInsert", "ReqOptionSelfCloseInsert"}:
                 self._require_session_ready(str(req.InstrumentID))
                 if name == "ReqOrderInsert":
                     self._validate_order_quote(str(req.InstrumentID), req.LimitPrice, req.OrderPriceType)
             elif name in {"ReqOrderAction", "ReqExecOrderAction", "ReqOptionSelfCloseAction"}:
                 self._require_session_ready()
-            if deadline is not None and clock_monotonic() >= deadline:
-                raise TimeoutError("CTP 委托查询超时")
             if stage is not None:
                 stage.request_id = rid
                 if isinstance(stage, _PendingQuery):
@@ -574,29 +550,18 @@ class CTPBroker(Broker):
 
     def _query_connected(self, name, req, *, timeout=None):
         wait_seconds = self._timeout if timeout is None else timeout
-        order_deadline = None
-        if name == "ReqQryOrder" and timeout is not None:
-            wait_seconds = min(wait_seconds, self._timeout)
-            order_deadline = clock_monotonic() + wait_seconds
-        state = self._catalog_query_state
-        catalog = getattr(state, "active", False)
-        slot_timeout = None if catalog and state.deadline is None else wait_seconds
-        # 先取得柜台查询权，再开目录会话，提交完成才释放查询权。
-        with self._query_slot(slot_timeout):
+        with self._query_slot(None if name == "ReqQryInstrument" else wait_seconds):
             pending = _PendingQuery([], threading.Event())
             pending.timeout = wait_seconds
             if name == "ReqQryInstrument":
                 pending.idle = QueryIdleClock(clock_monotonic)
             try:
-                self._send(name, req, stage=pending, deadline=order_deadline)
+                self._send(name, req, stage=pending)
                 if pending.idle is not None:
                     pending.idle.sent()
-                if order_deadline is not None:
-                    wait_seconds = max(0.0, order_deadline - clock_monotonic())
                 self._wait_query(pending, name, timeout=wait_seconds)
                 if pending.error:
                     raise pending.error
-                self._catalog_progress(f"{name}完成")
                 return list(pending.rows)
             finally:
                 pending.done.set()
@@ -626,60 +591,37 @@ class CTPBroker(Broker):
             pending.idle.processing_seconds,
         )
 
-    def query_catalog(
-        self, symbols: list[str] | None, timeout: float | None, *, by_product: bool = False
-    ) -> list[Instrument]:
-        """复用当前会话；全量发一次，按需由 CTP 逐个指定合约。"""
-        if symbols is not None:
-            for item in symbols:
-                exchange, separator, local = item.partition(".")
-                if separator:
-                    if exchange not in {"SHFE", "DCE", "CZCE", "CFFEX", "INE", "GFEX"}:
-                        raise ValueError("不支持的交易所代码")
-                    validate_instrument(local)
-                else:
-                    validate_instrument(item)
-        state = self._catalog_query_state
-        state.active = True
-        state.deadline = catalog_deadline(timeout)
-        records = []
-        try:
-            for symbol in symbols if symbols is not None else [None]:
-                request: Any = td.CThostFtdcQryInstrumentField()
-                if symbol is not None:
-                    exchange, separator, local = symbol.partition(".")
-                    if by_product:
-                        request.ProductID = local
-                    else:
-                        request.InstrumentID = local if separator else exchange
-                    if separator:
-                        request.ExchangeID = exchange
-                response_timeout = catalog_remaining(state.deadline)
-                rows = self._query("ReqQryInstrument", request, timeout=response_timeout)
-                catalog_remaining(state.deadline)
-                converted = (from_ctp(vars(row)) for row in rows if not by_product or row.IsTrading)
-                if by_product:
-                    records.extend(
-                        record
-                        for record in converted
-                        if record is not None
-                        and record.kind == "FUTURE"
-                        and record.exchange == request.ExchangeID
-                        and record.extra.get("ProductID") == request.ProductID
-                    )
-                else:
-                    records.extend(record for record in converted if record is not None)
-            return records
-        finally:
-            state.active = False
-            state.deadline = None
+    def query_catalog(self, symbol: str | None, *, by_product: bool = False) -> list[Instrument]:
+        """一次查询一个合约、一个品种或全量目录。"""
+        request: Any = td.CThostFtdcQryInstrumentField()
+        if symbol is not None:
+            exchange, separator, local = symbol.partition(".")
+            if separator:
+                if exchange not in {"SHFE", "DCE", "CZCE", "CFFEX", "INE", "GFEX"}:
+                    raise ValueError("不支持的交易所代码")
+                request.ExchangeID = exchange
+            validate_instrument(local if separator else symbol)
+            if by_product:
+                request.ProductID = local
+            else:
+                request.InstrumentID = local if separator else exchange
+        rows = self._query("ReqQryInstrument", request)
+        converted = (from_ctp(vars(row)) for row in rows if not by_product or row.IsTrading)
+        if by_product:
+            return [
+                record
+                for record in converted
+                if record is not None
+                and record.kind == "FUTURE"
+                and record.exchange == request.ExchangeID
+                and record.extra.get("ProductID") == request.ProductID
+            ]
+        return [record for record in converted if record is not None]
 
     def _query_session_rows(self, step, request_name, request):
         """查询并推进连接诊断进度。"""
         self.connection.step(step, "running")
         rows = self._query(request_name, request)
-        for row in rows:
-            self._catalog_progress("对账记录", throttled=True)
         return rows
 
     def query_margin_rates(self, symbol: str) -> dict[str, object]:
@@ -729,14 +671,7 @@ class CTPBroker(Broker):
         req = td.CThostFtdcQryInstrumentCommissionRateField()
         req.BrokerID, req.InvestorID, req.InstrumentID = config.broker_id, config.investor_id, symbol
         req.ExchangeID = str(getattr(self._instruments.get(symbol), "ExchangeID", ""))
-        timeout = min(self._timeout, 3.0)
-        state = self._catalog_query_state
-        previous = getattr(state, "fee_deadline", None)
-        state.fee_deadline = clock_monotonic() + timeout
-        try:
-            rows = self._query("ReqQryInstrumentCommissionRate", req, timeout=timeout)
-        finally:
-            state.fee_deadline = previous
+        rows = self._query("ReqQryInstrumentCommissionRate", req, timeout=min(self._timeout, 3.0))
         product = _trading.futures_product(symbol) if "." not in symbol else None
         candidates = [row for row in rows if str(getattr(row, "InstrumentID", "")).upper() in {symbol.upper(), product}]
         exact = [row for row in candidates if str(row.InstrumentID).upper() == symbol.upper()]
@@ -890,12 +825,12 @@ class CTPBroker(Broker):
             self.logger.warning("CTP 持仓行情快照查询失败: symbol={} error={}", symbol, exc)
         return None
 
-    def query_recent_orders(self, symbol=None, *, timeout: float | None = None):
+    def query_recent_orders(self, symbol=None):
         """查询当前交易日柜台委托，包含真实终态。"""
         if symbol is not None:
             validate_instrument(symbol, allow_all=True)
         req = build_query_orders(self._config(), symbol)
-        rows = self._query("ReqQryOrder", req, timeout=timeout)
+        rows = self._query("ReqQryOrder", req)
         return [self._convert_order(row) for row in rows]
 
     def market_data_error(self, quote, *, purpose="order", now=None):
@@ -948,10 +883,10 @@ class CTPBroker(Broker):
         quotes, errors = self._position_valuation_quotes(positions, cache_only=cache_only)
         return to_account_assets(account, positions, self._instruments, quotes=quotes, quote_errors=errors)
 
-    def reconcile_terminal_order(self, symbol, order_id, **kwargs):
+    def reconcile_terminal_order(self, symbol, order_id):
         """只返回确实匹配的柜台委托。"""
         validate_instrument(symbol)
-        for order in self.query_recent_orders(symbol, timeout=kwargs.get("timeout")):
+        for order in self.query_recent_orders(symbol):
             if order.symbol == symbol and order.order_id == order_id:
                 return order
         self.logger.info(f"单订单对账未找到 {order_id}，保持未知/待对账，不伪造成撤单")
@@ -1383,8 +1318,6 @@ class CTPBroker(Broker):
                 p.error = _error(info, "查询")
                 if row is not None and not p.error:
                     p.rows.append(_copy_native_row(row))
-                if p.idle is not None:
-                    self._catalog_progress("合约记录", throttled=True)
                 if last or p.error:
                     p.done.set()
         except Exception as exc:
@@ -1801,10 +1734,3 @@ class CTPBroker(Broker):
         self._monitoring = False
         self._fail_waiters(ConnectionError("CTP 会话已关闭"))
         self._market_connected = self._trader_connected = False
-
-    def check_query_deadline(self) -> None:
-        """费用查询等待额度时也检查本线程期限，不修改共享 guard 回调。"""
-        state = self._catalog_query_state
-        deadline = getattr(state, "fee_deadline", None)
-        if deadline is not None and clock_monotonic() >= deadline:
-            raise TimeoutError("手续费查询超时")

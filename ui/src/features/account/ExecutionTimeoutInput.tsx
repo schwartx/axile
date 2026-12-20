@@ -2,6 +2,7 @@ import { DurationInput } from '@/components/ui/DurationInput'
 import { ExecutionTimeoutHelp } from '@/features/account/ExecutionTimeoutHelp'
 
 interface ExecutionTimeoutInputProps {
+  label: string
   id?: string
   value: string
   onChange: (value: string) => void
@@ -14,6 +15,7 @@ interface ExecutionTimeoutInputProps {
  * 账户执行超时：时分秒编辑，保留 30 秒步进、至少 1 秒与帮助入口。
  */
 export function ExecutionTimeoutInput({
+  label,
   id,
   value,
   onChange,
@@ -30,11 +32,11 @@ export function ExecutionTimeoutInput({
         onChange={onChange}
         step={30}
         min={1}
-        ariaLabel="执行超时"
+        ariaLabel={label}
         invalid={invalid}
         describedBy={describedBy}
       />
-      <ExecutionTimeoutHelp />
+      <ExecutionTimeoutHelp label={label} />
     </div>
   )
 }

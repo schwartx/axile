@@ -145,7 +145,7 @@ function acquire(id: number, publish: (row: AccountOverview | null) => void) {
     subscribeAccount(id, { topic: Topic.CONNECTION }, update => {
       useLiveConnection.setState(s => {
         const frames = { ...s.frames }
-        if (update?.connection) frames[id] = detail(update.connection)
+        if (update?.connection) frames[id] = { ...detail(update.connection), instanceId: update.instanceId }
         else delete frames[id]
         return { frames }
       })

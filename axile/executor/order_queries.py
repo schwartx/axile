@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from axile.executor.quota import dispatch
 from axile.executor.termination import ExecutionTerminated
-from axile.executor.termination_cleanup import cleanup_timeout
 from axile.server._native._trading import Order, Trade
 
 if TYPE_CHECKING:
@@ -61,13 +60,11 @@ def refresh_pending_orders(runtime, symbol: str | None = None, *, _reservation: 
 
 def _read_pending(runtime, symbol: str | None = None) -> list[Order]:
     if runtime.channel_type == "ctp":
-        return _read_recent_orders(runtime, symbol, timeout=cleanup_timeout())
+        return _read_recent_orders(runtime, symbol)
     if runtime.channel_type == "gm":
         from axile.executor.gm import reports
 
         return reports.get_pending_orders(runtime, symbol)
-    if runtime.channel_type == "tq":
-        return runtime.broker.get_pending_orders(symbol, timeout=cleanup_timeout())
     return runtime.broker.get_pending_orders(symbol)
 
 
@@ -94,15 +91,13 @@ def _read_trades(runtime, symbol: str, order_id: str) -> list[Trade]:
     return runtime.broker.query_trades(symbol, order_id)
 
 
-def reconcile_terminal_order(
-    runtime, symbol: str, order_id: str, *, _reservation: int | None = None, **kwargs: Any
-) -> Order | None:
+def reconcile_terminal_order(runtime, symbol: str, order_id: str, *, _reservation: int | None = None) -> Order | None:
     """执行核对、管理查询及清理共用一次单笔查询授权。"""
     symbol = runtime.broker._normalize_symbol(symbol)
 
     def reconcile():
         watermark = runtime.ledger.order_version
-        report = _read_order(runtime, symbol, order_id, **kwargs)
+        report = _read_order(runtime, symbol, order_id)
         return _accept_order_query(runtime, (symbol, order_id), report, watermark, project=_reservation is None)
 
     return dispatch(
@@ -110,19 +105,15 @@ def reconcile_terminal_order(
     )
 
 
-def _read_order(runtime, symbol: str, order_id: str, **kwargs) -> Order | None:
+def _read_order(runtime, symbol: str, order_id: str) -> Order | None:
     """返回柜台单笔事实。渠道无查询接口时账本沿用已确认的回报。"""
     if runtime.channel_type == "gm":
         from axile.executor.gm import reports
 
-        return reports.reconcile_terminal_order(runtime, symbol, order_id, **kwargs)
-    if runtime.channel_type in {"ctp", "tq"} and kwargs.get("timeout") is None:
-        kwargs["timeout"] = cleanup_timeout()
+        return reports.reconcile_terminal_order(runtime, symbol, order_id)
     if runtime.channel_type == "ctp":
-        return dispatch(
-            runtime, "ReqQryOrder", partial(runtime.broker.reconcile_terminal_order, symbol, order_id, **kwargs)
-        )
-    return runtime.broker.reconcile_terminal_order(symbol, order_id, **kwargs)
+        return dispatch(runtime, "ReqQryOrder", partial(runtime.broker.reconcile_terminal_order, symbol, order_id))
+    return runtime.broker.reconcile_terminal_order(symbol, order_id)
 
 
 def _accept_order_query(
@@ -164,11 +155,11 @@ def query_recent_orders(runtime, symbol: str | None = None) -> list[Order]:
     return dispatch(runtime, "query_order", lambda: _read_recent_orders(runtime, normalized), symbol=normalized)
 
 
-def _read_recent_orders(runtime, symbol: str | None = None, *, timeout=None) -> list[Order]:
+def _read_recent_orders(runtime, symbol: str | None = None) -> list[Order]:
     """外部渠道未实现历史查询时明确报告能力缺失。"""
     if runtime.channel_type == "ctp":
         broker = runtime.broker
-        return dispatch(runtime, "ReqQryOrder", partial(broker.query_recent_orders, symbol, timeout=timeout))
+        return dispatch(runtime, "ReqQryOrder", partial(broker.query_recent_orders, symbol))
     if runtime.channel_type == "gm":
         from axile.executor.gm import reports
 

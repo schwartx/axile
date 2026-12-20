@@ -194,6 +194,7 @@ export interface ChannelCapability {
     long_leverage: number
     short_leverage: number
     execution_timeout: number
+    clear_timeout: number
     trade_algorithm: AlgorithmRef | null
     empty_positions_algorithm: AlgorithmRef | null
   }
@@ -260,6 +261,7 @@ export interface ConnectionPresentation {
 }
 
 export interface AccountConnectionDetail extends AccountConnection {
+  instanceId?: string
   last_failure?: AccountConnectionFailure | null
   error: Record<string, unknown> | null
   presentation?: ConnectionPresentation | null
@@ -314,8 +316,9 @@ export interface Account {
   write_empty_record: number | null
   /** 录制已有连接上的回放数据；旧响应缺失时默认关闭。 */
   replay_recording_enabled?: boolean
-  /** 执行层总超时（秒）。一次执行跑满该额度即硬中断（不撤单），与算法级 `max_wait_seconds` 不同层。 */
+  /** 账户就绪后，调仓与清仓各自的总时限（秒）。 */
   execution_timeout: number
+  clear_timeout: number
   updated_at: string
   created_at: string
 }

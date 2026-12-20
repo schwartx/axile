@@ -26,6 +26,7 @@ export interface AccountDraft {
   longLeverage: string
   shortLeverage: string
   executionTimeout: string
+  clearTimeout: string
   autoOn: boolean
   /** 快捷 tab 选中的预设 id（可多选，高级组合后较少使用）。 */
   presetIds: string[]
@@ -76,6 +77,7 @@ const initialAcct: AccountDraft = {
   futuresClosePolicy: defaultClosePolicy(),
   ...defaultLeveragesForChannel(''),
   executionTimeout: defaultExecutionTimeoutForChannel(''),
+  clearTimeout: '',
   autoOn: true,
   presetIds: [],
   nightOn: false,

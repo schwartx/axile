@@ -5,6 +5,7 @@ from typing import Any, cast
 import loguru
 
 from axile.executor.models.portfolio_target import PortfolioTarget, TargetMode, normalize_target_weights
+from axile.executor.termination import ExecutionTerminated
 from axile.server.db.models.account import Account
 from axile.server.execution.inputs import (
     resolve_account_leverages,
@@ -34,7 +35,10 @@ async def _portfolio_target(runtime, account, execution_id):
         target = await calculate_portfolio(
             runtime, account, portfolio["custom_calc_py_code"], execution_id=execution_id
         )
+    except ExecutionTerminated:
+        raise
     except Exception as exc:
+        runtime.executor.controller.checkpoint(runtime.ledger)
         line = getattr(exc, "error_line", None)
         where = f"（第 {line} 行）" if isinstance(line, int) else ""
         raise PortfolioCalculationError(f"自定义组合脚本执行失败{where}，具体原因见执行证据") from exc

@@ -27,6 +27,7 @@ from axile.server.account_config import (
 )
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.supervisor import get_supervisor
+from axile.server.account_runtime.transport import Busy
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import _account_operation, _account_read_request, _get_account_or_404
 from axile.server.db.models import AccountCreate
@@ -218,6 +219,15 @@ async def _set_account_archived(account_id: int, *, archived: bool) -> dict[str,
         if archived:
             await get_supervisor().stop_locked(account_id)
     return await _account_response(result)
+
+
+@router.post("/{account_id}/restart", status_code=204)
+async def restart_account(account_id: int, instance_id: str) -> None:
+    """仅显式重启指定账户进程，不重放已提交的交易。"""
+    try:
+        await asyncio.shield(get_supervisor().restart(account_id, instance_id))
+    except Busy as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
 
 
 @router.post("/{account_id}/archive", response_model=None)

@@ -101,21 +101,17 @@ impl Driver {
                 }
             })
     }
-    pub fn request_budget(
+    pub fn authorize_request(
         &self,
         cmd: &Command,
         id: &str,
         op: &str,
         symbol: Option<&str>,
-        deadlines: Vec<f64>,
     ) -> LedgerResult<(Option<f64>, bool)> {
-        let mut limit = deadlines.into_iter().reduce(f64::min);
-        let run = &self.run;
-        let driver = self;
-        if driver.control != id {
+        if self.control != id {
             return Err(invalid("流控请求不属于当前执行"));
         }
-        let cleanup = if let Action::Cleanup(action, _) = &cmd.action {
+        if let Action::Cleanup(action) = &cmd.action {
             let expected = match action {
                 Cleanup::Query(s) => s,
                 Cleanup::Cancel(k) | Cleanup::Reconcile(k) => &k.0,
@@ -125,23 +121,15 @@ impl Driver {
             {
                 return Err(invalid("清理只允许本品种撤单和查询"));
             }
-            true
-        } else {
-            false
-        };
-        if driver.stop.is_some() && !cleanup {
+            return Ok((None, true));
+        }
+        if self.stop.is_some() {
             return Err(invalid("执行已中断"));
         }
-        if let Some(until) = self.command_deadline(run, cmd)? {
-            limit = Some(limit.map_or(until, |t| t.min(until)));
-        }
-        Ok((limit, cleanup))
+        Ok((self.command_deadline(&self.run, cmd)?, false))
     }
     fn command_deadline(&self, run: &str, cmd: &Command) -> LedgerResult<Option<f64>> {
-        if let Action::Cleanup(_, until) = &cmd.action {
-            return Ok(Some(*until));
-        }
-        if matches!(&cmd.action, Action::Stop(..)) {
+        if matches!(&cmd.action, Action::Stop(..) | Action::Cleanup(_)) {
             return Ok(None);
         }
         self.require(run)?;
