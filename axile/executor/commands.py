@@ -53,7 +53,7 @@ def perform(pump, owner, cmd: Any) -> tuple:
             _subscribe(pump, owner, cmd.symbols)
         case "submit":
             return answer(order_id=_submit(pump, owner, cmd))
-        case "cancel":
+        case "cancel" | "cleanup_cancel":
             _cancel(pump, owner, cmd)
         case "reconcile":
             order_queries.reconcile_terminal_order(owner, *cmd.key, _reservation=cmd.ticket)
@@ -72,9 +72,6 @@ def perform(pump, owner, cmd: Any) -> tuple:
             _refresh(pump, owner)
         case "cleanup_query":
             order_queries.refresh_pending_orders(owner, cmd.key[0])
-        case "cleanup_cancel":
-            if not order_cancellation.cancel_order(owner, *cmd.key, _prepared=pump.prepared):
-                raise ExecutionError("COMMON.CANCEL.FAILED", "撤单失败，订单终态尚未确认")
         case "cleanup_reconcile":
             order_queries.reconcile_terminal_order(owner, *cmd.key)
         case "stop":
@@ -104,10 +101,15 @@ def _cancel(pump, owner, cmd):
         if not _authorize(pump, cmd):
             raise ExecutionError("COMMON.EXECUTION.CANCELLED", "原单已终态，无需撤销")
 
-    if not _authorize(pump, cmd):
+    ticket = cmd.ticket if cmd.kind == "cancel" else None
+    if ticket is not None and not _authorize(pump, cmd):
         return
     if not order_cancellation.cancel_order(
-        owner, *cmd.key, _reservation=cmd.ticket, _validate=validate_cancel, _prepared=pump.prepared
+        owner,
+        *cmd.key,
+        _reservation=ticket,
+        _validate=validate_cancel if ticket is not None else None,
+        _prepared=pump.prepared,
     ):
         raise ExecutionError("COMMON.CANCEL.FAILED", "撤单失败，订单终态尚未确认")
 
