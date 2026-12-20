@@ -835,7 +835,6 @@ class CTPBroker(Broker):
             "missing_price_limits_or_tick": "缺少涨跌停或最小变价单位",
             "invalid_book_price": "盘口价格无效",
             "invalid_last_price": "参考价格无效",
-            "crossed_book": "盘口买卖价交叉",
         }.get(error, "行情校验未通过")
 
     def _load_contract(self, symbol):
