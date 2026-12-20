@@ -21,6 +21,11 @@ def _signal_spec_key(symbol: str, year: int | None = None) -> str:
     return normalize_catalog_symbol(symbol.upper(), reference_year=year)
 
 
+def _catalog_keys(symbols: list[str]) -> dict[str, str]:
+    year = catalog_year()
+    return {raw: normalize_catalog_symbol(raw, reference_year=year) for raw in symbols}
+
+
 class CatalogError(RuntimeError):
     """必要资料不可用时在下单前终止执行。"""
 
@@ -137,7 +142,7 @@ class InstrumentCatalog:
     def cached(self, symbol: str) -> Instrument | None:
         """只读当前目录，缺失时不调度查询。"""
         with self._lock:
-            return self._find(symbol)
+            return self._find(normalize_catalog_symbol(symbol))
 
     def configure_signal_specs(self, rows: Iterable[Instrument], save: SaveSignalSpecs) -> None:
         """恢复已保存的静态规格，交易目录继续由在线来源提供。"""
@@ -194,7 +199,6 @@ class InstrumentCatalog:
             return deleted
 
     def _find(self, symbol: str) -> Instrument | None:
-        symbol = normalize_catalog_symbol(symbol)
         if "." in symbol:
             row = self._rows.get(symbol)
             return row if row is not None and not row.expired() else None
@@ -247,17 +251,16 @@ class InstrumentCatalog:
         if timeout is None and not require_specs:
             timeout = self.limits.ensure
         deadline = catalog_deadline(timeout)
+        keys = _catalog_keys(symbols)
         waited_for_fill = False
         while True:
             with self._lock:
-                current = {raw: self._find(raw) for raw in symbols}
+                current = {raw: self._find(key) for raw, key in keys.items()}
                 if require_specs:
                     current = {raw: row if row is not None and row.has_specs else None for raw, row in current.items()}
                 if all(row is not None for row in current.values()):
                     return {raw: row for raw, row in current.items() if row is not None}, waited_for_fill
-                missing = list(
-                    dict.fromkeys(normalize_catalog_symbol(raw) for raw, row in current.items() if row is None)
-                )
+                missing = list(dict.fromkeys(keys[raw] for raw, row in current.items() if row is None))
                 if cache_only:
                     raise CatalogError(f"共享目录缺少合约资料: {', '.join(missing)}", "CATALOG.NOT_FOUND")
                 waited_for_fill = True
@@ -298,12 +301,11 @@ class InstrumentCatalog:
     ) -> dict[str, Instrument]:
         """有界查询指定原会话，跳过共享缓存和补齐任务，不改写缓存。"""
         deadline = catalog_deadline(timeout)
-        rows, _ = self._load(symbols, deadline, require_specs=require_specs, source_name=source_name)
+        keys = _catalog_keys(symbols)
+        unique = list(dict.fromkeys(keys.values()))
+        rows, _ = self._load(unique, deadline, require_specs=require_specs, source_name=source_name)
         catalog_remaining(deadline)
-        return {
-            symbol: next(row for row in rows if normalize_catalog_symbol(symbol) in {row.key, row.symbol})
-            for symbol in symbols
-        }
+        return {raw: next(row for row in rows if key in {row.key, row.symbol}) for raw, key in keys.items()}
 
     def _call(self, query: Query, symbols: list[str] | None, timeout: float | None) -> list[Instrument]:
         attempt = _Attempt()
@@ -386,7 +388,7 @@ class InstrumentCatalog:
                     row.validate(require_specs=require_specs or source.channel == "ctp")
                 if symbols is not None:
                     for symbol in symbols:
-                        matches = [r for r in rows if normalize_catalog_symbol(symbol) in {r.key, r.symbol}]
+                        matches = [r for r in rows if symbol in {r.key, r.symbol}]
                         if not matches:
                             raise CatalogError(f"合约资料不存在: {symbol}", "CATALOG.NOT_FOUND")
                         if len(matches) > 1:
