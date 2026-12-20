@@ -559,17 +559,14 @@ class Executor(ExecutionLoop):
         from axile.executor import planning
 
         self.controller.checkpoint(self.book)
-        if self.close_all_positions:
-            self.snapshot = read_assets()
-
-        self.forbidden_symbols, self.risk_symbols = limits
         # 历史账户允许空配置，未单独覆盖的品种沿用原默认算法。
         self.algorithm = evidence["algorithm"] or {"method": "SINGLE-MAKER"}
         self.product_algorithms = evidence.get("product_algorithms", {})
         self.gm_session = evidence.get("gm_session")
-        self.last_target = {}
+        previous = {}
         if self.close_all_positions:
-            current, self.last_target = _trading.clear_targets(
+            self.snapshot = read_assets()
+            current, previous = _trading.clear_targets(
                 self.book,
                 model in (OrderParamModel.OFFSET, OrderParamModel.POSITION_SIDE),
             )
@@ -579,9 +576,8 @@ class Executor(ExecutionLoop):
         self.target, self.trade_rules, self.forbidden_symbols, self.risk_symbols, self.last_target = resolve(
             target,
             self.config,
-            self.forbidden_symbols,
-            self.risk_symbols,
-            self.last_target,
+            *limits,
+            previous,
         )
         if not self.close_all_positions:
             self.snapshot = read_assets(
