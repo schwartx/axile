@@ -43,7 +43,7 @@ def record_quote(owner, quote):
                 **quality,
                 "last_price": quote.last_price,
                 "last_price_kind": quote.price_basis or "trade",
-                "volume": quote.volume if quote.volume_known else None,
+                "volume": quote.known_volume,
                 "volume_kind": "cumulative" if quote.volume_is_cumulative else "delta",
             },
         )
