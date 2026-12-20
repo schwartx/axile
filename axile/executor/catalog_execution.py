@@ -8,7 +8,6 @@ from dataclasses import replace
 from axile.channels.algorithm_scopes import is_futures_product_scope
 from axile.executor import asset_observations, quota
 from axile.executor.algorithms.utils.clock import clock_monotonic
-from axile.executor.futures_combination import parse_combination_legs
 from axile.executor.instrument_catalog import CatalogError
 from axile.executor.instrument_catalog_records import Instrument, normalize_catalog_symbol
 
@@ -91,8 +90,6 @@ def load_symbols(broker, catalog, symbols, check_catalog, timeout=None):
             underlying = str(record.extra.get("UnderlyingInstrID", "") or "")
             if record.kind == "OPTION" and underlying:
                 dependencies.append(f"{record.exchange}.{underlying.split('.')[-1]}")
-            if record.kind == "COMBINE":
-                dependencies.extend(f"{record.exchange}.{leg}" for leg in parse_combination_legs(record.symbol) or ())
         available = {alias for row in rows.values() for alias in (row.key, row.symbol)}
         missing = [symbol for symbol in dict.fromkeys(dependencies) if symbol not in available]
         if not missing:

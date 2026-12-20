@@ -1,6 +1,6 @@
 """CTP 持仓汇总与分项的原生展示字段。"""
 
-from axile.executor.position_attributes import native_position_attributes, native_value, sum_native_position_attributes
+from axile.executor.position_attributes import native_position_attributes, sum_native_position_attributes
 
 _ADDITIVE = {
     "today_volume": "TodayPosition",
@@ -19,9 +19,6 @@ _ADDITIVE = {
     "commission": "Commission",
     "long_frozen": "LongFrozen",
     "short_frozen": "ShortFrozen",
-    "combination_volume": "CombPosition",
-    "comb_long_frozen": "CombLongFrozen",
-    "comb_short_frozen": "CombShortFrozen",
     "strike_frozen": "StrikeFrozen",
     "strike_frozen_amount": "StrikeFrozenAmount",
     "abandon_frozen": "AbandonFrozen",
@@ -36,9 +33,6 @@ _ADDITIVE = {
 
 def ctp_position_fields(row: object) -> dict[str, float | str]:
     """保留单条柜台持仓中的业务字段，不带账户凭据。"""
-    if native_value(row, "combination_origin"):
-        # 拆腿继承的组合金额并非单腿金额，不能冒充该腿的成本、盈亏或保证金。
-        return native_position_attributes(row, {"volume": "Position", "today_volume": "TodayPosition"})
     return native_position_attributes(
         row,
         {

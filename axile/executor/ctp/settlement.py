@@ -4,9 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from functools import partial
-from math import isfinite
 from typing import Any, cast
-from zoneinfo import ZoneInfo
 
 from openctp_ctp import thosttraderapi as td
 
@@ -17,10 +15,8 @@ from axile.common.serialization import encode_fields
 from axile.common.trading_calendar import is_trading_day
 from axile.executor import catalog_execution, order_queries
 from axile.executor.algorithms.utils.clock import (
-    clock_now,
     clock_now_iso,
 )
-from axile.executor.asset_observations import is_degraded_snapshot_source
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import OrderDirection, OrderType
 from axile.executor.ctp.broker import (
@@ -83,27 +79,6 @@ def query_positions_and_cash(runtime):
     )
     assets = to_account_assets(accounts[-1], positions, broker._instruments, quotes=quotes, quote_errors=errors)
     return assets
-
-
-@contextmanager
-def verified_positions(runtime, assets, execution, version):
-    """在同一交易会话内核对日期、组合仓位及查询期间的柜台变动。"""
-    with runtime.broker._lock:
-        if execution is not None:
-            if version != idle_position_version(runtime, reconciling=True):
-                raise CtpRequestError("读取初始持仓期间委托或成交发生变化，请重新执行")
-            if is_degraded_snapshot_source(assets.source) or any(
-                not isfinite(p.volume)
-                or p.combination_origin
-                or (p.trading_day or runtime.broker._trading_day) != runtime.broker._trading_day
-                for p in assets.positions
-            ):
-                raise CtpRequestError("初始持仓不完整或有组合仓位，无法建立本轮持仓账本")
-        runtime.broker._require_session_ready()
-        try:
-            yield runtime.broker._trading_day, clock_now(tz=_SHANGHAI).timestamp() * 1000
-        except AccountRevisionChanged as exc:
-            raise CtpRequestError("柜台持仓与委托或逐笔成交尚未对齐，已阻断本次下单") from exc
 
 
 def _require_execution_ledger(runtime, execution: str | None) -> int:
@@ -198,9 +173,6 @@ def _order_fields(ledger, symbol, order_id):
         "exchange_id": exchange,
         "offset_flag": offset,
     }
-
-
-_SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 
 def _accept_report(broker, ledger, row):

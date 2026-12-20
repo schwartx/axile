@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.models.cash_flow import ChannelCashFlow, IncomeEntry
 from axile.executor.quota import dispatch
 from axile.server._native._trading import DEGRADED_SOURCES
@@ -59,13 +60,11 @@ def initial_assets(runtime, expected, *, deadline=None, require_positions=False,
             raise
         if execution is not None:
             return settlement.read_execution_assets(runtime, execution)
-        version = settlement.idle_position_version(runtime, reconciling=True)
-        if version is None:
+        if settlement.idle_position_version(runtime, reconciling=True) is None:
             cancel_all_orders(runtime)
-            version = settlement.idle_position_version(runtime, reconciling=True)
-        if version is None:
-            raise CtpRequestError("上轮委托或成交尚未核清，已阻断本次下单")
-        return sync_ctp_positions(runtime, expected, version)
+            if settlement.idle_position_version(runtime, reconciling=True) is None:
+                raise CtpRequestError("上轮委托或成交尚未核清，已阻断本次下单")
+        return sync_ctp_positions(runtime, expected)
 
     execution = ledger.initial_execution(expected, require_positions)
     if execution is not None:
@@ -77,7 +76,7 @@ def initial_assets(runtime, expected, *, deadline=None, require_positions=False,
     return get_account_assets(runtime, execution=expected, deadline=deadline)
 
 
-def sync_ctp_positions(runtime, execution=None, version=None):
+def sync_ctp_positions(runtime, execution=None):
     """柜台分别查询持仓和资金时，按账本版本核对查询期间收到的回报。"""
     from axile.executor import order_queries
     from axile.executor.ctp import settlement
@@ -90,7 +89,13 @@ def sync_ctp_positions(runtime, execution=None, version=None):
     assets = settlement.query_positions_and_cash(runtime)
     totals = Turnover.aggregate(assets)
     fills = settlement.query_recent_trades(runtime) if totals is None or ledger.needs_fills(totals) else None
-    with settlement.verified_positions(runtime, assets, execution, version) as (day, observed):
+    with runtime.broker._lock:
+        runtime.broker._require_session_ready()
         return ledger.remember_assets(
-            assets, trading_day=day, ctp=(totals, observed), confirmed=fills, execution=execution, revision=revision
+            assets,
+            trading_day=runtime.broker._trading_day,
+            ctp=(totals, clock_now().timestamp() * 1000),
+            confirmed=fills,
+            execution=execution,
+            revision=revision,
         )

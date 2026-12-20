@@ -95,7 +95,6 @@ from axile.executor.ctp_input_validation import (
     validate_instrument,
 )
 from axile.executor.ctp_query_wait import QueryIdleClock
-from axile.executor.futures_combination import split_combination_position
 from axile.executor.instrument_catalog import catalog_deadline, catalog_remaining
 from axile.executor.instrument_catalog_records import Instrument, from_ctp
 from axile.executor.market_data_validation import (
@@ -177,10 +176,9 @@ def _position_catalog_symbols(positions) -> list[str]:
     for row in positions:
         if int(getattr(row, "Position", 0) or 0) <= 0:
             continue
-        for leg in split_combination_position(row) or [row]:
-            symbol = leg.get("InstrumentID", "") if isinstance(leg, dict) else getattr(leg, "InstrumentID", "")
-            if symbol:
-                result.append(str(symbol))
+        symbol = getattr(row, "InstrumentID", "")
+        if symbol:
+            result.append(str(symbol))
     return result
 
 
@@ -670,24 +668,17 @@ class CTPBroker(Broker):
                         and record.extra.get("ProductID") == request.ProductID
                     )
                 else:
-                    records.extend(
-                        record
-                        for record in converted
-                        if record is not None and (symbols is not None or record.kind != "COMBINE")
-                    )
+                    records.extend(record for record in converted if record is not None)
             return records
         finally:
             state.active = False
             state.deadline = None
 
     def _query_session_rows(self, step, request_name, request):
-        """查询并逐阶段校验交易日，让失败归属于实际执行的检查项。"""
+        """查询并推进连接诊断进度。"""
         self.connection.step(step, "running")
         rows = self._query(request_name, request)
         for row in rows:
-            day = str(getattr(row, "TradingDay", "") or "")
-            if day and day != self._trading_day:
-                raise CtpRequestError(f"会话对账交易日不一致: expected={self._trading_day}, actual={day}")
             self._catalog_progress("对账记录", throttled=True)
         return rows
 
@@ -791,9 +782,6 @@ class CTPBroker(Broker):
         accounts = self._query("ReqQryTradingAccount", build_query_account(self._config()))
         if not accounts:
             raise CtpRequestError("资金查询返回空结果")
-        if (getattr(accounts[-1], "TradingDay", "") or self._trading_day) != self._trading_day:
-            self.on_account_change()
-            raise CtpSessionRecoveryRequired("资金交易日与当前 CTP 会话不一致")
         return accounts
 
     def get_account_cash_flows(self):
@@ -813,11 +801,10 @@ class CTPBroker(Broker):
         """初始快照有限等待行情，执行中只读缓存，不为持仓读取阻塞算法线程。"""
         symbols = []
         for row in positions:
-            for leg in split_combination_position(row) or [row]:
-                volume = leg.get("Position", 0) if isinstance(leg, dict) else getattr(leg, "Position", 0)
-                symbol = str(leg.get("InstrumentID", "") if isinstance(leg, dict) else getattr(leg, "InstrumentID", ""))
-                if isinstance(volume, (int, float)) and volume > 0 and symbol in self._instruments:
-                    symbols.append(symbol)
+            volume = getattr(row, "Position", 0)
+            symbol = str(getattr(row, "InstrumentID", ""))
+            if isinstance(volume, (int, float)) and volume > 0 and symbol in self._instruments:
+                symbols.append(symbol)
         return list(dict.fromkeys(symbols))
 
     def _valuation_for_symbols(self, symbols: list[str], *, cache_only: bool):
