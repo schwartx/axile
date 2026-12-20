@@ -8,10 +8,9 @@ from typing import TYPE_CHECKING
 from axile.executor.ctp import dispatch as ctp_dispatch
 from axile.executor.quota import dispatch
 from axile.executor.termination import ExecutionTerminated
-from axile.server._native._trading import Order, Trade
 
 if TYPE_CHECKING:
-    from axile.server._native._trading import Order
+    from axile.server._native._trading import Order, Trade
 
 
 def sync_orders(ledger, send, read, *, drop_missing=False, force=False, symbol=None):
