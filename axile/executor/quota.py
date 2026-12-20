@@ -244,12 +244,6 @@ class Quota:
             frame["actual_policy"] = self.policy.model_dump()
         return frame
 
-    def flush_records(self):
-        """导出待持久化的计数增量和诊断记录。"""
-        if self.risk is None or self.account_id is None or self.execution_id is None:
-            return [], []
-        return self.risk.control_records(self)
-
     def wake(self):
         """唤醒账户风控的所有等待者。"""
         if self.risk is not None:

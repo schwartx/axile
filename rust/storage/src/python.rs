@@ -300,12 +300,13 @@ fn control_flush(
     py: Python<'_>,
     path: &str,
     io: &Bound<'_, PyAny>,
+    records: (Bound<'_, PyAny>, Bound<'_, PyAny>),
     now: i64,
     created: &str,
     close: bool,
 ) -> PyResult<(Vec<(String, i64)>, Option<String>)> {
-    let records = io.call_method0("flush_records")?;
-    let events = crate::control_policy_python::input(&records.get_item(1)?)?;
+    let (deltas, events) = records;
+    let events = crate::control_policy_python::input(&events)?;
     if !close && events.as_array().is_some_and(Vec::is_empty) {
         return Ok((vec![], None));
     }
@@ -313,7 +314,6 @@ fn control_flush(
         serde_json::json!({"counter_deltas":[],"events":events,"warning_created_at":created});
     let mut committed = Vec::new();
     if close {
-        let deltas = records.get_item(0)?;
         for row in deltas.try_iter()? {
             let row = row?;
             committed.push((
