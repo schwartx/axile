@@ -240,9 +240,8 @@ class LocalBroker(Broker):
                         raise ValueError("本轮发生强平，不再调仓")
             return assets
 
-    def _settle(self, symbol, direction, volume, price, kwargs, limit):
+    def _settle(self, symbol, direction, volume, price, side, limit):
         quantities = self._quantities()
-        side = str(kwargs.get("position_side", "")).upper()
         key = f"{symbol}:{side}" if self.config.follow_hedge else symbol
         change = volume if direction == OrderDirection.BUY else -volume
         quantities[key] = quantities.get(key, 0) + (-change if self.config.follow_hedge and side == "SHORT" else change)
@@ -288,7 +287,7 @@ class LocalBroker(Broker):
                 filled = 0
             if filled:
                 assets, fee, error, unit, filled, best, opening = self._settle(
-                    symbol, direction, filled, best, kwargs, price if order_type == OrderType.LIMIT else None
+                    symbol, direction, filled, best, side, price if order_type == OrderType.LIMIT else None
                 )
                 if error:
                     filled = 0
