@@ -1208,24 +1208,23 @@ class CTPBroker(Broker):
     def _invalidate_connection(self, reason, *, connection_failure=False, label=None, presentation=None):
         """永久撤销就绪状态；保留首个失效原因及其可读错误契约。"""
         with self._lock:
-            if self._closed:
+            if self._closed or self._invalid_reason:
                 return
-            if not self._invalid_reason:
-                self._invalid_reason = str(reason)
-                self._connection_failure = CtpSessionRecoveryRequired(
-                    self._invalid_reason,
-                    execution_error=getattr(reason, "execution_error", None)
-                    or getattr(self, "_connection_error", None),
-                    return_code=getattr(reason, "return_code", None),
-                    error_id=getattr(reason, "error_id", None),
-                    reason_code=getattr(reason, "reason_code", None),
-                )
-                if connection_failure or (isinstance(reason, BaseException) and connection_error_scope(reason)):
-                    # 先撤销会话，再发布原始故障，避免持久化期间旧会话继续接收请求。
-                    source = reason if isinstance(reason, BaseException) else self._connection_failure
-                    self.connection.failed(source, label=label, presentation=presentation)
-                    preserve_connection_failure(self._connection_failure, source)
-            self.on_connection("disconnected", str(reason))
+            self._invalid_reason = str(reason)
+            self._connection_failure = CtpSessionRecoveryRequired(
+                self._invalid_reason,
+                execution_error=getattr(reason, "execution_error", None)
+                or getattr(self, "_connection_error", None),
+                return_code=getattr(reason, "return_code", None),
+                error_id=getattr(reason, "error_id", None),
+                reason_code=getattr(reason, "reason_code", None),
+            )
+            if connection_failure or (isinstance(reason, BaseException) and connection_error_scope(reason)):
+                # 先撤销会话，再发布原始故障，避免持久化期间旧会话继续接收请求。
+                source = reason if isinstance(reason, BaseException) else self._connection_failure
+                self.connection.failed(source, label=label, presentation=presentation)
+                preserve_connection_failure(self._connection_failure, source)
+            self.on_connection("disconnected", self._invalid_reason)
             self._ready = False
             self._monitoring = False
             self._set_market_status("disconnected")
