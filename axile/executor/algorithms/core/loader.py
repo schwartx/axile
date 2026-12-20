@@ -64,10 +64,7 @@ def load_entrypoint_algorithms(group: str = "axile.algorithms", *, strict: bool 
     - 模块（导入时会触发注册），或
     - 可调用对象（加载后会被调用一次）。
     """
-    eps = metadata.entry_points()
-    selected = eps.select(group=group)
-
-    for ep in selected:
+    for ep in metadata.entry_points(group=group):
         try:
             loaded = ep.load()
             if callable(loaded):
@@ -75,8 +72,4 @@ def load_entrypoint_algorithms(group: str = "axile.algorithms", *, strict: bool 
         except Exception:
             if strict:
                 raise
-            logger.exception(
-                "加载算法入口点失败 %s=%s",
-                getattr(ep, "name", "<unknown>"),
-                getattr(ep, "value", "<unknown>"),
-            )
+            logger.exception("加载算法入口点失败 %s=%s", ep.name, ep.value)
