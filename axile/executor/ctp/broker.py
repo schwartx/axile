@@ -455,7 +455,7 @@ class CTPBroker(Broker):
         self.connection.step("channel_ready", "passed", step_details(self, "channel_ready"))
         self.connection.succeeded()
 
-    def _send(self, name, req, *, rid=None, stage=None):
+    def _send(self, name, req, *, rid=None, stage=None, authorize=None):
         """每次分配一个请求号。先登记回调，再调用一次原生接口。"""
         if hasattr(req, "InstrumentID"):
             validate_instrument(
@@ -465,6 +465,8 @@ class CTPBroker(Broker):
         if rid is None:
             rid = self._next_id()
         with self._sending(name, req, rid, stage):
+            if authorize is not None:
+                authorize()
             code = self.request(name, req, rid)
         if code == 0:
             return rid
@@ -917,12 +919,12 @@ class CTPBroker(Broker):
             req, order = self.prepare_order(symbol, direction, order_type, volume, price, **kwargs)
             return self.send_prepared_order(req, order)
 
-    def send_prepared_order(self, req, order):
+    def send_prepared_order(self, req, order, *, authorize=None):
         """发送已准备的原生委托，拒绝跨交易会话使用旧委托编号。"""
         with self._lock:
             if order.trading_day != self._trading_day or order.ctp_key[:2] != (self._front_id, self._session_id):
                 raise CtpRequestError("CTP 委托准备后会话已变化，请重新报单")
-            self._send("ReqOrderInsert", req)
+            self._send("ReqOrderInsert", req, authorize=authorize)
             return order
 
     def prepare_order(self, symbol, direction, order_type, volume, price=0, **kwargs):

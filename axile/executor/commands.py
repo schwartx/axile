@@ -279,6 +279,7 @@ def place_order(
         controlled = validator is not None
         reservation = _reservation if controlled else None
         confirmed = False
+        registered = None
         with runtime.ledger.sending_order(normalized_symbol, reservation):
             try:
                 side, kind = normalize_order_enums(direction, order_type)
@@ -306,7 +307,7 @@ def place_order(
                 validator()
 
                 def authorize(order=None):
-                    nonlocal confirmed
+                    nonlocal confirmed, registered
                     from axile.executor.planning import require_order_time
 
                     validator()
@@ -316,16 +317,13 @@ def place_order(
                     elif controlled:
                         runtime.ledger.check_submission(normalized_symbol)
                     if order is not None:
-                        if not runtime.ledger.submit((normalized_symbol, order.order_id), order.volume):
+                        key = (normalized_symbol, order.order_id)
+                        if not runtime.ledger.submit(key, order.volume):
                             from axile.executor.ctp.errors import CtpRequestError
 
                             raise CtpRequestError("原委托不属于本轮或未核清、补单额度不足或报单编号重复，禁止下单")
-                    try:
-                        confirm()
-                    except Exception:
-                        if order is not None:
-                            runtime.ledger.not_sent((normalized_symbol, order.order_id))
-                        raise
+                        registered = key
+                    confirm()
                     confirmed = True
 
                 order = _send_order(runtime, authorize, normalized_symbol, side, kind, volume, price, **kwargs)
@@ -334,6 +332,11 @@ def place_order(
                 runtime.ledger.accept_submission(normalized_symbol, reservation, order)
             except Exception as exc:
                 rejected = not confirmed or order_rejected(exc)
+                if registered is not None:
+                    if rejected:
+                        runtime.ledger.not_sent(registered)
+                    else:
+                        runtime.ledger.invalidate_assets()
                 unknown = not rejected
                 if reservation is not None:
                     unknown = runtime.ledger.fail_send(normalized_symbol, reservation, rejected)
@@ -377,19 +380,9 @@ def _send_order(
             kwargs["offset_flag"] = single_order_offset(runtime, symbol, direction, volume, kwargs.get("position_side"))
 
     if runtime.channel_type == "ctp":
-        from axile.executor.ctp.errors import CtpRequestError
-
         broker = runtime.broker
         req, order = broker.prepare_order(symbol, direction, order_type, volume, price, **kwargs)
-        authorize(order)
-        try:
-            return broker.send_prepared_order(req, order)
-        except CtpRequestError:
-            runtime.ledger.not_sent((symbol, order.order_id))
-            raise
-        except Exception:
-            runtime.ledger.invalidate_assets()
-            raise
+        return broker.send_prepared_order(req, order, authorize=partial(authorize, order))
     if runtime.channel_type == "rebalance_signal":
         return runtime.broker.place_order(
             symbol,
