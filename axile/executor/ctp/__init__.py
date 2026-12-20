@@ -85,6 +85,11 @@ def query_signal_rates(trading, symbol):
     return {**margin, **rates}
 
 
+def option_insert_name(action: str) -> str:
+    """计量与发送使用同一个期权请求名。"""
+    return "ReqOptionSelfCloseInsert" if action == "self_close" else "ReqExecOrderInsert"
+
+
 _REQUESTS = {
     "ReqAuthenticate": "authenticate",
     "ReqUserLogin": "trader_login",
