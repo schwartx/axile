@@ -178,7 +178,7 @@ def _ensure_algorithms_loaded() -> None:
     if _algorithms_loaded:
         return
 
-    from .loader import load_default_algorithms, load_entrypoint_algorithms
+    from axile.executor.algorithms.core.loader import load_default_algorithms, load_entrypoint_algorithms
 
     load_default_algorithms()
     load_entrypoint_algorithms()

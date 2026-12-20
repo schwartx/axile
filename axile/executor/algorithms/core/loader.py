@@ -23,17 +23,10 @@ def load_default_algorithms() -> None:
 
     导入包时会通过装饰器触发算法注册。
     """
-    # 获取算法包名称（从当前包名中移除 '.core'）
-    if __package__ is not None:
-        algorithms_pkg_name = __package__.rsplit(".", 1)[0]
-    else:
-        # 回退方案：从 __name__ 中移除最后两个组件（例如 '.core.loader'）
-        algorithms_pkg_name = __name__.rsplit(".", 2)[0]
-    defaults_pkg_name = f"{algorithms_pkg_name}.defaults"
-    defaults_pkg = importlib.import_module(defaults_pkg_name)
+    from axile.executor.algorithms import defaults
 
     modules = sorted(
-        pkgutil.iter_modules(defaults_pkg.__path__, prefix=f"{defaults_pkg_name}."),
+        pkgutil.iter_modules(defaults.__path__, prefix=f"{defaults.__name__}."),
         key=lambda m: m.name,
     )
 
