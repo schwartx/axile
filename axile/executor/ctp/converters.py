@@ -337,7 +337,7 @@ def value_positions(
             reason = "missing_multiplier"
         elif quote is None and reason is None:
             reason = "missing_quote"
-        elif quote is not None and price_field({"LastPrice": quote.last_price}, "LastPrice") <= 0:
+        elif quote is not None and price_field(quote, "last_price") <= 0:
             reason = "invalid_last_price"
         observations[symbol] = (
             multiplier,
