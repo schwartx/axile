@@ -147,7 +147,7 @@ class Context:
                 self.get_quote(symbol) if weight and self._use_reference_quotes else self._quotes.get((symbol, False))
             )
             spec = pricing.pricing(owner, symbol, weight, assets, quote, {})
-            if isinstance(spec, TargetSizingDecision):
+            if not isinstance(spec, pricing.Pricing):
                 raise ValueError(f"{symbol} 无法换算账户权重，{spec.reason_code}")
             inputs.append((symbol, weight, spec))
         return pricing.preview_targets(owner.ledger, inputs)

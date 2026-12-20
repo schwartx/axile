@@ -10,7 +10,6 @@ from axile.common.serialization import to_payload
 from axile.executor import pricing
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now
 from axile.executor.catalog_execution import catalog_frozen, resolve_plan_symbols
-from axile.executor.models.execution_result import TargetSizingDecision
 from axile.executor.models.portfolio_target import PortfolioTarget, normalize_target_weights
 from axile.executor.planning import market_window
 from axile.executor.session_closed import COMMON_SESSION_CLOSED
@@ -43,10 +42,10 @@ def _rows(owner, assets, target, channel, rules, forbidden, risk):
         if target.mode == "quantity":
             rule["sizing_mode"] = "quantity"
         spec = pricing.pricing(owner, symbol, value, assets, quotes.get(symbol), rule)
-        if isinstance(spec, TargetSizingDecision):
-            decisions[symbol] = spec
-        else:
+        if isinstance(spec, pricing.Pricing):
             inputs.append((symbol, value, spec))
+        else:
+            decisions[symbol] = spec
     decisions.update(pricing.preview_targets(owner.ledger, inputs))
     if held != owner.ledger.held_symbols():
         raise ValueError("预览期间持仓品种发生变化，请重新预览")
