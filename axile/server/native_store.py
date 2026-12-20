@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from threading import Event
 from typing import Any
 
@@ -30,7 +30,12 @@ async def native_operation(name: str, request: object, *native_args: Any, databa
 
 async def native_call(call: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     """等待原生调用结束再传播取消，保留调用方的锁和任务占用。"""
-    worker = asyncio.create_task(asyncio.to_thread(call, *args, **kwargs))
+    return await finish_before_cancel(asyncio.to_thread(call, *args, **kwargs))
+
+
+async def finish_before_cancel[T](operation: Coroutine[Any, Any, T]) -> T:
+    """已开始的写入及其收尾完成后，再向持锁调用方传播取消。"""
+    worker = asyncio.create_task(operation)
     try:
         return await asyncio.shield(worker)
     except asyncio.CancelledError:

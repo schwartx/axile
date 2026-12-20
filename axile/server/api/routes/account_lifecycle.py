@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, fields
 from hashlib import blake2b
 from typing import Annotated, Any, cast
@@ -39,7 +40,7 @@ from axile.server.execution.runtime_locks import (
     clear_account_asset_refresh,
     try_register_account_asset_refresh,
 )
-from axile.server.native_store import native_operation
+from axile.server.native_store import finish_before_cancel, native_operation
 
 router = APIRouter()
 _list_changes: set[asyncio.Event] = set()
@@ -87,6 +88,21 @@ class AccountCopyRequest:
     __forbid_unknown__ = True
 
 
+async def _create_resident(
+    name: str, request: dict[str, object], source: AsyncExitStack | None = None
+) -> dict[str, Any]:
+    """写入和启动常驻进程一起收尾，调用方断开也不留下无人接管的账户。"""
+    from axile.server.execution.notification_outbox import wake_notifications
+
+    result = await _account_lifecycle(name, request)
+    if source is not None:
+        await source.aclose()  # 副本已提交，新账户启动无需占用来源账户。
+    if name == "account_create":
+        result = result["account"]
+        wake_notifications(result["id"])
+    return await _account_response(result)
+
+
 async def _account_response(account: dict[str, Any]) -> dict[str, Any]:
     """创建和恢复后拉起进程，不发起柜台连接。"""
     if not account.get("archived_at"):
@@ -128,19 +144,9 @@ async def create_account(
             code = DEFAULT_ACCOUNT_NOTIFICATION_CODE
         account_data = to_payload(account, mode="json")
         normalize_futures_controls(account_data, account.trade_channel)
-        saved = await _account_lifecycle(
-            "account_create",
-            {
-                "account": account_data
-                | {
-                    "account_config": account_config,
-                    "execution_notification_code": code,
-                },
-                "idempotency_key": idempotency_key,
-                "now": now_str(),
-            },
-        )
-        db_account = saved["account"]
+        account_data.update(account_config=account_config, execution_notification_code=code)
+        request = {"account": account_data, "idempotency_key": idempotency_key, "now": now_str()}
+        return await finish_before_cancel(_create_resident("account_create", request))
     except (AccountControlConfigError, ValueError) as exc:
         logger.exception(f"创建账户失败: {exc}")
         raise HTTPException(
@@ -155,11 +161,6 @@ async def create_account(
             detail=f"服务器错误: {str(exc)}",
         ) from exc
 
-    from axile.server.execution.notification_outbox import wake_notifications
-
-    wake_notifications(db_account["id"])
-    return await _account_response(db_account)
-
 
 @router.post("/{account_id}/copy", status_code=status.HTTP_201_CREATED, response_model=None)
 async def copy_account(
@@ -167,7 +168,8 @@ async def copy_account(
     request: Annotated[AccountCopyRequest, Depends(json_body(AccountCopyRequest))],
 ) -> dict[str, Any]:
     """在来源账户完全暂停后复制配置与初始组合绑定。"""
-    async with get_supervisor().lifecycle(account_id):
+    async with AsyncExitStack() as source_lock:
+        await source_lock.enter_async_context(get_supervisor().lifecycle(account_id))
         if not request.name.strip():
             raise HTTPException(status_code=422, detail="新账户名称不能为空")
         source = await _get_account_or_404(account_id)
@@ -188,21 +190,17 @@ async def copy_account(
             )
             _check_algorithm_channel_compat(payload.algorithm, str(payload.trade_channel), "下单算法")
             _check_algorithm_channel_compat(payload.empty_positions_algorithm, str(payload.trade_channel), "清仓算法")
-            copied = await _account_lifecycle(
-                "account_copy",
-                {
-                    "account_id": account_id,
-                    "name": request.name.strip(),
-                    "account_config": config,
-                    "now": now_str(),
-                },
-            )
+            data = {
+                "account_id": account_id,
+                "name": request.name.strip(),
+                "account_config": config,
+                "now": now_str(),
+            }
+            return await finish_before_cancel(_create_resident("account_copy", data, source_lock))
         except AccountControlConfigError as exc:
             raise HTTPException(status_code=422, detail=exc.details) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-    return await _account_response(copied)
 
 
 async def _set_account_archived(account_id: int, *, archived: bool) -> dict[str, Any]:
