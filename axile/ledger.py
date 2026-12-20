@@ -5,12 +5,12 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from copy import deepcopy
-from datetime import UTC, datetime
+from datetime import UTC
 from enum import Enum, auto
 from typing import Any
 from uuid import uuid4
 
-from axile.executor.algorithms.utils.clock import clock_now_iso
+from axile.executor.algorithms.utils.clock import clock_now, clock_now_iso
 from axile.server._native._trading import AccountAssets, AccountLedger, Order, Trade
 
 
@@ -237,9 +237,9 @@ class Ledger(AccountLedger):
         raw: str = "",
     ) -> AccountAssets:
         """资金与对应的核对字段按同一账户版本更新。"""
-        stamp = clock_now_iso(tz=UTC)
+        stamp = clock_now(tz=UTC)
         update = (
-            (stamp, datetime.fromisoformat(stamp).timestamp() * 1000),
+            (stamp.isoformat(), stamp.timestamp() * 1000),
             raw,
             trading_day,
             commission,
