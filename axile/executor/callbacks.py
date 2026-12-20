@@ -16,10 +16,10 @@ def _subscription(callback: PriceDataCallback, symbols: Iterable[str] | None) ->
 
 
 class CallbackDispatcher:
-    """在锁内读取监听者列表，释放锁后交付行情。"""
+    """只在订阅变化时重建列表，按收到本帧时的订阅快照在锁外交付。"""
 
     def __init__(self) -> None:
-        self._price_callbacks: list[Subscription] = []
+        self._price_callbacks: tuple[Subscription, ...] = ()
         self._callbacks_lock = threading.Lock()
         self._stats = {"price_updates_received": 0}
 
@@ -28,17 +28,16 @@ class CallbackDispatcher:
         item = _subscription(callback, symbols)
         with self._callbacks_lock:
             if item not in self._price_callbacks:
-                self._price_callbacks.append(item)
+                self._price_callbacks += (item,)
 
     def unregister_price_callback(self, callback: PriceDataCallback, symbols: Iterable[str] | None = None) -> None:
         """只移除匹配的订阅。"""
         item = _subscription(callback, symbols)
         with self._callbacks_lock:
-            if item in self._price_callbacks:
-                self._price_callbacks.remove(item)
+            self._price_callbacks = tuple(entry for entry in self._price_callbacks if entry != item)
 
     @staticmethod
-    def _notify(callbacks: list[Subscription], value: PriceData) -> None:
+    def _notify(callbacks: tuple[Subscription, ...], value: PriceData) -> None:
         for callback, symbols in callbacks:
             if symbols and value.symbol not in symbols:
                 continue
@@ -51,7 +50,7 @@ class CallbackDispatcher:
         """分发行情。"""
         with self._callbacks_lock:
             self._stats["price_updates_received"] += 1
-            callbacks = self._price_callbacks.copy()
+            callbacks = self._price_callbacks
         self._notify(callbacks, price_data)
 
     def get_callback_count(self) -> dict[str, int]:
@@ -82,7 +81,7 @@ class CallbackDispatcher:
     def clear_all_callbacks(self) -> None:
         """清除所有注册的回调函数."""
         with self._callbacks_lock:
-            self._price_callbacks.clear()
+            self._price_callbacks = ()
         logger.info("已清除所有回调函数")
 
 
