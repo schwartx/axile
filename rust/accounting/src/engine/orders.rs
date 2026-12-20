@@ -659,7 +659,8 @@ impl Job {
         for (parent, mut amount) in limits {
             for (capacity, offset) in &mut legs {
                 let mut volume = amount.min(*capacity);
-                if let Some(step) = self.rules.step {
+                // left 已按步长对齐，只有原单或分腿缩量后才需重算。
+                if let Some(step) = self.rules.step.filter(|_| volume < left) {
                     volume = crate::sizing::quantize(volume, step)?;
                 }
                 if volume <= 0. {
