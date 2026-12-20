@@ -146,7 +146,7 @@ function AccountSettings({ accountId, requested, onSelect, onClose }: {
       ...(leverageChannel.ui.show_short_leverage ? [leverageChannel.ui.short_leverage_label] : []), '权重精度',
     ] : [],
     symbols: ['禁投品种', '风险品种'],
-    algorithm: ['执行超时', '回放录制', ...(channel?.algorithm_scope ? ['调仓算法范围'] : [])],
+    algorithm: ['执行超时', '清仓超时', '回放录制', ...(channel?.algorithm_scope ? ['调仓算法范围'] : [])],
     control: ['预设方案', '常用操作'],
     portfolio: ['空仓写记录', '跟随组合'],
     timer: ['排程预览'],

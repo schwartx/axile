@@ -18,7 +18,7 @@ from axile.domain.execution import ExecutionKind
 from axile.executor.algorithms.core.base import AlgorithmFunc
 from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError, MarketTrade
 from axile.executor.algorithms.exceptions import execution_error_message
-from axile.executor.algorithms.utils.clock import get_default_clock
+from axile.executor.algorithms.utils.clock import get_default_clock, operation_budget
 from axile.executor.commands import validate_quote
 from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.executor.models.execution_result import TargetSizingDecision
@@ -27,7 +27,7 @@ from axile.executor.order_cancellation import CancelNotAllowedError
 from axile.executor.pricing import ConvertedPricing
 from axile.executor.quota import AccountControlBlockedError, account_control_scope, command_budget
 from axile.executor.replay_actions import replay_observer
-from axile.executor.request import execution_timeout, product_key
+from axile.executor.request import product_key
 from axile.executor.termination import ExecutionTerminated, ExecutionTerminationController
 from axile.server._native import _trading
 from axile.server._native._trading import PriceData
@@ -286,7 +286,9 @@ class ExecutionLoop:
     def _perform(self, perform, cmd: Any) -> tuple:
         token = command_budget.set(partial(self.engine.request_budget, cmd))
         try:
-            return perform(cmd)
+            deadline = self.controller.deadline if self.controller and not cmd.kind.startswith("cleanup_") else None
+            with operation_budget(deadline):
+                return perform(cmd)
         finally:
             command_budget.reset(token)
             self.control._signal(self.engine.discard_operation(cmd.ticket, self.control._now_ms()))
@@ -467,7 +469,6 @@ class Executor(ExecutionLoop):
         self.kind = kind
         self.phase = "triggered"
         self.changed_at = now_str()
-        self.termination_timer = None
         self._progress_loop = loop
         self._notify = notify
         self.config = config
@@ -521,8 +522,9 @@ class Executor(ExecutionLoop):
         """准备本轮资产、执行计划与交易时段。"""
         from axile.executor import planning
 
+        self.controller.checkpoint(self.book)
         if self.close_all_positions:
-            self.snapshot = read_assets()
+            self.snapshot = read_assets(deadline=self.controller.deadline)
 
         self.forbidden_symbols, self.risk_symbols = limits
         self.algorithm = evidence["algorithm"]
@@ -537,7 +539,6 @@ class Executor(ExecutionLoop):
             target = PortfolioTarget(targets=current)
         if target is None:
             raise ValueError("账户尚未设置目标")
-        self.controller.start(execution_timeout(self.config, self.close_all_positions))
         self.target, self.trade_rules, self.forbidden_symbols, self.risk_symbols, self.last_target = resolve(
             target,
             self.config,

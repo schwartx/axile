@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -217,15 +217,12 @@ def to_account_assets(
     *,
     quotes: Mapping[str, PriceData] | None = None,
     quote_errors: Mapping[str, str] | None = None,
-    progress: Callable[[], None] | None = None,
 ) -> AccountAssets:
     """聚合资金与原生持仓帧为统一账户快照。"""
     expanded: list[object] = []
     for row in position_rows:
         split = split_combination_position(row)
         expanded.extend(split if split is not None else [row])
-        if progress is not None:
-            progress()
     groups: dict[tuple[str, PositionDirection], dict[str, Any]] = {}
     closed_fees = []
     for row in expanded:
@@ -261,8 +258,6 @@ def to_account_assets(
         frozen_field = "ShortFrozen" if direction is PositionDirection.LONG else "LongFrozen"
         group["frozen"] += _float(row, frozen_field)
         group["origin"] = _value(row, "combination_origin", group["origin"])
-        if progress is not None:
-            progress()
     positions: list[Position] = []
     for (symbol, direction), group in groups.items():
         volume = group["volume"]
@@ -288,8 +283,6 @@ def to_account_assets(
                 raw=encode_fields({"position_attributes": attrs, "native_positions": group["native"]}),
             )
         )
-        if progress is not None:
-            progress()
     assets = AccountAssets(
         available_cash=_float(account, "Available"),
         total_asset=_float(account, "Balance"),

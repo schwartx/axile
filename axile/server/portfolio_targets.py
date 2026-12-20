@@ -16,7 +16,7 @@ from axile.server.portfolio_function import (
     _error_from_exception,
     calculate_portfolio_target,
 )
-from axile.server.portfolio_runner import PORTFOLIO_FUNCTION_IPC_GRACE_SECONDS, PORTFOLIO_FUNCTION_TIMEOUT_SECONDS
+from axile.server.portfolio_runner import PORTFOLIO_RPC_TIMEOUT
 
 
 async def calculate_portfolio_for_account(
@@ -43,9 +43,7 @@ async def calculate_portfolio_for_account(
         result = await rpc(
             handle.stub.PlanRebalance if preview is not None else handle.stub.CalculatePortfolio,
             request,
-            timeout=PORTFOLIO_FUNCTION_TIMEOUT_SECONDS
-            + PORTFOLIO_FUNCTION_IPC_GRACE_SECONDS
-            + (30 if preview is not None else 0),
+            timeout=PORTFOLIO_RPC_TIMEOUT,
         )
         if preview is not None:
             preview.update(rows=json.loads(result.rows_json or b"[]"), error=result.planning_error or None)

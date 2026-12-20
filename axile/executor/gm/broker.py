@@ -38,6 +38,7 @@ from loguru import logger
 from axile.channels.market_data import MarketDataStatus
 from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
 from axile.common.serialization import encode_fields
+from axile.executor.algorithms.utils.clock import remaining_timeout
 from axile.executor.broker import Broker
 from axile.executor.connection_state import preserve_connection_failure
 from axile.executor.constants.order_status import OrderStatus
@@ -210,7 +211,7 @@ class GMBroker(Broker):
         # GM 对无效账户也可能返回空列表；空持仓/订单不能证明账户有效。
         if operation == "get_cash" and kwargs.get("account_id") in {None, self.account_id}:
             with self.connection.accessing():
-                cash = bridge.call(operation, timeout=timeout, **kwargs)
+                cash = bridge.call(operation, timeout=remaining_timeout(timeout), **kwargs)
                 returned_account = cash.get("account_id") if isinstance(cash, dict) else None
                 if not cash or returned_account not in {None, "", self.account_id}:
                     error = RuntimeError(
@@ -227,7 +228,7 @@ class GMBroker(Broker):
                     logger.error("{}", error)
                     raise error
                 return cash
-        return bridge.call(operation, timeout=timeout, **kwargs)
+        return bridge.call(operation, timeout=remaining_timeout(timeout), **kwargs)
 
     def is_monitoring(self) -> bool:
         """检查是否正在监控."""

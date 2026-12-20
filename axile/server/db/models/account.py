@@ -108,9 +108,10 @@ class AccountBase:
         int,
         Meta(
             ge=1,
-            description=f"执行层总超时（秒）, 必须为正整数, 默认 {DEFAULT_EXECUTION_TIMEOUT_SECONDS}; 到点直接中断本次执行, 不等撤单",
+            description=f"调仓总超时（秒），默认 {DEFAULT_EXECUTION_TIMEOUT_SECONDS}。到期停止发新单，保留已有挂单",
         ),
     ] = field(default=DEFAULT_EXECUTION_TIMEOUT_SECONDS)
+    clear_timeout: Annotated[int, Meta(ge=1, description="清仓总超时（秒）")] = 120
 
     @classmethod
     def _check_leverage_fields(cls, value: Optional[float]) -> Optional[float]:
@@ -243,6 +244,7 @@ class AccountUpdate:
     write_empty_record: Optional[int] | UnsetType = UNSET
     replay_recording_enabled: bool | UnsetType = UNSET
     execution_timeout: Annotated[int, Meta(ge=1)] | UnsetType = UNSET
+    clear_timeout: Annotated[int, Meta(ge=1)] | UnsetType = UNSET
 
     __forbid_unknown__ = True
 

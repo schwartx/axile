@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 from functools import partial
 from typing import Any
 
@@ -17,18 +16,18 @@ from axile.domain.execution import ExecutionKind, ExecutionTerminateMode
 from axile.domain.execution import ExecutionTaskStatus as Status
 from axile.executor import asset_observations, catalog_execution, planning
 from axile.executor.algorithms.exceptions import execution_error_message
-from axile.executor.algorithms.utils.clock import clock_now
+from axile.executor.algorithms.utils.clock import clock_now, operation_budget
 from axile.executor.commands import perform
 from axile.executor.execution_pump import Executor, Feed
 from axile.executor.feishu_notifications import notification_fields
+from axile.executor.instrument_catalog import CatalogError
+from axile.executor.request import execution_timeout
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
-from axile.executor.termination import (
-    ExecutionTerminated,
-)
+from axile.executor.termination import ExecutionTerminated
 from axile.server._native import _core, _trading
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import connection
-from axile.server.account_runtime.runtime import AccountRuntime, bounded
+from axile.server.account_runtime.runtime import AccountRuntime
 from axile.server.account_runtime.schedule import market_session
 from axile.server.account_runtime.transport import Busy
 from axile.server.channel_capabilities import missing_packages
@@ -270,6 +269,9 @@ async def _run(runtime, request, key, market):
             termination = None
             with logger.contextualize(**log_context):
                 try:
+                    controller = runtime.executor.controller
+                    controller.start(execution_timeout(account, clear))
+                    controller.checkpoint(runtime.ledger)
                     logger.info("{}开始", action)
                     if missing_packages(account.trade_channel):
                         raise ValueError(f"请先安装 {str(account.trade_channel).upper()} 对应的依赖")
@@ -286,31 +288,30 @@ async def _run(runtime, request, key, market):
                         if snapshot:
                             evidence["require_portfolio_positions"] = True
                     facts = evidence
-                    timeout = None if clear else account.execution_timeout
                     notification = await load_notification_snapshot(account, evidence.get("last_target"))
                     label = "按品种" if evidence.get("product_algorithms") else evidence["algorithm"]["method"]
+                    controller.checkpoint(runtime.ledger)
                     await begin(runtime, key, market, algorithm=label)
                     if snapshot:
                         await append_target_weight_snapshot(**snapshot)
-                    staged = await bounded(
-                        execute,
-                        runtime,
-                        row,
-                        evidence,
-                        notification,
-                        label,
-                        market,
-                        target,
-                        seconds=timeout + 60 if timeout and timeout > 0 else 600,
-                    )
+                    staged = await native_call(execute, runtime, row, evidence, notification, label, market, target)
                 except ExecutionTerminated as exc:
                     termination = exc
+                except (TimeoutError, CatalogError):
+                    # SDK 或额度等待用完本轮预算时，按执行超时收尾。
+                    try:
+                        controller.checkpoint(runtime.ledger)
+                    except ExecutionTerminated as exc:
+                        termination = exc
+                    else:
+                        raise
                 finally:
                     await native_call(_end_execution, runtime)
 
                 if termination is not None:
                     current = await receipts.receipt(key) or row
-                    await records.finish_termination(current, termination, account=account)
+                    if current.status != Status.TERMINATED:
+                        await records.finish_termination(current, termination, account=account)
                     return
                 record = await records.finish_staged(row, staged)
                 logger.info("{}完成 record_id={} success={}", action, record["record_id"], record["is_success"])
@@ -321,8 +322,6 @@ async def _run(runtime, request, key, market):
             facts = records.input_facts(account, facts, target, {}, clear=clear)
         await _record_failure(runtime, key, facts, action, exc)
     finally:
-        if timer := runtime.executor.termination_timer:
-            timer.cancel()
         runtime.executor = None
         runtime.task = None
         runtime.state.execution_changed()
@@ -351,7 +350,7 @@ async def terminate(runtime: AccountRuntime, request):
             selected = await receipts.open_receipts(runtime.account_id)
         for row in selected:
             state = await records.cancel_receipt(row, reason, mode)
-            if state.status == Status.TERMINATING:
+            if state.status == Status.TERMINATING or (state.status == Status.TERMINATED and state.terminate_mode):
                 _interrupt(runtime, state)
             primary = primary or state
     finally:
@@ -370,13 +369,12 @@ async def terminate(runtime: AccountRuntime, request):
 
 def _interrupt(runtime: AccountRuntime, row):
     current = runtime.executor
-    if current is None or current.execution_id != row.execution_id or current.termination_timer:
+    if current is None or current.execution_id != row.execution_id:
         return
     controller = current.controller
     controller.reason = row.cancel_reason
     controller.mode = row.terminate_mode.value
     controller.cancel_event.set()
-    current.termination_timer = asyncio.get_running_loop().call_later(5, os._exit, 125)
 
 
 def execute(runtime, row, evidence, notification, label, market, target):
@@ -391,15 +389,17 @@ def execute(runtime, row, evidence, notification, label, market, target):
     reason = "failed"
     token = catalog_execution.catalog_frozen.set(False)
     try:
-        closed = pump.prepare(
-            evidence,
-            market,
-            target=target,
-            limits=runtime.risk.symbols(account, pump.close_all_positions),
-            model=planning.order_param_model(runtime),
-            read_assets=partial(asset_observations.initial_assets, runtime, execution_id),
-            resolve=partial(catalog_execution.resolve_plan_symbols, runtime, execution=execution_id),
-        )
+        with operation_budget(pump.controller.deadline):
+            closed = pump.prepare(
+                evidence,
+                market,
+                target=target,
+                limits=runtime.risk.symbols(account, pump.close_all_positions),
+                model=planning.order_param_model(runtime),
+                read_assets=partial(asset_observations.initial_assets, runtime, execution_id),
+                resolve=partial(catalog_execution.resolve_plan_symbols, runtime, execution=execution_id),
+            )
+        pump.controller.checkpoint(pump.book)
         symbols = (
             tuple(p.symbol for p in pump.snapshot.positions) if pump.close_all_positions else tuple(pump.target.targets)
         )

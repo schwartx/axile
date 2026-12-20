@@ -22,7 +22,6 @@ from axile.server.account_runtime import connection, replay
 from axile.server.account_runtime.catalog import CatalogProvider
 from axile.server.account_runtime.quota import Risk
 from axile.server.account_runtime.state import AccountState
-from axile.server.account_runtime.timeouts import watch_deadline
 from axile.server.account_runtime.transport import Busy
 from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.db.models import Account
@@ -31,12 +30,6 @@ from axile.server.native_store import native_call, native_operation
 
 if TYPE_CHECKING:
     from axile.executor.execution_pump import Executor
-
-
-async def bounded(call, *args, seconds, progress=None):
-    """同步调用持有账户槽直到线程收尾；软超时只结束 RPC 等待。"""
-    with watch_deadline(seconds, progress):
-        return await native_call(call, *args)
 
 
 class AccountRuntime:
@@ -157,7 +150,7 @@ class AccountRuntime:
         async with self.slot:
             await self.current()
             if not self.state.disconnected or self.broker is not None:
-                await bounded(connection.disconnect, self, seconds=60)
+                await native_call(connection.disconnect, self)
 
     def read_sync(self, account, query):
         """已占用账户槽的查询和组合试算共用只读路径。"""
@@ -166,10 +159,10 @@ class AccountRuntime:
         with self.risk.operation(account, "account_query"):
             return query(self)
 
-    async def read(self, query, *, seconds=30):
+    async def read(self, query):
         """普通查询与执行互斥，gRPC 取消后仍等同步操作收尾。"""
         async with self.slot:
-            return await bounded(self.read_sync, await self.current(), query, seconds=seconds)
+            return await native_call(self.read_sync, await self.current(), query)
 
     async def maintain(self):
         """每次只等待真实事件或已经确定的截止点。"""

@@ -11,11 +11,10 @@ from typing import Any
 from uuid import uuid4
 from weakref import finalize, ref
 
-from axile.executor.algorithms.utils.clock import get_default_clock
+from axile.executor.algorithms.utils.clock import get_default_clock, operation_deadlines
 from axile.server._native import _trading
 
 _scope: ContextVar[tuple | None] = ContextVar("quota_scope", default=None)
-quota_deadlines: ContextVar[tuple[float, ...]] = ContextVar("quota_deadlines", default=())
 command_budget: ContextVar[object | None] = ContextVar("command_budget", default=None)
 
 
@@ -54,16 +53,6 @@ def account_control_scope(guard, *, source=None):
         yield
     finally:
         _scope.reset(token)
-
-
-@contextmanager
-def quota_wait_budget(*deadlines):
-    """为嵌套操作追加额度等待期限。"""
-    token = quota_deadlines.set((*quota_deadlines.get(), *(t for t in deadlines if t is not None)))
-    try:
-        yield
-    finally:
-        quota_deadlines.reset(token)
 
 
 def dispatch(owner, operation, call, *, symbol=None, ticket=None, metadata=None):
@@ -155,7 +144,7 @@ class Quota:
             self,
             (ticket, operation, symbol, fields.get("order_id")),
             self.operation_source,
-            quota_deadlines.get(),
+            operation_deadlines.get(),
             command_budget.get(),
             call,
             fields,

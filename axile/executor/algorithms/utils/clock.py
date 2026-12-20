@@ -9,6 +9,8 @@ import asyncio
 import threading
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Protocol, cast
 
@@ -167,6 +169,33 @@ def set_default_clock(clock: Clock) -> None:
 def clock_monotonic(clock: Clock | None = None) -> float:
     """读取时钟提供的超时计时值。"""
     return _resolve_clock(clock).monotonic()
+
+
+operation_deadlines: ContextVar[tuple[float, ...]] = ContextVar("operation_deadlines", default=())
+
+
+@contextmanager
+def operation_budget(deadline: float | None):
+    """嵌套操作只能缩短上层等待期限。"""
+    if deadline is None:
+        yield
+        return
+    token = operation_deadlines.set((*operation_deadlines.get(), deadline))
+    try:
+        yield
+    finally:
+        operation_deadlines.reset(token)
+
+
+def remaining_timeout(timeout: float) -> float:
+    """SDK 单次等待与当前业务剩余时间取较小值。"""
+    deadlines = operation_deadlines.get()
+    if not deadlines:
+        return timeout
+    left = min(deadlines) - clock_monotonic()
+    if left <= 0:
+        raise TimeoutError("操作已超过截止时间")
+    return min(timeout, left)
 
 
 async def clock_async_sleep(seconds: float, clock: Clock | None = None, *, background: bool = False) -> None:

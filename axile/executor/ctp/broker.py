@@ -30,6 +30,7 @@ from axile.executor.algorithms.utils.clock import (
     clock_monotonic,
     clock_now,
     get_default_clock,
+    remaining_timeout,
 )
 from axile.executor.broker import Broker
 from axile.executor.connection_state import connection_error_scope, preserve_connection_failure
@@ -294,7 +295,6 @@ class CTPBroker(Broker):
 
         self._pending_queries = {}
         self._instruments = {}
-        self._catalog_progress_at = 0.0
         self._quotes = {}
         self._valuation_quotes = {}
         self._quote_time_logged = set()
@@ -366,18 +366,9 @@ class CTPBroker(Broker):
             raise error
         if stage.error:
             raise stage.error
-        self._catalog_progress(name)
 
     def _install_catalog(self, rows: Mapping[str, Instrument]) -> None:
         self._instruments = {row.symbol: row.ctp() for row in self._catalog_records.values()}
-
-    def _catalog_progress(self, phase: str, *, throttled: bool = False) -> None:
-        if self._ready:
-            return
-        now = clock_monotonic()
-        if not throttled or now - self._catalog_progress_at >= 1:
-            self.on_connection("catalog_progress", phase)
-            self._catalog_progress_at = now
 
     def _catalog_checkpoint(self):
         self._require_active_connection()
@@ -579,7 +570,8 @@ class CTPBroker(Broker):
         catalog = getattr(state, "active", False)
         slot_timeout = None if catalog and state.deadline is None else wait_seconds
         # 先取得柜台查询权，再开目录会话，提交完成才释放查询权。
-        with self._query_slot(slot_timeout):
+        with self._query_slot(remaining_timeout(slot_timeout) if slot_timeout is not None else None):
+            wait_seconds = remaining_timeout(wait_seconds)
             pending = _PendingQuery([], threading.Event())
             pending.timeout = wait_seconds
             if name == "ReqQryInstrument":
@@ -590,10 +582,9 @@ class CTPBroker(Broker):
                     pending.idle.sent()
                 if order_deadline is not None:
                     wait_seconds = max(0.0, order_deadline - clock_monotonic())
-                self._wait_query(pending, name, timeout=wait_seconds)
+                self._wait_query(pending, name, timeout=remaining_timeout(wait_seconds))
                 if pending.error:
                     raise pending.error
-                self._catalog_progress(f"{name}完成")
                 return list(pending.rows)
             finally:
                 pending.done.set()
@@ -683,7 +674,6 @@ class CTPBroker(Broker):
             day = str(getattr(row, "TradingDay", "") or "")
             if day and day != self._trading_day:
                 raise CtpRequestError(f"会话对账交易日不一致: expected={self._trading_day}, actual={day}")
-            self._catalog_progress("对账记录", throttled=True)
         return rows
 
     def query_margin_rates(self, symbol: str) -> dict[str, object]:
@@ -835,7 +825,7 @@ class CTPBroker(Broker):
                 except (CtpRequestError, TimeoutError, ValueError) as exc:
                     can_subscribe = False
                     self.logger.warning("CTP 持仓行情订阅不可用: {}", exc)
-        deadline = clock_monotonic() + min(self._timeout, 3.0)
+        deadline = clock_monotonic() + remaining_timeout(min(self._timeout, 3.0))
         while can_subscribe and clock_monotonic() < deadline:
             with self._lock:
                 if self._market_status != "ready":
@@ -1387,8 +1377,6 @@ class CTPBroker(Broker):
                 p.error = _error(info, "查询")
                 if row is not None and not p.error:
                     p.rows.append(_copy_native_row(row))
-                if p.idle is not None:
-                    self._catalog_progress("合约记录", throttled=True)
                 if last or p.error:
                     p.done.set()
         except Exception as exc:
@@ -1479,7 +1467,7 @@ class CTPBroker(Broker):
                     self._lock.release()
             return {}, None
         self.initialize_websocket(symbols)
-        deadline = clock_monotonic() + self._timeout
+        deadline = clock_monotonic() + remaining_timeout(self._timeout)
         while clock_monotonic() < deadline:
             with self._lock:
                 self._require_session_ready()

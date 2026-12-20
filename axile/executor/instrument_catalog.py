@@ -5,14 +5,18 @@ from __future__ import annotations
 import os
 import threading
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import contextmanager
-from contextvars import ContextVar
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import uuid4
 
-from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso, get_default_clock
+from axile.executor.algorithms.utils.clock import (
+    clock_monotonic,
+    clock_now_iso,
+    get_default_clock,
+    operation_budget,
+    operation_deadlines,
+)
 from axile.executor.instrument_catalog_records import Instrument, catalog_year, normalize_catalog_symbol
 
 type Query = Callable[[list[str] | None, float | None], list[Instrument]]
@@ -35,15 +39,12 @@ class CatalogError(RuntimeError):
         self.causes = list(causes or [])
 
 
-_query_deadline: ContextVar[float | None] = ContextVar("catalog_query_deadline", default=None)
-
-
-def catalog_deadline(timeout: float | None, absolute: float | None = None) -> float | None:
-    """复用已有截止时间，各线程／IPC 层只能缩短预算，不能重新延长。"""
-    candidates = [value for value in (_query_deadline.get(), absolute) if value is not None]
+def catalog_deadline(timeout: float | None) -> float | None:
+    """合约查询沿用当前操作期限，来源调用只能缩短等待时间。"""
+    deadlines = operation_deadlines.get()
     if timeout is not None:
-        candidates.append(clock_monotonic() + timeout)
-    return min(candidates) if candidates else None
+        deadlines = (*deadlines, clock_monotonic() + timeout)
+    return min(deadlines, default=None)
 
 
 def catalog_remaining(deadline: float | None) -> float | None:
@@ -54,16 +55,6 @@ def catalog_remaining(deadline: float | None) -> float | None:
     if remaining <= 0:
         raise CatalogError("合约资料查询超时", "CATALOG.TIMEOUT")
     return remaining
-
-
-@contextmanager
-def catalog_query_scope(deadline: float | None) -> Iterator[None]:
-    """绑定当前来源调用的预算，兼容原有双参数 Query 接口。"""
-    token = _query_deadline.set(catalog_deadline(None, deadline))
-    try:
-        yield
-    finally:
-        _query_deadline.reset(token)
 
 
 @dataclass(frozen=True)
@@ -314,7 +305,7 @@ class InstrumentCatalog:
     ) -> dict[str, Instrument]:
         """有界查询指定原会话，跳过共享缓存和补齐任务，不改写缓存。"""
         deadline = catalog_deadline(timeout)
-        with catalog_query_scope(deadline):
+        with operation_budget(deadline):
             rows, _ = self._load(symbols, deadline, require_specs=require_specs, source_name=source_name)
             catalog_remaining(deadline)
         return {
@@ -328,7 +319,7 @@ class InstrumentCatalog:
 
         def invoke() -> None:
             try:
-                with catalog_query_scope(deadline):
+                with operation_budget(deadline):
                     attempt.rows = query(symbols, catalog_remaining(deadline))
             except Exception as exc:
                 attempt.error = exc
@@ -440,7 +431,7 @@ class InstrumentCatalog:
         deadline: float | None,
     ) -> None:
         try:
-            with catalog_query_scope(deadline):
+            with operation_budget(deadline):
                 rows, channel = self._load(symbols, deadline, require_specs=require_specs, source_name=source_name)
             with self._lock:
                 if not self._closed:

@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Literal, TypeVar, cast
 
-from axile.executor.algorithms.utils.clock import clock_monotonic, get_default_clock
+from axile.executor.algorithms.utils.clock import clock_monotonic, get_default_clock, remaining_timeout
 from axile.executor.connection_state import ConnectionMonitor
 from axile.executor.instrument_catalog_records import EXCHANGES, Instrument, normalize_catalog_symbol
 from axile.executor.market_data_validation import MarketDataUnavailableError
@@ -185,11 +185,11 @@ class TQRuntime:
             if self._runtime_error is not None:
                 raise RuntimeError(f"TqSdk 运行时异常停止: {self._runtime_error}") from self._runtime_error
             raise RuntimeError("TqSdk 运行时已关闭")
+        wait_timeout = remaining_timeout(self._command_timeout if timeout is None else timeout)
         command = _Command(cast("Callable[[object], object]", operation))
         self._commands.put(command)
         if self._stopped.is_set():
             command.fail_pending(self._stopped_error())
-        wait_timeout = self._command_timeout if timeout is None else timeout
         if read_only:
             wait_timeout = min(wait_timeout, self._command_timeout)
         if not command.done.wait(wait_timeout):
@@ -276,7 +276,7 @@ class TQRuntime:
         超时不取消共享订阅；失败合约记录诊断并省略，交由规划层处理缺失行情。
         已缓存快照保留 SDK 原始时间戳，不等待下一笔更新。
         """
-        deadline = time.monotonic() + timeout
+        deadline = clock_monotonic() + remaining_timeout(timeout)
         self.subscribe(symbols)
         with self._quote_condition:
             states = {symbol: self._subscriptions[symbol] for symbol in dict.fromkeys(symbols)}
@@ -284,7 +284,7 @@ class TQRuntime:
                 if self._stopped.is_set():
                     raise self._stopped_error()
                 pending = {s: state for s, state in states.items() if state.snapshot is None and state.error is None}
-                remaining = deadline - time.monotonic()
+                remaining = deadline - clock_monotonic()
                 if not pending or remaining <= 0:
                     break
                 if threading.current_thread() is self._thread:

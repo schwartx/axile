@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import sys
 import traceback
+from collections.abc import Callable
 
 from axile.common.function_contract import accepts_context
 from axile.executor.connection_state import connection_error_scope
 from axile.executor.models.portfolio_target import PortfolioTarget
+from axile.executor.termination import ExecutionTerminated
 from axile.server.context import Context
 
 
@@ -60,21 +63,47 @@ def _error_from_exception(exc: BaseException) -> PortfolioFunctionError:
     )
 
 
-def calculate_portfolio_target(code: str, context: Context) -> PortfolioTarget:
+def calculate_portfolio_target(
+    code: str, context: Context, *, checkpoint: Callable[[], None] | None = None
+) -> PortfolioTarget:
     """在当前 Python 运行环境执行 ``calculate_portfolio(context)``."""
     try:
-        namespace: dict[str, object] = {}
-        exec(compile(code, "<portfolio>", "exec"), namespace)  # noqa: S102 - 用户明确提供 Python 函数
-        function = namespace.get("calculate_portfolio")
-        if not callable(function):
-            raise ValueError("脚本必须定义 calculate_portfolio(context) 函数")
-        if not accepts_context(function):
-            raise TypeError("calculate_portfolio 必须是同步函数，且只能接收一个位置参数 context")
-        return PortfolioTarget.from_result(function(context))
+        if checkpoint is None:
+            return _evaluate(code, context)
+
+        def trace(frame, event, _arg):
+            if frame.f_code.co_filename != "<portfolio>":
+                return None
+            if event == "line":
+                checkpoint()
+            return trace
+
+        checkpoint()
+        previous = sys.gettrace()
+        try:
+            sys.settrace(trace)
+            return _evaluate(code, context)
+        finally:
+            sys.settrace(previous)
+            # 脚本可能吞掉中断，或在最后一次原生调用中超时。
+            checkpoint()
+    except ExecutionTerminated:
+        raise
     except BaseException as exc:  # noqa: BLE001 - 用户函数错误需结构化返回
         if bool(getattr(exc, "requires_session_recovery", False)):
             raise
         raise _error_from_exception(exc) from exc
+
+
+def _evaluate(code: str, context: Context) -> PortfolioTarget:
+    namespace: dict[str, object] = {}
+    exec(compile(code, "<portfolio>", "exec"), namespace)  # noqa: S102 - 用户明确提供 Python 函数
+    function = namespace.get("calculate_portfolio")
+    if not callable(function):
+        raise ValueError("脚本必须定义 calculate_portfolio(context) 函数")
+    if not accepts_context(function):
+        raise TypeError("calculate_portfolio 必须是同步函数，且只能接收一个位置参数 context")
+    return PortfolioTarget.from_result(function(context))
 
 
 __all__ = [

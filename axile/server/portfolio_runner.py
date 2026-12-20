@@ -14,7 +14,7 @@ from axile.channels.simulation import SimulationAccount
 from axile.common.python_output import capture_python_output
 from axile.common.serialization import copy_data
 from axile.executor import asset_observations
-from axile.executor.algorithms.utils.clock import clock_monotonic
+from axile.executor.algorithms.utils.clock import clock_monotonic, operation_budget
 from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.server._native._trading import PriceData
 from axile.server.context import Context, ContextSettings
@@ -28,10 +28,12 @@ if TYPE_CHECKING:
     from axile.server.account_runtime.runtime import AccountRuntime
 
 PORTFOLIO_FUNCTION_TIMEOUT_SECONDS = 30.0
-"""单次组合函数允许占用的最大墙钟时间."""
+"""手动试算、刷新或预览共用的时间上限。"""
 
 PORTFOLIO_FUNCTION_IPC_GRACE_SECONDS = 5.0
 """子进程返回结果和退出的通信余量."""
+
+PORTFOLIO_RPC_TIMEOUT = PORTFOLIO_FUNCTION_TIMEOUT_SECONDS + PORTFOLIO_FUNCTION_IPC_GRACE_SECONDS
 
 
 type QuoteReader = Callable[[list[str], float], dict[str, PriceData]]
@@ -194,15 +196,15 @@ def run_portfolio_child(
     parent, child = context.Pipe()
     process = context.Process(target=target, args=(child, *args), name=name, daemon=True)
     try:
+        deadline = clock_monotonic() + timeout
         process.start()
         child.close()
-        deadline = clock_monotonic() + timeout
         while (remaining := deadline - clock_monotonic()) > 0 and parent.poll(remaining):
             payload = parent.recv()
+            remaining = deadline - clock_monotonic()
+            if remaining <= 0:
+                break
             if isinstance(payload, _QuoteRequest):
-                remaining = deadline - clock_monotonic()
-                if remaining <= 0:
-                    break
                 parent.send(_quote_reply(payload, read_quotes, remaining))
                 continue
             if output is not None:
@@ -237,9 +239,9 @@ async def calculate_portfolio(
     trial=False,
     output=None,
     preview=False,
+    deadline: float | None = None,
 ):
     """复用同一轮的起始资产，离线试跑只提供独立行情。"""
-    from axile.server.account_runtime.runtime import bounded
     from axile.server.execution.inputs import resolve_account_leverages
     from axile.server.native_store import native_call
 
@@ -250,6 +252,12 @@ async def calculate_portfolio(
         short_leverage=overrides.get("short_leverage", short),
         weight_precision=account.weight_precision,
     )
+    controller = runtime.executor.controller if execution_id else None
+    if controller is not None:
+        deadline = controller.deadline
+    elif deadline is None:
+        deadline = clock_monotonic() + PORTFOLIO_FUNCTION_TIMEOUT_SECONDS
+    assert deadline is not None
     if not execution_id and not runtime.ready:
         from axile.channels import get_channel
         from axile.server.connection_state import AccountConnectionUnavailable
@@ -266,6 +274,7 @@ async def calculate_portfolio(
                 str(account.trade_channel), account.account_config, symbols, timeout=timeout
             ),
             output=output,
+            timeout=deadline - clock_monotonic(),
         )
 
     def calculate(owner: AccountRuntime, read_assets=None):
@@ -286,28 +295,39 @@ async def calculate_portfolio(
         if execution_id:
             _ = context.account
         with capture_python_output(output):
-            target = calculate_portfolio_target(code, context)
+            target = calculate_portfolio_target(code, context, checkpoint=checkpoint)
         target.reference_quotes = context.reference_quotes
         return target
 
+    def checkpoint():
+        if controller is not None:
+            if controller.cancel_event.is_set() or clock_monotonic() >= deadline:
+                controller.checkpoint(runtime.ledger)
+        elif clock_monotonic() >= deadline:
+            raise TimeoutError("组合计算超时")
+
     if not execution_id:
-        return await bounded(runtime.read_sync, account, calculate, seconds=PORTFOLIO_FUNCTION_TIMEOUT_SECONDS)
+        with operation_budget(deadline):
+            return await native_call(runtime.read_sync, account, calculate)
 
     def run():
         from axile.server.account_runtime.execution import bind_execution
 
         pump = bind_execution(runtime, account, execution_id, trigger_source="portfolio_calculation")
+        pump.controller.checkpoint(runtime.ledger)
         return calculate(
             runtime,
             partial(asset_observations.initial_assets, runtime, execution_id, deadline=pump.controller.deadline),
         )
 
-    return await bounded(run, seconds=PORTFOLIO_FUNCTION_TIMEOUT_SECONDS)
+    with operation_budget(deadline):
+        return await native_call(run)
 
 
 __all__ = [
     "calculate_portfolio",
     "PORTFOLIO_FUNCTION_IPC_GRACE_SECONDS",
+    "PORTFOLIO_RPC_TIMEOUT",
     "PORTFOLIO_FUNCTION_TIMEOUT_SECONDS",
     "calculate_market_portfolio",
     "calculate_sample_portfolio",

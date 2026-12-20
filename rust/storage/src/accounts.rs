@@ -25,6 +25,7 @@ const IDENTITY: &[&str] = &[
     "created_at",
     "archived_at",
 ];
+const DEFAULT_CLEAR_TIMEOUT: u64 = 120;
 const EXECUTION: &[&str] = &[
     "account_control_preset",
     "account_control_override",
@@ -42,6 +43,7 @@ const EXECUTION: &[&str] = &[
     "write_empty_record",
     "replay_recording_enabled",
     "execution_timeout",
+    "clear_timeout",
 ];
 const SCHEDULE: &[&str] = &["is_started", "cron_expr", "channel_options", "supplement"];
 const NOTIFICATION: &[&str] = &["feishu_key", "execution_notification_code"];
@@ -178,6 +180,8 @@ fn account_row(row: &Row<'_>, states: bool) -> Result<Value, AnalysisError> {
         data.insert("product_algorithms".into(), json!({}));
     }
     normalize_schedule(&mut data)?;
+    data.entry("clear_timeout")
+        .or_insert(json!(DEFAULT_CLEAR_TIMEOUT));
     data.entry("replay_recording_enabled")
         .or_insert(json!(false));
     validate_replay_recording(data.get("replay_recording_enabled"), "ACCOUNT_DATA")?;
@@ -335,12 +339,10 @@ fn settings(data: &Value, fields: &[&str]) -> Value {
             .map(|name| {
                 (
                     (*name).into(),
-                    data.get(*name).cloned().unwrap_or_else(|| {
-                        if *name == "replay_recording_enabled" {
-                            json!(false)
-                        } else {
-                            Value::Null
-                        }
+                    data.get(*name).cloned().unwrap_or_else(|| match *name {
+                        "replay_recording_enabled" => json!(false),
+                        "clear_timeout" => json!(DEFAULT_CLEAR_TIMEOUT),
+                        _ => Value::Null,
                     }),
                 )
             })

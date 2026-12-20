@@ -13,7 +13,7 @@ const labels: Record<string, string> = {
   name: '账户名称', remark: '备注', weight_precision: '权重精度', forbidden_symbols: '禁用品种',
   'supplement.count': '补发次数', 'supplement.interval_minutes': '补发间隔（分钟）',
   archived_at: '归档时间', backtest_fee_rate: '回测费率', feishu_key: '飞书密钥',
-  replay_recording_enabled: '回放录制', execution_timeout: '执行超时',
+  replay_recording_enabled: '回放录制', execution_timeout: '执行超时', clear_timeout: '清仓超时',
 }
 const limit = 10
 const action = 'rounded-md px-2 py-1 text-sm text-ink-2 hover:bg-fill focus-visible:outline-accent disabled:opacity-40'

@@ -3,8 +3,9 @@
 from contextlib import nullcontext
 from functools import partial
 
+from axile.executor.algorithms.utils.clock import operation_budget
 from axile.executor.instrument_catalog import catalog_deadline, catalog_remaining
-from axile.executor.quota import dispatch, quota_wait_budget
+from axile.executor.quota import dispatch
 
 
 def bind_channel(runtime):
@@ -25,8 +26,8 @@ def bind_reports(broker, ledger, *, outcome=None, catalog=None):
             ledger.disconnected(reason)
         elif state == "market_lost" and ledger.execution is not None:
             ledger.invalidate_assets()
-        elif catalog and state in ("catalog_progress", "synchronized"):
-            catalog(state, reason)
+        elif catalog and state == "synchronized":
+            catalog()
 
     broker.on_order = partial(settlement.on_order, broker, ledger, outcome)
     broker.on_trade = partial(settlement.record_trade, broker, ledger)
@@ -34,12 +35,9 @@ def bind_reports(broker, ledger, *, outcome=None, catalog=None):
     broker.on_account_change = ledger.invalidate_assets
 
 
-def _catalog(trading, state, reason):
-    """同步合约来源或报告加载进度。"""
-    if state == "synchronized":
-        trading.catalog.bind(partial(query_catalog, trading), channel="ctp")
-    elif state == "catalog_progress":
-        trading.catalog.progress(reason)
+def _catalog(trading):
+    """同步合约来源。"""
+    trading.catalog.bind(partial(query_catalog, trading), channel="ctp")
 
 
 def query_catalog(trading, symbols, timeout, *, by_product=False):
@@ -52,7 +50,7 @@ def query_catalog(trading, symbols, timeout, *, by_product=False):
         batch = None if item is None else [item]
         with (
             resident.catalog(trading.config, broker._catalog_checkpoint) if resident else nullcontext(),
-            quota_wait_budget(deadline),
+            operation_budget(deadline),
         ):
             records.extend(
                 dispatch(

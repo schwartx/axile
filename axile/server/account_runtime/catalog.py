@@ -11,12 +11,12 @@ from uuid import uuid4
 import grpc
 from loguru import logger
 
+from axile.executor.algorithms.utils.clock import operation_budget
 from axile.executor.instrument_catalog import (
     CatalogError,
     InstrumentCatalog,
     Query,
     catalog_deadline,
-    catalog_query_scope,
     catalog_remaining,
 )
 from axile.executor.instrument_catalog_records import Instrument
@@ -60,7 +60,6 @@ class CatalogProvider:
         self.channel = ""
         self.epoch = ""
         self.query: Query | None = None
-        self.updated = self.loop.time()
         self._stream = None
         self._serial = asyncio.Lock()
         self._connected = asyncio.Event()
@@ -154,10 +153,6 @@ class CatalogProvider:
             except Exception:
                 logger.warning("目录来源已关闭，等待主进程注销")
 
-    def progress(self, phase: str) -> None:
-        """仅真实初始化进度可延长登录预算。"""
-        self.updated = self.loop.time()
-
     def ensure(self, symbols, checkpoint=None, timeout=None, *, require_specs=False):
         """读取共享合约资料。"""
         return self.ensure_with_status(symbols, checkpoint, timeout, require_specs=require_specs)[0]
@@ -166,6 +161,7 @@ class CatalogProvider:
         """保留等待补齐标志、交易检查点和请求预算。"""
         if timeout is None and not require_specs:
             timeout = 15.0
+        timeout = catalog_remaining(catalog_deadline(timeout))
         demand = pb.CatalogDemand(symbols=symbols, timeout=timeout, require_specs=require_specs, cache_only=cache_only)
         reply = self._request(demand, timeout, checkpoint)
         return {key: instrument(row) for key, row in reply.rows.items()}, reply.waited_for_fill
@@ -175,7 +171,7 @@ class CatalogProvider:
         query = self.query
         if query is None or self.epoch != request.source_epoch:
             raise CatalogError("合约来源已经失效")
-        with catalog_query_scope(catalog_deadline(timeout)):
+        with operation_budget(catalog_deadline(timeout)):
             rows = query(None if request.full else list(request.symbols), timeout)
         if self.query is not query:
             raise CatalogError("合约来源已经切换")

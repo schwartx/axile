@@ -9,8 +9,8 @@ from uuid import uuid4
 
 from loguru import logger
 
-from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso, clock_now_ms
-from axile.executor.quota import Quota, account_control_scope, quota_wait_budget
+from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso, clock_now_ms, operation_budget
+from axile.executor.quota import Quota, account_control_scope
 from axile.server._native import _core, _trading
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import providers
@@ -165,7 +165,7 @@ class Risk:
         try:
             with (
                 account_control_scope(guard, source=source),
-                quota_wait_budget(clock_monotonic() + 20),
+                operation_budget(clock_monotonic() + 20),
             ):
                 yield
         finally:

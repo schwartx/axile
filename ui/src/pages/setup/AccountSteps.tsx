@@ -84,6 +84,7 @@ function channelDraft(channel: ChannelCapability) {
     longLeverage: String(channel.defaults.long_leverage),
     shortLeverage: String(channel.defaults.short_leverage),
     executionTimeout: String(channel.defaults.execution_timeout),
+    clearTimeout: String(channel.defaults.clear_timeout),
     ...initialTimerForSchedule(channel.schedule.kind),
   }
 }
@@ -521,6 +522,7 @@ export function AcctTrade() {
   const leverageLimits = descriptor?.leverage
   const showShortLeverage = descriptor?.ui.show_short_leverage ?? true
   const timeoutErr = executionTimeoutError(acct.executionTimeout)
+  const clearErr = executionTimeoutError(acct.clearTimeout)
   const longLeverageErr = leverageError(acct.longLeverage, leverageLimits)
   const shortLeverageErr = showShortLeverage ? leverageError(acct.shortLeverage, leverageLimits) : null
   const leverageErr = longLeverageErr ?? shortLeverageErr
@@ -545,26 +547,22 @@ export function AcctTrade() {
           />
 
           <div className="mt-6 max-w-[560px]">
-            <div className="grid grid-cols-1 gap-3 border-t border-line py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start sm:gap-6">
-              <div className="min-w-0">
-                <label htmlFor="account-execution-timeout" className="text-[16px] text-ink-1">
-                  执行超时
-                </label>
-                <div
-                  id="account-execution-timeout-help"
-                  className={`mt-0.5 text-[13px] ${timeoutErr ? 'text-warn' : 'text-ink-3'}`}
-                >
-                  {timeoutErr ?? '限制一次执行最多运行多久；超时后停止开新单。'}
+            {([
+              ['executionTimeout', '执行超时', timeoutErr, '从计算组合到完成调仓，各品种共用。'],
+              ['clearTimeout', '清仓超时', clearErr, '从读取持仓到完成清仓，超时后可能仍有持仓。'],
+            ] as const).map(([key, label, error, hint]) => {
+              const id = key === 'executionTimeout' ? 'account-execution-timeout' : 'account-clear-timeout'
+              return <div key={key} className="grid grid-cols-1 gap-3 border-t border-line py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start sm:gap-6">
+                <div className="min-w-0">
+                  <label htmlFor={id} className="text-[16px] text-ink-1">{label}</label>
+                  <div id={id + '-help'} className={error ? 'mt-0.5 text-[13px] text-warn' : 'mt-0.5 text-[13px] text-ink-3'}>
+                    {error ?? hint}
+                  </div>
                 </div>
+                <ExecutionTimeoutInput id={id} label={label} describedBy={id + '-help'} invalid={Boolean(error)}
+                  value={acct[key]} onChange={value => setAcct({ [key]: value })} />
               </div>
-              <ExecutionTimeoutInput
-                id="account-execution-timeout"
-                describedBy="account-execution-timeout-help"
-                invalid={Boolean(timeoutErr)}
-                value={acct.executionTimeout}
-                onChange={(executionTimeout) => setAcct({ executionTimeout })}
-              />
-            </div>
+            })}
           </div>
 
           <div className="mt-6 max-w-[560px]">
@@ -618,7 +616,7 @@ export function AcctTrade() {
       <WizardNav
         prevTo="/setup/acct/portfolio"
         nextTo="/setup/acct/timer"
-        nextDisabled={Boolean(timeoutErr || leverageErr || algorithmError)}
+        nextDisabled={Boolean(timeoutErr || clearErr || leverageErr || algorithmError)}
       />
     </div>
   )
@@ -714,6 +712,8 @@ export function AcctConfirm() {
         toast(`算法参数非法：${paramErr}`)
         return
       }
+      const clearErr = executionTimeoutError(acct.clearTimeout)
+      if (clearErr) return toast('清仓超时有误：' + clearErr)
       const timeoutErr = executionTimeoutError(acct.executionTimeout)
       if (timeoutErr) {
         toast(`执行超时有误：${timeoutErr}`)
@@ -751,6 +751,7 @@ export function AcctConfirm() {
         portfolio_id: acct.portfolioId,
         write_empty_record: null,
         execution_timeout: Number(acct.executionTimeout),
+        clear_timeout: Number(acct.clearTimeout),
       })
       toast(`账户「${account.name}」已创建`)
       resetAcct()
@@ -770,7 +771,7 @@ export function AcctConfirm() {
             {acct.autoOn ? '自动' : '手动'}调仓，杠杆 <b className="font-[680]">{levText}</b>。
           </div>
           <div className="mt-2 text-xs text-ink-3">
-            自动执行：{scheduleText} · 执行超时 {formatDuration(Number(acct.executionTimeout))}
+            自动执行：{scheduleText} · 执行超时 {formatDuration(Number(acct.executionTimeout))} · 清仓超时 {formatDuration(Number(acct.clearTimeout))}
           </div>
           {scheduleFires.length > 0 && (
             <div className="mt-1 text-xs text-ink-3">

@@ -82,6 +82,8 @@ class ChannelDefaults:
         默认空头杠杆。
     execution_timeout : int
         默认执行总超时秒数。
+    clear_timeout : int
+        默认清仓总超时秒数。
     trade_algorithm : AlgorithmReference
         默认调仓算法。
     empty_positions_algorithm : AlgorithmReference | None
@@ -92,6 +94,7 @@ class ChannelDefaults:
     long_leverage: Annotated[float, Meta(ge=0)]
     short_leverage: Annotated[float, Meta(ge=0)]
     execution_timeout: Annotated[int, Meta(ge=1)]
+    clear_timeout: Annotated[int, Meta(ge=1)] = 120
     trade_algorithm: AlgorithmReference | None
     empty_positions_algorithm: AlgorithmReference | None = None
 

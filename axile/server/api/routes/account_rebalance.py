@@ -15,6 +15,7 @@ from axile.server.api.routes.account_support import (
     ensure_account_current,
 )
 from axile.server.api.routes.portfolio import refresh_target_snapshot
+from axile.server.portfolio_runner import PORTFOLIO_RPC_TIMEOUT
 
 router = APIRouter()
 
@@ -25,7 +26,7 @@ async def preview_rebalance(account_id: int) -> dict[str, Any]:
     account = await _get_account_or_404(account_id)
     ensure_account_current(account)
     try:
-        result = await rpc(existing(account).stub.PlanRebalance, pb.PortfolioRequest(), timeout=65)
+        result = await rpc(existing(account).stub.PlanRebalance, pb.PortfolioRequest(), timeout=PORTFOLIO_RPC_TIMEOUT)
     except (AccountRPCError, ConnectionError, TimeoutError) as exc:
         raise HTTPException(409, detail=str(exc)) from exc
     if result.portfolio.HasField("validation_error_json"):

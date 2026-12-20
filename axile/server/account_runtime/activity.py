@@ -170,8 +170,8 @@ SYMBOL = re.compile(r"[A-Za-z0-9_.:/-]{0,100}")
 
 async def _sync_balances(runtime, facts):
     from axile.server.account_cash_flows import save_cash_flows
-    from axile.server.account_runtime.runtime import bounded
     from axile.server.asset_snapshots import save_manual_asset_snapshot
+    from axile.server.native_store import native_call
 
     await runtime.require_idle()
     async with runtime.slot:
@@ -179,16 +179,15 @@ async def _sync_balances(runtime, facts):
         if pb.CASH_FLOWS in facts and not get_channel(account.trade_channel).descriptor.cash_flow_sync:
             raise NotImplementedError("该渠道暂不支持流水同步，请手工录入")
         if pb.ASSETS in facts:
-            observation = await bounded(runtime.read_sync, account, asset_observations.get_account_assets, seconds=30)
+            observation = await native_call(runtime.read_sync, account, asset_observations.get_account_assets)
             await save_manual_asset_snapshot(runtime.account_id, to_payload(observation, mode="json"))
         if pb.CASH_FLOWS not in facts:
             return ""
         try:
-            rows = await bounded(
+            rows = await native_call(
                 runtime.read_sync,
                 account,
                 asset_observations.get_account_cash_flows,
-                seconds=30,
             )
             await save_cash_flows(account, rows)
             return "updated"
