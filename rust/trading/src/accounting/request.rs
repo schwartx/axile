@@ -145,7 +145,11 @@ pub(super) fn product_deadlines(
     let table = py
         .import("axile.common.china_futures")?
         .getattr("PRODUCT_SESSIONS")?;
-    let products = products(py, &channel, true)?;
+    let products: Vec<(String, String)> = py
+        .import("axile.channels.cn_futures")?
+        .getattr("SESSION_PRODUCTS")?
+        .get_item(&channel)?
+        .extract()?;
     let mut windows = HashMap::new();
     let mut allowed = HashMap::new();
     for symbol in symbols {
@@ -154,9 +158,6 @@ pub(super) fn product_deadlines(
         let local = symbol.rsplit('.').next().unwrap_or_default();
         axile_accounting::futures::contract_prefix(local).ok_or_else(unknown)?;
         let scope = engine::futures_scope(&symbol, &products).ok_or_else(unknown)?;
-        if channel == "tq" && matches!(scope.as_str(), "GFEX.pd" | "GFEX.pt") {
-            return Err(unknown());
-        }
         if !windows.contains_key(&scope) {
             let mut close = None;
             for part in table
