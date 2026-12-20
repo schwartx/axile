@@ -721,9 +721,6 @@ fn patch_on(
             )
             .map_err(sql)?;
         let mut values = object(&raw)?;
-        if *group == "schedule" {
-            normalize_schedule(&mut values)?;
-        }
         values.extend(changes);
         if *group == "schedule" {
             normalize_schedule(&mut values)?;
