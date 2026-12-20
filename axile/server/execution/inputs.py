@@ -58,7 +58,7 @@ def clear_algorithm(account: Account) -> dict[str, object]:
     default = get_channel(account.trade_channel).descriptor.defaults.empty_positions_algorithm
     if default is None:
         return {"method": "SINGLE-MAKER", "params": {}}
-    return dict(to_payload(default, mode="python"))
+    return to_payload(default)
 
 
 def admission_algorithm(account: Account, *, clear: bool) -> str | None:
