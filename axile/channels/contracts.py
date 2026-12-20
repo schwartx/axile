@@ -488,8 +488,7 @@ class ChannelPlugin:
     algorithm_scope_key : CanonicalizeSymbol
         将配置品种或实际合约归一为算法范围键；不适用的合约抛 ValueError。
     quantize_target_quantity : QuantizeTargetQuantity | None
-        把目标权重量化成可下单数量 ``(weight, equity, notional_per_unit) -> qty``；
-        缺省表示该渠道尚未提供量化，在位性回退权重阈值。
+        提供独立的权重换算函数。账户执行和预览由账本根据定量条件计算目标。
     connect_account : Callable[[BaseAccountConfig], None] | None
         用户显式触发的交易账户登录能力；为空表示不支持，健康检查不会调用。
     schedule_settings_model : type | None
