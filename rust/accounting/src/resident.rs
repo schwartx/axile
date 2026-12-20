@@ -229,23 +229,6 @@ impl Resident {
     }
 
     // 无法计量的原始回报仅供审计，不占用成交编号。后续完整逐笔仍须记账。
-    fn check_trade(&mut self, row: &mut TradeRow) -> LedgerResult<Option<bool>> {
-        row.0 .3 = row.0 .3.trim().to_owned();
-        if row.0 .0.is_empty() || row.1 .0.is_empty() || row.0 .3.is_empty() {
-            self.account.invalidate();
-            return Ok(Some(false));
-        }
-        if !crate::activity::valid_fill(&row.1) {
-            let changed = !self.account.trades.contains_key(&row.0)
-                && self.session.activity.trade(row.clone(), false, None);
-            if changed || !self.account.invalid {
-                self.account.invalidate();
-            }
-            return Ok(Some(changed));
-        }
-        Ok(None)
-    }
-
     fn wallet_trade(&mut self, key: &Key, row: &TradeRow, asset: String) -> bool {
         let direction = row.2.direction.as_str();
         let position = row.2.position_side.as_str();
@@ -568,7 +551,7 @@ impl Resident {
         // 已由校准覆盖的实时成交只补交付，不能再改变持仓。
         self.session.order_ids.extend(ids);
         self.session.retry_pending = true;
-        self.settle_trades()?;
+        self.settle_trades();
         let live = self.account.live.as_ref().unwrap();
         self.channels
             .stock_ticks
@@ -789,7 +772,7 @@ impl Resident {
             }
         }
         // 同批委托身份全部核对后才能入账，避免先匹配到有歧义的委托。
-        self.settle_trades()?;
+        self.settle_trades();
         let missing = self.finish_sync(keys, watermark, drop_missing, symbol);
         self.session.sampled = sampled;
         Ok((accepted, missing))
@@ -1028,39 +1011,37 @@ impl Resident {
         self.account.not_sent(key);
     }
 
-    /// 同一帧的逐笔和累计量在一次账本借用内提交，消费方不会看到中间状态。
-    pub(crate) fn book_trade(
-        &mut self,
-        mut row: TradeRow,
-        terms: TradeTerms,
-        report: Option<(OrderRow, String)>,
-    ) -> LedgerResult<bool> {
-        let key = (row.0 .0.clone(), row.1 .0.clone());
-        let delivered = if let Some(deliver) = self.check_trade(&mut row)? {
-            deliver
-        } else {
-            let revision = self.account.revision;
-            let delivered = match terms {
-                TradeTerms::Wallet(asset) => self.wallet_trade(&key, &row, asset),
-                TradeTerms::Instrument {
-                    unit,
-                    cash_stock,
-                    require_close_split,
-                } => self.instrument_trade(&key, &row, unit, cash_stock, require_close_split),
-            };
-            if delivered {
-                if self.account.revision != revision {
-                    self.session.execution.external(key.clone());
-                }
-                let booked = self.account.trades.get(&row.0).cloned();
-                self.session.activity.trade(row, false, booked);
-            }
-            delivered
-        };
-        if let Some((order, sampled)) = report {
-            self.accept_report(order, None, false, false, None, sampled)?;
+    pub(crate) fn book_trade(&mut self, row: TradeRow, terms: TradeTerms) -> bool {
+        if row.0 .0.is_empty() || row.1 .0.is_empty() || row.0 .3.is_empty() {
+            self.account.invalidate();
+            return false;
         }
-        Ok(delivered)
+        if !crate::activity::valid_fill(&row.1) {
+            let changed = !self.account.trades.contains_key(&row.0)
+                && self.session.activity.trade(row, false, None);
+            if changed || !self.account.invalid {
+                self.account.invalidate();
+            }
+            return changed;
+        }
+        let key = (row.0 .0.clone(), row.1 .0.clone());
+        let revision = self.account.revision;
+        let delivered = match terms {
+            TradeTerms::Wallet(asset) => self.wallet_trade(&key, &row, asset),
+            TradeTerms::Instrument {
+                unit,
+                cash_stock,
+                require_close_split,
+            } => self.instrument_trade(&key, &row, unit, cash_stock, require_close_split),
+        };
+        if delivered {
+            if self.account.revision != revision {
+                self.session.execution.external(key);
+            }
+            let booked = self.account.trades.get(&row.0).cloned();
+            self.session.activity.trade(row, false, booked);
+        }
+        delivered
     }
 
     fn instrument_trade(

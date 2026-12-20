@@ -127,6 +127,7 @@ impl Resident {
         Err(runtime("同一成交的归属或成交明细冲突，无法唯一核对"))
     }
 
+    /// 同一帧的逐笔和累计量在一次账本借用内提交，消费方不会看到中间状态。
     pub fn record_trade(
         &mut self,
         mut row: TradeRow,
@@ -172,25 +173,28 @@ impl Resident {
             }
         }
         self.session.pending_fills.retain(|(key, _)| key != &row.0);
-        self.settle_trades()?;
-        self.book_trade(row, terms, report)
+        self.settle_trades();
+        let delivered = self.book_trade(row, terms);
+        if let Some((order, sampled)) = report {
+            self.accept_report(order, None, false, false, None, sampled)?;
+        }
+        Ok(delivered)
     }
 
-    pub fn settle_trades(&mut self) -> LedgerResult<()> {
+    pub fn settle_trades(&mut self) {
         if !std::mem::take(&mut self.session.retry_pending) || self.session.pending_fills.is_empty()
         {
-            return Ok(());
+            return;
         }
         for (key, terms) in std::mem::take(&mut self.session.pending_fills) {
             let mut row = self.account.trades[&key].read().row(&key);
             if let Some(id) = self.trade_order(&row) {
                 row.1 .0 = id;
-                self.book_trade(row, terms, None)?;
+                self.book_trade(row, terms);
             } else {
                 self.session.pending_fills.push((key, terms));
             }
         }
-        Ok(())
     }
 
     // 校准必须整批通过才能发布新关联。先收集身份，再解析同批中缺少本地编号的成交。

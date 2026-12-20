@@ -378,7 +378,7 @@ impl Resident {
     ) -> LedgerResult<bool> {
         let accepted = self.merge_report(row, closing, queried, submitted, watermark, sampled)?;
         if accepted {
-            self.settle_trades()?;
+            self.settle_trades();
         }
         Ok(accepted)
     }

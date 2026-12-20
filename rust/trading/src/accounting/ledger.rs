@@ -759,7 +759,7 @@ impl PyLedger {
                 .associate_order(&row.0, &row.2)
                 .map_err(error)?;
         }
-        self.0.settle_trades().map_err(error)?;
+        self.0.settle_trades();
         self.effects(py, before)
     }
     fn identify_trade(&self, trade: &PyTrade) -> PyResult<PyTrade> {
