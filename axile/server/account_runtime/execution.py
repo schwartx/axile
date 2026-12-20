@@ -274,7 +274,7 @@ async def _run(runtime, pump, market):
                             evidence["require_portfolio_positions"] = True
                     if account.execution_notification_code or not row.independent_request:
                         evidence["server_notification"] = True
-                    notification = await load_notification_snapshot(account, evidence.get("last_target"))
+                    notification = await load_notification_snapshot(account)
                     label = "按品种" if evidence.get("product_algorithms") else evidence["algorithm"].get("method")
                     if not label:
                         raise AlgorithmParamsError(f"账户未配置{action}算法")

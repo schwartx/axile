@@ -58,8 +58,6 @@ def notification_fields(facts, snapshot, assets, *, logger, account_mark):
             )
             if key in facts
         }
-        if snapshot and "last_target" in snapshot:
-            inputs["last_target"] = snapshot["last_target"]
         return {
             "inputs": inputs,
             "assets": to_payload(current, mode="json", exclude={"raw": True, "positions": {"__all__": {"raw"}}}),
