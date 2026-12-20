@@ -21,7 +21,6 @@ from axile.executor.ctp.converters import (
     account_fields,
     to_account_assets,
     to_rejected_order,
-    to_trade,
     value_positions,
 )
 from axile.executor.ctp.equity import estimate
@@ -219,8 +218,7 @@ def query_recent_trades(runtime, symbol=None):
 def query_repair_trades(runtime) -> list[dict]:
     """只取柜台成交事实，外部终端的订单可能不在本会话。"""
     broker = runtime.broker
-    rows = dispatch(runtime, "ReqQryTrade", broker.trade_rows)
-    records = [to_trade(row, trading_day=broker._trading_day) for row in rows]
+    records = dispatch(runtime, "ReqQryTrade", broker.query_recent_trades)
     symbols = {trade.symbol for trade in records}
     catalog_execution.ensure_instrument_symbols(runtime, sorted(symbols.difference(broker._instruments)))
     trades = {}

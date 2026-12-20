@@ -873,12 +873,6 @@ class CTPBroker(Broker):
         self.logger.info(f"单订单对账未找到 {order_id}，保持未知/待对账，不伪造成撤单")
         return None
 
-    def trade_rows(self, symbol=None):
-        """读取原生成交，保留跨会话关联所需的柜台标识。"""
-        if symbol is not None:
-            validate_instrument(symbol, allow_all=True)
-        return self._query("ReqQryTrade", build_query_trades(self._config(), symbol or ""))
-
     def get_pending_orders(self, symbol=None):
         """只返回未终结委托。"""
         return [
@@ -889,7 +883,8 @@ class CTPBroker(Broker):
 
     def query_recent_trades(self, symbol=None):
         """只查询柜台成交，保留交易所委托编号供账本关联。"""
-        return [self._convert_trade(row) for row in self.trade_rows(symbol)]
+        req = build_query_trades(self._config(), "" if symbol is None else symbol)
+        return [self._convert_trade(row) for row in self._query("ReqQryTrade", req)]
 
     def build_order(self, symbol, direction, order_type, volume, price, offset):
         """一次分配前置编号，生成原生请求及对应回执。"""
