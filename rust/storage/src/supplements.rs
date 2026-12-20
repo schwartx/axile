@@ -433,15 +433,20 @@ pub fn recover_supplements(path: &str, request: &Value) -> Result<Value, Analysi
 
 fn recover_in_connection(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
     let now = text(request, "now")?;
+    let account_id = integer(request, "account_id")?;
     let groups = rows(
         connection,
         "SELECT * FROM supplement_group WHERE account_id=?1 AND status IN ('active','cancelling') ORDER BY rowid",
-        [integer(request, "account_id")?],
+        [account_id],
         "supplement_group",
     )?;
+    if groups.is_empty() {
+        return Ok(json!([]));
+    }
+    let now_us = moment(now)?;
+    revoke_cancelled_receipts(connection, account_id, "schedule_interrupted", now)?;
     let mut scheduled = Vec::new();
     for group in groups {
-        let account_id = integer(&group, "account_id")?;
         let group_id = text(&group, "id")?;
         // 信号步骤没有交易 receipt，重启后已认领的旧计算无法继续。
         connection.execute(
@@ -462,9 +467,8 @@ fn recover_in_connection(connection: &Connection, request: &Value) -> Result<Val
             .first()
             .map(|step| moment(text(step, "scheduled_at")?))
             .transpose()?;
-        revoke_cancelled_receipts(connection, account_id, "schedule_interrupted", now)?;
         if group["status"] == "active"
-            && (last_missed || expires <= moment(now)? || next.is_some_and(|due| due >= expires))
+            && (last_missed || expires <= now_us || next.is_some_and(|due| due >= expires))
         {
             cancel_groups_in_connection(
                 connection,
