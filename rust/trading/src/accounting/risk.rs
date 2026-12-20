@@ -1,7 +1,7 @@
 //! 账户流控会话、等待队列与审计。等待期间不持有原生对象借用。
 use super::ledger::error;
 use axile_accounting::control::{
-    AuditRow, Bucket, ControlSession, Hit, Policy, Progress, QueueRow, Quota, Ticket, Window,
+    AuditRow, ControlSession, Hit, Policy, Progress, QueueRow, Quota, Ticket, Window,
 };
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
@@ -238,7 +238,7 @@ impl PyRisk {
         } else {
             None
         };
-        Ok((self.deltas_for(io, &id, Some(index))?, warning))
+        Ok((Self::deltas_for(session, io, &id, Some(index))?, warning))
     }
     fn confirm(&mut self, id: &str, index: usize, ms: i64, now: f64) -> PyResult<()> {
         let b = &mut self.0;

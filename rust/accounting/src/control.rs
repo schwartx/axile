@@ -43,7 +43,19 @@ pub type Rule = Option<(i64, bool)>;
 pub type Rules = [Rule; 3];
 pub type Hit = (&'static str, String, (&'static str, i64, i64, bool, i64));
 pub type Window = (String, String, String, i64, i64);
-pub type Deltas = BTreeMap<(Bucket, String), (i64, i64)>;
+type Deltas = BTreeMap<(Bucket, String), (i64, i64)>;
+
+fn buckets(w: &Window, op: &str, symbol: Option<&str>) -> [Bucket; 2] {
+    [("day", &w.1), ("minute", &w.2)].map(|(kind, start)| {
+        (
+            w.0.clone(),
+            symbol.map(str::to_owned),
+            kind.into(),
+            start.clone(),
+            op.into(),
+        )
+    })
+}
 
 #[derive(Default)]
 pub struct Quota {
@@ -283,24 +295,14 @@ impl Quota {
         source: &str,
         history: &mut Deltas,
     ) {
-        let (date, day, minute, now, _) = window;
-        for name in [None, symbol.clone()]
-            .into_iter()
-            .take(1 + usize::from(symbol.is_some()))
-        {
-            self.last.insert((name.clone(), op.to_owned()), *now);
-            for (kind, start) in [("day", day), ("minute", minute)] {
-                let key = (
-                    date.clone(),
-                    name.clone(),
-                    kind.to_owned(),
-                    start.clone(),
-                    op.to_owned(),
-                );
+        let now = window.3;
+        for name in std::iter::once(None).chain(symbol.map(Some)) {
+            self.last.insert((name.clone(), op.to_owned()), now);
+            for key in buckets(window, op, name.as_deref()) {
                 *self.counts.entry(key.clone()).or_default() += 1;
                 let delta = history.entry((key, source.to_owned())).or_default();
                 delta.0 += 1;
-                delta.1 = delta.1.max(*now);
+                delta.1 = delta.1.max(now);
             }
         }
     }

@@ -31,7 +31,7 @@ pub struct ControlSession {
     pub timezone: Tz,
     pub operations: Operations,
     pub groups: Groups,
-    pub deltas: Deltas,
+    deltas: Deltas,
     warned: BTreeSet<(String, String)>,
     pub source: String,
     pub events: BTreeMap<usize, AuditRow>,
@@ -137,6 +137,34 @@ impl ControlSession {
             self.events.remove(&index);
             self.expired.push(index);
         }
+    }
+    pub fn deltas(
+        &self,
+        index: Option<usize>,
+    ) -> LedgerResult<Vec<((Bucket, String), (i64, i64))>> {
+        let Some(i) = index else {
+            return Ok(self
+                .deltas
+                .iter()
+                .map(|(key, n)| (key.clone(), *n))
+                .collect());
+        };
+        let (receipt, source, _, _) = self
+            .events
+            .get(&i)
+            .ok_or_else(|| runtime("流控记录已过期"))?;
+        let (_, _, op, symbol, _) = &receipt.0;
+        let w = self.window(receipt.1)?;
+        let mut rows = Vec::new();
+        for local in std::iter::once(None).chain(symbol.as_deref().map(Some)) {
+            for bucket in buckets(&w, op, local) {
+                let key = (bucket, source.clone());
+                if let Some(count) = self.deltas.get(&key) {
+                    rows.push((key, *count));
+                }
+            }
+        }
+        Ok(rows)
     }
     pub fn groups_for(&self, op: &str) -> Vec<String> {
         self.operations

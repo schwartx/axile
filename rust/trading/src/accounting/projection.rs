@@ -29,48 +29,6 @@ pub(super) fn wait_info(receipt: &Receipt) -> (i64, Vec<String>) {
 }
 
 impl PyRisk {
-    fn control_deltas(
-        &self,
-        id: &str,
-        index: Option<usize>,
-    ) -> PyResult<Vec<((Bucket, String), (i64, i64))>> {
-        let session = self.0.control(id).map_err(error)?;
-        if let Some(i) = index {
-            let (receipt, source, _, _) = session
-                .events
-                .get(&i)
-                .ok_or_else(|| PyRuntimeError::new_err("流控记录已过期"))?;
-            let (_, _, op, symbol, _) = &receipt.0;
-            let w = session.window(receipt.1).map_err(error)?;
-            let mut rows = Vec::new();
-            for local in [None, symbol.clone()]
-                .into_iter()
-                .take(1 + usize::from(symbol.is_some()))
-            {
-                for (kind, start) in [("day", &w.1), ("minute", &w.2)] {
-                    let key = (
-                        (
-                            w.0.clone(),
-                            local.clone(),
-                            kind.to_string(),
-                            start.clone(),
-                            op.clone(),
-                        ),
-                        source.clone(),
-                    );
-                    if let Some(count) = session.deltas.get(&key) {
-                        rows.push((key, *count));
-                    }
-                }
-            }
-            return Ok(rows);
-        }
-        Ok(session
-            .deltas
-            .iter()
-            .map(|(key, n)| (key.clone(), *n))
-            .collect())
-    }
     pub(super) fn remember_fields(
         &mut self,
         id: &str,
@@ -102,13 +60,15 @@ impl PyRisk {
         Ok(())
     }
     pub(super) fn deltas_for<'py>(
-        &self,
+        session: &ControlSession,
         io: &Bound<'py, PyAny>,
         id: &str,
         index: Option<usize>,
     ) -> PyResult<Vec<Bound<'py, PyDict>>> {
         let execution = io.getattr("execution_id")?.extract::<String>()?;
-        self.control_deltas(id, index)?
+        session
+            .deltas(index)
+            .map_err(error)?
             .into_iter()
             .map(
                 |(((date, symbol, kind, start, op), source), (count, last))| {
@@ -150,7 +110,7 @@ impl PyRisk {
                 records.push(self.event(io, &id, session, i, row)?);
             }
         }
-        Ok((self.deltas_for(io, &id, None)?, records))
+        Ok((Self::deltas_for(session, io, &id, None)?, records))
     }
     pub(super) fn event<'py>(
         &self,
