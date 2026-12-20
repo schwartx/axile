@@ -163,7 +163,7 @@ class Quota:
         """向风控提交渠道操作及其调用上下文。"""
         fields = dict(metadata or {})
 
-        index = self._authorize(operation, symbol, ticket, fields.get("order_id"))
+        index = self._authorize(operation, symbol, ticket, fields.pop("order_id", None))
         blocked = self.risk.control_fields(self, index, fields)
         if blocked is not None:
             raise self._blocked(blocked)
