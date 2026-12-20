@@ -69,22 +69,8 @@ fn sorted(value: &Value) -> Value {
 
 /// 与 Python json.dumps(sort_keys=True, ensure_ascii=False) 的签名保持兼容。
 pub fn config_key(channel: &str, config: &Value) -> Result<String, AnalysisError> {
-    let compact =
-        crate::json_codec::wire(&sorted(&json!([channel, config]))).map_err(AnalysisError::from)?;
-    let mut wire = String::with_capacity(compact.len());
-    let (mut quoted, mut escaped) = (false, false);
-    for character in compact.chars() {
-        wire.push(character);
-        if escaped {
-            escaped = false;
-        } else if quoted && character == '\\' {
-            escaped = true;
-        } else if character == '"' {
-            quoted = !quoted;
-        } else if !quoted && matches!(character, ',' | ':') {
-            wire.push(' ');
-        }
-    }
+    let wire = crate::json_codec::dumps(&sorted(&json!([channel, config])))
+        .map_err(AnalysisError::from)?;
     Ok(format!("{:x}", Sha256::digest(wire.as_bytes())))
 }
 

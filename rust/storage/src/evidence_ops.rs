@@ -144,23 +144,9 @@ impl<'a> Budget<'a> {
         }
     }
     fn assembled(&mut self, value: &Value) -> Result<(), AnalysisError> {
-        // Python json.dumps 的默认分隔符在逗号和冒号后各有一个空格。
-        fn spaces(value: &Value) -> usize {
-            match value {
-                Value::Object(map) => {
-                    map.len().saturating_sub(1)
-                        + map.len()
-                        + map.values().map(spaces).sum::<usize>()
-                }
-                Value::Array(items) => {
-                    items.len().saturating_sub(1) + items.iter().map(spaces).sum::<usize>()
-                }
-                _ => 0,
-            }
-        }
         self.check(
             0,
-            (crate::json_codec::wire(value).map_err(invalid)?.len() + spaces(value)) as u64,
+            crate::json_codec::dumps(value).map_err(invalid)?.len() as u64,
         )
     }
 }

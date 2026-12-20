@@ -10,8 +10,8 @@ fn error(message: impl Into<String>) -> String {
     message.into()
 }
 
-// 保持 Python JSON 的插入顺序和浮点拼写。
-pub(crate) fn wire(value: &Value) -> Result<String> {
+// 与 json.dumps(ensure_ascii=False) 的键顺序、分隔符和浮点拼写一致。
+pub(crate) fn dumps(value: &Value) -> Result<String> {
     Ok(match value {
         Value::Null => "null".into(),
         Value::Bool(b) => b.to_string(),
@@ -21,20 +21,20 @@ pub(crate) fn wire(value: &Value) -> Result<String> {
             "[{}]",
             values
                 .iter()
-                .map(wire)
+                .map(dumps)
                 .collect::<Result<Vec<_>>>()?
-                .join(",")
+                .join(", ")
         ),
         Value::Object(map) => format!(
             "{{{}}}",
             map.iter()
                 .map(|(key, value)| Ok(format!(
-                    "{}:{}",
+                    "{}: {}",
                     serde_json::to_string(key).map_err(invalid)?,
-                    wire(value)?
+                    dumps(value)?
                 )))
                 .collect::<Result<Vec<_>>>()?
-                .join(",")
+                .join(", ")
         ),
     })
 }
