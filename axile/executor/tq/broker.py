@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextvars import copy_context
 from copy import deepcopy
+from functools import partial
 from typing import cast
 from uuid import uuid4
 
@@ -178,6 +180,8 @@ class TQBroker(Broker):
         order_type: OrderType,
         volume: float,
         price: float = 0,
+        *,
+        authorize=None,
         **kwargs: object,
     ) -> Order:
         """提交委托并返回柜台订单。"""
@@ -205,13 +209,15 @@ class TQBroker(Broker):
                 "order_id": order_id,
             }
 
+            if authorize is not None:
+                authorize()
             native_order = insert_order(**arguments)
             row = snapshot_entity(native_order)
             row["order_id"] = order_id
 
             return row
 
-        result = runtime.call(submit)
+        result = runtime.call(partial(copy_context().run, submit))
         return to_order({**result, "offset": offset}, runtime.resolver)
 
     def cancel_order(self, symbol: str, order_id: str) -> bool:

@@ -438,6 +438,7 @@ def _send_order(
 
         fills.prepare_order(runtime, symbol, order_type, volume, kwargs)
         kwargs["order_id"] = uuid4().hex
+        return runtime.broker.place_order(symbol, direction, order_type, volume, price, authorize=authorize, **kwargs)
     else:
         kwargs["quantity_aligned"] = runtime.ledger.execution is not None
     authorize()
