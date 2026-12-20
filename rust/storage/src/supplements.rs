@@ -542,7 +542,6 @@ fn enqueue_execution_finished(
     account: &Value,
     steps: &[Value],
     groups: &Map<String, Value>,
-    record: Option<i64>,
     request: &Value,
 ) -> Result<(Option<Value>, bool), AnalysisError> {
     let execution_id = text(row, "execution_id")?;
@@ -557,10 +556,15 @@ fn enqueue_execution_finished(
     };
     let needs_result = (ran && existing.is_none())
         || matches!(row["status"].as_str(), Some("SKIPPED" | "SUCCEEDED"));
-    let detail = record
-        .filter(|_| needs_result)
-        .map(|record_id| crate::notifications::execution_detail(connection, account_id, record_id))
-        .transpose()?;
+    let detail = if needs_result {
+        Some(crate::notifications::execution_detail(
+            connection,
+            account_id,
+            integer(request, "record_id")?,
+        )?)
+    } else {
+        None
+    };
     let session_closed = matches!(row["status"].as_str(), Some("SKIPPED" | "SUCCEEDED"))
         && detail
             .as_ref()
@@ -614,16 +618,8 @@ pub(crate) fn finish_supplement_execution(
     };
     let now = text(request, "now")?;
     let groups = finish_steps(connection, execution_id, &steps)?;
-    let record = connection
-        .query_row(
-            "SELECT id FROM executerecord WHERE execution_id=?1",
-            [execution_id],
-            |row| row.get::<_, i64>(0),
-        )
-        .optional()
-        .map_err(database)?;
     let (_, session_closed) =
-        enqueue_execution_finished(connection, row, &account, &steps, &groups, record, request)?;
+        enqueue_execution_finished(connection, row, &account, &steps, &groups, request)?;
     if steps.is_empty() {
         return Ok(());
     }
