@@ -356,8 +356,11 @@ def _connect_gm_account(config: BaseAccountConfig) -> None:
 
 def _gm_plugin() -> ChannelPlugin:
     """构造掘金内置渠道插件."""
+    from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
+
     return ChannelPlugin(
         algorithm_scope_key=gm_algorithm_scope,
+        canonicalize_symbol=GM_SYMBOL_RESOLVER.to_axile,
         connect_account=_connect_gm_account,
         schedule_settings_model=GMSessionSettings,
         validate_connection=_validate_gm_connection,
