@@ -246,7 +246,7 @@ pub(crate) fn target_account_on(
 }
 
 /// 在写入快照和明细的同一事务中核对绑定。
-pub(crate) fn append_target_snapshot(
+fn append_target_snapshot(
     connection: &Connection,
     request: &Value,
 ) -> Result<Value, AnalysisError> {
@@ -261,8 +261,9 @@ pub(crate) fn append_target_snapshot(
     if !matches!(source, "manual" | "execution" | "signal") {
         return Err(invalid("目标权重快照来源无效"));
     }
+    let portfolio_refresh = source == "manual" && request["by_account"] == false;
     if source == "manual" {
-        let selected = account_id.filter(|_| request["by_account"] != false);
+        let selected = account_id.filter(|_| !portfolio_refresh);
         if target_account_on(connection, portfolio_id, selected)? != account_id {
             return Err(AnalysisError::new(
                 "ACCOUNT_CONFLICT",
@@ -299,6 +300,9 @@ pub(crate) fn append_target_snapshot(
     view.as_object_mut()
         .expect("snapshot identity")
         .extend(decode_snapshot_weights(&columns, &rows)?);
+    if portfolio_refresh {
+        return crate::target_view::portfolio(Some(view));
+    }
     Ok(view)
 }
 

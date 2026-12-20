@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 from axile.executor.models.portfolio_target import TargetMode
 from axile.server.db.models.base import now_str
@@ -29,7 +29,7 @@ async def append_target_weight_snapshot(
     portfolio_closed_symbols: list[str] | None = None,
     reference_quotes: dict[str, dict[str, str]] | None = None,
 ) -> dict[str, Any]:
-    """由 Rust 一次提交快照头和权重明细。"""
+    """一次提交快照和明细。组合入口直接返回公开的原始目标视图。"""
     return await native_operation(
         "target_operation",
         {
@@ -76,46 +76,3 @@ async def get_previous_account_target_snapshots(
             "limit": limit,
         },
     )
-
-
-def target_snapshot_public(
-    snapshot: dict[str, Any] | None,
-    *,
-    weight_kind: Literal["raw", "normalized"],
-    weights: dict[str, float] | None = None,
-    quantities: dict[str, float] | None = None,
-    strategy_weights: dict[str, float] | None = None,
-    account_weights: dict[str, float] | None = None,
-    sizing: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """将显式加载的快照转换为稳定的页面响应。"""
-    if snapshot is None:
-        return {
-            "weights": {},
-            "target_mode": "weight",
-            "raw_targets": {},
-            "quantities": None,
-            "strategy_weights": None,
-            "account_weights": None,
-            "sizing": None,
-            "calculated_at": None,
-            "source": None,
-            "execution_id": None,
-            "context_account_id": None,
-        }
-    stored = snapshot.get("raw_weights") if weight_kind == "raw" else snapshot.get("normalized_weights")
-    mode = snapshot.get("target_mode", "weight")
-    return {
-        "weights": (weights if weights is not None else stored or {}) if mode == "weight" else {},
-        "target_mode": mode,
-        "raw_targets": snapshot.get("raw_weights") or {},
-        "quantities": quantities,
-        "strategy_weights": strategy_weights if mode == "weight" else None,
-        "account_weights": account_weights if mode == "weight" else None,
-        "sizing": sizing,
-        **{key: snapshot[key] for key in ("sizing_prices", "portfolio_closed_symbols") if key in snapshot},
-        "calculated_at": snapshot["calculated_at"],
-        "source": cast(Literal["manual", "execution", "signal"], snapshot["source"]),
-        "execution_id": snapshot["execution_id"],
-        "context_account_id": snapshot["account_id"],
-    }

@@ -29,7 +29,7 @@ from axile.server.portfolio_function import PortfolioFunctionError, _error_from_
 from axile.server.portfolio_runner import calculate_sample_portfolio
 from axile.server.portfolio_targets import calculate_portfolio_for_account
 from axile.server.target_sizing import read_account_target
-from axile.server.target_weight_snapshots import append_target_weight_snapshot, target_snapshot_public
+from axile.server.target_weight_snapshots import append_target_weight_snapshot
 
 router = APIRouter(prefix="/portfolio", tags=["portfolio"])
 
@@ -223,7 +223,7 @@ async def refresh_target_snapshot(key: int, *, by_account: bool) -> dict[str, An
         )
         if by_account:
             return await read_account_target(account, snapshot)
-        return target_snapshot_public(snapshot, weight_kind="raw")
+        return snapshot
     except NativeError as exc:
         if exc.args[0] != "ACCOUNT_CONFLICT":
             raise
