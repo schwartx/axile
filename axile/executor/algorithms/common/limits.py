@@ -1,5 +1,6 @@
 """策略共用的盘口选择和限价单调度。"""
 
+from collections.abc import Callable
 from decimal import Decimal
 from math import isfinite
 
@@ -38,15 +39,27 @@ def _improves(ctx: AlgorithmContext, price: float, current: float, ticks: int) -
     return (change if ctx.buy else -change) >= ticks * Decimal(str(tick))
 
 
-async def reprice(ctx: AlgorithmContext, order: OrderHandle, deadline: float, price: float | None) -> bool:
-    """限额跨过本次改价期限时等待原单成交或额度恢复，醒来重新取价。"""
+async def reprice(
+    ctx: AlgorithmContext,
+    order: OrderHandle,
+    deadline: float,
+    price: Callable[[Quote], float | None],
+    *,
+    market: bool = False,
+) -> bool:
+    """先核清原单，再按新盘口决定是否补报。只有额度递延时保留原单重试。"""
+    end = min(deadline, ctx.now + 3)
     try:
-        await order.replace(price=price, market=price is None, timeout=min(3.0, deadline - ctx.now))
+        status = await order.cancel(for_replace=True, timeout=end - ctx.now)
     except ExecutionError as exc:
         if exc.code != "COMMON.ACCOUNT_CONTROL.REPLACE_DEFERRED" or exc.retry_after is None:
             raise
         await order.wait(timeout=min(exc.retry_after, deadline - ctx.now))
         return False
+    if status == "cancelled" and ctx.now < end:
+        value = price(ctx.quote)
+        if value is not None:
+            await order.replace(price=value, market=market, timeout=end - ctx.now)
     return True
 
 
@@ -61,7 +74,7 @@ async def follow(ctx: AlgorithmContext, order: OrderHandle, params: ChaseParamsM
             if quote.book_valid:
                 price = best(quote, ctx.buy, passive)
                 if _improves(ctx, price, state.price, params.chase_ticks):
-                    if await reprice(ctx, order, deadline, price):
+                    if await reprice(ctx, order, deadline, lambda q: best(q, ctx.buy, passive)):
                         count += 1
                         break
                     continue
@@ -76,14 +89,17 @@ async def follow(ctx: AlgorithmContext, order: OrderHandle, params: ChaseParamsM
 async def _market_finish(ctx: AlgorithmContext, order: OrderHandle, deadline: float) -> None:
     if ctx.now < deadline - 30 and await order.wait(deadline - 30 - ctx.now) != "timeout":
         return
-    while ctx.now < deadline and (state := order.snapshot()).pending:
-        quote = ctx.quote
-        if not quote.book_valid:
-            return
-        original = state.initial_price
+    state = order.snapshot()
+    original = state.initial_price
+
+    def safe_price(quote: Quote) -> float | None:
+        if not quote.book_valid or original <= 0:
+            return None
         price = best(quote, ctx.buy, False)
         adverse = price - original if ctx.buy else original - price
-        if not (original > 0 and adverse / original <= 0.005):
+        return price if adverse / original <= 0.005 else None
+
+    while ctx.now < deadline and state.pending:
+        if safe_price(ctx.quote) is None or await reprice(ctx, order, deadline, safe_price, market=True):
             return
-        if await reprice(ctx, order, deadline, None):
-            return
+        state = order.snapshot()

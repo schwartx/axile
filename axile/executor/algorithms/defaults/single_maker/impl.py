@@ -10,7 +10,7 @@ from msgspec import Meta
 from axile.executor.algorithms.common.limits import best, follow, reprice
 from axile.executor.algorithms.common.params import BaseAlgorithmParams, ChaseParamsMixin
 from axile.executor.algorithms.core.base import ALL_ORDER_PARAM_MODELS, register_algorithm
-from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError, OrderHandle, OrderState
+from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError, OrderHandle, OrderState, Quote
 
 
 @dataclass(kw_only=True)
@@ -134,18 +134,23 @@ async def _last_quote(ctx: AlgorithmContext, order: OrderHandle, deadline: float
     tick = ctx.tick_size
     if not tick or not isfinite(tick) or tick <= 0:
         return
+    step = Decimal(str(tick))
+    initial = Decimal(str(state.initial_price))
+
+    def final_price(quote: Quote) -> float | None:
+        if not quote.book_valid:
+            return None
+        bid, ask = Decimal(str(quote.bid)), Decimal(str(quote.ask))
+        cost = ask - initial if ctx.buy else initial - bid
+        if ask - bid == step and cost <= params.max_slippage_ticks * step:
+            return best(quote, ctx.buy, False)
+        return None
+
     while ctx.now < deadline and state.pending:
-        quote = ctx.quote
-        if quote.book_valid:
-            bid, ask = Decimal(str(quote.bid)), Decimal(str(quote.ask))
-            initial = Decimal(str(state.initial_price))
-            cost = ask - initial if ctx.buy else initial - bid
-            if ask - bid == Decimal(str(tick)) and cost <= params.max_slippage_ticks * Decimal(str(tick)):
-                if await reprice(ctx, order, deadline, best(quote, ctx.buy, False)):
-                    return
-                state = order.snapshot()
-                continue
-        if await order.wait(deadline - ctx.now, or_quote=True) != "quote":
+        if final_price(ctx.quote) is not None:
+            if await reprice(ctx, order, deadline, final_price):
+                return
+        elif await order.wait(deadline - ctx.now, or_quote=True) != "quote":
             return
         state = order.snapshot()
 
