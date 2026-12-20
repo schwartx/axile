@@ -189,18 +189,6 @@ async def close_catalog():
     _priorities.clear()
 
 
-def _register(process, enabled, recent):
-    if process.source:
-        source, channel, epoch = process.source
-        get_catalog().register(
-            source,
-            source_query(process, epoch, asyncio.get_running_loop()),
-            channel=channel,
-            enabled=enabled,
-            last_execution=recent,
-        )
-
-
 async def share_catalog(process):
     """流失联只重建目录来源，不重发交易 RPC。"""
     while process.alive():
@@ -217,6 +205,7 @@ async def _share(process):
     catalog = get_catalog()
     stream = process.stub.ShareCatalog()
     source = None
+    query = None
     registered = None
     try:
         async for demand in stream:
@@ -226,12 +215,16 @@ async def _share(process):
             _priorities[key] = recent
             current = demand.source_epoch, enabled, recent
             if current != registered:
-                if source:
-                    catalog.unregister(source)
+                if registered is None or demand.source_epoch != registered[0]:
+                    if source:
+                        catalog.unregister(source)
+                    epoch = demand.source_epoch
+                    source = f"{process.instance_id}:{epoch}" if epoch else None
+                    process.source = (source, demand.channel, epoch) if source else None
+                    query = source_query(process, epoch, asyncio.get_running_loop()) if source else None
                 registered = current
-                source = f"{process.instance_id}:{demand.source_epoch}" if demand.source_epoch else None
-                process.source = (source, demand.channel, demand.source_epoch) if source else None
-                _register(process, enabled, recent)
+                if source and query:
+                    catalog.register(source, query, channel=demand.channel, enabled=enabled, last_execution=recent)
             if enabled and source and not demand.symbols:
                 arm_catalog_preheat()
             reply = pb.CatalogReply()
