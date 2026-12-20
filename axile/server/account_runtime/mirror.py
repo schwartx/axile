@@ -71,6 +71,7 @@ class QuotaStream:
                 if ack != identity:
                     raise RuntimeError("额度确认身份不匹配")
         except BaseException:
+            self._retry = message
             self._connected.clear()
             ended.set()
             raise
@@ -80,14 +81,10 @@ class QuotaStream:
         async with self._serial:
             if not self._connected.is_set():
                 raise ConnectionError("额度流已中断")
-            try:
-                await self._exchange(message)
-            except BaseException:
-                self._retry = message
-                raise
+            await self._exchange(message)
 
     def __call__(self, session_id, deltas=(), warning=None, *, opened=None, committed=(), closed=False):
-        """没有匹配的 ACK 时，Rust dispatch 不会进入渠道调用。"""
+        """等待主进程确认本次额度，未获确认时阻止渠道调用。"""
         if threading.get_ident() == self.thread:
             raise RuntimeError("额度确认不能阻塞账户事件循环")
         message = pb.QuotaMessage(
