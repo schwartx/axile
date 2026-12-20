@@ -16,13 +16,11 @@ class Scheduler:
 
     def __init__(self) -> None:
         self.changed = asyncio.Event()
-        self.waiting_until: datetime | None = None
 
     async def _wait(self, deadline: datetime | None) -> None:
         if deadline is None:
             await self.changed.wait()
             return
-        self.waiting_until = deadline
         delay = (deadline - clock_now(tz=deadline.tzinfo)).total_seconds()
         tasks = [asyncio.create_task(self.changed.wait()), asyncio.create_task(clock_async_sleep(max(0, delay)))]
         try:
@@ -30,7 +28,6 @@ class Scheduler:
             for task in done:
                 task.result()
         finally:
-            self.waiting_until = None
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
