@@ -5,7 +5,6 @@ from typing import Annotated, Any
 
 from msgspec import Meta
 
-from axile.common.serialization import provided_fields
 from axile.server.db.models.account_validation import _validate_algorithm_config
 
 ClockTime = Annotated[str, Meta(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")]
@@ -19,25 +18,13 @@ class ScheduledAlgorithm:
     end: ClockTime
     algorithm: dict[str, Any]
 
-    @classmethod
-    def validate_algorithm(cls, value: dict[str, Any]) -> dict[str, Any]:
-        """复用账户主算法的参数约束。"""
-        _validate_algorithm_config(value, "时段算法")
-        return value
-
-    def validate_duration(self) -> "ScheduledAlgorithm":
-        """相同时刻不能隐式解释为全天，全天配置由默认算法承担。"""
-        if self.start == self.end:
-            raise ValueError("时段开始和结束不能相同")
-        return self
-
     __forbid_unknown__ = True
 
     def validate(self) -> None:
-        """在输入入口检查本对象的业务约束。"""
-        if "algorithm" in provided_fields(self):
-            object.__setattr__(self, "algorithm", self.validate_algorithm(self.algorithm))
-        self.validate_duration()
+        """全天配置由默认算法承担。"""
+        _validate_algorithm_config(self.algorithm, "时段算法")
+        if self.start == self.end:
+            raise ValueError("时段开始和结束不能相同")
 
 
 def validate_algorithm_schedule(value: list[ScheduledAlgorithm]) -> list[ScheduledAlgorithm]:
@@ -66,16 +53,11 @@ class ProductAlgorithm:
     algorithm: dict[str, Any]
     algorithm_schedule: AlgorithmSchedule = field(default_factory=list)
 
-    @classmethod
-    def validate_algorithm(cls, value: dict[str, Any]) -> dict[str, Any]:
-        """复用完整算法的参数校验。"""
-        _validate_algorithm_config(value, "品种默认算法")
-        return value if value.get("params") is not None else {**value, "params": {}}
-
     __forbid_unknown__ = True
 
     def validate(self) -> None:
-        """在输入入口检查本对象的业务约束。"""
+        """校验品种时段和默认算法，补齐缺省参数。"""
         validate_algorithm_schedule(self.algorithm_schedule)
-        if "algorithm" in provided_fields(self):
-            object.__setattr__(self, "algorithm", self.validate_algorithm(self.algorithm))
+        _validate_algorithm_config(self.algorithm, "品种默认算法")
+        if self.algorithm.get("params") is None:
+            self.algorithm = {**self.algorithm, "params": {}}
