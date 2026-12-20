@@ -121,4 +121,4 @@ def control_request(send, name, call, *, symbol=None, action=None):
     key = (name, action) if name in {"ReqExecOrderInsert", "ReqExecOrderAction"} else name
     if key not in _REQUESTS:
         raise ValueError(f"未知 CTP 指令: {name}")
-    return send(_REQUESTS[key], call, symbol=symbol, metadata={"request_name": name, "group": "ctp_td_global"})
+    return send(_REQUESTS[key], call, symbol=symbol, metadata={"request_name": name})
