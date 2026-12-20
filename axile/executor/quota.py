@@ -213,7 +213,8 @@ class Quota:
                     return index
                 if event is None:
                     # 先注册再重查，避免漏掉注册期间的额度释放或中断。
-                    event = self._listen(key[1])
+                    event = Event()
+                    self.risk.signals[key[1]] = event
                     continue
                 self._signal(next_ticket)
                 if delay is None:
@@ -243,11 +244,6 @@ class Quota:
         if display:
             frame["actual_policy"] = self.policy.model_dump()
         return frame
-
-    def _listen(self, ticket):
-        event = getattr(self.wait_clock, "event", Event)()
-        self.risk.signals[ticket] = event
-        return event
 
     def notify_external(self, ticket):
         """唤醒指定请求并返回是否存在等待者。"""
