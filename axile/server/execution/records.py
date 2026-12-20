@@ -32,6 +32,8 @@ def input_facts(account, evidence, target, previous, *, clear=False):
         "product_algorithms": {},
         **evidence,
     }
+    if clear:
+        facts["close_all_positions"] = True
     if target is None:
         return facts
     facts.update(
@@ -42,8 +44,6 @@ def input_facts(account, evidence, target, previous, *, clear=False):
         last_target=evidence.get("last_target", previous),
         feishu_account=public_account(account),
     )
-    if clear:
-        facts["close_all_positions"] = True
     if target.closed_symbols:
         facts["portfolio_closed_symbols"] = target.closed_symbols
     return facts
