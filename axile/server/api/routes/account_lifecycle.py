@@ -56,7 +56,7 @@ async def _account_lifecycle(
             changed.set()
 
     if name == "account_delete" or request.get("archived"):
-        await get_supervisor().stop_locked(cast(int, request["account_id"]))
+        await get_supervisor().stop_locked(cast(int, request["account_id"]), retired=True)
         if name == "account_delete":
             return {"message": "成功删除账户"}
     elif lock is not None:

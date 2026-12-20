@@ -245,8 +245,8 @@ class AccountSupervisor:
                 handle.process.kill()
             await self.get_locked(account_id)
 
-    async def stop_locked(self, account_id: int):
-        """调用方已持有该账户的生命周期锁。"""
+    async def stop_locked(self, account_id: int, *, retired: bool = False):
+        """已提交归档或删除时，即使有查询在途也通过父管道通知子进程收尾。"""
         if retry := self._retries.pop(account_id, None):
             retry.cancel()
         handle = self.processes.get(account_id)
@@ -255,8 +255,8 @@ class AccountSupervisor:
         if handle.alive() and not handle.stopping:
             try:
                 await handle.stub.Shutdown(pb.Empty(), timeout=3)
-            except grpc.aio.AioRpcError:
-                if handle.alive() and not self._closed:
+            except grpc.aio.AioRpcError as exc:
+                if handle.alive() and not self._closed and not (retired and exc.code() == grpc.StatusCode.ABORTED):
                     raise
             handle.stopping = True
             assert handle.process.stdin is not None
