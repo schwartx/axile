@@ -43,6 +43,7 @@ async def _portfolio_native(name: str, request: object) -> Any:
             "NOT_FOUND": 404,
             "CONFLICT": 422,
             "VALIDATION": 422,
+            "TARGET_INVALID": 422,
             "ARCHIVED": 409,
             "ACCOUNT_CONFLICT": 409,
         }.get(code)

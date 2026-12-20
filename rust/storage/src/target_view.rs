@@ -299,13 +299,8 @@ pub(crate) fn portfolio(snapshot: Option<Value>) -> Result<Value, AnalysisError>
     let Some(snapshot) = snapshot else {
         return Ok(empty());
     };
-    match &snapshot["raw_weights"] {
-        Value::Object(weights) if weights.values().all(Value::is_number) => {}
-        Value::Null | Value::Bool(false) => {}
-        Value::String(value) if value.is_empty() => {}
-        Value::Array(value) if value.is_empty() => {}
-        Value::Number(value) if value.as_f64() == Some(0.0) => {}
-        _ => return Err(AnalysisError::new("TARGET_INVALID", "组合目标快照权重无效")),
+    if !valid_targets(&snapshot["raw_weights"]) {
+        return Err(AnalysisError::new("TARGET_INVALID", "组合目标快照权重无效"));
     }
     if !matches!(
         snapshot["source"].as_str(),
