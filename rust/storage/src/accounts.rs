@@ -816,7 +816,7 @@ pub fn account_update(path: &str, request: &Value) -> Result<Value, AnalysisErro
         let changed_binding = data
             .get("portfolio_id")
             .filter(|id| *id != &previous["portfolio_id"]);
-        if is_signal || data.get("is_started") == Some(&json!(true)) || changed_binding.is_some() {
+        if data.get("is_started") == Some(&json!(true)) || changed_binding.is_some() {
             validate_portfolio_on(
                 &connection,
                 changed_binding
