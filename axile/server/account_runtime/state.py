@@ -135,6 +135,8 @@ class AccountState:
         with self._lock:
             session = self._session
             sequence = self._sequence
+            success, failure = self._last_success_at, self._last_failure
+            needs_reconciliation = self.needs_reconciliation
             progress = self._progress
             if progress:
                 progress = {k: v for k, v in progress.items() if k != "tables"}
@@ -151,8 +153,8 @@ class AccountState:
             market = pb.MarketConnection(status=status_market, sampled_at_ms=clock_now_ms())
         return pb.Connection(
             market=market,
-            last_success_at=self._last_success_at,
-            last_failure_at=self._last_failure and self._last_failure.observed_at,
+            last_success_at=success,
+            last_failure_at=failure and failure.observed_at,
             trading=pb.TradingConnection(
                 status=status,
                 session=pb.ConnectionSession(
@@ -168,7 +170,7 @@ class AccountState:
                 progress_json=encode(progress) if progress is not None else None,
             ),
             ready=runtime.ready,
-            needs_reconciliation=self.needs_reconciliation,
+            needs_reconciliation=needs_reconciliation,
             sequence=sequence,
             sampled_at_ms=clock_now_ms(),
         )
