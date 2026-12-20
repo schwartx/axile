@@ -101,19 +101,6 @@ impl PyRisk {
         }
         Ok(())
     }
-    pub(super) fn blocked_for<'py>(
-        &self,
-        io: &Bound<'py, PyAny>,
-        id: &str,
-        index: usize,
-        hit: &Hit,
-    ) -> PyResult<(Bound<'py, PyDict>, String)> {
-        let session = self.0.control(id).map_err(error)?;
-        let (request, ms, ..) = &session.events[&index].0;
-        let data = detail(io, session, &request.2, request.3.as_deref(), *ms, hit)?;
-        let message = data.get_item("message")?.unwrap().extract()?;
-        Ok((data, message))
-    }
     pub(super) fn deltas_for<'py>(
         &self,
         io: &Bound<'py, PyAny>,
@@ -449,7 +436,7 @@ fn rules<'py>(
     Ok(result)
 }
 
-fn detail<'py>(
+pub(super) fn detail<'py>(
     io: &Bound<'py, PyAny>,
     session: &ControlSession,
     operation: &str,

@@ -215,15 +215,14 @@ impl PyRisk {
         io: &Bound<'py, PyAny>,
         index: usize,
         fields: &Bound<'py, PyDict>,
-    ) -> PyResult<Option<(Bound<'py, PyDict>, String)>> {
+    ) -> PyResult<Option<Bound<'py, PyDict>>> {
         let id = io.getattr("instance_id")?.extract::<String>()?;
         self.remember_fields(&id, index, fields)?;
         let session = self.0.control(&id).map_err(error)?;
-        let receipt = &session.events[&index].0;
-        receipt
-            .3
+        let (request, ms, _, blocked, _) = &session.events[&index].0;
+        blocked
             .as_ref()
-            .map(|hit| self.blocked_for(io, &id, index, hit))
+            .map(|hit| detail(io, session, &request.2, request.3.as_deref(), *ms, hit))
             .transpose()
     }
     fn control_mirror<'py>(

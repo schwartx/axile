@@ -166,7 +166,7 @@ class Quota:
         index = self._authorize(operation, symbol, ticket, fields.get("order_id"))
         blocked = self.risk.control_fields(self, index, fields)
         if blocked is not None:
-            raise self._blocked(*blocked)
+            raise self._blocked(blocked)
 
         # SDK 可能切换线程，发送许可必须绑定到原会话和本次请求。
         session = self.instance_id
@@ -239,9 +239,9 @@ class Quota:
                 self.risk.signals.pop(key[1], None)
             self.risk.signal(next_ticket)
 
-    def _blocked(self, detail, message):
+    def _blocked(self, detail):
         return AccountControlBlockedError(
-            message,
+            detail["message"],
             details=detail,
             account_id=self.account_id,
             execution_id=self.execution_id,
