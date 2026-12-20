@@ -255,7 +255,14 @@ pub(crate) fn ensure_current_on(
     connection: &Connection,
     account_id: i64,
 ) -> Result<(), AnalysisError> {
-    let archived: bool = connection
+    ensure_not_archived(require_archive_state_on(connection, account_id)?)
+}
+
+pub(crate) fn require_archive_state_on(
+    connection: &Connection,
+    account_id: i64,
+) -> Result<bool, AnalysisError> {
+    connection
         .query_row(
             "SELECT archived_at_us IS NOT NULL FROM account WHERE id=?1",
             [account_id],
@@ -263,8 +270,7 @@ pub(crate) fn ensure_current_on(
         )
         .optional()
         .map_err(sql)?
-        .unwrap_or(false);
-    ensure_not_archived(archived)
+        .ok_or_else(|| AnalysisError::new("ACCOUNT_NOT_FOUND", "账户不存在"))
 }
 
 fn ensure_not_archived(archived: bool) -> Result<(), AnalysisError> {

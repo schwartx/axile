@@ -276,16 +276,6 @@ pub(crate) fn sync_one(
     Ok(true)
 }
 fn write(c: &Connection, account: i64, r: &Value) -> Result<Value, AnalysisError> {
-    let exists: bool = c
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM account WHERE id=?1)",
-            [account],
-            |r| r.get(0),
-        )
-        .map_err(analysis::sql)?;
-    if !exists {
-        return Err(AnalysisError::new("ACCOUNT_NOT_FOUND", "账户不存在"));
-    }
     crate::accounts::ensure_current_on(c, account)?;
     let now = timestamp(r, "now")?;
     match text(r, "op")? {
@@ -321,16 +311,8 @@ pub fn operation(path: &str, r: &Value) -> Result<Value, AnalysisError> {
     let account = integer(r, "account_id")?;
     if r["op"] == "list" {
         return crate::with_read_snapshot(Path::new(path), |c| {
-            let exists: bool = c
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM account WHERE id=?1)",
-                    [account],
-                    |r| r.get(0),
-                )
-                .map_err(analysis::sql)?;
-            if !exists {
-                return Err(AnalysisError::new("ACCOUNT_NOT_FOUND", "账户不存在"));
-            }
+            // 已归档账户仍允许查询历史流水。
+            crate::accounts::require_archive_state_on(c, account)?;
             let limit = r.get("limit").and_then(Value::as_i64).unwrap_or(100);
             let offset = r.get("offset").and_then(Value::as_i64).unwrap_or(0);
             if !(1..=500).contains(&limit) || offset < 0 {
