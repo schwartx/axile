@@ -241,14 +241,9 @@ class ExecutionLoop:
     def report_progress(self, phase):
         """仿真不发布实盘进度。"""
 
-    def order_context(self, symbol):
-        """返回委托关联的托管执行信息。"""
-        return {**self.execution_context, "symbol": symbol, "algorithm": self.strategies[symbol].name}
-
     virtual = False
 
     def __init__(self, book, execution_id=None):
-        self.execution_context = {}
         self.clock = get_default_clock()
         self.book = book
         self.execution_id = execution_id or self.book.execution
@@ -508,6 +503,7 @@ class Executor(ExecutionLoop):
         self._progress_loop = loop
         self._notify = notify
         self.config = config
+        self.execution_context = {}
 
     @property
     def close_all_positions(self):
@@ -522,6 +518,10 @@ class Executor(ExecutionLoop):
             trigger_source=trigger_source,
             algorithm=algorithm,
         )
+
+    def order_context(self, symbol):
+        """返回委托关联的托管执行信息。"""
+        return {**self.execution_context, "symbol": symbol, "algorithm": self.strategies[symbol].name}
 
     def report_progress(self, phase: str):
         """进度观察失败不改变交易结果。"""
