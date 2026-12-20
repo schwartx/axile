@@ -8,7 +8,7 @@ from typing import NamedTuple, cast
 from axile.executor import market_data_validation
 from axile.executor.models.execution_result import TargetSizingDecision, TargetSizingStatus
 from axile.executor.models.value_conversion import PriceValueConversion
-from axile.server._native._trading import AccountAssets, PriceData
+from axile.server._native._trading import AccountAssets, PriceData, preview_weights
 
 
 class Pricing(NamedTuple):
@@ -34,6 +34,15 @@ class ConvertedPricing(Pricing):
         """仅为成功换算的目标附加本轮汇率。"""
         if decision.target_quantity is not None:
             decision.value_conversion = self.conversion
+
+
+def preview_targets(ledger, inputs: list[tuple[str, float, Pricing]]) -> dict[str, TargetSizingDecision]:
+    """读取账本定量结果，并附上渠道冻结的换汇依据。"""
+    rows = preview_weights(ledger, inputs)
+    for symbol, _, spec in inputs:
+        if isinstance(spec, ConvertedPricing):
+            spec.annotate(rows[symbol])
+    return rows
 
 
 def futures_pricing(broker, channel, symbol, price, rule, quote=None):
