@@ -129,7 +129,7 @@ pub fn accept(path: &str, r: &Value) -> Result<Value> {
         let aliases = r["command_id"].as_str().map(|id| json!([id]).to_string());
         db.execute("INSERT INTO execution_receipt(execution_id,account_id,kind,trigger_source,channel,algorithm,created_at_us,independent_request,merged_ids) VALUES(?,?,?,?,?,?,?,?,?)",
             params![key,account,kind,source,r["channel"].as_str(),r["algorithm"].as_str(),moment(r,"created_at")?,step.is_none(),aliases]).map_err(sql)?;
-        if step.is_some() {
+        if let Some(step) = step {
             crate::supplements::attach_step(&db, key, step, r)?;
         }
         Ok(Value::Bool(true))

@@ -236,19 +236,14 @@ pub fn has_execution_steps(path: &str, request: &Value) -> Result<Value, Analysi
 pub(crate) fn attach_step(
     connection: &Connection,
     execution_id: &str,
-    step_id: Option<&str>,
+    step_id: &str,
     request: &Value,
 ) -> Result<(), AnalysisError> {
-    let row = crate::receipts::get(connection, execution_id)?
-        .ok_or_else(|| invalid("execution receipt does not exist"))?;
-    let Some(step_id) = step_id else {
-        return Ok(());
-    };
     let step = load(connection, "supplement_step", "id", &json!(step_id))?
         .ok_or_else(|| invalid("missing supplement step"))?;
     let group = runnable_group(connection, &step, request, true)?
         .ok_or_else(|| AnalysisError::new("SUPPLEMENT_NOT_RUNNABLE", "补发需求已取消或过期"))?;
-    if group["account_id"] != row["account_id"] {
+    if group["account_id"] != request["account_id"] {
         return Err(invalid("supplement and receipt accounts differ"));
     }
     // 从本次实际受理时间起算间隔。后续步骤整体平移，组截止时间仍由下一调仓点或收盘决定。
