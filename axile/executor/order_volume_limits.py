@@ -70,7 +70,8 @@ def effective_max_order_volume(
     from axile.server._native import _trading
 
     bounds = contract_volume_bounds(instrument, order_type)
-    return bounds if trade_rule is None else _trading.volume_bounds(bounds, user_max_single_order_size(trade_rule))
+    cap = user_max_single_order_size(trade_rule)
+    return bounds if cap is None else _trading.volume_bounds(bounds, cap)
 
 
 def ensure_order_volume_allowed(
