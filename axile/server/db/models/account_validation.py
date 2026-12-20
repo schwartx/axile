@@ -50,32 +50,12 @@ def _validate_leverage(value: Optional[float]) -> Optional[float]:
     return value
 
 
-def _validate_cron_expr(value: Optional[str]) -> Optional[str]:
-    """
-    校验定时表达式可被解析.
-
-    Parameters
-    ----------
-    value : str | None
-        crontab 表达式（``|`` 可分隔多个）；``None`` / 空白表示「仅手动触发」，放行。
-
-    Returns
-    -------
-    str | None
-        原样返回入参，校验通过。
-
-    Raises
-    ------
-    ValueError
-        非空但无法解析为合法 crontab 时抛出，在 HTTP 输入入口返回 422，
-        避免非法表达式落库后在「启动」时把调度器打挂。
-    """
+def _validate_cron_expr(value: str) -> None:
+    """空白表示仅手动触发，其余规则使用排程的解析器。"""
     from axile.common.cron import parse_cron_expr
 
-    if not value or not value.strip():
-        return value
-    parse_cron_expr(value)  # 无法解析会抛 ValueError
-    return value
+    if value.strip():
+        parse_cron_expr(value)
 
 
 def _validate_algorithm_config(config: dict[str, Any] | None, field_label: str) -> None:

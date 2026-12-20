@@ -118,11 +118,6 @@ class AccountBase:
         """校验多空杠杆取值范围."""
         return _validate_leverage(value)
 
-    @classmethod
-    def _check_cron_expr(cls, value: Optional[str]) -> Optional[str]:
-        """校验定时表达式可解析；空串（仅手动触发）放行."""
-        return _validate_cron_expr(value)
-
     def _check_algorithm_field(self) -> None:
         """按注册表校验下单算法参数。"""
         if self.algorithm is None:
@@ -141,7 +136,7 @@ class AccountBase:
         if "short_leverage" in fields:
             object.__setattr__(self, "short_leverage", self._check_leverage_fields(self.short_leverage))
         if "cron_expr" in fields:
-            object.__setattr__(self, "cron_expr", self._check_cron_expr(self.cron_expr))
+            _validate_cron_expr(self.cron_expr)
         if "algorithm" in fields:
             self._check_algorithm_field()
         if "empty_positions_algorithm" in fields:
@@ -250,7 +245,7 @@ class AccountUpdate:
         if self.short_leverage is not UNSET:
             _validate_leverage(self.short_leverage)
         if self.cron_expr is not UNSET:
-            self.cron_expr = _validate_cron_expr(self.cron_expr) or ""
+            _validate_cron_expr(self.cron_expr)
         if self.algorithm is not UNSET:
             _validate_algorithm_config(self.algorithm, "下单算法")
         if self.empty_positions_algorithm is not UNSET:
