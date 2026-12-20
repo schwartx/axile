@@ -11,17 +11,12 @@ async def recover_interrupted(account_id):
         if row.status == Status.TERMINATING:
             await records.finish_termination(row)
         else:
-            reason = "上次执行中断，未自动续跑"
             await records.finish(
                 account_id,
                 row.execution_id,
-                error=reason,
+                error="上次执行中断，未自动续跑",
                 result={
-                    "status": "FAILED",
-                    "task_status": "FAILED",
-                    "error": reason,
                     "interrupt_reason": "process_interrupted",
-                    "outcome": "error",
                     "outcome_reason": "process_interrupted",
                     "execution_kind": row.kind.value,
                 },
