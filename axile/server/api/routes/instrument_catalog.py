@@ -1,6 +1,5 @@
 """共享目录查询与落盘合约资料管理，沿用顶层 API 鉴权。"""
 
-import json
 from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal
 
@@ -10,12 +9,12 @@ from msgspec import Meta
 from axile.common.china_futures import contract_product
 from axile.common.serialization import provided_fields
 from axile.executor.instrument_catalog import CatalogError
-from axile.executor.instrument_catalog_records import EXCHANGES, Instrument
+from axile.executor.instrument_catalog_records import EXCHANGES, Instrument, catalog_date
 from axile.executor.tq.market_data import TQMarketDataConfig
 from axile.server import product_rules
-from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime.catalog import get_catalog, instrument
-from axile.server.account_runtime.supervisor import existing
+from axile.server._native import _core
+from axile.server.account_runtime.catalog import get_catalog
+from axile.server.account_runtime.supervisor import get_supervisor, session
 from axile.server.account_runtime.transport import AccountRPCError, rpc
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import ensure_account_current
@@ -26,7 +25,7 @@ from axile.server.execution.runtime_locks import (
     try_register_account_asset_refresh,
 )
 from axile.server.futures_products import PRODUCTS
-from axile.server.instrument_catalog import delete_signal_spec, fetch_tq_specs
+from axile.server.instrument_catalog import fetch_tq_specs
 from axile.server.instrument_catalog import query_instruments as lookup_instruments
 from axile.server.native_store import native_call, native_operation
 from axile.server.repositories import get_account
@@ -71,7 +70,7 @@ async def delete_entry(
     """删除本地保存资料，在线交易目录可继续按需查询。"""
     if exchange not in EXCHANGES:
         raise HTTPException(422, detail="不支持的交易所代码")
-    return {"deleted": await native_call(delete_signal_spec, exchange, symbol)}
+    return {"deleted": await native_call(get_catalog().delete_signal_spec, exchange, symbol)}
 
 
 @router.post("/download", response_model=None)
@@ -99,9 +98,10 @@ async def download_instruments(request: Annotated[InstrumentDownload, Depends(js
     rows = list({row.key: row for row in rows if row.has_specs and not row.expired()}.values())
     if not rows:
         raise HTTPException(404, detail="所选品种没有返回有效的在市期货规格")
-    result = await native_call(get_catalog().save_signal_specs, rows, request.source)
-    if result is None:
-        raise HTTPException(503, detail="合约资料保存失败，请稍后重试")
+    try:
+        result = await native_call(get_catalog().save_signal_specs, rows, request.source)
+    except _core.NativeError as exc:
+        raise HTTPException(503, detail="合约资料保存失败，请稍后重试") from exc
     received = {str(row.extra.get("ProductID") or "").lower() for row in rows}
     return {
         "added": result["added"],
@@ -114,12 +114,12 @@ async def download_instruments(request: Annotated[InstrumentDownload, Depends(js
 async def _read_ctp_products(account: Account, products: list[str]) -> list[Instrument]:
     ensure_account_current(account)
     try:
-        result = await rpc(existing(account).stub.GetProductInstruments, pb.Symbols(symbols=products), timeout=20)
+        result = await rpc(get_supervisor().get_product_instruments(session(account), products))
     except AccountConnectionUnavailable as error:
         raise HTTPException(409, detail="CTP 账户尚未连接，请先连接账户") from error
     except (TimeoutError, AccountRPCError) as error:
         raise HTTPException(503, detail="CTP 柜台查询失败，请检查账户连接后重试") from error
-    return [instrument(row) for row in result.rows]
+    return [Instrument(**row) for row in result]
 
 
 @dataclass(kw_only=True)
@@ -181,15 +181,15 @@ def search_saved_futures(
     """联想已保存的期货，缺少有效品种时提供下载信息。"""
     code = prefix.lower()
     product = PRODUCTS.get(code)
-    rows = get_catalog().search_saved_futures(code)
+    rows = get_catalog().search_saved_futures(code, catalog_date())
     if product is not None:
-        rows = [row for row in rows if contract_product(row.symbol, row.exchange) == product[:2]]
+        rows = [row for row in rows if contract_product(*row) == product[:2]]
     matches = sorted(
         rows,
-        key=lambda row: (row.symbol.casefold(), row.exchange),
+        key=lambda row: (row[0].casefold(), row[1]),
     )
     return {
-        "data": [{"symbol": row.symbol, "exchange": row.exchange} for row in matches[:8]],
+        "data": [{"symbol": symbol, "exchange": exchange} for symbol, exchange in matches[:8]],
         "download_product": {"code": code, "name": product[2]} if product is not None and not matches else None,
     }
 
@@ -197,13 +197,13 @@ def search_saved_futures(
 @router.get("", response_model=None)
 def catalog_status() -> dict[str, Any]:
     """读取目录状态，不查询柜台。"""
-    return get_catalog().status()
+    return get_catalog().status(catalog_date())
 
 
 @router.post("/refresh", status_code=202, response_model=None)
 def refresh_catalog() -> dict[str, Any]:
     """异步启动或复用现有全量任务。"""
-    return get_catalog().refresh()
+    return get_catalog().refresh(catalog_date())
 
 
 @router.get("/refresh/{task_id}", response_model=None)
@@ -260,9 +260,7 @@ async def download_product_rule(code: str, account_id: int):
         if not eligible:
             raise HTTPException(404, detail="没有在市期货合约")
         latest = max(eligible, key=lambda r: (r.expiry, r.symbol))
-        rates = json.loads(
-            (await rpc(existing(account).stub.GetSignalRates, pb.Symbol(symbol=latest.symbol))).rates_json
-        )
+        rates = await rpc(get_supervisor().get_signal_rates(session(account), latest.symbol))
         fields = {k: v for k, v in rates.items() if k in product_rules.FIELDS}
         fields.update(volume_multiple=latest.multiplier, tick=latest.tick)
         return product_rules.save(code, fields, f"{account.name} (#{account_id})", latest.symbol)

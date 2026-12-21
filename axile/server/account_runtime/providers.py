@@ -51,9 +51,3 @@ def snapshot(account_id: int, *, display: bool = True) -> bytes | None:
     else:
         return None
     return frame
-
-
-def account_ids() -> list[int]:
-    """列出本进程已有监控来源，不创建运行时。"""
-    with _lock:
-        return list(_guards.keys() | _final.keys())

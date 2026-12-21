@@ -425,7 +425,7 @@ class Instruments(_message.Message):
     def __init__(self, rows: _Optional[_Iterable[_Union[Instrument, _Mapping]]] = ...) -> None: ...
 
 class CatalogDemand(_message.Message):
-    __slots__ = ("source_epoch", "broker_type", "enabled", "last_execution", "symbols", "require_specs", "cache_only", "timeout", "parameter_account_id")
+    __slots__ = ("source_epoch", "broker_type", "enabled", "last_execution", "symbols", "require_specs", "cache_only", "timeout", "parameter_account_id", "preheat_session", "as_of")
     SOURCE_EPOCH_FIELD_NUMBER: _ClassVar[int]
     BROKER_TYPE_FIELD_NUMBER: _ClassVar[int]
     ENABLED_FIELD_NUMBER: _ClassVar[int]
@@ -435,6 +435,8 @@ class CatalogDemand(_message.Message):
     CACHE_ONLY_FIELD_NUMBER: _ClassVar[int]
     TIMEOUT_FIELD_NUMBER: _ClassVar[int]
     PARAMETER_ACCOUNT_ID_FIELD_NUMBER: _ClassVar[int]
+    PREHEAT_SESSION_FIELD_NUMBER: _ClassVar[int]
+    AS_OF_FIELD_NUMBER: _ClassVar[int]
     source_epoch: str
     broker_type: str
     enabled: bool
@@ -444,7 +446,9 @@ class CatalogDemand(_message.Message):
     cache_only: bool
     timeout: float
     parameter_account_id: int
-    def __init__(self, source_epoch: _Optional[str] = ..., broker_type: _Optional[str] = ..., enabled: bool = ..., last_execution: _Optional[str] = ..., symbols: _Optional[_Iterable[str]] = ..., require_specs: bool = ..., cache_only: bool = ..., timeout: _Optional[float] = ..., parameter_account_id: _Optional[int] = ...) -> None: ...
+    preheat_session: str
+    as_of: str
+    def __init__(self, source_epoch: _Optional[str] = ..., broker_type: _Optional[str] = ..., enabled: bool = ..., last_execution: _Optional[str] = ..., symbols: _Optional[_Iterable[str]] = ..., require_specs: bool = ..., cache_only: bool = ..., timeout: _Optional[float] = ..., parameter_account_id: _Optional[int] = ..., preheat_session: _Optional[str] = ..., as_of: _Optional[str] = ...) -> None: ...
 
 class CatalogReply(_message.Message):
     __slots__ = ("rows", "waited_for_fill", "error", "reason_code", "causes_json", "parameters_json")

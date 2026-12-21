@@ -46,6 +46,14 @@ pub use execution_ops::stage_execution;
 pub use json_codec::number_value;
 #[cfg(feature = "python")]
 mod changes;
+#[cfg(feature = "python")]
+pub use changes::set_listener;
+#[cfg(feature = "python")]
+pub use control_monitor::{QuotaFrames, QuotaMonitor};
+pub use connection_state::{connection_end,connection_recover};
+pub use control_monitor::control_monitor_recover;
+pub use receipts::{lock_account,recover_interrupted};
+pub use schedule::{account_directory, resident_accounts};
 pub(crate) mod execution_reads;
 #[cfg(feature = "python")]
 mod execution_replay_python;
@@ -63,7 +71,7 @@ pub(crate) mod fact_sizing;
 pub(crate) mod fact_ticks;
 pub(crate) mod fact_trades;
 pub(crate) mod fact_transactions;
-pub(crate) mod instrument_catalog;
+pub mod instrument_catalog;
 pub mod journal;
 pub(crate) mod json_codec;
 pub mod logging;

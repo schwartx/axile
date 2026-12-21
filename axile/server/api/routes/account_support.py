@@ -8,7 +8,7 @@ from fastapi import HTTPException, status
 
 from axile.server._native import _core
 from axile.server.account_config import public_fields
-from axile.server.connection_runtime import public_session_views
+from axile.server.account_runtime.supervisor import get_supervisor
 from axile.server.db.models import Account
 from axile.server.native_store import native_operation
 from axile.server.repositories import get_account
@@ -30,7 +30,7 @@ def ensure_account_current(account: Account) -> None:
 
 def _account_read_request() -> dict[str, object]:
     """只传入交易接口白名单与进程会话快照，账户查询直接返回最终 JSON。"""
-    return {**public_fields(include_secrets=True), "live_sessions": public_session_views()}
+    return {**public_fields(include_secrets=True), "live_sessions": get_supervisor().sessions()}
 
 
 async def _account_operation(name: str, request: dict[str, object], *native_args: Any) -> Any:

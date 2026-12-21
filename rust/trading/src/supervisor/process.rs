@@ -7,10 +7,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axile_storage::QuotaMirror;
+use prost::bytes::Bytes;
 use prost::Message;
-use pyo3::exceptions::{PyChildProcessError, PyLookupError, PyTimeoutError, PyValueError};
-use pyo3::prelude::*;
-use pyo3_async_runtimes::tokio::future_into_py;
+use pyo3::FromPyObject;
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
@@ -19,8 +18,8 @@ use tokio::time::timeout;
 use tonic::Status;
 
 use super::proto::Identity;
-use super::rpc::{error, Client};
-use super::streams::{self, Catalog, Events, Subscription, Watch};
+use super::rpc::Client;
+use super::{streams, Manager, Slot};
 
 #[derive(FromPyObject)]
 #[pyo3(from_item_all)]
@@ -28,8 +27,7 @@ pub(super) struct Options {
     executable: PathBuf,
     module: String,
     env: HashMap<OsString, OsString>,
-    database: String,
-    token: String,
+    pub database: String,
     protocol: u32,
     unix_socket: bool,
     pub diagnostic: bool,
@@ -37,17 +35,15 @@ pub(super) struct Options {
 
 pub(super) struct Process {
     pub identity: Identity,
-    pid: u32,
+    pub pid: u32,
     pub client: Client,
-    mirror: QuotaMirror,
-    watch: Arc<Watch>,
-    events: Events,
+    pub mirror: QuotaMirror,
     pub stop: watch::Sender<Option<bool>>,
     exit: watch::Sender<Option<i32>>,
 }
 
 impl Options {
-    pub async fn launch(&self, id: i64) -> PyResult<(Arc<Process>, Child)> {
+    pub async fn launch(&self, id: i64) -> Result<(Arc<Process>, Child), Status> {
         let mut child = Command::new(&self.executable)
             .args(["-m", &self.module, "--account-id", &id.to_string()])
             .env_clear()
@@ -58,7 +54,7 @@ impl Options {
             .spawn()?;
         let result = timeout(Duration::from_secs(15), self.bootstrap(&mut child, id))
             .await
-            .unwrap_or_else(|_| Err(PyTimeoutError::new_err("账户进程启动超时")));
+            .unwrap_or_else(|_| Err(Status::deadline_exceeded("账户进程启动超时")));
         match result {
             Ok(process) => Ok((Arc::new(process), child)),
             Err(err) => {
@@ -68,9 +64,12 @@ impl Options {
         }
     }
 
-    async fn bootstrap(&self, child: &mut Child, id: i64) -> PyResult<Process> {
+    async fn bootstrap(&self, child: &mut Child, id: i64) -> Result<Process, Status> {
         let pid = child.id().unwrap();
-        let mut hello = json!({"token": self.token, "database": self.database});
+        let mut bytes = [0_u8; 32];
+        getrandom::fill(&mut bytes).map_err(|e| Status::internal(e.to_string()))?;
+        let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let mut hello = json!({"token": token, "database": self.database});
         if self.diagnostic {
             hello["diagnostic"] = json!(true);
         }
@@ -89,11 +88,11 @@ impl Options {
             .read_line(&mut line)
             .await?;
         if line == "missing\n" {
-            return Err(PyLookupError::new_err("账户不存在或已归档"));
+            return Err(Status::not_found("账户不存在或已归档"));
         }
         let fields: Vec<_> = line.split_whitespace().collect();
         let [port, instance, config] = fields.as_slice() else {
-            return Err(PyChildProcessError::new_err(
+            return Err(Status::internal(
                 "账户进程启动失败，请检查数据库、插件或账户占用",
             ));
         };
@@ -102,12 +101,12 @@ impl Options {
             None => format!(
                 "http://127.0.0.1:{}",
                 port.parse::<u16>()
-                    .map_err(|_| PyChildProcessError::new_err("无效账户端口"))?
+                    .map_err(|_| Status::internal("无效账户端口"))?
             ),
         };
-        let client = Client::connect(endpoint, &self.token)
+        let client = Client::connect(endpoint, &token)
             .await
-            .map_err(|e| PyChildProcessError::new_err(e.to_string()))?;
+            .map_err(|e| Status::internal(e.to_string()))?;
         let data = client
             .unary(
                 "/axile.account.v1.AccountService/Identify",
@@ -115,24 +114,20 @@ impl Options {
                 false,
                 Some(Duration::from_secs(5)),
             )
-            .await
-            .map_err(error)?;
-        let identity =
-            Identity::decode(data).map_err(|_| PyChildProcessError::new_err("无效账户身份"))?;
+            .await?;
+        let identity = Identity::decode(data).map_err(|_| Status::internal("无效账户身份"))?;
         if identity.protocol != self.protocol
             || identity.account_id != id
             || identity.instance_id != *instance
             || identity.config_key != *config
         {
-            return Err(PyChildProcessError::new_err("账户启动握手身份不匹配"));
+            return Err(Status::internal("账户启动握手身份不匹配"));
         }
         Ok(Process {
             identity,
             pid,
             client,
             mirror: QuotaMirror::new(id, instance.to_string()),
-            watch: Arc::default(),
-            events: Events::default(),
             stop: watch::Sender::new(None),
             exit: watch::Sender::new(None),
         })
@@ -143,19 +138,28 @@ impl Process {
     pub async fn unary(
         &self,
         path: &str,
-        data: Vec<u8>,
+        data: Bytes,
         web: bool,
-        timeout: Option<f64>,
-    ) -> PyResult<Vec<u8>> {
-        let limit = timeout
-            .map(Duration::try_from_secs_f64)
-            .transpose()
-            .map_err(|_| PyValueError::new_err("无效 RPC 超时"))?;
+        limit: Option<Duration>,
+    ) -> Result<Bytes, Status> {
         tokio::select! {
             biased;
-            _ = self.wait() => Err(error(Status::unavailable("账户进程已退出"))),
-            result = self.client.unary(path, data.into(), web, limit) => result.map(|data| data.to_vec()).map_err(error),
+            _ = self.wait() => Err(Status::unavailable("账户进程已退出")),
+            result = self.client.unary(path, data, web, limit) => result,
         }
+    }
+
+    pub async fn call<T: Message + Default>(
+        &self,
+        method: &str,
+        request: impl Message,
+        timeout: Option<Duration>,
+    ) -> Result<T, Status> {
+        let path = format!("/axile.account.v1.AccountService/{method}");
+        let data = self
+            .unary(&path, request.encode_to_vec().into(), false, timeout)
+            .await?;
+        T::decode(data).map_err(|_| Status::internal("无效账户响应"))
     }
 
     pub fn alive(&self) -> bool {
@@ -172,14 +176,15 @@ impl Process {
         code.unwrap()
     }
 
-    pub async fn run(&self, mut child: Child) {
+    pub async fn run(self: &Arc<Self>, mut child: Child, owner: &Arc<Manager>, slot: &Slot) {
         let code = tokio::select! {
             code = self.wait_child(&mut child) => code,
-            _ = streams::mirror(&self.client, &self.mirror, &self.events) => unreachable!(),
-            _ = self.watch.run(&self.client, &self.events) => unreachable!(),
+            _ = streams::mirror(self, owner) => unreachable!(),
+            _ = slot.watch.run(self, &owner.events) => unreachable!(),
+            _ = owner.catalog.share(owner, self) => unreachable!(),
         };
+        slot.watch.disconnect();
         self.exit.send_replace(Some(code));
-        self.watch.clear();
     }
 
     async fn wait_child(&self, child: &mut Child) -> i32 {
@@ -203,79 +208,5 @@ impl Process {
             }
         };
         status.ok().and_then(|s| s.code()).unwrap_or(-1)
-    }
-}
-
-#[pyclass(frozen)]
-pub(super) struct AccountChannel(pub Arc<Process>);
-
-#[pymethods]
-impl AccountChannel {
-    #[getter]
-    fn pid(&self) -> u32 {
-        self.0.pid
-    }
-    #[getter]
-    fn identity(&self) -> (i64, &str, &str) {
-        let id = &self.0.identity;
-        (id.account_id, &id.config_key, &id.instance_id)
-    }
-    #[getter]
-    fn mirror(&self) -> QuotaMirror {
-        self.0.mirror.clone()
-    }
-
-    fn alive(&self) -> bool {
-        self.0.alive()
-    }
-
-    fn unary<'py>(
-        &self,
-        py: Python<'py>,
-        path: String,
-        data: Vec<u8>,
-        timeout: Option<f64>,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        let process = self.0.clone();
-        future_into_py(py, async move {
-            process.unary(&path, data, false, timeout).await
-        })
-    }
-
-    // 共享目录在自己的查询线程同步等待，无需转投 Python 事件循环。
-    fn instruments(
-        &self,
-        py: Python<'_>,
-        request: Vec<u8>,
-        timeout: Option<f64>,
-    ) -> PyResult<Vec<u8>> {
-        py.detach(|| {
-            pyo3_async_runtimes::tokio::get_runtime().block_on(self.0.unary(
-                "/axile.account.v1.AccountService/GetInstruments",
-                request,
-                false,
-                timeout,
-            ))
-        })
-    }
-
-    fn events<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let process = self.0.clone();
-        future_into_py(py, async move { Ok(process.events.read().await) })
-    }
-
-    fn subscribe(&self, payload: Vec<u8>) -> Subscription {
-        let subscription = self.0.watch.subscribe(payload);
-        if !self.0.alive() {
-            subscription.close();
-        }
-        subscription
-    }
-    fn invalidate(&self, source: String) {
-        self.0.watch.invalidate(source)
-    }
-
-    fn catalog<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        future_into_py(py, Catalog::open(self.0.client.clone()))
     }
 }

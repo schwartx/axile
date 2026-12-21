@@ -26,7 +26,7 @@ const EVIDENCE_INPUT_STAGES: [&str; 6] = [
     "portfolio_operation",
 ];
 
-pub(crate) fn raise(error: AnalysisError) -> PyErr {
+pub fn raise(error: AnalysisError) -> PyErr {
     use std::error::Error;
     Python::attach(|py| {
         let exception = NativeError::new_err((error.code.clone(), error.error.clone()));
@@ -124,7 +124,7 @@ fn encode_json(value: Value) -> Result<Vec<u8>, AnalysisError> {
         .map_err(|error| AnalysisError::new("ANALYSIS_ERROR", error.to_string()))
 }
 
-pub(crate) fn json_to_py(py: Python<'_>, value: &Value) -> PyResult<Py<PyAny>> {
+pub fn json_to_py(py: Python<'_>, value: &Value) -> PyResult<Py<PyAny>> {
     Ok(match value {
         Value::Null => py.None().into_any(),
         Value::Bool(inner) => inner
@@ -202,54 +202,6 @@ fn execution_notification_context(py: Python<'_>, request_json: &str) -> PyResul
             let request = crate::json_codec::parse(request_json)
                 .map_err(|error| AnalysisError::new("INVALID_REQUEST", error))?;
             crate::notification_context::build(&request)
-        })
-        .map_err(raise)?;
-    json_to_py(py, &result)
-}
-
-#[pyfunction]
-fn instrument_specs_load(
-    py: Python<'_>,
-    path: &str,
-    today: &str,
-) -> PyResult<crate::instrument_catalog::StoredSpecs> {
-    py.detach(|| {
-        crate::logging::operation("instrument_catalog_load", &Value::Null, || {
-            crate::instrument_catalog::load(path, today)
-        })
-    })
-    .map_err(raise)
-}
-
-#[pyfunction]
-fn instrument_specs_save(
-    py: Python<'_>,
-    path: &str,
-    rows: &Bound<'_, PyAny>,
-    source: &str,
-    updated_at_us: i64,
-) -> PyResult<Py<PyAny>> {
-    let rows = rows
-        .extract::<Vec<crate::instrument_catalog::Specs>>()
-        .map_err(|err| {
-            raise(AnalysisError::new(
-                "INSTRUMENT_CATALOG_VALUE",
-                err.to_string(),
-            ))
-        })?;
-    if rows
-        .iter()
-        .any(|row| !row.multiplier.is_finite() || !row.tick.is_finite())
-    {
-        return Err(pyo3::exceptions::PyValueError::new_err(
-            "合约规格须为有限数",
-        ));
-    }
-    let result = py
-        .detach(|| {
-            crate::logging::operation("instrument_catalog_save", &Value::Null, || {
-                crate::instrument_catalog::save(path, rows, source, updated_at_us)
-            })
         })
         .map_err(raise)?;
     json_to_py(py, &result)
@@ -388,7 +340,6 @@ business_operations! { register_business_operations, business_operation, PyAny;
     migration_upgrade => crate::migrations::migration_upgrade,
     migration_downgrade => crate::migrations::migration_downgrade,
     instrument_catalog_list => crate::instrument_catalog::list,
-    instrument_catalog_delete => crate::instrument_catalog::delete,
     database_probe => crate::database_probe::probe,
     account_get => crate::accounts::account_get,
     account_public => crate::accounts::account_public,
@@ -407,7 +358,6 @@ business_operations! { register_business_operations, business_operation, PyAny;
     connection_begin => crate::connection_state::connection_begin,
     connection_observe => crate::connection_state::connection_observe,
     connection_end => crate::connection_state::connection_end,
-    connection_recover => crate::connection_state::connection_recover,
     browser_notification_batch => crate::browser_feed::batch,
     notifications_pending => crate::notifications::pending,
     notifications_claim => crate::notifications::claim,
@@ -418,6 +368,8 @@ business_operations! { register_business_operations, business_operation, PyAny;
     notifications_preview => crate::notifications::preview,
     signal_records => crate::notifications::signal_records,
     execution_receipts => crate::receipts::open,
+    recover_interrupted => crate::receipts::recover_interrupted,
+    recover_executions_on_startup => crate::receipts::recover_on_startup,
     execution_receipt => crate::receipts::lookup,
     execution_accepted => crate::receipts::accept,
     execution_started => crate::receipts::start,
@@ -676,9 +628,24 @@ fn settlement_trading_day(content: &str, day: &str) -> PyResult<String> {
         .map_err(pyo3::exceptions::PyValueError::new_err)
 }
 
+#[pyclass]
+struct AccountLock(Option<std::fs::File>);
+
+#[pymethods]
+impl AccountLock {
+    #[new]
+    fn new(database: PathBuf, account: i64) -> PyResult<Self> {
+        Ok(Self(Some(crate::receipts::lock_account(
+            &database, account,
+        )?)))
+    }
+
+    fn close(&mut self) {
+        self.0.take();
+    }
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_function(wrap_pyfunction!(instrument_specs_load, m)?)?;
-    m.add_function(wrap_pyfunction!(instrument_specs_save, m)?)?;
     m.add_function(wrap_pyfunction!(settlement_trading_day, m)?)?;
     m.add("ANALYSIS_FACT_SCHEMA", 42)?;
     m.add("PUBLIC_HEAD", crate::migrations::PUBLIC_HEAD)?;
@@ -692,9 +659,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         PyTuple::new(m.py(), EVIDENCE_INPUT_STAGES)?,
     )?;
     m.add_class::<Store>()?;
-    m.add_class::<crate::control_monitor::QuotaMonitor>()?;
+    m.add_class::<AccountLock>()?;
     m.add_class::<crate::quota_mirror::QuotaChannel>()?;
-    m.add_class::<crate::quota_mirror::QuotaMirror>()?;
     m.add("TRANSFER_PACKAGE_VERSION", 1)?;
     m.add_class::<EvidenceCancellation>()?;
     crate::control_policy_python::register(m)?;

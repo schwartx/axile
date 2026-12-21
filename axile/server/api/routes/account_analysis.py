@@ -15,7 +15,6 @@ from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.server._native import _core
 from axile.server.account_orders import query_repair_trades
-from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.history_repair import AnalysisQuery, Corrections, ManualQuotes
 from axile.server.account_runtime.supervisor import get_supervisor
 from axile.server.account_runtime.transport import encode, rpc
@@ -179,13 +178,8 @@ async def _stage(account, **data):
     if account.archived_at:
         _local.setdefault(account.id, Corrections()).stage(data)
         return
-    if data.pop("reset", False):
-        process = get_supervisor().current(account.id)
-        if not process:
-            return
-    else:
-        process = await get_supervisor().get(account.id)
-    await rpc(process.stub.StageCorrections, pb.HistoryRequest(data_json=encode(data)))
+    reset = data.pop("reset", False)
+    await rpc(get_supervisor().stage_corrections(account.id, reset, encode(data)))
 
 
 def _preview(account_id: int, query: AnalysisQuery, preview_id: str) -> _SettlementPreview:

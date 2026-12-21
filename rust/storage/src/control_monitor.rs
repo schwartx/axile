@@ -6,7 +6,7 @@ use std::path::Path;
 #[cfg(feature = "python")]
 mod frames;
 #[cfg(feature = "python")]
-pub(crate) use frames::QuotaMonitor;
+pub use frames::{QuotaFrames, QuotaMonitor};
 
 use chrono::{DateTime, Datelike, NaiveDate, SecondsFormat, Utc};
 use chrono_tz::Tz;

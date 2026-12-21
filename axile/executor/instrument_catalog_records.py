@@ -39,6 +39,11 @@ def _number(value: object) -> float:
     return float(value or 0)
 
 
+def catalog_date() -> str:
+    """按交易时钟获取合约到期判断使用的上海日期。"""
+    return clock_now(tz=_SHANGHAI).strftime("%Y%m%d")
+
+
 def normalize_catalog_symbol(symbol: str, *, reference_year: int | None = None) -> str:
     """保留交易所限定，规范郑商所年份别名。"""
     exchange, separator, local = symbol.partition(".")
@@ -71,7 +76,7 @@ class Instrument:
 
     def expired(self) -> bool:
         """日期型到期信息在到期日结束后才失效。"""
-        return bool(self.expiry and self.expiry < clock_now(tz=_SHANGHAI).strftime("%Y%m%d"))
+        return bool(self.expiry and self.expiry < catalog_date())
 
     @property
     def has_specs(self) -> bool:

@@ -44,11 +44,3 @@ def background(account_id, source, analysis):
             event.set()
     if source in {"notification_event", "ready"}:
         notification_outbox.wake_notifications(account_id)
-
-
-def main_committed(supervisor, changes):
-    """主进程提交的绩效、现金流、试算等只唤醒所属账户。"""
-    for account_id, source in changes:
-        background(account_id, source, supervisor.analysis)
-        if source in TOPICS and (process := supervisor.current(account_id)):
-            process.native.invalidate(source)

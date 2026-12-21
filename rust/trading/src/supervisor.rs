@@ -1,5 +1,9 @@
-//! 同一账户的生命周期串行，进程退出并完成额度恢复后才允许创建下一代。
+//! 同一账户的创建、恢复和停止共用一把锁。只有 API 边界依赖 Python。
+mod api;
+mod catalog;
 mod process;
+mod proxy;
+mod quota;
 mod rpc;
 mod streams;
 
@@ -12,46 +16,52 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use pyo3::exceptions::{PyLookupError, PyRuntimeError};
 use pyo3::prelude::*;
-use pyo3_async_runtimes::{into_future_with_locals, tokio::future_into_py, TaskLocals};
-use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
-use tokio::task::{AbortHandle, JoinSet};
+use serde_json::json;
+use tokio::sync::{watch, Mutex as AsyncMutex};
+use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 use tokio::time::sleep;
-use tonic::Code;
+use tonic::{Code, Status};
 
-use process::{AccountChannel, Options, Process};
+use process::{Options, Process};
+use streams::{Events, Watch};
 
-pyo3::import_exception!(axile.server.account_runtime.transport, Busy);
+type Result<T> = std::result::Result<T, Status>;
 
-struct Resident {
-    process: Arc<Process>,
-    view: Py<PyAny>,
+fn internal(error: impl std::fmt::Display) -> Status {
+    Status::internal(error.to_string())
 }
 
-impl Resident {
-    fn view(&self) -> Py<PyAny> {
-        Python::attach(|py| self.view.clone_ref(py))
-    }
+// 主管记录的是主机观察到的进程退出、采样时间，交易时钟由账户进程持有。
+fn observation() -> (i64, String) {
+    let us = now_us();
+    (us / 1000, axile_storage::utc_observation(us).unwrap())
+}
+
+fn now_us() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_micros() as i64
 }
 
 #[derive(Default)]
 struct Slot {
     gate: Arc<AsyncMutex<()>>,
-    active: Mutex<Option<Arc<Resident>>>,
+    active: Mutex<Option<Arc<Process>>>,
     retry: Mutex<Option<AbortHandle>>,
+    watch: Arc<Watch>,
 }
 
 impl Slot {
-    fn resident(&self) -> Option<Arc<Resident>> {
+    fn resident(&self) -> Option<Arc<Process>> {
         self.active.lock().unwrap().clone()
     }
 
-    fn current(&self) -> Option<Arc<Resident>> {
-        self.resident()
-            .filter(|r| r.process.alive() && !r.process.stopping())
+    fn current(&self) -> Option<Arc<Process>> {
+        self.resident().filter(|p| p.alive() && !p.stopping())
     }
 
     fn cancel_retry(&self) {
@@ -61,24 +71,18 @@ impl Slot {
     }
 }
 
-#[pyclass]
-struct Lease(Option<OwnedMutexGuard<()>>);
-
-#[pymethods]
-impl Lease {
-    fn release(&mut self) {
-        self.0.take();
-    }
-}
-
-#[derive(Default)]
-#[pyclass(frozen, subclass)]
-struct AccountSupervisor {
+struct Manager {
+    options: Options,
     slots: Mutex<BTreeMap<i64, Arc<Slot>>>,
     closed: AtomicBool,
+    events: Events,
+    quota: quota::Monitor,
+    catalog: Arc<catalog::Catalog>,
+    directory: watch::Sender<()>,
+    sampling: Mutex<Option<JoinHandle<()>>>,
 }
 
-impl AccountSupervisor {
+impl Manager {
     fn slot(&self, id: i64) -> Arc<Slot> {
         self.slots.lock().unwrap().entry(id).or_default().clone()
     }
@@ -86,359 +90,263 @@ impl AccountSupervisor {
     fn open(&self) -> bool {
         !self.closed.load(Ordering::Acquire)
     }
-}
 
-struct Context {
-    owner: Py<AccountSupervisor>,
-    locals: TaskLocals,
-}
-
-impl Context {
-    fn new(py: Python<'_>, owner: Py<AccountSupervisor>) -> PyResult<Arc<Self>> {
-        Ok(Arc::new(Self {
-            owner,
-            locals: TaskLocals::with_running_loop(py)?,
-        }))
+    fn current(&self, id: i64) -> Option<Arc<Process>> {
+        if !self.open() {
+            return None;
+        }
+        self.slots.lock().unwrap().get(&id)?.current()
     }
 
-    fn notify(&self) {
-        Python::attach(|py| {
-            let result = self.owner.bind(py).getattr("_notify").and_then(|notify| {
-                self.locals
-                    .event_loop(py)
-                    .call_method1("call_soon_threadsafe", (notify,))
+    fn running(&self) -> BTreeMap<i64, Arc<Process>> {
+        self.slots
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(&id, slot)| Some((id, slot.current()?)))
+            .collect()
+    }
+
+    fn listen(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        axile_storage::set_listener(Some((
+            self.options.database.clone().into(),
+            Arc::new(move |changes| {
+                let Some(owner) = weak.upgrade() else { return };
+                for (id, source) in changes {
+                    if source == "account" {
+                        owner.directory.send_replace(());
+                        continue;
+                    }
+                    if matches!(
+                        source,
+                        "account_analysis"
+                            | "account_cash_flow"
+                            | "execution_event"
+                            | "account_asset_snapshot"
+                            | "target_weight_snapshot"
+                            | "executerecord"
+                    ) {
+                        if let Some(slot) = owner.slots.lock().unwrap().get(&id) {
+                            slot.watch.invalidate(source.to_owned());
+                        }
+                    }
+                    owner.events.send(id, source);
+                }
+            }),
+        )));
+        let manager = self.clone();
+        *self.sampling.lock().unwrap() =
+            Some(pyo3_async_runtimes::tokio::get_runtime().spawn(async move {
+                manager.quota.run(&manager).await;
+            }));
+    }
+
+    async fn retire(&self, slot: &Slot, old: Arc<Process>) -> Result<()> {
+        let code = old.wait().await;
+        let pid = old.pid;
+        let path = self.options.database.clone();
+        tokio::task::spawn_blocking(move || {
+            let (ms, now) = observation();
+            let id = &old.identity;
+            let _lock=axile_storage::lock_account(std::path::Path::new(&path),id.account_id)
+                .map_err(|e|axile_storage::error::AnalysisError::caused_by("ACCOUNT_CONFLICT",e))?;
+            old.mirror.recover(&path, ms, &now)?;
+            axile_storage::recover_interrupted(&path, &json!({"account_id":id.account_id,"created_at":now}))?;
+            let failure = (code != 0).then(|| {
+                let message = format!("账户进程异常退出 ({code})");
+                json!({"observed_at":now,"message":message,"error":{
+                    "message":message,"technical_detail":message,"exception_type":"ChildProcessError",
+                    "traceback":format!("ChildProcessError: {message}\n")
+                }})
             });
-            if let Err(err) = result {
-                err.write_unraisable(py, None);
-            }
-        });
-    }
-
-    fn failed(&self, id: i64, err: PyErr) {
-        Python::attach(|py| {
-            if let Err(e) = self.owner.call_method1(py, "_failed", (id, err)) {
-                e.write_unraisable(py, None);
-            }
-        });
-    }
-
-    async fn retire(&self, slot: &Slot, old: &Resident) -> PyResult<()> {
-        let code = old.process.wait().await;
-        let finish = Python::attach(|py| {
-            let hook = self
-                .owner
-                .bind(py)
-                .call_method1("_reap", (old.view.bind(py), code))?;
-            into_future_with_locals(&self.locals, hook)
-        })?;
-        finish.await?;
+            axile_storage::connection_end(&path, &json!({
+                "binding":{"account_id":id.account_id,"config_key":id.config_key,"instance_id":id.instance_id},
+                "last_failure":failure
+            }))
+        }).await.map_err(internal)?.map_err(internal)?;
         slot.active.lock().unwrap().take();
-        self.notify();
+        self.events.send(pid.into(), "trace");
+        self.quota.changed.notify_one();
         Ok(())
     }
 
-    async fn resolve(self: Arc<Self>, id: i64, wait: bool) -> PyResult<Arc<Resident>> {
+    async fn resolve(self: &Arc<Self>, id: i64, wait: bool) -> Result<Arc<Process>> {
         if id <= 0 {
-            return Err(PyLookupError::new_err("账户不存在"));
+            return Err(Status::not_found("账户不存在"));
         }
-        let slot = self.owner.get().slot(id);
-        if !self.owner.get().open() {
-            return Err(PyRuntimeError::new_err("账户主管已关闭"));
-        }
-        if let Some(current) = slot.current() {
+        if let Some(current) = self.current(id) {
             return Ok(current);
         }
+        let slot = self.slot(id);
         let gate = slot.gate.clone();
         let guard = if wait {
             gate.lock_owned().await
         } else {
             gate.try_lock_owned()
-                .map_err(|_| Busy::new_err("账户进程正在启动或切换"))?
+                .map_err(|_| Status::aborted("账户进程正在启动或切换"))?
         };
+        let owner = self.clone();
         transaction(async move {
             let _guard = guard;
-            self.start(id, &slot).await
+            owner.start(id, &slot).await
         })
         .await
     }
 
-    async fn start(self: &Arc<Self>, id: i64, slot: &Arc<Slot>) -> PyResult<Arc<Resident>> {
+    async fn start(self: &Arc<Self>, id: i64, slot: &Arc<Slot>) -> Result<Arc<Process>> {
+        if !self.open() {
+            return Err(Status::unavailable("账户主管已关闭"));
+        }
         if let Some(current) = slot.current() {
             return Ok(current);
         }
         if let Some(old) = slot.resident() {
-            self.retire(slot, &old).await?;
+            self.retire(slot, old).await?;
         }
-        if !self.owner.get().open() {
-            return Err(PyRuntimeError::new_err("账户主管已关闭"));
-        }
-        let options: Options =
-            Python::attach(|py| self.owner.bind(py).call_method0("_options")?.extract())?;
-        let (process, child) = options.launch(id).await?;
-        let attach = Python::attach(|py| {
-            let hook = self
-                .owner
-                .bind(py)
-                .call_method1("_attach", (AccountChannel(process.clone()),))?;
-            into_future_with_locals(&self.locals, hook)
-        })?;
-        let resident = Arc::new(Resident {
-            process,
-            view: attach.await?,
-        });
+        let (process, child) = self.options.launch(id).await?;
         slot.cancel_retry();
-        *slot.active.lock().unwrap() = Some(resident.clone());
-        self.monitor(
-            id,
-            slot.clone(),
-            resident.clone(),
-            child,
-            options.diagnostic,
-        );
-        self.notify();
-        if !self.owner.get().open() {
-            return Err(PyRuntimeError::new_err("账户主管已关闭"));
+        *slot.active.lock().unwrap() = Some(process.clone());
+        self.monitor(id, slot.clone(), process.clone(), child);
+        self.quota.changed.notify_one();
+        if !self.open() {
+            return Err(Status::unavailable("账户主管已关闭"));
         }
-        Ok(resident)
+        Ok(process)
     }
 
     fn monitor(
         self: &Arc<Self>,
         id: i64,
         slot: Arc<Slot>,
-        resident: Arc<Resident>,
+        process: Arc<Process>,
         child: tokio::process::Child,
-        diagnostic: bool,
     ) {
-        let ctx = self.clone();
+        let owner = self.clone();
         tokio::spawn(async move {
-            resident.process.run(child).await;
+            process.run(child, &owner, &slot).await;
             let _gate = slot.gate.lock().await;
-            if !slot.resident().is_some_and(|r| Arc::ptr_eq(&r, &resident)) {
+            if !slot.resident().is_some_and(|p| Arc::ptr_eq(&p, &process)) {
                 return;
             }
-            if let Err(err) = ctx.retire(&slot, &resident).await {
-                ctx.failed(id, err);
+            let restart = !owner.options.diagnostic && !process.stopping();
+            if let Err(err) = owner.retire(&slot, process).await {
+                owner.events.failed(id, err);
             }
-            if !diagnostic && !resident.process.stopping() {
-                ctx.retry(id, &slot, 1);
+            if restart {
+                owner.retry(id, &slot, 1);
             }
         });
     }
 
     fn retry(self: &Arc<Self>, id: i64, slot: &Arc<Slot>, seconds: u64) {
-        if !self.owner.get().open() {
+        if !self.open() {
             return;
         }
-        let ctx = self.clone();
+        let owner = self.clone();
         let pending = slot.clone();
         slot.cancel_retry();
         let retry = tokio::spawn(async move {
             sleep(Duration::from_secs(seconds)).await;
             let _gate = pending.gate.lock().await;
             pending.retry.lock().unwrap().take();
-            ctx.ensure(id, &pending).await;
+            owner.ensure(id, &pending).await;
         });
         *slot.retry.lock().unwrap() = Some(retry.abort_handle());
     }
 
     async fn ensure(self: &Arc<Self>, id: i64, slot: &Arc<Slot>) {
         if let Err(err) = self.start(id, slot).await {
-            if self.owner.get().open()
-                && !Python::attach(|py| err.is_instance_of::<PyLookupError>(py))
-            {
-                self.failed(id, err);
+            if self.open() && err.code() != Code::NotFound {
+                self.events.failed(id, err);
                 self.retry(id, slot, 5);
             }
         }
     }
 
-    async fn stop(&self, slot: &Slot, retired: bool) -> PyResult<()> {
+    async fn resident_ids(&self) -> Result<Vec<i64>> {
+        let path = self.options.database.clone();
+        let rows = tokio::task::spawn_blocking(move || {
+            axile_storage::resident_accounts(&path, &json!({}))
+        })
+        .await
+        .map_err(internal)?
+        .map_err(internal)?;
+        serde_json::from_value(rows).map_err(internal)
+    }
+
+    async fn restore(self: Arc<Self>) -> Result<()> {
+        let mut tasks = JoinSet::new();
+        for id in self.resident_ids().await? {
+            let owner = self.clone();
+            tasks.spawn(async move {
+                let slot = owner.slot(id);
+                let _gate = slot.gate.lock().await;
+                owner.ensure(id, &slot).await;
+            });
+        }
+        while let Some(result) = tasks.join_next().await {
+            result.map_err(internal)?;
+        }
+        Ok(())
+    }
+
+    async fn stop(&self, slot: &Slot, retired: bool) -> Result<()> {
         slot.cancel_retry();
         let Some(old) = slot.resident() else {
             return Ok(());
         };
-        let process = &old.process;
-        if process.alive() && !process.stopping() {
-            let shutdown = process
-                .client
-                .unary(
-                    "/axile.account.v1.AccountService/Shutdown",
-                    Default::default(),
-                    false,
-                    Some(Duration::from_secs(3)),
-                )
+        if old.alive() && !old.stopping() {
+            let shutdown = old
+                .call::<proto::Empty>("Shutdown", proto::Empty {}, Some(Duration::from_secs(3)))
                 .await;
             if let Err(status) = shutdown {
-                if process.alive()
-                    && self.owner.get().open()
-                    && !(retired && status.code() == Code::Aborted)
-                {
-                    return Err(rpc::error(status));
+                if old.alive() && self.open() && !(retired && status.code() == Code::Aborted) {
+                    return Err(status);
                 }
             }
-            process.stop.send_replace(Some(false));
+            old.stop.send_replace(Some(false));
         }
-        self.retire(slot, &old).await
-    }
-}
-
-// 调用方取消不能半途释放创建/回收锁。普通业务 RPC 仍随调用方取消。
-async fn transaction<T: Send + 'static>(
-    operation: impl Future<Output = PyResult<T>> + Send + 'static,
-) -> PyResult<T> {
-    tokio::spawn(operation)
-        .await
-        .map_err(|err| PyRuntimeError::new_err(err.to_string()))?
-}
-
-#[pymethods]
-impl AccountSupervisor {
-    #[new]
-    fn new() -> Self {
-        Self::default()
+        self.retire(slot, old).await
     }
 
-    #[getter]
-    fn processes(&self) -> BTreeMap<i64, Py<PyAny>> {
+    async fn shutdown(self: Arc<Self>) -> Result<()> {
+        self.closed.store(true, Ordering::Release);
+        self.quota.changed.notify_one();
+        let sampling = self.sampling.lock().unwrap().take();
+        if let Some(sampling) = sampling {
+            let _ = sampling.await;
+        }
         let slots = self.slots.lock().unwrap().clone();
-        slots
-            .into_iter()
-            .filter_map(|(id, slot)| Some((id, slot.resident()?.view())))
-            .collect()
-    }
-
-    fn current(&self, id: i64) -> Option<Py<PyAny>> {
-        if !self.open() {
-            return None;
+        let mut tasks = JoinSet::new();
+        for slot in slots.into_values() {
+            let owner = self.clone();
+            tasks.spawn(async move {
+                let _gate = slot.gate.lock().await;
+                owner.stop(&slot, false).await
+            });
         }
-        let slot = self.slots.lock().unwrap().get(&id)?.clone();
-        Some(slot.current()?.view())
+        let mut result = Ok(());
+        while let Some(task) = tasks.join_next().await {
+            result = result.and(task.unwrap_or_else(|e| Err(internal(e))));
+        }
+        self.catalog.close();
+        axile_storage::set_listener(None);
+        self.events.send(0, "closed");
+        result
     }
+}
 
-    fn _lock<'py>(&self, py: Python<'py>, id: i64) -> PyResult<Bound<'py, PyAny>> {
-        let gate = self.slot(id).gate.clone();
-        future_into_py(py, async move { Ok(Lease(Some(gate.lock_owned().await))) })
-    }
-
-    #[pyo3(signature = (id, *, wait=true))]
-    fn get<'py>(
-        slf: Py<Self>,
-        py: Python<'py>,
-        id: i64,
-        wait: bool,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        let ctx = Context::new(py, slf)?;
-        future_into_py(py, async move { Ok(ctx.resolve(id, wait).await?.view()) })
-    }
-
-    fn forward<'py>(
-        slf: Py<Self>,
-        py: Python<'py>,
-        id: i64,
-        path: String,
-        data: Vec<u8>,
-        wait: bool,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        let ctx = Context::new(py, slf)?;
-        future_into_py(py, async move {
-            let resident = ctx.clone().resolve(id, wait).await?;
-            let process = &resident.process;
-            // 切换前后的请求都不能把旧实例回执当作新会话的结果。
-            let check = || {
-                if ctx.owner.get().open() && process.alive() && !process.stopping() {
-                    Ok(())
-                } else {
-                    Err(rpc::error(tonic::Status::unavailable("账户进程已切换")))
-                }
-            };
-            check()?;
-            let response = process.unary(&path, data, true, None).await?;
-            check()?;
-            Ok(response)
-        })
-    }
-
-    fn ensure_resident<'py>(
-        slf: Py<Self>,
-        py: Python<'py>,
-        id: i64,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        let ctx = Context::new(py, slf)?;
-        future_into_py(
-            py,
-            transaction(async move {
-                let slot = ctx.owner.get().slot(id);
-                let _gate = slot.gate.lock().await;
-                ctx.ensure(id, &slot).await;
-                Ok(())
-            }),
-        )
-    }
-
-    fn restart<'py>(
-        slf: Py<Self>,
-        py: Python<'py>,
-        id: i64,
-        instance_id: String,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        let ctx = Context::new(py, slf)?;
-        future_into_py(
-            py,
-            transaction(async move {
-                let slot = ctx.owner.get().slot(id);
-                let _gate = slot.gate.lock().await;
-                let old = slot
-                    .current()
-                    .filter(|r| r.process.identity.instance_id == instance_id)
-                    .ok_or_else(|| Busy::new_err("账户进程已切换，请刷新连接详情"))?;
-                old.process.stop.send_replace(Some(true));
-                ctx.start(id, &slot).await?;
-                Ok(())
-            }),
-        )
-    }
-
-    #[pyo3(signature = (id, *, retired=false))]
-    fn stop_locked<'py>(
-        slf: Py<Self>,
-        py: Python<'py>,
-        id: i64,
-        retired: bool,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        let ctx = Context::new(py, slf)?;
-        future_into_py(py, async move {
-            ctx.stop(&ctx.owner.get().slot(id), retired).await
-        })
-    }
-
-    fn shutdown<'py>(slf: Py<Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let ctx = Context::new(py, slf)?;
-        ctx.owner.get().closed.store(true, Ordering::Release);
-        let slots = ctx.owner.get().slots.lock().unwrap().clone();
-        future_into_py(
-            py,
-            transaction(async move {
-                let mut tasks = JoinSet::new();
-                for slot in slots.into_values() {
-                    let ctx = ctx.clone();
-                    tasks.spawn(async move {
-                        let _gate = slot.gate.lock().await;
-                        ctx.stop(&slot, false).await
-                    });
-                }
-                let mut result = Ok(());
-                while let Some(task) = tasks.join_next().await {
-                    result = result
-                        .and(task.unwrap_or_else(|e| Err(PyRuntimeError::new_err(e.to_string()))));
-                }
-                result
-            }),
-        )
-    }
+// Python 调用方取消不能半途释放创建/回收锁。普通业务 RPC 仍随调用方取消。
+async fn transaction<T: Send + 'static>(
+    operation: impl Future<Output = Result<T>> + Send + 'static,
+) -> Result<T> {
+    tokio::spawn(operation).await.map_err(internal)?
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<AccountSupervisor>()?;
+    m.add_class::<api::AccountSupervisor>()?;
+    m.add_class::<catalog::CatalogView>()?;
+    m.add("CatalogError", m.py().get_type::<catalog::CatalogError>())?;
     m.add("RpcError", m.py().get_type::<rpc::RpcError>())
 }

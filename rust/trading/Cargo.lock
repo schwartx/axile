@@ -162,6 +162,7 @@ dependencies = [
  "axile-replay",
  "axile-storage",
  "axile-trace",
+ "getrandom 0.4.3",
  "http",
  "prost",
  "prost-build",

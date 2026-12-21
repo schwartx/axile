@@ -226,6 +226,8 @@ message CatalogDemand {
   bool cache_only = 7;
   optional double timeout = 8;
   optional int64 parameter_account_id = 9;
+  string preheat_session = 10; // Trading calendar window checked by the source account.
+  string as_of = 11; // YYYYMMDD on the requesting account's trading clock.
 }
 message CatalogReply {
   map<string, Instrument> rows = 1;

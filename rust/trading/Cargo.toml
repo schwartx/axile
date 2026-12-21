@@ -10,11 +10,12 @@ crate-type = ["rlib", "cdylib"]
 [features]
 python = [
     "dep:axile-storage", "dep:axile-replay", "dep:pyo3", "dep:serde_json", "dep:zstd",
-    "dep:tonic", "dep:tokio", "dep:tokio-stream", "dep:async-stream", "dep:http",
+    "dep:tonic", "dep:tokio", "dep:tokio-stream", "dep:getrandom", "dep:async-stream", "dep:http",
     "dep:pyo3-async-runtimes", "dep:prost", "dep:prost-build", "dep:protox",
 ]
 
 [dependencies]
+getrandom = { version = "0.4", optional = true }
 tonic = { version = "0.14", default-features = false, features = ["channel"], optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "process", "io-util"], optional = true }
 tokio-stream = { version = "0.1", optional = true }

@@ -1,7 +1,6 @@
 """管理服务内独立于交易 worker 的行情会话。"""
 
 import asyncio
-import json
 from collections.abc import Mapping, Sequence
 from threading import Lock
 
@@ -15,10 +14,10 @@ from axile.brokers.market_data import (
 )
 from axile.common.serialization import from_payload
 from axile.executor.instrument_catalog import CatalogError
+from axile.executor.instrument_catalog_records import catalog_date, normalize_catalog_symbol
 from axile.server._native._trading import PriceData
-from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.catalog import get_catalog
-from axile.server.account_runtime.supervisor import existing
+from axile.server.account_runtime.supervisor import get_supervisor, session
 from axile.server.account_runtime.transport import rpc
 from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.db.models.account import Account
@@ -70,13 +69,14 @@ def close_market_data() -> None:
 
 async def _fill_ctp_contract_specs(account: Account, quotes: dict[str, PriceData], *, timeout: float) -> None:
     """优先用缓存，缺项时通过所选账户的交易会话精确查询。"""
+    date = catalog_date()
     missing: dict[str, list[str]] = {}
     for key, quote in quotes.items():
         if exchange := quote.exchange_id:
             symbol = f"{exchange}.{quote.symbol}"
-            instrument = get_catalog().cached(symbol)
-            if instrument is not None and instrument.has_specs:
-                quotes[key] = quote.updated(volume_multiple=instrument.multiplier, price_tick=instrument.tick)
+            specs = get_catalog().cached(normalize_catalog_symbol(symbol), date)
+            if specs is not None:
+                quotes[key] = quote.updated(volume_multiple=specs[0], price_tick=specs[1])
             else:
                 missing.setdefault(symbol, []).append(key)
     if not missing:
@@ -99,11 +99,11 @@ async def account_quotes(
     rows = {}
     if allow_stale and account.broker_type == "ctp":
         try:
-            reply = await rpc(existing(account).stub.GetValuationQuotes, pb.Symbols(symbols=symbols), timeout=timeout)
+            reply = await rpc(get_supervisor().get_valuation_quotes(session(account), symbols, timeout))
         except AccountConnectionUnavailable:
             pass
         else:
-            rows = {key: from_payload(PriceData, json.loads(value)) for key, value in reply.quotes_json.items()}
+            rows = {key: from_payload(PriceData, value) for key, value in reply.items()}
     missing = [symbol for symbol in symbols if symbol not in rows]
     if missing:
         rows.update(

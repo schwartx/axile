@@ -8,25 +8,8 @@ import json
 import os
 import sys
 import threading
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing
 from pathlib import Path
-
-
-@contextmanager
-def _exclusive(database, account_id):
-    # 文件名固定，锁随进程退出由内核释放。不可在释放后删除文件，否则会出现两把锁。
-    path = database.with_name(f".{database.name}.account-{account_id}.lock")
-    with path.open("a+b") as handle:
-        if os.name == "nt":
-            import msvcrt
-
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield
 
 
 def _parent_eof(loop, lost, done):
@@ -40,7 +23,7 @@ async def _serve(account_id, handshake, output, lost, register):
     import grpc
 
     from axile.executor.algorithms.utils.clock import clock_now_ms
-    from axile.server._native import _trading
+    from axile.server._native import _core, _trading
     from axile.server.account_runtime.account_pb2_grpc import add_AccountServiceServicer_to_server
     from axile.server.account_runtime.changes import listen
     from axile.server.account_runtime.execution import terminate
@@ -61,7 +44,7 @@ async def _serve(account_id, handshake, output, lost, register):
     database = Path(database_path()).resolve(strict=True)
     if str(database) != handshake["database"]:
         raise RuntimeError("主进程和账户数据库不一致")
-    with _exclusive(database, account_id), ExitStack() as lifetime:
+    with closing(_core.AccountLock(database, account_id)), ExitStack() as lifetime:
         setup_logging()
         from axile.server.algorithm_loading import (
             load_configured_algorithm_directories,

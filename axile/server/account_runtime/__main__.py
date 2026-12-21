@@ -8,8 +8,7 @@ from pathlib import Path
 
 
 async def _run(args):
-    from axile.server.account_runtime import account_pb2 as pb
-    from axile.server.account_runtime import account_services
+    from axile.server.account_runtime.supervisor import account_services
     from axile.server.core.db import initialize_database
     from axile.server.core.log_config import setup_logging
     from axile.server.native_store import native_call
@@ -22,20 +21,8 @@ async def _run(args):
         return
     setup_logging()
     await native_call(initialize_database)
-    async with account_services() as supervisor:
-        supervisor.diagnostic = True
-        handle = await supervisor.get(args.account_id)
-        identity = await handle.stub.Identify(pb.Empty(), timeout=3)
-        result = {
-            "account_id": identity.account_id,
-            "instance_id": identity.instance_id,
-            "protocol": identity.protocol,
-            "pid": handle.native.pid,
-        }
-        if args.connect:
-            connection = await handle.stub.Connect(pb.ConnectRequest(force=True))
-            result["ready"] = connection.ready
-        print(json.dumps(result))
+    async with account_services(diagnostic=True) as supervisor:
+        print(json.dumps(await supervisor.diagnose(args.account_id, args.connect)))
 
 
 def main():

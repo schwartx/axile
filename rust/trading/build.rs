@@ -4,8 +4,40 @@ fn main() {
         build_presets();
         let proto = "../../axile/server/account_runtime/account.proto";
         println!("cargo:rerun-if-changed={proto}");
-        let files = protox::compile([proto], ["../../axile/server/account_runtime"]).unwrap();
-        prost_build::compile_fds(files).unwrap();
+        let mut compiler = protox::Compiler::new(["../../axile/server/account_runtime"]).unwrap();
+        compiler.include_imports(true).open_file(proto).unwrap();
+        let pool = compiler.descriptor_pool();
+        let service = pool
+            .get_service_by_name("axile.account.v1.AccountService")
+            .unwrap();
+        let option = pool
+            .get_extension_by_name("axile.account.v1.runtime_access")
+            .unwrap();
+        let mut access = String::from("match method {");
+        for method in service.methods() {
+            let value = method
+                .options()
+                .get_extension(&option)
+                .as_enum_number()
+                .unwrap();
+            if value != 0 {
+                access.push_str(&format!("{:?} => {value},", method.name()));
+            }
+        }
+        access.push_str("_ => 0 }");
+        let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+        std::fs::write(out.join("runtime_access.rs"), access).unwrap();
+        let mut config = prost_build::Config::new();
+        config.type_attribute(".axile.account.v1.Income", "#[derive(pyo3::IntoPyObject)]");
+        config.type_attribute(
+            ".axile.account.v1.AccountList",
+            "#[derive(serde::Deserialize)]",
+        );
+        config.type_attribute(
+            ".axile.account.v1.ArchivedAccount",
+            "#[derive(serde::Deserialize)]",
+        );
+        config.compile_fds(compiler.file_descriptor_set()).unwrap();
     }
     // macOS 扩展模块:Py* 符号由宿主 Python 在加载时解析。
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {

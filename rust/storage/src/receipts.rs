@@ -78,6 +78,76 @@ pub fn open(path: &str, r: &Value) -> Result<Value> {
     })
 }
 
+/// 锁随文件句柄释放，保留文件以免跨进程同时锁住不同 inode。
+pub fn lock_account(database: &Path, account: i64) -> std::io::Result<std::fs::File> {
+    let database = database.canonicalize()?;
+    let mut name = std::ffi::OsString::from(".");
+    name.push(database.file_name().unwrap());
+    name.push(format!(".account-{account}.lock"));
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .append(true)
+        .create(true)
+        .open(database.with_file_name(name))?;
+    fs2::FileExt::try_lock_exclusive(&file)?;
+    Ok(file)
+}
+
+pub fn recover_on_startup(path: &str, request: &Value) -> Result<Value> {
+    let now = text(request, "created_at")?;
+    let rows = open(path, &Value::Null)?;
+    let accounts: std::collections::BTreeSet<_> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["account_id"].as_i64().unwrap())
+        .collect();
+    for id in accounts {
+        let _lock = lock_account(Path::new(path), id)
+            .map_err(|e| AnalysisError::caused_by("ACCOUNT_CONFLICT", e))?;
+        recover_interrupted(path, &json!({"account_id":id,"created_at":now}))?;
+    }
+    Ok(Value::Null)
+}
+
+/// 账户独占锁或主管的回收锁内调用。只结算旧回执，绝不重发指令或推断撤单成功。
+pub fn recover_interrupted(path: &str, request: &Value) -> Result<Value> {
+    let account = request["account_id"]
+        .as_i64()
+        .ok_or_else(|| invalid("missing account"))?;
+    let now = text(request, "created_at")?;
+    let rows = open(path, request)?;
+    for row in rows.as_array().unwrap() {
+        let result = if row["status"] == "TERMINATING" {
+            let mode = row["terminate_mode"].as_str().unwrap_or("graceful");
+            json!({
+                "task_status":"TERMINATED", "outcome":"terminated", "execution_kind":row["kind"],
+                "termination":{
+                    "reason":row["cancel_reason"], "mode":mode, "trigger":"operator",
+                    "requested_at":row["cancel_requested_at"], "acked_at":null, "finished_at":now,
+                    "cancel_attempted":false, "cancel_failed_order_ids":[], "forced":true,
+                    "cancel_unconfirmed":mode=="cancel_pending", "cancel_details":{}, "cancel_outcomes":{}
+                }
+            })
+        } else {
+            json!({
+                "task_status":"FAILED", "status":"FAILED", "outcome":"error", "execution_kind":row["kind"],
+                "error":"上次执行中断，未自动续跑", "interrupt_reason":"process_interrupted",
+                "outcome_reason":"process_interrupted"
+            })
+        };
+        crate::execution_ops::persist_execution_state(
+            path,
+            &json!({
+                "account_id":account, "execution_id":row["execution_id"], "raw_result":result,
+                "is_success":0, "created_at":now, "input_id":uuid::Uuid::new_v4().to_string(),
+                "result_input_id":uuid::Uuid::new_v4().to_string()
+            }),
+        )?;
+    }
+    Ok(Value::Null)
+}
+
 pub(crate) fn check_owner(db: &Connection, r: &Value) -> Result<i64> {
     let account = r["account_id"]
         .as_i64()

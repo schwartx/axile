@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, fields
-from hashlib import blake2b
 from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
@@ -16,7 +15,6 @@ from axile.brokers.rebalance_signal import (
     SIGNAL_BROKER,
 )
 from axile.common.serialization import parse_input, to_payload
-from axile.server._native import _core
 from axile.server.account_config import (
     account_input_error_detail,
     normalize_futures_controls,
@@ -25,8 +23,7 @@ from axile.server.account_config import (
     validate_gm_schedule,
     validate_preset,
 )
-from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime.supervisor import get_supervisor
+from axile.server.account_runtime.supervisor import get_supervisor, lifecycle
 from axile.server.account_runtime.transport import Busy
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import _account_operation, _account_read_request, _get_account_or_404
@@ -38,24 +35,19 @@ from axile.server.execution.runtime_locks import (
     clear_account_asset_refresh,
     try_register_account_asset_refresh,
 )
-from axile.server.native_store import finish_before_cancel, native_operation
+from axile.server.native_store import finish_before_cancel
 
 router = APIRouter()
-_list_changes: set[asyncio.Event] = set()
 
 
 async def _account_lifecycle(
     name: str, request: dict[str, object], lock: AsyncExitStack | None = None
 ) -> dict[str, Any]:
     """事务结束后唤醒列表，只有提交成功才切换常驻进程。"""
-    try:
-        result = await _account_operation(name, request)
-    finally:
-        for changed in _list_changes:
-            changed.set()
+    result = await _account_operation(name, request)
 
     if name == "account_delete" or request.get("archived"):
-        await get_supervisor().stop_locked(cast(int, request["account_id"]), retired=True)
+        await get_supervisor().stop_retired(cast(int, request["account_id"]))
         if name == "account_delete":
             return {"message": "成功删除账户"}
     elif lock is not None:
@@ -66,30 +58,6 @@ async def _account_lifecycle(
         result = result["account"]
         wake_notifications(result["id"])
     return await _account_response(result)
-
-
-async def watch_accounts(request, send):
-    """先登记再读库，写入发生在读取或发送期间也不会错过。"""
-    changed = asyncio.Event()
-    _list_changes.add(changed)
-    previous = None
-    try:
-        while True:
-            changed.clear()
-            try:
-                payload = pb.AccountList(**await native_operation("account_directory", {})).SerializeToString()
-            except _core.NativeError:
-                logger.exception("账户列表读取失败，稍后重试")
-                await asyncio.sleep(1)
-                continue
-            key = blake2b(payload, digest_size=16).digest()
-            if key != previous:
-                await send(request, payload)
-                previous = key
-            del payload
-            await changed.wait()
-    finally:
-        _list_changes.discard(changed)
 
 
 @dataclass(kw_only=True)
@@ -163,7 +131,7 @@ async def copy_account(
 ) -> dict[str, Any]:
     """在来源账户完全暂停后复制配置与初始组合绑定。"""
     async with AsyncExitStack() as source_lock:
-        await source_lock.enter_async_context(get_supervisor().lifecycle(account_id))
+        await source_lock.enter_async_context(lifecycle(account_id))
         if not request.name.strip():
             raise HTTPException(status_code=422, detail="新账户名称不能为空")
         source = await _get_account_or_404(account_id)
@@ -199,7 +167,7 @@ async def copy_account(
 async def _set_account_archived(account_id: int, *, archived: bool) -> dict[str, Any]:
     """归档停止进程，恢复时按持久化配置重新启动。"""
     async with AsyncExitStack() as lock:
-        await lock.enter_async_context(get_supervisor().lifecycle(account_id))
+        await lock.enter_async_context(lifecycle(account_id))
         if not await try_register_account_asset_refresh(account_id):
             raise HTTPException(409, detail="账户正在执行或刷新，请结束后再归档或恢复")
         lock.callback(clear_account_asset_refresh, account_id)
@@ -232,5 +200,5 @@ async def restore_account(account_id: int) -> dict[str, Any]:
 async def delete_account(account_id: int) -> dict[str, Any]:
     """删除账户."""
     # 先等锁再读库，避免删除期间旧的对齐任务重新启动账户进程。
-    async with get_supervisor().lifecycle(account_id):
+    async with lifecycle(account_id):
         return await finish_before_cancel(_account_lifecycle("account_delete", {"account_id": account_id}))

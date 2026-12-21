@@ -15,13 +15,15 @@ from loguru import logger
 
 from axile.executor.instrument_catalog import (
     CatalogError,
-    InstrumentCatalog,
+    CatalogLimits,
     catalog_deadline,
+    catalog_keys,
     catalog_remaining,
 )
-from axile.executor.instrument_catalog_records import Instrument
+from axile.executor.instrument_catalog_records import Instrument, catalog_date
 from axile.server._native import _core
 from axile.server.account_runtime import account_pb2 as pb
+from axile.server.core.db import database_path
 from axile.server.portfolio_runner import QUERY_BATCH_SIZE
 
 
@@ -107,6 +109,12 @@ class CatalogProvider:
             demand.broker_type = self.broker_type
             demand.enabled = self.account.is_started
             demand.last_execution = self.last_execution
+            demand.as_of = catalog_date()
+            if self.epoch and demand.enabled and not demand.symbols:
+                from axile.server.execution.catalog_preheat import preheat_window
+
+                if window := preheat_window():
+                    demand.preheat_session = window[0]
             try:
                 await context.write(demand)
                 reply = await context.read()
@@ -164,9 +172,15 @@ class CatalogProvider:
 
     def ensure_with_status(self, symbols, checkpoint=None, timeout=None, *, require_specs=False, cache_only=False):
         """缺省等待时限由共享目录统一决定。"""
-        demand = pb.CatalogDemand(symbols=symbols, timeout=timeout, require_specs=require_specs, cache_only=cache_only)
+        keys = catalog_keys(symbols)
+        demand = pb.CatalogDemand(
+            symbols=list(dict.fromkeys(keys.values())),
+            timeout=timeout,
+            require_specs=require_specs,
+            cache_only=cache_only,
+        )
         reply = self._request(demand, timeout, checkpoint)
-        return {key: instrument(row) for key, row in reply.rows.items()}, reply.waited_for_fill
+        return {raw: instrument(reply.rows[key]) for raw, key in keys.items()}, reply.waited_for_fill
 
     def fetch(self, request):
         """只允许已绑定会话执行实际查询。"""
@@ -179,109 +193,8 @@ class CatalogProvider:
         return pb.Instruments(rows=[wire(row) for row in rows])
 
 
-_priorities: dict[int, str] = {}
-
-
 @cache
-def get_catalog() -> InstrumentCatalog:
-    """主进程所有账户、预热和信号查询共享同一目录。"""
-    return InstrumentCatalog()
-
-
-async def close_catalog():
-    """所有账户进程退出后释放共享目录。"""
-    await asyncio.to_thread(get_catalog().close)
-    get_catalog.cache_clear()
-    _priorities.clear()
-
-
-async def share_catalog(process):
-    """流失联只重建目录来源，不重发交易 RPC。"""
-    while process.alive():
-        try:
-            await _share(process)
-        except _core.RpcError:
-            pass
-        await asyncio.sleep(0.5)
-
-
-async def _share(process):
-    from axile.server.execution.catalog_preheat import arm_catalog_preheat
-
-    catalog = get_catalog()
-    stream = await process.native.catalog()
-    query = None
-    registered = None
-    try:
-        response = None
-        while (data := await stream.exchange(response)) is not None:
-            demand = pb.CatalogDemand.FromString(data)
-            key = process.binding.account_id
-            enabled = demand.enabled
-            recent = max(_priorities.get(key, ""), demand.last_execution)
-            _priorities[key] = recent
-            current = demand.source_epoch, enabled, recent
-            if current != registered:
-                epoch = demand.source_epoch
-                source = f"{process.instance_id}:{epoch}" if epoch else None
-                if source != process.source:
-                    if process.source:
-                        catalog.unregister(process.source)
-                    process.source = source
-                    query = source_query(process, epoch) if source else None
-                registered = current
-                if source and query:
-                    catalog.register(
-                        source, query, broker_type=demand.broker_type, enabled=enabled, last_execution=recent
-                    )
-            if enabled and process.source and not demand.symbols:
-                arm_catalog_preheat()
-            reply = pb.CatalogReply()
-            if demand.symbols:
-                try:
-                    if demand.HasField("parameter_account_id"):
-                        from axile.server.account_runtime.supervisor import get_supervisor
-
-                        provider = get_supervisor().current(demand.parameter_account_id)
-                        if provider is None or provider is process:
-                            raise ValueError("合约参数来源账户不可用")
-                        parameters = await provider.stub.GetSignalParameters(
-                            pb.Symbols(symbols=demand.symbols), timeout=60
-                        )
-                        reply.parameters_json = parameters.parameters_json
-                    else:
-                        rows, waited = await asyncio.to_thread(
-                            catalog.ensure_with_status,
-                            list(demand.symbols),
-                            timeout=demand.timeout if demand.HasField("timeout") else None,
-                            source_name=process.source,
-                            require_specs=demand.require_specs,
-                            cache_only=demand.cache_only,
-                        )
-                        for key, row in rows.items():
-                            reply.rows[key].CopyFrom(wire(row))
-                        reply.waited_for_fill = waited
-                except Exception as exc:
-                    reply.error = str(exc)
-                    reply.reason_code = getattr(exc, "reason_code", "CATALOG.UNAVAILABLE")
-                    reply.causes_json = json.dumps(getattr(exc, "causes", [])).encode()
-            response = reply.SerializeToString()
-    finally:
-        if process.source:
-            catalog.unregister(process.source)
-            process.source = None
-
-
-def source_query(process, epoch):
-    """主目录只持有同代账户的只读合约查询。"""
-
-    def query(symbols, timeout):
-        request = pb.InstrumentsRequest(source_epoch=epoch, symbols=symbols, full=symbols is None)
-        try:
-            data = process.native.instruments(request.SerializeToString(), timeout)
-        except _core.RpcError as exc:
-            expired = exc.args[0] == grpc.StatusCode.DEADLINE_EXCEEDED.value[0]
-            raise CatalogError("柜台合约查询未完成", "CATALOG.TIMEOUT" if expired else "CATALOG.UNAVAILABLE") from exc
-        return [instrument(row) for row in pb.Instruments.FromString(data).rows]
-
-    return query
+def get_catalog() -> _core.InstrumentCatalog:
+    """在线交易目录和已保存规格由原生主管隔离持有。"""
+    limits = CatalogLimits.from_env()
+    return _core.InstrumentCatalog(database_path(), limits.ensure, limits.demand_source, limits.source, limits.refresh)

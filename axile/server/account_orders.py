@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
-from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime.supervisor import existing
+from axile.server.account_runtime.supervisor import get_supervisor, session
 from axile.server.account_runtime.transport import rpc
 from axile.server.db.models.account import Account
 from axile.server.native_store import native_operation
@@ -14,8 +12,7 @@ from axile.server.native_store import native_operation
 
 async def query_repair_trades(account: Account) -> list[dict]:
     """仅用户主动核对时请求成交，不连带刷新资产。"""
-    result = await rpc(existing(account).stub.GetRepairTrades, pb.Empty())
-    return [json.loads(row) for row in result.trades_json]
+    return await rpc(get_supervisor().get_repair_trades(session(account)))
 
 
 async def link_executions(account: Account, orders: list[dict[str, Any]]) -> None:

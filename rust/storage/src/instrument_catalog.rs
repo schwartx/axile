@@ -1,6 +1,5 @@
 //! 可重建的期货合约规格缓存。
 
-use std::collections::HashMap;
 use std::path::Path;
 
 use rusqlite::params;
@@ -9,27 +8,16 @@ use serde_json::{json, Value};
 use crate::error::AnalysisError;
 use crate::writer_scope;
 
-type Terms = (
-    String,
-    String,
-    f64,
-    f64,
-    String,
-    Option<String>,
-    Option<String>,
-);
-pub(crate) type StoredSpecs = (Vec<(String, usize)>, Vec<Terms>);
-
 #[cfg_attr(feature = "python", derive(pyo3::FromPyObject))]
-pub(crate) struct Specs {
-    exchange: String,
-    symbol: String,
-    kind: String,
-    expiry: String,
-    pub(crate) multiplier: f64,
-    pub(crate) tick: f64,
+pub struct Specs {
+    pub exchange: String,
+    pub symbol: String,
+    pub kind: String,
+    pub expiry: String,
+    pub multiplier: f64,
+    pub tick: f64,
     #[cfg_attr(feature = "python", pyo3(from_py_with = identifiers))]
-    extra: (Option<String>, Option<String>),
+    pub extra: (Option<String>, Option<String>),
 }
 
 #[cfg(feature = "python")]
@@ -104,7 +92,7 @@ pub(crate) fn list(path: &str, request: &Value) -> Result<Value, AnalysisError> 
     })
 }
 
-pub(crate) fn delete(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+pub fn delete(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let connection = writer_scope::open_writer(Path::new(path))?;
     let removed = connection
         .execute(
@@ -115,52 +103,34 @@ pub(crate) fn delete(path: &str, request: &Value) -> Result<Value, AnalysisError
     Ok(json!(removed != 0))
 }
 
-pub(crate) fn load(path: &str, today: &str) -> Result<StoredSpecs, AnalysisError> {
+pub fn load(path: &str, today: &str) -> Result<Vec<Specs>, AnalysisError> {
     crate::with_read_snapshot(Path::new(path), |connection| {
         let mut statement = connection
             .prepare(
                 "SELECT exchange,symbol,kind,multiplier,tick,expiry,underlying_instr_id,product_id
-                 FROM instrument_catalog WHERE expiry='' OR expiry>=?1",
+             FROM instrument_catalog WHERE expiry='' OR expiry>=?1",
             )
             .map_err(sql)?;
-        // 同一标的的大量期权共享规格，单独保留代码顺序和规格索引。
-        let mut terms = Vec::new();
-        let mut indices = HashMap::new();
-        let mut symbols = Vec::new();
-        let mut rows = statement.query([today]).map_err(sql)?;
-        while let Some(row) = rows.next().map_err(sql)? {
-            let multiplier: f64 = row.get(3).map_err(sql)?;
-            let tick: f64 = row.get(4).map_err(sql)?;
-            let key = (
-                row.get::<_, String>(0).map_err(sql)?,
-                row.get::<_, String>(2).map_err(sql)?,
-                multiplier.to_bits(),
-                tick.to_bits(),
-                row.get::<_, String>(5).map_err(sql)?,
-                row.get::<_, Option<String>>(6).map_err(sql)?,
-                row.get::<_, Option<String>>(7).map_err(sql)?,
-            );
-            let index = *indices.entry(key).or_insert_with_key(|k| {
-                terms.push((
-                    k.0.clone(),
-                    k.1.clone(),
-                    multiplier,
-                    tick,
-                    k.4.clone(),
-                    k.5.clone(),
-                    k.6.clone(),
-                ));
-                terms.len() - 1
-            });
-            symbols.push((row.get(1).map_err(sql)?, index));
-        }
-        Ok((symbols, terms))
+        let rows = statement
+            .query_map([today], |row| {
+                Ok(Specs {
+                    exchange: row.get(0)?,
+                    symbol: row.get(1)?,
+                    kind: row.get(2)?,
+                    multiplier: row.get(3)?,
+                    tick: row.get(4)?,
+                    expiry: row.get(5)?,
+                    extra: (row.get(6)?, row.get(7)?),
+                })
+            })
+            .map_err(sql)?;
+        rows.collect::<Result<_, _>>().map_err(sql)
     })
 }
 
-pub(crate) fn save(
+pub fn save(
     path: &str,
-    rows: Vec<Specs>,
+    rows: &[Specs],
     source: &str,
     updated_at_us: i64,
 ) -> Result<Value, AnalysisError> {

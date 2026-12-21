@@ -15,8 +15,8 @@ from fastapi import Request
 from fastapi.responses import StreamingResponse
 from loguru import logger
 
+from axile.server.account_runtime.supervisor import get_supervisor
 from axile.server.native_store import native_operation
-from axile.server.quota_stream import monitor
 
 Topic = Literal["control", "time_check", "notification"]
 _QUEUE_SIZE = 32
@@ -32,17 +32,10 @@ class StreamEvent:
 
 async def control_events() -> AsyncGenerator[StreamEvent, None]:
     """订阅后先读取当前额度，之后只接收变更。"""
-    async with monitor.subscribe() as queue:
-        monitor.start()
-        await monitor.refresh(requested=True)
-        version = monitor.version
-        yield StreamEvent("control.snapshot", monitor.snapshot)
-        while True:
-            seq, kind, data = await queue.get()
-            if seq <= version:
-                continue
-            version = seq
-            yield StreamEvent(f"control.{kind}", data)
+    feed = await get_supervisor().subscribe_quota()
+    while (frame := await feed.next()) is not None:
+        kind, data = frame
+        yield StreamEvent(f"control.{kind}", data)
 
 
 async def time_check_events() -> AsyncGenerator[StreamEvent, None]:

@@ -11,8 +11,7 @@ from fastapi import HTTPException
 from axile.brokers import get_broker_plugin
 from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.server._native import _core
-from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime.supervisor import existing
+from axile.server.account_runtime.supervisor import get_supervisor, session
 from axile.server.account_runtime.transport import rpc
 from axile.server.api.routes.account_support import ensure_account_current
 from axile.server.connection_state import AccountConnectionUnavailable
@@ -27,10 +26,9 @@ async def _download(account: Account, day: str) -> list[dict]:
     ensure_account_current(account)
     assert account.id is not None
     try:
-        reply = await rpc(existing(account).stub.GetIncomeStatement, pb.StatementDate(day=day))
-        if len(reply.rows) > 10000:
+        rows = await rpc(get_supervisor().get_income_statement(session(account), day))
+        if len(rows) > 10000:
             raise ValueError("交易接口流水响应无效")
-        rows = [{field.name: getattr(row, field.name) for field in row.DESCRIPTOR.fields} for row in reply.rows]
         ids = set()
         for row in rows:
             date = datetime.fromisoformat(row["occurred_at"]).astimezone(SHANGHAI).date()

@@ -59,10 +59,10 @@ class AccountRPCError(RuntimeError):
         super().__init__(self.execution_error)
 
 
-async def rpc(method, request, *, timeout: float | None = 30):
+async def rpc(operation):
     """将只读和管理 RPC 的原生状态转换为已有 HTTP 业务异常，不重试。"""
     try:
-        return await method(request, timeout=timeout)
+        return await operation
     except _core.RpcError as exc:
         if exc.args[0] == grpc.StatusCode.DEADLINE_EXCEEDED.value[0]:
             raise TimeoutError(exc.args[1]) from exc

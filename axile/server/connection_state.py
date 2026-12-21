@@ -16,7 +16,7 @@ from axile.executor.connection_state import (
     ConnectionObservation,
 )
 from axile.executor.ctp.errors import post_close_trader_disconnect
-from axile.server.native_store import native_operation, native_operation_sync
+from axile.server.native_store import native_operation_sync
 
 
 class AccountConnectionUnavailable(ConnectionError):
@@ -86,28 +86,3 @@ def record_connection_observation(
         )
     except Exception:
         logger.exception("账户连接状态保存失败，不覆盖原始操作错误")
-
-
-async def recover_connection_sessions() -> None:
-    """服务重启撤销旧实例的写回权限，保留访问历史。"""
-    await native_operation("connection_recover", {})
-
-
-def end_connection_instance(
-    binding: ConnectionBinding | None, message: str, error: BaseException | None = None
-) -> None:
-    """终止当前实例并撤销迟到响应；IPC 故障作为连接历史保留。"""
-    if binding is None:
-        return
-    from axile.executor.algorithms.utils.clock import clock_now_iso
-    from axile.server.error_details import exception_details
-
-    try:
-        failure = (
-            {"observed_at": clock_now_iso(), "message": message, "error": exception_details(error)}
-            if error is not None
-            else None
-        )
-        native_operation_sync("connection_end", {"binding": asdict(binding), "last_failure": failure})
-    except Exception:
-        logger.exception("账户会话结束状态保存失败 account_id={}", binding.account_id)

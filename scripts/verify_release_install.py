@@ -80,8 +80,8 @@ def main() -> None:
     assert _core.PUBLIC_HEAD == "0053"
     assert _core.ANALYSIS_FACT_SCHEMA == 42
     assert _core.EXECUTION_REPLAY_SCHEMA == 2
-    assert callable(_core.instrument_specs_load)
-    assert callable(_core.instrument_specs_save)
+    assert callable(_core.InstrumentCatalog)
+    assert callable(_core.AccountSupervisor)
     assert callable(_core.execution_replay_rebuild)
     assert callable(_core.ReplayIndex)
     assert callable(_trading.ReplayCapture) and callable(_trading.AccountLedger.bind_replay)

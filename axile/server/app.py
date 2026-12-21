@@ -13,8 +13,8 @@ from fastapi.staticfiles import StaticFiles
 from loguru import logger
 
 from axile.common.config import API_V1_STR, PROJECT_NAME, is_configured, settings
-from axile.server.account_runtime import account_services
 from axile.server.account_runtime.recovery import recover_executions_on_startup
+from axile.server.account_runtime.supervisor import account_services
 from axile.server.algorithm_loading import (
     ALGORITHM_DIRECTORIES_ENV,
     get_algorithm_directories,
@@ -45,10 +45,8 @@ async def _recover_accounts_in_background() -> None:
     """账户连接属于账户运行态，恢复失败不能阻止 API 提供服务。"""
     try:
         from axile.server.account_runtime.supervisor import get_supervisor
-        from axile.server.native_store import native_operation
 
-        accounts = await native_operation("resident_accounts", {})
-        await asyncio.gather(*(get_supervisor().ensure_resident(key) for key in accounts))
+        await get_supervisor().restore()
     except Exception:  # noqa: BLE001 - 后台恢复入口必须记录异常而非传播到服务生命周期
         logger.exception("后台恢复账户运行态失败")
 
@@ -87,13 +85,10 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     ensure_native_capabilities()
     await asyncio.to_thread(initialize_database)
     analysis = AnalysisManager()
-    from axile.server.connection_state import recover_connection_sessions
-    from axile.server.quota_stream import recover_sessions
-
-    await recover_connection_sessions()
-    await recover_sessions()
     try:
-        async with account_services(analysis):
+        async with account_services(
+            analysis, process_module=getattr(_.state, "account_process_module", "axile.server.account_runtime.process")
+        ):
             load_configured_algorithm_directories()
             load_configured_algorithm_modules()
             from axile.server import data_transfer

@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
-from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime.supervisor import existing
+from axile.server.account_runtime.supervisor import get_supervisor, session
 from axile.server.account_runtime.transport import AccountRPCError, rpc
 from axile.server.api.routes.account_support import (
     _get_account_or_404,
@@ -26,12 +24,12 @@ async def preview_rebalance(account_id: int) -> dict[str, Any]:
     account = await _get_account_or_404(account_id)
     ensure_account_current(account)
     try:
-        result = await rpc(existing(account).stub.PlanRebalance, pb.PortfolioRequest(), timeout=PORTFOLIO_RPC_TIMEOUT)
+        result = await rpc(get_supervisor().portfolio(session(account), PORTFOLIO_RPC_TIMEOUT, preview=True))
     except (AccountRPCError, ConnectionError, TimeoutError) as exc:
         raise HTTPException(409, detail=str(exc)) from exc
-    if result.portfolio.HasField("validation_error_json"):
-        raise HTTPException(422, detail=json.loads(result.portfolio.validation_error_json)["message"])
-    return {"rows": json.loads(result.rows_json or b"[]"), "error": result.planning_error or None}
+    if result["validation_error"] is not None:
+        raise HTTPException(422, detail=result["validation_error"]["message"])
+    return {"rows": result["rows"], "error": result["error"]}
 
 
 @router.post("/{account_id}/target_snapshot/refresh", response_model=None)

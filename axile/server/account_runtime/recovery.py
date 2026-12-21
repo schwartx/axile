@@ -1,34 +1,27 @@
-"""账户进程退出后的执行收尾，不加载交易引擎。"""
+"""启动时仅结算遗留回执，写锁竞争时重试同一请求。"""
 
-from axile.domain.execution import ExecutionTaskStatus as Status
-from axile.server.core import db
-from axile.server.execution import receipts, records
+from axile.executor.algorithms.utils.clock import clock_async_sleep
+from axile.server._native import _core
+from axile.server.db.models.base import now_str
+from axile.server.native_store import native_operation
+
+
+async def _recover(operation, **request):
+    request["created_at"] = now_str()
+    while True:
+        try:
+            return await native_operation(operation, request)
+        except _core.NativeError as error:
+            if error.args[:1] != ("EXECUTION_WRITE_BUSY",):
+                raise
+            await clock_async_sleep(1)
 
 
 async def recover_interrupted(account_id):
-    """只在旧进程退出后收尾，任何未执行的请求也不自动重发。"""
-    for row in await receipts.open_receipts(account_id):
-        if row.status == Status.TERMINATING:
-            await records.finish_termination(row)
-        else:
-            await records.finish(
-                account_id,
-                row.execution_id,
-                error="上次执行中断，未自动续跑",
-                result={
-                    "interrupt_reason": "process_interrupted",
-                    "outcome_reason": "process_interrupted",
-                    "execution_kind": row.kind.value,
-                },
-            )
+    """账户进程已独占本账户，拉起调度前结算中断记录。"""
+    await _recover("recover_interrupted", account_id=account_id)
 
 
 async def recover_executions_on_startup():
-    """独占账户后仅收尾，不从库里恢复命令。"""
-    from pathlib import Path
-
-    from axile.server.account_runtime.process import _exclusive
-
-    for key in {row.account_id for row in await receipts.open_receipts()}:
-        with _exclusive(Path(db.database_path()).resolve(), key):
-            await recover_interrupted(key)
+    """主服务在每个账户独占锁内结算，不恢复或重放交易请求。"""
+    await _recover("recover_executions_on_startup")

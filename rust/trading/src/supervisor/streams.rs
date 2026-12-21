@@ -3,38 +3,45 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axile_storage::QuotaMirror;
-use prost::{bytes::Bytes, Message};
-use pyo3::prelude::*;
-use pyo3_async_runtimes::tokio::future_into_py;
+use prost::Message;
 use tokio::sync::{mpsc, watch, Notify};
 use tokio::time::sleep;
 use tokio_stream::wrappers::ReceiverStream;
-use tonic::{Status, Streaming};
+use tonic::Status;
 
 use super::proto::{QuotaPacket, RuntimeFrame};
-use super::rpc::{error, Client};
+use super::{Manager, Process};
 
 #[derive(Default)]
 pub(super) struct Events {
-    pending: Mutex<HashSet<String>>,
+    pending: Mutex<HashSet<(i64, String, String)>>,
     changed: Notify,
 }
 
 impl Events {
-    fn send(&self, source: String) {
-        if self.pending.lock().unwrap().insert(source) {
+    pub fn send(&self, id: i64, source: &str) {
+        self.push((id, source.to_owned(), String::new()));
+    }
+
+    pub fn failed(&self, id: i64, error: impl std::fmt::Display) {
+        self.push((id, "error".into(), error.to_string()));
+    }
+
+    fn push(&self, event: (i64, String, String)) {
+        if self.pending.lock().unwrap().insert(event) {
             self.changed.notify_one();
         }
     }
 
-    pub async fn read(&self) -> Vec<String> {
+    pub async fn read(&self) -> Vec<(i64, String, String)> {
         self.changed.notified().await;
         self.pending.lock().unwrap().drain().collect()
     }
 }
 
-pub(super) async fn mirror(client: &Client, book: &QuotaMirror, events: &Events) {
+pub(super) async fn mirror(process: &Process, owner: &Manager) {
+    let client = &process.client;
+    let book = &process.mirror;
     loop {
         let (tx, rx) = mpsc::channel(1);
         let stream = client
@@ -56,16 +63,21 @@ pub(super) async fn mirror(client: &Client, book: &QuotaMirror, events: &Events)
                 if tx.send(packet.encode_to_vec().into()).await.is_err() {
                     break;
                 }
-                events.send("quota".into());
+                owner.quota.changed.notify_one();
             }
         }
-        events.send("quota_disconnected".into());
+        if owner.open() && !process.stopping() {
+            owner
+                .events
+                .send(process.identity.account_id, "quota_disconnected");
+        }
         sleep(Duration::from_millis(200)).await;
     }
 }
 
 #[derive(Default)]
 struct Routes {
+    connected: bool,
     next: u32,
     subscriptions: HashMap<u32, (Vec<u8>, watch::Sender<Option<RuntimeFrame>>)>,
     pending: HashSet<String>,
@@ -79,7 +91,7 @@ pub(super) struct Watch {
 
 impl Watch {
     pub fn subscribe(self: &Arc<Self>, payload: Vec<u8>) -> Subscription {
-        let (tx, rx) = watch::channel(None);
+        let (tx, mut rx) = watch::channel(None);
         let mut routes = self.routes.lock().unwrap();
         let id = loop {
             routes.next = routes.next.wrapping_add(1);
@@ -87,12 +99,15 @@ impl Watch {
                 break routes.next;
             }
         };
+        if !routes.connected {
+            rx.mark_changed();
+        }
         routes.subscriptions.insert(id, (payload, tx));
         self.changed.notify_one();
         Subscription {
             watch: self.clone(),
             id,
-            rx: Arc::new(tokio::sync::Mutex::new(rx)),
+            rx,
         }
     }
 
@@ -134,7 +149,7 @@ impl Watch {
         frames
     }
 
-    async fn run_once(self: &Arc<Self>, client: &Client, events: &Events) -> Result<(), Status> {
+    async fn run_once(self: &Arc<Self>, process: &Process, events: &Events) -> Result<(), Status> {
         let routes = self.clone();
         let requests = async_stream::stream! {
             yield RuntimeFrame { method: "ready".into(), ..Default::default() }.encode_to_vec().into();
@@ -146,13 +161,15 @@ impl Watch {
                 routes.changed.notified().await;
             }
         };
-        let mut stream = client
+        let mut stream = process
+            .client
             .stream("/axile.account.v1.AccountService/Watch", requests, true)
             .await?;
+        self.routes.lock().unwrap().connected = true;
         while let Some(data) = stream.message().await? {
             let frame = RuntimeFrame::decode(data).map_err(|_| Status::internal("无效账户帧"))?;
             if frame.request_id == 0 {
-                events.send(frame.method);
+                events.send(process.identity.account_id, &frame.method);
             } else if let Some((_, tx)) = self
                 .routes
                 .lock()
@@ -166,44 +183,31 @@ impl Watch {
         Ok(())
     }
 
-    pub async fn run(self: &Arc<Self>, client: &Client, events: &Events) {
+    pub async fn run(self: &Arc<Self>, process: &Process, events: &Events) {
         loop {
-            let _ = self.run_once(client, events).await;
-            self.clear();
+            let _ = self.run_once(process, events).await;
+            self.disconnect();
             sleep(Duration::from_millis(200)).await;
         }
     }
 
-    pub fn clear(&self) {
-        self.routes.lock().unwrap().subscriptions.clear();
+    pub fn disconnect(&self) {
+        let mut routes = self.routes.lock().unwrap();
+        routes.connected = false;
+        for (_, tx) in routes.subscriptions.values() {
+            tx.send_replace(None);
+        }
     }
 }
 
-#[pyclass(frozen)]
 pub(super) struct Subscription {
     watch: Arc<Watch>,
     id: u32,
-    rx: Arc<tokio::sync::Mutex<watch::Receiver<Option<RuntimeFrame>>>>,
+    pub rx: watch::Receiver<Option<RuntimeFrame>>,
 }
 
-#[pymethods]
-impl Subscription {
-    fn next<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let rx = self.rx.clone();
-        future_into_py(py, async move {
-            let mut rx = rx.lock().await;
-            if rx.changed().await.is_err() || rx.has_changed().is_err() {
-                return Ok(None);
-            }
-            let frame = rx
-                .borrow_and_update()
-                .as_ref()
-                .map(|f| (f.status, f.payload.clone()));
-            Ok(frame)
-        })
-    }
-
-    pub(super) fn close(&self) {
+impl Drop for Subscription {
+    fn drop(&mut self) {
         self.watch
             .routes
             .lock()
@@ -211,51 +215,5 @@ impl Subscription {
             .subscriptions
             .remove(&self.id);
         self.watch.changed.notify_one();
-    }
-}
-
-// 目录是一问一答，只有当前连接可以交付该请求的应答。
-#[pyclass(frozen)]
-pub(super) struct Catalog {
-    replies: mpsc::Sender<Bytes>,
-    demands: Arc<tokio::sync::Mutex<Streaming<Bytes>>>,
-}
-
-impl Catalog {
-    pub async fn open(client: Client) -> PyResult<Self> {
-        let (tx, rx) = mpsc::channel(1);
-        let demands = client
-            .stream(
-                "/axile.account.v1.AccountService/ShareCatalog",
-                ReceiverStream::new(rx),
-                false,
-            )
-            .await
-            .map_err(error)?;
-        Ok(Self {
-            replies: tx,
-            demands: Arc::new(tokio::sync::Mutex::new(demands)),
-        })
-    }
-}
-
-#[pymethods]
-impl Catalog {
-    fn exchange<'py>(
-        &self,
-        py: Python<'py>,
-        reply: Option<Vec<u8>>,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        let tx = self.replies.clone();
-        let rx = self.demands.clone();
-        future_into_py(py, async move {
-            if let Some(bytes) = reply {
-                tx.send(bytes.into())
-                    .await
-                    .map_err(|_| error(Status::unavailable("目录流中断")))?;
-            }
-            let packet = rx.lock().await.message().await.map_err(error)?;
-            Ok(packet.map(|v| v.to_vec()))
-        })
     }
 }

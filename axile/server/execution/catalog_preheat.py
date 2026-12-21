@@ -43,15 +43,6 @@ def preheat_window(current: datetime | None = None) -> tuple[str, float] | None:
     return None
 
 
-def arm_catalog_preheat() -> None:
-    """来源尚未登录时只登记补偿，不阻塞 API 启动。"""
-    from axile.server.account_runtime.catalog import get_catalog
-
-    window = preheat_window()
-    if window is not None:
-        get_catalog().arm_refresh(*window)
-
-
 async def preheat_account(runtime, now):
     """在已连接账户的盘前窗口准备目录和结算资料。"""
     from axile.server.settlement_fees import sync_latest_fees

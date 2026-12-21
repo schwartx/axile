@@ -37,7 +37,6 @@ impl QuotaChannel {
 }
 
 #[derive(Clone)]
-#[pyo3::pyclass(frozen, skip_from_py_object)]
 pub struct QuotaMirror(Arc<Mutex<Book>>);
 
 struct Book {
@@ -97,17 +96,14 @@ pub enum QuotaMessage {
     },
 }
 
-#[pyo3::pymethods]
 impl QuotaMirror {
-    fn recover(
+    pub fn recover(
         &self,
-        py: pyo3::Python<'_>,
         path: &str,
         now: i64,
         created: &str,
-    ) -> pyo3::PyResult<()> {
-        py.detach(|| self.0.lock().unwrap().recover(path, now, created))
-            .map_err(crate::python::raise)
+    ) -> Result<(), crate::error::AnalysisError> {
+        self.0.lock().unwrap().recover(path, now, created)
     }
 }
 

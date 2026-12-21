@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-import json
 
 from axile.common.serialization import parse_input
 from axile.executor.models.portfolio_target import PortfolioTarget
-from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime.supervisor import existing, get_supervisor
+from axile.server.account_runtime.supervisor import get_supervisor, session
 from axile.server.account_runtime.transport import rpc
 from axile.server.db.models.account import Account
 from axile.server.portfolio_function import (
@@ -32,35 +30,25 @@ async def calculate_portfolio_for_account(
     """运行自定义组合函数，试跑可在交易未就绪时只取行情。"""
     try:
         assert account.id is not None
-        handle = await get_supervisor().get(account.id) if trial else existing(account)
-        request = pb.PortfolioRequest(
-            portfolio_id=portfolio_id or 0,
-            draft_source=code if portfolio_id is None else None,
-            trial=trial,
-            capture_output=output is not None,
-            **(leverage_overrides or {}),
-        )
         result = await rpc(
-            handle.stub.PlanRebalance if preview is not None else handle.stub.CalculatePortfolio,
-            request,
-            timeout=PORTFOLIO_RPC_TIMEOUT,
+            get_supervisor().portfolio(
+                session(account),
+                PORTFOLIO_RPC_TIMEOUT,
+                preview=preview is not None,
+                portfolio_id=portfolio_id or 0,
+                draft_source=code if portfolio_id is None else None,
+                trial=trial,
+                capture_output=output is not None,
+                **(leverage_overrides or {}),
+            )
         )
         if preview is not None:
-            preview.update(rows=json.loads(result.rows_json or b"[]"), error=result.planning_error or None)
-            result = result.portfolio
+            preview.update(rows=result["rows"], error=result["error"])
         if output is not None:
-            output.update(result.output)
-        if result.HasField("validation_error_json"):
-            raise PortfolioFunctionError(**json.loads(result.validation_error_json))
-        return parse_input(
-            PortfolioTarget,
-            {
-                "mode": result.mode,
-                "targets": dict(result.targets),
-                "closed_symbols": list(result.closed_symbols),
-                "reference_quotes": json.loads(result.reference_quotes_json),
-            },
-        )
+            output.update(result["output"])
+        if result["validation_error"] is not None:
+            raise PortfolioFunctionError(**result["validation_error"])
+        return parse_input(PortfolioTarget, result["target"])
     except (asyncio.CancelledError, PortfolioFunctionError):
         raise
     except BaseException as exc:  # noqa: BLE001 - 账户进程故障也使用结构化函数错误

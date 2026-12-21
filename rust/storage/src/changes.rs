@@ -5,23 +5,42 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-type Listener = (PathBuf, Arc<Py<PyAny>>);
+type Batch = BTreeSet<(i64, &'static str)>;
+type Callback = Arc<dyn Fn(Batch) + Send + Sync>;
+type Listener = (PathBuf, Callback);
 static LISTENER: Mutex<Option<Listener>> = Mutex::new(None);
 
 #[pyfunction]
 pub(crate) fn watch_database(path: &str, callback: Option<Py<PyAny>>) -> PyResult<()> {
-    let listener = match callback {
-        Some(callback) => Some((Path::new(path).canonicalize()?, Arc::new(callback))),
-        None => None,
+    let listener = if let Some(callback) = callback {
+        let notify: Callback = Arc::new(move |changes| {
+            Python::try_attach(|py| {
+                if let Err(err) = callback.call1(py, (changes,)) {
+                    err.write_unraisable(py, None);
+                }
+            });
+        });
+        Some((Path::new(path).canonicalize()?, notify))
+    } else {
+        None
     };
-    *LISTENER.lock().unwrap() = listener;
+    set_listener(listener);
     Ok(())
 }
 
-#[derive(Debug)]
+pub fn set_listener(listener: Option<Listener>) {
+    *LISTENER.lock().unwrap() = listener;
+}
+
 pub(crate) struct Changes {
-    callback: Arc<Py<PyAny>>,
+    callback: Callback,
     rows: Arc<Mutex<BTreeSet<(&'static str, i64)>>>,
+}
+
+impl std::fmt::Debug for Changes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Changes").field("rows", &self.rows).finish()
+    }
 }
 
 impl Changes {
@@ -38,6 +57,7 @@ impl Changes {
         let pending = rows.clone();
         connection.update_hook(Some(move |action, _: &str, table: &str, row| {
             let change = match table {
+                "account" => ("account", 0),
                 "account_analysis" => ("account_analysis", row),
                 "target_weight_snapshot" => ("target_weight_snapshot", row),
                 "account_asset_snapshot" => ("account_asset_snapshot", row),
@@ -64,7 +84,7 @@ impl Changes {
         let mut changes = BTreeSet::new();
         for &(table, row) in self.rows.lock().unwrap().iter() {
             let account: i64 = match table {
-                "account_analysis" | "feed" | "system_notification_state" => row,
+                "account" | "account_analysis" | "feed" | "system_notification_state" => row,
                 _ => {
                     let sql = format!("SELECT account_id FROM {table} WHERE rowid=?1");
                     let Ok(Some(id)) =
@@ -78,11 +98,7 @@ impl Changes {
             changes.insert((account, table));
         }
         if !changes.is_empty() {
-            Python::try_attach(|py| {
-                if let Err(err) = self.callback.call1(py, (changes,)) {
-                    err.write_unraisable(py, None);
-                }
-            });
+            (self.callback)(changes);
         }
     }
 }

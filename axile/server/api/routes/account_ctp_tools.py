@@ -1,7 +1,6 @@
 """CTP 账户柜台查询与本地结算单管理。"""
 
 import asyncio
-import json
 from dataclasses import dataclass
 from datetime import date
 from typing import Annotated
@@ -13,8 +12,7 @@ from axile.common.market_calendar import CalendarDecisionStatus, evaluate_broker
 from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.server._native import _core
-from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime.supervisor import existing
+from axile.server.account_runtime.supervisor import get_supervisor, session
 from axile.server.account_runtime.transport import AccountRPCError, rpc
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import _get_account_or_404, ensure_account_current
@@ -118,8 +116,7 @@ async def _fetch_statement(account: Account, day: str) -> dict[str, object]:
         raise HTTPException(409, detail="账户正在执行或查询，请稍后重试")
 
     async def read():
-        result = await rpc(existing(account).stub.GetSettlementInfo, pb.StatementDate(day=day))
-        return json.loads(result.statement_json)
+        return await rpc(get_supervisor().get_settlement_info(session(account), day))
 
     task = asyncio.create_task(read())
 

@@ -153,23 +153,21 @@ def _termination(
     now: str,
     *,
     feedback: ExecutionTerminated | None = None,
-    interrupted: bool = False,
 ) -> dict[str, Any]:
     result = {}
     record_conclusion(result, False, True, "")
-    cancel = mode == ExecutionTerminateMode.CANCEL_PENDING.value
     result["execution_kind"] = row.kind.value
     result["termination"] = {
         "reason": reason,
         "mode": mode,
         "trigger": feedback.trigger if feedback else TERMINATION_TRIGGER_OPERATOR,
-        "requested_at": row.cancel_requested_at if feedback or interrupted else now,
+        "requested_at": row.cancel_requested_at if feedback else now,
         "acked_at": feedback.acked_at if feedback else None,
         "finished_at": now,
         "cancel_attempted": feedback.cancel_attempted if feedback else False,
         "cancel_failed_order_ids": feedback.cancel_failed_order_ids if feedback else [],
-        "forced": feedback.forced if feedback else interrupted,
-        "cancel_unconfirmed": feedback.cancel_unconfirmed if feedback else interrupted and cancel,
+        "forced": feedback.forced if feedback else False,
+        "cancel_unconfirmed": feedback.cancel_unconfirmed if feedback else False,
         "cancel_details": feedback.cancel_details if feedback else {},
         "cancel_outcomes": feedback.cancel_outcomes if feedback else {},
     }
@@ -200,14 +198,14 @@ async def cancel_receipt(row, reason, mode):
     return from_payload(Receipt, result)
 
 
-async def finish_termination(row: Receipt, feedback: ExecutionTerminated | None = None, *, account=None):
-    """执行线程的反馈优先。进程中断没有撤单反馈，不能推断已经撤单。"""
-    reason = feedback.reason if feedback and feedback.reason is not None else row.cancel_reason
-    mode = (feedback.mode if feedback else None) or (row.terminate_mode or ExecutionTerminateMode.GRACEFUL).value
+async def finish_termination(row: Receipt, feedback: ExecutionTerminated, *, account=None):
+    """用执行线程返回的实际终止反馈结算。"""
+    reason = feedback.reason if feedback.reason is not None else row.cancel_reason
+    mode = feedback.mode or (row.terminate_mode or ExecutionTerminateMode.GRACEFUL).value
     now = now_str()
-    result = _termination(row, reason, mode, now, feedback=feedback, interrupted=feedback is None)
+    result = _termination(row, reason, mode, now, feedback=feedback)
     request = _record(row.account_id, row.execution_id, result, False, now)
-    if feedback and feedback.trigger == TERMINATION_TRIGGER_TIMEOUT:
+    if feedback.trigger == TERMINATION_TRIGGER_TIMEOUT:
         from axile.common.config import settings
         from axile.common.notification_context import EXECUTION_TIMEOUT_EVENT
         from axile.server.error_notifications import build_system_notification_context
