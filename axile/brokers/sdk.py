@@ -2,17 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import ExitStack
+from contextvars import copy_context
 from functools import partial
 
 from loguru import logger
 
-from axile.account import catalog_execution, order_cancellation, planning, quota
-from axile.account.callbacks import CallbackDispatcher, on_quote
-from axile.account.commands import perform
-from axile.account.execution_pump import Executor, Feed, algorithm_result
-from axile.account.replay_actions import record_quote
-from axile.brokers import ctp, get_broker_plugin
+from axile.brokers import catalog_execution, ctp, get_broker_plugin
+from axile.brokers.callbacks import CallbackDispatcher, on_quote
 from axile.brokers.connection_progress import (
     ConnectionProgressTracker,
     connection_progress_scope,
@@ -20,14 +18,14 @@ from axile.brokers.connection_progress import (
 )
 from axile.brokers.ctp import settlement
 from axile.brokers.ctp_input_validation import validate_cancel_id, validate_instrument
-from axile.shared import asset_observations, order_queries, pricing
+from axile.brokers.replay_actions import record_quote
+from axile.shared import asset_observations, order_queries
+from axile.shared._native._trading import dispatch
 from axile.shared.db.models import Account
-from axile.shared.domain.execution import ExecutionKind
 from axile.shared.instrument_catalog import CatalogError
 from axile.shared.instrument_catalog_records import Instrument
 from axile.shared.ledger import Ledger
 from axile.shared.market_data import market_config
-from axile.shared.models.portfolio_target import PortfolioTarget
 from axile.shared.order_param_model import OrderParamModel
 from axile.shared.portfolio_runner import run_account_portfolio
 from axile.shared.serialization import from_payload, parse_input, to_payload
@@ -56,38 +54,46 @@ class BrokerSDK:
     def __init__(self):
         self.ledger = Ledger()
         self._config = None
-        self.broker = self.plugin = self.equity = self._callback_dispatcher = self.executor = None
+        self.broker = self.plugin = self.equity = self._callback_dispatcher = None
 
     @property
     def config(self):
+        """按账户配置版本刷新 SDK 配置。"""
         if self._config is None or self._config.updated_at != self.services.config_time:
             self._config = from_payload(Account, self.services.config)
         return self._config
 
     @property
     def account_id(self):
+        """返回当前账户编号。"""
         return self.config.id
 
     @property
     def broker_type(self):
+        """返回交易接口类型。"""
         return self.config.broker_type
 
     @property
     def ready(self):
+        """读取账户会话状态。"""
         return self.services.ready
 
     def login(self):
+        """登录指定账户。"""
         plugin = get_broker_plugin(self.broker_type)
         if plugin.connect_account is None:
             raise NotImplementedError("当前交易接口不支持连接交易账户")
         plugin.connect_account(from_payload(plugin.account_config_model, self.config.account_config))
 
     def create(self):
+        """创建柜台实例并绑定当前连接的回调。"""
         plugin = get_broker_plugin(self.broker_type)
         factory = plugin.trading_broker_factory
         if factory is None:
             raise ValueError("该交易接口不支持交易执行")
-        config = parse_input(plugin.account_config_model, {**self.config.account_config, "broker_type": self.broker_type})
+        config = parse_input(
+            plugin.account_config_model, {**self.config.account_config, "broker_type": self.broker_type}
+        )
         with connection_progress_scope(self._progress):
             self.broker = broker = factory(config)
         self.plugin = plugin
@@ -100,6 +106,7 @@ class BrokerSDK:
             def deliver(*args, **kwargs):
                 if self.broker is broker:
                     return callback(*args, **kwargs)
+
             return deliver
 
         broker.on_order = current(broker.on_order)
@@ -112,11 +119,24 @@ class BrokerSDK:
         broker.connection.on_market_change = current(partial(self.services.changed, "MARKET"))
         broker.connection.bind(current(lambda observation: self.services.observe(to_payload(observation, mode="json"))))
 
+    async def invoke(self, perform, command):
+        """协程取消时也要等已发送的 SDK 请求返回，才能释放额度会话。"""
+        if self.broker_type in ("ctp", "tq"):
+            catalog_execution.catalog_frozen.set(True)
+        future = asyncio.get_running_loop().run_in_executor(None, copy_context().run, perform, command)
+        try:
+            return await asyncio.shield(future)
+        except asyncio.CancelledError:
+            await asyncio.gather(future, return_exceptions=True)
+            raise
+
     def connect(self):
+        """按当前额度接入柜台。"""
         with connection_progress_scope(self._progress):
-            self.broker.connect(request=partial(quota.Quota.dispatch, self.risk.primary))
+            self.broker.connect(request=self.risk.primary.dispatch)
 
     def close(self):
+        """释放行情与柜台连接。"""
         if self.broker is None:
             return
         try:
@@ -128,11 +148,13 @@ class BrokerSDK:
             self.ledger.on_change = self.ledger.on_event = self.ledger.on_disconnect = None
 
     def progress(self, connected):
+        """为一次连接或恢复创建进度回调。"""
         tracker = self.broker.connection.progress if connected else None
         if tracker is None or tracker.run.status != "running":
             tracker = ConnectionProgressTracker(
-                str(self.broker_type), "recovery" if connected else "connect",
-                observer=lambda data: self.services.observe({"kind":"progress","progress":data}),
+                str(self.broker_type),
+                "recovery" if connected else "connect",
+                observer=lambda data: self.services.observe({"kind": "progress", "progress": data}),
             )
         self._progress = tracker
         if connected:
@@ -149,9 +171,11 @@ class BrokerSDK:
                     tracker.finish("failed", connection_step_error(error))
             finally:
                 self._progress = None
+
         return finish
 
     def market_status(self):
+        """读取柜台行情链路状态。"""
         if read := getattr(self.broker, "market_data_status", None):
             try:
                 return read()
@@ -160,33 +184,37 @@ class BrokerSDK:
         return None
 
     def estimate(self, subscribed):
+        """按插件提供的行情估算权益。"""
         if self.broker and self.plugin.estimate_equity:
             return self.plugin.estimate_equity(self, subscribed=subscribed)
         return None
 
     def canonical(self, symbol):
+        """规范化柜台品种代码。"""
         return get_broker_plugin(self.broker_type).canonicalize_symbol(symbol)
 
     def cash_flows(self):
+        """读取账户资金流水。"""
         return to_payload(asset_observations.get_account_cash_flows(self), mode="json")
 
     def signal_parameters(self, symbols):
+        """读取信号接口的合约参数。"""
         if not self.plugin.signal_parameters:
             raise NotImplementedError("交易接口不支持合约参数")
         return self.plugin.signal_parameters(self, symbols)
 
     def product_instruments(self, symbols):
+        """按产品查询 CTP 合约。"""
         return ctp.query_catalog(self, symbols, by_product=True)
 
     @staticmethod
     def validate_cancel(symbol, order_id):
+        """校验 CTP 撤单标识。"""
         validate_instrument(symbol)
         validate_cancel_id(order_id)
 
-    def cancel(self, symbol, order_id, event):
-        return order_cancellation.cancel_order(self, symbol, order_id, event_id=event)
-
     def history_prices(self, symbol, closes):
+        """查询历史价格并上报进度。"""
         plugin = get_broker_plugin(self.broker_type)
         if not plugin.history_prices or not plugin.configure_market_data:
             raise NotImplementedError("该交易接口不支持历史行情")
@@ -194,61 +222,65 @@ class BrokerSDK:
         return plugin.history_prices(market, symbol, closes, None, self.services.advance)
 
     def history_trades(self, orders):
+        """查询历史成交并上报进度。"""
         provider = get_broker_plugin(self.broker_type).history_trades
         if provider is None:
             raise NotImplementedError("该交易接口不支持历史成交")
         return provider(self.config.account_config, orders, self.services.advance)
 
     def get_market_data(self, symbols):
+        """读取标准行情并记录非推送报价。"""
         catalog_execution.prepare_quotes(self, symbols)
         if self.broker_type in ("ctp", "tq", "rebalance_signal"):
             return self.broker.get_market_data(symbols)
-        quotes = quota.dispatch(self, "query_depth_market_data", lambda: self.broker.get_market_data(symbols))
+        quotes = dispatch(self, "query_depth_market_data", lambda: self.broker.get_market_data(symbols))
         for quote in quotes.values():
             record_quote(self, quote)
         return quotes
 
-    def algorithm(self, key, clear, controller):
-        kind = ExecutionKind.CLEAR_POSITIONS if clear else ExecutionKind.REBALANCE
-        return Executor(self.config, self.ledger, key, kind=kind, notify=self.services.progress, controller=controller)
+    prepare_trade_symbol = catalog_execution._prepare_trade_symbol
 
-    def strategy_calls(self):
-        return partial(perform, self.executor, self), partial(Feed, self.executor, self), algorithm_result
+    @property
+    def order_param_model(self):
+        """读取交易接口支持的委托参数模型。"""
+        if self.broker_type == "rebalance_signal":
+            return self.broker.order_param_model
+        return self.plugin.order_param_model
+
+    def planning_quotes(self, symbols, references):
+        """按柜台能力分别读取必需和参考行情。"""
+        if self.broker_type in ("ctp", "tq"):
+            catalog_execution.prepare_quotes(self, symbols)
+            return self.broker._get_planning_market_data(symbols, references)
+        return (self.get_market_data(symbols) if symbols else {}), {}
+
+    def tick_size(self, symbol, quote):
+        """优先使用天勤报价携带的价格步长。"""
+        if self.broker_type == "tq" and quote is not None and (quote.price_tick or 0) > 0:
+            return quote.price_tick
+        catalog_execution.prepare_quotes(self, [symbol])
+        return self.broker.get_tick_size(symbol)
+
+    def subscribe(self, symbols):
+        """初始化行情订阅并读取首帧。"""
+        catalog_execution.prepare_quotes(self, symbols)
+        self.broker.initialize_websocket(symbols)
+        return self.get_market_data(symbols)
 
     def split_positions(self):
-        return planning.order_param_model(self) in (OrderParamModel.OFFSET, OrderParamModel.POSITION_SIDE)
+        """返回交易接口是否区分持仓方向。"""
+        return self.order_param_model in (OrderParamModel.OFFSET, OrderParamModel.POSITION_SIDE)
 
-    def initial_assets(self, positions, quantity):
-        return asset_observations.initial_assets(self, self.executor.execution_id, require_positions=positions, quantity=quantity)
+    def initial_assets(self, key, positions, quantity):
+        """按执行身份查询本轮初始资产。"""
+        return asset_observations.initial_assets(self, key, require_positions=positions, quantity=quantity)
 
-    def resolve_symbols(self, facts, key):
-        target = PortfolioTarget(mode=facts["target_mode"], targets=facts["curr_target"],
-                                 closed_symbols=facts.get("portfolio_closed_symbols") or [])
-        target, rules, forbidden, risk, previous = catalog_execution.resolve_plan_symbols(
-            self, target, self.config, facts.get("forbidden_symbols") or [], facts.get("risk_symbols") or [],
-            facts.get("last_target") or {}, execution=key,
-        )
-        if key:
-            self.executor.target = target
-        return dict(curr_target=target.targets, trade_rules=rules, forbidden_symbols=forbidden, risk_symbols=risk,
-                    last_target=previous, portfolio_closed_symbols=target.closed_symbols)
+    prepare_symbols = catalog_execution.prepare_symbols
 
-    def sizing_inputs(self, prices, facts):
-        assets = self.ledger.read_assets(None, execution=None)
+    def preview_quotes(self, symbols):
+        """预览只读刚刚装入的合约资料。"""
         token = catalog_execution.catalog_frozen.set(self.broker_type in ("tq", "ctp"))
         try:
-            symbols = [symbol for symbol, weight in prices if weight]
-            quotes = self.get_market_data(symbols) if symbols else {}
-            rows = {}
-            for symbol, weight in prices:
-                rule = dict(facts["trade_rules"].get(symbol, {}))
-                if facts["target_mode"] == "quantity":
-                    rule["sizing_mode"] = "quantity"
-                spec = pricing.pricing(self, symbol, weight, assets, quotes.get(symbol), rule)
-                if isinstance(spec, pricing.Pricing):
-                    rows[symbol] = weight, tuple(spec), to_payload(getattr(spec, "conversion", None), mode="json")
-                else:
-                    rows[symbol] = to_payload(spec, mode="json")
-            return rows
+            return self.get_market_data(symbols) if symbols else {}
         finally:
             catalog_execution.catalog_frozen.reset(token)

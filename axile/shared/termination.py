@@ -1,13 +1,6 @@
-"""执行器层的协作式终止抽象."""
+"""传递账户终止原因和已确认的撤单回执。"""
 
 from __future__ import annotations
-
-import threading
-from collections.abc import Callable
-from dataclasses import dataclass, field
-from datetime import UTC
-
-from axile.algorithms.utils.clock import clock_monotonic, clock_now_iso
 
 TERMINATION_TRIGGER_OPERATOR = "operator"
 TERMINATION_TRIGGER_DISCONNECT = "disconnect"
@@ -78,77 +71,3 @@ class ExecutionTerminated(RuntimeError):
         if reason:
             message_parts.append(f"reason={reason}")
         super().__init__(", ".join(message_parts))
-
-
-class ExecutionSignal(threading.Event):
-    """现有同步等待与运行中的账户事件循环共用同一终止信号。"""
-
-    notify: Callable[[], None] | None = None
-
-    def set(self) -> None:
-        """同时通知同步等待者和正在驱动账户的事件循环。"""
-        super().set()
-        if (notify := self.notify) is not None:
-            notify()
-
-
-@dataclass
-class ExecutionTerminationController:
-    """协作式终止控制器."""
-
-    cancel_event: ExecutionSignal = field(default_factory=ExecutionSignal)
-    _started: float = field(default_factory=clock_monotonic, init=False)
-    _timeout: int = field(default=0, init=False)
-    _failure: str | None = field(default=None, init=False)
-    reason: str | None = None
-    mode: str | None = None
-    _ack_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
-    _operator_ack: str | None = field(default=None, init=False)
-    _stop_ack: str | None = field(default=None, init=False)
-
-    def start(self, seconds: int) -> None:
-        """连接就绪才开始计算执行期限，保留准备阶段收到的终止信号。"""
-        self._started = clock_monotonic()
-        self._timeout = seconds
-
-    @property
-    def deadline(self) -> float | None:
-        """本轮执行的截止时间，供执行引擎调度。"""
-        return self._started + self._timeout if self._timeout > 0 else None
-
-    def elapsed_seconds(self) -> float:
-        """本次执行耗时。"""
-        return clock_monotonic() - self._started
-
-    def disconnect(self, reason: str) -> None:
-        """断线只中止当前执行，重连不能撤销该信号。"""
-        self._failure = reason
-        self.cancel_event.set()
-
-    def active(self, ledger) -> tuple[str, str | None, str | None] | None:
-        """按断线、外部委托、人工、超时顺序确定终止原因。"""
-        if self._failure is not None:
-            return TERMINATION_TRIGGER_DISCONNECT, "graceful", self._failure
-        if interruption := ledger.interruption:
-            return TERMINATION_TRIGGER_EXTERNAL_ORDER, "graceful", interruption
-        if self.cancel_event.is_set():
-            return TERMINATION_TRIGGER_OPERATOR, self.mode, self.reason
-        if (deadline := self.deadline) is not None and clock_monotonic() >= deadline:
-            return TERMINATION_TRIGGER_TIMEOUT, "graceful", f"执行总超时（{self._timeout}s）"
-        return None
-
-    def checkpoint(self, ledger) -> None:
-        """首次终止时间跨同步 SDK 调用和策略协程共享。"""
-        active = self.active(ledger)
-        if active is None:
-            return
-        trigger, mode, reason = active
-        # 人工请求的首次确认独立于超时或断线，后到请求不能沿用更早的时间。
-        with self._ack_lock:
-            if trigger == TERMINATION_TRIGGER_OPERATOR:
-                self._operator_ack = self._operator_ack or clock_now_iso(tz=UTC)
-                ack = self._operator_ack
-            else:
-                self._stop_ack = self._stop_ack or clock_now_iso(tz=UTC)
-                ack = self._stop_ack
-        raise ExecutionTerminated(reason=reason, mode=mode, acked_at=ack, trigger=trigger)

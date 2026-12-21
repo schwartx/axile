@@ -8,14 +8,11 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import partial
-from typing import TYPE_CHECKING, Any, NamedTuple, Self
+from typing import Any, NamedTuple, Self
 
-from axile.shared._native._trading import OrderState, PositionQuantities, PriceData, Progress, Trade
+from axile.shared._native._trading import Leg, OrderState, PositionQuantities, PriceData, Trade
+from axile.shared._native._trading import Progress as Progress
 from axile.shared.order_input_validation import validate_order_numbers
-
-if TYPE_CHECKING:
-    from axile.account.execution_pump import ExecutionLoop, Feed
-
 
 # 模型和 SDK 分开排队。取消策略时，未完成的同步推理不阻塞账户循环关闭。
 _models = ThreadPoolExecutor(thread_name_prefix="axile-model")
@@ -101,8 +98,7 @@ class OrderHandle:
 
     def snapshot(self) -> OrderState:
         """一次取得拆单及改价后的汇总状态。"""
-        ctx = self._ctx
-        return ctx._pump.engine.strategy_order(ctx._pump.execution_id, ctx._leg, self._handle)
+        return self._ctx._order(self._handle)
 
     @property
     def status(self) -> str:
@@ -131,8 +127,6 @@ class OrderHandle:
 
     async def wait(self, timeout: float | None = None, *, or_quote: bool = False) -> str:
         """已核清的 filled、cancelled、rejected 优先。or_quote 允许未读行情返回 quote，timeout 不撤单。"""
-        if or_quote:
-            self._ctx._feed.observe_quotes()
         outcome, _, _ = await self._ctx._watch("order_quote" if or_quote else "order", self._handle, timeout)
         return outcome
 
@@ -150,25 +144,13 @@ class OrderHandle:
         return self
 
 
-class AlgorithmContext:
+class AlgorithmContext(Leg):
     """一条执行腿的策略接口。时间使用实盘或仿真的单调秒数。"""
 
-    def __init__(self, pump: ExecutionLoop, feed: Feed, params: Any, memory: dict[str, Any]):
-        self._pump = pump
-        self._feed = feed
-        self._leg = feed.leg
-        self.symbol = feed.symbol
-        self.params = params
-        self.rules = feed.rules
-        self.memory = memory
-        self.tick_size = feed.tick
+    def __init__(self, run, command):
         self.initial, self.target, self.start, self.buy, self.closing, self.clearing = self.progress().setup
         # 并发任务各自沿用作出决策时的原始行情，不能用别的协程的新帧刷新旧报价。
         self._evidence: ContextVar[PriceData | None] = ContextVar("quote", default=None)
-
-    def progress(self) -> Progress:
-        """一次读取同一时点的执行量和持仓。remaining 含在途量，available 扣除冻结与步长约束。"""
-        return self._pump.engine.strategy_position(self._pump.execution_id, self._leg)
 
     @property
     def position(self) -> PositionQuantities:
@@ -206,23 +188,12 @@ class AlgorithmContext:
     @property
     def orders(self) -> list[OrderHandle]:
         """按首次报单顺序返回本腿逻辑委托句柄。"""
-        return [
-            OrderHandle(self, handle)
-            for handle in self._pump.engine.strategy_orders(self._pump.execution_id, self._leg)
-        ]
-
-    def _trades(self, handle: int | None) -> list[Trade]:
-        return self._pump.engine.strategy_trades(self._pump.execution_id, self._leg, handle)
+        return [OrderHandle(self, handle) for handle in self._orders()]
 
     @property
     def trades(self) -> list[Trade]:
         """按账本身份去重的逐笔成交。"""
         return self._trades(None)
-
-    @property
-    def now(self) -> float:
-        """当前单调时间，单位为秒。"""
-        return self._pump.clock.monotonic()
 
     @property
     def elapsed(self) -> float:
@@ -232,18 +203,13 @@ class AlgorithmContext:
     @property
     def quote(self) -> Quote:
         """读取最新行情，缺失或无效时拒绝用其报价。"""
-        data = self._feed.latest()
+        data = self._latest()
         self._evidence.set(data)
         return Quote(data)
 
-    @property
-    def market_volume(self) -> float:
-        """从首次订阅市场量开始累计，按交易接口实际提供的增量统计。"""
-        return self._feed.volume()
-
     async def _watch(self, kind: str, index: int, timeout: float | None) -> tuple:
         deadline = None if timeout is None else self.now + timeout
-        return await self._feed.watch(kind, index, deadline)
+        return await self._wait_for(kind, index, deadline)
 
     async def sleep(self, seconds: float) -> None:
         """按执行时钟等待指定秒数。"""
@@ -251,7 +217,7 @@ class AlgorithmContext:
 
     async def until(self, timestamp: float) -> None:
         """等到指定的单调时间点。"""
-        await self._feed.watch("time", 0, timestamp)
+        await self._wait_for("time", 0, timestamp)
 
     async def next_trade(self, timeout: float | None = None) -> Trade | None:
         """按账本成交身份逐笔消费本腿成交，截止时返回 None。"""
@@ -260,25 +226,27 @@ class AlgorithmContext:
 
     async def next_quote(self, timeout: float | None = None) -> Quote | None:
         """只取最新盘口。两次读取间的多次更新会合并。"""
-        self._feed.observe_quotes()
         result, _, _ = await self._watch("quote", 0, timeout)
         return self.quote if result == "ready" else None
 
     async def quotes(self) -> AsyncIterator[Quote]:
         """逐条消费从迭代开始收到的盘口，按需保留尚未读取的原始帧。"""
-        with self._feed.stream() as stream:
+        stream = self._open_stream()
+        try:
             while True:
-                while (data := self._feed.state.pop_quote(stream)) is None:
-                    await self._feed.watch("quote", 0, None, stream)
+                while (data := self._pop_quote(stream)) is None:
+                    await self._wait_for("quote", 0, None, stream)
                 self._evidence.set(data)
                 yield Quote(data)
+        finally:
+            self._close_stream(stream)
 
     async def next_market_trade(self, timeout: float | None = None) -> MarketTrade | None:
         """逐条读取订阅后收到的市场成交，仅限提供成交流的交易接口。"""
-        self._feed.market_trades()
+        self._market_trades()
         deadline = None if timeout is None else self.now + timeout
-        while (trade := self._feed.state.pop_trade()) is None:
-            result, _, _ = await self._feed.watch("market", 0, deadline)
+        while (trade := self._pop_trade()) is None:
+            result, _, _ = await self._wait_for("market", 0, deadline)
             if result == "timeout":
                 return None
         return trade
@@ -300,12 +268,11 @@ class AlgorithmContext:
             validate_order_numbers(quantity, price)
             quote = self._evidence.get()
             if quote is None:
-                quote = self._feed.latest()
+                quote = self._latest()
             self._evidence.set(None)
             if market:
                 price = quote.last_price
-        ident = self._feed.state.request(
-            self._pump.engine,
+        ident, future = self._request(
             kind,
             handle,
             (quantity, 0.0 if price is None else price, market, retain),
@@ -313,10 +280,10 @@ class AlgorithmContext:
             quote,
         )
         try:
-            _, handle, _ = await self._pump.suspend(ident, self._leg)
+            _, handle, _ = await future
             return handle
         finally:
-            self._feed.state.forget(ident)
+            self._forget(ident)
 
     async def submit(
         self,
@@ -332,11 +299,27 @@ class AlgorithmContext:
 
     async def exercise(self, action: str, *, check_value: bool, interval: float, timeout: float) -> None:
         """提交交易接口期权指令并等待柜台终态。"""
-        ticket = self._pump.engine.request_exercise(
-            self._pump.execution_id, self._leg, (action, int(self.target), check_value, interval), self.now + timeout
-        )
-        await self._pump.suspend(ticket, self._leg)
+        await self._exercise((action, int(self.target), check_value, interval), self.now + timeout)
 
     async def compute[T](self, function: Callable[..., T], *args: Any, **kwargs: Any) -> T:
         """在算法事件循环外运行同步推理。异步服务可直接 await。"""
         return await asyncio.get_running_loop().run_in_executor(_models, partial(function, *args, **kwargs))
+
+
+async def _invoke(run, command):
+    await AlgorithmContext(run, command)._invoke()
+
+
+async def _wait(event, clock, wake):
+    if event.is_set():
+        return
+    if wake is None:
+        await event.wait()
+        return
+    changed = asyncio.create_task(event.wait())
+    deadline = clock.until(wake)
+    try:
+        await asyncio.wait((changed, deadline), return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        changed.cancel()
+        deadline.cancel()

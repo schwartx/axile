@@ -5,8 +5,6 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, TypeVar
 
-from axile.shared.china_futures import FUTURES_PRODUCTS
-
 if TYPE_CHECKING:
     from axile.brokers.contracts import BrokerPlugin
 
@@ -23,12 +21,6 @@ def futures_algorithm_scope(symbol: str) -> str:
     if key is None:
         raise ValueError(f"期货品种未知或交易所不明确: {symbol}")
     return key
-
-
-def is_futures_product_scope(code: str) -> bool:
-    """识别分品种校验返回的规范键，旧月份代码仍按合约处理。"""
-    exchange, _, product = code.partition(".")
-    return (exchange, product) in FUTURES_PRODUCTS
 
 
 def gm_algorithm_scope(symbol: str) -> str:

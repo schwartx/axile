@@ -17,9 +17,9 @@ from axile.shared.models.account_config import BaseAccountConfig
 from axile.shared.order_param_model import OrderParamModel
 
 if TYPE_CHECKING:
-    from axile.account.sdk import BrokerSDK
     from axile.brokers.broker import Broker
     from axile.brokers.market_data import MarketDataConfiguration
+    from axile.brokers.sdk import BrokerSDK
     from axile.shared._native._trading import PriceData
 
 DEFAULT_EXECUTION_TIMEOUT_SECONDS = 180

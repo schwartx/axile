@@ -5,8 +5,8 @@ from __future__ import annotations
 from contextlib import contextmanager
 from functools import partial
 
-from axile.account import catalog_execution, order_cancellation
 from axile.algorithms.utils.clock import clock_now, clock_now_iso
+from axile.brokers import catalog_execution
 from axile.brokers.ctp import dispatch
 from axile.brokers.ctp.broker import (
     _position_catalog_symbols,
@@ -26,7 +26,7 @@ from axile.brokers.ctp.market_data import quote_request
 from axile.brokers.ctp.order_identity import insert_error_detail, insert_reject_identity, stable_order_id
 from axile.brokers.ctp.quote_time import resolve_quote_time
 from axile.shared import order_queries
-from axile.shared._native._trading import AccountAssets, Order, PriceData, Trade, Turnover
+from axile.shared._native._trading import AccountAssets, Order, PriceData, Trade, Turnover, cancel_all_orders
 from axile.shared.china_futures import (
     get_product_sessions,
 )
@@ -35,6 +35,16 @@ from axile.shared.market_data_validation import (
     market_data_error as validate_quote,
 )
 from axile.shared.trading_calendar import is_trading_day
+
+
+def _require_ctp_order_ready(runtime, execution_id=None):
+    """未归属成交只阻止新增委托，不阻止健康会话撤销已知订单。"""
+    try:
+        runtime.ledger.require_order_session(execution_id)
+    except ValueError as exc:
+        raise CtpRequestError(f"CTP {exc}") from exc
+    except RuntimeError as exc:
+        raise CtpSessionRecoveryRequired("本轮持仓账本失效，禁止新单") from exc
 
 
 def orders_idle(runtime, *, reconciling: bool = False) -> bool:
@@ -68,7 +78,7 @@ def initial_assets(runtime, expected, require_positions):
     if execution is not None:
         return read_execution_assets(runtime, execution)
     if not orders_idle(runtime, reconciling=True):
-        order_cancellation.cancel_all_orders(runtime)
+        cancel_all_orders(runtime)
         if not orders_idle(runtime, reconciling=True):
             raise CtpRequestError("上轮委托或成交尚未核清，已阻断本次下单")
     return sync_positions(runtime, expected)

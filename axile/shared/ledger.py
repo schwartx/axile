@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import UTC
@@ -31,7 +31,7 @@ class AccountRevisionChanged(RuntimeError):
 class Ledger(AccountLedger):
     """每个账户进程持有一个原生账本。在写入结束后分别通知账户和执行端。"""
 
-    __slots__ = ("cancel_requests", "on_change", "on_event", "on_disconnect")
+    __slots__ = ("on_change", "on_event", "on_disconnect")
 
     on_change: Callable[[bool], None] | None
 
@@ -40,7 +40,6 @@ class Ledger(AccountLedger):
         return super().__new__(cls, clock_now_iso(tz=UTC))
 
     def __init__(self):
-        self.cancel_requests: dict[tuple[str, str], object] = {}
         self.on_change = None
         self.on_event: Callable[[AccountEvent], None] | None = None
         self.on_disconnect: Callable[[str], None] | None = None
@@ -193,15 +192,6 @@ class Ledger(AccountLedger):
         """仅在账本发生变化时唤醒观察者。"""
         if wake is not None:
             self.orders_changed(wake)
-
-    @contextmanager
-    def sending_order(self, symbol: str, reservation: int | None) -> Iterator[None]:
-        """标记交易接口发送窗口，退出时处理尚未归属的回报。"""
-        execution = self.begin_send(symbol, reservation)
-        try:
-            yield
-        finally:
-            self.orders_changed(self.end_send(symbol, execution))
 
     def remember_assets(
         self,

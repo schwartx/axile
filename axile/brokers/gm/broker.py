@@ -35,8 +35,6 @@ from gm.api import (  # type: ignore
 )
 from loguru import logger
 
-from axile.account.order_volume_limits import is_positive_integer_volume
-from axile.account.position_attributes import native_number, native_position_attributes
 from axile.brokers.broker import Broker
 from axile.brokers.connection_state import preserve_connection_failure
 from axile.brokers.gm.common import (
@@ -49,6 +47,8 @@ from axile.brokers.gm.core.api_bridge import GM_MARKET_OPERATIONS, GMSdkOperatio
 from axile.brokers.gm.core.strategy_bridge import GMStrategyBridge
 from axile.brokers.gm_terminal import gm_rpc_port, launch_gm_terminal, wait_for_gm_port
 from axile.brokers.market_data import MarketDataStatus
+from axile.brokers.order_volume_limits import is_positive_integer_volume
+from axile.brokers.position_attributes import native_number, native_position_attributes
 from axile.shared._native._trading import (
     AccountAssets,
     Order,

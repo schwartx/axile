@@ -69,6 +69,7 @@ pub(crate) struct PyLedger(
     pub(crate) Resident,
     pub(super) Option<super::replay::Binding>,
     pub(super) Option<super::TradeFeed>,
+    pub(super) HashSet<Key>,
 );
 
 #[derive(FromPyObject)]
@@ -176,11 +177,11 @@ impl PyLedger {
     #[new]
     #[pyo3(signature = (started=None))]
     fn new(started: Option<String>) -> Self {
-        Self(Resident::new(started), None, None)
+        Self(Resident::new(started), None, None, HashSet::new())
     }
 
     #[pyo3(signature=(capture=None))]
-    pub(crate) fn bind_replay(&mut self, py: Python<'_>, capture: Option<Py<super::replay::Capture>>) {
+    pub(super) fn bind_replay(&mut self, py: Python<'_>, capture: Option<Py<super::replay::Capture>>) {
         self.1 = capture.map(|handle| super::replay::Binding::new(py, handle, &self.0));
     }
     fn missing_orders(&self) -> Vec<(&str, &str)> {

@@ -44,8 +44,9 @@ struct RequestFields {
 pub(crate) struct PyRisk(
     pub(super) axile_accounting::control::Risk,
     HashMap<String, RequestFields>,
-    HashMap<u64,std::sync::Arc<tokio::sync::Notify>>,
+    HashMap<u64, std::sync::Arc<tokio::sync::Notify>>,
     Option<Py<PyAny>>,
+    HashMap<u64, Py<PyAny>>,
 );
 
 #[pymethods]
@@ -55,16 +56,42 @@ impl PyRisk {
         Self::default()
     }
     #[getter]
-    fn on_change(&self,py:Python<'_>)->Option<Py<PyAny>> {self.3.as_ref().map(|cb|cb.clone_ref(py))}
-    #[setter]
-    fn set_on_change(&mut self,callback:Option<Py<PyAny>>) {self.3=callback;}
-    pub(crate) fn wake(&self) {for event in self.2.values(){event.notify_one();}}
-    fn notify_external(&self,ticket:u64)->bool {
-        if let Some(event)=self.2.get(&ticket) {event.notify_one();true}else{false}
+    fn on_change(&self, py: Python<'_>) -> Option<Py<PyAny>> {
+        self.3.as_ref().map(|cb| cb.clone_ref(py))
     }
-    fn signal(&self,py:Python<'_>,ticket:Option<u64>)->PyResult<()> {
-        if ticket.is_some_and(|t|!self.notify_external(t)) {
-            if let Some(callback)=&self.3 {callback.call0(py)?;}
+    #[setter]
+    fn set_on_change(&mut self, callback: Option<Py<PyAny>>) {
+        self.3 = callback;
+    }
+    pub(crate) fn wake(&self, py: Python<'_>) -> PyResult<()> {
+        for event in self.2.values() {
+            event.notify_one();
+        }
+        for event in self.4.values() {
+            event.call_method0(py, "set")?;
+        }
+        Ok(())
+    }
+    fn notify_external(&self, py: Python<'_>, ticket: u64) -> PyResult<bool> {
+        if let Some(event) = self.4.get(&ticket) {
+            event.call_method0(py, "set")?;
+            return Ok(true);
+        }
+        Ok(if let Some(event) = self.2.get(&ticket) {
+            event.notify_one();
+            true
+        } else {
+            false
+        })
+    }
+    fn signal(&self, py: Python<'_>, ticket: Option<u64>) -> PyResult<()> {
+        if let Some(t) = ticket {
+            if self.notify_external(py, t)? {
+                return Ok(());
+            }
+            if let Some(callback) = &self.3 {
+                callback.call0(py)?;
+            }
         }
         Ok(())
     }
@@ -221,7 +248,7 @@ impl PyRisk {
         }
         Ok((receipt.map(encode_message).transpose()?, None))
     }
-    fn wait_control(
+    pub(super) fn wait_control(
         slf: &Bound<'_, Self>,
         io: &Bound<'_, PyAny>,
         op: &str,
@@ -246,8 +273,8 @@ impl PyRisk {
             .0
             .enqueue_operation(&id, reserved, op, symbol, ms, deadline)
             .map_err(error)?;
-        let native=crate::runtime::clock::installed();
-        let mut waiter:Option<std::sync::Arc<tokio::sync::Notify>>=None;
+        let native = crate::runtime::clock::installed();
+        let mut waiter: Option<std::sync::Arc<tokio::sync::Notify>> = None;
         let mut event: Option<Bound<'_, PyAny>> = None;
         // 每次只借用风控推进一步。回调、等待和唤醒期间允许其他线程释放额度。
         let result = (|| loop {
@@ -276,15 +303,15 @@ impl PyRisk {
                 Progress::Complete(index) => return Ok(index),
                 Progress::Wait(delay) => delay,
             };
-            if let Some(clock)=&native {
-                let Some(event)=waiter.as_ref() else {
-                    let event=std::sync::Arc::new(tokio::sync::Notify::new());
-                    slf.try_borrow_mut()?.2.insert(key.1,event.clone());
-                    waiter=Some(event);
+            if let Some(clock) = &native {
+                let Some(event) = waiter.as_ref() else {
+                    let event = std::sync::Arc::new(tokio::sync::Notify::new());
+                    slf.try_borrow_mut()?.2.insert(key.1, event.clone());
+                    waiter = Some(event);
                     continue;
                 };
-                let next=slf.try_borrow()?.0.quota.next(ms);
-                slf.try_borrow()?.signal(slf.py(),next)?;
+                let next = slf.try_borrow()?.0.quota.next(ms);
+                slf.try_borrow()?.signal(slf.py(), next)?;
                 slf.py().detach(||pyo3_async_runtimes::tokio::get_runtime().block_on(async {
                     if let Some(seconds)=delay {
                         tokio::select!{_=event.notified()=>(),_=clock.wait_deadline(now+seconds)=>()}
@@ -294,7 +321,11 @@ impl PyRisk {
             }
             let Some(e) = &event else {
                 // 注册后重查，避免漏掉注册期间的额度释放或中断。
-                event = Some(slf.call_method1("register_waiter", (key.1,))?);
+                let signal = slf.py().import("threading")?.call_method0("Event")?;
+                slf.try_borrow_mut()?
+                    .4
+                    .insert(key.1, signal.clone().unbind());
+                event = Some(signal);
                 continue;
             };
             let next = slf.try_borrow()?.0.quota.next(ms);
@@ -315,15 +346,16 @@ impl PyRisk {
             }
         })();
         let next = slf.try_borrow_mut()?.0.quota.release(key, ms);
-        if waiter.is_some(){slf.try_borrow_mut()?.2.remove(&key.1);}
+        if waiter.is_some() {
+            slf.try_borrow_mut()?.2.remove(&key.1);
+        }
         if event.is_some() {
-            slf.getattr("signals")?
-                .call_method1("pop", (key.1, slf.py().None()))?;
+            slf.try_borrow_mut()?.4.remove(&key.1);
         }
         slf.call_method1("signal", (next,))?;
         result
     }
-    fn control_fields<'py>(
+    pub(super) fn control_fields<'py>(
         &mut self,
         io: &Bound<'py, PyAny>,
         index: usize,
@@ -341,7 +373,7 @@ impl PyRisk {
             })
             .transpose()
     }
-    fn control_mirror(&self, io: &Bound<'_, PyAny>, index: usize) -> PyResult<Vec<u8>> {
+    pub(super) fn control_mirror(&self, io: &Bound<'_, PyAny>, index: usize) -> PyResult<Vec<u8>> {
         let id = io.getattr("instance_id")?.extract::<String>()?;
         let session = self.0.control(&id).map_err(error)?;
         let row = &session.events[&index];
@@ -357,7 +389,7 @@ impl PyRisk {
             warning,
         })
     }
-    fn confirm(&mut self, id: &str, index: usize, ms: i64, now: f64) -> PyResult<()> {
+    pub(super) fn confirm(&mut self, id: &str, index: usize, ms: i64, now: f64) -> PyResult<()> {
         let b = &mut self.0;
         let session = b
             .controls
@@ -366,7 +398,7 @@ impl PyRisk {
         b.quota.confirm(session, index, ms, now).map_err(error)
     }
     #[pyo3(signature=(id, index, outcome, order=None, limit=None))]
-    fn finish(
+    pub(super) fn finish(
         &mut self,
         id: &str,
         index: usize,

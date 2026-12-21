@@ -10,13 +10,13 @@ from zoneinfo import ZoneInfo
 
 from openctp_ctp import thosttraderapi as td
 
-from axile.account.position_attributes import native_number, native_position_attributes
 from axile.algorithms.utils.clock import clock_now
 from axile.brokers.broker_fields import field_float as _float
 from axile.brokers.broker_fields import field_value as _value
 from axile.brokers.ctp.order_identity import stable_order_id
 from axile.brokers.ctp.position_attributes import ctp_position_fields, ctp_position_totals
 from axile.brokers.ctp.requests import OFFSETS
+from axile.brokers.position_attributes import native_number, native_position_attributes
 from axile.shared._native._trading import AccountAssets, Order, Position, PositionFee, PriceData, Trade
 from axile.shared.asset_observations import closeable_volume
 from axile.shared.constants.order_status import OrderStatus

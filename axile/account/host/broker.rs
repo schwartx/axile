@@ -188,14 +188,12 @@ impl Broker {
     }
     pub fn validate_cancel(&self, key: &Key) -> Result<()> {
         self.call(|sdk| {
-            sdk.call_method1("validate_cancel", (&key.0, &key.1)).map(drop)
+            sdk.call_method1("validate_cancel", (&key.0, &key.1))
+                .map(drop)
         })
     }
     pub fn cancel(&self, key: &Key, event: &str) -> Result<bool> {
-        self.call(|sdk| {
-            sdk.call_method1("cancel", (&key.0, &key.1, event))?
-                .extract()
-        })
+        self.call(|sdk| crate::accounting::manual_cancel(sdk, key, event))
     }
     pub fn refresh_orders(&self) -> Result<()> {
         self.call(|sdk| {
@@ -257,34 +255,124 @@ impl Broker {
         self.call(|sdk| payload(&sdk.getattr("broker")?.getattr("account_mark")?))
     }
     pub fn resolve_symbols(&self, facts: &mut Value, key: Option<&str>) -> Result<()> {
-        let resolved = self.call(|sdk| {
-            payload(&sdk.call_method1("resolve_symbols", (json_to_py(sdk.py(), facts)?, key))?)
-        })?;
-        if let Value::Object(data) = resolved {
-            facts.as_object_mut().unwrap().extend(data);
-        }
-        Ok(())
+        self.call(|sdk| {
+            let broker: String = sdk.getattr("broker_type")?.extract()?;
+            let futures = matches!(broker.as_str(), "ctp" | "tq");
+            let scope = |code: &str| {
+                futures && axile_accounting::engine::futures_scope(code).as_deref() == Some(code)
+            };
+            let mappings = ["curr_target", "last_target", "trade_rules"];
+            let lists = [
+                "forbidden_symbols",
+                "risk_symbols",
+                "portfolio_closed_symbols",
+            ];
+            for field in mappings {
+                if facts[field].is_null() {
+                    facts[field] = serde_json::json!({});
+                }
+            }
+            for field in lists {
+                if facts[field].is_null() {
+                    facts[field] = serde_json::json!([]);
+                }
+            }
+            let resolve = if futures {
+                let mut symbols = Vec::new();
+                for field in mappings {
+                    symbols.extend(facts[field].as_object().unwrap().keys().cloned());
+                }
+                for field in lists {
+                    for code in facts[field].as_array().unwrap() {
+                        let code = code.as_str().unwrap();
+                        if !scope(code) {
+                            symbols.push(code.to_owned());
+                        }
+                    }
+                }
+                sdk.call_method1("prepare_symbols", (symbols, key))?
+            } else if broker == "gm" {
+                sdk.getattr("broker")?.getattr("_normalize_symbol")?
+            } else {
+                return Ok(());
+            };
+            // 一个柜台代码可以有多个别名，配置相互冲突时不能静默覆盖。
+            for field in mappings {
+                let mut values = serde_json::Map::new();
+                let mut sources = HashMap::new();
+                for (raw, value) in facts[field].as_object().unwrap() {
+                    let code = resolve.call1((raw,))?.extract::<String>()?;
+                    if values.get(&code).is_some_and(|old| old != value) {
+                        return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                            "{broker} 代码 {} 与 {raw} 都对应 {code}，但配置不一致",
+                            sources[&code]
+                        )));
+                    }
+                    sources.entry(code.clone()).or_insert(raw);
+                    values.insert(code, value.clone());
+                }
+                facts[field] = Value::Object(values);
+            }
+            for field in lists {
+                let mut seen = std::collections::HashSet::new();
+                let mut values = Vec::new();
+                for raw in facts[field].as_array().unwrap() {
+                    let raw = raw.as_str().unwrap();
+                    let code = if scope(raw) {
+                        raw.to_owned()
+                    } else {
+                        resolve.call1((raw,))?.extract()?
+                    };
+                    if seen.insert(code.clone()) {
+                        values.push(Value::String(code));
+                    }
+                }
+                facts[field] = Value::Array(values);
+            }
+            Ok(())
+        })
     }
-    pub fn sizing_inputs(&self, prices: &Value, facts: &Value) -> Result<Prices> {
+
+    pub fn sizing_inputs(&self, prices: &[(&str, f64)], facts: &Value) -> Result<Prices> {
         self.call(|sdk| {
             let py = sdk.py();
-            let rows = sdk.call_method1(
-                "sizing_inputs",
-                (json_to_py(py, prices)?, json_to_py(py, facts)?),
-            )?;
+            let pricing = py.import("axile.shared.pricing")?;
+            let serialize = py
+                .import("axile.shared.serialization")?
+                .getattr("to_payload")?;
+            let kw = PyDict::new(py);
+            kw.set_item("execution", py.None())?;
+            let assets =
+                sdk.getattr("ledger")?
+                    .call_method("read_assets", (py.None(),), Some(&kw))?;
+            let symbols = prices
+                .iter()
+                .filter(|(_, w)| *w != 0.)
+                .map(|(s, _)| *s)
+                .collect::<Vec<_>>();
+            let quotes = sdk.call_method1("preview_quotes", (symbols,))?;
+            let rules = json_to_py(py, &facts["trade_rules"])?;
             let mut inputs = Vec::new();
             let mut rejected = HashMap::new();
-            for (key, row) in rows.cast::<PyDict>()?.iter() {
-                let symbol = key.extract()?;
-                if row.is_instance_of::<PyDict>() {
-                    rejected.insert(symbol, payload(&row)?);
+            for &(symbol, weight) in prices {
+                let rule = rules
+                    .bind(py)
+                    .call_method1("get", (symbol, PyDict::new(py)))?;
+                if facts["target_mode"] == "quantity" {
+                    rule.set_item("sizing_mode", "quantity")?;
+                }
+                let quote = quotes.call_method1("get", (symbol,))?;
+                let spec =
+                    pricing.call_method1("pricing", (sdk, symbol, weight, &assets, quote, rule))?;
+                if spec.is_instance(&pricing.getattr("Pricing")?)? {
+                    let conversion = if spec.hasattr("conversion")? {
+                        payload(&serialize.call1((spec.getattr("conversion")?,))?)?
+                    } else {
+                        Value::Null
+                    };
+                    inputs.push((symbol.to_owned(), weight, spec.extract()?, conversion));
                 } else {
-                    inputs.push((
-                        symbol,
-                        row.get_item(0)?.extract()?,
-                        row.get_item(1)?.extract()?,
-                        payload(&row.get_item(2)?)?,
-                    ));
+                    rejected.insert(symbol.to_owned(), payload(&serialize.call1((spec,))?)?);
                 }
             }
             Ok((inputs, rejected))
@@ -294,6 +382,12 @@ impl Broker {
 
 #[pymethods]
 impl Services {
+    fn stock_auction(&self) -> PyResult<bool> {
+        Ok(self.account()?.stock_auction())
+    }
+    fn stock_cancel_allowed(&self) -> PyResult<bool> {
+        Ok(self.account()?.stock_cancel_allowed())
+    }
     #[getter]
     fn config_time(&self) -> PyResult<String> {
         Ok(self.account()?.config.lock().unwrap()["updated_at"]

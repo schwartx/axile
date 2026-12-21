@@ -5,8 +5,8 @@ from __future__ import annotations
 from functools import partial
 from typing import TYPE_CHECKING
 
-from axile.account.quota import dispatch
 from axile.brokers.ctp import dispatch as ctp_dispatch
+from axile.shared._native._trading import dispatch
 from axile.shared.termination import ExecutionTerminated
 
 if TYPE_CHECKING:

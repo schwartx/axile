@@ -51,7 +51,7 @@ impl PyExecutor {
         .map_err(error)?;
         Ok(Self(driver, book, risk))
     }
-    fn discard_operation(&mut self, py: Python<'_>, ticket: u64, ms: i64) -> PyResult<Option<u64>> {
+    pub(super) fn discard_operation(&mut self, py: Python<'_>, ticket: u64, ms: i64) -> PyResult<Option<u64>> {
         Ok(self
             .0
             .discard_operation(&mut self.2.try_borrow_mut(py)?.0, ticket, ms))
@@ -121,7 +121,7 @@ impl PyExecutor {
     pub(super) fn stop_engine(&mut self, run: &str, cancel: bool) -> PyResult<()> {
         self.0.stop_engine(run, cancel).map_err(error)
     }
-    fn check_command(
+    pub(super) fn check_command(
         &self,
         py: Python<'_>,
         run: &str,
@@ -155,7 +155,7 @@ impl PyExecutor {
             .authorize_request(&cmd.0, id, op, symbol, command, order)
             .map_err(error)
     }
-    fn execution_result(
+    pub(super) fn execution_result(
         slf: &Bound<'_, Self>,
         run: &str,
         assets: &Bound<'_, PyAny>,
@@ -175,7 +175,7 @@ impl PyExecutor {
         };
         super::output::execution_result(slf.py(), summary, assets)
     }
-    fn strategy_position(&self, py: Python<'_>, run: &str, leg: u64) -> PyResult<PyProgress> {
+    pub(super) fn strategy_position(&self, py: Python<'_>, run: &str, leg: u64) -> PyResult<PyProgress> {
         self.0
             .strategy_position(&self.1.try_borrow(py)?.0, run, leg)
             .map(|row| PyProgress { row })
@@ -192,12 +192,12 @@ impl PyExecutor {
             .strategy_volume(run, leg, volume, cumulative_at)
             .map_err(error)
     }
-    fn strategy_orders(&self, py: Python<'_>, run: &str, leg: u64) -> PyResult<Vec<u64>> {
+    pub(super) fn strategy_orders(&self, py: Python<'_>, run: &str, leg: u64) -> PyResult<Vec<u64>> {
         self.0
             .strategy_orders(&self.1.try_borrow(py)?.0, run, leg)
             .map_err(error)
     }
-    fn strategy_trades(
+    pub(super) fn strategy_trades(
         &self,
         py: Python<'_>,
         run: &str,
@@ -209,7 +209,7 @@ impl PyExecutor {
             .map(views)
             .map_err(error)
     }
-    fn strategy_order(
+    pub(super) fn strategy_order(
         &self,
         py: Python<'_>,
         run: &str,
@@ -221,10 +221,10 @@ impl PyExecutor {
             .map(|row| PyOrderState { row })
             .map_err(error)
     }
-    fn withdraw(&mut self, run: &str, leg: u64, ticket: u64) {
+    pub(super) fn withdraw(&mut self, run: &str, leg: u64, ticket: u64) {
         self.0.withdraw(run, leg, ticket)
     }
-    fn request_exercise(
+    pub(super) fn request_exercise(
         &mut self,
         py: Python<'_>,
         run: &str,
@@ -298,10 +298,10 @@ pub(super) struct PySweep(engine::Sweep);
 #[pymethods]
 impl PySweep {
     #[new]
-    fn new(book: &mut PyLedger) -> PyResult<Self> {
+    pub(super) fn new(book: &mut PyLedger) -> PyResult<Self> {
         engine::Sweep::begin(&mut book.0).map(Self).map_err(error)
     }
-    fn advance(&mut self, book: &PyLedger, issue: Option<ErrorRow>) -> Option<PyCommand> {
+    pub(super) fn advance(&mut self, book: &PyLedger, issue: Option<ErrorRow>) -> Option<PyCommand> {
         self.0.respond(issue.map(failure));
         self.0.next(&book.0, false).map(|action| {
             PyCommand(engine::Command {
@@ -313,7 +313,7 @@ impl PySweep {
         })
     }
 
-    fn finish(&self, book: &mut PyLedger) -> (HashMap<Key, f64>, Option<(bool, String)>) {
+    pub(super) fn finish(&self, book: &mut PyLedger) -> (HashMap<Key, f64>, Option<(bool, String)>) {
         let pending = self.0.pending(&book.0);
         (book.0.cancel_deltas(), pending)
     }

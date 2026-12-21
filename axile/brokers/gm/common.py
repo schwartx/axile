@@ -17,7 +17,7 @@ from gm.api import (  # type: ignore  # pyright: ignore[reportUnknownVariableTyp
 )
 from loguru import logger
 
-from axile.account.position_attributes import native_number
+from axile.brokers.position_attributes import native_number
 from axile.shared._native._trading import Order, PriceData, Trade
 from axile.shared.china_stock import AUCTION_PHASES, SHANGHAI, stock_phase
 from axile.shared.constants.order_status import OrderStatus

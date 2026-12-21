@@ -26,7 +26,7 @@ from axile.shared.python_output import capture_python_output
 if TYPE_CHECKING:
     from multiprocessing.process import BaseProcess
 
-    from axile.account.sdk import BrokerSDK
+    from axile.brokers.sdk import BrokerSDK
 
 PORTFOLIO_FUNCTION_TIMEOUT_SECONDS = 30.0
 """手动试算、刷新或预览共用的时间上限。"""
@@ -226,7 +226,7 @@ def run_account_portfolio(owner: BrokerSDK, code, key, options):
 
     def checkpoint():
         if key:
-            owner.executor.controller.checkpoint(owner.ledger)
+            owner.risk.primary.checkpoint()
         elif clock_monotonic() >= options["deadline"]:
             raise TimeoutError("组合函数执行超时")
 

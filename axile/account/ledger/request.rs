@@ -97,10 +97,10 @@ pub(super) fn product_deadlines(
     market: Market,
     symbols: Vec<String>,
 ) -> PyResult<engine::Deadlines> {
-    deadlines(market,symbols).map_err(PyValueError::new_err)
+    deadlines(market, symbols).map_err(PyValueError::new_err)
 }
 
-pub(crate) fn deadlines(market: Market, symbols:Vec<String>) -> Result<engine::Deadlines,String> {
+pub(crate) fn deadlines(market: Market, symbols: Vec<String>) -> Result<engine::Deadlines, String> {
     let (broker_type, open, midnight, now, end) = market;
     if !open {
         return Ok(HashMap::new());
@@ -137,7 +137,7 @@ pub(crate) struct PreparedExecution {
 
 #[pymethods]
 impl PreparedExecution {
-    fn allows(&self, symbol: &str, now: f64) -> bool {
+    pub(super) fn allows(&self, symbol: &str, now: f64) -> bool {
         self.deadlines
             .get(symbol)
             .is_some_and(|end| end.is_none_or(|t| now < t as f64))
@@ -156,13 +156,66 @@ pub(crate) fn prepare_execution(
     request: &Bound<'_, PyAny>,
     market: Market,
 ) -> PyResult<PreparedExecution> {
-    let mut start = execution_inputs(request)?;
+    let start = execution_inputs(request)?;
     let held = request
         .getattr("book")?
         .extract::<PyRef<super::ledger::PyLedger>>()?
         .0
         .held_symbols()
         .map_err(super::ledger::error)?;
+    prepare(start, held, market)
+}
+
+pub(crate) fn prepare_plan(
+    book: &super::PyLedger,
+    facts: &serde_json::Value,
+    clearing: bool,
+    market: Market,
+) -> PyResult<PreparedExecution> {
+    let current = facts["curr_target"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(symbol, quantity)| (symbol.clone(), quantity.as_f64().unwrap()))
+        .collect();
+    let previous = facts["last_target"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    let codes = |field: &str| {
+        facts[field]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect()
+    };
+    let inputs: engine::Input = (
+        current,
+        previous,
+        codes("portfolio_closed_symbols"),
+        codes("forbidden_symbols"),
+        codes("risk_symbols"),
+        matches!(facts["broker_type"].as_str(), Some("ctp" | "tq")),
+    );
+    let held = book.0.held_symbols().map_err(super::ledger::error)?;
+    prepare(
+        engine::Start {
+            targets: inputs.into(),
+            clearing,
+        },
+        held,
+        market,
+    )
+}
+
+fn prepare(
+    mut start: engine::Start,
+    held: HashSet<String>,
+    market: Market,
+) -> PyResult<PreparedExecution> {
     let rows = start.targets.candidates(&held, |_| true);
     let symbols = rows.iter().filter(|r| !r.3).map(|r| r.0.clone()).collect();
     let deadlines = Arc::new(product_deadlines(market, symbols)?);

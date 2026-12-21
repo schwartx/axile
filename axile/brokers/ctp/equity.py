@@ -9,9 +9,9 @@ from zoneinfo import ZoneInfo
 
 from openctp_ctp import thosttraderapi as td
 
-from axile.account.position_attributes import native_number
 from axile.algorithms.utils import clock_now
 from axile.brokers.ctp.quote_validation import valuation_quote_error
+from axile.brokers.position_attributes import native_number
 from axile.shared._native._trading import AccountLedger
 from axile.shared.china_futures import get_product_sessions, valuation_session
 from axile.shared.constants.trading import PositionDirection

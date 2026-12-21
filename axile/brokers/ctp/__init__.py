@@ -3,7 +3,7 @@
 from contextlib import nullcontext
 from functools import partial
 
-from axile.account import quota
+from axile.shared._native import _trading as quota
 
 
 def validation_quota() -> quota.Quota:
@@ -19,7 +19,6 @@ def validation_quota() -> quota.Quota:
         broker_type="ctp",
         policy=resolve_control_policy("ctp"),
     )
-    guard.bind()
     return guard
 
 

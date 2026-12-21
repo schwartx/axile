@@ -13,7 +13,7 @@ from axile.shared.models.execution_result import TargetSizingDecision
 from axile.shared.models.portfolio_target import PortfolioTarget
 
 if TYPE_CHECKING:
-    from axile.account.sdk import BrokerSDK
+    from axile.brokers.sdk import BrokerSDK
 
 
 @dataclass(frozen=True, slots=True)

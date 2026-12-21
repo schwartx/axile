@@ -83,7 +83,7 @@ class CallbackDispatcher:
 
 def on_quote(runtime, ledger, quote=None, *, notify=True):
     """仅交付当前连接的行情，并保留原有录制和通知顺序。"""
-    from axile.account.replay_actions import record_quote
+    from axile.brokers.replay_actions import record_quote
     from axile.shared.ledger import AccountEvent
 
     if runtime.ledger is not ledger:

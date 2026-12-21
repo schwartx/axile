@@ -3,50 +3,13 @@
 from __future__ import annotations
 
 from contextvars import ContextVar
-from dataclasses import replace
 
-from axile.account import quota
-from axile.brokers.algorithm_scopes import is_futures_product_scope
 from axile.shared import asset_observations
+from axile.shared._native import _trading as quota
 from axile.shared.instrument_catalog import CatalogError
 from axile.shared.instrument_catalog_records import Instrument, normalize_catalog_symbol
 
 catalog_frozen = ContextVar("catalog_frozen", default=False)
-
-
-def resolve_plan_symbols(owner, target, account, forbidden, risk, previous, *, execution=None):
-    """预览与交易共用别名、品种限制和冲突检查。"""
-    futures = account.broker_type in ("ctp", "tq")
-
-    def scope(code):
-        return futures and is_futures_product_scope(code)
-
-    rules = account.trade_rules or {}
-    if futures:
-        symbols = [*target.targets, *previous, *rules]
-        symbols.extend(code for code in (*forbidden, *risk, *target.closed_symbols) if not scope(code))
-        resolve = prepare_symbols(owner, symbols, execution)
-    elif owner.broker_type == "gm":
-        resolve = owner.broker._normalize_symbol
-    else:
-        return target, rules, forbidden, risk, previous
-
-    def mapping(values):
-        normalized = {}
-        sources = {}
-        for raw, value in values.items():
-            symbol = resolve(raw)
-            if symbol in normalized and normalized[symbol] != value:
-                raise ValueError(f"{account.broker_type} 代码 {sources[symbol]} 与 {raw} 都对应 {symbol}，但配置不一致")
-            normalized[symbol] = value
-            sources.setdefault(symbol, raw)
-        return normalized
-
-    def codes(values):
-        return list(dict.fromkeys(code if scope(code) else resolve(code) for code in values))
-
-    target = replace(target, targets=mapping(target.targets), closed_symbols=codes(target.closed_symbols))
-    return target, mapping(rules), codes(forbidden), codes(risk), mapping(previous)
 
 
 def ensure_instrument_symbols(runtime, symbols: list[str]) -> None:

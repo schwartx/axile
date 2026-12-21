@@ -150,7 +150,34 @@ impl Market {
     }
 }
 
+fn stock_phase(minute: u16) -> &'static str {
+    match minute {
+        555..560 => "opening_cancelable",
+        560..565 => "opening_locked",
+        565..570 => "opening_wait",
+        570..690 => "continuous_0",
+        780..897 => "continuous_1",
+        897..900 => "closing_auction",
+        905..930 => "after_hours",
+        _ => "closed",
+    }
+}
+
 impl Account {
+    pub(crate) fn stock_auction(&self) -> bool {
+        matches!(
+            stock_phase(time(self.clock.shanghai())),
+            "opening_cancelable" | "opening_locked" | "closing_auction"
+        )
+    }
+    pub(crate) fn stock_cancel_allowed(&self) -> bool {
+        let now = self.clock.shanghai();
+        matches!(
+            stock_phase(time(now)),
+            "opening_cancelable" | "continuous_0" | "continuous_1"
+        ) && self.calendar.day(now.date_naive()) == "available_open"
+    }
+
     pub(in crate::runtime) fn after_close(&self) -> bool {
         let now = self.clock.shanghai();
         self.broker_type == "ctp"
@@ -203,16 +230,7 @@ impl Account {
             reason: "CALENDAR.SESSION_CLOSED",
             calendar: descriptor["calendar"].as_str().unwrap_or_default().into(),
             label: descriptor["label"].as_str().unwrap_or_default().into(),
-            phase: match minute {
-                555..560 => "opening_cancelable",
-                560..565 => "opening_locked",
-                565..570 => "opening_wait",
-                570..690 => "continuous_0",
-                780..897 => "continuous_1",
-                897..900 => "closing_auction",
-                905..930 => "after_hours",
-                _ => "closed",
-            },
+            phase: stock_phase(minute),
         };
         if market.calendar.is_empty() {
             return Ok(market);

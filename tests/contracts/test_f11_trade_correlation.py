@@ -5,11 +5,11 @@ from types import SimpleNamespace
 import pytest
 from openctp_ctp import thosttraderapi as td
 
-from axile.account.commands import _require_ctp_order_ready
 from axile.algorithms.utils.clock import clock_now_ms
 from axile.brokers.ctp import settlement
 from axile.brokers.ctp.broker import CTPBroker
 from axile.brokers.ctp.errors import CtpRequestError
+from axile.brokers.ctp.settlement import _require_ctp_order_ready
 from axile.shared import pricing
 from axile.shared._native._trading import AccountLedger, Order, PositionFee, PriceData, Trade, Turnover
 from axile.shared.constants.trading import PositionDirection

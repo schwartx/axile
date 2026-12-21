@@ -14,7 +14,7 @@ struct State {
 }
 
 pub(crate) struct Control {
-    clock: Arc<Clock>,
+    pub(crate) clock: Arc<Clock>,
     state: Mutex<State>,
     pub cancelled: Notify,
 }

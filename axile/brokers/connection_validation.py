@@ -3,7 +3,6 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-from axile.account.quota import Quota
 from axile.brokers import ctp, get_broker_plugin
 from axile.brokers.connection_progress import (
     ConnectionProgressTracker,
@@ -12,6 +11,7 @@ from axile.brokers.connection_progress import (
 )
 from axile.brokers.connection_reconciliation import confirm_orders, report_assets
 from axile.brokers.contracts import ConnectionProgress
+from axile.shared._native._trading import Quota
 from axile.shared.ledger import Ledger
 from axile.shared.models.account_config import BaseAccountConfig
 from axile.shared.order_queries import sync_orders

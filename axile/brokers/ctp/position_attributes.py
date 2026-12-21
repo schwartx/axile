@@ -1,6 +1,6 @@
 """CTP 持仓汇总与分项的原生展示字段。"""
 
-from axile.account.position_attributes import native_position_attributes, sum_native_position_attributes
+from axile.brokers.position_attributes import native_position_attributes, sum_native_position_attributes
 
 _ADDITIVE = {
     "today_volume": "TodayPosition",

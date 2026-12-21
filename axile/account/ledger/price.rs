@@ -347,7 +347,7 @@ pub(super) struct PyFeed {
 #[pymethods]
 impl PyFeed {
     #[new]
-    fn new(run: String, leg: u64, symbol: String, latest: Option<Py<PyPrice>>) -> Self {
+    pub(super) fn new(run: String, leg: u64, symbol: String, latest: Option<Py<PyPrice>>) -> Self {
         Self {
             run,
             leg,
@@ -361,7 +361,7 @@ impl PyFeed {
             decisions: HashMap::new(),
         }
     }
-    fn quote(&mut self, py: Python<'_>, engine: &mut PyExecutor, quote: Py<PyPrice>) -> bool {
+    pub(super) fn quote(&mut self, py: Python<'_>, engine: &mut PyExecutor, quote: Py<PyPrice>) -> bool {
         let data = quote.get();
         if data.row.0 != self.symbol {
             return false;
@@ -380,51 +380,51 @@ impl PyFeed {
         self.unread = true;
         notify && engine.0.market_event(&self.run, self.leg, false, volume)
     }
-    fn trade(&mut self, engine: &mut PyExecutor, trade: Py<PyAny>) -> bool {
+    pub(super) fn trade(&mut self, engine: &mut PyExecutor, trade: Py<PyAny>) -> bool {
         let Some(queue) = self.market.as_mut() else {
             return false;
         };
         queue.push_back(trade);
         queue.len() == 1 && engine.0.market_event(&self.run, self.leg, true, Some(0.))
     }
-    fn latest(&mut self, py: Python<'_>) -> Option<Py<PyPrice>> {
+    pub(super) fn latest(&mut self, py: Python<'_>) -> Option<Py<PyPrice>> {
         self.unread = false;
         self.latest.as_ref().map(|q| q.clone_ref(py))
     }
     fn refresh(&mut self, quote: Option<Py<PyPrice>>) {
         self.latest = quote;
     }
-    fn open_stream(&mut self) -> u64 {
+    pub(super) fn open_stream(&mut self) -> u64 {
         self.serial += 1;
         self.streams.insert(self.serial, VecDeque::new());
         self.serial
     }
-    fn close_stream(&mut self, id: u64) {
+    pub(super) fn close_stream(&mut self, id: u64) {
         self.streams.remove(&id);
     }
-    fn pop_quote(&mut self, id: u64) -> Option<Py<PyPrice>> {
+    pub(super) fn pop_quote(&mut self, id: u64) -> Option<Py<PyPrice>> {
         self.streams.get_mut(&id)?.pop_front()
     }
-    fn open_market(&mut self) -> bool {
+    pub(super) fn open_market(&mut self) -> bool {
         if self.market.is_some() {
             return false;
         }
         self.market = Some(VecDeque::new());
         true
     }
-    fn close_market(&mut self) -> bool {
+    pub(super) fn close_market(&mut self) -> bool {
         self.market.take().is_some()
     }
-    fn close(&mut self) -> bool {
+    pub(super) fn close(&mut self) -> bool {
         self.streams.clear();
         self.close_market()
     }
-    fn pop_trade(&mut self) -> Option<Py<PyAny>> {
+    pub(super) fn pop_trade(&mut self) -> Option<Py<PyAny>> {
         self.market.as_mut()?.pop_front()
     }
 
     // 到达和等待登记均在同一借用内完成，避免在空队列检查后漏掉唤醒。
-    fn watch(
+    pub(super) fn watch(
         &self,
         py: Python<'_>,
         engine: &mut PyExecutor,
@@ -449,7 +449,7 @@ impl PyFeed {
             )
             .map_err(error)
     }
-    fn volume(&mut self, engine: &mut PyExecutor) -> PyResult<(Option<f64>, bool)> {
+    pub(super) fn volume(&mut self, engine: &mut PyExecutor) -> PyResult<(Option<f64>, bool)> {
         let q = self
             .latest
             .as_ref()
@@ -467,7 +467,7 @@ impl PyFeed {
         self.incremental = at.is_none();
         Ok((total, self.incremental))
     }
-    fn request(
+    pub(super) fn request(
         &mut self,
         py: Python<'_>,
         engine: &mut PyExecutor,
@@ -492,10 +492,10 @@ impl PyFeed {
         }
         Ok(ticket)
     }
-    fn decision(&self, py: Python<'_>, ticket: u64) -> Option<Py<PyPrice>> {
+    pub(super) fn decision(&self, py: Python<'_>, ticket: u64) -> Option<Py<PyPrice>> {
         self.decisions.get(&ticket).map(|q| q.clone_ref(py))
     }
-    fn forget(&mut self, ticket: u64) {
+    pub(super) fn forget(&mut self, ticket: u64) {
         self.decisions.remove(&ticket);
     }
 }

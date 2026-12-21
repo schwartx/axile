@@ -6,8 +6,8 @@ def bind_broker(runtime):
     broker, ledger = runtime.broker, runtime.ledger
     from functools import partial
 
-    from axile.account.quota import dispatch
     from axile.brokers.tq import fills
+    from axile.shared._native._trading import dispatch
 
     def bind_catalog():
         runtime.catalog.bind(partial(fills._query_catalog, broker, partial(dispatch, runtime)), broker_type="tq")

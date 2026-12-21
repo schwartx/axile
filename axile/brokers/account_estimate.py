@@ -3,8 +3,8 @@
 from collections.abc import Mapping
 from typing import Any
 
-from axile.account.position_attributes import native_number
 from axile.algorithms.utils.clock import clock_now
+from axile.brokers.position_attributes import native_number
 from axile.shared._native._trading import AccountLedger, PriceData
 from axile.shared.market_data_validation import DEFAULT_QUOTE_MAX_AGE_SECONDS, QUOTE_FUTURE_TOLERANCE_SECONDS
 

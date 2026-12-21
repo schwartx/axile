@@ -3,8 +3,15 @@ mod assets;
 mod codec;
 mod engine;
 mod driver;
+mod context;
+mod planning;
+mod commands;
+mod orders;
+pub(crate) use orders::manual_cancel;
+mod dispatch;
+pub(crate) use dispatch::request as dispatch_request;
 pub(crate) use driver::drive;
-pub(crate) use request::{deadlines,prepare_execution};
+pub(crate) use request::{deadlines,prepare_plan};
 mod executor;
 mod facts;
 mod gm;
@@ -83,6 +90,10 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<replay::Capture>()?;
     m.add_class::<price::PyPrice>()?;
     m.add_class::<price::PyFeed>()?;
+    m.add_class::<dispatch::Quota>()?;
+    m.add("AccountControlBlockedError",m.py().get_type::<dispatch::AccountControlBlockedError>())?;
+    m.add_function(wrap_pyfunction!(dispatch::dispatch,m)?)?;
+    m.add_function(wrap_pyfunction!(dispatch::get_control_session,m)?)?;
     m.add_function(wrap_pyfunction!(request::position_targets, m)?)?;
     m.add_function(wrap_pyfunction!(request::prepare_execution, m)?)?;
     m.add_function(wrap_pyfunction!(request::product_deadlines, m)?)?;
@@ -119,7 +130,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(executor::clear_targets, m)?)?;
     m.add_function(wrap_pyfunction!(executor::futures_scope, m)?)?;
     m.add_class::<executor::PyExecutor>()?;
-    m.add_function(wrap_pyfunction!(driver::drive, m)?)?;
+    m.add_class::<context::Leg>()?;
+    m.add_function(wrap_pyfunction!(commands::cancel_all_orders,m)?)?;
     m.add_class::<executor::PySweep>()?;
     m.add_function(wrap_pyfunction!(start_account_storage, m)?)?;
     m.add_class::<ledger::PyLedger>()

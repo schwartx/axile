@@ -1,15 +1,12 @@
 """记录策略收到的公开行情和报撤操作，保留账户控制拒绝及同步身份。"""
 
-from collections.abc import Callable
 from enum import Enum
-from functools import wraps
-from inspect import signature
 from math import isfinite
 from typing import Any
 from uuid import uuid4
 
-from axile.account import quota
 from axile.algorithms.utils.clock import clock_now_us
+from axile.shared._native import _trading as quota
 from axile.shared.market_data_validation import DEFAULT_QUOTE_MAX_AGE_SECONDS
 
 
@@ -99,45 +96,26 @@ def _action_context(owner: Any) -> dict[str, object]:
     return {"origin": "unknown"}
 
 
-def replay_operation[**P, R](operation: str) -> Callable[[Callable[P, R]], Callable[P, R]]:
-    """覆盖整个报撤调用；关闭时直接委托，录制错误不改变交易结果。"""
-
-    def decorate(function: Callable[P, R]) -> Callable[P, R]:
-        call_signature = signature(function)
-
-        @wraps(function)
-        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-            owner = args[0] if args else None
-            observe = replay_observer(owner)
-            if observe is None:
-                return function(*args, **kwargs)
-            arguments = call_signature.bind_partial(*args, **kwargs).arguments
-            fields = {
-                key: _intent_value(arguments[key])
-                for key in ("symbol", "direction", "order_type", "price", "order_id")
-                if key in arguments
-            }
-            fields.update(_action_context(owner))
-            if "volume" in arguments:
-                fields["quantity"] = _intent_value(arguments["volume"])
-            fields.update(command_id=uuid4().hex, operation=operation)
-            observe("/command", {**fields, "phase": "request"})
-            try:
-                result = function(*args, **kwargs)
-            except BaseException as exc:
-                observe("/command", {**fields, "phase": "error", "error_type": type(exc).__name__})
-                raise
-            observe(
-                "/command",
-                {
-                    **fields,
-                    "phase": "result",
-                    "order_id": getattr(result, "order_id", fields.get("order_id")),
-                    "success": result if isinstance(result, bool) else None,
-                },
-            )
-            return result
-
-        return wrapper
-
-    return decorate
+def record_request(owner, operation, fields, send):
+    """关闭录制时直接调用 SDK，回执与请求写入同一录制段。"""
+    observe = replay_observer(owner)
+    if observe is None:
+        return send()
+    fields = {name: _intent_value(value) for name, value in fields.items()}
+    fields.update(_action_context(owner), command_id=uuid4().hex, operation=operation)
+    observe("/command", {**fields, "phase": "request"})
+    try:
+        result = send()
+    except BaseException as exc:
+        observe("/command", {**fields, "phase": "error", "error_type": type(exc).__name__})
+        raise
+    observe(
+        "/command",
+        {
+            **fields,
+            "phase": "result",
+            "order_id": getattr(result, "order_id", fields.get("order_id")),
+            "success": result if isinstance(result, bool) else None,
+        },
+    )
+    return result

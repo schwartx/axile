@@ -48,6 +48,16 @@ struct Guard {
 
 #[pymethods]
 impl Guard {
+    #[pyo3(signature=(operation,call,*,symbol=None,metadata=None))]
+    fn dispatch<'py>(
+        slf: &Bound<'py, Self>,
+        operation: &str,
+        call: &Bound<'py, PyAny>,
+        symbol: Option<&str>,
+        metadata: Option<&Bound<'py, pyo3::types::PyDict>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        crate::accounting::dispatch_request(slf.as_any(), operation, call, symbol, None, metadata)
+    }
     #[getter]
     fn operation_source(&self) -> String {
         SCOPED.with_borrow(|scope| {
@@ -112,8 +122,8 @@ impl Risk {
         Python::attach(|py| {
             let mut native = self.native.borrow_mut(py);
             native.interrupt();
-            native.wake();
-        });
+            native.wake(py)
+        })?;
         Ok(())
     }
 

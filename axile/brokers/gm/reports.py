@@ -6,13 +6,13 @@ from datetime import datetime
 from functools import partial
 from typing import Literal
 
-from axile.account.quota import dispatch
 from axile.algorithms.utils.clock import get_default_clock
 from axile.shared import market_data_validation, order_queries
 from axile.shared._native._trading import (
     AccountAssets,
     Order,
     Trade,
+    dispatch,
 )
 from axile.shared.china_stock import AUCTION_PHASES, SHANGHAI, stock_phase
 from axile.shared.market_data_validation import MarketDataPurpose

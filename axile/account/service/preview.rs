@@ -175,9 +175,9 @@ impl Account {
         let prices: Vec<_> = candidates
             .iter()
             .filter(|c| !closed.contains(&c.0))
-            .map(|c| (&c.0, c.1))
+            .map(|c| (c.0.as_str(), c.1))
             .collect();
-        let (inputs, mut decisions) = self.sdk.sizing_inputs(&json!(prices), facts)?;
+        let (inputs, mut decisions) = self.sdk.sizing_inputs(&prices, facts)?;
         self.ledger.read(|book| -> Result<()> {
             let planning = book.planning(inputs.iter().map(|(s, ..)| s.as_str()));
             for (symbol, weight, spec, conversion) in &inputs {
