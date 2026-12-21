@@ -43,15 +43,14 @@ impl Counters {
     }
     pub(crate) fn open_control(
         shared:&Shared,
-        id: String,
-        identity: (Option<u128>, String),
-        source: String,
+        identity: &Identity,
         policy: Policy,
-        ms: i64,
         path: Option<String>,
         active: Option<String>,
     ) -> Result<()> {
-        let session = ControlSession::from_policy(policy, source)?;
+        let id = identity.instance_id.clone();
+        let ms = identity.started_at_ms;
+        let session = ControlSession::from_policy(policy, identity.source.clone())?;
         let w = session.window(ms)?;
         let zone = session.timezone.name();
         let cached = shared.lock().unwrap()
@@ -64,7 +63,7 @@ impl Counters {
         let baseline = if let (Some(path), None) = (path, cached) {
             let (day, start, end) =
                 axile_storage::effective_window(ms, zone).map_err(Error::invalid)?;
-            let request = json!({"account_id":identity.0,"control_date":day,"start_ms":start,"end_ms":end,"active_instance_id":active});
+            let request = json!({"account_id":identity.account_id,"control_date":day,"start_ms":start,"end_ms":end,"active_instance_id":active});
             Some(
                 axile_storage::load_baseline(&path,&request)
                     .map_err(|e| Error::internal(e.to_string()))?,
@@ -73,10 +72,10 @@ impl Counters {
             None
         };
         let mut risk = shared.lock().unwrap();
-        if let (Some(account), broker_type) = identity {
+        if let Some(account) = identity.account_id {
             risk.0
                 .quota
-                .bind((account.to_string(), broker_type))
+                .bind((account.to_string(), identity.broker_type.clone()))
                 ?;
         }
         risk.0.quota.prune(&w);
@@ -265,19 +264,19 @@ impl Counters {
     pub fn acquire<E:From<Error>>(
         shared:&Shared, id:&str, source:&str, operation:&str, symbol:Option<&str>,order:Option<&str>,
         (deadline,cleanup,reserved):Permit, mut check:impl FnMut(bool,bool)->std::result::Result<(),E>,
-        time:impl Fn()->std::result::Result<(i64,f64),E>,
-        mut wait:impl FnMut(&Notify,Option<f64>,i64,f64)->std::result::Result<(),E>
+        clock: &Clock,
+        wait: impl Fn(&Notify, Option<f64>)
     )->std::result::Result<usize,E>{
         if !axile_storage::operations().any(|op|op==operation){
             return Err(Error::invalid(format!("未知账户指令: {operation}")).into());
         }
-        let (mut ms,_)=time()?;
+        let mut ms = clock.ms();
         let key=shared.lock().unwrap().0.enqueue_operation(id,reserved,operation,symbol,ms,deadline).map_err(Error::from)?;
         let mut waiter=None;
         let result=(||loop{
             check(!cleanup,reserved.is_some())?;
-            let now;
-            (ms,now)=time()?;
+            ms = clock.ms();
+            let now = clock.monotonic();
             let mut state=shared.lock().unwrap();
             match state.0.progress_operation(id,key,source,order,ms,now).map_err(Error::from)? {
                 Progress::Timeout=>return Err(Error::new(tonic::Code::DeadlineExceeded,"等待账户流控额度超时").into()),
@@ -290,7 +289,7 @@ impl Counters {
                     });
                     state.signal(state.0.quota.next(ms));
                     drop(state);
-                    wait(event,delay,ms,now)?;
+                    wait(event, delay.map(|d| now + d));
                 }
             }
         })();

@@ -9,16 +9,37 @@ thread_local! {
     static SCOPED:RefCell<Option<(Session,String)>>=const{RefCell::new(None)};
 }
 pub(crate) struct Guard {
-    pub identity:Arc<Identity>,
-    pub storage_path:String,
-    pub clock:Arc<Clock>,
-    pub policy:EffectiveAccountControlPolicy,
-    pub risk:Shared,
-    pub stream:QuotaStream,
-    pub book:Ledger,
-    pub control:Option<Arc<Control>>,
+    pub identity: Identity,
+    pub clock: Arc<Clock>,
+    pub risk: Shared,
+    pub account: Option<AccountSession>,
+}
+pub(crate) struct AccountSession {
+    pub policy: EffectiveAccountControlPolicy,
+    pub stream: QuotaStream,
+    pub book: Ledger,
+    pub control: Option<Arc<Control>>,
+}
+impl Identity {
+    fn new(account_id: Option<u128>, broker_type: String, execution_id: Option<String>,
+           operation: Option<&str>, clock: &Clock) -> Self {
+        Self {
+            account_id, broker_type, execution_id, instance_id: id(), started_at_ms: clock.ms(),
+            source: operation.unwrap_or("algorithm").into(),
+            context_kind: if operation.is_some() { "account_operation" } else { "execution" }.into(),
+        }
+    }
 }
 impl Guard {
+    pub(super) fn standalone(
+        account_id: Option<u128>, broker_type: String, execution_id: Option<String>,
+        rules: axile_accounting::control::Policy, clock: Arc<Clock>,
+    ) -> Result<Session> {
+        let identity = Identity::new(account_id, broker_type, execution_id, None, &clock);
+        let risk = Shared::default();
+        Counters::open_control(&risk, &identity, rules, None, None)?;
+        Ok(Arc::new(Self { identity, clock, risk, account: None }))
+    }
     pub fn operation_source(&self)->String{
         SCOPED.with_borrow(|scope| scope.as_ref()
             .filter(|(g,_)|g.identity.instance_id==self.identity.instance_id)
@@ -74,15 +95,18 @@ impl Risk {
             .primary
             .as_ref()
             .map(|g| g.identity.instance_id.clone());
-        let ms = account.clock.ms();
-        let source = operation.unwrap_or("algorithm");
-        let key = id();
-        let identity=Identity{account_id:Some(account.account_id as u128),execution_id:Some(run.into()),instance_id:key.clone(),source:source.into(),broker_type:account.broker_type.clone(),context_kind:if operation.is_some(){"account_operation"}else{"execution"}.into(),started_at_ms:ms};
-        Counters::open_control(&self.native,key.clone(),(identity.account_id,identity.broker_type.clone()),source.into(),policy.engine_policy(),ms,Some(account.path.clone()),active)?;
-        let message=self.native.lock().unwrap().open_message(&identity)?;
-        let guard=Arc::new(Guard{identity:Arc::new(identity),storage_path:account.path.clone(),clock:account.clock.clone(),policy,risk:self.native.clone(),stream:account.quota.clone(),book:account.ledger.clone(),control:control.cloned()});
+        let identity = Identity::new(Some(account.account_id as u128), account.broker_type.clone(),
+            Some(run.into()), operation, &account.clock);
+        Counters::open_control(&self.native, &identity, policy.engine_policy(), Some(account.path.clone()), active)?;
+        let guard = Arc::new(Guard {
+            identity, clock: account.clock.clone(), risk: self.native.clone(),
+            account: Some(AccountSession {
+                policy, stream: account.quota.clone(), book: account.ledger.clone(), control: control.cloned(),
+            }),
+        });
+        let message=self.native.lock().unwrap().open_message(&guard.identity)?;
         if let Err(e) = account.quota.confirm(message) {
-            self.native.lock().unwrap().close_control(&key);
+            self.native.lock().unwrap().close_control(&guard.identity.instance_id);
             account.stop(false);
             return Err(e);
         }
@@ -120,7 +144,7 @@ impl Risk {
         SCOPED.with_borrow(|scope|scope.as_ref().map(|(guard,_)|guard.clone())).or_else(||self.state.lock().unwrap().primary.clone())
     }
     fn flush(&self, account:&Account,guard:&Session,close:bool)->Result<()>{
-        let (commit,warning)=Counters::flush_control(&self.native,&guard.storage_path,&guard.identity,account.clock.ms(),&account.clock.now(),close)?;
+        let (commit,warning)=Counters::flush_control(&self.native,&account.path,&guard.identity,account.clock.ms(),&account.clock.now(),close)?;
         if let Some(warning) = warning {
             eprintln!("额度已保存，预警等待重试 {warning}");
         }
@@ -133,7 +157,7 @@ impl Risk {
     }
 
     fn frame(&self,guard:&Session,display:bool,committed:Option<bool>)->Result<Vec<u8>>{
-        self.native.lock().unwrap().control_snapshot(&guard.policy,&guard.identity,guard.clock.ms(),display,committed)
+        self.native.lock().unwrap().control_snapshot(&guard.account.as_ref().unwrap().policy,&guard.identity,guard.clock.ms(),display,committed)
     }
     pub fn snapshot(&self, display: bool) -> Result<Option<Vec<u8>>> {
         let guard = {

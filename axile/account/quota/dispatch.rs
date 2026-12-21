@@ -1,5 +1,5 @@
 //! SDK 调用与额度一一绑定。确认回调可能在柜台线程执行，不能重新查找当前会话。
-use super::risk::Quota;
+use super::risk::{AccountRisk, Quota};
 use crate::runtime::{execution::executor::Executor, ledger};
 use axile_accounting::engine::Command;
 use pyo3::{
@@ -28,13 +28,12 @@ pub(in crate::runtime) fn with_command<T>(
 }
 
 #[pyfunction]
-pub(in crate::runtime) fn get_control_session<'py>(
-    owner: &Bound<'py, PyAny>,
-) -> PyResult<Bound<'py, PyAny>> {
+pub(in crate::runtime) fn get_control_session(owner: &Bound<'_, PyAny>) -> PyResult<Option<Py<Quota>>> {
     if !owner.hasattr("risk")? {
-        return owner.getattr("primary_quota");
+        return Ok(owner.getattr("primary_quota")?.extract()?);
     }
-    owner.getattr("risk")?.getattr("primary")
+    let account = owner.getattr("risk")?.cast::<AccountRisk>()?.get().account()?;
+    Quota::primary(owner.py(), &account)
 }
 
 #[pyfunction]
@@ -48,21 +47,18 @@ pub(in crate::runtime) fn dispatch<'py>(
     metadata: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = owner.py();
-    let guard = get_control_session(owner)?;
-    if !guard.is_none() {
-        return request(guard.cast::<Quota>()?, operation, call, symbol, ticket, metadata);
+    let send = |quota: &Bound<'py, Quota>| request(quota, operation, call, symbol, ticket, metadata);
+    if let Some(guard) = get_control_session(owner)? {
+        return send(guard.bind(py));
     }
     if !owner.hasattr("risk")? {
-        let guard = Bound::new(
-            py,
-            Quota::standalone(py, owner.getattr("broker_type")?.extract()?)?,
-        )?;
-        return request(&guard, operation, call, symbol, ticket, metadata);
+        let guard = Quota::standalone(owner.getattr("broker_type")?.extract()?)?;
+        return send(&Bound::new(py, guard)?);
     }
-    let lease = owner.getattr("risk")?.call_method0("background")?;
-    let guard = lease.call_method0("__enter__")?;
-    let result = request(guard.cast::<Quota>()?, operation, call, symbol, ticket, metadata);
-    lease.call_method1("__exit__", (py.None(), py.None(), py.None()))?;
+    let account = owner.getattr("risk")?.cast::<AccountRisk>()?.get().account()?;
+    let session = py.detach(|| account.risk.lease(&account, false))?;
+    let result = Bound::new(py, Quota { session: session.clone(), check: None }).and_then(|q| send(&q));
+    py.detach(|| account.risk.release_lease(&account, session, false))?;
     result
 }
 
@@ -76,8 +72,8 @@ pub(crate) fn request<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = guard.py();
     let quota = guard.get();
-    let counters = &quota.counters;
-    let identity = &quota.identity;
+    let counters = &quota.session.risk;
+    let identity = &quota.session.identity;
     let id = &identity.instance_id;
     let fields = match metadata {
         Some(m) => m.copy()?,
@@ -118,7 +114,7 @@ pub(crate) fn request<'py>(
         return Err(err);
     }
     let result = (|| {
-        if let Some(session) = quota.session() {
+        if let Some(session) = &quota.session.account {
             let payload = counters.lock().unwrap().control_mirror(identity, index)?;
             py.detach(|| session.stream.confirm(payload))?;
         }
@@ -126,10 +122,9 @@ pub(crate) fn request<'py>(
             "place_order" | "cancel_order" => {
                 let io = guard.clone().unbind();
                 let confirm =
-                    PyCFunction::new_closure(py, None, None, move |args, _| -> PyResult<()> {
-                        let quota = io.get();
-                        let (ms, now) = quota.now(args.py())?;
-                        quota.counters.lock().unwrap().confirm(&quota.identity.instance_id, index, ms, now)?;
+                    PyCFunction::new_closure(py, None, None, move |_, _| -> PyResult<()> {
+                        let s = &io.get().session;
+                        s.risk.lock().unwrap().confirm(&s.identity.instance_id, index, s.clock.ms(), s.clock.monotonic())?;
                         Ok(())
                     })?;
                 (call.call1((confirm,))?, "submitted")

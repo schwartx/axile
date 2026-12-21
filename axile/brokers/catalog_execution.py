@@ -158,5 +158,5 @@ def _prepare_symbols(runtime, symbols, execution):
 
 def _check_catalog(runtime):
     guard = _trading.get_control_session(runtime)
-    if guard and guard.termination_checkpoint:
-        guard.termination_checkpoint(None)
+    if guard is not None:
+        guard.checkpoint()
