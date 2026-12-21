@@ -437,24 +437,16 @@ impl AccountSupervisor {
     ) -> Awaitable<'py> {
         let process = self.0.existing(account);
         future_into_py(py, async move {
-            output(
-                async {
-                    let reply: Instruments = process?
-                        .call(
-                            "GetProductInstruments",
-                            Symbols { symbols },
-                            Some(Duration::from_secs(20)),
-                        )
-                        .await?;
-                    reply
-                        .rows
-                        .iter()
-                        .map(Instrument::wire)
-                        .collect::<Result<Vec<_>>>()
-                        .map(Value::Array)
-                }
-                .await,
-            )
+            let reply: Instruments = process
+                .map_err(rpc::error)?
+                .call(
+                    "GetProductInstruments",
+                    Symbols { symbols },
+                    Some(Duration::from_secs(20)),
+                )
+                .await
+                .map_err(rpc::error)?;
+            Ok(reply.rows)
         })
     }
 

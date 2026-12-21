@@ -21,7 +21,6 @@ from axile.shared import asset_observations, order_queries
 from axile.shared._native._trading import dispatch
 from axile.shared.db.models import Account
 from axile.shared.instrument_catalog import CatalogError
-from axile.shared.instrument_catalog_records import Instrument
 from axile.shared.ledger import Ledger
 from axile.shared.market_data import market_config
 from axile.shared.order_param_model import OrderParamModel
@@ -33,7 +32,6 @@ class BrokerSDK:
     """同一柜台会话的 SDK 对象与回调，账本、额度和目录由 Rust 持有。"""
 
     logger = logger
-    instrument_type = Instrument
     catalog_error = CatalogError
     portfolio = run_account_portfolio
     assets = asset_observations.get_account_assets

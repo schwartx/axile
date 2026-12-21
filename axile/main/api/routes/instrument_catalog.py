@@ -114,12 +114,11 @@ async def download_instruments(request: Annotated[InstrumentDownload, Depends(js
 async def _read_ctp_products(account: Account, products: list[str]) -> list[Instrument]:
     ensure_account_current(account)
     try:
-        result = await rpc(get_supervisor().get_product_instruments(session(account), products))
+        return await rpc(get_supervisor().get_product_instruments(session(account), products))
     except AccountConnectionUnavailable as error:
         raise HTTPException(409, detail="CTP 账户尚未连接，请先连接账户") from error
     except (TimeoutError, AccountRPCError) as error:
         raise HTTPException(503, detail="CTP 柜台查询失败，请检查账户连接后重试") from error
-    return [Instrument(**row) for row in result]
 
 
 @dataclass(kw_only=True)

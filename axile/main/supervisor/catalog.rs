@@ -74,62 +74,6 @@ impl Failure {
     }
 }
 
-impl Instrument {
-    fn key(&self) -> String {
-        format!("{}.{}", self.exchange, self.symbol)
-    }
-
-    fn current(&self, date: &str) -> bool {
-        self.expiry.is_empty() || self.expiry.as_str() >= date
-    }
-
-    fn specs(&self) -> bool {
-        [self.multiplier, self.tick]
-            .iter()
-            .all(|v| v.is_some_and(|n| n.is_finite() && n > 0.0))
-    }
-
-    fn validate(&self, date: &str, specs: bool) -> Result<()> {
-        if !matches!(
-            self.exchange.as_str(),
-            "CFFEX" | "SHFE" | "DCE" | "CZCE" | "INE" | "GFEX"
-        ) || self.symbol.is_empty()
-            || !matches!(self.kind.as_str(), "FUTURE" | "OPTION")
-        {
-            return Err(Failure::new(
-                UNAVAILABLE,
-                format!("无效合约标识或类型: {}", self.key()),
-            ));
-        }
-        if (specs && !self.specs())
-            || [self.multiplier, self.tick]
-                .into_iter()
-                .flatten()
-                .any(|n| !n.is_finite() || n <= 0.)
-        {
-            return Err(Failure::new(
-                UNAVAILABLE,
-                format!("合约基础规格缺失: {}", self.key()),
-            ));
-        }
-        if !self.current(date) {
-            return Err(Failure::new(
-                UNAVAILABLE,
-                format!("合约已下市: {}", self.key()),
-            ));
-        }
-        Ok(())
-    }
-
-    pub(super) fn wire(&self) -> super::Result<Value> {
-        let extra: Value = serde_json::from_slice(&self.extra_json).map_err(internal)?;
-        Ok(
-            json!({"exchange":self.exchange,"symbol":self.symbol,"kind":self.kind,"multiplier":self.multiplier,
-            "tick":self.tick,"expiry":self.expiry,"extra":extra}),
-        )
-    }
-}
-
 fn lookup<'a>(rows: &'a Rows, key: &str, date: &str) -> Result<Option<&'a Instrument>> {
     if key.contains('.') {
         return Ok(rows.get(key).filter(|r| r.current(date)));
@@ -385,7 +329,8 @@ impl Catalog {
         }
 
         for row in &rows.rows {
-            row.validate(date, specs || source.broker == "ctp")?;
+            row.validate_at(date, specs || source.broker == "ctp")
+                .map_err(|message| Failure::new(UNAVAILABLE, message))?;
         }
         for key in symbols.unwrap_or_default() {
             let mut matches = rows
@@ -695,7 +640,7 @@ impl Catalog {
         };
         let mut result = json!({});
         for (key, row) in rows {
-            result[key] = row.wire().map_err(super::rpc::error)?;
+            result[key] = row.wire().map_err(|e| super::rpc::error(internal(e)))?;
         }
         Ok(result)
     }

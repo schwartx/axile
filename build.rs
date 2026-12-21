@@ -32,7 +32,19 @@ fn main() {
         std::fs::write(out.join("runtime_access.rs"), access).unwrap();
         let mut config = prost_build::Config::new();
         #[cfg(feature = "python")]
-        config.type_attribute(".axile.account.v1.Income", "#[derive(pyo3::IntoPyObject)]");
+        {
+            config.type_attribute(".axile.account.v1.Income", "#[derive(pyo3::IntoPyObject)]");
+            config.type_attribute(
+                ".axile.account.v1.Instrument",
+                r#"#[pyo3::pyclass(frozen, eq, from_py_object, module = "axile.shared._native")]"#,
+            );
+            for field in ["exchange", "symbol", "kind", "multiplier", "tick", "expiry"] {
+                config.field_attribute(
+                    format!(".axile.account.v1.Instrument.{field}"),
+                    "#[pyo3(get)]",
+                );
+            }
+        }
         config.type_attribute(
             ".axile.account.v1.AccountList",
             "#[derive(serde::Deserialize)]",

@@ -16,10 +16,7 @@ mod server;
 mod service;
 mod watch;
 
-#[allow(dead_code)]
-pub(crate) mod pb {
-    include!(concat!(env!("OUT_DIR"), "/axile.account.v1.rs"));
-}
+pub(crate) use crate::pb;
 
 use ledger::{Ledger, Risk};
 use plugin::{BrokerHost, Recording};

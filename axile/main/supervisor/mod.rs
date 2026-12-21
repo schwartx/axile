@@ -7,10 +7,7 @@ mod quota;
 mod rpc;
 mod streams;
 
-#[allow(dead_code)]
-mod proto {
-    include!(concat!(env!("OUT_DIR"), "/axile.account.v1.rs"));
-}
+use crate::pb as proto;
 
 use std::collections::BTreeMap;
 use std::future::Future;

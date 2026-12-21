@@ -15,6 +15,14 @@ mod market;
 #[path = "shared/trading/product_index.rs"]
 mod product_index;
 #[cfg(feature = "python")]
+#[path = "shared/protocol/instrument.rs"]
+mod instrument;
+#[cfg(feature = "runtime")]
+#[allow(dead_code)]
+pub(crate) mod pb {
+    include!(concat!(env!("OUT_DIR"), "/axile.account.v1.rs"));
+}
+#[cfg(feature = "python")]
 #[path = "main/supervisor/mod.rs"]
 mod supervisor;
 #[cfg(feature = "runtime")]
@@ -129,6 +137,7 @@ mod python {
     #[pymodule]
     fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         axile_storage::python::register(m)?;
+        m.add_class::<crate::pb::Instrument>()?;
         crate::supervisor::register(m)?;
         crate::host::register(m)?;
         m.add_wrapped(pyo3::wrap_pymodule!(_trading))

@@ -8,7 +8,6 @@ use serde_json::{json, Value};
 use crate::error::AnalysisError;
 use crate::writer_scope;
 
-#[cfg_attr(feature = "python", derive(pyo3::FromPyObject))]
 pub struct Specs {
     pub exchange: String,
     pub symbol: String,
@@ -16,26 +15,7 @@ pub struct Specs {
     pub expiry: String,
     pub multiplier: f64,
     pub tick: f64,
-    #[cfg_attr(feature = "python", pyo3(from_py_with = identifiers))]
     pub extra: (Option<String>, Option<String>),
-}
-
-#[cfg(feature = "python")]
-fn identifiers(
-    extra: &pyo3::Bound<'_, pyo3::PyAny>,
-) -> pyo3::PyResult<(Option<String>, Option<String>)> {
-    use pyo3::prelude::*;
-    let py = extra.py();
-    let get = |key| {
-        let value = extra.call_method1(pyo3::intern!(py, "get"), (key,))?;
-        value
-            .extract::<Option<String>>()
-            .map(|v| v.filter(|s| !s.is_empty()))
-    };
-    Ok((
-        get(pyo3::intern!(py, "UnderlyingInstrID"))?,
-        get(pyo3::intern!(py, "ProductID"))?,
-    ))
 }
 
 fn sql(error: rusqlite::Error) -> AnalysisError {

@@ -4,6 +4,7 @@ import sys
 
 from axile.shared._native import _core as _core
 
+Instrument = _core.Instrument
 _trading = _core._trading
 sys.modules[f"{__name__}._trading"] = _trading
 

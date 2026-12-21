@@ -1,5 +1,5 @@
 use super::{
-    catalog::{instruments, Instruments},
+    catalog::Instruments,
     risk::Lease,
     Account, AccountRisk, AccountRuntime,
 };
@@ -96,7 +96,6 @@ impl BrokerHost for Broker {
                 Instruments {
                     owner: Arc::downgrade(account),
                     source: Default::default(),
-                    instrument: sdk.getattr("instrument_type")?.unbind(),
                     error: sdk.getattr("catalog_error")?.unbind(),
                 },
             )?;
@@ -132,7 +131,7 @@ impl BrokerHost for Broker {
                 return Err(expired());
             }
             Ok(pb::Instruments {
-                rows: instruments(rows.bind(py))?,
+                rows: rows.extract(py)?,
             })
         })
     }
@@ -239,7 +238,7 @@ impl BrokerHost for Broker {
         self.call(|sdk| payload(&sdk.call_method1("valuation_quote", (symbol,))?))
     }
     fn product_instruments(&self, symbols: Vec<String>) -> Result<Vec<pb::Instrument>> {
-        self.call(|sdk| instruments(&sdk.call_method1("product_instruments", (symbols,))?))
+        self.call(|sdk| sdk.call_method1("product_instruments", (symbols,))?.extract())
     }
     fn validate_cancel(&self, key: &Key) -> Result<()> {
         self.call(|sdk| {

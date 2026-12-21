@@ -1,9 +1,6 @@
 //! 目录的 SDK 适配。请求与回执由账户的同一条 gRPC 流串行交付。
 use super::Account;
-use crate::{
-    host::payload,
-    runtime::{id, pb},
-};
+use crate::runtime::{id, pb};
 use axile_storage::python::json_to_py;
 use pyo3::{
     exceptions::{PyConnectionError, PyValueError},
@@ -22,28 +19,7 @@ type Source = Option<(String, Py<PyAny>)>;
 pub(super) struct Instruments {
     pub owner: Weak<Account>,
     pub source: Mutex<Source>,
-    pub instrument: Py<PyAny>,
     pub error: Py<PyAny>,
-}
-
-pub(super) fn instruments(rows: &Bound<'_, PyAny>) -> PyResult<Vec<pb::Instrument>> {
-    rows.try_iter()?
-        .map(|row| {
-            let row = row?;
-            let get = |key: &str| row.getattr(key);
-            let extra = PyDict::new(row.py());
-            extra.call_method1("update", (get("extra")?,))?;
-            Ok(pb::Instrument {
-                exchange: get("exchange")?.extract()?,
-                symbol: get("symbol")?.extract()?,
-                kind: get("kind")?.extract()?,
-                multiplier: get("multiplier")?.extract()?,
-                tick: get("tick")?.extract()?,
-                expiry: get("expiry")?.extract()?,
-                extra_json: serde_json::to_vec(&payload(extra.as_any())?).unwrap(),
-            })
-        })
-        .collect()
 }
 
 impl Instruments {
@@ -172,23 +148,7 @@ impl Instruments {
         let reply = self.request(py, demand, timeout, checkpoint)?;
         let result = PyDict::new(py);
         for (key, row) in reply.rows {
-            let extra = serde_json::from_slice(&row.extra_json)
-                .map_err(|e| PyValueError::new_err(e.to_string()))?;
-            result.set_item(
-                key,
-                self.instrument.call1(
-                    py,
-                    (
-                        row.exchange,
-                        row.symbol,
-                        row.kind,
-                        row.multiplier,
-                        row.tick,
-                        row.expiry,
-                        json_to_py(py, &extra)?,
-                    ),
-                )?,
-            )?;
+            result.set_item(key, row)?;
         }
         Ok((result.unbind(), reply.waited_for_fill))
     }

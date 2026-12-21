@@ -102,17 +102,15 @@ impl CatalogView {
     fn save_signal_specs(
         &self,
         py: Python<'_>,
-        rows: Vec<Specs>,
+        rows: Vec<Instrument>,
         source: &str,
     ) -> PyResult<Py<PyAny>> {
-        if rows
-            .iter()
-            .any(|r| !r.multiplier.is_finite() || !r.tick.is_finite())
-        {
+        if rows.iter().any(|row| !row.specs()) {
             return Err(pyo3::exceptions::PyValueError::new_err(
-                "合约规格须为有限数",
+                "合约规格须为有限正数",
             ));
         }
+        let rows = specs(&rows).map_err(Failure::python)?;
         let receipt = py.detach(|| self.0.save(rows, source)).map_err(raise)?;
         json_to_py(py, &receipt)
     }

@@ -100,7 +100,7 @@ from axile.shared.china_futures import (
 )
 from axile.shared.constants.order_status import OrderStatus
 from axile.shared.constants.trading import OrderType
-from axile.shared.instrument_catalog_records import Instrument, from_ctp
+from axile.shared.instrument_catalog_records import Instrument, from_ctp, to_ctp
 from axile.shared.market_data_validation import (
     DEFAULT_QUOTE_MAX_AGE_SECONDS,
     QUOTE_FUTURE_TOLERANCE_SECONDS,
@@ -359,7 +359,7 @@ class CTPBroker(Broker):
             raise stage.error
 
     def _install_catalog(self) -> None:
-        self._instruments = {row.symbol: row.ctp() for row in self._catalog_records.values()}
+        self._instruments = {row.symbol: to_ctp(row) for row in self._catalog_records.values()}
 
     def _catalog_checkpoint(self):
         self._require_active_connection()
@@ -847,7 +847,7 @@ class CTPBroker(Broker):
         for row in self._query("ReqQryInstrument", request):
             record = from_ctp(vars(row))
             if record is not None and record.symbol == symbol:
-                self._instruments[symbol] = record.ctp()
+                self._instruments[symbol] = to_ctp(record)
                 return
         raise ValueError(f"未知 CTP 合约: {symbol}")
 
