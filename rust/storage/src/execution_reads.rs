@@ -273,7 +273,8 @@ pub(crate) fn target_sizing_on(
     };
     let record_id = record.as_ref().map(|(id, _)| *id);
     let sizings = match record_id {
-        Some(record_id) => result_symbols::read_sizing_rows(connection, record_id)?,
+        Some(record_id) => business_detail::read_sizing_rows(connection, record_id)
+            .map_err(crate::business_facts_ops::facts_error)?,
         None => json!({}),
     };
     Ok(

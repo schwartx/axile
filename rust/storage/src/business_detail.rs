@@ -5,6 +5,7 @@ use crate::business_facts_ops::encode::{
 };
 use rusqlite::{types::ValueRef, Connection, Row};
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 
 /// Read one authorized record inside the caller's Store snapshot.
 pub fn read(conn: &Connection, account_id: i64, record_id: i64) -> Result<Value, String> {
@@ -849,21 +850,55 @@ fn find<'a>(rows: &'a Rows, key: &str, value: &str) -> Result<Option<&'a Object>
     Ok(found)
 }
 
+fn symbol_paths(rows: &Rows) -> Result<HashMap<&str, &Object>, String> {
+    let mut paths = HashMap::with_capacity(rows.len());
+    for row in rows {
+        if paths.insert(text(row, "path")?, row).is_some() {
+            return Err(invalid("duplicate symbol fact path"));
+        }
+    }
+    Ok(paths)
+}
+
+fn sizing(row: &Object, conversions: &HashMap<&str, &Object>) -> Result<Value, String> {
+    let mut value = node(row, SIZING)?;
+    if let Some(sizing) = value.as_object_mut() {
+        let path = pointer(text(row, "path")?, "value_conversion");
+        if let Some(conversion) = conversions.get(path.as_str()) {
+            sizing.insert("value_conversion".into(), node(conversion, CONVERSION)?);
+        } else if get(row, "conversion_recorded")? == &json!(true) {
+            return Err(invalid("missing sizing conversion"));
+        }
+    }
+    Ok(value)
+}
+
+/// 仅读取已冻结的定量和换算，沿用执行详情的字段与空值规则。
+pub(crate) fn read_sizing_rows(conn: &Connection, record_id: i64) -> Result<Value, String> {
+    let id = json!(record_id);
+    let mut rows = load(conn, "execution_symbol_sizing", "record_id", &id)?;
+    let conversions = load(conn, "execution_symbol_conversion", "record_id", &id)?;
+    let conversions = symbol_paths(&conversions)?;
+    rows.sort_by_key(|row| row.get("ordinal").and_then(Value::as_i64).unwrap_or(0));
+    let mut result = Object::new();
+    for row in rows {
+        let value = sizing(&row, &conversions)?;
+        if value.is_object() {
+            result.insert(text(&row, "map_key")?.into(), value);
+        }
+    }
+    Ok(Value::Object(result))
+}
+
 fn symbols(conn: &Connection, id: &Value, result: &mut Object) -> Result<(), String> {
     let collections = load(conn, "execution_symbol_collection", "record_id", id)?;
     let results = load(conn, "execution_symbol_result", "record_id", id)?;
     let sizings = load(conn, "execution_symbol_sizing", "record_id", id)?;
     let conversions = load(conn, "execution_symbol_conversion", "record_id", id)?;
+    let conversions = symbol_paths(&conversions)?;
     let ticks = load(conn, "execution_symbol_tick", "record_id", id)?;
     let targets = load(conn, "execution_symbol_target", "record_id", id)?;
-    for rows in [
-        &collections,
-        &results,
-        &sizings,
-        &conversions,
-        &ticks,
-        &targets,
-    ] {
+    for rows in [&collections, &results, &sizings, &ticks, &targets] {
         let mut paths = std::collections::HashSet::new();
         for row in rows {
             if !paths.insert(text(row, "path")?) {
@@ -950,37 +985,21 @@ fn symbols(conn: &Connection, id: &Value, result: &mut Object) -> Result<(), Str
                             }
                         }
                         availability(view, &row, &["target_volume", "final_volume"])?;
-                        for (field, source, specs, flag) in [
-                            ("sizing", &sizings, SIZING, "sizing_recorded"),
-                            ("first_tick", &ticks, tick_refs.as_slice(), "tick_recorded"),
-                        ] {
-                            let nested = pointer(child, field);
-                            if let Some(saved) = find(source, "path", &nested)? {
-                                let mut decoded = node(saved, specs)?;
-                                if field == "first_tick" {
-                                    if let Some(tick) = decoded.as_object_mut() {
-                                        restore_facts(tick, TICK_FACTS);
-                                    }
-                                } else if field == "sizing" {
-                                    if let Some(sizing) = decoded.as_object_mut() {
-                                        let conversion_path = pointer(&nested, "value_conversion");
-                                        if let Some(conversion) =
-                                            find(&conversions, "path", &conversion_path)?
-                                        {
-                                            sizing.insert(
-                                                "value_conversion".into(),
-                                                node(conversion, CONVERSION)?,
-                                            );
-                                        } else if get(saved, "conversion_recorded")? == &json!(true)
-                                        {
-                                            return Err(invalid("missing sizing conversion"));
-                                        }
-                                    }
-                                }
-                                view.insert(field.into(), decoded);
-                            } else if get(&row, flag)? == &json!(true) {
-                                return Err(invalid("missing nested symbol fact"));
+                        let path = pointer(child, "sizing");
+                        if let Some(saved) = find(&sizings, "path", &path)? {
+                            view.insert("sizing".into(), sizing(saved, &conversions)?);
+                        } else if get(&row, "sizing_recorded")? == &json!(true) {
+                            return Err(invalid("missing nested symbol fact"));
+                        }
+                        let path = pointer(child, "first_tick");
+                        if let Some(saved) = find(&ticks, "path", &path)? {
+                            let mut value = node(saved, &tick_refs)?;
+                            if let Some(tick) = value.as_object_mut() {
+                                restore_facts(tick, TICK_FACTS);
                             }
+                            view.insert("first_tick".into(), value);
+                        } else if get(&row, "tick_recorded")? == &json!(true) {
+                            return Err(invalid("missing nested symbol fact"));
                         }
                     }
                 } else if name == "target_volume" {

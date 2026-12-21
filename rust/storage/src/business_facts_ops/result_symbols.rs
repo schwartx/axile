@@ -403,34 +403,6 @@ pub(crate) fn write_result_symbols(
     Ok(())
 }
 
-fn decode_object(row: &Map<String, Value>, specs: &[(&str, &str)]) -> Result<Value, AnalysisError> {
-    let evidence = row
-        .get("audit_evidence")
-        .and_then(Value::as_object)
-        .ok_or_else(|| {
-            facts_error(format!(
-                "Invalid symbol mapping at {}/audit_evidence",
-                row.get("path").and_then(Value::as_str).unwrap_or("")
-            ))
-        })?;
-    if row.get("node_kind").and_then(Value::as_str) == Some("value") {
-        return Ok(row.get("invalid_value").cloned().unwrap_or(Value::Null));
-    }
-    let mut value = Map::new();
-    for (key, _) in specs {
-        if let Some(field) = row
-            .get(*key)
-            .filter(|value| !value.is_null() || specs.len() == 1)
-        {
-            value.insert((*key).into(), field.clone());
-        }
-    }
-    if !evidence.is_empty() {
-        value.insert("audit_evidence".into(), Value::Object(evidence.clone()));
-    }
-    Ok(Value::Object(value))
-}
-
 /// 只读取状态和结论,不展开逐品种的订单、成交、memory 或行情。
 pub(crate) fn read_outcome_symbols(
     connection: &Connection,
@@ -459,64 +431,4 @@ pub(crate) fn read_outcome_symbols(
         }
     }
     Ok(Value::Array(result))
-}
-
-/// 显式加载换算证据并验证已记录汇率子行,不加载完整执行详情。
-pub(crate) fn read_sizing_rows(
-    connection: &Connection,
-    record_id: i64,
-) -> Result<Value, AnalysisError> {
-    let id = json!(record_id);
-    let mut sizings =
-        crate::business_detail::load(connection, "execution_symbol_sizing", "record_id", &id)
-            .map_err(facts_error)?;
-    let conversions =
-        crate::business_detail::load(connection, "execution_symbol_conversion", "record_id", &id)
-            .map_err(facts_error)?;
-    let mut by_path = Map::new();
-    for row in conversions {
-        let path = row
-            .get("path")
-            .and_then(Value::as_str)
-            .ok_or_else(|| facts_error("Invalid symbol conversion path"))?
-            .to_owned();
-        if by_path.insert(path.clone(), Value::Object(row)).is_some() {
-            return Err(facts_error(format!("Duplicate symbol fact at {path}")));
-        }
-    }
-    sizings.sort_by_key(|row| row.get("ordinal").and_then(Value::as_i64).unwrap_or(0));
-    let mut result = Map::new();
-    for row in sizings {
-        let sizing = decode_object(&row, SIZING_FIELDS)?;
-        let Value::Object(mut sizing) = sizing else {
-            continue;
-        };
-        let path = row
-            .get("path")
-            .and_then(Value::as_str)
-            .ok_or_else(|| facts_error("Invalid symbol sizing path"))?;
-        let conversion_path = join_pointer(path, "value_conversion");
-        let conversion = by_path.get(&conversion_path).and_then(Value::as_object);
-        if row
-            .get("conversion_recorded")
-            .is_some_and(super::encode::is_truthy)
-            && conversion.is_none()
-        {
-            return Err(facts_error(format!(
-                "Missing sizing conversion fact at {conversion_path}"
-            )));
-        }
-        if let Some(conversion) = conversion {
-            sizing.insert(
-                "value_conversion".into(),
-                decode_object(conversion, CONVERSION_FIELDS)?,
-            );
-        }
-        let key = row
-            .get("map_key")
-            .and_then(Value::as_str)
-            .ok_or_else(|| facts_error(format!("Invalid symbol map key at {path}")))?;
-        result.insert(key.into(), Value::Object(sizing));
-    }
-    Ok(Value::Object(result))
 }
