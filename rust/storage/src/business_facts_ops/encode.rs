@@ -489,21 +489,16 @@ fn collection_state(body: &Map<String, Value>, key: &str, expects_object: bool) 
     if invalid.is_some_and(|invalid| invalid.contains_key(key)) {
         return "invalid";
     }
-    let Some(value) = body.get(key) else {
-        return "absent";
-    };
-    if value.is_null() {
-        return "null";
-    }
-    let matches = if expects_object {
-        value.is_object()
-    } else {
-        value.is_array()
-    };
-    if matches {
-        "value"
-    } else {
-        "invalid"
+    container_kind(body, key, expects_object)
+}
+
+pub(super) fn container_kind(body: &Map<String, Value>, key: &str, object: bool) -> &'static str {
+    match body.get(key) {
+        None => "absent",
+        Some(Value::Null) => "null",
+        Some(Value::Object(_)) if object => "value",
+        Some(Value::Array(_)) if !object => "value",
+        _ => "invalid",
     }
 }
 
