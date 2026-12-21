@@ -428,6 +428,9 @@ def _run_engine(runtime, pump, facts, row, notification, closed):
         result = _trading.closed_result(pump.book)
     else:
         result = execution_result(pump.engine, row.execution_id, pump.strategies, pump.snapshot, pump.method)
+        for item in result["symbol_results"].values():
+            item["sizing"] = to_payload(item["sizing"])
+            item["memory"] = to_payload(item["memory"])
     result.update(execution_kind=row.kind.value, broker_type=runtime.broker_type, execution_time=elapsed)
     fields = None
     if facts.get("server_notification"):
