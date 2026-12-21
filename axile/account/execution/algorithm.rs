@@ -106,7 +106,7 @@ impl Run {
         self.complete(cmd.0.clone(), response);
     }
     fn authorize_exercise(&self, py: Python<'_>, cmd: &PyCommand) -> PyResult<()> {
-        self.exercise(py, cmd)
+        self.exercise(py, &cmd.0)
     }
 }
 
@@ -178,7 +178,6 @@ impl Run {
             let run = handle.bind(py);
             let state = run.get();
             let perform = || {
-                let cmd = Bound::new(py, PyCommand(command))?;
                 let frozen = py
                     .import("axile.brokers.catalog_execution")?
                     .getattr("catalog_frozen")?;
@@ -191,8 +190,8 @@ impl Run {
                 let result = dispatch::with_command(
                     &state.session.identity.instance_id,
                     &state.engine,
-                    &cmd.get().0,
-                    || commands::perform(run, &cmd),
+                    &command,
+                    || commands::perform(run, &command),
                 );
                 frozen.call_method1("reset", (token,))?;
                 result

@@ -8,7 +8,7 @@ use super::{
     orders, planning, Ledger,
 };
 use axile_accounting::{
-    engine::{Action, Cancellation, Cleanup, Reply, Sweep},
+    engine::{Action, Cancellation, Cleanup, Command, Reply, Sweep},
     resident::Key,
 };
 use pyo3::{
@@ -16,7 +16,7 @@ use pyo3::{
     prelude::*,
     types::PyDict,
 };
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 pub(super) fn truth(exc: &Bound<'_, PyAny>, name: &str) -> bool {
     exc.getattr(name)
@@ -104,14 +104,14 @@ pub(super) fn failure(py: Python<'_>, err: &PyErr) -> PyResult<ErrorRow> {
     Ok((code.into(), detail.extract()?, false, None))
 }
 
-pub(super) fn perform(slf: &Bound<'_, Run>, cmd: &Bound<'_, PyCommand>) -> PyResult<Reply> {
+pub(super) fn perform(slf: &Bound<'_, Run>, cmd: &Arc<Command>) -> PyResult<Reply> {
     let py = slf.py();
     let run = slf.get();
     let owner = run.owner.bind(py);
-    let action = &cmd.get().0.action;
+    let action = &cmd.action;
     let mut reply = Reply::default();
     match action {
-        Action::Plan(_) => return planning::plan(py, run, &cmd.get().0),
+        Action::Plan(_) => return planning::plan(py, run, cmd),
         Action::Subscribe(symbols) => {
             let quotes = owner.getattr("broker")?.call_method1("subscribe_quotes", (symbols.clone(),))?;
             for symbol in symbols {
@@ -138,11 +138,11 @@ pub(super) fn perform(slf: &Bound<'_, Run>, cmd: &Bound<'_, PyCommand>) -> PyRes
             owner.getattr("broker")?.call_method0("check_orders")?;
         }
         Action::Exercise(..) | Action::QueryExercise(_) => {
-            let symbol = &cmd.get().0.symbol;
+            let symbol = &cmd.symbol;
             let record = if let Action::Exercise(action, qty, _) = action {
                 let authorize = py
                     .import("functools")?
-                    .call_method1("partial", (slf.getattr("authorize_exercise")?, cmd))?;
+                    .call_method1("partial", (slf.getattr("authorize_exercise")?, PyCommand(cmd.clone())))?;
                 owner.getattr("broker")?
                     .call_method1("exercise", (symbol, action, *qty, authorize))?
             } else if let Action::QueryExercise(id) = action {
@@ -165,7 +165,7 @@ pub(super) fn perform(slf: &Bound<'_, Run>, cmd: &Bound<'_, PyCommand>) -> PyRes
         Action::RefreshCash => refresh(py, run)?,
         Action::Stop(unconfirmed, rows) => return Err(stop(py, run, *unconfirmed, rows)?),
         Action::Launch => unreachable!(),
-        _ => query(owner, action, Some(cmd.get().0.ticket))?,
+        _ => query(owner, action, Some(cmd.ticket))?,
     }
     Ok(reply)
 }

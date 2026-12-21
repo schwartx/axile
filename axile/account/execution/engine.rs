@@ -1,7 +1,5 @@
 //! 执行命令在同一进程内传递。只有实际需要该命令的 I/O 适配器才提取载荷。
-use axile_accounting::engine::{
-    self, Action, Cleanup, Command, Condition, Intent,
-};
+use axile_accounting::engine::{self, Command, Condition, Intent};
 use axile_accounting::sizing::Sizing;
 use super::facts::PyQuantities;
 use super::codec::{member, TargetSizingDecision};
@@ -93,46 +91,6 @@ pub(super) fn intent(kind: &str, handle: u64, q: Request) -> PyResult<Intent> {
     })
 }
 
-#[pyclass(
-    frozen,
-    name = "ExecutionCommand",
-    module = "axile.shared._native._trading"
-)]
+// 仅供算法完成和行权授权回调传回原始命令。
+#[pyclass(frozen)]
 pub(super) struct PyCommand(pub(super) std::sync::Arc<Command>);
-
-#[pymethods]
-impl PyCommand {
-    #[getter]
-    fn ticket(&self) -> u64 {
-        self.0.ticket
-    }
-    #[getter]
-    fn leg(&self) -> u64 {
-        self.0.leg
-    }
-    #[getter]
-    fn symbol(&self) -> &str {
-        &self.0.symbol
-    }
-    #[getter]
-    pub(super) fn kind(&self) -> &'static str {
-        match &self.0.action {
-            Action::Plan(_) => "plan",
-            Action::QueryOrders => "query_orders",
-            Action::CheckOrders => "check_orders",
-            Action::Cancel(..) => "cancel",
-            Action::Reconcile(_) => "reconcile",
-            Action::Trades(_) => "trades",
-            Action::Subscribe(_) => "subscribe",
-            Action::Launch => "launch",
-            Action::Submit(_) => "submit",
-            Action::RefreshCash => "refresh_cash",
-            Action::Exercise(..) => "exercise",
-            Action::QueryExercise(_) => "query_exercise",
-            Action::Cleanup(Cleanup::Query(_)) => "cleanup_query",
-            Action::Cleanup(Cleanup::Cancel(_)) => "cleanup_cancel",
-            Action::Cleanup(Cleanup::Reconcile(_)) => "cleanup_reconcile",
-            Action::Stop(..) => "stop",
-        }
-    }
-}

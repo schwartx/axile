@@ -362,7 +362,6 @@ pub(super) fn register(m: &pyo3::Bound<'_, pyo3::types::PyModule>) -> pyo3::PyRe
     m.add_function(wrap_pyfunction!(output::is_success_status, m)?)?;
     m.add_function(wrap_pyfunction!(planning::position_targets, m)?)?;
     m.add_function(wrap_pyfunction!(engine::volume_bounds, m)?)?;
-    m.add_class::<engine::PyCommand>()?;
     m.add_class::<engine::PyOrderState>()?;
     m.add_class::<engine::PyProgress>()?;
     m.add_function(wrap_pyfunction!(executor::preview_weights, m)?)?;

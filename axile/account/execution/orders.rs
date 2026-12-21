@@ -5,20 +5,19 @@ use super::{
     commands::{execution_error, rejected, truth},
     context::validate_quote,
     dispatch,
-    engine::PyCommand,
     ledger,
     price::PyPrice,
     Ledger, PyOrder,
 };
 use axile_accounting::{
-    engine::{Action, Submission},
+    engine::{Action, Command, Submission},
     resident::Key,
     session::OrderMetadata,
 };
 use pyo3::{exceptions::PyRuntimeError, prelude::*, types::PyDict};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Mutex,
+    Arc, Mutex,
 };
 
 pyo3::create_exception!(_trading, CancelNotAllowedError, PyRuntimeError);
@@ -39,24 +38,24 @@ fn invalidate_assets(ledger: &Ledger, book: &Bound<'_, Ledger>) -> PyResult<()> 
 }
 
 impl Run {
-    fn authorize(&self, cmd: &axile_accounting::engine::Command, valuable: Option<bool>) -> PyResult<bool> {
+    fn authorize(&self, cmd: &Command, valuable: Option<bool>) -> PyResult<bool> {
         let clock = &self.control.clock;
         self.engine.authorize(&self.key, cmd, clock.monotonic(), clock.ms(), valuable).map_err(ledger::command_error)
     }
-    pub(super) fn exercise(&self, py: Python<'_>, cmd: &PyCommand) -> PyResult<()> {
+    pub(super) fn exercise(&self, py: Python<'_>, cmd: &Command) -> PyResult<()> {
         self.checkpoint()?;
-        let valuable = if cmd.0.requires_valuation() {
+        let valuable = if cmd.requires_valuation() {
             Some(
                 self.owner
                     .bind(py)
                     .getattr("broker")?
-                    .call_method1("is_exercise_valuable", (&cmd.0.symbol,))?
+                    .call_method1("is_exercise_valuable", (&cmd.symbol,))?
                     .extract()?,
             )
         } else {
             None
         };
-        self.authorize(&cmd.0, valuable)?;
+        self.authorize(cmd, valuable)?;
         self.owner
             .bind(py)
             .getattr("broker")?.call_method1("require_order_ready", (&self.key,))?;
@@ -72,7 +71,7 @@ struct Request {
     ledger: Ledger,
     owner: Py<PyAny>,
     symbol: String,
-    execution: Option<(Py<Run>, Py<PyCommand>)>,
+    execution: Option<(Py<Run>, Arc<Command>)>,
     order_id: Option<String>,
     event: Option<String>,
     ticket: Option<u64>,
@@ -115,13 +114,13 @@ impl Request {
         {
             owner.getattr("broker")?.call_method1("require_order_ready", (&run.key,))?;
         }
-        run.authorize(&cmd.get().0, None)?;
-        let Action::Submit(s) = &cmd.get().0.action else {
+        run.authorize(cmd, None)?;
+        let Action::Submit(s) = &cmd.action else {
             unreachable!()
         };
         validate_quote(
             self.owner.bind(py),
-            &cmd.get().0.symbol,
+            &cmd.symbol,
             self.quote.as_ref(),
             if s.market && s.parent.is_none() {
                 "sizing"
@@ -137,13 +136,13 @@ impl Request {
     ) -> PyResult<Bound<'py, PyAny>> {
         self.validate(py)?;
         let (run, cmd) = self.execution.as_ref().unwrap();
-        let Action::Submit(s) = &cmd.get().0.action else {
+        let Action::Submit(s) = &cmd.action else {
             unreachable!()
         };
         let owner = self.owner.bind(py);
         let (rules, conversion) = {
             let strategies = run.get().strategies.lock().unwrap();
-            let strategy = &strategies[&cmd.get().0.symbol];
+            let strategy = &strategies[&cmd.symbol];
             (
                 strategy.rules.clone_ref(py),
                 strategy.conversion.as_ref().map(|item| item.clone_ref(py)),
@@ -355,7 +354,7 @@ impl Request {
         let stock = owner.getattr("session_kind")?.eq("cn_stock")?;
         if self.order_id.is_some() {
             if let Some((run, cmd)) = &self.execution {
-                if self.ticket.is_some() && !run.get().authorize(&cmd.get().0, None)? {
+                if self.ticket.is_some() && !run.get().authorize(cmd, None)? {
                     return Err(execution_error(
                         py,
                         "COMMON.EXECUTION.CANCELLED",
@@ -385,7 +384,7 @@ impl Request {
                 )?);
             }
             if stock
-                && matches!(&cmd.get().0.action,Action::Submit(s) if s.market)
+                && matches!(&cmd.action,Action::Submit(s) if s.market)
                 && owner
                     .call_method0("stock_auction")?
                     .is_truthy()?
@@ -399,7 +398,7 @@ impl Request {
             }
             self.ledger
                 .lock()
-                .sending(&self.symbol, cmd.get().0.ticket)
+                .sending(&self.symbol, cmd.ticket)
                 .map_err(ledger::command_error)?;
             if let Some(order) = order {
                 let key = (
@@ -424,19 +423,19 @@ impl Request {
 
 pub(super) fn submit(
     slf: &Bound<'_, Run>,
-    cmd: &Bound<'_, PyCommand>,
+    cmd: &Arc<Command>,
     sub: &Submission,
 ) -> PyResult<String> {
     let run = slf.get();
     let py = slf.py();
     let owner = run.owner.bind(py);
     let broker = owner.getattr("broker")?;
-    let symbol = &cmd.get().0.symbol;
+    let symbol = &cmd.symbol;
     let leg = run
         .legs
         .lock()
         .unwrap()
-        .get(&cmd.get().0.leg)
+        .get(&cmd.leg)
         .map(|leg| leg.clone_ref(py));
     let quote = leg.and_then(|leg| leg.get().decision(py, sub.intent));
     if quote.is_none() {
@@ -468,10 +467,10 @@ pub(super) fn submit(
         ledger: run.engine.ledger.clone(),
         owner: owner.clone().unbind(),
         symbol: symbol.clone(),
-        execution: Some((slf.clone().unbind(), cmd.clone().unbind())),
+        execution: Some((slf.clone().unbind(), cmd.clone())),
         order_id: None,
         event: None,
-        ticket: Some(cmd.get().0.ticket),
+        ticket: Some(cmd.ticket),
         fields: fields.unbind(),
         quote,
         confirmed: false.into(),
@@ -511,16 +510,16 @@ pub(super) fn cancel(
     owner: &Bound<'_, PyAny>,
     key: &Key,
     event: Option<&str>,
-    command: Option<(&Bound<'_, Run>, &Bound<'_, PyCommand>)>,
+    command: Option<(&Bound<'_, Run>, &Arc<Command>)>,
 ) -> PyResult<bool> {
     let py = owner.py();
     let mut ticket = None;
     if let Some((run, cmd)) = command {
-        if matches!(cmd.get().0.action, Action::Cancel(..)) {
-            if !run.get().authorize(&cmd.get().0, None)? {
+        if matches!(cmd.action, Action::Cancel(..)) {
+            if !run.get().authorize(cmd, None)? {
                 return Ok(true);
             }
-            ticket = Some(cmd.get().0.ticket);
+            ticket = Some(cmd.ticket);
         }
     }
     let fields = PyDict::new(py);
@@ -534,7 +533,7 @@ pub(super) fn cancel(
             .clone(),
         owner: owner.clone().unbind(),
         symbol: key.0.clone(),
-        execution: command.map(|(r, c)| (r.clone().unbind(), c.clone().unbind())),
+        execution: command.map(|(r, c)| (r.clone().unbind(), c.clone())),
         order_id: Some(key.1.clone()),
         event: event.map(String::from),
         ticket,
