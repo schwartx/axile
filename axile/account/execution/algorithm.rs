@@ -18,7 +18,7 @@ use axile_accounting::engine::{Command, Notice, Reply};
 use pyo3::{exceptions::PyMemoryError, prelude::*, types::PyDict};
 use std::sync::{Arc, Mutex};
 
-pub(super) struct Strategy {
+pub(super) struct AlgorithmState {
     pub name: String,
     pub memory: Py<PyDict>,
     pub initial: Option<Py<super::price::PyPrice>>,

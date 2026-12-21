@@ -1,5 +1,5 @@
 //! 执行目标、品种交易窗口和委托限制在同一轮计划上冻结。
-use super::{algorithm::Strategy, driver::Run};
+use super::{algorithm::AlgorithmState, driver::Run};
 use crate::runtime::ledger::Ledger;
 use axile_accounting::engine::{self, Plan, Rules};
 use axile_storage::python::json_to_py;
@@ -308,7 +308,7 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
         let reference_tick = reference.extract()?;
         {
             let mut strategies = run.strategies.lock().unwrap();
-            let strategy = strategies.entry(symbol.into()).or_insert_with(|| Strategy {
+            let strategy = strategies.entry(symbol.into()).or_insert_with(|| AlgorithmState {
                 name: name.into(),
                 memory: PyDict::new(py).unbind(),
                 initial: None,
