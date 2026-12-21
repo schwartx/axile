@@ -58,6 +58,9 @@ def resolve_quote_time(
             else clock >= s.time_begin or clock < s.time_end
         )
     ]
+    # 大商所收盘快照可能带毫秒（如 23:00:00.030），仅匹配日期，保留原始时刻。
+    if not matches and sessions[0].exchange_id == "DCE":
+        matches = [s for s in night if clock.replace(microsecond=0) == s.time_end]
     if not matches:
         return native_time, "native", ""
     if len(matches) != 1:
