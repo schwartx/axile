@@ -7,7 +7,7 @@ from axile.shared.protocol import account_pb2 as axile_dot_shared_dot_protocol_d
 
 class AccountServiceStub(object):
     """Regenerate with grpcio-tools 1.62.3 in an isolated environment:
-    python -m grpc_tools.protoc -Isrc --python_out=src --pyi_out=src --grpc_python_out=src src/axile/shared/protocol/account.proto
+    python -m grpc_tools.protoc -I. --python_out=. --pyi_out=. --grpc_python_out=. axile/shared/protocol/account.proto
     """
 
     def __init__(self, channel):
@@ -185,7 +185,7 @@ class AccountServiceStub(object):
 
 class AccountServiceServicer(object):
     """Regenerate with grpcio-tools 1.62.3 in an isolated environment:
-    python -m grpc_tools.protoc -Isrc --python_out=src --pyi_out=src --grpc_python_out=src src/axile/shared/protocol/account.proto
+    python -m grpc_tools.protoc -I. --python_out=. --pyi_out=. --grpc_python_out=. axile/shared/protocol/account.proto
     """
 
     def Identify(self, request, context):
@@ -563,7 +563,7 @@ def add_AccountServiceServicer_to_server(servicer, server):
  # This class is part of an EXPERIMENTAL API.
 class AccountService(object):
     """Regenerate with grpcio-tools 1.62.3 in an isolated environment:
-    python -m grpc_tools.protoc -Isrc --python_out=src --pyi_out=src --grpc_python_out=src src/axile/shared/protocol/account.proto
+    python -m grpc_tools.protoc -I. --python_out=. --pyi_out=. --grpc_python_out=. axile/shared/protocol/account.proto
     """
 
     @staticmethod

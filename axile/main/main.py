@@ -118,7 +118,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--reload-dir",
         action="append",
         default=[],
-        help="热重载监听目录，可多次传入；默认监听 src/axile 与用户算法目录",
+        help="热重载监听目录，可多次传入；默认监听 axile 与用户算法目录",
     )
     return parser
 

@@ -29,7 +29,7 @@ jobs:
       run: |
         export CARGO_TARGET_DIR="$RUNNER_TEMP/axile-regression"
         run_suite() {
-          local manifest="src/axile/shared/$1/Cargo.toml"
+          local manifest="axile/shared/$1/Cargo.toml"
           if [ "$1" = trading ]; then manifest=Cargo.toml; fi
           cargo test --locked --manifest-path "$manifest" "${@:2}" | tee "$RUNNER_TEMP/$1.log"
           grep -Eq 'test result: ok. [1-9][0-9]* passed' "$RUNNER_TEMP/$1.log"
@@ -52,7 +52,7 @@ jobs:
     - uses: actions/download-artifact@v4
       with:
         name: axile-native-core-linux-x86_64
-        path: src/axile/shared/_native
+        path: axile/shared/_native
     - uses: actions/setup-python@v5
       with:
         python-version: '3.12'
@@ -74,7 +74,7 @@ jobs:
     - uses: actions/download-artifact@v4
       with:
         name: axile-native-core-linux-x86_64
-        path: src/axile/shared/_native
+        path: axile/shared/_native
 
     - name: Set up Python
       uses: actions/setup-python@v5
@@ -116,7 +116,7 @@ jobs:
     - uses: actions/download-artifact@v4
       with:
         name: axile-native-core-${{ matrix.platform }}
-        path: src/axile/shared/_native
+        path: axile/shared/_native
     - name: Use manylinux CPython
       if: runner.os == 'Linux'
       shell: bash
@@ -168,12 +168,12 @@ jobs:
     - uses: actions/download-artifact@v4
       with:
         name: axile-native-core-${{ matrix.platform }}
-        path: src/axile/shared/_native
+        path: axile/shared/_native
 
     - uses: actions/download-artifact@v4
       with:
         name: axile-web-ui
-        path: src/axile/main/_static
+        path: axile/main/_static
 
     - name: Verify tag matches project version
       if: github.event_name == 'push'

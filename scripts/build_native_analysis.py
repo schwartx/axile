@@ -32,7 +32,7 @@ def main() -> None:
     target_dir = target_dir.expanduser()
     if not target_dir.is_absolute():
         target_dir = ROOT / target_dir
-    native = ROOT / "src" / "axile" / "shared" / "_native"
+    native = ROOT / "axile" / "shared" / "_native"
     native.mkdir(parents=True, exist_ok=True)
     verify = runpy.run_path(str(ROOT / "hatch_build.py"))["verify_native_extension"]
     profile = "debug" if args.debug else "release"

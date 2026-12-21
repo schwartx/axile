@@ -31,7 +31,7 @@ def observe(args, root, directory, *, worker_script, phase_names):
     environment = dict(
         os.environ,
         AXILE_CONFIG_TOML=str(config),
-        PYTHONPATH=str(root / "src"),
+        PYTHONPATH=str(root),
         PYTHONHASHSEED="0",
         OMP_NUM_THREADS="1",
         OPENBLAS_NUM_THREADS="1",

@@ -102,10 +102,10 @@ class NativeAnalysisBuildHook(BuildHookInterface):
 
     def initialize(self, version: str, build_data: dict[str, Any]) -> None:
         """Include validated native artifacts with the crate's CPython 3.12 stable ABI tag."""
-        native_dir = Path(self.root) / "src" / "axile" / "shared" / "_native"
+        native_dir = Path(self.root) / "axile" / "shared" / "_native"
         extension = native_dir / ("_core.pyd" if os.name == "nt" else "_core.abi3.so")
         verify_native_extension(extension)
-        build_data.setdefault("force_include", {})[str(extension)] = extension.relative_to(Path(self.root) / "src").as_posix()
+        build_data.setdefault("force_include", {})[str(extension)] = extension.relative_to(Path(self.root)).as_posix()
         # A local build has not been audited for manylinux/musllinux compliance.
         platform = next(tag.platform for tag in sys_tags() if not tag.platform.startswith(("manylinux", "musllinux")))
         build_data["pure_python"] = False

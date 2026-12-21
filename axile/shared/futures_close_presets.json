@@ -1,7 +1,7 @@
 {
   "version": "2026-10-16.2",
   "notice": "手续费说明来自用户提供的九期网 2026-10-15 数据，具体月份见说明；空白表示未知，不代表账户实际费率。仅支持选择平今平昨的交易所按预设顺序报单。",
-  "source": "src/axile/shared/futures_close_fees_2026-10-15.csv",
+  "source": "axile/shared/futures_close_fees_2026-10-15.csv",
   "exchanges": {
     "CFFEX": {
       "can_choose": false,

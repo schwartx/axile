@@ -93,9 +93,9 @@ algorithm = {
 
 ## 继续阅读现有实现
 
-- [单边挂单](https://github.com/zengbin93/axile/blob/main/src/axile/algorithms/defaults/single_maker/README.md)
-- [TWAP](https://github.com/zengbin93/axile/blob/main/src/axile/algorithms/defaults/twap/README.md)
-- [POV](https://github.com/zengbin93/axile/blob/main/src/axile/algorithms/defaults/pov/README.md)
+- [单边挂单](https://github.com/zengbin93/axile/blob/main/axile/algorithms/defaults/single_maker/README.md)
+- [TWAP](https://github.com/zengbin93/axile/blob/main/axile/algorithms/defaults/twap/README.md)
+- [POV](https://github.com/zengbin93/axile/blob/main/axile/algorithms/defaults/pov/README.md)
 
 ## 开发自定义下单算法
 

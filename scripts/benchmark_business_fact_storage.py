@@ -434,7 +434,7 @@ def prepare_database(path: Path, checkout: Path) -> None:
     engine = sa.create_engine(f"sqlite:///{path}")
     try:
         config = Config(str(checkout / "alembic.ini"))
-        config.set_main_option("script_location", str(checkout / "src/axile/main/alembic"))
+        config.set_main_option("script_location", str(checkout / "axile/main/alembic"))
         with engine.begin() as connection:
             config.attributes["connection"] = connection
             command.upgrade(config, "head")
@@ -570,7 +570,7 @@ def source_manifest(checkout: Path) -> dict[str, str]:
     """Freeze Python, Rust, SQL, Cargo inputs and packaged native artifacts."""
     paths = {
         path
-        for path in (checkout / "src/axile").rglob("*")
+        for path in (checkout / "axile").rglob("*")
         if path.is_file()
         and "__pycache__" not in path.parts
         and (path.suffix in (".py", ".rs", ".sql", ".json", ".toml", ".ini") or "_native" in path.parts)
@@ -582,8 +582,8 @@ def source_manifest(checkout: Path) -> dict[str, str]:
             "uv.lock",
             "alembic.ini",
             "hatch_build.py",
-            "src/axile/shared/storage/Cargo.toml",
-            "src/axile/shared/storage/Cargo.lock",
+            "axile/shared/storage/Cargo.toml",
+            "axile/shared/storage/Cargo.lock",
             "Cargo.toml",
             "Cargo.lock",
             "build.rs",
@@ -621,7 +621,7 @@ def native_artifact(root: Path) -> dict:
     from axile.shared._native import _core
 
     loaded_path = Path(_core.__file__).absolute()
-    if not loaded_path.is_relative_to(root.resolve() / "src/axile"):
+    if not loaded_path.is_relative_to(root.resolve() / "axile"):
         raise RuntimeError("Native extension was loaded outside the requested checkout")
     path = loaded_path.resolve()
     digest, versions, source_ids = hashlib.sha256(), set(), set()
@@ -871,7 +871,7 @@ def writer_connections(items: list[dict], path: Path, layout: str):
 def run_measurement(args) -> dict:
     """Measure one frozen checkout; callers schedule old/new runs exclusively."""
     checkout = args.checkout.resolve()
-    sys.path.insert(0, str(checkout / "src"))
+    sys.path.insert(0, str(checkout))
     identity = source_identity(checkout, args.expected_commit, allow_dirty_smoke=args.allow_dirty_smoke)
     frozen_source_hash = source_hash(checkout)
     frozen_harness_hash = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()

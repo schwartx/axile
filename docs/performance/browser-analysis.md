@@ -1,6 +1,6 @@
 # 浏览器本地分析
 
-实盘绩效页的成本筛选、滑点分布和未保存费率试算，使用 Web Worker 内的 WASM。收益引擎与成交成本口径来自 `src/axile/shared/analysis-core`，原生存储复用同一实现。
+实盘绩效页的成本筛选、滑点分布和未保存费率试算，使用 Web Worker 内的 WASM。收益引擎与成交成本口径来自 `axile/shared/analysis-core`，原生存储复用同一实现。
 
 ## 数据的归属
 

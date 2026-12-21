@@ -147,7 +147,7 @@ def prepare(directory: Path) -> dict:
 
 def worker(case: str, directory: Path) -> dict:
     """Time cold production imports separately, then measure the same public entrypoints."""
-    sys.path.insert(0, str(ROOT / "src"))
+    sys.path.insert(0, str(ROOT))
     time.tzset()
     started = time.perf_counter()
     from axile.shared import log_files
@@ -202,15 +202,15 @@ def source_hashes() -> dict[str, str]:
     files = [
         ROOT / name
         for name in (
-            "src/axile/shared/log_files.py",
-            "src/axile/main/evidence/logs.py",
-            "src/axile/main/evidence/archive.py",
-            "src/axile/main/evidence/models.py",
-            "src/axile/algorithms/utils/clock.py",
+            "axile/shared/log_files.py",
+            "axile/main/evidence/logs.py",
+            "axile/main/evidence/archive.py",
+            "axile/main/evidence/models.py",
+            "axile/algorithms/utils/clock.py",
         )
     ]
-    files += sorted((ROOT / "src/axile/shared/storage/src").glob("log*.rs"))
-    files += [path for path in (ROOT / "src/axile/shared/_native").glob("_core.*") if path.suffix in (".so", ".pyd")]
+    files += sorted((ROOT / "axile/shared/storage/src").glob("log*.rs"))
+    files += [path for path in (ROOT / "axile/shared/_native").glob("_core.*") if path.suffix in (".so", ".pyd")]
     return {str(path.relative_to(ROOT)): digest(path) for path in files}
 
 
@@ -232,7 +232,7 @@ def main() -> None:
         parser.error(f"Preserve previous results: {output}")
     data = prepare(args.directory)
     hashes = source_hashes()
-    environment = dict(os.environ, PYTHONPATH=str(ROOT / "src"), PYTHONHASHSEED="0", TZ="UTC")
+    environment = dict(os.environ, PYTHONPATH=str(ROOT), PYTHONHASHSEED="0", TZ="UTC")
     results = {}
     started = time.perf_counter()
     for case in CASES:

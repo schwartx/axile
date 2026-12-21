@@ -2,9 +2,9 @@ fn main() {
     #[cfg(feature = "python")]
     {
         build_presets();
-        let proto = "src/axile/shared/protocol/account.proto";
+        let proto = "axile/shared/protocol/account.proto";
         println!("cargo:rerun-if-changed={proto}");
-        let mut compiler = protox::Compiler::new(["src/axile/shared/protocol"]).unwrap();
+        let mut compiler = protox::Compiler::new(["axile/shared/protocol"]).unwrap();
         compiler.include_imports(true).open_file(proto).unwrap();
         let pool = compiler.descriptor_pool();
         let service = pool
@@ -50,13 +50,13 @@ fn main() {
 }
 
 #[cfg(feature = "python")]
-#[path = "src/axile/shared/trading/product_index.rs"]
+#[path = "axile/shared/trading/product_index.rs"]
 mod product_index;
 
 #[cfg(feature = "python")]
 fn build_presets() {
     use std::{fs, path::PathBuf};
-    const SOURCE: &str = "src/axile/shared/futures_close_presets.json";
+    const SOURCE: &str = "axile/shared/futures_close_presets.json";
     println!("cargo:rerun-if-changed={SOURCE}");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let mut data: serde_json::Value = serde_json::from_slice(&fs::read(SOURCE).unwrap()).unwrap();

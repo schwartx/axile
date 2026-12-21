@@ -76,10 +76,10 @@ Rust 测试按业务选择 crate，使用工作树外的任务专用 `CARGO_TARG
 例如，以下命令分别检查分析、存储和原始回放。原始回放测试需要 `raw-only`。
 
 ```bash
-cargo test --locked --manifest-path src/axile/shared/analysis-core/Cargo.toml
-cargo test --locked --manifest-path src/axile/shared/storage/Cargo.toml
-cargo test --locked --manifest-path src/axile/shared/storage/Cargo.toml --features python
-cargo test --locked --manifest-path src/axile/shared/replay-heat/Cargo.toml --features raw-only
+cargo test --locked --manifest-path axile/shared/analysis-core/Cargo.toml
+cargo test --locked --manifest-path axile/shared/storage/Cargo.toml
+cargo test --locked --manifest-path axile/shared/storage/Cargo.toml --features python
+cargo test --locked --manifest-path axile/shared/replay-heat/Cargo.toml --features raw-only
 ```
 
 默认存储测试不包含 `python` 特性下的代码。跨语言行为另用当前源码构建的原生扩展验证。

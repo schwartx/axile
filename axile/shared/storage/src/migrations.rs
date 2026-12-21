@@ -1193,7 +1193,7 @@ pub(crate) fn test_database() -> Connection {
 #[cfg(test)]
 fn load_0033(db: &Connection) {
     // The frozen dump lists indexes before their tables.
-    let ddl = include_str!("../../../../../tests/fixtures/rust_store/v0.23.1.sql");
+    let ddl = include_str!("../../../../tests/fixtures/rust_store/v0.23.1.sql");
     let (indexes, tables) = ddl.split_at(ddl.find("CREATE TABLE ").unwrap());
     db.execute_batch(tables).unwrap();
     db.execute_batch(indexes).unwrap();

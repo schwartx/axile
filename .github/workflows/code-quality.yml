@@ -50,7 +50,7 @@ jobs:
       run: |
         cargo fmt --manifest-path Cargo.toml -- --check
         for crate in analysis-core storage accounting replay replay-heat; do
-          cargo fmt --manifest-path "src/axile/shared/$crate/Cargo.toml" -- --check
+          cargo fmt --manifest-path "axile/shared/$crate/Cargo.toml" -- --check
         done
 
   lint:
@@ -75,17 +75,17 @@ jobs:
 
     - name: Run Ruff formatter check
       run: |
-        uv run --no-sync ruff format --check src/axile tests
+        uv run --no-sync ruff format --check axile tests
       continue-on-error: false
 
     - name: Run Ruff lint
       run: |
-        uv run --no-sync ruff check src/axile tests
+        uv run --no-sync ruff check axile tests
       continue-on-error: false
 
     - name: Run Ruff complexity gate
       run: |
-        uv run --no-sync ruff check src/axile/algorithms --select C901
+        uv run --no-sync ruff check axile/algorithms --select C901
       continue-on-error: false
 
     - uses: oven-sh/setup-bun@v2

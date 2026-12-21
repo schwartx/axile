@@ -139,8 +139,8 @@ def imported_sources(root: Path) -> dict[str, str]:
         if (name == "axile" or name.startswith("axile.")) and filename:
             imported = Path(filename).absolute()
             resolved = imported.resolve()
-            if not imported.is_relative_to(root / "src/axile") or (
-                imported.suffix == ".py" and not resolved.is_relative_to(root / "src/axile")
+            if not imported.is_relative_to(root / "axile") or (
+                imported.suffix == ".py" and not resolved.is_relative_to(root / "axile")
             ):
                 raise RuntimeError(f"Wrong Axile import source: {name}")
             paths[name] = str(resolved)
@@ -488,7 +488,7 @@ def observe(config: dict, directory: Path, mode: str) -> dict:
     environment = {key: value for key, value in os.environ.items() if not key.startswith(("AXILE_", "PYTHONPATH"))}
     environment.update(
         AXILE_CONFIG_TOML=str(settings),
-        PYTHONPATH=str(Path(config["root"]) / "src"),
+        PYTHONPATH=str(Path(config["root"])),
         PYTHONHASHSEED="0",
         OMP_NUM_THREADS="1",
         OPENBLAS_NUM_THREADS="1",
@@ -668,7 +668,7 @@ def main() -> None:
     if len(sys.argv) == 3 and sys.argv[1] in {"--server", "--client"}:
         config = json.loads(Path(sys.argv[2]).read_text())
         if sys.argv[1] == "--server":
-            sys.path.insert(0, str(Path(config["root"]) / "src"))
+            sys.path.insert(0, str(Path(config["root"])))
             with network_guard():
                 asyncio.run(serve(config))
         else:

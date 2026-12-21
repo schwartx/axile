@@ -404,8 +404,8 @@ def scan(root, audit=None):
         ):
             totals["data"] += sample.stat().st_size
     # PR 基线可能仍使用迁移前的双目录布局。
-    source = root / "src/axile"
-    python_root, rust_root = (source, source) if source.exists() else (root / "axile", root / "rust")
+    python_root = root / "axile"
+    rust_root = python_root if (python_root / "lib.rs").exists() else root / "rust"
     if audit is not None:
         for p in python_root.rglob("*.py"):
             count(p.read_bytes().splitlines(), "production")
@@ -476,7 +476,7 @@ def scan(root, audit=None):
 
 def snapshot(root, rev=None):
     """Use identical parsers on the base and local source."""
-    paths = ["tests", "src", "ui", "axile", "rust"]
+    paths = ["tests", "ui", "axile", "rust"]
     if rev:
         entries = git("ls-tree", "-r", "-z", rev, "--", *paths).split(b"\0")
         blobs = {}
@@ -542,7 +542,7 @@ def main():
 
 def inventory(metrics, lang):
     """Report physical files, test definitions and effective code lines."""
-    directory = {"rust": ("src/axile/", "rust/"), "python": "tests/", "ui": "ui/"}[lang]
+    directory = {"rust": ("axile/", "rust/"), "python": "tests/", "ui": "ui/"}[lang]
     files = tests = effective_lines = 0
     for (file, name), (_, m) in metrics.items():
         if not file.startswith(directory):

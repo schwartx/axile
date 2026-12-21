@@ -5,7 +5,7 @@ edition = "2021"
 publish = false
 
 [lib]
-path = "src/axile/lib.rs"
+path = "axile/lib.rs"
 crate-type = ["rlib", "cdylib"]
 
 [features]
@@ -29,11 +29,11 @@ async-stream = { version = "0.3", optional = true }
 pyo3-async-runtimes = { version = "0.29", features = ["tokio-runtime"], optional = true }
 prost = { version = "0.14", optional = true }
 subtle = { version = "2", optional = true }
-axile-storage = { path = "src/axile/shared/storage", optional = true, features = ["python"] }
-axile-replay = { path = "src/axile/shared/replay", optional = true }
+axile-storage = { path = "axile/shared/storage", optional = true, features = ["python"] }
+axile-replay = { path = "axile/shared/replay", optional = true }
 serde_json = { version = "1", optional = true }
-axile-trace = { path = "src/axile/shared/trace" }
-axile-accounting = { path = "src/axile/shared/accounting" }
+axile-trace = { path = "axile/shared/trace" }
+axile-accounting = { path = "axile/shared/accounting" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 rust_decimal = { version = "1.42.1", default-features = false }

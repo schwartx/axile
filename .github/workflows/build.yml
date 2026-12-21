@@ -44,9 +44,9 @@ jobs:
           ~/.cargo/registry
           ~/.cargo/git
           ${{ runner.temp }}/axile-storage-target
-        key: native-manylinux228-v1-${{ runner.os }}-${{ runner.arch }}-rust-1.99.1-python-3.12-${{ hashFiles('Cargo.lock', 'src/axile/shared/**/Cargo.lock') }}-${{ github.sha }}
+        key: native-manylinux228-v1-${{ runner.os }}-${{ runner.arch }}-rust-1.99.1-python-3.12-${{ hashFiles('Cargo.lock', 'axile/shared/**/Cargo.lock') }}-${{ github.sha }}
         restore-keys: |
-          native-manylinux228-v1-${{ runner.os }}-${{ runner.arch }}-rust-1.99.1-python-3.12-${{ hashFiles('Cargo.lock', 'src/axile/shared/**/Cargo.lock') }}-
+          native-manylinux228-v1-${{ runner.os }}-${{ runner.arch }}-rust-1.99.1-python-3.12-${{ hashFiles('Cargo.lock', 'axile/shared/**/Cargo.lock') }}-
     - name: Build native extension
       run: |
         export CARGO_TARGET_DIR="$RUNNER_TEMP/axile-storage-target"
@@ -57,7 +57,7 @@ jobs:
     - uses: actions/upload-artifact@v4
       with:
         name: axile-native-core-${{ matrix.platform }}
-        path: src/axile/shared/_native/_core.*
+        path: axile/shared/_native/_core.*
         if-no-files-found: error
 
   editor-ui:
@@ -91,14 +91,14 @@ jobs:
           ~/.cargo/registry
           ~/.cargo/git
           /tmp/axile-replay-heat-*
-        key: wasm-${{ runner.os }}-${{ runner.arch }}-rust-1.99.1-bindgen-0.2.130-${{ hashFiles('Cargo.lock', 'src/axile/shared/**/Cargo.lock', 'ui/scripts/build-replay-heat.ts') }}-${{ github.sha }}
+        key: wasm-${{ runner.os }}-${{ runner.arch }}-rust-1.99.1-bindgen-0.2.130-${{ hashFiles('Cargo.lock', 'axile/shared/**/Cargo.lock', 'ui/scripts/build-replay-heat.ts') }}-${{ github.sha }}
         restore-keys: |
-          wasm-${{ runner.os }}-${{ runner.arch }}-rust-1.99.1-bindgen-0.2.130-${{ hashFiles('Cargo.lock', 'src/axile/shared/**/Cargo.lock', 'ui/scripts/build-replay-heat.ts') }}-
+          wasm-${{ runner.os }}-${{ runner.arch }}-rust-1.99.1-bindgen-0.2.130-${{ hashFiles('Cargo.lock', 'axile/shared/**/Cargo.lock', 'ui/scripts/build-replay-heat.ts') }}-
     - run: bun run build
       working-directory: ui
     - uses: actions/upload-artifact@v4
       with:
         name: axile-web-ui
-        path: src/axile/main/_static/
+        path: axile/main/_static/
         include-hidden-files: true
         if-no-files-found: error
