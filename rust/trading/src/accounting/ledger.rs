@@ -771,7 +771,7 @@ impl PyLedger {
     }
     fn identify_trade(&self, trade: &PyTrade) -> PyResult<PyTrade> {
         let mut row = trade.row.clone();
-        row.0 .3 = row.0 .3.trim().to_owned();
+        axile_accounting::activity::normalize_fill(&mut row);
         row.1 .0 = self
             .0
             .trade_order(&row)

@@ -190,7 +190,7 @@ fn save_account_trades(
                         .or_else(|| links.get(&(symbol.clone(), order.clone()))),
                     symbol,
                     at,
-                    json!(trade_id).to_string(),
+                    json!(info.native_trade_id.as_ref().unwrap_or(trade_id)).to_string(),
                     json!(order).to_string(),
                     volume,
                     price,

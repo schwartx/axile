@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from axile.common.serialization import copy_data
 from axile.server._native import _core, _trading
 from tests.support._business_facts_test_support import rows
 from tests.support._execution_test_support import create_account
@@ -18,21 +19,22 @@ def test_retransmission_is_booked_and_recorded_once(tmp_path, early, native_data
     root = str(tmp_path)
     capture.start(capture.open(root, 1, "paired", '{"schema_version":2}'))
     ledger.bind_replay(capture)
-    fields = dict(trading_day="20260909", exchange_id="X", exchange_order_id="42")
+    fields = dict(trading_day="20260909", exchange_id="SHFE", exchange_order_id="42")
     order = _trading.Order("O", "A", "BUY", "LIMIT", 1, 100, status="已成交", filled_volume=1, avg_price=100, **fields)
     trade = _trading.Trade(
-        "T", "A", "" if early else "O", trade_volume=1, trade_price=100, direction="BUY", offset="OPEN", **fields
+        "0007", "A", "" if early else "O", trade_volume=1, trade_price=100, direction="BUY", offset="OPEN", **fields
     )
-    frame = (trade, (10, False, False), None if early else (order, ""))
+    terms = (10, False, False)
+    report = None if early else (order, "")
 
     ledger.prepare_execution("case")
     sending = ledger.begin_send("A", None)
-    first, effects = ledger.record_trade(*frame)
+    first, effects = ledger.record_trade(trade, terms, report)
     if early:
         assert not first
         first, effects = ledger.report(order, None, False, "")
     assert effects is not None
-    duplicate, _ = ledger.record_trade(*frame)
+    duplicate, _ = ledger.record_trade(copy_data(trade, update={"trade_id": " 7"}), terms, report)
     capture.finish(False)
 
     assert first and not duplicate
@@ -43,8 +45,8 @@ def test_retransmission_is_booked_and_recorded_once(tmp_path, early, native_data
     ledger.disconnect("drop")
     close_storage()
     (row,) = rows(native_database, "account_trade")
-    assert (json.loads(row["trade_id"]), row["execution_id"]) == ("T", "case")
-    assert [trade.trade_id for trade in ledger.order_trades(("A", "O"))] == ["T"]
+    assert (json.loads(row["trade_id"]), row["execution_id"]) == ("0007", "case")
+    assert [trade.trade_id for trade in ledger.order_trades(("A", "O"))] == ["0007"]
     assert json.loads(_core.execution_replay_rebuild(root, 1))["observations"] == 2
 
 

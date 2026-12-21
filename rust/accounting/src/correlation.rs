@@ -82,7 +82,7 @@ impl Resident {
     }
 
     fn prepare_fill(&self, row: &mut TradeRow) -> Result<Option<String>, ()> {
-        row.0 .3 = row.0 .3.trim().to_owned();
+        crate::activity::normalize_fill(row);
         if row.2.exchange_order_id.is_empty() {
             if let Some(old) = self.account.trades.get(&row.0) {
                 row.2

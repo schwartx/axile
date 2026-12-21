@@ -165,7 +165,7 @@ impl Snapshot<'_> {
         })
     }
     pub fn trade(&mut self, t: &activity::TradeRow, paired: Option<&PyOrder>) -> Option<Input> {
-        let ((symbol, day, exchange, id), f, info, _) = t;
+        let ((symbol, day, exchange, _), f, info, _) = t;
         let execution_id = match paired
             .filter(|o| o.row.0 .0 == *symbol && o.row.0 .1 == f.0)
             .and_then(|o| o.execution_id.as_deref())
@@ -173,7 +173,7 @@ impl Snapshot<'_> {
             Some(id) => Some(self.text(id)?),
             None => None,
         };
-        let id = id.trim();
+        let id = activity::fill_id(&t.0);
         let stable = !symbol.is_empty() && !id.is_empty() && !id.starts_with("gm-fallback:");
         let key = if stable {
             Some(TradeKey((
@@ -188,7 +188,7 @@ impl Snapshot<'_> {
         Some(Input::Trade(Trade {
             execution_id,
             symbol: self.symbol(symbol)?,
-            trade_id: self.text(id)?,
+            trade_id: self.text(info.native_trade_id.as_deref().unwrap_or(id))?,
             trade_key: key,
             identity_quality: if stable { "stable" } else { "weak" },
             order_id: self.text(&f.0)?,

@@ -55,6 +55,7 @@ pub struct OrderInfo {
 
 #[derive(Clone, Default, PartialEq)]
 pub struct TradeInfo {
+    pub native_trade_id: Option<String>,
     pub account_id: Option<String>,
     pub conversion: Option<crate::assets::Conversion>,
     pub direction: String,
@@ -82,6 +83,25 @@ pub type Failure = (
     String,
 );
 pub type Query = (String, Vec<String>, String);
+
+pub fn fill_id(key: &FillKey) -> &str {
+    let id = key.3.trim();
+    if key.1.is_empty() {
+        id
+    } else {
+        crate::channels::trade_id(&key.2, id)
+    }
+}
+
+/// 对账和回放按同一个键去重，展示保留柜台的原始补零。
+pub fn normalize_fill((key, _, info, _): &mut TradeRow) {
+    let id = fill_id(key);
+    if id != key.3 {
+        let original = key.3.trim();
+        info.native_trade_id = (id != original).then(|| original.to_owned());
+        key.3 = id.to_owned();
+    }
+}
 
 pub struct Recent<K, V> {
     seq: u64,
@@ -448,6 +468,7 @@ impl Activity {
             let mut t = entity.write();
             if t.booked.is_some() && (!historical || t.version == 0) {
                 // 身份和数量由记账入口确定，活动记录仅补齐明细。
+                info.native_trade_id.clone_from(&t.info.native_trade_id);
                 t.fields.1 = fields.1;
                 if t.fields.3 == 0. {
                     t.fields.3 = fields.3;

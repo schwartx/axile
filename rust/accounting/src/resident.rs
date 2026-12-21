@@ -805,7 +805,7 @@ impl Resident {
 
     /// 补查只补活动明细。持仓已由柜台校准，历史成交不能再增减持仓。
     pub fn historical_trade(&mut self, mut row: TradeRow) -> LedgerResult<()> {
-        row.0 .3 = row.0 .3.trim().to_owned();
+        crate::activity::normalize_fill(&mut row);
         let key = row.0.clone();
         if key.3.is_empty() || !crate::activity::valid_fill(&row.1) {
             return Err(invalid("补查成交缺少身份或量价无效"));
