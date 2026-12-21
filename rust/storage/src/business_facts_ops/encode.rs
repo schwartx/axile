@@ -121,7 +121,11 @@ const SIZING_SPECS: &[(&str, &str)] = &[
     ("weight_precision", "number"),
 ];
 const PLAN_FIELDS: &[&str] = &["quantities", "target_units"];
-const QUANTITY_ALIASES: &[&str] = &["target_quantities", "target_quantity", "target_volume"];
+const QUANTITY_ALIASES: &[(&str, &str)] = &[
+    ("target_quantities", "quantities"),
+    ("target_quantity", "quantities"),
+    ("target_volume", "quantities"),
+];
 const CHILD_FIELDS: &[&str] = &[
     "curr_target",
     "last_target",
@@ -394,14 +398,23 @@ pub(crate) fn sanitize_payload(payload: &Value) -> Result<Value, String> {
     }
 }
 
-/// 字段别名归入业务角色,冲突值单独保留。
 fn normalize_targets(mut result: Map<String, Value>) -> Map<String, Value> {
+    normalize_aliases(&mut result, TARGET_ALIASES, "target_conflicts");
+    normalize_plan_input(&mut result);
+    result
+}
+
+/// 字段别名归入业务角色，冲突值单独保留。
+fn normalize_aliases(
+    result: &mut Map<String, Value>,
+    aliases: &[(&str, &str)],
+    conflict_key: &str,
+) {
     let mut conflicts = Map::new();
-    for (alias, role) in TARGET_ALIASES {
-        let Some(value) = result.get(*alias).cloned() else {
+    for (alias, role) in aliases {
+        let Some(value) = result.remove(*alias) else {
             continue;
         };
-        result.remove(*alias);
         match result.get(*role) {
             None => {
                 result.insert((*role).into(), value);
@@ -413,10 +426,8 @@ fn normalize_targets(mut result: Map<String, Value>) -> Map<String, Value> {
         }
     }
     if !conflicts.is_empty() {
-        result.insert("target_conflicts".into(), Value::Object(conflicts));
+        result.insert(conflict_key.into(), Value::Object(conflicts));
     }
-    normalize_plan_input(&mut result);
-    result
 }
 
 /// 历史附件按原字段名投影，别名值仍来自规范事实或已有冲突证据。
@@ -453,25 +464,7 @@ fn normalize_plan_input(result: &mut Map<String, Value>) {
         }
         None => {}
     }
-    let mut conflicts = Map::new();
-    for alias in QUANTITY_ALIASES {
-        let Some(value) = result.get(*alias).cloned() else {
-            continue;
-        };
-        result.remove(*alias);
-        match result.get("quantities") {
-            None => {
-                result.insert("quantities".into(), value);
-            }
-            Some(existing) if !py_eq(existing, &value) => {
-                conflicts.insert((*alias).into(), value);
-            }
-            _ => {}
-        }
-    }
-    if !conflicts.is_empty() {
-        result.insert("quantity_conflicts".into(), Value::Object(conflicts));
-    }
+    normalize_aliases(result, QUANTITY_ALIASES, "quantity_conflicts");
 }
 
 fn collection_state(body: &Map<String, Value>, key: &str, expects_object: bool) -> &'static str {
