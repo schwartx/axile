@@ -474,6 +474,14 @@ fn collection_state(body: &Map<String, Value>, key: &str, expects_object: bool) 
     container_kind(body, key, expects_object)
 }
 
+pub(super) fn object_kind(value: &Value) -> &'static str {
+    match value {
+        Value::Object(_) => "object",
+        Value::Null => "null",
+        _ => "invalid",
+    }
+}
+
 pub(super) fn container_kind(body: &Map<String, Value>, key: &str, object: bool) -> &'static str {
     match body.get(key) {
         None => "absent",
@@ -503,7 +511,7 @@ pub(crate) fn encode_inputs(
         return Err("Execution input primary identity and owner differ".into());
     }
     let owner_execution_id = owner_execution_id.or(execution_id);
-    let root_kind = kind_of(&payload);
+    let root_kind = object_kind(&payload);
     let (mut body, root_value) = match payload {
         Value::Object(map) => (normalize_targets(map), Value::Null),
         other => (Map::new(), audit_value(&other)),
@@ -799,16 +807,6 @@ pub(crate) fn canonical_input(payload: &Value) -> Result<Value, String> {
 // 资产观测编码 (assets.py)
 // ---------------------------------------------------------------------------
 
-fn kind_of(value: &Value) -> &'static str {
-    if value.is_object() {
-        "object"
-    } else if value.is_null() {
-        "null"
-    } else {
-        "invalid"
-    }
-}
-
 fn amount_state(
     payload: &Map<String, Value>,
     key: &str,
@@ -952,7 +950,7 @@ pub(crate) fn encode_observation(
     input_id: Option<&str>,
     result: Option<&Map<String, Value>>,
 ) -> Result<Observation, String> {
-    let kind = kind_of(value);
+    let kind = object_kind(value);
     let empty = Map::new();
     let payload = value.as_object().unwrap_or(&empty);
     let (columns, metadata) = store_facts(
@@ -967,7 +965,7 @@ pub(crate) fn encode_observation(
     } else if positions_value.is_some_and(Value::is_array) {
         "array"
     } else {
-        kind_of(positions_value.expect("checked"))
+        object_kind(positions_value.expect("checked"))
     };
     let mut root = Map::new();
     root.insert("asset_id".into(), json!(asset_id));
@@ -1046,7 +1044,7 @@ fn position_rows(
     let mut rows = Vec::with_capacity(positions.len());
     let empty = Map::new();
     for (ordinal, position) in positions.iter().enumerate() {
-        let kind = kind_of(position);
+        let kind = object_kind(position);
         let payload = position.as_object().unwrap_or(&empty);
         let (columns, metadata) = store_facts(
             payload,

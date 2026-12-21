@@ -3,7 +3,7 @@
 use rusqlite::Connection;
 use serde_json::{json, Map, Value};
 
-use super::encode::{audit_value, join_pointer, store_columns, Rows};
+use super::encode::{audit_value, join_pointer, object_kind, store_columns, Rows};
 use super::facts_error;
 use crate::error::AnalysisError;
 
@@ -30,16 +30,6 @@ pub(crate) const CONVERSION_FIELDS: &[(&str, &str)] = &[
     ("rate", "number"),
     ("reference", "json"),
 ];
-
-fn object_kind(value: &Value) -> &'static str {
-    if value.is_null() {
-        "null"
-    } else if value.is_object() {
-        "object"
-    } else {
-        "invalid"
-    }
-}
 
 fn order_row(
     record_id: i64,
