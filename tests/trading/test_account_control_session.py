@@ -22,8 +22,11 @@ def order_guard(limits, clock):
 
 
 def _reserve(guard):
+    def submit(confirm):
+        confirm()
+
     try:
-        guard.dispatch("place_order", lambda confirm: confirm(), symbol="rb2610")
+        guard.dispatch("place_order", submit, symbol="rb2610")
     except AccountControlBlockedError:
         return "blocked"
     return "allowed"
