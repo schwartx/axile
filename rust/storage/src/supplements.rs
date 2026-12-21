@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use axile_accounting::conclusion::CLOSED;
 use rusqlite::{params, Connection, OptionalExtension, Params};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -457,23 +458,19 @@ fn recover_in_connection(connection: &Connection, request: &Value) -> Result<Val
 }
 
 fn session_closed_all(result: &Value) -> bool {
-    if result["reason_code"] != "COMMON.SESSION.CLOSED"
-        || !matches!(result["status"].as_str(), Some("BLOCKED" | "NOOP"))
-        || result["task_status"] == "TERMINATED"
-        || truthy(&result["orders"])
-        || truthy(&result["trades"])
-    {
-        return false;
+    fn closed(row: &Value) -> bool {
+        row["reason_code"] == CLOSED
+            && matches!(row["status"].as_str(), Some("BLOCKED" | "NOOP"))
+            && !truthy(&row["orders"])
+            && !truthy(&row["trades"])
     }
-    let Some(symbols) = result["symbol_results"].as_object() else {
-        return result.get("symbol_results").is_none();
-    };
-    symbols.values().all(|symbol| {
-        matches!(symbol["status"].as_str(), Some("BLOCKED" | "NOOP"))
-            && symbol["reason_code"] == "COMMON.SESSION.CLOSED"
-            && !truthy(&symbol["orders"])
-            && !truthy(&symbol["trades"])
-    })
+    result["task_status"] != "TERMINATED"
+        && closed(result)
+        && match result.get("symbol_results") {
+            None => true,
+            Some(Value::Object(symbols)) => symbols.values().all(closed),
+            _ => false,
+        }
 }
 
 fn finish_steps(
@@ -595,13 +592,7 @@ pub(crate) fn finish_supplement_execution(
     }
     if session_closed {
         for group_id in groups.keys() {
-            cancel_groups_in_connection(
-                connection,
-                account_id,
-                "COMMON.SESSION.CLOSED",
-                Some(group_id),
-                now,
-            )?;
+            cancel_groups_in_connection(connection, account_id, CLOSED, Some(group_id), now)?;
         }
     }
     settle_groups(connection, account_id, now)
