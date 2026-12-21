@@ -1,29 +1,29 @@
 //! 同一组累计桶和诊断记录供流内镜像、结束提交与实时采样使用。
 use super::*;
 
-impl PyRisk {
+impl Counters {
     pub(super) fn remember_fields(
         &mut self,
         id: &str,
         index: usize,
-        fields: &Bound<'_, PyDict>,
-    ) -> PyResult<()> {
+        fields:&serde_json::Map<String,Value>,
+    ) -> Result<()> {
         let state = self
             .1
             .get_mut(id)
-            .ok_or_else(|| PyRuntimeError::new_err("流控会话已结束"))?;
+            .ok_or_else(|| Error::internal("流控会话已结束"))?;
         for i in self.0.controls.get_mut(id).unwrap().expired.drain(..) {
             state.fields.remove(&i);
         }
         if !fields.is_empty() {
             let data = state.fields.entry(index).or_insert_with(|| json!({}));
             for (key, value) in fields.iter() {
-                let key = key.extract::<String>()?;
+
                 if !matches!(
                     key.as_str(),
                     "account_control_hit" | "account_control_wait_hits" | "quota_warning"
                 ) {
-                    data[key] = axile_storage::control_input(&value)?;
+                    data[key] = value.clone();
                 }
             }
         }
@@ -32,16 +32,16 @@ impl PyRisk {
 
     pub(super) fn deltas_for(
         session: &ControlSession,
-        io: &Bound<'_, PyAny>,
+        io: &Identity,
         id: &str,
         index: Option<usize>,
-    ) -> PyResult<Vec<Value>> {
-        let execution = io.getattr("execution_id")?.extract::<String>()?;
-        let account = io.getattr("account_id")?.extract::<i64>()?;
-        let context = io.getattr("context_kind")?.extract::<String>()?;
+    ) -> Result<Vec<Value>> {
+        let execution = io.execution_id.as_deref().unwrap();
+        let account = io.account_id;
+        let context = io.context_kind.clone();
         Ok(session
             .deltas(index)
-            .map_err(error)?
+            ?
             .into_iter()
             .map(
                 |(((date, symbol, kind, start, op), source), (count, last))| {
@@ -67,12 +67,12 @@ impl PyRisk {
 
     pub(super) fn event(
         &self,
-        io: &Bound<'_, PyAny>,
+        io: &Identity,
         id: &str,
         session: &ControlSession,
         i: usize,
         row: &AuditRow,
-    ) -> PyResult<Value> {
+    ) -> Result<Value> {
         let (receipt, source, outcome, order) = row;
         let ((_, priority, op, symbol, entered), ms, waits, blocked, warning) = receipt;
         let mut data = self.1[id]
@@ -98,15 +98,15 @@ impl PyRisk {
                 waits
                     .iter()
                     .map(|(at, h)| detail(io, session, op, symbol.as_deref(), *at, h))
-                    .collect::<PyResult<_>>()?,
+                    .collect::<Result<_>>()?,
             );
         }
         if let Some(h) = blocked {
             data["account_control_hit"] = detail(io, session, op, symbol.as_deref(), *ms, h)?;
         }
-        let (date, created) = session.control_timestamp(*ms).map_err(error)?;
-        let execution = io.getattr("execution_id")?.extract::<Option<String>>()?;
-        let account = io.getattr("account_id")?.extract::<Option<u128>>()?;
+        let (date, created) = session.control_timestamp(*ms)?;
+        let execution = io.execution_id.clone();
+        let account = io.account_id.clone();
         if let Some((used, limit, percent, threshold)) = warning {
             data["quota_warning"] = json!({
                 "account_id":account,"execution_id":execution,"operation":op,"control_date":date,
@@ -128,8 +128,8 @@ impl PyRisk {
         );
         Ok(json!({
             "account_id":account,"execution_id":execution,
-            "context_kind":io.getattr("context_kind")?.extract::<String>()?,
-            "broker_type":io.getattr("broker_type")?.extract::<String>()?,
+            "context_kind":io.context_kind.clone(),
+            "broker_type":io.broker_type.clone(),
             "source":source,"seq":seq,"control_date":date,"created_at":created,"occurred_at_ms":ms,
             "event_uid":uid,"outcome":outcome,"operation":op,"symbol":symbol,"decision":decision,
             "counted":blocked.is_none(),"metadata":data,

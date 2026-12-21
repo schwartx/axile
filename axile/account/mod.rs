@@ -4,7 +4,9 @@ pub(crate) mod clock;
 mod config;
 mod connection;
 mod error;
-mod execution;
+pub(crate) mod execution;
+pub(crate) mod ledger;
+pub(crate) mod plugin;
 pub(crate) use execution::Control;
 mod history;
 mod orders;
@@ -19,7 +21,8 @@ pub(crate) mod pb {
     include!(concat!(env!("OUT_DIR"), "/axile.account.v1.rs"));
 }
 
-use crate::host::{Broker, Ledger, Replay, Risk};
+use ledger::{Ledger, Risk};
+use plugin::{BrokerHost, Recording};
 use axile_storage::account as db;
 pub(crate) use error::{Error, Result};
 use pb::watch_request::Topic;
@@ -54,10 +57,10 @@ pub(crate) struct Account {
     pub broker_type: String,
     pub clock: Arc<clock::Clock>,
     pub config: Mutex<Value>,
-    pub sdk: Broker,
+    pub sdk: Box<dyn BrokerHost>,
     pub ledger: Ledger,
     pub risk: Risk,
-    pub replay: Replay,
+    pub replay: Arc<dyn Recording>,
     resources: Mutex<()>,
     pub quota: quota::QuotaStream,
     pub catalog: catalog::Catalog,
@@ -100,7 +103,7 @@ pub(crate) struct Startup {
 }
 
 impl Account {
-    pub fn start(startup: Startup, sdk: Broker) -> Result<Option<Running>> {
+    pub fn start(startup: Startup, sdk: Box<dyn BrokerHost>) -> Result<Option<Running>> {
         let Startup {
             database,
             account_id,
@@ -129,6 +132,7 @@ impl Account {
         )?;
         clock.install();
         let ledger = sdk.ledger();
+        let replay = sdk.recording();
         let account = Arc::new(Self {
             path: database,
             account_id,
@@ -141,8 +145,8 @@ impl Account {
             calendar: schedule::Calendar::new(&settings)?,
             settings,
             ledger,
-            risk: Risk::new()?,
-            replay: Replay::default(),
+            risk: Risk::default(),
+            replay,
             resources: Mutex::new(()),
             quota: quota::QuotaStream::new(),
             catalog: catalog::Catalog::default(),
@@ -164,7 +168,7 @@ impl Account {
             closing: AtomicBool::new(false),
             lost: AtomicBool::new(false),
         });
-        account.replay.bind(&account);
+        account.replay.clone().bind(&account);
         account.sdk.bind(&account)?;
         account.recover()?;
         if !diagnostic {
@@ -262,7 +266,7 @@ impl Account {
     async fn run(
         self: Arc<Self>,
         server: server::Server,
-        writer: crate::accounting::TradeWriter,
+        writer: ledger::TradeWriter,
         _lock: File,
     ) -> Result<()> {
         let mut maintenance = tokio::spawn(self.clone().maintain());

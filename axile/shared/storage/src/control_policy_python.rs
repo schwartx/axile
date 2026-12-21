@@ -1,7 +1,7 @@
 //! 策略配置的原生快照仅用于配置输入和展示，不重建 Python 业务模型。
 
-use axile_accounting::control::{Policy, Rules};
-use std::collections::{BTreeMap, BTreeSet};
+use axile_accounting::control::Policy;
+use std::collections::BTreeSet;
 
 use pyo3::prelude::*;
 use pyo3::types::{
@@ -192,43 +192,6 @@ model!(AccountControlScopePolicy, {});
 model!(AccountControlOperationOverride, {});
 model!(AccountControlOperationPolicy, {});
 model!(AccountControlOverride, {});
-fn control_rules(scope: &AccountControlScopePolicy) -> Rules {
-    [&scope.per_day, &scope.per_minute, &scope.min_interval_ms].map(|rule| {
-        rule.as_ref().map(|r| {
-            (
-                r.limit,
-                r.on_trigger == AccountControlTriggerBehavior::BLOCK,
-            )
-        })
-    })
-}
-fn control_input(
-    zone: &str,
-    ops: &BTreeMap<String, AccountControlOperationPolicy>,
-    groups: &BTreeMap<String, AccountControlScopePolicy>,
-) -> Policy {
-    (
-        zone.into(),
-        ops.iter()
-            .map(|(key, v)| {
-                (
-                    key.clone(),
-                    (
-                        v.priority,
-                        control_rules(&v.account),
-                        v.symbol.as_ref().map(control_rules),
-                        v.daily_warning_percent,
-                        Vec::new(),
-                    ),
-                )
-            })
-            .collect(),
-        groups
-            .iter()
-            .map(|(k, v)| (k.clone(), control_rules(v)))
-            .collect(),
-    )
-}
 model!(AccountControlPolicy, {
     fn flow_input(&self) -> Policy {
         control_input(&self.timezone, &self.operations, &self.groups)
@@ -247,17 +210,7 @@ model!(AccountControlPolicy, {
     }
 });
 model!(EffectiveAccountControlPolicy, {
-    pub fn flow_input(&self) -> Policy {
-        let mut policy = control_input(&self.timezone, &self.operations, &self.groups);
-        for op in self.operation_groups.keys() {
-            policy
-                .1
-                .entry(op.clone())
-                .or_insert_with(|| (100, [None; 3], None, None, Vec::new()))
-                .4 = self.groups_for(op);
-        }
-        policy
-    }
+    pub fn flow_input(&self) -> Policy { self.engine_policy() }
     fn operation(&self, key: &str) -> Option<AccountControlOperationPolicy> {
         self.operations.get(key).cloned()
     }

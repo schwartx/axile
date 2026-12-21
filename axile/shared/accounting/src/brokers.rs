@@ -8,7 +8,6 @@ pub use fills::{confirmed, side, trade_id, TotalsInput, Turnover};
 use std::collections::HashMap;
 pub use wallet::{BalanceUpdate, WalletDetail, WalletFunds, WalletSnapshot};
 
-pub type Payload = Box<dyn std::any::Any + Send + Sync>;
 pub type Price = (f64, f64, Option<String>);
 
 #[derive(Default)]

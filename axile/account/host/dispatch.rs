@@ -10,7 +10,7 @@ use std::cell::RefCell;
 pyo3::create_exception!(_trading, AccountControlBlockedError, PyRuntimeError);
 
 thread_local! {
-    static COMMAND: RefCell<Option<(Py<PyAny>, Py<PyAny>)>> = const { RefCell::new(None) };
+    static COMMAND: RefCell<Option<(String, Py<PyAny>)>> = const { RefCell::new(None) };
 }
 
 pub(super) fn with_command<T>(
@@ -27,7 +27,7 @@ pub(super) fn with_command<T>(
             guard.getattr("instance_id")?,
         ),
     )?;
-    let old = COMMAND.replace(Some((guard.clone().unbind(), check.unbind())));
+    let old = COMMAND.replace(Some((guard.getattr("instance_id")?.extract()?, check.unbind())));
     let result = call();
     COMMAND.set(old);
     result
@@ -93,7 +93,7 @@ pub(crate) fn request<'py>(
     let check = COMMAND.with_borrow(|scope| {
         scope
             .as_ref()
-            .filter(|(g, _)| g.bind(py).is(guard))
+            .filter(|(g, _)| g==&id)
             .map(|(_, check)| check.bind(py).clone())
     });
     let validate = match check {
@@ -104,17 +104,14 @@ pub(crate) fn request<'py>(
         None if ticket.is_some() => return Err(PyRuntimeError::new_err("缺少预留额度凭据")),
         None => None,
     };
-    let index = PyRisk::wait_control(
-        &risk,
-        guard,
-        operation,
-        symbol,
-        order.as_deref(),
-        validate.as_ref(),
-    )?;
-    if let Some(message) = risk
-        .try_borrow_mut()?
-        .control_fields(guard, index, &fields)?
+    let counters=risk.try_borrow()?.0.clone();
+    let identity=if let Ok(g)=guard.cast::<super::risk::Guard>(){g.get().0.identity.clone()}else{
+        crate::runtime::ledger::quota::Identity{account_id:guard.getattr("account_id")?.extract()?,broker_type:guard.getattr("broker_type")?.extract()?,execution_id:guard.getattr("execution_id")?.extract()?,instance_id:id.clone(),context_kind:"execution".into(),source:"algorithm".into(),started_at_ms:guard.getattr("started_at_ms")?.extract()?}
+    };
+    let index=super::risk::acquire(guard,&counters,&identity,operation,symbol,order.as_deref(),validate.as_ref())?;
+    let input=axile_storage::control_input(fields.as_any())?;
+    let blocked=counters.lock().unwrap().control_fields(&identity,index,input.as_object().unwrap())?;
+    if let Some(message)=blocked
     {
         let err = AccountControlBlockedError::new_err(message.clone());
         let exc = err.value(py);
@@ -128,13 +125,14 @@ pub(crate) fn request<'py>(
     }
     let result = (|| {
         if let Ok(mirror) = guard.getattr("counter_mirror") {
-            let payload = risk.try_borrow()?.control_mirror(guard, index)?;
+            let payload = counters.lock().unwrap().control_mirror(&identity, index)?;
             mirror.call1((payload,))?;
         }
         let (value, outcome) = match operation {
             "place_order" | "cancel_order" => {
                 let io = guard.clone().unbind();
                 let session = id.clone();
+                let shared=counters.clone();
                 let confirm =
                     PyCFunction::new_closure(py, None, None, move |args, _| -> PyResult<()> {
                         let io = io.bind(args.py());
@@ -143,10 +141,7 @@ pub(crate) fn request<'py>(
                             .getattr("wait_clock")?
                             .call_method0("monotonic")?
                             .extract()?;
-                        io.getattr("risk")?
-                            .cast::<PyRisk>()?
-                            .try_borrow_mut()?
-                            .confirm(&session, index, ms, now)
+                        Ok(shared.lock().unwrap().confirm(&session,index,ms,now)?)
                     })?;
                 (call.call1((confirm,))?, "submitted")
             }
@@ -160,15 +155,13 @@ pub(crate) fn request<'py>(
         } else {
             None
         };
-        risk.try_borrow_mut()?
-            .finish(&id, index, outcome.into(), order, None)?;
+        counters.lock().unwrap().finish(&id, index, outcome.into(), order, None)?;
         Ok::<_, PyErr>(value)
     })();
     if let Err(err) = &result {
         let limit = err.value(py).getattr("rate_limit_observation").ok();
         let limit = limit.as_ref().map(|v| v.extract()).transpose()?.flatten();
-        risk.try_borrow_mut()?
-            .finish(&id, index, "downstream_error".into(), None, limit)?;
+        counters.lock().unwrap().finish(&id, index, "downstream_error".into(), None, limit)?;
     }
     result
 }
@@ -208,8 +201,8 @@ impl Quota {
             (wait_clock.call_method0(py, "time")?.extract::<f64>(py)? * 1000.) as i64;
         let risk = Bound::new(py, PyRisk::default())?;
         let instance_id = crate::runtime::id();
-        PyRisk::open_control(
-            &risk,
+        risk.try_borrow()?.open_control(
+            py,
             instance_id.clone(),
             (account_id, broker_type.clone()),
             "algorithm".into(),

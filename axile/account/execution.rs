@@ -1,4 +1,6 @@
 //! 手动、定时、补发共用一条路径。占位发生在第一次等待之前，回执提交后交易独立于 RPC。
+pub(crate) mod planning;
+pub(crate) mod driver;
 mod trade;
 pub(super) use trade::normalize;
 mod control;
@@ -298,7 +300,7 @@ impl Account {
                 row
             };
             if state["status"] == "TERMINATING" || (running && state["status"] == "TERMINATED") {
-                let active = {
+                {
                     let mut current = self.execution.lock().unwrap();
                     if let Some(run) = current.as_mut().filter(|e| {
                         e.progress.execution_id.as_deref() == state["execution_id"].as_str()
@@ -308,13 +310,7 @@ impl Account {
                             state["terminate_mode"].as_str().unwrap_or(mode),
                             state["cancel_reason"].as_str(),
                         );
-                        true
-                    } else {
-                        false
                     }
-                };
-                if active {
-                    self.sdk.wake_algorithm();
                 }
             }
             if reply.execution_id.is_none() {
@@ -329,7 +325,6 @@ impl Account {
         if let Some(run) = self.execution.lock().unwrap().as_ref() {
             run.control.disconnect(reason);
         }
-        self.sdk.wake_algorithm();
     }
 
     fn run_execution(

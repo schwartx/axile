@@ -6,7 +6,8 @@ publish = false
 description = "SQLite storage and analytics for Axile"
 
 [features]
-python = ["dep:pyo3"]
+runtime = []
+python = ["runtime", "dep:pyo3"]
 
 [dependencies]
 axile-replay = { path = "../replay" }

@@ -17,6 +17,7 @@ pub(crate) struct Control {
     pub(crate) clock: Arc<Clock>,
     state: Mutex<State>,
     pub cancelled: Notify,
+    pub wake: Arc<Notify>,
 }
 
 impl Control {
@@ -25,6 +26,7 @@ impl Control {
             clock,
             state: Mutex::default(),
             cancelled: Notify::new(),
+            wake: Arc::default(),
         }
     }
     pub fn start(&self, seconds: i64) {
@@ -42,10 +44,12 @@ impl Control {
     pub fn terminate(&self, mode: &str, reason: Option<&str>) {
         self.state.lock().unwrap().operator = Some((mode.into(), reason.map(String::from)));
         self.cancelled.notify_one();
+        self.wake.notify_one();
     }
     pub fn disconnect(&self, reason: String) {
         self.state.lock().unwrap().failure = Some(reason);
         self.cancelled.notify_one();
+        self.wake.notify_one();
     }
     pub fn active(&self, interruption: Option<&str>) -> Option<Value> {
         let state = self.state.lock().unwrap();

@@ -1,8 +1,8 @@
 //! 仅提取交易引擎需要的目标与限制。
 use axile_accounting::engine;
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::collections::HashSet;
+use crate::runtime::execution::planning;
 
 type Targets = Vec<(String, f64)>;
 
@@ -57,7 +57,7 @@ pub(super) fn start(request: &Bound<'_, PyAny>) -> PyResult<engine::Start> {
     }
     request
         .extract::<PyRefMut<PreparedExecution>>()?
-        .start
+        .0.start
         .take()
         .ok_or_else(|| PyValueError::new_err("本轮计划已启动"))
 }
@@ -97,60 +97,17 @@ pub(super) fn product_deadlines(
     market: Market,
     symbols: Vec<String>,
 ) -> PyResult<engine::Deadlines> {
-    deadlines(market, symbols).map_err(PyValueError::new_err)
-}
-
-pub(crate) fn deadlines(market: Market, symbols: Vec<String>) -> Result<engine::Deadlines, String> {
-    let (broker_type, open, midnight, now, end) = market;
-    if !open {
-        return Ok(HashMap::new());
-    }
-    if !matches!(broker_type.as_str(), "ctp" | "tq") {
-        return Ok(symbols.into_iter().map(|s| (s, end)).collect());
-    }
-    let mut allowed = HashMap::new();
-    for symbol in symbols {
-        let unknown = || format!("{symbol} 未配置合约交易时段");
-        // 风控范围可以写品种代码，报单窗口只接受带月份的合约。
-        let local = symbol.rsplit('.').next().unwrap_or_default();
-        axile_accounting::futures::contract_prefix(local).ok_or_else(unknown)?;
-        let (_, _, windows) =
-            axile_accounting::china_futures::scope(&symbol).ok_or_else(unknown)?;
-        if let Some(stop) = windows
-            .iter()
-            .find_map(|&(start, end)| engine::session_end(start, end, now))
-        {
-            let close = midnight + i64::from(stop) * 60;
-            allowed.insert(symbol, Some(close));
-        }
-    }
-    Ok(allowed)
+    planning::deadlines(market, symbols).map_err(PyValueError::new_err)
 }
 
 #[pyclass]
-pub(crate) struct PreparedExecution {
-    start: Option<engine::Start>,
-    deadlines: Arc<engine::Deadlines>,
-    #[pyo3(get)]
-    pub(crate) all_closed: bool,
-}
-
+pub(crate) struct PreparedExecution(planning::PreparedExecution);
 #[pymethods]
 impl PreparedExecution {
-    pub(super) fn allows(&self, symbol: &str, now: f64) -> bool {
-        self.deadlines
-            .get(symbol)
-            .is_some_and(|end| end.is_none_or(|t| now < t as f64))
-    }
-    #[getter]
-    pub(crate) fn closed_symbols(&self) -> Vec<String> {
-        self.start
-            .as_ref()
-            .map(|s| s.targets.closed_symbols())
-            .unwrap_or_default()
-    }
+    #[getter] fn all_closed(&self)->bool{self.0.all_closed}
+    #[getter] fn closed_symbols(&self)->Vec<String>{self.0.closed_symbols()}
+    fn allows(&self,symbol:&str,now:f64)->bool{self.0.deadlines.get(symbol).is_some_and(|end|end.is_none_or(|t|now<t as f64))}
 }
-
 #[pyfunction]
 pub(crate) fn prepare_execution(
     request: &Bound<'_, PyAny>,
@@ -160,70 +117,9 @@ pub(crate) fn prepare_execution(
     let held = request
         .getattr("book")?
         .extract::<PyRef<super::ledger::PyLedger>>()?
-        .0
+        .0.lock()
         .held_symbols()
         .map_err(super::ledger::error)?;
-    prepare(start, held, market)
+    Ok(PreparedExecution(planning::prepare(start,held,market)?))
 }
 
-pub(crate) fn prepare_plan(
-    book: &super::PyLedger,
-    facts: &serde_json::Value,
-    clearing: bool,
-    market: Market,
-) -> PyResult<PreparedExecution> {
-    let current = facts["curr_target"]
-        .as_object()
-        .unwrap()
-        .iter()
-        .map(|(symbol, quantity)| (symbol.clone(), quantity.as_f64().unwrap()))
-        .collect();
-    let previous = facts["last_target"]
-        .as_object()
-        .unwrap()
-        .keys()
-        .cloned()
-        .collect();
-    let codes = |field: &str| {
-        facts[field]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_str().unwrap().to_owned())
-            .collect()
-    };
-    let inputs: engine::Input = (
-        current,
-        previous,
-        codes("portfolio_closed_symbols"),
-        codes("forbidden_symbols"),
-        codes("risk_symbols"),
-        matches!(facts["broker_type"].as_str(), Some("ctp" | "tq")),
-    );
-    let held = book.0.held_symbols().map_err(super::ledger::error)?;
-    prepare(
-        engine::Start {
-            targets: inputs.into(),
-            clearing,
-        },
-        held,
-        market,
-    )
-}
-
-fn prepare(
-    mut start: engine::Start,
-    held: HashSet<String>,
-    market: Market,
-) -> PyResult<PreparedExecution> {
-    let rows = start.targets.candidates(&held, |_| true);
-    let symbols = rows.iter().filter(|r| !r.3).map(|r| r.0.clone()).collect();
-    let deadlines = Arc::new(product_deadlines(market, symbols)?);
-    let all_closed = !rows.is_empty() && deadlines.is_empty();
-    start.targets.restrict(deadlines.clone(), rows);
-    Ok(PreparedExecution {
-        start: Some(start),
-        deadlines,
-        all_closed,
-    })
-}

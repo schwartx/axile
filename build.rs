@@ -1,5 +1,5 @@
 fn main() {
-    #[cfg(feature = "python")]
+    #[cfg(feature = "runtime")]
     {
         build_presets();
         let proto = "axile/shared/protocol/account.proto";
@@ -31,6 +31,7 @@ fn main() {
         std::fs::write(out.join("web.rs"), format!("&{web:?}")).unwrap();
         std::fs::write(out.join("runtime_access.rs"), access).unwrap();
         let mut config = prost_build::Config::new();
+        #[cfg(feature = "python")]
         config.type_attribute(".axile.account.v1.Income", "#[derive(pyo3::IntoPyObject)]");
         config.type_attribute(
             ".axile.account.v1.AccountList",
@@ -49,11 +50,11 @@ fn main() {
     }
 }
 
-#[cfg(feature = "python")]
+#[cfg(feature = "runtime")]
 #[path = "axile/shared/trading/product_index.rs"]
 mod product_index;
 
-#[cfg(feature = "python")]
+#[cfg(feature = "runtime")]
 fn build_presets() {
     use std::{fs, path::PathBuf};
     const SOURCE: &str = "axile/shared/futures_close_presets.json";

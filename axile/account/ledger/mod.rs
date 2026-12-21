@@ -1,138 +1,106 @@
-//! Python 只持有账户级账本。各交易接口独立提供账户观测和行情。
-mod assets;
-mod codec;
-mod engine;
-mod driver;
-mod context;
-mod planning;
-mod commands;
-mod orders;
-pub(crate) use orders::manual_cancel;
-mod dispatch;
-pub(crate) use dispatch::request as dispatch_request;
-pub(crate) use driver::drive;
-pub(crate) use request::{deadlines,prepare_plan};
-mod executor;
-mod facts;
-mod gm;
-mod ledger;
-mod output;
-mod price;
-mod replay;
-pub(crate) use replay::Replay;
-mod request;
-mod risk;
-pub(crate) use ledger::PyLedger;
-pub(crate) use output::{payload,closed_result};
-pub(crate) use risk::PyRisk;
-pub(crate) use facts::{PyOrder,PyTrade};
-use pyo3::exceptions::PyRuntimeError;
-use pyo3::prelude::*;
+//! 每个账户共享一个常驻账本。成交写入器按账户生命周期启动和关闭。
+pub(crate) mod risk;
+pub(crate) mod quota;
+pub(crate) use risk::Risk;
+use super::{Error,Result};
+use axile_accounting::{activity::TradeRow,assets::DEGRADED_SOURCES,resident::Resident};
+use serde_json::{json,Value};
+use std::sync::{Arc,Mutex,MutexGuard};
 
-type TradeFeed = std::sync::Arc<axile_storage::TradeSender>;
+#[derive(Clone)]
+pub(crate) struct Ledger {
+    resident: Arc<Mutex<Resident>>,
+    sender: Arc<Mutex<Option<Arc<axile_storage::TradeSender>>>>,
+}
+pub(crate) struct TradeWriter(std::thread::JoinHandle<std::result::Result<(), axile_storage::error::AnalysisError>>);
 
-pub(crate) struct TradeWriter(std::thread::JoinHandle<Result<(), axile_storage::error::AnalysisError>>);
-
-impl TradeWriter {
-    pub fn start(py: Python<'_>, ledger: &Py<PyLedger>, path: &str, id: i64) -> PyResult<Self> {
-        let (send, worker) = axile_storage::start_trade_writer(path.into(), id)?;
-        ledger.try_borrow_mut(py)?.2 = Some(send);
-        Ok(Self(worker))
+impl Ledger {
+    pub fn new(started:Option<String>)->Self{
+        Self{resident:Arc::new(Mutex::new(Resident::new(started))),sender:Default::default()}
     }
-
-    pub fn close(self, ledger: &Py<PyLedger>) -> PyResult<()> {
-        let result = Python::attach(|py| {
-            let mut book = ledger.try_borrow_mut(py)?;
-            let result = book.publish_trades();
-            book.2 = None;
-            result
-        });
-        self.0.join()
-            .map_err(|_| PyRuntimeError::new_err("账户成交写入线程异常退出"))?
-            .map_err(axile_storage::python::raise)?;
+    pub fn lock(&self)->MutexGuard<'_,Resident>{self.resident.lock().unwrap()}
+    pub fn read<T>(&self,f:impl FnOnce(&Resident)->T)->T{ f(&self.lock()) }
+    pub fn write<T>(&self,f:impl FnOnce(&mut Resident)->T)->T{ f(&mut self.lock()) }
+    pub fn start_writer(&self,path:&str,id:i64)->Result<TradeWriter>{
+        let (send,worker)=axile_storage::start_trade_writer(path.into(),id)?;
+        *self.sender.lock().unwrap()=Some(send);
+        Ok(TradeWriter(worker))
+    }
+    pub fn close_writer(&self,writer:TradeWriter)->Result<()>{
+        let result=self.publish_trades();
+        self.sender.lock().unwrap().take();
+        writer.0.join().map_err(|_|Error::internal("账户成交写入线程异常退出"))??;
         result
     }
-}
-
-#[pyfunction]
-fn start_account_storage(
-    py: Python<'_>,
-    ledger: Py<PyLedger>,
-    path: std::path::PathBuf,
-    account_id: i64,
-) -> PyResult<Bound<'_, pyo3::types::PyCFunction>> {
-    let writer = TradeWriter::start(py, &ledger, &path.to_string_lossy(), account_id)?;
-    let worker = std::sync::Mutex::new(Some(writer));
-    pyo3::types::PyCFunction::new_closure(py, None, None, move |args, _| -> PyResult<()> {
-        let Some(writer) = worker.lock().unwrap().take() else { return Ok(()) };
-        args.py().detach(|| writer.close(&ledger))
-    })
-}
-
-pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add(
-        "COMMON_SESSION_CLOSED",
-        axile_accounting::conclusion::CLOSED,
-    )?;
-    m.add(
-        "SESSION_CLOSED_MESSAGE",
-        axile_accounting::conclusion::CLOSED_MESSAGE,
-    )?;
-    m.add_class::<codec::PriceValueConversion>()?;
-    m.add_class::<codec::TargetSizingDecision>()?;
-    m.add_class::<codec::AlgorithmResult>()?;
-    m.add_function(wrap_pyfunction!(codec::_bind, m)?)?;
-    m.add_function(wrap_pyfunction!(output::session_closed_scope, m)?)?;
-    m.add_function(wrap_pyfunction!(output::normal_session_skip, m)?)?;
-    m.add_function(wrap_pyfunction!(output::execution_outcome, m)?)?;
-    m.add_function(wrap_pyfunction!(output::record_conclusion, m)?)?;
-    m.add_function(wrap_pyfunction!(output::is_success_status, m)?)?;
-    m.add_class::<replay::Capture>()?;
-    m.add_class::<price::PyPrice>()?;
-    m.add_class::<price::PyFeed>()?;
-    m.add_class::<dispatch::Quota>()?;
-    m.add("AccountControlBlockedError",m.py().get_type::<dispatch::AccountControlBlockedError>())?;
-    m.add_function(wrap_pyfunction!(dispatch::dispatch,m)?)?;
-    m.add_function(wrap_pyfunction!(dispatch::get_control_session,m)?)?;
-    m.add_function(wrap_pyfunction!(request::position_targets, m)?)?;
-    m.add_function(wrap_pyfunction!(request::prepare_execution, m)?)?;
-    m.add_function(wrap_pyfunction!(request::product_deadlines, m)?)?;
-    m.add_function(wrap_pyfunction!(engine::volume_bounds, m)?)?;
-    m.add_class::<gm::GMSymbolResolver>()?;
-    m.add_function(wrap_pyfunction!(codec::index_row, m)?)?;
-    m.add_function(wrap_pyfunction!(codec::decode_index, m)?)?;
-    m.add_function(wrap_pyfunction!(codec::conversion, m)?)?;
-    m.add_function(wrap_pyfunction!(codec::decode_conversion, m)?)?;
-    m.add_class::<facts::PyOrder>()?;
-    m.add_class::<facts::PyTrade>()?;
-    m.add_class::<assets::PyFee>()?;
-    m.add_class::<assets::PyPosition>()?;
-    m.add_class::<assets::PyAssets>()?;
-    m.add_class::<facts::PyOrderStatus>()?;
-    m.add(
-        "DEGRADED_SOURCES",
-        pyo3::types::PyTuple::new(
-            m.py(),
-            axile_accounting::assets::DEGRADED_SOURCES.iter().copied(),
-        )?,
-    )?;
-    m.add("CommandError", m.py().get_type::<ledger::CommandError>())?;
-    m.add_class::<ledger::PyTurnover>()?;
-    m.add_class::<engine::PyCommand>()?;
-    m.add_class::<engine::PyOrderState>()?;
-    m.add_class::<engine::PyQuantities>()?;
-    m.add_class::<engine::PyProgress>()?;
-    m.add_class::<risk::PublicRequests>()?;
-    m.add_class::<risk::PyRisk>()?;
-    m.add_function(wrap_pyfunction!(executor::preview_weights, m)?)?;
-    m.add_function(wrap_pyfunction!(executor::closed_result, m)?)?;
-    m.add_function(wrap_pyfunction!(output::stage_execution, m)?)?;
-    m.add_function(wrap_pyfunction!(executor::clear_targets, m)?)?;
-    m.add_function(wrap_pyfunction!(executor::futures_scope, m)?)?;
-    m.add_class::<executor::PyExecutor>()?;
-    m.add_class::<context::Leg>()?;
-    m.add_function(wrap_pyfunction!(commands::cancel_all_orders,m)?)?;
-    m.add_class::<executor::PySweep>()?;
-    m.add_function(wrap_pyfunction!(start_account_storage, m)?)?;
-    m.add_class::<ledger::PyLedger>()
+    pub fn publish_trades(&self)->Result<()>{
+        if let Some(send)=self.sender.lock().unwrap().as_ref(){
+            let rows=self.write(Resident::take_account_trades);
+            if !rows.is_empty(){send.send((rows,None)).map_err(|_|Error::internal("账户成交接收端已退出"))?;}
+        }
+        Ok(())
+    }
+    pub fn trading_day(&self,day:String)->Result<bool>{
+        self.publish_trades()?;
+        Ok(self.lock().trading_day(day))
+    }
+    pub fn trades(&self,rows:Vec<TradeRow>,errors:&mut Vec<String>)->Result<()>{
+        self.write(|ledger|for row in rows {
+            if let Err(error)=ledger.historical_trade(row){errors.push(Error::from(error).message);}
+        });
+        self.publish_trades()
+    }
+    pub fn error(&self) -> Result<bool> {
+        Ok(self.read(|book| book.error().is_some()))
+    }
+    pub fn outstanding(&self) -> Result<bool> {
+        Ok(self.read(|book| book.session.has_outstanding()))
+    }
+    pub fn interruption(&self) -> Result<Option<String>> {
+        Ok(self.read(|book| book.interruption().map(String::from)))
+    }
+    pub fn prepare_execution(&self, key: &str) -> Result<()> {
+        Ok(self.write(|book| book.prepare_execution(key))?)
+    }
+    pub fn initial_execution(&self, key: &str, positions: bool) -> Result<()> {
+        Ok(self.read(|book| book.initial_execution(Some(key), positions).map(|_| ()))?)
+    }
+    pub fn end_execution(&self) -> Result<()> {
+        self.write(Resident::end_execution);
+        Ok(())
+    }
+    pub fn closed_reason(&self) -> Result<(&'static str, Option<&'static str>)> {
+        Ok(self.read(|book| book.closed_reason(false)))
+    }
+    pub fn clear_targets(&self, include_frozen: bool) -> Result<(Value, Value)> {
+        let (current, previous) = self.read(|book| book.clear_targets(include_frozen))?;
+        Ok((json!(current), json!(previous)))
+    }
+    pub fn notification_assets(&self, current: &Value, snapshot: &Value) -> Result<Value> {
+        let degraded = |assets: &Value| {
+            assets["source"]
+                .as_str()
+                .is_some_and(|source| DEGRADED_SOURCES.contains(&source))
+        };
+        if degraded(current) && !snapshot["assets"].is_null() && !degraded(&snapshot["assets"]) {
+            return Ok(snapshot["assets"].clone());
+        }
+        let mut assets = current.clone();
+        if !degraded(current)
+            && current["market_value"].is_null()
+            && snapshot["unit_values"].is_object()
+        {
+            if let Some(positions) = assets.get_mut("positions").and_then(Value::as_array_mut) {
+                for pos in positions.iter_mut().filter(|p| p["market_value"].is_null()) {
+                    let price =
+                        &snapshot["unit_values"][pos["symbol"].as_str().unwrap_or_default()];
+                    if let (Some(unit), Some(size)) = (price.as_f64(), pos["volume"].as_f64()) {
+                        pos["market_value"] = json!(size * unit);
+                    }
+                }
+                let total: Option<f64> = positions.iter().map(|p| p["market_value"].as_f64()).sum();
+                assets["market_value"] = json!(total);
+            }
+        }
+        Ok(assets)
+    }
 }

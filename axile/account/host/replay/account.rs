@@ -14,8 +14,9 @@ use std::{
     time::Duration,
 };
 
-#[derive(Default)]
 pub(crate) struct Replay {
+    weak:Weak<Replay>,
+    ledger: Py<super::super::PyLedger>,
     owner: OnceLock<Weak<Account>>,
     state: Mutex<State>,
     workers: Mutex<Vec<thread::JoinHandle<()>>>,
@@ -30,6 +31,7 @@ struct State {
 }
 
 struct Session {
+    ledger: Py<super::super::PyLedger>,
     capture: Py<Capture>,
     callback: Py<Observer>,
     stop: mpsc::Sender<()>,
@@ -37,6 +39,7 @@ struct Session {
 
 #[pyclass(frozen)]
 struct Observer {
+    replay: Weak<Replay>,
     account: Weak<Account>,
     id: String,
 }
@@ -47,7 +50,8 @@ impl Observer {
         let Some(account) = self.account.upgrade() else {
             return;
         };
-        let mut state = account.replay.state.lock().unwrap();
+        let Some(replay)=self.replay.upgrade() else {return};
+        let mut state = replay.state.lock().unwrap();
         if state.status.recording_id.as_ref() != Some(&self.id) {
             return;
         }
@@ -77,7 +81,7 @@ impl Observer {
 impl State {
     fn stop(&mut self, py: Python<'_>, account: &Account, failure: Option<&str>) {
         if let Some(session) = self.current.take() {
-            account.ledger.0.borrow_mut(py).bind_replay(py, None);
+            session.ledger.borrow_mut(py).bind_replay(py, None);
             let _ = session.stop.send(());
         }
         self.status.recording_id = None;
@@ -118,26 +122,21 @@ impl State {
 }
 
 impl Replay {
-    pub fn bind(&self, account: &Arc<Account>) {
+    pub(crate) fn new(ledger:Py<super::super::PyLedger>)->Arc<Self>{
+        Arc::new_cyclic(|weak|Self{weak:weak.clone(),ledger, owner:Default::default(),state:Default::default(),workers:Default::default()})
+    }
+}
+impl crate::runtime::plugin::Recording for Replay {
+    fn bind(self:Arc<Self>, account: &Arc<Account>) {
         let _ = self.owner.set(Arc::downgrade(account));
         let enabled = account.config.lock().unwrap()["replay_recording_enabled"] == true;
         self.configure(account, enabled);
     }
 
-    pub fn status(&self) -> ReplayStatus {
+    fn status(&self) -> ReplayStatus {
         self.state.lock().unwrap().status.clone()
     }
-    pub fn observer(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
-        Ok(self
-            .state
-            .lock()
-            .unwrap()
-            .current
-            .as_ref()
-            .map(|s| s.callback.clone_ref(py).into_any()))
-    }
-
-    pub fn configure(&self, account: &Account, enabled: bool) {
+    fn configure(&self, account: &Account, enabled: bool) {
         Python::attach(|py| {
             let mut state = self.state.lock().unwrap();
             state.status.desired = enabled;
@@ -149,7 +148,7 @@ impl Replay {
         });
     }
 
-    pub fn attach(&self, account: &Account) {
+    fn attach(&self, account: &Account) {
         Python::attach(|py| {
             let mut state = self.state.lock().unwrap();
             state.connected = true;
@@ -159,73 +158,7 @@ impl Replay {
         });
     }
 
-    fn start(&self, py: Python<'_>, account: &Account, state: &mut State) {
-        if state.current.is_some() {
-            return;
-        }
-        let id = id();
-        let owner = self.owner.get().unwrap().clone();
-        let Ok(capture) = Py::new(py, Capture::new(None)) else {
-            return state.stop(py, account, Some("replay_bind_error"));
-        };
-        let Ok(callback) = Py::new(
-            py,
-            Observer {
-                account: owner.clone(),
-                id: id.clone(),
-            },
-        ) else {
-            return state.stop(py, account, Some("replay_bind_error"));
-        };
-        account
-            .ledger
-            .0
-            .borrow_mut(py)
-            .bind_replay(py, Some(capture.clone_ref(py)));
-        let (stop, rx) = mpsc::channel();
-        state.current = Some(Session {
-            capture: capture.clone_ref(py),
-            callback,
-            stop,
-        });
-        state.status = ReplayStatus {
-            desired: true,
-            state: "starting".into(),
-            recording_id: Some(id.clone()),
-            ..Default::default()
-        };
-        if let Some((key, symbols)) = &state.execution {
-            let carry = json!({"execution_id":key,"symbols":symbols,"phase":"carry_in","source":"worker_cache"});
-            state.record(py, account, carry, None);
-        }
-        let worker = thread::Builder::new()
-            .name("axile-replay".into())
-            .spawn(move || {
-                let Some(account) = owner.upgrade() else {
-                    return;
-                };
-                if let Err(issue) = write(&account, &id, capture, rx) {
-                    eprintln!("录制失败 {issue}");
-                    Python::attach(|py| {
-                        let mut state = account.replay.state.lock().unwrap();
-                        if state.status.recording_id.as_ref() == Some(&id) {
-                            state.stop(py, &account, Some("replay_writer_error"));
-                        }
-                    });
-                }
-            });
-        match worker {
-            Ok(worker) => {
-                let mut workers = self.workers.lock().unwrap();
-                workers.retain(|w| !w.is_finished());
-                workers.push(worker);
-            }
-            Err(_) => state.stop(py, account, Some("replay_writer_start_error")),
-        }
-        account.notify(Topic::Recording);
-    }
-
-    pub fn detach(&self) {
+    fn detach(&self) {
         let Some(account) = self.owner.get().and_then(Weak::upgrade) else {
             return;
         };
@@ -236,14 +169,14 @@ impl Replay {
         });
     }
 
-    pub fn close(&self) {
+    fn close(&self) {
         self.detach();
         for worker in self.workers.lock().unwrap().drain(..) {
             let _ = worker.join();
         }
     }
 
-    pub fn begin(&self, key: &str, symbols: Vec<&str>) {
+    fn begin(&self, key: &str, symbols: Vec<&str>) {
         let Some(account) = self.owner.get().and_then(Weak::upgrade) else {
             return;
         };
@@ -264,7 +197,7 @@ impl Replay {
             state.execution = Some((key.to_owned(), symbols));
         });
     }
-    pub fn end(&self, key: &str, reason: &str) {
+    fn end(&self, key: &str, reason: &str) {
         let Some(account) = self.owner.get().and_then(Weak::upgrade) else {
             return;
         };
@@ -301,6 +234,7 @@ fn context(account: &Account) -> Value {
 }
 
 fn write(
+    replay:&Replay,
     account: &Account,
     id: &str,
     capture: Py<Capture>,
@@ -329,7 +263,7 @@ fn write(
         Ok(())
     })?;
     {
-        let mut state = account.replay.state.lock().unwrap();
+        let mut state = replay.state.lock().unwrap();
         if state.status.recording_id.as_deref() == Some(id) {
             state.status.state = "recording".into();
             account.notify(Topic::Recording);
@@ -347,4 +281,84 @@ fn write(
     }
     Python::attach(|py| capture.borrow_mut(py).finish(py, result.is_err()))?;
     result
+}
+
+impl Replay {
+    pub fn observer(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        Ok(self
+            .state
+            .lock()
+            .unwrap()
+            .current
+            .as_ref()
+            .map(|s| s.callback.clone_ref(py).into_any()))
+    }
+
+    fn start(&self, py: Python<'_>, account: &Account, state: &mut State) {
+        if state.current.is_some() {
+            return;
+        }
+        let id = id();
+        let owner = self.owner.get().unwrap().clone();
+        let Ok(capture) = Py::new(py, Capture::new(None)) else {
+            return state.stop(py, account, Some("replay_bind_error"));
+        };
+        let Ok(callback) = Py::new(
+            py,
+            Observer {
+                replay:self.weak.clone(),
+                account: owner.clone(),
+                id: id.clone(),
+            },
+        ) else {
+            return state.stop(py, account, Some("replay_bind_error"));
+        };
+        self.ledger
+            .borrow_mut(py)
+            .bind_replay(py, Some(capture.clone_ref(py)));
+        let (stop, rx) = mpsc::channel();
+        state.current = Some(Session {
+            ledger:self.ledger.clone_ref(py),
+            capture: capture.clone_ref(py),
+            callback,
+            stop,
+        });
+        state.status = ReplayStatus {
+            desired: true,
+            state: "starting".into(),
+            recording_id: Some(id.clone()),
+            ..Default::default()
+        };
+        if let Some((key, symbols)) = &state.execution {
+            let carry = json!({"execution_id":key,"symbols":symbols,"phase":"carry_in","source":"worker_cache"});
+            state.record(py, account, carry, None);
+        }
+        let replay=self.weak.upgrade().unwrap();
+        let worker = thread::Builder::new()
+            .name("axile-replay".into())
+            .spawn(move || {
+                let Some(account) = owner.upgrade() else {
+                    return;
+                };
+                if let Err(issue) = write(&replay,&account, &id, capture, rx) {
+                    eprintln!("录制失败 {issue}");
+                    Python::attach(|py| {
+                        let mut state = replay.state.lock().unwrap();
+                        if state.status.recording_id.as_ref() == Some(&id) {
+                            state.stop(py, &account, Some("replay_writer_error"));
+                        }
+                    });
+                }
+            });
+        match worker {
+            Ok(worker) => {
+                let mut workers = self.workers.lock().unwrap();
+                workers.retain(|w| !w.is_finished());
+                workers.push(worker);
+            }
+            Err(_) => state.stop(py, account, Some("replay_writer_start_error")),
+        }
+        account.notify(Topic::Recording);
+    }
+
 }

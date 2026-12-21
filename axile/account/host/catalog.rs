@@ -1,7 +1,7 @@
 //! 目录的 SDK 适配。请求与回执由账户的同一条 gRPC 流串行交付。
-use super::{Account, Broker};
+use super::Account;
 use crate::{
-    accounting::payload,
+    host::payload,
     runtime::{id, pb, Error, Result},
 };
 use axile_storage::python::json_to_py;
@@ -44,36 +44,6 @@ pub(super) fn instruments(rows: &Bound<'_, PyAny>) -> PyResult<Vec<pb::Instrumen
             })
         })
         .collect()
-}
-
-impl Broker {
-    pub fn fetch(&self, request: pb::InstrumentsRequest) -> Result<pb::Instruments> {
-        Python::attach(|py| {
-            let catalog = self.catalog.get().unwrap().get();
-            let expired = || Error::unavailable("合约来源已经失效");
-            let query = catalog
-                .source
-                .lock()
-                .unwrap()
-                .as_ref()
-                .filter(|(epoch, _)| epoch == &request.source_epoch)
-                .map(|(_, query)| query.clone_ref(py))
-                .ok_or_else(expired)?;
-            let rows = query.call1(py, ((!request.full).then_some(request.symbols),))?;
-            if catalog
-                .source
-                .lock()
-                .unwrap()
-                .as_ref()
-                .is_none_or(|(epoch, _)| epoch != &request.source_epoch)
-            {
-                return Err(expired());
-            }
-            Ok(pb::Instruments {
-                rows: instruments(rows.bind(py))?,
-            })
-        })
-    }
 }
 
 impl Instruments {

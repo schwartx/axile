@@ -1,11 +1,13 @@
 //! 交易所、品种预设和账户覆盖决定平仓顺序。
 use crate::product_index::product_index;
 use axile_accounting::futures::Policy;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
 
 const YESTERDAY: &str = "yesterday_first";
 const TODAY: &str = "today_first";
 
+#[cfg(feature = "python")]
 #[pyfunction]
 fn futures_close_presets(compressed: bool) -> &'static [u8] {
     if compressed {
@@ -15,6 +17,7 @@ fn futures_close_presets(compressed: bool) -> &'static [u8] {
     }
 }
 
+#[cfg(feature = "python")]
 #[pyfunction(signature = (symbol, exchange=""))]
 fn contract_product(symbol: &str, exchange: &str) -> Option<(&'static str, &'static str)> {
     let prefix = axile_accounting::futures::contract_prefix(symbol)?;
@@ -22,6 +25,7 @@ fn contract_product(symbol: &str, exchange: &str) -> Option<(&'static str, &'sta
     Some((venue, code))
 }
 
+#[cfg(feature = "python")]
 #[pyfunction(signature = (symbol, exchange=""))]
 fn native_contract(symbol: &str, exchange: &str) -> String {
     let prefix = axile_accounting::futures::contract_prefix(symbol).unwrap_or(symbol);
@@ -31,7 +35,7 @@ fn native_contract(symbol: &str, exchange: &str) -> String {
     }
 }
 
-#[pyfunction]
+#[cfg_attr(feature = "python", pyfunction)]
 fn futures_product(symbol: &str) -> Option<String> {
     axile_accounting::futures::product(symbol)
 }
@@ -74,11 +78,13 @@ pub(crate) fn policy(
     }
 }
 
+#[cfg(feature = "python")]
 #[pyfunction]
 fn product_sessions() -> Vec<axile_accounting::china_futures::Product> {
     axile_accounting::china_futures::products().collect()
 }
 
+#[cfg(feature = "python")]
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(futures_close_presets, m)?)?;
     m.add_function(wrap_pyfunction!(contract_product, m)?)?;

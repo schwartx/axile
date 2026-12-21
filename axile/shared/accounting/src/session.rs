@@ -66,8 +66,7 @@ pub struct OrderMetadata {
     pub intent_id: Option<String>,
     pub parent_order_id: Option<String>,
     pub position_side: Option<String>,
-    // 绑定层保存事件上下文快照。账本只使用上面的归属字段。
-    pub context: crate::brokers::Payload,
+    pub context: (String, String),
 }
 
 #[derive(Default)]

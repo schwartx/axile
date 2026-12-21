@@ -24,13 +24,13 @@ pub(crate) mod control_policy;
 #[cfg(feature = "python")]
 mod control_policy_python;
 pub(crate) mod control_store;
-#[cfg(feature = "python")]
+#[cfg(feature = "runtime")]
 mod quota_mirror;
 pub use control_monitor::{effective_window, quota_rules};
 #[cfg(feature = "python")]
 pub use control_policy_python::input as control_input;
 pub use control_store::{flush_records, load_baseline};
-#[cfg(feature = "python")]
+#[cfg(feature = "runtime")]
 pub use quota_mirror::{QuotaChannel, QuotaMessage, QuotaMirror};
 pub(crate) mod cost_summary;
 mod ctp_fees;
@@ -44,9 +44,9 @@ mod evidence_zip;
 pub(crate) mod execution_ops;
 pub use execution_ops::stage_execution;
 pub use json_codec::number_value;
-#[cfg(feature = "python")]
+#[cfg(feature = "runtime")]
 mod changes;
-#[cfg(feature = "python")]
+#[cfg(feature = "runtime")]
 pub use changes::{listen_database,unlisten_database};
 #[cfg(feature = "python")]
 pub use control_monitor::{QuotaFrames, QuotaMonitor};
@@ -87,7 +87,7 @@ pub(crate) mod portfolio_ops;
 #[cfg(feature = "python")]
 pub mod python;
 pub(crate) mod receipts;
-#[cfg(feature = "python")]
+#[cfg(feature = "runtime")]
 pub mod account {
     pub use crate::changes::{listen_database, unlisten_database};
     pub use crate::control_policy::{parse_override,resolve,EffectiveAccountControlPolicy};

@@ -95,7 +95,7 @@ impl Account {
                 eprintln!("账户连接观察保存失败 {e}");
             }
         } else if status == "error" || (status == "recovering" && reconcile) {
-            let _ = self.ledger.uncertain("账户连接异常，委托状态待确认");
+            let _ = self.sdk.invalidate_orders("账户连接异常，委托状态待确认");
             if status == "error" {
                 self.replay.detach();
             }
@@ -275,7 +275,7 @@ impl Account {
         match connected {
             Ok(true) => Ok(()),
             e => {
-                self.ledger.uncertain("账户连接异常，委托状态待确认")?;
+                self.sdk.invalidate_orders("账户连接异常，委托状态待确认")?;
                 self.failed(
                     &e.err()
                         .unwrap_or_else(|| Error::unavailable("账户交易连接已断开")),
@@ -367,7 +367,7 @@ impl Account {
             }
             let (orders,_,complete,error,..)=self.ledger.read(|book|book.order_snapshot());
             if !complete || error.is_some() || !self.sdk.connected()? {
-                self.ledger.uncertain("委托尚未完成核对")?;
+                self.sdk.invalidate_orders("委托尚未完成核对")?;
                 return Err(Error::unavailable("订单回报通道或跨会话委托尚未核清"));
             }
             self.sdk.step("pending_orders","passed",&json!({"title":"委托核对","rows":[
@@ -420,7 +420,7 @@ impl Account {
     fn release_session(&self) -> Result<()> {
         let result = self.sdk.close();
         self.replay.detach();
-        let ledger = self.ledger.disconnect(self.clock.now());
+        let ledger = self.sdk.disconnect_ledger(self.clock.now());
         self.connection.lock().unwrap().revision = None;
         let risk = self.risk.close(self);
         result

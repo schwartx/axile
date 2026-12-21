@@ -156,7 +156,7 @@ impl Account {
             }
             Topic::Assets | Topic::Activity | Topic::Orders if !self.ready()? => (),
             Topic::Assets => {
-                if let Ok(mut assets) = self.ledger.assets() {
+                if let Ok(mut assets) = self.sdk.ledger_assets() {
                     display_fields(&mut assets);
                     self.positions(&mut assets, false)?;
                     frame.assets_json = Some(encode(&assets));

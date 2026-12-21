@@ -1,6 +1,6 @@
 //! 组合只交付原始目标。算法选择、精度、启动事务、输入冻结和结果提交由账户决定。
 use super::{db, Account, Control, Error, Market, Result};
-use crate::host::Algorithm;
+use super::{driver,planning};
 use axile_accounting::conclusion;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -84,14 +84,11 @@ impl<'a> Trade<'a> {
         .unwrap_or_default();
         self.control.start(timeout);
         self.checkpoint()?;
-        let algorithm = account
-            .sdk
-            .algorithm(self.key, self.clear, self.control.clone())?;
-        let result = self.prepare(&config, market, &algorithm);
+        let result = self.prepare(&config, market);
         let _resources = account.resources.lock().unwrap();
         let mut result = result;
         if let Err(e) = &mut result {
-            if let Ok(Some(orders)) = account.ledger.execution_orders(self.key) {
+            if let Ok(Some(orders)) = account.sdk.execution_orders(self.key) {
                 if let Some(termination) = e.details.get_mut("termination") {
                     termination["raw_result"] = json!({"symbol_results":orders});
                 } else {
@@ -111,11 +108,10 @@ impl<'a> Trade<'a> {
             .checkpoint(self.account.ledger.interruption()?.as_deref())
     }
 
-    fn bind(&self, algorithm: &Algorithm, trigger: &str, label: Option<&str>) -> Result<()> {
+    fn bind(&self) -> Result<()> {
         let account = self.account;
         let _resources = account.resources.lock().unwrap();
         account.require_ready()?;
-        algorithm.context(trigger, label)?;
         if !account.risk.executing(self.key) {
             account.ledger.prepare_execution(self.key)?;
             if let Err(error) = account
@@ -133,7 +129,6 @@ impl<'a> Trade<'a> {
         &mut self,
         config: &Value,
         market: &Market,
-        algorithm: &Algorithm,
     ) -> Result<Option<Value>> {
         let account = self.account;
         let snapshot = if self.clear {
@@ -141,7 +136,7 @@ impl<'a> Trade<'a> {
                 "product_algorithms":{},"target_mode":"weight","forbidden_symbols":[],"risk_symbols":[]});
             None
         } else {
-            Some(self.rebalance(config, market, algorithm)?)
+            Some(self.rebalance(config, market)?)
         };
         let configured = config["execution_notification_code"]
             .as_str()
@@ -198,13 +193,9 @@ impl<'a> Trade<'a> {
             snapshot["calculated_at"] = json!(account.clock.now());
             db::target_operation(&account.path, &snapshot)?;
         }
-        self.bind(
-            algorithm,
-            self.row["trigger_source"].as_str().unwrap(),
-            Some(label),
-        )?;
+        self.bind()?;
         account.progress(self.key, "snapshot");
-        let outcome = self.execute(config, market, algorithm, notification);
+        let outcome = self.execute(config, market, notification);
         let reason = match &outcome {
             Ok((_, status)) => status.as_str(),
             Err(error) if error.details.get("termination").is_some() => "terminated",
@@ -227,7 +218,6 @@ impl<'a> Trade<'a> {
         &mut self,
         config: &Value,
         market: &Market,
-        algorithm: &Algorithm,
     ) -> Result<Value> {
         let account = self.account;
         let context = db::portfolio_operation(
@@ -244,7 +234,7 @@ impl<'a> Trade<'a> {
                     "无法调仓，该账户绑定的组合不存在, 组合id: {portfolio}"
                 ))
             })?;
-        self.bind(algorithm, "portfolio_calculation", None)?;
+        self.bind()?;
         let (long, short) = account.leverages(config);
         let raw=account.sdk.portfolio(code,self.key,&json!({"long_leverage":long,"short_leverage":short,"weight_precision":config["weight_precision"]}))?;
         self.checkpoint()?;
@@ -289,26 +279,25 @@ impl<'a> Trade<'a> {
         &mut self,
         config: &Value,
         market: &Market,
-        algorithm: &Algorithm,
         notification: Value,
     ) -> Result<(Value, String)> {
         let account = self.account;
+        let algorithm=account.sdk.algorithm()?;
+        let assets;
         let positions = self.facts["require_portfolio_positions"] == true;
         if self.clear {
-            algorithm.read_assets(false, false)?;
+            assets=algorithm.read_assets(self.key,false,false)?;
             let (target, previous) = account
                 .ledger
                 .clear_targets(account.sdk.split_positions()?)?;
             self.facts["curr_target"] = target;
             self.facts["last_target"] = previous;
+        } else {
+            account.sdk.resolve_symbols(&mut self.facts,Some(self.key))?;
+            assets=algorithm.read_assets(self.key,positions,self.facts["target_mode"]=="quantity")?;
         }
-        account
-            .sdk
-            .resolve_symbols(&mut self.facts, Some(self.key))?;
-        if !self.clear {
-            algorithm.read_assets(positions, self.facts["target_mode"] == "quantity")?;
-        }
-        let plan = algorithm.prepare(&self.facts, market.window(account.clock.shanghai()))?;
+        if self.clear {account.sdk.resolve_symbols(&mut self.facts, Some(self.key))?;}
+        let plan=planning::prepare_plan(&account.ledger,&self.facts,self.clear,market.window(account.clock.shanghai()))?;
         self.checkpoint()?;
         let mut public = json!({});
         for field in [
@@ -327,7 +316,7 @@ impl<'a> Trade<'a> {
         }
         self.facts["feishu_account"] = public;
         let symbols: Vec<_> = if self.clear {
-            plan.assets["positions"]
+            assets["positions"]
                 .as_array()
                 .into_iter()
                 .flatten()
@@ -342,21 +331,22 @@ impl<'a> Trade<'a> {
                 .collect()
         };
         account.replay.begin(self.key, symbols);
-        if !plan.closed_symbols.is_empty() {
-            self.facts["portfolio_closed_symbols"] = json!(plan.closed_symbols);
+        let closed_symbols=plan.closed_symbols();
+        if !closed_symbols.is_empty() {
+            self.facts["portfolio_closed_symbols"] = json!(closed_symbols);
         }
         db::freeze_execution_input(
             &account.path,
             &json!({"account_id":account.account_id,"execution_id":self.key,
-            "created_at":account.clock.now(),"input_id":Uuid::new_v4().to_string(),"payload":self.facts,"before_assets":plan.assets}),
+            "created_at":account.clock.now(),"input_id":Uuid::new_v4().to_string(),"payload":self.facts,"before_assets":assets}),
         )?;
         self.checkpoint()?;
         account.progress(self.key, "planning");
-        let mut raw = if plan.closed {
-            account.ledger.closed_result()?
+        let mut raw = if plan.all_closed {
+            account.sdk.closed_result()?
         } else {
             account.ledger.initial_execution(self.key, positions)?;
-            let result = algorithm.drive(&account.risk, self.control.deadline())?;
+            let result = driver::drive(account,self.key,self.control.clone(),plan,&self.facts,self.row["trigger_source"].as_str().unwrap(),algorithm)?;
             account.progress(self.key, "settling");
             result
         };

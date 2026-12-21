@@ -1,6 +1,6 @@
 //! 执行命令在同一进程内传递。只有实际需要该命令的 I/O 适配器才提取载荷。
 use axile_accounting::engine::{
-    self, Action, Cleanup, Command, Condition, Intent, Plan, Reply, Rules,
+    self, Action, Cleanup, Command, Condition, Intent,
 };
 use axile_accounting::resident::Key;
 use axile_accounting::sizing::Sizing;
@@ -109,27 +109,7 @@ type BrokerSubmission = (
     Option<(String, f64)>,
     &'static str,
 );
-pub(super) type ErrorRow = (String, String, bool, Option<f64>);
-pub(super) type Bounds = (Option<u64>, Option<u64>);
-type PolicyRow = (String, HashMap<String, String>, String, Vec<String>);
-pub(super) type PlanRow = (
-    String,
-    axile_accounting::sizing::Specification,
-    String,
-    String,
-    Option<f64>,
-    Bounds,
-    Bounds,
-    Option<u64>,
-    Option<PolicyRow>,
-);
-pub(super) type Answer = (
-    Option<ErrorRow>,
-    Option<String>,
-    Option<Vec<PlanRow>>,
-    Vec<engine::PricingIssue>,
-    Option<String>,
-);
+pub(super) use crate::runtime::execution::planning::{Answer,Bounds,ErrorRow,failure};
 pub(super) type Notification = (
     u64,
     &'static str,
@@ -140,61 +120,7 @@ pub(super) type Notification = (
 
 #[pyfunction]
 pub(super) fn volume_bounds(bounds: Bounds, cap: Option<u64>) -> PyResult<Bounds> {
-    let (min, max) = bounds;
-    let max = max.into_iter().chain(cap).min();
-    if let (Some(low), Some(high)) = (min, max) {
-        if low > high {
-            return Err(PyValueError::new_err(format!(
-                "有效数量限制冲突: 最小 {low} > 最大 {high}"
-            )));
-        }
-    }
-    Ok((min, max))
-}
-
-fn plan(
-    (symbol, pricing, model, method, tick, limit, market, cap, policy): PlanRow,
-) -> PyResult<Plan> {
-    let close = policy.map(|(exchange, overrides, fallback, avoid)| {
-        crate::futures_close::policy(&symbol, &exchange, &overrides, fallback, &avoid)
-    });
-    Ok(Plan {
-        symbol,
-        pricing,
-        option: method == "CTP_OPTION_EXERCISE",
-        rules: Rules {
-            offset: model == "offset",
-            dual: model == "position_side",
-            tick,
-            limit: volume_bounds(limit, cap)?,
-            market: volume_bounds(market, cap)?,
-            close,
-            ..Rules::default()
-        },
-    })
-}
-
-pub(super) fn failure((code, message, blocked, retry_after): ErrorRow) -> engine::Failure {
-    engine::Failure {
-        code,
-        message,
-        blocked,
-        retry_after,
-    }
-}
-pub(super) fn answer((issue, id, plans, rejections, exercise_status): Answer) -> PyResult<Reply> {
-    Ok(Reply {
-        failure: issue.map(failure),
-        id,
-        plans: plans
-            .map(|p| p.into_iter().map(plan).collect::<PyResult<_>>())
-            .transpose()?,
-        rejections: rejections
-            .into_iter()
-            .map(engine::pricing_rejection)
-            .collect(),
-        exercise_status,
-    })
+    crate::runtime::execution::planning::volume_bounds(bounds,cap).map_err(PyValueError::new_err)
 }
 pub(super) fn condition(kind: &str, ref_id: u64, ready: bool) -> PyResult<Condition> {
     Ok(match kind {
@@ -223,7 +149,7 @@ pub(super) fn intent(kind: &str, handle: u64, q: Request) -> PyResult<Intent> {
     name = "ExecutionCommand",
     module = "axile.shared._native._trading"
 )]
-pub(super) struct PyCommand(pub(super) Command);
+pub(super) struct PyCommand(pub(super) std::sync::Arc<Command>);
 
 #[pymethods]
 impl PyCommand {
@@ -276,7 +202,7 @@ impl PyCommand {
         facts: HashMap<String, engine::QuoteFacts>,
     ) -> PyResult<engine::QuoteRequests> {
         self.0
-            .quote_requests(&book.0, facts)
+            .quote_requests(&book.0.lock(), facts)
             .map_err(super::ledger::error)
     }
     #[getter]

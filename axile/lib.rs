@@ -1,12 +1,9 @@
 //! 实盘与仿真共用的交易绑定，以及内存撮合和跟随结算。
 #[path = "shared/trading/account.rs"]
 mod account;
-#[cfg(feature = "python")]
-#[path = "account/ledger/mod.rs"]
-mod accounting;
 #[path = "shared/trading/exchange.rs"]
 mod exchange;
-#[cfg(feature = "python")]
+#[cfg(feature = "runtime")]
 #[path = "shared/trading/futures_close.rs"]
 mod futures_close;
 #[cfg(feature = "python")]
@@ -14,13 +11,13 @@ mod futures_close;
 mod input;
 #[path = "shared/trading/market.rs"]
 mod market;
-#[cfg(feature = "python")]
+#[cfg(feature = "runtime")]
 #[path = "shared/trading/product_index.rs"]
 mod product_index;
 #[cfg(feature = "python")]
 #[path = "main/supervisor/mod.rs"]
 mod supervisor;
-#[cfg(feature = "python")]
+#[cfg(feature = "runtime")]
 #[path = "account/mod.rs"]
 mod runtime;
 #[cfg(feature = "python")]
@@ -140,7 +137,7 @@ mod python {
     #[pymodule]
     fn _trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(trace_drain, m)?)?;
-        crate::accounting::register(m)?;
+        crate::host::register_trading(m)?;
         crate::futures_close::register(m)?;
         m.add_function(wrap_pyfunction!(settle_follow, m)?)?;
         m.add_function(wrap_pyfunction!(mark_contracts, m)?)

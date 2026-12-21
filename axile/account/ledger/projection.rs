@@ -1,16 +1,16 @@
 //! 额度监控采样及规则命中详情。
 use super::*;
 
-impl PyRisk {
+impl Counters {
     pub(super) fn snapshot_for(
         &mut self,
-        io: &Bound<'_, PyAny>,
+        io: &Identity,
         ms: i64,
         display: bool,
-    ) -> PyResult<Value> {
-        let id = io.getattr("instance_id")?.extract::<String>()?;
-        let session = self.0.control(&id).map_err(error)?;
-        let w = session.window(ms).map_err(error)?;
+    ) -> Result<Value> {
+        let id = io.instance_id.clone();
+        let session = self.0.control(&id)?;
+        let w = session.window(ms)?;
         let state = self.1.get_mut(&id).unwrap();
         state.seq += 1;
         let (seq, incomplete) = (state.seq, state.incomplete);
@@ -55,9 +55,9 @@ impl PyRisk {
         } else {
             Vec::new()
         };
-        let run = io.getattr("execution_id")?.extract::<Option<String>>()?;
+        let run = io.execution_id.clone();
         Ok(json!({
-            "account_id":io.getattr("account_id")?.extract::<Option<u128>>()?,
+            "account_id":io.account_id.clone(),
             "execution_id":run,"instance_id":id,"seq":seq,"incomplete":incomplete,
             "risk_operations_blocked":false,"sampled_at_ms":ms,
             "status":(if run.is_none() {"disabled"} else {"running"}),
@@ -68,21 +68,21 @@ impl PyRisk {
     }
 }
 
-pub(super) fn detail<'py>(
-    io: &Bound<'py, PyAny>,
+pub(super) fn detail(
+    io: &Identity,
     session: &ControlSession,
     operation: &str,
     symbol: Option<&str>,
     ms: i64,
     hit: &Hit,
-) -> PyResult<Value> {
+) -> Result<Value> {
     let (scope, key, (rule, limit, value, blocked, delay)) = hit;
     let interval = matches!(*rule, "min_interval_ms" | "broker");
-    let (date, at) = session.control_timestamp(ms).map_err(error)?;
+    let (date, at) = session.control_timestamp(ms)?;
     let (start, end) = if interval {
         (None, None)
     } else {
-        let w = session.window(ms).map_err(error)?;
+        let w = session.window(ms)?;
         let (duration, elapsed) = if *rule == "per_day" {
             (86_400_000, w.4)
         } else {
@@ -90,16 +90,16 @@ pub(super) fn detail<'py>(
         };
         let start = ms - elapsed;
         (
-            Some(session.control_timestamp(start).map_err(error)?.1),
+            Some(session.control_timestamp(start)?.1),
             Some(
                 session
                     .control_timestamp(start + duration)
-                    .map_err(error)?
+                    ?
                     .1,
             ),
         )
     };
-    let account = io.getattr("account_id")?.extract::<Option<u128>>()?;
+    let account = io.account_id.clone();
     let action = if *blocked { "block" } else { "wait" };
     let label = operation_label(operation);
     let mut message = if *blocked {

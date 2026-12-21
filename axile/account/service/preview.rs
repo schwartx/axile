@@ -168,7 +168,7 @@ impl Account {
                 .filter(|s| !closed.contains(s))
                 .collect();
             let allowed =
-                crate::accounting::deadlines(self.market(now, false)?.window(now), symbols.clone())
+                crate::runtime::execution::planning::deadlines(self.market(now, false)?.window(now), symbols.clone())
                     .map_err(Error::invalid)?;
             closed.extend(symbols.into_iter().filter(|s| !allowed.contains_key(s)));
         }

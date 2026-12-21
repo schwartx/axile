@@ -144,7 +144,7 @@ impl State {
 /// 一次业务操作独占一条连接；结束后只归还无快照、附库和临时对象的连接。
 #[derive(Debug)]
 pub(crate) struct ConnectionLease {
-    #[cfg(feature = "python")]
+    #[cfg(feature = "runtime")]
     changes: Option<crate::changes::Changes>,
     session: Option<Session>,
     registry: &'static Registry,
@@ -192,7 +192,7 @@ impl Drop for ConnectionLease {
         {
             return;
         }
-        #[cfg(feature = "python")]
+        #[cfg(feature = "runtime")]
         if let Some(changes) = self.changes.take() {
             changes.publish(&session.connection);
         }
@@ -408,7 +408,7 @@ impl Registry {
             ));
         }
         Ok(ConnectionLease {
-            #[cfg(feature = "python")]
+            #[cfg(feature = "runtime")]
             changes: match mode {
                 Mode::Writer(_) => {
                     crate::changes::Changes::attach(&session.connection, &session.database)

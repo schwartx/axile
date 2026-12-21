@@ -1,6 +1,6 @@
 //! 账户控制配置的类型、校验与策略合并；存储保留调用方的稀疏 JSON。
 
-use axile_accounting::control::{operations, CTP_GROUP, CTP_REQUESTS};
+use axile_accounting::control::{Policy, Rules, operations, CTP_GROUP, CTP_REQUESTS};
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -691,4 +691,55 @@ pub fn resolve(
             .collect(),
         operation_groups,
     })
+}
+
+fn control_rules(scope: &AccountControlScopePolicy) -> Rules {
+    [&scope.per_day, &scope.per_minute, &scope.min_interval_ms].map(|rule| {
+        rule.as_ref().map(|r| {
+            (
+                r.limit,
+                r.on_trigger == AccountControlTriggerBehavior::BLOCK,
+            )
+        })
+    })
+}
+pub(crate) fn control_input(
+    zone: &str,
+    ops: &BTreeMap<String, AccountControlOperationPolicy>,
+    groups: &BTreeMap<String, AccountControlScopePolicy>,
+) -> Policy {
+    (
+        zone.into(),
+        ops.iter()
+            .map(|(key, v)| {
+                (
+                    key.clone(),
+                    (
+                        v.priority,
+                        control_rules(&v.account),
+                        v.symbol.as_ref().map(control_rules),
+                        v.daily_warning_percent,
+                        Vec::new(),
+                    ),
+                )
+            })
+            .collect(),
+        groups
+            .iter()
+            .map(|(k, v)| (k.clone(), control_rules(v)))
+            .collect(),
+    )
+}
+impl EffectiveAccountControlPolicy {
+    pub fn engine_policy(&self) -> Policy {
+        let mut policy = control_input(&self.timezone, &self.operations, &self.groups);
+        for op in self.operation_groups.keys() {
+            policy
+                .1
+                .entry(op.clone())
+                .or_insert_with(|| (100, [None; 3], None, None, Vec::new()))
+                .4 = self.operation_groups[op].iter().cloned().collect();
+        }
+        policy
+    }
 }
