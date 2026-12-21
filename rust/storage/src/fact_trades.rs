@@ -48,6 +48,7 @@ impl<'a> TradeReader<'a> {
                         AND o.order_id=t.order_id ORDER BY o.ordinal DESC LIMIT 1),'none'),
                 CASE WHEN json_type(t.extra,'$.direction')='text' THEN json_extract(t.extra,'$.direction') END,
                 CASE WHEN f.amount IS NOT NULL THEN -f.amount
+                    WHEN t.fee IS NOT NULL THEN t.fee
                     WHEN json_type(t.extra,'$.commission') IN ('integer','real','text')
                     THEN json_extract(t.extra,'$.commission') END,coalesce(f.currency,t.fee_currency),
                 CASE WHEN json_type(t.extra,'$.offset_flag') IS NOT NULL THEN t.trade_key END
