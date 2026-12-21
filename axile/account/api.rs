@@ -372,7 +372,7 @@ pub fn register_trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<codec::AlgorithmResult>()?;
     m.add_function(wrap_pyfunction!(codec::_bind, m)?)?;
     m.add_class::<replay::Capture>()?;
-    m.add_class::<dispatch::Quota>()?;
+    m.add_class::<risk::Quota>()?;
     m.add(
         "AccountControlBlockedError",
         m.py().get_type::<dispatch::AccountControlBlockedError>(),

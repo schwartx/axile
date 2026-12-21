@@ -9,7 +9,7 @@ thread_local! {
     static SCOPED:RefCell<Option<(Session,String)>>=const{RefCell::new(None)};
 }
 pub(crate) struct Guard {
-    pub identity:Identity,
+    pub identity:Arc<Identity>,
     pub storage_path:String,
     pub clock:Arc<Clock>,
     pub policy:EffectiveAccountControlPolicy,
@@ -80,7 +80,7 @@ impl Risk {
         let identity=Identity{account_id:Some(account.account_id as u128),execution_id:Some(run.into()),instance_id:key.clone(),source:source.into(),broker_type:account.broker_type.clone(),context_kind:if operation.is_some(){"account_operation"}else{"execution"}.into(),started_at_ms:ms};
         Counters::open_control(&self.native,key.clone(),(identity.account_id,identity.broker_type.clone()),source.into(),policy.engine_policy(),ms,Some(account.path.clone()),active)?;
         let message=self.native.lock().unwrap().open_message(&identity)?;
-        let guard=Arc::new(Guard{identity,storage_path:account.path.clone(),clock:account.clock.clone(),policy,risk:self.native.clone(),stream:account.quota.clone(),book:account.ledger.clone(),control:control.cloned()});
+        let guard=Arc::new(Guard{identity:Arc::new(identity),storage_path:account.path.clone(),clock:account.clock.clone(),policy,risk:self.native.clone(),stream:account.quota.clone(),book:account.ledger.clone(),control:control.cloned()});
         if let Err(e) = account.quota.confirm(message) {
             self.native.lock().unwrap().close_control(&key);
             account.stop(false);
