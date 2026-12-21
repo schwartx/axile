@@ -17,19 +17,19 @@ pub struct Targets {
     closed: HashSet<String>,
     forbidden: HashSet<String>,
     risk: HashSet<String>,
-    cn_futures: bool,
+    product_controls: bool,
     deadlines: Option<std::sync::Arc<Deadlines>>,
 }
 
 impl From<Input> for Targets {
-    fn from((current, previous, closed, forbidden, risk, cn_futures): Input) -> Self {
+    fn from((current, previous, closed, forbidden, risk, product_controls): Input) -> Self {
         Self {
             current,
             previous,
             closed,
             forbidden,
             risk,
-            cn_futures,
+            product_controls,
             deadlines: None,
         }
     }
@@ -74,7 +74,7 @@ impl Targets {
     fn matches(&self, symbol: &str, codes: &HashSet<String>) -> bool {
         !codes.is_empty()
             && (codes.contains(symbol)
-                || self.cn_futures && futures_scope(symbol).is_some_and(|p| codes.contains(&p)))
+                || self.product_controls && futures_scope(symbol).is_some_and(|p| codes.contains(&p)))
     }
     pub(super) fn excluded(&self, symbol: &str) -> bool {
         self.matches(symbol, &self.forbidden)

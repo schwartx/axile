@@ -98,7 +98,7 @@ def on_order(broker, ledger, report, *, reset=False, cancel_error=None):
     if cancel_error is not None:
         ledger.report_failure(
             "cancel_order",
-            str(report.get("instrument_id") or ""),
+            report["symbol"],
             str(report["order_id"]) if report.get("order_id") else None,
             cancel_error,
             outcome="rejected",

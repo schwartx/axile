@@ -268,7 +268,9 @@ class BrokerSDK:
         """按执行身份查询本轮初始资产。"""
         return asset_observations.initial_assets(self, key, require_positions=positions, quantity=quantity)
 
-    prepare_symbols = catalog_execution.prepare_symbols
+    def resolve_symbols(self, fields, execution):
+        """按当前柜台和账户目录统一执行、预览的标的代码。"""
+        return catalog_execution.resolve_symbols(self.broker_type, fields, self, execution)
 
     def preview_quotes(self, symbols):
         """预览只读刚刚装入的合约资料。"""

@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from contextvars import ContextVar
 
+from axile.brokers.cn_futures import axile_symbol
 from axile.shared import asset_observations
-from axile.shared._native import _trading as quota
+from axile.shared._native import _trading
 from axile.shared.instrument_catalog import CatalogError
 from axile.shared.instrument_catalog_records import Instrument, normalize_catalog_symbol
 
@@ -75,7 +76,64 @@ def prepare_quotes(runtime, symbols: list[str]) -> None:
     ensure_instrument_symbols(runtime, missing)
 
 
-def prepare_symbols(runtime, symbols, execution):
+def _resolve_mapping(broker_type, values, resolve):
+    result = {}
+    sources = {}
+    for raw, value in values.items():
+        code = resolve(raw)
+        if code in result and result[code] != value:
+            raise ValueError(f"{broker_type} 代码 {sources[code]} 与 {raw} 都对应 {code}，但配置不一致")
+        result[code] = value
+        sources.setdefault(code, raw)
+    return result
+
+
+def resolve_symbols(broker_type, fields, runtime=None, execution=None):
+    """执行先按原始代码查目录，独立目标计算只转换已知别名。品种范围不参加合约查询。"""
+    mappings = ("curr_target", "last_target", "trade_rules")
+    lists = ("forbidden_symbols", "risk_symbols", "portfolio_closed_symbols", "held")
+    scopes = set()
+    if broker_type in ("ctp", "tq"):
+        scopes = {s for name in lists if name != "held" for s in fields.get(name, ()) if _trading.futures_scope(s) == s}
+        resolve = axile_symbol
+        if runtime is not None:
+            symbols = [s for name in mappings for s in fields.get(name, ())]
+            symbols.extend(s for name in lists for s in fields.get(name, ()) if s not in scopes)
+            resolve = _prepare_symbols(runtime, symbols, execution)
+    elif broker_type == "gm":
+        from axile.brokers.gm.symbols import GM_SYMBOL_RESOLVER
+
+        resolve = GM_SYMBOL_RESOLVER.normalize
+    else:
+        from axile.brokers.registry import find_broker_plugin
+
+        plugin = runtime.plugin if runtime is not None else find_broker_plugin(broker_type)
+        if plugin is None:
+            return False
+        resolve = plugin.canonicalize_symbol
+    for name in mappings:
+        if name in fields:
+            fields[name] = _resolve_mapping(broker_type, fields[name], resolve)
+    for name in lists:
+        if name in fields:
+            fields[name] = list(dict.fromkeys(s if s in scopes else resolve(s) for s in fields[name]))
+    return bool(scopes)
+
+
+def position_inputs(broker_type, target, held, forbidden, risk):
+    """没有在线目录时也按相同规则处理目标、持仓和名单。"""
+    fields = dict(curr_target=target or {}, held=held, forbidden_symbols=forbidden, risk_symbols=risk)
+    products = resolve_symbols(broker_type, fields)
+    return (
+        list(fields["curr_target"].items()),
+        set(fields["held"]),
+        set(fields["forbidden_symbols"]),
+        set(fields["risk_symbols"]),
+        products,
+    )
+
+
+def _prepare_symbols(runtime, symbols, execution):
     """交易前一次加载所需合约资料。"""
     broker = runtime.broker
     broker._catalog_records = {}
@@ -105,6 +163,6 @@ def _prepare_trade_symbol(runtime, symbol):
 
 
 def _check_catalog(runtime):
-    guard = quota.get_control_session(runtime)
+    guard = _trading.get_control_session(runtime)
     if guard and guard.termination_checkpoint:
         guard.termination_checkpoint(None)

@@ -275,83 +275,27 @@ impl Broker {
     pub(super) fn account_mark(&self) -> Result<Value> {
         self.call(|sdk| payload(&sdk.getattr("broker")?.getattr("account_mark")?))
     }
-    pub(super) fn resolve_symbols(&self, facts: &mut Value, key: Option<&str>) -> Result<()> {
+    pub(super) fn resolve_symbols(&self, facts: &mut Value, key: Option<&str>) -> Result<bool> {
         self.call(|sdk| {
-            let broker: String = sdk.getattr("broker_type")?.extract()?;
-            let session = sdk.getattr("session_kind")?;
-            let futures = session.eq("cn_futures")?;
-            let scope = |code: &str| {
-                futures && axile_accounting::engine::futures_scope(code).as_deref() == Some(code)
-            };
-            let mappings = ["curr_target", "last_target", "trade_rules"];
-            let lists = [
-                "forbidden_symbols",
-                "risk_symbols",
-                "portfolio_closed_symbols",
-            ];
-            for field in mappings {
-                if facts[field].is_null() {
-                    facts[field] = serde_json::json!({});
+            let py = sdk.py();
+            let fields = PyDict::new(py);
+            for name in ["curr_target", "last_target", "trade_rules"] {
+                if facts[name].is_null() {
+                    facts[name] = serde_json::json!({});
                 }
+                fields.set_item(name, json_to_py(py, &facts[name])?)?;
             }
-            for field in lists {
-                if facts[field].is_null() {
-                    facts[field] = serde_json::json!([]);
+            for name in ["forbidden_symbols", "risk_symbols", "portfolio_closed_symbols"] {
+                if facts[name].is_null() {
+                    facts[name] = serde_json::json!([]);
                 }
+                fields.set_item(name, json_to_py(py, &facts[name])?)?;
             }
-            let resolve = if futures {
-                let mut symbols = Vec::new();
-                for field in mappings {
-                    symbols.extend(facts[field].as_object().unwrap().keys().cloned());
-                }
-                for field in lists {
-                    for code in facts[field].as_array().unwrap() {
-                        let code = code.as_str().unwrap();
-                        if !scope(code) {
-                            symbols.push(code.to_owned());
-                        }
-                    }
-                }
-                sdk.call_method1("prepare_symbols", (symbols, key))?
-            } else if session.eq("cn_stock")? {
-                sdk.getattr("broker")?.getattr("_normalize_symbol")?
-            } else {
-                return Ok(());
-            };
-            // 一个柜台代码可以有多个别名，配置相互冲突时不能静默覆盖。
-            for field in mappings {
-                let mut values = serde_json::Map::new();
-                let mut sources = HashMap::new();
-                for (raw, value) in facts[field].as_object().unwrap() {
-                    let code = resolve.call1((raw,))?.extract::<String>()?;
-                    if values.get(&code).is_some_and(|old| old != value) {
-                        return Err(pyo3::exceptions::PyValueError::new_err(format!(
-                            "{broker} 代码 {} 与 {raw} 都对应 {code}，但配置不一致",
-                            sources[&code]
-                        )));
-                    }
-                    sources.entry(code.clone()).or_insert(raw);
-                    values.insert(code, value.clone());
-                }
-                facts[field] = Value::Object(values);
+            let product_controls = sdk.call_method1("resolve_symbols", (&fields, key))?.extract()?;
+            for (name, value) in fields.iter() {
+                facts[name.extract::<&str>()?] = payload(&value)?;
             }
-            for field in lists {
-                let mut seen = std::collections::HashSet::new();
-                let mut values = Vec::new();
-                for raw in facts[field].as_array().unwrap() {
-                    let raw = raw.as_str().unwrap();
-                    let code = if scope(raw) {
-                        raw.to_owned()
-                    } else {
-                        resolve.call1((raw,))?.extract()?
-                    };
-                    if seen.insert(code.clone()) {
-                        values.push(Value::String(code));
-                    }
-                }
-                facts[field] = Value::Array(values);
-            }
-            Ok(())
+            Ok(product_controls)
         })
     }
 

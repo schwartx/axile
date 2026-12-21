@@ -118,7 +118,7 @@ impl Account {
     }
 
     fn preview_rows(&self, facts: &mut Value) -> Result<Value> {
-        self.sdk.resolve_symbols(facts, None)?;
+        let product_controls = self.sdk.resolve_symbols(facts, None)?;
         let held = self.ledger.read(|book| book.held_symbols())?;
         let values: Vec<_> = facts["curr_target"]
             .as_object()
@@ -148,7 +148,7 @@ impl Account {
             HashSet::new(),
             symbols("forbidden_symbols"),
             symbols("risk_symbols"),
-            futures,
+            product_controls,
         ));
         let candidates = plan.candidates(&held, |_| true);
         if futures {

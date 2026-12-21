@@ -77,19 +77,6 @@ pub(crate) fn deadlines(market: Market, symbols: Vec<String>) -> Result<engine::
     Ok(allowed)
 }
 
-type Targets = Vec<(String, f64)>;
-
-fn targets(fields: &Bound<'_, PyDict>) -> PyResult<Targets> {
-    fields
-        .iter()
-        .map(|(s, q)| Ok((s.extract()?, q.extract()?)))
-        .collect()
-}
-
-fn session(py: Python<'_>, broker: &str) -> PyResult<String> {
-    py.import("axile.brokers.registry")?.call_method1("schedule_kind", (broker,))?.extract()
-}
-
 #[pyfunction]
 #[pyo3(signature=(target,held,forbidden_symbols,risk_symbols,broker_type=""))]
 pub(crate) fn position_targets<'py>(
@@ -100,14 +87,12 @@ pub(crate) fn position_targets<'py>(
     risk_symbols: Vec<String>,
     broker_type: &str,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let current = target.map(targets).transpose()?.unwrap_or_default();
+    let (current, held, forbidden, risk, product_controls) = py
+        .import("axile.brokers.catalog_execution")?
+        .call_method1("position_inputs", (broker_type, target, held, forbidden_symbols, risk_symbols))?
+        .extract::<(_, HashSet<String>, _, _, _)>()?;
     let plan = engine::Targets::from((
-        current,
-        vec![],
-        HashSet::new(),
-        forbidden_symbols.into_iter().collect(),
-        risk_symbols.into_iter().collect(),
-        session(py, broker_type)? == "cn_futures",
+        current, vec![], HashSet::new(), forbidden, risk, product_controls,
     ));
     let result = PyDict::new(py);
     for (symbol, weight, ..) in plan.candidates(&held, |_| true) {
@@ -120,6 +105,7 @@ pub(super) fn prepare_plan(
     held: HashSet<String>,
     facts: &serde_json::Value,
     clearing: bool,
+    product_controls: bool,
     market: Market,
 ) -> crate::runtime::Result<PreparedExecution> {
     let current = facts["curr_target"]
@@ -148,7 +134,7 @@ pub(super) fn prepare_plan(
         codes("portfolio_closed_symbols"),
         codes("forbidden_symbols"),
         codes("risk_symbols"),
-        market.0 == "cn_futures",
+        product_controls,
     );
     let mut targets = engine::Targets::from(inputs);
     let rows = targets.candidates(&held, |_| true);
@@ -172,7 +158,7 @@ fn night_plan_excludes_day_only_holdings_and_stops_at_gold_close() {
     let midnight = 86400;
     let close = midnight + 95400;
     let market = ("cn_futures".into(), true, midnight, 22 * 60, Some(close));
-    let plan = prepare_plan(HashSet::from(["IF2609".into()]), &facts, false, market).unwrap();
+    let plan = prepare_plan(HashSet::from(["IF2609".into()]), &facts, false, false, market).unwrap();
     assert_eq!(plan.start.targets.closed_symbols(), ["IF2609"]);
     assert!(!allows(&plan.deadlines, "IF2609", (midnight + 22 * 3600) as f64));
     assert!(allows(&plan.deadlines, "au2612", (close - 1) as f64));

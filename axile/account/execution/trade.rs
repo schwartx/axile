@@ -281,25 +281,27 @@ impl<'a> Trade<'a> {
         notification: Value,
     ) -> Result<(Value, String)> {
         let account = self.account;
-        let (assets, snapshot);
+        let mut initial = None;
         let positions = self.facts["require_portfolio_positions"] == true;
         if self.clear {
-            (assets, snapshot) = account.sdk.initial_assets(self.key,false,false)?;
+            initial = Some(account.sdk.initial_assets(self.key, false, false)?);
             let (target, previous) = account
                 .ledger
                 .clear_targets(account.sdk.split_positions()?)?;
             self.facts["curr_target"] = target;
             self.facts["last_target"] = previous;
-        } else {
-            account.sdk.resolve_symbols(&mut self.facts,Some(self.key))?;
-            (assets, snapshot) = account.sdk.initial_assets(self.key,positions,self.facts["target_mode"]=="quantity")?;
         }
-        if self.clear {account.sdk.resolve_symbols(&mut self.facts, Some(self.key))?;}
+        let product_controls = account.sdk.resolve_symbols(&mut self.facts, Some(self.key))?;
+        let (assets, snapshot) = match initial {
+            Some(assets) => assets,
+            None => account.sdk.initial_assets(self.key, positions, self.facts["target_mode"] == "quantity")?,
+        };
         let held = account.ledger.lock().held_symbols()?;
         let plan = planning::prepare_plan(
             held,
             &self.facts,
             self.clear,
+            product_controls,
             market.window(account.clock.shanghai()),
         )?;
         self.checkpoint()?;

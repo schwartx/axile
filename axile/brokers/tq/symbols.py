@@ -5,20 +5,15 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from axile.brokers.cn_futures import canonicalize_cn_futures_symbol, catalog_year, czce_is_option_instrument
+from axile.brokers.cn_futures import (
+    axile_symbol,
+    canonicalize_cn_futures_symbol,
+    catalog_year,
+    czce_is_option_instrument,
+)
 from axile.shared.instrument_catalog_records import EXCHANGES, normalize_catalog_symbol
 
 _TRADE_CLASSES = frozenset({"FUTURE", "OPTION"})
-
-
-def axile_symbol(symbol: str, *, reference_year: int | None = None) -> str:
-    """国内合约使用组合代码；连续合约等行情标识保留原样，不查询目录。"""
-    exchange, dot, local = symbol.partition(".")
-    if dot and exchange not in EXCHANGES:
-        return symbol
-    if dot and exchange != "CZCE":
-        return local
-    return canonicalize_cn_futures_symbol(local if dot else symbol, reference_year=reference_year)
 
 
 @dataclass(frozen=True, slots=True)

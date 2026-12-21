@@ -70,6 +70,18 @@ def canonicalize_cn_futures_symbol(symbol: str, *, reference_year: int | None = 
     return f"{product}{match.group('year')[-1]}{match.group('month')}{option}"
 
 
+def axile_symbol(symbol: str, *, reference_year: int | None = None) -> str:
+    """国内合约使用组合代码；连续合约等行情标识保留原样，不查询目录。"""
+    from axile.shared.instrument_catalog_records import EXCHANGES
+
+    exchange, dot, local = symbol.partition(".")
+    if dot and exchange not in EXCHANGES:
+        return symbol
+    if dot and exchange != "CZCE":
+        return local
+    return canonicalize_cn_futures_symbol(local if dot else symbol, reference_year=reference_year)
+
+
 def quantize_cn_futures_quantity(weight: float, equity: float, notional_per_unit: float) -> float:
     """
     按国内期货执行器口径把目标权重截成整数手.

@@ -380,7 +380,8 @@ class TQBroker(Broker):
         elif kind == "notification":
             message = str(row.get("content") or "")
             if "撤单" in message and any(word in message for word in ("失败", "拒绝")):
-                self.on_order(row, cancel_error=message)
+                symbol = runtime.resolver.to_axile(str(row.get("instrument_id") or row.get("symbol") or ""))
+                self.on_order({**row, "symbol": symbol}, cancel_error=message)
 
     def _catalog_checkpoint(self):
         if self._closed:

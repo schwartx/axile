@@ -153,12 +153,18 @@ def get_broker_plugin(broker_type: str) -> BrokerPlugin:
     KeyError
         交易接口未注册时抛出。
     """
+    plugin = find_broker_plugin(broker_type)
+    if plugin is None:
+        raise KeyError(f"未注册交易接口: {str(broker_type).strip().lower()}")
+    return plugin
+
+
+def find_broker_plugin(broker_type: str) -> BrokerPlugin | None:
+    """未绑定账户的独立目标计算可省略交易接口。"""
+    if not broker_type:
+        return None
     _ensure_loaded()
-    key = str(broker_type).strip().lower()
-    try:
-        return _registry[key]
-    except KeyError as exc:
-        raise KeyError(f"未注册交易接口: {key}") from exc
+    return _registry.get(str(broker_type).strip().lower())
 
 
 def list_brokers() -> tuple[BrokerPlugin, ...]:
@@ -178,12 +184,3 @@ def get_registered_broker_entry_point(broker_type: str) -> metadata.EntryPoint |
     """查找已注册交易接口的入口点，供执行环境归属核验。"""
     with _lock:
         return _registered_entry_points.get(broker_type.strip().lower())
-
-
-def schedule_kind(broker_type: str) -> str:
-    """独立目标计算也可以只传代码和数量，省略交易接口。"""
-    if not broker_type:
-        return ""
-    _ensure_loaded()
-    plugin = _registry.get(broker_type)
-    return plugin.descriptor.schedule.kind if plugin else ""

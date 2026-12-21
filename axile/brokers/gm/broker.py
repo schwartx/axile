@@ -459,7 +459,7 @@ class GMBroker(Broker):
             exchange_order_id=str(result.get("order_id") or ""),
             client_order_id=cl_ord_id,
             offset="CLOSE" if direction == OrderDirection.SELL else "OPEN",
-            symbol=symbol,
+            symbol=GM_SYMBOL_RESOLVER.to_axile(gm_symbol),
             direction=direction.value,
             order_type=order_type.value,
             volume=float(volume),
