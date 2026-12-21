@@ -704,8 +704,9 @@ fn encode_plan(
     root: &mut Map<String, Value>,
     evidence: &mut Map<String, Value>,
 ) -> Result<Vec<Map<String, Value>>, String> {
-    let mut quantities: Map<String, Value> = Map::new();
-    let mut units: Map<String, Value> = Map::new();
+    let empty = Map::new();
+    let mut quantities = &empty;
+    let mut units = &empty;
     for role in PLAN_FIELDS {
         let state = collection_state(body, role, true);
         root.insert(format!("{role}_state"), json!(state));
@@ -717,16 +718,13 @@ fn encode_plan(
                 _ => Value::Null,
             },
         );
-        let target = if *role == "quantities" {
-            &mut quantities
-        } else {
-            &mut units
-        };
         if state == "value" {
-            *target = value
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
+            let values = value.and_then(Value::as_object).expect("state checked");
+            if *role == "quantities" {
+                quantities = values;
+            } else {
+                units = values;
+            }
         }
         if state == "invalid" {
             let mut issues = match evidence.get("invalid_collections") {
@@ -782,11 +780,7 @@ fn encode_plan(
             invalid.insert(symbol.clone(), Value::Object(issues.clone()));
             evidence.insert("invalid_plan_values".into(), Value::Object(invalid));
         }
-        let invalid_names = issues
-            .get("invalid_fields")
-            .and_then(Value::as_object)
-            .map(|fields| fields.keys().cloned().collect::<Vec<_>>())
-            .unwrap_or_default();
+        let invalid = issues.get("invalid_fields").and_then(Value::as_object);
         let mut row = Map::new();
         row.insert("input_id".into(), json!(input_id));
         row.insert("symbol".into(), json!(symbol));
@@ -794,7 +788,7 @@ fn encode_plan(
             row.insert(key.into(), columns.get(key).cloned().unwrap_or(Value::Null));
             let state = if !payload.contains_key(key) {
                 "absent"
-            } else if invalid_names.iter().any(|name| name == key) {
+            } else if invalid.is_some_and(|fields| fields.contains_key(key)) {
                 "invalid"
             } else if payload.get(key).is_some_and(Value::is_null) {
                 "null"
