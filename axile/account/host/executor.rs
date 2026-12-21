@@ -3,8 +3,9 @@ use super::engine::{failure, Answer, ErrorRow, Notification, PyCommand, PyOrderS
 use super::{
     assets::PyAssets,
     facts::PyTrade,
-    ledger::{error, views, CommandError, PyLedger},
+    ledger::{error, views, CommandError},
     risk::PyRisk,
+    Ledger,
 };
 use crate::runtime::execution::{driver::Executor, planning::answer};
 use axile_accounting::engine::{self, Driver, Intent};
@@ -35,7 +36,7 @@ impl PyExecutor {
     #[pyo3(signature=(book,risk,run,deadline,flags,parallel,request,control))]
     pub(super) fn new(
         py: Python<'_>,
-        book: Py<PyLedger>,
+        book: Py<Ledger>,
         risk: Py<PyRisk>,
         run: &str,
         deadline: Option<f64>,
@@ -45,7 +46,7 @@ impl PyExecutor {
         control: String,
     ) -> PyResult<Self> {
         let input = super::request::start(request)?;
-        let ledger = book.try_borrow(py)?.0.clone();
+        let ledger = book.try_borrow(py)?.clone();
         let risk = risk.try_borrow(py)?.0.clone();
         let driver = Driver::start_engine(
             &mut ledger.lock(),
@@ -300,25 +301,25 @@ pub(super) fn futures_scope(symbol: &str) -> Option<String> {
 }
 #[pyfunction]
 pub(super) fn clear_targets(
-    book: &PyLedger,
+    book: &Ledger,
     include_frozen: bool,
 ) -> PyResult<(Positions, Positions)> {
-    book.0.lock().clear_targets(include_frozen).map_err(error)
+    book.lock().clear_targets(include_frozen).map_err(error)
 }
 #[pyfunction]
-pub(super) fn closed_result(book: &Bound<'_, PyLedger>) -> PyResult<Py<PyDict>> {
-    let closed = book.try_borrow()?.0.lock().closed_session();
+pub(super) fn closed_result(book: &Bound<'_, Ledger>) -> PyResult<Py<PyDict>> {
+    let closed = book.try_borrow()?.lock().closed_session();
     super::output::closed_result(book.py(), closed)
 }
 // A portfolio preview is one read of the resident ledger. It cannot start or alter a plan.
 #[pyfunction]
 pub(super) fn preview_weights<'py>(
-    book: &Bound<'py, PyLedger>,
+    book: &Bound<'py, Ledger>,
     inputs: Vec<(String, f64, Specification)>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let rows = {
         let ledger = book.try_borrow()?;
-        let book = ledger.0.lock();
+        let book = ledger.lock();
         let planning = book.planning(inputs.iter().map(|row| row.0.as_str()));
         inputs
             .iter()
@@ -346,18 +347,14 @@ pub(super) struct PySweep(engine::Sweep);
 #[pymethods]
 impl PySweep {
     #[new]
-    pub(super) fn new(book: &mut PyLedger) -> PyResult<Self> {
-        engine::Sweep::begin(&mut book.0.lock())
+    pub(super) fn new(book: &mut Ledger) -> PyResult<Self> {
+        engine::Sweep::begin(&mut book.lock())
             .map(Self)
             .map_err(error)
     }
-    pub(super) fn advance(
-        &mut self,
-        book: &PyLedger,
-        issue: Option<ErrorRow>,
-    ) -> Option<PyCommand> {
+    pub(super) fn advance(&mut self, book: &Ledger, issue: Option<ErrorRow>) -> Option<PyCommand> {
         self.0.respond(issue.map(failure));
-        self.0.next(&book.0.lock(), false).map(|action| {
+        self.0.next(&book.lock(), false).map(|action| {
             PyCommand(Arc::new(engine::Command {
                 ticket: 0,
                 symbol: String::new(),
@@ -367,11 +364,8 @@ impl PySweep {
         })
     }
 
-    pub(super) fn finish(
-        &self,
-        book: &mut PyLedger,
-    ) -> (HashMap<Key, f64>, Option<(bool, String)>) {
-        let pending = self.0.pending(&book.0.lock());
-        (book.0.lock().cancel_deltas(), pending)
+    pub(super) fn finish(&self, book: &mut Ledger) -> (HashMap<Key, f64>, Option<(bool, String)>) {
+        let pending = self.0.pending(&book.lock());
+        (book.lock().cancel_deltas(), pending)
     }
 }

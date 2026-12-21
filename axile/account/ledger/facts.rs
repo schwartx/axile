@@ -1,5 +1,5 @@
 //! 账本行的不可变 Python 视图。查询结果拥有该时点的数据，不能借用随后会更新的实体。
-use super::codec::{conversion, evidence, member, observed, PriceValueConversion};
+use crate::host::codec::{conversion, evidence, member, observed, PriceValueConversion};
 use axile_accounting::activity::{self, CtpKey, OrderRow, TradeRow};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
@@ -21,21 +21,21 @@ macro_rules! view {
         }
     };
 }
-pub(super) use view;
+pub(crate) use view;
 
 // 可跨进程的快照用同一张映射定义属性和传输字段。
 macro_rules! snapshot {
     ($class:ident {
         $($name:ident : $ty:ty = ($($index:tt),+),)*
     } [$($other:ident),*] |$this:ident, $py:ident| { $($extra:ident: $value:expr,)* } $($methods:tt)*) => {
-        super::facts::view! { $class {
+        $crate::runtime::ledger::facts::view! { $class {
             $($name: $ty = ($($index),+),)*
         }
             #[classattr]
             fn __snapshot_fields__(py: Python<'_>) -> PyResult<Py<pyo3::types::PyTuple>> {
                 Ok(pyo3::types::PyTuple::new(py, [$(stringify!($name),)* $(stringify!($other),)* $(stringify!($extra)),*])?.unbind())
             }
-            pub(super) fn _snapshot<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+            pub(crate) fn _snapshot<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
                 let out = PyDict::new(py);
                 $(out.set_item(stringify!($name), self.$name())?;)*
                 $(out.set_item(stringify!($other), &self.$other)?;)*
@@ -45,7 +45,7 @@ macro_rules! snapshot {
             }
             fn __reduce__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, pyo3::types::PyTuple>> {
                 let py = slf.py();
-                (super::codec::restore(py), (slf.get_type(), slf.get()._snapshot(py)?)).into_pyobject(py)
+                (crate::host::codec::restore(py), (slf.get_type(), slf.get()._snapshot(py)?)).into_pyobject(py)
             }
             fn __copy__(slf: Py<Self>) -> Py<Self> { slf }
             fn __deepcopy__(slf: Py<Self>, _memo: &Bound<'_, PyDict>) -> Py<Self> { slf }
@@ -53,7 +53,7 @@ macro_rules! snapshot {
         }
     };
 }
-pub(super) use snapshot;
+pub(crate) use snapshot;
 
 #[derive(Clone)]
 #[pyclass(frozen, skip_from_py_object, name = "Order", module = "axile.shared._native._trading")]
@@ -72,33 +72,11 @@ impl From<OrderRow> for PyOrder {
     }
 }
 
-snapshot! { PyOrder {
-    symbol: str = (0,0),
-    account_id: Option<String> = (2,account_id),
-    order_id: str = (0,1),
-    volume: f64 = (1,2),
-    price: f64 = (1,3),
-    status: str = (1,4),
-    filled_volume: f64 = (1,5),
-    avg_price: f64 = (1,6),
-    create_time: str = (1,7),
-    update_time: str = (1,8),
-    native_symbol: str = (2,native_symbol),
-    exchange_order_id: str = (2,exchange_order_id),
-    trading_day: str = (2,trading_day),
-    exchange_id: str = (2,exchange_id),
-    offset: str = (2,offset),
-    ctp_key: Option<CtpKey> = (2,ctp_key),
-    avg_from_trades: bool = (2,avg_from_trades),
-    exchange_time: Option<String> = (2,exchange_time),
-    client_order_id: str = (2,client_order_id),
-    position_side: str = (2,position_side),
-    last_msg: str = (2,last_msg),
-} [] |order, py| {
+order_fields! { snapshot PyOrder [] |order, py| {
     direction: order.direction(py)?,
     order_type: order.order_type(py)?,
     execution_id: &order.execution_id,
-    value_conversion: super::codec::conversion_dict(py, &order.row.2.conversion)?,
+    value_conversion: crate::host::codec::conversion_dict(py, &order.row.2.conversion)?,
     raw: order.raw(),
 }
     #[classattr]
@@ -215,21 +193,17 @@ snapshot! { PyOrder {
     }
     #[getter]
     fn remaining_volume(&self) -> f64 {
-        (self.row.1 .2 - self.row.1 .5).max(0.)
+        super::snapshot::remaining_volume(&self.row)
     }
     #[getter]
     fn filled_ratio(&self) -> f64 {
-        if self.row.1 .2 > 0. {
-            self.row.1 .5 / self.row.1 .2
-        } else {
-            0.
-        }
+        super::snapshot::filled_ratio(&self.row)
     }
     #[classattr]
     fn __json_properties__() -> (&'static str, &'static str) {
         ("remaining_volume", "filled_ratio")
     }
-    pub(super) fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+    pub(crate) fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let out = self._snapshot(py)?;
         out.set_item("remaining_volume", self.remaining_volume())?;
         out.set_item("filled_ratio", self.filled_ratio())?;
@@ -285,7 +259,7 @@ snapshot! { PyTrade {
     order_sys_id: str = (2,order_sys_id),
     offset_flag: str = (2,offset_flag),
 } [] |trade, py| {
-    value_conversion: super::codec::conversion_dict(py, &trade.row.2.conversion)?,
+    value_conversion: crate::host::codec::conversion_dict(py, &trade.row.2.conversion)?,
     raw: trade.raw(),
 }
     #[new]
@@ -378,7 +352,7 @@ snapshot! { PyTrade {
 }
 
 #[pyclass(frozen, name = "OrderStatus", module = "axile.shared._native._trading")]
-pub(super) struct PyOrderStatus;
+pub(crate) struct PyOrderStatus;
 
 #[pymethods]
 impl PyOrderStatus {

@@ -15,7 +15,7 @@ fn targets(fields: &Bound<'_, PyDict>) -> PyResult<Targets> {
 
 #[pyfunction]
 #[pyo3(signature=(target,held,forbidden_symbols,risk_symbols,broker_type=""))]
-pub(super) fn position_targets<'py>(
+pub(crate) fn position_targets<'py>(
     py: Python<'py>,
     target: Option<&Bound<'py, PyDict>>,
     held: HashSet<String>,
@@ -116,8 +116,8 @@ pub(crate) fn prepare_execution(
     let start = execution_inputs(request)?;
     let held = request
         .getattr("book")?
-        .extract::<PyRef<super::ledger::PyLedger>>()?
-        .0.lock()
+        .extract::<PyRef<super::Ledger>>()?
+        .lock()
         .held_symbols()
         .map_err(super::ledger::error)?;
     Ok(PreparedExecution(planning::prepare(start,held,market)?))

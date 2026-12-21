@@ -32,7 +32,7 @@ impl<'a> Trade<'a> {
         let outcome = if market.status == "unavailable" {
             Err(Error::invalid("交易日历不可用，无法确认交易时段"))
         } else if !market.allows(account.clock.shanghai()) {
-            let (code, issue) = account.ledger.closed_reason()?;
+            let (code, issue) = account.ledger.lock().closed_reason(false);
             let result = json!({"execution_kind":self.row["kind"],"broker_type":account.broker_type,
                 "status":if issue.is_some() {"BLOCKED"}else{"NOOP"},"success":issue.is_none(),"reason_code":code,
                 "outcome_reason":issue.unwrap_or(conclusion::CLOSED_MESSAGE),"symbol_results":{}});
@@ -88,7 +88,7 @@ impl<'a> Trade<'a> {
         let _resources = account.resources.lock().unwrap();
         let mut result = result;
         if let Err(e) = &mut result {
-            if let Ok(Some(orders)) = account.sdk.execution_orders(self.key) {
+            if let Some(orders) = account.ledger.order_results(self.key) {
                 if let Some(termination) = e.details.get_mut("termination") {
                     termination["raw_result"] = json!({"symbol_results":orders});
                 } else {
@@ -98,14 +98,13 @@ impl<'a> Trade<'a> {
         }
         if account.risk.executing(self.key) {
             account.finish_quota();
-            account.ledger.end_execution()?;
+            account.ledger.lock().end_execution();
         }
         result
     }
 
     fn checkpoint(&self) -> Result<()> {
-        self.control
-            .checkpoint(self.account.ledger.interruption()?.as_deref())
+        self.account.ledger.read(|book| self.control.checkpoint(book.interruption()))
     }
 
     fn bind(&self) -> Result<()> {
@@ -113,12 +112,12 @@ impl<'a> Trade<'a> {
         let _resources = account.resources.lock().unwrap();
         account.require_ready()?;
         if !account.risk.executing(self.key) {
-            account.ledger.prepare_execution(self.key)?;
+            account.ledger.lock().prepare_execution(self.key)?;
             if let Err(error) = account
                 .risk
                 .open(account, self.key, None, Some(&self.control))
             {
-                account.ledger.end_execution()?;
+                account.ledger.lock().end_execution();
                 return Err(error);
             }
         }
@@ -343,9 +342,9 @@ impl<'a> Trade<'a> {
         self.checkpoint()?;
         account.progress(self.key, "planning");
         let mut raw = if plan.all_closed {
-            account.sdk.closed_result()?
+            account.ledger.closed_result(account.clock.time_us())?
         } else {
-            account.ledger.initial_execution(self.key, positions)?;
+            account.ledger.lock().initial_execution(Some(self.key), positions)?;
             let result = driver::drive(account,self.key,self.control.clone(),plan,&self.facts,self.row["trigger_source"].as_str().unwrap(),algorithm)?;
             account.progress(self.key, "settling");
             result

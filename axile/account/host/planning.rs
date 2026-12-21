@@ -64,7 +64,7 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &PyCommand) -> PyResult<Answe
     }
     let (blocking, refs, unchanged) = cmd
         .0
-        .quote_requests(&run.book.try_borrow(py)?.0.lock(), facts)
+        .quote_requests(&run.native.engine.ledger.lock(), facts)
         .map_err(super::ledger::error)?;
     let quotes = owner.call_method1("planning_quotes", (blocking, PyTuple::new(py, refs)?))?;
     let mut plans = Vec::new();

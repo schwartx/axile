@@ -1,36 +1,32 @@
 //! 账户进程的插件边界。SDK 和算法共享原生账本、额度和时钟，回调只持有账户弱引用。
 mod algorithm;
-mod assets;
 mod broker;
 mod catalog;
 mod clock;
-mod codec;
+pub(crate) mod codec;
 mod commands;
 mod context;
-mod engine;
+pub(crate) mod engine;
 mod errors;
 mod orders;
 mod planning;
 pub(crate) use orders::manual_cancel;
 mod dispatch;
 mod executor;
-mod facts;
 mod gm;
-mod ledger;
 mod output;
 mod price;
-mod replay;
+pub(crate) mod replay;
 pub(crate) use replay::Replay;
-mod request;
+pub(crate) mod request;
 mod risk;
 pub(crate) use facts::{PyOrder, PyTrade};
-pub(crate) use ledger::PyLedger;
-pub(crate) use output::{closed_result, payload};
+pub(crate) use output::payload;
 pub(crate) use risk::PyRisk;
 
 use crate::runtime::{Account, Result, Startup};
 
-use crate::runtime::ledger::Ledger;
+use crate::runtime::ledger::{self, assets, facts, Ledger};
 use crate::runtime::pb;
 use axile_storage::python::json_to_py;
 pub(crate) use broker::Broker;
@@ -103,7 +99,13 @@ impl AccountRuntime {
     ) -> PyResult<Option<Py<Self>>> {
         let settings =
             serde_json::from_slice(settings).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        let broker = Broker::new(py, sdk.clone_ref(py))?;
+        let ledger = sdk
+            .bind(py)
+            .getattr("ledger")?
+            .cast::<Ledger>()?
+            .try_borrow()?
+            .clone();
+        let broker = Broker::new(sdk.clone_ref(py));
         let startup = Startup {
             database,
             account_id,
@@ -115,7 +117,7 @@ impl AccountRuntime {
         };
         let running = py.detach(move || {
             let _entered = pyo3_async_runtimes::tokio::get_runtime().enter();
-            Account::start(startup, Box::new(broker))
+            Account::start(startup, ledger, Box::new(broker))
         })?;
         let Some(run) = running else { return Ok(None) };
         let runtime: Py<Self> = sdk.getattr(py, "runtime")?.extract(py)?;
@@ -324,11 +326,11 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 #[pyfunction]
 fn start_account_storage(
     py: Python<'_>,
-    ledger: Py<PyLedger>,
+    ledger: Py<Ledger>,
     path: std::path::PathBuf,
     account_id: i64,
 ) -> PyResult<Bound<'_, pyo3::types::PyCFunction>> {
-    let book = ledger.try_borrow(py)?.0.clone();
+    let book = ledger.try_borrow(py)?.clone();
     let writer = book.start_writer(&path.to_string_lossy(), account_id)?;
     let worker = std::sync::Mutex::new(Some(writer));
     pyo3::types::PyCFunction::new_closure(py, None, None, move |args, _| -> PyResult<()> {
@@ -407,5 +409,5 @@ pub fn register_trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(commands::cancel_all_orders, m)?)?;
     m.add_class::<executor::PySweep>()?;
     m.add_function(wrap_pyfunction!(start_account_storage, m)?)?;
-    m.add_class::<ledger::PyLedger>()
+    m.add_class::<Ledger>()
 }

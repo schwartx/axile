@@ -19,15 +19,15 @@ fn bindings(py: Python<'_>) -> &'static Bindings {
     BINDINGS.get(py).expect("原生交易模块尚未初始化")
 }
 
-pub(super) fn member<'py>(py: Python<'py>, name: &str, key: &str) -> PyResult<Bound<'py, PyAny>> {
+pub(crate) fn member<'py>(py: Python<'py>, name: &str, key: &str) -> PyResult<Bound<'py, PyAny>> {
     bindings(py).2.bind(py).as_any().get_item(name)?.get_item(key)
 }
 
-pub(super) fn restore(py: Python<'_>) -> &Py<PyAny> {
+pub(crate) fn restore(py: Python<'_>) -> &Py<PyAny> {
     &bindings(py).1
 }
 
-pub(super) fn observed(py: Python<'_>, time: Option<String>) -> PyResult<String> {
+pub(crate) fn observed(py: Python<'_>, time: Option<String>) -> PyResult<String> {
     if let Some(time) = time { return Ok(time); }
     let us = match crate::runtime::clock::installed() {
         Some(clock) => clock.time_us(),
@@ -40,7 +40,7 @@ pub(super) fn observed(py: Python<'_>, time: Option<String>) -> PyResult<String>
 macro_rules! model {
     ($name:ident) => {
         #[pyclass(dict, module = "axile.shared._native._trading")]
-        pub(super) struct $name;
+        pub(crate) struct $name;
 
         #[pymethods]
         impl $name {
@@ -55,23 +55,21 @@ model!(PriceValueConversion);
 model!(TargetSizingDecision);
 model!(AlgorithmResult);
 
-const INDEX_FIELDS: [&str; 8] = [
-    "symbol", "index", "ask_rate", "time_ms", "received_at", "source", "valuation_type", "assumed_at",
-];
+use crate::runtime::ledger::snapshot::INDEX_FIELDS;
 
 #[pyfunction]
-pub(super) fn index_row(index: &Bound<'_, PyAny>) -> PyResult<Index> {
+pub(crate) fn index_row(index: &Bound<'_, PyAny>) -> PyResult<Index> {
     let fields = INDEX_FIELDS.map(|name| index.get_item(name)).into_iter().collect::<PyResult<Vec<_>>>()?;
     PyTuple::new(index.py(), fields)?.extract()
 }
 
-pub(super) fn index_dict<'py>(py: Python<'py>, row: &Index) -> PyResult<Bound<'py, PyDict>> {
+pub(crate) fn index_dict<'py>(py: Python<'py>, row: &Index) -> PyResult<Bound<'py, PyDict>> {
     use pyo3::types::IntoPyDict;
     INDEX_FIELDS.into_iter().zip(row.into_pyobject(py)?.iter()).into_py_dict(py)
 }
 
 #[pyfunction]
-pub(super) fn conversion(value: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Conversion>> {
+pub(crate) fn conversion(value: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Conversion>> {
     let Some(value) = value else { return Ok(None) };
     let currency: String = value.getattr("value_currency")?.extract()?;
     let reference = value.getattr("reference")?;
@@ -107,14 +105,14 @@ pub(super) fn decode_conversion(py: Python<'_>, value: Option<Conversion>) -> Py
     evidence(py, &value)
 }
 
-pub(super) fn evidence(py: Python<'_>, value: &Option<Conversion>) -> PyResult<Option<Py<PriceValueConversion>>> {
+pub(crate) fn evidence(py: Python<'_>, value: &Option<Conversion>) -> PyResult<Option<Py<PriceValueConversion>>> {
     let Some(fields) = conversion_dict(py, value)? else { return Ok(None) };
     let model = Bound::new(py, PriceValueConversion)?;
     model.getattr("__dict__")?.cast::<PyDict>()?.update(fields.as_mapping())?;
     Ok(Some(model.unbind()))
 }
 
-pub(super) fn conversion_dict<'py>(py: Python<'py>, value: &Option<Conversion>) -> PyResult<Option<Bound<'py, PyDict>>> {
+pub(crate) fn conversion_dict<'py>(py: Python<'py>, value: &Option<Conversion>) -> PyResult<Option<Bound<'py, PyDict>>> {
     let Some(value) = value else { return Ok(None) };
     let reference = PyDict::new(py);
     if let Some((quote, base, generation)) = &value.3 {
@@ -131,7 +129,7 @@ pub(super) fn conversion_dict<'py>(py: Python<'py>, value: &Option<Conversion>) 
 }
 
 // 合约状态由字典、列表、元组和标量组成，保留同一状态中共享的容器。
-pub(super) fn copy_dict(value: &Bound<'_, PyDict>) -> PyResult<Py<PyDict>> {
+pub(crate) fn copy_dict(value: &Bound<'_, PyDict>) -> PyResult<Py<PyDict>> {
     let mut memo = std::collections::HashMap::new();
     Ok(copy_item(value.as_any().clone(), &mut memo)?
         .cast_into::<PyDict>()?

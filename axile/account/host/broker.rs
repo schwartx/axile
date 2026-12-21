@@ -1,20 +1,20 @@
 use super::{
     catalog::{instruments, Instruments},
     risk::Lease,
-    Account, AccountRisk, AccountRuntime, Ledger,
+    Account, AccountRisk, AccountRuntime,
 };
 use crate::{
-    host::{self, payload, PyOrder, PyTrade},
+    host::{payload, PyOrder, PyTrade},
     runtime::{pb, Error, Result},
 };
-use axile_accounting::resident::Resident;
 use axile_accounting::{
     activity::{OrderRow, TradeRow},
+    assets::BasisRow,
     resident::Key,
 };
 use axile_storage::python::json_to_py;
 use pyo3::{prelude::*, types::PyDict};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::{
     collections::HashMap,
     sync::{Arc, OnceLock},
@@ -23,8 +23,6 @@ use std::{
 pub(crate) struct Broker {
     pub(super) plugin: Py<PyAny>,
     pub(super) catalog: OnceLock<Py<Instruments>>,
-    ledger: Ledger,
-    view: Py<crate::host::PyLedger>,
     replay: Arc<super::Replay>,
 }
 
@@ -41,22 +39,12 @@ impl ProgressSink for Progress {
 
 use crate::runtime::plugin::{BrokerHost, Prices, ProgressSink, Recording};
 impl Broker {
-    pub fn new(py: Python<'_>, plugin: Py<PyAny>) -> PyResult<Self> {
-        let ledger = plugin
-            .bind(py)
-            .getattr("ledger")?
-            .cast::<crate::host::PyLedger>()?
-            .try_borrow()?
-            .0
-            .clone();
-        let view: Py<crate::host::PyLedger> = plugin.getattr(py, "ledger")?.extract(py)?;
-        Ok(Self {
+    pub fn new(plugin: Py<PyAny>) -> Self {
+        Self {
             plugin,
             catalog: OnceLock::new(),
-            ledger,
-            replay: super::Replay::new(view.clone_ref(py)),
-            view,
-        })
+            replay: super::Replay::new(),
+        }
     }
 
     pub(super) fn call<T>(&self, f: impl FnOnce(&Bound<'_, PyAny>) -> PyResult<T>) -> Result<T> {
@@ -85,59 +73,8 @@ impl BrokerHost for Broker {
             ))
         }))
     }
-    fn closed_result(&self) -> Result<Value> {
-        let closed = self.ledger.read(Resident::closed_session);
-        Python::attach(|py| Ok(payload(host::closed_result(py, closed)?.bind(py).as_any())?))
-    }
-    fn ledger_assets(&self) -> Result<Value> {
-        Python::attach(|py| {
-            let assets = self.view.borrow(py).read_assets(py, None, None)?;
-            Ok(payload(Bound::new(py, assets)?.as_any())?)
-        })
-    }
-    fn execution_orders(&self, key: &str) -> Result<Option<Value>> {
-        let orders = self.ledger.read(|book| {
-            if book.execution() == Some(key) {
-                book.result_orders(None).0
-            } else {
-                Vec::new()
-            }
-        });
-        if orders.is_empty() {
-            return Ok(None);
-        }
-        Python::attach(|py| {
-            let mut symbols = json!({});
-            for row in orders {
-                let symbol = row.0 .0.clone();
-                if symbols[&symbol].is_null() {
-                    symbols[&symbol] = json!({"symbol":symbol,"orders":[]});
-                }
-                symbols[&symbol]["orders"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(payload(Bound::new(py, PyOrder::from(row))?.as_any())?);
-            }
-            Ok(Some(symbols))
-        })
-    }
-    fn invalidate_orders(&self, reason: &str) -> Result<()> {
-        Python::attach(|py| {
-            self.view
-                .borrow_mut(py)
-                .invalidate_orders(py, reason.into())
-        });
-        Ok(())
-    }
-    fn disconnect_ledger(&self, now: String) -> Result<()> {
-        Python::attach(|py| self.view.borrow_mut(py).disconnect(py, None, Some(now)));
-        Ok(())
-    }
     fn recording(&self) -> Arc<dyn Recording> {
         self.replay.clone()
-    }
-    fn ledger(&self) -> Ledger {
-        self.ledger.clone()
     }
     fn bind(&self, account: &Arc<Account>) -> Result<()> {
         Python::attach(|py| {
@@ -451,18 +388,19 @@ impl BrokerHost for Broker {
         })
     }
 
-    fn sizing_inputs(&self, prices: &[(&str, f64)], facts: &Value) -> Result<Prices> {
+    fn sizing_inputs(
+        &self,
+        assets: BasisRow,
+        prices: &[(&str, f64)],
+        facts: &Value,
+    ) -> Result<Prices> {
         self.call(|sdk| {
             let py = sdk.py();
             let pricing = py.import("axile.shared.pricing")?;
             let serialize = py
                 .import("axile.shared.serialization")?
                 .getattr("to_payload")?;
-            let kw = PyDict::new(py);
-            kw.set_item("execution", py.None())?;
-            let assets =
-                sdk.getattr("ledger")?
-                    .call_method("read_assets", (py.None(),), Some(&kw))?;
+            let assets = Bound::new(py, super::assets::PyAssets::view(py, assets)?)?;
             let symbols = prices
                 .iter()
                 .filter(|(_, w)| *w != 0.)

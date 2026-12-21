@@ -1,7 +1,7 @@
 //! 一轮算法共享 Rust 驱动和账本。只有策略协程和 Future 回调在 asyncio 线程运行。
 use super::{
     commands, context::Leg, dispatch, engine::PyCommand, executor::PyExecutor, payload, planning,
-    PyLedger, PyTrade,
+    Ledger, PyTrade,
 };
 use crate::runtime::{
     clock::Clock,
@@ -43,7 +43,7 @@ pub(super) struct Run {
     pub native: Arc<NativeRun>,
     pub key: String,
     pub owner: Py<PyAny>,
-    pub book: Py<PyLedger>,
+    pub book: Py<Ledger>,
     pub engine: Py<PyExecutor>,
     pub clock: Arc<Clock>,
     pub inputs: Py<PyDict>,
@@ -189,7 +189,7 @@ impl AlgorithmHost for Algorithm {
             let sdk = self.sdk.bind(py);
             let book = sdk
                 .getattr("ledger")?
-                .cast_into::<PyLedger>()
+                .cast_into::<Ledger>()
                 .map_err(PyErr::from)?;
             let guard = sdk.getattr("risk")?.getattr("primary")?;
             let engine = Py::new(py, PyExecutor(native.engine.clone()))?;

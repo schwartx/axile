@@ -33,7 +33,7 @@ super::facts::view! { PyOrderState {
     name = "PositionQuantities",
     module = "axile.shared._native._trading"
 )]
-pub(super) struct PyQuantities {
+pub(crate) struct PyQuantities {
     pub row: axile_accounting::resident::PositionQuantities,
 }
 
@@ -198,11 +198,11 @@ impl PyCommand {
     }
     fn quote_requests(
         &self,
-        book: &super::ledger::PyLedger,
+        book: &super::Ledger,
         facts: HashMap<String, engine::QuoteFacts>,
     ) -> PyResult<engine::QuoteRequests> {
         self.0
-            .quote_requests(&book.0.lock(), facts)
+            .quote_requests(&book.lock(), facts)
             .map_err(super::ledger::error)
     }
     #[getter]

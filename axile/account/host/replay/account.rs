@@ -16,7 +16,6 @@ use std::{
 
 pub(crate) struct Replay {
     weak:Weak<Replay>,
-    ledger: Py<super::super::PyLedger>,
     owner: OnceLock<Weak<Account>>,
     state: Mutex<State>,
     workers: Mutex<Vec<thread::JoinHandle<()>>>,
@@ -31,7 +30,6 @@ struct State {
 }
 
 struct Session {
-    ledger: Py<super::super::PyLedger>,
     capture: Py<Capture>,
     callback: Py<Observer>,
     stop: mpsc::Sender<()>,
@@ -81,7 +79,7 @@ impl Observer {
 impl State {
     fn stop(&mut self, py: Python<'_>, account: &Account, failure: Option<&str>) {
         if let Some(session) = self.current.take() {
-            session.ledger.borrow_mut(py).bind_replay(py, None);
+            account.ledger.bind_replay(py, None);
             let _ = session.stop.send(());
         }
         self.status.recording_id = None;
@@ -122,8 +120,8 @@ impl State {
 }
 
 impl Replay {
-    pub(crate) fn new(ledger:Py<super::super::PyLedger>)->Arc<Self>{
-        Arc::new_cyclic(|weak|Self{weak:weak.clone(),ledger, owner:Default::default(),state:Default::default(),workers:Default::default()})
+    pub(crate) fn new()->Arc<Self>{
+        Arc::new_cyclic(|weak|Self{weak:weak.clone(), owner:Default::default(),state:Default::default(),workers:Default::default()})
     }
 }
 impl crate::runtime::plugin::Recording for Replay {
@@ -313,12 +311,9 @@ impl Replay {
         ) else {
             return state.stop(py, account, Some("replay_bind_error"));
         };
-        self.ledger
-            .borrow_mut(py)
-            .bind_replay(py, Some(capture.clone_ref(py)));
+        account.ledger.bind_replay(py, Some(capture.clone_ref(py)));
         let (stop, rx) = mpsc::channel();
         state.current = Some(Session {
-            ledger:self.ledger.clone_ref(py),
             capture: capture.clone_ref(py),
             callback,
             stop,

@@ -181,7 +181,7 @@ impl Account {
                     return Err(Error::unavailable("账户账本尚未就绪"));
                 }
                 Assets {
-                    assets_json: encode(&self.sdk.ledger_assets()?),
+                    assets_json: encode(&self.ledger.assets_snapshot()?),
                 }
                 .encode_to_vec()
             }

@@ -3,7 +3,7 @@ use super::{
     algorithm::Run,
     engine::{Answer, ErrorRow, PyCommand},
     executor::PySweep,
-    orders, planning, PyLedger,
+    orders, planning, Ledger,
 };
 use axile_accounting::{
     engine::{Action, Cancellation, Cleanup},
@@ -299,7 +299,7 @@ fn stop(py: Python<'_>, run: &Run, unconfirmed: bool, rows: &[Cancellation]) -> 
 pub(super) fn cancel_all_orders(owner: &Bound<'_, PyAny>) -> PyResult<HashMap<Key, f64>> {
     let py = owner.py();
     query(owner, &Action::QueryOrders, None)?;
-    let book = owner.getattr("ledger")?.cast_into::<PyLedger>()?;
+    let book = owner.getattr("ledger")?.cast_into::<Ledger>()?;
     let mut sweep = PySweep::new(&mut *book.try_borrow_mut()?)?;
     let result = (|| -> PyResult<()> {
         let mut issue = None;

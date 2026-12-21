@@ -103,7 +103,7 @@ pub(crate) struct Startup {
 }
 
 impl Account {
-    pub fn start(startup: Startup, sdk: Box<dyn BrokerHost>) -> Result<Option<Running>> {
+    pub fn start(startup: Startup, ledger: Ledger, sdk: Box<dyn BrokerHost>) -> Result<Option<Running>> {
         let Startup {
             database,
             account_id,
@@ -131,7 +131,6 @@ impl Account {
             &json!({"account_id":account_id,"now_ms":clock.ms()}),
         )?;
         clock.install();
-        let ledger = sdk.ledger();
         let replay = sdk.recording();
         let account = Arc::new(Self {
             path: database,

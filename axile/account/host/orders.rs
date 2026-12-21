@@ -6,7 +6,7 @@ use super::{
     algorithm::Run,
     engine::PyCommand,
     price::PyPrice,
-    PyLedger,
+    Ledger,
 };
 use axile_accounting::{
     engine::{Action, Submission},
@@ -247,10 +247,10 @@ impl Request {
             );
         };
         let key = (req.symbol.clone(), id.clone());
-        let book = owner.getattr("ledger")?.cast_into::<PyLedger>()?;
+        let book = owner.getattr("ledger")?.cast_into::<Ledger>()?;
         let fields = PyDict::new(py);
         fields.set_item("order_id", id)?;
-        if !book.try_borrow_mut()?.2.insert(key.clone()) {
+        if !book.try_borrow()?.begin_cancel(key.clone()) {
             if req.event.is_some() {
                 return Err(CancelNotAllowedError::new_err(
                     "该委托已有撤单请求在途，本次未重复提交",
@@ -266,7 +266,7 @@ impl Request {
             req.ticket,
             Some(&fields),
         );
-        book.try_borrow_mut()?.2.remove(&key);
+        book.try_borrow()?.end_cancel(&key);
         match result {
             Err(err)
                 if truth(err.value(py), "cancel_rejected")

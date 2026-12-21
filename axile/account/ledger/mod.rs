@@ -1,75 +1,133 @@
-//! 每个账户共享一个常驻账本。成交写入器按账户生命周期启动和关闭。
-pub(crate) mod risk;
+//! 每个账户持有一份常驻账本。Rust 与 Python 共享同一份持仓、委托和成交记录。
+#[macro_use]
+pub(crate) mod snapshot;
+#[cfg(feature = "python")]
+mod api;
+#[cfg(feature = "python")]
+pub(crate) use api::{error, views, CommandError, PyTurnover};
+#[cfg(feature = "python")]
+pub(crate) mod assets;
+#[cfg(feature = "python")]
+pub(crate) mod facts;
 pub(crate) mod quota;
+pub(crate) mod risk;
+use super::{Error, Result};
+use axile_accounting::resident::Key;
+use axile_accounting::{activity::TradeRow, assets::DEGRADED_SOURCES, resident::Resident};
 pub(crate) use risk::Risk;
-use super::{Error,Result};
-use axile_accounting::{activity::TradeRow,assets::DEGRADED_SOURCES,resident::Resident};
-use serde_json::{json,Value};
-use std::sync::{Arc,Mutex,MutexGuard};
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 #[derive(Clone)]
+#[cfg_attr(
+    feature = "python",
+    pyo3::pyclass(
+        subclass,
+        skip_from_py_object,
+        name = "AccountLedger",
+        module = "axile.shared._native._trading"
+    )
+)]
 pub(crate) struct Ledger {
-    resident: Arc<Mutex<Resident>>,
-    sender: Arc<Mutex<Option<Arc<axile_storage::TradeSender>>>>,
+    inner: Arc<State>,
 }
-pub(crate) struct TradeWriter(std::thread::JoinHandle<std::result::Result<(), axile_storage::error::AnalysisError>>);
+
+struct State {
+    resident: Mutex<Resident>,
+    sender: Mutex<Option<Arc<axile_storage::TradeSender>>>,
+    #[cfg(feature = "python")]
+    replay: Mutex<Option<Arc<crate::host::replay::Binding>>>,
+    cancelling: Mutex<std::collections::HashSet<Key>>,
+}
+
+pub(crate) struct TradeWriter(
+    std::thread::JoinHandle<std::result::Result<(), axile_storage::error::AnalysisError>>,
+);
 
 impl Ledger {
-    pub fn new(started:Option<String>)->Self{
-        Self{resident:Arc::new(Mutex::new(Resident::new(started))),sender:Default::default()}
+    pub fn new(started: Option<String>) -> Self {
+        Self {
+            inner: Arc::new(State {
+                resident: Mutex::new(Resident::new(started)),
+                sender: Default::default(),
+                #[cfg(feature = "python")]
+                replay: Default::default(),
+                cancelling: Default::default(),
+            }),
+        }
     }
-    pub fn lock(&self)->MutexGuard<'_,Resident>{self.resident.lock().unwrap()}
-    pub fn read<T>(&self,f:impl FnOnce(&Resident)->T)->T{ f(&self.lock()) }
-    pub fn write<T>(&self,f:impl FnOnce(&mut Resident)->T)->T{ f(&mut self.lock()) }
-    pub fn start_writer(&self,path:&str,id:i64)->Result<TradeWriter>{
-        let (send,worker)=axile_storage::start_trade_writer(path.into(),id)?;
-        *self.sender.lock().unwrap()=Some(send);
+    pub fn lock(&self) -> MutexGuard<'_, Resident> {
+        self.inner.resident.lock().unwrap()
+    }
+    pub fn read<T>(&self, f: impl FnOnce(&Resident) -> T) -> T {
+        f(&self.lock())
+    }
+    pub fn write<T>(&self, f: impl FnOnce(&mut Resident) -> T) -> T {
+        f(&mut self.lock())
+    }
+    pub fn start_writer(&self, path: &str, id: i64) -> Result<TradeWriter> {
+        let (send, worker) = axile_storage::start_trade_writer(path.into(), id)?;
+        *self.inner.sender.lock().unwrap() = Some(send);
         Ok(TradeWriter(worker))
     }
-    pub fn close_writer(&self,writer:TradeWriter)->Result<()>{
-        let result=self.publish_trades();
-        self.sender.lock().unwrap().take();
-        writer.0.join().map_err(|_|Error::internal("账户成交写入线程异常退出"))??;
+    pub fn close_writer(&self, writer: TradeWriter) -> Result<()> {
+        let result = self.publish_trades();
+        self.inner.sender.lock().unwrap().take();
+        writer
+            .0
+            .join()
+            .map_err(|_| Error::internal("账户成交写入线程异常退出"))??;
         result
     }
-    pub fn publish_trades(&self)->Result<()>{
-        if let Some(send)=self.sender.lock().unwrap().as_ref(){
-            let rows=self.write(Resident::take_account_trades);
-            if !rows.is_empty(){send.send((rows,None)).map_err(|_|Error::internal("账户成交接收端已退出"))?;}
+    pub fn publish_trades(&self) -> Result<()> {
+        if let Some(send) = self.inner.sender.lock().unwrap().as_ref() {
+            let rows = self.write(Resident::take_account_trades);
+            if !rows.is_empty() {
+                send.send((rows, None))
+                    .map_err(|_| Error::internal("账户成交接收端已退出"))?;
+            }
         }
         Ok(())
     }
-    pub fn trading_day(&self,day:String)->Result<bool>{
+    pub fn trading_day(&self, day: String) -> Result<bool> {
         self.publish_trades()?;
         Ok(self.lock().trading_day(day))
     }
-    pub fn trades(&self,rows:Vec<TradeRow>,errors:&mut Vec<String>)->Result<()>{
-        self.write(|ledger|for row in rows {
-            if let Err(error)=ledger.historical_trade(row){errors.push(Error::from(error).message);}
+    pub fn trades(&self, rows: Vec<TradeRow>, errors: &mut Vec<String>) -> Result<()> {
+        self.write(|ledger| {
+            for row in rows {
+                if let Err(error) = ledger.historical_trade(row) {
+                    errors.push(Error::from(error).message);
+                }
+            }
         });
         self.publish_trades()
     }
-    pub fn error(&self) -> Result<bool> {
-        Ok(self.read(|book| book.error().is_some()))
+    pub(crate) fn begin_cancel(&self, key: Key) -> bool {
+        self.inner.cancelling.lock().unwrap().insert(key)
     }
-    pub fn outstanding(&self) -> Result<bool> {
-        Ok(self.read(|book| book.session.has_outstanding()))
+
+    pub(crate) fn end_cancel(&self, key: &Key) {
+        self.inner.cancelling.lock().unwrap().remove(key);
     }
-    pub fn interruption(&self) -> Result<Option<String>> {
-        Ok(self.read(|book| book.interruption().map(String::from)))
+
+    pub fn execution_orders(&self, id: &str) -> Vec<axile_accounting::activity::OrderRow> {
+        let book = self.lock();
+        if book.execution() == Some(id) {
+            book.result_orders(None).0
+        } else {
+            Vec::new()
+        }
     }
-    pub fn prepare_execution(&self, key: &str) -> Result<()> {
-        Ok(self.write(|book| book.prepare_execution(key))?)
-    }
-    pub fn initial_execution(&self, key: &str, positions: bool) -> Result<()> {
-        Ok(self.read(|book| book.initial_execution(Some(key), positions).map(|_| ()))?)
-    }
-    pub fn end_execution(&self) -> Result<()> {
-        self.write(Resident::end_execution);
-        Ok(())
-    }
-    pub fn closed_reason(&self) -> Result<(&'static str, Option<&'static str>)> {
-        Ok(self.read(|book| book.closed_reason(false)))
+    pub fn invalidate_orders(&self, reason: &str) {
+        let mut book = self.lock();
+        #[cfg(feature = "python")]
+        let version = book.order_version();
+        book.invalidate_orders(reason.into());
+        #[cfg(feature = "python")]
+        if version != book.order_version() {
+            self.capture_invalidated(book);
+        }
     }
     pub fn clear_targets(&self, include_frozen: bool) -> Result<(Value, Value)> {
         let (current, previous) = self.read(|book| book.clear_targets(include_frozen))?;

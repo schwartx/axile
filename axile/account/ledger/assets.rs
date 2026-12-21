@@ -1,36 +1,21 @@
 //! 持仓、资金、费用原样保留账本的结构化观测。展示原文不参与计算。
-use super::codec::{copy_dict, index_dict, index_row, observed};
+use crate::host::codec::{copy_dict, index_dict, index_row, observed};
 use super::facts::snapshot;
 use axile_accounting::{
     assets::{BasisRow, Detail, FeeRow, Header, Index},
     brokers::TotalsInput,
-    resident::{AssetView, PositionRow},
+    resident::PositionRow,
     valuation,
 };
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 use std::collections::HashMap;
 
 #[pyclass(frozen, name = "PositionFee", module = "axile.shared._native._trading")]
-pub(super) struct PyFee {
+pub(crate) struct PyFee {
     row: FeeRow,
 }
 
-snapshot! { PyFee {
-    symbol: str = (0,0),
-    direction: str = (0,1),
-    volume_multiple: Option<f64> = (0,2),
-    trading_day: Option<String> = (1,0),
-    exchange_id: Option<String> = (1,1),
-    hedge_flag: Option<String> = (1,2),
-    volume: Option<f64> = (2,0),
-    position_cost: Option<f64> = (2,1),
-    position_profit: Option<f64> = (2,2),
-    commission: Option<f64> = (2,3),
-    open_volume: Option<f64> = (3,0),
-    open_amount: Option<f64> = (3,1),
-    close_volume: Option<f64> = (3,2),
-    close_amount: Option<f64> = (3,3),
-} [] |_fee, _py| {}
+fee_fields! { snapshot PyFee [] |_fee, _py| {}
     #[new]
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature=(symbol, direction, volume_multiple, trading_day=None, exchange_id=None, hedge_flag=None,
@@ -75,7 +60,7 @@ fn fee_views(rows: &[FeeRow]) -> Vec<PyFee> {
 }
 
 #[pyclass(frozen, name = "Position", module = "axile.shared._native._trading")]
-pub(super) struct PyPosition {
+pub(crate) struct PyPosition {
     row: Detail,
     net: bool,
     #[pyo3(get)]
@@ -101,59 +86,12 @@ impl PyPosition {
             isolated: None,
         }
     }
-    pub(super) fn live(
-        (symbol, long, qty, today, cost, frozen, _, free, avg): PositionRow<'_>,
-    ) -> Self {
-        let snapshot = (today, cost, None, None, None);
-        let facts = (
-            snapshot,
-            String::new(),
-            String::new(),
-            String::new(),
-            Some(frozen),
-            Vec::new(),
-            Default::default(),
-        );
-        Self::detail((
-            symbol.into(),
-            long,
-            qty,
-            free,
-            None,
-            avg,
-            Default::default(),
-            None,
-            None,
-            facts,
-        ))
+    pub(crate) fn live(row: PositionRow<'_>) -> Self {
+        Self::detail(super::snapshot::live_position(row))
     }
 }
 
-snapshot! { PyPosition {
-    symbol: str = (0),
-    volume: f64 = (2),
-    available_volume: f64 = (3),
-    market_value: Option<f64> = (4),
-    avg_price: Option<f64> = (5),
-    last_price: Option<f64> = (7),
-    quote_asset: Option<String> = (8),
-    today_volume: Option<f64> = (9,0,0),
-    position_cost: Option<f64> = (9,0,1),
-    previous_settlement_price: Option<f64> = (9,0,2),
-    position_profit: Option<f64> = (9,0,3),
-    volume_multiple: Option<f64> = (9,0,4),
-    trading_day: str = (9,1),
-    exchange_id: str = (9,2),
-    native_symbol: str = (9,3),
-    frozen: Option<f64> = (9,4),
-    combination_origin: Option<String> = (9,6,0),
-    valuation_reason: Option<String> = (9,6,1),
-    valuation_source: Option<String> = (9,6,2),
-    valuation_reference: bool = (9,6,3),
-    quote_trading_day: Option<String> = (9,6,4),
-    quote_timestamp: Option<i64> = (9,6,5),
-    quote_update_time: Option<String> = (9,6,6),
-} [] |position, py| {
+position_fields! { snapshot PyPosition [] |position, py| {
     direction: position.direction(py)?,
     isolated: position.isolated,
     fee_rows: position.fee_rows().iter().map(|f| f._snapshot(py)).collect::<PyResult<Vec<_>>>()?,
@@ -179,7 +117,7 @@ snapshot! { PyPosition {
     #[getter]
     fn direction<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let value = if self.net { Self::NET } else if self.row.1 { Self::LONG } else { Self::SHORT };
-        super::codec::member(py, "PositionDirection", value)
+        crate::host::codec::member(py, "PositionDirection", value)
     }
     #[getter]
     fn fee_rows(&self) -> Vec<PyFee> { fee_views(&self.row.9 .5) }
@@ -289,7 +227,7 @@ pub(crate) struct PyAssets {
 }
 
 impl PyAssets {
-    pub(super) fn empty(&self) -> bool {
+    pub(crate) fn empty(&self) -> bool {
         self.positions.is_empty()
     }
     fn with_positions(&self, py: Python<'_>, positions: Vec<Py<PyPosition>>) -> Self {
@@ -302,11 +240,10 @@ impl PyAssets {
         next
     }
 
-    pub(super) fn view(py: Python<'_>, (row, details, live): AssetView<'_>) -> PyResult<Self> {
+    pub(crate) fn view(py: Python<'_>, (row, details): BasisRow) -> PyResult<Self> {
         let positions = details
             .into_iter()
             .map(PyPosition::detail)
-            .chain(live.into_iter().map(PyPosition::live))
             .map(|p| Py::new(py, p))
             .collect::<PyResult<_>>()?;
         Ok(Self {
@@ -316,7 +253,7 @@ impl PyAssets {
         })
     }
 
-    pub(super) fn basis(&self) -> PyResult<BasisRow> {
+    pub(crate) fn basis(&self) -> PyResult<BasisRow> {
         let mut header = self.row.clone();
         let micros = axile_storage::parse_time_us(&header.4 .0).map_err(PyValueError::new_err)?;
         header.4 .1 = micros as f64 / 1_000_000. * 1000.;
@@ -328,7 +265,7 @@ impl PyAssets {
         Ok((header, details))
     }
 
-    pub(super) fn turnover(&self) -> Vec<TotalsInput> {
+    pub(crate) fn turnover(&self) -> Vec<TotalsInput> {
         self.positions
             .iter()
             .flat_map(|p| p.get().row.9 .5.iter())
@@ -361,21 +298,7 @@ type CtpQuote = (
     Option<String>,
 );
 
-snapshot! { PyAssets {
-    total_asset: f64 = (0),
-    available_cash: f64 = (1),
-    market_value: Option<f64> = (2),
-    currency: str = (3),
-    update_time: str = (4,0),
-    source: str = (5),
-    broker_type: str = (6,1),
-    trading_day: str = (6,2),
-    commission: Option<f64> = (6,3),
-    commission_currency: Option<String> = (6,4),
-    cash_balance: Option<(Option<f64>, Option<f64>)> = (6,6),
-    index_generation: Option<u64> = (6,8),
-    positions_known: bool = (6,9),
-} [] |assets, py| {
+assets_fields! { snapshot PyAssets [] |assets, py| {
     positions: assets.positions.iter().map(|p| p.get()._snapshot(py)).collect::<PyResult<Vec<_>>>()?,
     closed_position_fees: assets.closed_position_fees().iter().map(|f| f._snapshot(py)).collect::<PyResult<Vec<_>>>()?,
     asset_indices: assets.asset_indices(py)?,
@@ -476,11 +399,9 @@ snapshot! { PyAssets {
         Ok((slf, unconfirmed.then_some(issue)))
     }
     #[staticmethod]
-    pub(super) fn unavailable(py: Python<'_>) -> PyResult<Self> {
-        Self::new(
-            py, 0., 0., None, None, "CNY", None, "unavailable", "", "",
-            None, None, None, None, None, None, None, false, "",
-        )
+    pub(crate) fn unavailable(py: Python<'_>) -> PyResult<Self> {
+        let row = super::snapshot::unavailable(observed(py, None)?);
+        Self::view(py, (row, Vec::new()))
     }
     #[getter]
     fn positions(&self, py: Python<'_>) -> Vec<Py<PyPosition>> {
@@ -597,7 +518,7 @@ snapshot! { PyAssets {
         risk_symbols: Option<Vec<String>>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let held=self.positions.iter().map(|p| &p.get().row.0).filter(|s|!s.is_empty()).cloned().collect();
-        super::request::position_targets(py,curr_target,held,forbidden_symbols.unwrap_or_default(),risk_symbols.unwrap_or_default(),&self.row.6.1)
+        crate::host::request::position_targets(py,curr_target,held,forbidden_symbols.unwrap_or_default(),risk_symbols.unwrap_or_default(),&self.row.6.1)
     }
     fn __repr__(&self) -> String {
         format!(

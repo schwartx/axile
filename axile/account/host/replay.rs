@@ -34,7 +34,7 @@ fn error(e: ReplayError) -> PyErr {
 }
 
 #[pyclass(name = "ReplayCapture", module = "axile.shared._native._trading")]
-pub(super) struct Capture {
+pub(crate) struct Capture {
     queue: Option<Recorder<Box<Fact>>>,
     drain: Option<Drain>,
     failed: Arc<AtomicBool>,
@@ -186,9 +186,9 @@ fn primitive(v: &Bound<'_, PyAny>, depth: u8) -> PyResult<Value> {
     Ok(v.extract::<f64>()?.into())
 }
 
-pub(super) type Cursor = (u64, Vec<FillKey>);
+pub(crate) type Cursor = (u64, Vec<FillKey>);
 
-pub(super) struct Binding {
+pub(crate) struct Binding {
     handle: Py<Capture>,
     failed: Arc<AtomicBool>,
 }
@@ -202,24 +202,26 @@ impl Binding {
         }
         binding
     }
-    pub(super) fn capture_invalidated(&self, book: &Resident, py: Python<'_>) {
-        for key in book.session.active_keys() {
-            self.capture(py, None, |c| c.missing(key));
-        }
+    pub(crate) fn capture_invalidated(&self, keys: &[axile_accounting::resident::Key]) {
+        Python::attach(|py| {
+            for key in keys {
+                self.capture(py, None, |c| c.missing(key));
+            }
+        });
     }
-    pub(super) fn capture_assets(&self, book: &Resident, py: Python<'_>) {
+    pub(crate) fn capture_assets(&self, book: &Resident, py: Python<'_>) {
         if let Ok(view) = book.read_assets(None, book.execution()) {
             self.capture(py, None, |c| c.assets(view));
         }
     }
-    pub(super) fn cursor(&self, book: &Resident) -> Cursor {
+    pub(crate) fn cursor(&self, book: &Resident) -> Cursor {
         (
             book.order_version(),
             book.pending_fill_keys().cloned().collect(),
         )
     }
 
-    pub(super) fn capture_orders(
+    pub(crate) fn capture_orders(
         &self,
         book: &Resident,
         py: Python<'_>,
@@ -243,7 +245,7 @@ impl Binding {
             execution_id: row.execution_id.clone(),
         })
     }
-    pub(super) fn capture_order(
+    pub(crate) fn capture_order(
         &self,
         book: &Resident,
         py: Python<'_>,
@@ -255,7 +257,7 @@ impl Binding {
         });
     }
 
-    pub(super) fn capture_resolved(&self, book: &Resident, py: Python<'_>, (_, keys): Cursor) {
+    pub(crate) fn capture_resolved(&self, book: &Resident, py: Python<'_>, (_, keys): Cursor) {
         for key in keys {
             if let Some(row) = book.booked_trade(&key) {
                 self.capture(py, None, |c| c.trade(&row, None));
@@ -263,7 +265,7 @@ impl Binding {
         }
     }
 
-    pub(super) fn capture_fill(
+    pub(crate) fn capture_fill(
         &self,
         book: &Resident,
         py: Python<'_>,
@@ -291,7 +293,13 @@ impl Binding {
         });
     }
 
-    pub(super) fn capture(
+    pub(crate) fn capture_cash(&self, py: Python<'_>, cash: (f64, f64), revision: u64) {
+        self.capture(py, None, |c| c.cash(cash, revision));
+    }
+    pub(crate) fn capture_wallet(&self, py: Python<'_>, positions: &[WalletRow], updates: &[(String, f64)]) {
+        self.capture(py, None, |c| c.wallet(positions.iter(), updates));
+    }
+    fn capture(
         &self,
         py: Python<'_>,
         paired: Option<&PyOrder>,
