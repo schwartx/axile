@@ -266,7 +266,7 @@ pub(super) fn record_conclusion(
 
 pub(super) fn result<'py>(
     py: Python<'py>,
-    run: &super::algorithm::Run,
+    run: &super::driver::Run,
     summary: axile_accounting::engine::Summary,
 ) -> PyResult<Bound<'py, PyAny>> {
     let assets = run.snapshot.lock().unwrap().clone_ref(py);

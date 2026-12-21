@@ -3,7 +3,7 @@ mod algorithm;
 mod commands;
 mod context;
 pub(crate) mod engine;
-mod executor;
+pub(super) mod executor;
 pub(super) mod orders;
 mod output;
 mod feed;
@@ -377,7 +377,7 @@ pub(super) fn register(m: &pyo3::Bound<'_, pyo3::types::PyModule>) -> pyo3::PyRe
     m.add_function(wrap_pyfunction!(output::stage_execution, m)?)?;
     m.add_function(wrap_pyfunction!(executor::clear_targets, m)?)?;
     m.add_function(wrap_pyfunction!(executor::futures_scope, m)?)?;
-    m.add_class::<executor::PyExecutor>()?;
+    m.add_class::<executor::Executor>()?;
     m.add_class::<context::Leg>()?;
     m.add_function(wrap_pyfunction!(commands::cancel_all_orders, m)?)?;
     m.add_class::<executor::PySweep>()?;

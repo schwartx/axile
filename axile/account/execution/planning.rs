@@ -1,5 +1,5 @@
 //! 执行目标、品种交易窗口和委托限制在同一轮计划上冻结。
-use super::{algorithm::Run, engine::PyCommand};
+use super::{driver::Run, engine::PyCommand};
 use axile_storage::python::json_to_py;
 use pyo3::{
     exceptions::{PyTypeError, PyValueError},
@@ -189,7 +189,7 @@ pub(crate) fn failure((code, message, blocked, retry_after): ErrorRow) -> engine
 
 
 pub(super) fn algorithm<'py>(py: Python<'py>, run: &Run, symbol: &str) -> PyResult<Bound<'py, PyAny>> {
-    let inputs = &run.native.inputs;
+    let inputs = &run.inputs;
     let product: Option<String> = if inputs.facts["product_algorithms"]
         .as_object()
         .is_some_and(|items| !items.is_empty())
@@ -198,7 +198,7 @@ pub(super) fn algorithm<'py>(py: Python<'py>, run: &Run, symbol: &str) -> PyResu
             py.import("axile.shared.request")?
                 .call_method1(
                     "product_key",
-                    (&run.native.session.identity.broker_type, symbol),
+                    (&run.session.identity.broker_type, symbol),
                 )?
                 .extract()?,
         )
@@ -213,7 +213,7 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &PyCommand) -> PyResult<engin
     let broker = owner.getattr("broker")?;
     let model = owner.getattr("order_param_model")?;
     let offset = model.eq("offset")?;
-    let inputs = &run.native.inputs;
+    let inputs = &run.inputs;
     let quantity = inputs.facts["target_mode"] == "quantity";
     let assets = run.snapshot.lock().unwrap().clone_ref(py);
     let candidates = cmd.0.planning_inputs(quantity && offset);
@@ -241,7 +241,7 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &PyCommand) -> PyResult<engin
     }
     let (blocking, refs, unchanged) = cmd
         .0
-        .quote_requests(&run.native.engine.ledger.lock(), facts)
+        .quote_requests(&run.engine.ledger.lock(), facts)
         .map_err(super::ledger::error)?;
     let quotes = owner.call_method1("planning_quotes", (blocking, PyTuple::new(py, refs)?))?;
     let mut plans = Vec::new();

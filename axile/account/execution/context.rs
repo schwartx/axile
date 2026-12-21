@@ -1,8 +1,9 @@
 //! 算法通过执行腿提交意图，通过 runtime 访问同一账户。
 use super::{
-    algorithm::Run,
+    driver::Run,
     engine::{PyCommand, PyOrderState, PyProgress, Request},
-    price::PyPrice, feed::PyFeed,
+    feed::PyFeed,
+    price::PyPrice,
     PyTrade,
 };
 use pyo3::{
@@ -76,7 +77,7 @@ impl Leg {
         let symbol = cmd.0.symbol.clone();
         let strategy = run.get().strategy(py, &symbol)?;
         let feed = PyFeed::new(
-            run.get().native.key.clone(),
+            run.get().key.clone(),
             id,
             symbol.clone(),
             strategy.get_item("initial")?.extract()?,
@@ -109,13 +110,9 @@ impl Leg {
     fn _quote(&self, py: Python<'_>, data: Py<PyPrice>) -> PyResult<()> {
         let run = self.run.get();
         if self.active.load(Ordering::Acquire)
-            && self
-                .feed
-                .lock()
-                .unwrap()
-                .quote(py, &mut *run.engine.try_borrow_mut(py)?, data)
+            && self.feed.lock().unwrap().quote(py, &run.engine, data)
         {
-            self.run.call_method0(py, "signal")?;
+            run.control.wake.notify_one();
         }
         Ok(())
     }
@@ -126,13 +123,8 @@ impl Leg {
         let run = self.run.get();
         py.import("axile.brokers.replay_actions")?
             .call_method1("record_market_trade", (&run.owner, &self.symbol, &trade))?;
-        if self
-            .feed
-            .lock()
-            .unwrap()
-            .trade(&mut *run.engine.try_borrow_mut(py)?, trade)
-        {
-            self.run.call_method0(py, "signal")?;
+        if self.feed.lock().unwrap().trade(&run.engine, trade) {
+            run.control.wake.notify_one();
         }
         Ok(())
     }
@@ -180,11 +172,7 @@ impl Leg {
     fn market_volume(&self, py: Python<'_>) -> PyResult<f64> {
         self.check()?;
         let run = self.run.get();
-        let volume = self
-            .feed
-            .lock()
-            .unwrap()
-            .volume(&mut *run.engine.try_borrow_mut(py)?);
+        let volume = self.feed.lock().unwrap().volume(&run.engine);
         let (total, incremental) = match volume {
             Err(e) if e.is_instance_of::<PyValueError>(py) => {
                 return Err(unavailable(py, &self.symbol, &e.value(py).to_string())?)
@@ -208,31 +196,23 @@ impl Leg {
     }
     #[getter]
     fn now(&self) -> f64 {
-        self.run.get().native.control.clock.monotonic()
+        self.run.get().control.clock.monotonic()
     }
-    fn progress(&self, py: Python<'_>) -> PyResult<PyProgress> {
+    fn progress(&self) -> PyResult<PyProgress> {
         let r = self.run.get();
-        r.engine
-            .try_borrow(py)?
-            .strategy_position(py, &r.native.key, self.id)
+        r.engine.strategy_position(&r.key, self.id)
     }
-    fn _orders(&self, py: Python<'_>) -> PyResult<Vec<u64>> {
+    fn _orders(&self) -> PyResult<Vec<u64>> {
         let r = self.run.get();
-        r.engine
-            .try_borrow(py)?
-            .strategy_orders(py, &r.native.key, self.id)
+        r.engine.strategy_orders(&r.key, self.id)
     }
-    fn _order(&self, py: Python<'_>, handle: u64) -> PyResult<PyOrderState> {
+    fn _order(&self, handle: u64) -> PyResult<PyOrderState> {
         let r = self.run.get();
-        r.engine
-            .try_borrow(py)?
-            .strategy_order(py, &r.native.key, self.id, handle)
+        r.engine.strategy_order(&r.key, self.id, handle)
     }
-    fn _trades(&self, py: Python<'_>, handle: Option<u64>) -> PyResult<Vec<PyTrade>> {
+    fn _trades(&self, handle: Option<u64>) -> PyResult<Vec<PyTrade>> {
         let r = self.run.get();
-        r.engine
-            .try_borrow(py)?
-            .strategy_trades(py, &r.native.key, self.id, handle)
+        r.engine.strategy_trades(&r.key, self.id, handle)
     }
     fn _open_stream(&self) -> PyResult<u64> {
         self.check()?;
@@ -259,7 +239,7 @@ impl Leg {
         self.check()?;
         let ticket = self.feed.lock().unwrap().watch(
             py,
-            &mut *self.run.get().engine.try_borrow_mut(py)?,
+            &self.run.get().engine,
             kind,
             index,
             deadline,
@@ -279,7 +259,7 @@ impl Leg {
         self.check()?;
         let ticket = self.feed.lock().unwrap().request(
             py,
-            &mut *self.run.get().engine.try_borrow_mut(py)?,
+            &self.run.get().engine,
             kind,
             handle,
             q,
@@ -301,8 +281,7 @@ impl Leg {
         let r = self.run.get();
         let ticket = r
             .engine
-            .try_borrow_mut(py)?
-            .request_exercise(py, &r.native.key, self.id, request, deadline)?;
+            .request_exercise(&r.key, self.id, request, deadline)?;
         Run::suspend(self.run.bind(py), ticket, self.id)
     }
 }

@@ -1,6 +1,6 @@
 //! 额度确认发生在 SDK 最终发送点。确认后抛错按未知结果处理，不能释放为未发送。
 use super::{
-    algorithm::Run,
+    driver::Run,
     codec::observed,
     commands::{execution_error, rejected, truth},
     context::{validate_quote, Leg},
@@ -40,11 +40,11 @@ fn invalidate_assets(ledger: &Ledger, book: &Bound<'_, Ledger>) -> PyResult<()> 
 
 impl Run {
     fn authorize(&self, cmd: &axile_accounting::engine::Command, valuable: Option<bool>) -> PyResult<bool> {
-        let clock = &self.native.control.clock;
-        self.native.engine.authorize(&self.native.key, cmd, clock.monotonic(), clock.ms(), valuable).map_err(ledger::command_error)
+        let clock = &self.control.clock;
+        self.engine.authorize(&self.key, cmd, clock.monotonic(), clock.ms(), valuable).map_err(ledger::command_error)
     }
-    pub fn exercise(&self, py: Python<'_>, cmd: &PyCommand) -> PyResult<()> {
-        self.checkpoint(py)?;
+    pub(super) fn exercise(&self, py: Python<'_>, cmd: &PyCommand) -> PyResult<()> {
+        self.checkpoint()?;
         let valuable = if cmd.0.requires_valuation() {
             Some(
                 self.owner
@@ -59,13 +59,13 @@ impl Run {
         self.authorize(&cmd.0, valuable)?;
         self.owner
             .bind(py)
-            .call_method1("require_order_ready", (&self.native.key,))?;
-        invalidate_assets(&self.native.engine.ledger, self.book.bind(py))
+            .call_method1("require_order_ready", (&self.key,))?;
+        invalidate_assets(&self.engine.ledger, self.book.bind(py))
     }
     fn allows(&self, symbol: &str) -> bool {
-        self.native
+        self
             .inputs
-            .allows(symbol, self.native.control.clock.time_us() as f64 / 1e6)
+            .allows(symbol, self.control.clock.time_us() as f64 / 1e6)
     }
 }
 
@@ -108,14 +108,14 @@ impl Request {
     fn validate(&self, py: Python<'_>) -> PyResult<()> {
         let (run, cmd) = self.execution.as_ref().unwrap();
         let run = run.get();
-        run.checkpoint(py)?;
+        run.checkpoint()?;
         let owner = self.owner.bind(py);
         if owner
             .getattr("plugin")?
             .getattr("check_orders")?
             .is_truthy()?
         {
-            owner.call_method1("require_order_ready", (&run.native.key,))?;
+            owner.call_method1("require_order_ready", (&run.key,))?;
         }
         run.authorize(&cmd.get().0, None)?;
         let Action::Submit(s) = &cmd.get().0.action else {
@@ -467,7 +467,7 @@ pub(super) fn submit(
     fields.set_item("price", sub.price)?;
     fields.set_item("quantity", sub.quantity)?;
     let req = Request {
-        ledger: run.native.engine.ledger.clone(),
+        ledger: run.engine.ledger.clone(),
         owner: owner.clone().unbind(),
         symbol: broker
             .call_method1("_normalize_symbol", (symbol,))?
@@ -485,16 +485,16 @@ pub(super) fn submit(
     let id: String = order.getattr("order_id")?.extract()?;
     let algorithm: String = run.strategy(py, symbol)?.get_item("name")?.extract()?;
     let context = serde_json::json!({
-        "trigger_source": run.native.inputs.trigger,
-        "account_id": run.native.inputs.account_id,
+        "trigger_source": run.inputs.trigger,
+        "account_id": run.inputs.account_id,
         "algorithm": algorithm,
         "symbol": symbol,
     });
-    let terminal = run.native.engine.ledger.record_metadata(
+    let terminal = run.engine.ledger.record_metadata(
         (symbol.clone(), id.clone()),
         OrderMetadata {
-            execution_id: Some(run.native.key.clone()),
-            intent_id: Some(format!("{}:{}", run.native.key, sub.intent)),
+            execution_id: Some(run.key.clone()),
+            intent_id: Some(format!("{}:{}", run.key, sub.intent)),
             parent_order_id: sub.parent.as_ref().map(|p| p.0.clone()),
             position_side: sub.side.map(String::from),
             context: (symbol.clone(), context.to_string()),

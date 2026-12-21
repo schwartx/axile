@@ -1,12 +1,12 @@
 //! 交易算法订阅的逐笔行情与决策快照。
-use crate::runtime::price::PyPrice;
-use pyo3::prelude::*;
-use pyo3::exceptions::PyValueError;
 use super::{
     engine::{condition, intent, Request},
-    executor::PyExecutor,
+    executor::Executor,
     ledger::error,
 };
+use crate::runtime::price::PyPrice;
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
 use std::collections::{HashMap, VecDeque};
 
 // 每条执行腿独占订阅。仅逐帧消费者需要队列，盘口和决策证据共享不可变快照。
@@ -41,7 +41,7 @@ impl PyFeed {
             decisions: HashMap::new(),
         }
     }
-    pub(super) fn quote(&mut self, py: Python<'_>, engine: &mut PyExecutor, quote: Py<PyPrice>) -> bool {
+    pub(super) fn quote(&mut self, py: Python<'_>, engine: &Executor, quote: Py<PyPrice>) -> bool {
         let data = quote.get();
         if data.row.0 != self.symbol {
             return false;
@@ -58,14 +58,20 @@ impl PyFeed {
         }
         self.latest = Some(quote);
         self.unread = true;
-        notify && engine.driver().market_event(&self.run, self.leg, false, volume)
+        notify
+            && engine
+                .driver()
+                .market_event(&self.run, self.leg, false, volume)
     }
-    pub(super) fn trade(&mut self, engine: &mut PyExecutor, trade: Py<PyAny>) -> bool {
+    pub(super) fn trade(&mut self, engine: &Executor, trade: Py<PyAny>) -> bool {
         let Some(queue) = self.market.as_mut() else {
             return false;
         };
         queue.push_back(trade);
-        queue.len() == 1 && engine.driver().market_event(&self.run, self.leg, true, Some(0.))
+        queue.len() == 1
+            && engine
+                .driver()
+                .market_event(&self.run, self.leg, true, Some(0.))
     }
     pub(super) fn latest(&mut self, py: Python<'_>) -> Option<Py<PyPrice>> {
         self.unread = false;
@@ -107,7 +113,7 @@ impl PyFeed {
     pub(super) fn watch(
         &self,
         _py: Python<'_>,
-        engine: &mut PyExecutor,
+        engine: &Executor,
         kind: &str,
         index: u64,
         deadline: Option<f64>,
@@ -118,9 +124,10 @@ impl PyFeed {
             None if kind == "market" => self.market.as_ref().is_some_and(|q| !q.is_empty()),
             None => self.unread,
         };
-        engine.driver()
+        engine
+            .driver()
             .watch(
-                &mut engine.0.ledger.lock(),
+                &mut engine.ledger.lock(),
                 &self.run,
                 self.leg,
                 condition(kind, index, ready)?,
@@ -128,7 +135,7 @@ impl PyFeed {
             )
             .map_err(error)
     }
-    pub(super) fn volume(&mut self, engine: &mut PyExecutor) -> PyResult<(Option<f64>, bool)> {
+    pub(super) fn volume(&mut self, engine: &Executor) -> PyResult<(Option<f64>, bool)> {
         let q = self
             .latest
             .as_ref()
@@ -139,7 +146,8 @@ impl PyFeed {
         } else {
             (Some(0.), None)
         };
-        let total = engine.driver()
+        let total = engine
+            .driver()
             .strategy_volume(&self.run, self.leg, value, at)
             .map_err(error)?;
         self.incremental = at.is_none();
@@ -148,16 +156,17 @@ impl PyFeed {
     pub(super) fn request(
         &mut self,
         _py: Python<'_>,
-        engine: &mut PyExecutor,
+        engine: &Executor,
         kind: &str,
         handle: u64,
         q: Request,
         deadline: Option<f64>,
         quote: Option<Py<PyPrice>>,
     ) -> PyResult<u64> {
-        let ticket = engine.driver()
+        let ticket = engine
+            .driver()
             .request(
-                &mut engine.0.ledger.lock(),
+                &mut engine.ledger.lock(),
                 &self.run,
                 self.leg,
                 intent(kind, handle, q)?,

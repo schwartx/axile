@@ -1,6 +1,6 @@
 //! 逐条处理原生引擎发出的命令。调用 SDK 期间释放账本借用。
 use super::{
-    algorithm::Run,
+    driver::Run,
     assets::PyAssets,
     engine::PyCommand,
     planning::ErrorRow,
@@ -130,7 +130,7 @@ pub(super) fn perform(slf: &Bound<'_, Run>, cmd: &Bound<'_, PyCommand>) -> PyRes
             }
         }
         Action::CheckOrders => {
-            run.checkpoint(py)?;
+            run.checkpoint()?;
             owner.call_method0("check_orders")?;
         }
         Action::Exercise(..) | Action::QueryExercise(_) => {
@@ -202,12 +202,12 @@ fn query(owner: &Bound<'_, PyAny>, action: &Action, ticket: Option<u64>) -> PyRe
 
 fn refresh(py: Python<'_>, run: &Run) -> PyResult<()> {
     let owner = run.owner.bind(py);
-    let issue = if !run.native.engine.ledger.lock().settled() {
+    let issue = if !run.engine.ledger.lock().settled() {
         "委托与成交尚未核清，暂不可用整户持仓".to_string()
     } else {
         let kw = PyDict::new(py);
         kw.set_item("positions", "local")?;
-        kw.set_item("execution", &run.native.key)?;
+        kw.set_item("execution", &run.key)?;
         match owner
             .call_method("assets", (), Some(&kw))
             .and_then(|assets| PyAssets::settlement_snapshot(assets.extract()?, py))
@@ -245,7 +245,7 @@ fn stop(py: Python<'_>, run: &Run, unconfirmed: bool, rows: &[Cancellation]) -> 
     let terminated = py
         .import("axile.shared.termination")?
         .getattr("ExecutionTerminated")?;
-    let err = match run.checkpoint(py) {
+    let err = match run.checkpoint().map_err(PyErr::from) {
         Err(e) if e.matches(py, &terminated)? => e,
         Err(e) => return Err(e),
         Ok(()) => {

@@ -100,16 +100,16 @@ impl Lease{
         Ok(py.detach(||account.risk.release_lease(&account,guard.0.clone(),catalog))?)
     }
 }
-pub(in crate::runtime) fn acquire(io:&Bound<'_,PyAny>,risk:&Shared,identity:&Identity,op:&str,symbol:Option<&str>,order:Option<&str>,validate:Option<&Bound<'_,PyAny>>)->PyResult<usize>{
+pub(in crate::runtime) fn acquire(io:&Bound<'_,PyAny>,risk:&Shared,identity:&Identity,op:&str,symbol:Option<&str>,order:Option<&str>,validate:impl Fn()->PyResult<Permit>)->PyResult<usize>{
     let py=io.py();
-    let permit:Permit=match validate{Some(check)=>check.call0()?.extract()?,None=>(None,false,None)};
+    let permit=validate()?;
     let guard=io.cast::<Guard>().ok().map(Bound::get);
     let source=io.getattr("operation_source")?.extract::<String>()?;
     let clock=io.getattr("wait_clock")?;
     let runtime=pyo3_async_runtimes::tokio::get_runtime();
     Counters::acquire(risk,&identity.instance_id,&source,op,symbol,order,permit,|checkpoint,check|{
         if let Some(g)=guard.filter(|_|checkpoint){g.checkpoint(py,symbol)?;}
-        if let Some(f)=validate.filter(|_|check){f.call0()?;}
+        if check{validate()?;}
         Ok(())
     },||{
         if let Some(g)=guard{return Ok((g.0.clock.ms(),g.0.clock.monotonic()));}

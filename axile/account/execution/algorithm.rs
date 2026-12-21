@@ -1,48 +1,28 @@
 //! 一轮算法共享 Rust 驱动和账本。只有策略协程和 Future 回调在 asyncio 线程运行。
 use super::{
-    commands, context::Leg, dispatch, engine::PyCommand, executor::PyExecutor, payload, output,
+    commands, context::Leg, dispatch, engine::PyCommand, executor::Executor, output, payload,
     Ledger, PyTrade,
 };
 use crate::runtime::{
     broker::Broker,
-    ledger::assets::PyAssets,
     execution::{
-        driver::{Response, Run as NativeRun},
+        driver::{Response, Run},
         planning::failure,
+        planning::Inputs,
+        Control,
     },
+    ledger::assets::PyAssets,
+    quota::session::Session,
     Result,
 };
 use axile_accounting::engine::{Command, Notice, Reply, Summary};
 use pyo3::{exceptions::PyMemoryError, prelude::*, types::PyDict};
 use serde_json::Value;
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-};
-
-pub(super) struct Algorithm(Py<Run>);
-
-#[pyclass(frozen)]
-pub(super) struct Run {
-    pub native: Arc<NativeRun>,
-    pub owner: Py<PyAny>,
-    pub book: Py<Ledger>,
-    pub engine: Py<PyExecutor>,
-    pub snapshot: Mutex<Py<PyAssets>>,
-    pub strategies: Py<PyDict>,
-    pub legs: Py<PyDict>,
-    guard: Py<PyAny>,
-    waiting: Mutex<HashMap<u64, (u64, Py<PyAny>)>>,
-    runner: Py<PyAny>,
-    event_loop: Py<PyAny>,
-}
+use std::sync::{Arc, Mutex};
 
 impl Run {
     pub fn strategy<'py>(&self, py: Python<'py>, symbol: &str) -> PyResult<Bound<'py, PyAny>> {
         self.strategies.bind(py).as_any().get_item(symbol)
-    }
-    pub fn checkpoint(&self, _py: Python<'_>) -> PyResult<()> {
-        Ok(self.native.checkpoint()?)
     }
     pub fn suspend<'py>(
         slf: &Bound<'py, Self>,
@@ -60,7 +40,7 @@ impl Run {
             .import("functools")?
             .call_method1("partial", (slf.getattr("withdraw")?, ticket))?;
         future.call_method1("add_done_callback", (callback,))?;
-        run.native.control.wake.notify_one();
+        run.control.wake.notify_one();
         Ok(future)
     }
     fn close_leg(&self, py: Python<'_>, leg: u64) -> PyResult<()> {
@@ -96,16 +76,15 @@ impl Run {
         let holder = self.waiting.lock().unwrap().remove(&ticket);
         if let Some((leg, _)) = holder {
             if future.call_method0("cancelled")?.is_truthy()? {
-                self.native.engine.driver.lock().unwrap()
-                    .withdraw(&self.native.key, leg, ticket);
-                self.native.control.wake.notify_one();
+                self.engine.withdraw(&self.key, leg, ticket);
+                self.control.wake.notify_one();
             }
         }
         Ok(())
     }
     #[pyo3(signature=(_interrupted=false))]
     fn signal(&self, _interrupted: bool) {
-        self.native.control.wake.notify_one();
+        self.control.wake.notify_one();
     }
     fn finished(&self, cmd: &PyCommand, task: &Bound<'_, PyAny>) {
         let py = task.py();
@@ -116,7 +95,7 @@ impl Run {
                 Err(error) => failed(py, error),
             },
         };
-        self.native.complete(cmd.0.clone(), response);
+        self.complete(cmd.0.clone(), response);
     }
     fn authorize_exercise(&self, py: Python<'_>, cmd: &PyCommand) -> PyResult<()> {
         self.exercise(py, cmd)
@@ -135,16 +114,22 @@ fn failed(py: Python<'_>, error: PyErr) -> Response {
     }
 }
 
-impl Algorithm {
-    pub(super) fn start(broker: &Broker, native: Arc<NativeRun>, snapshot: Py<PyAssets>) -> Result<Arc<Self>> {
+impl Run {
+    pub(super) fn start(
+        broker: &Broker,
+        key: &str,
+        engine: Executor,
+        inputs: Inputs,
+        session: Session,
+        control: Arc<Control>,
+        snapshot: Py<PyAssets>,
+    ) -> Result<Arc<Py<Self>>> {
         Python::attach(|py| {
             let sdk = broker.plugin.bind(py);
             let book = sdk
                 .getattr("ledger")?
                 .cast_into::<Ledger>()
                 .map_err(PyErr::from)?;
-            let guard = sdk.getattr("risk")?.getattr("primary")?;
-            let engine = Py::new(py, PyExecutor(native.engine.clone()))?;
             let runner = py
                 .import("axile.algorithms.core.context")?
                 .call_method0("_AlgorithmLoop")?;
@@ -153,33 +138,36 @@ impl Algorithm {
                 Run {
                     owner: broker.plugin.clone_ref(py),
                     book: book.clone().unbind(),
-                    engine,
+                    engine: Arc::new(engine),
+                    key: key.into(),
+                    inputs,
+                    session,
+                    control,
+                    completed: Default::default(),
                     snapshot: Mutex::new(snapshot),
                     strategies: PyDict::new(py).unbind(),
                     legs: PyDict::new(py).unbind(),
-                    guard: guard.unbind(),
                     waiting: Mutex::default(),
                     event_loop: runner.getattr("loop")?.unbind(),
                     runner: runner.unbind(),
-                    native,
                 },
             )?;
             book.setattr("on_change", run.getattr("signal")?)?;
-            Ok(Arc::new(Self(run.unbind())))
+            Ok(Arc::new(run.unbind()))
         })
     }
-    pub(super) fn launch(&self, command: Arc<Command>) -> Result<()> {
+    pub(super) fn launch(handle: &Py<Self>, command: Arc<Command>) -> Result<()> {
         Python::attach(|py| {
-            let run = self.0.bind(py);
+            let run = handle.bind(py);
             run.get()
                 .runner
                 .call_method1(py, "launch", (run, PyCommand(command)))?;
             Ok(())
         })
     }
-    pub(super) fn perform(&self, command: Arc<Command>) -> Response {
+    pub(super) fn perform(handle: &Py<Self>, command: Arc<Command>) -> Response {
         Python::attach(|py| {
-            let run = self.0.bind(py);
+            let run = handle.bind(py);
             let state = run.get();
             let perform = || {
                 let cmd = Bound::new(py, PyCommand(command))?;
@@ -193,9 +181,9 @@ impl Algorithm {
                     .eq("cn_futures")?;
                 let token = frozen.call_method1("set", (futures,))?;
                 let result = dispatch::with_command(
-                    state.guard.bind(py),
-                    state.engine.bind(py).as_any(),
-                    cmd.as_any(),
+                    &state.session.identity.instance_id,
+                    &state.engine,
+                    &cmd.get().0,
                     || commands::perform(run, &cmd),
                 );
                 frozen.call_method1("reset", (token,))?;
@@ -207,9 +195,9 @@ impl Algorithm {
             }
         })
     }
-    pub(super) fn deliver(&self, notices: Vec<Notice>) -> Result<()> {
+    pub(super) fn deliver(handle: &Py<Self>, notices: Vec<Notice>) -> Result<()> {
         Python::attach(|py| {
-            let run = self.0.bind(py).get();
+            let run = handle.bind(py).get();
             let resolve = py
                 .import("axile.algorithms.core.context")?
                 .getattr("_resolve")?;
@@ -221,7 +209,7 @@ impl Algorithm {
                 run.event_loop.call_method1(
                     py,
                     "call_soon_threadsafe",
-                    (&resolve, self.0.bind(py), n.ticket, result, error),
+                    (&resolve, handle.bind(py), n.ticket, result, error),
                 )?;
             }
             Ok(())
@@ -229,22 +217,15 @@ impl Algorithm {
     }
     pub(super) fn close(&self) -> Result<()> {
         Python::attach(|py| {
-            let run = self.0.bind(py).get();
-            run.book.setattr(py, "on_change", py.None())?;
-            run.runner.call_method0(py, "close")?;
-            for leg in run.legs.bind(py).keys().extract::<Vec<u64>>()? {
-                run.close_leg(py, leg)?;
+            self.book.setattr(py, "on_change", py.None())?;
+            self.runner.call_method0(py, "close")?;
+            for leg in self.legs.bind(py).keys().extract::<Vec<u64>>()? {
+                self.close_leg(py, leg)?;
             }
             Ok(())
         })
     }
     pub(super) fn output(&self, summary: Summary) -> Result<Value> {
-        Python::attach(|py| {
-            Ok(payload(&output::result(
-                py,
-                self.0.bind(py).get(),
-                summary,
-            )?)?)
-        })
+        Python::attach(|py| Ok(payload(&output::result(py, self, summary)?)?))
     }
 }
