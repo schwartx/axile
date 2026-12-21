@@ -1,6 +1,8 @@
 //! Frozen execution facts. No model defaults or legacy payload fallback.
 
-use crate::business_facts_ops::encode::{INPUT_FACTS, ORDER_FACTS, TICK_FACTS, TRADE_FACTS};
+use crate::business_facts_ops::encode::{
+    join_pointer as pointer, INPUT_FACTS, ORDER_FACTS, TICK_FACTS, TRADE_FACTS,
+};
 use rusqlite::{types::ValueRef, Connection, Row};
 use serde_json::{json, Map, Value};
 
@@ -410,9 +412,6 @@ fn ordered(mut rows: Rows, count: &Value) -> Result<Rows, String> {
         }
     }
     Ok(rows)
-}
-fn pointer(path: &str, key: &str) -> String {
-    format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"))
 }
 fn merge(target: &mut Object, fragment: Object) -> Result<(), String> {
     for (key, value) in fragment {
