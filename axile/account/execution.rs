@@ -7,7 +7,6 @@ pub(super) mod executor;
 pub(super) mod orders;
 pub(super) mod output;
 mod feed;
-pub(crate) mod request;
 pub(crate) mod planning;
 pub(crate) mod driver;
 mod trade;
@@ -361,7 +360,7 @@ pub(super) fn register(m: &pyo3::Bound<'_, pyo3::types::PyModule>) -> pyo3::PyRe
     use pyo3::{types::PyModuleMethods, wrap_pyfunction};
     m.add_function(wrap_pyfunction!(output::execution_outcome, m)?)?;
     m.add_function(wrap_pyfunction!(output::is_success_status, m)?)?;
-    m.add_function(wrap_pyfunction!(request::position_targets, m)?)?;
+    m.add_function(wrap_pyfunction!(planning::position_targets, m)?)?;
     m.add_function(wrap_pyfunction!(engine::volume_bounds, m)?)?;
     m.add_class::<engine::PyCommand>()?;
     m.add_class::<engine::PyOrderState>()?;

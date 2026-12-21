@@ -479,7 +479,7 @@ assets_fields! { snapshot PyAssets [] |assets, py| {
         risk_symbols: Option<Vec<String>>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let held=self.positions.iter().map(|p| &p.get().row.0).filter(|s|!s.is_empty()).cloned().collect();
-        crate::runtime::execution::request::position_targets(py,curr_target,held,forbidden_symbols.unwrap_or_default(),risk_symbols.unwrap_or_default(),&self.row.6.1)
+        crate::runtime::execution::planning::position_targets(py,curr_target,held,forbidden_symbols.unwrap_or_default(),risk_symbols.unwrap_or_default(),&self.row.6.1)
     }
     fn __repr__(&self) -> String {
         format!(
