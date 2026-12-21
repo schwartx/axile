@@ -51,4 +51,4 @@ def main_committed(supervisor, changes):
     for account_id, source in changes:
         background(account_id, source, supervisor.analysis)
         if source in TOPICS and (process := supervisor.current(account_id)):
-            process.watch.invalidate(source)
+            process.native.invalidate(source)

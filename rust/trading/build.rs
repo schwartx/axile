@@ -1,6 +1,12 @@
 fn main() {
     #[cfg(feature = "python")]
-    build_presets();
+    {
+        build_presets();
+        let proto = "../../axile/server/account_runtime/account.proto";
+        println!("cargo:rerun-if-changed={proto}");
+        let files = protox::compile([proto], ["../../axile/server/account_runtime"]).unwrap();
+        prost_build::compile_fds(files).unwrap();
+    }
     // macOS 扩展模块:Py* 符号由宿主 Python 在加载时解析。
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rustc-cdylib-link-arg=-undefined");

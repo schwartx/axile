@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 #[derive(Serialize, Deserialize)]
 struct Identity {
@@ -35,18 +36,30 @@ impl QuotaChannel {
     }
 }
 
-#[pyo3::pyclass]
-pub(crate) struct QuotaMirror {
+#[derive(Clone)]
+#[pyo3::pyclass(frozen, skip_from_py_object)]
+pub struct QuotaMirror(Arc<Mutex<Book>>);
+
+struct Book {
     account: i64,
     instance: String,
     sessions: BTreeMap<String, Deposit>,
 }
 
 impl QuotaMirror {
-    fn accept(&mut self, identity: &[u8], payload: &[u8]) -> Result<(), &'static str> {
+    pub fn new(account: i64, instance: String) -> Self {
+        Self(Arc::new(Mutex::new(Book {
+            account,
+            instance,
+            sessions: BTreeMap::new(),
+        })))
+    }
+
+    pub fn accept(&self, identity: &[u8], payload: &[u8]) -> Result<(), &'static str> {
         let id: Identity = serde_json::from_slice(identity).map_err(|_| "额度确认身份无效")?;
-        if id.account != self.account
-            || id.instance != self.instance
+        let mut book = self.0.lock().unwrap();
+        if id.account != book.account
+            || id.instance != book.instance
             || id.epoch.is_empty()
             || id.sequence == 0
             || id.digest != <[u8; 32]>::from(Sha256::digest(payload))
@@ -54,11 +67,19 @@ impl QuotaMirror {
             return Err("额度账户、实例或消息身份不匹配");
         }
         let message = serde_json::from_slice(payload).map_err(|_| "无效额度消息")?;
-        self.apply(message)
+        book.apply(message)
     }
 
     pub(crate) fn active_sessions(&self) -> Value {
-        Value::Array(self.sessions.values().map(|s| s.metadata.clone()).collect())
+        Value::Array(
+            self.0
+                .lock()
+                .unwrap()
+                .sessions
+                .values()
+                .map(|s| s.metadata.clone())
+                .collect(),
+        )
     }
 }
 
@@ -78,26 +99,25 @@ pub enum QuotaMessage {
 
 #[pyo3::pymethods]
 impl QuotaMirror {
-    #[new]
-    fn new(account: i64, instance: String) -> Self {
-        Self {
-            account,
-            instance,
-            sessions: BTreeMap::new(),
-        }
-    }
-    fn receive(&mut self, identity: &[u8], payload: &[u8]) -> pyo3::PyResult<Vec<u8>> {
-        self.accept(identity, payload)
-            .map_err(pyo3::exceptions::PyValueError::new_err)?;
-        Ok(identity.to_vec())
-    }
     fn recover(
-        &mut self,
+        &self,
         py: pyo3::Python<'_>,
         path: &str,
         now: i64,
         created: &str,
     ) -> pyo3::PyResult<()> {
+        py.detach(|| self.0.lock().unwrap().recover(path, now, created))
+            .map_err(crate::python::raise)
+    }
+}
+
+impl Book {
+    fn recover(
+        &mut self,
+        path: &str,
+        now: i64,
+        created: &str,
+    ) -> Result<(), crate::error::AnalysisError> {
         if self.sessions.is_empty() {
             return Ok(());
         }
@@ -112,11 +132,9 @@ impl QuotaMirror {
             events.extend(deposit.warnings.values());
         }
         let request = json!({"recover_sessions":sessions,"counter_deltas":deltas,"events":events,"warning_created_at":created});
-        let receipt = py
-            .detach(|| crate::control_store::flush_records(path, &request))
-            .map_err(crate::python::raise)?;
+        let receipt = crate::control_store::flush_records(path, &request)?;
         if let Some(error) = receipt["warning_error"].as_str() {
-            return Err(pyo3::exceptions::PyRuntimeError::new_err(error.to_owned()));
+            return Err(crate::error::AnalysisError::new("QUOTA_RECOVERY", error));
         }
         self.sessions.clear();
         Ok(())
@@ -144,7 +162,7 @@ fn count(row: &Value) -> Result<i64, &'static str> {
         .ok_or("额度计数无效")
 }
 
-impl QuotaMirror {
+impl Book {
     fn apply(&mut self, message: QuotaMessage) -> Result<(), &'static str> {
         let account = self.account;
         match message {

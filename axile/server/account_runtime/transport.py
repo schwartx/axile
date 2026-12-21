@@ -10,6 +10,7 @@ from google.protobuf.descriptor_pb2 import MethodOptions
 from loguru import logger
 
 from axile.executor.instrument_catalog import CatalogError
+from axile.server._native import _core
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.error_details import exception_details
@@ -44,8 +45,8 @@ class AccountRPCError(RuntimeError):
     """保留柜台的机器码、原始诊断和重试时间。"""
 
     def __init__(self, error):
-        self.execution_error = error.details()
-        fields = json.loads(dict(error.trailing_metadata() or ()).get("axile-error-bin", b"{}"))
+        _, self.execution_error, detail = error.args
+        fields = json.loads(detail or b"{}")
         self.reason_code = fields.get("code")
         self.technical_detail = fields.get("technical_detail")
         self.formatted_traceback = fields.get("traceback")
@@ -62,11 +63,11 @@ async def rpc(method, request, *, timeout: float | None = 30):
     """将只读和管理 RPC 的原生状态转换为已有 HTTP 业务异常，不重试。"""
     try:
         return await method(request, timeout=timeout)
-    except grpc.aio.AioRpcError as exc:
-        if exc.code() == grpc.StatusCode.DEADLINE_EXCEEDED:
-            raise TimeoutError(exc.details()) from exc
+    except _core.RpcError as exc:
+        if exc.args[0] == grpc.StatusCode.DEADLINE_EXCEEDED.value[0]:
+            raise TimeoutError(exc.args[1]) from exc
         error = AccountRPCError(exc)
-        if exc.code() == grpc.StatusCode.FAILED_PRECONDITION and not error.reason_code:
+        if exc.args[0] == grpc.StatusCode.FAILED_PRECONDITION.value[0] and not error.reason_code:
             raise AccountConnectionUnavailable(
                 error.execution_error, cause=error, retry_after=error.retry_after
             ) from exc

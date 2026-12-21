@@ -20,6 +20,7 @@ from axile.executor.instrument_catalog import (
     catalog_remaining,
 )
 from axile.executor.instrument_catalog_records import Instrument
+from axile.server._native import _core
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.portfolio_runner import QUERY_BATCH_SIZE
 
@@ -199,7 +200,7 @@ async def share_catalog(process):
     while process.alive():
         try:
             await _share(process)
-        except grpc.aio.AioRpcError:
+        except _core.RpcError:
             pass
         await asyncio.sleep(0.5)
 
@@ -208,11 +209,13 @@ async def _share(process):
     from axile.server.execution.catalog_preheat import arm_catalog_preheat
 
     catalog = get_catalog()
-    stream = process.stub.ShareCatalog()
+    stream = await process.native.catalog()
     query = None
     registered = None
     try:
-        async for demand in stream:
+        response = None
+        while (data := await stream.exchange(response)) is not None:
+            demand = pb.CatalogDemand.FromString(data)
             key = process.binding.account_id
             enabled = demand.enabled
             recent = max(_priorities.get(key, ""), demand.last_execution)
@@ -225,7 +228,7 @@ async def _share(process):
                     if process.source:
                         catalog.unregister(process.source)
                     process.source = source
-                    query = source_query(process, epoch, asyncio.get_running_loop()) if source else None
+                    query = source_query(process, epoch) if source else None
                 registered = current
                 if source and query:
                     catalog.register(
@@ -262,29 +265,23 @@ async def _share(process):
                     reply.error = str(exc)
                     reply.reason_code = getattr(exc, "reason_code", "CATALOG.UNAVAILABLE")
                     reply.causes_json = json.dumps(getattr(exc, "causes", [])).encode()
-            await stream.write(reply)
+            response = reply.SerializeToString()
     finally:
-        stream.cancel()
         if process.source:
             catalog.unregister(process.source)
             process.source = None
 
 
-def source_query(process, epoch, loop):
+def source_query(process, epoch):
     """主目录只持有同代账户的只读合约查询。"""
 
-    async def fetch(symbols, timeout):
-        request = pb.InstrumentsRequest(source_epoch=epoch, symbols=symbols, full=symbols is None)
-        return await process.stub.GetInstruments(request, timeout=timeout)
-
     def query(symbols, timeout):
-        future = asyncio.run_coroutine_threadsafe(fetch(symbols, timeout), loop)
+        request = pb.InstrumentsRequest(source_epoch=epoch, symbols=symbols, full=symbols is None)
         try:
-            return [instrument(row) for row in future.result(timeout=timeout).rows]
-        except (grpc.RpcError, TimeoutError) as exc:
-            future.cancel()
-            raise CatalogError(
-                "柜台合约查询未完成", "CATALOG.TIMEOUT" if isinstance(exc, TimeoutError) else "CATALOG.UNAVAILABLE"
-            ) from exc
+            data = process.native.instruments(request.SerializeToString(), timeout)
+        except _core.RpcError as exc:
+            expired = exc.args[0] == grpc.StatusCode.DEADLINE_EXCEEDED.value[0]
+            raise CatalogError("柜台合约查询未完成", "CATALOG.TIMEOUT" if expired else "CATALOG.UNAVAILABLE") from exc
+        return [instrument(row) for row in pb.Instruments.FromString(data).rows]
 
     return query

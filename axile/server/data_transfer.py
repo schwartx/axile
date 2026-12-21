@@ -313,8 +313,7 @@ def _install_direct(staging: Path, manifest: dict) -> dict:
 
 async def _quiet() -> bool:
     """传输面向整库，仅在全部启用账户和手动连接的账户均空闲时开始。"""
-    import grpc
-
+    from axile.server._native import _core
     from axile.server.account_runtime import account_pb2 as pb
     from axile.server.account_runtime.supervisor import get_supervisor
     from axile.server.native_store import native_operation
@@ -328,7 +327,7 @@ async def _quiet() -> bool:
         states = await asyncio.gather(
             *(handle.stub.ScheduleIdle(pb.Empty(), timeout=2) for handle in handles if handle)
         )
-    except grpc.RpcError:
+    except _core.RpcError:
         return False
     return all(state.idle for state in states)
 

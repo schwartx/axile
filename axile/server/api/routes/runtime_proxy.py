@@ -7,24 +7,13 @@ import grpc
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from google.protobuf.message import DecodeError
 
+from axile.server._native import _core
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.supervisor import get_supervisor
 from axile.server.account_runtime.transport import RUNTIME_METHODS, Busy
 from axile.server.api.routes.account_lifecycle import watch_accounts
-from axile.server.connection_runtime import matches_session
 
 router = APIRouter()
-_METADATA = (("x-axile-transport", "websocket"),)
-
-
-async def _command(supervisor, request, path, access):
-    process = await supervisor.get(request.account_id, wait=access == pb.STANDARD)
-    if not matches_session(process.binding):
-        raise ConnectionError
-    reply = await process.channel.unary_unary(path)(request.payload, metadata=_METADATA)
-    if not matches_session(process.binding):
-        raise ConnectionError
-    return reply
 
 
 async def _forward(supervisor, request, send):
@@ -38,12 +27,7 @@ async def _forward(supervisor, request, send):
     try:
         if request.method == "Watch":
             return await _watch(supervisor, request, send)
-        reply = await _command(supervisor, request, path, access)
-    except asyncio.CancelledError:
-        # 账户进程退出时 gRPC 也会取消在途调用，浏览器仍需收到结果未知。
-        if asyncio.current_task().cancelling():
-            raise
-        code = grpc.StatusCode.UNAVAILABLE
+        reply = await supervisor.forward(request.account_id, path, request.payload, access == pb.STANDARD)
     except Busy:
         code = grpc.StatusCode.ABORTED
     except LookupError:
@@ -52,8 +36,8 @@ async def _forward(supervisor, request, send):
         code = grpc.StatusCode.FAILED_PRECONDITION
     except ConnectionError:
         code = grpc.StatusCode.UNAVAILABLE
-    except grpc.aio.AioRpcError as exc:
-        code = exc.code()
+    except _core.RpcError as exc:
+        return await send(request, status=exc.args[0])
     except WebSocketDisconnect:
         raise
     except Exception:
@@ -78,17 +62,21 @@ async def _watch(supervisor, request, send):
                     unavailable = True
                 await changed.wait()
                 continue
-            async with process.watch.subscribe(request.payload) as inbox:
-                while (frame := await inbox.get()) is not None:
+            subscription = process.native.subscribe(request.payload)
+            try:
+                while (frame := await subscription.next()) is not None:
+                    status, payload = frame
                     if supervisor.current(account_id) is not process:
                         break
-                    if frame.status == grpc.StatusCode.INTERNAL.value[0]:
+                    if status == grpc.StatusCode.INTERNAL.value[0]:
                         break
-                    if frame.status:
-                        await send(request, status=frame.status)
+                    if status:
+                        await send(request, status=status)
                         return
-                    await send(request, frame.payload)
+                    await send(request, payload)
                     unavailable = False
+            finally:
+                subscription.close()
             if not unavailable:
                 await send(request, None)
                 unavailable = True

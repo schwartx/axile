@@ -7,7 +7,6 @@ import contextlib
 from collections.abc import AsyncIterator
 from typing import Any
 
-import grpc
 from loguru import logger
 
 from axile.executor.algorithms.utils.clock import clock_now_iso, clock_now_ms
@@ -115,7 +114,7 @@ class AccountControlMonitor:
         if process and process.alive():
             try:
                 sample = await process.stub.GetQuota(pb.QuotaRequest(display=display), timeout=0.5)
-            except grpc.aio.AioRpcError:
+            except _core.RpcError:
                 pass  # 缺样由监控器按陈旧数据处理，不能冒充零用量。
             else:
                 data = sample.control_json if sample.control_json else None

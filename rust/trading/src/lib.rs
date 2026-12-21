@@ -10,6 +10,8 @@ mod input;
 mod market;
 #[cfg(feature = "python")]
 mod product_index;
+#[cfg(feature = "python")]
+mod supervisor;
 pub use account::{settle_follow, Request, Summary};
 pub use exchange::{Exchange, Fill, Order};
 pub use market::{Quote, Side, SCALE};
@@ -116,6 +118,7 @@ mod python {
     #[pymodule]
     fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         axile_storage::python::register(m)?;
+        crate::supervisor::register(m)?;
         m.add_wrapped(pyo3::wrap_pymodule!(_trading))
     }
 

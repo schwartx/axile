@@ -30,7 +30,7 @@ async def _run(args):
             "account_id": identity.account_id,
             "instance_id": identity.instance_id,
             "protocol": identity.protocol,
-            "pid": handle.process.pid,
+            "pid": handle.native.pid,
         }
         if args.connect:
             connection = await handle.stub.Connect(pb.ConnectRequest(force=True))
