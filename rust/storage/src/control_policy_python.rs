@@ -25,7 +25,7 @@ impl From<ConfigError> for PyErr {
     }
 }
 
-pub(crate) fn input(value: &Bound<'_, PyAny>) -> PyResult<Value> {
+pub fn input(value: &Bound<'_, PyAny>) -> PyResult<Value> {
     input_at(value, &mut Vec::new())
 }
 

@@ -16,10 +16,11 @@ import grpc
 from loguru import logger
 
 from axile.executor.algorithms.utils.clock import clock_async_sleep
+from axile.server._native import _core
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.account_pb2_grpc import AccountServiceStub
 from axile.server.account_runtime.catalog import share_catalog
-from axile.server.account_runtime.mirror import QuotaMirror
+from axile.server.account_runtime.mirror import recover_quota, watch_quota
 from axile.server.account_runtime.transport import OPTIONS, PROTOCOL_VERSION, Busy
 from axile.server.account_runtime.watch import WatchStream
 from axile.server.connection_state import (
@@ -40,7 +41,7 @@ class AccountProcess:
     channel: grpc.aio.Channel
     stub: AccountServiceStub
     binding: ConnectionBinding
-    mirror: QuotaMirror
+    mirror: _core.QuotaMirror
     watch: WatchStream = field(default_factory=WatchStream, init=False)
     streams: list[asyncio.Task] = field(default_factory=list)
     stopped: asyncio.Task = field(init=False)
@@ -67,7 +68,7 @@ async def _reap(handle):
     await handle.channel.close()
     handle.process.stdin.close()
     try:
-        await handle.mirror.recover(handle.process)
+        await recover_quota(handle)
     except Exception:
         logger.exception("额度恢复未完成，阻止账户重建 account_id={}", handle.binding.account_id)
     from axile.server.account_runtime.recovery import recover_interrupted
@@ -111,7 +112,7 @@ async def _bootstrap(account_id, process, unix_socket, diagnostic):
         ):
             raise ChildProcessError("账户启动握手身份不匹配")
         binding = ConnectionBinding(account_id, config_key, instance)
-        return AccountProcess(process, channel, stub, binding, QuotaMirror(binding))
+        return AccountProcess(process, channel, stub, binding, _core.QuotaMirror(account_id, instance))
     except BaseException:
         await channel.close()
         raise
@@ -196,7 +197,7 @@ class AccountSupervisor:
         self._require_open()  # 握手期间可能已关闭，保留句柄供 shutdown 回收。
         self._notify()
         handle.recovery = asyncio.create_task(self._recover(handle))
-        handle.streams.append(asyncio.create_task(handle.mirror.watch(handle)))
+        handle.streams.append(asyncio.create_task(watch_quota(handle)))
         handle.streams.append(asyncio.create_task(handle.watch.run(handle, self.analysis)))
         handle.streams.extend(asyncio.create_task(stream(handle)) for stream in self._streams)
         return handle
@@ -267,7 +268,7 @@ class AccountSupervisor:
             if handle.alive():
                 handle.process.kill()
             await asyncio.shield(handle.stopped)
-        await handle.mirror.recover(handle.process)
+        await recover_quota(handle)
         del self.processes[account_id]
         if handle.recovery and handle.recovery is not asyncio.current_task():
             handle.recovery.cancel()

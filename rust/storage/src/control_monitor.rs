@@ -18,6 +18,83 @@ use crate::control_audit::{event, EVENT_COLUMNS};
 use crate::error::AnalysisError;
 
 use crate::notifications::{pending_system_accounts, CONTROL_WARNING};
+use axile_accounting::control::{ControlSession, QueueRow, Quota, Rules, Window};
+
+/// 实时和历史采样使用相同的窗口、合约模板和共享组口径。
+pub fn quota_rules(
+    quota: &Quota,
+    session: &ControlSession,
+    w: &Window,
+    waiting: &[QueueRow],
+) -> Vec<Value> {
+    let (mut ops, mut symbols) = quota.names(w);
+    ops.extend(session.operations.keys().map(String::as_str));
+    ops.extend(["place_order", "cancel_order"]);
+    symbols.extend(waiting.iter().filter_map(|(q, _)| q.3.as_deref()));
+    let mut result = Vec::new();
+    let mut append =
+        |scope: &str, op: &str, members: &[String], symbol: Option<&str>, rules: Rules| {
+            let template = scope == "symbol" && symbol.is_none();
+            let label = if template {
+                Some("每个合约")
+            } else {
+                symbol
+            };
+            for (i, key) in ["per_day", "per_minute", "min_interval_ms"]
+                .into_iter()
+                .enumerate()
+            {
+                let rule = rules[i];
+                if i == 2 && rule.is_none() {
+                    continue;
+                }
+                let limit = rule.map(|r| r.0);
+                let value = if template {
+                    None
+                } else if i == 2 {
+                    quota.last(members, symbol).map(|t| (w.3 - t).max(0))
+                } else {
+                    let (kind, start) = if i == 0 {
+                        ("day", &w.1)
+                    } else {
+                        ("minute", &w.2)
+                    };
+                    Some(quota.count(members, symbol, &w.0, kind, start))
+                };
+                let diff = limit.zip(value).map(|(l, v)| (l - v).max(0));
+                result.push(json!({
+                    "id":format!("{}:{op}:{key}",label.unwrap_or(scope)), "operation":op,
+                    "scope":scope,"symbol":label,"rule":key,"value":value,"limit":limit,
+                    "remaining":(if i==2 { None } else { diff }),
+                    "estimated_wait_ms":(if i==2 { diff.unwrap_or(0) } else { 0 }),
+                    "on_trigger":rule.map(|(_,block)| if block { "block" } else { "wait" }),
+                }));
+            }
+        };
+    for op in ops {
+        let policy = session.operations.get(op);
+        let members = [op.to_owned()];
+        append(
+            "account",
+            op,
+            &members,
+            None,
+            policy.map_or([None; 3], |p| p.1),
+        );
+        if let Some(local) = policy.and_then(|p| p.2) {
+            if symbols.is_empty() {
+                append("symbol", op, &members, None, local);
+            }
+            for &symbol in &symbols {
+                append("symbol", op, &members, Some(symbol), local);
+            }
+        }
+    }
+    for (group, (limits, members)) in &session.groups {
+        append("group", group, members, None, *limits);
+    }
+    result
+}
 
 fn database(error: rusqlite::Error) -> AnalysisError {
     AnalysisError::new("CONTROL_MONITOR", error.to_string())
@@ -474,7 +551,7 @@ pub fn control_monitor_refresh(path: &str, request: &Value) -> Result<Value, Ana
     Ok(result)
 }
 
-pub(crate) fn effective_window(now: i64, timezone: &str) -> Result<(String, i64, i64), String> {
+pub fn effective_window(now: i64, timezone: &str) -> Result<(String, i64, i64), String> {
     use chrono::{Offset, TimeZone};
     let tz: Tz = timezone
         .parse()

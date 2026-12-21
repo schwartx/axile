@@ -615,6 +615,12 @@ class Equity(_message.Message):
     estimate_json: bytes
     def __init__(self, sampled_at_ms: _Optional[int] = ..., estimate_json: _Optional[bytes] = ...) -> None: ...
 
+class QuotaRequest(_message.Message):
+    __slots__ = ("display",)
+    DISPLAY_FIELD_NUMBER: _ClassVar[int]
+    display: bool
+    def __init__(self, display: bool = ...) -> None: ...
+
 class Quota(_message.Message):
     __slots__ = ("sampled_at_ms", "control_json")
     SAMPLED_AT_MS_FIELD_NUMBER: _ClassVar[int]
@@ -669,86 +675,13 @@ class AccountUpdate(_message.Message):
     flow_updated_at_us: int
     def __init__(self, account_id: _Optional[int] = ..., instance_id: _Optional[str] = ..., revision: _Optional[int] = ..., reset: bool = ..., connection: _Optional[_Union[Connection, _Mapping]] = ..., execution: _Optional[_Union[Progress, _Mapping]] = ..., equity: _Optional[_Union[Equity, _Mapping]] = ..., assets_json: _Optional[bytes] = ..., activity_json: _Optional[bytes] = ..., current_orders_json: _Optional[bytes] = ..., basic: _Optional[_Union[AccountBasic, _Mapping]] = ..., schedule: _Optional[_Union[AccountSchedule, _Mapping]] = ..., observation_json: _Optional[bytes] = ..., performance_json: _Optional[bytes] = ..., result_json: _Optional[bytes] = ..., target_json: _Optional[bytes] = ..., generation: _Optional[int] = ..., recording: _Optional[_Union[ReplayStatus, _Mapping]] = ..., repair: _Optional[_Union[RepairProgress, _Mapping]] = ..., journal_event_id: _Optional[int] = ..., flow_updated_at_us: _Optional[int] = ...) -> None: ...
 
-class QuotaAck(_message.Message):
-    __slots__ = ("account_id", "instance_id", "session_id", "epoch", "sequence")
-    ACCOUNT_ID_FIELD_NUMBER: _ClassVar[int]
-    INSTANCE_ID_FIELD_NUMBER: _ClassVar[int]
-    SESSION_ID_FIELD_NUMBER: _ClassVar[int]
-    EPOCH_FIELD_NUMBER: _ClassVar[int]
-    SEQUENCE_FIELD_NUMBER: _ClassVar[int]
-    account_id: int
-    instance_id: str
-    session_id: str
-    epoch: str
-    sequence: int
-    def __init__(self, account_id: _Optional[int] = ..., instance_id: _Optional[str] = ..., session_id: _Optional[str] = ..., epoch: _Optional[str] = ..., sequence: _Optional[int] = ...) -> None: ...
-
-class QuotaDelta(_message.Message):
-    __slots__ = ("account_id", "execution_id", "context_kind", "source", "control_date", "bucket_type", "bucket_start", "scope_type", "symbol", "operation", "delta_count", "last_allowed_ms", "delta_uid")
-    ACCOUNT_ID_FIELD_NUMBER: _ClassVar[int]
-    EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
-    CONTEXT_KIND_FIELD_NUMBER: _ClassVar[int]
-    SOURCE_FIELD_NUMBER: _ClassVar[int]
-    CONTROL_DATE_FIELD_NUMBER: _ClassVar[int]
-    BUCKET_TYPE_FIELD_NUMBER: _ClassVar[int]
-    BUCKET_START_FIELD_NUMBER: _ClassVar[int]
-    SCOPE_TYPE_FIELD_NUMBER: _ClassVar[int]
-    SYMBOL_FIELD_NUMBER: _ClassVar[int]
-    OPERATION_FIELD_NUMBER: _ClassVar[int]
-    DELTA_COUNT_FIELD_NUMBER: _ClassVar[int]
-    LAST_ALLOWED_MS_FIELD_NUMBER: _ClassVar[int]
-    DELTA_UID_FIELD_NUMBER: _ClassVar[int]
-    account_id: int
-    execution_id: str
-    context_kind: str
-    source: str
-    control_date: str
-    bucket_type: str
-    bucket_start: str
-    scope_type: str
-    symbol: str
-    operation: str
-    delta_count: int
-    last_allowed_ms: int
-    delta_uid: str
-    def __init__(self, account_id: _Optional[int] = ..., execution_id: _Optional[str] = ..., context_kind: _Optional[str] = ..., source: _Optional[str] = ..., control_date: _Optional[str] = ..., bucket_type: _Optional[str] = ..., bucket_start: _Optional[str] = ..., scope_type: _Optional[str] = ..., symbol: _Optional[str] = ..., operation: _Optional[str] = ..., delta_count: _Optional[int] = ..., last_allowed_ms: _Optional[int] = ..., delta_uid: _Optional[str] = ...) -> None: ...
-
-class QuotaSession(_message.Message):
-    __slots__ = ("execution_id", "context_kind", "source", "timezone", "started_at_ms")
-    EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
-    CONTEXT_KIND_FIELD_NUMBER: _ClassVar[int]
-    SOURCE_FIELD_NUMBER: _ClassVar[int]
-    TIMEZONE_FIELD_NUMBER: _ClassVar[int]
-    STARTED_AT_MS_FIELD_NUMBER: _ClassVar[int]
-    execution_id: str
-    context_kind: str
-    source: str
-    timezone: str
-    started_at_ms: int
-    def __init__(self, execution_id: _Optional[str] = ..., context_kind: _Optional[str] = ..., source: _Optional[str] = ..., timezone: _Optional[str] = ..., started_at_ms: _Optional[int] = ...) -> None: ...
-
-class QuotaMessage(_message.Message):
-    __slots__ = ("identity", "deltas", "committed", "warning_event_json", "opened", "closed")
-    class CommittedEntry(_message.Message):
-        __slots__ = ("key", "value")
-        KEY_FIELD_NUMBER: _ClassVar[int]
-        VALUE_FIELD_NUMBER: _ClassVar[int]
-        key: str
-        value: int
-        def __init__(self, key: _Optional[str] = ..., value: _Optional[int] = ...) -> None: ...
+class QuotaPacket(_message.Message):
+    __slots__ = ("identity", "payload")
     IDENTITY_FIELD_NUMBER: _ClassVar[int]
-    DELTAS_FIELD_NUMBER: _ClassVar[int]
-    COMMITTED_FIELD_NUMBER: _ClassVar[int]
-    WARNING_EVENT_JSON_FIELD_NUMBER: _ClassVar[int]
-    OPENED_FIELD_NUMBER: _ClassVar[int]
-    CLOSED_FIELD_NUMBER: _ClassVar[int]
-    identity: QuotaAck
-    deltas: _containers.RepeatedCompositeFieldContainer[QuotaDelta]
-    committed: _containers.ScalarMap[str, int]
-    warning_event_json: bytes
-    opened: QuotaSession
-    closed: bool
-    def __init__(self, identity: _Optional[_Union[QuotaAck, _Mapping]] = ..., deltas: _Optional[_Iterable[_Union[QuotaDelta, _Mapping]]] = ..., committed: _Optional[_Mapping[str, int]] = ..., warning_event_json: _Optional[bytes] = ..., opened: _Optional[_Union[QuotaSession, _Mapping]] = ..., closed: bool = ...) -> None: ...
+    PAYLOAD_FIELD_NUMBER: _ClassVar[int]
+    identity: bytes
+    payload: bytes
+    def __init__(self, identity: _Optional[bytes] = ..., payload: _Optional[bytes] = ...) -> None: ...
 
 class ArchivedAccount(_message.Message):
     __slots__ = ("account_id", "name", "broker_type", "market", "portfolio_id", "archived_at")

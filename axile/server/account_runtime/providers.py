@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from threading import RLock
-from typing import Any
 
 from loguru import logger
 
@@ -11,7 +10,7 @@ from axile.executor.quota import Quota
 
 _lock = RLock()
 _guards: dict[int, Quota] = {}
-_final: dict[int, dict[str, Any]] = {}
+_final: dict[int, bytes] = {}
 
 
 def register(guard: Quota) -> None:
@@ -27,7 +26,7 @@ def finish(guard: Quota, *, committed: bool) -> None:
         if guard.account_id is None or _guards.get(guard.account_id) is not guard:
             return
     try:
-        frame = guard.monitor_snapshot() if guard.risk is not None else None
+        frame = guard.monitor_snapshot(committed=committed) if guard.risk is not None else None
     except Exception:
         logger.exception("流控最终监控快照失败，已提交计数不受影响")
         frame = None
@@ -35,11 +34,10 @@ def finish(guard: Quota, *, committed: bool) -> None:
         if _guards.get(guard.account_id) is guard:
             _guards.pop(guard.account_id, None)
             if frame is not None:
-                frame.update(status="idle" if committed else "incomplete", committed=committed)
                 _final[guard.account_id] = frame
 
 
-def snapshot(account_id: int, *, display: bool = True) -> dict[str, Any] | None:
+def snapshot(account_id: int, *, display: bool = True) -> bytes | None:
     """只复制 guard 状态，不创建执行器。"""
     with _lock:
         guard = _guards.get(account_id)
@@ -49,7 +47,7 @@ def snapshot(account_id: int, *, display: bool = True) -> dict[str, Any] | None:
             return None
         frame = guard.monitor_snapshot(display=display)
     elif final is not None:
-        frame = dict(final)
+        frame = final
     else:
         return None
     return frame

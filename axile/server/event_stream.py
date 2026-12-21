@@ -35,15 +35,14 @@ async def control_events() -> AsyncGenerator[StreamEvent, None]:
     async with monitor.subscribe() as queue:
         monitor.start()
         await monitor.refresh(requested=True)
-        snapshot = monitor.snapshot()
-        version = snapshot["version"]
-        yield StreamEvent("control.snapshot", snapshot)
+        version = monitor.version
+        yield StreamEvent("control.snapshot", monitor.snapshot)
         while True:
-            frame = await queue.get()
-            if frame["version"] <= version:
+            seq, kind, data = await queue.get()
+            if seq <= version:
                 continue
-            version = frame["version"]
-            yield StreamEvent(f"control.{frame['kind']}", frame)
+            version = seq
+            yield StreamEvent(f"control.{kind}", data)
 
 
 async def time_check_events() -> AsyncGenerator[StreamEvent, None]:
@@ -148,7 +147,8 @@ def _encode(event: StreamEvent | None) -> str:
     """编码带业务命名空间的 SSE 帧或心跳。"""
     if event is None:
         return ": ping\n\n"
-    return f"event: {event.name}\ndata: {json.dumps(event.data, ensure_ascii=False)}\n\n"
+    data = event.data.decode() if isinstance(event.data, bytes) else json.dumps(event.data, ensure_ascii=False)
+    return f"event: {event.name}\ndata: {data}\n\n"
 
 
 def stream_response(request: Request) -> StreamingResponse:

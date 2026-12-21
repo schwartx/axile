@@ -153,13 +153,13 @@ class AccountServiceStub(object):
                 )
         self.GetQuota = channel.unary_unary(
                 '/axile.account.v1.AccountService/GetQuota',
-                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
+                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.QuotaRequest.SerializeToString,
                 response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Quota.FromString,
                 )
         self.MirrorQuota = channel.stream_stream(
                 '/axile.account.v1.AccountService/MirrorQuota',
-                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.QuotaAck.SerializeToString,
-                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.QuotaMessage.FromString,
+                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.QuotaPacket.SerializeToString,
+                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.QuotaPacket.FromString,
                 )
         self.GetConnectionTable = channel.unary_unary(
                 '/axile.account.v1.AccountService/GetConnectionTable',
@@ -526,13 +526,13 @@ def add_AccountServiceServicer_to_server(servicer, server):
             ),
             'GetQuota': grpc.unary_unary_rpc_method_handler(
                     servicer.GetQuota,
-                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
+                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.QuotaRequest.FromString,
                     response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Quota.SerializeToString,
             ),
             'MirrorQuota': grpc.stream_stream_rpc_method_handler(
                     servicer.MirrorQuota,
-                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.QuotaAck.FromString,
-                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.QuotaMessage.SerializeToString,
+                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.QuotaPacket.FromString,
+                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.QuotaPacket.SerializeToString,
             ),
             'GetConnectionTable': grpc.unary_unary_rpc_method_handler(
                     servicer.GetConnectionTable,
@@ -1037,7 +1037,7 @@ class AccountService(object):
             timeout=None,
             metadata=None):
         return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/GetQuota',
-            axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
+            axile_dot_server_dot_account__runtime_dot_account__pb2.QuotaRequest.SerializeToString,
             axile_dot_server_dot_account__runtime_dot_account__pb2.Quota.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
@@ -1054,8 +1054,8 @@ class AccountService(object):
             timeout=None,
             metadata=None):
         return grpc.experimental.stream_stream(request_iterator, target, '/axile.account.v1.AccountService/MirrorQuota',
-            axile_dot_server_dot_account__runtime_dot_account__pb2.QuotaAck.SerializeToString,
-            axile_dot_server_dot_account__runtime_dot_account__pb2.QuotaMessage.FromString,
+            axile_dot_server_dot_account__runtime_dot_account__pb2.QuotaPacket.SerializeToString,
+            axile_dot_server_dot_account__runtime_dot_account__pb2.QuotaPacket.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 

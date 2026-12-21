@@ -66,17 +66,15 @@ fn metadata(row: &Value) -> Result<String, AnalysisError> {
         .ok_or_else(|| invalid("metadata"))
 }
 
-#[derive(serde::Serialize)]
-#[cfg_attr(feature = "python", derive(pyo3::IntoPyObject))]
-pub(crate) struct Baseline {
-    control_date: String,
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Baseline {
+    pub control_date: String,
     counters: Vec<Counter>,
     recent_allowed: Vec<Allowed>,
-    pub(crate) incomplete: bool,
+    pub incomplete: bool,
 }
 
-#[derive(serde::Serialize)]
-#[cfg_attr(feature = "python", derive(pyo3::IntoPyObject))]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Counter {
     bucket_type: String,
     bucket_start: String,
@@ -85,16 +83,52 @@ struct Counter {
     delta_count: i64,
 }
 
-#[derive(serde::Serialize)]
-#[cfg_attr(feature = "python", derive(pyo3::IntoPyObject))]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Allowed {
     operation: String,
     symbol: Option<String>,
     occurred_at_ms: i64,
 }
 
+impl Baseline {
+    pub fn valid_buckets(&self) -> bool {
+        self.counters
+            .iter()
+            .all(|r| matches!(r.bucket_type.as_str(), "day" | "minute"))
+    }
+
+    pub fn restore(
+        self,
+        quota: &mut axile_accounting::control::Quota,
+        window: &axile_accounting::control::Window,
+    ) {
+        let date = self.control_date;
+        let counts = self
+            .counters
+            .into_iter()
+            .filter(|r| date == window.0 && (r.bucket_type == "day" || r.bucket_start == window.2))
+            .map(|r| {
+                (
+                    (
+                        date.clone(),
+                        r.symbol,
+                        r.bucket_type,
+                        r.bucket_start,
+                        r.operation,
+                    ),
+                    r.delta_count,
+                )
+            });
+        let recent = self
+            .recent_allowed
+            .into_iter()
+            .map(|r| ((r.symbol, r.operation), r.occurred_at_ms));
+        quota.load(counts, recent);
+    }
+}
+
 /// 在同一只读快照内加载本次 guard 的全部历史输入。
-pub(crate) fn load_baseline(path: &str, request: &Value) -> Result<Baseline, AnalysisError> {
+pub fn load_baseline(path: &str, request: &Value) -> Result<Baseline, AnalysisError> {
     let connection = crate::storage_connection::open_reader(Path::new(path))?;
     connection.execute_batch("BEGIN DEFERRED").map_err(sql)?;
     let result = load_baseline_on(&connection, request)?;
