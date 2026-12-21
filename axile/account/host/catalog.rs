@@ -2,7 +2,7 @@
 use super::Account;
 use crate::{
     host::payload,
-    runtime::{id, pb, Error, Result},
+    runtime::{id, pb},
 };
 use axile_storage::python::json_to_py;
 use pyo3::{

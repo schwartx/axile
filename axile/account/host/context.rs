@@ -1,6 +1,6 @@
-//! 算法只拿到本腿的只读视图和意图入口，不能直接推进账户引擎。
+//! 算法通过执行腿提交意图，通过 runtime 访问同一账户。
 use super::{
-    driver::Run,
+    algorithm::Run,
     engine::{PyCommand, PyOrderState, PyProgress, Request},
     price::{PyFeed, PyPrice},
     PyTrade,
@@ -66,6 +66,10 @@ impl Leg {
 
 #[pymethods]
 impl Leg {
+    #[getter]
+    fn runtime(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.run.get().owner.getattr(py, "runtime")
+    }
     #[new]
     fn new(py: Python<'_>, run: Py<Run>, cmd: &PyCommand) -> PyResult<Self> {
         let id = cmd.0.leg;

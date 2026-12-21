@@ -1,20 +1,18 @@
 //! 账户进程的插件边界。SDK 和算法共享原生账本、额度和时钟，回调只持有账户弱引用。
 mod algorithm;
+mod assets;
 mod broker;
 mod catalog;
 mod clock;
-mod errors;
-mod assets;
 mod codec;
-mod engine;
-mod driver;
-mod context;
-mod planning;
 mod commands;
+mod context;
+mod engine;
+mod errors;
 mod orders;
+mod planning;
 pub(crate) use orders::manual_cancel;
 mod dispatch;
-pub(crate) use dispatch::request as dispatch_request;
 mod executor;
 mod facts;
 mod gm;
@@ -25,16 +23,19 @@ mod replay;
 pub(crate) use replay::Replay;
 mod request;
 mod risk;
+pub(crate) use facts::{PyOrder, PyTrade};
 pub(crate) use ledger::PyLedger;
-pub(crate) use output::{payload,closed_result};
+pub(crate) use output::{closed_result, payload};
 pub(crate) use risk::PyRisk;
-pub(crate) use facts::{PyOrder,PyTrade};
 
 use crate::runtime::{Account, Result, Startup};
 
+use crate::runtime::ledger::Ledger;
+use crate::runtime::pb;
+use axile_storage::python::json_to_py;
 pub(crate) use broker::Broker;
 use clock::AccountClock;
-use crate::runtime::ledger::{Risk,Ledger};
+use pyo3::types::{PyBytes, PyWeakrefMethods, PyWeakrefReference};
 use pyo3::{
     create_exception,
     exceptions::{PyConnectionError, PyRuntimeError},
@@ -52,9 +53,12 @@ create_exception!(_core, Busy, PyRuntimeError);
 
 #[pyclass(frozen, module = "axile.shared._native._core")]
 struct AccountRuntime {
-    account: Arc<Account>,
+    owner: Weak<Account>,
+    sdk: Py<PyWeakrefReference>,
+    recording: Arc<Replay>,
     #[pyo3(get)]
-    port: u16,
+    clock: Py<AccountClock>,
+    port: std::sync::OnceLock<u16>,
     worker: Mutex<Option<JoinHandle<Result<()>>>>,
     done: Mutex<Option<mpsc::Sender<()>>>,
 }
@@ -96,10 +100,10 @@ impl AccountRuntime {
         socket: Option<String>,
         diagnostic: bool,
         parent: bool,
-    ) -> PyResult<Option<Self>> {
+    ) -> PyResult<Option<Py<Self>>> {
         let settings =
             serde_json::from_slice(settings).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        let broker = Broker::new(py, sdk)?;
+        let broker = Broker::new(py, sdk.clone_ref(py))?;
         let startup = Startup {
             database,
             account_id,
@@ -113,21 +117,90 @@ impl AccountRuntime {
             let _entered = pyo3_async_runtimes::tokio::get_runtime().enter();
             Account::start(startup, Box::new(broker))
         })?;
-        Ok(running.map(|run| Self {
-            done: Mutex::new(parent.then(|| monitor_parent(Arc::downgrade(&run.account)))),
-            account: run.account,
-            port: run.port,
-            worker: Mutex::new(Some(run.worker)),
-        }))
+        let Some(run) = running else { return Ok(None) };
+        let runtime: Py<Self> = sdk.getattr(py, "runtime")?.extract(py)?;
+        let state = runtime.get();
+        let _ = state.port.set(run.port);
+        *state.worker.lock().unwrap() = Some(run.worker);
+        if parent {
+            *state.done.lock().unwrap() = Some(monitor_parent(Arc::downgrade(&run.account)));
+        }
+        Ok(Some(runtime))
     }
 
     #[getter]
-    fn instance_id(&self) -> &str {
-        &self.account.instance
+    fn port(&self) -> Option<u16> {
+        self.port.get().copied()
     }
     #[getter]
-    fn config_key(&self) -> &str {
-        &self.account.key
+    fn instance_id(&self) -> PyResult<String> {
+        Ok(self.owner()?.instance.clone())
+    }
+    #[getter]
+    fn config_key(&self) -> PyResult<String> {
+        Ok(self.owner()?.key.clone())
+    }
+    #[getter]
+    fn account_id(&self) -> PyResult<i64> {
+        Ok(self.owner()?.account_id)
+    }
+    #[getter]
+    fn broker_type(&self) -> PyResult<String> {
+        Ok(self.owner()?.broker_type.clone())
+    }
+    #[getter]
+    fn sdk<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.sdk.bind(py).upgrade().ok_or_else(closed)
+    }
+    #[getter]
+    fn ledger<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.sdk(py)?.getattr("ledger")
+    }
+    #[getter]
+    fn broker<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.sdk(py)?.getattr("broker")
+    }
+    #[getter]
+    fn config<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.sdk(py)?.getattr("config")
+    }
+    #[getter]
+    fn risk<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.sdk(py)?.getattr("risk")
+    }
+    #[getter]
+    fn catalog<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.sdk(py)?.getattr("catalog")
+    }
+    #[getter]
+    fn quota(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        let account = self.owner()?;
+        account
+            .risk
+            .snapshot(&account, true)?
+            .map(|bytes| {
+                Ok(py
+                    .import("json")?
+                    .call_method1("loads", (PyBytes::new(py, &bytes),))?
+                    .unbind())
+            })
+            .transpose()
+    }
+    #[getter]
+    fn execution(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        message(py, "Progress", self.owner()?.execution_frame())
+    }
+    #[getter]
+    fn schedule(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        message(py, "AccountSchedule", self.owner()?.schedule_frame())
+    }
+    #[getter]
+    fn connection(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        message(py, "Connection", self.owner()?.connection_frame()?)
+    }
+    #[getter]
+    fn replay(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        message(py, "ReplayStatus", self.owner()?.replay.status())
     }
 
     fn wait(&self, py: Python<'_>) -> PyResult<()> {
@@ -144,16 +217,95 @@ impl AccountRuntime {
         result.map_err(|e| PyRuntimeError::new_err(e.to_string()))??;
         Ok(())
     }
+    fn stock_auction(&self) -> PyResult<bool> {
+        Ok(self.owner()?.stock_auction())
+    }
+    fn stock_cancel_allowed(&self) -> PyResult<bool> {
+        Ok(self.owner()?.stock_cancel_allowed())
+    }
+    #[getter]
+    fn config_time(&self) -> PyResult<String> {
+        Ok(self.owner()?.config.lock().unwrap()["updated_at"]
+            .as_str()
+            .unwrap_or_default()
+            .into())
+    }
+    #[getter]
+    fn config_data(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let config = self.owner()?.config.lock().unwrap().clone();
+        json_to_py(py, &config)
+    }
+    #[getter]
+    fn ready(&self) -> PyResult<bool> {
+        Ok(self.owner()?.ready()?)
+    }
+    fn progress(&self, key: &str, phase: &str) -> PyResult<()> {
+        self.owner()?.progress(key, phase);
+        Ok(())
+    }
+    fn advance(&self, count: u32) -> PyResult<()> {
+        self.owner()?.advance_repair(count);
+        Ok(())
+    }
+    fn observe(&self, observation: &Bound<'_, PyAny>) -> PyResult<()> {
+        let account = self.owner()?;
+        let value = payload(observation)?;
+        observation.py().detach(|| account.observe(value));
+        Ok(())
+    }
+    fn changed(&self, source: &str) -> PyResult<()> {
+        use pb::watch_request::Topic::*;
+        let account = self.owner()?;
+        let topics: &[_] = match source {
+            "QUOTE" => &[Estimate],
+            "BALANCE" => &[Assets, Estimate],
+            "ORDER" => &[Orders, Activity, Assets, Estimate],
+            "FAILURE" => &[Activity, Orders],
+            "SESSION" => {
+                account.session_changed();
+                return Ok(());
+            }
+            "MARKET" => &[Connection, Estimate],
+            _ => return Ok(()),
+        };
+        for topic in topics {
+            account.notify(*topic);
+        }
+        Ok(())
+    }
+    fn interrupt(&self, reason: String) -> PyResult<()> {
+        let account = self.owner()?;
+        account.disconnect_execution(reason);
+        Ok(account.risk.interrupt()?)
+    }
+    #[getter]
+    fn observer(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        self.recording.observer(py)
+    }
+}
+
+fn message(py: Python<'_>, name: &str, data: impl prost::Message) -> PyResult<Py<PyAny>> {
+    Ok(py
+        .import("axile.shared.protocol.account_pb2")?
+        .getattr(name)?
+        .call_method1("FromString", (PyBytes::new(py, &data.encode_to_vec()),))?
+        .unbind())
+}
+
+fn closed() -> PyErr {
+    PyConnectionError::new_err("账户已关闭")
+}
+impl AccountRuntime {
+    fn owner(&self) -> PyResult<Arc<Account>> {
+        self.owner.upgrade().ok_or_else(closed)
+    }
 }
 
 #[pyclass(frozen)]
-struct Services(Weak<Account>,Arc<Replay>);
-
-impl Services {
+struct AccountRisk(Weak<Account>);
+impl AccountRisk {
     fn account(&self) -> PyResult<Arc<Account>> {
-        self.0
-            .upgrade()
-            .ok_or_else(|| PyConnectionError::new_err("账户已关闭"))
+        self.0.upgrade().ok_or_else(closed)
     }
 }
 
@@ -171,16 +323,18 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
 #[pyfunction]
 fn start_account_storage(
-    py:Python<'_>,
+    py: Python<'_>,
     ledger: Py<PyLedger>,
     path: std::path::PathBuf,
     account_id: i64,
 ) -> PyResult<Bound<'_, pyo3::types::PyCFunction>> {
-    let book=ledger.try_borrow(py)?.0.clone();
-    let writer=book.start_writer(&path.to_string_lossy(),account_id)?;
+    let book = ledger.try_borrow(py)?.0.clone();
+    let writer = book.start_writer(&path.to_string_lossy(), account_id)?;
     let worker = std::sync::Mutex::new(Some(writer));
     pyo3::types::PyCFunction::new_closure(py, None, None, move |args, _| -> PyResult<()> {
-        let Some(writer) = worker.lock().unwrap().take() else { return Ok(()) };
+        let Some(writer) = worker.lock().unwrap().take() else {
+            return Ok(());
+        };
         Ok(args.py().detach(|| book.close_writer(writer))?)
     })
 }
@@ -207,9 +361,12 @@ pub fn register_trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<price::PyPrice>()?;
     m.add_class::<price::PyFeed>()?;
     m.add_class::<dispatch::Quota>()?;
-    m.add("AccountControlBlockedError",m.py().get_type::<dispatch::AccountControlBlockedError>())?;
-    m.add_function(wrap_pyfunction!(dispatch::dispatch,m)?)?;
-    m.add_function(wrap_pyfunction!(dispatch::get_control_session,m)?)?;
+    m.add(
+        "AccountControlBlockedError",
+        m.py().get_type::<dispatch::AccountControlBlockedError>(),
+    )?;
+    m.add_function(wrap_pyfunction!(dispatch::dispatch, m)?)?;
+    m.add_function(wrap_pyfunction!(dispatch::get_control_session, m)?)?;
     m.add_function(wrap_pyfunction!(request::position_targets, m)?)?;
     m.add_function(wrap_pyfunction!(request::prepare_execution, m)?)?;
     m.add_function(wrap_pyfunction!(request::product_deadlines, m)?)?;
@@ -247,7 +404,7 @@ pub fn register_trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(executor::futures_scope, m)?)?;
     m.add_class::<executor::PyExecutor>()?;
     m.add_class::<context::Leg>()?;
-    m.add_function(wrap_pyfunction!(commands::cancel_all_orders,m)?)?;
+    m.add_function(wrap_pyfunction!(commands::cancel_all_orders, m)?)?;
     m.add_class::<executor::PySweep>()?;
     m.add_function(wrap_pyfunction!(start_account_storage, m)?)?;
     m.add_class::<ledger::PyLedger>()

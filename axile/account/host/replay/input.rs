@@ -5,7 +5,7 @@ use serde::Serializer;
 
 #[derive(Serialize)]
 #[serde(untagged)]
-pub(in crate::accounting) enum Fact {
+pub(in crate::host) enum Fact {
     Broker(Value),
     Ledger {
         source: &'static str,
@@ -17,7 +17,7 @@ pub(in crate::accounting) enum Fact {
 
 #[derive(Serialize)]
 #[serde(untagged)]
-pub(in crate::accounting) enum Input {
+pub(in crate::host) enum Input {
     Order(Order),
     Trade(Trade),
     Missing {
@@ -34,7 +34,7 @@ pub(in crate::accounting) enum Input {
     },
 }
 #[derive(Serialize)]
-pub(in crate::accounting) struct Order {
+pub(in crate::host) struct Order {
     symbol: String,
     order_id: String,
     execution_id: Option<String>,
@@ -53,7 +53,7 @@ pub(in crate::accounting) struct Order {
     phase: &'static str,
 }
 #[derive(Serialize)]
-pub(in crate::accounting) struct Trade {
+pub(in crate::host) struct Trade {
     #[serde(skip_serializing_if = "Option::is_none")]
     execution_id: Option<String>,
     symbol: String,
@@ -78,7 +78,7 @@ impl Serialize for TradeKey {
     }
 }
 #[derive(Serialize)]
-pub(in crate::accounting) struct Position {
+pub(in crate::host) struct Position {
     symbol: String,
     position_side: &'static str,
     quantity: f64,
@@ -87,11 +87,11 @@ pub(in crate::accounting) struct Position {
     frozen_quantity: Option<f64>,
 }
 #[derive(Serialize)]
-pub(in crate::accounting) struct Funds {
+pub(in crate::host) struct Funds {
     available_cash: Option<f64>,
 }
 #[derive(Serialize)]
-pub(in crate::accounting) struct Balances {
+pub(in crate::host) struct Balances {
     total_asset: Option<f64>,
     balances: Vec<(String, f64)>,
     revision: Option<u64>,
@@ -111,7 +111,7 @@ fn status(value: &str) -> &'static str {
 }
 
 // Charge before copying, including collection storage. Fail only this recording.
-pub(in crate::accounting) struct Snapshot<'a> {
+pub(in crate::host) struct Snapshot<'a> {
     pub policy: &'a mut axile_replay::CapturePolicy,
     pub bytes: usize,
 }

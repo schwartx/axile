@@ -1,17 +1,19 @@
 //! 单轮执行只借用常驻账本与风控，交易接口调用期间不占用它们。
-use super::engine::{
-    answer, failure, Answer, ErrorRow, Notification, PyCommand, PyOrderState, PyProgress,
-};
+use super::engine::{failure, Answer, ErrorRow, Notification, PyCommand, PyOrderState, PyProgress};
 use super::{
     assets::PyAssets,
     facts::PyTrade,
     ledger::{error, views, CommandError, PyLedger},
     risk::PyRisk,
 };
+use crate::runtime::execution::{driver::Executor, planning::answer};
 use axile_accounting::engine::{self, Driver, Intent};
 use axile_accounting::resident::Key;
 use pyo3::{exceptions::PyRuntimeError, prelude::*, types::PyDict};
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 pub(super) type Advance = (
     Vec<PyCommand>,
     Vec<Notification>,
@@ -21,7 +23,12 @@ pub(super) type Advance = (
 );
 
 #[pyclass(name = "Executor", module = "axile.shared._native._trading")]
-pub(super) struct PyExecutor(pub(super) Driver, pub(super) Py<PyLedger>, Py<PyRisk>);
+pub(super) struct PyExecutor(pub(super) Arc<Executor>);
+impl PyExecutor {
+    pub(super) fn driver(&self) -> std::sync::MutexGuard<'_, Driver> {
+        self.0.driver.lock().unwrap()
+    }
+}
 #[pymethods]
 impl PyExecutor {
     #[new]
@@ -38,9 +45,11 @@ impl PyExecutor {
         control: String,
     ) -> PyResult<Self> {
         let input = super::request::start(request)?;
+        let ledger = book.try_borrow(py)?.0.clone();
+        let risk = risk.try_borrow(py)?.0.clone();
         let driver = Driver::start_engine(
-            &mut book.try_borrow_mut(py)?.0,
-            &risk.try_borrow(py)?.0,
+            &mut ledger.lock(),
+            &risk.lock().unwrap().0,
             run,
             deadline,
             flags,
@@ -49,29 +58,49 @@ impl PyExecutor {
             control,
         )
         .map_err(error)?;
-        Ok(Self(driver, book, risk))
+        Ok(Self(Arc::new(Executor {
+            driver: Mutex::new(driver),
+            ledger,
+            risk,
+        })))
     }
-    pub(super) fn discard_operation(&mut self, py: Python<'_>, ticket: u64, ms: i64) -> PyResult<Option<u64>> {
+    pub(super) fn discard_operation(
+        &mut self,
+        _py: Python<'_>,
+        ticket: u64,
+        ms: i64,
+    ) -> PyResult<Option<u64>> {
         Ok(self
-            .0
-            .discard_operation(&mut self.2.try_borrow_mut(py)?.0, ticket, ms))
+            .driver()
+            .discard_operation(&mut self.0.risk.lock().unwrap().0, ticket, ms))
     }
-    pub(super) fn release_queued(&mut self, py: Python<'_>) -> PyResult<()> {
-        self.0.release_queued(&mut self.2.try_borrow_mut(py)?.0);
+    pub(super) fn release_queued(&mut self, _py: Python<'_>) -> PyResult<()> {
+        self.driver()
+            .release_queued(&mut self.0.risk.lock().unwrap().0);
         Ok(())
     }
-    pub(super) fn advance(&mut self, py: Python<'_>, run: &str, now: f64, wall: i64) -> PyResult<Advance> {
+    pub(super) fn advance(
+        &mut self,
+        _py: Python<'_>,
+        run: &str,
+        now: f64,
+        wall: i64,
+    ) -> PyResult<Advance> {
         let batch = self
-            .0
+            .driver()
             .advance(
-                &mut self.1.try_borrow_mut(py)?.0,
-                &mut self.2.try_borrow_mut(py)?.0,
+                &mut self.0.ledger.lock(),
+                &mut self.0.risk.lock().unwrap().0,
                 run,
                 now,
                 wall,
             )
             .map_err(error)?;
-        let commands = batch.commands.into_iter().map(PyCommand).collect();
+        let commands = batch
+            .commands
+            .into_iter()
+            .map(|c| PyCommand(Arc::new(c)))
+            .collect();
         let notices = batch
             .completed
             .into_iter()
@@ -91,49 +120,54 @@ impl PyExecutor {
             notices,
             batch.wake,
             batch.finished,
-            self.2.try_borrow(py)?.0.quota.next(wall),
+            self.0.risk.lock().unwrap().0.quota.next(wall),
         ))
     }
     pub(super) fn respond(
         &mut self,
-        py: Python<'_>,
+        _py: Python<'_>,
         run: &str,
         cmd: &PyCommand,
         reply: Answer,
         now: f64,
     ) -> PyResult<()> {
-        self.0
+        self.driver()
             .respond(
-                &mut self.1.try_borrow_mut(py)?.0,
-                &mut self.2.try_borrow_mut(py)?.0,
+                &mut self.0.ledger.lock(),
+                &mut self.0.risk.lock().unwrap().0,
                 run,
                 &cmd.0,
-                answer(reply)?,
+                answer(reply).map_err(pyo3::exceptions::PyValueError::new_err)?,
                 now,
             )
             .map_err(error)
     }
-    pub(super) fn strategy_finished(&mut self, run: &str, leg: u64, issue: Option<ErrorRow>) -> PyResult<()> {
-        self.0
+    pub(super) fn strategy_finished(
+        &mut self,
+        run: &str,
+        leg: u64,
+        issue: Option<ErrorRow>,
+    ) -> PyResult<()> {
+        self.driver()
             .strategy_finished(run, leg, issue.map(failure))
             .map_err(error)
     }
     pub(super) fn stop_engine(&mut self, run: &str, cancel: bool) -> PyResult<()> {
-        self.0.stop_engine(run, cancel).map_err(error)
+        self.driver().stop_engine(run, cancel).map_err(error)
     }
     pub(super) fn check_command(
         &self,
-        py: Python<'_>,
+        _py: Python<'_>,
         run: &str,
         cmd: &PyCommand,
         now: f64,
         wall: i64,
         valuable: Option<bool>,
     ) -> PyResult<bool> {
-        self.0
+        self.driver()
             .authorize_command(
-                &self.1.try_borrow(py)?.0,
-                &self.2.try_borrow(py)?.0,
+                &self.0.ledger.lock(),
+                &self.0.risk.lock().unwrap().0,
                 run,
                 &cmd.0,
                 now,
@@ -151,7 +185,7 @@ impl PyExecutor {
         command: Option<u64>,
         order: Option<&str>,
     ) -> PyResult<(Option<f64>, bool, Option<axile_accounting::control::Ticket>)> {
-        self.0
+        self.driver()
             .authorize_request(&cmd.0, id, op, symbol, command, order)
             .map_err(error)
     }
@@ -162,8 +196,11 @@ impl PyExecutor {
     ) -> PyResult<Py<PyDict>> {
         let summary = {
             let engine = slf.try_borrow()?;
-            let book = engine.1.try_borrow(slf.py())?;
-            engine.0.engine_results(&book.0, run).map_err(error)?
+            let summary = engine
+                .driver()
+                .engine_results(&engine.0.ledger.lock(), run)
+                .map_err(error)?;
+            summary
         };
         let assets: Py<PyAssets> = if assets.is_callable() {
             if let Some(issue) = summary.refresh_error.as_deref().filter(|s| !s.is_empty()) {
@@ -175,9 +212,14 @@ impl PyExecutor {
         };
         super::output::execution_result(slf.py(), summary, assets)
     }
-    pub(super) fn strategy_position(&self, py: Python<'_>, run: &str, leg: u64) -> PyResult<PyProgress> {
-        self.0
-            .strategy_position(&self.1.try_borrow(py)?.0, run, leg)
+    pub(super) fn strategy_position(
+        &self,
+        _py: Python<'_>,
+        run: &str,
+        leg: u64,
+    ) -> PyResult<PyProgress> {
+        self.driver()
+            .strategy_position(&self.0.ledger.lock(), run, leg)
             .map(|row| PyProgress { row })
             .map_err(error)
     }
@@ -188,54 +230,59 @@ impl PyExecutor {
         volume: Option<f64>,
         cumulative_at: Option<i64>,
     ) -> PyResult<Option<f64>> {
-        self.0
+        self.driver()
             .strategy_volume(run, leg, volume, cumulative_at)
             .map_err(error)
     }
-    pub(super) fn strategy_orders(&self, py: Python<'_>, run: &str, leg: u64) -> PyResult<Vec<u64>> {
-        self.0
-            .strategy_orders(&self.1.try_borrow(py)?.0, run, leg)
+    pub(super) fn strategy_orders(
+        &self,
+        _py: Python<'_>,
+        run: &str,
+        leg: u64,
+    ) -> PyResult<Vec<u64>> {
+        self.driver()
+            .strategy_orders(&self.0.ledger.lock(), run, leg)
             .map_err(error)
     }
     pub(super) fn strategy_trades(
         &self,
-        py: Python<'_>,
+        _py: Python<'_>,
         run: &str,
         leg: u64,
         handle: Option<u64>,
     ) -> PyResult<Vec<PyTrade>> {
-        self.0
-            .strategy_trades(&self.1.try_borrow(py)?.0, run, leg, handle)
+        self.driver()
+            .strategy_trades(&self.0.ledger.lock(), run, leg, handle)
             .map(views)
             .map_err(error)
     }
     pub(super) fn strategy_order(
         &self,
-        py: Python<'_>,
+        _py: Python<'_>,
         run: &str,
         leg: u64,
         handle: u64,
     ) -> PyResult<PyOrderState> {
-        self.0
-            .strategy_order(&self.1.try_borrow(py)?.0, run, leg, handle)
+        self.driver()
+            .strategy_order(&self.0.ledger.lock(), run, leg, handle)
             .map(|row| PyOrderState { row })
             .map_err(error)
     }
     pub(super) fn withdraw(&mut self, run: &str, leg: u64, ticket: u64) {
-        self.0.withdraw(run, leg, ticket)
+        self.driver().withdraw(run, leg, ticket)
     }
     pub(super) fn request_exercise(
         &mut self,
-        py: Python<'_>,
+        _py: Python<'_>,
         run: &str,
         leg: u64,
         request: (String, u64, bool, f64),
         deadline: f64,
     ) -> PyResult<u64> {
         let (action, qty, check, interval) = request;
-        self.0
+        self.driver()
             .request(
-                &mut self.1.try_borrow_mut(py)?.0,
+                &mut self.0.ledger.lock(),
                 run,
                 leg,
                 Intent::Exercise(action, qty, check, interval),
@@ -256,11 +303,11 @@ pub(super) fn clear_targets(
     book: &PyLedger,
     include_frozen: bool,
 ) -> PyResult<(Positions, Positions)> {
-    book.0.clear_targets(include_frozen).map_err(error)
+    book.0.lock().clear_targets(include_frozen).map_err(error)
 }
 #[pyfunction]
 pub(super) fn closed_result(book: &Bound<'_, PyLedger>) -> PyResult<Py<PyDict>> {
-    let closed = book.try_borrow()?.0.closed_session();
+    let closed = book.try_borrow()?.0.lock().closed_session();
     super::output::closed_result(book.py(), closed)
 }
 // A portfolio preview is one read of the resident ledger. It cannot start or alter a plan.
@@ -271,7 +318,8 @@ pub(super) fn preview_weights<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let rows = {
         let ledger = book.try_borrow()?;
-        let planning = ledger.0.planning(inputs.iter().map(|row| row.0.as_str()));
+        let book = ledger.0.lock();
+        let planning = book.planning(inputs.iter().map(|row| row.0.as_str()));
         inputs
             .iter()
             .map(|(symbol, weight, spec)| {
@@ -299,22 +347,31 @@ pub(super) struct PySweep(engine::Sweep);
 impl PySweep {
     #[new]
     pub(super) fn new(book: &mut PyLedger) -> PyResult<Self> {
-        engine::Sweep::begin(&mut book.0).map(Self).map_err(error)
+        engine::Sweep::begin(&mut book.0.lock())
+            .map(Self)
+            .map_err(error)
     }
-    pub(super) fn advance(&mut self, book: &PyLedger, issue: Option<ErrorRow>) -> Option<PyCommand> {
+    pub(super) fn advance(
+        &mut self,
+        book: &PyLedger,
+        issue: Option<ErrorRow>,
+    ) -> Option<PyCommand> {
         self.0.respond(issue.map(failure));
-        self.0.next(&book.0, false).map(|action| {
-            PyCommand(engine::Command {
+        self.0.next(&book.0.lock(), false).map(|action| {
+            PyCommand(Arc::new(engine::Command {
                 ticket: 0,
                 symbol: String::new(),
                 leg: 0,
                 action,
-            })
+            }))
         })
     }
 
-    pub(super) fn finish(&self, book: &mut PyLedger) -> (HashMap<Key, f64>, Option<(bool, String)>) {
-        let pending = self.0.pending(&book.0);
-        (book.0.cancel_deltas(), pending)
+    pub(super) fn finish(
+        &self,
+        book: &mut PyLedger,
+    ) -> (HashMap<Key, f64>, Option<(bool, String)>) {
+        let pending = self.0.pending(&book.0.lock());
+        (book.0.lock().cancel_deltas(), pending)
     }
 }

@@ -1,9 +1,9 @@
 //! 同一轮初次规划和重定价共用策略记忆，定量输入只取自本次报价。
 use super::{
-    driver::Run,
+    algorithm::Run,
     engine::{Answer, PyCommand},
-    executor::PyExecutor,
 };
+use axile_storage::python::json_to_py;
 use pyo3::{
     exceptions::{PyTypeError, PyValueError},
     prelude::*,
@@ -12,17 +12,23 @@ use pyo3::{
 use std::collections::HashMap;
 
 fn algorithm<'py>(py: Python<'py>, run: &Run, symbol: &str) -> PyResult<Bound<'py, PyAny>> {
-    let facts = run.input(py, "facts")?;
-    let default = facts.get_item("algorithm")?;
-    let products = facts.call_method1("get", ("product_algorithms",))?;
-    if !products.is_truthy()? {
-        return Ok(default);
-    }
-    let key = py.import("axile.shared.request")?.call_method1(
-        "product_key",
-        (run.owner.bind(py).getattr("broker_type")?, symbol),
-    )?;
-    products.call_method1("get", (key, default))
+    let inputs = &run.native.inputs;
+    let product: Option<String> = if inputs.facts["product_algorithms"]
+        .as_object()
+        .is_some_and(|items| !items.is_empty())
+    {
+        Some(
+            py.import("axile.shared.request")?
+                .call_method1(
+                    "product_key",
+                    (&run.native.session.identity.broker_type, symbol),
+                )?
+                .extract()?,
+        )
+    } else {
+        None
+    };
+    Ok(json_to_py(py, inputs.algorithm(product.as_deref()))?.into_bound(py))
 }
 
 pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &PyCommand) -> PyResult<Answer> {
@@ -30,9 +36,8 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &PyCommand) -> PyResult<Answe
     let broker = owner.getattr("broker")?;
     let model = owner.getattr("order_param_model")?;
     let offset = model.eq("offset")?;
-    let inputs = run.input(py, "facts")?;
-    let quantity = inputs.get_item("target_mode")?.eq("quantity")?;
-    let rules = inputs.get_item("trade_rules")?;
+    let inputs = &run.native.inputs;
+    let quantity = inputs.facts["target_mode"] == "quantity";
     let assets = run.input(py, "snapshot")?;
     let candidates = cmd.0.planning_inputs(quantity && offset);
     let pricing = py.import("axile.shared.pricing")?;
@@ -41,13 +46,7 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &PyCommand) -> PyResult<Answe
     let mut facts = HashMap::new();
     let mut rows = Vec::new();
     for (symbol, weight, probe) in candidates {
-        let rule = rules
-            .call_method1("get", (symbol, PyDict::new(py)))?
-            .cast_into::<PyDict>()?
-            .copy()?;
-        if quantity {
-            rule.set_item("sizing_mode", "quantity")?;
-        }
+        let rule = json_to_py(py, &inputs.rules(symbol))?.into_bound(py);
         owner.call_method1("prepare_trade_symbol", (symbol,))?;
         let mut spec = None;
         if probe {
@@ -65,7 +64,7 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &PyCommand) -> PyResult<Answe
     }
     let (blocking, refs, unchanged) = cmd
         .0
-        .quote_requests(&run.book.try_borrow(py)?.0, facts)
+        .quote_requests(&run.book.try_borrow(py)?.0.lock(), facts)
         .map_err(super::ledger::error)?;
     let quotes = owner.call_method1("planning_quotes", (blocking, PyTuple::new(py, refs)?))?;
     let mut plans = Vec::new();
@@ -126,9 +125,9 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &PyCommand) -> PyResult<Answe
             ));
             continue;
         }
-        let session = inputs.call_method1("get", ("gm_session",))?;
-        if !session.is_none() {
-            rule.set_item("gm_session", session)?;
+        let session = &inputs.facts["gm_session"];
+        if !session.is_null() {
+            rule.set_item("gm_session", json_to_py(py, session)?)?;
         }
         let meta = py.import("axile.algorithms.core.base")?.call_method1(
             "resolve_algorithm_metadata",
@@ -199,9 +198,13 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &PyCommand) -> PyResult<Answe
     Ok((None, None, Some(plans), errors, None))
 }
 
-pub(super) fn result<'py>(py: Python<'py>, run: &Run) -> PyResult<Bound<'py, PyAny>> {
+pub(super) fn result<'py>(
+    py: Python<'py>,
+    run: &Run,
+    summary: axile_accounting::engine::Summary,
+) -> PyResult<Bound<'py, PyAny>> {
     let result =
-        PyExecutor::execution_result(run.engine.bind(py), &run.key, &run.input(py, "snapshot")?)?
+        super::output::execution_result(py, summary, run.input(py, "snapshot")?.extract()?)?
             .into_bound(py);
     let serialize = py
         .import("axile.shared.serialization")?

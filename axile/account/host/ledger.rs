@@ -34,7 +34,7 @@ fn order_metadata(py: Python<'_>, row: &OrderMetadata) -> PyResult<PyOrderMetada
         row.intent_id.clone(),
         row.parent_order_id.clone(),
         row.position_side.clone(),
-        (row.context.0.clone(),axile_storage::python::json_to_py(py,&serde_json::from_str(&row.context.1).unwrap())?.cast_into::<pyo3::types::PyDict>(py)?),
+        (row.context.0.clone(),axile_storage::python::json_to_py(py,&serde_json::from_str(&row.context.1).unwrap())?.into_bound(py).cast_into::<pyo3::types::PyDict>()?.unbind()),
     ))
 }
 pub(super) fn views<T, V: From<T>>(rows: Vec<T>) -> Vec<V> {

@@ -1,6 +1,6 @@
 //! 逐条处理原生引擎发出的命令。调用 SDK 期间释放账本借用。
 use super::{
-    driver::Run,
+    algorithm::Run,
     engine::{Answer, ErrorRow, PyCommand},
     executor::PySweep,
     orders, planning, PyLedger,
@@ -111,9 +111,6 @@ pub(super) fn perform(slf: &Bound<'_, Run>, cmd: &Bound<'_, PyCommand>) -> PyRes
     match action {
         Action::Plan(_) => return planning::plan(py, run, cmd.get()),
         Action::Subscribe(symbols) => {
-            owner
-                .getattr("services")?
-                .call_method1("progress", (&run.key, "executing"))?;
             let quotes = owner.call_method1("subscribe", (symbols.clone(),))?;
             for symbol in symbols {
                 run.strategy(py, symbol)?

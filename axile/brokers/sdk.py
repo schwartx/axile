@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import asyncio
 from contextlib import ExitStack
-from contextvars import copy_context
 from functools import partial
 
 from loguru import logger
@@ -59,8 +57,8 @@ class BrokerSDK:
     @property
     def config(self):
         """按账户配置版本刷新 SDK 配置。"""
-        if self._config is None or self._config.updated_at != self.services.config_time:
-            self._config = from_payload(Account, self.services.config)
+        if self._config is None or self._config.updated_at != self.runtime.config_time:
+            self._config = from_payload(Account, self.runtime.config_data)
         return self._config
 
     @property
@@ -76,7 +74,7 @@ class BrokerSDK:
     @property
     def ready(self):
         """读取账户会话状态。"""
-        return self.services.ready
+        return self.runtime.ready
 
     def login(self):
         """登录指定账户。"""
@@ -114,21 +112,10 @@ class BrokerSDK:
         broker.on_account_change = current(broker.on_account_change)
         broker.on_connection = current(broker.on_connection)
         broker.on_quote = current(broker.on_quote)
-        self.ledger.on_disconnect = current(self.services.interrupt)
-        self.ledger.on_event = current(lambda event: self.services.changed(event.name))
-        broker.connection.on_market_change = current(partial(self.services.changed, "MARKET"))
-        broker.connection.bind(current(lambda observation: self.services.observe(to_payload(observation, mode="json"))))
-
-    async def invoke(self, perform, command):
-        """协程取消时也要等已发送的 SDK 请求返回，才能释放额度会话。"""
-        if self.broker_type in ("ctp", "tq"):
-            catalog_execution.catalog_frozen.set(True)
-        future = asyncio.get_running_loop().run_in_executor(None, copy_context().run, perform, command)
-        try:
-            return await asyncio.shield(future)
-        except asyncio.CancelledError:
-            await asyncio.gather(future, return_exceptions=True)
-            raise
+        self.ledger.on_disconnect = current(self.runtime.interrupt)
+        self.ledger.on_event = current(lambda event: self.runtime.changed(event.name))
+        broker.connection.on_market_change = current(partial(self.runtime.changed, "MARKET"))
+        broker.connection.bind(current(lambda observation: self.runtime.observe(to_payload(observation, mode="json"))))
 
     def connect(self):
         """按当前额度接入柜台。"""
@@ -154,7 +141,7 @@ class BrokerSDK:
             tracker = ConnectionProgressTracker(
                 str(self.broker_type),
                 "recovery" if connected else "connect",
-                observer=lambda data: self.services.observe({"kind": "progress", "progress": data}),
+                observer=lambda data: self.runtime.observe({"kind": "progress", "progress": data}),
             )
         self._progress = tracker
         if connected:
@@ -219,14 +206,14 @@ class BrokerSDK:
         if not plugin.history_prices or not plugin.configure_market_data:
             raise NotImplementedError("该交易接口不支持历史行情")
         market = market_config(self.broker_type, self.config.account_config)
-        return plugin.history_prices(market, symbol, closes, None, self.services.advance)
+        return plugin.history_prices(market, symbol, closes, None, self.runtime.advance)
 
     def history_trades(self, orders):
         """查询历史成交并上报进度。"""
         provider = get_broker_plugin(self.broker_type).history_trades
         if provider is None:
             raise NotImplementedError("该交易接口不支持历史成交")
-        return provider(self.config.account_config, orders, self.services.advance)
+        return provider(self.config.account_config, orders, self.runtime.advance)
 
     def get_market_data(self, symbols):
         """读取标准行情并记录非推送报价。"""

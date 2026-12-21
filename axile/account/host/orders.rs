@@ -3,10 +3,9 @@ use super::{
     commands::{execution_error, rejected, truth},
     context::{validate_quote, Leg},
     dispatch,
-    driver::Run,
+    algorithm::Run,
     engine::PyCommand,
     price::PyPrice,
-    request::PreparedExecution,
     PyLedger,
 };
 use axile_accounting::{
@@ -61,12 +60,8 @@ impl Run {
         self.book.call_method0(py, "invalidate_assets")?;
         Ok(())
     }
-    fn allows(&self, py: Python<'_>, symbol: &str) -> PyResult<bool> {
-        Ok(self
-            .input(py, "prepared")?
-            .cast::<PreparedExecution>()?
-            .try_borrow()?
-            .allows(symbol, self.clock.time_us() as f64 / 1e6))
+    fn allows(&self, symbol: &str) -> bool {
+        self.native.inputs.allows(symbol, self.clock.time_us() as f64 / 1e6)
     }
 }
 
@@ -340,7 +335,7 @@ impl Request {
             }
             if stock
                 && !owner
-                    .getattr("services")?
+                    .getattr("runtime")?
                     .call_method0("stock_cancel_allowed")?
                     .is_truthy()?
             {
@@ -351,7 +346,7 @@ impl Request {
         } else {
             self.validate(py)?;
             let (run, cmd) = self.execution.as_ref().unwrap();
-            if !run.get().allows(py, &self.symbol)? {
+            if !run.get().allows(&self.symbol) {
                 return Err(execution_error(
                     py,
                     axile_accounting::conclusion::CLOSED,
@@ -362,7 +357,7 @@ impl Request {
             if stock
                 && matches!(&cmd.get().0.action,Action::Submit(s) if s.market)
                 && owner
-                    .getattr("services")?
+                    .getattr("runtime")?
                     .call_method0("stock_auction")?
                     .is_truthy()?
             {

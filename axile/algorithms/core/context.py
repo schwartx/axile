@@ -1,4 +1,4 @@
-"""策略只持有当前执行腿的句柄。数量、终态和等待条件由账户账本计算。"""
+"""策略通过执行腿访问账户 runtime。数量、终态和等待条件由账户账本计算。"""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import partial
+from threading import Thread
 from typing import Any, NamedTuple, Self
 
 from axile.shared._native._trading import Leg, OrderState, PositionQuantities, PriceData, Trade
@@ -306,20 +307,43 @@ class AlgorithmContext(Leg):
         return await asyncio.get_running_loop().run_in_executor(_models, partial(function, *args, **kwargs))
 
 
-async def _invoke(run, command):
-    await AlgorithmContext(run, command)._invoke()
+class _AlgorithmLoop:
+    """每轮执行用一个事件循环运行策略协程，账户推进和 SDK 请求由 Rust 调度。"""
+
+    def __init__(self):
+        self._runner = asyncio.Runner(loop_factory=asyncio.new_event_loop)
+        self.loop = self._runner.get_loop()
+        self._thread = Thread(target=self._serve, name="axile-algorithm")
+        self._tasks = set()
+        self._thread.start()
+
+    def _serve(self):
+        with self._runner:
+            self.loop.run_forever()
+
+    def launch(self, run, command):
+        self.loop.call_soon_threadsafe(self._start, run, command)
+
+    def _start(self, run, command):
+        task = self.loop.create_task(self._invoke(run, command))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        task.add_done_callback(partial(run.finished, command))
+
+    @staticmethod
+    async def _invoke(run, command):
+        await AlgorithmContext(run, command)._invoke()
+
+    def close(self):
+        self.loop.call_soon_threadsafe(self.loop.stop)
+        self._thread.join()
 
 
-async def _wait(event, clock, wake):
-    if event.is_set():
-        return
-    if wake is None:
-        await event.wait()
-        return
-    changed = asyncio.create_task(event.wait())
-    deadline = clock.until(wake)
-    try:
-        await asyncio.wait((changed, deadline), return_when=asyncio.FIRST_COMPLETED)
-    finally:
-        changed.cancel()
-        deadline.cancel()
+def _resolve(run, ticket, result, error):
+    # 让创建 Future 的协程先交还事件循环，避免快速回执早于登记。
+    future = run.take_future(ticket)
+    if future is not None and not future.done():
+        if error is None:
+            future.set_result(result)
+        else:
+            future.set_exception(ExecutionError(*error))

@@ -141,7 +141,7 @@ impl Account {
         self.wake();
     }
 
-    pub(super) fn schedule_frame(&self) -> pb::AccountSchedule {
+    pub(crate) fn schedule_frame(&self) -> pb::AccountSchedule {
         let started = self.config.lock().unwrap()["is_started"] == true;
         let state = self.schedule.lock().unwrap();
         pb::AccountSchedule {

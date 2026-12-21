@@ -1,21 +1,20 @@
 use super::{
     catalog::{instruments, Instruments},
     risk::Lease,
-    Account, Ledger, Services,
+    Account, AccountRisk, AccountRuntime, Ledger,
 };
 use crate::{
-    host::{self,payload, PyOrder, PyTrade},
+    host::{self, payload, PyOrder, PyTrade},
     runtime::{pb, Error, Result},
 };
+use axile_accounting::resident::Resident;
 use axile_accounting::{
     activity::{OrderRow, TradeRow},
     resident::Key,
-    sizing::Specification,
 };
 use axile_storage::python::json_to_py;
 use pyo3::{prelude::*, types::PyDict};
-use serde_json::{json,Value};
-use axile_accounting::resident::Resident;
+use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     sync::{Arc, OnceLock},
@@ -43,29 +42,52 @@ impl ProgressSink for Progress {
 use crate::runtime::plugin::{BrokerHost, Prices, ProgressSink, Recording};
 impl Broker {
     pub fn new(py: Python<'_>, plugin: Py<PyAny>) -> PyResult<Self> {
-        let ledger = plugin.bind(py).getattr("ledger")?.cast::<crate::host::PyLedger>()?.try_borrow()?.0.clone();
-        let view:Py<crate::host::PyLedger>=plugin.getattr(py,"ledger")?.extract(py)?;
+        let ledger = plugin
+            .bind(py)
+            .getattr("ledger")?
+            .cast::<crate::host::PyLedger>()?
+            .try_borrow()?
+            .0
+            .clone();
+        let view: Py<crate::host::PyLedger> = plugin.getattr(py, "ledger")?.extract(py)?;
         Ok(Self {
             plugin,
             catalog: OnceLock::new(),
             ledger,
-            replay: super::Replay::new(view.clone_ref(py)),view,
+            replay: super::Replay::new(view.clone_ref(py)),
+            view,
         })
     }
 
     pub(super) fn call<T>(&self, f: impl FnOnce(&Bound<'_, PyAny>) -> PyResult<T>) -> Result<T> {
         Ok(Python::attach(|py| f(self.plugin.bind(py)))?)
     }
-
 }
 impl BrokerHost for Broker {
-    fn closed_result(&self) -> Result<Value> {
-        let closed = self.ledger.read(Resident::closed_session);
-        Python::attach(|py| {
-            Ok(payload(
-                host::closed_result(py, closed)?.bind(py).as_any(),
+    fn portfolio(&self, code: &str, key: &str, settings: &Value) -> Result<Value> {
+        self.call(|sdk| {
+            payload(&sdk.call_method1("portfolio", (code, key, json_to_py(sdk.py(), settings)?))?)
+        })
+    }
+    fn preview(&self, code: &str, settings: &Value) -> Result<Value> {
+        self.call(|sdk| {
+            payload(&sdk.call_method1(
+                "portfolio",
+                (code, sdk.py().None(), json_to_py(sdk.py(), settings)?),
             )?)
         })
+    }
+    fn algorithm(&self) -> Result<Arc<dyn crate::runtime::execution::driver::AlgorithmHost>> {
+        Ok(Python::attach(|py| {
+            Arc::new(super::algorithm::Algorithm::new(
+                py,
+                self.plugin.clone_ref(py),
+            ))
+        }))
+    }
+    fn closed_result(&self) -> Result<Value> {
+        let closed = self.ledger.read(Resident::closed_session);
+        Python::attach(|py| Ok(payload(host::closed_result(py, closed)?.bind(py).as_any())?))
     }
     fn ledger_assets(&self) -> Result<Value> {
         Python::attach(|py| {
@@ -99,20 +121,39 @@ impl BrokerHost for Broker {
             Ok(Some(symbols))
         })
     }
-    fn invalidate_orders(&self,reason:&str)->Result<()>{
-        Python::attach(|py|self.view.borrow_mut(py).invalidate_orders(py,reason.into())); Ok(())
+    fn invalidate_orders(&self, reason: &str) -> Result<()> {
+        Python::attach(|py| {
+            self.view
+                .borrow_mut(py)
+                .invalidate_orders(py, reason.into())
+        });
+        Ok(())
     }
-    fn disconnect_ledger(&self,now:String)->Result<()>{
-        Python::attach(|py|self.view.borrow_mut(py).disconnect(py,None,Some(now))); Ok(())
+    fn disconnect_ledger(&self, now: String) -> Result<()> {
+        Python::attach(|py| self.view.borrow_mut(py).disconnect(py, None, Some(now)));
+        Ok(())
     }
-    fn recording(&self)->Arc<dyn Recording>{self.replay.clone()}
+    fn recording(&self) -> Arc<dyn Recording> {
+        self.replay.clone()
+    }
     fn ledger(&self) -> Ledger {
         self.ledger.clone()
     }
     fn bind(&self, account: &Arc<Account>) -> Result<()> {
         Python::attach(|py| {
             let sdk = self.plugin.bind(py);
-            let services = Bound::new(py, Services(Arc::downgrade(account),self.replay.clone()))?;
+            let runtime = Bound::new(
+                py,
+                AccountRuntime {
+                    owner: Arc::downgrade(account),
+                    sdk: pyo3::types::PyWeakrefReference::new(sdk)?.unbind(),
+                    recording: self.replay.clone(),
+                    clock: Py::new(py, super::AccountClock(account.clock.clone()))?,
+                    port: Default::default(),
+                    worker: Default::default(),
+                    done: Default::default(),
+                },
+            )?;
             let catalog = Bound::new(
                 py,
                 Instruments {
@@ -122,9 +163,9 @@ impl BrokerHost for Broker {
                     error: sdk.getattr("catalog_error")?.unbind(),
                 },
             )?;
-            sdk.setattr("services", &services)?;
-            sdk.setattr("risk", &services)?;
-            sdk.setattr("replay_recorder", &services)?;
+            sdk.setattr("runtime", &runtime)?;
+            sdk.setattr("risk", AccountRisk(Arc::downgrade(account)))?;
+            sdk.setattr("replay_recorder", &runtime)?;
             sdk.setattr("catalog", &catalog)?;
             let _ = self.catalog.set(catalog.unbind());
             Ok(())
@@ -458,40 +499,18 @@ impl BrokerHost for Broker {
 }
 
 #[pymethods]
-impl Services {
-    fn stock_auction(&self) -> PyResult<bool> {
-        Ok(self.account()?.stock_auction())
-    }
-    fn stock_cancel_allowed(&self) -> PyResult<bool> {
-        Ok(self.account()?.stock_cancel_allowed())
-    }
-    #[getter]
-    fn config_time(&self) -> PyResult<String> {
-        Ok(self.account()?.config.lock().unwrap()["updated_at"]
-            .as_str()
-            .unwrap_or_default()
-            .into())
-    }
-    #[getter]
-    fn config(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let config = self.account()?.config.lock().unwrap().clone();
-        json_to_py(py, &config)
-    }
-    #[getter]
-    fn ready(&self) -> PyResult<bool> {
-        Ok(self.account()?.ready()?)
-    }
+impl AccountRisk {
     #[getter]
     fn primary(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
-        Ok(super::risk::Guard::primary(py,&*self.account()?)?.map(Py::into_any))
+        Ok(super::risk::Guard::primary(py, &*self.account()?)?.map(Py::into_any))
     }
     #[getter]
     fn native(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        Ok(Py::new(py,super::PyRisk(self.account()?.risk.native.clone()))?.into_any())
+        Ok(Py::new(py, super::PyRisk(self.account()?.risk.native.clone()))?.into_any())
     }
     fn background(&self, py: Python<'_>, _config: &Bound<'_, PyAny>) -> PyResult<Lease> {
         let account = self.account()?;
-        Lease::new(py,&account,None)
+        Lease::new(py, &account, None)
     }
     fn catalog(
         &self,
@@ -500,49 +519,6 @@ impl Services {
         check: Py<PyAny>,
     ) -> PyResult<Lease> {
         let account = self.account()?;
-        Lease::new(py,&account,Some(check))
-    }
-    fn progress(&self, key: &str, phase: &str) -> PyResult<()> {
-        self.account()?.progress(key, phase);
-        Ok(())
-    }
-    fn advance(&self, count: u32) -> PyResult<()> {
-        self.account()?.advance_repair(count);
-        Ok(())
-    }
-    fn observe(&self, observation: &Bound<'_, PyAny>) -> PyResult<()> {
-        let account = self.account()?;
-        let value = payload(observation)?;
-        observation.py().detach(|| account.observe(value));
-        Ok(())
-    }
-    fn changed(&self, source: &str) -> PyResult<()> {
-        use pb::watch_request::Topic::*;
-        let account = self.account()?;
-        let topics: &[_] = match source {
-            "QUOTE" => &[Estimate],
-            "BALANCE" => &[Assets, Estimate],
-            "ORDER" => &[Orders, Activity, Assets, Estimate],
-            "FAILURE" => &[Activity, Orders],
-            "SESSION" => {
-                account.session_changed();
-                return Ok(());
-            }
-            "MARKET" => &[Connection, Estimate],
-            _ => return Ok(()),
-        };
-        for topic in topics {
-            account.notify(*topic);
-        }
-        Ok(())
-    }
-    fn interrupt(&self, reason: String) -> PyResult<()> {
-        let account = self.account()?;
-        account.disconnect_execution(reason);
-        Ok(account.risk.interrupt()?)
-    }
-    #[getter]
-    fn observer(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
-        self.1.observer(py)
+        Lease::new(py, &account, Some(check))
     }
 }

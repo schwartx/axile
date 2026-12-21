@@ -152,7 +152,7 @@ impl Account {
         })
     }
 
-    pub(super) fn connection_frame(&self) -> Result<pb::Connection> {
+    pub(crate) fn connection_frame(&self) -> Result<pb::Connection> {
         let ready = self.ready()?;
         let market = self
             .sdk

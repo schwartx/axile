@@ -250,7 +250,7 @@ def run_account_portfolio(owner: BrokerSDK, code, key, options):
                 read_assets = partial(owner.ledger.read_assets, None, execution=None)
             reference = owner.valuation_quote if owner.broker_type == "ctp" and not key else None
             context = Context(
-                owner,
+                owner.runtime,
                 read_assets=read_assets,
                 settings=settings,
                 reference_quote_reader=reference,

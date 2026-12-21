@@ -14,6 +14,7 @@ from axile.shared.models.portfolio_target import PortfolioTarget
 
 if TYPE_CHECKING:
     from axile.brokers.sdk import BrokerSDK
+    from axile.shared._native._core import AccountRuntime
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,11 +27,11 @@ class ContextSettings:
 
 
 class Context:
-    """单次组合计算的账户和行情查询。"""
+    """单次组合计算的账户和行情查询。独立试跑时 runtime 为 None。"""
 
     def __init__(
         self,
-        runtime: BrokerSDK | None = None,
+        runtime: AccountRuntime | None = None,
         *,
         read_assets: Callable[[], AccountAssets] | None = None,
         simulation: AccountAssets | None = None,
@@ -40,7 +41,7 @@ class Context:
         use_reference_quotes: bool = False,
     ) -> None:
         """初始化组合上下文."""
-        self._runtime = runtime
+        self.runtime = runtime
         self._read_assets = read_assets
         self._read_quotes = read_quotes
         self._settings = settings if settings is not None else ContextSettings()
@@ -52,25 +53,25 @@ class Context:
     @property
     def executor(self) -> Context:
         """旧脚本仍可通过 context.executor 调用查询方法。"""
-        if self._runtime is None and self._read_quotes is None:
+        if self.runtime is None and self._read_quotes is None:
             raise ValueError("读取账户、持仓、行情或订单数据需要先选择账户")
         return self
 
     def _require_account(self, data: str) -> BrokerSDK:
-        if self._runtime is None:
+        if self.runtime is None:
             if self._read_quotes is None:
                 raise ValueError("读取账户、持仓、行情或订单数据需要先选择账户")
             raise ValueError(f"读取{data}需要先连接交易账户")
-        return self._runtime
+        return self.runtime.sdk
 
     def get_account_assets(self) -> AccountAssets:
         """预览只读已核对的账本，试跑和执行使用交易接口资产入口。"""
-        if self._runtime is None and self._account is not None:
+        if self.runtime is None and self._account is not None:
             return self._account
-        runtime = self._require_account("资产或持仓")
+        sdk = self._require_account("资产或持仓")
         if self._read_assets is not None:
             return self._read_assets()
-        return asset_observations.get_account_assets(runtime)
+        return asset_observations.get_account_assets(sdk)
 
     def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:
         """批量读取当前组合的行情源。"""
@@ -132,9 +133,9 @@ class Context:
 
     def size_weights(self, weights: dict[str, float]) -> dict[str, TargetSizingDecision]:
         """在一次只读账本访问中换算账户权重，不应用杠杆或权重精度，不更改执行计划。"""
-        owner = self._runtime
-        if owner is None:
+        if self.runtime is None:
             raise ValueError("按账户权重换算数量需要已连接的交易账户")
+        owner = self.runtime.sdk
         weights = PortfolioTarget.validate_targets(weights)
         assets = self.account
         missing = [s for s, w in weights.items() if w and (s, False) not in self._quotes]
@@ -167,13 +168,13 @@ class Context:
 
     def get_pending_orders(self, symbol: str | None = None) -> list[Order]:
         """返回当前账户的未完成订单."""
-        if self._runtime is None and self._account is not None:
+        if self.runtime is None and self._account is not None:
             return []
         return order_queries.get_pending_orders(self._require_account("委托"), symbol)
 
     def query_trades(self, symbol: str, order_id: str) -> list[Trade]:
         """返回指定订单的成交明细."""
-        if self._runtime is None and self._account is not None:
+        if self.runtime is None and self._account is not None:
             return []
         return order_queries.query_trades(self._require_account("成交"), symbol, order_id)
 

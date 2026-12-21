@@ -99,6 +99,10 @@ pub(in crate::runtime) fn display_fields(value: &mut Value) {
 type Frame = (pb::AccountUpdate, [u8; 32], Option<i64>);
 
 impl Account {
+    pub(crate) fn execution_frame(&self) -> pb::Progress {
+        self.execution.lock().unwrap().as_ref().map(|e| e.progress.clone()).unwrap_or_default()
+    }
+
     pub(super) fn frame(&self, request: pb::WatchRequest) -> Result<Frame> {
         let topic = request.topic();
         let mut frame = pb::AccountUpdate {
@@ -127,14 +131,7 @@ impl Account {
                 frame.connection = Some(connection);
             }
             Topic::Execution => {
-                frame.execution = Some(
-                    self.execution
-                        .lock()
-                        .unwrap()
-                        .as_ref()
-                        .map(|e| e.progress.clone())
-                        .unwrap_or_default(),
-                );
+                frame.execution = Some(self.execution_frame());
             }
             Topic::Estimate => {
                 let _guard = self.watch.estimates.lock().unwrap();

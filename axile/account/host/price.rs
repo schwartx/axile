@@ -378,14 +378,14 @@ impl PyFeed {
         }
         self.latest = Some(quote);
         self.unread = true;
-        notify && engine.0.market_event(&self.run, self.leg, false, volume)
+        notify && engine.driver().market_event(&self.run, self.leg, false, volume)
     }
     pub(super) fn trade(&mut self, engine: &mut PyExecutor, trade: Py<PyAny>) -> bool {
         let Some(queue) = self.market.as_mut() else {
             return false;
         };
         queue.push_back(trade);
-        queue.len() == 1 && engine.0.market_event(&self.run, self.leg, true, Some(0.))
+        queue.len() == 1 && engine.driver().market_event(&self.run, self.leg, true, Some(0.))
     }
     pub(super) fn latest(&mut self, py: Python<'_>) -> Option<Py<PyPrice>> {
         self.unread = false;
@@ -426,7 +426,7 @@ impl PyFeed {
     // 到达和等待登记均在同一借用内完成，避免在空队列检查后漏掉唤醒。
     pub(super) fn watch(
         &self,
-        py: Python<'_>,
+        _py: Python<'_>,
         engine: &mut PyExecutor,
         kind: &str,
         index: u64,
@@ -438,10 +438,9 @@ impl PyFeed {
             None if kind == "market" => self.market.as_ref().is_some_and(|q| !q.is_empty()),
             None => self.unread,
         };
-        engine
-            .0
+        engine.driver()
             .watch(
-                &mut engine.1.try_borrow_mut(py)?.0,
+                &mut engine.0.ledger.lock(),
                 &self.run,
                 self.leg,
                 condition(kind, index, ready)?,
@@ -460,8 +459,7 @@ impl PyFeed {
         } else {
             (Some(0.), None)
         };
-        let total = engine
-            .0
+        let total = engine.driver()
             .strategy_volume(&self.run, self.leg, value, at)
             .map_err(error)?;
         self.incremental = at.is_none();
@@ -469,7 +467,7 @@ impl PyFeed {
     }
     pub(super) fn request(
         &mut self,
-        py: Python<'_>,
+        _py: Python<'_>,
         engine: &mut PyExecutor,
         kind: &str,
         handle: u64,
@@ -477,10 +475,9 @@ impl PyFeed {
         deadline: Option<f64>,
         quote: Option<Py<PyPrice>>,
     ) -> PyResult<u64> {
-        let ticket = engine
-            .0
+        let ticket = engine.driver()
             .request(
-                &mut engine.1.try_borrow_mut(py)?.0,
+                &mut engine.0.ledger.lock(),
                 &self.run,
                 self.leg,
                 intent(kind, handle, q)?,
