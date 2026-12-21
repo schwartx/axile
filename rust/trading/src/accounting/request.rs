@@ -130,11 +130,7 @@ pub(super) fn product_deadlines(
     let table = py
         .import("axile.common.china_futures")?
         .getattr("PRODUCT_SESSIONS")?;
-    let products: Vec<(String, String)> = py
-        .import("axile.channels.cn_futures")?
-        .getattr("SESSION_PRODUCTS")?
-        .get_item(&channel)?
-        .extract()?;
+    let products = products(py, &channel, true)?;
     let mut windows = HashMap::new();
     let mut allowed = HashMap::new();
     for symbol in symbols {

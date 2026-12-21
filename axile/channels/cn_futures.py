@@ -17,12 +17,6 @@ from axile.executor.algorithms.utils.clock import clock_now
 if TYPE_CHECKING:
     from axile.server._native._trading import PriceData
 
-# 时段准入按渠道限定，风控仍须能匹配所有持仓品种。
-SESSION_PRODUCTS = {
-    "ctp": FUTURES_PRODUCTS,
-    "tq": tuple(key for key in FUTURES_PRODUCTS if key not in {("GFEX", "pd"), ("GFEX", "pt")}),
-}
-
 # 期货 TA2701；期权 TA2701C5000（郑商所无 -C- 分隔符）。
 _CZCE_CONTRACT = re.compile(r"^(?:CZCE\.)?(?P<product>[A-Za-z]+)(?P<year>\d{2})(?P<month>\d{2})(?P<option>[CP]\d+)?$")
 _CZCE_NATIVE_OPTION = re.compile(r"^(?P<product>[A-Za-z]+)\d{3}[CP]\d+$")
