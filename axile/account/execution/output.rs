@@ -1,12 +1,12 @@
 //! 账户执行结论取自同一批品种结果，保留委托和首笔行情的原生快照。
 use super::{assets::PyAssets, driver::Run, ledger::snapshot, payload};
 use axile_accounting::{
-    conclusion::{self, Evidence, CLOSED},
+    conclusion,
     engine::{ResultRow, Summary},
     sizing::Sizing,
 };
 use axile_storage::number_value;
-use pyo3::{prelude::*, types::PyDict};
+use pyo3::prelude::*;
 use serde_json::{json, Value};
 
 #[pyfunction]
@@ -20,69 +20,6 @@ pub(super) fn execution_outcome(status: &str, terminated: bool) -> PyResult<&'st
 #[pyfunction]
 pub(super) fn is_success_status(status: &str) -> bool {
     conclusion::success(status)
-}
-
-fn evidence(value: &Bound<'_, PyAny>) -> PyResult<Evidence> {
-    let get = |key: &str| match value.cast::<PyDict>() {
-        Ok(row) => row.get_item(key),
-        Err(_) => value.getattr(key).map(Some).or_else(|err| {
-            if err.is_instance_of::<pyo3::exceptions::PyAttributeError>(value.py()) {
-                Ok(None)
-            } else {
-                Err(err)
-            }
-        }),
-    };
-    let text = |key: &str| -> PyResult<String> {
-        Ok(get(key)?.and_then(|v| v.extract().ok()).unwrap_or_default())
-    };
-    let present = |key: &str| -> PyResult<bool> {
-        Ok(get(key)?
-            .map(|v| v.is_truthy())
-            .transpose()?
-            .unwrap_or(false))
-    };
-    Ok(Evidence {
-        status: text("status")?,
-        closed: text("reason_code")? == CLOSED,
-        traded: present("orders")? || present("trades")?,
-    })
-}
-
-#[pyfunction]
-pub(super) fn normal_session_skip(result: &Bound<'_, PyAny>) -> PyResult<bool> {
-    Ok(evidence(result)?.skipped())
-}
-
-#[pyfunction]
-pub(super) fn session_closed_scope(result: &Bound<'_, PyAny>) -> PyResult<Option<&'static str>> {
-    let Ok(row) = result.cast::<PyDict>() else {
-        return Ok(None);
-    };
-    if row
-        .get_item("task_status")?
-        .is_some_and(|v| v.extract::<String>().ok().as_deref() == Some("TERMINATED"))
-    {
-        return Ok(None);
-    }
-    let head = evidence(result)?;
-    if !head.closed {
-        return Ok(None);
-    }
-    let Some(items) = row.get_item("symbol_results")? else {
-        return Ok(head.scope(std::iter::empty()));
-    };
-    let Ok(symbols) = items.cast::<PyDict>() else {
-        return Ok(None);
-    };
-    let mut facts = Vec::with_capacity(symbols.len());
-    for (_, item) in symbols.iter() {
-        if !item.is_instance_of::<PyDict>() {
-            return Ok(None);
-        }
-        facts.push(evidence(&item)?);
-    }
-    Ok(head.scope(facts.into_iter().map(Some)))
 }
 
 fn summary_fields(summary: &Summary, empty: bool) -> Value {
@@ -126,62 +63,6 @@ pub(in crate::runtime) fn sizing_row(symbol: &str, size: &Sizing, conversion: Va
         "status":if target.is_some() {"SIZED"} else {"UNAVAILABLE"},
         "value_conversion":if target.is_some() {conversion} else {Value::Null}
     })
-}
-
-// 仅用于新写入。历史记录读取保留原始结论与缺省字段。
-#[pyfunction]
-pub(super) fn record_conclusion(
-    row: &Bound<'_, PyDict>,
-    succeeded: bool,
-    terminated: bool,
-    message: &str,
-) -> PyResult<bool> {
-    let scope = if succeeded || terminated {
-        None
-    } else {
-        session_closed_scope(row.as_any())?
-    };
-    let task = conclusion::task_status(terminated, succeeded, scope);
-    if task != "FAILED" || !row.contains("task_status")? {
-        row.set_item("task_status", task)?;
-    }
-    if terminated {
-        row.set_item("outcome", "terminated")?;
-    } else {
-        if !succeeded {
-            for (key, value) in [
-                ("status", "FAILED"),
-                ("error", message),
-                ("outcome_reason", message),
-            ] {
-                if !row.contains(key)? {
-                    row.set_item(key, value)?;
-                }
-            }
-            if scope.is_some()
-                && !row
-                    .get_item("outcome_reason")?
-                    .map(|v| v.is_truthy())
-                    .transpose()?
-                    .unwrap_or(false)
-            {
-                let issue = row
-                    .get_item("error")?
-                    .and_then(|v| v.extract::<String>().ok())
-                    .filter(|s| !s.is_empty());
-                row.set_item("outcome_reason", issue.as_deref().unwrap_or(message))?;
-            }
-        }
-        if let Some(status) = row
-            .get_item("status")?
-            .and_then(|v| v.extract::<String>().ok())
-        {
-            if let Some(outcome) = conclusion::outcome_from_status(&status) {
-                row.set_item("outcome", outcome)?;
-            }
-        }
-    }
-    Ok(scope.is_some())
 }
 
 pub(super) fn result(

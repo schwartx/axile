@@ -7,16 +7,15 @@ import pytest
 from fastapi import HTTPException
 
 from axile.main.api.routes.portfolio import refresh_portfolio_target_snapshot
-from axile.main.execution import notification_outbox, receipts, records, runtime_locks
-from axile.shared.config import settings
+from axile.main.execution import runtime_locks
 from axile.shared.core import db
 from axile.shared.db.models import now_str
 from axile.shared.native_store import native_operation
 from axile.shared.protocol import account_pb2 as pb
 from axile.shared.repositories import get_account
-from axile.shared.termination import TERMINATION_TRIGGER_TIMEOUT, ExecutionTerminated
 from tests.support._business_facts_test_support import rows, sql
 from tests.support._execution_test_support import create_account, scheduled_account
+from tests.support._native_read_views import persist_terminal
 from tests.workflows.test_account_rpc import account_rpc
 
 
@@ -85,8 +84,6 @@ async def test_cancel_is_bound_to_one_order_and_session(native_database):
 
 @pytest.mark.anyio
 async def test_timeout_alert_recovers_as_unknown_without_repeating(native_database, monkeypatch):
-    monkeypatch.setattr(settings, "system_execution_notification_mode", "function")
-    monkeypatch.setattr(notification_outbox, "recovering", True)
     from tests.support._execution_test_support import seed_execution
 
     monkeypatch.setattr(db, "database_path", lambda: str(native_database))
@@ -103,13 +100,15 @@ async def test_timeout_alert_recovers_as_unknown_without_repeating(native_databa
             "instance_id": rows(native_database, "account_connection_state")[0]["instance_id"],
         },
     )
-    account = await get_account(1)
-    row = await receipts.receipt(key)
-    assert row is not None
-    timeout = ExecutionTerminated(reason="超时", mode="graceful", trigger=TERMINATION_TRIGGER_TIMEOUT)
-
-    await records.finish_termination(row, timeout, account=account)
-    await records.finish_termination(row, timeout, account=account)
+    for _ in range(2):
+        persist_terminal(
+            native_database,
+            key,
+            {"outcome": "terminated", "termination": {"trigger": "timeout", "finished_at": now}},
+            is_success=0,
+            created_at=now,
+            timeout_notification={"event_id": f"system:{key}:execution_timeout", "execution_id": key},
+        )
     await native_operation("notifications_claim", {"account_id": 1})
     await native_operation("notifications_recover", {"finished_at": now_str()})
 

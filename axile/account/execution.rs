@@ -359,10 +359,7 @@ impl Account {
 
 pub(super) fn register(m: &pyo3::Bound<'_, pyo3::types::PyModule>) -> pyo3::PyResult<()> {
     use pyo3::{types::PyModuleMethods, wrap_pyfunction};
-    m.add_function(wrap_pyfunction!(output::session_closed_scope, m)?)?;
-    m.add_function(wrap_pyfunction!(output::normal_session_skip, m)?)?;
     m.add_function(wrap_pyfunction!(output::execution_outcome, m)?)?;
-    m.add_function(wrap_pyfunction!(output::record_conclusion, m)?)?;
     m.add_function(wrap_pyfunction!(output::is_success_status, m)?)?;
     m.add_function(wrap_pyfunction!(request::position_targets, m)?)?;
     m.add_function(wrap_pyfunction!(request::prepare_execution, m)?)?;
