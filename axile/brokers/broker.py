@@ -160,10 +160,6 @@ class Broker(ABC):
         """外部交易接口未实现历史查询时明确报告能力缺失。"""
         raise NotImplementedError
 
-    def _normalize_symbol(self, symbol: str):
-        """返回当前交易接口在统一层使用的规范 symbol."""
-        return symbol
-
     def _market_data_order_symbols(self, symbol: str):
         """返回公开下单行情的查询代码和统一代码。"""
         return symbol, symbol

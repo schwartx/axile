@@ -121,12 +121,16 @@ fn committed(account: Arc<Account>) -> Replies {
 fn subscribe(account: Arc<Account>, payload: Vec<u8>) -> Replies {
     Box::pin(async_stream::try_stream! {
         let invalid=||Status::invalid_argument("无效的订阅主题或筛选范围");
-        let request=WatchRequest::decode(payload.as_slice()).map_err(|_|invalid())?;
+        let mut request=WatchRequest::decode(payload.as_slice()).map_err(|_|invalid())?;
         let topic=request.topic();
         if topic==Topic::Unspecified || if topic==Topic::Activity {
             !orders::valid_symbol(&request.activity_symbol) || request.activity_limit>500
         }else{request.activity_limit!=0 || !request.activity_symbol.is_empty()} {
             Err(invalid())?;
+        }
+        if !request.activity_symbol.is_empty() {
+            let symbol = request.activity_symbol;
+            request.activity_symbol = account.blocking(move |a| a.sdk.canonical(&symbol)).await.map_err(Error::status)?;
         }
         let mut reader=Reader{changed:Some(account.watch.channels[topic as usize].subscribe()),topic,account:account.clone()};
         let mut previous=None;

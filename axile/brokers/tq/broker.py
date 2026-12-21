@@ -16,7 +16,7 @@ from axile.brokers.tq.converters import to_account_assets, to_order, to_price_da
 from axile.brokers.tq.runtime import TQRuntime, snapshot_entity
 from axile.shared._native._trading import AccountAssets, Order, PriceData, Trade
 from axile.shared.constants.trading import OrderDirection, OrderType
-from axile.shared.instrument_catalog_records import Instrument, normalize_catalog_symbol
+from axile.shared.instrument_catalog_records import Instrument
 from axile.shared.market_data_validation import MarketDataUnavailableError
 from axile.shared.models.account_config import TQAccountConfig
 
@@ -249,15 +249,7 @@ class TQBroker(Broker):
 
     def get_pending_orders(self, symbol: str | None = None) -> list[Order]:
         """查询未完成委托，可按品种筛选。"""
-        runtime = self._require_runtime()
-        symbol = normalize_catalog_symbol(symbol) if symbol is not None else None
-        rows = self._query_order_rows()
-        orders = [to_order(row, runtime.resolver) for row in rows]
-        return [
-            order
-            for order in orders
-            if symbol is None or order.symbol == symbol or normalize_catalog_symbol(order.native_symbol) == symbol
-        ]
+        return self.query_recent_orders(symbol)
 
     def reconcile_terminal_order(self, symbol: str, order_id: str) -> Order | None:
         """读取 SDK 订单真实终态；缺失订单保持未知。"""
@@ -271,12 +263,14 @@ class TQBroker(Broker):
 
     def query_trades(self, symbol: str, order_id: str) -> list[Trade]:
         """按委托编号查询成交。"""
-        trades = self.query_recent_trades(self._resolve_trade_symbol(symbol))
+        trades = self.query_recent_trades(symbol)
         return [trade for trade in trades if trade.order_id == order_id]
 
     def query_recent_orders(self, symbol: str | None = None) -> list[Order]:
         """读取天勤当前同步的账户委托集合。"""
         runtime = self._require_runtime()
+        if symbol is not None:
+            symbol = runtime.resolver.to_axile(symbol)
         rows = self._query_order_rows()
         orders = [to_order(row, runtime.resolver) for row in rows]
         return [order for order in orders if symbol is None or order.symbol == symbol]
@@ -284,6 +278,8 @@ class TQBroker(Broker):
     def query_recent_trades(self, symbol: str | None = None) -> list[Trade]:
         """读取天勤当前交易日的账户成交集合。"""
         runtime = self._require_runtime()
+        if symbol is not None:
+            symbol = runtime.resolver.to_axile(symbol)
         rows = self._query_trade_rows()
         trades = [to_trade(row, runtime.resolver) for row in rows]
         return [trade for trade in trades if symbol is None or trade.symbol == symbol]

@@ -4,7 +4,7 @@ const EPS = 1e-9
 
 export function displayTarget(target: TargetWeightSnapshot, positions?: Position[] | null) {
   const closed = new Set(target.portfolio_closed_symbols?.map(s => target.symbols?.[s] ?? s))
-  if (!target.previous || !positions?.every(p => p.symbol && closed.has(p.canonical_symbol ?? p.symbol))) return target
+  if (!target.previous || !positions?.every(p => p.symbol && closed.has(p.symbol))) return target
   return { ...target.previous, closed_calculation: { calculated_at: target.calculated_at!, symbols: target.portfolio_closed_symbols! } }
 }
 
@@ -23,7 +23,7 @@ export function compareHoldings(target: TargetWeightSnapshot | null, positions: 
   if (!quantity && !signal && !Number.isFinite(equity)) return null
   const current = new Map<string, { lots: number; value: number | null }>()
   for (const p of positions) {
-    const symbol = p.canonical_symbol ?? p.symbol
+    const symbol = p.symbol
     const net = p.net_position
     const raw: unknown = net ?? p.volume
     const lots = typeof raw === 'string' && raw.trim() ? Number(raw) : raw

@@ -735,7 +735,6 @@ export interface AccountAssetSnapshotList {
 
 /** 单个持仓（字段随交易接口而异，容错处理）。 */
 export interface Position {
-  canonical_symbol?: string
   net_position?: number
   raw?: string
   symbol?: string

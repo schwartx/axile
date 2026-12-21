@@ -155,7 +155,7 @@ impl Account {
             Topic::Assets => {
                 if let Ok(mut assets) = self.ledger.assets_snapshot() {
                     display_fields(&mut assets);
-                    self.positions(&mut assets, false)?;
+                    Self::positions(&mut assets, false);
                     frame.assets_json = Some(encode(&assets));
                 }
             }
@@ -184,7 +184,7 @@ impl Account {
                 )?;
                 if !snapshot.is_null() {
                     let assets = &mut snapshot["assets"];
-                    self.positions(assets, true)?;
+                    Self::positions(assets, true);
                     snapshot = json!({"id":snapshot["id"],"created_at":snapshot["created_at"],"positions":snapshot["assets"]["positions"],
                         "total_asset":snapshot["assets"]["total_asset"],"available_cash":snapshot["assets"]["available_cash"],
                         "currency":snapshot["assets"]["currency"],"positions_known":snapshot["assets"]["positions_known"]});
@@ -268,7 +268,7 @@ impl Account {
         }
     }
 
-    fn positions(&self, assets: &mut Value, summary: bool) -> Result<()> {
+    fn positions(assets: &mut Value, summary: bool) {
         for position in assets
             .get_mut("positions")
             .and_then(Value::as_array_mut)
@@ -284,17 +284,10 @@ impl Account {
                     )
                 });
             }
-            if let Some(symbol) = position["symbol"].as_str() {
-                let canonical = self.sdk.canonical(symbol)?;
-                if canonical != symbol {
-                    position["canonical_symbol"] = json!(canonical);
-                }
-            }
             if !net.is_null() {
                 position["net_position"] = net;
             }
         }
-        Ok(())
     }
 
     fn project(&self, portfolio: &Value, snapshot: &Value) -> Result<Value> {

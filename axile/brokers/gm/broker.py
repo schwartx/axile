@@ -141,10 +141,6 @@ class GMBroker(Broker):
         self.just_started = False
         self.account_id = self.account_config.account_id if isinstance(self.account_config, GMAccountConfig) else None
 
-    def _normalize_symbol(self, symbol: str) -> str:
-        """将 GM 或 Tushare A 股代码统一为 Tushare 格式."""
-        return GM_SYMBOL_RESOLVER.normalize(symbol)
-
     def connect(self, *, request=None) -> None:
         """初始化并建立GM连接."""
         account_config = self.account_config
@@ -193,7 +189,7 @@ class GMBroker(Broker):
         if self.bridge is None or not self.is_connected():
             raise ConnectionError("GM 交易连接尚未就绪，请先准备账户连接")
         if symbols:
-            codes = [GM_SYMBOL_RESOLVER.to_gm(self._normalize_symbol(symbol)) for symbol in symbols if symbol]
+            codes = [GM_SYMBOL_RESOLVER.to_gm(symbol) for symbol in symbols if symbol]
             self.bridge.request_symbols(list(dict.fromkeys(codes)))
 
     def _request(self, operation: GMSdkOperation, *, timeout: float = 30.0, **kwargs: Any) -> Any:
@@ -503,7 +499,7 @@ class GMBroker(Broker):
     def get_tick_size(self, symbol: str) -> float | None:
         """获取品种的最小价格变动单位."""
         try:
-            symbol = self._normalize_symbol(symbol)
+            symbol = GM_SYMBOL_RESOLVER.normalize(symbol)
             code_parts = symbol.split(".")
             code = code_parts[0] if code_parts else symbol
 

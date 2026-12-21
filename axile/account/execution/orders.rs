@@ -470,9 +470,7 @@ pub(super) fn submit(
     let req = Request {
         ledger: run.engine.ledger.clone(),
         owner: owner.clone().unbind(),
-        symbol: broker
-            .call_method1("_normalize_symbol", (symbol,))?
-            .extract()?,
+        symbol: symbol.clone(),
         execution: Some((slf.clone().unbind(), cmd.clone().unbind())),
         order_id: None,
         event: None,
@@ -538,10 +536,7 @@ pub(super) fn cancel(
             .try_borrow()?
             .clone(),
         owner: owner.clone().unbind(),
-        symbol: owner
-            .getattr("broker")?
-            .call_method1("_normalize_symbol", (&key.0,))?
-            .extract()?,
+        symbol: key.0.clone(),
         execution: command.map(|(r, c)| (r.clone().unbind(), c.clone().unbind())),
         order_id: Some(key.1.clone()),
         event: event.map(String::from),

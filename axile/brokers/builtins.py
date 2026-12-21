@@ -12,7 +12,7 @@ from axile.brokers.algorithm_scopes import (
     gm_algorithm_scope,
 )
 from axile.brokers.cn_futures import (
-    canonicalize_cn_futures_symbol,
+    axile_symbol,
     quantize_cn_futures_quantity,
     signal_contract_rules,
 )
@@ -348,7 +348,7 @@ def _ctp_plugin() -> BrokerPlugin:
         install_extra="ctp",
         max_parallel_symbols=None,
         order_param_model=OrderParamModel.OFFSET,
-        canonicalize_symbol=canonicalize_cn_futures_symbol,
+        canonicalize_symbol=axile_symbol,
         quantize_target_quantity=quantize_cn_futures_quantity,
         signal_contract=signal_contract_rules,
     )
@@ -613,7 +613,7 @@ def _tq_plugin() -> BrokerPlugin:
         install_extra="tqsdk",
         max_parallel_symbols=None,
         order_param_model=OrderParamModel.OFFSET,
-        canonicalize_symbol=canonicalize_cn_futures_symbol,
+        canonicalize_symbol=axile_symbol,
         quantize_target_quantity=quantize_cn_futures_quantity,
         signal_contract=signal_contract_rules,
     )

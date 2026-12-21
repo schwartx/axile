@@ -28,7 +28,6 @@ def sync_orders(ledger, send, read, *, drop_missing=False, force=False, symbol=N
 def repair_missing_trades(broker, ledger, send):
     """只有按单补查的交易接口需要逐笔取回账本缺少的成交。"""
     for symbol, order_id in ledger.missing_orders():
-        symbol = broker._normalize_symbol(symbol)
         rows = send(
             "query_trades",
             partial(broker.query_trades, symbol, order_id),
@@ -40,22 +39,21 @@ def repair_missing_trades(broker, ledger, send):
 
 def get_pending_orders(runtime, symbol=None):
     """核对委托后返回对应品种的账本视图。"""
-    normalized = refresh_pending_orders(runtime, symbol)
-    return runtime.ledger.pending(normalized)
+    if symbol is not None:
+        symbol = runtime.canonical(symbol)
+    refresh_pending_orders(runtime, symbol)
+    return runtime.ledger.pending(symbol)
 
 
-def refresh_pending_orders(runtime, symbol: str | None = None, *, _reservation: int | None = None) -> str | None:
+def refresh_pending_orders(runtime, symbol: str | None = None, *, _reservation: int | None = None) -> None:
     """一次柜台查询更新同一账户委托索引，执行引擎无需导出订单列表。"""
-    normalized = None if symbol is None else runtime.broker._normalize_symbol(symbol)
-
     sync_orders(
         runtime.ledger,
         partial(dispatch, runtime, ticket=_reservation),
-        partial(_read_pending, runtime, normalized),
+        partial(_read_pending, runtime, symbol),
         force=True,
-        symbol=normalized,
+        symbol=symbol,
     )
-    return normalized
 
 
 def _read_pending(runtime, symbol: str | None = None) -> list[Order]:
@@ -70,7 +68,7 @@ def _read_pending(runtime, symbol: str | None = None) -> list[Order]:
 
 def query_trades(runtime, symbol, order_id, _reservation=None):
     """按规范标的和委托号读取逐笔。"""
-    return _query_trades(runtime, runtime.broker._normalize_symbol(symbol), order_id, _reservation)
+    return _query_trades(runtime, runtime.canonical(symbol), order_id, _reservation)
 
 
 def _query_trades(runtime, symbol, order_id, reservation):
@@ -96,7 +94,6 @@ def _read_trades(runtime, symbol: str, order_id: str) -> list[Trade]:
 
 def reconcile_terminal_order(runtime, symbol: str, order_id: str, *, _reservation: int | None = None) -> Order | None:
     """执行核对、管理查询及清理共用一次单笔查询授权。"""
-    symbol = runtime.broker._normalize_symbol(symbol)
 
     def reconcile():
         watermark = runtime.ledger.order_version
@@ -140,7 +137,6 @@ def _accept_order_query(
 
 def repair_order_trades(runtime, symbol: str, order_id: str, *, reservation: int | None = None) -> None:
     """执行账本下发的成交补查，按实时成交入口逐笔交付。"""
-    symbol = runtime.broker._normalize_symbol(symbol)
     rows = _query_trades(runtime, symbol, order_id, reservation)
     deliver_trades(runtime.broker, rows, symbol, order_id)
 
@@ -155,8 +151,7 @@ def deliver_trades(broker, rows, symbol, order_id):
 
 def query_recent_orders(runtime, symbol: str | None = None) -> list[Order]:
     """读取交易接口可查询的近期委托，具体时间范围由交易接口声明。"""
-    normalized = None if symbol is None else runtime.broker._normalize_symbol(symbol)
-    return dispatch(runtime, "query_order", lambda: _read_recent_orders(runtime, normalized), symbol=normalized)
+    return dispatch(runtime, "query_order", lambda: _read_recent_orders(runtime, symbol), symbol=symbol)
 
 
 def _read_recent_orders(runtime, symbol: str | None = None) -> list[Order]:
@@ -173,8 +168,7 @@ def _read_recent_orders(runtime, symbol: str | None = None) -> list[Order]:
 
 def query_recent_trades(runtime, symbol: str | None = None) -> list[Trade]:
     """读取账户近期逐笔成交，不按某一次 execution 过滤。"""
-    normalized = None if symbol is None else runtime.broker._normalize_symbol(symbol)
-    return dispatch(runtime, "query_trades", lambda: _read_recent_trades(runtime, normalized), symbol=normalized)
+    return dispatch(runtime, "query_trades", lambda: _read_recent_trades(runtime, symbol), symbol=symbol)
 
 
 def _read_recent_trades(runtime, symbol: str | None = None) -> list[Trade]:
