@@ -1,13 +1,33 @@
 //! 交易算法订阅的逐笔行情与决策快照。
-use super::{
-    engine::{condition, intent, Request},
-    executor::Executor,
-    ledger::error,
-};
+use super::{executor::Executor, ledger::error};
+use axile_accounting::engine::{Condition, Intent};
 use crate::runtime::price::PyPrice;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use std::collections::{HashMap, VecDeque};
+
+fn condition(kind: &str, ref_id: u64, ready: bool) -> PyResult<Condition> {
+    Ok(match kind {
+        "time" => Condition::Until,
+        "order" => Condition::Order(ref_id, None),
+        "order_quote" => Condition::Order(ref_id, Some(ready)),
+        "quote" => Condition::Quote(ready),
+        "market" => Condition::Market(ready),
+        "trade" => Condition::Trade,
+        _ => return Err(PyValueError::new_err("未知等待条件")),
+    })
+}
+
+pub(super) type Request = (Option<f64>, f64, bool, bool);
+fn intent(kind: &str, handle: u64, q: Request) -> PyResult<Intent> {
+    Ok(match kind {
+        "submit" => Intent::Submit(q),
+        "replace" => Intent::Replace(handle, q),
+        "cancel" => Intent::Cancel(handle),
+        "prepare_replace" => Intent::PrepareReplace(handle),
+        _ => return Err(PyValueError::new_err("未知委托操作")),
+    })
+}
 
 // 每条执行腿独占订阅。仅逐帧消费者需要队列，盘口和决策证据共享不可变快照。
 pub(super) struct Feed {

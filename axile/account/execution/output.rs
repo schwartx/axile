@@ -1,4 +1,5 @@
 //! 账户执行结论取自同一批品种结果，保留委托和首笔行情的原生快照。
+use super::codec::{member, TargetSizingDecision};
 use super::{assets::PyAssets, driver::Run, ledger::snapshot, payload};
 use axile_accounting::{
     conclusion,
@@ -49,6 +50,24 @@ fn symbol_fields(row: &ResultRow, decision: &conclusion::Decision) -> crate::run
         "reason_code":issue.as_ref().map(|v| &v.0), "outcome_reason":issue.as_ref().map(|v| &v.1),
         "error":decision.error, "reason_family":decision.family, "outcome":outcome
     }))
+}
+
+pub(super) fn sizing_model<'py>(
+    py: Python<'py>,
+    symbol: &str,
+    sizing: &Sizing,
+) -> PyResult<Bound<'py, TargetSizingDecision>> {
+    let row = sizing_row(symbol, sizing, Value::Null);
+    let fields = axile_storage::python::json_to_py(py, &row)?;
+    let status = row["status"].as_str().unwrap();
+    fields
+        .bind(py)
+        .set_item("status", member(py, "TargetSizingStatus", status)?)?;
+    let model = Bound::new(py, TargetSizingDecision)?;
+    model
+        .getattr("__dict__")?
+        .call_method1("update", (fields,))?;
+    Ok(model)
 }
 
 pub(in crate::runtime) fn sizing_row(symbol: &str, size: &Sizing, conversion: Value) -> Value {

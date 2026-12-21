@@ -1,9 +1,7 @@
 //! 执行命令在同一进程内传递。只有实际需要该命令的 I/O 适配器才提取载荷。
-use axile_accounting::engine::{self, Command, Condition, Intent};
-use axile_accounting::sizing::Sizing;
+use axile_accounting::engine::{self, Command};
 use super::facts::PyQuantities;
-use super::codec::{member, TargetSizingDecision};
-use pyo3::{exceptions::PyValueError, prelude::*};
+use pyo3::prelude::*;
 
 #[pyclass(frozen, name = "OrderState", module = "axile.shared._native._trading")]
 pub(super) struct PyOrderState {
@@ -43,52 +41,6 @@ super::facts::view! { PyProgress {
     fn position(&self) -> Option<PyQuantities> {
         self.row.0.map(|row| PyQuantities { row })
     }
-}
-
-pub(super) fn sizing_model<'py>(
-    py: Python<'py>,
-    symbol: &str,
-    sizing: &Sizing,
-) -> PyResult<Bound<'py, TargetSizingDecision>> {
-    let row = super::output::sizing_row(symbol, sizing, serde_json::Value::Null);
-    let fields = axile_storage::python::json_to_py(py, &row)?;
-    let status = row["status"].as_str().unwrap();
-    fields
-        .bind(py)
-        .set_item("status", member(py, "TargetSizingStatus", status)?)?;
-    let model = Bound::new(py, TargetSizingDecision)?;
-    model
-        .getattr("__dict__")?
-        .call_method1("update", (fields,))?;
-    Ok(model)
-}
-
-use super::planning::Bounds;
-
-#[pyfunction]
-pub(super) fn volume_bounds(bounds: Bounds, cap: Option<u64>) -> PyResult<Bounds> {
-    crate::runtime::execution::planning::volume_bounds(bounds,cap).map_err(PyValueError::new_err)
-}
-pub(super) fn condition(kind: &str, ref_id: u64, ready: bool) -> PyResult<Condition> {
-    Ok(match kind {
-        "time" => Condition::Until,
-        "order" => Condition::Order(ref_id, None),
-        "order_quote" => Condition::Order(ref_id, Some(ready)),
-        "quote" => Condition::Quote(ready),
-        "market" => Condition::Market(ready),
-        "trade" => Condition::Trade,
-        _ => return Err(PyValueError::new_err("未知等待条件")),
-    })
-}
-pub(super) type Request = (Option<f64>, f64, bool, bool);
-pub(super) fn intent(kind: &str, handle: u64, q: Request) -> PyResult<Intent> {
-    Ok(match kind {
-        "submit" => Intent::Submit(q),
-        "replace" => Intent::Replace(handle, q),
-        "cancel" => Intent::Cancel(handle),
-        "prepare_replace" => Intent::PrepareReplace(handle),
-        _ => return Err(PyValueError::new_err("未知委托操作")),
-    })
 }
 
 // 仅供算法完成和行权授权回调传回原始命令。

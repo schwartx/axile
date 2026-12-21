@@ -179,6 +179,11 @@ pub(crate) type PlanRow = (
     Option<u64>,
     Option<PolicyRow>,
 );
+#[pyfunction(name = "volume_bounds")]
+pub(super) fn py_volume_bounds(bounds: Bounds, cap: Option<u64>) -> PyResult<Bounds> {
+    volume_bounds(bounds, cap).map_err(PyValueError::new_err)
+}
+
 pub(crate) fn volume_bounds(bounds: Bounds, cap: Option<u64>) -> Result<Bounds,String> {
     let (min, max) = bounds;
     let max = max.into_iter().chain(cap).min();
