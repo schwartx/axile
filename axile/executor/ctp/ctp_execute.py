@@ -2326,7 +2326,10 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 if quote.symbol != symbol or valuation_quote_error(quote) is not None:
                     continue
                 self._normalize_quote_time(quote)
-                quote.extra["received_at"] = time.time()
+                received_at = self.market_data_now()
+                if not 0 < quote.timestamp <= (received_at + QUOTE_FUTURE_TOLERANCE_SECONDS) * 1000:
+                    continue
+                quote.extra["received_at"] = received_at
                 quote.extra["valuation_source"] = "ctp_snapshot_last_price"
                 with self._lock:
                     previous = self._valuation_quotes.get(symbol)
@@ -3146,6 +3149,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             valuation_previous = self._valuation_quotes.get(q.symbol)
             if (
                 not out_of_order
+                and 0 < q.timestamp <= latest_allowed_time * 1000
                 and valuation_quote_error(q) is None
                 and (valuation_previous is None or q.timestamp > valuation_previous.timestamp)
             ):

@@ -2,6 +2,8 @@
 
 from datetime import date, timedelta
 
+from axile.executor.ctp.quote_time import resolve_quote_time
+from axile.executor.ctp_product_sessions import get_ctp_product_sessions
 from axile.executor.tq import TQExecutor
 
 
@@ -11,3 +13,12 @@ def test_no_night_session_before_holiday_or_with_missing_calendar():
     assert TQExecutor._night_session_check(calendar, thursday).error == "CALENDAR_UNAVAILABLE"
     calendar.update({thursday + timedelta(days=i): False for i in (1, 2, 3)})
     assert TQExecutor._night_session_check(calendar, thursday).error == "CLOSED"
+
+
+def test_dce_night_close_snapshot_precedes_monday_live_quotes():
+    """收盘快照若落到周一晚间，会阻塞整个日盘的持仓估值。"""
+    sessions = get_ctp_product_sessions("DCE", "c")
+    value, _, _ = resolve_quote_time(
+        "2026-12-21T23:00:00.030000+08:00", "20261221", sessions, lambda day: day.weekday() < 5
+    )
+    assert value == "2026-12-18T23:00:00.030000+08:00"
