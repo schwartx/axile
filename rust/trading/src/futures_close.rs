@@ -15,9 +15,20 @@ fn futures_close_presets(compressed: bool) -> &'static [u8] {
     }
 }
 
-#[pyfunction]
-fn contract_prefix(symbol: &str) -> Option<&str> {
-    axile_accounting::futures::contract_prefix(symbol)
+#[pyfunction(signature = (symbol, exchange=""))]
+fn contract_product(symbol: &str, exchange: &str) -> Option<(&'static str, &'static str)> {
+    let prefix = axile_accounting::futures::contract_prefix(symbol)?;
+    let (venue, code, _) = axile_accounting::china_futures::local_product(prefix, exchange)?;
+    Some((venue, code))
+}
+
+#[pyfunction(signature = (symbol, exchange=""))]
+fn native_contract(symbol: &str, exchange: &str) -> String {
+    let prefix = axile_accounting::futures::contract_prefix(symbol).unwrap_or(symbol);
+    match axile_accounting::china_futures::local_product(prefix, exchange) {
+        Some((_, code, _)) => format!("{code}{}", &symbol[prefix.len()..]),
+        None => symbol.to_owned(),
+    }
 }
 
 #[pyfunction]
@@ -63,9 +74,16 @@ pub(crate) fn policy(
     }
 }
 
+#[pyfunction]
+fn product_sessions() -> Vec<axile_accounting::china_futures::Product> {
+    axile_accounting::china_futures::products().collect()
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(futures_close_presets, m)?)?;
-    m.add_function(wrap_pyfunction!(contract_prefix, m)?)?;
+    m.add_function(wrap_pyfunction!(contract_product, m)?)?;
+    m.add_function(wrap_pyfunction!(native_contract, m)?)?;
+    m.add_function(wrap_pyfunction!(product_sessions, m)?)?;
     m.add_function(wrap_pyfunction!(futures_product, m)?)?;
     m.add(
         "PRESET_VERSION",

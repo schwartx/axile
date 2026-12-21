@@ -12,15 +12,6 @@ fn targets(fields: &Bound<'_, PyDict>) -> PyResult<Targets> {
         .map(|(s, q)| Ok((s.extract()?, q.extract()?)))
         .collect()
 }
-// 只读取渠道提供的产品目录，匹配及优先级均由 Targets 决定。
-fn products(py: Python<'_>, channel: &str, controlled: bool) -> PyResult<Vec<(String, String)>> {
-    if !controlled || !matches!(channel, "ctp" | "tq") {
-        return Ok(vec![]);
-    }
-    py.import("axile.common.china_futures")?
-        .getattr("FUTURES_PRODUCTS")?
-        .extract()
-}
 
 #[pyfunction]
 #[pyo3(signature=(target,held,forbidden_symbols,risk_symbols,channel=""))]
@@ -32,11 +23,6 @@ pub(super) fn position_targets<'py>(
     risk_symbols: Vec<String>,
     channel: &str,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let products = products(
-        py,
-        channel,
-        !forbidden_symbols.is_empty() || !risk_symbols.is_empty(),
-    )?;
     let current = target.map(targets).transpose()?.unwrap_or_default();
     let plan = engine::Targets::from((
         current,
@@ -44,7 +30,7 @@ pub(super) fn position_targets<'py>(
         HashSet::new(),
         forbidden_symbols.into_iter().collect(),
         risk_symbols.into_iter().collect(),
-        products,
+        matches!(channel, "ctp" | "tq"),
     ));
     let result = PyDict::new(py);
     for (symbol, weight, ..) in plan.candidates(&held, |_| true) {
@@ -63,7 +49,7 @@ pub(super) fn start(request: &Bound<'_, PyAny>) -> PyResult<engine::Start> {
                 HashSet::new(),
                 HashSet::new(),
                 HashSet::new(),
-                vec![],
+                false,
             )
                 .into(),
             ..Default::default()
@@ -81,11 +67,7 @@ fn execution_inputs(request: &Bound<'_, PyAny>) -> PyResult<engine::Start> {
     let account = request.getattr("config")?;
     let forbidden: Vec<String> = request.getattr("forbidden_symbols")?.extract()?;
     let risk: Vec<String> = request.getattr("risk_symbols")?.extract()?;
-    let products = products(
-        request.py(),
-        &account.getattr("trade_channel")?.extract::<String>()?,
-        !forbidden.is_empty() || !risk.is_empty(),
-    )?;
+    let channel: String = account.getattr("trade_channel")?.extract()?;
     let current = targets(target.getattr("targets")?.cast::<PyDict>()?)?;
     let previous = request
         .getattr("last_target")?
@@ -99,7 +81,7 @@ fn execution_inputs(request: &Bound<'_, PyAny>) -> PyResult<engine::Start> {
         closed.into_iter().collect(),
         forbidden.into_iter().collect(),
         risk.into_iter().collect(),
-        products,
+        matches!(channel.as_str(), "ctp" | "tq"),
     );
     Ok(engine::Start {
         targets: inputs.into(),
@@ -110,13 +92,8 @@ fn execution_inputs(request: &Bound<'_, PyAny>) -> PyResult<engine::Start> {
 /// 市场日历由入口一次判定，品种窗口按上海本地分钟匹配。
 type Market = (String, bool, i64, u16, Option<i64>);
 
-fn minute(time: &Bound<'_, PyAny>) -> PyResult<u16> {
-    Ok(time.getattr("hour")?.extract::<u16>()? * 60 + time.getattr("minute")?.extract::<u16>()?)
-}
-
 #[pyfunction]
 pub(super) fn product_deadlines(
-    py: Python<'_>,
     market: Market,
     symbols: Vec<String>,
 ) -> PyResult<engine::Deadlines> {
@@ -127,35 +104,19 @@ pub(super) fn product_deadlines(
     if !matches!(channel.as_str(), "ctp" | "tq") {
         return Ok(symbols.into_iter().map(|s| (s, end)).collect());
     }
-    let table = py
-        .import("axile.common.china_futures")?
-        .getattr("PRODUCT_SESSIONS")?;
-    let products = products(py, &channel, true)?;
-    let mut windows = HashMap::new();
     let mut allowed = HashMap::new();
     for symbol in symbols {
         let unknown = || PyValueError::new_err(format!("{symbol} 未配置合约交易时段"));
         // 风控范围可以写品种代码，报单窗口只接受带月份的合约。
         let local = symbol.rsplit('.').next().unwrap_or_default();
         axile_accounting::futures::contract_prefix(local).ok_or_else(unknown)?;
-        let scope = engine::futures_scope(&symbol, &products).ok_or_else(unknown)?;
-        if !windows.contains_key(&scope) {
-            let mut close = None;
-            for part in table
-                .get_item(scope.split_once('.').ok_or_else(unknown)?)?
-                .try_iter()?
-            {
-                let part = part?;
-                let start = minute(&part.getattr("time_begin")?)?;
-                let finish = minute(&part.getattr("time_end")?)?;
-                if let Some(stop) = engine::session_end(start, finish, now) {
-                    close = Some(midnight + i64::from(stop) * 60);
-                    break;
-                }
-            }
-            windows.insert(scope.clone(), close);
-        }
-        if let Some(close) = windows[&scope] {
+        let (_, _, windows) =
+            axile_accounting::china_futures::scope(&symbol).ok_or_else(unknown)?;
+        if let Some(stop) = windows
+            .iter()
+            .find_map(|&(start, end)| engine::session_end(start, end, now))
+        {
+            let close = midnight + i64::from(stop) * 60;
             allowed.insert(symbol, Some(close));
         }
     }
@@ -200,7 +161,7 @@ pub(super) fn prepare_execution(
         .map_err(super::ledger::error)?;
     let rows = start.targets.candidates(&held, |_| true);
     let symbols = rows.iter().filter(|r| !r.3).map(|r| r.0.clone()).collect();
-    let deadlines = Arc::new(product_deadlines(request.py(), market, symbols)?);
+    let deadlines = Arc::new(product_deadlines(market, symbols)?);
     let all_closed = !rows.is_empty() && deadlines.is_empty();
     start.targets.restrict(deadlines.clone(), rows);
     Ok(PreparedExecution {

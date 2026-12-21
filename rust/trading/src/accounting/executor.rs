@@ -248,8 +248,8 @@ impl PyExecutor {
 use axile_accounting::execution::Positions;
 use axile_accounting::sizing::Specification;
 #[pyfunction]
-pub(super) fn futures_scope(symbol: &str, products: Vec<(String, String)>) -> Option<String> {
-    axile_accounting::engine::futures_scope(symbol, &products)
+pub(super) fn futures_scope(symbol: &str) -> Option<String> {
+    axile_accounting::engine::futures_scope(symbol)
 }
 #[pyfunction]
 pub(super) fn clear_targets(

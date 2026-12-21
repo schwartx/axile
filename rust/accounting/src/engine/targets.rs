@@ -7,7 +7,7 @@ pub type Input = (
     HashSet<String>,
     HashSet<String>,
     HashSet<String>,
-    Vec<(String, String)>,
+    bool,
 );
 
 #[derive(Default)]
@@ -17,35 +17,26 @@ pub struct Targets {
     closed: HashSet<String>,
     forbidden: HashSet<String>,
     risk: HashSet<String>,
-    products: Vec<(String, String)>,
+    cn_futures: bool,
     deadlines: Option<std::sync::Arc<Deadlines>>,
 }
 
 impl From<Input> for Targets {
-    fn from((current, previous, closed, forbidden, risk, products): Input) -> Self {
+    fn from((current, previous, closed, forbidden, risk, cn_futures): Input) -> Self {
         Self {
             current,
             previous,
             closed,
             forbidden,
             risk,
-            products,
+            cn_futures,
             deadlines: None,
         }
     }
 }
 
-pub fn futures_scope(symbol: &str, products: &[(String, String)]) -> Option<String> {
-    let symbol = symbol.trim();
-    let (market, local) = symbol
-        .split_once('.')
-        .map_or((None, symbol), |(m, c)| (Some(m), c));
-    let name = crate::futures::contract_prefix(local).unwrap_or(local);
-    let mut hits = products.iter().filter(|(m, c)| {
-        c.eq_ignore_ascii_case(name) && market.is_none_or(|s| s.eq_ignore_ascii_case(m))
-    });
-    let (m, c) = hits.next()?;
-    hits.next().is_none().then(|| format!("{m}.{c}"))
+pub fn futures_scope(symbol: &str) -> Option<String> {
+    crate::china_futures::scope(symbol).map(|(venue, code, _)| format!("{venue}.{code}"))
 }
 
 /// 左闭右开；午夜前入场时，次日收盘分钟可超过 1440。
@@ -83,13 +74,13 @@ impl Targets {
     fn matches(&self, symbol: &str, codes: &HashSet<String>) -> bool {
         !codes.is_empty()
             && (codes.contains(symbol)
-                || futures_scope(symbol, &self.products).is_some_and(|p| codes.contains(&p)))
+                || self.cn_futures && futures_scope(symbol).is_some_and(|p| codes.contains(&p)))
     }
     pub(super) fn excluded(&self, symbol: &str) -> bool {
         self.matches(symbol, &self.forbidden)
     }
 
-    // 各入口只提供自己的品种范围。当前目标优先，补零项不能覆盖已有目标。
+    // 当前目标优先，补零项不能覆盖已有目标。
     pub fn candidates(
         &self,
         held: &HashSet<String>,
