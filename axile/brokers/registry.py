@@ -5,7 +5,9 @@ from __future__ import annotations
 from importlib import metadata
 from threading import RLock
 
+from axile.brokers.connection_progress import connection_progress_scope
 from axile.brokers.contracts import BrokerPlugin
+from axile.shared.serialization import from_payload, parse_input
 
 ENTRY_POINT_GROUP = "axile.brokers"
 
@@ -184,3 +186,43 @@ def get_registered_broker_entry_point(broker_type: str) -> metadata.EntryPoint |
     """查找已注册交易接口的入口点，供执行环境归属核验。"""
     with _lock:
         return _registered_entry_points.get(broker_type.strip().lower())
+
+
+def login(runtime):
+    """登录指定账户。"""
+    plugin = runtime.plugin
+    if plugin.connect_account is None:
+        raise NotImplementedError("当前交易接口不支持连接交易账户")
+    plugin.connect_account(from_payload(plugin.account_config_model, runtime.config.account_config))
+
+
+def create(runtime):
+    """创建柜台实例并绑定当前连接的回调。"""
+    plugin = runtime.plugin
+    factory = plugin.trading_broker_factory
+    if factory is None:
+        raise ValueError("该交易接口不支持交易执行")
+    config = parse_input(
+        plugin.account_config_model, {**runtime.config.account_config, "broker_type": runtime.broker_type}
+    )
+    with connection_progress_scope(runtime._progress):
+        return factory(config)
+
+
+def history_prices(runtime, symbol, closes):
+    """查询历史价格并上报进度。"""
+    plugin = runtime.plugin
+    if not plugin.history_prices or not plugin.configure_market_data:
+        raise NotImplementedError("该交易接口不支持历史行情")
+    from axile.shared.market_data import market_config
+
+    market = market_config(runtime.broker_type, runtime.config.account_config)
+    return plugin.history_prices(market, symbol, closes, None, runtime.advance)
+
+
+def history_trades(runtime, orders):
+    """查询历史成交并上报进度。"""
+    provider = runtime.plugin.history_trades
+    if provider is None:
+        raise NotImplementedError("该交易接口不支持历史成交")
+    return provider(runtime.config.account_config, orders, runtime.advance)

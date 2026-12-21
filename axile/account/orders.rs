@@ -166,7 +166,7 @@ impl Account {
     }
 
     fn verify_orders(&self) -> Result<()> {
-        self.sdk.refresh_orders()?;
+        self.broker.refresh_orders()?;
         let active: HashSet<_> = self
             .ledger
             .read(|ledger| ledger.pending(None))
@@ -183,7 +183,7 @@ impl Account {
             .map(order_key)
             .collect();
         for key in tracked {
-            if !active.contains(&key) && self.sdk.reconcile_order(&key).is_err() {
+            if !active.contains(&key) && self.broker.reconcile_order(&key).is_err() {
                 eprintln!("撤单终态待核实 {key:?}");
             }
         }
@@ -196,7 +196,7 @@ impl Account {
         self.require_ready()?;
         self.risk.scoped(self, "manual_cancel", || {
             if !self.ledger.read(|ledger| ledger.complete()) {
-                self.sdk.refresh_orders()?;
+                self.broker.refresh_orders()?;
             }
             let order = self
                 .ledger
@@ -205,7 +205,7 @@ impl Account {
                 .map(|(row, _)| row)
                 .find(|o| &o.0 == key);
             let Some(order) = order else {
-                self.sdk.reconcile_order(key)?;
+                self.broker.reconcile_order(key)?;
                 return Ok(
                     match self
                         .ledger
@@ -226,7 +226,7 @@ impl Account {
             };
             let (state, message) = if !activity::active(&order.1 .4) {
                 ("failed", "订单状态未知，未提交撤单")
-            } else if self.sdk.cancel(key, event)? {
+            } else if self.broker.cancel(key, event)? {
                 ("submitted", "撤单请求已提交，等待实际回报")
             } else {
                 ("failed", "撤单请求未提交成功")
@@ -245,7 +245,7 @@ impl Account {
             }
         }
         let key = (order.symbol, order.order_id);
-        self.sdk.validate_cancel(&key)?;
+        self.broker.validate_cancel(&key)?;
         let _resources = self.resources.lock().unwrap();
         let mut commands = self.cancellations.lock().unwrap();
         if request.instance_id != self.session_id() {
@@ -306,7 +306,7 @@ impl Account {
             return Err(Error::unsupported("该交易接口暂不支持流水同步，请手工录入"));
         }
         if assets {
-            let data = self.query(|| self.sdk.assets())?;
+            let data = self.query(|| self.broker.assets())?;
             db::asset_snapshot_write(
                 &self.path,
                 &json!({"account_id":self.account_id,"created_at":self.clock.now(),"account_assets":data}),
@@ -315,7 +315,7 @@ impl Account {
         if !flows {
             return Ok(String::new());
         }
-        let result=self.query(||self.sdk.cash_flows()).and_then(|rows|Ok(db::cash_flows(&self.path,&json!({
+        let result=self.query(||self.broker.cash_flows()).and_then(|rows|Ok(db::cash_flows(&self.path,&json!({
             "op":"sync","account_id":self.account_id,"rows":rows,"now":self.clock.now(),"config_key":self.key}))?));
         match result {
             Ok(_) => Ok("updated".into()),
@@ -366,7 +366,7 @@ impl Account {
                     self.verify_orders()?;
                 }
                 if orders || trades {
-                    let target = if symbol.is_empty() { String::new() } else { self.sdk.canonical(symbol)? };
+                    let target = if symbol.is_empty() { String::new() } else { self.broker.canonical(symbol)? };
                     self.sync_activity(&target, orders, trades)
                 } else {
                     Ok(Vec::new())

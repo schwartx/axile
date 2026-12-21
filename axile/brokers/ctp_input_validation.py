@@ -46,3 +46,9 @@ def validate_cancel_id(value: object) -> str:
     ):
         raise CTPInputValidationError("订单编号格式不正确")
     return value
+
+
+def validate_cancel(symbol: str, order_id: str) -> None:
+    """撤单受理前即可校验身份，无需建立连接。"""
+    validate_instrument(symbol)
+    validate_cancel_id(order_id)

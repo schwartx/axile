@@ -7,7 +7,8 @@ from functools import partial
 from typing import Literal
 
 from axile.algorithms.utils.clock import get_default_clock
-from axile.shared import market_data_validation, order_queries
+from axile.brokers.orders import sync_orders
+from axile.shared import market_data_validation
 from axile.shared._native._trading import (
     AccountAssets,
     Order,
@@ -69,7 +70,7 @@ def _assets(broker, ledger, send, positions, execution):
             raw=encode_fields(diagnostics),
         )
 
-    order_queries.sync_orders(
+    sync_orders(
         ledger,
         send,
         lambda: _identify_all(ledger, broker.query_recent_orders()),

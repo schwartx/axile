@@ -60,7 +60,7 @@ pub(crate) struct Account {
     pub broker_type: String,
     pub clock: Arc<clock::Clock>,
     pub config: Mutex<Value>,
-    pub sdk: Broker,
+    pub broker: Broker,
     pub ledger: Ledger,
     pub risk: Risk,
     pub replay: Arc<Replay>,
@@ -110,7 +110,7 @@ impl Account {
         &self.settings["brokers"][&self.broker_type]
     }
 
-    pub fn start(startup: Startup, ledger: Ledger, sdk: Broker) -> Result<Option<Running>> {
+    pub fn start(startup: Startup, ledger: Ledger, broker: Broker) -> Result<Option<Running>> {
         let Startup {
             database,
             account_id,
@@ -146,7 +146,7 @@ impl Account {
             key,
             broker_type,
             config: Mutex::new(config),
-            sdk,
+            broker,
             clock,
             calendar: schedule::Calendar::new(&settings)?,
             settings,
@@ -175,7 +175,7 @@ impl Account {
             lost: AtomicBool::new(false),
         });
         account.replay.bind(&account);
-        account.sdk.bind(&account)?;
+        account.broker.bind(&account)?;
         account.recover()?;
         if !diagnostic {
             account.configure()?;

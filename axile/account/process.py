@@ -60,7 +60,6 @@ def _settings():
 def start(account_id, handshake, *, clock=None, parent=False):
     """加载插件后将账户生命周期交给原生运行时。"""
     from axile.algorithms.utils.clock import set_default_clock
-    from axile.brokers.sdk import BrokerSDK
     from axile.shared._native import _core
 
     clock = clock or _core.AccountClock()
@@ -69,7 +68,6 @@ def start(account_id, handshake, *, clock=None, parent=False):
         handshake["database"],
         account_id,
         handshake["token"],
-        BrokerSDK(),
         _settings(),
         clock,
         socket=handshake.get("socket"),

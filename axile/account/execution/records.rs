@@ -251,6 +251,6 @@ impl Account {
                 }
             }
         }
-        json!({"inputs":inputs,"assets":current,"now":self.clock.now(),"account_mark":self.sdk.account_mark().unwrap_or_default()})
+        json!({"inputs":inputs,"assets":current,"now":self.clock.now(),"account_mark":self.broker.account_mark().unwrap_or_default()})
     }
 }

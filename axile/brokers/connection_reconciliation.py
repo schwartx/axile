@@ -1,21 +1,5 @@
 """正式连接与临时验证共用的账户就绪核对。"""
 
-from axile.shared import asset_observations, order_queries
-
-
-def reconcile_account_connection(runtime) -> None:
-    """资产和委托只查询一次；交易接口已完成的对账快照可以复用。"""
-    monitor = runtime.broker.connection
-    monitor.step("account_assets", "running")
-    report_assets(monitor, asset_observations.get_account_assets(runtime))
-    current = runtime.ledger.order_view()
-    if not current["complete"]:
-        order_queries.refresh_pending_orders(runtime)
-        current = runtime.ledger.order_view()
-    for order in current["data"]:
-        if not order.is_active():
-            order_queries.reconcile_terminal_order(runtime, order.symbol, order.order_id)
-
 
 def report_assets(monitor, snapshot):
     """校验并展示本次柜台观测。"""

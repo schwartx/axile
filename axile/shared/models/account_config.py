@@ -10,7 +10,6 @@ from urllib.parse import urlsplit
 
 from msgspec import Meta
 
-from axile.brokers.ctp_input_validation import validate_credential
 from axile.shared.broker_type import BrokerType
 
 _CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f]")
@@ -160,6 +159,8 @@ class CTPAccountConfig(BaseAccountConfig):
         """校验 CTP 凭据字段非空且为单行。"""
         value = _validate_single_line(value, info)
         if info != "password":
+            from axile.brokers.ctp_input_validation import validate_credential
+
             return validate_credential(info, value)
         return value
 

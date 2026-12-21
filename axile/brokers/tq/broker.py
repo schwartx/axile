@@ -9,6 +9,7 @@ from functools import partial
 from typing import cast
 from uuid import uuid4
 
+from axile.brokers import catalog_execution
 from axile.brokers.broker import Broker, planning_references
 from axile.brokers.market_data import MarketDataStatus
 from axile.brokers.order_volume_limits import is_positive_integer_volume
@@ -434,3 +435,58 @@ class TQBroker(Broker):
         else:
             quotes = runtime.quote_snapshots(symbols) if symbols else {}
         return to_account_assets(account, positions, runtime.resolver, quotes)
+
+    def read_quotes(self, symbols):
+        """读取组合所需的行情快照。"""
+        catalog_execution.prepare_quotes(self.account, symbols)
+        return self.get_market_data(symbols)
+
+    def planning_quotes(self, symbols, references):
+        """分别读取必要行情和参考行情。"""
+        catalog_execution.prepare_quotes(self.account, symbols)
+        return self._get_planning_market_data(symbols, references)
+
+    def prepare_trade_symbol(self, symbol):
+        """补齐交易标的的合约信息。"""
+        if catalog_execution._catalog_record(self, symbol) is None:
+            catalog_execution.ensure_instrument_symbols(self.account, [symbol])
+
+    def tick_size(self, symbol, quote):
+        """读取当前合约的最小价格步长。"""
+        if quote is not None and (quote.price_tick or 0) > 0:
+            return quote.price_tick
+        return super().tick_size(symbol, quote)
+
+    def read_assets(self, *, positions="broker", execution=None):
+        """读取账户资产及持仓。"""
+        if positions == "broker" and self.account.ledger.execution is not None:
+            return self.account.ledger.read_assets(None, execution=execution)
+        return super().read_assets(positions=positions, execution=execution)
+
+    def initial_assets(self, expected, require_positions=False, quantity=False):
+        """优先复用本轮执行已核准的持仓基准。"""
+        if not quantity:
+            return super().initial_assets(expected, require_positions)
+        from axile.brokers.tq import fills
+
+        ledger = self.account.ledger
+        execution = ledger.initial_execution(expected, require_positions)
+        if execution is not None:
+            return ledger.read_assets(None, execution=execution)
+        return fills.get_account_assets(self.account, execution=expected, valuation_cache_only=True)
+
+    def send_order(self, authorize, symbol, direction, order_type, volume, price, **kwargs):
+        """在实际发送委托时确认授权。"""
+        from axile.brokers.order_volume_limits import user_max_single_order_size
+
+        maximum = user_max_single_order_size(kwargs.get("trade_rule"))
+        if maximum is not None and volume > maximum:
+            raise ValueError(f"TqSdk 委托数量 {volume} 超过单笔上限 {maximum}")
+        catalog_execution.ensure_instrument_symbols(self.account, [symbol])
+        return self.place_order(
+            symbol, direction, order_type, volume, price, offset_flag=kwargs["offset_flag"], authorize=authorize
+        )
+
+    def send_cancel(self, symbol, order_id, authorize, event_id):
+        """提交撤单并返回柜台受理结果。"""
+        return self.cancel_order(symbol, order_id, authorize=authorize)

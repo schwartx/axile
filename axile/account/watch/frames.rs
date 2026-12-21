@@ -136,7 +136,7 @@ impl Account {
             Topic::Estimate => {
                 let _guard = self.watch.estimates.lock().unwrap();
                 let active = self.ready()?;
-                let mut value = self.sdk.estimate(active).unwrap_or_default();
+                let mut value = self.broker.estimate(active).unwrap_or_default();
                 if let Some(until) = value
                     .as_object_mut()
                     .and_then(|row| row.remove("valid_until"))
@@ -299,7 +299,7 @@ impl Account {
                 symbols
                     .into_iter()
                     .map(|s| {
-                        let alias = self.sdk.canonical(&s).map_err(|e| {
+                        let alias = self.broker.canonical(&s).map_err(|e| {
                             axile_storage::error::AnalysisError::new("INVALID_REQUEST", e.message)
                         })?;
                         Ok((s, alias))
@@ -350,7 +350,7 @@ impl Account {
             )
         {
             let alias = self
-                .sdk
+                .broker
                 .canonical(quotes[symbol]["symbol"].as_str().unwrap_or(symbol))?;
             if alias != symbol {
                 aliases[symbol] = json!(alias);
@@ -358,7 +358,7 @@ impl Account {
         }
         let mut times = json!({});
         for quote in quotes.as_object().into_iter().flat_map(|v| v.values()) {
-            times[self.sdk.canonical(quote["symbol"].as_str().unwrap())?] =
+            times[self.broker.canonical(quote["symbol"].as_str().unwrap())?] =
                 quote["update_time"].clone();
         }
         target["symbols"] = aliases;
@@ -379,7 +379,7 @@ impl Account {
             .unwrap()
             .iter()
             .filter_map(Value::as_str)
-            .map(|s| self.sdk.canonical(s))
+            .map(|s| self.broker.canonical(s))
             .collect::<Result<HashSet<_>>>()?;
         let mut before = snapshot["id"].clone();
         loop {
@@ -401,7 +401,7 @@ impl Account {
                 let projected = self.project(portfolio, item)?;
                 if let Some(sizes) = projected["quantities"].as_object() {
                     for symbol in sizes.keys() {
-                        if !closed.contains(&self.sdk.canonical(symbol)?) {
+                        if !closed.contains(&self.broker.canonical(symbol)?) {
                             continue 'next;
                         }
                     }

@@ -1,10 +1,22 @@
 //! Python 账户进程入口。回调只持有账户弱引用。
 use super::{
-    broker::Broker, catalog::Instruments, clock::AccountClock, codec, error::Busy, execution,
-    ledger::{self, assets, facts, Ledger}, pb, quota::{dispatch, risk::{self, AccountRisk}}, replay::{self, Replay}, Account, Result, Startup,
+    broker::Broker,
+    catalog::Instruments,
+    clock::AccountClock,
+    codec,
+    error::Busy,
+    execution,
+    ledger::{self, assets, facts, Ledger},
+    pb,
+    quota::{
+        dispatch,
+        risk::{self, AccountRisk},
+    },
+    replay::{self, Replay},
+    Account, Result, Startup,
 };
 use axile_storage::python::json_to_py;
-use pyo3::types::{PyBytes, PyWeakrefMethods, PyWeakrefReference};
+use pyo3::types::PyBytes;
 use pyo3::{
     exceptions::{PyConnectionError, PyRuntimeError},
     prelude::*,
@@ -20,12 +32,11 @@ use tokio::task::JoinHandle;
 impl Broker {
     pub(super) fn bind(&self, account: &Arc<Account>) -> Result<()> {
         Python::attach(|py| {
-            let sdk = self.plugin.bind(py);
             let runtime = Bound::new(
                 py,
                 AccountRuntime {
                     owner: Arc::downgrade(account),
-                    sdk: pyo3::types::PyWeakrefReference::new(sdk)?.unbind(),
+                    config: Default::default(),
                     recording: account.replay.clone(),
                     clock: Py::new(py, AccountClock(account.clock.clone()))?,
                     port: Default::default(),
@@ -38,23 +49,38 @@ impl Broker {
                 Instruments {
                     owner: Arc::downgrade(account),
                     source: Default::default(),
-                    error: sdk.getattr("catalog_error")?.unbind(),
+                    error: py
+                        .import("axile.shared.instrument_catalog")?
+                        .getattr("CatalogError")?
+                        .unbind(),
                 },
             )?;
-            sdk.setattr("runtime", &runtime)?;
-            sdk.setattr("risk", AccountRisk(Arc::downgrade(account)))?;
-            sdk.setattr("catalog", &catalog)?;
+            runtime.setattr("ledger", self.ledger.bind(py))?;
+            runtime.setattr("risk", AccountRisk(Arc::downgrade(account)))?;
+            runtime.setattr("catalog", &catalog)?;
+            let plugin = py
+                .import("axile.brokers")?
+                .call_method1("get_broker_plugin", (&account.broker_type,))?;
+            runtime.setattr("plugin", &plugin)?;
+            runtime.setattr(
+                "session_kind",
+                plugin
+                    .getattr("descriptor")?
+                    .getattr("schedule")?
+                    .getattr("kind")?,
+            )?;
+            runtime.setattr("logger", py.import("loguru")?.getattr("logger")?)?;
+            let _ = self.runtime.set(runtime.into_any().unbind());
             let _ = self.catalog.set(catalog.unbind());
             Ok(())
         })
     }
-
 }
 
-#[pyclass(frozen, module = "axile.shared._native._core")]
+#[pyclass(frozen, dict, module = "axile.shared._native._core")]
 struct AccountRuntime {
     owner: Weak<Account>,
-    sdk: Py<PyWeakrefReference>,
+    config: Mutex<Option<(String, Py<PyAny>)>>,
     recording: Arc<Replay>,
     #[pyo3(get)]
     clock: Py<AccountClock>,
@@ -87,14 +113,13 @@ fn monitor_parent(account: Weak<Account>) -> mpsc::Sender<()> {
 #[pymethods]
 impl AccountRuntime {
     #[staticmethod]
-    #[pyo3(signature=(database,account_id,token,sdk,settings,clock,*,socket=None,diagnostic=false,parent=false))]
+    #[pyo3(signature=(database,account_id,token,settings,clock,*,socket=None,diagnostic=false,parent=false))]
     #[allow(clippy::too_many_arguments)]
     fn start(
         py: Python<'_>,
         database: String,
         account_id: i64,
         token: String,
-        sdk: Py<PyAny>,
         settings: &[u8],
         clock: &AccountClock,
         socket: Option<String>,
@@ -103,13 +128,9 @@ impl AccountRuntime {
     ) -> PyResult<Option<Py<Self>>> {
         let settings =
             serde_json::from_slice(settings).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        let ledger = sdk
-            .bind(py)
-            .getattr("ledger")?
-            .cast::<Ledger>()?
-            .try_borrow()?
-            .clone();
-        let broker = Broker::new(sdk.clone_ref(py));
+        let book = py.import("axile.shared.ledger")?.call_method0("Ledger")?;
+        let ledger = book.cast::<Ledger>()?.try_borrow()?.clone();
+        let broker = Broker::new(book.unbind());
         let startup = Startup {
             database,
             account_id,
@@ -124,7 +145,7 @@ impl AccountRuntime {
             Account::start(startup, ledger, broker)
         })?;
         let Some(run) = running else { return Ok(None) };
-        let runtime: Py<Self> = sdk.getattr(py, "runtime")?.extract(py)?;
+        let runtime: Py<Self> = run.account.broker.runtime.get().unwrap().extract(py)?;
         let state = runtime.get();
         let _ = state.port.set(run.port);
         *state.worker.lock().unwrap() = Some(run.worker);
@@ -155,28 +176,28 @@ impl AccountRuntime {
         Ok(self.owner()?.broker_type.clone())
     }
     #[getter]
-    fn sdk<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.sdk.bind(py).upgrade().ok_or_else(closed)
+    fn broker(&self, py: Python<'_>) -> Option<Py<PyAny>> {
+        self.owner.upgrade()?.broker.current(py)
     }
     #[getter]
-    fn ledger<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.sdk(py)?.getattr("ledger")
-    }
-    #[getter]
-    fn broker<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.sdk(py)?.getattr("broker")
-    }
-    #[getter]
-    fn config<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.sdk(py)?.getattr("config")
-    }
-    #[getter]
-    fn risk<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.sdk(py)?.getattr("risk")
-    }
-    #[getter]
-    fn catalog<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.sdk(py)?.getattr("catalog")
+    fn config(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let version = self.config_time()?;
+        if let Some((_, value)) = self
+            .config
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|(v, _)| *v == version)
+        {
+            return Ok(value.clone_ref(py));
+        }
+        let model = py.import("axile.shared.db.models")?.getattr("Account")?;
+        let value = py
+            .import("axile.shared.serialization")?
+            .call_method1("from_payload", (model, self.config_data(py)?))?
+            .unbind();
+        *self.config.lock().unwrap() = Some((version, value.clone_ref(py)));
+        Ok(value)
     }
     #[getter]
     fn quota(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {

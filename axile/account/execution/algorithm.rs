@@ -133,8 +133,8 @@ impl Run {
         snapshot: Py<PyAssets>,
     ) -> Result<Arc<Py<Self>>> {
         Python::attach(|py| {
-            let sdk = broker.plugin.bind(py);
-            let book = sdk
+            let broker = broker.runtime.get().unwrap().bind(py);
+            let book = broker
                 .getattr("ledger")?
                 .cast_into::<Ledger>()
                 .map_err(PyErr::from)?;
@@ -144,7 +144,7 @@ impl Run {
             let run = Bound::new(
                 py,
                 Run {
-                    owner: broker.plugin.clone_ref(py),
+                    owner: broker.clone().unbind(),
                     book: book.clone().unbind(),
                     engine: Arc::new(engine),
                     key: key.into(),

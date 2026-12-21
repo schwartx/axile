@@ -235,7 +235,7 @@ impl<'a> Trade<'a> {
             })?;
         self.bind()?;
         let (long, short) = account.leverages(config);
-        let raw=account.sdk.portfolio(code,self.key,&json!({"long_leverage":long,"short_leverage":short,"weight_precision":config["weight_precision"]}))?;
+        let raw=account.broker.portfolio(code,Some(self.key),&json!({"long_leverage":long,"short_leverage":short,"weight_precision":config["weight_precision"]}))?;
         self.checkpoint()?;
         let mode = &raw["mode"];
         let precision = config["weight_precision"].as_f64().unwrap();
@@ -284,17 +284,17 @@ impl<'a> Trade<'a> {
         let mut initial = None;
         let positions = self.facts["require_portfolio_positions"] == true;
         if self.clear {
-            initial = Some(account.sdk.initial_assets(self.key, false, false)?);
+            initial = Some(account.broker.initial_assets(self.key, false, false)?);
             let (target, previous) = account
                 .ledger
-                .clear_targets(account.sdk.split_positions()?)?;
+                .clear_targets(account.broker.split_positions()?)?;
             self.facts["curr_target"] = target;
             self.facts["last_target"] = previous;
         }
-        let product_controls = account.sdk.resolve_symbols(&mut self.facts, Some(self.key))?;
+        let product_controls = account.broker.resolve_symbols(&mut self.facts, Some(self.key))?;
         let (assets, snapshot) = match initial {
             Some(assets) => assets,
-            None => account.sdk.initial_assets(self.key, positions, self.facts["target_mode"] == "quantity")?,
+            None => account.broker.initial_assets(self.key, positions, self.facts["target_mode"] == "quantity")?,
         };
         let held = account.ledger.lock().held_symbols()?;
         let plan = planning::prepare_plan(

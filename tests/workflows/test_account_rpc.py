@@ -10,7 +10,6 @@ import pytest
 from axile.account.process import _settings
 from axile.algorithms.utils.clock import get_default_clock, set_default_clock
 from axile.brokers.schedule_clock import SCHEDULER_TIMEZONE
-from axile.brokers.sdk import BrokerSDK
 from axile.main.execution import receipts
 from axile.shared._native import _core
 from axile.shared.core import db
@@ -25,18 +24,17 @@ async def account_rpc(path, *, scheduled=False):
     before = get_default_clock()
     point = datetime(2026, 12, 18, 9, 17, tzinfo=SCHEDULER_TIMEZONE)
     clock = _core.AccountClock(int(point.timestamp() * 1_000_000))
-    sdk = BrokerSDK()
     settings = _settings()
     set_default_clock(clock)
     try:
-        runtime = _core.AccountRuntime.start(str(path), 1, "test", sdk, settings, clock, diagnostic=not scheduled)
+        runtime = _core.AccountRuntime.start(str(path), 1, "test", settings, clock, diagnostic=not scheduled)
         credentials = grpc.composite_channel_credentials(
             grpc.local_channel_credentials(), grpc.access_token_call_credentials("test")
         )
         async with grpc.aio.secure_channel(f"127.0.0.1:{runtime.port}", credentials) as channel:
             stub = AccountServiceStub(channel)
             try:
-                yield stub, sdk, clock, runtime.instance_id
+                yield stub, runtime, clock, runtime.instance_id
             finally:
                 await stub.Terminate(pb.TerminateRequest(), timeout=3)
                 async with asyncio.timeout(5):

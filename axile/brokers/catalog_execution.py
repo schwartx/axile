@@ -5,7 +5,6 @@ from __future__ import annotations
 from contextvars import ContextVar
 
 from axile.brokers.cn_futures import axile_symbol
-from axile.shared import asset_observations
 from axile.shared._native import _trading
 from axile.shared.instrument_catalog import CatalogError
 from axile.shared.instrument_catalog_records import Instrument, normalize_catalog_symbol
@@ -140,7 +139,7 @@ def _prepare_symbols(runtime, symbols, execution):
     _check_catalog(runtime)
     if runtime.broker_type == "ctp":
         assets = (
-            asset_observations.initial_assets(runtime, execution)
+            runtime.broker.initial_assets(execution)
             if execution is not None
             else runtime.ledger.read_assets(None, execution=None)
         )
@@ -155,11 +154,6 @@ def _prepare_symbols(runtime, symbols, execution):
     if execution is not None:
         catalog_frozen.set(True)
     return broker._resolve_trade_symbol
-
-
-def _prepare_trade_symbol(runtime, symbol):
-    if runtime.broker_type == "tq" and _catalog_record(runtime.broker, symbol) is None:
-        ensure_instrument_symbols(runtime, [symbol])
 
 
 def _check_catalog(runtime):

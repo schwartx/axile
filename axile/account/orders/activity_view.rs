@@ -42,7 +42,7 @@ impl Account {
             let name = optional(target).unwrap_or("账户");
             for label in &labels {
                 let result = if *label == "委托" {
-                    self.sdk.recent_orders(optional(target)).map(|rows| {
+                    self.broker.recent_orders(optional(target)).map(|rows| {
                         let count = rows.len();
                         self.ledger.write(|ledger| {
                             for order in rows {
@@ -52,7 +52,7 @@ impl Account {
                         count
                     })
                 } else {
-                    self.sdk.recent_trades(optional(target)).and_then(|rows| {
+                    self.broker.recent_trades(optional(target)).and_then(|rows| {
                         let count = rows.len();
                         self.ledger.trades(rows, errors)?;
                         Ok(count)

@@ -25,11 +25,11 @@ from axile.algorithms.utils.clock import (
     clock_now_ms,
     get_default_clock,
 )
-from axile.brokers import catalog_execution
+from axile.brokers import catalog_execution, ctp
 from axile.brokers.broker import Broker, planning_references
 from axile.brokers.cn_futures import canonicalize_cn_futures_symbol, czce_is_option_instrument
 from axile.brokers.connection_state import connection_error_scope, preserve_connection_failure
-from axile.brokers.ctp import control_request
+from axile.brokers.ctp import control_request, settlement
 from axile.brokers.ctp.connection import initialization_problem, report_ctp_failure, report_ctp_stage
 from axile.brokers.ctp.connection_details import step_details
 from axile.brokers.ctp.converters import (
@@ -1697,3 +1697,111 @@ class CTPBroker(Broker):
         self._monitoring = False
         self._fail_waiters(ConnectionError("CTP 会话已关闭"))
         self._market_connected = self._trader_connected = False
+
+    def read_quotes(self, symbols):
+        """读取组合所需的行情快照。"""
+        catalog_execution.prepare_quotes(self.account, symbols)
+        return self.get_market_data(symbols)
+
+    def planning_quotes(self, symbols, references):
+        """分别读取必要行情和参考行情。"""
+        catalog_execution.prepare_quotes(self.account, symbols)
+        return self._get_planning_market_data(symbols, references)
+
+    def product_instruments(self, symbols):
+        """按品种查询合约列表。"""
+        return ctp.query_catalog(self.account, symbols, by_product=True)
+
+    def margin_rates(self, symbol):
+        """按额度查询合约保证金率。"""
+        return ctp.query_margin_rates(self.account, symbol)
+
+    def commission_rates(self, symbol):
+        """按额度查询合约手续费率。"""
+        return ctp.query_commission_rates(self.account, symbol)
+
+    def signal_rates(self, symbol):
+        """查询信号账户的合约费率。"""
+        return ctp.query_signal_rates(self.account, symbol)
+
+    def statement(self, day):
+        """读取指定交易日的结算单。"""
+        return ctp.query_statement(self.account, day)
+
+    def valuation_quote(self, symbol):
+        """获取持仓估值行情。"""
+        return settlement.get_valuation_quote(self.account, symbol)
+
+    def check_orders(self):
+        """核对规划期间新增的回报。"""
+        settlement.check_orders(self.account)
+
+    def require_order_ready(self, key):
+        """检查本轮委托会话是否有效。"""
+        settlement._require_ctp_order_ready(self.account, key)
+
+    def repair_trades(self):
+        """补查成交并校准委托身份。"""
+        return settlement.query_repair_trades(self.account)
+
+    order_error = settlement.CtpRequestError
+
+    def initial_assets(self, expected, require_positions=False, quantity=False):
+        """优先复用本轮执行已核准的持仓基准。"""
+        return settlement.initial_assets(self.account, expected, require_positions)
+
+    def cash_flows(self):
+        """查询账户出入金流水。"""
+        from axile.shared.serialization import to_payload
+
+        return to_payload(ctp.dispatch(self.account, "ReqQryTransferSerial", self.get_account_cash_flows), mode="json")
+
+    def _read_pending(self, symbol):
+        return self._read_recent_orders(symbol)
+
+    def _read_order(self, symbol, order_id):
+        return ctp.dispatch(self.account, "ReqQryOrder", partial(self.reconcile_terminal_order, symbol, order_id))
+
+    def _read_trades(self, symbol, order_id):
+        return [trade for trade in self._read_recent_trades(symbol) if trade.order_id == order_id]
+
+    def _read_recent_orders(self, symbol):
+        return ctp.dispatch(self.account, "ReqQryOrder", partial(self.query_recent_orders, symbol))
+
+    def _read_recent_trades(self, symbol):
+        return settlement.query_recent_trades(self.account, symbol)
+
+    def exercise(self, symbol, action, volume, authorize):
+        """按 CTP 请求名发送期权操作。"""
+
+        def submit():
+            authorize()
+            return self.submit_option_action(symbol=symbol, action=action, volume=volume)
+
+        return ctp.dispatch(self.account, ctp.option_insert_name(action), submit, symbol=symbol, action=action)
+
+    def send_order(self, authorize, symbol, direction, order_type, volume, price, **kwargs):
+        """在实际发送委托时确认授权。"""
+        from axile.brokers.ctp_input_validation import validate_instrument
+
+        validate_instrument(symbol)
+        catalog_execution.ensure_instrument_symbols(self.account, [symbol])
+        req, order = self.prepare_order(symbol, direction, order_type, volume, price, **kwargs)
+        return self.send_prepared_order(req, order, authorize=partial(authorize, order))
+
+    def send_cancel(self, symbol, order_id, authorize, event_id):
+        """提交撤单并返回柜台受理结果。"""
+        from axile.brokers.ctp_input_validation import validate_cancel
+
+        validate_cancel(symbol, order_id)
+        key = settlement.cancel_order_key(self.account, symbol, order_id)
+
+        def cancel():
+            authorize()
+            try:
+                return self.cancel_order(symbol, order_id, key=key, event_id=event_id)
+            except Exception:
+                self.account.ledger.invalidate_assets()
+                raise
+
+        return ctp.dispatch(self.account, "ReqOrderAction", cancel, symbol=symbol)

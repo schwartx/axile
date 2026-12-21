@@ -270,3 +270,31 @@ def connection_progress_scope(tracker: ConnectionProgressTracker) -> Iterator[No
         yield
     finally:
         _progress.reset(token)
+
+
+def begin_progress(runtime, connected):
+    """为一次连接或恢复创建进度回调。"""
+    tracker = runtime.broker.connection.progress if connected else None
+    if tracker is None or tracker.run.status != "running":
+        tracker = ConnectionProgressTracker(
+            str(runtime.broker_type),
+            "recovery" if connected else "connect",
+            observer=lambda data: runtime.observe({"kind": "progress", "progress": data}),
+        )
+    runtime._progress = tracker
+    if connected:
+        tracker.step("recover_connection", "running")
+        tracker.step("recover_connection", "passed")
+
+    def finish(details):
+        try:
+            if details is None:
+                tracker.finish()
+            else:
+                error = RuntimeError(details.get("technical_detail") or details.get("message") or "连接失败")
+                vars(error).update(details)
+                tracker.finish("failed", connection_step_error(error))
+        finally:
+            runtime._progress = None
+
+    return finish

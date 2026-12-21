@@ -571,3 +571,55 @@ class GMBroker(Broker):
             )
             logger.exception(f"启动掘金终端失败: {e}")
             raise
+
+    def read_assets(self, *, positions="broker", execution=None):
+        """读取账户资产及持仓。"""
+        if positions == "broker" and self.account.ledger.execution is not None:
+            return self.account.ledger.read_assets(None, execution=execution)
+        return super().read_assets(positions=positions, execution=execution)
+
+    def _read_order(self, symbol, order_id):
+        from axile.brokers.gm import reports
+
+        return reports.reconcile_terminal_order(self.account, symbol, order_id)
+
+    def _read_pending(self, symbol):
+        from axile.brokers.gm import reports
+
+        return reports.get_pending_orders(self.account, symbol)
+
+    def _read_trades(self, symbol, order_id):
+        from axile.brokers.gm import reports
+
+        return reports.query_trades(self.account, symbol, order_id)
+
+    def _read_recent_orders(self, symbol):
+        from axile.brokers.gm import reports
+
+        return reports.query_recent_orders(self.account, symbol)
+
+    def _read_recent_trades(self, symbol):
+        from axile.brokers.gm import reports
+
+        return reports.query_recent_trades(self.account, symbol)
+
+    def send_order(self, authorize, symbol, direction, order_type, volume, price, **kwargs):
+        """在实际发送委托时确认授权。"""
+        from axile.brokers.gm import reports
+
+        if direction == OrderDirection.SELL:
+            reports.check_sell(self.account, symbol, volume)
+        order = self.place_order(
+            symbol=symbol,
+            direction=direction,
+            order_type=order_type,
+            volume=volume,
+            price=price,
+            authorize=authorize,
+            **kwargs,
+        )
+        return reports.identify(self.account.ledger, order)
+
+    def send_cancel(self, symbol, order_id, authorize, event_id):
+        """提交撤单并返回柜台受理结果。"""
+        return self.cancel_order(symbol, order_id, authorize=authorize)

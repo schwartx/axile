@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING, cast
 from axile.algorithms.utils.clock import clock_monotonic
 from axile.brokers.market_data import MarketDataUnavailable
 from axile.brokers.simulation import SimulationAccount
-from axile.shared import asset_observations
 from axile.shared._native._trading import PriceData
 from axile.shared.context import Context, ContextSettings
 from axile.shared.models.portfolio_target import PortfolioTarget
@@ -26,7 +25,7 @@ from axile.shared.python_output import capture_python_output
 if TYPE_CHECKING:
     from multiprocessing.process import BaseProcess
 
-    from axile.brokers.sdk import BrokerSDK
+    from axile.shared._native._core import AccountRuntime
 
 PORTFOLIO_FUNCTION_TIMEOUT_SECONDS = 30.0
 """手动试算、刷新或预览共用的时间上限。"""
@@ -212,7 +211,7 @@ def run_portfolio_child(
         process.close()
 
 
-def run_account_portfolio(owner: BrokerSDK, code, key, options):
+def run_account_portfolio(owner: AccountRuntime, code, key, options):
     """运行用户函数，复用本次执行已经校准的账户快照。"""
     from axile.shared.error_details import json_error_value
     from axile.shared.serialization import to_payload
@@ -245,12 +244,12 @@ def run_account_portfolio(owner: BrokerSDK, code, key, options):
                 output=output,
             )
         else:
-            read_assets = partial(asset_observations.initial_assets, owner, key) if key else None
+            read_assets = partial(owner.broker.initial_assets, key) if key else None
             if options.get("preview"):
                 read_assets = partial(owner.ledger.read_assets, None, execution=None)
-            reference = owner.valuation_quote if owner.broker_type == "ctp" and not key else None
+            reference = owner.broker.valuation_quote if owner.broker_type == "ctp" and not key else None
             context = Context(
-                owner.runtime,
+                owner,
                 read_assets=read_assets,
                 settings=settings,
                 reference_quote_reader=reference,

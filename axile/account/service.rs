@@ -113,7 +113,7 @@ async fn dispatch(
                             if cancelled.is_closed() {
                                 break;
                             }
-                            match a.sdk.valuation_quote(&symbol) {
+                            match a.broker.valuation_quote(&symbol) {
                                 Ok(quote) => {
                                     quotes.quotes_json.insert(symbol, encode(&quote));
                                 }
@@ -173,7 +173,7 @@ impl Account {
         let response = match method {
             "GetExecution" => self.status(read(input)?)?.encode_to_vec(),
             "GetConnectionTable" => self.connection_table(read(input)?)?.encode_to_vec(),
-            "GetInstruments" => self.sdk.fetch(read(input)?)?.encode_to_vec(),
+            "GetInstruments" => self.broker.fetch(read(input)?)?.encode_to_vec(),
             "Sync" => self.sync(read(input)?)?.encode_to_vec(),
             "GetAssets" => {
                 read::<Empty>(input)?;
@@ -212,7 +212,7 @@ impl Account {
                 self.require_ready()?;
                 let rows = self
                     .risk
-                    .scoped(self, "order_query", || self.sdk.repair_trades())?;
+                    .scoped(self, "order_query", || self.broker.repair_trades())?;
                 Trades {
                     trades_json: rows.iter().map(encode).collect(),
                 }
@@ -242,12 +242,12 @@ impl Account {
             }
             "GetIncomeStatement" => {
                 let date: StatementDate = read(input)?;
-                let rows = self.query(|| self.sdk.income(&date.day))?;
+                let rows = self.query(|| self.broker.income(&date.day))?;
                 Ok(IncomeStatement { rows }.encode_to_vec())
             }
             "GetSignalParameters" => {
                 let request: Symbols = read(input)?;
-                let values = self.query(|| self.sdk.signal_parameters(request.symbols))?;
+                let values = self.query(|| self.broker.signal_parameters(request.symbols))?;
                 Ok(SignalParameters {
                     parameters_json: encode(&values),
                 }
@@ -268,9 +268,9 @@ impl Account {
                 }
                 self.require_settlement_queries()?;
                 let rates = self.query(|| match method {
-                    "GetMarginRates" => self.sdk.margin_rates(&symbol),
-                    "GetCommissionRates" => self.sdk.commission_rates(&symbol),
-                    _ => self.sdk.signal_rates(&symbol),
+                    "GetMarginRates" => self.broker.margin_rates(&symbol),
+                    "GetCommissionRates" => self.broker.commission_rates(&symbol),
+                    _ => self.broker.signal_rates(&symbol),
                 })?;
                 Ok(Rates {
                     rates_json: encode(&rates),
@@ -288,7 +288,7 @@ impl Account {
             "GetProductInstruments" => {
                 self.require_settlement_queries()?;
                 let request: Symbols = read(input)?;
-                let rows = self.query(|| self.sdk.product_instruments(request.symbols))?;
+                let rows = self.query(|| self.broker.product_instruments(request.symbols))?;
                 Ok(Instruments { rows }.encode_to_vec())
             }
             _ => Err(Error::unsupported("未知账户方法")),
@@ -305,7 +305,7 @@ impl Account {
     }
 
     fn statement(&self, day: &str) -> Result<Value> {
-        let mut result = self.query(|| self.sdk.statement(day))?;
+        let mut result = self.query(|| self.broker.statement(day))?;
         let documents = result["documents"]
             .as_array_mut()
             .ok_or_else(|| Error::invalid("结算单缺少文档"))?;

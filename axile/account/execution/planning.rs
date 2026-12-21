@@ -246,7 +246,7 @@ pub(super) fn algorithm<'a>(py: Python<'_>, run: &'a Run, symbol: &str) -> PyRes
 pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult<engine::Reply> {
     let owner = run.owner.bind(py);
     let broker = owner.getattr("broker")?;
-    let model = owner.getattr("order_param_model")?;
+    let model = broker.getattr("parameter_model")?;
     let offset = model.eq("offset")?;
     let inputs = &run.inputs;
     let assets = run.snapshot.lock().unwrap().clone_ref(py);
@@ -258,7 +258,7 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
     let mut rows = Vec::new();
     for (symbol, weight, probe) in candidates {
         let rule = json_to_py(py, &inputs.rules(symbol))?.into_bound(py);
-        owner.call_method1("prepare_trade_symbol", (symbol,))?;
+        broker.call_method1("prepare_trade_symbol", (symbol,))?;
         let mut spec = None;
         if probe {
             let sample = pricing
@@ -276,7 +276,7 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
     let (blocking, refs, unchanged) = cmd
         .quote_requests(&run.engine.ledger.lock(), facts)
         .map_err(super::ledger::error)?;
-    let quotes = owner.call_method1("planning_quotes", (blocking, PyTuple::new(py, refs)?))?;
+    let quotes = broker.call_method1("planning_quotes", (blocking, PyTuple::new(py, refs)?))?;
     let mut plans = Vec::new();
     let mut errors = Vec::new();
     for (symbol, weight, rule) in rows {
@@ -372,7 +372,7 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
                 }
                 err
             })?;
-        let tick: Option<f64> = owner
+        let tick: Option<f64> = broker
             .call_method1(
                 "tick_size",
                 (symbol, if quote.is_none() { &reference } else { &quote }),

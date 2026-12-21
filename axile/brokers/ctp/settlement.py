@@ -8,9 +8,6 @@ from functools import partial
 from axile.algorithms.utils.clock import clock_now, clock_now_iso
 from axile.brokers import catalog_execution
 from axile.brokers.ctp import dispatch
-from axile.brokers.ctp.broker import (
-    _position_catalog_symbols,
-)
 from axile.brokers.ctp.converters import (
     account_fields,
     to_account_assets,
@@ -25,7 +22,6 @@ from axile.brokers.ctp.errors import (
 from axile.brokers.ctp.market_data import quote_request
 from axile.brokers.ctp.order_identity import insert_error_detail, insert_reject_identity, stable_order_id
 from axile.brokers.ctp.quote_time import resolve_quote_time
-from axile.shared import order_queries
 from axile.shared._native._trading import AccountAssets, Order, PriceData, Trade, Turnover, cancel_all_orders
 from axile.shared.china_futures import (
     get_product_sessions,
@@ -94,11 +90,13 @@ def sync_positions(runtime, execution=None):
     """柜台分别查询持仓和资金时，按账本版本核对查询期间收到的回报。"""
     ledger = runtime.ledger
     if not ledger.complete:
-        order_queries.refresh_pending_orders(runtime)
+        runtime.broker.refresh_orders()
     revision = ledger.revision
     broker = runtime.broker
     account = _query_cash(runtime)
     positions = dispatch(runtime, "ReqQryInvestorPosition", broker.query_positions)
+    from axile.brokers.ctp.broker import _position_catalog_symbols
+
     catalog_execution.ensure_instrument_symbols(runtime, _position_catalog_symbols(positions))
     quotes, errors = valuation_quotes(
         broker, partial(dispatch, runtime), positions, cache_only=ledger.execution is not None
@@ -199,7 +197,7 @@ def cancel_order_key(runtime, symbol: str, order_id: str) -> dict[str, object]:
     key = (symbol, order_id)
     order = runtime.ledger.order(key)
     if order is None or not order.native_identity:
-        order_queries.refresh_pending_orders(runtime, symbol)
+        runtime.broker.refresh_orders(symbol)
         order = runtime.ledger.order(key)
     if order is None or not order.native_identity:
         raise ValueError(f"找不到订单撤单键: {order_id}")
@@ -288,7 +286,7 @@ def query_recent_trades(runtime, symbol=None):
         return identified()
     except CtpRequestError:
         # 正式登录不预加载历史委托，遇到旧会话成交才补齐订单身份。
-        _index_order_identities(runtime, order_queries.query_recent_orders(runtime, symbol))
+        _index_order_identities(runtime, runtime.broker.recent_orders(symbol))
     return identified()
 
 

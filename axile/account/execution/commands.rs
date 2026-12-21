@@ -1,4 +1,5 @@
 //! 逐条处理原生引擎发出的命令。调用 SDK 期间释放账本借用。
+use crate::runtime::broker::query;
 use super::{
     driver::Run,
     assets::PyAssets,
@@ -112,7 +113,7 @@ pub(super) fn perform(slf: &Bound<'_, Run>, cmd: &Bound<'_, PyCommand>) -> PyRes
     match action {
         Action::Plan(_) => return planning::plan(py, run, &cmd.get().0),
         Action::Subscribe(symbols) => {
-            let quotes = owner.call_method1("subscribe", (symbols.clone(),))?;
+            let quotes = owner.getattr("broker")?.call_method1("subscribe_quotes", (symbols.clone(),))?;
             for symbol in symbols {
                 let initial = quotes.call_method1("get", (symbol,))?.extract()?;
                 let mut strategies = run.strategies.lock().unwrap();
@@ -134,7 +135,7 @@ pub(super) fn perform(slf: &Bound<'_, Run>, cmd: &Bound<'_, PyCommand>) -> PyRes
         }
         Action::CheckOrders => {
             run.checkpoint()?;
-            owner.call_method0("check_orders")?;
+            owner.getattr("broker")?.call_method0("check_orders")?;
         }
         Action::Exercise(..) | Action::QueryExercise(_) => {
             let symbol = &cmd.get().0.symbol;
@@ -142,8 +143,8 @@ pub(super) fn perform(slf: &Bound<'_, Run>, cmd: &Bound<'_, PyCommand>) -> PyRes
                 let authorize = py
                     .import("functools")?
                     .call_method1("partial", (slf.getattr("authorize_exercise")?, cmd))?;
-                py.import("axile.brokers.orders")?
-                    .call_method1("exercise", (owner, symbol, action, *qty, authorize))?
+                owner.getattr("broker")?
+                    .call_method1("exercise", (symbol, action, *qty, authorize))?
             } else if let Action::QueryExercise(id) = action {
                 owner
                     .getattr("broker")?
@@ -169,39 +170,6 @@ pub(super) fn perform(slf: &Bound<'_, Run>, cmd: &Bound<'_, PyCommand>) -> PyRes
     Ok(reply)
 }
 
-fn query(owner: &Bound<'_, PyAny>, action: &Action, ticket: Option<u64>) -> PyResult<()> {
-    let py = owner.py();
-    let queries = py.import("axile.shared.order_queries")?;
-    let kw = PyDict::new(py);
-    kw.set_item(
-        if matches!(action, Action::Trades(_)) {
-            "reservation"
-        } else {
-            "_reservation"
-        },
-        ticket,
-    )?;
-    match action {
-        Action::QueryOrders => {
-            queries.call_method("refresh_pending_orders", (owner, py.None()), Some(&kw))?
-        }
-        Action::Reconcile((s, id)) => {
-            queries.call_method("reconcile_terminal_order", (owner, s, id), Some(&kw))?
-        }
-        Action::Trades((s, id)) => {
-            queries.call_method("repair_order_trades", (owner, s, id), Some(&kw))?
-        }
-        Action::Cleanup(Cleanup::Query(s)) => {
-            queries.call_method1("refresh_pending_orders", (owner, s))?
-        }
-        Action::Cleanup(Cleanup::Reconcile((s, id))) => {
-            queries.call_method1("reconcile_terminal_order", (owner, s, id))?
-        }
-        _ => unreachable!(),
-    };
-    Ok(())
-}
-
 fn refresh(py: Python<'_>, run: &Run) -> PyResult<()> {
     let owner = run.owner.bind(py);
     let issue = if !run.engine.ledger.lock().settled() {
@@ -210,8 +178,8 @@ fn refresh(py: Python<'_>, run: &Run) -> PyResult<()> {
         let kw = PyDict::new(py);
         kw.set_item("positions", "local")?;
         kw.set_item("execution", &run.key)?;
-        match owner
-            .call_method("assets", (), Some(&kw))
+        match owner.getattr("broker")?
+            .call_method("read_assets", (), Some(&kw))
             .and_then(|assets| PyAssets::settlement_snapshot(assets.extract()?, py))
         {
             Ok((snapshot, issue)) => {

@@ -11,10 +11,10 @@ from axile.brokers.connection_progress import (
 )
 from axile.brokers.connection_reconciliation import confirm_orders, report_assets
 from axile.brokers.contracts import ConnectionProgress
+from axile.brokers.orders import sync_orders
 from axile.shared._native._trading import Quota
 from axile.shared.ledger import Ledger
 from axile.shared.models.account_config import BaseAccountConfig
-from axile.shared.order_queries import sync_orders
 
 
 @contextmanager

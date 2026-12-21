@@ -59,7 +59,7 @@ impl Run {
         self.authorize(&cmd.0, valuable)?;
         self.owner
             .bind(py)
-            .call_method1("require_order_ready", (&self.key,))?;
+            .getattr("broker")?.call_method1("require_order_ready", (&self.key,))?;
         invalidate_assets(&self.engine.ledger, self.book.bind(py))
     }
     fn allows(&self, symbol: &str) -> bool {
@@ -113,7 +113,7 @@ impl Request {
             .getattr("check_orders")?
             .is_truthy()?
         {
-            owner.call_method1("require_order_ready", (&run.key,))?;
+            owner.getattr("broker")?.call_method1("require_order_ready", (&run.key,))?;
         }
         run.authorize(&cmd.get().0, None)?;
         let Action::Submit(s) = &cmd.get().0.action else {
@@ -150,7 +150,7 @@ impl Request {
             )
         };
         let kw = PyDict::new(py);
-        if owner.getattr("order_param_model")?.eq("offset")? {
+        if owner.getattr("broker")?.getattr("parameter_model")?.eq("offset")? {
             kw.set_item("offset_flag", s.offset)?;
             kw.set_item("trade_rule", rules)?;
         }
@@ -159,10 +159,9 @@ impl Request {
             kw.set_item("reduce_only", s.reduce_only)?;
         }
         let fields = self.fields.bind(py).as_any();
-        let mut order = py.import("axile.brokers.orders")?.call_method(
+        let mut order = owner.getattr("broker")?.call_method(
             "send_order",
             (
-                owner,
                 authorize,
                 &self.symbol,
                 fields.get_item("direction")?,
@@ -316,9 +315,9 @@ impl Request {
             .import("functools")?
             .call_method1("partial", (slf.getattr("authorize")?, confirm))?;
         if let Some(id) = &req.order_id {
-            let result = py.import("axile.brokers.orders")?.call_method1(
+            let result = owner.getattr("broker")?.call_method1(
                 "send_cancel",
-                (owner, &req.symbol, id, authorize, &req.event),
+                (&req.symbol, id, authorize, &req.event),
             );
             match &result {
                 Err(err) => req.failed(&book, err)?,
@@ -367,7 +366,6 @@ impl Request {
             }
             if stock
                 && !owner
-                    .getattr("runtime")?
                     .call_method0("stock_cancel_allowed")?
                     .is_truthy()?
             {
@@ -389,7 +387,6 @@ impl Request {
             if stock
                 && matches!(&cmd.get().0.action,Action::Submit(s) if s.market)
                 && owner
-                    .getattr("runtime")?
                     .call_method0("stock_auction")?
                     .is_truthy()?
             {
@@ -411,7 +408,7 @@ impl Request {
                 );
                 let volume = order.getattr("volume")?.extract()?;
                 if !self.ledger.lock().submit(key.clone(), volume) {
-                    return Err(PyErr::from_value(owner.call_method1(
+                    return Err(PyErr::from_value(owner.getattr("broker")?.call_method1(
                         "order_error",
                         ("原委托不属于本轮或未核清、补单额度不足或报单编号重复，禁止下单",),
                     )?));

@@ -236,7 +236,7 @@ impl Account {
             if scope.is_empty() {
                 Vec::new()
             } else {
-                self.sdk
+                self.broker
                     .history_trades(&scope)
                     .map_err(|e| history_error(e, "成交"))?
             }
@@ -274,7 +274,7 @@ impl Account {
         let mut result = Vec::new();
         for (symbol, closes) in groups {
             let prices = self
-                .sdk
+                .broker
                 .history_prices(symbol, closes.keys().copied().collect())
                 .map_err(|e| history_error(e, "行情"))?;
             for (at, times) in closes {

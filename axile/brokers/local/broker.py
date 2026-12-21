@@ -363,3 +363,30 @@ class LocalBroker(Broker):
     def cancel_order(self, symbol, order_id):
         """本地委托已经终结。"""
         return False
+
+    @property
+    def parameter_model(self):
+        """返回当前柜台的报单参数类型。"""
+        return self.order_param_model
+
+    def read_quotes(self, symbols):
+        """读取组合所需的行情快照。"""
+        return self.get_market_data(symbols)
+
+    def send_order(self, authorize, symbol, direction, order_type, volume, price, **kwargs):
+        """在实际发送委托时确认授权。"""
+        from functools import partial
+
+        from axile.shared.market_data_validation import quote_error
+
+        return self.place_order(
+            symbol,
+            direction,
+            order_type,
+            volume,
+            price,
+            authorize=authorize,
+            validate_quote=partial(quote_error, self.account, symbol=symbol),
+            execution_id=self.account.ledger.execution,
+            **kwargs,
+        )
