@@ -898,14 +898,11 @@ fn symbols(conn: &Connection, id: &Value, result: &mut Object) -> Result<(), Str
     let conversions = symbol_paths(&conversions)?;
     let ticks = load(conn, "execution_symbol_tick", "record_id", id)?;
     let targets = load(conn, "execution_symbol_target", "record_id", id)?;
-    for rows in [&collections, &results, &sizings, &ticks, &targets] {
-        let mut paths = std::collections::HashSet::new();
-        for row in rows {
-            if !paths.insert(text(row, "path")?) {
-                return Err(invalid("duplicate symbol fact path"));
-            }
-        }
-    }
+    let collections = symbol_paths(&collections)?;
+    let results = symbol_paths(&results)?;
+    let sizings = symbol_paths(&sizings)?;
+    let ticks = symbol_paths(&ticks)?;
+    let targets = symbol_paths(&targets)?;
     let mut tick_names = vec![
         "symbol".to_string(),
         "last_price".into(),
@@ -926,29 +923,23 @@ fn symbols(conn: &Connection, id: &Value, result: &mut Object) -> Result<(), Str
         .map(|s| s.to_string()),
     );
     let tick_refs = tick_names.iter().map(String::as_str).collect::<Vec<_>>();
-    for name in ["symbol_results", "first_ticks", "target_volume"] {
+    for (name, source) in [
+        ("symbol_results", &results),
+        ("first_ticks", &ticks),
+        ("target_volume", &targets),
+    ] {
         let path = format!("/{name}");
-        let Some(root) = find(&collections, "path", &path)? else {
+        let Some(root) = collections.get(path.as_str()) else {
             continue;
         };
         let mut value = node(root, &[])?;
         if let Some(map) = value.as_object_mut() {
-            let source = if name == "symbol_results" {
-                &results
-            } else if name == "first_ticks" {
-                &ticks
-            } else {
-                &targets
-            };
+            let prefix = format!("{path}/");
             let members = ordered(
                 source
                     .iter()
-                    .filter(|r| {
-                        r.get("path")
-                            .and_then(Value::as_str)
-                            .is_some_and(|p| p.starts_with(&format!("{path}/")))
-                    })
-                    .cloned()
+                    .filter(|(path, _)| path.starts_with(&prefix))
+                    .map(|(_, row)| (*row).clone())
                     .collect(),
                 get(root, "member_count")?,
             )?;
@@ -986,13 +977,13 @@ fn symbols(conn: &Connection, id: &Value, result: &mut Object) -> Result<(), Str
                         }
                         availability(view, &row, &["target_volume", "final_volume"])?;
                         let path = pointer(child, "sizing");
-                        if let Some(saved) = find(&sizings, "path", &path)? {
+                        if let Some(saved) = sizings.get(path.as_str()) {
                             view.insert("sizing".into(), sizing(saved, &conversions)?);
                         } else if get(&row, "sizing_recorded")? == &json!(true) {
                             return Err(invalid("missing nested symbol fact"));
                         }
                         let path = pointer(child, "first_tick");
-                        if let Some(saved) = find(&ticks, "path", &path)? {
+                        if let Some(saved) = ticks.get(path.as_str()) {
                             let mut value = node(saved, &tick_refs)?;
                             if let Some(tick) = value.as_object_mut() {
                                 restore_facts(tick, TICK_FACTS);
