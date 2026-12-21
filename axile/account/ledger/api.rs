@@ -80,59 +80,68 @@ enum ClientReport {
     Trade(Py<PyTrade>),
 }
 
+impl ClientReport {
+    fn apply(
+        self,
+        py: Python<'_>,
+        ledger: &Ledger,
+        live: Option<(String, &mut replay::Cursor)>,
+    ) -> PyResult<Option<Self>> {
+        match self {
+            Self::Order(order) => {
+                let (updated, accepted) = ledger
+                    .lock()
+                    .stock_order(&order.get().row, live.map(|(time, _)| time))
+                    .map_err(error)?;
+                let order = match updated {
+                    Some(row) => Py::new(
+                        py,
+                        PyOrder {
+                            row,
+                            execution_id: order.get().execution_id.clone(),
+                        },
+                    )?,
+                    None => order,
+                };
+                if accepted {
+                    if let Some(replay) = ledger.replay() {
+                        replay.capture_order(&ledger.lock(), py, order.get(), "report");
+                    }
+                }
+                Ok(Some(Self::Order(order)))
+            }
+            Self::Trade(trade) => {
+                let (updated, deliver) = ledger
+                    .lock()
+                    .stock_trade(&trade.get().row, live.is_some())
+                    .map_err(error)?;
+                let trade = match updated {
+                    Some(row) => Py::new(py, PyTrade::from(row))?,
+                    None => trade,
+                };
+                if let Some((_, pending)) = live {
+                    if let Some(replay) = ledger.replay() {
+                        replay.capture_fill(
+                            &ledger.lock(),
+                            py,
+                            trade.get(),
+                            None,
+                            deliver,
+                            pending,
+                        );
+                    }
+                }
+                Ok(deliver.then_some(Self::Trade(trade)))
+            }
+        }
+    }
+}
+
 type Cursor = ((u64, u64, bool), replay::Cursor);
 type Effects = Option<bool>;
 type Confirmation = (bool, Option<PyOrder>, bool, Effects);
 
 impl Ledger {
-    fn identify_stock(&mut self, py: Python<'_>, mut fact: ClientReport) -> PyResult<ClientReport> {
-        let (symbol, id, client, exchange) = match &fact {
-            ClientReport::Order(o) => {
-                let (key, _, info, _) = &o.get().row;
-                (
-                    &key.0,
-                    &key.1,
-                    &info.client_order_id,
-                    &info.exchange_order_id,
-                )
-            }
-            ClientReport::Trade(t) => {
-                let (key, fill, info, _) = &t.get().row;
-                (
-                    &key.0,
-                    &fill.0,
-                    &info.client_order_id,
-                    &info.exchange_order_id,
-                )
-            }
-        };
-        let canonical = if client.is_empty() && exchange.is_empty() {
-            id.clone()
-        } else {
-            self.lock()
-                .client_order_id(symbol.clone(), client.clone(), exchange.clone())
-                .map_err(error)?
-        };
-        let changed = canonical != *id;
-        match &mut fact {
-            ClientReport::Order(order) => {
-                if changed {
-                    let mut row = order.get().row.clone();
-                    row.0 .1 = canonical;
-                    let execution_id = order.get().execution_id.clone();
-                    *order = Py::new(py, PyOrder { row, execution_id })?;
-                }
-            }
-            ClientReport::Trade(trade) => {
-                if changed {
-                    let mut row = trade.get().row.clone();
-                    row.1 .0 = canonical;
-                    *trade = Py::new(py, PyTrade::from(row))?;
-                }
-            }
-        }
-        Ok(fact)
-    }
     // 回放只需检查本次调用前尚未归属的键，不保留第二份成交。
     fn cursor(&self) -> Cursor {
         let book = self.lock();
@@ -661,7 +670,6 @@ impl Ledger {
     fn closed_reason(&self) -> (&'static str, Option<&'static str>) {
         self.lock().closed_reason(false)
     }
-    // 客户端委托号是主键，柜台号可先于客户端号到达。仅在别名改变时构造新快照。
     #[pyo3(signature = (fact, sampled=None))]
     fn stock_report(
         &mut self,
@@ -670,50 +678,8 @@ impl Ledger {
         sampled: Option<String>,
     ) -> PyResult<(Option<ClientReport>, Effects)> {
         let mut before = self.cursor();
-        let fact = self.identify_stock(py, fact)?;
-        let mut deliver = true;
-        match &fact {
-            ClientReport::Order(order) => {
-                if let Some(time) = sampled {
-                    let accepted = self
-                        .lock()
-                        .accept_report(order.get().row.clone(), None, false, false, None, time)
-                        .map_err(error)?;
-                    if accepted {
-                        if let Some(replay) = self.replay() {
-                            replay.capture_order(&self.lock(), py, order.get(), "report");
-                        }
-                    }
-                }
-            }
-            ClientReport::Trade(trade) => {
-                if sampled.is_some() {
-                    deliver = self
-                        .lock()
-                        .record_trade(
-                            trade.get().row.clone(),
-                            TradeTerms::Instrument {
-                                unit: Some(1.),
-                                cash_stock: true,
-                                require_close_split: false,
-                            },
-                            None,
-                        )
-                        .map_err(error)?;
-                    if let Some(replay) = self.replay() {
-                        replay.capture_fill(
-                            &self.lock(),
-                            py,
-                            trade.get(),
-                            None,
-                            deliver,
-                            &mut before.1,
-                        );
-                    }
-                }
-            }
-        }
-        Ok((deliver.then_some(fact), self.effects(py, before)?))
+        let fact = fact.apply(py, self, sampled.map(|time| (time, &mut before.1)))?;
+        Ok((fact, self.effects(py, before)?))
     }
 
     #[pyo3(signature = (rows, key=None))]
@@ -726,14 +692,11 @@ impl Ledger {
         let before = self.cursor();
         let mut facts = rows
             .into_iter()
-            .map(|row| self.identify_stock(py, row))
+            .filter_map(|row| row.apply(py, self, None).transpose())
             .collect::<PyResult<Vec<_>>>()?;
-        if let Some((symbol, id)) = key {
-            let canonical = self
-                .lock()
-                .client_order_id(symbol.clone(), String::new(), id)
-                .map_err(error)?;
-            facts.retain(|fact| matches!(fact, ClientReport::Trade(t) if t.get().row.0.0 == symbol && t.get().row.1.0 == canonical));
+        if let Some(key) = key {
+            let keep = self.lock().stock_trade_filter(key).map_err(error)?;
+            facts.retain(|fact| matches!(fact, ClientReport::Trade(t) if keep(&t.get().row)));
         }
         Ok((facts, self.effects(py, before)?))
     }
