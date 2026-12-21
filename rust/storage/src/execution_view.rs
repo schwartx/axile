@@ -134,12 +134,14 @@ fn filled(orders: &[Value], prices: OrderPrices) -> (f64, Option<f64>, Option<f6
     (quantity, value, native, average)
 }
 
-fn fee(trade: &Value) -> (Option<f64>, Option<&str>) {
+fn fee(trade: &Value, prices: OrderPrices) -> (Option<f64>, Option<&str>) {
+    let amount = number(&trade["commission"]);
     (
-        number(&trade["commission"]),
-        trade["commission_asset"]
-            .as_str()
-            .filter(|s| !s.is_empty()),
+        match prices {
+            OrderPrices::Confirmed => amount,
+            OrderPrices::Legacy => Some(amount.unwrap_or_default()),
+        },
+        trade["commission_asset"].as_str().filter(|s| !s.is_empty()),
     )
 }
 
@@ -154,11 +156,7 @@ fn order_id(value: &Value) -> String {
 fn orders_tree(result: &Value, prices: OrderPrices) -> Vec<Value> {
     let mut by_order: HashMap<String, Vec<Value>> = HashMap::new();
     for trade in array(&result["trades"]).iter().filter(|t| t.is_object()) {
-        let (fee, asset) = fee(trade);
-        let fee = match prices {
-            OrderPrices::Confirmed => fee,
-            OrderPrices::Legacy => Some(fee.unwrap_or_default()),
-        };
+        let (fee, asset) = fee(trade, prices);
         let native = number(&trade["trade_value"]);
         let conversion = &trade["value_conversion"];
         by_order.entry(order_id(trade)).or_default().push(json!({
@@ -218,7 +216,7 @@ fn liquidity(
     }
 }
 
-fn tca(result: &Value, average: Option<f64>, sell: bool) -> Value {
+fn tca(result: &Value, average: Option<f64>, sell: bool, prices: OrderPrices) -> Value {
     let orders = array(&result["orders"]);
     let trades = array(&result["trades"]);
     let tick = &result["first_tick"];
@@ -238,15 +236,19 @@ fn tca(result: &Value, average: Option<f64>, sell: bool) -> Value {
         ordered += number(&order["volume"]).unwrap_or(0.0).abs();
         filled += number(&order["filled_volume"]).unwrap_or(0.0).abs();
     }
-    let (mut fees, mut asset) = (0.0, None);
-    for trade in trades.iter().filter(|t| t.is_object()) {
-        let (amount, currency) = fee(trade);
-        fees += amount.unwrap_or_default();
+    let (mut fees, mut asset) = (Some(0.0), None);
+    for (index, trade) in trades.iter().enumerate() {
+        let (amount, currency) = fee(trade, prices);
+        if matches!(prices, OrderPrices::Confirmed) && index > 0 && asset != currency {
+            fees = None;
+            break;
+        }
+        fees = fees.zip(amount).map(|(total, value)| total + value);
         asset = asset.or(currency);
     }
     json!({"n_orders":orders.len(),"n_trades":trades.len(),"arrival_bid":bid,"arrival_ask":ask,
         "arrival_mid":mid,"slippage_bps":slippage,"liquidity":liquidity(average,bid,ask,sell),
-        "fill_ratio":(ordered>EPS).then(|| filled/ordered),"fee":fees,"fee_asset":asset})
+        "fill_ratio":(ordered>EPS).then(|| filled/ordered),"fee":fees,"fee_asset":fees.and(asset)})
 }
 
 fn symbol_row(
@@ -287,7 +289,7 @@ fn symbol_row(
         "target":target,"filled":filled,"filled_value":value,"value_currency":currency_or("value_currency"),
         "filled_native_value":native,"native_currency":currency_or("price_currency"),"avg_price":average,
         "before":before,"after":after,"moved":moved,"drift":moved.map(|m|m-filled),
-        "attained_ratio":ratio,"reached":reached,"sizing":sizing,"tca":tca(result,average,filled<0.0),
+        "attained_ratio":ratio,"reached":reached,"sizing":sizing,"tca":tca(result,average,filled<0.0,prices),
         "orders":orders})
 }
 

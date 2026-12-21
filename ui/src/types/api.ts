@@ -1037,8 +1037,8 @@ export interface SymbolTca {
   liquidity: 'passive' | 'aggressive' | 'mixed' | null
   /** 成交率（Σfilled/Σordered）。 */
   fill_ratio: number | null
-  /** 实付手续费。 */
-  fee: number
+  /** 全部成交的手续费合计，缺少费用或币种不一致时为 null。 */
+  fee: number | null
   fee_asset: string | null
 }
 
