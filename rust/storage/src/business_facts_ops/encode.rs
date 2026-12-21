@@ -335,31 +335,26 @@ pub(crate) fn store_columns(
     if !null_fields.is_empty() {
         evidence.insert("explicit_null_fields".into(), Value::Array(null_fields));
     }
-    if !invalid_fields.is_empty() {
-        let mut previous = match evidence.get("invalid_fields") {
-            None => Map::new(),
-            Some(value) => value
-                .as_object()
-                .cloned()
-                .ok_or("Invalid audit evidence fields")?,
-        };
-        for (key, value) in invalid_fields {
-            previous.insert(key, value);
+    for (key, fields, error) in [
+        (
+            "invalid_fields",
+            invalid_fields,
+            "Invalid audit evidence fields",
+        ),
+        (
+            "unrecognized_fields",
+            unknown,
+            "Invalid unrecognized audit fields",
+        ),
+    ] {
+        if !fields.is_empty() {
+            evidence
+                .entry(key)
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .ok_or(error)?
+                .extend(fields);
         }
-        evidence.insert("invalid_fields".into(), Value::Object(previous));
-    }
-    if !unknown.is_empty() {
-        let mut previous = match evidence.get("unrecognized_fields") {
-            None => Map::new(),
-            Some(value) => value
-                .as_object()
-                .cloned()
-                .ok_or("Invalid unrecognized audit fields")?,
-        };
-        for (key, value) in unknown {
-            previous.insert(key, value);
-        }
-        evidence.insert("unrecognized_fields".into(), Value::Object(previous));
     }
     Ok((columns, evidence))
 }
