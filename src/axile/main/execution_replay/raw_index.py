@@ -1,0 +1,44 @@
+"""Validate shared index cursors and bridge complete native identity pages."""
+
+from __future__ import annotations
+
+import json
+
+from axile.main.execution_replay.reader import ReadError
+from axile.shared._native import _core
+
+
+def integer(value, *, maximum=9_007_199_254_740_991, minimum=0):
+    """拒绝布尔值、大整数和跨边界游标。"""
+    if type(value) is not int or not minimum <= value <= maximum:
+        raise ReadError("REPLAY_CURSOR_INVALID", 422)
+    return value
+
+
+def _stream_ids(db, statement, values, cutoff):
+    # Seek past the entire previous stream, including all of its future blocks.
+    after = -1
+    result = []
+    for _ in range(129):
+        row = db.one(statement, [*values, after])
+        if row is None:
+            break
+        after = row["stream"]
+        if row["first_seq"] <= cutoff:
+            result.append(after)
+    return result
+
+
+def locations(db, request, *, context=None, encoded=False):
+    """Read one identity page and carry the already verified response context."""
+    try:
+        response = db.native.locations(
+            json.dumps(request, ensure_ascii=False),
+            json.dumps(context or {}, ensure_ascii=False),
+        )
+    except _core.NativeError as exc:
+        code, status = exc.args[:2]
+        if status in {"409", "413", "422"}:
+            raise ReadError(code, int(status)) from exc
+        raise
+    return response if encoded else json.loads(response)

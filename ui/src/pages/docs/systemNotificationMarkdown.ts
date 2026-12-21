@@ -29,9 +29,9 @@ export const SYSTEM_NOTIFICATION_RULES = [
   'Webhook 输入留空保留服务端已保存凭据；清除 Webhook 后保存才会删除。默认模式无 Webhook 时不发送。',
 ]
 export const SYSTEM_NOTIFICATION_EXAMPLE = `import os
-from axile.common.feishu import push_feishu_card
-from axile.common.notification_context import SystemNotificationContext
-from axile.common.quota_warning_card import build_quota_warning_card
+from axile.shared.feishu import push_feishu_card
+from axile.shared.notification_context import SystemNotificationContext
+from axile.shared.quota_warning_card import build_quota_warning_card
 
 
 def notify(context: SystemNotificationContext) -> None:

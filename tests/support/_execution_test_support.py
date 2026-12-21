@@ -3,9 +3,9 @@
 import asyncio
 from datetime import datetime, timedelta
 
-from axile.common.broker_type import BrokerType
-from axile.common.serialization import to_payload
-from axile.server.db.models import Account
+from axile.shared.broker_type import BrokerType
+from axile.shared.db.models import Account
+from axile.shared.serialization import to_payload
 from tests.conftest import native_store_call
 
 
@@ -38,8 +38,8 @@ def scheduled_account(path):
 
 
 async def seed_group(path, base):
-    from axile.server.execution import supplements
-    from axile.server.repositories import get_account
+    from axile.main.execution import supplements
+    from axile.shared.repositories import get_account
 
     account = await get_account(1)
     assert account is not None and account.supplement is not None
@@ -58,8 +58,8 @@ async def seed_group(path, base):
 
 
 def seed_execution(path, execution_id, now, *, supplement=False):
-    from axile.server.connection_state import begin_connection_instance
-    from axile.server.repositories import get_account
+    from axile.shared.connection_state import begin_connection_instance
+    from axile.shared.repositories import get_account
 
     binding = begin_connection_instance(asyncio.run(get_account(1)))
     assert binding is not None

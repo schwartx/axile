@@ -1,6 +1,6 @@
 """通过账户权益将固定名义敞口转换为原始目标权重。"""
 
-from axile.server.context import Context
+from axile.shared.context import Context
 
 
 def calculate_portfolio(context: Context) -> dict[str, float]:

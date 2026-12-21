@@ -4,7 +4,7 @@ import csv
 import math
 from pathlib import Path
 
-from axile.server.context import Context
+from axile.shared.context import Context
 
 
 def calculate_portfolio(context: Context) -> dict[str, float]:

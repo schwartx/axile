@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from axile.server._native import _core
+from axile.shared._native import _core
 from tests.conftest import initialize_native_database, native_store_call
 from tests.support._native_read_views import read_detail
 from tests.support.sqlite_oracle import connect as oracle_connect

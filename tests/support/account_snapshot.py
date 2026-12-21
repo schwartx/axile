@@ -1,7 +1,7 @@
 """目标计算与 CTP 契约共用的静态持仓数据。"""
 
-from axile.executor.constants.trading import PositionDirection
-from axile.server._native._trading import AccountAssets, Position
+from axile.shared._native._trading import AccountAssets, Position
+from axile.shared.constants.trading import PositionDirection
 
 
 def account_snapshot(

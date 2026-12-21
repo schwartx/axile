@@ -26,7 +26,7 @@ os.environ["AXILE_CONFIG_TOML"] = str(_TEST_CONFIG_PATH)
 
 def native_store_call(path: Path | str, operation: str, request: object) -> object:
     """对隔离文件库调用真实原生业务阶段。"""
-    from axile.server.native_store import native_operation_sync
+    from axile.shared.native_store import native_operation_sync
 
     return native_operation_sync(operation, request, database=str(path))
 

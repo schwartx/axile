@@ -100,11 +100,11 @@ async def worker(args):
     import httpx
     import psutil
 
-    from axile.server.core import db
+    from axile.shared.core import db
 
     initialize_benchmark_database(args.output / "working.db")
-    from axile.server.api.routes.history import executions
-    from axile.server.app import _app
+    from axile.main.api.routes.history import executions
+    from axile.main.app import _app
 
     engine = getattr(db, "engine", None)
 

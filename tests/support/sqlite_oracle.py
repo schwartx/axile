@@ -10,7 +10,7 @@ _pool = ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn"))
 
 def connect(database):
     """迁移前后先释放原生连接，在线事务校验则交给独立进程。"""
-    from axile.server._native import _core
+    from axile.shared._native import _core
 
     _core.close_database(str(database))
     return sqlite3.connect(database)

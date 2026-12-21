@@ -2,7 +2,7 @@
 
 from datetime import date, datetime, timedelta
 
-from axile.common.china_futures import SessionStatus, decide_product_session, get_product_sessions
+from axile.shared.china_futures import SessionStatus, decide_product_session, get_product_sessions
 
 
 def test_no_night_session_before_holiday_or_with_missing_calendar():

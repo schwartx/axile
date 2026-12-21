@@ -25,7 +25,7 @@ def runtime_config(runtime: PurePath) -> str:
 def main() -> None:
     """断言 wheel 内容和运行能力与构建源码一致。"""
     import axile
-    from axile.server._native import _core, _trading
+    from axile.shared._native import _core, _trading
 
     repository = Path(__file__).resolve().parents[1]
     expected = tomllib.loads((repository / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
@@ -85,7 +85,7 @@ def main() -> None:
     assert callable(_core.execution_replay_rebuild)
     assert callable(_core.ReplayIndex)
     assert callable(_trading.ReplayCapture) and callable(_trading.AccountLedger.bind_replay)
-    static = package / "server" / "_static"
+    static = package / "main" / "_static"
     assert (static / "index.html").is_file()
     assert list(static.rglob("*.wasm")), "wheel 缺少回放 WASM"
     assert (static / "editor-sw.js").is_file(), "wheel 缺少离线编辑器入口"
@@ -104,7 +104,7 @@ def main() -> None:
 
         from fastapi.testclient import TestClient
 
-        from axile.server.app import _app
+        from axile.main.app import _app
 
         with TestClient(_app, raise_server_exceptions=True) as client:
             response = client.get("/")

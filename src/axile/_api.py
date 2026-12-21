@@ -1,0 +1,77 @@
+"""axile 公共 API.
+
+本包重新导出核心交易模型和算法构建块，以便算法实现（例如 `executor/algorithms/defaults/*`）
+可以使用简洁的导入语句，如 `from axile import ...`。
+"""
+
+# 交易接口
+# 算法通用参数
+from axile.algorithms.common.params import BaseAlgorithmParams, ChaseParamsMixin
+
+# 算法核心（注册表 / 协议）
+from axile.algorithms.core.base import (
+    AlgorithmFunc,
+    AlgorithmMetadata,
+    AlgorithmSlot,
+    get_algorithm,
+    get_algorithm_metadata,
+    list_algorithms,
+    list_algorithms_metadata,
+    register_algorithm,
+    resolve_algorithm,
+)
+from axile.algorithms.core.context import (
+    AlgorithmContext,
+    ExecutionError,
+    MarketTrade,
+    OrderHandle,
+    Progress,
+    Quote,
+)
+from axile.algorithms.core.loader import load_algorithm_modules, load_entrypoint_algorithms
+
+# 统一模型
+from axile.shared._native._trading import AccountAssets, Order, Position, PriceData, Trade
+from axile.shared.broker_type import BrokerType
+from axile.shared.constants.trading import OrderDirection, OrderType, PositionDirection
+from axile.shared.models.execution_result import AlgorithmResult
+
+# 友好别名
+load_algorithms = load_algorithm_modules
+
+__all__ = [
+    # 交易接口
+    "BrokerType",
+    # 统一模型
+    "AccountAssets",
+    "Order",
+    "Trade",
+    "PriceData",
+    "Position",
+    "PositionDirection",
+    "OrderDirection",
+    "OrderType",
+    # 算法核心
+    "AlgorithmFunc",
+    "AlgorithmMetadata",
+    "AlgorithmSlot",
+    "AlgorithmResult",
+    "register_algorithm",
+    "resolve_algorithm",
+    "get_algorithm",
+    "get_algorithm_metadata",
+    "list_algorithms",
+    "list_algorithms_metadata",
+    "load_algorithm_modules",
+    "load_algorithms",
+    "load_entrypoint_algorithms",
+    # 算法通用参数
+    "BaseAlgorithmParams",
+    "ChaseParamsMixin",
+    "AlgorithmContext",
+    "ExecutionError",
+    "OrderHandle",
+    "Quote",
+    "MarketTrade",
+    "Progress",
+]

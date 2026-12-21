@@ -5,7 +5,7 @@ import threading
 
 import pytest
 
-from axile.server import native_store
+from axile.shared import native_store
 
 
 @pytest.mark.anyio

@@ -1888,7 +1888,7 @@ export const FactSchema: GenEnum<Fact> = /*@__PURE__*/
 
 /**
  * Regenerate with grpcio-tools 1.62.3 in an isolated environment:
- * python -m grpc_tools.protoc -I. --python_out=. --pyi_out=. --grpc_python_out=. axile/server/account_runtime/account.proto
+ * python -m grpc_tools.protoc -Isrc --python_out=src --pyi_out=src --grpc_python_out=src src/axile/shared/protocol/account.proto
  *
  * @generated from service axile.account.v1.AccountService
  */

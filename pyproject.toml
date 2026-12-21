@@ -73,12 +73,14 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build]
 artifacts = [
-    "axile/server/_static/**",
+    "src/axile/main/_static/**",
 ]
 
 [tool.hatch.build.targets.wheel]
+packages = ["src/axile"]
+exclude = ["**/*.rs", "**/Cargo.*", "**/target/**", "**/*.sql", "**/*.csv", "**/trading/**"]
 artifacts = [
-    "axile/server/_static/**",
+    "src/axile/main/_static/**",
 ]
 
 [tool.hatch.build.targets.wheel.hooks.custom]
@@ -97,7 +99,7 @@ line-length = 120
 extend-exclude = [
     ".git",
     ".venv",
-    "axile/server/account_runtime/account_pb2*.py*",
+    "src/axile/shared/protocol/account_pb2*.py*",
     "build",
     "dist",
 ]
@@ -110,7 +112,7 @@ task-tags = ["TODO", "FIXME", "HACK", "NOTE", "SAFETY", "PERF", "COMPAT"]
 [tool.ruff.lint.per-file-ignores]
 "tests/**/*.py" = ["D", "E402"]
 "stubs/openctp_ctp/*.pyi" = ["D"]
-"axile/server/execution/factory.py" = ["E402"]
+"src/axile/main/execution/factory.py" = ["E402"]
 
 
 [tool.ruff.lint.pydocstyle]
@@ -124,18 +126,19 @@ max-complexity = 15
 
 [tool.basedpyright]
 pythonVersion = "3.12"
+extraPaths = ["src"]
 typeCheckingMode = "basic"
 reportMissingTypeStubs = false
 stubPath = "stubs"
 venvPath = "."
 venv = ".venv"
 include = [
-    "axile/common",
-    "axile/executor/algorithms",
-    "axile/executor/models",
-    "axile/server/api",
-    "axile/server/app.py",
-    "axile/server/core",
+    "src/axile/shared",
+    "src/axile/algorithms",
+    "src/axile/shared/models",
+    "src/axile/main/api",
+    "src/axile/main/app.py",
+    "src/axile/shared/core",
 ]
 exclude = [
     ".venv",

@@ -2,9 +2,9 @@
 
 from types import SimpleNamespace
 
-from axile.executor.constants.trading import PositionDirection
-from axile.executor.models.portfolio_target import PortfolioTarget
-from axile.server._native import _core, _trading
+from axile.shared._native import _core, _trading
+from axile.shared.constants.trading import PositionDirection
+from axile.shared.models.portfolio_target import PortfolioTarget
 from tests.support.account_snapshot import account_snapshot
 
 

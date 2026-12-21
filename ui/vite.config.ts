@@ -33,7 +33,7 @@ export default defineConfig({
   },
   build: {
     // FastAPI 以 SPA fallback 同源托管此目录（见 README「启动」）。
-    outDir: '../axile/server/_static',
+    outDir: '../src/axile/main/_static',
     emptyOutDir: true,
     rolldownOptions: {
       input: ['index.html', 'stories/index.html'],

@@ -147,14 +147,14 @@ def prepare(directory: Path) -> dict:
 
 def worker(case: str, directory: Path) -> dict:
     """Time cold production imports separately, then measure the same public entrypoints."""
-    sys.path.insert(0, str(ROOT))
+    sys.path.insert(0, str(ROOT / "src"))
     time.tzset()
     started = time.perf_counter()
-    from axile.common import log_files
+    from axile.shared import log_files
 
     if case == "evidence":
-        from axile.server.evidence.logs import collect_logs
-        from axile.server.evidence.models import ExportBudget
+        from axile.main.evidence.logs import collect_logs
+        from axile.main.evidence.models import ExportBudget
     imported = time.perf_counter()
     assert Path(log_files.__file__).resolve().is_relative_to(ROOT)
     paths = sorted((directory / ("gzip" if case == "read_gzip" else "raw")).iterdir())
@@ -202,15 +202,15 @@ def source_hashes() -> dict[str, str]:
     files = [
         ROOT / name
         for name in (
-            "axile/common/log_files.py",
-            "axile/server/evidence/logs.py",
-            "axile/server/evidence/archive.py",
-            "axile/server/evidence/models.py",
-            "axile/executor/algorithms/utils/clock.py",
+            "src/axile/shared/log_files.py",
+            "src/axile/main/evidence/logs.py",
+            "src/axile/main/evidence/archive.py",
+            "src/axile/main/evidence/models.py",
+            "src/axile/algorithms/utils/clock.py",
         )
     ]
-    files += sorted((ROOT / "rust/storage/src").glob("log*.rs"))
-    files += [path for path in (ROOT / "axile/server/_native").glob("_core.*") if path.suffix in (".so", ".pyd")]
+    files += sorted((ROOT / "src/axile/shared/storage/src").glob("log*.rs"))
+    files += [path for path in (ROOT / "src/axile/shared/_native").glob("_core.*") if path.suffix in (".so", ".pyd")]
     return {str(path.relative_to(ROOT)): digest(path) for path in files}
 
 
@@ -232,7 +232,7 @@ def main() -> None:
         parser.error(f"Preserve previous results: {output}")
     data = prepare(args.directory)
     hashes = source_hashes()
-    environment = dict(os.environ, PYTHONPATH=str(ROOT), PYTHONHASHSEED="0", TZ="UTC")
+    environment = dict(os.environ, PYTHONPATH=str(ROOT / "src"), PYTHONHASHSEED="0", TZ="UTC")
     results = {}
     started = time.perf_counter()
     for case in CASES:

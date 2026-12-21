@@ -139,8 +139,8 @@ def imported_sources(root: Path) -> dict[str, str]:
         if (name == "axile" or name.startswith("axile.")) and filename:
             imported = Path(filename).absolute()
             resolved = imported.resolve()
-            if not imported.is_relative_to(root / "axile") or (
-                imported.suffix == ".py" and not resolved.is_relative_to(root / "axile")
+            if not imported.is_relative_to(root / "src/axile") or (
+                imported.suffix == ".py" and not resolved.is_relative_to(root / "src/axile")
             ):
                 raise RuntimeError(f"Wrong Axile import source: {name}")
             paths[name] = str(resolved)
@@ -161,11 +161,11 @@ async def serve(config: dict) -> None:
     from fastapi import Body
     from loguru import logger
 
-    from axile.server.core import db
+    from axile.shared.core import db
 
     initialize_benchmark_database(Path(config["database"]))
-    from axile.server.app import _app
-    from axile.server.execution import rebalance, records
+    from axile.main.app import _app
+    from axile.main.execution import rebalance, records
 
     sessions = getattr(db, "SessionLocal", None)
     engine = getattr(db, "engine", None)
@@ -255,7 +255,7 @@ async def serve(config: dict) -> None:
             "verified_all_axile_imports": True,
             "key_modules": {
                 name: paths[name]
-                for name in ("axile.server.app", "axile.server.execution.records", "axile.server.execution.rebalance")
+                for name in ("axile.main.app", "axile.main.execution.records", "axile.main.execution.rebalance")
             },
             "module_paths_sha256": semantic_hash(paths),
             "frozen_source_tree_sha256": config["source_tree_sha256"],
@@ -488,7 +488,7 @@ def observe(config: dict, directory: Path, mode: str) -> dict:
     environment = {key: value for key, value in os.environ.items() if not key.startswith(("AXILE_", "PYTHONPATH"))}
     environment.update(
         AXILE_CONFIG_TOML=str(settings),
-        PYTHONPATH=config["root"],
+        PYTHONPATH=str(Path(config["root"]) / "src"),
         PYTHONHASHSEED="0",
         OMP_NUM_THREADS="1",
         OPENBLAS_NUM_THREADS="1",
@@ -668,7 +668,7 @@ def main() -> None:
     if len(sys.argv) == 3 and sys.argv[1] in {"--server", "--client"}:
         config = json.loads(Path(sys.argv[2]).read_text())
         if sys.argv[1] == "--server":
-            sys.path.insert(0, config["root"])
+            sys.path.insert(0, str(Path(config["root"]) / "src"))
             with network_guard():
                 asyncio.run(serve(config))
         else:

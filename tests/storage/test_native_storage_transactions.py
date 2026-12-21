@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from axile.server._native import _core, _trading
-from axile.server.account_runtime import recovery
-from axile.server.execution import notification_outbox, receipts, supplements
+from axile.main.execution import notification_outbox, receipts, supplements
+from axile.main.supervisor import recovery
+from axile.shared._native import _core, _trading
 from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import rows as _rows
 from tests.support._business_facts_test_support import sql as _sql
@@ -44,7 +44,7 @@ def _snapshot(path):
 @pytest.fixture
 def database(native_database: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     scheduled_account(native_database)
-    monkeypatch.setattr("axile.server.core.db.database_path", lambda: str(native_database))
+    monkeypatch.setattr("axile.shared.core.db.database_path", lambda: str(native_database))
     return native_database
 
 

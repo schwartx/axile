@@ -6,15 +6,15 @@ import json
 import pytest
 from fastapi import HTTPException
 
-from axile.common.config import settings
-from axile.executor.termination import TERMINATION_TRIGGER_TIMEOUT, ExecutionTerminated
-from axile.server.account_runtime import account_pb2 as pb
-from axile.server.api.routes.portfolio import refresh_portfolio_target_snapshot
-from axile.server.core import db
-from axile.server.db.models import now_str
-from axile.server.execution import notification_outbox, receipts, records, runtime_locks
-from axile.server.native_store import native_operation
-from axile.server.repositories import get_account
+from axile.main.api.routes.portfolio import refresh_portfolio_target_snapshot
+from axile.main.execution import notification_outbox, receipts, records, runtime_locks
+from axile.shared.config import settings
+from axile.shared.core import db
+from axile.shared.db.models import now_str
+from axile.shared.native_store import native_operation
+from axile.shared.protocol import account_pb2 as pb
+from axile.shared.repositories import get_account
+from axile.shared.termination import TERMINATION_TRIGGER_TIMEOUT, ExecutionTerminated
 from tests.support._business_facts_test_support import rows, sql
 from tests.support._execution_test_support import create_account, scheduled_account
 from tests.workflows.test_account_rpc import account_rpc
@@ -147,11 +147,11 @@ async def acknowledge(stream):
 async def test_virtual_broker_preview_fill_restore_and_clear(native_database, monkeypatch):
     """缺少该回归时，普通执行快照可能覆盖虚拟柜台的手续费、持仓成本和结算游标。"""
 
-    from axile.common.serialization import to_payload
-    from axile.executor.algorithms.utils.clock import clock_now_ms
-    from axile.executor.local.broker import LocalBroker
-    from axile.server._native._trading import PriceData
-    from axile.server.db.models import Account
+    from axile.algorithms.utils.clock import clock_now_ms
+    from axile.brokers.local.broker import LocalBroker
+    from axile.shared._native._trading import PriceData
+    from axile.shared.db.models import Account
+    from axile.shared.serialization import to_payload
 
     monkeypatch.setattr(db, "database_path", lambda: str(native_database))
     sql(
@@ -197,7 +197,7 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
             for s in symbols
         }
 
-    monkeypatch.setattr("axile.executor.local.broker.read_custom_quotes", quotes)
+    monkeypatch.setattr("axile.brokers.local.broker.read_custom_quotes", quotes)
     monkeypatch.setattr(
         LocalBroker,
         "contract_parameters",

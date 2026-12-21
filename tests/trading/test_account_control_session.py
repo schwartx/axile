@@ -4,9 +4,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from axile.executor.algorithms.utils import clock as clock_module
-from axile.executor.quota import AccountControlBlockedError, Quota
-from axile.server._native import _core
+from axile.account.quota import AccountControlBlockedError, Quota
+from axile.algorithms.utils import clock as clock_module
+from axile.shared._native import _core
 
 
 def order_guard(limits, clock):

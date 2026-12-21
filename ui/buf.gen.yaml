@@ -1,6 +1,6 @@
 version: v2
 inputs:
-  - directory: ../axile/server/account_runtime
+  - directory: ../src/axile/shared/protocol
     types:
       - axile.account.v1.AccountService
       - axile.account.v1.WatchRequest

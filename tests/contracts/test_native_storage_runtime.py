@@ -5,8 +5,8 @@ from contextlib import closing
 
 import pytest
 
-from axile.server._native import _core
-from axile.server.core import db
+from axile.shared._native import _core
+from axile.shared.core import db
 
 
 def test_native_initialization_is_read_only_until_upgrade(tmp_path, monkeypatch):

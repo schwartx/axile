@@ -1,0 +1,199 @@
+"""根据账本候选品种采集交易接口规则和价格，准备策略。"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from axile.account import catalog_execution, quota
+from axile.account.commands import answer
+from axile.account.execution_pump import Strategy
+from axile.account.order_cancellation import CancelNotAllowedError
+from axile.account.order_volume_limits import user_max_single_order_size
+from axile.account.quota import AccountControlBlockedError
+from axile.account.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
+from axile.algorithms.core.base import resolve_algorithm_metadata
+from axile.algorithms.utils.clock import clock_now
+from axile.brokers import get_broker_plugin
+from axile.shared import pricing
+from axile.shared._native import _trading
+from axile.shared.china_stock import AUCTION_PHASES, SHANGHAI, can_cancel, stock_phase
+from axile.shared.constants.trading import OrderType
+from axile.shared.market_calendar import CalendarDayDecision, evaluate_broker_calendar_moment, schedule_windows
+from axile.shared.order_param_model import OrderParamModel
+from axile.shared.pricing import ConvertedPricing, Pricing
+from axile.shared.request import AlgorithmParamsError
+
+type ObjectDict = dict[str, object]
+type TradeRule = ObjectDict
+
+
+def market_window(market: CalendarDayDecision, now: datetime):
+    """把入口的日历结论和上海本地时刻一次性交给引擎。"""
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    return (
+        market.broker_type,
+        market.allows(now),
+        int(midnight.timestamp()),
+        now.hour * 60 + now.minute,
+        int(market.closes_at.timestamp()) if market.closes_at else None,
+    )
+
+
+def prepare_sessions(pump, market) -> bool:
+    """本轮引擎输入只构造一次，报单和重定价共用同一交易范围。"""
+    prepared = _trading.prepare_execution(pump, market_window(market, clock_now(tz=SHANGHAI)))
+    pump.prepared = prepared
+    return prepared.all_closed
+
+
+def require_order_time(owner, symbol, order_type, prepared):
+    """独立报单在发送前判定；计划内报单只看本轮截止时间。"""
+    broker_type = owner.broker_type
+    now = clock_now(tz=SHANGHAI)
+    if prepared is None:
+        if broker_type not in ("ctp", "tq", "gm"):
+            return
+        market = evaluate_broker_calendar_moment(broker_type, now, windows=schedule_windows(broker_type))
+        allowed = symbol in _trading.product_deadlines(market_window(market, now), [symbol])
+    else:
+        allowed = prepared.allows(symbol, now.timestamp())
+    if allowed:
+        if broker_type != "gm" or order_type == OrderType.LIMIT or stock_phase(now) not in AUCTION_PHASES:
+            return
+        message = "集合竞价仅允许限价委托"
+    else:
+        message = SESSION_CLOSED_MESSAGE
+    guard = quota.get_control_session(owner)
+    raise AccountControlBlockedError(
+        message,
+        reason_code=COMMON_SESSION_CLOSED,
+        account_id=guard.account_id if guard else None,
+        execution_id=owner.ledger.execution,
+        broker_type=broker_type,
+        operation="place_order",
+        symbol=symbol,
+    )
+
+
+def require_cancel_time(owner, symbol, prepared):
+    """撤单有独立规则，不能将期货新单的限制套用到撤单。"""
+    if owner.broker_type != "gm":
+        return
+    now = clock_now(tz=SHANGHAI)
+    if can_cancel(stock_phase(now)):
+        if prepared is not None and prepared.allows(symbol, now.timestamp()):
+            return
+        if evaluate_broker_calendar_moment("gm", now).allows(now):
+            return
+    raise CancelNotAllowedError("当前股票交易阶段不允许撤单，保留原委托并继续核实终态")
+
+
+def plan(pump, owner, cmd: Any) -> tuple:
+    """提交合约规格，按账本的清单获取报价。"""
+    quantity = pump.target.mode == "quantity"
+    candidates = cmd.planning_inputs(quantity and order_param_model(owner) == OrderParamModel.OFFSET)
+    rules = {}
+    facts = {}
+    for symbol, weight, probe in candidates:
+        rule = rules[symbol] = dict(pump.trade_rules.get(symbol, {}))
+        if quantity:
+            rule["sizing_mode"] = "quantity"
+        catalog_execution._prepare_trade_symbol(owner, symbol)
+        spec = pricing.sizing_inputs(owner, symbol, weight, 0.0, pump.snapshot, rule) if probe else None
+        facts[symbol] = (rule.get("sizing_mode"), spec if isinstance(spec, Pricing) else None)
+    blocking, references, unchanged = cmd.quote_requests(pump.book, facts)
+    quotes, captured = _planning_market_data(owner, blocking, tuple(references))
+    commands = []
+    errors = []
+    for symbol, weight, _ in candidates:
+        rule = rules[symbol]
+        quote = quotes.get(symbol)
+        reference = captured.get(symbol)
+        if symbol in unchanged:
+            error = None
+            price = reference.reference_price if reference else 0.0
+            spec = pricing.sizing_inputs(owner, symbol, weight, price, pump.snapshot, rule, quote=reference)
+        else:
+            spec, error = pricing.pricing_with_reason(owner, symbol, weight, pump.snapshot, quote, rule)
+        config = pump.algorithm_for(symbol)
+        if isinstance(spec, Pricing):
+            rejection = None
+        else:
+            rejection = spec
+            errors.append((symbol, spec.reason_code, spec.sizing_mode, error))
+        name = str(config["method"])
+        strategy = pump.strategies.get(symbol)
+        if strategy is None:
+            strategy = pump.strategies[symbol] = Strategy(name)
+        if rejection is None or (strategy.function is None and quote is not None):
+            strategy.initial = quote
+        strategy.pricing = spec if isinstance(spec, ConvertedPricing) else None
+        strategy.rejection = rejection
+        strategy.reference = reference
+        if rejection is None:
+            commands.append(_strategy(pump, owner, symbol, rule, config.get("params"), spec))
+    return answer(plans=commands, errors=errors)
+
+
+def _strategy(
+    pump,
+    owner,
+    symbol: str,
+    rule: TradeRule,
+    params: Any,
+    spec: Pricing,
+) -> tuple:
+    model = order_param_model(owner)
+    offset = model == OrderParamModel.OFFSET
+    strategy = pump.strategies[symbol]
+    name = strategy.name
+    limit = market = (None, None)
+    policy = None
+    if (session_context := pump.gm_session) is not None:
+        rule["gm_session"] = session_context
+    meta = resolve_algorithm_metadata(name, owner.broker_type, model)
+    try:
+        strategy.params = meta.parse_params(params)
+    except (ValueError, TypeError) as exc:
+        raise AlgorithmParamsError(f"算法 {name!r} 的参数非法") from exc
+    tick = strategy.tick = tick_size(owner, symbol, strategy.initial or strategy.reference)
+    strategy.function = meta.func
+    strategy.rules = rule
+    if offset:
+        settings = pump.config.futures_close_policy
+        policy = (
+            owner.broker.futures_exchange(symbol),
+            settings.overrides,
+            settings.fallback,
+            settings.avoid_close_today,
+        )
+        limit, market = owner.broker.futures_volume_bounds(symbol)
+    cap = user_max_single_order_size(rule) if offset or spec.kind == "gm" else None
+    return (symbol, spec, model.value, name, tick, limit, market, cap, policy)
+
+
+def _planning_market_data(owner, blocking: list[str], reference_symbols: tuple[str, ...]):
+    """按引擎提供的清单取价，同时返回已有的参考报价。"""
+    if owner.broker_type in ("ctp", "tq"):
+        catalog_execution.prepare_quotes(owner, blocking)
+        return owner.broker._get_planning_market_data(blocking, reference_symbols)
+    return (owner.get_market_data(blocking) if blocking else {}), {}
+
+
+def order_param_model(runtime) -> OrderParamModel:
+    """返回当前交易接口的订单参数模型."""
+    if runtime.broker_type in ("sim", "rebalance_signal"):
+        return runtime.broker.order_param_model
+    try:
+        return get_broker_plugin(runtime.broker_type).order_param_model
+    except KeyError:
+        return OrderParamModel.UNKNOWN
+
+
+def tick_size(runtime, symbol, quote=None):
+    """天勤优先使用本次定量行情里的报价步长。"""
+    if runtime.broker_type == "tq" and quote is not None and (quote.price_tick or 0) > 0:
+        return quote.price_tick
+    catalog_execution.prepare_quotes(runtime, [symbol])
+    return runtime.broker.get_tick_size(symbol)

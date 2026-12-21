@@ -3,12 +3,12 @@
 import json
 from types import SimpleNamespace
 
-from axile.server.evidence.logs import collect_logs
-from axile.server.evidence.models import (
+from axile.main.evidence.logs import collect_logs
+from axile.main.evidence.models import (
     EvidenceProfile,
     ExportBudget,
 )
-from axile.server.evidence.privacy import EvidenceRedactor
+from axile.main.evidence.privacy import EvidenceRedactor
 
 
 def test_shared_logs_exclude_other_accounts_and_redact_passwords(tmp_path):

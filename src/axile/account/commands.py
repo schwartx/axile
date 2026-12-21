@@ -1,0 +1,418 @@
+"""把 Rust 发出的单次命令翻译为交易接口调用。SDK 请求期间不持有账本借用。"""
+
+from __future__ import annotations
+
+from functools import partial
+from typing import Any
+
+from axile.account import catalog_execution, order_cancellation
+from axile.account.quota import dispatch
+from axile.account.replay_actions import replay_operation
+from axile.algorithms.core.context import ExecutionError
+from axile.algorithms.exceptions import execution_error_message
+from axile.brokers import ctp
+from axile.shared import asset_observations, order_queries
+from axile.shared._native._trading import AccountAssets, Order, PriceData
+from axile.shared.constants.trading import OrderDirection, OrderType
+from axile.shared.market_data_validation import (
+    MarketDataPurpose,
+    MarketDataUnavailableError,
+    quote_error,
+)
+from axile.shared.models.value_conversion import PriceValueConversion
+from axile.shared.order_input_validation import normalize_order_enums, validate_order_numbers
+from axile.shared.order_param_model import OrderParamModel
+from axile.shared.termination import ExecutionTerminated
+
+
+def answer(
+    *,
+    order_id: str | None = None,
+    plans: list[tuple] | None = None,
+    errors: list[tuple] | None = None,
+    status: str | None = None,
+) -> tuple:
+    """返回外部操作成功时的原生回执字段。"""
+    return (None, order_id, plans, errors or [], status)
+
+
+def perform(pump, owner, cmd: Any) -> tuple:
+    """按执行计划调用一次交易接口操作，回执交还原始执行身份。"""
+    match cmd.kind:
+        case "plan":
+            from axile.account.planning import plan
+
+            return plan(pump, owner, cmd)
+        case "query_orders":
+            order_queries.refresh_pending_orders(owner, None, _reservation=cmd.ticket)
+        case "subscribe":
+            _subscribe(pump, owner, cmd.symbols)
+        case "submit":
+            return answer(order_id=_submit(pump, owner, cmd))
+        case "cancel" | "cleanup_cancel":
+            _cancel(pump, owner, cmd)
+        case "reconcile":
+            order_queries.reconcile_terminal_order(owner, *cmd.key, _reservation=cmd.ticket)
+        case "trades":
+            order_queries.repair_order_trades(owner, *cmd.key, reservation=cmd.ticket)
+        case "exercise" | "query_exercise":
+            return _exercise(pump, owner, cmd)
+        case "check_orders":
+            from axile.brokers.ctp.errors import CtpRequestError
+            from axile.brokers.ctp.settlement import orders_idle
+
+            pump.checkpoint()
+            if not orders_idle(owner):
+                raise CtpRequestError("规划后出现未决委托或成交，请重新执行")
+        case "refresh_cash":
+            _refresh(pump, owner)
+        case "cleanup_query":
+            order_queries.refresh_pending_orders(owner, cmd.key[0])
+        case "cleanup_reconcile":
+            order_queries.reconcile_terminal_order(owner, *cmd.key)
+        case "stop":
+            _stop(pump, *cmd.cancellations)
+        case _:
+            raise ValueError(f"未知账户命令 {cmd.kind}")
+    return answer()
+
+
+def _subscribe(pump, owner, symbols):
+    pump.report_progress("executing")
+    catalog_execution.prepare_quotes(owner, symbols)
+    owner.broker.initialize_websocket(symbols)
+    quotes = owner.get_market_data(symbols)
+    for symbol in symbols:
+        pump.strategies[symbol].initial = quotes.get(symbol)
+
+
+def _refresh(pump, owner):
+    pump.snapshot, issue = _read_result_assets(owner, pump)
+    if issue:
+        raise ExecutionError("COMMON.POSITION.UNCONFIRMED", issue, True)
+
+
+def _cancel(pump, owner, cmd):
+    def validate_cancel() -> None:
+        if not _authorize(pump, cmd):
+            raise ExecutionError("COMMON.EXECUTION.CANCELLED", "原单已终态，无需撤销")
+
+    ticket = cmd.ticket if cmd.kind == "cancel" else None
+    if ticket is not None and not _authorize(pump, cmd):
+        return
+    if not order_cancellation.cancel_order(
+        owner,
+        *cmd.key,
+        _reservation=ticket,
+        _validate=validate_cancel if ticket is not None else None,
+        _prepared=pump.prepared,
+    ):
+        raise ExecutionError("COMMON.CANCEL.FAILED", "撤单失败，订单终态尚未确认")
+
+
+def validate_quote(owner, symbol: str, quote: PriceData | None, purpose: MarketDataPurpose) -> None:
+    """在行情消费和实际发送边界校验品种与有效期。"""
+    error = quote_error(owner, quote, symbol=symbol, purpose=purpose)
+    if error is not None:
+        raise MarketDataUnavailableError(symbol, error)
+
+
+def _authorize(pump, cmd: Any, valuable: bool | None = None) -> bool:
+    return pump.engine.check_command(
+        pump.execution_id, cmd, pump.clock.monotonic(), int(pump.clock.time() * 1000), valuable
+    )
+
+
+def _submit(pump, owner, cmd: Any) -> str:
+    from axile.account import planning
+
+    buy, market, quantity, price, offset, side, reduce_only, parent, purpose = cmd.submission
+    symbol = cmd.symbol
+    direction = OrderDirection.BUY if buy else OrderDirection.SELL
+    kind = OrderType.MARKET if market else OrderType.LIMIT
+    feed = pump.feeds.get(cmd.leg)
+    quote = feed.state.decision(cmd.intent) if feed else None
+    if feed is None or quote is None:
+        raise ExecutionError("COMMON.EXECUTION.CANCELLED", "发送请求已撤回", True)
+    kwargs: dict[str, Any] = {}
+    if planning.order_param_model(owner) == OrderParamModel.OFFSET:
+        kwargs.update(offset_flag=offset, trade_rule=feed.rules)
+    if side:
+        kwargs.update(position_side=side, reduce_only=reduce_only)
+
+    def validate() -> None:
+        pump.checkpoint(symbol)
+        if owner.broker_type == "ctp":
+            _require_ctp_order_ready(owner, pump.execution_id)
+        _authorize(pump, cmd)
+        validate_quote(owner, symbol, quote, purpose)
+
+    if (pricing := pump.strategies[symbol].pricing) is not None:
+        kwargs["_conversion"] = pricing.conversion
+    context = pump.order_context(symbol)
+    order = place_order(
+        owner,
+        symbol,
+        direction,
+        kind,
+        quantity,
+        price,
+        _reservation=cmd.ticket,
+        _validate=validate,
+        _prepared=pump.prepared,
+        **kwargs,
+    )
+    terminal = owner.ledger.record_metadata(
+        order.order_id,
+        dict(
+            execution_context=context,
+            symbol=symbol,
+            intent_id=f"{pump.execution_id}:{cmd.intent}",
+            position_side=side,
+            parent_order_id=parent[0] if parent else None,
+        ),
+    )
+    if terminal is None and (expect_ack := getattr(owner.broker, "expect_order_ack", None)):
+        expect_ack(symbol, order.order_id)
+    return order.order_id
+
+
+def _require_ctp_order_ready(runtime, execution_id=None):
+    """未归属成交只阻止新增委托，不阻止健康会话撤销已知订单。"""
+    from axile.brokers.ctp.errors import CtpRequestError, CtpSessionRecoveryRequired
+
+    try:
+        runtime.ledger.require_order_session(execution_id)
+    except ValueError as exc:
+        raise CtpRequestError(f"CTP {exc}") from exc
+    except RuntimeError as exc:
+        raise CtpSessionRecoveryRequired("本轮持仓账本失效，禁止新单") from exc
+
+
+def _exercise(pump, owner, cmd: Any) -> tuple:
+    action, qty, check = cmd.exercise
+    if cmd.kind == "exercise":
+
+        def exercise():
+            pump.checkpoint(cmd.symbol)
+            _authorize(pump, cmd, owner.broker.is_exercise_valuable(cmd.symbol) if check else None)
+            _require_ctp_order_ready(owner, pump.execution_id)
+            pump.book.invalidate_assets()
+            return owner.broker.submit_option_action(symbol=cmd.symbol, action=action, volume=qty)
+
+        record = ctp.dispatch(owner, ctp.option_insert_name(action), exercise, symbol=cmd.symbol, action=action)
+    else:
+        record = owner.broker.get_option_action_status(action)
+    if record is None:
+        return answer()
+    state = record.status.value
+    pump.strategies[cmd.symbol].memory["option_action"] = dict(order_ref=record.order_ref, final_status=state)
+    return answer(order_id=record.order_ref, status=state)
+
+
+def _stop(pump, unconfirmed: bool, cancellations: list[tuple]) -> None:
+    try:
+        pump.checkpoint()
+    except ExecutionTerminated as exc:
+        # 撤单后可能断线，按清理回执保留已发生的操作。
+        exc.cancel_unconfirmed = unconfirmed
+        exc.cancel_attempted = any(row[1] != "restricted" for row in cancellations)
+        for (symbol, order_id), status, reason, terminal, error in cancellations:
+            key = f"{symbol}:{order_id}"
+            exc.cancel_outcomes[key] = dict(request_status=status, reason=reason, terminal=terminal, query_error=error)
+            if not terminal:
+                exc.cancel_details[key] = error or reason
+            if status == "failed":
+                exc.cancel_failed_order_ids.append(order_id)
+        raise
+    raise ExecutionTerminated(reason="执行已到截止时间", mode="graceful", trigger="timeout")
+
+
+def _read_result_assets(owner, pump) -> tuple[AccountAssets, str | None]:
+    """收尾查询失败也保留已生成的品种与订单证据。"""
+    if not owner.ledger.settled:
+        return AccountAssets.unavailable(), "委托与成交尚未核清，暂不可用整户持仓"
+    try:
+        return asset_observations.get_account_assets(
+            owner,
+            positions="local",
+            execution=pump.execution_id,
+        ).settlement_snapshot()
+    except (ExecutionTerminated, MemoryError):
+        raise
+    except Exception as exc:  # noqa: BLE001 - 收尾必须保留交易接口 SDK 查询失败前的执行证据
+        if getattr(exc, "requires_session_recovery", False):
+            raise
+        owner.logger.exception("执行收尾持仓查询失败")
+        return AccountAssets.unavailable(), execution_error_message(exc, "最终持仓查询")
+
+
+def order_rejected(exc: Exception) -> bool:
+    """只接受柜台同步拒绝码或交易接口确认的拒单。"""
+    return getattr(exc, "return_code", None) is not None or getattr(exc, "order_rejected", False)
+
+
+@replay_operation("place_order")
+def place_order(
+    runtime,
+    symbol: str,
+    direction: OrderDirection,
+    order_type: OrderType,
+    volume: float,
+    price: float = 0,
+    *,
+    _reservation: int | None = None,
+    _conversion: PriceValueConversion | None = None,
+    _validate=None,
+    _prepared=None,
+    **kwargs: object,
+) -> Order:
+    """按账本占用发送委托并登记回执。"""
+    normalized_symbol = runtime.broker._normalize_symbol(symbol)
+
+    def send(confirm):
+        validator = _validate
+        controlled = validator is not None
+        reservation = _reservation if controlled else None
+        confirmed = False
+        registered = None
+        with runtime.ledger.sending_order(normalized_symbol, reservation):
+            try:
+                side, kind = normalize_order_enums(direction, order_type)
+                if validator is None:
+                    validate_order_numbers(volume, price)
+                    catalog_execution._prepare_trade_symbol(runtime, normalized_symbol)
+                    query_symbol, quote_symbol = runtime.broker._market_data_order_symbols(normalized_symbol)
+                    quote = runtime.get_market_data([query_symbol]).get(quote_symbol)
+                    purpose = "sizing" if kind == OrderType.MARKET else "order"
+
+                    def validate() -> None:
+                        if runtime.broker_type == "ctp":
+                            _require_ctp_order_ready(runtime)
+                        runtime.ledger.check_submission(normalized_symbol)
+                        error = (
+                            "行情品种不匹配"
+                            if quote is not None
+                            and not runtime.broker._market_data_matches_order_symbol(normalized_symbol, quote)
+                            else quote_error(runtime, quote, purpose=purpose)
+                        )
+                        if error is not None:
+                            raise MarketDataUnavailableError(normalized_symbol, error)
+
+                    validator = validate
+                validator()
+
+                def authorize(order=None):
+                    nonlocal confirmed, registered
+                    from axile.account.planning import require_order_time
+
+                    validator()
+                    require_order_time(runtime, normalized_symbol, kind, _prepared)
+                    if reservation is not None:
+                        runtime.ledger.sending(normalized_symbol, reservation)
+                    elif controlled:
+                        runtime.ledger.check_submission(normalized_symbol)
+                    if order is not None:
+                        key = (normalized_symbol, order.order_id)
+                        if not runtime.ledger.submit(key, order.volume):
+                            from axile.brokers.ctp.errors import CtpRequestError
+
+                            raise CtpRequestError("原委托不属于本轮或未核清、补单额度不足或报单编号重复，禁止下单")
+                        registered = key
+                    confirm()
+                    confirmed = True
+
+                order = _send_order(runtime, authorize, normalized_symbol, side, kind, volume, price, **kwargs)
+                if _conversion is not None:
+                    order = order.with_conversion(_conversion)
+                runtime.ledger.accept_submission(normalized_symbol, reservation, order)
+            except Exception as exc:
+                rejected = not confirmed or order_rejected(exc)
+                if registered is not None:
+                    if rejected:
+                        runtime.ledger.not_sent(registered)
+                    else:
+                        runtime.ledger.invalidate_assets()
+                unknown = (
+                    not rejected
+                    if reservation is None
+                    else runtime.ledger.fail_send(normalized_symbol, reservation, rejected)
+                )
+                runtime.ledger.report_failure(
+                    "place_order",
+                    normalized_symbol,
+                    None,
+                    getattr(exc, "execution_error", None) or "下单未确认成功，请查看执行详情；未据此认定订单已结束",
+                    outcome="unknown" if unknown else "blocked",
+                )
+                raise
+        return order
+
+    return dispatch(runtime, "place_order", send, symbol=normalized_symbol, ticket=_reservation)
+
+
+def _send_order(
+    runtime,
+    authorize,
+    symbol: str,
+    direction: OrderDirection,
+    order_type: OrderType,
+    volume: float,
+    price: float = 0,
+    **kwargs: object,
+) -> Order:
+    if runtime.broker_type == "sim":
+        return runtime.broker.place_order(authorize, symbol, direction, order_type, volume, price, **kwargs)
+    if runtime.broker_type in {"ctp", "tq"}:
+        from axile.account.futures_order_intent import single_order_offset
+
+        if runtime.broker_type == "ctp":
+            from axile.brokers.ctp_input_validation import validate_instrument
+
+            validate_instrument(symbol)
+            infer_offset = "offset_flag" not in kwargs and "offset" not in kwargs
+        else:
+            from axile.account.order_volume_limits import user_max_single_order_size
+
+            maximum = user_max_single_order_size(kwargs.get("trade_rule"))
+            if maximum is not None and volume > maximum:
+                raise ValueError(f"TqSdk 委托数量 {volume} 超过单笔上限 {maximum}")
+            infer_offset = kwargs.get("offset_flag") is None
+        catalog_execution.ensure_instrument_symbols(runtime, [symbol])
+        if infer_offset:
+            kwargs["offset_flag"] = single_order_offset(runtime, symbol, direction, volume, kwargs.get("position_side"))
+
+        if runtime.broker_type == "tq":
+            return runtime.broker.place_order(
+                symbol, direction, order_type, volume, price, offset_flag=kwargs["offset_flag"], authorize=authorize
+            )
+        broker = runtime.broker
+        req, order = broker.prepare_order(symbol, direction, order_type, volume, price, **kwargs)
+        return broker.send_prepared_order(req, order, authorize=partial(authorize, order))
+    if runtime.broker_type == "rebalance_signal":
+        return runtime.broker.place_order(
+            symbol,
+            direction,
+            order_type,
+            volume,
+            price,
+            authorize=authorize,
+            validate_quote=partial(quote_error, runtime, symbol=symbol),
+            execution_id=runtime.ledger.execution,
+            **kwargs,
+        )
+    if runtime.broker_type == "gm":
+        from axile.brokers.gm import reports
+
+        if direction == OrderDirection.SELL:
+            reports.check_sell(runtime, symbol, volume)
+        kwargs["authorize"] = authorize
+    else:
+        kwargs["quantity_aligned"] = runtime.ledger.execution is not None
+        authorize()
+    order = runtime.broker.place_order(
+        symbol=symbol, direction=direction, order_type=order_type, volume=volume, price=price, **kwargs
+    )
+    if runtime.broker_type == "gm":
+        order = runtime.ledger.stock_report(order)
+    return order

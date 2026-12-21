@@ -403,8 +403,11 @@ def scan(root, audit=None):
             and ("fixtures" in sample.parts or "testdata" in sample.parts)
         ):
             totals["data"] += sample.stat().st_size
+    # PR 基线可能仍使用迁移前的双目录布局。
+    source = root / "src/axile"
+    python_root, rust_root = (source, source) if source.exists() else (root / "axile", root / "rust")
     if audit is not None:
-        for p in (root / "axile").rglob("*.py"):
+        for p in python_root.rglob("*.py"):
             count(p.read_bytes().splitlines(), "production")
 
     def record(path, name, line, values, region=None):
@@ -449,7 +452,7 @@ def scan(root, audit=None):
         totals["python"] += len(data.splitlines())
         for name, line, m in python_metrics(data, costs[p]):
             record(p, name, line, m)
-    for p, tree, ext in rust_files((root / "rust").rglob("*.rs")):
+    for p, tree, ext in rust_files(rust_root.rglob("*.rs")):
         rows = set()
         for name, line, m in rust_metrics(tree, ext, rows):
             totals["rust"] += m.pop("physical", 0)
@@ -473,7 +476,7 @@ def scan(root, audit=None):
 
 def snapshot(root, rev=None):
     """Use identical parsers on the base and local source."""
-    paths = ["tests", "rust", "ui", "axile"]
+    paths = ["tests", "src", "ui", "axile", "rust"]
     if rev:
         entries = git("ls-tree", "-r", "-z", rev, "--", *paths).split(b"\0")
         blobs = {}
@@ -539,7 +542,7 @@ def main():
 
 def inventory(metrics, lang):
     """Report physical files, test definitions and effective code lines."""
-    directory = {"rust": "rust/", "python": "tests/", "ui": "ui/"}[lang]
+    directory = {"rust": ("src/axile/", "rust/"), "python": "tests/", "ui": "ui/"}[lang]
     files = tests = effective_lines = 0
     for (file, name), (_, m) in metrics.items():
         if not file.startswith(directory):

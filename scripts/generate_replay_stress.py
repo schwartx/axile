@@ -8,7 +8,7 @@ from pathlib import Path
 
 import msgspec
 
-from axile.server._native import _core
+from axile.shared._native import _core
 
 
 def generate(

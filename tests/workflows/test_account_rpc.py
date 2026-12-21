@@ -7,15 +7,15 @@ from datetime import datetime
 import grpc
 import pytest
 
+from axile.account.process import _settings
+from axile.account.sdk import BrokerSDK
+from axile.algorithms.utils.clock import get_default_clock, set_default_clock
 from axile.brokers.schedule_clock import SCHEDULER_TIMEZONE
-from axile.executor.algorithms.utils.clock import get_default_clock, set_default_clock
-from axile.server._native import _core
-from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime.account_pb2_grpc import AccountServiceStub
-from axile.server.account_runtime.process import _settings
-from axile.server.account_runtime.sdk import BrokerSDK
-from axile.server.core import db
-from axile.server.execution import receipts
+from axile.main.execution import receipts
+from axile.shared._native import _core
+from axile.shared.core import db
+from axile.shared.protocol import account_pb2 as pb
+from axile.shared.protocol.account_pb2_grpc import AccountServiceStub
 from tests.support._execution_test_support import create_account
 
 
