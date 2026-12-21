@@ -59,7 +59,7 @@ pub(crate) fn error(e: Error) -> PyErr {
 // PyErr 延迟到归还账本借用后再构造 Python 异常。不能在这里触发可能释放 GIL 的异常归一化。
 pyo3::create_exception!(_trading, CommandError, PyRuntimeError);
 
-fn command_error(e: Error) -> PyErr {
+pub(crate) fn command_error(e: Error) -> PyErr {
     let f = engine::Failure::from(e);
     CommandError::new_err((f.message, f.code, f.retry_after))
 }
@@ -157,7 +157,7 @@ impl Ledger {
         self.inner.replay.lock().unwrap().clone()
     }
 
-    fn effects(&mut self, py: Python<'_>, before: Cursor) -> PyResult<Effects> {
+    fn effects(&self, py: Python<'_>, before: Cursor) -> PyResult<Effects> {
         self.publish_trades()?;
         if let Some(replay) = self.replay() {
             replay.capture_resolved(&self.lock(), py, before.1);
@@ -398,11 +398,6 @@ impl Ledger {
             .collect();
         (active, views(resolved), complete, issue, version, sampled)
     }
-    fn expire_orders(&mut self) {
-        let mut book = self.lock();
-        book.expire_orders();
-        self.capture_invalidated(book);
-    }
     #[getter]
     fn invalidated_version(&self) -> u64 {
         self.lock().invalidated_version()
@@ -492,18 +487,18 @@ impl Ledger {
             context.0,
             crate::host::payload(context.1.bind(py).as_any())?.to_string(),
         );
-        self.lock().remember_metadata(
-            key.clone(),
-            OrderMetadata {
-                execution_id,
-                intent_id,
-                parent_order_id,
-                position_side,
-                context,
-            },
-        );
-        self.publish_trades()?;
-        Ok(self.terminal_order(key))
+        Ok(self
+            .record_metadata(
+                key,
+                OrderMetadata {
+                    execution_id,
+                    intent_id,
+                    parent_order_id,
+                    position_side,
+                    context,
+                },
+            )?
+            .map(PyOrder::from))
     }
     fn metadata(
         &self,
@@ -587,9 +582,6 @@ impl Ledger {
     fn submit(&mut self, key: Key, volume: f64) -> bool {
         self.lock().submit(key, volume)
     }
-    fn not_sent(&mut self, key: Key) {
-        self.lock().not_sent(key)
-    }
     #[pyo3(signature=(row, terms, report=None))]
     fn record_trade(
         slf: &Bound<'_, Self>,
@@ -599,7 +591,7 @@ impl Ledger {
     ) -> PyResult<(bool, Effects)> {
         // 参数转换可能执行 Python 代码，转换完成后再独占账本。
         let py = slf.py();
-        let mut book = slf.try_borrow_mut()?;
+        let book = slf.try_borrow_mut()?;
         let paired = report.as_ref().map(|(o, _)| o.get());
         let mut before = book.cursor();
         let terms = match terms {
@@ -668,9 +660,6 @@ impl Ledger {
     }
     fn closed_reason(&self) -> (&'static str, Option<&'static str>) {
         self.lock().closed_reason(false)
-    }
-    fn sending(&mut self, symbol: &str, token: u64) -> PyResult<()> {
-        self.lock().sending(symbol, token).map_err(command_error)
     }
     // 客户端委托号是主键，柜台号可先于客户端号到达。仅在别名改变时构造新快照。
     #[pyo3(signature = (fact, sampled=None))]
@@ -748,13 +737,8 @@ impl Ledger {
         }
         Ok((facts, self.effects(py, before)?))
     }
-    fn fail_send(&mut self, symbol: &str, token: u64, rejected: bool) -> PyResult<bool> {
-        self.lock()
-            .fail_send(symbol, token, rejected)
-            .map_err(error)
-    }
-    fn submitted(
-        &mut self,
+    pub(crate) fn submitted(
+        &self,
         py: Python<'_>,
         symbol: &str,
         token: Option<u64>,

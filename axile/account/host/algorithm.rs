@@ -180,12 +180,6 @@ impl AlgorithmHost for Algorithm {
     }
     fn start(&self, native: Arc<NativeRun>) -> Result<()> {
         Python::attach(|py| {
-            let inputs = self.inputs.bind(py);
-            let context = PyDict::new(py);
-            context.set_item("trigger_source", &native.inputs.trigger)?;
-            context.set_item("account_id", native.inputs.account_id)?;
-            context.set_item("execution_id", &native.key)?;
-            inputs.set_item("context", context)?;
             let sdk = self.sdk.bind(py);
             let book = sdk
                 .getattr("ledger")?

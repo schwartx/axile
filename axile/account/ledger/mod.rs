@@ -4,7 +4,7 @@ pub(crate) mod snapshot;
 #[cfg(feature = "python")]
 mod api;
 #[cfg(feature = "python")]
-pub(crate) use api::{error, views, CommandError, PyTurnover};
+pub(crate) use api::{command_error, error, views, CommandError, PyTurnover};
 #[cfg(feature = "python")]
 pub(crate) mod assets;
 #[cfg(feature = "python")]
@@ -103,6 +103,16 @@ impl Ledger {
         });
         self.publish_trades()
     }
+    pub(crate) fn record_metadata(
+        &self,
+        key: Key,
+        metadata: axile_accounting::session::OrderMetadata,
+    ) -> Result<Option<axile_accounting::activity::OrderRow>> {
+        self.lock().remember_metadata(key.clone(), metadata);
+        self.publish_trades()?;
+        Ok(self.lock().terminal_order(key))
+    }
+
     pub(crate) fn begin_cancel(&self, key: Key) -> bool {
         self.inner.cancelling.lock().unwrap().insert(key)
     }
@@ -119,6 +129,13 @@ impl Ledger {
             Vec::new()
         }
     }
+    pub(crate) fn expire_orders(&self) {
+        let mut book = self.lock();
+        book.expire_orders();
+        #[cfg(feature = "python")]
+        self.capture_invalidated(book);
+    }
+
     pub fn invalidate_orders(&self, reason: &str) {
         let mut book = self.lock();
         #[cfg(feature = "python")]
