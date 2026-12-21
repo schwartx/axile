@@ -16,6 +16,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 mod input;
+mod account;
+pub(crate) use account::Replay;
 use input::{Fact, Input, Snapshot};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -323,6 +325,7 @@ impl Capture {
         }
         let time = match &self.clock {
             Some(clock) => clock.call0(py).and_then(|v| v.extract::<u64>(py)).ok()?,
+            None if crate::runtime::clock::installed().is_some()=>crate::runtime::clock::installed()?.time_us().try_into().ok()?,
             None => SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .ok()?

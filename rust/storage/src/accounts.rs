@@ -748,6 +748,9 @@ pub fn account_update(path: &str, request: &Value) -> Result<Value, AnalysisErro
         {
             return Err(AnalysisError::new("ACCOUNT_CONFLICT", "账户进程已失效"));
         }
+        if request.get("expected_updated_at").is_some_and(|v| !v.is_null() && v != &previous["updated_at"]) {
+            return Err(AnalysisError::new("ACCOUNT_CONFLICT", "账户配置已变化，请刷新后重新保存"));
+        }
         let (override_, code) = match data.get("account_control_override") {
             Some(value) => (value, "ACCOUNT_INPUT"),
             None => (&previous["account_control_override"], "ACCOUNT_DATA"),

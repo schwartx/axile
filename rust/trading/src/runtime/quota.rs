@@ -1,8 +1,8 @@
 //! 同步 SDK 线程释放 GIL 等待确认。只有收到同一条消息的 ACK 才可放行。
+use super::Error;
 use super::{pb::QuotaPacket, server::Replies};
 use axile_storage::QuotaChannel;
 use prost::Message;
-use pyo3::{exceptions::PyRuntimeError, prelude::*};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::{mpsc, oneshot, watch, Mutex};
 use tonic::{Status, Streaming};
@@ -15,8 +15,8 @@ struct Ticket {
 }
 
 #[derive(Clone)]
-#[pyclass(frozen, skip_from_py_object)]
-pub(super) struct QuotaStream {
+pub(crate) struct QuotaStream {
+    worker: tokio::runtime::Handle,
     ready: watch::Sender<Option<mpsc::Sender<Ticket>>>,
     // 每次只有一个流可以写入。断线只重发尚未确认的事实，不保存交易指令。
     retry: Arc<Mutex<Option<Vec<u8>>>>,
@@ -33,6 +33,7 @@ impl Drop for Connection {
 impl QuotaStream {
     pub(super) fn new() -> Self {
         Self {
+            worker: tokio::runtime::Handle::current(),
             ready: watch::channel(None).0,
             retry: Arc::default(),
         }
@@ -106,37 +107,31 @@ impl QuotaStream {
     }
 }
 
-#[pymethods]
 impl QuotaStream {
-    fn wait_ready<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let stream = self.clone();
-        pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            stream.connected().await;
-            Ok(())
-        })
+    pub async fn ready(&self) -> super::Result<()> {
+        tokio::time::timeout(Duration::from_secs(10), self.connected())
+            .await
+            .map_err(|_| Error::new(tonic::Code::DeadlineExceeded, "主进程额度流未就绪"))?;
+        Ok(())
     }
+}
 
-    fn end_stream(&self) {
-        self.ready.send_replace(None);
-    }
-
-    fn __call__(&self, py: Python<'_>, payload: Vec<u8>) -> PyResult<()> {
-        let confirmed = py.detach(|| {
-            pyo3_async_runtimes::tokio::get_runtime().block_on(async {
-                tokio::time::timeout(TIMEOUT, async {
-                    let (ack, reply) = oneshot::channel();
-                    self.connected()
-                        .await
-                        .send(Ticket { payload, ack })
-                        .await
-                        .ok()?;
-                    reply.await.ok()
-                })
-                .await
+impl QuotaStream {
+    pub fn confirm(&self, payload: Vec<u8>) -> super::Result<()> {
+        let confirmed = self.worker.block_on(async {
+            tokio::time::timeout(TIMEOUT, async {
+                let (ack, reply) = oneshot::channel();
+                self.connected()
+                    .await
+                    .send(Ticket { payload, ack })
+                    .await
+                    .ok()?;
+                reply.await.ok()
             })
+            .await
         });
         if !matches!(confirmed, Ok(Some(()))) {
-            return Err(PyRuntimeError::new_err("主进程未确认额度"));
+            return Err(Error::internal("主进程未确认额度"));
         }
         Ok(())
     }

@@ -282,7 +282,7 @@ impl PyPosition {
     name = "AccountAssets",
     module = "axile.server._native._trading"
 )]
-pub(super) struct PyAssets {
+pub(crate) struct PyAssets {
     row: Header,
     positions: Vec<Py<PyPosition>>,
     contract: Option<Py<PyDict>>,

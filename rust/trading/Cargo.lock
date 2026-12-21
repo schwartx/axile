@@ -162,6 +162,7 @@ dependencies = [
  "axile-replay",
  "axile-storage",
  "axile-trace",
+ "chrono",
  "http",
  "prost",
  "prost-build",
@@ -171,11 +172,13 @@ dependencies = [
  "rust_decimal",
  "serde",
  "serde_json",
+ "sha2",
  "subtle",
  "tokio",
  "tokio-stream",
  "tonic",
  "tower",
+ "uuid",
  "zstd",
 ]
 

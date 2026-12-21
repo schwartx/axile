@@ -240,7 +240,7 @@ impl PyCommand {
         &self.0.symbol
     }
     #[getter]
-    fn kind(&self) -> &'static str {
+    pub(super) fn kind(&self) -> &'static str {
         match &self.0.action {
             Action::Plan(_) => "plan",
             Action::QueryOrders => "query_orders",

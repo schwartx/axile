@@ -124,7 +124,7 @@ fn encode_json(value: Value) -> Result<Vec<u8>, AnalysisError> {
         .map_err(|error| AnalysisError::new("ANALYSIS_ERROR", error.to_string()))
 }
 
-pub(crate) fn json_to_py(py: Python<'_>, value: &Value) -> PyResult<Py<PyAny>> {
+pub fn json_to_py(py: Python<'_>, value: &Value) -> PyResult<Py<PyAny>> {
     Ok(match value {
         Value::Null => py.None().into_any(),
         Value::Bool(inner) => inner

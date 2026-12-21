@@ -97,6 +97,10 @@ pub(super) fn product_deadlines(
     market: Market,
     symbols: Vec<String>,
 ) -> PyResult<engine::Deadlines> {
+    deadlines(market,symbols).map_err(PyValueError::new_err)
+}
+
+pub(crate) fn deadlines(market: Market, symbols:Vec<String>) -> Result<engine::Deadlines,String> {
     let (broker_type, open, midnight, now, end) = market;
     if !open {
         return Ok(HashMap::new());
@@ -106,7 +110,7 @@ pub(super) fn product_deadlines(
     }
     let mut allowed = HashMap::new();
     for symbol in symbols {
-        let unknown = || PyValueError::new_err(format!("{symbol} 未配置合约交易时段"));
+        let unknown = || format!("{symbol} 未配置合约交易时段");
         // 风控范围可以写品种代码，报单窗口只接受带月份的合约。
         let local = symbol.rsplit('.').next().unwrap_or_default();
         axile_accounting::futures::contract_prefix(local).ok_or_else(unknown)?;
@@ -124,11 +128,11 @@ pub(super) fn product_deadlines(
 }
 
 #[pyclass]
-pub(super) struct PreparedExecution {
+pub(crate) struct PreparedExecution {
     start: Option<engine::Start>,
     deadlines: Arc<engine::Deadlines>,
     #[pyo3(get)]
-    all_closed: bool,
+    pub(crate) all_closed: bool,
 }
 
 #[pymethods]
@@ -139,7 +143,7 @@ impl PreparedExecution {
             .is_some_and(|end| end.is_none_or(|t| now < t as f64))
     }
     #[getter]
-    fn closed_symbols(&self) -> Vec<String> {
+    pub(crate) fn closed_symbols(&self) -> Vec<String> {
         self.start
             .as_ref()
             .map(|s| s.targets.closed_symbols())
@@ -148,7 +152,7 @@ impl PreparedExecution {
 }
 
 #[pyfunction]
-pub(super) fn prepare_execution(
+pub(crate) fn prepare_execution(
     request: &Bound<'_, PyAny>,
     market: Market,
 ) -> PyResult<PreparedExecution> {

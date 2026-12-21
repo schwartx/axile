@@ -1,26 +1,12 @@
-//! 同一个本地端点承载原生方法和 Python SDK 方法。只解析 Rust 实际消费的 protobuf。
-use super::{
-    bridge::{Bridge, Event},
-    execution, pb,
-    quota::QuotaStream,
-    watch, AccountRuntime,
-};
+//! gRPC I/O 线程不持有 GIL，交易线程等待额度确认时仍能收发数据。
+use super::Error;
+use super::{service, watch, Account};
 use http::{Request, Response};
-use prost::{
-    bytes::{Buf, BufMut},
-    Message,
-};
-use pyo3::{exceptions::PyRuntimeError, prelude::*};
-use std::{
-    collections::HashSet, convert::Infallible, future::Future, pin::Pin, sync::Arc, thread,
-    time::Duration,
-};
+use prost::bytes::{Buf, BufMut};
+use std::{convert::Infallible, future::Future, pin::Pin, sync::Arc, thread, time::Duration};
 use subtle::ConstantTimeEq;
-use tokio::{
-    runtime::Builder,
-    sync::{mpsc, oneshot},
-};
-use tokio_stream::{wrappers::TcpListenerStream, Stream, StreamExt};
+use tokio::{runtime::Builder, sync::oneshot};
+use tokio_stream::{wrappers::TcpListenerStream, Stream};
 use tonic::{
     body::Body,
     codec::{Codec, DecodeBuf, Decoder, EncodeBuf, Encoder},
@@ -31,15 +17,11 @@ use tower::service_fn;
 
 pub(super) type Replies = Pin<Box<dyn Stream<Item = Result<Vec<u8>, Status>> + Send>>;
 
+const WEB: &[&str] = include!(concat!(env!("OUT_DIR"), "/web.rs"));
+
 struct Endpoint {
     authorization: String,
-    methods: HashSet<String>,
-    account: i64,
-    instance: String,
-    database: String,
-    gate: execution::Gate,
-    quota: QuotaStream,
-    bridge: Bridge,
+    account: Arc<Account>,
 }
 
 impl Endpoint {
@@ -55,14 +37,18 @@ impl Endpoint {
             .headers()
             .get("x-axile-transport")
             .is_some_and(|v| v == "websocket");
-        let path = req.uri().path();
-        if web && !self.methods.contains(path) {
+        let Some(method) = req
+            .uri()
+            .path()
+            .strip_prefix("/axile.account.v1.AccountService/")
+        else {
+            return Ok(Status::unimplemented("未知账户方法").into_http());
+        };
+        if web && !WEB.contains(&method) {
             return Ok(Status::permission_denied("该操作仅限内部调用").into_http());
         }
-        let method = path
-            .strip_prefix("/axile.account.v1.AccountService/")
-            .unwrap_or(path)
-            .to_owned();
+        let method = method.to_owned();
+        let account = self.account.clone();
         let mut grpc = Grpc::new(Payload)
             .max_decoding_message_size(64 << 20)
             .max_encoding_message_size(64 << 20);
@@ -70,23 +56,23 @@ impl Endpoint {
             let service = service_fn(move |request: tonic::Request<Streaming<Vec<u8>>>| {
                 let input = request.into_inner();
                 let result: Result<Replies, Status> = match method.as_str() {
-                    "Watch" => Ok(watch::serve(self.bridge.clone(), web, input)),
-                    "MirrorQuota" => self.quota.serve(self.account, self.instance.clone(), input),
-                    _ => self
-                        .bridge
-                        .start("ShareCatalog", web, vec![], Some(input), None)
-                        .map(|r| Box::pin(r) as Replies),
+                    "Watch" => Ok(watch::serve(account.clone(), web, input)),
+                    "MirrorQuota" => {
+                        account
+                            .quota
+                            .serve(account.account_id, account.instance.clone(), input)
+                    }
+                    _ => super::catalog::Catalog::serve(account.clone(), input),
                 };
                 std::future::ready(result.map(tonic::Response::new))
             });
             Ok(grpc.streaming(service, req).await)
         } else {
             let service = service_fn(move |request: tonic::Request<Vec<u8>>| {
-                let endpoint = self.clone();
+                let account = account.clone();
                 let method = method.clone();
                 async move {
-                    endpoint
-                        .unary(&method, web, request.into_inner())
+                    service::unary(account, method, web, request.into_inner())
                         .await
                         .map(tonic::Response::new)
                 }
@@ -94,110 +80,36 @@ impl Endpoint {
             Ok(grpc.unary(service, req).await)
         }
     }
-
-    async fn unary(&self, method: &str, web: bool, data: Vec<u8>) -> Result<Vec<u8>, Status> {
-        if method == "GetExecution" {
-            let query = pb::ExecutionQuery::decode(data.as_slice())
-                .map_err(|_| Status::invalid_argument("无效执行查询"))?;
-            let (path, account) = (self.database.clone(), self.account);
-            let row = tokio::task::spawn_blocking(move || {
-                execution::lookup(&path, account, &query.execution_id)
-            })
-            .await
-            .map_err(|_| Status::internal("读取执行失败"))?
-            .map_err(|e| match e.code.as_str() {
-                "ACCOUNT_CONFLICT" => Status::not_found("未找到对应账户记录"),
-                "INVALID_REQUEST" => Status::invalid_argument("请求参数或账户身份无效"),
-                _ => Status::internal("读取执行失败"),
-            })?
-            .ok_or_else(|| Status::not_found("未找到对应账户记录"))?;
-            return Ok(row.encode_to_vec());
-        }
-        let (payload, command) = if method == "Execute" {
-            let request = pb::ExecuteRequest::decode(data.as_slice())
-                .map_err(|_| Status::invalid_argument("执行请求无效"))?;
-            let command =
-                execution::Command::new(request, web, self.account, &self.instance, &self.gate)
-                    .map_err(Status::invalid_argument)?;
-            if command.permit.is_none() {
-                let path = self.database.clone();
-                let receipt = tokio::task::spawn_blocking(move || command.retry(&path))
-                    .await
-                    .map_err(|_| Status::internal("读取执行失败"))??;
-                return Ok(receipt.encode_to_vec());
-            }
-            (vec![], Some(command))
-        } else {
-            (data, None)
-        };
-        self.bridge
-            .start(method, web, payload, None, command)?
-            .next()
-            .await
-            .ok_or_else(|| Status::unavailable("账户已关闭"))?
-    }
 }
 
-#[pyclass]
 pub(super) struct Server {
-    #[pyo3(get)]
-    port: u16,
-    events: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Event>>>,
-    stop: Option<oneshot::Sender<()>>,
-    thread: Option<thread::JoinHandle<Result<(), tonic::transport::Error>>>,
+    pub port: u16,
+    stop: oneshot::Sender<()>,
+    thread: thread::JoinHandle<Result<(), tonic::transport::Error>>,
 }
 
-#[pymethods]
 impl Server {
-    fn receive<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let events = self.events.clone();
-        pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            events
-                .lock()
-                .await
-                .recv()
-                .await
-                .ok_or_else(|| PyRuntimeError::new_err("账户服务已退出"))
-        })
-    }
-
-    fn stop(&mut self, py: Python<'_>) -> PyResult<()> {
-        if let Some(tx) = self.stop.take() {
-            let _ = tx.send(());
-        }
-        if let Some(thread) = self.thread.take() {
-            py.detach(|| thread.join())
-                .map_err(|_| PyRuntimeError::new_err("账户服务异常退出"))?
-                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        }
-        Ok(())
+    pub async fn stop(self) -> super::Result<()> {
+        let _ = self.stop.send(());
+        tokio::task::spawn_blocking(move || self.thread.join())
+            .await
+            .map_err(|e| Error::internal(e.to_string()))?
+            .map_err(|_| Error::internal("账户服务异常退出"))?
+            .map_err(|e| Error::internal(e.to_string()))
     }
 }
 
 pub(super) fn start(
-    runtime: &AccountRuntime,
-    database: String,
+    account: Arc<Account>,
     token: String,
-    methods: HashSet<String>,
     socket: Option<String>,
-) -> PyResult<Server> {
-    let (events, rx) = mpsc::unbounded_channel();
+) -> super::Result<Server> {
     let (stop, shutdown) = oneshot::channel();
     let endpoint = Arc::new(Endpoint {
-        account: runtime.account_id,
-        instance: runtime.instance.clone(),
-        database,
+        account: account.clone(),
         authorization: format!("Bearer {token}"),
-        methods,
-        gate: runtime.gate.clone(),
-        quota: runtime.quota.clone(),
-        bridge: Bridge::new(events),
     });
     let svc = service_fn(move |request| endpoint.clone().handle(request));
-    // Python Future 完成通知可能等待 GIL，不能占用额度确认所在的 I/O 线程。
-    let mut callbacks = Builder::new_multi_thread();
-    callbacks.worker_threads(1).enable_all();
-    pyo3_async_runtimes::tokio::init(callbacks);
     let io = Builder::new_current_thread().enable_all().build()?;
     let _entered = io.enter();
     let transport = tonic::transport::Server::builder()
@@ -237,17 +149,13 @@ pub(super) fn start(
         .name("account-grpc".into())
         .spawn(move || {
             let result = io.block_on(serve);
+            account.stop(true);
             if let Some(path) = path {
                 let _ = std::fs::remove_file(path);
             }
             result
         })?;
-    Ok(Server {
-        port,
-        events: Arc::new(tokio::sync::Mutex::new(rx)),
-        stop: Some(stop),
-        thread: Some(thread),
-    })
+    Ok(Server { port, stop, thread })
 }
 
 struct Payload;

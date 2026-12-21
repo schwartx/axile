@@ -173,7 +173,7 @@ fn statement_fields(q: &Value) -> Result<(&str, &str), AnalysisError> {
     Ok((currency, content))
 }
 
-pub(crate) fn save(path: &str, q: &Value) -> Result<Value, AnalysisError> {
+pub fn save(path: &str, q: &Value) -> Result<Value, AnalysisError> {
     let account = q["account_id"]
         .as_i64()
         .ok_or_else(|| failure("INVALID_REQUEST", "账户无效"))?;

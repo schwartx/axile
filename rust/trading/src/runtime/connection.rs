@@ -1,0 +1,521 @@
+//! 登录、同代核对、断线冷却和恢复。SDK 观察不能直接把失效的账本重新置为就绪。
+use super::{db, encode, id, pb, Account, Error, Result, Topic};
+use serde_json::{json, Value};
+use std::sync::{atomic::Ordering, Arc};
+
+const COOLDOWN: f64 = 30.;
+
+#[derive(Default)]
+pub(super) struct Connection {
+    revision: Option<u64>,
+    failure: Option<Error>,
+    retry: f64,
+    cooldown: f64,
+    sequence: u64,
+    latest: Value,
+    session: Value,
+    progress: Value,
+    success: Option<String>,
+    last_failure: Value,
+}
+
+impl Connection {
+    fn status(&self) -> &str {
+        self.session["status"].as_str().unwrap_or("uninitialized")
+    }
+    fn reconcile(&self) -> bool {
+        matches!(self.status(), "error" | "recovering")
+    }
+}
+
+fn redact(step: &mut Value) {
+    if !step["error"].is_null() {
+        step["error"] =
+            json!({"reason_code":step["error"]["reason_code"],"message":"连接步骤失败"});
+    }
+}
+
+impl Account {
+    pub fn session_changed(&self) {
+        for topic in [
+            Topic::Connection,
+            Topic::Orders,
+            Topic::Assets,
+            Topic::Activity,
+            Topic::Estimate,
+            Topic::Recording,
+        ] {
+            self.notify(topic);
+        }
+        self.maintenance.notify_one();
+    }
+
+    pub fn observe(&self, observation: Value) {
+        let mut state = self.connection.lock().unwrap();
+        let kind = observation["kind"].as_str().unwrap_or_default();
+        if kind == "progress" {
+            state.sequence += 1;
+            state.progress = observation["progress"].clone();
+            self.notify(Topic::Connection);
+            return;
+        }
+        if state.latest == observation {
+            return;
+        }
+        state.sequence += 1;
+        state.latest = observation.clone();
+        let status = observation["status"].as_str().unwrap_or_default();
+        if kind == "session"
+            || (matches!(status, "error" | "recovering")
+                && matches!(state.status(), "ok" | "recovering"))
+        {
+            state.session = observation.clone();
+        }
+        if kind == "access" && status == "ok" {
+            state.success = observation["observed_at"].as_str().map(String::from);
+        }
+        if matches!(status, "error" | "cooldown") {
+            state.last_failure = observation.clone();
+        }
+        let reconcile = state.reconcile();
+        let sequence = state.sequence;
+        let mut history = json!({"last_success_at":state.success});
+        if !state.last_failure.is_null() && state.last_failure["kind"] != "session" {
+            let last = &state.last_failure;
+            history["last_failure"] = json!({"observed_at":last["observed_at"],"message":last["message"],
+                "label":last["label"],"error":last["error"],"presentation":last["presentation"]});
+        }
+        drop(state);
+        if kind == "session" {
+            let post_close = observation["error"]["exception_type"] == "CtpTraderFrontDisconnected"
+                && self.after_close();
+            let request = json!({"binding":{"account_id":self.account_id,"instance_id":self.instance,"config_key":self.key},
+                "sequence":sequence,"observation":observation,"history":history,"post_close_trader_disconnect":post_close});
+            if let Err(e) = db::connection_observe(&self.path, &request) {
+                eprintln!("账户连接观察保存失败 {e}");
+            }
+        } else if status == "error" || (status == "recovering" && reconcile) {
+            let _ = self.ledger.uncertain("账户连接异常，委托状态待确认");
+            if status == "error" {
+                self.replay.detach();
+            }
+        }
+        if kind == "session" || matches!(status, "error" | "cooldown" | "recovering") {
+            self.session_changed();
+        } else {
+            self.notify(Topic::Connection);
+            if reconcile {
+                self.maintenance.notify_one();
+            }
+        }
+    }
+
+    fn session(&self, status: &str, message: Option<&str>, error: Option<&Error>) {
+        if status == "ok" {
+            self.replay.attach(self);
+        } else {
+            self.replay.detach();
+        }
+        let label = match status {
+            "connecting" => Some("正在准备"),
+            "recovering" => Some("正在恢复"),
+            "cooldown" => Some("暂不可用"),
+            "disconnected" => Some("已断开连接"),
+            _ => None,
+        };
+        let mut details = error.map(|e| *e.details.clone()).unwrap_or_default();
+        let source = details
+            .get_mut("observation")
+            .map(Value::take)
+            .unwrap_or_default();
+        if let Some(fields) = details.as_object_mut() {
+            if let Some(extra) = source["error"].as_object() {
+                fields.extend(extra.clone());
+            }
+            fields.insert("retry_after_seconds".into(), json!(COOLDOWN as i64));
+        }
+        self.observe(json!({"status":status,"observed_at":self.clock.now(),"kind":"session",
+            "label":source["label"].as_str().or(label),"message":message,"error":details,"presentation":source["presentation"]}));
+    }
+
+    pub(super) fn connection_table(
+        &self,
+        request: pb::ConnectionStep,
+    ) -> Result<pb::ConnectionTable> {
+        let state = self.connection.lock().unwrap();
+        let table = &state.progress["tables"][&request.step_id];
+        if state.progress["run_id"] != request.run_id || table.is_null() {
+            return Err(Error::missing("连接过程记录不存在或已被替换"));
+        }
+        Ok(pb::ConnectionTable {
+            table_json: encode(table),
+        })
+    }
+
+    pub(super) fn connection_frame(&self) -> Result<pb::Connection> {
+        let ready = self.ready()?;
+        let market = self
+            .sdk
+            .market_status()?
+            .map(|status| pb::MarketConnection {
+                status,
+                sampled_at_ms: self.clock.ms(),
+            });
+        let state = self.connection.lock().unwrap();
+        let status = state.status().to_string();
+        let session = &state.session;
+        let mut progress = state.progress.clone();
+        if let Some(object) = progress.as_object_mut() {
+            object.remove("tables");
+        }
+        redact(&mut progress);
+        if let Some(steps) = progress.get_mut("steps").and_then(Value::as_array_mut) {
+            steps.iter_mut().for_each(redact);
+        }
+        let session = (!session.is_null()).then(|| pb::ConnectionSession {
+            status: status.clone(),
+            observed_at: session["observed_at"].as_str().unwrap_or_default().into(),
+            message: session["message"].as_str().map(String::from),
+            label: session["label"].as_str().map(String::from),
+            kind: session["kind"].as_str().unwrap_or_default().into(),
+            error_json: None,
+            presentation_json: session
+                .get("presentation")
+                .filter(|v| !v.is_null())
+                .map(encode),
+        });
+        Ok(pb::Connection {
+            ready,
+            needs_reconciliation: state.reconcile(),
+            sequence: state.sequence,
+            sampled_at_ms: self.clock.ms(),
+            trading: Some(pb::TradingConnection {
+                status,
+                session,
+                progress_json: (!progress.is_null()).then(|| encode(&progress)),
+            }),
+            market,
+            last_success_at: state.success.clone(),
+            last_failure_at: state.last_failure["observed_at"].as_str().map(String::from),
+        })
+    }
+
+    pub fn ready(&self) -> Result<bool> {
+        let Some((revision, recovering)) = self.sdk.revision()? else {
+            return Ok(false);
+        };
+        let error = self.ledger.error()?;
+        let state = self.connection.lock().unwrap();
+        Ok(self.active()
+            && state.status() != "disconnected"
+            && !recovering
+            && !state.reconcile()
+            && !error
+            && state.failure.is_none()
+            && state.revision == Some(revision))
+    }
+
+    fn advance_day(&self) -> Result<()> {
+        let now = self.clock.shanghai();
+        let day = match self.broker_type.as_str() {
+            "gm" => now.format("%Y%m%d").to_string(),
+            "tq" => self.calendar.trading_day(now)?,
+            _ => return Ok(()),
+        };
+        if self.ledger.trading_day(day)? {
+            self.connection.lock().unwrap().revision = None;
+            self.disconnect_execution("交易日切换，等待账户同步".into());
+            self.risk.interrupt()?;
+            self.session_changed();
+        }
+        Ok(())
+    }
+
+    fn failed(&self, error: &Error) {
+        let mut state = self.connection.lock().unwrap();
+        state.failure = Some(error.clone());
+        state.cooldown = self.clock.monotonic() + COOLDOWN;
+        drop(state);
+        self.session(
+            "cooldown",
+            Some(
+                error.details["execution_error"]
+                    .as_str()
+                    .unwrap_or("账户连接准备失败"),
+            ),
+            Some(error),
+        );
+    }
+
+    fn unavailable(&self) -> Error {
+        let state = self.connection.lock().unwrap();
+        let remaining = (state.cooldown - self.clock.monotonic()).max(0.).ceil() as u64;
+        let mut issue = Error::unavailable(if state.status() == "disconnected" {
+            "账户连接已主动断开，请重新连接；当前委托状态待确认".to_string()
+        } else if remaining > 0 {
+            format!("账户连接恢复冷却中，{remaining} 秒后可重试；当前委托状态待确认")
+        } else {
+            "账户连接不可用，请重新连接；当前委托状态待确认".to_string()
+        });
+        if let Some(cause) = &state.failure {
+            for name in ["technical_detail", "traceback"] {
+                issue.details[name] = cause.details[name].clone();
+            }
+        }
+        issue.details["retry_after"] = json!(remaining);
+        issue.details["error_scope"] = json!("account_connection");
+        issue
+    }
+
+    fn confirm(&self) -> Result<()> {
+        let connected = self.sdk.connected();
+        if !self.ready()? {
+            return Err(Error::unavailable("账户尚未完成核对"));
+        }
+        match connected {
+            Ok(true) => Ok(()),
+            e => {
+                self.ledger.uncertain("账户连接异常，委托状态待确认")?;
+                self.failed(
+                    &e.err()
+                        .unwrap_or_else(|| Error::unavailable("账户交易连接已断开")),
+                );
+                Err(self.unavailable())
+            }
+        }
+    }
+
+    pub(super) fn require_ready(&self) -> Result<()> {
+        self.advance_day()?;
+        if !self.ready()? {
+            return Err(Error::unavailable("账户尚未完成核对"));
+        }
+        self.confirm()
+    }
+
+    pub(super) fn connect(&self, force: bool, login: bool) -> Result<()> {
+        if login && !force {
+            return Err(Error::invalid("登录交易账户需要显式连接"));
+        }
+        let _resources = self.resources.lock().unwrap();
+        if login {
+            self.sdk.login()?;
+        }
+        self.advance_day()?;
+        if self.ready()? {
+            match self.confirm() {
+                Ok(()) => return Ok(()),
+                Err(e) if !force => return Err(e),
+                _ => (),
+            }
+        }
+        if !force && self.clock.monotonic() < self.connection.lock().unwrap().cooldown {
+            return Err(self.unavailable());
+        }
+        let current = self.sdk.revision()?;
+        if current.is_some_and(|(_, recovering)| recovering) {
+            return Err(Error::unavailable("交易接口正在恢复连接"));
+        }
+        let connected =
+            current.is_some() && self.sdk.connected().inspect_err(|e| self.failed(e))?;
+        if !connected && (current.is_some() || self.connection.lock().unwrap().failure.is_some()) {
+            if !force {
+                let mut e = Error::unavailable("交易会话已失效，需重建账户进程");
+                e.details["code"] = json!("ACCOUNT_RESTART_REQUIRED");
+                return Err(e);
+            }
+            self.release_session()?;
+        }
+        if !connected {
+            self.session("connecting", None, None);
+        }
+        let progress = self.sdk.progress(connected)?;
+        let result = self.establish(connected);
+        progress.finish(result.as_ref().err())?;
+        if let Err(error) = &result {
+            if !connected {
+                let _ = self.release_session();
+            }
+            self.failed(error);
+        }
+        result
+    }
+
+    fn establish(&self, connected: bool) -> Result<()> {
+        if !connected {
+            self.sdk.create()?;
+        }
+        let revision=self.operation("connection_prepare",|| {
+            if !connected {self.sdk.connect()?;}
+            if !self.sdk.connected()? {return Err(Error::unavailable("账户连接初始化结束，但交易通道尚未就绪"));}
+            let revision=self.sdk.revision()?;
+            self.sdk.step("account_assets","running",&Value::Null)?;
+            let assets=self.sdk.assets()?;
+            if matches!(assets["source"].as_str(),Some("unavailable"|"degraded")) {
+                return Err(Error::unavailable("账户连接恢复后尚未取得有效资产快照"));
+            }
+            self.sdk.step("account_assets","passed",&json!({"title":"账户资产核对","rows":[
+                {"key":"币种","value":assets["currency"]},{"key":"总资产","value":assets["total_asset"]},
+                {"key":"可用资金","value":assets["available_cash"]},{"key":"数据来源","value":assets["source"]}]}))?;
+            self.sdk.step("pending_orders","running",&Value::Null)?;
+            if !self.ledger.read(|book|book.complete()){self.sdk.refresh_orders()?;}
+            for (row,_) in self.ledger.read(|book|book.order_snapshot().0){
+                if !axile_accounting::activity::active(&row.1.4){self.sdk.reconcile_order(&row.0)?;}
+            }
+            if self.settings["brokers"][&self.broker_type]["history_trades"]==true {
+                for error in self.sync_activity("",false,true)? {eprintln!("账户成交补查未完成 {error}");}
+            }
+            let (orders,_,complete,error,..)=self.ledger.read(|book|book.order_snapshot());
+            if !complete || error.is_some() || !self.sdk.connected()? {
+                self.ledger.uncertain("委托尚未完成核对")?;
+                return Err(Error::unavailable("订单回报通道或跨会话委托尚未核清"));
+            }
+            self.sdk.step("pending_orders","passed",&json!({"title":"委托核对","rows":[
+                {"key":"委托记录数","value":orders.len()},{"key":"快照完整","value":complete}]}))?;
+            if revision!=self.sdk.revision()? {return Err(Error::unavailable("核对期间连接已变化，请重新核对"));}
+            Ok(revision.unwrap().0)
+        })?;
+        let mut state = self.connection.lock().unwrap();
+        if state.revision != Some(revision) {
+            *self.cancellations.lock().unwrap() = Default::default();
+            self.generation.fetch_add(1, Ordering::Release);
+        }
+        state.revision = Some(revision);
+        state.failure = None;
+        state.cooldown = 0.;
+        state.retry = 0.;
+        drop(state);
+        self.session("ok", None, None);
+        Ok(())
+    }
+
+    pub(super) fn finish_quota(&self) {
+        if let Err(error) = self.risk.finish(self) {
+            eprintln!("账户额度会话提交失败 {error:?}");
+            self.stop(false);
+        }
+        self.maintenance.notify_one();
+    }
+
+    fn operation<T>(&self, source: &str, call: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.risk.open(self, &id(), Some(source), None)?;
+        let result = call();
+        self.finish_quota();
+        result
+    }
+
+    pub(super) fn query<T>(&self, call: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.current()?;
+        {
+            let _guard = self.resources.lock().unwrap();
+            self.require_ready()?;
+            self.risk.open(self, &id(), Some("account_query"), None)?;
+        }
+        let result = call();
+        let _guard = self.resources.lock().unwrap();
+        self.finish_quota();
+        result
+    }
+
+    fn release_session(&self) -> Result<()> {
+        let result = self.sdk.close();
+        self.replay.detach();
+        let ledger = self.ledger.disconnect(self.clock.now());
+        self.connection.lock().unwrap().revision = None;
+        let risk = self.risk.close(self);
+        result
+            .and(ledger)
+            .and(risk)
+            .inspect_err(|_| self.stop(false))
+    }
+
+    pub(super) fn disconnect(&self) -> Result<()> {
+        let _guard = self.resources.lock().unwrap();
+        if self.connection.lock().unwrap().status() == "disconnected" {
+            return Ok(());
+        }
+        self.release_session()?;
+        let mut state = self.connection.lock().unwrap();
+        state.failure = None;
+        state.retry = 0.;
+        state.cooldown = 0.;
+        drop(state);
+        self.session("disconnected", Some("账户连接已主动断开"), None);
+        Ok(())
+    }
+
+    pub(super) fn close(&self) -> Result<()> {
+        let _guard = self.resources.lock().unwrap();
+        let result = self.release_session();
+        self.replay.close();
+        result
+    }
+
+    fn recover_connection(&self) -> Result<Option<f64>> {
+        let broker = self.sdk.revision()?;
+        let deadline = {
+            let state = self.connection.lock().unwrap();
+            if (broker.is_none() && state.failure.is_none()) || state.status() == "disconnected" {
+                return Ok(None);
+            }
+            state.cooldown.max(state.retry)
+        };
+        if self.ready()? || broker.is_some_and(|(_, recovering)| recovering) {
+            return Ok(None);
+        }
+        let now = self.clock.monotonic();
+        if deadline > now {
+            return Ok(Some(deadline));
+        }
+        if !self.ledger.outstanding()? {
+            let delay = self.opening_delay()?;
+            if delay > 0. {
+                return Ok(Some(now + delay));
+            }
+        }
+        self.connection.lock().unwrap().retry = now + COOLDOWN;
+        self.current()?;
+        match self.connect(false, false) {
+            Ok(()) => Ok(None),
+            Err(e) if e.reason() == Some("ACCOUNT_RESTART_REQUIRED") => {
+                self.stop(false);
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    pub(super) async fn maintain(self: Arc<Self>) {
+        while self.active() {
+            self.maintenance.notified().await;
+            let slot = self.slot.clone().lock_owned().await;
+            if !self.active() {
+                break;
+            }
+            let result = self
+                .blocking(move |account| {
+                    let _slot = slot;
+                    let quota = account
+                        .risk
+                        .maintain(account)
+                        .inspect_err(|_| account.stop(false))?;
+                    let recovery = account.recover_connection()?;
+                    Ok(quota.into_iter().chain(recovery).reduce(f64::min))
+                })
+                .await;
+            let at = match result {
+                Ok(Some(at)) => at,
+                Ok(None) => continue,
+                Err(error) => {
+                    eprintln!("账户恢复失败 {error:?}");
+                    self.clock.monotonic() + COOLDOWN
+                }
+            };
+            tokio::select! {
+                _=self.maintenance.notified()=>(),
+                _=self.clock.wait_deadline(at)=>(),
+            }
+            self.maintenance.notify_one();
+        }
+    }
+}

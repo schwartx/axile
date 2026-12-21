@@ -57,7 +57,7 @@ pub(super) use snapshot;
 
 #[derive(Clone)]
 #[pyclass(frozen, skip_from_py_object, name = "Order", module = "axile.server._native._trading")]
-pub(super) struct PyOrder {
+pub(crate) struct PyOrder {
     pub row: OrderRow,
     #[pyo3(get)]
     pub execution_id: Option<String>,
@@ -248,7 +248,7 @@ snapshot! { PyOrder {
 }
 
 #[pyclass(frozen, name = "Trade", module = "axile.server._native._trading")]
-pub(super) struct PyTrade {
+pub(crate) struct PyTrade {
     pub row: TradeRow,
 }
 

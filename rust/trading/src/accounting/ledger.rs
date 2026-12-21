@@ -65,8 +65,8 @@ fn command_error(e: Error) -> PyErr {
     name = "AccountLedger",
     module = "axile.server._native._trading"
 )]
-pub(super) struct PyLedger(
-    pub(super) Resident,
+pub(crate) struct PyLedger(
+    pub(crate) Resident,
     pub(super) Option<super::replay::Binding>,
     pub(super) Option<super::TradeFeed>,
 );
@@ -151,7 +151,7 @@ impl PyLedger {
         )
     }
 
-    pub(super) fn publish_trades(&mut self) -> PyResult<()> {
+    pub(crate) fn publish_trades(&mut self) -> PyResult<()> {
         if let Some(send) = &self.2 {
             let rows = self.0.take_account_trades();
             if !rows.is_empty() {
@@ -180,7 +180,7 @@ impl PyLedger {
     }
 
     #[pyo3(signature=(capture=None))]
-    fn bind_replay(&mut self, py: Python<'_>, capture: Option<Py<super::replay::Capture>>) {
+    pub(crate) fn bind_replay(&mut self, py: Python<'_>, capture: Option<Py<super::replay::Capture>>) {
         self.1 = capture.map(|handle| super::replay::Binding::new(py, handle, &self.0));
     }
     fn missing_orders(&self) -> Vec<(&str, &str)> {
@@ -189,12 +189,12 @@ impl PyLedger {
     fn needs_fills(&self, totals: &PyTurnover) -> bool {
         self.0.needs_fills(&totals.0)
     }
-    fn trading_day(&mut self, day: String) -> PyResult<bool> {
+    pub(crate) fn trading_day(&mut self, day: String) -> PyResult<bool> {
         self.publish_trades()?;
         Ok(self.0.trading_day(day))
     }
     #[pyo3(signature = (message=None, started=None))]
-    fn disconnect(&mut self, py: Python<'_>, message: Option<String>, started: Option<String>) {
+    pub(crate) fn disconnect(&mut self, py: Python<'_>, message: Option<String>, started: Option<String>) {
         if let Some(replay) = &self.1 {
             replay.capture_invalidated(&self.0, py);
         }
@@ -242,7 +242,7 @@ impl PyLedger {
     fn set_error(&mut self, message: Option<String>) {
         self.0.set_error(message)
     }
-    fn invalidate_orders(&mut self, py: Python<'_>, message: String) {
+    pub(crate) fn invalidate_orders(&mut self, py: Python<'_>, message: String) {
         let version = self.0.order_version();
         self.0.invalidate_orders(message);
         if version != self.0.order_version() {
@@ -337,7 +337,7 @@ impl PyLedger {
             .map(|values| values.map(|row| PyQuantities { row }))
             .map_err(error)
     }
-    fn read_assets(
+    pub(crate) fn read_assets(
         &self,
         py: Python<'_>,
         symbol: Option<&str>,

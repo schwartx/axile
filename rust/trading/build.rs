@@ -4,8 +4,17 @@ fn main() {
         build_presets();
         let proto = "../../axile/server/account_runtime/account.proto";
         println!("cargo:rerun-if-changed={proto}");
-        let files = protox::compile([proto], ["../../axile/server/account_runtime"]).unwrap();
-        prost_build::compile_fds(files).unwrap();
+        let mut compiler = protox::Compiler::new(["../../axile/server/account_runtime"]).unwrap();
+        compiler.include_imports(true).open_file(proto).unwrap();
+        let pool = compiler.descriptor_pool();
+        let access = pool.get_extension_by_name("axile.account.v1.runtime_access").unwrap();
+        let service = pool.get_service_by_name("axile.account.v1.AccountService").unwrap();
+        let web: Vec<_> = service.methods()
+            .filter(|method| method.options().get_extension(&access).as_enum_number().unwrap() != 0)
+            .map(|method| method.name().to_owned()).collect();
+        let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+        std::fs::write(out.join("web.rs"), format!("&{web:?}")).unwrap();
+        prost_build::compile_fds(compiler.file_descriptor_set()).unwrap();
     }
     // macOS 扩展模块:Py* 符号由宿主 Python 在加载时解析。
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {

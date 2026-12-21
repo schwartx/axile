@@ -1,4 +1,4 @@
-"""按账户路由 WebSocket 请求和订阅。请求号仅在当前连接内有效，业务载荷由账户进程解释。"""
+"""按账户路由 WebSocket 请求和订阅。请求号仅在当前连接内有效，配置表单在网络入口校验。"""
 
 import asyncio
 from urllib.parse import urlsplit
@@ -38,6 +38,10 @@ async def _forward(supervisor, request, send):
     try:
         if request.method == "Watch":
             return await _watch(supervisor, request, send)
+        if request.method == "UpdateConfig":
+            from axile.server.account_config import validate_update
+
+            request.payload = await validate_update(request.account_id, request.payload)
         reply = await _command(supervisor, request, path, access)
     except asyncio.CancelledError:
         # 账户进程退出时 gRPC 也会取消在途调用，浏览器仍需收到结果未知。

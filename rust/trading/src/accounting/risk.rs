@@ -41,9 +41,11 @@ struct RequestFields {
 
 #[derive(Default)]
 #[pyclass(subclass, name = "Risk", module = "axile.server._native._trading")]
-pub(super) struct PyRisk(
+pub(crate) struct PyRisk(
     pub(super) axile_accounting::control::Risk,
     HashMap<String, RequestFields>,
+    HashMap<u64,std::sync::Arc<tokio::sync::Notify>>,
+    Option<Py<PyAny>>,
 );
 
 #[pymethods]
@@ -52,11 +54,25 @@ impl PyRisk {
     fn new() -> Self {
         Self::default()
     }
-    fn interrupt(&mut self) {
+    #[getter]
+    fn on_change(&self,py:Python<'_>)->Option<Py<PyAny>> {self.3.as_ref().map(|cb|cb.clone_ref(py))}
+    #[setter]
+    fn set_on_change(&mut self,callback:Option<Py<PyAny>>) {self.3=callback;}
+    pub(crate) fn wake(&self) {for event in self.2.values(){event.notify_one();}}
+    fn notify_external(&self,ticket:u64)->bool {
+        if let Some(event)=self.2.get(&ticket) {event.notify_one();true}else{false}
+    }
+    fn signal(&self,py:Python<'_>,ticket:Option<u64>)->PyResult<()> {
+        if ticket.is_some_and(|t|!self.notify_external(t)) {
+            if let Some(callback)=&self.3 {callback.call0(py)?;}
+        }
+        Ok(())
+    }
+    pub(crate) fn interrupt(&mut self) {
         self.0.interrupt();
     }
     #[pyo3(signature=(id, identity, source, policy, ms, path=None, active=None))]
-    fn open_control(
+    pub(crate) fn open_control(
         slf: &Bound<'_, Self>,
         id: String,
         identity: (Option<u128>, String),
@@ -122,7 +138,7 @@ impl PyRisk {
         risk.0.controls.insert(id, session);
         Ok(())
     }
-    fn open_message(&self, io: &Bound<'_, PyAny>) -> PyResult<Vec<u8>> {
+    pub(crate) fn open_message(&self, io: &Bound<'_, PyAny>) -> PyResult<Vec<u8>> {
         let id = io.getattr("instance_id")?.extract::<String>()?;
         let session = self.0.control(&id).map_err(error)?;
         let mut metadata = session_metadata(io, session)?;
@@ -130,12 +146,12 @@ impl PyRisk {
         metadata["finished_at_ms"] = Value::Null;
         encode_message(QuotaMessage::Open(metadata))
     }
-    fn close_control(&mut self, id: &str) {
+    pub(crate) fn close_control(&mut self, id: &str) {
         self.1.remove(id);
         self.0.controls.remove(id);
     }
     #[pyo3(signature=(io,ms,display=true,committed=None))]
-    fn control_snapshot<'py>(
+    pub(crate) fn control_snapshot<'py>(
         &mut self,
         io: &Bound<'py, PyAny>,
         ms: i64,
@@ -154,7 +170,7 @@ impl PyRisk {
             serde_json::to_vec(&frame).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         Ok(pyo3::types::PyBytes::new(io.py(), &bytes))
     }
-    fn flush_control(
+    pub(crate) fn flush_control(
         slf: PyRef<'_, Self>,
         io: &Bound<'_, PyAny>,
         now: i64,
@@ -230,6 +246,8 @@ impl PyRisk {
             .0
             .enqueue_operation(&id, reserved, op, symbol, ms, deadline)
             .map_err(error)?;
+        let native=crate::runtime::clock::installed();
+        let mut waiter:Option<std::sync::Arc<tokio::sync::Notify>>=None;
         let mut event: Option<Bound<'_, PyAny>> = None;
         // 每次只借用风控推进一步。回调、等待和唤醒期间允许其他线程释放额度。
         let result = (|| loop {
@@ -258,6 +276,22 @@ impl PyRisk {
                 Progress::Complete(index) => return Ok(index),
                 Progress::Wait(delay) => delay,
             };
+            if let Some(clock)=&native {
+                let Some(event)=waiter.as_ref() else {
+                    let event=std::sync::Arc::new(tokio::sync::Notify::new());
+                    slf.try_borrow_mut()?.2.insert(key.1,event.clone());
+                    waiter=Some(event);
+                    continue;
+                };
+                let next=slf.try_borrow()?.0.quota.next(ms);
+                slf.try_borrow()?.signal(slf.py(),next)?;
+                slf.py().detach(||pyo3_async_runtimes::tokio::get_runtime().block_on(async {
+                    if let Some(seconds)=delay {
+                        tokio::select!{_=event.notified()=>(),_=clock.wait_deadline(now+seconds)=>()}
+                    }else{event.notified().await;}
+                }));
+                continue;
+            }
             let Some(e) = &event else {
                 // 注册后重查，避免漏掉注册期间的额度释放或中断。
                 event = Some(slf.call_method1("register_waiter", (key.1,))?);
@@ -281,6 +315,7 @@ impl PyRisk {
             }
         })();
         let next = slf.try_borrow_mut()?.0.quota.release(key, ms);
+        if waiter.is_some(){slf.try_borrow_mut()?.2.remove(&key.1);}
         if event.is_some() {
             slf.getattr("signals")?
                 .call_method1("pop", (key.1, slf.py().None()))?;

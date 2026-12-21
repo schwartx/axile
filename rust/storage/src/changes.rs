@@ -5,22 +5,47 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-type Listener = (PathBuf, Arc<Py<PyAny>>);
+type Updates = BTreeSet<(i64, &'static str)>;
+#[derive(Clone)]
+struct Callback(Arc<dyn Fn(Updates) + Send + Sync>);
+
+impl std::fmt::Debug for Callback {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DatabaseListener")
+    }
+}
+
+type Listener = (PathBuf, Callback);
 static LISTENER: Mutex<Option<Listener>> = Mutex::new(None);
 
 #[pyfunction]
 pub(crate) fn watch_database(path: &str, callback: Option<Py<PyAny>>) -> PyResult<()> {
-    let listener = match callback {
-        Some(callback) => Some((Path::new(path).canonicalize()?, Arc::new(callback))),
-        None => None,
-    };
-    *LISTENER.lock().unwrap() = listener;
+    if let Some(callback) = callback {
+        listen_database(path, move |changes| {
+            Python::try_attach(|py| {
+                if let Err(err) = callback.call1(py, (changes,)) {
+                    err.write_unraisable(py, None);
+                }
+            });
+        })?;
+    } else {
+        unlisten_database();
+    }
     Ok(())
+}
+
+pub fn listen_database(path: &str, callback: impl Fn(Updates) + Send + Sync + 'static) -> std::io::Result<()> {
+    *LISTENER.lock().unwrap() = Some((Path::new(path).canonicalize()?, Callback(Arc::new(callback))));
+    Ok(())
+}
+
+pub fn unlisten_database() {
+    *LISTENER.lock().unwrap() = None;
 }
 
 #[derive(Debug)]
 pub(crate) struct Changes {
-    callback: Arc<Py<PyAny>>,
+    callback: Callback,
     rows: Arc<Mutex<BTreeSet<(&'static str, i64)>>>,
 }
 
@@ -78,11 +103,7 @@ impl Changes {
             changes.insert((account, table));
         }
         if !changes.is_empty() {
-            Python::try_attach(|py| {
-                if let Err(err) = self.callback.call1(py, (changes,)) {
-                    err.write_unraisable(py, None);
-                }
-            });
+            (self.callback.0)(changes);
         }
     }
 }

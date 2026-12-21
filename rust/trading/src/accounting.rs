@@ -2,6 +2,9 @@
 mod assets;
 mod codec;
 mod engine;
+mod driver;
+pub(crate) use driver::drive;
+pub(crate) use request::{deadlines,prepare_execution};
 mod executor;
 mod facts;
 mod gm;
@@ -9,38 +12,53 @@ mod ledger;
 mod output;
 mod price;
 mod replay;
+pub(crate) use replay::Replay;
 mod request;
 mod risk;
+pub(crate) use ledger::PyLedger;
+pub(crate) use output::{payload,closed_result};
+pub(crate) use risk::PyRisk;
+pub(crate) use facts::{PyOrder,PyTrade};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 
 type TradeFeed = std::sync::Arc<axile_storage::TradeSender>;
 
-/// 进程持有关闭函数；账本只交付成交变化，不管理写入线程。
+pub(crate) struct TradeWriter(std::thread::JoinHandle<Result<(), axile_storage::error::AnalysisError>>);
+
+impl TradeWriter {
+    pub fn start(py: Python<'_>, ledger: &Py<PyLedger>, path: &str, id: i64) -> PyResult<Self> {
+        let (send, worker) = axile_storage::start_trade_writer(path.into(), id)?;
+        ledger.try_borrow_mut(py)?.2 = Some(send);
+        Ok(Self(worker))
+    }
+
+    pub fn close(self, ledger: &Py<PyLedger>) -> PyResult<()> {
+        let result = Python::attach(|py| {
+            let mut book = ledger.try_borrow_mut(py)?;
+            let result = book.publish_trades();
+            book.2 = None;
+            result
+        });
+        self.0.join()
+            .map_err(|_| PyRuntimeError::new_err("账户成交写入线程异常退出"))?
+            .map_err(axile_storage::python::raise)?;
+        result
+    }
+}
+
 #[pyfunction]
 fn start_account_storage(
     py: Python<'_>,
-    ledger: Py<ledger::PyLedger>,
+    ledger: Py<PyLedger>,
     path: std::path::PathBuf,
     account_id: i64,
 ) -> PyResult<Bound<'_, pyo3::types::PyCFunction>> {
-    let (send, worker) = axile_storage::start_trade_writer(path, account_id)?;
-    ledger.try_borrow_mut(py)?.2 = Some(send);
-    let worker = std::sync::Mutex::new(Some(worker));
+    let writer = TradeWriter::start(py, &ledger, &path.to_string_lossy(), account_id)?;
+    let worker = std::sync::Mutex::new(Some(writer));
     pyo3::types::PyCFunction::new_closure(py, None, None, move |args, _| -> PyResult<()> {
-        let py = args.py();
-        {
-            let mut book = ledger.try_borrow_mut(py)?;
-            book.publish_trades()?;
-            book.2 = None;
-        }
-        let Some(worker) = worker.lock().unwrap().take() else {
-            return Ok(());
-        };
-        // 提交通知可能正等 Python 锁。
-        py.detach(move || worker.join())
-            .map_err(|_| PyRuntimeError::new_err("账户成交写入线程异常退出"))?
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+        let Some(writer) = worker.lock().unwrap().take() else { return Ok(()) };
+        args.py().detach(|| writer.close(&ledger))
     })
 }
 
@@ -101,6 +119,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(executor::clear_targets, m)?)?;
     m.add_function(wrap_pyfunction!(executor::futures_scope, m)?)?;
     m.add_class::<executor::PyExecutor>()?;
+    m.add_function(wrap_pyfunction!(driver::drive, m)?)?;
     m.add_class::<executor::PySweep>()?;
     m.add_function(wrap_pyfunction!(start_account_storage, m)?)?;
     m.add_class::<ledger::PyLedger>()

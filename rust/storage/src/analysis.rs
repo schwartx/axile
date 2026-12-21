@@ -276,7 +276,7 @@ pub(crate) fn update(path: &str, request: &Value) -> Result<Value, AnalysisError
     })
 }
 
-pub(crate) fn query(path: &str, q: &Value) -> Result<Value, AnalysisError> {
+pub fn query(path: &str, q: &Value) -> Result<Value, AnalysisError> {
     let id = q["account_id"]
         .as_i64()
         .filter(|v| *v > 0)

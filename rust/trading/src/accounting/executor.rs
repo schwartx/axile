@@ -12,7 +12,7 @@ use axile_accounting::engine::{self, Driver, Intent};
 use axile_accounting::resident::Key;
 use pyo3::{exceptions::PyRuntimeError, prelude::*, types::PyDict};
 use std::collections::HashMap;
-type Advance = (
+pub(super) type Advance = (
     Vec<PyCommand>,
     Vec<Notification>,
     Option<f64>,
@@ -26,7 +26,7 @@ pub(super) struct PyExecutor(pub(super) Driver, pub(super) Py<PyLedger>, Py<PyRi
 impl PyExecutor {
     #[new]
     #[pyo3(signature=(book,risk,run,deadline,flags,parallel,request,control))]
-    fn new(
+    pub(super) fn new(
         py: Python<'_>,
         book: Py<PyLedger>,
         risk: Py<PyRisk>,
@@ -56,11 +56,11 @@ impl PyExecutor {
             .0
             .discard_operation(&mut self.2.try_borrow_mut(py)?.0, ticket, ms))
     }
-    fn release_queued(&mut self, py: Python<'_>) -> PyResult<()> {
+    pub(super) fn release_queued(&mut self, py: Python<'_>) -> PyResult<()> {
         self.0.release_queued(&mut self.2.try_borrow_mut(py)?.0);
         Ok(())
     }
-    fn advance(&mut self, py: Python<'_>, run: &str, now: f64, wall: i64) -> PyResult<Advance> {
+    pub(super) fn advance(&mut self, py: Python<'_>, run: &str, now: f64, wall: i64) -> PyResult<Advance> {
         let batch = self
             .0
             .advance(
@@ -94,7 +94,7 @@ impl PyExecutor {
             self.2.try_borrow(py)?.0.quota.next(wall),
         ))
     }
-    fn respond(
+    pub(super) fn respond(
         &mut self,
         py: Python<'_>,
         run: &str,
@@ -113,12 +113,12 @@ impl PyExecutor {
             )
             .map_err(error)
     }
-    fn strategy_finished(&mut self, run: &str, leg: u64, issue: Option<ErrorRow>) -> PyResult<()> {
+    pub(super) fn strategy_finished(&mut self, run: &str, leg: u64, issue: Option<ErrorRow>) -> PyResult<()> {
         self.0
             .strategy_finished(run, leg, issue.map(failure))
             .map_err(error)
     }
-    fn stop_engine(&mut self, run: &str, cancel: bool) -> PyResult<()> {
+    pub(super) fn stop_engine(&mut self, run: &str, cancel: bool) -> PyResult<()> {
         self.0.stop_engine(run, cancel).map_err(error)
     }
     fn check_command(

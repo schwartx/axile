@@ -142,7 +142,7 @@ pub(super) fn execution_result(
 }
 
 // 委托沿用原生记录格式，不经 Python 序列化。
-fn payload(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
+pub(crate) fn payload(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     use pyo3::types::{PyBool, PyFloat, PyInt, PyString, PyTuple};
     if obj.is_none() {
         return Ok(Value::Null);
@@ -224,7 +224,7 @@ pub(super) fn stage_execution(request: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>
     Ok(out.into_any().unbind())
 }
 
-pub(super) fn closed_result(
+pub(crate) fn closed_result(
     py: Python<'_>,
     (code, issue, rows): axile_accounting::resident::ClosedSession,
 ) -> PyResult<Py<PyDict>> {

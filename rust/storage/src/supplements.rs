@@ -96,7 +96,7 @@ fn account_schedule(
     .transpose()
 }
 
-fn fingerprint(account: &Value) -> Result<String, AnalysisError> {
+pub fn fingerprint(account: &Value) -> Result<String, AnalysisError> {
     let mut value = json!([
         account["schedule"]["cron_expr"],
         account["schedule"]["supplement"],
