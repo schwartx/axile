@@ -13,6 +13,7 @@ fn main() {
         let option = pool
             .get_extension_by_name("axile.account.v1.runtime_access")
             .unwrap();
+        let mut web = Vec::new();
         let mut access = String::from("match method {");
         for method in service.methods() {
             let value = method
@@ -21,11 +22,13 @@ fn main() {
                 .as_enum_number()
                 .unwrap();
             if value != 0 {
+                web.push(method.name().to_owned());
                 access.push_str(&format!("{:?} => {value},", method.name()));
             }
         }
         access.push_str("_ => 0 }");
         let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+        std::fs::write(out.join("web.rs"), format!("&{web:?}")).unwrap();
         std::fs::write(out.join("runtime_access.rs"), access).unwrap();
         let mut config = prost_build::Config::new();
         config.type_attribute(".axile.account.v1.Income", "#[derive(pyo3::IntoPyObject)]");

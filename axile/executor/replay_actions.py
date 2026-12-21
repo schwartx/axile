@@ -16,7 +16,18 @@ from axile.executor.market_data_validation import DEFAULT_QUOTE_MAX_AGE_SECONDS
 def replay_observer(owner):
     """固定当前录制段，避免晚到回执写入下一段。"""
     recorder = getattr(owner, "replay_recorder", None)
-    return recorder.observer if recorder else None
+    callback = recorder.observer if recorder else None
+    if callback is None:
+        return None
+    from axile.server.execution_replay.contracts import freeze_data
+
+    def observe(topic, data):
+        try:
+            callback(topic, freeze_data(topic, data))
+        except ValueError:
+            return
+
+    return observe
 
 
 def record_quote(owner, quote):

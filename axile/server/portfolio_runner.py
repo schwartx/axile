@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING, cast
 from axile.brokers.market_data import MarketDataUnavailable
 from axile.brokers.simulation import SimulationAccount
 from axile.common.python_output import capture_python_output
-from axile.domain.execution import ExecutionKind
 from axile.executor import asset_observations
 from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.models.portfolio_target import PortfolioTarget
@@ -27,7 +26,7 @@ from axile.server.portfolio_function import (
 if TYPE_CHECKING:
     from multiprocessing.process import BaseProcess
 
-    from axile.server.account_runtime.runtime import AccountRuntime
+    from axile.server.account_runtime.sdk import BrokerSDK
 
 PORTFOLIO_FUNCTION_TIMEOUT_SECONDS = 30.0
 """手动试算、刷新或预览共用的时间上限。"""
@@ -213,86 +212,64 @@ def run_portfolio_child(
         process.close()
 
 
-async def calculate_portfolio(
-    runtime: AccountRuntime | None,
-    account,
-    code,
-    *,
-    execution_id=None,
-    leverage_overrides=None,
-    trial=False,
-    output=None,
-    preview=False,
-    checkpoint: Callable[[], None] | None = None,
-):
-    """复用同一轮的起始资产，离线试跑只提供独立行情。"""
-    from axile.server.execution.inputs import resolve_account_leverages
-    from axile.server.native_store import native_call
+def run_account_portfolio(owner: BrokerSDK, code, key, options):
+    """运行用户函数，复用本次执行已经校准的账户快照。"""
+    from axile.common.serialization import to_payload
+    from axile.server.error_details import json_error_value
 
-    long, short = resolve_account_leverages(account)
-    overrides = leverage_overrides or {}
     settings = ContextSettings(
-        long_leverage=overrides.get("long_leverage", long),
-        short_leverage=overrides.get("short_leverage", short),
-        weight_precision=account.weight_precision,
+        long_leverage=options["long_leverage"],
+        short_leverage=options["short_leverage"],
+        weight_precision=options["weight_precision"],
     )
-    if runtime is None:
-        from axile.brokers import get_broker_plugin
-        from axile.server.connection_state import AccountConnectionUnavailable
-        from axile.server.market_data import read_market_data
+    output = {} if options.get("capture_output") else None
 
-        if not trial or get_broker_plugin(str(account.broker_type)).configure_market_data is None:
-            raise AccountConnectionUnavailable("账户当前未就绪，无法读取组合资产")
+    def checkpoint():
+        if key:
+            owner.executor.controller.checkpoint(owner.ledger)
+        elif clock_monotonic() >= options["deadline"]:
+            raise TimeoutError("组合函数执行超时")
 
-        return await native_call(
-            _run_portfolio,
-            code,
-            settings,
-            read_quotes=partial(read_market_data, str(account.broker_type), account.account_config),
-            output=output,
-        )
+    try:
+        if not key and not options["ready"]:
+            from axile.brokers import get_broker_plugin
+            from axile.server.connection_state import AccountConnectionUnavailable
+            from axile.server.market_data import read_market_data
 
-    def calculate(owner: AccountRuntime, read_assets=None, *, checkpoint):
-        reference = None
-        if str(account.broker_type) == "ctp" and not execution_id:
-            from axile.executor.ctp.settlement import get_valuation_quote
-
-            reference = partial(get_valuation_quote, owner)
-        if preview:
-            read_assets = partial(owner.ledger.read_assets, None, execution=None)
-        context = Context(
-            owner,
-            read_assets=read_assets,
-            settings=settings,
-            reference_quote_reader=reference,
-            use_reference_quotes=reference is not None and not trial and not preview,
-        )
-        if execution_id:
-            _ = context.account
-        with capture_python_output(output):
-            return calculate_portfolio_target(code, context, checkpoint=checkpoint)
-
-    if not execution_id:
-        return await native_call(runtime.read_sync, account, partial(calculate, checkpoint=checkpoint))
-
-    def run():
-        from axile.server.account_runtime.execution import bind_execution
-
-        pump = bind_execution(
-            runtime, account, execution_id, kind=ExecutionKind.REBALANCE, trigger_source="portfolio_calculation"
-        )
-        pump.controller.checkpoint(runtime.ledger)
-        return calculate(
-            runtime,
-            partial(asset_observations.initial_assets, runtime, execution_id),
-            checkpoint=partial(pump.controller.checkpoint, runtime.ledger),
-        )
-
-    return await native_call(run)
+            if not options["trial"] or get_broker_plugin(owner.broker_type).configure_market_data is None:
+                raise AccountConnectionUnavailable("账户当前未就绪，无法读取组合资产")
+            target = _run_portfolio(
+                code,
+                settings,
+                read_quotes=partial(read_market_data, owner.broker_type, owner.config.account_config),
+                output=output,
+            )
+        else:
+            read_assets = partial(asset_observations.initial_assets, owner, key) if key else None
+            if options.get("preview"):
+                read_assets = partial(owner.ledger.read_assets, None, execution=None)
+            reference = owner.valuation_quote if owner.broker_type == "ctp" and not key else None
+            context = Context(
+                owner,
+                read_assets=read_assets,
+                settings=settings,
+                reference_quote_reader=reference,
+                use_reference_quotes=reference is not None and not options["trial"] and not options["preview"],
+            )
+            checkpoint()
+            if key:
+                _ = context.account
+            with capture_python_output(output):
+                target = calculate_portfolio_target(code, context, checkpoint=checkpoint)
+    except PortfolioFunctionError as exc:
+        if key:
+            raise
+        return {"error": json_error_value({"message": str(exc), **vars(exc)}), "output": output or {}}
+    return {**to_payload(target, mode="json"), "output": output or {}}
 
 
 __all__ = [
-    "calculate_portfolio",
+    "run_account_portfolio",
     "PORTFOLIO_FUNCTION_IPC_GRACE_SECONDS",
     "PORTFOLIO_RPC_TIMEOUT",
     "PORTFOLIO_FUNCTION_TIMEOUT_SECONDS",

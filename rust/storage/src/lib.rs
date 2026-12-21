@@ -31,7 +31,7 @@ pub use control_monitor::{effective_window, quota_rules};
 pub use control_policy_python::input as control_input;
 pub use control_store::{flush_records, load_baseline};
 #[cfg(feature = "python")]
-pub use quota_mirror::{QuotaMessage, QuotaMirror};
+pub use quota_mirror::{QuotaChannel, QuotaMessage, QuotaMirror};
 pub(crate) mod cost_summary;
 mod ctp_fees;
 mod ctp_settlement;
@@ -47,7 +47,7 @@ pub use json_codec::number_value;
 #[cfg(feature = "python")]
 mod changes;
 #[cfg(feature = "python")]
-pub use changes::set_listener;
+pub use changes::{listen_database,unlisten_database};
 #[cfg(feature = "python")]
 pub use control_monitor::{QuotaFrames, QuotaMonitor};
 pub use connection_state::{connection_end,connection_recover};
@@ -87,6 +87,37 @@ pub(crate) mod portfolio_ops;
 #[cfg(feature = "python")]
 pub mod python;
 pub(crate) mod receipts;
+#[cfg(feature = "python")]
+pub mod account {
+    pub use crate::changes::{listen_database, unlisten_database};
+    pub use crate::control_policy::{parse_override,resolve,EffectiveAccountControlPolicy};
+    pub use crate::accounts::{account_get, account_runtime_valid, account_update, last_execution,
+        latest_cash_flow_change, latest_execution_event};
+    pub use crate::analysis::{account_returns,manual_quotes::save as save_corrections,query as analysis_query};
+    pub use crate::ctp_statements::operation as statements;
+    pub use crate::analysis::settlement::save as settlement_fees;
+    pub use crate::portfolio_ops::portfolio_query;
+
+    pub fn target_view(path: &str, request: &serde_json::Value, aliases: &crate::target_view::Canonicalize<'_>) -> Result<serde_json::Value,crate::error::AnalysisError> {
+        if request["snapshot_id"].is_null() {
+            return crate::target_view::account(&serde_json::Value::Null, "", None);
+        }
+        crate::with_read_snapshot(std::path::Path::new(path), |connection|
+            crate::target_ops::account_target_on(connection,request,Some(aliases)))
+    }
+    pub use crate::asset_ops::{asset_snapshot_latest, asset_snapshot_write};
+    pub use crate::business_facts_ops::freeze_execution_input;
+    pub use crate::cash_flows::operation as cash_flows;
+    pub use crate::connection_state::{config_key, connection_begin, connection_observe};
+    pub use crate::control_monitor::control_monitor_recover;
+    pub use crate::execution_ops::persist_execution_state;
+    pub use crate::execution_reads::{execution_read, order_execution_links};
+    pub use crate::portfolio_ops::portfolio_operation;
+    pub use crate::receipts::{accept, cancel, lookup, open, start};
+    pub use crate::schedule::record_schedule_skip;
+    pub use crate::supplements::{cancel_groups, create_group, fingerprint, recover_supplements};
+    pub use crate::target_ops::target_operation;
+}
 pub mod replay;
 pub(crate) mod result_reader;
 pub(crate) mod schedule;

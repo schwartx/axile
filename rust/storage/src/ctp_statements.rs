@@ -184,7 +184,7 @@ impl Archive {
     }
 }
 
-pub(crate) fn operation(path: &str, q: &Value) -> Result<Value, AnalysisError> {
+pub fn operation(path: &str, q: &Value) -> Result<Value, AnalysisError> {
     let op = q["op"].as_str().unwrap_or_default();
     let day = q["day"].as_str().unwrap_or_default();
     if matches!(op, "days" | "read" | "review") {

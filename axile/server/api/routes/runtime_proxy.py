@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
+from axile.server.account_config import validate_update
 from axile.server.account_runtime.supervisor import get_supervisor
 
 router = APIRouter()
@@ -40,7 +41,7 @@ async def runtime_proxy(socket: WebSocket):
                         async with writer:
                             await socket.send_bytes(b"")
                         continue
-                    code = 1003 if data is None else channel.receive(data)
+                    code = 1003 if data is None else channel.receive(data, validate_update)
                     if code:
                         async with writer:
                             await socket.close(code=code)

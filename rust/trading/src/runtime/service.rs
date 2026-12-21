@@ -1,0 +1,331 @@
+//! protobuf 边界。受理和终止一经提交，客户端断开不会取消账户操作。
+use super::{db, encode, execution::Command, pb, watch::display_fields, Account, Error, Result};
+use prost::Message;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use tonic::Status;
+
+mod preview;
+
+fn read<T: Message + Default>(data: &[u8]) -> Result<T> {
+    T::decode(data).map_err(|_| Error::invalid("请求格式错误"))
+}
+
+fn result(value: &Value) -> Vec<u8> {
+    pb::CommandResult {
+        result_json: encode(value),
+    }
+    .encode_to_vec()
+}
+
+pub(super) async fn unary(
+    account: Arc<Account>,
+    method: String,
+    web: bool,
+    data: Vec<u8>,
+) -> std::result::Result<Vec<u8>, Status> {
+    dispatch(account, &method, web, data)
+        .await
+        .map_err(Error::status)
+}
+
+async fn dispatch(
+    account: Arc<Account>,
+    method: &str,
+    web: bool,
+    data: Vec<u8>,
+) -> Result<Vec<u8>> {
+    use pb::*;
+    account.require_active()?;
+    let input = data.as_slice();
+    let reply = match method {
+        "Identify" => {
+            read::<Empty>(input)?;
+            Identity {
+                protocol: 30,
+                account_id: account.account_id,
+                instance_id: account.instance.clone(),
+                config_key: account.key.clone(),
+            }
+            .encode_to_vec()
+        }
+        "Shutdown" => {
+            read::<Empty>(input)?;
+            let _slot = account.reserve()?;
+            let _orders = account
+                .orders
+                .try_lock()
+                .map_err(|_| Error::busy("账户正在处理委托"))?;
+            if account.repair.lock().unwrap().active() {
+                return Err(Error::busy("账户正在修复历史数据"));
+            }
+            account.stop(false);
+            Vec::new()
+        }
+        "Execute" => {
+            let command = Command::new(read(input)?, web)?;
+            let permits = account.admission();
+            account
+                .blocking(move |a| a.accept(command, permits, None))
+                .await?
+                .encode_to_vec()
+        }
+        "Terminate" => {
+            let request = read(input)?;
+            tokio::spawn(account.terminate(request, web))
+                .await??
+                .encode_to_vec()
+        }
+        "ScheduleIdle" => {
+            read::<Empty>(input)?;
+            IdleWindow {
+                idle: account.schedule_idle(),
+            }
+            .encode_to_vec()
+        }
+        "UpdateConfig" => account.update_config(read(input)?)?.encode_to_vec(),
+        "WaitConfig" => result(&account.wait_config(read(input)?).await?),
+        "CancelOrder" => {
+            let request = read(input)?;
+            let permit = account.orders.clone().lock_owned().await;
+            let mut receipt = account
+                .blocking(move |a| {
+                    let _permit = permit;
+                    a.cancel_order(request)
+                })
+                .await?;
+            display_fields(&mut receipt);
+            result(&receipt)
+        }
+        "GetValuationQuotes" => {
+            let request: Symbols = read(input)?;
+            let Ok(permit) = account.reserve() else {
+                return Ok(Vec::new());
+            };
+            let (cancelled, _receiver) = tokio::sync::oneshot::channel::<()>();
+            account
+                .blocking(move |a| {
+                    let _slot = permit;
+                    a.require_ctp()?;
+                    a.query(|| {
+                        let mut quotes = Quotes::default();
+                        for symbol in request.symbols {
+                            if cancelled.is_closed() {
+                                break;
+                            }
+                            match a.sdk.valuation_quote(&symbol) {
+                                Ok(quote) => {
+                                    quotes.quotes_json.insert(symbol, encode(&quote));
+                                }
+                                Err(e)
+                                    if e.code == tonic::Code::InvalidArgument
+                                        || e.reason()
+                                            .is_some_and(|s| s.starts_with("CATALOG.")) =>
+                                {
+                                    ()
+                                }
+                                Err(e) => return Err(e),
+                            }
+                        }
+                        Ok(quotes.encode_to_vec())
+                    })
+                })
+                .await?
+        }
+        "CalculatePortfolio" | "PlanRebalance" => {
+            let plan = method == "PlanRebalance";
+            let request = read(input)?;
+            let permit = if plan {
+                account.reserve()?
+            } else {
+                account.slot.clone().lock_owned().await
+            };
+            let preview = account
+                .blocking(move |a| {
+                    let _permit = permit;
+                    a.preview(request, plan)
+                })
+                .await?;
+            if plan {
+                preview.encode_to_vec()
+            } else {
+                preview.portfolio.unwrap().encode_to_vec()
+            }
+        }
+        _ => {
+            let name = method.to_owned();
+            account.blocking(move |a| a.rpc(&name, &data)).await?
+        }
+    };
+    Ok(reply)
+}
+
+impl Account {
+    fn require_ctp(&self) -> Result<()> {
+        if self.broker_type != "ctp" {
+            return Err(Error::unsupported("此账户不支持该查询"));
+        }
+        Ok(())
+    }
+
+    fn rpc(self: &Arc<Self>, method: &str, input: &[u8]) -> Result<Vec<u8>> {
+        use pb::*;
+        let response = match method {
+            "GetExecution" => self.status(read(input)?)?.encode_to_vec(),
+            "GetConnectionTable" => self.connection_table(read(input)?)?.encode_to_vec(),
+            "GetInstruments" => self.sdk.fetch(read(input)?)?.encode_to_vec(),
+            "Sync" => self.sync(read(input)?)?.encode_to_vec(),
+            "GetAssets" => {
+                read::<Empty>(input)?;
+                if !self.ready()? {
+                    return Err(Error::unavailable("账户账本尚未就绪"));
+                }
+                Assets {
+                    assets_json: encode(&self.ledger.assets()?),
+                }
+                .encode_to_vec()
+            }
+            "GetQuota" => {
+                let request: QuotaRequest = read(input)?;
+                let control_json = self.risk.snapshot(self, request.display)?;
+                Quota {
+                    sampled_at_ms: self.clock.ms(),
+                    control_json,
+                }
+                .encode_to_vec()
+            }
+            "StageCorrections" => {
+                let request: HistoryRequest = read(input)?;
+                self.repair
+                    .lock()
+                    .unwrap()
+                    .stage(serde_json::from_slice(&request.data_json)?)?;
+                Vec::new()
+            }
+            "RepairHistory" | "SaveCorrections" => {
+                result(&self.correct(read(input)?, method == "RepairHistory")?)
+            }
+            "GetRepairTrades" => {
+                read::<Empty>(input)?;
+                self.current()?;
+                let _guard = self.resources.lock().unwrap();
+                self.require_ready()?;
+                let rows = self
+                    .risk
+                    .scoped(self, "order_query", || self.sdk.repair_trades())?;
+                Trades {
+                    trades_json: rows.iter().map(encode).collect(),
+                }
+                .encode_to_vec()
+            }
+            _ => {
+                let _slot = self.reserve()?;
+                self.exclusive(method, input)?
+            }
+        };
+        Ok(response)
+    }
+
+    fn exclusive(&self, method: &str, input: &[u8]) -> Result<Vec<u8>> {
+        use pb::*;
+        match method {
+            "Connect" | "Disconnect" => {
+                self.current()?;
+                if method == "Connect" {
+                    let request: ConnectRequest = read(input)?;
+                    self.connect(request.force, request.connect_account)?;
+                } else {
+                    read::<Empty>(input)?;
+                    self.disconnect()?;
+                }
+                Ok(self.connection_frame()?.encode_to_vec())
+            }
+            "GetIncomeStatement" => {
+                let date: StatementDate = read(input)?;
+                let rows = self.query(|| self.sdk.income(&date.day))?;
+                Ok(IncomeStatement { rows }.encode_to_vec())
+            }
+            "GetSignalParameters" => {
+                let request: Symbols = read(input)?;
+                let values = self.query(|| self.sdk.signal_parameters(request.symbols))?;
+                Ok(SignalParameters {
+                    parameters_json: encode(&values),
+                }
+                .encode_to_vec())
+            }
+            "GetMarginRates" | "GetCommissionRates" | "GetSignalRates" => {
+                let symbol = read::<Symbol>(input)?.symbol;
+                if method != "GetSignalRates" {
+                    let letters = symbol.bytes().take_while(u8::is_ascii_alphabetic).count();
+                    let digits = &symbol.as_bytes()[letters..];
+                    if symbol.len() > 32
+                        || letters == 0
+                        || !(3..=4).contains(&digits.len())
+                        || !digits.iter().all(u8::is_ascii_digit)
+                    {
+                        return Err(Error::invalid("无效的期货合约"));
+                    }
+                }
+                self.require_ctp()?;
+                let rates = self.query(|| match method {
+                    "GetMarginRates" => self.sdk.margin_rates(&symbol),
+                    "GetCommissionRates" => self.sdk.commission_rates(&symbol),
+                    _ => self.sdk.signal_rates(&symbol),
+                })?;
+                Ok(Rates {
+                    rates_json: encode(&rates),
+                }
+                .encode_to_vec())
+            }
+            "GetSettlementInfo" => {
+                self.require_ctp()?;
+                let date: StatementDate = read(input)?;
+                Ok(Settlement {
+                    statement_json: encode(&self.statement(&date.day)?),
+                }
+                .encode_to_vec())
+            }
+            "GetProductInstruments" => {
+                self.require_ctp()?;
+                let request: Symbols = read(input)?;
+                let rows = self.query(|| self.sdk.product_instruments(request.symbols))?;
+                Ok(Instruments { rows }.encode_to_vec())
+            }
+            _ => Err(Error::unsupported("未知账户方法")),
+        }
+    }
+
+    pub(super) fn preheat_fees(&self)->Result<()> {
+        let result=self.statement("")?;
+        if let Some([document])=result["documents"].as_array().map(Vec::as_slice) {
+            db::settlement_fees(&self.path,&json!({"account_id":self.account_id,"config_key":self.key,
+                "trading_day":document["trading_day"],"currency":document["currency"],"content":document["content"]}))?;
+        }
+        Ok(())
+    }
+
+    fn statement(&self, day: &str) -> Result<Value> {
+        let mut result = self.query(|| self.sdk.statement(day))?;
+        let documents = result["documents"]
+            .as_array_mut()
+            .ok_or_else(|| Error::invalid("结算单缺少文档"))?;
+        if !documents.is_empty()
+            && documents
+                .iter()
+                .all(|d| matches!(d["currency"].as_str(), Some("" | "CNY")))
+        {
+            let saved = db::statements(
+                &self.path,
+                &json!({"op":"save","account_id":self.account_id,"config_key":self.key,
+                "now":self.clock.now(),"documents":documents}),
+            )?;
+            for document in documents {
+                document
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(saved.as_object().unwrap().clone());
+            }
+        }
+        Ok(result)
+    }
+}

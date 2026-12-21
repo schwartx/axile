@@ -3,155 +3,98 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
 import json
 import os
 import sys
-import threading
-from contextlib import ExitStack, closing
 from pathlib import Path
 
 
-def _parent_eof(loop, lost, done):
-    if os.read(0, 1) == b"" and not done.is_set():
-        loop.call_soon_threadsafe(lost.set)
-        if not done.wait(15):
-            os._exit(125)
+def _settings():
+    from shinny_calendar import CalendarUtility
+
+    from axile.brokers import list_brokers
+    from axile.common.config import settings
+    from axile.common.serialization import to_payload
+    from axile.server.account_config import public_fields
+    from axile.server.account_runtime.transport import encode
+
+    brokers = {}
+    markets = {}
+    for plugin in list_brokers():
+        descriptor = plugin.descriptor
+        schedule = descriptor.schedule
+        calendar = descriptor.calendar
+        brokers[descriptor.broker_type] = {
+            "windows": [[window.start, window.end] for window in schedule.windows],
+            "calendar": calendar.calendar_id if calendar else None,
+            "label": calendar.label if calendar else None,
+            "night": schedule.kind == "cn_futures" and schedule.night is not None,
+            "currency": descriptor.currency,
+            "units": to_payload(descriptor.units, mode="json"),
+            "defaults": to_payload(descriptor.defaults, mode="json"),
+            "history_trades": plugin.history_trades is not None,
+            "cash_flow_sync": descriptor.cash_flow_sync,
+        }
+        if descriptor.market and descriptor.portfolio:
+            markets.setdefault(descriptor.portfolio.market_label, descriptor.broker_type)
+    return encode({
+        "brokers": brokers,
+        "markets": markets,
+        "holidays": sorted(day.isoformat() for day in CalendarUtility().holidays),
+        "public_fields": public_fields(),
+        "notify_timeout": settings.system_execution_notification_mode != "default" or bool(settings.exe_err_feishu_key),
+    })
 
 
-async def _serve(account_id, handshake, output, lost, register):
-    import grpc
+def start(account_id, handshake, *, clock=None, parent=False):
+    """加载插件后将账户生命周期交给原生运行时。"""
+    from axile.executor.algorithms.utils.clock import set_default_clock
+    from axile.server._native import _core
+    from axile.server.account_runtime.sdk import BrokerSDK
 
-    from axile.executor.algorithms.utils.clock import clock_now_ms
-    from axile.server._native import _core, _trading
-    from axile.server.account_runtime.account_pb2_grpc import add_AccountServiceServicer_to_server
-    from axile.server.account_runtime.changes import listen
-    from axile.server.account_runtime.execution import terminate
-    from axile.server.account_runtime.recovery import recover_interrupted
-    from axile.server.account_runtime.runtime import AccountRuntime
-    from axile.server.account_runtime.service import AccountService
-    from axile.server.account_runtime.transport import OPTIONS, Authorization
-    from axile.server.connection_state import begin_connection_instance
-    from axile.server.core.db import database_path
-    from axile.server.core.log_config import setup_logging
-    from axile.server.execution import notification_outbox
-    from axile.server.execution_trace import collect_trace
-    from axile.server.native_store import native_call, native_operation
-    from axile.server.repositories import get_account
-
-    # 子进程只提交 Outbox，主进程按持久化顺序统一发送。
-    notification_outbox.recovering = True
-    database = Path(database_path()).resolve(strict=True)
-    if str(database) != handshake["database"]:
-        raise RuntimeError("主进程和账户数据库不一致")
-    with closing(_core.AccountLock(database, account_id)), ExitStack() as lifetime:
-        setup_logging()
-        from axile.server.algorithm_loading import (
-            load_configured_algorithm_directories,
-            load_configured_algorithm_modules,
-        )
-
-        load_configured_algorithm_directories()
-        load_configured_algorithm_modules()
-        account = await get_account(account_id)
-        if not account or account.archived_at:
-            output.write("missing\n")
-            return
-        binding = begin_connection_instance(account)
-        if binding is None:
-            raise RuntimeError("无法注册账户实例")
-        await native_operation("control_monitor_recover", {"account_id": account_id, "now_ms": clock_now_ms()})
-        await recover_interrupted(account_id)
-        runtime = AccountRuntime(account, binding)
-        if not handshake.get("diagnostic"):
-            runtime.schedule.configure()
-        service = AccountService(runtime)
-        server = grpc.aio.server(interceptors=[Authorization(handshake["token"])], options=OPTIONS)
-        add_AccountServiceServicer_to_server(service, server)
-        if register is not None:
-            register(server, runtime)
-        socket = handshake.get("socket")
-        transport = grpc.LocalConnectionType.UDS if socket else grpc.LocalConnectionType.LOCAL_TCP
-        port = server.add_secure_port(socket or "127.0.0.1:0", grpc.local_server_credentials(transport))
-        tasks = []
-        lifetime.enter_context(listen(service.database_changed))
-        close_storage = _trading.start_account_storage(runtime.ledger, database, account_id)
-        try:
-            await server.start()
-            output.write(f"{port} {binding.instance_id} {binding.config_key}\n")
-            output.close()
-            tasks = [
-                asyncio.create_task(runtime.maintain()),
-                asyncio.create_task(collect_trace(runtime)),
-                asyncio.create_task(service.shutdown.wait()),
-                asyncio.create_task(lost.wait()),
-                asyncio.create_task(runtime.schedule.run(runtime)),
-            ]
-            completed, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-            for task in completed:
-                task.result()
-            runtime.closing = True
-            if lost.is_set() and runtime.task and runtime.executor is None:
-                await asyncio.gather(asyncio.shield(runtime.task), return_exceptions=True)
-            if lost.is_set() and runtime.terminating:
-                await asyncio.gather(asyncio.shield(runtime.terminating), return_exceptions=True)
-            if lost.is_set() and runtime.executor is not None:
-                from axile.server.account_runtime import account_pb2 as pb
-
-                await terminate(
-                    runtime,
-                    pb.TerminateRequest(
-                        execution_id=runtime.executor.execution_id,
-                        reason="主进程已退出",
-                        mode=pb.TerminateRequest.CANCEL_PENDING,
-                    ),
-                )
-                if runtime.task:
-                    await runtime.task
-        finally:
-            runtime.closing = True
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            try:
-                try:
-                    async with runtime.slot:
-                        await native_call(runtime.close)
-                finally:
-                    await native_call(close_storage)
-            finally:
-                # 目录注销和最后一批额度确认必须先完成，再结束常驻流。
-                runtime.catalog.end_stream()
-                runtime.risk.stream.end_stream()
-                runtime.state.end_stream()
-                service.committed.set()
-                await server.stop(0.2)
+    clock = clock or _core.AccountClock()
+    set_default_clock(clock)
+    return _core.AccountRuntime.start(
+        handshake["database"],
+        account_id,
+        handshake["token"],
+        BrokerSDK(),
+        _settings(),
+        clock,
+        socket=handshake.get("socket"),
+        diagnostic=bool(handshake.get("diagnostic")),
+        parent=parent,
+    )
 
 
-async def _start(account_id, output, register):
-    handshake = json.loads(sys.stdin.buffer.readline(4096))
-    lost = asyncio.Event()
-    done = threading.Event()
-    threading.Thread(
-        target=_parent_eof,
-        args=(asyncio.get_running_loop(), lost, done),
-        name="account-parent",
-        daemon=True,
-    ).start()
-    try:
-        return await _serve(account_id, handshake, output, lost, register)
-    finally:
-        done.set()
-
-
-def main(*, register=None):
+def main():
     """隔离启动通道和所有 SDK 标准输出。"""
     parser = argparse.ArgumentParser()
     parser.add_argument("--account-id", type=int, required=True)
     args = parser.parse_args()
     with os.fdopen(os.dup(1), "w", encoding="ascii") as output:
         os.dup2(2, 1)
-        asyncio.run(_start(args.account_id, output, register))
+        handshake = json.loads(sys.stdin.buffer.readline(4096))
+        from axile.server.algorithm_loading import (
+            load_configured_algorithm_directories,
+            load_configured_algorithm_modules,
+        )
+        from axile.server.core.db import database_path
+        from axile.server.core.log_config import setup_logging
+
+        database = Path(database_path()).resolve(strict=True)
+        if str(database) != handshake["database"]:
+            raise RuntimeError("主进程和账户数据库不一致")
+        setup_logging()
+        load_configured_algorithm_directories()
+        load_configured_algorithm_modules()
+        runtime = start(args.account_id, handshake, parent=True)
+        if runtime is None:
+            output.write("missing\n")
+            return
+        output.write(f"{runtime.port} {runtime.instance_id} {runtime.config_key}\n")
+        output.close()
+        runtime.wait()
 
 
 if __name__ == "__main__":

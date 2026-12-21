@@ -107,39 +107,37 @@ impl Manager {
             .collect()
     }
 
-    fn listen(self: &Arc<Self>) {
+    fn listen(self: &Arc<Self>) -> std::io::Result<()> {
         let weak = Arc::downgrade(self);
-        axile_storage::set_listener(Some((
-            self.options.database.clone().into(),
-            Arc::new(move |changes| {
-                let Some(owner) = weak.upgrade() else { return };
-                for (id, source) in changes {
-                    if source == "account" {
-                        owner.directory.send_replace(());
-                        continue;
-                    }
-                    if matches!(
-                        source,
-                        "account_analysis"
-                            | "account_cash_flow"
-                            | "execution_event"
-                            | "account_asset_snapshot"
-                            | "target_weight_snapshot"
-                            | "executerecord"
-                    ) {
-                        if let Some(slot) = owner.slots.lock().unwrap().get(&id) {
-                            slot.watch.invalidate(source.to_owned());
-                        }
-                    }
-                    owner.events.send(id, source);
+        axile_storage::listen_database(&self.options.database, move |changes| {
+            let Some(owner) = weak.upgrade() else { return };
+            for (id, source) in changes {
+                if source == "account" {
+                    owner.directory.send_replace(());
+                    continue;
                 }
-            }),
-        )));
+                if matches!(
+                    source,
+                    "account_analysis"
+                        | "account_cash_flow"
+                        | "execution_event"
+                        | "account_asset_snapshot"
+                        | "target_weight_snapshot"
+                        | "executerecord"
+                ) {
+                    if let Some(slot) = owner.slots.lock().unwrap().get(&id) {
+                        slot.watch.invalidate(source.to_owned());
+                    }
+                }
+                owner.events.send(id, source);
+            }
+        })?;
         let manager = self.clone();
         *self.sampling.lock().unwrap() =
             Some(pyo3_async_runtimes::tokio::get_runtime().spawn(async move {
                 manager.quota.run(&manager).await;
             }));
+        Ok(())
     }
 
     async fn retire(&self, slot: &Slot, old: Arc<Process>) -> Result<()> {
@@ -331,7 +329,7 @@ impl Manager {
             result = result.and(task.unwrap_or_else(|e| Err(internal(e))));
         }
         self.catalog.close();
-        axile_storage::set_listener(None);
+        axile_storage::unlisten_database();
         self.events.send(0, "closed");
         result
     }

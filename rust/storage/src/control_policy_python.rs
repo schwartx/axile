@@ -247,7 +247,7 @@ model!(AccountControlPolicy, {
     }
 });
 model!(EffectiveAccountControlPolicy, {
-    pub(crate) fn flow_input(&self) -> Policy {
+    pub fn flow_input(&self) -> Policy {
         let mut policy = control_input(&self.timezone, &self.operations, &self.groups);
         for op in self.operation_groups.keys() {
             policy

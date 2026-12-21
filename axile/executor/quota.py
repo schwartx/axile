@@ -67,7 +67,7 @@ def dispatch[T](owner, operation, call: Callable[..., T], *, symbol=None, ticket
             guard = Quota.standalone(owner.broker_type)
         session = nullcontext(guard)
     with session as guard, account_control_scope(guard):
-        return guard.dispatch(operation, call, symbol=symbol, ticket=ticket, metadata=metadata)
+        return Quota.dispatch(guard, operation, call, symbol=symbol, ticket=ticket, metadata=metadata)
 
 
 class AccountRisk(Risk):
@@ -172,7 +172,7 @@ class Quota:
         """向风控提交交易接口操作及其调用上下文。"""
         fields = dict(metadata or {})
 
-        index = self._authorize(operation, symbol, ticket, fields.pop("order_id", None))
+        index = Quota._authorize(self, operation, symbol, ticket, fields.pop("order_id", None))
         blocked = self.risk.control_fields(self, index, fields)
         if blocked is not None:
             raise AccountControlBlockedError(

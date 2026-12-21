@@ -85,7 +85,7 @@ impl AccountSupervisor {
             self.0.catalog.restore(&date)
         })
         .map_err(axile_storage::python::raise)?;
-        self.0.listen();
+        self.0.listen()?;
         Ok(())
     }
 

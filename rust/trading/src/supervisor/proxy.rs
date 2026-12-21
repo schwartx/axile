@@ -188,7 +188,7 @@ impl RuntimeSocket {
 
 #[pymethods]
 impl RuntimeSocket {
-    fn receive(&self, data: &[u8]) -> Option<u16> {
+    fn receive(&self, data: &[u8], validate_update: &Bound<'_, PyAny>) -> Option<u16> {
         if data.len() > (4 << 20) + 128 {
             return Some(1003);
         }
@@ -212,12 +212,42 @@ impl RuntimeSocket {
         if routes.pending.contains_key(&key) {
             return Some(1008);
         }
+        // 仅表单需要 Python 校验，其他命令直接由原生路由转发。
+        let validation = (frame.method == "UpdateConfig").then(|| {
+            validate_update
+                .call1((key.0, payload.as_slice()))
+                .and_then(pyo3_async_runtimes::tokio::into_future)
+        });
         let reply = Reply {
             queue: Arc::downgrade(&self.queue),
             key,
         };
         let owner = self.owner.clone();
         let task = get_runtime().spawn(async move {
+            let payload = match validation {
+                None => payload,
+                Some(check) => {
+                    let validated = async {
+                        let value = check?.await?;
+                        Python::attach(|py| value.extract::<Vec<u8>>(py))
+                    }
+                    .await;
+                    match validated {
+                        Ok(bytes) => bytes,
+                        Err(error) => {
+                            let code = Python::attach(|py| {
+                                if error.is_instance_of::<pyo3::exceptions::PyLookupError>(py) {
+                                    Code::NotFound
+                                } else {
+                                    Code::InvalidArgument
+                                }
+                            });
+                            reply.send(None, code, true);
+                            return;
+                        }
+                    }
+                }
+            };
             if let Err(status) = reply.route(owner, &frame.method, payload).await {
                 reply.send(None, status.code(), true);
             }

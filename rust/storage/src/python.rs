@@ -628,23 +628,6 @@ fn settlement_trading_day(content: &str, day: &str) -> PyResult<String> {
         .map_err(pyo3::exceptions::PyValueError::new_err)
 }
 
-#[pyclass]
-struct AccountLock(Option<std::fs::File>);
-
-#[pymethods]
-impl AccountLock {
-    #[new]
-    fn new(database: PathBuf, account: i64) -> PyResult<Self> {
-        Ok(Self(Some(crate::receipts::lock_account(
-            &database, account,
-        )?)))
-    }
-
-    fn close(&mut self) {
-        self.0.take();
-    }
-}
-
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(settlement_trading_day, m)?)?;
     m.add("ANALYSIS_FACT_SCHEMA", 42)?;
@@ -659,8 +642,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         PyTuple::new(m.py(), EVIDENCE_INPUT_STAGES)?,
     )?;
     m.add_class::<Store>()?;
-    m.add_class::<AccountLock>()?;
-    m.add_class::<crate::quota_mirror::QuotaChannel>()?;
     m.add("TRANSFER_PACKAGE_VERSION", 1)?;
     m.add_class::<EvidenceCancellation>()?;
     crate::control_policy_python::register(m)?;

@@ -1,11 +1,10 @@
-"""账户级 asyncio 宿主。Rust 出命令并决定唤醒，宿主只管理 I/O 和协程。"""
+"""Python 策略协程和 SDK 调用。执行推进由原生引擎负责。"""
 
 from __future__ import annotations
 
 import asyncio
 import os
 import threading
-import traceback
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -33,9 +32,8 @@ from axile.executor.quota import AccountControlBlockedError, account_control_sco
 from axile.executor.replay_actions import record_market_trade
 from axile.executor.request import product_key
 from axile.executor.termination import ExecutionTerminated, ExecutionTerminationController
-from axile.server._native import _trading
+from axile.server._native import _core, _trading
 from axile.server._native._trading import PriceData
-from axile.server.db.models import now_str
 
 type Failure = tuple[str, str, bool, float | None]
 
@@ -256,7 +254,7 @@ class ExecutionLoop:
         self._waiting: dict[int, tuple[int, asyncio.Future[tuple]]] = {}
         self._tasks: dict[asyncio.Task, Any] = {}
         self._event = asyncio.Event()
-        self._error: BaseException | None = None
+        self._completed: list[asyncio.Task] = []
         self._active = True
         self._posting = threading.Lock()
         self._posted = False
@@ -291,7 +289,7 @@ class ExecutionLoop:
                 self.engine.withdraw(self.execution_id, leg, ticket)
                 self.signal()
 
-    async def _launch(self, make_feed, logger, cmd: Any) -> None:
+    async def _launch(self, make_feed, logger, cmd: Any) -> Failure | None:
         strategy = self.strategies[cmd.symbol]
         feed = make_feed(cmd.symbol, cmd.leg, strategy)
         self.feeds[cmd.leg] = feed
@@ -317,7 +315,7 @@ class ExecutionLoop:
                     future.cancel()
             self.feeds.pop(cmd.leg)
             feed.close()
-        self.engine.strategy_finished(self.execution_id, cmd.leg, issue)
+        return issue
 
     def _perform(self, perform, cmd: Any) -> tuple:
         try:
@@ -326,47 +324,27 @@ class ExecutionLoop:
         finally:
             self.control.risk.signal(self.engine.discard_operation(cmd.ticket, self.control._now_ms()))
 
-    async def _command(self, perform, make_feed, logger, cmd: Any) -> None:
+    async def _command(self, perform, make_feed, logger, cmd):
+        if cmd.kind == "launch":
+            return await self._launch(make_feed, logger, cmd)
+        if self.virtual:
+            return self._perform(perform, cmd)
+        task = asyncio.create_task(asyncio.to_thread(self._perform, perform, cmd))
         try:
-            if cmd.kind == "launch":
-                await self._launch(make_feed, logger, cmd)
-                return
-            if self.virtual:
-                reply = self._perform(perform, cmd)
-            else:
-                task = asyncio.create_task(asyncio.to_thread(self._perform, perform, cmd))
-                try:
-                    reply = await asyncio.shield(task)
-                except asyncio.CancelledError:
-                    await asyncio.gather(task, return_exceptions=True)
-                    raise
-        except ExecutionTerminated as exc:
-            if cmd.kind == "stop" or cmd.kind.startswith("cleanup_") or self.book.execution != self.execution_id:
-                raise
-            self.engine.stop_engine(self.execution_id, exc.mode == "cancel_pending")
-            if cmd.kind == "launch":
-                return
-            reply = (failure(exc), None, None, [], None)
-        except Exception as exc:
-            if (
-                isinstance(exc, MemoryError)
-                or getattr(exc, "requires_session_recovery", False)
-                or cmd.kind in {"launch", "plan", "check_orders", "query_orders", "subscribe", "stop"}
-            ):
-                raise
-            reply = (failure(exc), None, None, [], None)
-            if reply[0][0] in {"COMMON.ACCOUNT_CONTROL.REPLACE_DEFERRED", "COMMON.EXECUTION.CANCELLED"}:
-                logger.info("执行操作 {} {} 未发送，{}", cmd.symbol, cmd.kind, reply[0][1])
-            else:
-                logger.exception("执行操作 {} {} 失败", cmd.symbol, cmd.kind)
-        if self.book.execution != self.execution_id:
-            self.checkpoint(cmd.symbol)
-        self.engine.respond(self.execution_id, cmd, reply, self.clock.monotonic())
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            # 不能在仍有 SDK 写操作时释放会话。
+            await asyncio.gather(task, return_exceptions=True)
+            raise
 
     def _finished(self, task: asyncio.Task) -> None:
-        del self._tasks[task]
-        if not task.cancelled() and (exc := task.exception()) is not None and self._active:
-            self._error = self._error or exc
+        if self._active:
+            self._completed.append(task)
+            self.signal()
+
+    def _changed(self, interrupted):
+        if interrupted and isinstance(self.controller, ExecutionTerminationController):
+            self.controller.cancel_event.set()
         self.signal()
 
     def _deliver(self, notices: list[tuple]) -> None:
@@ -382,6 +360,18 @@ class ExecutionLoop:
 
     async def _wait(self, wake: float | None) -> None:
         if self._event.is_set():
+            return
+        if isinstance(self.clock, _core.AccountClock):
+            if wake is None:
+                await self._event.wait()
+                return
+            changed = asyncio.create_task(self._event.wait())
+            deadline = self.clock.until(wake)
+            try:
+                await asyncio.wait((changed, deadline), return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                changed.cancel()
+                deadline.cancel()
             return
         if wait := getattr(self.clock, "wait_execution", None):
             # 策略在账本挂起时不占用当前时刻。交易接口命令直至 respond 后才算交还。
@@ -405,30 +395,7 @@ class ExecutionLoop:
 
     def run(self, control, *, perform, make_feed, logger, deadline, allow_resting, parallel=1) -> None:
         """驱动本轮执行引擎，仿真与托管执行分别消费结算事实。"""
-        self.control = control
-        if self.control is None:
-            raise RuntimeError("交易执行必须绑定账户额度会话")
-        with account_control_scope(self.control):
-            self.engine = _trading.Executor(
-                self.book,
-                self.control.risk,
-                self.execution_id,
-                deadline,
-                (control.broker_type == "ctp", allow_resting),
-                parallel,
-                self.target if self.virtual else self.prepared,
-                self.control.instance_id,
-            )
-            try:
-                asyncio.run(self._dispatch(perform, make_feed, logger))
-            except ExecutionTerminated as exc:
-                # 保留撤单证据，释放已退出的策略任务和行情引用。
-                traceback.clear_frames(exc.__traceback__)
-                if result := self.partial_result():
-                    exc.raw_result = result
-                raise
-            finally:
-                self.engine.release_queued()
+        _trading.drive(self, control, perform, make_feed, logger, deadline, allow_resting, parallel)
 
     def partial_result(self) -> dict[str, object]:
         """只取本轮已报委托，不推算中断时的最终持仓。"""
@@ -438,65 +405,16 @@ class ExecutionLoop:
             row["orders"].append(order)
         return {"symbol_results": symbols} if symbols else {}
 
-    async def _dispatch(self, perform, make_feed, logger) -> None:
-        """消费执行命令和完成通知，直至本轮结束。"""
-        self._thread = threading.get_ident()
-        self._loop = asyncio.get_running_loop()
-        controller = self.controller
 
-        def on_change(interrupted):
-            if interrupted and controller:
-                controller.cancel_event.set()
-            self.signal()
+def algorithm_result(pump):
+    """展开自定义策略保存的 Python 对象。"""
+    from axile.common.serialization import to_payload
 
-        self.book.on_change = on_change
-        self.control.risk.on_change = self.signal
-        wake_event = controller.cancel_event if controller else None
-        if wake_event is not None:
-            wake_event.notify = self.signal
-        try:
-            while True:
-                self._event.clear()
-                if self._error is not None:
-                    raise self._error
-                if self.book.execution != self.execution_id:
-                    self.checkpoint()
-                    raise RuntimeError("执行账本已切换")
-                if (mode := self.get_termination_mode()) is not None:
-                    self.engine.stop_engine(self.execution_id, mode == "cancel_pending")
-                    self._wake_calls()
-                commands, notices, wake, done, ticket = self.engine.advance(
-                    self.execution_id, self.clock.monotonic(), int(self.clock.time() * 1000)
-                )
-                if ticket is not None:
-                    self.control.risk.notify_external(ticket)
-                self._deliver(notices)
-                for cmd in commands:
-                    task = self._loop.create_task(self._command(perform, make_feed, logger, cmd))
-                    self._tasks[task] = cmd
-                    task.add_done_callback(self._finished)
-                if done:
-                    return
-                await self._wait(wake)
-        finally:
-            with self._posting:
-                self._active = False
-            self._error = None
-            self.book.on_change = None
-            self.control.risk.on_change = None
-            if wake_event is not None:
-                wake_event.notify = None
-            if self._tasks:
-                if self.book.execution == self.execution_id:
-                    self.engine.stop_engine(self.execution_id, False)
-                self._wake_calls()
-                tasks = list(self._tasks)
-                for task in tasks:
-                    task.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
-
-
-PHASE_ORDER = ("triggered", "snapshot", "planning", "executing", "settling")
+    result = execution_result(pump.engine, pump.execution_id, pump.strategies, pump.snapshot, pump.method)
+    for item in result["symbol_results"].values():
+        item["sizing"] = to_payload(item["sizing"])
+        item["memory"] = to_payload(item["memory"])
+    return result
 
 
 class Executor(ExecutionLoop):
@@ -504,14 +422,11 @@ class Executor(ExecutionLoop):
 
     controller: ExecutionTerminationController
 
-    def __init__(self, config, book, execution_id, *, kind: ExecutionKind, loop, notify):
+    def __init__(self, config, book, execution_id, *, kind: ExecutionKind, loop=None, notify, controller=None):
         super().__init__(book, execution_id)
-        self.controller = ExecutionTerminationController()
+        self.controller = controller if controller is not None else ExecutionTerminationController()
         self.prepared = None
         self.kind = kind
-        self.phase = "triggered"
-        self.changed_at = now_str()
-        self._progress_loop = loop
         self._notify = notify
         self.config = config
         self.execution_context = {}
@@ -536,14 +451,11 @@ class Executor(ExecutionLoop):
 
     def report_progress(self, phase: str):
         """进度观察失败不改变交易结果。"""
-        self._progress_loop.call_soon_threadsafe(self._advance, phase)
+        self._notify(self.execution_id, phase)
 
-    def _advance(self, phase):
-        if phase not in PHASE_ORDER or PHASE_ORDER.index(phase) <= PHASE_ORDER.index(self.phase):
-            return
-        self.phase = phase
-        self.changed_at = now_str()
-        self._notify()
+    def check_execution(self, _symbol):
+        """额度等待时检查使用这次策略的同一个终止信号。"""
+        self.controller.checkpoint(self.book)
 
     def _max_parallel_symbol_workers(self) -> int:
         """返回系统保护与交易接口能力共同允许的最大品种并发数."""
@@ -596,23 +508,6 @@ class Executor(ExecutionLoop):
                 quantity=self.target.mode == "quantity",
             )
         return planning.prepare_sessions(self, market)
-
-    def run_prepared(self, closed, require_positions, *, control, perform, make_feed, logger):
-        """只在交易时段内启动算法。"""
-        self.controller.checkpoint(self.book)
-        self.report_progress("planning")
-        if not closed:
-            self.book.initial_execution(self.execution_id, require_positions)
-            self.run(
-                control,
-                perform=perform,
-                make_feed=make_feed,
-                logger=logger,
-                deadline=self.controller.deadline,
-                parallel=self._max_parallel_symbol_workers(),
-                allow_resting=True,
-            )
-            self.report_progress("settling")
 
 
 def _available_cpu_count() -> int:

@@ -29,7 +29,10 @@ pub(super) fn restore(py: Python<'_>) -> &Py<PyAny> {
 
 pub(super) fn observed(py: Python<'_>, time: Option<String>) -> PyResult<String> {
     if let Some(time) = time { return Ok(time); }
-    let us = bindings(py).0.call0(py)?.extract(py)?;
+    let us = match crate::runtime::clock::installed() {
+        Some(clock) => clock.time_us(),
+        None => bindings(py).0.call0(py)?.extract(py)?,
+    };
     axile_storage::utc_observation(us).map_err(PyValueError::new_err)
 }
 

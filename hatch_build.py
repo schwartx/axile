@@ -60,7 +60,7 @@ if getattr(module, 'EXECUTION_REPLAY_SCHEMA', None) != 2 or not hasattr(module.E
 if getattr(module, 'TRANSFER_PACKAGE_VERSION', None) != 1:
     raise RuntimeError('Native extension requires transfer package API 1')
 required = (
-    'Store', 'cash_flow_operation', 'close_database', 'journal', 'activity_symbols', 'execution_records',
+    'AccountRuntime', 'AccountClock', 'Store', 'cash_flow_operation', 'close_database', 'journal', 'activity_symbols', 'execution_records',
     'execution_record_detail', 'asset_snapshots',
     'account_performance', 'analysis_query', 'analysis_save_quotes', 'analysis_update', 'account_returns', 'latest_execution_event', 'latest_cash_flow_change', 'last_execution', 'account_directory',
     'analysis_commit_confirmed',
