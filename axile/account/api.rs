@@ -368,7 +368,7 @@ pub fn register_trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
         axile_accounting::conclusion::CLOSED_MESSAGE,
     )?;
     m.add_class::<codec::PriceValueConversion>()?;
-    m.add_class::<codec::TargetSizingDecision>()?;
+    m.add_class::<execution::output::TargetSizingDecision>()?;
     m.add_class::<codec::AlgorithmResult>()?;
     m.add_function(wrap_pyfunction!(codec::_bind, m)?)?;
     m.add_class::<replay::Capture>()?;

@@ -184,7 +184,7 @@ pub(super) fn preview_weights<'py>(
     for (symbol, size) in rows {
         out.set_item(
             symbol,
-            super::output::sizing_model(book.py(), symbol, &size)?,
+            super::output::TargetSizingDecision::from_sizing(book.py(), symbol, size)?,
         )?;
     }
     Ok(out)

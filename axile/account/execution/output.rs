@@ -1,5 +1,5 @@
 //! 账户执行结论取自同一批品种结果，保留委托和首笔行情的原生快照。
-use super::codec::{member, TargetSizingDecision};
+use super::codec::member;
 use super::{assets::PyAssets, driver::Run, ledger::snapshot, payload};
 use axile_accounting::{
     conclusion,
@@ -52,22 +52,79 @@ fn symbol_fields(row: &ResultRow, decision: &conclusion::Decision) -> crate::run
     }))
 }
 
-pub(super) fn sizing_model<'py>(
-    py: Python<'py>,
-    symbol: &str,
-    sizing: &Sizing,
-) -> PyResult<Bound<'py, TargetSizingDecision>> {
-    let row = sizing_row(symbol, sizing, Value::Null);
-    let fields = axile_storage::python::json_to_py(py, &row)?;
-    let status = row["status"].as_str().unwrap();
-    fields
-        .bind(py)
-        .set_item("status", member(py, "TargetSizingStatus", status)?)?;
-    let model = Bound::new(py, TargetSizingDecision)?;
-    model
-        .getattr("__dict__")?
-        .call_method1("update", (fields,))?;
-    Ok(model)
+#[pyclass(module = "axile.shared._native._trading")]
+pub(crate) struct TargetSizingDecision {
+    sizing: Sizing,
+    #[pyo3(get, set)]
+    symbol: String,
+    #[pyo3(get, set)]
+    status: Py<PyAny>,
+    #[pyo3(get, set)]
+    value_conversion: Option<Py<PyAny>>,
+    reason: Option<String>,
+}
+
+impl TargetSizingDecision {
+    pub(super) fn from_sizing(py: Python<'_>, symbol: &str, sizing: Sizing) -> PyResult<Self> {
+        let status = if sizing.values.2.is_some() { "SIZED" } else { "UNAVAILABLE" };
+        Ok(Self {
+            sizing,
+            symbol: symbol.to_owned(),
+            status: member(py, "TargetSizingStatus", status)?.unbind(),
+            value_conversion: None,
+            reason: None,
+        })
+    }
+}
+
+// Python dataclass 的初始化和字段修改直接写入同一份 Sizing。
+macro_rules! sizing_fields {
+    ($($name:ident, $setter:ident: $ty:ty = $field:ident $(.$index:tt)?;)*) => {
+        #[pymethods]
+        impl TargetSizingDecision {
+            #[new]
+            #[pyo3(signature=(**_kwargs))]
+            fn new(py: Python<'_>, _kwargs: Option<&Bound<'_, pyo3::types::PyDict>>) -> Self {
+                Self {
+                    sizing: Sizing {
+                        mode: String::new(), weight: 0., price: None, multiplier: None,
+                        minimum: None, values: Default::default(),
+                    },
+                    symbol: String::new(), status: py.None(), value_conversion: None, reason: None,
+                }
+            }
+            #[getter]
+            fn reason_code(&self) -> &str {
+                self.reason.as_deref().unwrap_or(self.sizing.values.8)
+            }
+            #[setter]
+            fn set_reason_code(&mut self, value: String) {
+                self.reason = Some(value);
+            }
+            $(
+                #[getter]
+                fn $name(&self) -> &$ty { &self.sizing.$field $(.$index)? }
+                #[setter]
+                fn $setter(&mut self, value: $ty) { self.sizing.$field $(.$index)? = value; }
+            )*
+        }
+    };
+}
+
+sizing_fields! {
+    sizing_mode, set_sizing_mode: String = mode;
+    account_weight, set_account_weight: f64 = weight;
+    reference_price, set_reference_price: Option<f64> = price;
+    unit_multiplier, set_unit_multiplier: Option<f64> = multiplier;
+    min_quantity, set_min_quantity: Option<f64> = minimum;
+    equity, set_equity: f64 = values.0;
+    raw_quantity, set_raw_quantity: Option<f64> = values.1;
+    target_quantity, set_target_quantity: Option<f64> = values.2;
+    current_quantity, set_current_quantity: Option<f64> = values.3;
+    quantity_step, set_quantity_step: Option<f64> = values.4;
+    unit_notional, set_unit_notional: Option<f64> = values.5;
+    target_notional, set_target_notional: Option<f64> = values.6;
+    min_notional, set_min_notional: Option<f64> = values.7;
 }
 
 pub(in crate::runtime) fn sizing_row(symbol: &str, size: &Sizing, conversion: Value) -> Value {

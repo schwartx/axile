@@ -13,6 +13,8 @@ def native_model(schema):
     """在 PyO3 类型上声明 dataclass 字段，保留原有初始化签名和反射信息。"""
     model = getattr(_trading, schema.__name__)
     for name, value in vars(schema).items():
+        if name in vars(schema).get("__dataclass_fields__", {}) and name in vars(model):
+            continue
         if name not in {"__dict__", "__weakref__"}:
             setattr(model, name, value)
     return model

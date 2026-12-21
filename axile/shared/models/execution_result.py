@@ -65,8 +65,8 @@ class TargetSizingStatus(StrEnum):
     UNAVAILABLE = "UNAVAILABLE"
 
 
-@dataclass(kw_only=True)
 @native_model
+@dataclass(kw_only=True)
 class TargetSizingDecision:
     """单品种从账户目标到可执行数量的结构化换算证据."""
 
@@ -89,6 +89,12 @@ class TargetSizingDecision:
     value_conversion: Annotated[PriceValueConversion | None, Meta(description="规划时冻结的金额换算依据")] = field(
         default=None
     )
+
+    def __reduce__(self):
+        """按公开字段恢复原生换算结果和换汇依据。"""
+        from axile.shared.serialization import from_payload, to_payload
+
+        return from_payload, (type(self), to_payload(self))
 
 
 @dataclass(kw_only=True)

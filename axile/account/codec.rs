@@ -52,7 +52,6 @@ macro_rules! model {
     };
 }
 model!(PriceValueConversion);
-model!(TargetSizingDecision);
 model!(AlgorithmResult);
 
 use crate::runtime::ledger::snapshot::INDEX_FIELDS;
