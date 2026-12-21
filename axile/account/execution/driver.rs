@@ -191,7 +191,7 @@ pub(super) fn drive(
         .map(|n| n as usize);
     let n = (std::thread::available_parallelism().map_or(1, usize::from) * 4).clamp(8, 32);
     let engine = Executor::start(
-        account.ledger.clone(),
+        account,
         session.risk.clone(),
         key,
         control.deadline(),

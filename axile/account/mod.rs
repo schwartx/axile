@@ -10,6 +10,7 @@ pub(crate) mod api;
 mod broker;
 mod codec;
 mod price;
+mod quotes;
 mod replay;
 pub(crate) use execution::Control;
 mod history;
@@ -62,6 +63,7 @@ pub(crate) struct Account {
     pub config: Mutex<Value>,
     pub broker: Broker,
     pub ledger: Ledger,
+    quotes: Mutex<quotes::Quotes>,
     pub risk: Risk,
     pub replay: Arc<Replay>,
     resources: Mutex<()>,
@@ -151,6 +153,7 @@ impl Account {
             calendar: schedule::Calendar::new(&settings)?,
             settings,
             ledger,
+            quotes: Default::default(),
             risk: Risk::default(),
             replay,
             resources: Mutex::new(()),

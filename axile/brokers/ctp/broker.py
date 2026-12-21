@@ -286,8 +286,6 @@ class CTPBroker(Broker):
 
         self._pending_queries = {}
         self._instruments = {}
-        self._quotes = {}
-        self._valuation_quotes = {}
         self._quote_time_logged = set()
         self._quote_rejections = {}
         self._quote_diagnostics = QuoteDiagnostics()
@@ -749,12 +747,12 @@ class CTPBroker(Broker):
                 if self._market_status != "ready":
                     break
                 if all(
-                    self._fresh_valuation_quote_error(self._valuation_quotes.get(symbol)) is None for symbol in symbols
+                    self._fresh_valuation_quote_error(self.quotes.last(symbol)) is None for symbol in symbols
                 ):
                     break
             get_default_clock().sleep(0.05)
         with self._lock:
-            cached = {symbol: self._valuation_quotes.get(symbol) for symbol in symbols}
+            cached = {symbol: self.quotes.last(symbol) for symbol in symbols}
         quotes = {}
         errors = {}
         for symbol in symbols:
@@ -795,9 +793,9 @@ class CTPBroker(Broker):
                     received_at=clock_now().timestamp(), valuation_source="ctp_snapshot_last_price"
                 )
                 with self._lock:
-                    previous = self._valuation_quotes.get(symbol)
+                    previous = self.quotes.last(symbol)
                     if previous is None or quote.timestamp >= previous.timestamp:
-                        self._valuation_quotes[symbol] = quote
+                        self.quotes.update(quote, book=False)
                         self.on_quote()
                 return quote
         except CtpSessionRecoveryRequired:
@@ -1177,8 +1175,7 @@ class CTPBroker(Broker):
         self._monitoring = False
         self._subscription_acks.clear()
         self._subscription_errors.clear()
-        self._quotes.clear()
-        self._valuation_quotes = {}
+        self.quotes.clear()
         self._quote_rejections.clear()
         self._md_login.error = CtpRequestError(f"CTP 行情前置断开: {reason}")
         self._md_login.done.set()
@@ -1206,8 +1203,7 @@ class CTPBroker(Broker):
             self._ready = False
             self._monitoring = False
             self._set_market_status("disconnected")
-            self._quotes.clear()
-            self._valuation_quotes = {}
+            self.quotes.clear()
             self._fail_waiters(self._connection_failure)
 
     def _require_active_connection(self):
@@ -1229,7 +1225,7 @@ class CTPBroker(Broker):
         if symbol:
             self._require_market_ready()
             if (
-                symbol not in self._quotes
+                symbol not in self.quotes
                 or symbol not in self._subscription_acks
                 or symbol in self._subscription_errors
             ):
@@ -1368,7 +1364,7 @@ class CTPBroker(Broker):
             if reference_symbols and self._lock.acquire(blocking=False):
                 try:
                     if not self._closed and not self._invalid_reason and self._market_status == "ready":
-                        return {}, planning_references({}, reference_symbols, self._quotes)
+                        return {}, planning_references({}, reference_symbols, self.quotes)
                 finally:
                     self._lock.release()
             return {}, {}
@@ -1382,8 +1378,8 @@ class CTPBroker(Broker):
                 if errors:
                     raise CtpRequestError(f"行情订阅失败: {errors}")
                 if all(x in self._subscription_acks and self._quote_error(x) is None for x in symbols):
-                    market_data = {x: self._quotes[x] for x in symbols}
-                    return market_data, planning_references(market_data, reference_symbols, self._quotes)
+                    market_data = self.quotes.snapshot(symbols)
+                    return market_data, planning_references(market_data, reference_symbols, self.quotes)
             get_default_clock().sleep(0.05)
         with self._lock:
             diagnostics = {symbol: self._quote_diagnostic(symbol) for symbol in symbols}
@@ -1392,7 +1388,7 @@ class CTPBroker(Broker):
         raise error
 
     def _quote_diagnostic(self, symbol):
-        quote = self._quotes.get(symbol)
+        quote = self.quotes.get(symbol)
         return {
             "reason": self._quote_error(symbol),
             "time": _quote_time_evidence(quote, clock_now().timestamp()) if quote else None,
@@ -1405,7 +1401,7 @@ class CTPBroker(Broker):
         }
 
     def _quote_error(self, symbol):
-        return self._snapshot_quote_error(symbol, self._quotes.get(symbol))
+        return self._snapshot_quote_error(symbol, self.quotes.get(symbol))
 
     def _fresh_valuation_quote_error(self, quote):
         return fresh_valuation_quote_error(
@@ -1428,7 +1424,7 @@ class CTPBroker(Broker):
         error = self._quote_error(symbol)
         if error is not None:
             raise CtpRequestError(f"CTP 行情不可用于新单: {symbol}: {error}")
-        quote = self._quotes[symbol]
+        quote = self.quotes[symbol]
         if native_price_type == td.THOST_FTDC_OPT_LimitPrice and not price_in_bounds(
             price,
             tick=self.get_tick_size(symbol) or 0,
@@ -1530,7 +1526,7 @@ class CTPBroker(Broker):
                 return
             q = q.updated(received_at=received_at)
             error = self._snapshot_quote_error(q.symbol, q, now=received_at)
-            previous = self._quotes.get(q.symbol)
+            previous = self.quotes.get(q.symbol)
             latest_allowed_time = received_at + QUOTE_FUTURE_TOLERANCE_SECONDS
             out_of_order = previous is not None and q.timestamp <= previous.timestamp <= latest_allowed_time * 1000
             if not hasattr(self, "_quote_diagnostics"):
@@ -1541,26 +1537,31 @@ class CTPBroker(Broker):
                 received_at=received_at,
                 reason=error or ("out_of_order" if out_of_order else None),
             )
-            valuation_previous = self._valuation_quotes.get(q.symbol)
-            if (
+            previous_last = self.quotes.last(q.symbol)
+            last = (
                 not out_of_order
                 and valuation_quote_error(q) is None
-                and (valuation_previous is None or q.timestamp > valuation_previous.timestamp)
-            ):
-                self._valuation_quotes[q.symbol] = q
-                self.on_quote()
+                and (
+                    previous_last is None
+                    or q.timestamp > previous_last.timestamp
+                    or previous_last.timestamp > latest_allowed_time * 1000
+                )
+            )
             if error or out_of_order:
                 self._quote_rejections[q.symbol] = {
                     "reason": error or "out_of_order",
                     **_quote_time_evidence(q, received_at),
                 }
-            if out_of_order or (
+            book = not out_of_order and not (
                 error
                 and previous is not None
                 and self._snapshot_quote_error(q.symbol, previous, now=received_at) is None
-            ):
+            )
+            self.quotes.update(q, book=book, last=last, latest_allowed=latest_allowed_time * 1000)
+            if last:
+                self.on_quote()
+            if not book:
                 return
-            self._quotes[q.symbol] = q
         self.on_quote(q, notify=False)
 
     def _normalize_quote_time(self, quote):
@@ -1590,7 +1591,7 @@ class CTPBroker(Broker):
             if error:
                 for rejected in (symbol,) if symbol else self._subscriptions:
                     self._subscription_errors[rejected] = str(error)
-                    self._quotes.pop(rejected, None)
+                    self.quotes.clear(rejected)
             elif symbol in self._subscriptions:
                 self._subscription_acks.add(symbol)
 
@@ -1626,7 +1627,7 @@ class CTPBroker(Broker):
             self._subscriptions.difference_update(new_symbols)
             self._subscription_acks.difference_update(new_symbols)
             for symbol in new_symbols:
-                self._quotes.pop(symbol, None)
+                self.quotes.clear(symbol)
             raise
         self._monitoring = True
 
@@ -1638,7 +1639,7 @@ class CTPBroker(Broker):
                 and self.is_connected()
                 and self._market_status == "ready"
                 and not self._subscription_errors
-                and all(symbol in self._quotes and symbol in self._subscription_acks for symbol in self._subscriptions)
+                and all(symbol in self.quotes and symbol in self._subscription_acks for symbol in self._subscriptions)
             )
 
     def get_option_action_status(self, ref):

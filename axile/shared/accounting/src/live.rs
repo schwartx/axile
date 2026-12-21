@@ -38,7 +38,6 @@ pub struct LiveLedger {
     pub(crate) projected: bool,
     // 按持仓顺序保存。换基准前即使清仓也保留对应的已实现价差。
     pub(crate) cache: Vec<Cached>,
-    markets: HashMap<String, Market>,
 }
 
 impl LiveLedger {
@@ -52,7 +51,6 @@ impl LiveLedger {
             traded,
             projected: false,
             cache: Vec::new(),
-            markets: HashMap::new(),
         }
     }
 
@@ -65,7 +63,6 @@ impl LiveLedger {
         self.projected = false;
         self.frozen.clear();
         self.cache.clear();
-        self.markets.clear();
     }
 
     pub fn book(&self) -> &AccountLedger {
@@ -192,39 +189,10 @@ impl LiveLedger {
         }
     }
 
-    pub fn update(&mut self, symbol: &str, market: Market) {
-        let different = self.markets.get(symbol) != Some(&market);
-        if different {
-            self.markets.insert(symbol.into(), market);
-            self.dirty(symbol, true);
-        }
-    }
-    pub(crate) fn dirty(&mut self, symbol: &str, reprice: bool) {
-        if let Some(indices) = self.by_symbol.get(symbol) {
-            for &i in indices {
-                if let Some(row) = self.cache.get_mut(i) {
-                    if reprice {
-                        row.mark = None;
-                    }
-                    row.changed = true;
-                }
-            }
-        }
-    }
-    pub fn mark<'a>(
-        &'a mut self,
-        emit: impl FnMut(usize, &'a Leg<Holding>, Mark),
-    ) -> (Option<f64>, bool, bool) {
-        self.mark_with(
-            false,
-            |s, markets| markets.get(s).copied().unwrap_or_default(),
-            emit,
-        )
-    }
     pub(crate) fn mark_with<'a>(
         &'a mut self,
         complete: bool,
-        market: impl Fn(&str, &HashMap<String, Market>) -> Market,
+        market: impl Fn(&str) -> Market,
         mut emit: impl FnMut(usize, &'a Leg<Holding>, Mark),
     ) -> (Option<f64>, bool, bool) {
         self.prepare();
@@ -233,8 +201,11 @@ impl LiveLedger {
         let mut projected = self.projected || !self.frozen.is_empty();
         for (index, (leg, row)) in self.book.legs.iter().zip(&mut self.cache).enumerate() {
             let changed = complete || row.changed || row.mark.is_none();
+            if complete {
+                row.mark = None;
+            }
             let mark = *row.mark.get_or_insert_with(|| {
-                let m = market(&leg.symbol, &self.markets);
+                let m = market(&leg.symbol);
                 let mut quote = leg.data.quote(m.price, m.unit, m.closed, m.valid);
                 if let Some(asset) = &leg.data.wallet_asset {
                     quote.wallet_rate = Some(self.wallet.rates.contribution(asset));
@@ -272,15 +243,23 @@ mod tests {
             price: Some(101.),
             ..Market::default()
         };
-        ledger.update("A", quote);
-        ledger.update("B", quote);
-        assert_eq!(ledger.mark(|_, _, _| {}).0, Some(990.));
+        assert_eq!(
+            ledger.mark_with(false, |_| quote, |_, _, _| {}).0,
+            Some(990.)
+        );
         let close = Offset::Close { today: 1. };
         ledger.apply("A", 1, 1., 103., close, None);
         let mut rows = Vec::new();
-        let after = ledger.mark(|i, leg, _| rows.push((i, leg.position.qty)));
+        let after = ledger.mark_with(
+            false,
+            |_| quote,
+            |i, leg, _| rows.push((i, leg.position.qty)),
+        );
         assert_eq!(after.0, Some(1010.));
-        assert_eq!(after, ledger.mark(|_, _, _| panic!("unchanged leg")));
+        assert_eq!(
+            after,
+            ledger.mark_with(false, |_| quote, |_, _, _| panic!("unchanged leg"))
+        );
         assert_eq!(rows, [(0, 0.)]);
     }
 }

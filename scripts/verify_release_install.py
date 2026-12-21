@@ -55,10 +55,24 @@ def main() -> None:
     restored, fill = pickle.loads(pickle.dumps((snapshot, trade)))
     assert isinstance(restored, _trading.AccountAssets) and isinstance(restored.positions[0], _trading.Position)
     assert restored.positions[0].volume == 1 and fill == trade
-    quote = (10, (102, 1, None), False, True, True)
-    assert ledger.estimate_futures(ledger.revision, "day", 1, {"A": quote})[0][0] == 1020
+    quotes = _trading.AccountQuotes()
+    quotes.update(
+        _trading.PriceData(
+            symbol="A",
+            last_price=102,
+            timestamp=1,
+            update_time="",
+            trading_day="day",
+            received_at=0.001,
+            bids=[],
+            asks=[],
+            volume=0,
+        )
+    )
+    view = quotes.estimate_futures(ledger, ledger.revision, "day", (0.001, 30, 1), True, {"A": (10, False, True)}, None)
+    assert view["equity"] == 1020
     wallet = _trading.AccountLedger()
-    funds = (1000, 900, ("", 0), "", None)
+    funds = (1000, 900, ("1970-01-01T00:00:00Z", 0), "", None)
     detail = (("A", False, -2, 100, "USDC"), 0, None, -200, "{}")
     indices = {
         asset: (asset, rate, None, None, None, "fixture", "", None) for asset, rate in (("USDT", 1), ("USDC", 1.25))
@@ -66,8 +80,8 @@ def main() -> None:
     rates = ({}, "USDT", indices, {"USDT": 1, "USDC": 1.25}, None, {"USDC"})
     assert wallet.wallet_snapshot(rates, funds, [detail], wallet.revision, ("run", False))
     assert wallet.execution_position("A", "run").net == -2
-    wallet.wallet_mark("A", 96, 1, 1, 1)
-    assert wallet.estimate_wallet(1, 1)[0][0] == 1010
+    quotes.mark("A", 96, 1, 1, 1)
+    assert quotes.estimate_wallet(wallet, 1, 1)["equity"] == 1010
     assert not hasattr(_trading, "Risk")
     assert _trading.Quota.standalone("sim").dispatch("query_account", lambda: True)
     assert not hasattr(_trading, "Executor")

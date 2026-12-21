@@ -1,7 +1,7 @@
 //! 交易算法订阅的逐笔行情与决策快照。
 use super::{executor::Executor, ledger::error};
-use axile_accounting::engine::Intent;
 use crate::runtime::price::PyPrice;
+use axile_accounting::engine::Intent;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use std::collections::{HashMap, VecDeque};
@@ -11,7 +11,7 @@ pub(super) struct Feed {
     run: String,
     leg: u64,
     symbol: String,
-    latest: Option<Py<PyPrice>>,
+    quotes: crate::runtime::quotes::Quotes,
     unread: bool,
     incremental: bool,
     serial: u64,
@@ -21,12 +21,17 @@ pub(super) struct Feed {
 }
 
 impl Feed {
-    pub(super) fn new(run: String, leg: u64, symbol: String, latest: Option<Py<PyPrice>>) -> Self {
+    pub(super) fn new(
+        run: String,
+        leg: u64,
+        symbol: String,
+        quotes: crate::runtime::quotes::Quotes,
+    ) -> Self {
         Self {
             run,
             leg,
             symbol,
-            latest,
+            quotes,
             unread: false,
             incremental: false,
             serial: 0,
@@ -50,7 +55,6 @@ impl Feed {
             notify |= queue.is_empty();
             queue.push_back(quote.clone_ref(py));
         }
-        self.latest = Some(quote);
         self.unread = true;
         notify
             && engine
@@ -69,7 +73,7 @@ impl Feed {
     }
     pub(super) fn latest(&mut self, py: Python<'_>) -> Option<Py<PyPrice>> {
         self.unread = false;
-        self.latest.as_ref().map(|q| q.clone_ref(py))
+        self.quotes.get(py, &self.symbol)
     }
     pub(super) fn open_stream(&mut self) -> u64 {
         self.serial += 1;
@@ -109,12 +113,16 @@ impl Feed {
     pub(super) fn market_ready(&self) -> bool {
         self.market.as_ref().is_some_and(|q| !q.is_empty())
     }
-    pub(super) fn volume(&mut self, engine: &Executor) -> PyResult<(Option<f64>, bool)> {
-        let q = self
-            .latest
-            .as_ref()
-            .ok_or_else(|| PyValueError::new_err("无市场量观测起点"))?
-            .get();
+    pub(super) fn volume(
+        &mut self,
+        py: Python<'_>,
+        engine: &Executor,
+    ) -> PyResult<(Option<f64>, bool)> {
+        let data = self
+            .quotes
+            .get(py, &self.symbol)
+            .ok_or_else(|| PyValueError::new_err("无市场量观测起点"))?;
+        let q = data.get();
         let (value, at) = if q.volume_is_cumulative {
             (q.known_volume(), Some(q.timestamp))
         } else {

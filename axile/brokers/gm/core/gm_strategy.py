@@ -343,9 +343,8 @@ def on_tick(_context: Context, tick: TickLikeDict2) -> None:
         if broker:
             price_data = _convert_tick(tick)
             price_data = price_data.updated(source="gm.subscription", time_basis="exchange")
+            broker.quotes.update(price_data)
             broker.on_quote(price_data)
-            if context is not None and context.equity.monitoring:
-                context.equity.tick(price_data)
 
     except Exception as e:
         _emit_runtime_log("error", f"处理 tick 回调出错: {e}")
@@ -489,7 +488,8 @@ def on_trade_data_connected(_context: Context) -> None:
     _emit_runtime_log("info", "交易通道已连接")
     context = _get_bridge_context()
     if context is not None and context.account_was_ready:
-        context.equity.clear_quotes()
+        if context.broker:
+            context.broker.quotes.clear()
         context.account_checked = False
         if context.connection_monitor is not None:
             context.connection_monitor.begin_recovery()
@@ -536,7 +536,8 @@ def on_market_data_disconnected(_context: Context) -> None:
         context = _get_bridge_context()
         if context is not None:
             context.stats["market_connected"] = 0
-            context.equity.clear_quotes()
+            if context.broker:
+                context.broker.quotes.clear()
             if context.connection_monitor is not None:
                 context.connection_monitor.market_changed()
 
@@ -562,10 +563,7 @@ def _process_bridge_requests(_context: Context) -> None:
         except queue.Empty:
             if trade_ready and context.equity.request is not None:
                 try:
-                    context.equity.update(
-                        context.subscribe_symbols,
-                        context.stats.get("market_connected") != 0,
-                    )
+                    context.equity.update(context.subscribe_symbols)
                 except Exception as exc:
                     _emit_runtime_log("error", f"GM 估值失败: {exc}")
             return

@@ -133,6 +133,7 @@ impl Broker {
                 .py()
                 .import("axile.brokers.registry")?
                 .call_method1("create", (rt,))?;
+            broker.setattr("quotes", rt.getattr("quotes")?)?;
             *self.session.lock().unwrap() = Some(broker.clone().unbind());
             broker.call_method1("bind_account_runtime", (rt,))?;
             Ok(())
@@ -148,6 +149,7 @@ impl Broker {
         self.account(|rt| {
             let session = self.session.lock().unwrap().take();
             if let Some(broker) = session {
+                rt.call_method0("_reset_quotes")?;
                 broker.call_method0(rt.py(), "release_account")?;
             }
             Ok(())

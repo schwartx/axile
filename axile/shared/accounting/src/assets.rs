@@ -164,6 +164,32 @@ impl Basis {
         header
     }
 
+    pub(crate) fn futures_price(
+        &self,
+        symbol: &str,
+        day: &str,
+        limit: f64,
+    ) -> Option<crate::valuation::Price> {
+        self.symbols
+            .get(symbol)?
+            .iter()
+            .filter_map(|&i| {
+                let row = &self.rows[i];
+                let meta = &row.9 .6;
+                let stamp = meta.5.unwrap_or_default() as f64;
+                (meta.4.as_deref() == Some(day) && stamp <= limit).then_some((
+                    row.7?,
+                    stamp,
+                    meta.6.clone(),
+                ))
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    pub(crate) fn matches_day(&self, day: &str) -> bool {
+        self.header.6 .2.is_empty() || self.header.6 .2 == day
+    }
+
     pub fn details(&self, symbol: Option<&str>) -> Vec<Detail> {
         match symbol {
             None => self.rows.clone(),
@@ -246,15 +272,8 @@ impl Resident {
                 .and_then(|indices| basis.rows[indices[0]].7);
             let mut unit = None;
             let mut stamp = None;
-            let quote = if stock {
-                self.quotes
-                    .stock_ticks
-                    .get(symbol)
-                    .map(|(p, t, s, mark)| (p, None, s, *t, mark))
-            } else {
-                quotes.get(symbol).map(|(p, m, s, t)| (p, *m, s, *t, p))
-            };
-            if let Some((last, multiple, updated, timestamp, mark)) = quote {
+            if let Some((last, multiple, updated, timestamp)) = quotes.get(symbol) {
+                let timestamp = *timestamp;
                 let age = now - timestamp / 1000.;
                 if *last > 0.
                     && last.is_finite()
@@ -262,9 +281,10 @@ impl Resident {
                     && (closed || (timestamp > 0. && (-future..=max_age).contains(&age)))
                 {
                     if price != Some(*last) {
-                        price = Some(*mark);
+                        // GM 按单精度重估，比较快照时保留原始报价。
+                        price = Some(if stock { *last as f32 as f64 } else { *last });
                     }
-                    unit = multiple;
+                    unit = *multiple;
                     stamp = Some(updated.clone());
                     if !closed {
                         let at = timestamp / 1000. + max_age;

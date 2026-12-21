@@ -38,7 +38,7 @@ pub(super) struct PyPrice {
     #[pyo3(get)]
     pub(super) timestamp: i64,
     #[pyo3(get)]
-    update_time: String,
+    pub(super) update_time: String,
     #[pyo3(get)]
     volume_known: bool,
     #[pyo3(get)]
@@ -52,9 +52,9 @@ pub(super) struct PyPrice {
     #[pyo3(get)]
     exchange_id: String,
     #[pyo3(get)]
-    trading_day: String,
+    pub(super) trading_day: String,
     #[pyo3(get)]
-    received_at: f64,
+    pub(super) received_at: f64,
     #[pyo3(get)]
     lower_limit_price: f64,
     #[pyo3(get)]
@@ -62,7 +62,7 @@ pub(super) struct PyPrice {
     #[pyo3(get)]
     pre_settlement_price: Option<f64>,
     #[pyo3(get)]
-    volume_multiple: Option<f64>,
+    pub(super) volume_multiple: Option<f64>,
     #[pyo3(get)]
     price_tick: Option<f64>,
     #[pyo3(get)]
@@ -90,7 +90,7 @@ pub(super) struct PyPrice {
     #[pyo3(get)]
     last_trade_price: Option<f64>,
     #[pyo3(get)]
-    mark_price: Option<f64>,
+    pub(super) mark_price: Option<f64>,
     #[pyo3(get)]
     quote_to_base_rate: Option<f64>,
     #[pyo3(get)]

@@ -8,7 +8,6 @@ use super::facts::PyQuantities;
 use crate::runtime::replay;
 use axile_accounting::engine;
 use axile_accounting::session::OrderMetadata;
-use axile_accounting::valuation;
 use axile_accounting::wallet::{BalanceUpdate, WalletDetail, WalletFunds, WalletSnapshot};
 use axile_accounting::{
     activity::{Failure, Query},
@@ -262,20 +261,6 @@ impl Ledger {
     #[getter]
     fn has_basis(&self) -> bool {
         self.lock().has_basis()
-    }
-    fn estimate_last(
-        &mut self,
-        py: Python<'_>,
-        stock: bool,
-        closed: bool,
-        quotes: HashMap<String, assets::Quote>,
-        window: assets::QuoteWindow,
-    ) -> PyResult<Py<PyAny>> {
-        use pyo3::IntoPyObjectExt;
-        self.lock()
-            .estimate_last(stock, closed, quotes, window)
-            .map_err(error)?
-            .into_py_any(py)
     }
     fn execution_position(
         &self,
@@ -641,26 +626,6 @@ impl Ledger {
         let order = book.session.get(&key)?;
         Some(order.row(&key).into())
     }
-    #[pyo3(signature=(symbol, price, timestamp, stamp, valuation_price=None))]
-    fn stock_tick(
-        &mut self,
-        symbol: String,
-        price: f64,
-        timestamp: f64,
-        stamp: String,
-        valuation_price: Option<f64>,
-    ) {
-        self.lock().stock_tick(
-            symbol,
-            price,
-            timestamp,
-            stamp,
-            valuation_price.unwrap_or(price),
-        )
-    }
-    fn clear_stock_ticks(&mut self) {
-        self.lock().quotes.stock_ticks.clear()
-    }
     fn index_order_identities(
         &mut self,
         py: Python<'_>,
@@ -688,29 +653,6 @@ impl Ledger {
     }
     fn orders_blocked(&self) -> bool {
         self.lock().blocked()
-    }
-    fn estimate_futures(
-        &mut self,
-        py: Python<'_>,
-        revision: u64,
-        day: String,
-        limit: f64,
-        inputs: HashMap<String, valuation::FuturesInput>,
-    ) -> PyResult<Py<PyAny>> {
-        use pyo3::IntoPyObjectExt;
-        self.lock()
-            .estimate_futures(revision, day, limit, inputs)
-            .into_py_any(py)
-    }
-    fn wallet_mark(&mut self, symbol: String, price: f64, time: i64, now: i64, age: u64) {
-        self.lock().wallet_mark(symbol, price, time, now, age)
-    }
-    fn clear_marks(&mut self, symbol: Option<&str>) {
-        self.lock().clear_marks(symbol)
-    }
-    fn estimate_wallet(&mut self, py: Python<'_>, now: i64, age: u64) -> PyResult<Py<PyAny>> {
-        use pyo3::IntoPyObjectExt;
-        self.lock().estimate_wallet(now, age).into_py_any(py)
     }
     fn wallet_snapshot(
         &mut self,

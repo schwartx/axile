@@ -109,7 +109,7 @@ impl Leg {
             run.get().key.clone(),
             id,
             symbol.clone(),
-            strategy.initial.as_ref().map(|v| v.clone_ref(py)),
+            run.get().engine.quotes.clone(),
         );
         Ok(Self {
             run: run.clone_ref(py),
@@ -203,7 +203,7 @@ impl Leg {
     fn market_volume(&self, py: Python<'_>) -> PyResult<f64> {
         self.check()?;
         let run = self.run.get();
-        let volume = self.feed.lock().unwrap().volume(&run.engine);
+        let volume = self.feed.lock().unwrap().volume(py, &run.engine);
         let (total, incremental) = match volume {
             Err(e) if e.is_instance_of::<PyValueError>(py) => {
                 return Err(unavailable(py, &self.symbol, &e.value(py).to_string())?)

@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from datetime import date, datetime, timedelta
 from functools import partial
+from zoneinfo import ZoneInfo
+
+from openctp_ctp import thosttraderapi as td
 
 from axile.algorithms.utils.clock import clock_now, clock_now_iso
 from axile.brokers import catalog_execution
@@ -14,7 +18,6 @@ from axile.brokers.ctp.converters import (
     to_rejected_order,
     value_positions,
 )
-from axile.brokers.ctp.equity import estimate
 from axile.brokers.ctp.errors import (
     CtpRequestError,
     CtpSessionRecoveryRequired,
@@ -22,11 +25,14 @@ from axile.brokers.ctp.errors import (
 from axile.brokers.ctp.market_data import quote_request
 from axile.brokers.ctp.order_identity import insert_error_detail, insert_reject_identity, stable_order_id
 from axile.brokers.ctp.quote_time import resolve_quote_time
+from axile.brokers.position_attributes import native_number
 from axile.shared._native._trading import AccountAssets, Order, PriceData, Trade, Turnover, cancel_all_orders
 from axile.shared.china_futures import (
     get_product_sessions,
+    valuation_session,
 )
 from axile.shared.ledger import AccountRevisionChanged
+from axile.shared.market_data_validation import DEFAULT_QUOTE_MAX_AGE_SECONDS, QUOTE_FUTURE_TOLERANCE_SECONDS
 from axile.shared.market_data_validation import (
     market_data_error as validate_quote,
 )
@@ -163,18 +169,40 @@ def estimate_equity(runtime, *, subscribed: bool = True) -> dict[str, object] | 
     """按事件读取行情和持仓，估值不取交易锁。"""
     if not runtime.broker._trader_ready():
         return {"status": "refresh"}
-    cache = runtime.broker._valuation_quotes
-    result = estimate(
-        runtime.ledger,
-        subscribed,
-        runtime.broker._trading_day,
-        runtime.broker._instruments,
-        cache,
-        runtime.broker._fresh_valuation_quote_error,
-        runtime.broker._market_status == "ready",
+    if not subscribed:
+        return None
+    broker, ledger = runtime.broker, runtime.ledger
+    revision = ledger.revision
+    if not ledger.valid or not ledger.has_basis:
+        return {"status": "refresh"}
+    now = clock_now(tz=ZoneInfo("Asia/Shanghai"))
+    day = broker._trading_day
+    trading_day = date.fromisoformat(day)
+    updates = {}
+    deadlines = []
+    for symbol in set(ledger.symbols):
+        instrument = broker._instruments.get(symbol)
+        if instrument and getattr(instrument, "ProductClass", None) != td.THOST_FTDC_PC_Futures:
+            return {"status": "refresh"}
+        multiple = native_number(getattr(instrument, "VolumeMultiple", None))
+        sessions = get_product_sessions(getattr(instrument, "ExchangeID", ""), getattr(instrument, "ProductID", ""))
+        state = valuation_session(sessions, now, trading_day, is_trading_day)
+        updates[symbol] = (multiple if multiple and multiple > 0 else None, state == "closed", state != "expired")
+        if state != "expired":
+            for session in sessions:
+                for boundary in (session.time_begin, session.time_end):
+                    point = datetime.combine(now.date(), boundary, tzinfo=now.tzinfo)
+                    if point <= now:
+                        point += timedelta(days=1)
+                    deadlines.append(point.timestamp())
+    window = (now.timestamp(), DEFAULT_QUOTE_MAX_AGE_SECONDS, QUOTE_FUTURE_TOLERANCE_SECONDS)
+    result = broker.quotes.estimate_futures(
+        ledger, revision, day, window, broker._market_status == "ready", updates, min(deadlines, default=None)
     )
-    if not runtime.broker._trader_ready() or cache is not runtime.broker._valuation_quotes:
+    if not broker._trader_ready() or day != broker._trading_day or revision != ledger.revision:
         return {"status": "quotes"}
+    if result["status"] == "ok":
+        result["observed_at"] = datetime.fromisoformat(result["observed_at"]).astimezone(now.tzinfo).isoformat()
     return result
 
 
@@ -336,7 +364,7 @@ def get_valuation_quote(runtime, symbol: str) -> PriceData:
     exchange, symbol = quote_request(symbol)
     with broker._lock:
         broker._require_session_ready()
-        quote = broker._valuation_quotes.get(symbol)
+        quote = broker.quotes.last(symbol)
     if validate_quote(quote, now=broker.market_data_now(), max_age=float("inf"), purpose="sizing"):
         if symbol not in broker._instruments:
             catalog_execution.ensure_instrument_symbols(runtime, [symbol])

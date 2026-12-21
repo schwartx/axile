@@ -58,7 +58,6 @@ class LocalBroker(Broker):
         self.lock = RLock()
         self.orders = {}
         self.trades = {}
-        self.quotes = {}
         self.connected = False
         self.monitoring = False
 
@@ -132,8 +131,8 @@ class LocalBroker(Broker):
             state = self.assets.contract_state or {}
             starts = {leg["symbol"]: leg.get("time", 0) for leg in state.get("legs", {}).values()}
             rows = _read_broker_quotes(source, symbols, market_config=self.market_config, starts=starts)
-        self.quotes.update(rows)
         for quote in rows.values():
+            self.quotes.update(quote)
             self.on_quote(quote)
         return rows
 

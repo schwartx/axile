@@ -15,6 +15,7 @@ use std::sync::Mutex;
 pub(crate) struct Executor {
     driver: Mutex<Driver>,
     pub ledger: Ledger,
+    pub(super) quotes: crate::runtime::quotes::Quotes,
     pub risk: Shared,
 }
 
@@ -63,7 +64,7 @@ impl Executor {
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn start(
-        ledger: Ledger,
+        account: &crate::runtime::Account,
         risk: Shared,
         run: &str,
         deadline: Option<f64>,
@@ -72,6 +73,7 @@ impl Executor {
         input: engine::Start,
         control: String,
     ) -> LedgerResult<Self> {
+        let ledger = account.ledger.clone();
         let driver = Driver::start_engine(
             &mut ledger.lock(),
             &risk.lock().unwrap().0,
@@ -84,6 +86,7 @@ impl Executor {
         )?;
         Ok(Self {
             driver: Mutex::new(driver),
+            quotes: account.quotes.lock().unwrap().clone(),
             ledger,
             risk,
         })

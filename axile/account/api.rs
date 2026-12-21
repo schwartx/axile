@@ -172,6 +172,14 @@ impl AccountRuntime {
         Ok(self.owner()?.account_id)
     }
     #[getter]
+    fn quotes(&self) -> PyResult<super::quotes::Quotes> {
+        Ok(self.owner()?.quotes.lock().unwrap().clone())
+    }
+    fn _reset_quotes(&self) -> PyResult<()> {
+        *self.owner()?.quotes.lock().unwrap() = Default::default();
+        Ok(())
+    }
+    #[getter]
     fn broker_type(&self) -> PyResult<String> {
         Ok(self.owner()?.broker_type.clone())
     }
@@ -403,5 +411,6 @@ pub fn register_trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<risk::PublicRequests>()?;
     m.add_function(wrap_pyfunction!(start_account_storage, m)?)?;
     m.add_class::<Ledger>()?;
+    m.add_class::<super::quotes::Quotes>()?;
     execution::register(m)
 }

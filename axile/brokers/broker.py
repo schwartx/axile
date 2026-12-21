@@ -16,7 +16,7 @@ from axile.brokers.connection_progress import connection_progress_scope
 from axile.brokers.connection_state import ConnectionMonitor
 from axile.brokers.orders import deliver_trades, sync_orders
 from axile.brokers.replay_actions import record_quote
-from axile.shared._native._trading import dispatch
+from axile.shared._native._trading import AccountQuotes, dispatch
 from axile.shared.order_param_model import OrderParamModel
 from axile.shared.serialization import to_payload
 from axile.shared.termination import ExecutionTerminated
@@ -55,6 +55,7 @@ class Broker(ABC):
         """创建未连接的柜台会话，观察者可按需提供。"""
         self.on_order = on_order
         self.on_trade = on_trade
+        self.quotes = AccountQuotes()
         self.on_quote = on_quote
         self.on_connection = on_connection
         self.on_account_change = on_account_change

@@ -147,14 +147,15 @@ def test_bad_quote_blocks_sizing_and_submission(broker, ages, day, last):
     quote = market_quote("ag2612")
     now = quote.timestamp / 1000
     quote = quote.updated(trading_day="20260909", received_at=now, lower_limit_price=80, upper_limit_price=120)
-    runtime.broker._quotes["ag2612"] = quote
+    runtime.broker.quotes.update(quote)
     assert runtime.broker._quote_error("ag2612") is None
     exchange_age, receive_age = ages
     quote = quote.updated(
         timestamp=int(quote.timestamp - exchange_age * 1000), received_at=now - receive_age, trading_day=day
     )
     quote = copy_data(quote, update={"last_price": last})
-    runtime.broker._quotes["ag2612"] = quote
+    runtime.broker.quotes.clear("ag2612")
+    runtime.broker.quotes.update(quote)
     assert pricing.pricing(runtime, "ag2612", 0.5, account_snapshot(), quote, {}).status == "UNAVAILABLE"
     with pytest.raises(CtpRequestError, match="行情不可用于新单"):
         runtime.broker._validate_order_quote("ag2612", 100, td.THOST_FTDC_OPT_LimitPrice)

@@ -72,7 +72,6 @@ class TQBroker(Broker):
         self._catalog_requires_specs = False
         self._catalog_records = {}
 
-        self._quotes = {}
         self._monitoring = False
 
     def _config(self) -> TQAccountConfig:
@@ -144,7 +143,7 @@ class TQBroker(Broker):
     ) -> tuple[dict[str, PriceData], dict[str, PriceData]]:
         market_data = self.get_market_data(symbols) if symbols else {}
         if reference_symbols and self._require_runtime().market_synchronized:
-            return market_data, planning_references(market_data, reference_symbols, self._quotes)
+            return market_data, planning_references(market_data, reference_symbols, self.quotes)
         return market_data, {}
 
     def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:
@@ -156,8 +155,8 @@ class TQBroker(Broker):
         for row in rows.values():
             quote = to_price_data(row, runtime.resolver)
             quote = quote.updated(source="tq.subscription", time_basis="exchange")
-            self._quotes[quote.symbol] = quote
-            result[quote.symbol] = quote
+            self.quotes.update(quote)
+            result[quote.symbol] = self.quotes[quote.symbol]
         if result:
             self.on_quote()
         return result
@@ -359,7 +358,7 @@ class TQBroker(Broker):
         runtime = self._require_runtime()
         if kind == "quote":
             value = to_price_data(row, runtime.resolver)
-            self._quotes[value.symbol] = value
+            self.quotes.update(value)
             self.on_quote(value)
         elif kind == "order":
             self.on_order(to_order(row, runtime.resolver))
@@ -367,7 +366,7 @@ class TQBroker(Broker):
             self.on_connection("disconnected", "天勤交易连接已断开，委托状态待确认")
         elif kind == "market_connection":
             if row.get("ready") is not True:
-                self._quotes.clear()
+                self.quotes.clear()
             self.connection.market_changed()
         elif kind == "orders.reset":
             rows = cast(list[dict[str, object]], row["rows"])

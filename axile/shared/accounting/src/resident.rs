@@ -23,7 +23,6 @@ pub struct Resident {
     pub(crate) serial: u64,
     trading_day: String,
     pub trade_unit: Option<f64>,
-    pub quotes: crate::valuation::Quotes,
 }
 
 pub type AccountTrade = (TradeRow, Option<String>, Option<f64>);
@@ -172,7 +171,6 @@ impl Resident {
             serial: 0,
             trading_day: String::new(),
             trade_unit: None,
-            quotes: Default::default(),
         }
     }
 
@@ -263,7 +261,6 @@ impl Resident {
         self.session.basis = None;
         self.session.sampled = started.unwrap_or_default();
         self.session.activity.version += 1;
-        self.quotes = Default::default();
     }
 
     pub fn execution(&self) -> Option<&str> {
@@ -471,18 +468,18 @@ impl Resident {
         if revision.is_some_and(|r| r != self.account.revision) {
             return Ok(false);
         }
-        let market = settlement.map(|(_, limit)| {
-            let observed = if basis.0 .6 .2.is_empty() {
-                day.to_owned()
-            } else {
-                basis.0 .6 .2.clone()
-            };
-            (
-                observed,
-                crate::valuation::futures_prices(&mut basis.1, day),
-                limit,
-            )
-        });
+        if let Some((_, limit)) = settlement {
+            for row in &mut basis.1 {
+                if day.is_empty()
+                    || row.9 .6 .4.as_deref() != Some(day)
+                    || row.9 .6 .5.unwrap_or_default() as f64 > limit
+                {
+                    row.7 = None;
+                } else {
+                    row.7 = row.7.filter(|p| *p > 0.);
+                }
+            }
+        }
         let book = snapshot(&mut basis, day)?;
         let totals = settlement.as_ref().and_then(|(totals, ..)| *totals);
         let mut fills = fills;
@@ -523,16 +520,6 @@ impl Resident {
         self.session.order_ids.extend(ids);
         self.session.retry_pending = true;
         self.settle_trades();
-        let live = self.account.live.as_ref().unwrap();
-        self.quotes
-            .stock_ticks
-            .retain(|s, _| !live.indices(s).is_empty());
-        self.quotes
-            .prices
-            .retain(|s, _| !live.indices(s).is_empty());
-        if let Some((day, prices, limit)) = market {
-            self.futures_basis(day, prices, limit);
-        }
         self.install_basis(basis, execution)
     }
 
@@ -1107,21 +1094,19 @@ impl Resident {
             .as_mut()
             .ok_or_else(|| invalid("账户持仓尚未初始化"))?;
         let mut rows = Vec::with_capacity(quotes.len());
-        for (symbol, row) in quotes {
-            let (price, unit, closed, valid): QuoteRow = row;
-            live.update(
-                &symbol,
-                Market {
-                    price,
-                    unit,
-                    closed,
-                    valid,
-                },
-            );
-        }
         let (equity, expired, projected) = live.mark_with(
             true,
-            |s, markets| markets.get(s).copied().unwrap_or_default(),
+            |s| {
+                quotes
+                    .get(s)
+                    .map(|&(price, unit, closed, valid)| Market {
+                        price,
+                        unit,
+                        closed,
+                        valid,
+                    })
+                    .unwrap_or_default()
+            },
             |index, leg, mark| {
                 if leg.position.qty > 0. {
                     rows.push((index, marked(leg, mark)));

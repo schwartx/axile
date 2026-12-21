@@ -334,7 +334,8 @@ class GMBroker(Broker):
                 tick_dict: dict[str, Any] = dict(tick)  # pyright: ignore
                 try:
                     price_data = from_gm_current(tick_dict)
-                    market_data[price_data.symbol] = price_data
+                    self.quotes.update(price_data)
+                    market_data[price_data.symbol] = self.quotes[price_data.symbol]
                     logger.success(f"{price_data.symbol} 的快照数据获取成功")
 
                 except Exception as e_inner:

@@ -1,20 +1,13 @@
 """GM 行情订阅仅在策略线程执行。"""
 
-from ctypes import c_float
 from datetime import datetime, time, timedelta
-from functools import partial
 
 from gm.api import subscribe, unsubscribe
 
 from axile.algorithms.utils.clock import clock_now
-from axile.brokers.account_estimate import estimate_last
 from axile.brokers.gm.symbols import GM_SYMBOL_RESOLVER
-from axile.brokers.position_attributes import native_number
-from axile.shared._native._trading import (
-    PriceData,
-)
 from axile.shared.china_stock import SHANGHAI, STOCK_REGULAR_WINDOWS, STOCK_SPECIAL_WINDOWS, stock_phase
-from axile.shared.ledger import AccountEvent
+from axile.shared.market_data_validation import DEFAULT_QUOTE_MAX_AGE_SECONDS, QUOTE_FUTURE_TOLERANCE_SECONDS
 from axile.shared.trading_calendar import is_trading_day
 
 
@@ -25,26 +18,12 @@ class GMEquity:
         self.request: bool | None = None
         self.requested: set[str] = set()
         self.symbols: set[str] = set()
-        self.monitoring = False
-        self._tick = None
-        self._clear = None
 
-    def select(self, symbols: set[str], tick, clear) -> None:
+    def select(self, symbols: set[str]) -> None:
         """把品种变动交给策略线程，行情回调只负责交付价格。"""
-        self._tick, self._clear = tick, clear
         if self.requested != symbols:
             self.requested = symbols
             self.request = True
-
-    def tick(self, quote: PriceData) -> None:
-        """转交当前行情。"""
-        if self._tick and quote.symbol in self.requested:
-            self._tick(quote)
-
-    def clear_quotes(self) -> None:
-        """行情连接切换。"""
-        if self._clear:
-            self._clear()
 
     def _subscribe(self, symbols: set[str], trading: list[str]) -> None:
         wanted = {GM_SYMBOL_RESOLVER.to_gm(symbol) for symbol in symbols} - set(trading)
@@ -56,23 +35,11 @@ class GMEquity:
         if added := wanted - self.symbols:
             subscribe(symbols=sorted(added), frequency="tick")
             self.symbols.update(added)
-        self.monitoring = bool(symbols)
-        if not symbols:
-            self.clear_quotes()
 
-    def update(self, trading: list[str], connected: bool) -> None:
+    def update(self, trading: list[str]) -> None:
         """仅在订阅需求变化时调整监控品种。"""
         self.request = None
-        if not connected:
-            self.clear_quotes()
         self._subscribe(self.requested, trading)
-
-
-def _stock_tick(ledger, quote):
-    if (price := native_number(quote.last_price)) is not None:
-        # GM 按单精度报价重估，原价仍用于判断快照是否发生变化。
-        ledger.stock_tick(quote.symbol, price, quote.timestamp, quote.update_time, c_float(price).value)
-        ledger.changed(AccountEvent.QUOTE)
 
 
 def estimate_equity(executor, *, subscribed: bool = True) -> dict[str, object] | None:
@@ -83,7 +50,7 @@ def estimate_equity(executor, *, subscribed: bool = True) -> dict[str, object] |
     if context is None or context.account_id != executor.broker.account_id:
         return None
     wanted = set(executor.ledger.symbols) if subscribed and executor.ledger.valid else set()
-    context.equity.select(wanted, partial(_stock_tick, executor.ledger), executor.ledger.clear_stock_ticks)
+    context.equity.select(wanted)
 
     if not subscribed:
         return None
@@ -97,7 +64,8 @@ def estimate_equity(executor, *, subscribed: bool = True) -> dict[str, object] |
                 if point <= now:
                     point += timedelta(days=1)
                 deadlines.append(point.timestamp())
-    result = estimate_last(executor.ledger, {}, stock=True, closed=closed)
+    window = (now.timestamp(), DEFAULT_QUOTE_MAX_AGE_SECONDS, QUOTE_FUTURE_TOLERANCE_SECONDS)
+    result = executor.broker.quotes.estimate_last(executor.ledger, True, closed, window)
     if result.get("valid_until") is not None:
         deadlines.append(result["valid_until"])
     if deadlines:
