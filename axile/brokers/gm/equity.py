@@ -1,5 +1,6 @@
 """GM 行情订阅仅在策略线程执行。"""
 
+from ctypes import c_float
 from datetime import datetime, time, timedelta
 from functools import partial
 
@@ -7,12 +8,12 @@ from gm.api import subscribe, unsubscribe
 
 from axile.algorithms.utils.clock import clock_now
 from axile.brokers.account_estimate import estimate_last
+from axile.brokers.gm.symbols import GM_SYMBOL_RESOLVER
 from axile.brokers.position_attributes import native_number
 from axile.shared._native._trading import (
     PriceData,
 )
 from axile.shared.china_stock import SHANGHAI, STOCK_REGULAR_WINDOWS, STOCK_SPECIAL_WINDOWS, stock_phase
-from axile.shared.gm_symbols import GM_SYMBOL_RESOLVER
 from axile.shared.ledger import AccountEvent
 from axile.shared.trading_calendar import is_trading_day
 
@@ -69,7 +70,8 @@ class GMEquity:
 
 def _stock_tick(ledger, quote):
     if (price := native_number(quote.last_price)) is not None:
-        ledger.stock_tick(quote.symbol, price, quote.timestamp, quote.update_time)
+        # GM 按单精度报价重估，原价仍用于判断快照是否发生变化。
+        ledger.stock_tick(quote.symbol, price, quote.timestamp, quote.update_time, c_float(price).value)
         ledger.changed(AccountEvent.QUOTE)
 
 

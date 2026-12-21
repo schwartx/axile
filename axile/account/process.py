@@ -13,6 +13,7 @@ def _settings():
     from shinny_calendar import CalendarUtility
 
     from axile.brokers import list_brokers
+    from axile.brokers.rebalance_signal import SIGNAL_BROKER
     from axile.shared.account_fields import public_fields
     from axile.shared.config import settings
     from axile.shared.protocol.transport import encode
@@ -25,6 +26,12 @@ def _settings():
         schedule = descriptor.schedule
         calendar = descriptor.calendar
         brokers[descriptor.broker_type] = {
+            "session": schedule.kind,
+            "signal": descriptor.broker_type == SIGNAL_BROKER,
+            "trading_day_source": plugin.trading_day_source,
+            "settlement_queries": plugin.settlement_queries,
+            "check_orders": plugin.check_orders,
+            "manual_quantities": plugin.manual_quantities,
             "windows": [[window.start, window.end] for window in schedule.windows],
             "calendar": calendar.calendar_id if calendar else None,
             "label": calendar.label if calendar else None,

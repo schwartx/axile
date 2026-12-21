@@ -57,6 +57,7 @@ class AlgorithmMetadata:
     order_param_models: frozenset[str] | None = None
     params_class: type | None = None
     slots: frozenset[AlgorithmSlot] | None = None
+    option_exercise: bool = False
 
     def check_broker(self, broker_type: str, model: OrderParamModel | None, label: str = "算法") -> None:
         """保存和执行共用交易接口限制，尚未声明的委托模型留到执行时核对。"""
@@ -101,6 +102,7 @@ def register_algorithm(
     order_param_models: list[OrderParamModel] | None = None,
     params_class: type | None = None,
     slots: list[AlgorithmSlot] | None = None,
+    option_exercise: bool = False,
     label: str | None = None,
     description: str | None = None,
     default_params: dict[str, object] | None = None,
@@ -123,6 +125,8 @@ def register_algorithm(
         算法适用的槽位列表；``None`` 表示主交易与清仓两槽通用，
         空列表 ``[]`` 表示两槽都不适用。与 ``brokers`` 不同，此处空列表
         不等价于 ``None``，用于把特种任务（如期权行权）排除在两槽之外。
+    option_exercise : bool, default=False
+        行权类算法按期权指令核对执行结果。
     label : str | None, default=None
         面向用户的算法名称；为空时使用注册名称。
     description : str | None, default=None
@@ -171,6 +175,7 @@ def register_algorithm(
             order_param_models=frozenset(str(model) for model in order_param_models) if order_param_models else None,
             params_class=params_class,
             slots=frozenset(slots) if slots is not None else None,
+            option_exercise=option_exercise,
         )
         _algorithm_registry[name] = metadata
         return func

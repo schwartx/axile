@@ -15,10 +15,10 @@ fn sizing_row(symbol: &str, size: Sizing, conversion: Value) -> Value {
         "status":if target.is_some() {"SIZED"}else{"UNAVAILABLE"},"value_conversion":if target.is_some() {conversion}else{Value::Null}})
 }
 
-fn delta(row: &mut Value, gm: bool) {
+fn delta(row: &mut Value, stock: bool) {
     let current = row["current_quantity"].as_f64();
     let target = row["target_quantity"].as_f64();
-    if gm && (current.unwrap_or_default() < 0. || target.unwrap_or_default() < 0.) {
+    if stock && (current.unwrap_or_default() < 0. || target.unwrap_or_default() < 0.) {
         *row = json!({"symbol":row["symbol"],"current_quantity":current,"error":"股票多头账户不能持有或建立空仓","delta":null});
         return;
     }
@@ -144,7 +144,7 @@ impl Account {
                 .collect()
         };
         let mut closed = symbols("portfolio_closed_symbols");
-        let futures = matches!(self.broker_type.as_str(), "ctp" | "tq");
+        let futures = self.descriptor()["session"] == "cn_futures";
         let mut others: BTreeSet<_> = held
             .iter()
             .chain(values.iter().map(|(s, _)| s))
@@ -200,7 +200,7 @@ impl Account {
                     .remove(&symbol)
                     .ok_or_else(|| Error::invalid("定量结果缺失"))?
             };
-            delta(&mut row, self.broker_type == "gm");
+            delta(&mut row, self.descriptor()["session"] == "cn_stock");
             rows.push(row);
         }
         for symbol in others {

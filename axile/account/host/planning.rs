@@ -125,9 +125,9 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &PyCommand) -> PyResult<Answe
             ));
             continue;
         }
-        let session = &inputs.facts["gm_session"];
+        let session = &inputs.facts["stock_session"];
         if !session.is_null() {
-            rule.set_item("gm_session", json_to_py(py, session)?)?;
+            rule.set_item("stock_session", json_to_py(py, session)?)?;
         }
         let meta = py.import("axile.algorithms.core.base")?.call_method1(
             "resolve_algorithm_metadata",
@@ -176,7 +176,11 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &PyCommand) -> PyResult<Answe
                 .call_method1("futures_volume_bounds", (symbol,))?
                 .extract()?;
         }
-        let cap = if offset || spec.getattr("kind")?.eq("gm")? {
+        let cap = if offset
+            || matches!(
+                spec.getattr("kind")?.extract::<&str>()?,
+                "stock" | "board_lot"
+            ) {
             py.import("axile.brokers.order_volume_limits")?
                 .call_method1("user_max_single_order_size", (&rule,))?
                 .extract()?
@@ -187,7 +191,7 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &PyCommand) -> PyResult<Answe
             symbol.into(),
             spec.extract()?,
             model.extract()?,
-            name,
+            meta.getattr("option_exercise")?.extract()?,
             tick,
             bounds.0,
             bounds.1,

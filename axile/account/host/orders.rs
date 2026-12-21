@@ -23,17 +23,6 @@ use std::sync::{
 
 pyo3::create_exception!(_trading, CancelNotAllowedError, PyRuntimeError);
 
-pub(super) fn ctp_error(py: Python<'_>, message: &str) -> PyResult<PyErr> {
-    Ok(PyErr::from_value(
-        py.import("axile.brokers.ctp.errors")?
-            .call_method1("CtpRequestError", (message,))?,
-    ))
-}
-fn ready(py: Python<'_>, run: &Run) -> PyResult<()> {
-    py.import("axile.brokers.ctp.settlement")?
-        .call_method1("_require_ctp_order_ready", (&run.owner, &run.key))?;
-    Ok(())
-}
 fn changed(book: &Bound<'_, Ledger>, source: &str) -> PyResult<()> {
     let event = book
         .py()
@@ -74,7 +63,9 @@ impl Run {
             None
         };
         self.authorize(py, cmd, valuable)?;
-        ready(py, self)?;
+        self.owner
+            .bind(py)
+            .call_method1("require_order_ready", (&self.key,))?;
         invalidate_assets(&self.native.engine.ledger, self.book.bind(py))
     }
     fn allows(&self, symbol: &str) -> bool {
@@ -124,8 +115,13 @@ impl Request {
         let (run, cmd) = self.execution.as_ref().unwrap();
         let run = run.get();
         run.checkpoint(py)?;
-        if self.owner.bind(py).getattr("broker_type")?.eq("ctp")? {
-            ready(py, run)?;
+        let owner = self.owner.bind(py);
+        if owner
+            .getattr("plugin")?
+            .getattr("check_orders")?
+            .is_truthy()?
+        {
+            owner.call_method1("require_order_ready", (&run.key,))?;
         }
         run.authorize(py, cmd.get(), None)?;
         let Action::Submit(s) = &cmd.get().0.action else {
@@ -359,7 +355,7 @@ impl Request {
         order: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<()> {
         let owner = self.owner.bind(py);
-        let stock = owner.getattr("broker_type")?.eq("gm")?;
+        let stock = owner.getattr("session_kind")?.eq("cn_stock")?;
         if self.order_id.is_some() {
             if let Some((run, cmd)) = &self.execution {
                 if self.ticket.is_some() && !run.get().authorize(py, cmd.get(), None)? {
@@ -417,10 +413,10 @@ impl Request {
                 );
                 let volume = order.getattr("volume")?.extract()?;
                 if !self.ledger.lock().submit(key.clone(), volume) {
-                    return Err(ctp_error(
-                        py,
-                        "原委托不属于本轮或未核清、补单额度不足或报单编号重复，禁止下单",
-                    )?);
+                    return Err(PyErr::from_value(owner.call_method1(
+                        "order_error",
+                        ("原委托不属于本轮或未核清、补单额度不足或报单编号重复，禁止下单",),
+                    )?));
                 }
                 *self.registered.lock().unwrap() = Some(key);
             }

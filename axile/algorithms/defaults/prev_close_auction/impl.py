@@ -35,7 +35,7 @@ class PrevCloseAuctionParams:
 )
 async def prev_close_auction(ctx: AlgorithmContext) -> None:
     """使用昨收公开数据定价，只申请一笔竞价委托。"""
-    session = ctx.rules.get("gm_session")
+    session = ctx.rules.get("stock_session")
     if not session or session["phase"] not in AUCTION_PHASES:
         raise ExecutionError("COMMON.SESSION.CLOSED", "昨收涨跌幅竞价需要已启用的 GM 集合竞价阶段", True)
     progress = ctx.progress()

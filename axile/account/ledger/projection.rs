@@ -101,7 +101,7 @@ pub(super) fn detail(
     };
     let account = io.account_id.clone();
     let action = if *blocked { "block" } else { "wait" };
-    let label = operation_label(operation);
+    let label = axile_storage::operation_label(operation);
     let mut message = if *blocked {
         "账户风控拦截"
     } else {
@@ -116,7 +116,7 @@ pub(super) fn detail(
     }
     let scope_label = match *scope {
         "symbol" => "合约级",
-        "group" => "账户共享操作组：CTP 交易柜台共享操作组",
+        "group" => "账户共享操作组",
         _ => "账户级",
     };
     message.push_str(&format!("；{label}；{scope_label}，"));
@@ -181,34 +181,4 @@ pub(super) fn detail(
         "retry_after_ms": ((*limit!=0).then_some(*delay)),
         "message": message,
     }))
-}
-
-fn operation_label(op: &str) -> &str {
-    match op {
-        "place_order" => "下单",
-        "cancel_order" => "撤单",
-        "cancel_order_ctp" => "撤单",
-        "query_order" => "查询订单",
-        "query_orders" => "查询订单",
-        "query_trades" => "查询成交",
-        "ctp_query_trades" => "查询成交",
-        "query_account" => "查询账户",
-        "query_positions" => "查询持仓",
-        "query_depth_market_data" => "查询行情快照",
-        "query_commission_rates" => "查询手续费率",
-        "query_margin_rates" => "查询保证金率",
-        "query_instruments" => "查询合约",
-        "authenticate" => "认证",
-        "trader_login" => "交易登录",
-        "query_settlement_status" => "查询结算状态",
-        "confirm_settlement" => "确认结算",
-        "query_settlement_info" => "查询结算信息",
-        "option_exercise" => "期权行权",
-        "option_abandon" => "放弃期权行权",
-        "option_self_close" => "期权自对冲",
-        "cancel_option_exercise" => "撤销期权行权",
-        "cancel_option_abandon" => "撤销放弃期权行权",
-        "cancel_option_self_close" => "撤销期权自对冲",
-        _ => op,
-    }
 }

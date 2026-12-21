@@ -1,6 +1,7 @@
 //! 逐条处理原生引擎发出的命令。调用 SDK 期间释放账本借用。
 use super::{
     algorithm::Run,
+    assets::PyAssets,
     engine::{Answer, ErrorRow, PyCommand},
     executor::PySweep,
     orders, planning, Ledger,
@@ -130,16 +131,7 @@ pub(super) fn perform(slf: &Bound<'_, Run>, cmd: &Bound<'_, PyCommand>) -> PyRes
         }
         Action::CheckOrders => {
             run.checkpoint(py)?;
-            if !py
-                .import("axile.brokers.ctp.settlement")?
-                .call_method1("orders_idle", (owner,))?
-                .is_truthy()?
-            {
-                return Err(orders::ctp_error(
-                    py,
-                    "规划后出现未决委托或成交，请重新执行",
-                )?);
-            }
+            owner.call_method0("check_orders")?;
         }
         Action::Exercise(..) | Action::QueryExercise(_) => {
             let symbol = &cmd.get().0.symbol;
@@ -210,7 +202,7 @@ fn query(owner: &Bound<'_, PyAny>, action: &Action, ticket: Option<u64>) -> PyRe
 
 fn refresh(py: Python<'_>, run: &Run) -> PyResult<()> {
     let owner = run.owner.bind(py);
-    let issue = if !run.book.bind(py).getattr("settled")?.is_truthy()? {
+    let issue = if !run.native.engine.ledger.lock().settled() {
         "委托与成交尚未核清，暂不可用整户持仓".to_string()
     } else {
         let kw = PyDict::new(py);
@@ -218,17 +210,15 @@ fn refresh(py: Python<'_>, run: &Run) -> PyResult<()> {
         kw.set_item("execution", &run.key)?;
         match owner
             .call_method("assets", (), Some(&kw))
-            .and_then(|assets| assets.call_method0("settlement_snapshot"))
+            .and_then(|assets| PyAssets::settlement_snapshot(assets.extract()?, py))
         {
-            Ok(pair) => {
-                run.inputs
-                    .bind(py)
-                    .set_item("snapshot", pair.get_item(0)?)?;
-                if let Some(msg) = pair.get_item(1)?.extract::<Option<String>>()? {
+            Ok((snapshot, issue)) => {
+                run.inputs.bind(py).set_item("snapshot", snapshot)?;
+                if let Some(msg) = issue {
                     return Err(execution_error(
                         py,
                         "COMMON.POSITION.UNCONFIRMED",
-                        &msg,
+                        msg,
                         true,
                     )?);
                 }
@@ -241,10 +231,7 @@ fn refresh(py: Python<'_>, run: &Run) -> PyResult<()> {
                 .extract()?,
         }
     };
-    let assets = py
-        .import("axile.shared._native._trading")?
-        .getattr("AccountAssets")?
-        .call_method0("unavailable")?;
+    let assets = PyAssets::unavailable(py)?;
     run.inputs.bind(py).set_item("snapshot", assets)?;
     Err(execution_error(
         py,

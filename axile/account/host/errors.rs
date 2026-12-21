@@ -59,7 +59,7 @@ impl From<PyErr> for Error {
                 Code::DeadlineExceeded
             } else if error.is_instance_of::<PyConnectionError>(py)
                 || name == "CatalogError"
-                || reason == "CTP_NOT_INITIALIZED"
+                || field("not_initialized") == true
             {
                 Code::FailedPrecondition
             } else if error.is_instance_of::<PyLookupError>(py) {
@@ -78,6 +78,8 @@ impl From<PyErr> for Error {
                 e.details["reason_code"] = reason;
             }
             for key in [
+                "not_initialized",
+                "trader_disconnected",
                 "technical_detail",
                 "execution_error",
                 "error_scope",

@@ -103,6 +103,10 @@ pub(crate) struct Startup {
 }
 
 impl Account {
+    pub(crate) fn descriptor(&self) -> &Value {
+        &self.settings["brokers"][&self.broker_type]
+    }
+
     pub fn start(startup: Startup, ledger: Ledger, sdk: Box<dyn BrokerHost>) -> Result<Option<Running>> {
         let Startup {
             database,

@@ -84,7 +84,7 @@ impl Driver {
         &self,
         cmd: &Command,
         id: &str,
-        op: &str,
+        cleanup_allowed: bool,
         symbol: Option<&str>,
         ticket: Option<u64>,
         order: Option<&str>,
@@ -97,9 +97,7 @@ impl Driver {
                 Cleanup::Query(s) => s,
                 Cleanup::Cancel(k) | Cleanup::Reconcile(k) => &k.0,
             };
-            if !(op.starts_with("query_") || matches!(op, "cancel_order" | "cancel_order_ctp"))
-                || symbol.is_some_and(|s| s != expected)
-            {
+            if !cleanup_allowed || symbol.is_some_and(|s| s != expected) {
                 return Err(invalid("清理只允许本品种撤单和查询"));
             }
             (None, true)

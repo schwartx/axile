@@ -71,6 +71,7 @@ class CTPOptionExerciseParams(BaseAlgorithmParams):
     brokers=[BrokerType("ctp")],
     params_class=CTPOptionExerciseParams,
     slots=[],
+    option_exercise=True,
     label="CTP 期权行权",
     description="提交期权行权、放弃或自对冲指令，并等待状态回报。按指定张数执行，不用于账户主交易或清仓。",
 )

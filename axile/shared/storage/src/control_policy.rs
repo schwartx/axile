@@ -1,10 +1,75 @@
 //! 账户控制配置的类型、校验与策略合并；存储保留调用方的稀疏 JSON。
 
-use axile_accounting::control::{Policy, Rules, operations, CTP_GROUP, CTP_REQUESTS};
+use axile_accounting::control::{Policy, Rules};
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
+
+/// 持久化额度策略的指令词表。CTP 的逻辑撤单与实际柜台撤单分属不同额度。
+pub const COMMON_OPERATIONS: &[&str] =
+    &["place_order", "cancel_order", "query_order", "query_trades"];
+pub const CTP_REQUESTS: &[&str] = &[
+    "authenticate",
+    "trader_login",
+    "query_settlement_status",
+    "confirm_settlement",
+    "cancel_order_ctp",
+    "query_instruments",
+    "query_commission_rates",
+    "query_margin_rates",
+    "query_account",
+    "query_positions",
+    "query_depth_market_data",
+    "query_orders",
+    "ctp_query_trades",
+    "query_settlement_info",
+    "option_exercise",
+    "option_abandon",
+    "option_self_close",
+    "cancel_option_exercise",
+    "cancel_option_abandon",
+    "cancel_option_self_close",
+];
+pub const CTP_GROUP: &str = "ctp_td_global";
+
+pub fn operations() -> impl Iterator<Item = &'static str> {
+    COMMON_OPERATIONS.iter().chain(CTP_REQUESTS).copied()
+}
+
+pub fn operation_label(op: &str) -> &str {
+    match op {
+        "place_order" => "下单",
+        "cancel_order" => "撤单",
+        "cancel_order_ctp" => "撤单",
+        "query_order" => "查询订单",
+        "query_orders" => "查询订单",
+        "query_trades" => "查询成交",
+        "ctp_query_trades" => "查询成交",
+        "query_account" => "查询账户",
+        "query_positions" => "查询持仓",
+        "query_depth_market_data" => "查询行情快照",
+        "query_commission_rates" => "查询手续费率",
+        "query_margin_rates" => "查询保证金率",
+        "query_instruments" => "查询合约",
+        "authenticate" => "认证",
+        "trader_login" => "交易登录",
+        "query_settlement_status" => "查询结算状态",
+        "confirm_settlement" => "确认结算",
+        "query_settlement_info" => "查询结算信息",
+        "option_exercise" => "期权行权",
+        "option_abandon" => "放弃期权行权",
+        "option_self_close" => "期权自对冲",
+        "cancel_option_exercise" => "撤销期权行权",
+        "cancel_option_abandon" => "撤销放弃期权行权",
+        "cancel_option_self_close" => "撤销期权自对冲",
+        _ => op,
+    }
+}
+
+pub fn is_cleanup_operation(op: &str) -> bool {
+    op.starts_with("query_") || matches!(op, "cancel_order" | "cancel_order_ctp")
+}
 
 #[derive(Debug, Serialize)]
 pub struct ConfigError {

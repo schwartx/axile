@@ -1,11 +1,11 @@
 //! 持仓、资金、费用原样保留账本的结构化观测。展示原文不参与计算。
-use crate::host::codec::{copy_dict, index_dict, index_row, observed};
 use super::facts::snapshot;
+use crate::host::codec::{copy_dict, index_dict, index_row, observed};
 use axile_accounting::{
-    assets::{BasisRow, Detail, FeeRow, Header, Index},
-    brokers::TotalsInput,
+    assets::{self, BasisRow, Detail, FeeRow, Header, Index, Settlement},
     resident::PositionRow,
-    valuation,
+    valuation::{self, FuturesQuote},
+    TotalsInput,
 };
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 use std::collections::HashMap;
@@ -103,6 +103,12 @@ position_fields! { snapshot PyPosition [] |position, py| {
     const SHORT: &'static str = "空头";
     #[classattr]
     const NET: &'static str = "净";
+
+    #[staticmethod]
+    fn notional(volume: f64, price: Option<f64>, multiplier: Option<f64>) -> Option<f64> {
+        let value = axile_accounting::notional(volume, price?, multiplier?);
+        value.is_finite().then_some(value)
+    }
 
     #[new]
     #[pyo3(signature=(**kwargs), text_signature="(*, symbol, volume, available_volume, direction, market_value, avg_price=None, \
@@ -230,6 +236,10 @@ impl PyAssets {
     pub(crate) fn empty(&self) -> bool {
         self.positions.is_empty()
     }
+    fn details(&self) -> impl Iterator<Item = &Detail> {
+        self.positions.iter().map(|p| &p.get().row)
+    }
+
     fn with_positions(&self, py: Python<'_>, positions: Vec<Py<PyPosition>>) -> Self {
         let mut next = Self {
             row: self.row.clone(),
@@ -257,12 +267,7 @@ impl PyAssets {
         let mut header = self.row.clone();
         let micros = axile_storage::parse_time_us(&header.4 .0).map_err(PyValueError::new_err)?;
         header.4 .1 = micros as f64 / 1_000_000. * 1000.;
-        let details = self
-            .positions
-            .iter()
-            .map(|position| position.get().row.clone())
-            .collect();
-        Ok((header, details))
+        Ok((header, self.details().cloned().collect()))
     }
 
     pub(crate) fn turnover(&self) -> Vec<TotalsInput> {
@@ -286,17 +291,6 @@ impl PyAssets {
             .collect()
     }
 }
-
-type CtpQuote = (
-    f64,
-    Option<f64>,
-    Option<String>,
-    Option<String>,
-    bool,
-    Option<String>,
-    Option<i64>,
-    Option<String>,
-);
 
 assets_fields! { snapshot PyAssets [] |assets, py| {
     positions: assets.positions.iter().map(|p| p.get()._snapshot(py)).collect::<PyResult<Vec<_>>>()?,
@@ -365,7 +359,8 @@ assets_fields! { snapshot PyAssets [] |assets, py| {
         })
     }
     #[staticmethod]
-    #[pyo3(signature = (available_cash, total_asset, positions_data, broker_type="unknown", currency="CNY"))]
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (available_cash, total_asset, positions_data, broker_type="unknown", currency="CNY", *, cash_balance=None, raw=""))]
     fn create<'py>(
         py: Python<'py>,
         available_cash: f64,
@@ -373,6 +368,8 @@ assets_fields! { snapshot PyAssets [] |assets, py| {
         positions_data: Vec<Bound<'py, PyAny>>,
         broker_type: &str,
         currency: &str,
+        cash_balance: Option<(Option<f64>, Option<f64>)>,
+        raw: &str,
     ) -> PyResult<Self> {
         let positions = positions_data.into_iter().map(|item| {
             if let Ok(fields) = item.cast::<PyDict>() {
@@ -383,20 +380,20 @@ assets_fields! { snapshot PyAssets [] |assets, py| {
         }).collect::<PyResult<_>>()?;
         let mut result = Self::new(
             py, available_cash, total_asset, None, Some(positions), currency, None, "real",
-            broker_type, "", None, None, None, None, None, None, None, true, "",
+            broker_type, "", None, None, None, cash_balance, None, None, None, true, raw,
         )?;
         result.row.2 = result.get_total_position_value();
         Ok(result)
     }
-    fn settlement_snapshot(slf: Py<Self>, py: Python<'_>) -> PyResult<(Py<Self>, Option<&'static str>)> {
+    pub(crate) fn settlement_snapshot(slf: Py<Self>, py: Python<'_>) -> PyResult<(Py<Self>, Option<&'static str>)> {
         let assets = slf.get();
-        let issue = "最终持仓尚未确认";
-        if assets.positions.iter().any(|p| !p.get().row.2.is_finite()) {
-            return Ok((Py::new(py, Self::unavailable(py)?)?, Some(issue)));
+        let status = assets::settlement(&assets.row, assets.details());
+        let issue = Some("最终持仓尚未确认");
+        match status {
+            Settlement::Confirmed => Ok((slf, None)),
+            Settlement::Unconfirmed => Ok((slf, issue)),
+            Settlement::InvalidVolume => Ok((Py::new(py, Self::unavailable(py)?)?, issue)),
         }
-        let unconfirmed = !assets.positions_known()
-            || axile_accounting::assets::DEGRADED_SOURCES.contains(&assets.row.5.as_str());
-        Ok((slf, unconfirmed.then_some(issue)))
     }
     #[staticmethod]
     pub(crate) fn unavailable(py: Python<'_>) -> PyResult<Self> {
@@ -431,46 +428,20 @@ assets_fields! { snapshot PyAssets [] |assets, py| {
         Ok(values)
     }
     #[pyo3(signature=(quotes, local=None))]
-    fn valued_ctp(
+    fn valued_futures(
         &self,
         py: Python<'_>,
-        quotes: HashMap<String, CtpQuote>,
-        local: Option<(String, Option<String>)>,
+        quotes: HashMap<String, FuturesQuote>,
+        local: Option<(String, String, Option<String>)>,
     ) -> PyResult<Self> {
-        let mut positions = Vec::with_capacity(self.positions.len());
-        for pos in &self.positions {
-            let pos = pos.get();
-            let mut row = pos.row.clone();
-            let (multiple, price, reason, source, reference, day, timestamp, time) = quotes
-                .get(&row.0)
-                .ok_or_else(|| PyValueError::new_err(format!("{} 缺少估值观测", row.0)))?;
-            let (snapshot, _, _, _, _, _, observation) = &mut row.9;
-            snapshot.4 = (*multiple > 0.).then_some(*multiple);
-            row.7 = *price;
-            (row.4, row.5) = valuation::value(row.2, *multiple, snapshot.1, *price);
-            *observation = (
-                observation.0.take(),
-                reason.clone(),
-                source.clone(),
-                *reference,
-                day.clone(),
-                *timestamp,
-                time.clone(),
-            );
-            positions.push(pos.with_detail(py, row)?);
-        }
+        let positions = self.positions.iter().map(|position| {
+            let pos = position.get();
+            let row = valuation::futures_position(&pos.row, &quotes).map_err(super::error)?;
+            pos.with_detail(py, row)
+        }).collect::<PyResult<_>>()?;
         let mut next = self.with_positions(py, positions);
-        if let Some((day, stamp)) = local {
-            next.row.5 = "ctp_local_positions".into();
-            if let Some(stamp) = stamp {
-                // 本地成交后未刷新资金，原快照的费用已不再对应这些仓位。
-                next.row.4 = (stamp, 0.);
-                let funds = &mut next.row.6;
-                funds.2 = day;
-                funds.3 = None;
-                funds.4 = None;
-                funds.5.clear();
-            }
+        if let Some((source, day, stamp)) = local {
+            valuation::local_positions(&mut next.row, source, day, stamp);
         }
         Ok(next)
     }
@@ -483,9 +454,7 @@ assets_fields! { snapshot PyAssets [] |assets, py| {
         let mut changed = false;
         for position in &mut positions {
             let pos = position.get();
-            if let Some(unit) = values.get(&pos.row.0).filter(|_| pos.row.4.is_none()) {
-                let mut row = pos.row.clone();
-                row.4 = Some(row.2 * unit);
+            if let Some(row) = valuation::with_unit_value(&pos.row, &values) {
                 *position = pos.with_detail(py, row)?;
                 changed = true;
             }
@@ -496,18 +465,10 @@ assets_fields! { snapshot PyAssets [] |assets, py| {
         Py::new(py, slf.get().with_positions(py, positions))
     }
     fn get_total_position_value(&self) -> Option<f64> {
-        self.positions.iter().map(|p| p.get().row.4).sum()
+        assets::total_position_value(self.details())
     }
     fn validate_balance(&self) -> bool {
-        let value = if self.row.6 .1 == "gm" {
-            self.row
-                .6
-                 .6
-                .and_then(|(frozen, market)| Some(frozen? + market?))
-        } else {
-            self.row.2
-        };
-        value.is_some_and(|v| (self.row.0 - (self.row.1 + v)).abs() <= 0.01)
+        assets::validate_balance(&self.row)
     }
     #[pyo3(signature=(curr_target, forbidden_symbols=None, risk_symbols=None))]
     fn update_curr_target<'py>(

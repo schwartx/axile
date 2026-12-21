@@ -7,8 +7,8 @@ from datetime import date, datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation
 from typing import Any
 
+from axile.brokers.gm.symbols import GM_SYMBOL_RESOLVER
 from axile.shared.china_stock import SHANGHAI
-from axile.shared.gm_symbols import GM_SYMBOL_RESOLVER
 
 
 class ReferenceUnavailable(ValueError):

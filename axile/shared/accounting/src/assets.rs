@@ -76,6 +76,42 @@ pub type BasisRow = (Header, Vec<Detail>);
 
 pub const DEGRADED_SOURCES: &[&str] = &["assumed", "error", "unavailable"];
 
+pub fn total_position_value<'a>(positions: impl Iterator<Item = &'a Detail>) -> Option<f64> {
+    positions
+        .map(|row| row.4)
+        .sum::<Option<f64>>()
+        .filter(|v| v.is_finite())
+}
+
+pub fn validate_balance(header: &Header) -> bool {
+    let (total, available, market_value, _, _, _, funds) = header;
+    let value = match funds.6 {
+        Some((frozen, market)) => frozen.zip(market).map(|(f, m)| f + m),
+        None => *market_value,
+    };
+    value.is_some_and(|v| (total - (available + v)).abs() <= 0.01)
+}
+
+pub enum Settlement {
+    Confirmed,
+    Unconfirmed,
+    InvalidVolume,
+}
+
+pub fn settlement<'a>(
+    header: &Header,
+    mut positions: impl Iterator<Item = &'a Detail>,
+) -> Settlement {
+    let (_, _, _, _, _, source, funds) = header;
+    if positions.any(|row| !row.2.is_finite()) {
+        Settlement::InvalidVolume
+    } else if !funds.9 || DEGRADED_SOURCES.contains(&source.as_str()) {
+        Settlement::Unconfirmed
+    } else {
+        Settlement::Confirmed
+    }
+}
+
 pub struct Basis {
     pub revision: u64,
     pub degraded: bool,
@@ -211,25 +247,23 @@ impl Resident {
             let mut unit = None;
             let mut stamp = None;
             let quote = if stock {
-                self.brokers
+                self.quotes
                     .stock_ticks
                     .get(symbol)
-                    .map(|(price, timestamp, stamp)| (price, None, stamp, *timestamp))
+                    .map(|(p, t, s, mark)| (p, None, s, *t, mark))
             } else {
-                quotes.get(symbol).map(|(p, m, s, t)| (p, *m, s, *t))
+                quotes.get(symbol).map(|(p, m, s, t)| (p, *m, s, *t, p))
             };
-            if let Some((last, multiple, updated, timestamp)) = quote {
+            if let Some((last, multiple, updated, timestamp, mark)) = quote {
                 let age = now - timestamp / 1000.;
                 if *last > 0.
                     && last.is_finite()
                     && timestamp >= observed
                     && (closed || (timestamp > 0. && (-future..=max_age).contains(&age)))
                 {
-                    price = Some(if stock && price != Some(*last) {
-                        f64::from(*last as f32)
-                    } else {
-                        *last
-                    });
+                    if price != Some(*last) {
+                        price = Some(*mark);
+                    }
                     unit = multiple;
                     stamp = Some(updated.clone());
                     if !closed {
@@ -263,7 +297,7 @@ impl Resident {
         let mut targets = HashMap::new();
         let mut previous = HashMap::new();
         let view = self.read_assets(None, self.execution())?;
-        let total: Option<f64> = view.1.iter().map(|row| row.4).sum();
+        let total = total_position_value(view.1.iter());
         for (symbol, long, qty, free, value, ..) in view.1 {
             if qty > 0. && (include_frozen || free > 0.) {
                 targets.insert(symbol.clone(), 0.);

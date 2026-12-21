@@ -531,6 +531,10 @@ class BrokerPlugin:
         Callable[[MarketDataConfiguration, str, list[int], str | None, HistoryAdvance | None], dict[int, float]] | None
     ) = None
     history_trades: Callable[[dict, list[dict], HistoryAdvance], list[dict]] | None = None
+    trading_day_source: Literal["broker", "calendar", "date"] = "broker"
+    settlement_queries: bool = False
+    check_orders: bool = False
+    manual_quantities: bool = False
 
     @property
     def trading_broker_factory(self) -> Callable[[BaseAccountConfig], Broker] | None:

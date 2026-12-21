@@ -45,6 +45,7 @@ from axile.brokers.gm.common import (
 from axile.brokers.gm.connection import report_gm_failure
 from axile.brokers.gm.core.api_bridge import GM_MARKET_OPERATIONS, GMSdkOperation
 from axile.brokers.gm.core.strategy_bridge import GMStrategyBridge
+from axile.brokers.gm.symbols import GM_SYMBOL_RESOLVER
 from axile.brokers.gm_terminal import gm_rpc_port, launch_gm_terminal, wait_for_gm_port
 from axile.brokers.market_data import MarketDataStatus
 from axile.brokers.order_volume_limits import is_positive_integer_volume
@@ -58,7 +59,6 @@ from axile.shared._native._trading import (
 )
 from axile.shared.constants.order_status import OrderStatus
 from axile.shared.constants.trading import OrderDirection, OrderType, PositionDirection
-from axile.shared.gm_symbols import GM_SYMBOL_RESOLVER
 from axile.shared.models.account_config import GMAccountConfig
 from axile.shared.serialization import encode_fields
 
@@ -302,22 +302,18 @@ class GMBroker(Broker):
             )
             account_positions.append(position)
 
-        market_value = sum(cast(float, p.market_value) for p in account_positions)
-
-        logger.info(
-            f"账户资产构建完成: account_id={self.account_id}, "
-            f"available_cash={available_cash}, positions={len(account_positions)}, market_value={market_value}"
-        )
-
-        assets = AccountAssets(
+        assets = AccountAssets.create(
             available_cash=available_cash,
             total_asset=total_asset,
-            market_value=market_value,
-            positions=account_positions,
+            positions_data=account_positions,
             currency="CNY",
             broker_type="gm",
             cash_balance=(cash_diagnostics["order_frozen"], cash_diagnostics["market_value"]),
             raw=encode_fields(cash_diagnostics),
+        )
+        logger.info(
+            f"账户资产构建完成: account_id={self.account_id}, "
+            f"available_cash={available_cash}, positions={len(account_positions)}, market_value={assets.market_value}"
         )
         return assets
 

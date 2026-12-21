@@ -187,7 +187,14 @@ impl PyExecutor {
         order: Option<&str>,
     ) -> PyResult<(Option<f64>, bool, Option<axile_accounting::control::Ticket>)> {
         self.driver()
-            .authorize_request(&cmd.0, id, op, symbol, command, order)
+            .authorize_request(
+                &cmd.0,
+                id,
+                axile_storage::is_cleanup_operation(op),
+                symbol,
+                command,
+                order,
+            )
             .map_err(error)
     }
     pub(super) fn execution_result(

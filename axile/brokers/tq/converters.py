@@ -13,6 +13,7 @@ from axile.brokers.position_attributes import native_number, native_position_att
 from axile.brokers.tq.symbols import TQSymbolResolver
 from axile.shared._native._trading import AccountAssets, Order, Position, PriceData, Trade
 from axile.shared.asset_observations import closeable_volume
+from axile.shared.china_futures import fill_offset
 from axile.shared.constants.order_status import OrderStatus
 from axile.shared.constants.trading import OrderDirection, OrderType, PositionDirection
 from axile.shared.serialization import encode_fields
@@ -143,7 +144,7 @@ def to_trade(row: object, resolver: TQSymbolResolver) -> Trade:
         trade_price=_float(row, "price"),
         exchange_id=exchange,
         direction=str(_value(row, "direction", "") or ""),
-        offset=str(_value(row, "offset", "") or ""),
+        offset=fill_offset(exchange, str(_value(row, "offset", "") or "")),
         native_symbol=full_symbol,
         raw=encode_fields({"exchange_trade_id": str(_value(row, "exchange_trade_id", "") or "")}),
     )
@@ -187,7 +188,7 @@ def to_account_assets(
                 continue
             attrs = _position_attributes(row, side)
             frozen = float(attrs.get("frozen", 0.0))
-            value = _position_value(total, price, multiplier)
+            value = Position.notional(total, price, multiplier)
             positions.append(
                 Position(
                     symbol=symbol,
@@ -214,11 +215,10 @@ def to_account_assets(
                     ),
                 )
             )
-    return AccountAssets(
+    return AccountAssets.create(
         available_cash=_float(account, "available"),
         total_asset=_float(account, "balance"),
-        market_value=_total_value(positions),
-        positions=positions,
+        positions_data=positions,
         broker_type="tq",
     )
 
@@ -252,20 +252,6 @@ def _positive_number(value: object) -> float | None:
     except (TypeError, ValueError):
         return None
     return number if math.isfinite(number) and number > 0 else None
-
-
-def _position_value(volume: float, price: float | None, multiplier: float | None) -> float | None:
-    if price is None or multiplier is None:
-        return None
-    value = volume * price * multiplier
-    return value if math.isfinite(value) else None
-
-
-def _total_value(positions: list[Position]) -> float | None:
-    if any(position.market_value is None for position in positions):
-        return None
-    total = sum(position.market_value for position in positions if position.market_value is not None)
-    return total if math.isfinite(total) else None
 
 
 def _quote_is_reference(quote_time: object) -> bool:

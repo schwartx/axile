@@ -142,3 +142,22 @@ def control_request(send, name, call, *, symbol=None, action=None):
     if key not in _REQUESTS:
         raise ValueError(f"未知 CTP 指令: {name}")
     return send(_REQUESTS[key], call, symbol=symbol, metadata={"request_name": name})
+
+
+def sizing_inputs(broker, symbol, weight, price, assets, rule):
+    """读取柜台行情与合约乘数，按柜台规则提供目标数量精度。"""
+    from axile.shared.pricing import Pricing
+
+    mode = str(rule.get("sizing_mode", "weight"))
+    precision = None
+    step = 1.0
+    minimum = rule.get("最小交易单位", 1)
+    if isinstance(minimum, (float, int)) and not isinstance(minimum, bool):
+        step = float(minimum)
+    if type(rule.get("quantity_precision")) is int:
+        precision = rule["quantity_precision"]
+    native = broker.contract_multiplier(symbol)
+    multiplier = next(
+        (int(v) for v in (native, rule.get("contract_multiplier")) if type(v) in (int, float) and v > 0), 0
+    )
+    return Pricing("futures", mode, price, multiplier, step, precision)

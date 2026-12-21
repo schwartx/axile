@@ -13,7 +13,6 @@ mod planning;
 pub(crate) use orders::manual_cancel;
 mod dispatch;
 mod executor;
-mod gm;
 mod output;
 mod price;
 pub(crate) mod replay;
@@ -373,7 +372,6 @@ pub fn register_trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(request::prepare_execution, m)?)?;
     m.add_function(wrap_pyfunction!(request::product_deadlines, m)?)?;
     m.add_function(wrap_pyfunction!(engine::volume_bounds, m)?)?;
-    m.add_class::<gm::GMSymbolResolver>()?;
     m.add_function(wrap_pyfunction!(codec::index_row, m)?)?;
     m.add_function(wrap_pyfunction!(codec::decode_index, m)?)?;
     m.add_function(wrap_pyfunction!(codec::conversion, m)?)?;

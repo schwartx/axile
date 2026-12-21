@@ -26,6 +26,7 @@ mod control_policy_python;
 pub(crate) mod control_store;
 #[cfg(feature = "runtime")]
 mod quota_mirror;
+pub use control_policy::{is_cleanup_operation, operation_label, operations};
 pub use control_monitor::{effective_window, quota_rules};
 #[cfg(feature = "python")]
 pub use control_policy_python::input as control_input;

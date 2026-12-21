@@ -106,7 +106,7 @@ async fn dispatch(
             account
                 .blocking(move |a| {
                     let _slot = permit;
-                    a.require_ctp()?;
+                    a.require_settlement_queries()?;
                     a.query(|| {
                         let mut quotes = Quotes::default();
                         for symbol in request.symbols {
@@ -161,8 +161,8 @@ async fn dispatch(
 }
 
 impl Account {
-    fn require_ctp(&self) -> Result<()> {
-        if self.broker_type != "ctp" {
+    fn require_settlement_queries(&self) -> Result<()> {
+        if self.descriptor()["settlement_queries"] != true {
             return Err(Error::unsupported("此账户不支持该查询"));
         }
         Ok(())
@@ -266,7 +266,7 @@ impl Account {
                         return Err(Error::invalid("无效的期货合约"));
                     }
                 }
-                self.require_ctp()?;
+                self.require_settlement_queries()?;
                 let rates = self.query(|| match method {
                     "GetMarginRates" => self.sdk.margin_rates(&symbol),
                     "GetCommissionRates" => self.sdk.commission_rates(&symbol),
@@ -278,7 +278,7 @@ impl Account {
                 .encode_to_vec())
             }
             "GetSettlementInfo" => {
-                self.require_ctp()?;
+                self.require_settlement_queries()?;
                 let date: StatementDate = read(input)?;
                 Ok(Settlement {
                     statement_json: encode(&self.statement(&date.day)?),
@@ -286,7 +286,7 @@ impl Account {
                 .encode_to_vec())
             }
             "GetProductInstruments" => {
-                self.require_ctp()?;
+                self.require_settlement_queries()?;
                 let request: Symbols = read(input)?;
                 let rows = self.query(|| self.sdk.product_instruments(request.symbols))?;
                 Ok(Instruments { rows }.encode_to_vec())

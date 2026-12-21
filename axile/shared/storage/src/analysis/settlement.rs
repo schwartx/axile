@@ -18,7 +18,7 @@ pub(crate) fn trade_key(key: &str) -> String {
         return key.into();
     };
     let exchange = prefix.split(':').next().unwrap_or_default();
-    let id = axile_accounting::brokers::trade_id(exchange, id);
+    let id = axile_accounting::china_futures::trade_id(exchange, id);
     format!("{prefix}:{id}")
 }
 

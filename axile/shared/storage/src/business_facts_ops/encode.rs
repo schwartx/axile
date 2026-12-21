@@ -21,6 +21,7 @@ pub(crate) const INPUT_FACTS: &[&str] = &[
     "pending_positions",
     "audit",
     "gm_session",
+    "stock_session",
     "server_notification",
     "algorithm_selection",
     "product_algorithms",
@@ -32,6 +33,7 @@ pub(crate) const ORDER_FACTS: &[&str] = &[
     "exchange_id",
     "offset",
     "ctp_key",
+    "native_identity",
     "avg_from_trades",
     "client_order_id",
     "position_side",
@@ -42,6 +44,7 @@ pub(crate) const ORDER_FACTS: &[&str] = &[
     "raw",
 ];
 pub(crate) const TRADE_FACTS: &[&str] = &[
+    "weak_identity",
     "trading_day",
     "exchange_id",
     "native_symbol",

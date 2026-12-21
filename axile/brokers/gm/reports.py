@@ -16,7 +16,20 @@ from axile.shared._native._trading import (
 )
 from axile.shared.china_stock import AUCTION_PHASES, SHANGHAI, stock_phase
 from axile.shared.market_data_validation import MarketDataPurpose
-from axile.shared.serialization import encode_fields
+from axile.shared.serialization import copy_data, encode_fields
+
+
+def _identify_all(ledger, rows):
+    ids = ledger.resolve_order_ids([(row.symbol, row.client_order_id, row.exchange_order_id) for row in rows])
+    return [
+        copy_data(row, update={"order_id": key}) if key and key != row.order_id else row
+        for row, key in zip(rows, ids, strict=True)
+    ]
+
+
+def identify(ledger, row: Order | Trade) -> Order | Trade:
+    """GM 优先使用客户委托号，早到的柜台号交给账本合并。"""
+    return _identify_all(ledger, [row])[0]
 
 
 def get_account_assets(runtime, *, execution, positions: Literal["local", "broker"] = "broker") -> AccountAssets:
@@ -59,16 +72,16 @@ def _assets(broker, ledger, send, positions, execution):
     order_queries.sync_orders(
         ledger,
         send,
-        lambda: ledger.stock_reports(broker.query_recent_orders()),
+        lambda: _identify_all(ledger, broker.query_recent_orders()),
         drop_missing=True,
     )
     revision = ledger.revision
     fills = send("query_trades", broker.query_recent_trades)
-    fills = ledger.stock_reports(fills)
+    fills = _identify_all(ledger, fills)
     positions_raw = send("query_positions", broker._query_positions)
     cash = send("query_account", broker._query_cash)
     assets = broker._assets(positions_raw, cash)
-    ledger.remember_assets(assets, execution, revision=revision, confirmed=fills)
+    ledger.remember_assets(assets, execution, revision=revision, confirmed=fills, cash_stock=True)
     return assets
 
 
@@ -95,34 +108,36 @@ def check_sell(runtime, symbol: str, volume: float) -> None:
 def on_order(broker, ledger, order: Order) -> None:
     """只向账本提交本账户委托。"""
     if order.account_id == broker.account_id:
-        ledger.stock_report(order, live=True)
+        ledger.accept_order(identify(ledger, order))
 
 
 def record_trade(broker, ledger, trade: Trade) -> bool:
     """提交本账户的逐笔成交。"""
     if trade.account_id != broker.account_id:
         return False
-    return ledger.stock_report(trade, live=True) is not None
+    return ledger.apply_trade(identify(ledger, trade), 1.0, cash_stock=True, require_close_split=False)
 
 
 def query_recent_orders(runtime, symbol=None):
     """关联柜台委托身份。"""
-    return runtime.ledger.stock_reports(runtime.broker.query_recent_orders(symbol))
+    return _identify_all(runtime.ledger, runtime.broker.query_recent_orders(symbol))
 
 
 def get_pending_orders(runtime, symbol=None):
     """关联未完成委托。"""
-    return runtime.ledger.stock_reports(runtime.broker.get_pending_orders(symbol))
+    return _identify_all(runtime.ledger, runtime.broker.get_pending_orders(symbol))
 
 
 def query_recent_trades(runtime, symbol=None):
     """关联柜台成交身份。"""
-    return runtime.ledger.stock_reports(runtime.broker.query_recent_trades(symbol))
+    return _identify_all(runtime.ledger, runtime.broker.query_recent_trades(symbol))
 
 
 def query_trades(runtime, symbol, order_id):
     """按统一委托编号筛选成交。"""
-    return runtime.ledger.stock_reports(runtime.broker.query_recent_trades(symbol), (symbol, order_id))
+    rows = query_recent_trades(runtime, symbol)
+    (canonical,) = runtime.ledger.resolve_order_ids([(symbol, "", order_id)])
+    return [row for row in rows if row.symbol == symbol and row.order_id == canonical]
 
 
 def reconcile_terminal_order(runtime, symbol, order_id):

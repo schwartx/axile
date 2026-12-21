@@ -5,37 +5,6 @@ use std::collections::{BTreeMap, BTreeSet};
 mod flow;
 pub use flow::*;
 
-/// 两个原生模块共享指令词表。CTP 的逻辑撤单与实际柜台撤单分属不同额度。
-pub const COMMON_OPERATIONS: &[&str] =
-    &["place_order", "cancel_order", "query_order", "query_trades"];
-pub const CTP_REQUESTS: &[&str] = &[
-    "authenticate",
-    "trader_login",
-    "query_settlement_status",
-    "confirm_settlement",
-    "cancel_order_ctp",
-    "query_instruments",
-    "query_commission_rates",
-    "query_margin_rates",
-    "query_account",
-    "query_positions",
-    "query_depth_market_data",
-    "query_orders",
-    "ctp_query_trades",
-    "query_settlement_info",
-    "option_exercise",
-    "option_abandon",
-    "option_self_close",
-    "cancel_option_exercise",
-    "cancel_option_abandon",
-    "cancel_option_self_close",
-];
-pub const CTP_GROUP: &str = "ctp_td_global";
-
-pub fn operations() -> impl Iterator<Item = &'static str> {
-    COMMON_OPERATIONS.iter().chain(CTP_REQUESTS).copied()
-}
-
 pub type Bucket = (String, Option<String>, String, String, String);
 pub type Stamp = (Option<String>, String);
 pub type Request = (u64, i64, String, Option<String>, i64);

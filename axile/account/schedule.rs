@@ -81,7 +81,7 @@ fn next_prepare(now: Local) -> Local {
         .unwrap()
 }
 
-fn effective(config: &Value, broker: &str) -> Result<String> {
+fn effective(config: &Value, broker: &str, stock: bool) -> Result<String> {
     let mut text = config["cron_expr"]
         .as_str()
         .unwrap_or_default()
@@ -90,9 +90,9 @@ fn effective(config: &Value, broker: &str) -> Result<String> {
     if text.is_empty() || config["is_started"] != true || config["portfolio_id"].is_null() {
         return Ok(String::new());
     }
-    if broker == "gm" {
+    if stock {
         for (name, start, _) in SPECIAL {
-            let session = &config["broker_options"]["gm"][name];
+            let session = &config["broker_options"][broker][name];
             if session["enabled"] == true {
                 let at = session["time"]
                     .as_str()
@@ -111,14 +111,15 @@ impl Account {
         let now = self.clock.shanghai();
         let config = self.config.lock().unwrap();
         let enabled = config["is_started"] == true;
-        let expression = effective(&config, &self.market_broker(&config)?)?;
+        let broker = self.market_broker(&config)?;
+        let expression = effective(&config, &broker, self.settings["brokers"][&broker]["session"] == "cn_stock")?;
         let cron = Cron::parse(&expression)?;
         let mut state = self.schedule.lock().unwrap();
         if state.expression != expression {
             state.next = cron.next(now, false);
         }
         state.expression = expression;
-        state.prepare = (enabled && matches!(self.broker_type.as_str(), "ctp" | "tq"))
+        state.prepare = (enabled && self.descriptor()["session"] == "cn_futures")
             .then(|| next_prepare(now));
         state.step = None;
         state.refresh = !config["supplement"].is_null() && cron.scheduled();
@@ -223,7 +224,7 @@ impl Account {
                     && self.market(start, false)?.allows(start)
                 {
                     self.catalog.preheat(format!("{}:{}", start.date_naive(), if since == 540 {"day"} else {"night"}));
-                    if self.broker_type == "ctp" {
+                    if self.descriptor()["settlement_queries"] == true {
                         self.preheat_fees()?;
                     }
                 }

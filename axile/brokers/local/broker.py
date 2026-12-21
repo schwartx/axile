@@ -157,12 +157,13 @@ class LocalBroker(Broker):
         """按交易市场提供委托手数和合约乘数。"""
         mode = "quantity" if rule.get("sizing_mode") == "quantity" else "weight"
         if self.stock:
-            return Pricing("gm", mode, price, step=float(rule.get("最小交易单位", 100)))
+            kind = "stock" if symbol.endswith((".SH", ".SZ", ".BJ")) else "board_lot"
+            return Pricing(kind, mode, price, step=float(rule.get("最小交易单位", 100)))
         simulation = self._contracts()
         simulation.prepare([symbol])
         contract = simulation.contract(symbol)
         return Pricing(
-            "ctp" if self.parameter_account_id is None else "spot",
+            "futures" if self.parameter_account_id is None else "spot",
             mode,
             price,
             contract["unit"],

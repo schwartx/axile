@@ -5,10 +5,10 @@ use super::{
     facts::{PyOrder, PyTrade},
 };
 use crate::host::{engine::PyQuantities, replay};
-use axile_accounting::brokers::{BalanceUpdate, WalletDetail, WalletFunds, WalletSnapshot};
 use axile_accounting::engine;
 use axile_accounting::session::OrderMetadata;
 use axile_accounting::valuation;
+use axile_accounting::wallet::{BalanceUpdate, WalletDetail, WalletFunds, WalletSnapshot};
 use axile_accounting::{
     activity::{Failure, Query},
     assets,
@@ -70,71 +70,6 @@ enum FillTerms {
     Instrument((Option<f64>, bool, bool)),
     #[pyo3(transparent)]
     Wallet(String),
-}
-
-#[derive(FromPyObject, IntoPyObject)]
-enum ClientReport {
-    #[pyo3(transparent)]
-    Order(Py<PyOrder>),
-    #[pyo3(transparent)]
-    Trade(Py<PyTrade>),
-}
-
-impl ClientReport {
-    fn apply(
-        self,
-        py: Python<'_>,
-        ledger: &Ledger,
-        live: Option<(String, &mut replay::Cursor)>,
-    ) -> PyResult<Option<Self>> {
-        match self {
-            Self::Order(order) => {
-                let (updated, accepted) = ledger
-                    .lock()
-                    .stock_order(&order.get().row, live.map(|(time, _)| time))
-                    .map_err(error)?;
-                let order = match updated {
-                    Some(row) => Py::new(
-                        py,
-                        PyOrder {
-                            row,
-                            execution_id: order.get().execution_id.clone(),
-                        },
-                    )?,
-                    None => order,
-                };
-                if accepted {
-                    if let Some(replay) = ledger.replay() {
-                        replay.capture_order(&ledger.lock(), py, order.get(), "report");
-                    }
-                }
-                Ok(Some(Self::Order(order)))
-            }
-            Self::Trade(trade) => {
-                let (updated, deliver) = ledger
-                    .lock()
-                    .stock_trade(&trade.get().row, live.is_some())
-                    .map_err(error)?;
-                let trade = match updated {
-                    Some(row) => Py::new(py, PyTrade::from(row))?,
-                    None => trade,
-                };
-                if let Some((_, pending)) = live {
-                    if let Some(replay) = ledger.replay() {
-                        replay.capture_fill(
-                            &ledger.lock(),
-                            py,
-                            trade.get(),
-                            None,
-                            deliver,
-                            pending,
-                        );
-                    }
-                }
-                Ok(deliver.then_some(Self::Trade(trade)))
-            }
-        }
-    }
 }
 
 type Cursor = ((u64, u64, bool), replay::Cursor);
@@ -277,6 +212,7 @@ impl Ledger {
     fn check_submission(&self, symbol: &str) -> PyResult<()> {
         self.lock().check_submission(symbol).map_err(error)
     }
+    #[pyo3(signature = (assets, trading_day, session, confirmed, settlement, *, cash_stock=false))]
     fn install_assets(
         &mut self,
         py: Python<'_>,
@@ -284,7 +220,8 @@ impl Ledger {
         trading_day: Option<&str>,
         session: (Option<String>, Option<u64>),
         confirmed: Option<Vec<Py<PyTrade>>>,
-        ctp: Option<PyCtpSnapshot<'_>>,
+        settlement: Option<PySettlement<'_>>,
+        cash_stock: bool,
     ) -> PyResult<bool> {
         let basis = assets.basis()?;
         let confirmed = confirmed.map(|fills| {
@@ -293,7 +230,7 @@ impl Ledger {
                 .map(|trade| trade.get().row.clone())
                 .collect()
         });
-        let market = ctp
+        let market = settlement
             .as_ref()
             .map(|(totals, limit)| (totals.as_ref().map(|t| &t.0), *limit));
         let (_, pending) = self.cursor();
@@ -304,6 +241,7 @@ impl Ledger {
                 trading_day.unwrap_or_default(),
                 session,
                 confirmed,
+                cash_stock,
                 market,
             )
             .map_err(error)?;
@@ -670,36 +608,16 @@ impl Ledger {
     fn closed_reason(&self) -> (&'static str, Option<&'static str>) {
         self.lock().closed_reason(false)
     }
-    #[pyo3(signature = (fact, sampled=None))]
-    fn stock_report(
-        &mut self,
+    fn resolve_order_ids(
+        &self,
         py: Python<'_>,
-        fact: ClientReport,
-        sampled: Option<String>,
-    ) -> PyResult<(Option<ClientReport>, Effects)> {
-        let mut before = self.cursor();
-        let fact = fact.apply(py, self, sampled.map(|time| (time, &mut before.1)))?;
-        Ok((fact, self.effects(py, before)?))
+        rows: Vec<(String, String, String)>,
+    ) -> PyResult<(Vec<String>, Effects)> {
+        let before = self.cursor();
+        let ids = self.lock().resolve_order_ids(rows).map_err(error)?;
+        Ok((ids, self.effects(py, before)?))
     }
 
-    #[pyo3(signature = (rows, key=None))]
-    fn stock_reports(
-        &mut self,
-        py: Python<'_>,
-        rows: Vec<ClientReport>,
-        key: Option<Key>,
-    ) -> PyResult<(Vec<ClientReport>, Effects)> {
-        let before = self.cursor();
-        let mut facts = rows
-            .into_iter()
-            .filter_map(|row| row.apply(py, self, None).transpose())
-            .collect::<PyResult<Vec<_>>>()?;
-        if let Some(key) = key {
-            let keep = self.lock().stock_trade_filter(key).map_err(error)?;
-            facts.retain(|fact| matches!(fact, ClientReport::Trade(t) if keep(&t.get().row)));
-        }
-        Ok((facts, self.effects(py, before)?))
-    }
     pub(crate) fn submitted(
         &self,
         py: Python<'_>,
@@ -717,14 +635,30 @@ impl Ledger {
         }
         self.effects(py, before)
     }
-    fn ctp_order_fields(&self, key: Key) -> Option<(axile_accounting::activity::CtpKey, String)> {
-        self.lock().ctp_order_fields(&key)
+    fn order(&self, key: Key) -> Option<PyOrder> {
+        let book = self.lock();
+        let order = book.session.get(&key)?;
+        Some(order.row(&key).into())
     }
-    fn stock_tick(&mut self, symbol: String, price: f64, timestamp: f64, stamp: String) {
-        self.lock().stock_tick(symbol, price, timestamp, stamp)
+    #[pyo3(signature=(symbol, price, timestamp, stamp, valuation_price=None))]
+    fn stock_tick(
+        &mut self,
+        symbol: String,
+        price: f64,
+        timestamp: f64,
+        stamp: String,
+        valuation_price: Option<f64>,
+    ) {
+        self.lock().stock_tick(
+            symbol,
+            price,
+            timestamp,
+            stamp,
+            valuation_price.unwrap_or(price),
+        )
     }
     fn clear_stock_ticks(&mut self) {
-        self.lock().brokers.stock_ticks.clear()
+        self.lock().quotes.stock_ticks.clear()
     }
     fn index_order_identities(
         &mut self,
@@ -754,17 +688,17 @@ impl Ledger {
     fn orders_blocked(&self) -> bool {
         self.lock().blocked()
     }
-    fn estimate_ctp(
+    fn estimate_futures(
         &mut self,
         py: Python<'_>,
         revision: u64,
         day: String,
         limit: f64,
-        inputs: HashMap<String, valuation::CtpInput>,
+        inputs: HashMap<String, valuation::FuturesInput>,
     ) -> PyResult<Py<PyAny>> {
         use pyo3::IntoPyObjectExt;
         self.lock()
-            .estimate_ctp(revision, day, limit, inputs)
+            .estimate_futures(revision, day, limit, inputs)
             .into_py_any(py)
     }
     fn wallet_mark(&mut self, symbol: String, price: f64, time: i64, now: i64, age: u64) {
@@ -826,8 +760,8 @@ impl Ledger {
     }
 }
 
-use axile_accounting::brokers::Turnover;
-type PyCtpSnapshot<'a> = (Option<PyRef<'a, PyTurnover>>, f64);
+use axile_accounting::Turnover;
+type PySettlement<'a> = (Option<PyRef<'a, PyTurnover>>, f64);
 #[pyclass(name = "Turnover", module = "axile.shared._native._trading")]
 pub(crate) struct PyTurnover(Turnover);
 #[pymethods]

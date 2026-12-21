@@ -87,7 +87,7 @@ impl Account {
         }
         drop(state);
         if kind == "session" {
-            let post_close = observation["error"]["exception_type"] == "CtpTraderFrontDisconnected"
+            let post_close = observation["error"]["trader_disconnected"] == true
                 && self.after_close();
             let request = json!({"binding":{"account_id":self.account_id,"instance_id":self.instance,"config_key":self.key},
                 "sequence":sequence,"observation":observation,"history":history,"post_close_trader_disconnect":post_close});
@@ -217,9 +217,9 @@ impl Account {
 
     fn advance_day(&self) -> Result<()> {
         let now = self.clock.shanghai();
-        let day = match self.broker_type.as_str() {
-            "gm" => now.format("%Y%m%d").to_string(),
-            "tq" => self.calendar.trading_day(now)?,
+        let day = match self.descriptor()["trading_day_source"].as_str() {
+            Some("date") => now.format("%Y%m%d").to_string(),
+            Some("calendar") => self.calendar.trading_day(now)?,
             _ => return Ok(()),
         };
         if self.ledger.trading_day(day)? {

@@ -50,6 +50,7 @@ impl Calendar {
 
 pub struct Market {
     pub broker: String,
+    pub session: String,
     pub day: NaiveDate,
     pub status: &'static str,
     pub closes: Option<Local>,
@@ -104,10 +105,10 @@ fn windows(
     options: &Value,
     clear: bool,
 ) -> Result<Vec<(u16, u16)>> {
-    if broker == "gm" {
+    if descriptor["session"] == "cn_stock" {
         let mut result = vec![(570, 690), (780, 897)];
         for (name, start, end) in SPECIAL {
-            if !clear && options["gm"][name]["enabled"] == true {
+            if !clear && options[broker][name]["enabled"] == true {
                 result.push((start, end));
             }
         }
@@ -141,7 +142,7 @@ impl Market {
     }
     pub fn window(&self, now: Local) -> (String, bool, i64, u16, Option<i64>) {
         (
-            self.broker.clone(),
+            self.session.clone(),
             self.allows(now),
             midnight(now).timestamp(),
             time(now),
@@ -180,12 +181,12 @@ impl Account {
 
     pub(in crate::runtime) fn after_close(&self) -> bool {
         let now = self.clock.shanghai();
-        self.broker_type == "ctp"
+        self.descriptor()["settlement_queries"] == true
             && matches!(time(now),150..510|915..1230)
             && self.calendar.day(now.date_naive()) != "unavailable"
     }
     pub(in crate::runtime) fn market_broker(&self, config: &Value) -> Result<String> {
-        let broker = if self.broker_type == "rebalance_signal" {
+        let broker = if self.descriptor()["signal"] == true {
             self.settings["markets"][config["market"].as_str().unwrap_or_default()]
                 .as_str()
                 .ok_or_else(|| Error::invalid("信号账户的市场尚未注册"))?
@@ -224,6 +225,7 @@ impl Account {
         }
         let mut market = Market {
             broker,
+            session: descriptor["session"].as_str().unwrap_or_default().into(),
             day: date,
             status: "not_required",
             closes,

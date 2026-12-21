@@ -127,7 +127,15 @@ def _failure_evidence(error: BaseException, message: str, raw: str) -> dict[str,
         details["traceback_unavailable_reason"] = "该异常在首次上报时尚未抛出，没有异常调用栈。"
         # 去掉本函数和 failed 的内部帧，末帧定位到交易接口实际的上报处。
         details["reporting_stack"] = "".join(traceback.format_stack()[:-2])
-    for key in ("reason_code", "error_id", "status", "status_code", "return_code", "broker_message"):
+    for key in (
+        "reason_code",
+        "error_id",
+        "status",
+        "status_code",
+        "return_code",
+        "broker_message",
+        "trader_disconnected",
+    ):
         value = getattr(error, key, None)
         if isinstance(value, (str, int)):
             details[key] = value

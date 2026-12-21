@@ -65,7 +65,7 @@ def send_order(runtime, authorize, symbol, direction, order_type, volume, price,
         symbol=symbol, direction=direction, order_type=order_type, volume=volume, price=price, **kwargs
     )
     if runtime.broker_type == "gm":
-        order = runtime.ledger.stock_report(order)
+        order = reports.identify(runtime.ledger, order)
     return order
 
 

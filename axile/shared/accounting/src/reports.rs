@@ -402,7 +402,7 @@ impl Account {
         }
         if !self.trades.keys().all(|id| receipts.contains(id))
             || !self.confirm_totals(traded, &totals)
-            // CTP 在采纳前已按合约、方向、开平和量额核对。
+            // 柜台在采纳前已按合约、方向、开平和量额核对。
             || (traded.is_none() && !self.confirm_positions(book, changes))
         {
             return false;

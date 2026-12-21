@@ -56,7 +56,7 @@ from axile.brokers.ctp.options import (
     has_intrinsic_value,
     option_ref,
 )
-from axile.brokers.ctp.order_identity import insert_error_detail, stable_order_id
+from axile.brokers.ctp.order_identity import insert_error_detail, native_identity, stable_order_id
 from axile.brokers.ctp.query_wait import QueryIdleClock
 from axile.brokers.ctp.quote_time import normalize_quote_time
 from axile.brokers.ctp.quote_validation import (
@@ -909,7 +909,7 @@ class CTPBroker(Broker):
             price=price,
             status=OrderStatus.SUBMITTED,
             trading_day=self._trading_day,
-            ctp_key=(self._front_id, self._session_id, ref, "", offset),
+            native_identity=native_identity(self._front_id, self._session_id, ref),
             offset=OFFSETS.get(offset, ""),
         )
 
@@ -922,7 +922,12 @@ class CTPBroker(Broker):
     def send_prepared_order(self, req, order, *, authorize=None):
         """发送已准备的原生委托，拒绝跨交易会话使用旧委托编号。"""
         with self._lock:
-            if order.trading_day != self._trading_day or order.ctp_key[:2] != (self._front_id, self._session_id):
+            identity = order.native_identity
+            if (
+                order.trading_day != self._trading_day
+                or int(identity["front_id"]) != self._front_id
+                or int(identity["session_id"]) != self._session_id
+            ):
                 raise CtpRequestError("CTP 委托准备后会话已变化，请重新报单")
             self._send("ReqOrderInsert", req, authorize=authorize)
             return order

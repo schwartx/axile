@@ -43,6 +43,9 @@ class BrokerSDK:
     commission_rates = ctp.query_commission_rates
     statement = ctp.query_statement
     valuation_quote = settlement.get_valuation_quote
+    check_orders = settlement.check_orders
+    require_order_ready = settlement._require_ctp_order_ready
+    order_error = settlement.CtpRequestError
     repair_trades = settlement.query_repair_trades
     recent_orders = order_queries.query_recent_orders
     recent_trades = order_queries.query_recent_trades
@@ -70,6 +73,11 @@ class BrokerSDK:
     def broker_type(self):
         """返回交易接口类型。"""
         return self.config.broker_type
+
+    @property
+    def session_kind(self):
+        """柜台交易时段类型。"""
+        return self.plugin.descriptor.schedule.kind
 
     @property
     def ready(self):
@@ -194,11 +202,11 @@ class BrokerSDK:
         """按产品查询 CTP 合约。"""
         return ctp.query_catalog(self, symbols, by_product=True)
 
-    @staticmethod
-    def validate_cancel(symbol, order_id):
-        """校验 CTP 撤单标识。"""
-        validate_instrument(symbol)
-        validate_cancel_id(order_id)
+    def validate_cancel(self, symbol, order_id):
+        """在申请额度前校验柜台撤单标识。"""
+        if self.broker_type == "ctp":
+            validate_instrument(symbol)
+            validate_cancel_id(order_id)
 
     def history_prices(self, symbol, closes):
         """查询历史价格并上报进度。"""
@@ -266,7 +274,7 @@ class BrokerSDK:
 
     def preview_quotes(self, symbols):
         """预览只读刚刚装入的合约资料。"""
-        token = catalog_execution.catalog_frozen.set(self.broker_type in ("tq", "ctp"))
+        token = catalog_execution.catalog_frozen.set(self.session_kind == "cn_futures")
         try:
             return self.get_market_data(symbols) if symbols else {}
         finally:

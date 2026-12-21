@@ -268,8 +268,8 @@ impl<'a> Trade<'a> {
             snapshot["portfolio_closed_symbols"] = raw["closed_symbols"].clone();
             self.facts["portfolio_closed_symbols"] = raw["closed_symbols"].clone();
         }
-        if market.broker == "gm" {
-            self.facts["gm_session"] = market.stock_session();
+        if market.session == "cn_stock" {
+            self.facts["stock_session"] = market.stock_session();
         }
         Ok(snapshot)
     }
@@ -296,7 +296,7 @@ impl<'a> Trade<'a> {
             assets=algorithm.read_assets(self.key,positions,self.facts["target_mode"]=="quantity")?;
         }
         if self.clear {account.sdk.resolve_symbols(&mut self.facts, Some(self.key))?;}
-        let plan=planning::prepare_plan(&account.ledger,&self.facts,self.clear,market.window(account.clock.shanghai()))?;
+        let plan=planning::prepare_plan(&account.ledger,&self.facts,self.clear,account.descriptor()["session"]=="cn_futures",market.window(account.clock.shanghai()))?;
         self.checkpoint()?;
         let mut public = json!({});
         for field in [

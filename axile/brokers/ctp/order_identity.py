@@ -11,6 +11,11 @@ def stable_order_id(trading_day: str, front_id: int, session_id: int, order_ref:
     return f"{trading_day}:{front_id}:{session_id}:{order_ref}"
 
 
+def native_identity(front: int, session: int, ref: str, sys_id: str = "") -> dict[str, str]:
+    """保留柜台撤单和拒单关联所需的原始身份，包括显式零值。"""
+    return {"front_id": str(front), "session_id": str(session), "order_ref": ref, "order_sys_id": sys_id}
+
+
 def insert_error_detail(info: object | None) -> tuple[int, str] | None:
     """解析 ErrorID/ErrorMsg；ErrorID==0 或缺失时返回 None（非错误）。"""
     if info is None:

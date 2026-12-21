@@ -47,7 +47,9 @@ impl Sizing {
             mode: mode.clone(),
             weight: if mode == "quantity" { 0. } else { weight },
             price: (unit.is_some() || raw.is_none()).then_some(*price),
-            multiplier: (*multiple > 0. && unit.is_some() && (kind != "tq" || mode == "weight"))
+            multiplier: (*multiple > 0.
+                && unit.is_some()
+                && (kind != "integer_futures" || mode == "weight"))
                 .then_some(*multiple),
             minimum: if kind == "linear" { *minimum } else { step },
             values,
@@ -215,7 +217,7 @@ impl PlanPosition {
             ));
         }
         let fixed = mode != "weight";
-        let futures = matches!(kind.as_str(), "ctp" | "tq");
+        let futures = matches!(kind.as_str(), "futures" | "integer_futures");
         if futures && mode == "quantity" && weight.fract() != 0. {
             return Err(invalid(format!("{symbol} 的目标手数必须为整数: {weight}")));
         }
@@ -223,7 +225,7 @@ impl PlanPosition {
             if kind == "linear" {
                 return Err(invalid("负账户净权益不能换算非零目标权重"));
             }
-            if kind == "gm" {
+            if matches!(kind.as_str(), "stock" | "board_lot") {
                 return Ok((
                     equity,
                     None,
@@ -233,7 +235,7 @@ impl PlanPosition {
                     None,
                     None,
                     None,
-                    "GM.SIZING.NEGATIVE_EQUITY",
+                    "COMMON.SIZING.NEGATIVE_EQUITY",
                 ));
             }
         }
@@ -269,14 +271,14 @@ impl PlanPosition {
         }
         let mut target = match kind.as_str() {
             "linear" | "units" => quantize(raw, step.ok_or_else(|| invalid("缺少数量步长"))?)?,
-            "gm" => {
+            "stock" | "board_lot" => {
                 let lot = step
                     .filter(|s| *s > 0.)
                     .ok_or_else(|| invalid("一手数量无效"))?;
                 let lots = raw / lot;
                 (if fixed { lots.trunc() } else { lots.floor() }) * lot
             }
-            "tq" => raw.trunc(),
+            "integer_futures" => raw.trunc(),
             _ => {
                 if let Some(n) = precision {
                     step = Some(10f64.powf(-f64::from(n)));
@@ -293,7 +295,9 @@ impl PlanPosition {
         };
         let mut reason = if raw != 0. && target == 0. && !(fixed && futures) {
             SMALL
-        } else if (raw - target).abs() > 1e-12 || (kind == "tq" && fixed && raw != target) {
+        } else if (raw - target).abs() > 1e-12
+            || (kind == "integer_futures" && fixed && raw != target)
+        {
             ROUNDED
         } else {
             EXACT

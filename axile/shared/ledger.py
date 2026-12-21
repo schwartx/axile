@@ -158,17 +158,11 @@ class Ledger(AccountLedger):
         self._deliver_effects(effects)
         return delivered
 
-    def stock_report(self, row, *, live=False):
-        """统一客户委托号和交易所委托号，仅实时回报驱动入账。"""
-        fact, effects = super().stock_report(row, clock_now_iso(tz=UTC) if live else None)
+    def resolve_order_ids(self, rows: list[tuple[str, str, str]]) -> list[str]:
+        """批量合并委托别名，保留在途冻结和成交归属。"""
+        ids, effects = super().resolve_order_ids(rows)
         self._deliver_effects(effects)
-        return fact
-
-    def stock_reports(self, rows, key=None):
-        """查询结果与实时回报共用身份规则。"""
-        facts, effects = super().stock_reports(rows, key)
-        self._deliver_effects(effects)
-        return facts
+        return ids
 
     def index_order_identities(self, orders):
         """补齐身份后自动交付已能归属的成交。"""
@@ -200,7 +194,8 @@ class Ledger(AccountLedger):
         *,
         revision: int | None = None,
         confirmed: list[Trade] | None = None,
-        ctp: tuple | None = None,
+        settlement: tuple | None = None,
+        cash_stock: bool = False,
         trading_day: str | None = None,
     ) -> AccountAssets:
         """将同一观测时点的资产、持仓和成交交给账本采纳。"""
@@ -209,7 +204,8 @@ class Ledger(AccountLedger):
             trading_day,
             (execution, revision),
             confirmed,
-            ctp,
+            settlement,
+            cash_stock=cash_stock,
         ):
             raise AccountRevisionChanged("账户执行已开始或委托成交未对齐，无法采纳本次快照")
         self.changed(AccountEvent.ORDER if confirmed is not None else AccountEvent.BALANCE)

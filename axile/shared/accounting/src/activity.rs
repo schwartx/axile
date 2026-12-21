@@ -35,7 +35,7 @@ impl<T: Default> Default for Shared<T> {
 
 pub const LIMIT: usize = 2000;
 // 原始展示载荷与换算证据只透传。定位、开平及均价来源独立于载荷。
-pub type CtpKey = (i32, i32, String, String, String);
+pub type NativeIdentity = HashMap<String, String>;
 #[derive(Clone, Default, PartialEq)]
 pub struct OrderInfo {
     pub account_id: Option<String>,
@@ -44,7 +44,7 @@ pub struct OrderInfo {
     pub trading_day: String,
     pub exchange_id: String,
     pub offset: String,
-    pub ctp_key: Option<CtpKey>,
+    pub native_identity: Option<NativeIdentity>,
     pub avg_from_trades: bool,
     pub client_order_id: String,
     pub position_side: String,
@@ -55,6 +55,7 @@ pub struct OrderInfo {
 
 #[derive(Clone, Default, PartialEq)]
 pub struct TradeInfo {
+    pub weak_identity: bool,
     pub native_trade_id: Option<String>,
     pub account_id: Option<String>,
     pub conversion: Option<crate::assets::Conversion>,
@@ -89,7 +90,7 @@ pub fn fill_id(key: &FillKey) -> &str {
     if key.1.is_empty() {
         id
     } else {
-        crate::brokers::trade_id(&key.2, id)
+        crate::china_futures::trade_id(&key.2, id)
     }
 }
 
@@ -229,17 +230,13 @@ impl Order {
             {
                 info.exchange_time.clone_from(&old.exchange_time);
             }
-            match (&mut info.ctp_key, &old.ctp_key) {
-                (slot @ None, Some(_)) => slot.clone_from(&old.ctp_key),
-                (Some(next), Some(old)) => {
-                    if next.3.is_empty() {
-                        next.3.clone_from(&old.3);
-                    }
-                    if next.4.is_empty() {
-                        next.4.clone_from(&old.4);
+            if let Some(prior) = &old.native_identity {
+                let fields = info.native_identity.get_or_insert_with(Default::default);
+                for (name, value) in prior {
+                    if fields.get(name).is_none_or(String::is_empty) {
+                        fields.insert(name.clone(), value.clone());
                     }
                 }
-                _ => {}
             }
             if previous.fields.5 == fields.5 && fields.6 == 0. {
                 fields.6 = previous.fields.6;

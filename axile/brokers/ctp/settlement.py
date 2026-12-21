@@ -53,6 +53,12 @@ def orders_idle(runtime, *, reconciling: bool = False) -> bool:
         return runtime.broker.is_connected() and runtime.ledger.orders_idle(reconciling)
 
 
+def check_orders(runtime):
+    """规划后再次检查新增回报，避免按过时的持仓报单。"""
+    if not orders_idle(runtime):
+        raise CtpRequestError("规划后出现未决委托或成交，请重新执行")
+
+
 def _index_order_identities(runtime, orders: list[Order]) -> None:
     """历史查询只补充成交关联，不覆盖实时委托状态。"""
     with runtime.broker._lock:
@@ -105,7 +111,7 @@ def sync_positions(runtime, execution=None):
         return ledger.remember_assets(
             assets,
             trading_day=broker._trading_day,
-            ctp=(totals, clock_now().timestamp() * 1000),
+            settlement=(totals, clock_now().timestamp() * 1000),
             confirmed=fills,
             execution=execution,
             revision=revision,
@@ -191,14 +197,20 @@ def record_trade(broker, ledger, trade: Trade) -> bool:
 def cancel_order_key(runtime, symbol: str, order_id: str) -> dict[str, object]:
     """原单缺失时先补查，再提取 CTP 撤单需要的会话号和交易所标识。"""
     key = (symbol, order_id)
-    fields = runtime.ledger.ctp_order_fields(key)
-    if fields is None:
+    order = runtime.ledger.order(key)
+    if order is None or not order.native_identity:
         order_queries.refresh_pending_orders(runtime, symbol)
-        fields = runtime.ledger.ctp_order_fields(key)
-    if fields is None:
+        order = runtime.ledger.order(key)
+    if order is None or not order.native_identity:
         raise ValueError(f"找不到订单撤单键: {order_id}")
-    (front, session, ref, sys_id, _), exchange = fields
-    return dict(front_id=front, session_id=session, order_ref=ref, order_sys_id=sys_id, exchange_id=exchange)
+    fields = order.native_identity
+    return dict(
+        front_id=int(fields["front_id"]),
+        session_id=int(fields["session_id"]),
+        order_ref=fields["order_ref"],
+        order_sys_id=fields["order_sys_id"],
+        exchange_id=order.exchange_id,
+    )
 
 
 def _accept_report(broker, ledger, row):
@@ -232,11 +244,14 @@ def _reject_report(broker, ledger, row, info, *, source: str) -> None:
         symbol = str(getattr(row, "InstrumentID", "") or "")
         order_id = stable_order_id(broker._trading_day, *identity)
         key = (symbol, order_id)
-        fields = ledger.ctp_order_fields(key)
-        if fields is None:
-            fields = ((*identity, "", ""), str(getattr(row, "ExchangeID", "") or ""))
         rejected = to_rejected_order(
-            row, key=key, trading_day=broker._trading_day, fields=fields, error=detail, source=source
+            row,
+            key=key,
+            trading_day=broker._trading_day,
+            previous=ledger.order(key),
+            identity=identity,
+            error=detail,
+            source=source,
         )
         broker.logger.error(f"报单拒绝已关联订单 {order_id}: ErrorID={error_id}, {error_msg}, source={source}")
         ledger.accept_order(rejected)

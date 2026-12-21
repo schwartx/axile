@@ -174,7 +174,7 @@ impl Snapshot<'_> {
             None => None,
         };
         let id = activity::fill_id(&t.0);
-        let stable = !symbol.is_empty() && !id.is_empty() && !id.starts_with("gm-fallback:");
+        let stable = !symbol.is_empty() && !id.is_empty() && !info.weak_identity;
         let key = if stable {
             Some(TradeKey((
                 self.text(symbol)?,

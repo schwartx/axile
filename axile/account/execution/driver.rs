@@ -130,7 +130,7 @@ pub(crate) fn drive(account:&Account,key:&str,control:Arc<Control>,mut plan:Prep
     let session=account.risk.primary().ok_or_else(||Error::internal("缺少账户额度"))?;
     let limit=host.max_parallel()?;
     let n=(std::thread::available_parallelism().map_or(1,usize::from)*4).clamp(8,32);
-    let driver=Driver::start_engine(&mut account.ledger.lock(),&session.risk.lock().unwrap().0,key,control.deadline(),(account.broker_type=="ctp",true),limit.map_or(n,|v|v.min(n)),plan.start.take().unwrap(),session.identity.instance_id.clone())?;
+    let driver=Driver::start_engine(&mut account.ledger.lock(),&session.risk.lock().unwrap().0,key,control.deadline(),(account.descriptor()["check_orders"]==true,true),limit.map_or(n,|v|v.min(n)),plan.start.take().unwrap(),session.identity.instance_id.clone())?;
     let run=Arc::new(Run{
         key:key.into(),engine:Arc::new(Executor{driver:Mutex::new(driver),ledger:account.ledger.clone(),risk:session.risk.clone()}),
         inputs:Inputs{facts:facts.clone(),trigger:trigger.into(),account_id:account.account_id,deadlines:plan.deadlines},

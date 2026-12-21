@@ -23,7 +23,7 @@ pub struct Resident {
     pub(crate) serial: u64,
     trading_day: String,
     pub trade_unit: Option<f64>,
-    pub brokers: crate::brokers::Brokers,
+    pub quotes: crate::valuation::Quotes,
 }
 
 pub type AccountTrade = (TradeRow, Option<String>, Option<f64>);
@@ -60,7 +60,7 @@ pub type SnapshotRow = (
     Option<f64>,
     Option<f64>,
 );
-pub type CtpSnapshot<'a> = (Option<&'a crate::brokers::Turnover>, f64);
+pub type SettlementInput<'a> = (Option<&'a crate::Turnover>, f64);
 pub type PositionRow<'a> = (
     &'a str,
     bool,
@@ -172,7 +172,7 @@ impl Resident {
             serial: 0,
             trading_day: String::new(),
             trade_unit: None,
-            brokers: Default::default(),
+            quotes: Default::default(),
         }
     }
 
@@ -236,7 +236,7 @@ impl Resident {
             .collect()
     }
 
-    pub fn needs_fills(&self, totals: &crate::brokers::Turnover) -> bool {
+    pub fn needs_fills(&self, totals: &crate::Turnover) -> bool {
         !self.session.pending_fills.is_empty() || self.account.needs_fills(totals.volume)
     }
 
@@ -263,7 +263,7 @@ impl Resident {
         self.session.basis = None;
         self.session.sampled = started.unwrap_or_default();
         self.session.activity.version += 1;
-        self.brokers = Default::default();
+        self.quotes = Default::default();
     }
 
     pub fn execution(&self) -> Option<&str> {
@@ -462,7 +462,8 @@ impl Resident {
         day: &str,
         (execution, revision): (Option<String>, Option<u64>),
         fills: Option<Vec<TradeRow>>,
-        ctp: Option<CtpSnapshot<'_>>,
+        cash_stock: bool,
+        settlement: Option<SettlementInput<'_>>,
     ) -> LedgerResult<bool> {
         if self.execution().is_some() {
             return Ok(false);
@@ -470,7 +471,7 @@ impl Resident {
         if revision.is_some_and(|r| r != self.account.revision) {
             return Ok(false);
         }
-        let market = ctp.map(|(_, limit)| {
+        let market = settlement.map(|(_, limit)| {
             let observed = if basis.0 .6 .2.is_empty() {
                 day.to_owned()
             } else {
@@ -478,12 +479,12 @@ impl Resident {
             };
             (
                 observed,
-                crate::valuation::ctp_prices(&mut basis.1, day),
+                crate::valuation::futures_prices(&mut basis.1, day),
                 limit,
             )
         });
         let book = snapshot(&mut basis, day)?;
-        let totals = ctp.as_ref().and_then(|(totals, ..)| *totals);
+        let totals = settlement.as_ref().and_then(|(totals, ..)| *totals);
         let mut fills = fills;
         if self.session.identity_conflict
             || (fills.is_none() && !self.session.pending_fills.is_empty())
@@ -503,7 +504,7 @@ impl Resident {
             },
             (None, Some(rows)) => Some(
                 rows.into_iter()
-                    .map(|row| crate::brokers::confirmed(row, basis.0 .6 .1 == "gm"))
+                    .map(|row| crate::correlation::confirmed(row, cash_stock))
                     .collect::<LedgerResult<Vec<_>>>()?,
             ),
             (_, None) => None,
@@ -513,7 +514,7 @@ impl Resident {
             basis.0 .1,
             totals.map(|t| t.volume),
             confirmed,
-            revision.is_some() && ctp.is_none(),
+            revision.is_some() && settlement.is_none(),
             &mut self.session.activity,
         ) {
             return Ok(false);
@@ -523,14 +524,14 @@ impl Resident {
         self.session.retry_pending = true;
         self.settle_trades();
         let live = self.account.live.as_ref().unwrap();
-        self.brokers
+        self.quotes
             .stock_ticks
             .retain(|s, _| !live.indices(s).is_empty());
-        self.brokers
+        self.quotes
             .prices
             .retain(|s, _| !live.indices(s).is_empty());
         if let Some((day, prices, limit)) = market {
-            self.ctp_basis(day, prices, limit);
+            self.futures_basis(day, prices, limit);
         }
         self.install_basis(basis, execution)
     }
@@ -594,7 +595,7 @@ impl Resident {
             }
             let rows = basis.details(symbol);
             if symbol.is_some() {
-                header.2 = rows.iter().map(|r| r.4).sum();
+                header.2 = crate::assets::total_position_value(rows.iter());
             }
             return Ok((header, rows, Vec::new()));
         }
@@ -1013,7 +1014,7 @@ impl Resident {
         cash_stock: bool,
         require_close_split: bool,
     ) -> bool {
-        let side = crate::brokers::side(row, cash_stock).map(|(long, opening, today)| {
+        let side = crate::correlation::side(row, cash_stock).map(|(long, opening, today)| {
             let offset = if opening {
                 Offset::Open { today: true }
             } else if let Some(today) = today {

@@ -125,7 +125,7 @@ macro_rules! order_fields {
             trading_day: str = (2,trading_day),
             exchange_id: str = (2,exchange_id),
             offset: str = (2,offset),
-            ctp_key: Option<CtpKey> = (2,ctp_key),
+            native_identity: Option<NativeIdentity> = (2,native_identity),
             avg_from_trades: bool = (2,avg_from_trades),
             exchange_time: Option<String> = (2,exchange_time),
             client_order_id: str = (2,client_order_id),

@@ -179,9 +179,11 @@ def test_late_trade_already_in_account_snapshot_is_not_counted_twice(broker):
     runtime.broker.on_order(order)
     ctp = (Turnover.aggregate(assets), clock_now_ms())
     with pytest.raises(AccountRevisionChanged):
-        runtime.ledger.remember_assets(assets, None, trading_day=runtime.broker._trading_day, ctp=ctp)
+        runtime.ledger.remember_assets(assets, None, trading_day=runtime.broker._trading_day, settlement=ctp)
     confirmed = [settlement.identify_trade(runtime.ledger, runtime.broker._convert_trade(trade))]
-    runtime.ledger.remember_assets(assets, None, trading_day=runtime.broker._trading_day, ctp=ctp, confirmed=confirmed)
+    runtime.ledger.remember_assets(
+        assets, None, trading_day=runtime.broker._trading_day, settlement=ctp, confirmed=confirmed
+    )
 
     assert settlement.estimate_equity(runtime)["positions"][0]["volume"] == 1
     runtime.broker._on_trade(changed(trade, TradeID="T2", Price=9100))

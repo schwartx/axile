@@ -283,10 +283,7 @@ impl Driver {
                         ));
                         continue;
                     };
-                    rules.stock = plan.pricing.0 == "gm"
-                        && [".SH", ".SZ", ".BJ"]
-                            .iter()
-                            .any(|s| plan.symbol.ends_with(s));
+                    rules.stock = plan.pricing.0 == "stock";
                     if rules.stock && (target < 0. || position.net() < 0.) {
                         rejected.push((
                             plan.symbol,

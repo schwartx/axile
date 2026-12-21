@@ -1,6 +1,6 @@
 //! 账本行的不可变 Python 视图。查询结果拥有该时点的数据，不能借用随后会更新的实体。
 use crate::host::codec::{conversion, evidence, member, observed, PriceValueConversion};
-use axile_accounting::activity::{self, CtpKey, OrderRow, TradeRow};
+use axile_accounting::activity::{self, NativeIdentity, OrderRow, TradeRow};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
@@ -94,7 +94,7 @@ order_fields! { snapshot PyOrder [] |order, py| {
         status=activity::SUBMITTED, filled_volume=0., avg_price=0., create_time=None, update_time=None,
         trading_day="", exchange_id="", offset="", position_side="", client_order_id="",
         account_id=None, native_symbol="", exchange_order_id="", raw="", exchange_time=None,
-        execution_id=None, ctp_key=None, avg_from_trades=false, last_msg="", value_conversion=None))]
+        execution_id=None, native_identity=None, avg_from_trades=false, last_msg="", value_conversion=None))]
     fn new(
         py: Python<'_>,
         order_id: String,
@@ -119,7 +119,7 @@ order_fields! { snapshot PyOrder [] |order, py| {
         raw: &str,
         exchange_time: Option<String>,
         execution_id: Option<String>,
-        ctp_key: Option<CtpKey>,
+        native_identity: Option<NativeIdentity>,
         avg_from_trades: bool,
         last_msg: &str,
         value_conversion: Option<&Bound<'_, PyAny>>,
@@ -151,7 +151,7 @@ order_fields! { snapshot PyOrder [] |order, py| {
             trading_day: trading_day.into(),
             exchange_id: exchange_id.into(),
             offset: offset.into(),
-            ctp_key,
+            native_identity,
             avg_from_trades,
             client_order_id: client_order_id.into(),
             position_side: position_side.into(),
@@ -241,6 +241,7 @@ snapshot! { PyTrade {
     trading_day: str = (0,1),
     exchange_id: str = (0,2),
     trade_id: str = (0,3),
+    weak_identity: bool = (2,weak_identity),
     order_id: str = (1,0),
     trade_time: str = (1,1),
     trade_volume: f64 = (1,2),
@@ -267,7 +268,7 @@ snapshot! { PyTrade {
     #[pyo3(signature = (trade_id, symbol="", order_id="", trade_time=None, trade_volume=0., trade_price=0.,
         direction="", offset="", trading_day="", exchange_id="", position_side="", timestamp=None, hedge_flag="",
         offset_flag="", order_sys_id="", account_id=None, native_symbol="", exchange_order_id="", client_order_id="",
-        commission=None, commission_asset="", *, trade_value=None, raw="", value_conversion=None))]
+        commission=None, commission_asset="", *, trade_value=None, raw="", value_conversion=None, weak_identity=false))]
     fn new(
         py: Python<'_>,
         trade_id: String,
@@ -294,6 +295,7 @@ snapshot! { PyTrade {
         trade_value: Option<f64>,
         raw: &str,
         value_conversion: Option<&Bound<'_, PyAny>>,
+        weak_identity: bool,
     ) -> PyResult<Self> {
         let key = (
             symbol.into(),
@@ -309,6 +311,7 @@ snapshot! { PyTrade {
             trade_value.unwrap_or(trade_volume * trade_price),
         );
         let info = activity::TradeInfo {
+            weak_identity,
             native_trade_id: None,
             account_id,
             conversion: conversion(value_conversion)?,

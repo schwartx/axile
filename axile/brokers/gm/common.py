@@ -17,12 +17,12 @@ from gm.api import (  # type: ignore  # pyright: ignore[reportUnknownVariableTyp
 )
 from loguru import logger
 
+from axile.brokers.gm.symbols import GM_SYMBOL_RESOLVER
 from axile.brokers.position_attributes import native_number
 from axile.shared._native._trading import Order, PriceData, Trade
 from axile.shared.china_stock import AUCTION_PHASES, SHANGHAI, stock_phase
 from axile.shared.constants.order_status import OrderStatus
 from axile.shared.constants.trading import OrderDirection, OrderType
-from axile.shared.gm_symbols import GM_SYMBOL_RESOLVER
 from axile.shared.serialization import encode_fields
 
 
@@ -186,6 +186,7 @@ def convert_gm_trade_to_trade_record(trade: dict[str, Any]) -> Trade | None:
         exchange_order_id=str(trade.get("order_id") or ""),
         client_order_id=str(trade.get("cl_ord_id") or ""),
         commission=native_number(trade.get("commission")),
+        weak_identity=not trade.get("exec_id"),
         trade_id=_build_gm_trade_id(
             exec_id=trade.get("exec_id"),
             cl_ord_id=trade.get("cl_ord_id"),

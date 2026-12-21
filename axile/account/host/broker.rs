@@ -312,7 +312,8 @@ impl BrokerHost for Broker {
     fn resolve_symbols(&self, facts: &mut Value, key: Option<&str>) -> Result<()> {
         self.call(|sdk| {
             let broker: String = sdk.getattr("broker_type")?.extract()?;
-            let futures = matches!(broker.as_str(), "ctp" | "tq");
+            let session = sdk.getattr("session_kind")?;
+            let futures = session.eq("cn_futures")?;
             let scope = |code: &str| {
                 futures && axile_accounting::engine::futures_scope(code).as_deref() == Some(code)
             };
@@ -346,7 +347,7 @@ impl BrokerHost for Broker {
                     }
                 }
                 sdk.call_method1("prepare_symbols", (symbols, key))?
-            } else if broker == "gm" {
+            } else if session.eq("cn_stock")? {
                 sdk.getattr("broker")?.getattr("_normalize_symbol")?
             } else {
                 return Ok(());

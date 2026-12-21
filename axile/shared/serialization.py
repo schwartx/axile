@@ -51,7 +51,6 @@ def _snapshot_from_payload(cls: type, value: Any) -> Any:
         ("closed_position_fees", list[PositionFee]),
         ("fee_rows", list[PositionFee]),
         ("value_conversion", PriceValueConversion),
-        ("ctp_key", tuple[int, int, str, str, str]),
         ("cash_balance", tuple[float | None, float | None]),
     ):
         if name in data:

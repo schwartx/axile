@@ -52,7 +52,7 @@ impl Error {
 
     pub fn status(self) -> Status {
         let message = match self.code {
-            Code::FailedPrecondition if self.reason() == Some("CTP_NOT_INITIALIZED") => {
+            Code::FailedPrecondition if self.details["not_initialized"] == true => {
                 "柜台尚未初始化"
             }
             Code::FailedPrecondition => "账户会话或合约来源不可用",

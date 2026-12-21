@@ -13,6 +13,10 @@ fn targets(fields: &Bound<'_, PyDict>) -> PyResult<Targets> {
         .collect()
 }
 
+fn session(py: Python<'_>, broker: &str) -> PyResult<String> {
+    py.import("axile.brokers.registry")?.call_method1("schedule_kind", (broker,))?.extract()
+}
+
 #[pyfunction]
 #[pyo3(signature=(target,held,forbidden_symbols,risk_symbols,broker_type=""))]
 pub(crate) fn position_targets<'py>(
@@ -30,7 +34,7 @@ pub(crate) fn position_targets<'py>(
         HashSet::new(),
         forbidden_symbols.into_iter().collect(),
         risk_symbols.into_iter().collect(),
-        matches!(broker_type, "ctp" | "tq"),
+        session(py, broker_type)? == "cn_futures",
     ));
     let result = PyDict::new(py);
     for (symbol, weight, ..) in plan.candidates(&held, |_| true) {
@@ -81,7 +85,7 @@ fn execution_inputs(request: &Bound<'_, PyAny>) -> PyResult<engine::Start> {
         closed.into_iter().collect(),
         forbidden.into_iter().collect(),
         risk.into_iter().collect(),
-        matches!(broker_type.as_str(), "ctp" | "tq"),
+        session(request.py(), &broker_type)? == "cn_futures",
     );
     Ok(engine::Start {
         targets: inputs.into(),
@@ -94,9 +98,11 @@ type Market = (String, bool, i64, u16, Option<i64>);
 
 #[pyfunction]
 pub(super) fn product_deadlines(
-    market: Market,
+    py: Python<'_>,
+    mut market: Market,
     symbols: Vec<String>,
 ) -> PyResult<engine::Deadlines> {
+    market.0 = session(py, &market.0)?;
     planning::deadlines(market, symbols).map_err(PyValueError::new_err)
 }
 
@@ -111,8 +117,9 @@ impl PreparedExecution {
 #[pyfunction]
 pub(crate) fn prepare_execution(
     request: &Bound<'_, PyAny>,
-    market: Market,
+    mut market: Market,
 ) -> PyResult<PreparedExecution> {
+    market.0 = session(request.py(), &market.0)?;
     let start = execution_inputs(request)?;
     let held = request
         .getattr("book")?

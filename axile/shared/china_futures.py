@@ -14,6 +14,11 @@ contract_product = _trading.contract_product
 native_contract = _trading.native_contract
 
 
+def fill_offset(exchange: str, offset: str) -> str:
+    """上期所、能源中心的普通平仓成交只冲减昨仓。"""
+    return "CLOSEYESTERDAY" if offset == "CLOSE" and exchange in {"SHFE", "INE"} else offset
+
+
 @dataclass(frozen=True)
 class ProductSession:
     """一条已校验的期货品种时段记录。"""

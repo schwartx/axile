@@ -231,13 +231,12 @@ impl AlgorithmHost for Algorithm {
                 let frozen = py
                     .import("axile.brokers.catalog_execution")?
                     .getattr("catalog_frozen")?;
-                let token = frozen.call_method1(
-                    "set",
-                    (matches!(
-                        state.native.session.identity.broker_type.as_str(),
-                        "ctp" | "tq"
-                    ),),
-                )?;
+                let futures = state
+                    .owner
+                    .bind(py)
+                    .getattr("session_kind")?
+                    .eq("cn_futures")?;
+                let token = frozen.call_method1("set", (futures,))?;
                 let result = dispatch::with_command(
                     state.guard.bind(py),
                     state.engine.bind(py).as_any(),

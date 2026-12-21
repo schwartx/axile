@@ -82,7 +82,7 @@ fn lookup(exchange: Option<&str>, code: &str) -> Option<Product> {
     hits.next().is_none().then_some(product)
 }
 
-// CTP 传入本地代码和原生交易所名，风控范围还允许交易所前缀及品种代码。
+// 柜台传入本地代码和原生交易所名，风控范围还允许交易所前缀及品种代码。
 pub fn local_product(code: &str, exchange: &str) -> Option<Product> {
     lookup((!exchange.is_empty()).then_some(exchange), code)
         .filter(|(venue, ..)| exchange.is_empty() || exchange == *venue)
@@ -94,4 +94,17 @@ pub fn scope(symbol: &str) -> Option<Product> {
         .split_once('.')
         .map_or((None, symbol), |(m, c)| (Some(m), c));
     lookup(market, contract_prefix(local).unwrap_or(local))
+}
+
+/// 上期所同一数字成交号在柜台回报和结算单中分别以空格和零补位。
+pub fn trade_id<'a>(exchange: &str, id: &'a str) -> &'a str {
+    if exchange != "SHFE" || !id.starts_with('0') || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return id;
+    }
+    let digits = id.trim_start_matches('0');
+    if digits.is_empty() {
+        "0"
+    } else {
+        digits
+    }
 }

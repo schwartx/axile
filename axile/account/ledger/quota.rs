@@ -268,7 +268,7 @@ impl Counters {
         time:impl Fn()->std::result::Result<(i64,f64),E>,
         mut wait:impl FnMut(&Notify,Option<f64>,i64,f64)->std::result::Result<(),E>
     )->std::result::Result<usize,E>{
-        if !axile_accounting::control::operations().any(|op|op==operation){
+        if !axile_storage::operations().any(|op|op==operation){
             return Err(Error::invalid(format!("未知账户指令: {operation}")).into());
         }
         let (mut ms,_)=time()?;

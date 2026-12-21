@@ -189,25 +189,45 @@ impl Session {
 }
 
 impl Resident {
-    pub fn client_order_id(
+    // 先登记整批别名，只有柜台号的早到回报也能与本批后续委托关联。
+    pub fn resolve_order_ids(
+        &mut self,
+        rows: Vec<(String, String, String)>,
+    ) -> LedgerResult<Vec<String>> {
+        for (symbol, client, exchange) in &rows {
+            if !client.is_empty() && !exchange.is_empty() {
+                self.bind_order_id(symbol.clone(), client.clone(), exchange.clone())?;
+            }
+        }
+        Ok(rows
+            .into_iter()
+            .map(|(symbol, client, exchange)| {
+                if !client.is_empty() {
+                    return client;
+                }
+                let key = (symbol, exchange);
+                self.session
+                    .exchange_orders
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or(key.1)
+            })
+            .collect())
+    }
+
+    fn bind_order_id(
         &mut self,
         symbol: String,
         client: String,
         exchange: String,
-    ) -> LedgerResult<String> {
-        if exchange.is_empty() {
-            return Ok(client);
-        }
+    ) -> LedgerResult<()> {
         let old = (symbol.clone(), exchange);
         if let Some(id) = self.session.exchange_orders.get(&old) {
-            if !client.is_empty() && client != *id {
+            if client != *id {
                 self.invalidate_orders("交易所委托编号关联到多个客户端编号".into());
                 return Err(crate::resident::runtime("交易所委托身份有歧义"));
             }
-            return Ok(id.clone());
-        }
-        if client.is_empty() {
-            return Ok(old.1);
+            return Ok(());
         }
         if client != old.1 {
             let key = (symbol, client.clone());
@@ -233,8 +253,8 @@ impl Resident {
                 id.clone_from(&client);
             }
         }
-        self.session.exchange_orders.insert(old, client.clone());
-        Ok(client)
+        self.session.exchange_orders.insert(old, client);
+        Ok(())
     }
 
     fn publish(&mut self, key: Key, sampled: String) {

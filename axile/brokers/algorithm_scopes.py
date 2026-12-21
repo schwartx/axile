@@ -25,7 +25,7 @@ def futures_algorithm_scope(symbol: str) -> str:
 
 def gm_algorithm_scope(symbol: str) -> str:
     """复用掘金代码转换，统一使用 Axile 的完整证券代码。"""
-    from axile.shared.gm_symbols import GM_SYMBOL_RESOLVER
+    from axile.brokers.gm.symbols import GM_SYMBOL_RESOLVER
 
     return GM_SYMBOL_RESOLVER.normalize(symbol.strip().upper())
 

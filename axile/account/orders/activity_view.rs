@@ -74,11 +74,11 @@ impl Account {
             }
             supported
         };
-        let scope = match self.broker_type.as_str() {
-            "ctp" | "tq" | "gm" => {
+        let scope = match self.descriptor()["session"].as_str() {
+            Some("cn_stock" | "cn_futures") => {
                 query(symbol, false, &mut errors);
-                if self.broker_type == "gm" {
-                    "GM 当前可查询记录 + 本次连接观测"
+                if self.descriptor()["session"] == "cn_stock" {
+                    "股票账户当前可查询记录 + 本次连接观测"
                 } else {
                     "柜台当前交易日记录 + 本次连接观测"
                 }

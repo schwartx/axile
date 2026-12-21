@@ -45,6 +45,8 @@ from axile.brokers.contracts import (
     ConnectionStepDefinition,
 )
 from axile.brokers.ctp import bind_broker as _bind_ctp
+from axile.brokers.ctp import sizing_inputs as ctp_sizing_inputs
+from axile.brokers.gm import sizing_inputs as gm_sizing_inputs
 from axile.brokers.gm_sessions import GMSessionSettings
 from axile.brokers.schedule_clock import (
     CN_FUTURES_WINDOWS,
@@ -335,6 +337,10 @@ def _ctp_plugin() -> BrokerPlugin:
         create_broker=_create_ctp_broker,
         bind_broker=_bind_ctp,
         read_assets=_read_ctp,
+        sizing_inputs=ctp_sizing_inputs,
+        settlement_queries=True,
+        check_orders=True,
+        manual_quantities=True,
         estimate_equity=_estimate_ctp,
         configure_market_data=_configure_ctp_market_data,
         validate_connection=_validate_ctp_connection,
@@ -357,7 +363,7 @@ def _connect_gm_account(config: BaseAccountConfig) -> None:
 
 def _gm_plugin() -> BrokerPlugin:
     """构造掘金内置交易接口插件."""
-    from axile.shared.gm_symbols import GM_SYMBOL_RESOLVER
+    from axile.brokers.gm.symbols import GM_SYMBOL_RESOLVER
 
     return BrokerPlugin(
         algorithm_scope_key=gm_algorithm_scope,
@@ -471,6 +477,8 @@ def _gm_plugin() -> BrokerPlugin:
         create_broker=_create_gm_broker,
         bind_broker=_bind_gm,
         read_assets=_read_gm,
+        trading_day_source="date",
+        sizing_inputs=gm_sizing_inputs,
         estimate_equity=_estimate_gm,
         configure_market_data=_configure_gm_market_data,
         required_modules=("gm",),
@@ -598,6 +606,7 @@ def _tq_plugin() -> BrokerPlugin:
         create_broker=_create_tq_broker,
         bind_broker=_bind_tq,
         read_assets=_read_tq,
+        trading_day_source="calendar",
         estimate_equity=_estimate_tq,
         configure_market_data=_configure_tq_market_data,
         required_modules=("tqsdk",),

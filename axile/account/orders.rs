@@ -42,11 +42,10 @@ fn public_order(
 ) -> Value {
     let mut identity = json!({"exchange_id":info.exchange_id,"trading_day":info.trading_day,"client_order_id":info.client_order_id,
         "exchange_order_id":info.exchange_order_id,"native_symbol":info.native_symbol});
-    if let Some((front, session, r, sys, _)) = &info.ctp_key {
-        identity["front_id"] = json!(front.to_string());
-        identity["session_id"] = json!(session.to_string());
-        identity["order_ref"] = json!(r);
-        identity["order_sys_id"] = json!(sys);
+    if let Some(fields) = &info.native_identity {
+        for (name, value) in fields {
+            identity[name] = json!(value);
+        }
     }
     identity.as_object_mut().unwrap().retain(|_, v| v != "");
     let priced = *filled > 0. && avg.is_finite() && *avg > 0.;
@@ -56,7 +55,7 @@ fn public_order(
         "order_type":kind,"price":price,"volume":volume,"filled_volume":filled,"remaining_volume":(volume-filled).max(0.),
         "status":status,"create_time":optional(created),"execution_id":execution,"native_identity":identity,
         "uncertain":!activity::active(status) && !activity::terminal(status),
-        "update_time":info.ctp_key.is_none().then_some(updated),"reason":optional(&info.last_msg)})
+        "update_time":info.native_identity.is_none().then_some(updated),"reason":optional(&info.last_msg)})
 }
 
 impl Account {
@@ -246,9 +245,7 @@ impl Account {
             }
         }
         let key = (order.symbol, order.order_id);
-        if self.broker_type == "ctp" {
-            self.sdk.validate_cancel(&key)?;
-        }
+        self.sdk.validate_cancel(&key)?;
         let _resources = self.resources.lock().unwrap();
         let mut commands = self.cancellations.lock().unwrap();
         if request.instance_id != self.session_id() {

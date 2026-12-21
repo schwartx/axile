@@ -178,3 +178,12 @@ def get_registered_broker_entry_point(broker_type: str) -> metadata.EntryPoint |
     """查找已注册交易接口的入口点，供执行环境归属核验。"""
     with _lock:
         return _registered_entry_points.get(broker_type.strip().lower())
+
+
+def schedule_kind(broker_type: str) -> str:
+    """独立目标计算也可以只传代码和数量，省略交易接口。"""
+    if not broker_type:
+        return ""
+    _ensure_loaded()
+    plugin = _registry.get(broker_type)
+    return plugin.descriptor.schedule.kind if plugin else ""

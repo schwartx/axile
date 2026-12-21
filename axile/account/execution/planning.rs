@@ -32,11 +32,11 @@ impl Inputs{
     }
 }
 pub(crate) fn deadlines(market: Market, symbols: Vec<String>) -> Result<engine::Deadlines, String> {
-    let (broker_type, open, midnight, now, end) = market;
+    let (session, open, midnight, now, end) = market;
     if !open {
         return Ok(HashMap::new());
     }
-    if !matches!(broker_type.as_str(), "ctp" | "tq") {
+    if session != "cn_futures" {
         return Ok(symbols.into_iter().map(|s| (s, end)).collect());
     }
     let mut allowed = HashMap::new();
@@ -62,6 +62,7 @@ pub(crate) fn prepare_plan(
     book: &Ledger,
     facts: &serde_json::Value,
     clearing: bool,
+    futures: bool,
     market: Market,
 ) -> crate::runtime::Result<PreparedExecution> {
     let current = facts["curr_target"]
@@ -90,7 +91,7 @@ pub(crate) fn prepare_plan(
         codes("portfolio_closed_symbols"),
         codes("forbidden_symbols"),
         codes("risk_symbols"),
-        matches!(facts["broker_type"].as_str(), Some("ctp" | "tq")),
+        futures,
     );
     let held = book.lock().held_symbols()?;
     prepare(
@@ -127,7 +128,7 @@ pub(crate) type PlanRow = (
     String,
     axile_accounting::sizing::Specification,
     String,
-    String,
+    bool,
     Option<f64>,
     Bounds,
     Bounds,
@@ -155,7 +156,7 @@ pub(crate) fn volume_bounds(bounds: Bounds, cap: Option<u64>) -> Result<Bounds,S
 }
 
 fn plan(
-    (symbol, pricing, model, method, tick, limit, market, cap, policy): PlanRow,
+    (symbol, pricing, model, option, tick, limit, market, cap, policy): PlanRow,
 ) -> Result<Plan,String> {
     let close = policy.map(|(exchange, overrides, fallback, avoid)| {
         crate::futures_close::policy(&symbol, &exchange, &overrides, fallback, &avoid)
@@ -163,7 +164,7 @@ fn plan(
     Ok(Plan {
         symbol,
         pricing,
-        option: method == "CTP_OPTION_EXERCISE",
+        option,
         rules: Rules {
             offset: model == "offset",
             dual: model == "position_side",

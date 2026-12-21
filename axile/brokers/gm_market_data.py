@@ -13,10 +13,10 @@ from threading import Lock
 from typing import cast
 
 from axile.algorithms.utils.clock import clock_monotonic
+from axile.brokers.gm.symbols import GM_SYMBOL_RESOLVER
 from axile.brokers.gm_terminal import gm_rpc_port, launch_gm_terminal, wait_for_gm_port
 from axile.brokers.market_data import MarketDataStatus, MarketDataUnavailable
 from axile.shared._native._trading import PriceData
-from axile.shared.gm_symbols import GM_SYMBOL_RESOLVER
 from axile.shared.models.account_config import GMAccountConfig
 
 

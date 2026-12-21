@@ -192,7 +192,7 @@ impl Account {
                 frame.observation_json = Some(encode(&snapshot));
             }
             Topic::Performance => {
-                let follow = self.broker_type == "rebalance_signal"
+                let follow = self.descriptor()["signal"] == true
                     && self.config.lock().unwrap()["account_config"]["follow_target"] == true;
                 frame.performance_json = Some(encode(&db::account_returns(
                     &self.path,
@@ -250,7 +250,7 @@ impl Account {
 
     fn basic(&self) -> pb::AccountBasic {
         let data = self.config.lock().unwrap();
-        let currency = if self.broker_type == "rebalance_signal" {
+        let currency = if self.descriptor()["signal"] == true {
             &data["account_config"]["manual_assets"]["currency"]
         } else {
             &self.settings["brokers"][&self.broker_type]["currency"]
@@ -332,7 +332,7 @@ impl Account {
             return Ok(target);
         }
         let quotes = &snapshot["reference_quotes"];
-        if self.broker_type == "ctp"
+        if self.descriptor()["manual_quantities"] == true
             && target["source"] == "manual"
             && target["target_mode"] == "quantity"
         {

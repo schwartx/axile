@@ -97,7 +97,7 @@ def estimate(
             candidate = (quote.last_price, quote.timestamp, quote.update_time)
         updates[symbol] = (multiple if multiple and multiple > 0 else None, candidate, closed, valid_day, fresh)
     until = min(deadlines, default=None)
-    result = ledger.estimate_ctp(revision, day, limit, updates)
+    result = ledger.estimate_futures(revision, day, limit, updates)
     if result is None:
         return {"status": "quotes", "valid_until": until}
     (equity, rows, expired, projected), prices, reconciling, (base, available, observed) = result

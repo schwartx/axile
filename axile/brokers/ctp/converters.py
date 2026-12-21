@@ -13,12 +13,13 @@ from openctp_ctp import thosttraderapi as td
 from axile.algorithms.utils.clock import clock_now
 from axile.brokers.broker_fields import field_float as _float
 from axile.brokers.broker_fields import field_value as _value
-from axile.brokers.ctp.order_identity import stable_order_id
+from axile.brokers.ctp.order_identity import native_identity, stable_order_id
 from axile.brokers.ctp.position_attributes import ctp_position_fields, ctp_position_totals
 from axile.brokers.ctp.requests import OFFSETS
 from axile.brokers.position_attributes import native_number, native_position_attributes
 from axile.shared._native._trading import AccountAssets, Order, Position, PositionFee, PriceData, Trade
 from axile.shared.asset_observations import closeable_volume
+from axile.shared.china_futures import fill_offset
 from axile.shared.constants.order_status import OrderStatus
 from axile.shared.constants.trading import OrderDirection, OrderType, PositionDirection
 from axile.shared.serialization import encode_fields
@@ -77,7 +78,7 @@ def to_order(row: object, *, trading_day: str, front_id: int, session_id: int) -
     exchange_order_id = str(_value(row, "OrderSysID", "") or "").strip()
     return Order(
         exchange_order_id=exchange_order_id,
-        ctp_key=(row_front, row_session, order_ref, exchange_order_id, flag),
+        native_identity=native_identity(row_front, row_session, order_ref, exchange_order_id),
         offset=OFFSETS.get(flag, ""),
         order_id=stable_order_id(day, row_front, row_session, order_ref),
         symbol=str(_value(row, "InstrumentID", "") or ""),
@@ -118,11 +119,13 @@ def to_order(row: object, *, trading_day: str, front_id: int, session_id: int) -
     )
 
 
-def to_rejected_order(row: object, *, key, trading_day: str, fields, error, source: str) -> Order:
+def to_rejected_order(row: object, *, key, trading_day: str, previous, identity, error, source: str) -> Order:
     """拒单帧缺少普通回报的状态与系统号，优先沿用已登记的委托键。"""
     symbol, order_id = key
-    (front, session, ref, sys_id, offset), exchange = fields
-    offset = str(_value(row, "CombOffsetFlag", offset) or "")
+    fields = previous.native_identity if previous else None
+    exchange = previous.exchange_id if fields else str(_value(row, "ExchangeID", "") or "")
+    flag = _value(row, "CombOffsetFlag", None)
+    offset = previous.offset if flag is None and fields else OFFSETS.get(str(flag or ""), "")
     direction = OrderDirection.SELL if _value(row, "Direction") == td.THOST_FTDC_D_Sell else OrderDirection.BUY
     price_type = OrderType.LIMIT if _value(row, "OrderPriceType") == td.THOST_FTDC_OPT_LimitPrice else OrderType.MARKET
     error_id, error_msg = error
@@ -135,9 +138,9 @@ def to_rejected_order(row: object, *, key, trading_day: str, fields, error, sour
         price=price_field(row, "LimitPrice"),
         status=OrderStatus.REJECTED,
         trading_day=trading_day,
-        offset=OFFSETS.get(offset, ""),
+        offset=offset,
         exchange_id=exchange,
-        ctp_key=(front, session, ref, sys_id, offset),
+        native_identity=fields or native_identity(*identity),
         raw=encode_fields({"error_id": error_id, "error_msg": error_msg, "reject_source": source}),
     )
 
@@ -153,6 +156,7 @@ def to_trade(row: object, *, trading_day: str) -> Trade:
     trade_time = _time(trade_day, trade_clock)
     flag = str(_value(row, "OffsetFlag", "") or "")
     exchange_order_id = str(_value(row, "OrderSysID", "") or "").strip()
+    exchange = str(_value(row, "ExchangeID", "") or "")
     return Trade(
         trade_id=str(_value(row, "TradeID", "") or ""),
         symbol=str(_value(row, "InstrumentID", "") or ""),
@@ -161,11 +165,11 @@ def to_trade(row: object, *, trading_day: str) -> Trade:
         raw=encode_fields({"order_ref": order_ref, "event_date": trade_day, "event_clock": trade_clock}),
         trade_volume=volume,
         trade_price=price,
-        exchange_id=str(_value(row, "ExchangeID", "") or ""),
+        exchange_id=exchange,
         order_sys_id=exchange_order_id,
         exchange_order_id=exchange_order_id,
         direction={"0": "BUY", "1": "SELL"}.get(str(_value(row, "Direction", "")), ""),
-        offset=OFFSETS.get(flag, ""),
+        offset=fill_offset(exchange, OFFSETS.get(flag, "")),
         offset_flag=flag,
         hedge_flag=str(_value(row, "HedgeFlag", "") or ""),
     )
@@ -345,11 +349,11 @@ def value_positions(
             reason,
             (quote.valuation_source or "ctp_last_price") if quote and not reason else None,
             bool(quote and quote.valuation_reference),
-            quote.trading_day if quote else None,
+            (quote.trading_day or (quote.update_time or "")[:10].replace("-", "")) if quote else None,
             quote.timestamp if quote else None,
             quote.update_time if quote else None,
         )
-    return assets.valued_ctp(observations, local)
+    return assets.valued_futures(observations, ("ctp_local_positions", *local) if local else None)
 
 
 def _position_quantity(row: object, name: str) -> float:

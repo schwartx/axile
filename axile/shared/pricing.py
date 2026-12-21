@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from typing import NamedTuple, cast
+from typing import NamedTuple
 
 from axile.shared import market_data_validation
 from axile.shared._native._trading import AccountAssets, PriceData, preview_weights
@@ -43,33 +43,6 @@ def preview_targets(ledger, inputs: list[tuple[str, float, Pricing]]) -> dict[st
         if isinstance(spec, ConvertedPricing):
             spec.annotate(rows[symbol])
     return rows
-
-
-def futures_pricing(broker, broker_type, symbol, price, rule, quote=None):
-    """组合柜台合约规格和用户规则，保留两种期货交易接口的定量精度。"""
-    mode = str(rule.get("sizing_mode", "weight"))
-    precision = None
-    step = 1.0
-    if broker_type == "ctp":
-        minimum = rule.get("最小交易单位", 1)
-        if isinstance(minimum, (float, int)) and not isinstance(minimum, bool):
-            step = float(minimum)
-        if type(rule.get("quantity_precision")) is int:
-            precision = rule["quantity_precision"]
-        native = broker.contract_multiplier(symbol)
-        multiplier = next(
-            (int(v) for v in (native, rule.get("contract_multiplier")) if type(v) in (int, float) and v > 0), 0
-        )
-    else:
-        native = 0
-        if price and mode != "lots":
-            native = (quote.volume_multiple if quote is not None else None) or broker.contract_multiplier(symbol)
-        configured = rule.get("contract_multiplier", 0) if mode == "weight" else 0
-        try:
-            multiplier = float(cast(float | str, native or configured or 0))
-        except (TypeError, ValueError):
-            multiplier = 0
-    return Pricing(broker_type, mode, price, multiplier, step, precision)
 
 
 def pricing(
@@ -125,14 +98,12 @@ def sizing_inputs(
     quote: PriceData | None = None,
 ) -> Pricing | TargetSizingDecision:
     """读取交易接口提供的外部定量条件。"""
-    if runtime.broker_type in ("tq", "ctp"):
-        return futures_pricing(runtime.broker, runtime.broker_type, symbol, price, rule, quote)
+    if runtime.broker_type == "tq":
+        from axile.brokers.tq import futures_pricing
+
+        return futures_pricing(runtime.broker, symbol, price, rule, quote)
     if runtime.broker_type != "sim" and runtime.plugin.sizing_inputs is not None:
         return runtime.plugin.sizing_inputs(runtime.broker, symbol, weight, price, assets, rule)
-    if runtime.broker_type == "gm":
-        mode = "quantity" if rule.get("sizing_mode") == "quantity" else "weight"
-        lot = rule.get("一手数量", 100)
-        return Pricing("gm", mode, price, step=float(lot) if isinstance(lot, int | float) else 100.0)
     volume = rule.get("最小交易单位", 1)
     step = float(volume) if isinstance(volume, int | float) and not isinstance(volume, bool) else 1.0
     precision = rule.get("quantity_precision")

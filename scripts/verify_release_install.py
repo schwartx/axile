@@ -56,7 +56,7 @@ def main() -> None:
     assert isinstance(restored, _trading.AccountAssets) and isinstance(restored.positions[0], _trading.Position)
     assert restored.positions[0].volume == 1 and fill == trade
     quote = (10, (102, 1, None), False, True, True)
-    assert ledger.estimate_ctp(ledger.revision, "day", 1, {"A": quote})[0][0] == 1020
+    assert ledger.estimate_futures(ledger.revision, "day", 1, {"A": quote})[0][0] == 1020
     wallet = _trading.AccountLedger()
     funds = (1000, 900, ("", 0), "", None)
     detail = (("A", False, -2, 100, "USDC"), 0, None, -200, "{}")

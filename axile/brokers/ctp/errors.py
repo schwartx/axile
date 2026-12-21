@@ -37,6 +37,7 @@ class CtpRequestError(RuntimeError):
         self.error_id = error_id
         self.broker_message = broker_message
         self.reason_code = reason_code
+        self.not_initialized = reason_code == "CTP_NOT_INITIALIZED"
 
 
 class CtpSessionRecoveryRequired(CtpRequestError):
@@ -47,6 +48,8 @@ class CtpSessionRecoveryRequired(CtpRequestError):
 
 class CtpTraderFrontDisconnected(CtpSessionRecoveryRequired):
     """交易前置报告链路断开，保留 SDK 原因码。"""
+
+    trader_disconnected = True
 
 
 def post_close_trader_disconnect(observation: ConnectionObservation) -> bool:

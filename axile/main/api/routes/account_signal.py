@@ -8,6 +8,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException
 from msgspec import Meta
 
+from axile.brokers.gm.symbols import GM_SYMBOL_RESOLVER
 from axile.brokers.local.quotes import _read_broker_quotes, read_custom_quotes
 from axile.brokers.local.sources import signal_market_config
 from axile.brokers.market_data import MarketDataConfiguration, MarketDataUnavailable
@@ -17,7 +18,6 @@ from axile.brokers.rebalance_signal import (
 from axile.main.api.inputs import json_body
 from axile.shared._native._trading import PriceData
 from axile.shared.error_details import exception_details
-from axile.shared.gm_symbols import GM_SYMBOL_RESOLVER
 from axile.shared.market_data import QUOTE_TIMEOUT
 from axile.shared.tushare_quotes import read_tushare_quotes
 
