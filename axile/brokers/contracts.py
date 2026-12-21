@@ -534,6 +534,8 @@ class BrokerPlugin:
     settlement_queries: bool = False
     check_orders: bool = False
     manual_quantities: bool = False
+    # 手动撤单受理时可能尚未连接柜台。
+    validate_cancel: Callable[[str, str], None] | None = None
 
     @property
     def trading_broker_factory(self) -> Callable[[BaseAccountConfig], Broker] | None:

@@ -46,6 +46,7 @@ from axile.brokers.contracts import (
 )
 from axile.brokers.ctp import bind_broker as _bind_ctp
 from axile.brokers.ctp import sizing_inputs as ctp_sizing_inputs
+from axile.brokers.ctp_input_validation import validate_cancel as validate_ctp_cancel
 from axile.brokers.gm import sizing_inputs as gm_sizing_inputs
 from axile.brokers.gm_sessions import GMSessionSettings
 from axile.brokers.schedule_clock import (
@@ -219,6 +220,7 @@ def _estimate_tq(runtime, *, subscribed):
 def _ctp_plugin() -> BrokerPlugin:
     """构造 CTP 内置交易接口插件."""
     return BrokerPlugin(
+        validate_cancel=validate_ctp_cancel,
         algorithm_scope_key=futures_algorithm_scope,
         descriptor=BrokerDescriptor(
             broker_type="ctp",

@@ -272,14 +272,7 @@ impl Broker {
         })
     }
     pub(super) fn validate_cancel(&self, key: &Key) -> Result<()> {
-        self.account(|rt| {
-            if rt.getattr("broker_type")?.eq("ctp")? {
-                rt.py()
-                    .import("axile.brokers.ctp_input_validation")?
-                    .call_method1("validate_cancel", (&key.0, &key.1))?;
-            }
-            Ok(())
-        })
+        self.account(|rt| super::execution::orders::validate_cancel(rt, key))
     }
     pub(super) fn cancel(&self, key: &Key, event: &str) -> Result<bool> {
         self.account(|broker| super::execution::orders::manual_cancel(broker, key, event))

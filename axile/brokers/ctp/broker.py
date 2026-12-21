@@ -86,7 +86,7 @@ from axile.brokers.ctp.requests import (
 from axile.brokers.ctp.spi import MarketSpi, TraderSpi
 from axile.brokers.ctp_input_validation import (
     CTPInputValidationError,
-    validate_cancel_id,
+    validate_cancel,
     validate_config,
     validate_instrument,
 )
@@ -952,13 +952,15 @@ class CTPBroker(Broker):
 
     def cancel_order(self, symbol, order_id, *, key=None, event_id=None):
         """用柜台撤单键或同交易日的稳定委托号撤单。"""
-        validate_instrument(symbol)
-        validate_cancel_id(order_id)
+        validate_cancel(symbol, order_id)
         if key is None:
             day, front, session, ref = order_id.split(":", 3)
             if day != self._trading_day or not int(front) or not int(session) or not ref:
                 raise ValueError("无效的当日委托号")
             key = {"front_id": front, "session_id": session, "order_ref": ref}
+        return self._cancel_order(symbol, order_id, key, event_id)
+
+    def _cancel_order(self, symbol, order_id, key, event_id):
         with self._lock:
             self._require_session_ready()
             req = build_order_cancel(self._config(), symbol=symbol, key=key)
@@ -1792,15 +1794,12 @@ class CTPBroker(Broker):
 
     def send_cancel(self, symbol, order_id, authorize, event_id):
         """提交撤单并返回柜台受理结果。"""
-        from axile.brokers.ctp_input_validation import validate_cancel
-
-        validate_cancel(symbol, order_id)
         key = settlement.cancel_order_key(self.account, symbol, order_id)
 
         def cancel():
             authorize()
             try:
-                return self.cancel_order(symbol, order_id, key=key, event_id=event_id)
+                return self._cancel_order(symbol, order_id, key, event_id)
             except Exception:
                 self.account.ledger.invalidate_assets()
                 raise

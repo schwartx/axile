@@ -1,7 +1,7 @@
 //! 额度确认发生在 SDK 最终发送点。确认后抛错按未知结果处理，不能释放为未发送。
 use super::{
     driver::Run,
-    codec::observed,
+    codec::{member, observed},
     commands::{execution_error, rejected, truth},
     context::validate_quote,
     dispatch,
@@ -10,6 +10,7 @@ use super::{
     Ledger, PyOrder,
 };
 use axile_accounting::{
+    activity,
     engine::{Action, Command, Submission},
     resident::Key,
     session::OrderMetadata,
@@ -448,19 +449,10 @@ pub(super) fn submit(
     }
     let fields = PyDict::new(py);
     fields.set_item("symbol", symbol)?;
-    let enums = py.import("axile.shared.constants.trading")?;
-    fields.set_item(
-        "direction",
-        enums
-            .getattr("OrderDirection")?
-            .getattr(if sub.buy { "BUY" } else { "SELL" })?,
-    )?;
-    fields.set_item(
-        "order_type",
-        enums
-            .getattr("OrderType")?
-            .getattr(if sub.market { "MARKET" } else { "LIMIT" })?,
-    )?;
+    let direction = if sub.buy { activity::BUY } else { activity::SELL };
+    let order_type = if sub.market { activity::MARKET_ORDER } else { activity::LIMIT_ORDER };
+    fields.set_item("direction", member(py, "OrderDirection", direction)?)?;
+    fields.set_item("order_type", member(py, "OrderType", order_type)?)?;
     fields.set_item("price", sub.price)?;
     fields.set_item("quantity", sub.quantity)?;
     let req = Request {
@@ -502,6 +494,14 @@ pub(super) fn submit(
     Ok(id)
 }
 
+pub(crate) fn validate_cancel(owner: &Bound<'_, PyAny>, key: &Key) -> PyResult<()> {
+    let validate = owner.getattr("plugin")?.getattr("validate_cancel")?;
+    if !validate.is_none() {
+        validate.call1((&key.0, &key.1))?;
+    }
+    Ok(())
+}
+
 pub(crate) fn manual_cancel(owner: &Bound<'_, PyAny>, key: &Key, event: &str) -> PyResult<bool> {
     cancel(owner, key, Some(event), None)
 }
@@ -513,6 +513,10 @@ pub(super) fn cancel(
     command: Option<(&Bound<'_, Run>, &Arc<Command>)>,
 ) -> PyResult<bool> {
     let py = owner.py();
+    // 手动撤单已在受理命令前校验。
+    if event.is_none() {
+        validate_cancel(owner, key)?;
+    }
     let mut ticket = None;
     if let Some((run, cmd)) = command {
         if matches!(cmd.action, Action::Cancel(..)) {
