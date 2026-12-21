@@ -39,15 +39,9 @@ fn invalidate_assets(ledger: &Ledger, book: &Bound<'_, Ledger>) -> PyResult<()> 
 }
 
 impl Run {
-    fn authorize(&self, py: Python<'_>, cmd: &PyCommand, valuable: Option<bool>) -> PyResult<bool> {
-        self.engine.try_borrow(py)?.check_command(
-            py,
-            &self.key,
-            cmd,
-            self.clock.monotonic(),
-            self.clock.ms(),
-            valuable,
-        )
+    fn authorize(&self, cmd: &axile_accounting::engine::Command, valuable: Option<bool>) -> PyResult<bool> {
+        let clock = &self.native.control.clock;
+        self.native.engine.authorize(&self.native.key, cmd, clock.monotonic(), clock.ms(), valuable).map_err(ledger::command_error)
     }
     pub fn exercise(&self, py: Python<'_>, cmd: &PyCommand) -> PyResult<()> {
         self.checkpoint(py)?;
@@ -62,16 +56,16 @@ impl Run {
         } else {
             None
         };
-        self.authorize(py, cmd, valuable)?;
+        self.authorize(&cmd.0, valuable)?;
         self.owner
             .bind(py)
-            .call_method1("require_order_ready", (&self.key,))?;
+            .call_method1("require_order_ready", (&self.native.key,))?;
         invalidate_assets(&self.native.engine.ledger, self.book.bind(py))
     }
     fn allows(&self, symbol: &str) -> bool {
         self.native
             .inputs
-            .allows(symbol, self.clock.time_us() as f64 / 1e6)
+            .allows(symbol, self.native.control.clock.time_us() as f64 / 1e6)
     }
 }
 
@@ -121,9 +115,9 @@ impl Request {
             .getattr("check_orders")?
             .is_truthy()?
         {
-            owner.call_method1("require_order_ready", (&run.key,))?;
+            owner.call_method1("require_order_ready", (&run.native.key,))?;
         }
-        run.authorize(py, cmd.get(), None)?;
+        run.authorize(&cmd.get().0, None)?;
         let Action::Submit(s) = &cmd.get().0.action else {
             unreachable!()
         };
@@ -358,7 +352,7 @@ impl Request {
         let stock = owner.getattr("session_kind")?.eq("cn_stock")?;
         if self.order_id.is_some() {
             if let Some((run, cmd)) = &self.execution {
-                if self.ticket.is_some() && !run.get().authorize(py, cmd.get(), None)? {
+                if self.ticket.is_some() && !run.get().authorize(&cmd.get().0, None)? {
                     return Err(execution_error(
                         py,
                         "COMMON.EXECUTION.CANCELLED",
@@ -499,8 +493,8 @@ pub(super) fn submit(
     let terminal = run.native.engine.ledger.record_metadata(
         (symbol.clone(), id.clone()),
         OrderMetadata {
-            execution_id: Some(run.key.clone()),
-            intent_id: Some(format!("{}:{}", run.key, sub.intent)),
+            execution_id: Some(run.native.key.clone()),
+            intent_id: Some(format!("{}:{}", run.native.key, sub.intent)),
             parent_order_id: sub.parent.as_ref().map(|p| p.0.clone()),
             position_side: sub.side.map(String::from),
             context: (symbol.clone(), context.to_string()),
@@ -527,7 +521,7 @@ pub(super) fn cancel(
     let mut ticket = None;
     if let Some((run, cmd)) = command {
         if matches!(cmd.get().0.action, Action::Cancel(..)) {
-            if !run.get().authorize(py, cmd.get(), None)? {
+            if !run.get().authorize(&cmd.get().0, None)? {
                 return Ok(true);
             }
             ticket = Some(cmd.get().0.ticket);

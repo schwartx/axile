@@ -1,31 +1,15 @@
 //! 账户的阻塞工作线程推进引擎。插件只接收命令和完成通知，不参与定时和额度调度。
-use super::{planning::{Inputs,PreparedExecution},Control};
-use crate::runtime::{Account,Error,Result,ledger::{Ledger,quota::{Shared,Counters},risk::Session}};
-use axile_accounting::engine::{Action,Command,Driver,Failure,Notice,Reply,Summary};
+use super::{assets::PyAssets,algorithm::Algorithm,executor::Executor,planning::{Inputs,PreparedExecution},Control};
+use crate::runtime::{Account,Error,Result,quota::{counters::Counters,session::Session}};
+use axile_accounting::engine::{Action,Command,Failure,Reply};
 use serde_json::Value;
 use std::sync::{Arc,Mutex};
 use tokio::task::JoinSet;
-
-pub(crate) trait AlgorithmHost: Send+Sync+'static {
-    fn read_assets(&self,key:&str,positions:bool,quantity:bool)->Result<Value>;
-    fn max_parallel(&self)->Result<Option<usize>>;
-    fn start(&self,run:Arc<Run>)->Result<()>;
-    fn launch(&self,command:Arc<Command>)->Result<()>;
-    fn perform(&self,command:Arc<Command>)->Response;
-    fn deliver(&self,notices:Vec<Notice>)->Result<()>;
-    fn close(&self)->Result<()>;
-    fn output(&self,summary:Summary)->Result<Value>;
-}
 
 pub(crate) enum Response {
     Success(Reply),
     Failed(Error,Failure),
     Fatal(Error),
-}
-pub(crate) struct Executor {
-    pub driver:Mutex<Driver>,
-    pub ledger:Ledger,
-    pub risk:Shared,
 }
 pub(crate) struct Run {
     pub key:String,
@@ -77,8 +61,8 @@ impl Run {
             return Err(Error::unavailable("执行账本已切换"));
         }
         let mut risk=self.engine.risk.lock().unwrap();
-        if let Some(mode)=self.control.active(book.interruption()){
-            driver.stop_engine(&self.key,mode["mode"]=="cancel_pending")?;
+        if let Some(cancel)=self.control.stop_requested(book.interruption()){
+            driver.stop_engine(&self.key,cancel)?;
             risk.wake();
         }
         let clock=&self.control.clock;
@@ -93,7 +77,7 @@ impl Run {
         let next=driver.discard_operation(&mut risk.0,ticket,self.control.clock.ms());
         risk.signal(next);
     }
-    async fn process(&self,account:&Account,host:&Arc<dyn AlgorithmHost>,workers:&mut JoinSet<(Arc<Command>,Response)>)->Result<()>{
+    async fn process(&self,account:&Account,algorithm:&Arc<Algorithm>,workers:&mut JoinSet<(Arc<Command>,Response)>)->Result<()>{
         loop{
             let replies=std::mem::take(&mut *self.completed.lock().unwrap());
             for (cmd,reply) in replies{self.respond(&cmd,reply)?;}
@@ -103,14 +87,14 @@ impl Run {
                 self.respond(&cmd,reply)?;
             }
             let batch=self.advance()?;
-            if !batch.completed.is_empty(){host.deliver(batch.completed)?;}
+            if !batch.completed.is_empty(){algorithm.deliver(batch.completed)?;}
             for cmd in batch.commands{
                 let cmd=Arc::new(cmd);
-                if matches!(cmd.action,Action::Launch){host.launch(cmd)?;}
+                if matches!(cmd.action,Action::Launch){algorithm.launch(cmd)?;}
                 else{
                     if matches!(cmd.action,Action::Subscribe(_)){account.progress(&self.key,"executing");}
-                    let host=host.clone();
-                    workers.spawn_blocking(move||{let reply=host.perform(cmd.clone());(cmd,reply)});
+                    let algorithm=algorithm.clone();
+                    workers.spawn_blocking(move||{let reply=algorithm.perform(cmd.clone());(cmd,reply)});
                 }
             }
             if batch.finished{return Ok(());}
@@ -126,22 +110,26 @@ impl Run {
     }
 }
 
-pub(crate) fn drive(account:&Account,key:&str,control:Arc<Control>,mut plan:PreparedExecution,facts:&Value,trigger:&str,host:Arc<dyn AlgorithmHost>)->Result<Value>{
+pub(crate) fn drive(account:&Account,key:&str,control:Arc<Control>,mut plan:PreparedExecution,facts:&Value,trigger:&str,snapshot:pyo3::Py<PyAssets>)->Result<Value>{
     let session=account.risk.primary().ok_or_else(||Error::internal("缺少账户额度"))?;
-    let limit=host.max_parallel()?;
+    let limit = account.descriptor()["max_parallel_symbols"].as_u64().map(|n| n as usize);
     let n=(std::thread::available_parallelism().map_or(1,usize::from)*4).clamp(8,32);
-    let driver=Driver::start_engine(&mut account.ledger.lock(),&session.risk.lock().unwrap().0,key,control.deadline(),(account.descriptor()["check_orders"]==true,true),limit.map_or(n,|v|v.min(n)),plan.start.take().unwrap(),session.identity.instance_id.clone())?;
+    let engine = Executor::start(
+        account.ledger.clone(), session.risk.clone(), key, control.deadline(),
+        (account.descriptor()["check_orders"]==true,true),
+        limit.map_or(n,|v|v.min(n)), plan.start.take().unwrap(),session.identity.instance_id.clone(),
+    )?;
     let run=Arc::new(Run{
-        key:key.into(),engine:Arc::new(Executor{driver:Mutex::new(driver),ledger:account.ledger.clone(),risk:session.risk.clone()}),
+        key:key.into(),engine,
         inputs:Inputs{facts:facts.clone(),trigger:trigger.into(),account_id:account.account_id,deadlines:plan.deadlines},
         session,control,completed:Default::default()
     });
-    host.start(run.clone())?;
+    let algorithm = Algorithm::start(&account.sdk, run.clone(), snapshot)?;
     let engine=&run.engine;
     engine.risk.lock().unwrap().3=Some(run.control.wake.clone());
     let outcome=tokio::runtime::Handle::current().block_on(async{
         let mut workers=JoinSet::new();
-        let result=run.process(account,&host,&mut workers).await;
+        let result=run.process(account,&algorithm,&mut workers).await;
         if result.is_err(){
             let _=engine.driver.lock().unwrap().stop_engine(key,false);
             engine.risk.lock().unwrap().wake();
@@ -152,7 +140,7 @@ pub(crate) fn drive(account:&Account,key:&str,control:Arc<Control>,mut plan:Prep
         }
         result
     });
-    let closed=host.close();
+    let closed=algorithm.close();
     let summary={
         let mut driver=engine.driver.lock().unwrap();
         {
@@ -164,5 +152,5 @@ pub(crate) fn drive(account:&Account,key:&str,control:Arc<Control>,mut plan:Prep
         closed?;
         driver.engine_results(&engine.ledger.lock(),key)?
     };
-    host.output(summary)
+    algorithm.output(summary)
 }

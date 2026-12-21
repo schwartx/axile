@@ -1,32 +1,22 @@
 //! 每个账户持有一份常驻账本。Rust 与 Python 共享同一份持仓、委托和成交记录。
 #[macro_use]
 pub(crate) mod snapshot;
-#[cfg(feature = "python")]
 mod api;
-#[cfg(feature = "python")]
 pub(crate) use api::{command_error, error, views, CommandError, PyTurnover};
-#[cfg(feature = "python")]
 pub(crate) mod assets;
-#[cfg(feature = "python")]
 pub(crate) mod facts;
-pub(crate) mod quota;
-pub(crate) mod risk;
 use super::{Error, Result};
 use axile_accounting::resident::Key;
 use axile_accounting::{activity::TradeRow, assets::DEGRADED_SOURCES, resident::Resident};
-pub(crate) use risk::Risk;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 #[derive(Clone)]
-#[cfg_attr(
-    feature = "python",
-    pyo3::pyclass(
+#[pyo3::pyclass(
         subclass,
         skip_from_py_object,
         name = "AccountLedger",
         module = "axile.shared._native._trading"
-    )
 )]
 pub(crate) struct Ledger {
     inner: Arc<State>,
@@ -35,8 +25,7 @@ pub(crate) struct Ledger {
 struct State {
     resident: Mutex<Resident>,
     sender: Mutex<Option<Arc<axile_storage::TradeSender>>>,
-    #[cfg(feature = "python")]
-    replay: Mutex<Option<Arc<crate::host::replay::Binding>>>,
+    replay: Mutex<Option<Arc<crate::runtime::replay::Binding>>>,
     cancelling: Mutex<std::collections::HashSet<Key>>,
 }
 
@@ -50,7 +39,6 @@ impl Ledger {
             inner: Arc::new(State {
                 resident: Mutex::new(Resident::new(started)),
                 sender: Default::default(),
-                #[cfg(feature = "python")]
                 replay: Default::default(),
                 cancelling: Default::default(),
             }),
@@ -132,16 +120,13 @@ impl Ledger {
     pub(crate) fn expire_orders(&self) {
         let mut book = self.lock();
         book.expire_orders();
-        #[cfg(feature = "python")]
         self.capture_invalidated(book);
     }
 
     pub fn invalidate_orders(&self, reason: &str) {
         let mut book = self.lock();
-        #[cfg(feature = "python")]
         let version = book.order_version();
         book.invalidate_orders(reason.into());
-        #[cfg(feature = "python")]
         if version != book.order_version() {
             self.capture_invalidated(book);
         }

@@ -25,12 +25,9 @@ pub(crate) mod pb {
 #[cfg(feature = "python")]
 #[path = "main/supervisor/mod.rs"]
 mod supervisor;
-#[cfg(feature = "runtime")]
+#[cfg(feature = "python")]
 #[path = "account/mod.rs"]
 mod runtime;
-#[cfg(feature = "python")]
-#[path = "account/host/mod.rs"]
-mod host;
 pub use account::{settle_follow, Request, Summary};
 pub use exchange::{Exchange, Fill, Order};
 pub use market::{Quote, Side, SCALE};
@@ -139,14 +136,14 @@ mod python {
         axile_storage::python::register(m)?;
         m.add_class::<crate::pb::Instrument>()?;
         crate::supervisor::register(m)?;
-        crate::host::register(m)?;
+        crate::runtime::api::register(m)?;
         m.add_wrapped(pyo3::wrap_pymodule!(_trading))
     }
 
     #[pymodule]
     fn _trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(trace_drain, m)?)?;
-        crate::host::register_trading(m)?;
+        crate::runtime::api::register_trading(m)?;
         crate::futures_close::register(m)?;
         m.add_function(wrap_pyfunction!(settle_follow, m)?)?;
         m.add_function(wrap_pyfunction!(mark_contracts, m)?)

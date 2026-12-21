@@ -146,3 +146,153 @@ impl Catalog {
         }))
     }
 }
+
+use super::{Account, id, pb};
+use std::sync::Weak;
+use axile_storage::python::json_to_py;
+use pyo3::{
+    exceptions::{PyConnectionError, PyValueError},
+    prelude::*,
+    types::PyDict,
+};
+use serde_json::{json, Value};
+type Source = Option<(String, Py<PyAny>)>;
+
+#[pyclass(frozen)]
+pub(super) struct Instruments {
+    pub owner: Weak<Account>,
+    pub source: Mutex<Source>,
+    pub error: Py<PyAny>,
+}
+
+impl Instruments {
+    fn account(&self) -> PyResult<std::sync::Arc<Account>> {
+        self.owner
+            .upgrade()
+            .ok_or_else(|| PyConnectionError::new_err("账户已关闭"))
+    }
+    fn issue(&self, py: Python<'_>, message: &str, code: &str, causes: &[u8]) -> PyResult<PyErr> {
+        let args = PyDict::new(py);
+        if !causes.is_empty() {
+            let causes: Value =
+                serde_json::from_slice(causes).map_err(|e| PyValueError::new_err(e.to_string()))?;
+            args.set_item("causes", json_to_py(py, &causes)?)?;
+        }
+        Ok(PyErr::from_value(
+            self.error.bind(py).call((message, code), Some(&args))?,
+        ))
+    }
+
+    fn request(
+        &self,
+        py: Python<'_>,
+        demand: pb::CatalogDemand,
+        timeout: Option<f64>,
+        check: Option<Py<PyAny>>,
+    ) -> PyResult<pb::CatalogReply> {
+        let account = self.account()?;
+        let reply=py.detach(move||pyo3_async_runtimes::tokio::get_runtime().block_on(async{
+            let exchange=account.catalog.request(demand);
+            tokio::pin!(exchange);
+            let deadline=timeout.map(|seconds|account.clock.monotonic()+seconds);
+            loop {
+                if let Some(callback)=&check {Python::attach(|py|callback.call0(py))?;}
+                tokio::select!{
+                    result=&mut exchange=>return result.map_err(PyErr::from),
+                    _=account.clock.wait_deadline(deadline.unwrap_or_default()),if deadline.is_some()=>return Ok(pb::CatalogReply{
+                        error:"合约资料查询超时".into(),reason_code:"CATALOG.TIMEOUT".into(),..Default::default()}),
+                    _=tokio::time::sleep(Duration::from_millis(100)),if check.is_some()=>()
+                }
+            }
+        }))?;
+        if !reply.error.is_empty() {
+            return Err(self.issue(py, &reply.error, &reply.reason_code, &reply.causes_json)?);
+        }
+        Ok(reply)
+    }
+}
+
+#[pymethods]
+impl Instruments {
+    #[pyo3(signature=(query,*,broker_type=""))]
+    fn bind(&self, py: Python<'_>, query: Py<PyAny>, broker_type: &str) -> PyResult<()> {
+        let epoch = id();
+        *self.source.lock().unwrap() = Some((epoch.clone(), query));
+        self.account()?.catalog.bind(epoch, broker_type.into());
+        self.request(py, Default::default(), Some(5.), None)?;
+        Ok(())
+    }
+    fn close(&self, py: Python<'_>) -> PyResult<()> {
+        if self.source.lock().unwrap().take().is_none() {
+            return Ok(());
+        }
+        let account = self.account()?;
+        account.catalog.bind(String::new(), String::new());
+        if account.catalog.connected() {
+            let _ = self.request(py, Default::default(), Some(5.), None);
+        }
+        Ok(())
+    }
+    fn contract_parameters(
+        &self,
+        py: Python<'_>,
+        account_id: i64,
+        symbols: Vec<String>,
+    ) -> PyResult<Py<PyAny>> {
+        let mut fields = json!({});
+        for batch in symbols.chunks(50) {
+            let demand = pb::CatalogDemand {
+                parameter_account_id: Some(account_id),
+                symbols: batch.to_vec(),
+                ..Default::default()
+            };
+            let reply = self.request(py, demand, Some(60.), None)?;
+            let parameters: serde_json::Map<String, Value> =
+                serde_json::from_slice(&reply.parameters_json)
+                    .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            fields.as_object_mut().unwrap().extend(parameters);
+        }
+        json_to_py(py, &fields)
+    }
+    #[pyo3(signature=(symbols,checkpoint=None,timeout=None,*,require_specs=false))]
+    fn ensure(
+        &self,
+        py: Python<'_>,
+        symbols: &Bound<'_, PyAny>,
+        checkpoint: Option<Py<PyAny>>,
+        timeout: Option<f64>,
+        require_specs: bool,
+    ) -> PyResult<Py<PyDict>> {
+        Ok(self
+            .ensure_with_status(py, symbols, checkpoint, timeout, require_specs, false)?
+            .0)
+    }
+    #[pyo3(signature=(symbols,checkpoint=None,timeout=None,*,require_specs=false,cache_only=false))]
+    fn ensure_with_status(
+        &self,
+        py: Python<'_>,
+        symbols: &Bound<'_, PyAny>,
+        checkpoint: Option<Py<PyAny>>,
+        timeout: Option<f64>,
+        require_specs: bool,
+        cache_only: bool,
+    ) -> PyResult<(Py<PyDict>, bool)> {
+        let symbols = symbols
+            .try_iter()?
+            .map(|v| v?.extract())
+            .collect::<PyResult<Vec<String>>>()?;
+        let demand = pb::CatalogDemand {
+            symbols,
+            timeout,
+            require_specs,
+            cache_only,
+            ..Default::default()
+        };
+        let reply = self.request(py, demand, timeout, checkpoint)?;
+        let result = PyDict::new(py);
+        for (key, row) in reply.rows {
+            result.set_item(key, row)?;
+        }
+        Ok((result.unbind(), reply.waited_for_fill))
+    }
+}

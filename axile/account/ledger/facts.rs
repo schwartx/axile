@@ -1,5 +1,5 @@
 //! 账本行的不可变 Python 视图。查询结果拥有该时点的数据，不能借用随后会更新的实体。
-use crate::host::codec::{conversion, evidence, member, observed, PriceValueConversion};
+use crate::runtime::codec::{conversion, evidence, member, observed, PriceValueConversion};
 use axile_accounting::activity::{self, NativeIdentity, OrderRow, TradeRow};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
@@ -45,7 +45,7 @@ macro_rules! snapshot {
             }
             fn __reduce__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, pyo3::types::PyTuple>> {
                 let py = slf.py();
-                (crate::host::codec::restore(py), (slf.get_type(), slf.get()._snapshot(py)?)).into_pyobject(py)
+                (crate::runtime::codec::restore(py), (slf.get_type(), slf.get()._snapshot(py)?)).into_pyobject(py)
             }
             fn __copy__(slf: Py<Self>) -> Py<Self> { slf }
             fn __deepcopy__(slf: Py<Self>, _memo: &Bound<'_, PyDict>) -> Py<Self> { slf }
@@ -76,7 +76,7 @@ order_fields! { snapshot PyOrder [] |order, py| {
     direction: order.direction(py)?,
     order_type: order.order_type(py)?,
     execution_id: &order.execution_id,
-    value_conversion: crate::host::codec::conversion_dict(py, &order.row.2.conversion)?,
+    value_conversion: crate::runtime::codec::conversion_dict(py, &order.row.2.conversion)?,
     raw: order.raw(),
 }
     #[classattr]
@@ -260,7 +260,7 @@ snapshot! { PyTrade {
     order_sys_id: str = (2,order_sys_id),
     offset_flag: str = (2,offset_flag),
 } [] |trade, py| {
-    value_conversion: crate::host::codec::conversion_dict(py, &trade.row.2.conversion)?,
+    value_conversion: crate::runtime::codec::conversion_dict(py, &trade.row.2.conversion)?,
     raw: trade.raw(),
 }
     #[new]
@@ -395,3 +395,21 @@ impl PyOrderStatus {
         activity::terminal(status)
     }
 }
+
+#[pyclass(
+    frozen,
+    name = "PositionQuantities",
+    module = "axile.shared._native._trading"
+)]
+pub(crate) struct PyQuantities {
+    pub row: axile_accounting::resident::PositionQuantities,
+}
+
+view! { PyQuantities {
+    net: f64 = (0),
+    long: f64 = (1),
+    short: f64 = (2),
+    available_long: f64 = (3),
+    available_short: f64 = (4),
+} }
+

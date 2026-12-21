@@ -124,17 +124,17 @@ impl Replay {
         Arc::new_cyclic(|weak|Self{weak:weak.clone(), owner:Default::default(),state:Default::default(),workers:Default::default()})
     }
 }
-impl crate::runtime::plugin::Recording for Replay {
-    fn bind(self:Arc<Self>, account: &Arc<Account>) {
+impl Replay {
+    pub(crate) fn bind(&self, account: &Arc<Account>) {
         let _ = self.owner.set(Arc::downgrade(account));
         let enabled = account.config.lock().unwrap()["replay_recording_enabled"] == true;
         self.configure(account, enabled);
     }
 
-    fn status(&self) -> ReplayStatus {
+    pub(crate) fn status(&self) -> ReplayStatus {
         self.state.lock().unwrap().status.clone()
     }
-    fn configure(&self, account: &Account, enabled: bool) {
+    pub(crate) fn configure(&self, account: &Account, enabled: bool) {
         Python::attach(|py| {
             let mut state = self.state.lock().unwrap();
             state.status.desired = enabled;
@@ -146,7 +146,7 @@ impl crate::runtime::plugin::Recording for Replay {
         });
     }
 
-    fn attach(&self, account: &Account) {
+    pub(crate) fn attach(&self, account: &Account) {
         Python::attach(|py| {
             let mut state = self.state.lock().unwrap();
             state.connected = true;
@@ -156,7 +156,7 @@ impl crate::runtime::plugin::Recording for Replay {
         });
     }
 
-    fn detach(&self) {
+    pub(crate) fn detach(&self) {
         let Some(account) = self.owner.get().and_then(Weak::upgrade) else {
             return;
         };
@@ -167,14 +167,14 @@ impl crate::runtime::plugin::Recording for Replay {
         });
     }
 
-    fn close(&self) {
+    pub(crate) fn close(&self) {
         self.detach();
         for worker in self.workers.lock().unwrap().drain(..) {
             let _ = worker.join();
         }
     }
 
-    fn begin(&self, key: &str, symbols: Vec<&str>) {
+    pub(crate) fn begin(&self, key: &str, symbols: Vec<&str>) {
         let Some(account) = self.owner.get().and_then(Weak::upgrade) else {
             return;
         };
@@ -195,7 +195,7 @@ impl crate::runtime::plugin::Recording for Replay {
             state.execution = Some((key.to_owned(), symbols));
         });
     }
-    fn end(&self, key: &str, reason: &str) {
+    pub(crate) fn end(&self, key: &str, reason: &str) {
         let Some(account) = self.owner.get().and_then(Weak::upgrade) else {
             return;
         };

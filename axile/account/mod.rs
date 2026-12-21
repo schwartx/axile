@@ -6,7 +6,11 @@ mod connection;
 mod error;
 pub(crate) mod execution;
 pub(crate) mod ledger;
-pub(crate) mod plugin;
+pub(crate) mod api;
+mod broker;
+mod codec;
+mod price;
+mod replay;
 pub(crate) use execution::Control;
 mod history;
 mod orders;
@@ -18,8 +22,10 @@ mod watch;
 
 pub(crate) use crate::pb;
 
-use ledger::{Ledger, Risk};
-use plugin::{BrokerHost, Recording};
+use ledger::Ledger;
+use quota::session::Risk;
+use broker::Broker;
+use replay::Replay;
 use axile_storage::account as db;
 pub(crate) use error::{Error, Result};
 use pb::watch_request::Topic;
@@ -54,10 +60,10 @@ pub(crate) struct Account {
     pub broker_type: String,
     pub clock: Arc<clock::Clock>,
     pub config: Mutex<Value>,
-    pub sdk: Box<dyn BrokerHost>,
+    pub sdk: Broker,
     pub ledger: Ledger,
     pub risk: Risk,
-    pub replay: Arc<dyn Recording>,
+    pub replay: Arc<Replay>,
     resources: Mutex<()>,
     pub quota: quota::QuotaStream,
     pub catalog: catalog::Catalog,
@@ -104,7 +110,7 @@ impl Account {
         &self.settings["brokers"][&self.broker_type]
     }
 
-    pub fn start(startup: Startup, ledger: Ledger, sdk: Box<dyn BrokerHost>) -> Result<Option<Running>> {
+    pub fn start(startup: Startup, ledger: Ledger, sdk: Broker) -> Result<Option<Running>> {
         let Startup {
             database,
             account_id,
@@ -132,7 +138,7 @@ impl Account {
             &json!({"account_id":account_id,"now_ms":clock.ms()}),
         )?;
         clock.install();
-        let replay = sdk.recording();
+        let replay = Replay::new();
         let account = Arc::new(Self {
             path: database,
             account_id,
@@ -168,7 +174,7 @@ impl Account {
             closing: AtomicBool::new(false),
             lost: AtomicBool::new(false),
         });
-        account.replay.clone().bind(&account);
+        account.replay.bind(&account);
         account.sdk.bind(&account)?;
         account.recover()?;
         if !diagnostic {

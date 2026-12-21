@@ -4,7 +4,8 @@ use super::{
     assets::{PyAssets, PyPosition},
     facts::{PyOrder, PyTrade},
 };
-use crate::host::{engine::PyQuantities, replay};
+use super::facts::PyQuantities;
+use crate::runtime::replay;
 use axile_accounting::engine;
 use axile_accounting::session::OrderMetadata;
 use axile_accounting::valuation;
@@ -59,8 +60,8 @@ pub(crate) fn error(e: Error) -> PyErr {
 // PyErr 延迟到归还账本借用后再构造 Python 异常。不能在这里触发可能释放 GIL 的异常归一化。
 pyo3::create_exception!(_trading, CommandError, PyRuntimeError);
 
-pub(crate) fn command_error(e: Error) -> PyErr {
-    let f = engine::Failure::from(e);
+pub(crate) fn command_error(e: impl Into<engine::Failure>) -> PyErr {
+    let f = e.into();
     CommandError::new_err((f.message, f.code, f.retry_after))
 }
 
@@ -432,7 +433,7 @@ impl Ledger {
         let (execution_id, intent_id, parent_order_id, position_side, context) = data;
         let context = (
             context.0,
-            crate::host::payload(context.1.bind(py).as_any())?.to_string(),
+            crate::runtime::codec::payload(context.1.bind(py).as_any())?.to_string(),
         );
         Ok(self
             .record_metadata(

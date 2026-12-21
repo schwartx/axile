@@ -4,6 +4,7 @@ use axile_accounting::engine::{
 };
 use axile_accounting::resident::Key;
 use axile_accounting::sizing::Sizing;
+use super::facts::PyQuantities;
 use super::codec::{member, TargetSizingDecision};
 use pyo3::{exceptions::PyValueError, prelude::*};
 use std::collections::HashMap;
@@ -27,23 +28,6 @@ super::facts::view! { PyOrderState {
         self.row.1 == "filled"
     }
 }
-
-#[pyclass(
-    frozen,
-    name = "PositionQuantities",
-    module = "axile.shared._native._trading"
-)]
-pub(crate) struct PyQuantities {
-    pub row: axile_accounting::resident::PositionQuantities,
-}
-
-super::facts::view! { PyQuantities {
-    net: f64 = (0),
-    long: f64 = (1),
-    short: f64 = (2),
-    available_long: f64 = (3),
-    available_short: f64 = (4),
-} }
 
 #[pyclass(frozen, name = "Progress", module = "axile.shared._native._trading")]
 pub(super) struct PyProgress {
@@ -109,7 +93,7 @@ type BrokerSubmission = (
     Option<(String, f64)>,
     &'static str,
 );
-pub(super) use crate::runtime::execution::planning::{Answer,Bounds,ErrorRow,failure};
+use super::planning::{Bounds,ErrorRow};
 pub(super) type Notification = (
     u64,
     &'static str,

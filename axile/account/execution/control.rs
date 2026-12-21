@@ -1,5 +1,5 @@
 use crate::runtime::{clock::Clock, Error, Result};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 
@@ -11,6 +11,29 @@ struct State {
     operator: Option<(String, Option<String>)>,
     operator_ack: Option<String>,
     stop_ack: Option<String>,
+}
+
+enum Stop<'a> {
+    Disconnect(&'a str),
+    ExternalOrder(&'a str),
+    Operator(&'a str, Option<&'a str>),
+    Timeout(i64),
+}
+
+impl State {
+    fn stop<'a>(&'a self, interruption: Option<&'a str>, clock: &Clock) -> Option<Stop<'a>> {
+        if let Some(reason) = &self.failure {
+            Some(Stop::Disconnect(reason))
+        } else if let Some(reason) = interruption {
+            Some(Stop::ExternalOrder(reason))
+        } else if let Some((mode, reason)) = &self.operator {
+            Some(Stop::Operator(mode, reason.as_deref()))
+        } else if self.seconds > 0 && clock.monotonic() >= self.started + self.seconds as f64 {
+            Some(Stop::Timeout(self.seconds))
+        } else {
+            None
+        }
+    }
 }
 
 pub(crate) struct Control {
@@ -51,30 +74,24 @@ impl Control {
         self.cancelled.notify_one();
         self.wake.notify_one();
     }
-    pub fn active(&self, interruption: Option<&str>) -> Option<Value> {
-        let state = self.state.lock().unwrap();
-        let mut data = if let Some(failure) = &state.failure {
-            json!({"trigger":"disconnect","reason":failure})
-        } else if let Some(reason) = interruption {
-            json!({"trigger":"external_order","reason":reason})
-        } else if let Some((mode, reason)) = &state.operator {
-            return Some(json!({"trigger":"operator","reason":reason,"mode":mode}));
-        } else if state.seconds > 0
-            && self.clock.monotonic() >= state.started + state.seconds as f64
-        {
-            json!({"trigger":"timeout","reason":format!("执行总超时（{}s）",state.seconds)})
-        } else {
-            return None;
-        };
-        data["mode"] = json!("graceful");
-        Some(data)
+    // 推进引擎只需要知道是否停止，以及是否同时撤单。
+    pub fn stop_requested(&self, interruption: Option<&str>) -> Option<bool> {
+        self.state.lock().unwrap().stop(interruption, &self.clock)
+            .map(|stop| matches!(stop, Stop::Operator("cancel_pending", _)))
     }
+
     pub fn checkpoint(&self, interruption: Option<&str>) -> Result<()> {
-        let Some(mut fields) = self.active(interruption) else {
+        let mut state = self.state.lock().unwrap();
+        let Some(stop) = state.stop(interruption, &self.clock) else {
             return Ok(());
         };
-        let mut state = self.state.lock().unwrap();
-        let ack = if fields["trigger"] == "operator" {
+        let mut fields = match stop {
+            Stop::Operator(mode, reason) => json!({"trigger":"operator","mode":mode,"reason":reason}),
+            Stop::Disconnect(reason) => json!({"trigger":"disconnect","mode":"graceful","reason":reason}),
+            Stop::ExternalOrder(reason) => json!({"trigger":"external_order","mode":"graceful","reason":reason}),
+            Stop::Timeout(seconds) => json!({"trigger":"timeout","mode":"graceful","reason":format!("执行总超时（{seconds}s）")}),
+        };
+        let ack = if matches!(stop, Stop::Operator(..)) {
             &mut state.operator_ack
         } else {
             &mut state.stop_ack

@@ -1,11 +1,11 @@
 //! 账户执行结论取自同一批品种结果，保留委托和首笔行情的原生快照。
-use super::{assets::PyAssets, facts::PyOrder, price::PyPrice};
+use super::{assets::PyAssets, facts::PyOrder, payload};
 use axile_accounting::conclusion::{self, Evidence, CLOSED};
 use pyo3::{
     prelude::*,
     types::{PyDict, PyList},
 };
-use serde_json::{json, Value};
+use serde_json::json;
 
 #[pyfunction]
 pub(super) fn execution_outcome(status: &str, terminated: bool) -> PyResult<&'static str> {
@@ -141,65 +141,6 @@ pub(super) fn execution_result(
     Ok(head.unbind())
 }
 
-// 委托沿用原生记录格式，不经 Python 序列化。
-pub(crate) fn payload(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
-    use pyo3::types::{PyBool, PyFloat, PyInt, PyString, PyTuple};
-    if obj.is_none() {
-        return Ok(Value::Null);
-    }
-    if let Ok(s) = obj.cast::<PyString>() {
-        return Ok(Value::String(s.to_string_lossy().into_owned()));
-    }
-    if let Ok(b) = obj.cast::<PyBool>() {
-        return Ok(Value::Bool(b.is_true()));
-    }
-    if let Ok(f) = obj.cast::<PyFloat>() {
-        return Ok(axile_storage::number_value(f.value()));
-    }
-    if let Ok(n) = obj.cast::<PyInt>() {
-        return n
-            .str()?
-            .to_str()?
-            .parse::<serde_json::Number>()
-            .map(Value::Number)
-            .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()));
-    }
-    if let Ok(d) = obj.cast::<PyDict>() {
-        let mut out = serde_json::Map::with_capacity(d.len());
-        for (k, v) in d.iter() {
-            out.insert(k.str()?.to_str()?.to_owned(), payload(&v)?);
-        }
-        return Ok(Value::Object(out));
-    }
-    if obj.is_instance_of::<PyList>() || obj.is_instance_of::<PyTuple>() {
-        return obj
-            .try_iter()?
-            .map(|item| payload(&item?))
-            .collect::<PyResult<Vec<_>>>()
-            .map(Value::Array);
-    }
-    if let Ok(order) = obj.cast::<PyOrder>() {
-        return payload(order.get().to_dict(obj.py())?.as_any());
-    }
-    macro_rules! snapshot {
-        ($($kind:ty),*) => {
-            $(if let Ok(view) = obj.cast::<$kind>() {
-                return payload(view.get()._snapshot(obj.py())?.as_any());
-            })*
-        };
-    }
-    snapshot!(
-        PyPrice,
-        PyAssets,
-        super::assets::PyPosition,
-        super::assets::PyFee,
-        super::facts::PyTrade
-    );
-    Err(pyo3::exceptions::PyTypeError::new_err(
-        "无法转换交易扩展字段",
-    ))
-}
-
 #[pyfunction]
 pub(super) fn stage_execution(request: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>> {
     let py = request.py();
@@ -321,4 +262,61 @@ pub(super) fn record_conclusion(
         }
     }
     Ok(scope.is_some())
+}
+
+pub(super) fn result<'py>(
+    py: Python<'py>,
+    run: &super::algorithm::Run,
+    summary: axile_accounting::engine::Summary,
+) -> PyResult<Bound<'py, PyAny>> {
+    let assets = run.snapshot.lock().unwrap().clone_ref(py);
+    let result = execution_result(py, summary, assets)?.into_bound(py);
+    let serialize = py
+        .import("axile.shared.serialization")?
+        .getattr("to_payload")?;
+    for (key, row) in result
+        .as_any()
+        .get_item("symbol_results")?
+        .cast::<PyDict>()?
+        .iter()
+    {
+        let symbol = key.extract::<String>()?;
+        let strategy = run.strategies.bind(py).get_item(&key)?;
+        let name = if row.call_method1("pop", ("confirmation",))?.is_truthy()? {
+            "POSITION-CONFIRMATION".to_owned()
+        } else if let Some(s) = &strategy {
+            s.get_item("name")?.extract()?
+        } else {
+            super::planning::algorithm(py, run, &symbol)?.get_item("method")?.extract()?
+        };
+        row.set_item("algorithm", name)?;
+        row.set_item("first_tick", py.None())?;
+        row.set_item("memory", PyDict::new(py))?;
+        if let Some(s) = strategy {
+            let initial = s.get_item("initial")?;
+            row.set_item("first_tick", &initial)?;
+            row.set_item("memory", serialize.call1((s.get_item("memory")?,))?)?;
+            let reference = s.get_item("reference")?;
+            if !reference.is_none()
+                && reference.getattr("reference_price")?.is_truthy()?
+                && (initial.is_none() || !initial.getattr("book_valid")?.is_truthy()?)
+            {
+                let quote = PyDict::new(py);
+                quote.set_item("price", reference.getattr("reference_price")?)?;
+                quote.set_item("timestamp", reference.getattr("timestamp")?)?;
+                result
+                    .call_method1("setdefault", ("replay_reference_quotes", PyDict::new(py)))?
+                    .set_item(&key, quote)?;
+            }
+            let rejection = s.get_item("rejection")?;
+            let pricing = s.get_item("pricing")?;
+            if !rejection.is_none() {
+                row.set_item("sizing", rejection)?;
+            } else if !pricing.is_none() && !row.get_item("sizing")?.is_none() {
+                pricing.call_method1("annotate", (row.get_item("sizing")?,))?;
+            }
+        }
+        row.set_item("sizing", serialize.call1((row.get_item("sizing")?,))?)?;
+    }
+    Ok(result.into_any())
 }

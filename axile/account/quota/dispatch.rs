@@ -1,5 +1,5 @@
 //! SDK 调用与额度一一绑定。确认回调可能在柜台线程执行，不能重新查找当前会话。
-use super::PyRisk;
+use super::risk::PyRisk;
 use pyo3::{
     exceptions::PyRuntimeError,
     prelude::*,
@@ -13,7 +13,7 @@ thread_local! {
     static COMMAND: RefCell<Option<(String, Py<PyAny>)>> = const { RefCell::new(None) };
 }
 
-pub(super) fn with_command<T>(
+pub(in crate::runtime) fn with_command<T>(
     guard: &Bound<'_, PyAny>,
     engine: &Bound<'_, PyAny>,
     cmd: &Bound<'_, PyAny>,
@@ -34,7 +34,7 @@ pub(super) fn with_command<T>(
 }
 
 #[pyfunction]
-pub(super) fn get_control_session<'py>(owner: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+pub(in crate::runtime) fn get_control_session<'py>(owner: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     if !owner.hasattr("risk")? {
         return owner.getattr("primary_quota");
     }
@@ -43,7 +43,7 @@ pub(super) fn get_control_session<'py>(owner: &Bound<'py, PyAny>) -> PyResult<Bo
 
 #[pyfunction]
 #[pyo3(signature=(owner,operation,call,*,symbol=None,ticket=None,metadata=None))]
-pub(super) fn dispatch<'py>(
+pub(in crate::runtime) fn dispatch<'py>(
     owner: &Bound<'py, PyAny>,
     operation: &str,
     call: &Bound<'py, PyAny>,
@@ -106,7 +106,7 @@ pub(crate) fn request<'py>(
     };
     let counters=risk.try_borrow()?.0.clone();
     let identity=if let Ok(g)=guard.cast::<super::risk::Guard>(){g.get().0.identity.clone()}else{
-        crate::runtime::ledger::quota::Identity{account_id:guard.getattr("account_id")?.extract()?,broker_type:guard.getattr("broker_type")?.extract()?,execution_id:guard.getattr("execution_id")?.extract()?,instance_id:id.clone(),context_kind:"execution".into(),source:"algorithm".into(),started_at_ms:guard.getattr("started_at_ms")?.extract()?}
+        super::counters::Identity{account_id:guard.getattr("account_id")?.extract()?,broker_type:guard.getattr("broker_type")?.extract()?,execution_id:guard.getattr("execution_id")?.extract()?,instance_id:id.clone(),context_kind:"execution".into(),source:"algorithm".into(),started_at_ms:guard.getattr("started_at_ms")?.extract()?}
     };
     let index=super::risk::acquire(guard,&counters,&identity,operation,symbol,order.as_deref(),validate.as_ref())?;
     let input=axile_storage::control_input(fields.as_any())?;
@@ -168,7 +168,7 @@ pub(crate) fn request<'py>(
 
 // 连接诊断独占内存额度，无持久化会话。
 #[pyclass(frozen, get_all, module = "axile.shared._native._trading")]
-pub(super) struct Quota {
+pub(in crate::runtime) struct Quota {
     account_id: Option<u128>,
     execution_id: Option<String>,
     broker_type: String,

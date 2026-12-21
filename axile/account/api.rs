@@ -1,38 +1,11 @@
-//! 账户进程的插件边界。SDK 和算法共享原生账本、额度和时钟，回调只持有账户弱引用。
-mod algorithm;
-mod broker;
-mod catalog;
-mod clock;
-pub(crate) mod codec;
-mod commands;
-mod context;
-pub(crate) mod engine;
-mod errors;
-mod orders;
-mod planning;
-pub(crate) use orders::manual_cancel;
-mod dispatch;
-mod executor;
-mod output;
-mod price;
-pub(crate) mod replay;
-pub(crate) use replay::Replay;
-pub(crate) mod request;
-mod risk;
-pub(crate) use facts::{PyOrder, PyTrade};
-pub(crate) use output::payload;
-pub(crate) use risk::PyRisk;
-
-use crate::runtime::{Account, Result, Startup};
-
-use crate::runtime::ledger::{self, assets, facts, Ledger};
-use crate::runtime::pb;
+//! Python 账户进程入口。回调只持有账户弱引用。
+use super::{
+    broker::Broker, catalog::Instruments, clock::AccountClock, codec, error::Busy, execution,
+    ledger::{self, assets, facts, Ledger}, pb, quota::{dispatch, risk::{self, AccountRisk}}, replay::{self, Replay}, Account, Result, Startup,
+};
 use axile_storage::python::json_to_py;
-pub(crate) use broker::Broker;
-use clock::AccountClock;
 use pyo3::types::{PyBytes, PyWeakrefMethods, PyWeakrefReference};
 use pyo3::{
-    create_exception,
     exceptions::{PyConnectionError, PyRuntimeError},
     prelude::*,
 };
@@ -44,7 +17,40 @@ use std::{
 };
 use tokio::task::JoinHandle;
 
-create_exception!(_core, Busy, PyRuntimeError);
+impl Broker {
+    pub(super) fn bind(&self, account: &Arc<Account>) -> Result<()> {
+        Python::attach(|py| {
+            let sdk = self.plugin.bind(py);
+            let runtime = Bound::new(
+                py,
+                AccountRuntime {
+                    owner: Arc::downgrade(account),
+                    sdk: pyo3::types::PyWeakrefReference::new(sdk)?.unbind(),
+                    recording: account.replay.clone(),
+                    clock: Py::new(py, AccountClock(account.clock.clone()))?,
+                    port: Default::default(),
+                    worker: Default::default(),
+                    done: Default::default(),
+                },
+            )?;
+            let catalog = Bound::new(
+                py,
+                Instruments {
+                    owner: Arc::downgrade(account),
+                    source: Default::default(),
+                    error: sdk.getattr("catalog_error")?.unbind(),
+                },
+            )?;
+            sdk.setattr("runtime", &runtime)?;
+            sdk.setattr("risk", AccountRisk(Arc::downgrade(account)))?;
+            sdk.setattr("replay_recorder", &runtime)?;
+            sdk.setattr("catalog", &catalog)?;
+            let _ = self.catalog.set(catalog.unbind());
+            Ok(())
+        })
+    }
+
+}
 
 #[pyclass(frozen, module = "axile.shared._native._core")]
 struct AccountRuntime {
@@ -116,7 +122,7 @@ impl AccountRuntime {
         };
         let running = py.detach(move || {
             let _entered = pyo3_async_runtimes::tokio::get_runtime().enter();
-            Account::start(startup, ledger, Box::new(broker))
+            Account::start(startup, ledger, broker)
         })?;
         let Some(run) = running else { return Ok(None) };
         let runtime: Py<Self> = sdk.getattr(py, "runtime")?.extract(py)?;
@@ -250,7 +256,7 @@ impl AccountRuntime {
     }
     fn observe(&self, observation: &Bound<'_, PyAny>) -> PyResult<()> {
         let account = self.owner()?;
-        let value = payload(observation)?;
+        let value = codec::payload(observation)?;
         observation.py().detach(|| account.observe(value));
         Ok(())
     }
@@ -302,14 +308,6 @@ impl AccountRuntime {
     }
 }
 
-#[pyclass(frozen)]
-struct AccountRisk(Weak<Account>);
-impl AccountRisk {
-    fn account(&self) -> PyResult<Arc<Account>> {
-        self.0.upgrade().ok_or_else(closed)
-    }
-}
-
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let mut builder = tokio::runtime::Builder::new_multi_thread();
     builder
@@ -353,14 +351,7 @@ pub fn register_trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<codec::TargetSizingDecision>()?;
     m.add_class::<codec::AlgorithmResult>()?;
     m.add_function(wrap_pyfunction!(codec::_bind, m)?)?;
-    m.add_function(wrap_pyfunction!(output::session_closed_scope, m)?)?;
-    m.add_function(wrap_pyfunction!(output::normal_session_skip, m)?)?;
-    m.add_function(wrap_pyfunction!(output::execution_outcome, m)?)?;
-    m.add_function(wrap_pyfunction!(output::record_conclusion, m)?)?;
-    m.add_function(wrap_pyfunction!(output::is_success_status, m)?)?;
     m.add_class::<replay::Capture>()?;
-    m.add_class::<price::PyPrice>()?;
-    m.add_class::<price::PyFeed>()?;
     m.add_class::<dispatch::Quota>()?;
     m.add(
         "AccountControlBlockedError",
@@ -368,16 +359,14 @@ pub fn register_trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     m.add_function(wrap_pyfunction!(dispatch::dispatch, m)?)?;
     m.add_function(wrap_pyfunction!(dispatch::get_control_session, m)?)?;
-    m.add_function(wrap_pyfunction!(request::position_targets, m)?)?;
-    m.add_function(wrap_pyfunction!(request::prepare_execution, m)?)?;
-    m.add_function(wrap_pyfunction!(request::product_deadlines, m)?)?;
-    m.add_function(wrap_pyfunction!(engine::volume_bounds, m)?)?;
     m.add_function(wrap_pyfunction!(codec::index_row, m)?)?;
     m.add_function(wrap_pyfunction!(codec::decode_index, m)?)?;
     m.add_function(wrap_pyfunction!(codec::conversion, m)?)?;
     m.add_function(wrap_pyfunction!(codec::decode_conversion, m)?)?;
+    m.add_class::<super::price::PyPrice>()?;
     m.add_class::<facts::PyOrder>()?;
     m.add_class::<facts::PyTrade>()?;
+    m.add_class::<facts::PyQuantities>()?;
     m.add_class::<assets::PyFee>()?;
     m.add_class::<assets::PyPosition>()?;
     m.add_class::<assets::PyAssets>()?;
@@ -391,21 +380,9 @@ pub fn register_trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     m.add("CommandError", m.py().get_type::<ledger::CommandError>())?;
     m.add_class::<ledger::PyTurnover>()?;
-    m.add_class::<engine::PyCommand>()?;
-    m.add_class::<engine::PyOrderState>()?;
-    m.add_class::<engine::PyQuantities>()?;
-    m.add_class::<engine::PyProgress>()?;
     m.add_class::<risk::PublicRequests>()?;
     m.add_class::<risk::PyRisk>()?;
-    m.add_function(wrap_pyfunction!(executor::preview_weights, m)?)?;
-    m.add_function(wrap_pyfunction!(executor::closed_result, m)?)?;
-    m.add_function(wrap_pyfunction!(output::stage_execution, m)?)?;
-    m.add_function(wrap_pyfunction!(executor::clear_targets, m)?)?;
-    m.add_function(wrap_pyfunction!(executor::futures_scope, m)?)?;
-    m.add_class::<executor::PyExecutor>()?;
-    m.add_class::<context::Leg>()?;
-    m.add_function(wrap_pyfunction!(commands::cancel_all_orders, m)?)?;
-    m.add_class::<executor::PySweep>()?;
     m.add_function(wrap_pyfunction!(start_account_storage, m)?)?;
-    m.add_class::<Ledger>()
+    m.add_class::<Ledger>()?;
+    execution::register(m)
 }

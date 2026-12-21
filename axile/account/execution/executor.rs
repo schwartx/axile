@@ -1,20 +1,78 @@
 //! 单轮执行只借用常驻账本与风控，交易接口调用期间不占用它们。
-use super::engine::{failure, Answer, ErrorRow, Notification, PyCommand, PyOrderState, PyProgress};
+use super::engine::{Notification, PyCommand, PyOrderState, PyProgress};
+use super::planning::{failure, ErrorRow, PlanRow, build_plan};
 use super::{
     assets::PyAssets,
     facts::PyTrade,
-    ledger::{error, views, CommandError},
+    ledger::{command_error, error, views},
     risk::PyRisk,
     Ledger,
 };
-use crate::runtime::execution::{driver::Executor, planning::answer};
+use crate::runtime::quota::counters::Shared;
+use axile_accounting::resident::LedgerResult;
 use axile_accounting::engine::{self, Driver, Intent};
 use axile_accounting::resident::Key;
+use axile_accounting::execution::Positions;
+use axile_accounting::sizing::Specification;
 use pyo3::{exceptions::PyRuntimeError, prelude::*, types::PyDict};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
 };
+pub(crate) struct Executor {
+    pub driver:Mutex<Driver>,
+    pub ledger:Ledger,
+    pub risk:Shared,
+}
+
+impl Executor {
+    pub(super) fn authorize(&self, run:&str, cmd:&engine::Command, now:f64, wall:i64, valuable:Option<bool>) -> Result<bool,engine::Failure> {
+        self.driver.lock().unwrap().authorize_command(&self.ledger.lock(), &self.risk.lock().unwrap().0, run, cmd, now, wall, valuable)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn start(ledger: Ledger, risk: Shared, run:&str, deadline:Option<f64>, flags:(bool,bool), parallel:usize, input:engine::Start, control:String)->LedgerResult<Arc<Self>> {
+        let driver = Driver::start_engine(
+            &mut ledger.lock(),
+            &risk.lock().unwrap().0,
+            run,
+            deadline,
+            flags,
+            parallel,
+            input,
+            control,
+        )
+        ?;
+        Ok(Arc::new(Self {
+            driver: Mutex::new(driver),
+            ledger,
+            risk,
+        }))
+    }
+}
+
+type Answer = (
+    Option<ErrorRow>,
+    Option<String>,
+    Option<Vec<PlanRow>>,
+    Vec<engine::PricingIssue>,
+    Option<String>,
+);
+fn answer((issue, id, plans, rejections, exercise_status): Answer) -> Result<engine::Reply,String> {
+    Ok(engine::Reply {
+        failure: issue.map(failure),
+        id,
+        plans: plans
+            .map(|p| p.into_iter().map(build_plan).collect::<Result<_,_>>())
+            .transpose()?,
+        rejections: rejections
+            .into_iter()
+            .map(engine::pricing_rejection)
+            .collect(),
+        exercise_status,
+    })
+}
+
 pub(super) type Advance = (
     Vec<PyCommand>,
     Vec<Notification>,
@@ -48,22 +106,8 @@ impl PyExecutor {
         let input = super::request::start(request)?;
         let ledger = book.try_borrow(py)?.clone();
         let risk = risk.try_borrow(py)?.0.clone();
-        let driver = Driver::start_engine(
-            &mut ledger.lock(),
-            &risk.lock().unwrap().0,
-            run,
-            deadline,
-            flags,
-            parallel,
-            input,
-            control,
-        )
-        .map_err(error)?;
-        Ok(Self(Arc::new(Executor {
-            driver: Mutex::new(driver),
-            ledger,
-            risk,
-        })))
+        Executor::start(ledger, risk, run, deadline, flags, parallel, input, control)
+            .map(Self).map_err(error)
     }
     pub(super) fn discard_operation(
         &mut self,
@@ -165,17 +209,7 @@ impl PyExecutor {
         wall: i64,
         valuable: Option<bool>,
     ) -> PyResult<bool> {
-        self.driver()
-            .authorize_command(
-                &self.0.ledger.lock(),
-                &self.0.risk.lock().unwrap().0,
-                run,
-                &cmd.0,
-                now,
-                wall,
-                valuable,
-            )
-            .map_err(|e| CommandError::new_err((e.message, e.code, e.retry_after)))
+        self.0.authorize(run, &cmd.0, now, wall, valuable).map_err(command_error)
     }
     fn authorize_request(
         &self,
@@ -300,8 +334,7 @@ impl PyExecutor {
     }
 }
 
-use axile_accounting::execution::Positions;
-use axile_accounting::sizing::Specification;
+
 #[pyfunction]
 pub(super) fn futures_scope(symbol: &str) -> Option<String> {
     axile_accounting::engine::futures_scope(symbol)

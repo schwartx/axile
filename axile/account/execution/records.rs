@@ -1,5 +1,5 @@
 //! 执行回执只记录已发生的事实。重启不从回执恢复交易命令。
-use super::{db, Account, Result};
+use super::{db, Account, Error, Result};
 use axile_accounting::conclusion;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -181,5 +181,76 @@ fn evidence(row: &Value) -> conclusion::Evidence {
         traded: ["orders", "trades"]
             .iter()
             .any(|key| row[key].as_array().is_some_and(|v| !v.is_empty())),
+    }
+}
+
+impl Account {
+    pub(super) fn stage_result(
+        &self, row: &Value, facts: &Value, mut raw: Value, elapsed: f64, notification: Value,
+    ) -> Result<(Value, String)> {
+        let key = &row["execution_id"];
+        let status = raw["status"]
+            .as_str()
+            .ok_or_else(|| Error::invalid("缺少执行状态"))?
+            .to_string();
+        raw["execution_kind"] = row["kind"].clone();
+        raw["broker_type"] = json!(self.broker_type);
+        raw["execution_time"] = json!(elapsed);
+        raw["success"] = json!(conclusion::success(&status));
+        raw["outcome"] = json!(conclusion::outcome_from_status(&status)
+            .ok_or_else(|| Error::invalid("无效执行状态"))?);
+        let fields = if facts["server_notification"] == true {
+            self.notification(facts, notification, &raw["account_assets"])
+        } else {
+            Value::Null
+        };
+        let request = json!({"account_id":self.account_id,"execution_id":key,"created_at":self.clock.now(),"raw_result":raw});
+        let staged = axile_storage::stage_execution(&self.path, request)?;
+        Ok((
+            json!({"account_id":self.account_id,"execution_id":key,
+            "staged_id":staged["record_id"],"notification":fields}),
+            staged["status"].as_str().unwrap().to_owned(),
+        ))
+    }
+
+    fn notification(&self, facts: &Value, snapshot: Value, assets: &Value) -> Value {
+        let mut inputs = json!({});
+        for name in [
+            "broker_type",
+            "curr_target",
+            "target_mode",
+            "last_target",
+            "algorithm",
+            "symbol_algorithms",
+            "product_algorithms",
+            "trade_rules",
+            "futures_close_policy",
+            "forbidden_symbols",
+            "risk_symbols",
+            "execution_timeout",
+            "feishu_account",
+        ] {
+            if let Some(value) = facts.get(name) {
+                inputs[name] = value.clone();
+            }
+        }
+        let mut current = self
+            .ledger
+            .notification_assets(assets, &snapshot)
+            .unwrap_or_else(|_| assets.clone());
+        if let Some(data) = current.as_object_mut() {
+            data.remove("raw");
+            for position in data
+                .get_mut("positions")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(row) = position.as_object_mut() {
+                    row.remove("raw");
+                }
+            }
+        }
+        json!({"inputs":inputs,"assets":current,"now":self.clock.now(),"account_mark":self.sdk.account_mark().unwrap_or_default()})
     }
 }

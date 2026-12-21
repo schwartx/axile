@@ -31,6 +31,7 @@ def _settings():
             "trading_day_source": plugin.trading_day_source,
             "settlement_queries": plugin.settlement_queries,
             "check_orders": plugin.check_orders,
+            "max_parallel_symbols": plugin.max_parallel_symbols,
             "manual_quantities": plugin.manual_quantities,
             "windows": [[window.start, window.end] for window in schedule.windows],
             "calendar": calendar.calendar_id if calendar else None,

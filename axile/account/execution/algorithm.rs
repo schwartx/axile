@@ -1,52 +1,34 @@
 //! 一轮算法共享 Rust 驱动和账本。只有策略协程和 Future 回调在 asyncio 线程运行。
 use super::{
-    commands, context::Leg, dispatch, engine::PyCommand, executor::PyExecutor, payload, planning,
+    commands, context::Leg, dispatch, engine::PyCommand, executor::PyExecutor, payload, output,
     Ledger, PyTrade,
 };
 use crate::runtime::{
-    clock::Clock,
+    broker::Broker,
+    ledger::assets::PyAssets,
     execution::{
-        driver::{AlgorithmHost, Response, Run as NativeRun},
-        planning::{answer, failure},
+        driver::{Response, Run as NativeRun},
+        planning::failure,
     },
-    Error, Result,
+    Result,
 };
 use axile_accounting::engine::{Command, Notice, Reply, Summary};
 use pyo3::{exceptions::PyMemoryError, prelude::*, types::PyDict};
 use serde_json::Value;
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex},
 };
 
-pub(super) struct Algorithm {
-    sdk: Py<PyAny>,
-    inputs: Py<PyDict>,
-    run: OnceLock<Py<Run>>,
-}
-
-impl Algorithm {
-    pub fn new(py: Python<'_>, sdk: Py<PyAny>) -> Self {
-        Self {
-            sdk,
-            inputs: PyDict::new(py).unbind(),
-            run: OnceLock::new(),
-        }
-    }
-    fn run<'py>(&self, py: Python<'py>) -> &Bound<'py, Run> {
-        self.run.get().unwrap().bind(py)
-    }
-}
+pub(super) struct Algorithm(Py<Run>);
 
 #[pyclass(frozen)]
 pub(super) struct Run {
     pub native: Arc<NativeRun>,
-    pub key: String,
     pub owner: Py<PyAny>,
     pub book: Py<Ledger>,
     pub engine: Py<PyExecutor>,
-    pub clock: Arc<Clock>,
-    pub inputs: Py<PyDict>,
+    pub snapshot: Mutex<Py<PyAssets>>,
     pub strategies: Py<PyDict>,
     pub legs: Py<PyDict>,
     guard: Py<PyAny>,
@@ -56,9 +38,6 @@ pub(super) struct Run {
 }
 
 impl Run {
-    pub fn input<'py>(&self, py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
-        self.inputs.bind(py).as_any().get_item(name)
-    }
     pub fn strategy<'py>(&self, py: Python<'py>, symbol: &str) -> PyResult<Bound<'py, PyAny>> {
         self.strategies.bind(py).as_any().get_item(symbol)
     }
@@ -113,13 +92,12 @@ impl Run {
             .remove(&ticket)
             .map(|(_, future)| future)
     }
-    fn withdraw(&self, py: Python<'_>, ticket: u64, future: &Bound<'_, PyAny>) -> PyResult<()> {
+    fn withdraw(&self, ticket: u64, future: &Bound<'_, PyAny>) -> PyResult<()> {
         let holder = self.waiting.lock().unwrap().remove(&ticket);
         if let Some((leg, _)) = holder {
             if future.call_method0("cancelled")?.is_truthy()? {
-                self.engine
-                    .try_borrow_mut(py)?
-                    .withdraw(&self.key, leg, ticket);
+                self.native.engine.driver.lock().unwrap()
+                    .withdraw(&self.native.key, leg, ticket);
                 self.native.control.wake.notify_one();
             }
         }
@@ -157,30 +135,10 @@ fn failed(py: Python<'_>, error: PyErr) -> Response {
     }
 }
 
-impl AlgorithmHost for Algorithm {
-    fn read_assets(&self, key: &str, positions: bool, quantity: bool) -> Result<Value> {
+impl Algorithm {
+    pub(super) fn start(broker: &Broker, native: Arc<NativeRun>, snapshot: Py<PyAssets>) -> Result<Arc<Self>> {
         Python::attach(|py| {
-            let assets = self
-                .sdk
-                .bind(py)
-                .call_method1("initial_assets", (key, positions, quantity))?;
-            self.inputs.bind(py).set_item("snapshot", &assets)?;
-            Ok(payload(&assets)?)
-        })
-    }
-    fn max_parallel(&self) -> Result<Option<usize>> {
-        Python::attach(|py| {
-            Ok(self
-                .sdk
-                .bind(py)
-                .getattr("plugin")?
-                .getattr("max_parallel_symbols")?
-                .extract()?)
-        })
-    }
-    fn start(&self, native: Arc<NativeRun>) -> Result<()> {
-        Python::attach(|py| {
-            let sdk = self.sdk.bind(py);
+            let sdk = broker.plugin.bind(py);
             let book = sdk
                 .getattr("ledger")?
                 .cast_into::<Ledger>()
@@ -193,12 +151,10 @@ impl AlgorithmHost for Algorithm {
             let run = Bound::new(
                 py,
                 Run {
-                    key: native.key.clone(),
-                    owner: self.sdk.clone_ref(py),
+                    owner: broker.plugin.clone_ref(py),
                     book: book.clone().unbind(),
                     engine,
-                    clock: native.control.clock.clone(),
-                    inputs: self.inputs.clone_ref(py),
+                    snapshot: Mutex::new(snapshot),
                     strategies: PyDict::new(py).unbind(),
                     legs: PyDict::new(py).unbind(),
                     guard: guard.unbind(),
@@ -209,22 +165,21 @@ impl AlgorithmHost for Algorithm {
                 },
             )?;
             book.setattr("on_change", run.getattr("signal")?)?;
-            let _ = self.run.set(run.unbind());
-            Ok(())
+            Ok(Arc::new(Self(run.unbind())))
         })
     }
-    fn launch(&self, command: Arc<Command>) -> Result<()> {
+    pub(super) fn launch(&self, command: Arc<Command>) -> Result<()> {
         Python::attach(|py| {
-            let run = self.run(py);
+            let run = self.0.bind(py);
             run.get()
                 .runner
                 .call_method1(py, "launch", (run, PyCommand(command)))?;
             Ok(())
         })
     }
-    fn perform(&self, command: Arc<Command>) -> Response {
+    pub(super) fn perform(&self, command: Arc<Command>) -> Response {
         Python::attach(|py| {
-            let run = self.run(py);
+            let run = self.0.bind(py);
             let state = run.get();
             let perform = || {
                 let cmd = Bound::new(py, PyCommand(command))?;
@@ -247,17 +202,14 @@ impl AlgorithmHost for Algorithm {
                 result
             };
             match perform() {
-                Ok(value) => match answer(value) {
-                    Ok(reply) => Response::Success(reply),
-                    Err(err) => Response::Fatal(Error::invalid(err)),
-                },
+                Ok(reply) => Response::Success(reply),
                 Err(err) => failed(py, err),
             }
         })
     }
-    fn deliver(&self, notices: Vec<Notice>) -> Result<()> {
+    pub(super) fn deliver(&self, notices: Vec<Notice>) -> Result<()> {
         Python::attach(|py| {
-            let run = self.run(py).get();
+            let run = self.0.bind(py).get();
             let resolve = py
                 .import("axile.algorithms.core.context")?
                 .getattr("_resolve")?;
@@ -269,15 +221,15 @@ impl AlgorithmHost for Algorithm {
                 run.event_loop.call_method1(
                     py,
                     "call_soon_threadsafe",
-                    (&resolve, self.run(py), n.ticket, result, error),
+                    (&resolve, self.0.bind(py), n.ticket, result, error),
                 )?;
             }
             Ok(())
         })
     }
-    fn close(&self) -> Result<()> {
+    pub(super) fn close(&self) -> Result<()> {
         Python::attach(|py| {
-            let run = self.run(py).get();
+            let run = self.0.bind(py).get();
             run.book.setattr(py, "on_change", py.None())?;
             run.runner.call_method0(py, "close")?;
             for leg in run.legs.bind(py).keys().extract::<Vec<u64>>()? {
@@ -286,11 +238,11 @@ impl AlgorithmHost for Algorithm {
             Ok(())
         })
     }
-    fn output(&self, summary: Summary) -> Result<Value> {
+    pub(super) fn output(&self, summary: Summary) -> Result<Value> {
         Python::attach(|py| {
-            Ok(payload(&planning::result(
+            Ok(payload(&output::result(
                 py,
-                self.run(py).get(),
+                self.0.bind(py).get(),
                 summary,
             )?)?)
         })

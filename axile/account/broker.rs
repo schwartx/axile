@@ -1,12 +1,10 @@
 use super::{
     catalog::Instruments,
-    risk::Lease,
-    Account, AccountRisk, AccountRuntime,
+    codec::payload,
+    ledger::{assets::PyAssets, facts::{PyOrder, PyTrade}},
+    pb, Error, Result,
 };
-use crate::{
-    host::{payload, PyOrder, PyTrade},
-    runtime::{pb, Error, Result},
-};
+use axile_accounting::sizing::Specification;
 use axile_accounting::{
     activity::{OrderRow, TradeRow},
     assets::BasisRow,
@@ -17,18 +15,17 @@ use pyo3::{prelude::*, types::PyDict};
 use serde_json::Value;
 use std::{
     collections::HashMap,
-    sync::{Arc, OnceLock},
+    sync::OnceLock,
 };
 
 pub(crate) struct Broker {
     pub(super) plugin: Py<PyAny>,
     pub(super) catalog: OnceLock<Py<Instruments>>,
-    replay: Arc<super::Replay>,
 }
 
 pub(crate) struct Progress(Py<PyAny>);
-impl ProgressSink for Progress {
-    fn finish(&self, issue: Option<&Error>) -> Result<()> {
+impl Progress {
+    pub(super) fn finish(&self, issue: Option<&Error>) -> Result<()> {
         Python::attach(|py| {
             let args = issue.map(|e| json_to_py(py, &e.details)).transpose()?;
             self.0.call1(py, (args,))?;
@@ -37,13 +34,17 @@ impl ProgressSink for Progress {
     }
 }
 
-use crate::runtime::plugin::{BrokerHost, Prices, ProgressSink, Recording};
+pub(crate) type Prices = (
+    Vec<(String, f64, Specification, Value)>,
+    HashMap<String, Value>,
+);
+
+
 impl Broker {
     pub fn new(plugin: Py<PyAny>) -> Self {
         Self {
             plugin,
             catalog: OnceLock::new(),
-            replay: super::Replay::new(),
         }
     }
 
@@ -51,13 +52,13 @@ impl Broker {
         Ok(Python::attach(|py| f(self.plugin.bind(py)))?)
     }
 }
-impl BrokerHost for Broker {
-    fn portfolio(&self, code: &str, key: &str, settings: &Value) -> Result<Value> {
+impl Broker {
+    pub(super) fn portfolio(&self, code: &str, key: &str, settings: &Value) -> Result<Value> {
         self.call(|sdk| {
             payload(&sdk.call_method1("portfolio", (code, key, json_to_py(sdk.py(), settings)?))?)
         })
     }
-    fn preview(&self, code: &str, settings: &Value) -> Result<Value> {
+    pub(super) fn preview(&self, code: &str, settings: &Value) -> Result<Value> {
         self.call(|sdk| {
             payload(&sdk.call_method1(
                 "portfolio",
@@ -65,50 +66,7 @@ impl BrokerHost for Broker {
             )?)
         })
     }
-    fn algorithm(&self) -> Result<Arc<dyn crate::runtime::execution::driver::AlgorithmHost>> {
-        Ok(Python::attach(|py| {
-            Arc::new(super::algorithm::Algorithm::new(
-                py,
-                self.plugin.clone_ref(py),
-            ))
-        }))
-    }
-    fn recording(&self) -> Arc<dyn Recording> {
-        self.replay.clone()
-    }
-    fn bind(&self, account: &Arc<Account>) -> Result<()> {
-        Python::attach(|py| {
-            let sdk = self.plugin.bind(py);
-            let runtime = Bound::new(
-                py,
-                AccountRuntime {
-                    owner: Arc::downgrade(account),
-                    sdk: pyo3::types::PyWeakrefReference::new(sdk)?.unbind(),
-                    recording: self.replay.clone(),
-                    clock: Py::new(py, super::AccountClock(account.clock.clone()))?,
-                    port: Default::default(),
-                    worker: Default::default(),
-                    done: Default::default(),
-                },
-            )?;
-            let catalog = Bound::new(
-                py,
-                Instruments {
-                    owner: Arc::downgrade(account),
-                    source: Default::default(),
-                    error: sdk.getattr("catalog_error")?.unbind(),
-                },
-            )?;
-            sdk.setattr("runtime", &runtime)?;
-            sdk.setattr("risk", AccountRisk(Arc::downgrade(account)))?;
-            sdk.setattr("replay_recorder", &runtime)?;
-            sdk.setattr("catalog", &catalog)?;
-            let _ = self.catalog.set(catalog.unbind());
-            Ok(())
-        })
-    }
-
-    fn fetch(&self, request: pb::InstrumentsRequest) -> Result<pb::Instruments> {
+    pub(super) fn fetch(&self, request: pb::InstrumentsRequest) -> Result<pb::Instruments> {
         Python::attach(|py| {
             let catalog = self.catalog.get().unwrap().get();
             let expired = || Error::unavailable("合约来源已经失效");
@@ -135,26 +93,26 @@ impl BrokerHost for Broker {
             })
         })
     }
-    fn login(&self) -> Result<()> {
+    pub(super) fn login(&self) -> Result<()> {
         self.call(|sdk| sdk.call_method0("login").map(drop))
     }
-    fn create(&self) -> Result<()> {
+    pub(super) fn create(&self) -> Result<()> {
         self.call(|sdk| sdk.call_method0("create").map(drop))
     }
-    fn connect(&self) -> Result<()> {
+    pub(super) fn connect(&self) -> Result<()> {
         self.call(|sdk| sdk.call_method0("connect").map(drop))
     }
-    fn connected(&self) -> Result<bool> {
+    pub(super) fn connected(&self) -> Result<bool> {
         self.call(|sdk| {
             sdk.getattr("broker")?
                 .call_method0("is_connected")?
                 .extract()
         })
     }
-    fn close(&self) -> Result<()> {
+    pub(super) fn close(&self) -> Result<()> {
         self.call(|sdk| sdk.call_method0("close").map(drop))
     }
-    fn revision(&self) -> Result<Option<(u64, bool)>> {
+    pub(super) fn revision(&self) -> Result<Option<(u64, bool)>> {
         self.call(|sdk| {
             let broker = sdk.getattr("broker")?;
             if broker.is_none() {
@@ -168,14 +126,14 @@ impl BrokerHost for Broker {
             )))
         })
     }
-    fn progress(&self, connected: bool) -> Result<Box<dyn ProgressSink>> {
+    pub(super) fn progress(&self, connected: bool) -> Result<Progress> {
         self.call(|sdk| {
-            Ok(Box::new(Progress(
+            Ok(Progress(
                 sdk.call_method1("progress", (connected,))?.unbind(),
-            )) as Box<dyn ProgressSink>)
+            ))
         })
     }
-    fn step(&self, name: &str, status: &str, details: &Value) -> Result<()> {
+    pub(super) fn step(&self, name: &str, status: &str, details: &Value) -> Result<()> {
         self.call(|sdk| {
             sdk.getattr("broker")?
                 .getattr("connection")?
@@ -183,22 +141,31 @@ impl BrokerHost for Broker {
             Ok(())
         })
     }
-    fn market_status(&self) -> Result<Option<String>> {
+    pub(super) fn market_status(&self) -> Result<Option<String>> {
         self.call(|sdk| sdk.call_method0("market_status")?.extract())
     }
-    fn estimate(&self, subscribed: bool) -> Result<Value> {
+    pub(super) fn estimate(&self, subscribed: bool) -> Result<Value> {
         self.call(|sdk| payload(&sdk.call_method1("estimate", (subscribed,))?))
     }
-    fn canonical(&self, symbol: &str) -> Result<String> {
+    pub(super) fn canonical(&self, symbol: &str) -> Result<String> {
         self.call(|sdk| sdk.call_method1("canonical", (symbol,))?.extract())
     }
-    fn assets(&self) -> Result<Value> {
+    pub(super) fn initial_assets(
+        &self, key: &str, positions: bool, quantity: bool,
+    ) -> Result<(Value, Py<PyAssets>)> {
+        self.call(|sdk| {
+            let assets = sdk.call_method1("initial_assets", (key, positions, quantity))?;
+            Ok((payload(&assets)?, assets.extract()?))
+        })
+    }
+
+    pub(super) fn assets(&self) -> Result<Value> {
         self.call(|sdk| payload(&sdk.call_method0("assets")?))
     }
-    fn cash_flows(&self) -> Result<Value> {
+    pub(super) fn cash_flows(&self) -> Result<Value> {
         self.call(|sdk| payload(&sdk.call_method0("cash_flows")?))
     }
-    fn income(&self, day: &str) -> Result<Vec<pb::Income>> {
+    pub(super) fn income(&self, day: &str) -> Result<Vec<pb::Income>> {
         self.call(|sdk| {
             sdk.call_method1("income", (day,))?
                 .try_iter()?
@@ -219,49 +186,49 @@ impl BrokerHost for Broker {
                 .collect()
         })
     }
-    fn signal_parameters(&self, symbols: Vec<String>) -> Result<Value> {
+    pub(super) fn signal_parameters(&self, symbols: Vec<String>) -> Result<Value> {
         self.call(|sdk| payload(&sdk.call_method1("signal_parameters", (symbols,))?))
     }
-    fn margin_rates(&self, symbol: &str) -> Result<Value> {
+    pub(super) fn margin_rates(&self, symbol: &str) -> Result<Value> {
         self.call(|sdk| payload(&sdk.call_method1("margin_rates", (symbol,))?))
     }
-    fn signal_rates(&self, symbol: &str) -> Result<Value> {
+    pub(super) fn signal_rates(&self, symbol: &str) -> Result<Value> {
         self.call(|sdk| payload(&sdk.call_method1("signal_rates", (symbol,))?))
     }
-    fn commission_rates(&self, symbol: &str) -> Result<Value> {
+    pub(super) fn commission_rates(&self, symbol: &str) -> Result<Value> {
         self.call(|sdk| payload(&sdk.call_method1("commission_rates", (symbol,))?))
     }
-    fn statement(&self, day: &str) -> Result<Value> {
+    pub(super) fn statement(&self, day: &str) -> Result<Value> {
         self.call(|sdk| payload(&sdk.call_method1("statement", (day,))?))
     }
-    fn valuation_quote(&self, symbol: &str) -> Result<Value> {
+    pub(super) fn valuation_quote(&self, symbol: &str) -> Result<Value> {
         self.call(|sdk| payload(&sdk.call_method1("valuation_quote", (symbol,))?))
     }
-    fn product_instruments(&self, symbols: Vec<String>) -> Result<Vec<pb::Instrument>> {
+    pub(super) fn product_instruments(&self, symbols: Vec<String>) -> Result<Vec<pb::Instrument>> {
         self.call(|sdk| sdk.call_method1("product_instruments", (symbols,))?.extract())
     }
-    fn validate_cancel(&self, key: &Key) -> Result<()> {
+    pub(super) fn validate_cancel(&self, key: &Key) -> Result<()> {
         self.call(|sdk| {
             sdk.call_method1("validate_cancel", (&key.0, &key.1))
                 .map(drop)
         })
     }
-    fn cancel(&self, key: &Key, event: &str) -> Result<bool> {
-        self.call(|sdk| crate::host::manual_cancel(sdk, key, event))
+    pub(super) fn cancel(&self, key: &Key, event: &str) -> Result<bool> {
+        self.call(|sdk| super::execution::orders::manual_cancel(sdk, key, event))
     }
-    fn refresh_orders(&self) -> Result<()> {
+    pub(super) fn refresh_orders(&self) -> Result<()> {
         self.call(|sdk| {
             sdk.call_method0("refresh_orders")?;
             Ok(())
         })
     }
-    fn reconcile_order(&self, key: &Key) -> Result<()> {
+    pub(super) fn reconcile_order(&self, key: &Key) -> Result<()> {
         self.call(|sdk| {
             sdk.call_method1("reconcile_order", (&key.0, &key.1))?;
             Ok(())
         })
     }
-    fn recent_orders(&self, symbol: Option<&str>) -> Result<Vec<OrderRow>> {
+    pub(super) fn recent_orders(&self, symbol: Option<&str>) -> Result<Vec<OrderRow>> {
         self.call(|sdk| {
             sdk.call_method1("recent_orders", (symbol,))?
                 .try_iter()?
@@ -269,7 +236,7 @@ impl BrokerHost for Broker {
                 .collect()
         })
     }
-    fn recent_trades(&self, symbol: Option<&str>) -> Result<Vec<TradeRow>> {
+    pub(super) fn recent_trades(&self, symbol: Option<&str>) -> Result<Vec<TradeRow>> {
         self.call(|sdk| {
             sdk.call_method1("recent_trades", (symbol,))?
                 .try_iter()?
@@ -277,7 +244,7 @@ impl BrokerHost for Broker {
                 .collect()
         })
     }
-    fn repair_trades(&self) -> Result<Vec<Value>> {
+    pub(super) fn repair_trades(&self) -> Result<Vec<Value>> {
         self.call(|sdk| {
             sdk.call_method0("repair_trades")?
                 .try_iter()?
@@ -285,13 +252,13 @@ impl BrokerHost for Broker {
                 .collect()
         })
     }
-    fn history_prices(&self, symbol: &str, closes: Vec<i64>) -> Result<HashMap<i64, f64>> {
+    pub(super) fn history_prices(&self, symbol: &str, closes: Vec<i64>) -> Result<HashMap<i64, f64>> {
         self.call(|sdk| {
             sdk.call_method1("history_prices", (symbol, closes))?
                 .extract()
         })
     }
-    fn history_trades(&self, orders: &[Value]) -> Result<Vec<Value>> {
+    pub(super) fn history_trades(&self, orders: &[Value]) -> Result<Vec<Value>> {
         self.call(|sdk| {
             sdk.call_method1(
                 "history_trades",
@@ -302,13 +269,13 @@ impl BrokerHost for Broker {
             .collect()
         })
     }
-    fn split_positions(&self) -> Result<bool> {
+    pub(super) fn split_positions(&self) -> Result<bool> {
         self.call(|sdk| sdk.call_method0("split_positions")?.extract())
     }
-    fn account_mark(&self) -> Result<Value> {
+    pub(super) fn account_mark(&self) -> Result<Value> {
         self.call(|sdk| payload(&sdk.getattr("broker")?.getattr("account_mark")?))
     }
-    fn resolve_symbols(&self, facts: &mut Value, key: Option<&str>) -> Result<()> {
+    pub(super) fn resolve_symbols(&self, facts: &mut Value, key: Option<&str>) -> Result<()> {
         self.call(|sdk| {
             let broker: String = sdk.getattr("broker_type")?.extract()?;
             let session = sdk.getattr("session_kind")?;
@@ -388,7 +355,7 @@ impl BrokerHost for Broker {
         })
     }
 
-    fn sizing_inputs(
+    pub(super) fn sizing_inputs(
         &self,
         assets: BasisRow,
         prices: &[(&str, f64)],
@@ -400,7 +367,7 @@ impl BrokerHost for Broker {
             let serialize = py
                 .import("axile.shared.serialization")?
                 .getattr("to_payload")?;
-            let assets = Bound::new(py, super::assets::PyAssets::view(py, assets)?)?;
+            let assets = Bound::new(py, PyAssets::view(py, assets)?)?;
             let symbols = prices
                 .iter()
                 .filter(|(_, w)| *w != 0.)
@@ -436,27 +403,3 @@ impl BrokerHost for Broker {
     }
 }
 
-#[pymethods]
-impl AccountRisk {
-    #[getter]
-    fn primary(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
-        Ok(super::risk::Guard::primary(py, &*self.account()?)?.map(Py::into_any))
-    }
-    #[getter]
-    fn native(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        Ok(Py::new(py, super::PyRisk(self.account()?.risk.native.clone()))?.into_any())
-    }
-    fn background(&self, py: Python<'_>, _config: &Bound<'_, PyAny>) -> PyResult<Lease> {
-        let account = self.account()?;
-        Lease::new(py, &account, None)
-    }
-    fn catalog(
-        &self,
-        py: Python<'_>,
-        _config: &Bound<'_, PyAny>,
-        check: Py<PyAny>,
-    ) -> PyResult<Lease> {
-        let account = self.account()?;
-        Lease::new(py, &account, Some(check))
-    }
-}

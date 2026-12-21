@@ -1,13 +1,13 @@
 //! 将 SDK 的额度凭据绑定到当前原生会话。
-use super::{Account,AccountClock};
-use crate::runtime::ledger::{quota::{Counters,Shared,Identity,Permit},risk::Session};
+use crate::runtime::{Account, clock::AccountClock};
+use super::{counters::{Counters,Shared,Identity,Permit},session::Session};
 use axile_accounting::control::{Quota,Policy};
 use pyo3::{prelude::*,exceptions::PyConnectionError};
 use std::{cell::RefCell,sync::{Arc,Weak}};
 // 公共端点按网络出口共享限流，签名请求使用各自的账户额度。
 #[pyclass(name = "PublicRequests", module = "axile.shared._native._trading")]
 #[derive(Default)]
-pub(super) struct PublicRequests(Quota);
+pub(in crate::runtime) struct PublicRequests(Quota);
 #[pymethods]
 impl PublicRequests {
     #[new]
@@ -31,7 +31,7 @@ impl PyRisk{
     #[new]
     fn new()->Self{Self::default()}
     #[pyo3(signature=(id,identity,source,policy,ms,path=None,active=None))]
-    pub(super) fn open_control(&self,py:Python<'_>,id:String,identity:(Option<u128>,String),source:String,policy:Policy,ms:i64,path:Option<String>,active:Option<String>)->PyResult<()>{
+    pub(in crate::runtime) fn open_control(&self,py:Python<'_>,id:String,identity:(Option<u128>,String),source:String,policy:Policy,ms:i64,path:Option<String>,active:Option<String>)->PyResult<()>{
         Ok(py.detach(||Counters::open_control(&self.0,id,identity,source,policy,ms,path,active))?)
     }
     fn wake(&self){self.0.lock().unwrap().wake();}
@@ -39,10 +39,10 @@ impl PyRisk{
     fn signal(&self,ticket:Option<u64>){self.0.lock().unwrap().signal(ticket);}
 }
 #[pyclass(frozen)]
-pub(super) struct Guard(pub Session,Option<Py<PyAny>>);
+pub(in crate::runtime) struct Guard(pub Session,Option<Py<PyAny>>);
 thread_local!{static CATALOG:RefCell<Option<Py<Guard>>>=const{RefCell::new(None)};}
 impl Guard{
-    pub(super) fn primary(py:Python<'_>,account:&Account)->PyResult<Option<Py<Self>>>{
+    pub(in crate::runtime) fn primary(py:Python<'_>,account:&Account)->PyResult<Option<Py<Self>>>{
         if let Some(guard)=CATALOG.with_borrow(|g|g.as_ref().map(|v|v.clone_ref(py))){return Ok(Some(guard));}
         account.risk.primary().map(|s|Py::new(py,Self(s,None))).transpose()
     }
@@ -79,7 +79,7 @@ impl Guard{
 }
 
 #[pyclass(frozen)]
-pub(super) struct Lease{account:Weak<Account>,guard:Py<Guard>}
+pub(in crate::runtime) struct Lease{account:Weak<Account>,guard:Py<Guard>}
 impl Lease{
     pub fn new(py:Python<'_>,account:&Arc<Account>,check:Option<Py<PyAny>>)->PyResult<Self>{
         let session=py.detach(||account.risk.lease(account,check.is_some()))?;
@@ -100,7 +100,7 @@ impl Lease{
         Ok(py.detach(||account.risk.release_lease(&account,guard.0.clone(),catalog))?)
     }
 }
-pub(super) fn acquire(io:&Bound<'_,PyAny>,risk:&Shared,identity:&Identity,op:&str,symbol:Option<&str>,order:Option<&str>,validate:Option<&Bound<'_,PyAny>>)->PyResult<usize>{
+pub(in crate::runtime) fn acquire(io:&Bound<'_,PyAny>,risk:&Shared,identity:&Identity,op:&str,symbol:Option<&str>,order:Option<&str>,validate:Option<&Bound<'_,PyAny>>)->PyResult<usize>{
     let py=io.py();
     let permit:Permit=match validate{Some(check)=>check.call0()?.extract()?,None=>(None,false,None)};
     let guard=io.cast::<Guard>().ok().map(Bound::get);
@@ -125,4 +125,37 @@ pub(super) fn acquire(io:&Bound<'_,PyAny>,risk:&Shared,identity:&Identity,op:&st
         }else{py.detach(||runtime.block_on(event.notified()));}
         Ok(())
     })
+}
+
+#[pyclass(frozen)]
+pub(in crate::runtime) struct AccountRisk(pub(in crate::runtime) Weak<Account>);
+impl AccountRisk {
+    fn account(&self) -> PyResult<Arc<Account>> {
+        self.0.upgrade().ok_or_else(|| pyo3::exceptions::PyConnectionError::new_err("账户已关闭"))
+    }
+}
+
+#[pymethods]
+impl AccountRisk {
+    #[getter]
+    fn primary(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        Ok(Guard::primary(py, &*self.account()?)?.map(Py::into_any))
+    }
+    #[getter]
+    fn native(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(Py::new(py, PyRisk(self.account()?.risk.native.clone()))?.into_any())
+    }
+    fn background(&self, py: Python<'_>, _config: &Bound<'_, PyAny>) -> PyResult<Lease> {
+        let account = self.account()?;
+        Lease::new(py, &account, None)
+    }
+    fn catalog(
+        &self,
+        py: Python<'_>,
+        _config: &Bound<'_, PyAny>,
+        check: Py<PyAny>,
+    ) -> PyResult<Lease> {
+        let account = self.account()?;
+        Lease::new(py, &account, Some(check))
+    }
 }

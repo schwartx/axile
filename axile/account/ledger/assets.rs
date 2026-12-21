@@ -1,6 +1,6 @@
 //! 持仓、资金、费用原样保留账本的结构化观测。展示原文不参与计算。
 use super::facts::snapshot;
-use crate::host::codec::{copy_dict, index_dict, index_row, observed};
+use crate::runtime::codec::{copy_dict, index_dict, index_row, observed};
 use axile_accounting::{
     assets::{self, BasisRow, Detail, FeeRow, Header, Index, Settlement},
     resident::PositionRow,
@@ -123,7 +123,7 @@ position_fields! { snapshot PyPosition [] |position, py| {
     #[getter]
     fn direction<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let value = if self.net { Self::NET } else if self.row.1 { Self::LONG } else { Self::SHORT };
-        crate::host::codec::member(py, "PositionDirection", value)
+        crate::runtime::codec::member(py, "PositionDirection", value)
     }
     #[getter]
     fn fee_rows(&self) -> Vec<PyFee> { fee_views(&self.row.9 .5) }
@@ -479,7 +479,7 @@ assets_fields! { snapshot PyAssets [] |assets, py| {
         risk_symbols: Option<Vec<String>>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let held=self.positions.iter().map(|p| &p.get().row.0).filter(|s|!s.is_empty()).cloned().collect();
-        crate::host::request::position_targets(py,curr_target,held,forbidden_symbols.unwrap_or_default(),risk_symbols.unwrap_or_default(),&self.row.6.1)
+        crate::runtime::execution::request::position_targets(py,curr_target,held,forbidden_symbols.unwrap_or_default(),risk_symbols.unwrap_or_default(),&self.row.6.1)
     }
     fn __repr__(&self) -> String {
         format!(

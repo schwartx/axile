@@ -170,3 +170,65 @@ fn copy_item<'py>(
     }
     Ok(value)
 }
+
+use super::{price::PyPrice, ledger::{facts::PyOrder, assets::PyAssets}};
+use serde_json::Value;
+// 委托沿用原生记录格式，不经 Python 序列化。
+pub(crate) fn payload(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
+    use pyo3::types::{PyBool, PyFloat, PyInt, PyString, PyTuple};
+    if obj.is_none() {
+        return Ok(Value::Null);
+    }
+    if let Ok(s) = obj.cast::<PyString>() {
+        return Ok(Value::String(s.to_string_lossy().into_owned()));
+    }
+    if let Ok(b) = obj.cast::<PyBool>() {
+        return Ok(Value::Bool(b.is_true()));
+    }
+    if let Ok(f) = obj.cast::<PyFloat>() {
+        return Ok(axile_storage::number_value(f.value()));
+    }
+    if let Ok(n) = obj.cast::<PyInt>() {
+        return n
+            .str()?
+            .to_str()?
+            .parse::<serde_json::Number>()
+            .map(Value::Number)
+            .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()));
+    }
+    if let Ok(d) = obj.cast::<PyDict>() {
+        let mut out = serde_json::Map::with_capacity(d.len());
+        for (k, v) in d.iter() {
+            out.insert(k.str()?.to_str()?.to_owned(), payload(&v)?);
+        }
+        return Ok(Value::Object(out));
+    }
+    if obj.is_instance_of::<PyList>() || obj.is_instance_of::<PyTuple>() {
+        return obj
+            .try_iter()?
+            .map(|item| payload(&item?))
+            .collect::<PyResult<Vec<_>>>()
+            .map(Value::Array);
+    }
+    if let Ok(order) = obj.cast::<PyOrder>() {
+        return payload(order.get().to_dict(obj.py())?.as_any());
+    }
+    macro_rules! snapshot {
+        ($($kind:ty),*) => {
+            $(if let Ok(view) = obj.cast::<$kind>() {
+                return payload(view.get()._snapshot(obj.py())?.as_any());
+            })*
+        };
+    }
+    snapshot!(
+        PyPrice,
+        PyAssets,
+        super::ledger::assets::PyPosition,
+        super::ledger::assets::PyFee,
+        super::ledger::facts::PyTrade
+    );
+    Err(pyo3::exceptions::PyTypeError::new_err(
+        "无法转换交易扩展字段",
+    ))
+}
+

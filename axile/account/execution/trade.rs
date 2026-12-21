@@ -281,11 +281,10 @@ impl<'a> Trade<'a> {
         notification: Value,
     ) -> Result<(Value, String)> {
         let account = self.account;
-        let algorithm=account.sdk.algorithm()?;
-        let assets;
+        let (assets, snapshot);
         let positions = self.facts["require_portfolio_positions"] == true;
         if self.clear {
-            assets=algorithm.read_assets(self.key,false,false)?;
+            (assets, snapshot) = account.sdk.initial_assets(self.key,false,false)?;
             let (target, previous) = account
                 .ledger
                 .clear_targets(account.sdk.split_positions()?)?;
@@ -293,7 +292,7 @@ impl<'a> Trade<'a> {
             self.facts["last_target"] = previous;
         } else {
             account.sdk.resolve_symbols(&mut self.facts,Some(self.key))?;
-            assets=algorithm.read_assets(self.key,positions,self.facts["target_mode"]=="quantity")?;
+            (assets, snapshot) = account.sdk.initial_assets(self.key,positions,self.facts["target_mode"]=="quantity")?;
         }
         if self.clear {account.sdk.resolve_symbols(&mut self.facts, Some(self.key))?;}
         let plan=planning::prepare_plan(&account.ledger,&self.facts,self.clear,account.descriptor()["session"]=="cn_futures",market.window(account.clock.shanghai()))?;
@@ -341,36 +340,15 @@ impl<'a> Trade<'a> {
         )?;
         self.checkpoint()?;
         account.progress(self.key, "planning");
-        let mut raw = if plan.all_closed {
+        let raw = if plan.all_closed {
             account.ledger.closed_result(account.clock.time_us())?
         } else {
             account.ledger.lock().initial_execution(Some(self.key), positions)?;
-            let result = driver::drive(account,self.key,self.control.clone(),plan,&self.facts,self.row["trigger_source"].as_str().unwrap(),algorithm)?;
+            let result = driver::drive(account,self.key,self.control.clone(),plan,&self.facts,self.row["trigger_source"].as_str().unwrap(),snapshot)?;
             account.progress(self.key, "settling");
             result
         };
-        let status = raw["status"]
-            .as_str()
-            .ok_or_else(|| Error::invalid("缺少执行状态"))?
-            .to_string();
-        raw["execution_kind"] = self.row["kind"].clone();
-        raw["broker_type"] = json!(account.broker_type);
-        raw["execution_time"] = json!(self.control.elapsed());
-        raw["success"] = json!(conclusion::success(&status));
-        raw["outcome"] = json!(conclusion::outcome_from_status(&status)
-            .ok_or_else(|| Error::invalid("无效执行状态"))?);
-        let fields = if self.facts["server_notification"] == true {
-            account.notification(&self.facts, notification, &raw["account_assets"])
-        } else {
-            Value::Null
-        };
-        let request = json!({"account_id":account.account_id,"execution_id":self.key,"created_at":account.clock.now(),"raw_result":raw});
-        let staged = axile_storage::stage_execution(&account.path, request)?;
-        Ok((
-            json!({"account_id":account.account_id,"execution_id":self.key,
-            "staged_id":staged["record_id"],"notification":fields}),
-            staged["status"].as_str().unwrap().to_owned(),
-        ))
+        account.stage_result(self.row, &self.facts, raw, self.control.elapsed(), notification)
     }
 }
 
@@ -433,46 +411,5 @@ impl Account {
             .as_str()
             .filter(|s| !s.is_empty())
             .map(String::from)
-    }
-
-    fn notification(&self, facts: &Value, snapshot: Value, assets: &Value) -> Value {
-        let mut inputs = json!({});
-        for name in [
-            "broker_type",
-            "curr_target",
-            "target_mode",
-            "last_target",
-            "algorithm",
-            "symbol_algorithms",
-            "product_algorithms",
-            "trade_rules",
-            "futures_close_policy",
-            "forbidden_symbols",
-            "risk_symbols",
-            "execution_timeout",
-            "feishu_account",
-        ] {
-            if let Some(value) = facts.get(name) {
-                inputs[name] = value.clone();
-            }
-        }
-        let mut current = self
-            .ledger
-            .notification_assets(assets, &snapshot)
-            .unwrap_or_else(|_| assets.clone());
-        if let Some(data) = current.as_object_mut() {
-            data.remove("raw");
-            for position in data
-                .get_mut("positions")
-                .and_then(Value::as_array_mut)
-                .into_iter()
-                .flatten()
-            {
-                if let Some(row) = position.as_object_mut() {
-                    row.remove("raw");
-                }
-            }
-        }
-        json!({"inputs":inputs,"assets":current,"now":self.clock.now(),"account_mark":self.sdk.account_mark().unwrap_or_default()})
     }
 }

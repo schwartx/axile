@@ -1,4 +1,13 @@
 //! 手动、定时、补发共用一条路径。占位发生在第一次等待之前，回执提交后交易独立于 RPC。
+mod algorithm;
+mod commands;
+mod context;
+pub(crate) mod engine;
+mod executor;
+pub(super) mod orders;
+mod output;
+mod feed;
+pub(crate) mod request;
 pub(crate) mod planning;
 pub(crate) mod driver;
 mod trade;
@@ -7,6 +16,12 @@ mod control;
 pub(crate) use control::Control;
 mod records;
 
+use super::{
+    codec::{self, payload},
+    ledger::{self, assets, facts::{self, PyOrder, PyTrade}, Ledger},
+    price,
+    quota::{dispatch, risk},
+};
 use super::{db, id, pb, schedule::Market, Account, Error, Permit, Result, Topic};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -167,19 +182,15 @@ impl Account {
         tokio::spawn(async move {
             let ready = if market.allows(account.clock.shanghai()) {
                 tokio::select! {
-                    _ = control.cancelled.notified() => None,
-                    result = account.quota.ready() => Some(result),
+                    biased;
+                    _ = control.cancelled.notified() => control.checkpoint(None),
+                    result = account.quota.ready() => result,
                 }
             } else {
-                Some(Ok(()))
+                Ok(())
             };
             let result = account
-                .blocking(move |account| {
-                    if let Some(ready) = ready {
-                        account.run_execution(&key, market, ready, control)?;
-                    }
-                    Ok(())
-                })
+                .blocking(move |account| account.run_execution(&key, market, ready, control))
                 .await;
             if let Err(error) = result {
                 account.stop(false);
@@ -344,4 +355,31 @@ impl Account {
         let mut trade = trade::Trade::new(self, &row, control);
         trade.run(market, ready)
     }
+}
+
+pub(super) fn register(m: &pyo3::Bound<'_, pyo3::types::PyModule>) -> pyo3::PyResult<()> {
+    use pyo3::{types::PyModuleMethods, wrap_pyfunction};
+    m.add_function(wrap_pyfunction!(output::session_closed_scope, m)?)?;
+    m.add_function(wrap_pyfunction!(output::normal_session_skip, m)?)?;
+    m.add_function(wrap_pyfunction!(output::execution_outcome, m)?)?;
+    m.add_function(wrap_pyfunction!(output::record_conclusion, m)?)?;
+    m.add_function(wrap_pyfunction!(output::is_success_status, m)?)?;
+    m.add_class::<feed::PyFeed>()?;
+    m.add_function(wrap_pyfunction!(request::position_targets, m)?)?;
+    m.add_function(wrap_pyfunction!(request::prepare_execution, m)?)?;
+    m.add_function(wrap_pyfunction!(request::product_deadlines, m)?)?;
+    m.add_function(wrap_pyfunction!(engine::volume_bounds, m)?)?;
+    m.add_class::<engine::PyCommand>()?;
+    m.add_class::<engine::PyOrderState>()?;
+    m.add_class::<engine::PyProgress>()?;
+    m.add_function(wrap_pyfunction!(executor::preview_weights, m)?)?;
+    m.add_function(wrap_pyfunction!(executor::closed_result, m)?)?;
+    m.add_function(wrap_pyfunction!(output::stage_execution, m)?)?;
+    m.add_function(wrap_pyfunction!(executor::clear_targets, m)?)?;
+    m.add_function(wrap_pyfunction!(executor::futures_scope, m)?)?;
+    m.add_class::<executor::PyExecutor>()?;
+    m.add_class::<context::Leg>()?;
+    m.add_function(wrap_pyfunction!(commands::cancel_all_orders, m)?)?;
+    m.add_class::<executor::PySweep>()?;
+    Ok(())
 }

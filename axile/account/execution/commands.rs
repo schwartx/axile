@@ -2,12 +2,12 @@
 use super::{
     algorithm::Run,
     assets::PyAssets,
-    engine::{Answer, ErrorRow, PyCommand},
-    executor::PySweep,
+    engine::PyCommand,
+    planning::ErrorRow,
     orders, planning, Ledger,
 };
 use axile_accounting::{
-    engine::{Action, Cancellation, Cleanup},
+    engine::{Action, Cancellation, Cleanup, Reply, Sweep},
     resident::Key,
 };
 use pyo3::{
@@ -103,12 +103,12 @@ pub(super) fn failure(py: Python<'_>, err: &PyErr) -> PyResult<ErrorRow> {
     Ok((code.into(), detail.extract()?, false, None))
 }
 
-pub(super) fn perform(slf: &Bound<'_, Run>, cmd: &Bound<'_, PyCommand>) -> PyResult<Answer> {
+pub(super) fn perform(slf: &Bound<'_, Run>, cmd: &Bound<'_, PyCommand>) -> PyResult<Reply> {
     let py = slf.py();
     let run = slf.get();
     let owner = run.owner.bind(py);
     let action = &cmd.get().0.action;
-    let mut reply = Answer::default();
+    let mut reply = Reply::default();
     match action {
         Action::Plan(_) => return planning::plan(py, run, cmd.get()),
         Action::Subscribe(symbols) => {
@@ -118,7 +118,7 @@ pub(super) fn perform(slf: &Bound<'_, Run>, cmd: &Bound<'_, PyCommand>) -> PyRes
                     .set_item("initial", quotes.call_method1("get", (symbol,))?)?;
             }
         }
-        Action::Submit(sub) => reply.1 = Some(orders::submit(slf, cmd, sub)?),
+        Action::Submit(sub) => reply.id = Some(orders::submit(slf, cmd, sub)?),
         Action::Cancel(key, _) | Action::Cleanup(Cleanup::Cancel(key)) => {
             if !orders::cancel(owner, key, None, Some((slf, cmd)))? {
                 return Err(execution_error(
@@ -149,11 +149,11 @@ pub(super) fn perform(slf: &Bound<'_, Run>, cmd: &Bound<'_, PyCommand>) -> PyRes
                 unreachable!()
             };
             if !record.is_none() {
-                reply.1 = Some(record.getattr("order_ref")?.extract()?);
-                reply.4 = Some(record.getattr("status")?.getattr("value")?.extract()?);
+                reply.id = Some(record.getattr("order_ref")?.extract()?);
+                reply.exercise_status = Some(record.getattr("status")?.getattr("value")?.extract()?);
                 let data = PyDict::new(py);
-                data.set_item("order_ref", &reply.1)?;
-                data.set_item("final_status", &reply.4)?;
+                data.set_item("order_ref", &reply.id)?;
+                data.set_item("final_status", &reply.exercise_status)?;
                 run.strategy(py, symbol)?
                     .get_item("memory")?
                     .set_item("option_action", data)?;
@@ -207,13 +207,13 @@ fn refresh(py: Python<'_>, run: &Run) -> PyResult<()> {
     } else {
         let kw = PyDict::new(py);
         kw.set_item("positions", "local")?;
-        kw.set_item("execution", &run.key)?;
+        kw.set_item("execution", &run.native.key)?;
         match owner
             .call_method("assets", (), Some(&kw))
             .and_then(|assets| PyAssets::settlement_snapshot(assets.extract()?, py))
         {
             Ok((snapshot, issue)) => {
-                run.inputs.bind(py).set_item("snapshot", snapshot)?;
+                *run.snapshot.lock().unwrap() = snapshot;
                 if let Some(msg) = issue {
                     return Err(execution_error(
                         py,
@@ -232,7 +232,7 @@ fn refresh(py: Python<'_>, run: &Run) -> PyResult<()> {
         }
     };
     let assets = PyAssets::unavailable(py)?;
-    run.inputs.bind(py).set_item("snapshot", assets)?;
+    *run.snapshot.lock().unwrap() = Py::new(py, assets)?;
     Err(execution_error(
         py,
         "COMMON.POSITION.UNCONFIRMED",
@@ -286,18 +286,17 @@ fn stop(py: Python<'_>, run: &Run, unconfirmed: bool, rows: &[Cancellation]) -> 
 pub(super) fn cancel_all_orders(owner: &Bound<'_, PyAny>) -> PyResult<HashMap<Key, f64>> {
     let py = owner.py();
     query(owner, &Action::QueryOrders, None)?;
-    let book = owner.getattr("ledger")?.cast_into::<Ledger>()?;
-    let mut sweep = PySweep::new(&mut *book.try_borrow_mut()?)?;
+    let book = owner.getattr("ledger")?.cast_into::<Ledger>()?.try_borrow()?.clone();
+    let mut sweep = Sweep::begin(&mut book.lock()).map_err(super::ledger::error)?;
     let result = (|| -> PyResult<()> {
-        let mut issue = None;
         loop {
-            let cmd = sweep.advance(&*book.try_borrow()?, issue.take());
-            let Some(cmd) = cmd else { break };
-            let result = match &cmd.0.action {
+            let action = sweep.next(&book.lock(), false);
+            let Some(action) = action else { break };
+            let result = match &action {
                 Action::Cancel(key, _) => orders::cancel(owner, key, None, None),
                 action => query(owner, action, None).map(|_| true),
             };
-            issue = match result {
+            let issue = match result {
                 Ok(true) => None,
                 Ok(false) => Some((
                     "COMMON.CANCEL.FAILED".into(),
@@ -308,10 +307,12 @@ pub(super) fn cancel_all_orders(owner: &Bound<'_, PyAny>) -> PyResult<HashMap<Ke
                 Err(err) if fatal(py, &err)? => return Err(err),
                 Err(err) => Some(failure(py, &err)?),
             };
+            sweep.respond(issue.map(planning::failure));
         }
         Ok(())
     })();
-    let (deltas, pending) = sweep.finish(&mut *book.try_borrow_mut()?);
+    let pending = sweep.pending(&book.lock());
+    let deltas = book.lock().cancel_deltas();
     result?;
     if let Some((restricted, details)) = pending {
         let msg = format!("旧委托尚未确认结束，停止新增委托: {details}");

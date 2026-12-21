@@ -1,5 +1,5 @@
 //! 盘口与来源时间属于同一次观测。交易接口更正时间、补齐字段时保留原快照。
-use super::facts::snapshot;
+use super::ledger::facts::snapshot;
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 use std::sync::Arc;
 
@@ -34,7 +34,7 @@ type MarkEvent = (i64, f64, Option<f64>);
     module = "axile.shared._native._trading"
 )]
 pub(super) struct PyPrice {
-    row: Arc<(String, f64, Levels, Levels, f64, f64)>,
+    pub(super) row: Arc<(String, f64, Levels, Levels, f64, f64)>,
     #[pyo3(get)]
     pub(super) timestamp: i64,
     #[pyo3(get)]
@@ -42,7 +42,7 @@ pub(super) struct PyPrice {
     #[pyo3(get)]
     volume_known: bool,
     #[pyo3(get)]
-    volume_is_cumulative: bool,
+    pub(super) volume_is_cumulative: bool,
     #[pyo3(get)]
     source: String,
     #[pyo3(get)]
@@ -270,7 +270,7 @@ snapshot! { PyPrice {
     }
 
     #[getter]
-    fn known_volume(&self) -> Option<f64> {
+    pub(super) fn known_volume(&self) -> Option<f64> {
         self.volume_known.then_some(self.row.4)
     }
     #[staticmethod]
@@ -319,180 +319,5 @@ snapshot! { PyPrice {
             "PriceData(symbol={}, last_price={}, timestamp={})",
             self.row.0, self.row.1, self.timestamp
         )
-    }
-}
-
-use super::{
-    engine::{condition, intent, Request},
-    executor::PyExecutor,
-    ledger::error,
-};
-use std::collections::{HashMap, VecDeque};
-
-// 每条执行腿独占订阅。仅逐帧消费者需要队列，盘口和决策证据共享不可变快照。
-#[pyclass(name = "MarketFeed", module = "axile.shared._native._trading")]
-pub(super) struct PyFeed {
-    run: String,
-    leg: u64,
-    symbol: String,
-    latest: Option<Py<PyPrice>>,
-    unread: bool,
-    incremental: bool,
-    serial: u64,
-    streams: HashMap<u64, VecDeque<Py<PyPrice>>>,
-    market: Option<VecDeque<Py<PyAny>>>,
-    decisions: HashMap<u64, Py<PyPrice>>,
-}
-
-#[pymethods]
-impl PyFeed {
-    #[new]
-    pub(super) fn new(run: String, leg: u64, symbol: String, latest: Option<Py<PyPrice>>) -> Self {
-        Self {
-            run,
-            leg,
-            symbol,
-            latest,
-            unread: false,
-            incremental: false,
-            serial: 0,
-            streams: HashMap::new(),
-            market: None,
-            decisions: HashMap::new(),
-        }
-    }
-    pub(super) fn quote(&mut self, py: Python<'_>, engine: &mut PyExecutor, quote: Py<PyPrice>) -> bool {
-        let data = quote.get();
-        if data.row.0 != self.symbol {
-            return false;
-        }
-        let volume = if self.incremental {
-            data.known_volume()
-        } else {
-            Some(0.)
-        };
-        let mut notify = !self.unread || self.incremental;
-        for queue in self.streams.values_mut() {
-            notify |= queue.is_empty();
-            queue.push_back(quote.clone_ref(py));
-        }
-        self.latest = Some(quote);
-        self.unread = true;
-        notify && engine.driver().market_event(&self.run, self.leg, false, volume)
-    }
-    pub(super) fn trade(&mut self, engine: &mut PyExecutor, trade: Py<PyAny>) -> bool {
-        let Some(queue) = self.market.as_mut() else {
-            return false;
-        };
-        queue.push_back(trade);
-        queue.len() == 1 && engine.driver().market_event(&self.run, self.leg, true, Some(0.))
-    }
-    pub(super) fn latest(&mut self, py: Python<'_>) -> Option<Py<PyPrice>> {
-        self.unread = false;
-        self.latest.as_ref().map(|q| q.clone_ref(py))
-    }
-    fn refresh(&mut self, quote: Option<Py<PyPrice>>) {
-        self.latest = quote;
-    }
-    pub(super) fn open_stream(&mut self) -> u64 {
-        self.serial += 1;
-        self.streams.insert(self.serial, VecDeque::new());
-        self.serial
-    }
-    pub(super) fn close_stream(&mut self, id: u64) {
-        self.streams.remove(&id);
-    }
-    pub(super) fn pop_quote(&mut self, id: u64) -> Option<Py<PyPrice>> {
-        self.streams.get_mut(&id)?.pop_front()
-    }
-    pub(super) fn open_market(&mut self) -> bool {
-        if self.market.is_some() {
-            return false;
-        }
-        self.market = Some(VecDeque::new());
-        true
-    }
-    pub(super) fn close_market(&mut self) -> bool {
-        self.market.take().is_some()
-    }
-    pub(super) fn close(&mut self) -> bool {
-        self.streams.clear();
-        self.close_market()
-    }
-    pub(super) fn pop_trade(&mut self) -> Option<Py<PyAny>> {
-        self.market.as_mut()?.pop_front()
-    }
-
-    // 到达和等待登记均在同一借用内完成，避免在空队列检查后漏掉唤醒。
-    pub(super) fn watch(
-        &self,
-        _py: Python<'_>,
-        engine: &mut PyExecutor,
-        kind: &str,
-        index: u64,
-        deadline: Option<f64>,
-        stream: Option<u64>,
-    ) -> PyResult<u64> {
-        let ready = match stream {
-            Some(id) => self.streams.get(&id).is_some_and(|q| !q.is_empty()),
-            None if kind == "market" => self.market.as_ref().is_some_and(|q| !q.is_empty()),
-            None => self.unread,
-        };
-        engine.driver()
-            .watch(
-                &mut engine.0.ledger.lock(),
-                &self.run,
-                self.leg,
-                condition(kind, index, ready)?,
-                deadline,
-            )
-            .map_err(error)
-    }
-    pub(super) fn volume(&mut self, engine: &mut PyExecutor) -> PyResult<(Option<f64>, bool)> {
-        let q = self
-            .latest
-            .as_ref()
-            .ok_or_else(|| PyValueError::new_err("无市场量观测起点"))?
-            .get();
-        let (value, at) = if q.volume_is_cumulative {
-            (q.known_volume(), Some(q.timestamp))
-        } else {
-            (Some(0.), None)
-        };
-        let total = engine.driver()
-            .strategy_volume(&self.run, self.leg, value, at)
-            .map_err(error)?;
-        self.incremental = at.is_none();
-        Ok((total, self.incremental))
-    }
-    pub(super) fn request(
-        &mut self,
-        _py: Python<'_>,
-        engine: &mut PyExecutor,
-        kind: &str,
-        handle: u64,
-        q: Request,
-        deadline: Option<f64>,
-        quote: Option<Py<PyPrice>>,
-    ) -> PyResult<u64> {
-        let ticket = engine.driver()
-            .request(
-                &mut engine.0.ledger.lock(),
-                &self.run,
-                self.leg,
-                intent(kind, handle, q)?,
-                deadline,
-            )
-            .map_err(error)?;
-        if let Some(data) = quote {
-            self.decisions.insert(ticket, data);
-        }
-        Ok(ticket)
-    }
-    pub(super) fn decision(&self, py: Python<'_>, ticket: u64) -> Option<Py<PyPrice>> {
-        self.decisions.get(&ticket).map(|q| q.clone_ref(py))
-    }
-    pub(super) fn forget(&mut self, ticket: u64) {
-        self.decisions.remove(&ticket);
     }
 }

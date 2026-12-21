@@ -2,7 +2,7 @@
 use super::{
     algorithm::Run,
     engine::{PyCommand, PyOrderState, PyProgress, Request},
-    price::{PyFeed, PyPrice},
+    price::PyPrice, feed::PyFeed,
     PyTrade,
 };
 use pyo3::{
@@ -76,7 +76,7 @@ impl Leg {
         let symbol = cmd.0.symbol.clone();
         let strategy = run.get().strategy(py, &symbol)?;
         let feed = PyFeed::new(
-            run.get().key.clone(),
+            run.get().native.key.clone(),
             id,
             symbol.clone(),
             strategy.get_item("initial")?.extract()?,
@@ -208,31 +208,31 @@ impl Leg {
     }
     #[getter]
     fn now(&self) -> f64 {
-        self.run.get().clock.monotonic()
+        self.run.get().native.control.clock.monotonic()
     }
     fn progress(&self, py: Python<'_>) -> PyResult<PyProgress> {
         let r = self.run.get();
         r.engine
             .try_borrow(py)?
-            .strategy_position(py, &r.key, self.id)
+            .strategy_position(py, &r.native.key, self.id)
     }
     fn _orders(&self, py: Python<'_>) -> PyResult<Vec<u64>> {
         let r = self.run.get();
         r.engine
             .try_borrow(py)?
-            .strategy_orders(py, &r.key, self.id)
+            .strategy_orders(py, &r.native.key, self.id)
     }
     fn _order(&self, py: Python<'_>, handle: u64) -> PyResult<PyOrderState> {
         let r = self.run.get();
         r.engine
             .try_borrow(py)?
-            .strategy_order(py, &r.key, self.id, handle)
+            .strategy_order(py, &r.native.key, self.id, handle)
     }
     fn _trades(&self, py: Python<'_>, handle: Option<u64>) -> PyResult<Vec<PyTrade>> {
         let r = self.run.get();
         r.engine
             .try_borrow(py)?
-            .strategy_trades(py, &r.key, self.id, handle)
+            .strategy_trades(py, &r.native.key, self.id, handle)
     }
     fn _open_stream(&self) -> PyResult<u64> {
         self.check()?;
@@ -302,7 +302,7 @@ impl Leg {
         let ticket = r
             .engine
             .try_borrow_mut(py)?
-            .request_exercise(py, &r.key, self.id, request, deadline)?;
+            .request_exercise(py, &r.native.key, self.id, request, deadline)?;
         Run::suspend(self.run.bind(py), ticket, self.id)
     }
 }
