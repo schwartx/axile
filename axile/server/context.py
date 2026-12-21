@@ -13,7 +13,7 @@ from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.server._native._trading import AccountAssets, Order, Position, PriceData, Trade
 
 if TYPE_CHECKING:
-    from axile.server.account_runtime.runtime import AccountRuntime
+    from axile.server.account_runtime.sdk import BrokerSDK
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,7 +30,7 @@ class Context:
 
     def __init__(
         self,
-        runtime: AccountRuntime | None = None,
+        runtime: BrokerSDK | None = None,
         *,
         read_assets: Callable[[], AccountAssets] | None = None,
         simulation: AccountAssets | None = None,
@@ -56,7 +56,7 @@ class Context:
             raise ValueError("读取账户、持仓、行情或订单数据需要先选择账户")
         return self
 
-    def _require_account(self, data: str) -> AccountRuntime:
+    def _require_account(self, data: str) -> BrokerSDK:
         if self._runtime is None:
             if self._read_quotes is None:
                 raise ValueError("读取账户、持仓、行情或订单数据需要先选择账户")

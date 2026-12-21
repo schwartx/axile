@@ -11,34 +11,7 @@ from axile.server.execution.inputs import (
     select_rebalance_algorithm,
 )
 from axile.server.native_store import native_operation
-from axile.server.portfolio_runner import calculate_portfolio
 from axile.server.target_weight_snapshots import get_execution_target_snapshot
-
-
-async def _portfolio_target(runtime, account, execution_id):
-    context = await native_operation("portfolio_operation", {"op": "bound_context", "account_id": account.id})
-    portfolio_id = context["portfolio_id"]
-    if portfolio_id is None:
-        raise ValueError("无法调仓，该账户未绑定组合")
-    portfolio = context["portfolio"]
-    if portfolio is None:
-        raise ValueError(f"无法调仓，该账户绑定的组合不存在, 组合id: {portfolio_id}")
-    try:
-        target = await calculate_portfolio(
-            runtime, account, portfolio["custom_calc_py_code"], execution_id=execution_id
-        )
-    except ExecutionTerminated:
-        raise
-    except Exception as exc:
-        runtime.executor.controller.checkpoint(runtime.ledger)
-        line = getattr(exc, "error_line", None)
-        where = f"（第 {line} 行）" if isinstance(line, int) else ""
-        raise PortfolioCalculationError(f"自定义组合脚本执行失败{where}，具体原因见执行证据") from exc
-    return portfolio_id, target
-
-
-class PortfolioCalculationError(ValueError):
-    """用户看到脚本行号，原始异常保留在执行证据中。"""
 
 
 def _normalize_rebalance_target(
@@ -71,71 +44,3 @@ def _normalize_rebalance_target(
         return dict(curr_target)
     long_leverage, short_leverage = resolve_account_leverages(account)
     return normalize_target_weights(curr_target, long_leverage, short_leverage, account.weight_precision)
-
-
-async def calculate_target(runtime, account: Account, execution_id):
-    """单独计算账户目标，不选算法、不下单。已冻结的执行不重复运行组合。"""
-    account_id = account.id
-    snapshot = await get_execution_target_snapshot(execution_id)
-    if snapshot is not None:
-        if (
-            snapshot["account_id"] != account_id
-            or snapshot["raw_weights"] is None
-            or snapshot["normalized_weights"] is None
-        ):
-            raise ValueError("执行目标快照不完整或不属于当前账户")
-        target = parse_input(
-            PortfolioTarget,
-            {
-                "mode": snapshot.get("target_mode", "weight"),
-                "targets": snapshot["normalized_weights"],
-                "closed_symbols": snapshot.get("portfolio_closed_symbols") or [],
-            },
-        )
-        return target, None, snapshot["raw_weights"]
-
-    portfolio_id, raw = await _portfolio_target(runtime, account, execution_id)
-    target = PortfolioTarget(
-        mode=raw.mode,
-        targets=_normalize_rebalance_target(account, raw.targets, target_mode=raw.mode),
-        closed_symbols=raw.closed_symbols,
-    )
-    snapshot_data = dict(
-        portfolio_id=portfolio_id,
-        account_id=account_id,
-        raw_weights=raw.targets,
-        target_mode=target.mode,
-        normalized_weights=target.targets,
-        source="execution",
-        execution_id=execution_id,
-        portfolio_closed_symbols=target.closed_symbols or None,
-    )
-    return target, snapshot_data, raw.targets
-
-
-async def _load_last_target_snapshot(account: Account, target_mode: TargetMode = "weight") -> dict[str, object]:
-    """读取同组合、同单位下可比较的上次成功目标。"""
-    previous = await native_operation(
-        "execution_read", {"op": "last_target", "account_id": account.id, "target_mode": target_mode}
-    )
-    return previous["target"] or {}
-
-
-async def prepare_rebalance(account: Account, curr_target, target_mode: TargetMode) -> dict[str, Any]:
-    """按实际交易时刻选择策略与通知依据，不重新计算目标。"""
-    last_target = await _load_last_target_snapshot(account, target_mode)
-    algorithm, products, algorithm_selection = select_rebalance_algorithm(account)
-    long_leverage, short_leverage = resolve_account_leverages(account)
-    # 历史目标供记录和通知对比，旧合约不参与交易接口解析。
-    return {
-        "last_target": last_target,
-        "algorithm": algorithm,
-        "product_algorithms": products,
-        "algorithm_selection": algorithm_selection,
-        "strategy_target": curr_target,
-        "sizing_context": {
-            "long_leverage": long_leverage,
-            "short_leverage": short_leverage,
-            "weight_precision": account.weight_precision,
-        },
-    }

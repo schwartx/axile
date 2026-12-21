@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from axile.brokers.market_data import MarketDataConfiguration
     from axile.executor.broker import Broker
     from axile.server._native._trading import PriceData
-    from axile.server.account_runtime.runtime import AccountRuntime
+    from axile.server.account_runtime.sdk import BrokerSDK
 
 DEFAULT_EXECUTION_TIMEOUT_SECONDS = 180
 DEFAULT_CLEAR_TIMEOUT_SECONDS = 120
@@ -43,7 +43,7 @@ class ConnectionProgress(Protocol):
 
 
 type ConnectionValidator = Callable[[BaseAccountConfig, ConnectionProgress], None]
-type BindBroker = Callable[["AccountRuntime"], object | None]
+type BindBroker = Callable[["BrokerSDK"], object | None]
 type CanonicalizeSymbol = Callable[[str], str]
 type QuantizeTargetQuantity = Callable[[float, float, float], float]
 
@@ -519,7 +519,7 @@ class BrokerPlugin:
     signal_quotes: (
         Callable[[list[str], MarketDataConfiguration | None, dict[str, int]], dict[str, PriceData]] | None
     ) = None
-    signal_parameters: Callable[[AccountRuntime, list[str]], dict[str, dict]] | None = None
+    signal_parameters: Callable[[BrokerSDK, list[str]], dict[str, dict]] | None = None
     connect_account: Callable[[BaseAccountConfig], None] | None = None
     validate_connection: ConnectionValidator | None = None
     schedule_settings_model: type | None = None
