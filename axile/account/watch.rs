@@ -1,4 +1,5 @@
 //! 每个读者只记变化版本和内容摘要。取消订阅直接丢弃该编号的旧读者和迟到帧。
+pub(super) mod estimate;
 mod frames;
 use super::{
     orders,

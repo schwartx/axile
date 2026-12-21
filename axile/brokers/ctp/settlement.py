@@ -26,7 +26,15 @@ from axile.brokers.ctp.market_data import quote_request
 from axile.brokers.ctp.order_identity import insert_error_detail, insert_reject_identity, stable_order_id
 from axile.brokers.ctp.quote_time import resolve_quote_time
 from axile.brokers.position_attributes import native_number
-from axile.shared._native._trading import AccountAssets, Order, PriceData, Trade, Turnover, cancel_all_orders
+from axile.shared._native._trading import (
+    AccountAssets,
+    Order,
+    PriceData,
+    Trade,
+    Turnover,
+    cancel_all_orders,
+    estimate_futures,
+)
 from axile.shared.china_futures import (
     get_product_sessions,
     valuation_session,
@@ -196,8 +204,15 @@ def estimate_equity(runtime, *, subscribed: bool = True) -> dict[str, object] | 
                         point += timedelta(days=1)
                     deadlines.append(point.timestamp())
     window = (now.timestamp(), DEFAULT_QUOTE_MAX_AGE_SECONDS, QUOTE_FUTURE_TOLERANCE_SECONDS)
-    result = broker.quotes.estimate_futures(
-        ledger, revision, day, window, broker._market_status == "ready", updates, min(deadlines, default=None)
+    result = estimate_futures(
+        broker.quotes,
+        ledger,
+        revision,
+        day,
+        window,
+        broker._market_status == "ready",
+        updates,
+        min(deadlines, default=None),
     )
     if not broker._trader_ready() or day != broker._trading_day or revision != ledger.revision:
         return {"status": "quotes"}

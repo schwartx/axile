@@ -1,11 +1,9 @@
 //! 行情选择、估值和增量输出在同一次账本借用中完成。
 use crate::{
     assets::{Detail, Header},
-    resident::{invalid, LedgerResult, Resident, Updates},
+    resident::{invalid, LedgerResult, Resident},
 };
 use std::collections::HashMap;
-
-pub type Price = (f64, f64, Option<String>);
 
 pub type FuturesQuote = (
     f64,
@@ -18,13 +16,6 @@ pub type FuturesQuote = (
     Option<String>,
 );
 
-pub type FuturesInput = (Option<f64>, Option<Price>, bool, bool, bool);
-pub type FuturesView<'a> = (
-    Updates<'a>,
-    HashMap<String, Price>,
-    bool,
-    (f64, f64, &'a str),
-);
 // 原生均价、行情与浮盈保留计价币，市值和展示浮盈用同一基准折算。
 type WalletPosition<'a> = (
     &'a str,
@@ -44,59 +35,6 @@ pub type WalletView<'a> = (
 );
 
 impl Resident {
-    pub fn estimate_futures(
-        &mut self,
-        revision: u64,
-        day: String,
-        limit: f64,
-        inputs: HashMap<String, FuturesInput>,
-    ) -> Option<FuturesView<'_>> {
-        if self.revision() != revision || !self.valid() {
-            return None;
-        }
-        let pending = self.reconciling() || !self.settled();
-        let basis = self.session.basis.as_ref()?;
-        let (base, observed) = basis.observation();
-        let cash = (base, self.account.live.as_ref()?.cash.1, observed);
-        let mut prices = HashMap::new();
-        let mut markets = HashMap::new();
-        for (symbol, (unit, quote, closed, valid, fresh)) in inputs {
-            let valid = valid && basis.matches_day(&day);
-            let mut price = basis.futures_price(&symbol, &day, limit);
-            if let Some(q) = quote.filter(|q| {
-                (fresh || (closed && q.1 > 0. && q.1 <= limit))
-                    && price.as_ref().is_none_or(|p| q.1 >= p.1)
-            }) {
-                price = Some(q);
-            }
-            let enabled = valid && (closed || fresh);
-            let last = price.as_ref().filter(|_| enabled).map(|p| p.0);
-            if let Some(p) = price.filter(|_| enabled) {
-                prices.insert(symbol.clone(), p);
-            }
-            markets.insert(
-                symbol,
-                crate::Market {
-                    unit,
-                    closed,
-                    valid,
-                    price: last,
-                },
-            );
-        }
-        let live = self.account.live.as_mut()?;
-        let mut rows = Vec::new();
-        let (equity, expired, projected) = live.mark_with(
-            true,
-            |s| markets.get(s).copied().unwrap_or_default(),
-            |i, leg, mark| {
-                if leg.position.qty != 0. {
-                    rows.push((i, crate::resident::marked(leg, mark)));
-                }
-            },
-        );
-        Some(((equity, rows, expired, projected), prices, pending, cash))
-    }
     pub fn estimate_wallet(
         &mut self,
         marks: &HashMap<String, (f64, i64)>,

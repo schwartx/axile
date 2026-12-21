@@ -71,7 +71,6 @@ pub type PositionRow<'a> = (
     f64,
     Option<f64>,
 );
-pub type QuoteRow = (Option<f64>, Option<f64>, bool, bool);
 
 // 位置和金额分别打包，Python 只需将这两组数据映射到页面字段。
 pub type Quantities = (f64, Option<f64>, Option<f64>, f64, f64);
@@ -1084,35 +1083,18 @@ impl Resident {
         )
     }
 
-    pub fn mark_updates(
-        &mut self,
-        quotes: std::collections::HashMap<String, QuoteRow>,
-    ) -> LedgerResult<Updates<'_>> {
+    pub fn mark_updates(&mut self, market: impl Fn(&str) -> Market) -> LedgerResult<Updates<'_>> {
         let live = self
             .account
             .live
             .as_mut()
             .ok_or_else(|| invalid("账户持仓尚未初始化"))?;
-        let mut rows = Vec::with_capacity(quotes.len());
-        let (equity, expired, projected) = live.mark_with(
-            true,
-            |s| {
-                quotes
-                    .get(s)
-                    .map(|&(price, unit, closed, valid)| Market {
-                        price,
-                        unit,
-                        closed,
-                        valid,
-                    })
-                    .unwrap_or_default()
-            },
-            |index, leg, mark| {
-                if leg.position.qty > 0. {
-                    rows.push((index, marked(leg, mark)));
-                }
-            },
-        );
+        let mut rows = Vec::with_capacity(live.book.legs.len());
+        let (equity, expired, projected) = live.mark_with(true, market, |index, leg, mark| {
+            if leg.position.qty > 0. {
+                rows.push((index, marked(leg, mark)));
+            }
+        });
         Ok((equity, rows, expired, projected))
     }
 }

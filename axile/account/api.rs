@@ -412,5 +412,9 @@ pub fn register_trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(start_account_storage, m)?)?;
     m.add_class::<Ledger>()?;
     m.add_class::<super::quotes::Quotes>()?;
+    use super::watch::estimate;
+    m.add_function(wrap_pyfunction!(estimate::estimate_last, m)?)?;
+    m.add_function(wrap_pyfunction!(estimate::estimate_futures, m)?)?;
+    m.add_function(wrap_pyfunction!(estimate::estimate_wallet, m)?)?;
     execution::register(m)
 }

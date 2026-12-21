@@ -138,7 +138,7 @@ impl Basis {
         }
     }
 
-    pub(crate) fn observation(&self) -> (f64, &str) {
+    pub fn observation(&self) -> (f64, &str) {
         (self.header.0, &self.header.4 .0)
     }
 
@@ -164,29 +164,15 @@ impl Basis {
         header
     }
 
-    pub(crate) fn futures_price(
-        &self,
-        symbol: &str,
-        day: &str,
-        limit: f64,
-    ) -> Option<crate::valuation::Price> {
-        self.symbols
-            .get(symbol)?
-            .iter()
-            .filter_map(|&i| {
-                let row = &self.rows[i];
-                let meta = &row.9 .6;
-                let stamp = meta.5.unwrap_or_default() as f64;
-                (meta.4.as_deref() == Some(day) && stamp <= limit).then_some((
-                    row.7?,
-                    stamp,
-                    meta.6.clone(),
-                ))
-            })
-            .max_by(|a, b| a.1.total_cmp(&b.1))
+    pub fn snapshot_price(&self, symbol: &str) -> Option<f64> {
+        self.rows[*self.symbols.get(symbol)?.first()?].7
     }
 
-    pub(crate) fn matches_day(&self, day: &str) -> bool {
+    pub fn observed_ms(&self) -> f64 {
+        self.header.4 .1
+    }
+
+    pub fn matches_day(&self, day: &str) -> bool {
         self.header.6 .2.is_empty() || self.header.6 .2 == day
     }
 
@@ -231,81 +217,6 @@ impl Basis {
                 }
             })
             .sum()
-    }
-}
-
-pub type Quote = (f64, Option<f64>, String, f64);
-pub type QuoteWindow = (f64, f64, f64);
-pub type Selected = HashMap<String, (Option<f64>, Option<String>)>;
-pub type Estimate<'a> = (
-    f64,
-    String,
-    f64,
-    Selected,
-    crate::resident::Updates<'a>,
-    bool,
-    Option<f64>,
-);
-
-impl Resident {
-    pub fn estimate_last(
-        &mut self,
-        stock: bool,
-        closed: bool,
-        quotes: HashMap<String, Quote>,
-        window: QuoteWindow,
-    ) -> LedgerResult<Option<Estimate<'_>>> {
-        let Some(basis) = self.session.basis.as_ref().filter(|_| self.valid()) else {
-            return Ok(None);
-        };
-        let (base, time) = basis.observation();
-        let time = time.to_owned();
-        let observed = basis.header.4 .1;
-        let (now, max_age, future) = window;
-        let mut inputs = HashMap::new();
-        let mut selected = HashMap::new();
-        let mut expires: Option<f64> = None;
-        for symbol in self.symbols() {
-            let mut price = basis
-                .symbols
-                .get(symbol)
-                .and_then(|indices| basis.rows[indices[0]].7);
-            let mut unit = None;
-            let mut stamp = None;
-            if let Some((last, multiple, updated, timestamp)) = quotes.get(symbol) {
-                let timestamp = *timestamp;
-                let age = now - timestamp / 1000.;
-                if *last > 0.
-                    && last.is_finite()
-                    && timestamp >= observed
-                    && (closed || (timestamp > 0. && (-future..=max_age).contains(&age)))
-                {
-                    if price != Some(*last) {
-                        // GM 按单精度重估，比较快照时保留原始报价。
-                        price = Some(if stock { *last as f32 as f64 } else { *last });
-                    }
-                    unit = *multiple;
-                    stamp = Some(updated.clone());
-                    if !closed {
-                        let at = timestamp / 1000. + max_age;
-                        expires = Some(expires.map_or(at, |old| old.min(at)));
-                    }
-                }
-            }
-            inputs.insert(symbol.to_owned(), (price, unit, closed, true));
-            selected.insert(symbol.to_owned(), (price, stamp));
-        }
-        let available = self.cash().unwrap().1;
-        let reconciling = self.reconciling() || !self.settled();
-        Ok(Some((
-            base,
-            time,
-            available,
-            selected,
-            self.mark_updates(inputs)?,
-            reconciling,
-            expires,
-        )))
     }
 }
 

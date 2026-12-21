@@ -6,6 +6,7 @@ from gm.api import subscribe, unsubscribe
 
 from axile.algorithms.utils.clock import clock_now
 from axile.brokers.gm.symbols import GM_SYMBOL_RESOLVER
+from axile.shared._native._trading import estimate_last
 from axile.shared.china_stock import SHANGHAI, STOCK_REGULAR_WINDOWS, STOCK_SPECIAL_WINDOWS, stock_phase
 from axile.shared.market_data_validation import DEFAULT_QUOTE_MAX_AGE_SECONDS, QUOTE_FUTURE_TOLERANCE_SECONDS
 from axile.shared.trading_calendar import is_trading_day
@@ -65,7 +66,7 @@ def estimate_equity(executor, *, subscribed: bool = True) -> dict[str, object] |
                     point += timedelta(days=1)
                 deadlines.append(point.timestamp())
     window = (now.timestamp(), DEFAULT_QUOTE_MAX_AGE_SECONDS, QUOTE_FUTURE_TOLERANCE_SECONDS)
-    result = executor.broker.quotes.estimate_last(executor.ledger, True, closed, window)
+    result = estimate_last(executor.broker.quotes, executor.ledger, True, closed, window)
     if result.get("valid_until") is not None:
         deadlines.append(result["valid_until"])
     if deadlines:
