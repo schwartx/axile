@@ -433,31 +433,25 @@ pub(crate) fn target_field<'a>(payload: &'a Map<String, Value>, key: &str) -> Op
 }
 
 fn normalize_plan_input(result: &mut Map<String, Value>) {
-    let has_plan = result.contains_key("plan");
-    let plan = result.remove("plan");
-    let plan_object = plan.as_ref().is_some_and(|plan| plan.is_object());
-    if has_plan && !plan_object {
-        result.insert("plan_evidence".into(), plan.expect("checked"));
-    } else if let Some(plan_map) = plan.as_ref().and_then(Value::as_object) {
-        let mut remainder = Map::new();
-        for (key, value) in plan_map {
-            if !["quantities", "units", "availability"].contains(&key.as_str()) {
-                remainder.insert(key.clone(), value.clone());
+    match result.remove("plan") {
+        Some(Value::Object(mut plan)) => {
+            let quantities = plan.shift_remove("quantities");
+            let units = plan.shift_remove("units");
+            plan.shift_remove("availability");
+            if !plan.is_empty() {
+                result.insert("plan_evidence".into(), Value::Object(plan));
+            }
+            if let Some(quantities) = quantities {
+                result.entry("quantities").or_insert(quantities);
+            }
+            if let Some(units) = units {
+                result.entry("target_units").or_insert(units);
             }
         }
-        if !remainder.is_empty() {
-            result.insert("plan_evidence".into(), Value::Object(remainder));
+        Some(other) => {
+            result.insert("plan_evidence".into(), other);
         }
-        if let Some(quantities) = plan_map.get("quantities") {
-            result
-                .entry("quantities".to_owned())
-                .or_insert_with(|| quantities.clone());
-        }
-        if let Some(units) = plan_map.get("units") {
-            result
-                .entry("target_units".to_owned())
-                .or_insert_with(|| units.clone());
-        }
+        None => {}
     }
     let mut conflicts = Map::new();
     for alias in QUANTITY_ALIASES {
