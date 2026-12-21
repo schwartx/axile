@@ -59,7 +59,7 @@ def query_catalog(trading, symbols, *, by_product=False):
     resident = getattr(trading, "risk", None)
     records = []
     for symbol in symbols if symbols is not None else [None]:
-        with resident.catalog(trading.config, broker._catalog_checkpoint) if resident else nullcontext():
+        with resident.catalog(broker._catalog_checkpoint) if resident else nullcontext():
             query = partial(broker.query_catalog, symbol, by_product=by_product)
             records.extend(dispatch(trading, "ReqQryInstrument", query))
     return records

@@ -3,7 +3,7 @@ use super::engine::{Notification, PyCommand, PyOrderState, PyProgress};
 use super::planning::{build_plan, failure, ErrorRow, PlanRow};
 use super::{
     facts::PyTrade,
-    ledger::{command_error, error, views},
+    ledger::{error, views},
     risk::PyRisk,
     Ledger,
 };
@@ -144,16 +144,6 @@ impl Executor {
         let risk = risk.try_borrow(py)?.0.clone();
         Executor::start(ledger, risk, run, deadline, flags, parallel, input, control).map_err(error)
     }
-    pub(super) fn discard_operation(&self, ticket: u64, ms: i64) -> PyResult<Option<u64>> {
-        Ok(self
-            .driver()
-            .discard_operation(&mut self.risk.lock().unwrap().0, ticket, ms))
-    }
-    pub(super) fn release_queued(&self) -> PyResult<()> {
-        self.driver()
-            .release_queued(&mut self.risk.lock().unwrap().0);
-        Ok(())
-    }
     pub(super) fn advance(&self, run: &str, now: f64, wall: i64) -> PyResult<Advance> {
         let batch = self
             .driver()
@@ -220,40 +210,13 @@ impl Executor {
             .strategy_finished(run, leg, issue.map(failure))
             .map_err(error)
     }
-    pub(super) fn stop_engine(&self, run: &str, cancel: bool) -> PyResult<()> {
-        self.driver().stop_engine(run, cancel).map_err(error)
-    }
-    pub(super) fn check_command(
-        &self,
-        run: &str,
-        cmd: &PyCommand,
-        now: f64,
-        wall: i64,
-        valuable: Option<bool>,
-    ) -> PyResult<bool> {
-        self.authorize(run, &cmd.0, now, wall, valuable)
-            .map_err(command_error)
-    }
-    #[pyo3(name = "authorize_request")]
-    fn py_authorize_request(
-        &self,
-        cmd: &PyCommand,
-        id: &str,
-        op: &str,
-        symbol: Option<&str>,
-        command: Option<u64>,
-        order: Option<&str>,
-    ) -> PyResult<Permit> {
-        self.authorize_request(&cmd.0, id, op, symbol, command, order)
-            .map_err(error)
-    }
     pub(super) fn strategy_position(&self, run: &str, leg: u64) -> PyResult<PyProgress> {
         self.driver()
             .strategy_position(&self.ledger.lock(), run, leg)
             .map(|row| PyProgress { row })
             .map_err(error)
     }
-    fn strategy_volume(
+    pub(super) fn strategy_volume(
         &self,
         run: &str,
         leg: u64,

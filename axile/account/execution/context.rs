@@ -248,7 +248,6 @@ impl Leg {
     ) -> PyResult<Bound<'py, PyAny>> {
         self.check()?;
         let ticket = self.feed.lock().unwrap().watch(
-            py,
             &self.run.get().engine,
             kind,
             index,
@@ -268,7 +267,6 @@ impl Leg {
     ) -> PyResult<(u64, Bound<'py, PyAny>)> {
         self.check()?;
         let ticket = self.feed.lock().unwrap().request(
-            py,
             &self.run.get().engine,
             kind,
             handle,

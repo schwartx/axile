@@ -145,14 +145,13 @@ impl AccountRisk {
     fn native(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         Ok(Py::new(py, PyRisk(self.account()?.risk.native.clone()))?.into_any())
     }
-    fn background(&self, py: Python<'_>, _config: &Bound<'_, PyAny>) -> PyResult<Lease> {
+    fn background(&self, py: Python<'_>) -> PyResult<Lease> {
         let account = self.account()?;
         Lease::new(py, &account, None)
     }
     fn catalog(
         &self,
         py: Python<'_>,
-        _config: &Bound<'_, PyAny>,
         check: Py<PyAny>,
     ) -> PyResult<Lease> {
         let account = self.account()?;

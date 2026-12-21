@@ -135,7 +135,7 @@ impl Risk {
     fn frame(&self,guard:&Session,display:bool,committed:Option<bool>)->Result<Vec<u8>>{
         self.native.lock().unwrap().control_snapshot(&guard.policy,&guard.identity,guard.clock.ms(),display,committed)
     }
-    pub fn snapshot(&self, _account: &Account, display: bool) -> Result<Option<Vec<u8>>> {
+    pub fn snapshot(&self, display: bool) -> Result<Option<Vec<u8>>> {
         let guard = {
             let state = self.state.lock().unwrap();
             let Some(guard) = &state.primary else {

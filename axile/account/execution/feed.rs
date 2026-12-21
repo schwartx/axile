@@ -112,7 +112,6 @@ impl PyFeed {
     // 到达和等待登记均在同一借用内完成，避免在空队列检查后漏掉唤醒。
     pub(super) fn watch(
         &self,
-        _py: Python<'_>,
         engine: &Executor,
         kind: &str,
         index: u64,
@@ -146,16 +145,12 @@ impl PyFeed {
         } else {
             (Some(0.), None)
         };
-        let total = engine
-            .driver()
-            .strategy_volume(&self.run, self.leg, value, at)
-            .map_err(error)?;
+        let total = engine.strategy_volume(&self.run, self.leg, value, at)?;
         self.incremental = at.is_none();
         Ok((total, self.incremental))
     }
     pub(super) fn request(
         &mut self,
-        _py: Python<'_>,
         engine: &Executor,
         kind: &str,
         handle: u64,

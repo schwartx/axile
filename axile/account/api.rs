@@ -43,7 +43,6 @@ impl Broker {
             )?;
             sdk.setattr("runtime", &runtime)?;
             sdk.setattr("risk", AccountRisk(Arc::downgrade(account)))?;
-            sdk.setattr("replay_recorder", &runtime)?;
             sdk.setattr("catalog", &catalog)?;
             let _ = self.catalog.set(catalog.unbind());
             Ok(())
@@ -184,7 +183,7 @@ impl AccountRuntime {
         let account = self.owner()?;
         account
             .risk
-            .snapshot(&account, true)?
+            .snapshot(true)?
             .map(|bytes| {
                 Ok(py
                     .import("json")?

@@ -2,12 +2,10 @@
 use axile_accounting::engine::{
     self, Action, Cleanup, Command, Condition, Intent,
 };
-use axile_accounting::resident::Key;
 use axile_accounting::sizing::Sizing;
 use super::facts::PyQuantities;
 use super::codec::{member, TargetSizingDecision};
 use pyo3::{exceptions::PyValueError, prelude::*};
-use std::collections::HashMap;
 
 #[pyclass(frozen, name = "OrderState", module = "axile.shared._native._trading")]
 pub(super) struct PyOrderState {
@@ -67,17 +65,6 @@ pub(super) fn sizing_model<'py>(
     Ok(model)
 }
 
-type BrokerSubmission = (
-    bool,
-    bool,
-    f64,
-    f64,
-    &'static str,
-    Option<&'static str>,
-    bool,
-    Option<(String, f64)>,
-    &'static str,
-);
 use super::planning::{Bounds,ErrorRow};
 pub(super) type Notification = (
     u64,
@@ -155,80 +142,7 @@ impl PyCommand {
             Action::Stop(..) => "stop",
         }
     }
-    #[getter]
-    fn symbols(&self) -> Vec<String> {
-        match &self.0.action {
-            Action::Subscribe(v) => v.clone(),
-            _ => Vec::new(),
-        }
-    }
     fn planning_inputs(&self, quantity_offset: bool) -> Vec<(&str, f64, bool)> {
         self.0.planning_inputs(quantity_offset)
-    }
-    fn quote_requests(
-        &self,
-        book: &super::Ledger,
-        facts: HashMap<String, engine::QuoteFacts>,
-    ) -> PyResult<engine::QuoteRequests> {
-        self.0
-            .quote_requests(&book.lock(), facts)
-            .map_err(super::ledger::error)
-    }
-    #[getter]
-    fn key(&self) -> Option<Key> {
-        match &self.0.action {
-            Action::Cleanup(Cleanup::Query(s)) => Some((s.clone(), String::new())),
-            Action::Cleanup(Cleanup::Cancel(k) | Cleanup::Reconcile(k))
-            | Action::Cancel(k, _)
-            | Action::Reconcile(k)
-            | Action::Trades(k) => Some(k.clone()),
-            _ => None,
-        }
-    }
-    #[getter]
-    fn submission(&self) -> Option<BrokerSubmission> {
-        if let Action::Submit(s) = &self.0.action {
-            Some((
-                s.buy,
-                s.market,
-                s.quantity,
-                s.price,
-                s.offset,
-                s.side,
-                s.reduce_only,
-                s.parent.clone(),
-                if s.market && s.parent.is_none() {
-                    "sizing"
-                } else {
-                    "order"
-                },
-            ))
-        } else {
-            None
-        }
-    }
-    #[getter]
-    fn intent(&self) -> Option<u64> {
-        if let Action::Submit(s) = &self.0.action {
-            Some(s.intent)
-        } else {
-            None
-        }
-    }
-    #[getter]
-    fn exercise(&self) -> Option<(&str, u64, bool)> {
-        match &self.0.action {
-            Action::Exercise(a, q, _) => Some((a, *q, self.0.requires_valuation())),
-            Action::QueryExercise(id) => Some((id, 0, false)),
-            _ => None,
-        }
-    }
-    #[getter]
-    fn cancellations(&self) -> Option<(bool, Vec<engine::Cancellation>)> {
-        if let Action::Stop(pending, rows) = &self.0.action {
-            Some((*pending, rows.clone()))
-        } else {
-            None
-        }
     }
 }

@@ -59,9 +59,7 @@ pub(in crate::runtime) fn dispatch<'py>(
         )?;
         return request(guard.as_any(), operation, call, symbol, ticket, metadata);
     }
-    let lease = owner
-        .getattr("risk")?
-        .call_method1("background", (owner.getattr("config")?,))?;
+    let lease = owner.getattr("risk")?.call_method0("background")?;
     let guard = lease.call_method0("__enter__")?;
     let result = request(&guard, operation, call, symbol, ticket, metadata);
     lease.call_method1("__exit__", (py.None(), py.None(), py.None()))?;

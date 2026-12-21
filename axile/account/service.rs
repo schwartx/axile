@@ -187,7 +187,7 @@ impl Account {
             }
             "GetQuota" => {
                 let request: QuotaRequest = read(input)?;
-                let control_json = self.risk.snapshot(self, request.display)?;
+                let control_json = self.risk.snapshot(request.display)?;
                 Quota {
                     sampled_at_ms: self.clock.ms(),
                     control_json,
