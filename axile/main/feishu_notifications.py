@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from axile.algorithms.utils import clock_now
 from axile.shared._native._trading import AccountAssets
-from axile.shared.asset_observations import is_degraded_snapshot_source
+from axile.shared.ledger import is_degraded_snapshot_source
 from axile.shared.serialization import from_payload, to_payload
 
 

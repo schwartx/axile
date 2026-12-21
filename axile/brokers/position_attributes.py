@@ -1,10 +1,15 @@
-"""提取持仓原生展示字段；缺失和非法值不补零，也不通过其他字段推算。"""
+"""计算持仓可平量并提取原生展示字段。"""
 
 from __future__ import annotations
 
 import math
 from collections.abc import Mapping
 from datetime import date, datetime
+
+
+def closeable_volume(volume: float, frozen: float) -> float:
+    """扣除已冻结的平仓量。"""
+    return max(0.0, volume - frozen)
 
 
 def native_value(row: object, field: str) -> object:

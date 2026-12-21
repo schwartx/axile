@@ -14,8 +14,8 @@ from axile.main.evidence.models import EvidenceError, EvidenceSnapshot, Executio
 from axile.main.evidence.records import normalize_result_records
 from axile.main.evidence.timing import context_time_known, counter_time_evidence, selection_time_evidence
 from axile.shared._native import _core
-from axile.shared.asset_observations import is_degraded_snapshot_source
 from axile.shared.constants.order_status import OrderStatus
+from axile.shared.ledger import is_degraded_snapshot_source
 
 _TASK_LABELS = {
     "RUNNING": "运行中",

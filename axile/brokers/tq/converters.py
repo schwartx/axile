@@ -9,10 +9,9 @@ from zoneinfo import ZoneInfo
 from axile.algorithms.utils.clock import clock_now
 from axile.brokers.broker_fields import field_float as _float
 from axile.brokers.broker_fields import field_value as _value
-from axile.brokers.position_attributes import native_number, native_position_attributes
+from axile.brokers.position_attributes import closeable_volume, native_number, native_position_attributes
 from axile.brokers.tq.symbols import TQSymbolResolver
 from axile.shared._native._trading import AccountAssets, Order, Position, PriceData, Trade
-from axile.shared.asset_observations import closeable_volume
 from axile.shared.china_futures import fill_offset
 from axile.shared.constants.order_status import OrderStatus
 from axile.shared.constants.trading import OrderDirection, OrderType, PositionDirection
