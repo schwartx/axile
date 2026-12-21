@@ -395,8 +395,7 @@ pub(crate) fn sanitize_payload(payload: &Value) -> Result<Value, String> {
 }
 
 /// 字段别名归入业务角色,冲突值单独保留。
-pub(crate) fn normalize_targets(payload: &Value) -> Map<String, Value> {
-    let mut result = payload.as_object().cloned().unwrap_or_default();
+fn normalize_targets(mut result: Map<String, Value>) -> Map<String, Value> {
     let mut conflicts = Map::new();
     for (alias, role) in TARGET_ALIASES {
         let Some(value) = result.get(*alias).cloned() else {
@@ -527,10 +526,10 @@ pub(crate) fn encode_inputs(
         return Err("Execution input primary identity and owner differ".into());
     }
     let owner_execution_id = owner_execution_id.or(execution_id);
-    let mut body = if payload.is_object() {
-        normalize_targets(&payload)
-    } else {
-        Map::new()
+    let root_kind = kind_of(&payload);
+    let (mut body, root_value) = match payload {
+        Value::Object(map) => (normalize_targets(map), Value::Null),
+        other => (Map::new(), audit_value(&other)),
     };
     let target_mode = body.remove("target_mode");
     if target_mode
@@ -557,22 +556,8 @@ pub(crate) fn encode_inputs(
             .unwrap_or(Value::Null),
     );
     root.insert("created_at".into(), json!(created_at));
-    root.insert(
-        "root_kind".into(),
-        match &payload {
-            Value::Object(_) => json!("object"),
-            Value::Null => json!("null"),
-            _ => json!("invalid"),
-        },
-    );
-    root.insert(
-        "root_value".into(),
-        if payload.is_object() {
-            Value::Null
-        } else {
-            audit_value(&payload)
-        },
-    );
+    root.insert("root_kind".into(), json!(root_kind));
+    root.insert("root_value".into(), root_value);
     for (name, value) in columns {
         root.insert(name, value);
     }
