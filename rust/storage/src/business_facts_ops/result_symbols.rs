@@ -40,7 +40,7 @@ const SIZING_FIELDS: &[(&str, &str)] = &[
     ("min_quantity", "number"),
     ("min_notional", "number"),
 ];
-const TICK_FIELDS: &[(&str, &str)] = &[
+pub(crate) const TICK_FIELDS: &[(&str, &str)] = &[
     ("symbol", "text"),
     ("last_price", "number"),
     ("bids", "json"),

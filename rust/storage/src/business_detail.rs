@@ -3,6 +3,7 @@
 use crate::business_facts_ops::encode::{
     join_pointer as pointer, INPUT_FACTS, ORDER_FACTS, TICK_FACTS, TRADE_FACTS,
 };
+use crate::business_facts_ops::result_symbols::TICK_FIELDS;
 use rusqlite::{types::ValueRef, Connection, Row};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -903,26 +904,7 @@ fn symbols(conn: &Connection, id: &Value, result: &mut Object) -> Result<(), Str
     let sizings = symbol_paths(&sizings)?;
     let ticks = symbol_paths(&ticks)?;
     let targets = symbol_paths(&targets)?;
-    let mut tick_names = vec![
-        "symbol".to_string(),
-        "last_price".into(),
-        "bids".into(),
-        "asks".into(),
-    ];
-    tick_names.extend(
-        [
-            "volume",
-            "turnover",
-            "timestamp",
-            "update_time",
-            "timestamp_datetime",
-            "book_valid",
-            "extra",
-        ]
-        .iter()
-        .map(|s| s.to_string()),
-    );
-    let tick_refs = tick_names.iter().map(String::as_str).collect::<Vec<_>>();
+    let tick_refs: Vec<_> = TICK_FIELDS.iter().map(|(name, _)| *name).collect();
     for (name, source) in [
         ("symbol_results", &results),
         ("first_ticks", &ticks),
