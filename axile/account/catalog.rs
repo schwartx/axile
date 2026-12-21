@@ -1,298 +1,310 @@
-//! 目录只有一个上行流。每次只允许一个请求在途，取消后整流作废，迟到响应不能复用。
+//! 按批读取 SQLite，缺失时只向当前会话查询。结果归调用方所有。
 use super::{
-    pb::{CatalogDemand, CatalogReply},
-    server::Replies,
-    Error, Result,
+    id,
+    pb::{self, Instrument},
+    Account, Error, Result,
 };
-use prost::Message;
-use std::{
-    sync::{Arc, Mutex},
-    time::Duration,
-};
-use tokio::sync::{mpsc, oneshot, watch, Notify};
-use tonic::{Status, Streaming};
-
-struct Request {
-    demand: CatalogDemand,
-    reply: oneshot::Sender<CatalogReply>,
-}
-
-pub(crate) struct Catalog {
-    identity: Mutex<CatalogDemand>,
-    link: watch::Sender<Option<mpsc::Sender<Request>>>,
-    priority: Notify,
-}
-
-impl Default for Catalog {
-    fn default() -> Self {
-        Self {
-            identity: Mutex::default(),
-            link: watch::channel(None).0,
-            priority: Notify::new(),
-        }
-    }
-}
-
-struct Connection(Arc<super::Account>);
-impl Drop for Connection {
-    fn drop(&mut self) {
-        self.0.catalog.link.send_replace(None);
-    }
-}
-
-impl Catalog {
-    pub fn enabled(&self, value: bool) {
-        let mut source = self.identity.lock().unwrap();
-        if source.enabled != value {
-            source.enabled = value;
-            self.refresh();
-        }
-    }
-    pub fn last_execution(&self, at: String) {
-        self.identity.lock().unwrap().last_execution = at;
-        self.refresh();
-    }
-    pub fn preheat(&self, session: String) {
-        self.identity.lock().unwrap().preheat_session = session;
-        self.refresh();
-    }
-    pub fn refresh(&self) {
-        self.priority.notify_one();
-    }
-    pub fn bind(&self, epoch: String, broker: String) {
-        let mut source = self.identity.lock().unwrap();
-        source.source_epoch = epoch;
-        source.broker_type = broker;
-    }
-    pub fn connected(&self) -> bool {
-        self.link.borrow().is_some()
-    }
-
-    fn identify(&self, demand: &mut CatalogDemand) {
-        let mut source = self.identity.lock().unwrap();
-        if demand.symbols.is_empty() { demand.preheat_session = std::mem::take(&mut source.preheat_session); }
-        demand.enabled = source.enabled;
-        demand.last_execution.clone_from(&source.last_execution);
-        demand.source_epoch.clone_from(&source.source_epoch);
-        demand.broker_type.clone_from(&source.broker_type);
-    }
-
-    pub async fn request(&self, demand: CatalogDemand) -> Result<CatalogReply> {
-        let unavailable = || Error::unavailable("合约目录连接已结束");
-        let mut stream = self.link.subscribe();
-        let sender = tokio::time::timeout(Duration::from_secs(5), stream.wait_for(Option::is_some))
-            .await
-            .map_err(|_| unavailable())?
-            .map_err(|_| unavailable())?
-            .as_ref()
-            .unwrap()
-            .clone();
-        let (reply, rx) = oneshot::channel();
-        sender
-            .send(Request { demand, reply })
-            .await
-            .map_err(|_| unavailable())?;
-        rx.await.map_err(|_| unavailable())
-    }
-
-    pub(super) fn serve(
-        account: Arc<super::Account>,
-        mut input: Streaming<Vec<u8>>,
-    ) -> std::result::Result<Replies, Status> {
-        let (sender, mut pending) = mpsc::channel(1);
-        if !account.catalog.link.send_if_modified(|current| {
-            if current.is_some() {
-                return false;
-            }
-            *current = Some(sender);
-            true
-        }) {
-            return Err(Status::already_exists("目录已有订阅"));
-        }
-        let connection = Connection(account);
-        Ok(Box::pin(async_stream::try_stream! {
-            let catalog=&connection.0.catalog;
-            let mut initial=true;
-            loop {
-                let request=if initial {initial=false;None} else {
-                    tokio::select!{
-                        Some(request)=pending.recv()=>Some(request),
-                        _=catalog.priority.notified()=>{
-                            if catalog.identity.lock().unwrap().source_epoch.is_empty(){continue;}
-                            None
-                        }
-                        _=input.message()=>break,
-                    }
-                };
-                let (mut demand,mut response)=match request {
-                    Some(r) if r.reply.is_closed()=>continue,
-                    Some(r)=>(r.demand,Some(r.reply)),
-                    None=>(CatalogDemand::default(),None),
-                };
-                catalog.identify(&mut demand);
-                demand.as_of=super::clock::local(connection.0.clock.time_us()).format("%Y%m%d").to_string();
-                yield demand.encode_to_vec();
-                let data=if let Some(tx)=&mut response {
-                    tokio::select!{r=input.message()=>r,_=tx.closed()=>break}
-                }else{
-                    tokio::time::timeout(Duration::from_secs(5),input.message()).await
-                        .map_err(|_|Status::deadline_exceeded("目录注册超时"))?
-                };
-                let Some(data)=data? else{break};
-                let reply=CatalogReply::decode(data.as_slice()).map_err(|_|Status::invalid_argument("无效目录回执"))?;
-                if let Some(tx)=response{let _=tx.send(reply);}
-            }
-            drop(connection);
-        }))
-    }
-}
-
-use super::{Account, id, pb};
-use std::sync::Weak;
-use axile_storage::python::json_to_py;
+use crate::instrument::{self, normalize_catalog_symbol, Rows};
 use pyo3::{
     exceptions::{PyConnectionError, PyValueError},
     prelude::*,
-    types::PyDict,
 };
-use serde_json::{json, Value};
-type Source = Option<(String, Py<PyAny>)>;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
-#[pyclass(frozen)]
+fn failure(code: &str, message: impl Into<String>) -> Error {
+    let mut e = Error::unavailable(message);
+    e.details["code"] = code.into();
+    e
+}
+
+fn lookup<'a>(rows: &'a Rows, key: &str) -> Result<Option<&'a Instrument>> {
+    Instrument::lookup(rows, key).map_err(|e| failure("CATALOG.AMBIGUOUS", e))
+}
+
+impl Account {
+    fn download(&self, keys: Vec<String>, products: bool) -> Result<Vec<Instrument>> {
+        let epoch = self.instrument_epoch.lock().unwrap().clone();
+        if epoch.is_empty() {
+            return Err(Error::unavailable("合约查询会话不可用"));
+        }
+        let mut rows = self.broker.download_instruments(keys, products)?;
+        if self.broker_type == "ctp" {
+            let day = self.calendar.trading_day(self.clock.shanghai())?;
+            for row in &mut rows {
+                row.limits_day.clone_from(&day);
+            }
+        }
+        if *self.instrument_epoch.lock().unwrap() != epoch {
+            return Err(Error::unavailable("合约查询会话已失效"));
+        }
+        Ok(rows)
+    }
+
+    // 手动下载和品种费率取样共用柜台查询，取样不改库。
+    pub(super) fn instruments(
+        self: &Arc<Self>,
+        request: pb::InstrumentsRequest,
+    ) -> Result<pb::Instruments> {
+        if request.products.is_empty() {
+            let rows = self
+                .resolve(&request.symbols, "", false)?
+                .into_values()
+                .collect();
+            return Ok(pb::Instruments { rows, kept: 0 });
+        }
+        let mut rows = self.download(request.products.clone(), true)?;
+        let date = self.clock.shanghai().format("%Y%m%d").to_string();
+        let mut seen = HashSet::new();
+        rows.retain(|r| {
+            r.kind == "FUTURE"
+                && r.validate_at(&date).is_ok()
+                && request
+                    .products
+                    .iter()
+                    .any(|p| p.eq_ignore_ascii_case(&format!("{}.{}", r.exchange, r.product)))
+                && seen.insert(r.key())
+        });
+        let kept = if request.save_products && !rows.is_empty() {
+            instrument::save(&self.path, &rows, &self.broker_type, self.clock.time_us())?.len()
+                as u32
+        } else {
+            0
+        };
+        Ok(pb::Instruments { rows, kept })
+    }
+
+    fn resolve(self: &Arc<Self>, keys: &[String], day: &str, local_only: bool) -> Result<Rows> {
+        self.require_active()?;
+        let date = self.clock.shanghai().format("%Y%m%d").to_string();
+        let valid = |row: &Instrument| day.is_empty() || row.limits_day == day;
+        let mut rows = instrument::load(&self.path, &date, keys)?;
+        rows.retain(|_, r| valid(r));
+        if local_only {
+            return Ok(rows);
+        }
+        let mut needed = Vec::new();
+        for key in keys {
+            if lookup(&rows, key)?.is_none() && !needed.contains(key) {
+                needed.push(key.clone());
+            }
+        }
+        if needed.is_empty() {
+            return Ok(rows);
+        }
+        let mut fresh = self.fetch(needed.clone())?;
+        fresh.retain(|row| row.current(&date));
+        for row in &fresh {
+            row.validate_at(&date)
+                .map_err(|e| failure("CATALOG.UNAVAILABLE", e))?;
+            if !valid(row) {
+                return Err(failure(
+                    "CATALOG.UNAVAILABLE",
+                    "合约来源与请求账户交易日不一致",
+                ));
+            }
+        }
+        for key in &needed {
+            let mut matches = fresh.iter().filter(|r| r.symbol == *key || r.key() == *key);
+            let first = matches
+                .next()
+                .ok_or_else(|| failure("CATALOG.NOT_FOUND", format!("合约资料不存在: {key}")))?;
+            if matches.any(|r| r != first) {
+                return Err(failure(
+                    "CATALOG.AMBIGUOUS",
+                    format!("合约代码存在交易所歧义: {key}"),
+                ));
+            }
+        }
+        let kept = instrument::save(&self.path, &fresh, &self.broker_type, self.clock.time_us())
+            .unwrap_or_else(|e| {
+                axile_storage::logging::native_event(
+                    "instrument_catalog_save",
+                    Default::default(),
+                    "ERROR",
+                    Some("failed"),
+                    &[],
+                    Some(e.to_string()),
+                );
+                HashSet::new()
+            });
+        rows.extend(fresh.into_iter().map(|r| (r.key(), r)));
+        // 并发下载时，使用数据库实际保留的 CTP 规格。
+        if !kept.is_empty() {
+            rows.extend(instrument::load(
+                &self.path,
+                &date,
+                &kept.into_iter().collect::<Vec<_>>(),
+            )?);
+        }
+        Ok(rows)
+    }
+
+    fn fetch(self: &Arc<Self>, keys: Vec<String>) -> Result<Vec<Instrument>> {
+        let session = self.risk.primary();
+        let guard = session.as_ref().and_then(|s| s.account.as_ref());
+        let deadline = (self.broker_type == "tq").then(|| self.clock.monotonic() + 15.);
+        let result = pyo3_async_runtimes::tokio::get_runtime().block_on(async {
+            let task = self.blocking(move |a| a.download(keys, false));
+            tokio::pin!(task);
+            loop {
+                self.require_active()?;
+                if let Some(guard) = guard {
+                    if let Some(control) = &guard.control {
+                        guard.book.read(|b| control.checkpoint(b.interruption()))?;
+                    }
+                }
+                tokio::select! {
+                    result = &mut task => return Ok(result),
+                    _ = self.clock.wait_deadline(deadline.unwrap_or_default()), if deadline.is_some() =>
+                        return Err(failure("CATALOG.TIMEOUT", "合约资料查询超时")),
+                    _ = tokio::time::sleep(Duration::from_millis(100)) => ()
+                }
+            }
+        })?;
+        result.map_err(|e| {
+            if e.code == tonic::Code::DeadlineExceeded {
+                failure("CATALOG.TIMEOUT", "合约资料查询超时")
+            } else {
+                failure("CATALOG.UNAVAILABLE", "柜台合约查询未完成")
+            }
+        })
+    }
+}
+
+#[derive(Clone)]
+#[pyclass(frozen, skip_from_py_object)]
 pub(super) struct Instruments {
     pub owner: Weak<Account>,
-    pub source: Mutex<Source>,
-    pub error: Py<PyAny>,
 }
 
 impl Instruments {
-    fn account(&self) -> PyResult<std::sync::Arc<Account>> {
+    fn account(&self) -> PyResult<Arc<Account>> {
         self.owner
             .upgrade()
             .ok_or_else(|| PyConnectionError::new_err("账户已关闭"))
     }
-    fn issue(&self, py: Python<'_>, message: &str, code: &str, causes: &[u8]) -> PyResult<PyErr> {
-        let args = PyDict::new(py);
-        if !causes.is_empty() {
-            let causes: Value =
-                serde_json::from_slice(causes).map_err(|e| PyValueError::new_err(e.to_string()))?;
-            args.set_item("causes", json_to_py(py, &causes)?)?;
-        }
-        Ok(PyErr::from_value(
-            self.error.bind(py).call((message, code), Some(&args))?,
-        ))
+    fn issue(&self, py: Python<'_>, message: &str, code: &str) -> PyResult<PyErr> {
+        let err = crate::supervisor::catalog::CatalogError::new_err(message.to_owned());
+        err.value(py).setattr("reason_code", code)?;
+        err.value(py).setattr("execution_error", message)?;
+        Ok(err)
     }
 
-    fn request(
+    fn read(&self, py: Python<'_>, keys: &[String], day: &str, local_only: bool) -> PyResult<Rows> {
+        let account = self.account()?;
+        match py.detach(|| account.resolve(keys, day, local_only)) {
+            Ok(rows) => Ok(rows),
+            Err(e) => match e.reason() {
+                Some(code) if code.starts_with("CATALOG.") => {
+                    Err(self.issue(py, &e.message, code)?)
+                }
+                _ => Err(e.into()),
+            },
+        }
+    }
+
+    fn select(
         &self,
         py: Python<'_>,
-        demand: pb::CatalogDemand,
-        timeout: Option<f64>,
-        check: Option<Py<PyAny>>,
-    ) -> PyResult<pb::CatalogReply> {
-        let account = self.account()?;
-        let reply=py.detach(move||pyo3_async_runtimes::tokio::get_runtime().block_on(async{
-            let exchange=account.catalog.request(demand);
-            tokio::pin!(exchange);
-            let deadline=timeout.map(|seconds|account.clock.monotonic()+seconds);
-            loop {
-                if let Some(callback)=&check {Python::attach(|py|callback.call0(py))?;}
-                tokio::select!{
-                    result=&mut exchange=>return result.map_err(PyErr::from),
-                    _=account.clock.wait_deadline(deadline.unwrap_or_default()),if deadline.is_some()=>return Ok(pb::CatalogReply{
-                        error:"合约资料查询超时".into(),reason_code:"CATALOG.TIMEOUT".into(),..Default::default()}),
-                    _=tokio::time::sleep(Duration::from_millis(100)),if check.is_some()=>()
+        symbols: &[&str],
+        keys: &HashMap<String, String>,
+        day: &str,
+        local_only: bool,
+    ) -> PyResult<Rows> {
+        let year = chrono::Datelike::year(&self.account()?.clock.shanghai());
+        let requested: Vec<_> = symbols
+            .iter()
+            .map(|&raw| {
+                keys.get(raw)
+                    .cloned()
+                    .unwrap_or_else(|| normalize_catalog_symbol(raw, Some(year)))
+            })
+            .collect();
+        let rows = self.read(py, &requested, day, local_only)?;
+        let mut selected = Rows::new();
+        for (&raw, key) in symbols.iter().zip(requested) {
+            match Instrument::lookup(&rows, &key) {
+                Ok(Some(row)) => {
+                    selected.insert(raw.to_owned(), row.clone());
                 }
+                Ok(None) if local_only => (),
+                Ok(None) => {
+                    return Err(self.issue(
+                        py,
+                        &format!("缺少合约资料: {key}"),
+                        "CATALOG.NOT_FOUND",
+                    )?)
+                }
+                Err(e) => return Err(self.issue(py, &e, "CATALOG.AMBIGUOUS")?),
             }
-        }))?;
-        if !reply.error.is_empty() {
-            return Err(self.issue(py, &reply.error, &reply.reason_code, &reply.causes_json)?);
         }
-        Ok(reply)
+        Ok(selected)
+    }
+
+    pub(super) fn prepare(
+        &self,
+        py: Python<'_>,
+        symbols: &[&str],
+        keys: &HashMap<String, String>,
+    ) -> PyResult<Rows> {
+        let account = self.account()?;
+        if !instrument::domestic(&account.broker_type) || symbols.is_empty() {
+            return Ok(Rows::new());
+        }
+        let day = if account.broker_type == "ctp" {
+            account.calendar.trading_day(account.clock.shanghai())?
+        } else {
+            String::new()
+        };
+        self.select(py, symbols, keys, &day, false)
+    }
+
+    pub(super) fn check_current(&self, py: Python<'_>, row: &Instrument) -> PyResult<()> {
+        let account = self.account()?;
+        let now = account.clock.shanghai();
+        if !row.current(&now.format("%Y%m%d").to_string())
+            || (account.broker_type == "ctp"
+                && row.limits_day != account.calendar.trading_day(now)?)
+        {
+            return Err(self.issue(
+                py,
+                &format!("合约资料已过期，需重新生成计划: {}", row.key()),
+                "CATALOG.EXPIRED",
+            )?);
+        }
+        Ok(())
     }
 }
 
 #[pymethods]
 impl Instruments {
-    #[pyo3(signature=(query,*,broker_type=""))]
-    fn bind(&self, py: Python<'_>, query: Py<PyAny>, broker_type: &str) -> PyResult<()> {
-        let epoch = id();
-        *self.source.lock().unwrap() = Some((epoch.clone(), query));
-        self.account()?.catalog.bind(epoch, broker_type.into());
-        self.request(py, Default::default(), Some(5.), None)?;
+    fn bind(&self) -> PyResult<()> {
+        *self.account()?.instrument_epoch.lock().unwrap() = id();
         Ok(())
     }
-    fn close(&self, py: Python<'_>) -> PyResult<()> {
-        if self.source.lock().unwrap().take().is_none() {
-            return Ok(());
-        }
-        let account = self.account()?;
-        account.catalog.bind(String::new(), String::new());
-        if account.catalog.connected() {
-            let _ = self.request(py, Default::default(), Some(5.), None);
-        }
+    fn close(&self) -> PyResult<()> {
+        self.account()?.instrument_epoch.lock().unwrap().clear();
         Ok(())
     }
-    fn contract_parameters(
-        &self,
-        py: Python<'_>,
-        account_id: i64,
-        symbols: Vec<String>,
-    ) -> PyResult<Py<PyAny>> {
-        let mut fields = json!({});
-        for batch in symbols.chunks(50) {
-            let demand = pb::CatalogDemand {
-                parameter_account_id: Some(account_id),
-                symbols: batch.to_vec(),
-                ..Default::default()
-            };
-            let reply = self.request(py, demand, Some(60.), None)?;
-            let parameters: serde_json::Map<String, Value> =
-                serde_json::from_slice(&reply.parameters_json)
-                    .map_err(|e| PyValueError::new_err(e.to_string()))?;
-            fields.as_object_mut().unwrap().extend(parameters);
-        }
-        json_to_py(py, &fields)
+    #[pyo3(signature=(symbols, *, local_only=false))]
+    fn load(&self, py: Python<'_>, symbols: Vec<String>, local_only: bool) -> PyResult<Rows> {
+        let names: Vec<_> = symbols.iter().map(String::as_str).collect();
+        self.select(py, &names, &HashMap::new(), "", local_only)
     }
-    #[pyo3(signature=(symbols,checkpoint=None,timeout=None,*,require_specs=false))]
-    fn ensure(
-        &self,
-        py: Python<'_>,
-        symbols: &Bound<'_, PyAny>,
-        checkpoint: Option<Py<PyAny>>,
-        timeout: Option<f64>,
-        require_specs: bool,
-    ) -> PyResult<Py<PyDict>> {
-        Ok(self
-            .ensure_with_status(py, symbols, checkpoint, timeout, require_specs, false)?
-            .0)
-    }
-    #[pyo3(signature=(symbols,checkpoint=None,timeout=None,*,require_specs=false,cache_only=false))]
-    fn ensure_with_status(
-        &self,
-        py: Python<'_>,
-        symbols: &Bound<'_, PyAny>,
-        checkpoint: Option<Py<PyAny>>,
-        timeout: Option<f64>,
-        require_specs: bool,
-        cache_only: bool,
-    ) -> PyResult<(Py<PyDict>, bool)> {
-        let symbols = symbols
-            .try_iter()?
-            .map(|v| v?.extract())
-            .collect::<PyResult<Vec<String>>>()?;
-        let demand = pb::CatalogDemand {
-            symbols,
-            timeout,
-            require_specs,
-            cache_only,
-            ..Default::default()
-        };
-        let reply = self.request(py, demand, timeout, checkpoint)?;
-        let result = PyDict::new(py);
-        for (key, row) in reply.rows {
-            result.set_item(key, row)?;
-        }
-        Ok((result.unbind(), reply.waited_for_fill))
+
+    fn option(&self, py: Python<'_>, symbol: &str) -> PyResult<Instrument> {
+        let row = self
+            .select(py, &[symbol], &HashMap::new(), "", false)?
+            .remove(symbol)
+            .unwrap();
+        let underlying = row
+            .dependency()
+            .ok_or_else(|| PyValueError::new_err(format!("缺少期权标的: {symbol}")))?;
+        self.read(py, &[underlying], "", false)?;
+        Ok(row)
     }
 }

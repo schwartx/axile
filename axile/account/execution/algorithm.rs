@@ -29,6 +29,7 @@ pub(super) struct AlgorithmState {
     pub params: Py<PyAny>,
     pub rules: Py<PyAny>,
     pub tick: Option<f64>,
+    pub instrument: Option<(crate::pb::Instrument, Option<u64>)>,
 }
 
 impl Run {
@@ -105,8 +106,8 @@ impl Run {
         };
         self.complete(cmd.0.clone(), response);
     }
-    fn authorize_exercise(&self, py: Python<'_>, cmd: &PyCommand) -> PyResult<()> {
-        self.exercise(py, &cmd.0)
+    fn authorize_exercise(&self, py: Python<'_>, cmd: &PyCommand, option: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.exercise(py, &cmd.0, option)
     }
 }
 
@@ -133,6 +134,7 @@ impl Run {
         snapshot: Py<PyAssets>,
     ) -> Result<Arc<Py<Self>>> {
         Python::attach(|py| {
+            let catalog = broker.catalog.get().unwrap().clone();
             let broker = broker.runtime.get().unwrap().bind(py);
             let book = broker
                 .getattr("ledger")?
@@ -144,6 +146,7 @@ impl Run {
             let run = Bound::new(
                 py,
                 Run {
+                    catalog,
                     owner: broker.clone().unbind(),
                     book: book.clone().unbind(),
                     engine: Arc::new(engine),

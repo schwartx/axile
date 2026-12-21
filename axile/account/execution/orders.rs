@@ -43,14 +43,14 @@ impl Run {
         let clock = &self.control.clock;
         self.engine.authorize(&self.key, cmd, clock.monotonic(), clock.ms(), valuable).map_err(ledger::command_error)
     }
-    pub(super) fn exercise(&self, py: Python<'_>, cmd: &Command) -> PyResult<()> {
+    pub(super) fn exercise(&self, py: Python<'_>, cmd: &Command, option: &Bound<'_, PyAny>) -> PyResult<()> {
         self.checkpoint()?;
         let valuable = if cmd.requires_valuation() {
             Some(
                 self.owner
                     .bind(py)
                     .getattr("broker")?
-                    .call_method1("is_exercise_valuable", (&cmd.symbol,))?
+                    .call_method1("is_exercise_valuable", (option,))?
                     .extract()?,
             )
         } else {
@@ -141,16 +141,22 @@ impl Request {
             unreachable!()
         };
         let owner = self.owner.bind(py);
-        let (rules, conversion) = {
+        let (conversion, instrument) = {
             let strategies = run.get().strategies.lock().unwrap();
             let strategy = &strategies[&cmd.symbol];
             (
-                strategy.rules.clone_ref(py),
                 strategy.conversion.as_ref().map(|item| item.clone_ref(py)),
+                strategy.instrument.clone(),
             )
         };
         let kw = PyDict::new(py);
-        if owner.getattr("broker")?.getattr("parameter_model")?.eq("offset")? {
+        if let Some((row, cap)) = instrument {
+            run.get().catalog.check_current(py, &row)?;
+            super::pricing::check_volume(&row, s.quantity, s.market, cap)?;
+            kw.set_item("instrument", row)?;
+            kw.set_item("offset_flag", s.offset)?;
+        } else if owner.getattr("broker")?.getattr("parameter_model")?.eq("offset")? {
+            let rules = run.get().strategies.lock().unwrap()[&cmd.symbol].rules.clone_ref(py);
             kw.set_item("offset_flag", s.offset)?;
             kw.set_item("trade_rule", rules)?;
         }
@@ -344,12 +350,12 @@ impl Request {
         fail?;
         result
     }
-    #[pyo3(signature=(confirm,order=None))]
+    #[pyo3(signature=(confirm,order_id=None))]
     fn authorize(
         &self,
         py: Python<'_>,
         confirm: &Bound<'_, PyAny>,
-        order: Option<&Bound<'_, PyAny>>,
+        order_id: Option<String>,
     ) -> PyResult<()> {
         let owner = self.owner.bind(py);
         let stock = owner.getattr("session_kind")?.eq("cn_stock")?;
@@ -401,13 +407,12 @@ impl Request {
                 .lock()
                 .sending(&self.symbol, cmd.ticket)
                 .map_err(ledger::command_error)?;
-            if let Some(order) = order {
-                let key = (
-                    self.symbol.clone(),
-                    order.getattr("order_id")?.extract::<String>()?,
-                );
-                let volume = order.getattr("volume")?.extract()?;
-                if !self.ledger.lock().submit(key.clone(), volume) {
+            if let Some(id) = order_id {
+                let key = (self.symbol.clone(), id);
+                let Action::Submit(sub) = &cmd.action else { unreachable!() };
+                let unit = run.get().strategies.lock().unwrap()[&self.symbol]
+                    .instrument.as_ref().map(|(row, _)| row.multiplier);
+                if !self.ledger.lock().submit(key.clone(), sub.quantity, unit) {
                     return Err(PyErr::from_value(owner.getattr("broker")?.call_method1(
                         "order_error",
                         ("原委托不属于本轮或未核清、补单额度不足或报单编号重复，禁止下单",),

@@ -12,7 +12,6 @@ from axile.brokers.local.contracts import ContractSimulation
 from axile.brokers.local.quotes import _read_broker_quotes, read_custom_quotes
 from axile.brokers.local.sources import parameter_account_id, signal_market_config
 from axile.brokers.rebalance_signal import SignalAccountConfig, signal_market_descriptor, signal_order_model
-from axile.shared import product_rules
 from axile.shared._native import _trading
 from axile.shared._native._trading import AccountAssets, Order, Position, Trade
 from axile.shared.constants.order_status import OrderStatus
@@ -61,14 +60,13 @@ class LocalBroker(Broker):
         self.connected = False
         self.monitoring = False
 
-    def bind_account(self, account_id, market, catalog):
+    def bind_account(self, account_id, market):
         """仅使用运行时绑定的账户编号，开户配置不能指定账本。"""
         self.account_id = account_id
         self.market = market
         descriptor = signal_market_descriptor(market)
         self.order_param_model = signal_order_model(descriptor)
         self.parameter_account_id = parameter_account_id(self.config, descriptor)
-        self.catalog = catalog
 
     def connect(self, *, request=None):
         """恢复上次结算后的资产，打开本地柜台。"""
@@ -131,6 +129,12 @@ class LocalBroker(Broker):
             state = self.assets.contract_state or {}
             starts = {leg["symbol"]: leg.get("time", 0) for leg in state.get("legs", {}).values()}
             rows = _read_broker_quotes(source, symbols, market_config=self.market_config, starts=starts)
+        if source.kind == "ctp":
+            names = {k: f"{q.exchange_id}.{q.symbol}" for k, q in rows.items() if q.exchange_id}
+            specs = self.account.catalog.load(list(names.values()), local_only=True)
+            for key, symbol in names.items():
+                if spec := specs.get(symbol):
+                    rows[key] = rows[key].updated(volume_multiple=spec.multiplier, price_tick=spec.tick)
         for quote in rows.values():
             self.quotes.update(quote)
             self.on_quote(quote)
@@ -143,9 +147,7 @@ class LocalBroker(Broker):
 
     def contract_parameters(self, symbols):
         """产品规则来自本地设置，分档参数由来源账户只读提供。"""
-        if self.parameter_account_id is not None:
-            return self.catalog.contract_parameters(self.parameter_account_id, symbols)
-        return product_rules.reader()(symbols)
+        return self.account.contract_parameters(self.parameter_account_id, symbols)
 
     def get_tick_size(self, symbol):
         """读取盘口的最小价格变动单位。"""
@@ -274,7 +276,8 @@ class LocalBroker(Broker):
     ):
         """按当前盘口撮合已授权的本地委托。"""
         with self.lock:
-            self.ensure_quotes([p.symbol for p in self.assets.positions] + [symbol])
+            if symbol not in self.quotes or any(p.symbol not in self.quotes for p in self.assets.positions):
+                raise ValueError("模拟委托缺少已准备的行情")
             quote = self.quotes[symbol]
             if error := validate_quote(quote):
                 raise ValueError(error)

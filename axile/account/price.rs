@@ -33,7 +33,7 @@ type MarkEvent = (i64, f64, Option<f64>);
     name = "PriceData",
     module = "axile.shared._native._trading"
 )]
-pub(super) struct PyPrice {
+pub(crate) struct PyPrice {
     pub(super) row: Arc<(String, f64, Levels, Levels, f64, f64)>,
     #[pyo3(get)]
     pub(super) timestamp: i64,
@@ -105,6 +105,23 @@ pub(super) struct PyPrice {
     field_quality: Option<std::collections::HashMap<String, String>>,
     #[pyo3(get)]
     error: Option<String>,
+}
+
+impl PyPrice {
+    pub(crate) fn instrument_key(&self, year: i32) -> Option<String> {
+        if self.exchange_id.is_empty() {
+            return None;
+        }
+        Some(crate::instrument::normalize_catalog_symbol(
+            &format!("{}.{}", self.exchange_id, self.row.0),
+            Some(year),
+        ))
+    }
+
+    pub(crate) fn use_specs(&mut self, row: &crate::pb::Instrument) {
+        self.volume_multiple = Some(row.multiplier);
+        self.price_tick = Some(row.tick);
+    }
 }
 
 snapshot! { PyPrice {

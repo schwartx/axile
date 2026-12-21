@@ -135,6 +135,9 @@ mod python {
     fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         axile_storage::python::register(m)?;
         m.add_class::<crate::pb::Instrument>()?;
+        m.add_function(pyo3::wrap_pyfunction!(crate::instrument::catalog_products,m)?)?;
+        m.add_function(pyo3::wrap_pyfunction!(crate::instrument::normalize_catalog_symbol,m)?)?;
+        m.add_function(pyo3::wrap_pyfunction!(crate::instrument::axile_symbol,m)?)?;
         crate::supervisor::register(m)?;
         crate::runtime::api::register(m)?;
         m.add_wrapped(pyo3::wrap_pymodule!(_trading))

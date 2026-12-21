@@ -7,10 +7,7 @@ from datetime import date, datetime, timedelta
 from functools import partial
 from zoneinfo import ZoneInfo
 
-from openctp_ctp import thosttraderapi as td
-
 from axile.algorithms.utils.clock import clock_now, clock_now_iso
-from axile.brokers import catalog_execution
 from axile.brokers.ctp import dispatch
 from axile.brokers.ctp.converters import (
     account_fields,
@@ -25,7 +22,6 @@ from axile.brokers.ctp.errors import (
 from axile.brokers.ctp.market_data import quote_request
 from axile.brokers.ctp.order_identity import insert_error_detail, insert_reject_identity, stable_order_id
 from axile.brokers.ctp.quote_time import resolve_quote_time
-from axile.brokers.position_attributes import native_number
 from axile.shared._native._trading import (
     AccountAssets,
     Order,
@@ -36,6 +32,7 @@ from axile.shared._native._trading import (
     estimate_futures,
 )
 from axile.shared.china_futures import (
+    contract_product,
     get_product_sessions,
     valuation_session,
 )
@@ -109,13 +106,11 @@ def sync_positions(runtime, execution=None):
     broker = runtime.broker
     account = _query_cash(runtime)
     positions = dispatch(runtime, "ReqQryInvestorPosition", broker.query_positions)
-    from axile.brokers.ctp.broker import _position_catalog_symbols
-
-    catalog_execution.ensure_instrument_symbols(runtime, _position_catalog_symbols(positions))
+    instruments = broker.instruments(broker.position_symbols(positions))
     quotes, errors = valuation_quotes(
-        broker, partial(dispatch, runtime), positions, cache_only=ledger.execution is not None
+        broker, partial(dispatch, runtime), instruments, cache_only=ledger.execution is not None
     )
-    assets = to_account_assets(account, positions, broker._instruments, quotes=quotes, quote_errors=errors)
+    assets = to_account_assets(account, positions, instruments, quotes=quotes, quote_errors=errors)
     totals = Turnover.aggregate(assets)
     fills = query_recent_trades(runtime) if totals is None or ledger.needs_fills(totals) else None
     with broker._lock:
@@ -168,9 +163,8 @@ def read_execution_assets(
             assets = runtime.ledger.apply_cash(revision, account.Balance, account.Available, **account_fields(account))
     local = (runtime.broker._trading_day, clock_now_iso() if account is None else None)
     symbols = list(dict.fromkeys(pos.symbol for pos in assets.positions))
-    catalog_execution.ensure_instrument_symbols(runtime, symbols)
-    quotes, errors = runtime.broker._valuation_for_symbols(symbols, cache_only=True)
-    return value_positions(assets, runtime.broker._instruments, quotes, errors, local=local)
+    quotes, errors = valuation_quotes(runtime.broker, None, dict.fromkeys(symbols), cache_only=True)
+    return value_positions(assets, quotes, errors, local=local)
 
 
 def estimate_equity(runtime, *, subscribed: bool = True) -> dict[str, object] | None:
@@ -189,13 +183,12 @@ def estimate_equity(runtime, *, subscribed: bool = True) -> dict[str, object] | 
     updates = {}
     deadlines = []
     for symbol in set(ledger.symbols):
-        instrument = broker._instruments.get(symbol)
-        if instrument and getattr(instrument, "ProductClass", None) != td.THOST_FTDC_PC_Futures:
+        product = contract_product(symbol)
+        if not product:
             return {"status": "refresh"}
-        multiple = native_number(getattr(instrument, "VolumeMultiple", None))
-        sessions = get_product_sessions(getattr(instrument, "ExchangeID", ""), getattr(instrument, "ProductID", ""))
+        sessions = get_product_sessions(*product)
         state = valuation_session(sessions, now, trading_day, is_trading_day)
-        updates[symbol] = (multiple if multiple and multiple > 0 else None, state == "closed", state != "expired")
+        updates[symbol] = (state == "closed", state != "expired")
         if state != "expired":
             for session in sessions:
                 for boundary in (session.time_begin, session.time_end):
@@ -229,7 +222,7 @@ def record_trade(broker, ledger, trade: Trade) -> bool:
             return False
         return ledger.apply_trade(
             trade,
-            getattr(broker._instruments.get(trade.symbol), "VolumeMultiple", None),
+            None,
             cash_stock=False,
             require_close_split=True,
         )
@@ -338,17 +331,17 @@ def query_repair_trades(runtime) -> list[dict]:
     broker = runtime.broker
     records = dispatch(runtime, "ReqQryTrade", broker.query_recent_trades)
     symbols = {trade.symbol for trade in records}
-    catalog_execution.ensure_instrument_symbols(runtime, sorted(symbols.difference(broker._instruments)))
+    instruments = broker.instruments(sorted(symbols))
     trades = {}
     for trade in records:
         symbol = trade.symbol
         day = trade.trading_day
         exchange = trade.exchange_id
         trade_id = trade.trade_id.strip()
-        instrument = broker._instruments[symbol]
-        sessions = get_product_sessions(exchange, instrument.ProductID)
+        instrument = instruments[symbol]
+        sessions = get_product_sessions(exchange, instrument.product)
         at, _, _ = resolve_quote_time(trade.trade_time, day, sessions, is_trading_day)
-        multiple = broker.contract_multiplier(symbol)
+        multiple = instrument.multiplier
         direction = trade.direction or None
         if (
             day != broker._trading_day
@@ -381,29 +374,30 @@ def get_valuation_quote(runtime, symbol: str) -> PriceData:
         broker._require_session_ready()
         quote = broker.quotes.last(symbol)
     if validate_quote(quote, now=broker.market_data_now(), max_age=float("inf"), purpose="sizing"):
-        if symbol not in broker._instruments:
-            catalog_execution.ensure_instrument_symbols(runtime, [symbol])
-        if symbol not in broker._instruments:
-            raise ValueError(f"未知 CTP 合约: {symbol}")
+        instrument = broker.instruments([symbol])[symbol]
         quote = dispatch(
-            runtime, "ReqQryDepthMarketData", lambda: broker._query_valuation_snapshot(symbol), symbol=symbol
+            runtime,
+            "ReqQryDepthMarketData",
+            lambda: broker._query_valuation_snapshot(symbol, instrument),
+            symbol=symbol,
         )
         if error := validate_quote(quote, now=broker.market_data_now(), max_age=float("inf"), purpose="sizing"):
             raise ValueError(f"无法获取 CTP 参考行情: {symbol}，{error}")
     assert quote is not None
-    quote_exchange = quote.exchange_id or getattr(broker._instruments.get(symbol), "ExchangeID", "")
+    quote_exchange = quote.exchange_id or broker.instruments([symbol])[symbol].exchange
     if exchange and quote_exchange != exchange:
         raise ValueError(f"无法确认 {symbol} 的行情归属 {exchange}")
     return quote.updated(valuation_reference=True, **({"exchange_id": quote_exchange} if quote_exchange else {}))
 
 
-def valuation_quotes(broker, send, positions, *, cache_only=False):
+def valuation_quotes(broker, send, instruments, *, cache_only=False):
     """每个缺价合约单独获取一次查询额度。"""
-    work = broker.valuation_requests(broker.position_symbols(positions), cache_only=cache_only)
+    work = broker.valuation_requests(list(instruments), instruments, cache_only=cache_only)
     quote = None
     while True:
         try:
             symbol = work.send(quote)
         except StopIteration as done:
             return done.value
-        quote = send("ReqQryDepthMarketData", lambda: broker._query_valuation_snapshot(symbol), symbol=symbol)
+        query = partial(broker._query_valuation_snapshot, symbol, instruments[symbol])
+        quote = send("ReqQryDepthMarketData", query, symbol=symbol) if send else query()

@@ -54,7 +54,13 @@ impl Account {
                 } else {
                     self.broker.recent_trades(optional(target)).and_then(|rows| {
                         let count = rows.len();
-                        self.ledger.trades(rows, errors)?;
+                        let specs = if crate::instrument::domestic(&self.broker_type) {
+                            let keys: Vec<_> = rows.iter().map(|r| format!("{}.{}", r.0.2, r.0.0)).collect();
+                            crate::instrument::load(&self.path, "", &keys)?
+                        } else {
+                            Default::default()
+                        };
+                        self.ledger.trades(rows, &specs, errors)?;
                         Ok(count)
                     })
                 };

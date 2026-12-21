@@ -42,7 +42,8 @@ async fn dispatch(
         "Identify" => {
             read::<Empty>(input)?;
             Identity {
-                protocol: 30,
+                protocol: 33,
+                signal_account: account.signals.is_some(),
                 account_id: account.account_id,
                 instance_id: account.instance.clone(),
                 config_key: account.key.clone(),
@@ -173,7 +174,7 @@ impl Account {
         let response = match method {
             "GetExecution" => self.status(read(input)?)?.encode_to_vec(),
             "GetConnectionTable" => self.connection_table(read(input)?)?.encode_to_vec(),
-            "GetInstruments" => self.broker.fetch(read(input)?)?.encode_to_vec(),
+            "GetInstruments" => self.instruments(read(input)?)?.encode_to_vec(),
             "Sync" => self.sync(read(input)?)?.encode_to_vec(),
             "GetAssets" => {
                 read::<Empty>(input)?;
@@ -250,6 +251,7 @@ impl Account {
                 let values = self.query(|| self.broker.signal_parameters(request.symbols))?;
                 Ok(SignalParameters {
                     parameters_json: encode(&values),
+                    ..Default::default()
                 }
                 .encode_to_vec())
             }
@@ -284,12 +286,6 @@ impl Account {
                     statement_json: encode(&self.statement(&date.day)?),
                 }
                 .encode_to_vec())
-            }
-            "GetProductInstruments" => {
-                self.require_settlement_queries()?;
-                let request: Symbols = read(input)?;
-                let rows = self.query(|| self.broker.product_instruments(request.symbols))?;
-                Ok(Instruments { rows }.encode_to_vec())
             }
             _ => Err(Error::unsupported("未知账户方法")),
         }

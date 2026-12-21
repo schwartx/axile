@@ -456,7 +456,7 @@ impl Ledger {
     }
     fn historical_trade(&mut self, row: &PyTrade) -> PyResult<()> {
         self.lock()
-            .historical_trade(row.row.clone())
+            .historical_trade(row.row.clone(), None)
             .map_err(error)?;
         Ok(self.publish_trades()?)
     }
@@ -513,7 +513,7 @@ impl Ledger {
         self.lock().reconciling()
     }
     fn submit(&mut self, key: Key, volume: f64) -> bool {
-        self.lock().submit(key, volume)
+        self.lock().submit(key, volume, None)
     }
     #[pyo3(signature=(row, terms, report=None))]
     fn record_trade(

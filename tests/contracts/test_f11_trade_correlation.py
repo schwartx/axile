@@ -10,10 +10,10 @@ from axile.brokers.ctp import settlement
 from axile.brokers.ctp.broker import CTPBroker
 from axile.brokers.ctp.errors import CtpRequestError
 from axile.brokers.ctp.settlement import _require_ctp_order_ready
-from axile.shared import pricing
 from axile.shared._native._trading import AccountLedger, Order, PositionFee, PriceData, Trade, Turnover
 from axile.shared.constants.trading import PositionDirection
 from axile.shared.ledger import AccountRevisionChanged, Ledger
+from axile.shared.market_data_validation import quote_error
 from axile.shared.serialization import copy_data
 from tests.support.account_snapshot import account_snapshot
 
@@ -143,10 +143,11 @@ def market_quote(symbol: str) -> PriceData:
 def test_bad_quote_blocks_sizing_and_submission(broker, ages, day, last):
     """验证无效行情同时阻止定量和下单。"""
     runtime = broker.runtime
-    runtime.broker._instruments["ag2612"] = SimpleNamespace(PriceTick=1, VolumeMultiple=15)
     quote = market_quote("ag2612")
     now = quote.timestamp / 1000
-    quote = quote.updated(trading_day="20260909", received_at=now, lower_limit_price=80, upper_limit_price=120)
+    quote = quote.updated(
+        trading_day="20260909", received_at=now, lower_limit_price=80, upper_limit_price=120, price_tick=1
+    )
     runtime.broker.quotes.update(quote)
     assert runtime.broker._quote_error("ag2612") is None
     exchange_age, receive_age = ages
@@ -156,9 +157,9 @@ def test_bad_quote_blocks_sizing_and_submission(broker, ages, day, last):
     quote = copy_data(quote, update={"last_price": last})
     runtime.broker.quotes.clear("ag2612")
     runtime.broker.quotes.update(quote)
-    assert pricing.pricing(runtime, "ag2612", 0.5, account_snapshot(), quote, {}).status == "UNAVAILABLE"
+    assert quote_error(runtime, quote, symbol="ag2612", purpose="sizing")
     with pytest.raises(CtpRequestError, match="行情不可用于新单"):
-        runtime.broker._validate_order_quote("ag2612", 100, td.THOST_FTDC_OPT_LimitPrice)
+        runtime.broker._validate_order_quote("ag2612", 100, td.THOST_FTDC_OPT_LimitPrice, 1)
 
 
 def test_late_trade_already_in_account_snapshot_is_not_counted_twice(broker):

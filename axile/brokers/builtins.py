@@ -13,7 +13,6 @@ from axile.brokers.algorithm_scopes import (
 )
 from axile.brokers.cn_futures import (
     axile_symbol,
-    quantize_cn_futures_quantity,
     signal_contract_rules,
 )
 from axile.brokers.contracts import (
@@ -45,7 +44,6 @@ from axile.brokers.contracts import (
     ConnectionStepDefinition,
 )
 from axile.brokers.ctp import bind_broker as _bind_ctp
-from axile.brokers.ctp import sizing_inputs as ctp_sizing_inputs
 from axile.brokers.ctp_input_validation import validate_cancel as validate_ctp_cancel
 from axile.brokers.gm import sizing_inputs as gm_sizing_inputs
 from axile.brokers.gm_sessions import GMSessionSettings
@@ -339,7 +337,6 @@ def _ctp_plugin() -> BrokerPlugin:
         create_broker=_create_ctp_broker,
         bind_broker=_bind_ctp,
         read_assets=_read_ctp,
-        sizing_inputs=ctp_sizing_inputs,
         settlement_queries=True,
         check_orders=True,
         manual_quantities=True,
@@ -351,7 +348,6 @@ def _ctp_plugin() -> BrokerPlugin:
         max_parallel_symbols=None,
         order_param_model=OrderParamModel.OFFSET,
         canonicalize_symbol=axile_symbol,
-        quantize_target_quantity=quantize_cn_futures_quantity,
         signal_contract=signal_contract_rules,
     )
 
@@ -616,7 +612,6 @@ def _tq_plugin() -> BrokerPlugin:
         max_parallel_symbols=None,
         order_param_model=OrderParamModel.OFFSET,
         canonicalize_symbol=axile_symbol,
-        quantize_target_quantity=quantize_cn_futures_quantity,
         signal_contract=signal_contract_rules,
     )
 

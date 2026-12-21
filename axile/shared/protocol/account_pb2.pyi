@@ -46,16 +46,18 @@ class IdleWindow(_message.Message):
     def __init__(self, idle: bool = ...) -> None: ...
 
 class Identity(_message.Message):
-    __slots__ = ("protocol", "account_id", "instance_id", "config_key")
+    __slots__ = ("protocol", "account_id", "instance_id", "config_key", "signal_account")
     PROTOCOL_FIELD_NUMBER: _ClassVar[int]
     ACCOUNT_ID_FIELD_NUMBER: _ClassVar[int]
     INSTANCE_ID_FIELD_NUMBER: _ClassVar[int]
     CONFIG_KEY_FIELD_NUMBER: _ClassVar[int]
+    SIGNAL_ACCOUNT_FIELD_NUMBER: _ClassVar[int]
     protocol: int
     account_id: int
     instance_id: str
     config_key: str
-    def __init__(self, protocol: _Optional[int] = ..., account_id: _Optional[int] = ..., instance_id: _Optional[str] = ..., config_key: _Optional[str] = ...) -> None: ...
+    signal_account: bool
+    def __init__(self, protocol: _Optional[int] = ..., account_id: _Optional[int] = ..., instance_id: _Optional[str] = ..., config_key: _Optional[str] = ..., signal_account: bool = ...) -> None: ...
 
 class ConfigReceipt(_message.Message):
     __slots__ = ("request_id", "deferred")
@@ -286,10 +288,20 @@ class HistoryRequest(_message.Message):
     def __init__(self, data_json: _Optional[bytes] = ..., progress_id: _Optional[str] = ...) -> None: ...
 
 class SignalParameters(_message.Message):
-    __slots__ = ("parameters_json",)
+    __slots__ = ("parameters_json", "error")
     PARAMETERS_JSON_FIELD_NUMBER: _ClassVar[int]
+    ERROR_FIELD_NUMBER: _ClassVar[int]
     parameters_json: bytes
-    def __init__(self, parameters_json: _Optional[bytes] = ...) -> None: ...
+    error: str
+    def __init__(self, parameters_json: _Optional[bytes] = ..., error: _Optional[str] = ...) -> None: ...
+
+class SignalParameterRequest(_message.Message):
+    __slots__ = ("account_id", "symbols")
+    ACCOUNT_ID_FIELD_NUMBER: _ClassVar[int]
+    SYMBOLS_FIELD_NUMBER: _ClassVar[int]
+    account_id: int
+    symbols: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, account_id: _Optional[int] = ..., symbols: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class Trades(_message.Message):
     __slots__ = ("trades_json",)
@@ -391,87 +403,56 @@ class Quotes(_message.Message):
     def __init__(self, quotes_json: _Optional[_Mapping[str, bytes]] = ...) -> None: ...
 
 class Instrument(_message.Message):
-    __slots__ = ("exchange", "symbol", "kind", "multiplier", "tick", "expiry", "extra_json")
+    __slots__ = ("exchange", "symbol", "kind", "multiplier", "tick", "expiry", "product", "underlying", "strike", "option_type", "min_limit", "max_limit", "min_market", "max_market", "limits_day")
     EXCHANGE_FIELD_NUMBER: _ClassVar[int]
     SYMBOL_FIELD_NUMBER: _ClassVar[int]
     KIND_FIELD_NUMBER: _ClassVar[int]
     MULTIPLIER_FIELD_NUMBER: _ClassVar[int]
     TICK_FIELD_NUMBER: _ClassVar[int]
     EXPIRY_FIELD_NUMBER: _ClassVar[int]
-    EXTRA_JSON_FIELD_NUMBER: _ClassVar[int]
+    PRODUCT_FIELD_NUMBER: _ClassVar[int]
+    UNDERLYING_FIELD_NUMBER: _ClassVar[int]
+    STRIKE_FIELD_NUMBER: _ClassVar[int]
+    OPTION_TYPE_FIELD_NUMBER: _ClassVar[int]
+    MIN_LIMIT_FIELD_NUMBER: _ClassVar[int]
+    MAX_LIMIT_FIELD_NUMBER: _ClassVar[int]
+    MIN_MARKET_FIELD_NUMBER: _ClassVar[int]
+    MAX_MARKET_FIELD_NUMBER: _ClassVar[int]
+    LIMITS_DAY_FIELD_NUMBER: _ClassVar[int]
     exchange: str
     symbol: str
     kind: str
     multiplier: float
     tick: float
     expiry: str
-    extra_json: bytes
-    def __init__(self, exchange: _Optional[str] = ..., symbol: _Optional[str] = ..., kind: _Optional[str] = ..., multiplier: _Optional[float] = ..., tick: _Optional[float] = ..., expiry: _Optional[str] = ..., extra_json: _Optional[bytes] = ...) -> None: ...
+    product: str
+    underlying: str
+    strike: float
+    option_type: str
+    min_limit: int
+    max_limit: int
+    min_market: int
+    max_market: int
+    limits_day: str
+    def __init__(self, exchange: _Optional[str] = ..., symbol: _Optional[str] = ..., kind: _Optional[str] = ..., multiplier: _Optional[float] = ..., tick: _Optional[float] = ..., expiry: _Optional[str] = ..., product: _Optional[str] = ..., underlying: _Optional[str] = ..., strike: _Optional[float] = ..., option_type: _Optional[str] = ..., min_limit: _Optional[int] = ..., max_limit: _Optional[int] = ..., min_market: _Optional[int] = ..., max_market: _Optional[int] = ..., limits_day: _Optional[str] = ...) -> None: ...
 
 class InstrumentsRequest(_message.Message):
-    __slots__ = ("source_epoch", "symbols", "full")
-    SOURCE_EPOCH_FIELD_NUMBER: _ClassVar[int]
+    __slots__ = ("symbols", "products", "save_products")
     SYMBOLS_FIELD_NUMBER: _ClassVar[int]
-    FULL_FIELD_NUMBER: _ClassVar[int]
-    source_epoch: str
+    PRODUCTS_FIELD_NUMBER: _ClassVar[int]
+    SAVE_PRODUCTS_FIELD_NUMBER: _ClassVar[int]
     symbols: _containers.RepeatedScalarFieldContainer[str]
-    full: bool
-    def __init__(self, source_epoch: _Optional[str] = ..., symbols: _Optional[_Iterable[str]] = ..., full: bool = ...) -> None: ...
+    products: _containers.RepeatedScalarFieldContainer[str]
+    save_products: bool
+    def __init__(self, symbols: _Optional[_Iterable[str]] = ..., products: _Optional[_Iterable[str]] = ..., save_products: bool = ...) -> None: ...
 
 class Instruments(_message.Message):
-    __slots__ = ("rows",)
+    __slots__ = ("rows", "kept")
     ROWS_FIELD_NUMBER: _ClassVar[int]
+    KEPT_FIELD_NUMBER: _ClassVar[int]
     rows: _containers.RepeatedCompositeFieldContainer[Instrument]
-    def __init__(self, rows: _Optional[_Iterable[_Union[Instrument, _Mapping]]] = ...) -> None: ...
-
-class CatalogDemand(_message.Message):
-    __slots__ = ("source_epoch", "broker_type", "enabled", "last_execution", "symbols", "require_specs", "cache_only", "timeout", "parameter_account_id", "preheat_session", "as_of")
-    SOURCE_EPOCH_FIELD_NUMBER: _ClassVar[int]
-    BROKER_TYPE_FIELD_NUMBER: _ClassVar[int]
-    ENABLED_FIELD_NUMBER: _ClassVar[int]
-    LAST_EXECUTION_FIELD_NUMBER: _ClassVar[int]
-    SYMBOLS_FIELD_NUMBER: _ClassVar[int]
-    REQUIRE_SPECS_FIELD_NUMBER: _ClassVar[int]
-    CACHE_ONLY_FIELD_NUMBER: _ClassVar[int]
-    TIMEOUT_FIELD_NUMBER: _ClassVar[int]
-    PARAMETER_ACCOUNT_ID_FIELD_NUMBER: _ClassVar[int]
-    PREHEAT_SESSION_FIELD_NUMBER: _ClassVar[int]
-    AS_OF_FIELD_NUMBER: _ClassVar[int]
-    source_epoch: str
-    broker_type: str
-    enabled: bool
-    last_execution: str
-    symbols: _containers.RepeatedScalarFieldContainer[str]
-    require_specs: bool
-    cache_only: bool
-    timeout: float
-    parameter_account_id: int
-    preheat_session: str
-    as_of: str
-    def __init__(self, source_epoch: _Optional[str] = ..., broker_type: _Optional[str] = ..., enabled: bool = ..., last_execution: _Optional[str] = ..., symbols: _Optional[_Iterable[str]] = ..., require_specs: bool = ..., cache_only: bool = ..., timeout: _Optional[float] = ..., parameter_account_id: _Optional[int] = ..., preheat_session: _Optional[str] = ..., as_of: _Optional[str] = ...) -> None: ...
-
-class CatalogReply(_message.Message):
-    __slots__ = ("rows", "waited_for_fill", "error", "reason_code", "causes_json", "parameters_json")
-    class RowsEntry(_message.Message):
-        __slots__ = ("key", "value")
-        KEY_FIELD_NUMBER: _ClassVar[int]
-        VALUE_FIELD_NUMBER: _ClassVar[int]
-        key: str
-        value: Instrument
-        def __init__(self, key: _Optional[str] = ..., value: _Optional[_Union[Instrument, _Mapping]] = ...) -> None: ...
-    ROWS_FIELD_NUMBER: _ClassVar[int]
-    WAITED_FOR_FILL_FIELD_NUMBER: _ClassVar[int]
-    ERROR_FIELD_NUMBER: _ClassVar[int]
-    REASON_CODE_FIELD_NUMBER: _ClassVar[int]
-    CAUSES_JSON_FIELD_NUMBER: _ClassVar[int]
-    PARAMETERS_JSON_FIELD_NUMBER: _ClassVar[int]
-    rows: _containers.MessageMap[str, Instrument]
-    waited_for_fill: bool
-    error: str
-    reason_code: str
-    causes_json: bytes
-    parameters_json: bytes
-    def __init__(self, rows: _Optional[_Mapping[str, Instrument]] = ..., waited_for_fill: bool = ..., error: _Optional[str] = ..., reason_code: _Optional[str] = ..., causes_json: _Optional[bytes] = ..., parameters_json: _Optional[bytes] = ...) -> None: ...
+    kept: int
+    def __init__(self, rows: _Optional[_Iterable[_Union[Instrument, _Mapping]]] = ..., kept: _Optional[int] = ...) -> None: ...
 
 class ReplayStatus(_message.Message):
     __slots__ = ("desired", "state", "recording_id", "error", "reason")

@@ -181,7 +181,7 @@ impl Process {
             code = self.wait_child(&mut child) => code,
             _ = streams::mirror(self, owner) => unreachable!(),
             _ = slot.watch.run(self, &owner.events) => unreachable!(),
-            _ = owner.catalog.share(owner, self) => unreachable!(),
+            _ = streams::signal_parameters(self, owner), if self.identity.signal_account => unreachable!(),
         };
         slot.watch.disconnect();
         self.exit.send_replace(Some(code));

@@ -52,7 +52,7 @@ impl Endpoint {
         let mut grpc = Grpc::new(Payload)
             .max_decoding_message_size(64 << 20)
             .max_encoding_message_size(64 << 20);
-        if matches!(method.as_str(), "Watch" | "MirrorQuota" | "ShareCatalog") {
+        if matches!(method.as_str(), "Watch" | "MirrorQuota" | "QuerySignalParameters") {
             let service = service_fn(move |request: tonic::Request<Streaming<Vec<u8>>>| {
                 let input = request.into_inner();
                 let result: Result<Replies, Status> = match method.as_str() {
@@ -62,7 +62,7 @@ impl Endpoint {
                             .quota
                             .serve(account.account_id, account.instance.clone(), input)
                     }
-                    _ => super::catalog::Catalog::serve(account.clone(), input),
+                    _ => super::signal::serve(account.clone(), input),
                 };
                 std::future::ready(result.map(tonic::Response::new))
             });

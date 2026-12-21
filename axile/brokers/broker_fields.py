@@ -18,3 +18,8 @@ def field_float(row: object, name: str) -> float:
     except (TypeError, ValueError):
         return 0.0
     return value if math.isfinite(value) else 0.0
+
+
+def is_positive_integer_volume(volume: object) -> bool:
+    """数量接受正整数和整数值浮点数。"""
+    return isinstance(volume, int | float) and not isinstance(volume, bool) and volume > 0 and volume.is_integer()

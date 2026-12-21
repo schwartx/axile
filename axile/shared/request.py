@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from axile.brokers import get_broker_plugin
-
 
 def execution_timeout(account, clear):
     """清仓沿用独立超时，不套用调仓限制。"""
@@ -16,16 +14,3 @@ class AlgorithmParamsError(Exception):
     def __init__(self, message: str):
         super().__init__(message)
         self.execution_error = message
-
-
-def product_key(broker_type, symbol):
-    """在启用品种覆盖时由交易接口解析合约，未知品种禁止回退。"""
-    from axile.brokers.algorithm_scopes import check_algorithm_scope
-
-    plugin = get_broker_plugin(broker_type)
-    try:
-        scope = plugin.algorithm_scope_key(symbol)
-        check_algorithm_scope(plugin, scope)
-        return scope
-    except ValueError as error:
-        raise ValueError(f"无法识别 {symbol} 的算法品种，已阻止使用账户默认算法：{error}") from error

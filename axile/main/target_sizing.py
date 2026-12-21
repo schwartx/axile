@@ -10,14 +10,6 @@ from axile.shared.db.models.account import Account
 from axile.shared.native_store import native_operation
 
 
-def canonical_target_symbols(broker_type: str, symbols: list[str]) -> dict[str, str]:
-    """一次解析一份冻结证据所需的合约别名。"""
-    from axile.brokers import get_broker_plugin
-
-    canonicalize = get_broker_plugin(broker_type).canonicalize_symbol
-    return {symbol: canonicalize(symbol) for symbol in symbols}
-
-
 async def read_account_target(account: Account, snapshot: dict[str, Any] | None) -> dict[str, Any]:
     """按确切目标快照读取并投影证据。"""
     from axile.brokers.rebalance_signal import SIGNAL_BROKER
@@ -33,5 +25,4 @@ async def read_account_target(account: Account, snapshot: dict[str, Any] | None)
             "portfolio_id": account.portfolio_id,
             "snapshot_id": snapshot["id"],
         },
-        canonical_target_symbols,
     )

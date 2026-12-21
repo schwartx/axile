@@ -1,5 +1,5 @@
 //! 执行目标、品种交易窗口和委托限制在同一轮计划上冻结。
-use super::{algorithm::AlgorithmState, driver::Run};
+use super::{algorithm::AlgorithmState, driver::Run, pricing::{self, Price}};
 use axile_accounting::engine::{self, Plan, Rules};
 use axile_storage::python::json_to_py;
 use pyo3::{
@@ -33,21 +33,8 @@ pub(super) struct Inputs {
     pub algorithm: Value,
     pub product_algorithms: Value,
     pub trade_rules: Value,
+    pub trade_keys: HashMap<String, String>,
     pub stock_session: Value,
-}
-
-impl Inputs {
-    fn rules(&self, symbol: &str) -> Value {
-        let mut rule = self
-            .trade_rules
-            .get(symbol)
-            .cloned()
-            .unwrap_or_else(|| serde_json::json!({}));
-        if self.quantity {
-            rule["sizing_mode"] = "quantity".into();
-        }
-        rule
-    }
 }
 
 pub(crate) fn deadlines(market: Market, symbols: Vec<String>) -> Result<engine::Deadlines, String> {
@@ -87,18 +74,35 @@ pub(crate) fn position_targets<'py>(
     risk_symbols: Vec<String>,
     broker_type: &str,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let (current, held, forbidden, risk, product_controls) = py
-        .import("axile.brokers.catalog_execution")?
-        .call_method1("position_inputs", (broker_type, target, held, forbidden_symbols, risk_symbols))?
-        .extract::<(_, HashSet<String>, _, _, _)>()?;
-    let plan = engine::Targets::from((
-        current, vec![], HashSet::new(), forbidden, risk, product_controls,
-    ));
+    let target = target.map(|t| super::payload(t.as_any())).transpose()?;
+    let mut fields = serde_json::json!({"curr_target":target,"held":held,
+        "forbidden_symbols":forbidden_symbols,"risk_symbols":risk_symbols});
+    let (controls, _) = crate::runtime::symbols::resolve(broker_type, &mut fields, None)?;
+    let held = codes(&fields, "held");
+    let plan = targets(&fields, controls, HashSet::new())?;
     let result = PyDict::new(py);
     for (symbol, weight, ..) in plan.candidates(&held, |_| true) {
         result.set_item(symbol, weight)?;
     }
     Ok(result)
+}
+
+pub(in crate::runtime) fn codes(fields: &Value, name: &str) -> HashSet<String> {
+    fields[name].as_array().unwrap().iter()
+        .map(|v| v.as_str().unwrap().to_owned()).collect()
+}
+
+pub(in crate::runtime) fn targets(facts: &Value, controls: bool, closed: HashSet<String>) -> crate::runtime::Result<engine::Targets> {
+    let mut current = Vec::new();
+    for (symbol, value) in facts["curr_target"].as_object().unwrap() {
+        let weight = value.as_f64().ok_or_else(|| crate::runtime::Error::invalid("目标数量无效"))?;
+        current.push((symbol.clone(), weight));
+    }
+    Ok(engine::Targets::from((
+        current, facts["last_target"].as_object().unwrap().keys().cloned().collect(),
+        closed, codes(facts, "forbidden_symbols"),
+        codes(facts, "risk_symbols"), controls,
+    )))
 }
 
 pub(super) fn prepare_plan(
@@ -108,35 +112,7 @@ pub(super) fn prepare_plan(
     product_controls: bool,
     market: Market,
 ) -> crate::runtime::Result<PreparedExecution> {
-    let current = facts["curr_target"]
-        .as_object()
-        .unwrap()
-        .iter()
-        .map(|(symbol, quantity)| (symbol.clone(), quantity.as_f64().unwrap()))
-        .collect();
-    let previous = facts["last_target"]
-        .as_object()
-        .unwrap()
-        .keys()
-        .cloned()
-        .collect();
-    let codes = |field: &str| {
-        facts[field]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_str().unwrap().to_owned())
-            .collect()
-    };
-    let inputs: engine::Input = (
-        current,
-        previous,
-        codes("portfolio_closed_symbols"),
-        codes("forbidden_symbols"),
-        codes("risk_symbols"),
-        product_controls,
-    );
-    let mut targets = engine::Targets::from(inputs);
+    let mut targets = targets(facts, product_controls, codes(facts, "portfolio_closed_symbols"))?;
     let rows = targets.candidates(&held, |_| true);
     let symbols = rows.iter().filter(|r| !r.3).map(|r| r.0.clone()).collect();
     let deadlines = Arc::new(deadlines(market, symbols).map_err(crate::runtime::Error::invalid)?);
@@ -179,11 +155,6 @@ pub(crate) type PlanRow = (
     Option<u64>,
     Option<PolicyRow>,
 );
-#[pyfunction(name = "volume_bounds")]
-pub(super) fn py_volume_bounds(bounds: Bounds, cap: Option<u64>) -> PyResult<Bounds> {
-    volume_bounds(bounds, cap).map_err(PyValueError::new_err)
-}
-
 pub(crate) fn volume_bounds(bounds: Bounds, cap: Option<u64>) -> Result<Bounds,String> {
     let (min, max) = bounds;
     let max = max.into_iter().chain(cap).min();
@@ -235,11 +206,14 @@ pub(super) fn algorithm<'a>(py: Python<'_>, run: &'a Run, symbol: &str) -> PyRes
         .as_object()
         .is_some_and(|items| !items.is_empty())
     {
-        Some(
-            py.import("axile.shared.request")?
-                .call_method1("product_key", (&run.session.identity.broker_type, symbol))?
-                .extract()?,
-        )
+        let kind = &run.session.identity.broker_type;
+        Some(if crate::instrument::domestic(kind) {
+            engine::futures_scope(symbol).filter(|name| !name.contains('_'))
+                .ok_or_else(|| PyValueError::new_err(format!("无法识别 {symbol} 的算法品种，已阻止使用账户默认算法")))?
+        } else {
+            py.import("axile.brokers.algorithm_scopes")?
+                .call_method1("product_key", (kind, symbol))?.extract()?
+        })
     } else {
         None
     };
@@ -255,29 +229,26 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
     let offset = model.eq("offset")?;
     let inputs = &run.inputs;
     let assets = run.snapshot.lock().unwrap().clone_ref(py);
+    let kind = &run.session.identity.broker_type;
     let candidates = cmd.planning_inputs(inputs.quantity && offset);
     let symbols: Vec<_> = candidates.iter().map(|row| row.0).collect();
-    broker.call_method1("prepare_trade_symbols", (symbols,))?;
-    let pricing = py.import("axile.shared.pricing")?;
-    let priced = pricing.getattr("Pricing")?;
-    let converted = pricing.getattr("ConvertedPricing")?;
+    let mut instruments = run.catalog.prepare(py, &symbols, &inputs.trade_keys)?;
     let mut facts = HashMap::new();
     let mut rows = Vec::new();
     for (symbol, weight, probe) in candidates {
-        let rule = json_to_py(py, &inputs.rules(symbol))?.into_bound(py);
-        let mut spec = None;
-        if probe {
-            let sample = pricing
-                .call_method1("sizing_inputs", (owner, symbol, weight, 0., &assets, &rule))?;
-            if sample.is_instance(&priced)? {
-                spec = Some(sample.extract()?);
+        let rule = pricing::rules(&inputs.trade_rules, symbol, inputs.quantity);
+        let instrument = instruments.remove(symbol);
+        let spec = if probe {
+            match pricing::price(owner, kind, symbol, weight, assets.bind(py).as_any(), &rule,
+                instrument.as_ref(), py.None().bind(py), Some(0.))? {
+                Price::Ready(spec, _) => Some(spec),
+                Price::Rejected(..) => None,
             }
-        }
-        facts.insert(
-            symbol.to_owned(),
-            (rule.call_method1("get", ("sizing_mode",))?.extract()?, spec),
-        );
-        rows.push((symbol, weight, rule));
+        } else {
+            None
+        };
+        facts.insert(symbol.to_owned(), (rule["sizing_mode"].as_str().map(str::to_owned), spec));
+        rows.push((symbol, weight, rule, instrument));
     }
     let (blocking, refs, unchanged) = cmd
         .quote_requests(&run.engine.ledger.lock(), facts)
@@ -285,41 +256,30 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
     let quotes = broker.call_method1("planning_quotes", (blocking, PyTuple::new(py, refs)?))?;
     let mut plans = Vec::new();
     let mut errors = Vec::new();
-    for (symbol, weight, rule) in rows {
+    for (symbol, weight, rule, instrument) in rows {
         let quote = quotes.get_item(0)?.call_method1("get", (symbol,))?;
         let reference = quotes.get_item(1)?.call_method1("get", (symbol,))?;
-        let (spec, issue) = if unchanged.contains(symbol) {
-            let price = if reference.is_none() {
-                0.
-            } else {
-                reference.getattr("reference_price")?.extract()?
-            };
-            let kw = PyDict::new(py);
-            kw.set_item("quote", &reference)?;
-            (
-                pricing.call_method(
-                    "sizing_inputs",
-                    (owner, symbol, weight, price, &assets, &rule),
-                    Some(&kw),
-                )?,
-                None,
-            )
+        let fixed = if unchanged.contains(symbol) {
+            Some(if reference.is_none() { 0. } else { reference.getattr("reference_price")?.extract()? })
         } else {
-            let pair = pricing.call_method1(
-                "pricing_with_reason",
-                (owner, symbol, weight, &assets, &quote, &rule),
-            )?;
-            (pair.get_item(0)?, pair.get_item(1)?.extract()?)
+            None
         };
+        let priced = pricing::price(owner, kind, symbol, weight, assets.bind(py).as_any(), &rule,
+            instrument.as_ref(), &quote, fixed)?;
         let config = algorithm(py, run, symbol)?;
         let name = config["method"]
             .as_str()
             .ok_or_else(|| PyValueError::new_err("缺少算法名称"))?;
-        let accepted = spec.is_instance(&priced)?;
-        let conversion = if spec.is_instance(&converted)? {
-            Some(spec.getattr("conversion")?.unbind())
-        } else {
-            None
+        let (spec, conversion, rejection) = match priced {
+            Price::Ready(spec, converted) => (Some(spec),
+                converted.map(|p| p.getattr("conversion").map(Bound::unbind)).transpose()?, None),
+            Price::Rejected(row, issue) => {
+                errors.push(engine::pricing_rejection((
+                    symbol.into(), row.getattr("reason_code")?.extract()?,
+                    row.getattr("sizing_mode")?.extract()?, issue,
+                )));
+                (None, None, Some(row.unbind()))
+            }
         };
         let initial = quote.extract()?;
         let reference_tick = reference.extract()?;
@@ -336,23 +296,22 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
                 params: py.None(),
                 rules: py.None(),
                 tick: None,
+                instrument: None,
             });
-            if accepted || (strategy.function.is_none() && !quote.is_none()) {
+            if spec.is_some() || (strategy.function.is_none() && !quote.is_none()) {
                 strategy.initial = initial;
             }
             strategy.conversion = conversion;
-            strategy.rejection = (!accepted).then(|| spec.clone().unbind());
+            strategy.rejection = rejection;
             strategy.reference = reference_tick;
         }
-        if !accepted {
-            errors.push(engine::pricing_rejection((
-                symbol.into(),
-                spec.getattr("reason_code")?.extract()?,
-                spec.getattr("sizing_mode")?.extract()?,
-                issue,
-            )));
-            continue;
-        }
+        let Some(spec) = spec else { continue };
+        let cap = if offset || matches!(spec.0.as_str(), "stock" | "board_lot") {
+            pricing::order_cap(&rule["max_single_order_size"])?
+        } else {
+            None
+        };
+        let rule = json_to_py(py, &rule)?.into_bound(py);
         let session = &inputs.stock_session;
         if !session.is_null() {
             rule.set_item("stock_session", json_to_py(py, session)?)?;
@@ -378,52 +337,48 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
                 }
                 err
             })?;
-        let tick: Option<f64> = broker
-            .call_method1(
+        let tick: Option<f64> = if let Some(row) = &instrument {
+            Some(row.tick)
+        } else {
+            broker.call_method1(
                 "tick_size",
                 (symbol, if quote.is_none() { &reference } else { &quote }),
-            )?
-            .extract()?;
-        let function = meta.getattr("func")?.unbind();
-        {
-            let mut strategies = run.strategies.lock().unwrap();
-            let strategy = strategies.get_mut(symbol).unwrap();
-            strategy.tick = tick;
-            strategy.function = Some(function);
-            strategy.params = params.unbind();
-            strategy.rules = rule.clone().unbind();
-        }
+            )?.extract()?
+        };
         let mut policy = None;
         let mut bounds = ((None, None), (None, None));
         if offset {
             let settings = owner.getattr("config")?.getattr("futures_close_policy")?;
             policy = Some((
-                broker
-                    .call_method1("futures_exchange", (symbol,))?
-                    .extract()?,
+                if let Some(row) = &instrument {
+                    row.exchange.clone()
+                } else {
+                    broker.call_method1("futures_exchange", (symbol,))?.extract()?
+                },
                 settings.getattr("overrides")?.extract()?,
                 settings.getattr("fallback")?.extract()?,
                 settings.getattr("avoid_close_today")?.extract()?,
             ));
-            bounds = broker
-                .call_method1("futures_volume_bounds", (symbol,))?
-                .extract()?;
+            bounds = if let Some(row) = &instrument {
+                (row.bounds(false), row.bounds(true))
+            } else {
+                broker.call_method1("futures_volume_bounds", (symbol,))?.extract()?
+            };
         }
-        let cap = if offset
-            || matches!(
-                spec.getattr("kind")?.extract::<&str>()?,
-                "stock" | "board_lot"
-            ) {
-            py.import("axile.brokers.order_volume_limits")?
-                .call_method1("user_max_single_order_size", (&rule,))?
-                .extract()?
-        } else {
-            None
-        };
+        let function = meta.getattr("func")?.unbind();
+        {
+            let mut strategies = run.strategies.lock().unwrap();
+            let strategy = strategies.get_mut(symbol).unwrap();
+            strategy.tick = tick;
+            strategy.instrument = instrument.map(|row| (row, cap));
+            strategy.function = Some(function);
+            strategy.params = params.unbind();
+            strategy.rules = rule.clone().unbind();
+        }
         plans.push(
             build_plan((
                 symbol.into(),
-                spec.extract()?,
+                spec,
                 model.extract()?,
                 meta.getattr("option_exercise")?.extract()?,
                 tick,

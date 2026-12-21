@@ -261,7 +261,7 @@ def to_account_assets(
             ):
                 fields = ctp_position_fields(row)
                 closed_fees.append(
-                    _fee_row(symbol, direction, _float(instruments.get(symbol), "VolumeMultiple") or None, fields)
+                    _fee_row(symbol, direction, _float(instruments.get(symbol), "multiplier") or None, fields)
                 )
             continue
         group = groups.setdefault(
@@ -282,7 +282,7 @@ def to_account_assets(
     for (symbol, direction), group in groups.items():
         volume = group["volume"]
         attrs = ctp_position_totals(group["native"])
-        unit = _float(instruments.get(symbol), "VolumeMultiple") or None
+        unit = _float(instruments.get(symbol), "multiplier") or None
         fees = [_fee_row(symbol, direction, unit, row) for row in group["native"]]
         positions.append(
             Position(
@@ -298,6 +298,7 @@ def to_account_assets(
                 position_profit=native_number(attrs.get("position_profit")),
                 trading_day=str(attrs.get("trading_day") or ""),
                 exchange_id=str(attrs.get("exchange_id") or ""),
+                volume_multiple=unit,
                 fee_rows=fees,
                 raw=encode_fields({"position_attributes": attrs, "native_positions": group["native"]}),
             )
@@ -311,7 +312,7 @@ def to_account_assets(
         closed_position_fees=closed_fees,
         **account_fields(account),
     )
-    return value_positions(assets, instruments, quotes, quote_errors)
+    return value_positions(assets, quotes, quote_errors)
 
 
 def account_fields(account: object) -> dict[str, Any]:
@@ -324,7 +325,6 @@ def account_fields(account: object) -> dict[str, Any]:
 
 def value_positions(
     assets: AccountAssets,
-    instruments: Mapping[str, object],
     quotes: Mapping[str, PriceData] | None,
     quote_errors: Mapping[str, str] | None,
     *,
@@ -332,8 +332,9 @@ def value_positions(
 ) -> AccountAssets:
     """同一合约共用行情观测，Rust 在新快照中核算持仓市值和均价。"""
     observations = {}
-    for symbol in dict.fromkeys(p.symbol for p in assets.positions):
-        multiplier = _float(instruments.get(symbol), "VolumeMultiple")
+    for position in assets.positions:
+        symbol = position.symbol
+        multiplier = position.volume_multiple or 0
         quote = quotes.get(symbol) if quotes else None
         reason = (quote_errors or {}).get(symbol)
         if multiplier <= 0:

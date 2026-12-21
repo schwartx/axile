@@ -1,7 +1,7 @@
 """验证临时 CTP 会话，复用原有连接顺序、查询屏障与账户控制。"""
 
 from functools import partial
-from types import MappingProxyType
+from types import SimpleNamespace
 from typing import Any
 
 from openctp_ctp import thosttraderapi as td
@@ -18,17 +18,24 @@ from axile.brokers.ctp.requests import (
     build_query_orders,
     build_query_trades,
 )
-from axile.shared.instrument_catalog_records import InstrumentRecord
+from axile.brokers.ctp.validation_details import instrument_details
 
 
-def _load_sample(broker, send) -> dict[str, InstrumentRecord]:
+def _load_sample(broker, send) -> dict[str, SimpleNamespace]:
     """连接诊断始终真实查询螺纹钢样本，不经过共享缓存。"""
     request: Any = td.CThostFtdcQryInstrumentField()
     request.ExchangeID, request.ProductID = "SHFE", "rb"
 
     rows = send("ReqQryInstrument", lambda: broker._query("ReqQryInstrument", request))
     catalog = {
-        str(row.InstrumentID): InstrumentRecord(MappingProxyType(vars(row)))
+        str(row.InstrumentID): SimpleNamespace(
+            **vars(row),
+            multiplier=row.VolumeMultiple,
+            tick=row.PriceTick,
+            kind="FUTURE",
+            exchange=row.ExchangeID,
+            product=row.ProductID,
+        )
         for row in rows
         if getattr(row, "InstrumentID", "")
         and getattr(row, "ExchangeID", "") == "SHFE"
@@ -58,8 +65,9 @@ def reconcile_sample(broker, ledger, send):
     """诊断连接就绪前，用样本合约核对资金、持仓和订单关联。"""
     broker.connection.step("instruments", "running")
 
-    broker._instruments = _load_sample(broker, send)
-    broker.connection.step("instruments", "passed", step_details(broker, "instruments"))
+    sample = _load_sample(broker, send)
+    detail = instrument_details(sample, queried=True, scope="螺纹钢（SHFE · rb）")
+    broker.connection.step("instruments", "passed", detail)
     c = broker._config()
 
     def query_orders():
@@ -90,11 +98,12 @@ def reconcile_sample(broker, ledger, send):
     accounts = send("ReqQryTradingAccount", broker.query_cash)
     broker.connection_records["query_account"] = accounts
     broker.connection.step("query_account", "passed", step_details(broker, "query_account"))
-    quotes, quote_errors = settlement.valuation_quotes(broker, send, positions)
+    held = {s: sample[s] for s in broker.position_symbols(positions) if s in sample}
+    quotes, quote_errors = settlement.valuation_quotes(broker, send, held)
     return to_account_assets(
         accounts[-1],
         positions,
-        broker._instruments,
+        sample,
         quotes=quotes,
         quote_errors=quote_errors,
     )

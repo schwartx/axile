@@ -1111,6 +1111,21 @@ pub fn migration_upgrade(path: &str, request: &Value) -> Result<Value, AnalysisE
             connection
                 .execute_batch(include_str!("migrations/instrument_catalog.sql"))
                 .map_err(sql)?;
+            if !connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('instrument_catalog') WHERE name='limits_day')",
+                [],
+                |r| r.get::<_,bool>(0),
+            ).map_err(sql)? {
+                connection.execute_batch(
+                    "ALTER TABLE instrument_catalog ADD COLUMN strike REAL;
+                     ALTER TABLE instrument_catalog ADD COLUMN option_type TEXT;
+                     ALTER TABLE instrument_catalog ADD COLUMN min_limit INTEGER;
+                     ALTER TABLE instrument_catalog ADD COLUMN max_limit INTEGER;
+                     ALTER TABLE instrument_catalog ADD COLUMN min_market INTEGER;
+                     ALTER TABLE instrument_catalog ADD COLUMN max_market INTEGER;
+                     ALTER TABLE instrument_catalog ADD COLUMN limits_day TEXT;"
+                ).map_err(sql)?;
+            }
         }
         if crosses_structured {
             connection

@@ -291,21 +291,11 @@ impl Account {
     }
 
     fn project(&self, portfolio: &Value, snapshot: &Value) -> Result<Value> {
-        Ok(db::target_view(
+        Ok(crate::runtime::symbols::target_view(
             &self.path,
             &json!({"account_id":self.account_id,"broker_type":self.broker_type,
             "portfolio_id":portfolio,"snapshot_id":snapshot["id"]}),
-            &|_, symbols| {
-                symbols
-                    .into_iter()
-                    .map(|s| {
-                        let alias = self.broker.canonical(&s).map_err(|e| {
-                            axile_storage::error::AnalysisError::new("INVALID_REQUEST", e.message)
-                        })?;
-                        Ok((s, alias))
-                    })
-                    .collect()
-            },
+            Some(chrono::Datelike::year(&self.clock.shanghai())),
         )?)
     }
 
@@ -349,16 +339,14 @@ impl Account {
                     .filter_map(Value::as_str),
             )
         {
-            let alias = self
-                .broker
-                .canonical(quotes[symbol]["symbol"].as_str().unwrap_or(symbol))?;
+            let alias = self.canonical(quotes[symbol]["symbol"].as_str().unwrap_or(symbol))?;
             if alias != symbol {
                 aliases[symbol] = json!(alias);
             }
         }
         let mut times = json!({});
         for quote in quotes.as_object().into_iter().flat_map(|v| v.values()) {
-            times[self.broker.canonical(quote["symbol"].as_str().unwrap())?] =
+            times[self.canonical(quote["symbol"].as_str().unwrap())?] =
                 quote["update_time"].clone();
         }
         target["symbols"] = aliases;
@@ -379,7 +367,7 @@ impl Account {
             .unwrap()
             .iter()
             .filter_map(Value::as_str)
-            .map(|s| self.broker.canonical(s))
+            .map(|s| self.canonical(s))
             .collect::<Result<HashSet<_>>>()?;
         let mut before = snapshot["id"].clone();
         loop {
@@ -401,7 +389,7 @@ impl Account {
                 let projected = self.project(portfolio, item)?;
                 if let Some(sizes) = projected["quantities"].as_object() {
                     for symbol in sizes.keys() {
-                        if !closed.contains(&self.broker.canonical(symbol)?) {
+                        if !closed.contains(&self.canonical(symbol)?) {
                             continue 'next;
                         }
                     }

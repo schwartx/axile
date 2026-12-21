@@ -21,6 +21,7 @@ pub(crate) enum Response {
 }
 #[pyclass(frozen)]
 pub(super) struct Run {
+    pub catalog: crate::runtime::catalog::Instruments,
     pub key: String,
     pub engine: Arc<Executor>,
     pub inputs: Inputs,

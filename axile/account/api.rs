@@ -44,20 +44,10 @@ impl Broker {
                     done: Default::default(),
                 },
             )?;
-            let catalog = Bound::new(
-                py,
-                Instruments {
-                    owner: Arc::downgrade(account),
-                    source: Default::default(),
-                    error: py
-                        .import("axile.shared.instrument_catalog")?
-                        .getattr("CatalogError")?
-                        .unbind(),
-                },
-            )?;
+            let catalog = self.catalog.get_or_init(|| Instruments { owner: Arc::downgrade(account) });
             runtime.setattr("ledger", self.ledger.bind(py))?;
             runtime.setattr("risk", AccountRisk(Arc::downgrade(account)))?;
-            runtime.setattr("catalog", &catalog)?;
+            runtime.setattr("catalog", catalog.clone())?;
             let plugin = py
                 .import("axile.brokers")?
                 .call_method1("get_broker_plugin", (&account.broker_type,))?;
@@ -71,7 +61,6 @@ impl Broker {
             )?;
             runtime.setattr("logger", py.import("loguru")?.getattr("logger")?)?;
             let _ = self.runtime.set(runtime.into_any().unbind());
-            let _ = self.catalog.set(catalog.unbind());
             Ok(())
         })
     }
@@ -112,6 +101,11 @@ fn monitor_parent(account: Weak<Account>) -> mpsc::Sender<()> {
 
 #[pymethods]
 impl AccountRuntime {
+    #[pyo3(signature=(account_id,symbols))]
+    fn contract_parameters(&self, py: Python<'_>, account_id: Option<i64>, symbols: Vec<String>) -> PyResult<Py<PyAny>> {
+        self.owner()?.contract_parameters(py, account_id, symbols)
+    }
+
     #[staticmethod]
     #[pyo3(signature=(database,account_id,token,settings,clock,*,socket=None,diagnostic=false,parent=false))]
     #[allow(clippy::too_many_arguments)]
@@ -270,6 +264,17 @@ impl AccountRuntime {
         let config = self.owner()?.config.lock().unwrap().clone();
         json_to_py(py, &config)
     }
+    fn size_weights<'py>(
+        &self,
+        py: Python<'py>,
+        weights: &Bound<'py, pyo3::types::PyDict>,
+        assets: &Bound<'py, PyAny>,
+        quotes: &Bound<'py, pyo3::types::PyDict>,
+        reference: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+        let account = self.owner()?;
+        execution::pricing::size_weights(py, &account, weights, assets, quotes, reference)
+    }
     #[getter]
     fn ready(&self) -> PyResult<bool> {
         Ok(self.owner()?.ready()?)
@@ -337,6 +342,7 @@ impl AccountRuntime {
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(pyo3::wrap_pyfunction!(super::symbols::account_target_view, m)?)?;
     let mut builder = tokio::runtime::Builder::new_multi_thread();
     builder
         .worker_threads(2)

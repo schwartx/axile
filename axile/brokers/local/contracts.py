@@ -98,6 +98,8 @@ class ContractSimulation:
         if not params:
             raise ValueError(f"{symbol} 未从所选账户读到保证金和费率")
         params = self._options(params)
+        if self.config.quote_source.kind == "ctp" and quote.volume_multiple is not None:
+            params.update(volume_multiple=quote.volume_multiple, tick=quote.price_tick)
         try:
             rules = adapter(symbol, quote, params)
         except KeyError as exc:

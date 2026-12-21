@@ -6,8 +6,8 @@ from functools import partial
 from typing import Literal
 
 from axile.algorithms.utils.clock import clock_now
-from axile.brokers import catalog_execution
 from axile.brokers.tq.converters import to_order
+from axile.shared._native import Instrument
 from axile.shared._native._trading import AccountAssets, Trade, dispatch, estimate_last
 from axile.shared.market_data_validation import DEFAULT_QUOTE_MAX_AGE_SECONDS, QUOTE_FUTURE_TOLERANCE_SECONDS
 
@@ -33,29 +33,29 @@ def get_account_assets(
         runtime.broker,
         runtime.ledger,
         partial(dispatch, runtime),
-        partial(catalog_execution.ensure_instrument_symbols, runtime),
+        runtime.broker.instruments,
         execution,
         valuation_cache_only,
     )
 
 
 def probe(broker, ledger, guard):
-    """登录并用本地目录核对本次持仓。"""
+    """登录并核对本次持仓的在市代码。"""
     send = guard.dispatch
     from axile.brokers.tq import bind_reports
-    from axile.shared.instrument_catalog import LocalInstrumentCatalogProvider
 
     bind_reports(broker, ledger)
     broker.connect(request=send)
 
     broker.connection.step("account_assets", "running")
-    catalog = LocalInstrumentCatalogProvider()
-    try:
-        catalog.bind(partial(_query_catalog, broker, send))
-        ensure = partial(catalog_execution.load_symbols, broker, catalog, check_catalog=broker._catalog_checkpoint)
-        return _observe(broker, ledger, send, ensure, None, False)
-    finally:
-        catalog.close()
+
+    def ensure(symbols):
+        if symbols:
+            keys = broker._require_runtime().query_keys(symbols, send=send)
+            Instrument.resolve_keys(symbols, keys)
+        return {}
+
+    return _observe(broker, ledger, send, ensure, None, False)
 
 
 def _observe(broker, ledger, send, ensure, execution, valuation_cache_only):
@@ -68,29 +68,19 @@ def _observe(broker, ledger, send, ensure, execution, valuation_cache_only):
 
     sdk = broker._require_runtime()
     account, positions, fills, revision = send("query_account", lambda: sdk.call(read))
-    ensure(list(positions))
-    assets = broker.value_positions(account, positions, valuation_cache_only=valuation_cache_only)
+    instruments = ensure(list(positions))
+    assets = broker.value_positions(account, positions, instruments, valuation_cache_only=valuation_cache_only)
     return ledger.remember_assets(assets, execution, revision=revision, confirmed=fills)
 
 
 def record_trade(broker, ledger, trade: Trade) -> bool:
     """用合约乘数将当日成交写入账户账本。"""
-    instrument = broker._catalog_records.get(trade.native_symbol)
     return ledger.apply_trade(
         trade,
-        instrument.multiplier if instrument else None,
+        None,
         cash_stock=False,
         require_close_split=True,
     )
-
-
-def _query_catalog(broker, send, symbols, timeout=None):
-    sdk = broker._require_runtime()
-    records = {}
-    for request in sdk.catalog_requests(symbols, timeout):
-        for row in send("query_instruments", request):
-            records[row.key] = row
-    return list(records.values())
 
 
 def on_order(broker, ledger, report, *, reset=False, cancel_error=None):
@@ -105,9 +95,8 @@ def on_order(broker, ledger, report, *, reset=False, cancel_error=None):
             event_id=f"tq-notify-{report.get('notification_id')}",
         )
     elif reset:
-        resolver = broker._require_runtime().resolver
         with ledger.order_set(reset=True) as watermark:
-            orders = [to_order(value, resolver) for value in report]
+            orders = [to_order(value) for value in report]
             ledger.accept_orders(orders, watermark, drop_missing=True)
     else:
         ledger.accept_order(report)

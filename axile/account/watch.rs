@@ -131,7 +131,7 @@ fn subscribe(account: Arc<Account>, payload: Vec<u8>) -> Replies {
         }
         if !request.activity_symbol.is_empty() {
             let symbol = request.activity_symbol;
-            request.activity_symbol = account.blocking(move |a| a.broker.canonical(&symbol)).await.map_err(Error::status)?;
+            request.activity_symbol = account.blocking(move |a| a.canonical(&symbol)).await.map_err(Error::status)?;
         }
         let mut reader=Reader{changed:Some(account.watch.channels[topic as usize].subscribe()),topic,account:account.clone()};
         let mut previous=None;

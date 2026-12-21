@@ -6,7 +6,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from axile.shared import pricing
 from axile.shared._native._trading import AccountAssets, Order, Position, PriceData, Trade
 from axile.shared.constants.trading import PositionDirection
 from axile.shared.models.execution_result import TargetSizingDecision
@@ -134,23 +133,12 @@ class Context:
         """在一次只读账本访问中换算账户权重，不应用杠杆或权重精度，不更改执行计划。"""
         if self.runtime is None:
             raise ValueError("按账户权重换算数量需要已连接的交易账户")
-        owner = self.runtime
-        weights = PortfolioTarget.validate_targets(weights)
-        assets = self.account
-        missing = [s for s, w in weights.items() if w and (s, False) not in self._quotes]
-        if missing and not self._use_reference_quotes:
-            for symbol, quote in owner.broker.read_quotes(missing).items():
-                self._quotes[symbol, False] = quote
-        inputs: list[tuple[str, float, pricing.Pricing]] = []
-        for symbol, weight in weights.items():
-            quote = (
-                self.get_quote(symbol) if weight and self._use_reference_quotes else self._quotes.get((symbol, False))
-            )
-            spec = pricing.pricing(owner, symbol, weight, assets, quote, {})
-            if not isinstance(spec, pricing.Pricing):
-                raise ValueError(f"{symbol} 无法换算账户权重，{spec.reason_code}")
-            inputs.append((symbol, weight, spec))
-        return pricing.preview_targets(owner.ledger, inputs)
+        return self.runtime.size_weights(
+            PortfolioTarget.validate_targets(weights),
+            self.account,
+            self._quotes,
+            self._reference_quote_reader if self._use_reference_quotes else None,
+        )
 
     @property
     def reference_quotes(self) -> dict[str, dict[str, str]]:

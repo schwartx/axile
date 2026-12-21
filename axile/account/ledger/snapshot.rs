@@ -148,9 +148,9 @@ pub(crate) const INDEX_FIELDS: [&str; 8] = [
 ];
 
 pub(super) fn live_position(
-    (symbol, long, qty, today, cost, frozen, _, free, avg): PositionRow<'_>,
+    (symbol, long, qty, today, cost, frozen, _, free, avg, unit): PositionRow<'_>,
 ) -> Detail {
-    let snapshot = (today, cost, None, None, None);
+    let snapshot = (today, cost, None, None, unit);
     let facts = (
         snapshot,
         String::new(),

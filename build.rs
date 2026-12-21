@@ -38,7 +38,17 @@ fn main() {
                 ".axile.account.v1.Instrument",
                 r#"#[pyo3::pyclass(frozen, eq, from_py_object, module = "axile.shared._native")]"#,
             );
-            for field in ["exchange", "symbol", "kind", "multiplier", "tick", "expiry"] {
+            for field in [
+                "exchange",
+                "symbol",
+                "kind",
+                "multiplier",
+                "tick",
+                "product",
+                "underlying",
+                "strike",
+                "option_type",
+            ] {
                 config.field_attribute(
                     format!(".axile.account.v1.Instrument.{field}"),
                     "#[pyo3(get)]",

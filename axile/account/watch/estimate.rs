@@ -165,7 +165,7 @@ pub(in crate::runtime) fn estimate_futures(
     day: String,
     window: QuoteWindow,
     ready: bool,
-    sessions: HashMap<String, (Option<f64>, bool, bool)>,
+    sessions: HashMap<String, (bool, bool)>,
     until: Option<f64>,
 ) -> PyResult<Py<PyAny>> {
     let (now, age, future) = window;
@@ -176,9 +176,9 @@ pub(in crate::runtime) fn estimate_futures(
         Some(revision),
         until,
         |basis, symbol, q| {
-            let (unit, closed, valid) = sessions.get(symbol).copied().unwrap_or_default();
+            let (closed, valid) = sessions.get(symbol).copied().unwrap_or_default();
             let mut market = Market {
-                unit,
+                unit: None,
                 closed,
                 valid: valid && basis.matches_day(&day),
                 price: None,

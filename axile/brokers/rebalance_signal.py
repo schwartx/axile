@@ -210,7 +210,7 @@ def _bind_local(runtime):
     from axile.brokers.local.broker import bind_reports
 
     broker = runtime.broker
-    broker.bind_account(runtime.account_id, runtime.config.market, runtime.catalog)
+    broker.bind_account(runtime.account_id, runtime.config.market)
     bind_reports(broker, runtime.ledger)
     broker.on_quote = runtime._callback_dispatcher.dispatch_price_data
 

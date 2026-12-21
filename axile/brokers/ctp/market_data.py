@@ -10,6 +10,7 @@ from threading import Condition, Lock
 from openctp_ctp import thostmduserapi as md
 
 from axile.algorithms.utils.clock import clock_monotonic, get_default_clock
+from axile.brokers.cn_futures import EXCHANGES, normalize_catalog_symbol
 from axile.brokers.ctp.converters import to_price_data
 from axile.brokers.ctp.quote_time import normalize_quote_time
 from axile.brokers.ctp_input_validation import validate_instrument
@@ -17,7 +18,6 @@ from axile.brokers.ctp_market_data import CtpMarketDataConfig as CtpMarketDataCo
 from axile.brokers.market_data import MarketDataStatus, MarketDataUnavailable
 from axile.shared._native._trading import PriceData
 from axile.shared.china_futures import contract_product, native_contract
-from axile.shared.instrument_catalog_records import EXCHANGES, normalize_catalog_symbol
 from axile.shared.serialization import copy_data
 
 

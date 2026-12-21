@@ -26,7 +26,7 @@ pub(super) struct Schedule {
     expression: String,
     cron: Cron,
     next: Option<Local>,
-    prepare: Option<Local>,
+    fee_preheat: Option<Local>,
     step: Option<Step>,
     refresh: bool,
 }
@@ -34,7 +34,7 @@ pub(super) struct Schedule {
 enum Action {
     Master(Local, Option<Local>),
     Supplement(Local, String),
-    Prepare,
+    PreheatFees,
     Refresh,
 }
 
@@ -45,7 +45,7 @@ impl Schedule {
     fn deadline(&self) -> Option<Local> {
         [
             self.next,
-            self.prepare,
+            self.fee_preheat,
             self.step.as_ref().map(|s| s.due.min(s.expires)),
         ]
         .into_iter()
@@ -64,15 +64,15 @@ impl Schedule {
             self.refresh = true;
             return Some(Action::Supplement(step.due, step.id.clone()));
         }
-        if self.prepare.is_some_and(|p| p <= now) {
-            self.prepare = Some(next_prepare(now));
-            return Some(Action::Prepare);
+        if self.fee_preheat.is_some_and(|p| p <= now) {
+            self.fee_preheat = Some(next_fee_preheat(now));
+            return Some(Action::PreheatFees);
         }
         None
     }
 }
 
-fn next_prepare(now: Local) -> Local {
+fn next_fee_preheat(now: Local) -> Local {
     let day = midnight(now);
     [510, 1230, 1950]
         .into_iter()
@@ -119,12 +119,12 @@ impl Account {
             state.next = cron.next(now, false);
         }
         state.expression = expression;
-        state.prepare = (enabled && self.descriptor()["session"] == "cn_futures")
-            .then(|| next_prepare(now));
+        state.fee_preheat = (enabled && self.descriptor()["session"] == "cn_futures"
+            && self.descriptor()["settlement_queries"] == true)
+            .then(|| next_fee_preheat(now));
         state.step = None;
         state.refresh = !config["supplement"].is_null() && cron.scheduled();
         state.cron = cron;
-        self.catalog.enabled(enabled);
         self.watch.notify(Topic::Schedule);
         self.wake();
         Ok(())
@@ -137,7 +137,6 @@ impl Account {
             config["updated_at"] = json!(time);
         }
         *self.schedule.lock().unwrap() = Schedule::default();
-        self.catalog.enabled(false);
         self.watch.notify(Topic::Schedule);
         self.wake();
     }
@@ -212,7 +211,7 @@ impl Account {
         let action = self.schedule.lock().unwrap().due(now);
         match action {
             Some(Action::Refresh) => self.refresh_step(),
-            Some(Action::Prepare) => {
+            Some(Action::PreheatFees) => {
                 let since = match time(now) {
                     510..=537 => 540,
                     1230..=1257 => 1260,
@@ -223,10 +222,7 @@ impl Account {
                     && now <= start - Duration::minutes(3)
                     && self.market(start, false)?.allows(start)
                 {
-                    self.catalog.preheat(format!("{}:{}", start.date_naive(), if since == 540 {"day"} else {"night"}));
-                    if self.descriptor()["settlement_queries"] == true {
-                        self.preheat_fees()?;
-                    }
+                    self.preheat_fees()?;
                 }
                 Ok(())
             }

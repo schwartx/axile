@@ -169,6 +169,15 @@ pub(super) fn preview_weights<'py>(
     book: &Bound<'py, Ledger>,
     inputs: Vec<(String, f64, Specification)>,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let names = inputs.iter().map(|(s, ..)| s.clone()).collect();
+    weight_decisions(book, inputs, names)
+}
+
+pub(super) fn weight_decisions<'py>(
+    book: &Bound<'py, Ledger>,
+    inputs: Vec<(String, f64, Specification)>,
+    names: Vec<String>,
+) -> PyResult<Bound<'py, PyDict>> {
     let rows = {
         let ledger = book.try_borrow()?;
         let book = ledger.lock();
@@ -178,13 +187,12 @@ pub(super) fn preview_weights<'py>(
             .map(|(symbol, weight, spec)| {
                 planning
                     .preview(symbol, *weight, spec)
-                    .map(|size| (symbol, size))
                     .map_err(error)
             })
             .collect::<PyResult<Vec<_>>>()?
     };
     let out = PyDict::new(book.py());
-    for (symbol, size) in rows {
+    for (symbol, size) in names.iter().zip(rows) {
         out.set_item(
             symbol,
             super::output::TargetSizingDecision::from_sizing(book.py(), symbol, size)?,

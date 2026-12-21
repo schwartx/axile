@@ -34,13 +34,12 @@ service AccountService {
   rpc CalculatePortfolio(PortfolioRequest) returns (Portfolio);
   rpc PlanRebalance(PortfolioRequest) returns (RebalancePlan);
   rpc GetInstruments(InstrumentsRequest) returns (Instruments);
-  rpc ShareCatalog(stream CatalogReply) returns (stream CatalogDemand);
+  rpc QuerySignalParameters(stream SignalParameters) returns (stream SignalParameterRequest);
   rpc GetMarginRates(Symbol) returns (Rates) { option (runtime_access) = STANDARD; }
   rpc GetSignalRates(Symbol) returns (Rates);
   rpc GetCommissionRates(Symbol) returns (Rates) { option (runtime_access) = STANDARD; }
   rpc GetSettlementInfo(StatementDate) returns (Settlement);
   rpc GetValuationQuotes(Symbols) returns (Quotes);
-  rpc GetProductInstruments(Symbols) returns (Instruments);
   rpc UpdateConfig(ConfigUpdate) returns (ConfigReceipt) { option (runtime_access) = IMMEDIATE_LARGE; }
   rpc WaitConfig(ConfigReceipt) returns (CommandResult) { option (runtime_access) = STANDARD; }
   rpc ScheduleIdle(Empty) returns (IdleWindow);
@@ -60,6 +59,7 @@ message Identity {
   string instance_id = 3;
   string config_key = 4;
   reserved 5;
+  bool signal_account = 6;
 }
 message ConfigReceipt { string request_id = 1; bool deferred = 2; }
 message ConfigUpdate { bytes patch_json = 1; reserved 2; }
@@ -172,7 +172,8 @@ message SyncResult {
   string cash_flow_sync = 2;
 }
 message HistoryRequest { bytes data_json = 1; string progress_id = 2; }
-message SignalParameters { bytes parameters_json = 1; }
+message SignalParameters { bytes parameters_json = 1; string error = 2; }
+message SignalParameterRequest { int64 account_id = 1; repeated string symbols = 2; }
 message Trades { repeated bytes trades_json = 1; }
 message PortfolioRequest {
   int64 portfolio_id = 1;
@@ -204,38 +205,30 @@ message Instrument {
   string exchange = 1;
   string symbol = 2;
   string kind = 3;
-  optional double multiplier = 4;
-  optional double tick = 5;
+  double multiplier = 4;
+  double tick = 5;
   string expiry = 6;
-  bytes extra_json = 7;
+  reserved 7;
+  string product = 8;
+  string underlying = 9;
+  optional double strike = 10;
+  string option_type = 11;
+  optional int32 min_limit = 12;
+  optional int32 max_limit = 13;
+  optional int32 min_market = 14;
+  optional int32 max_market = 15;
+  string limits_day = 16;
 }
 message InstrumentsRequest {
-  string source_epoch = 1;
+  reserved 1, 3;
   repeated string symbols = 2;
-  bool full = 3;
+  repeated string products = 4;
+  bool save_products = 5;
 }
-message Instruments { repeated Instrument rows = 1; }
-// One outstanding demand per stream. Native unary GetInstruments remains independent.
-message CatalogDemand {
-  string source_epoch = 1;
-  string broker_type = 2;
-  bool enabled = 3;
-  string last_execution = 4;
-  repeated string symbols = 5;
-  bool require_specs = 6;
-  bool cache_only = 7;
-  optional double timeout = 8;
-  optional int64 parameter_account_id = 9;
-  string preheat_session = 10; // Trading calendar window checked by the source account.
-  string as_of = 11; // YYYYMMDD on the requesting account's trading clock.
-}
-message CatalogReply {
-  map<string, Instrument> rows = 1;
-  bool waited_for_fill = 2;
-  string error = 3;
-  string reason_code = 4;
-  bytes causes_json = 5;
-  bytes parameters_json = 6;
+message Instruments {
+  repeated Instrument rows = 1;
+  reserved 2;
+  uint32 kept = 3;
 }
 message ReplayStatus {
   bool desired = 1;

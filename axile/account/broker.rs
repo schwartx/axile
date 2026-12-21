@@ -1,6 +1,6 @@
 use super::{
-    catalog::Instruments,
     codec::payload,
+    execution::pricing::{self, Price},
     ledger::{
         assets::PyAssets,
         facts::{PyOrder, PyTrade},
@@ -15,7 +15,7 @@ use axile_accounting::{
     resident::Key,
 };
 use axile_storage::python::json_to_py;
-use pyo3::{prelude::*, types::PyDict};
+use pyo3::prelude::*;
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -23,10 +23,10 @@ use std::{
 };
 
 pub(crate) struct Broker {
+    pub(super) catalog: OnceLock<super::catalog::Instruments>,
     pub(super) runtime: OnceLock<Py<PyAny>>,
     pub(super) ledger: Py<PyAny>,
     session: Mutex<Option<Py<PyAny>>>,
-    pub(super) catalog: OnceLock<Py<Instruments>>,
 }
 
 pub(crate) struct Progress(Py<PyAny>);
@@ -50,8 +50,8 @@ impl Broker {
         Self {
             ledger,
             runtime: OnceLock::new(),
-            session: Mutex::new(None),
             catalog: OnceLock::new(),
+            session: Mutex::new(None),
         }
     }
 
@@ -92,32 +92,8 @@ impl Broker {
             )?)
         })
     }
-    pub(super) fn fetch(&self, request: pb::InstrumentsRequest) -> Result<pb::Instruments> {
-        Python::attach(|py| {
-            let catalog = self.catalog.get().unwrap().get();
-            let expired = || Error::unavailable("合约来源已经失效");
-            let query = catalog
-                .source
-                .lock()
-                .unwrap()
-                .as_ref()
-                .filter(|(epoch, _)| epoch == &request.source_epoch)
-                .map(|(_, query)| query.clone_ref(py))
-                .ok_or_else(expired)?;
-            let rows = query.call1(py, ((!request.full).then_some(request.symbols),))?;
-            if catalog
-                .source
-                .lock()
-                .unwrap()
-                .as_ref()
-                .is_none_or(|(epoch, _)| epoch != &request.source_epoch)
-            {
-                return Err(expired());
-            }
-            Ok(pb::Instruments {
-                rows: rows.extract(py)?,
-            })
-        })
+    pub(super) fn download_instruments(&self, keys: Vec<String>, by_product: bool) -> Result<Vec<pb::Instrument>> {
+        self.call(|broker| broker.call_method1("download_instruments", (keys, by_product))?.extract())
     }
     pub(super) fn login(&self) -> Result<()> {
         self.account(|rt| {
@@ -199,13 +175,6 @@ impl Broker {
             None => Ok(Value::Null),
         })
     }
-    pub(super) fn canonical(&self, symbol: &str) -> Result<String> {
-        self.account(|rt| {
-            rt.getattr("plugin")?
-                .call_method1("canonicalize_symbol", (symbol,))?
-                .extract()
-        })
-    }
     pub(super) fn initial_assets(
         &self,
         key: &str,
@@ -263,13 +232,6 @@ impl Broker {
     }
     pub(super) fn valuation_quote(&self, symbol: &str) -> Result<Value> {
         self.call(|broker| payload(&broker.call_method1("valuation_quote", (symbol,))?))
-    }
-    pub(super) fn product_instruments(&self, symbols: Vec<String>) -> Result<Vec<pb::Instrument>> {
-        self.call(|broker| {
-            broker
-                .call_method1("product_instruments", (symbols,))?
-                .extract()
-        })
     }
     pub(super) fn validate_cancel(&self, key: &Key) -> Result<()> {
         self.account(|rt| super::execution::orders::validate_cancel(rt, key))
@@ -352,92 +314,48 @@ impl Broker {
     pub(super) fn account_mark(&self) -> Result<Value> {
         self.call(|broker| payload(&broker.getattr("account_mark")?))
     }
-    pub(super) fn resolve_symbols(&self, facts: &mut Value) -> Result<bool> {
-        self.call(|broker| {
-            let py = broker.py();
-            let fields = PyDict::new(py);
-            for name in ["curr_target", "last_target", "trade_rules"] {
-                if facts[name].is_null() {
-                    facts[name] = serde_json::json!({});
-                }
-                fields.set_item(name, json_to_py(py, &facts[name])?)?;
-            }
-            for name in [
-                "forbidden_symbols",
-                "risk_symbols",
-                "portfolio_closed_symbols",
-            ] {
-                if facts[name].is_null() {
-                    facts[name] = serde_json::json!([]);
-                }
-                fields.set_item(name, json_to_py(py, &facts[name])?)?;
-            }
-            let product_controls = broker
-                .call_method1("resolve_symbols", (&fields,))?
-                .extract()?;
-            for (name, value) in fields.iter() {
-                facts[name.extract::<&str>()?] = payload(&value)?;
-            }
-            Ok(product_controls)
-        })
-    }
-
     pub(super) fn sizing_inputs(
         &self,
         assets: BasisRow,
         prices: &[(&str, f64)],
         facts: &Value,
+        kind: &str,
+        keys: &HashMap<String, String>,
     ) -> Result<Prices> {
         self.call(|broker| {
             let py = broker.py();
-            let pricing = py.import("axile.shared.pricing")?;
+            let owner = self.runtime.get().unwrap().bind(py);
             let serialize = py
                 .import("axile.shared.serialization")?
                 .getattr("to_payload")?;
             let assets = Bound::new(py, PyAssets::view(py, assets)?)?;
             let candidates: Vec<_> = prices.iter().map(|row| row.0).collect();
-            broker.call_method1("prepare_trade_symbols", (candidates,))?;
+            let instruments = self.catalog.get().unwrap().prepare(py, &candidates, keys)?;
             let symbols = prices
                 .iter()
                 .filter(|(_, w)| *w != 0.)
                 .map(|(s, _)| *s)
                 .collect::<Vec<_>>();
-            let quotes = if symbols.is_empty() {
-                PyDict::new(py).into_any()
-            } else {
-                broker.call_method1("read_quotes", (symbols,))?
-            };
-            let rules = json_to_py(py, &facts["trade_rules"])?;
+            let quotes = pricing::quotes(broker, symbols, !instruments.is_empty())?;
             let mut inputs = Vec::new();
             let mut rejected = HashMap::new();
             for &(symbol, weight) in prices {
-                let rule = rules
-                    .bind(py)
-                    .call_method1("get", (symbol, PyDict::new(py)))?;
-                if facts["target_mode"] == "quantity" {
-                    rule.set_item("sizing_mode", "quantity")?;
-                }
+                let rule = pricing::rules(&facts["trade_rules"], symbol, facts["target_mode"] == "quantity");
                 let quote = quotes.call_method1("get", (symbol,))?;
-                let spec = pricing.call_method1(
-                    "pricing",
-                    (
-                        broker.getattr("account")?,
-                        symbol,
-                        weight,
-                        &assets,
-                        quote,
-                        rule,
-                    ),
-                )?;
-                if spec.is_instance(&pricing.getattr("Pricing")?)? {
-                    let conversion = if spec.hasattr("conversion")? {
-                        payload(&serialize.call1((spec.getattr("conversion")?,))?)?
-                    } else {
-                        Value::Null
-                    };
-                    inputs.push((symbol.to_owned(), weight, spec.extract()?, conversion));
-                } else {
-                    rejected.insert(symbol.to_owned(), payload(&serialize.call1((spec,))?)?);
+                let pricing = pricing::price(owner, kind, symbol, weight, assets.as_any(),
+                    &rule, instruments.get(symbol), &quote, None)?;
+                match pricing {
+                    Price::Ready(spec, converted) => {
+                        let conversion = if let Some(item) = converted {
+                            payload(&serialize.call1((item.getattr("conversion")?,))?)?
+                        } else {
+                            Value::Null
+                        };
+                        inputs.push((symbol.to_owned(), weight, spec, conversion));
+                    }
+                    Price::Rejected(row, _) => {
+                        rejected.insert(symbol.to_owned(), payload(&serialize.call1((row,))?)?);
+                    }
                 }
             }
             Ok((inputs, rejected))

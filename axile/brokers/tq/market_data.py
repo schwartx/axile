@@ -7,10 +7,11 @@ from dataclasses import dataclass, field
 from threading import Lock
 
 from axile.algorithms.utils.clock import clock_monotonic
+from axile.brokers.cn_futures import normalize_catalog_symbol
 from axile.brokers.market_data import MarketDataStatus, MarketDataUnavailable
 from axile.brokers.tq.converters import to_price_data
 from axile.brokers.tq.runtime import TQRuntime
-from axile.brokers.tq.symbols import TQInstrument, TQSymbolResolver
+from axile.shared._native import Instrument
 from axile.shared._native._trading import PriceData
 from axile.shared.models.account_config import TQAccountConfig
 
@@ -89,16 +90,17 @@ class TQMarketData:
     def _read(self, runtime: TQRuntime, symbols: Sequence[str], deadline: float) -> dict[str, PriceData]:
         bare = [symbol for symbol in symbols if "." not in symbol]
         try:
-            records = runtime.query_catalog(bare, self._remaining(deadline)) if bare else []
-            resolver = TQSymbolResolver([TQInstrument(row.key, row.symbol, row.exchange, row.kind) for row in records])
-            native = {symbol: resolver.quote_symbol(symbol) for symbol in symbols}
+            native = {s: normalize_catalog_symbol(s) for s in symbols if "." in s}
+            if bare:
+                keys = runtime.query_keys(bare, self._remaining(deadline))
+                native.update(zip(bare, Instrument.resolve_keys(bare, keys), strict=True))
             rows = runtime.quote_snapshots(list(native.values()), timeout=self._remaining(deadline))
         except RuntimeError:
             raise MarketDataUnavailable("天勤行情查询失败") from None
         if any(code not in rows for code in native.values()):
             self._remaining(deadline)
             raise MarketDataUnavailable("天勤未收到所需行情")
-        result = {symbol: to_price_data(rows[code], resolver) for symbol, code in native.items()}
+        result = {symbol: to_price_data(rows[code]) for symbol, code in native.items()}
         for symbol, quote in result.items():
             row = rows[native[symbol]]
             fields = {}

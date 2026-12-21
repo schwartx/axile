@@ -1,10 +1,10 @@
 //! 试算和正式执行使用同一套目标精度、合约窗口和账本定量。
 use super::{db, encode, pb, Account, Error, Result};
-use crate::runtime::execution::{normalize, output::sizing_row};
-use axile_accounting::{conclusion, engine};
+use crate::runtime::execution::{normalize, output::sizing_row, planning};
+use axile_accounting::conclusion;
 use rust_decimal::{prelude::ToPrimitive, Decimal};
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 
 fn delta(row: &mut Value, stock: bool) {
     let current = row["current_quantity"].as_f64();
@@ -118,38 +118,17 @@ impl Account {
     }
 
     fn preview_rows(&self, facts: &mut Value) -> Result<Value> {
-        let product_controls = self.broker.resolve_symbols(facts)?;
+        let (product_controls, trade_keys) = self.resolve_symbols(facts)?;
         let held = self.ledger.read(|book| book.held_symbols())?;
-        let values: Vec<_> = facts["curr_target"]
-            .as_object()
-            .unwrap()
-            .iter()
-            .map(|(s, w)| (s.clone(), w.as_f64().unwrap()))
-            .collect();
-        let symbols = |field: &str| -> HashSet<String> {
-            facts[field]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect()
-        };
-        let mut closed = symbols("portfolio_closed_symbols");
+        let mut closed = planning::codes(facts, "portfolio_closed_symbols");
         let futures = self.descriptor()["session"] == "cn_futures";
         let mut others: BTreeSet<_> = held
             .iter()
-            .chain(values.iter().map(|(s, _)| s))
+            .chain(facts["curr_target"].as_object().unwrap().keys())
             .chain(&closed)
             .cloned()
             .collect();
-        let plan = engine::Targets::from((
-            values,
-            vec![],
-            HashSet::new(),
-            symbols("forbidden_symbols"),
-            symbols("risk_symbols"),
-            product_controls,
-        ));
+        let plan = planning::targets(facts, product_controls, Default::default())?;
         let candidates = plan.candidates(&held, |_| true);
         if futures {
             let now = self.clock.shanghai();
@@ -159,7 +138,7 @@ impl Account {
                 .filter(|s| !closed.contains(s))
                 .collect();
             let allowed =
-                crate::runtime::execution::planning::deadlines(self.market(now, false)?.window(now), symbols.clone())
+                planning::deadlines(self.market(now, false)?.window(now), symbols.clone())
                     .map_err(Error::invalid)?;
             closed.extend(symbols.into_iter().filter(|s| !allowed.contains_key(s)));
         }
@@ -169,7 +148,7 @@ impl Account {
             .map(|c| (c.0.as_str(), c.1))
             .collect();
         let assets = self.ledger.assets(None, None)?;
-        let (inputs, mut decisions) = self.broker.sizing_inputs(assets, &prices, facts)?;
+        let (inputs, mut decisions) = self.broker.sizing_inputs(assets, &prices, facts, &self.broker_type, &trade_keys)?;
         self.ledger.read(|book| -> Result<()> {
             let planning = book.planning(inputs.iter().map(|(s, ..)| s.as_str()));
             for (symbol, weight, spec, conversion) in &inputs {

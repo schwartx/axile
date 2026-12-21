@@ -7,7 +7,6 @@ use pyo3::types::{PyAny, PyBytes, PyDict, PyFloat, PyInt, PyTuple};
 use pyo3::Py;
 use rusqlite::Connection;
 use serde_json::Value;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -232,57 +231,16 @@ fn business_result<T: Send>(
     .map_err(raise)
 }
 
-fn with_target_canonicalizer<T>(
-    callback: Option<&Py<PyAny>>,
-    task: impl FnOnce(Option<&crate::target_view::Canonicalize<'_>>) -> Result<T, AnalysisError>,
-) -> Result<T, AnalysisError> {
-    let Some(callback) = callback else {
-        return task(None);
-    };
-    task(Some(&|broker_type, symbols| {
-        Python::attach(|py| {
-            callback
-                .call1(py, (broker_type, symbols))?
-                .extract::<HashMap<String, String>>(py)
-        })
-        .map_err(|err| AnalysisError::new("ACCOUNT_TARGET_SYMBOL", err.to_string()))
-    }))
-}
-
 #[pyfunction]
-fn account_target_view(
-    py: Python<'_>,
-    path: &str,
-    request_json: &str,
-    canonicalize: Py<PyAny>,
-) -> PyResult<Py<PyAny>> {
-    let result = py
-        .detach(|| {
-            let request = business_request("account_target_view", request_json)?;
-            with_target_canonicalizer(Some(&canonicalize), |aliases| {
-                crate::with_read_snapshot(Path::new(path), |connection| {
-                    crate::target_ops::account_target_on(connection, &request, aliases)
-                })
-            })
-        })
-        .map_err(raise)?;
-    json_to_py(py, &result)
-}
-
-#[pyfunction]
-#[pyo3(signature = (bundle_json, broker_type, canonicalize=None))]
 fn project_target_view(
     py: Python<'_>,
     bundle_json: &str,
     broker_type: &str,
-    canonicalize: Option<Py<PyAny>>,
 ) -> PyResult<Py<PyAny>> {
     let result = py
         .detach(|| {
             let bundle = business_request("target_operation", bundle_json)?;
-            with_target_canonicalizer(canonicalize.as_ref(), |aliases| {
-                crate::target_view::account(&bundle, broker_type, aliases)
-            })
+            crate::target_view::account(&bundle, broker_type, None)
         })
         .map_err(raise)?;
     json_to_py(py, &result)
@@ -656,7 +614,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     register_bytes_operations(m)?;
     m.add_function(wrap_pyfunction!(collect_evidence, m)?)?;
     m.add_class::<crate::evidence_zip::EvidenceZip>()?;
-    m.add_function(wrap_pyfunction!(account_target_view, m)?)?;
     m.add_function(wrap_pyfunction!(project_target_view, m)?)?;
     m.add_function(wrap_pyfunction!(execution_notification_context, m)?)?;
     m.add_function(wrap_pyfunction!(execution_result_view, m)?)?;

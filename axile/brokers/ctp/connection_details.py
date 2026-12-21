@@ -6,7 +6,6 @@ from typing import TYPE_CHECKING
 
 from axile.brokers.ctp.validation_details import (
     account_details,
-    instrument_details,
     login_details,
     order_details,
     position_details,
@@ -41,12 +40,6 @@ def step_details(executor: CTPBroker, step: str) -> dict[str, object] | None:
     """只为有可读业务数据的阶段构造详情。"""
     if step == "settlement" and executor.settlement_confirmation is not None:
         return settlement_details(executor.settlement_confirmation)
-    if step == "instruments":
-        return instrument_details(
-            executor._instruments,
-            queried=True,
-            scope="螺纹钢（SHFE · rb）",
-        )
     builders = {
         "trader_login": login_details,
         "query_orders": order_details,

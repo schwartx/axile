@@ -315,15 +315,22 @@ pub(super) fn validate_quote(
     quote: Option<&Py<PyPrice>>,
     purpose: &str,
 ) -> PyResult<()> {
+    if let Some(error) = quote_error(owner, symbol, quote.map(|q| q.bind(owner.py()).as_any()), purpose)? {
+        return Err(unavailable(owner.py(), symbol, &error)?);
+    }
+    Ok(())
+}
+
+pub(super) fn quote_error(
+    owner: &Bound<'_, PyAny>,
+    symbol: &str,
+    quote: Option<&Bound<'_, PyAny>>,
+    purpose: &str,
+) -> PyResult<Option<String>> {
     let py = owner.py();
     let kw = PyDict::new(py);
     kw.set_item("symbol", symbol)?;
     kw.set_item("purpose", purpose)?;
-    let error = py
-        .import("axile.shared.market_data_validation")?
-        .call_method("quote_error", (owner, quote), Some(&kw))?;
-    if !error.is_none() {
-        return Err(unavailable(py, symbol, &error.extract::<String>()?)?);
-    }
-    Ok(())
+    py.import("axile.shared.market_data_validation")?
+        .call_method("quote_error", (owner, quote), Some(&kw))?.extract()
 }

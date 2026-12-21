@@ -217,3 +217,49 @@ impl Drop for Subscription {
         self.watch.changed.notify_one();
     }
 }
+
+pub(super) async fn signal_parameters(process: &Process, owner: &Manager) {
+    use super::proto::{SignalParameterRequest, SignalParameters, Symbols};
+    loop {
+        let (tx, rx) = mpsc::channel(1);
+        let stream = process
+            .client
+            .stream(
+                "/axile.account.v1.AccountService/QuerySignalParameters",
+                ReceiverStream::new(rx),
+                false,
+            )
+            .await;
+        if let Ok(mut stream) = stream {
+            while let Ok(Some(data)) = stream.message().await {
+                let Ok(request) = SignalParameterRequest::decode(data) else {
+                    break;
+                };
+                let peer = owner
+                    .current(request.account_id)
+                    .filter(|p| p.identity.account_id != process.identity.account_id);
+                let result = match peer {
+                    Some(peer) => {
+                        peer.call(
+                            "GetSignalParameters",
+                            Symbols {
+                                symbols: request.symbols,
+                            },
+                            Some(Duration::from_secs(60)),
+                        )
+                        .await
+                    }
+                    None => Err(Status::unavailable("合约参数来源账户不可用")),
+                };
+                let reply = result.unwrap_or_else(|e| SignalParameters {
+                    error: e.message().into(),
+                    ..Default::default()
+                });
+                if tx.send(reply.encode_to_vec().into()).await.is_err() {
+                    break;
+                }
+            }
+        }
+        sleep(Duration::from_millis(500)).await;
+    }
+}

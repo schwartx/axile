@@ -8,6 +8,7 @@ pub(super) mod orders;
 pub(super) mod output;
 mod feed;
 pub(crate) mod planning;
+pub(crate) mod pricing;
 pub(crate) mod driver;
 mod trade;
 pub(super) use trade::normalize;
@@ -170,7 +171,6 @@ impl Account {
         if clear {
             self.stop_schedule(data["created_at"].as_str());
         }
-        self.catalog.last_execution(progress.changed_at.clone());
         *self.execution.lock().unwrap() = Some(Execution {
             progress,
             control: control.clone(),
@@ -361,7 +361,6 @@ pub(super) fn register(m: &pyo3::Bound<'_, pyo3::types::PyModule>) -> pyo3::PyRe
     m.add_function(wrap_pyfunction!(output::execution_outcome, m)?)?;
     m.add_function(wrap_pyfunction!(output::is_success_status, m)?)?;
     m.add_function(wrap_pyfunction!(planning::position_targets, m)?)?;
-    m.add_function(wrap_pyfunction!(planning::py_volume_bounds, m)?)?;
     m.add_class::<engine::PyOrderState>()?;
     m.add_class::<engine::PyProgress>()?;
     m.add_function(wrap_pyfunction!(executor::preview_weights, m)?)?;

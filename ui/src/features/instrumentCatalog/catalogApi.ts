@@ -26,6 +26,6 @@ export const searchSavedFutures = (prefix: string, signal: AbortSignal) =>
 export const deleteCatalogEntry = (row: ContractSpec) =>
   apiSend<{ deleted: boolean }>('DELETE', `${path}/entries/${encodeURIComponent(row.exchange)}/${encodeURIComponent(row.symbol)}`)
 export const downloadSpecs = (request: Download) =>
-  apiSend<{ added: number; updated: number; kept: number; missing: string[] }>('POST', `${path}/download`, request)
+  apiSend<{ saved: number; kept: number; missing: string[] }>('POST', `${path}/download`, request)
 
 export const contractKey = (row: ContractSpec) => `${row.exchange}.${row.symbol}`

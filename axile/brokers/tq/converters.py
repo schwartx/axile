@@ -9,8 +9,8 @@ from zoneinfo import ZoneInfo
 from axile.algorithms.utils.clock import clock_now
 from axile.brokers.broker_fields import field_float as _float
 from axile.brokers.broker_fields import field_value as _value
+from axile.brokers.cn_futures import axile_symbol
 from axile.brokers.position_attributes import closeable_volume, native_number, native_position_attributes
-from axile.brokers.tq.symbols import TQSymbolResolver
 from axile.shared._native._trading import AccountAssets, Order, Position, PriceData, Trade
 from axile.shared.china_futures import fill_offset
 from axile.shared.constants.order_status import OrderStatus
@@ -49,7 +49,7 @@ def _native_code(row: object) -> tuple[str, str]:
     return exchange, f"{exchange}.{local}" if exchange and "." not in local else local
 
 
-def to_price_data(row: object, resolver: TQSymbolResolver) -> PriceData:
+def to_price_data(row: object) -> PriceData:
     """转换天勤行情快照."""
     exchange, full_symbol = _native_code(row)
     timestamp_nano = _value(row, "datetime", 0)
@@ -57,7 +57,7 @@ def to_price_data(row: object, resolver: TQSymbolResolver) -> PriceData:
     last = _float(row, "last_price")
     volume = native_number(_value(row, "volume", None))
     return PriceData(
-        symbol=resolver.to_axile(full_symbol),
+        symbol=axile_symbol(full_symbol),
         last_price=last,
         bids=[
             (price, _float(row, f"bid_volume{level}"))
@@ -101,14 +101,14 @@ def _order_status(row: object) -> str:
     return OrderStatus.CANCELED
 
 
-def to_order(row: object, resolver: TQSymbolResolver) -> Order:
+def to_order(row: object) -> Order:
     """转换天勤订单快照."""
     exchange, full_symbol = _native_code(row)
     volume = _float(row, "volume_orign")
     left = _float(row, "volume_left")
     return Order(
         order_id=str(_value(row, "order_id", "") or ""),
-        symbol=resolver.to_axile(full_symbol),
+        symbol=axile_symbol(full_symbol),
         direction=OrderDirection.BUY.value if _value(row, "direction") == "BUY" else OrderDirection.SELL.value,
         order_type=OrderType.MARKET.value if _value(row, "price_type") == "ANY" else OrderType.LIMIT.value,
         volume=volume,
@@ -131,12 +131,12 @@ def to_order(row: object, resolver: TQSymbolResolver) -> Order:
     )
 
 
-def to_trade(row: object, resolver: TQSymbolResolver) -> Trade:
+def to_trade(row: object) -> Trade:
     """转换天勤成交快照."""
     exchange, full_symbol = _native_code(row)
     return Trade(
         trade_id=str(_value(row, "trade_id", "") or _value(row, "exchange_trade_id", "")),
-        symbol=resolver.to_axile(full_symbol),
+        symbol=axile_symbol(full_symbol),
         order_id=str(_value(row, "order_id", "") or ""),
         trade_time=_iso_from_nano(_value(row, "trade_date_time", 0)),
         trade_volume=_float(row, "volume"),
@@ -152,17 +152,21 @@ def to_trade(row: object, resolver: TQSymbolResolver) -> Trade:
 def to_account_assets(
     account: object,
     position_rows: dict[str, object],
-    resolver: TQSymbolResolver,
     quotes: dict[str, dict[str, object]] | None = None,
+    instruments=None,
 ) -> AccountAssets:
     """聚合天勤资金与持仓快照，并按最新成交价计算持仓货值."""
     positions: list[Position] = []
     quotes = quotes or {}
     for full_symbol, row in position_rows.items():
-        symbol = resolver.to_axile(str(full_symbol))
+        symbol = axile_symbol(str(full_symbol))
         quote = quotes.get(full_symbol)
         price = _positive_number(_value(quote, "last_price", None)) if quote is not None else None
-        multiplier = _positive_number(_value(quote, "volume_multiple", None)) if quote is not None else None
+        multiplier = (
+            instruments[full_symbol].multiplier
+            if instruments
+            else _positive_number(_value(quote, "volume_multiple", None))
+        )
         quote_time = _value(quote, "datetime", None) if quote is not None else None
         reason = (
             "missing_quote"

@@ -81,10 +81,11 @@ impl Ledger {
         self.publish_trades()?;
         Ok(self.lock().trading_day(day))
     }
-    pub fn trades(&self, rows: Vec<TradeRow>, errors: &mut Vec<String>) -> Result<()> {
+    pub fn trades(&self, rows: Vec<TradeRow>, specs: &crate::instrument::Rows, errors: &mut Vec<String>) -> Result<()> {
         self.write(|ledger| {
             for row in rows {
-                if let Err(error) = ledger.historical_trade(row) {
+                let unit = specs.get(&format!("{}.{}", row.0.2, row.0.0)).map(|r| r.multiplier);
+                if let Err(error) = ledger.historical_trade(row, unit) {
                     errors.push(Error::from(error).message);
                 }
             }

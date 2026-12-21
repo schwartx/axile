@@ -70,6 +70,7 @@ pub type PositionRow<'a> = (
     Option<f64>,
     f64,
     Option<f64>,
+    Option<f64>,
 );
 
 // 位置和金额分别打包，Python 只需将这两组数据映射到页面字段。
@@ -791,7 +792,7 @@ impl Resident {
     }
 
     /// 补查只补活动明细。持仓已由柜台校准，历史成交不能再增减持仓。
-    pub fn historical_trade(&mut self, mut row: TradeRow) -> LedgerResult<()> {
+    pub fn historical_trade(&mut self, mut row: TradeRow, unit: Option<f64>) -> LedgerResult<()> {
         crate::activity::normalize_fill(&mut row);
         let key = row.0.clone();
         if key.3.is_empty() || !crate::activity::valid_fill(&row.1) {
@@ -820,6 +821,9 @@ impl Resident {
             .trades
             .get(&key)
             .ok_or_else(|| invalid("补查成交未被采纳"))?;
+        if let Some(unit) = unit {
+            accepted.write().unit.get_or_insert(unit);
+        }
         self.account.changed_trades.insert(key, accepted.clone());
         Ok(())
     }
@@ -938,8 +942,8 @@ impl Resident {
         self.account.reconciling()
     }
 
-    pub fn submit(&mut self, key: Key, volume: f64) -> bool {
-        if !self.account.submit(key.clone(), volume) {
+    pub fn submit(&mut self, key: Key, volume: f64, unit: Option<f64>) -> bool {
+        if !self.account.submit(key.clone(), volume, unit) {
             if let Some(order) = self.session.execution.reservations.get_mut(&key.0) {
                 order.release_replacement(&key.0, &self.account);
                 order.state = crate::execution::SendState::Reserved;
@@ -1077,6 +1081,7 @@ impl Resident {
                         yesterday,
                         available,
                         leg.position.average(leg.data.unit),
+                        leg.data.unit,
                     )
                 })
                 .collect(),

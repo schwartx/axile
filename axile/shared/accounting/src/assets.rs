@@ -241,7 +241,7 @@ impl Resident {
                     if long { value / total } else { -value / total };
             }
         }
-        for (symbol, _, qty, .., available, _) in view.2 {
+        for (symbol, _, qty, .., available, _, _) in view.2 {
             if qty > 0. && (include_frozen || available > 0.) {
                 targets.insert(symbol.into(), 0.);
             }

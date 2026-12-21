@@ -12,7 +12,6 @@ from axile.main.supervisor.changes import background
 from axile.shared._native import _core
 from axile.shared.connection_state import connection_config_key
 from axile.shared.core.db import database_path
-from axile.shared.instrument_catalog_records import catalog_date
 from axile.shared.native_store import native_call
 from axile.shared.protocol.transport import PROTOCOL_VERSION
 
@@ -62,8 +61,6 @@ async def account_services(
     analysis=None, *, process_module="axile.account.process", diagnostic=False, unix_socket=False
 ):
     """HTTP、诊断和离线回放共享启动及关闭顺序。"""
-    from axile.shared.catalog import get_catalog
-
     global _supervisor
     supervisor = _core.AccountSupervisor(
         {
@@ -75,9 +72,8 @@ async def account_services(
             "unix_socket": unix_socket,
             "diagnostic": diagnostic,
         },
-        get_catalog(),
     )
-    await native_call(supervisor.start, catalog_date())
+    await native_call(supervisor.start)
     _supervisor = supervisor
     consumer = asyncio.create_task(_events(supervisor, analysis))
     try:
@@ -88,4 +84,3 @@ async def account_services(
         finally:
             await consumer
             _supervisor = None
-            get_catalog.cache_clear()

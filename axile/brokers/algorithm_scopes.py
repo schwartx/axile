@@ -59,3 +59,16 @@ def normalize_algorithm_scopes(plugin: BrokerPlugin, values: dict[str, _Value]) 
             raise ValueError(f"品种算法配置重复: {raw} 对应 {key}")
         result[key] = value
     return result
+
+
+def product_key(broker_type, symbol):
+    """在启用品种覆盖时由交易接口解析合约，未知品种禁止回退。"""
+    from axile.brokers import get_broker_plugin
+
+    plugin = get_broker_plugin(broker_type)
+    try:
+        scope = plugin.algorithm_scope_key(symbol)
+        check_algorithm_scope(plugin, scope)
+        return scope
+    except ValueError as error:
+        raise ValueError(f"无法识别 {symbol} 的算法品种，已阻止使用账户默认算法：{error}") from error

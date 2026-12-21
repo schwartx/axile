@@ -52,10 +52,10 @@ class OptionActionRecord:
 
 def has_intrinsic_value(instrument: object, underlying_price: float) -> bool:
     """只用已识别的期权方向和有效行权价判断内在价值。"""
-    strike = price_field(instrument, "StrikePrice")
+    strike = price_field(instrument, "strike")
     if not strike:
         raise ValueError("期权行权价无效")
-    kind = getattr(instrument, "OptionsType", None)
+    kind = getattr(instrument, "option_type", None)
     if kind == td.THOST_FTDC_CP_CallOptions:
         return underlying_price > strike
     if kind == td.THOST_FTDC_CP_PutOptions:

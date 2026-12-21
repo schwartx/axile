@@ -25,7 +25,7 @@ def validation_quota() -> quota.Quota:
 def bind_broker(runtime):
     """连接柜台回报与账本。"""
     runtime.logger = runtime.logger.bind(account_id=runtime.account_id)
-    bind_reports(runtime.broker, runtime.ledger, catalog=partial(_catalog, runtime))
+    bind_reports(runtime.broker, runtime.ledger, catalog=runtime.catalog.bind)
 
 
 def bind_reports(broker, ledger, *, catalog=None):
@@ -48,34 +48,35 @@ def bind_reports(broker, ledger, *, catalog=None):
     broker.on_account_change = ledger.invalidate_assets
 
 
-def _catalog(trading):
-    """同步合约来源。"""
-    trading.catalog.bind(partial(query_catalog, trading), broker_type="ctp")
-
-
-def query_catalog(trading, symbols, *, by_product=False):
+def query_catalog(trading, symbols, by_product=False):
     """每个柜台请求独立计量，等待响应由 CTP 管理。"""
     broker = trading.broker
     resident = getattr(trading, "risk", None)
     records = []
-    for symbol in symbols if symbols is not None else [None]:
+    for symbol in symbols:
         with resident.catalog(broker._catalog_checkpoint) if resident else nullcontext():
             query = partial(broker.query_catalog, symbol, by_product=by_product)
             records.extend(dispatch(trading, "ReqQryInstrument", query))
     return records
 
 
-def query_margin_rates(trading, symbol):
+def query_margin_rates(trading, instrument):
     """按合约申请保证金率查询额度。"""
     return dispatch(
-        trading, "ReqQryInstrumentMarginRate", lambda: trading.broker.query_margin_rates(symbol), symbol=symbol
+        trading,
+        "ReqQryInstrumentMarginRate",
+        partial(trading.broker.query_margin_rates, instrument),
+        symbol=instrument.symbol,
     )
 
 
-def query_commission_rates(trading, symbol):
+def query_commission_rates(trading, instrument):
     """按合约申请手续费率查询额度。"""
     return dispatch(
-        trading, "ReqQryInstrumentCommissionRate", lambda: trading.broker.query_commission_rates(symbol), symbol=symbol
+        trading,
+        "ReqQryInstrumentCommissionRate",
+        partial(trading.broker.query_commission_rates, instrument),
+        symbol=instrument.symbol,
     )
 
 
@@ -84,17 +85,17 @@ def query_statement(trading, day):
     return dispatch(trading, "ReqQrySettlementInfo", lambda: trading.broker.query_settlement_info(day))
 
 
-def query_signal_rates(trading, symbol):
+def query_signal_rates(trading, instrument):
     """每次费率查询分别申请额度。"""
     broker = trading.broker
-    symbol = broker._normalize_ctp_symbol(symbol)
+    symbol = instrument.symbol
     session = broker._rates_session
-    margin = query_margin_rates(trading, symbol)
+    margin = query_margin_rates(trading, instrument)
     if margin.pop("is_relative"):
         exchange = dispatch(trading, "ReqQryExchangeMarginRate", lambda: broker._exchange_margin(symbol), symbol=symbol)
         for key, base in exchange.items():
             margin[key] += base
-    rates = query_commission_rates(trading, symbol)
+    rates = query_commission_rates(trading, instrument)
     if session is not broker._rates_session:
         raise ValueError("读取费率时 CTP 会话发生变化，请重试")
     return {**margin, **rates}
@@ -142,22 +143,3 @@ def control_request(send, name, call, *, symbol=None, action=None):
     if key not in _REQUESTS:
         raise ValueError(f"未知 CTP 指令: {name}")
     return send(_REQUESTS[key], call, symbol=symbol, metadata={"request_name": name})
-
-
-def sizing_inputs(broker, symbol, weight, price, assets, rule):
-    """读取柜台行情与合约乘数，按柜台规则提供目标数量精度。"""
-    from axile.shared.pricing import Pricing
-
-    mode = str(rule.get("sizing_mode", "weight"))
-    precision = None
-    step = 1.0
-    minimum = rule.get("最小交易单位", 1)
-    if isinstance(minimum, (float, int)) and not isinstance(minimum, bool):
-        step = float(minimum)
-    if type(rule.get("quantity_precision")) is int:
-        precision = rule["quantity_precision"]
-    native = broker.contract_multiplier(symbol)
-    multiplier = next(
-        (int(v) for v in (native, rule.get("contract_multiplier")) if type(v) in (int, float) and v > 0), 0
-    )
-    return Pricing("futures", mode, price, multiplier, step, precision)

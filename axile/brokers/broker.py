@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING
 from loguru import logger as default_logger
 
 from axile.algorithms.utils.clock import get_default_clock
-from axile.brokers import catalog_execution
 from axile.brokers.callbacks import CallbackDispatcher, on_quote
 from axile.brokers.connection_progress import connection_progress_scope
 from axile.brokers.connection_state import ConnectionMonitor
@@ -220,7 +219,7 @@ class Broker(ABC):
             self.connect(request=self.account.risk.primary.dispatch)
 
     def release_account(self):
-        """关闭合约目录与柜台，解除本次回调。"""
+        """结束合约查询会话，关闭柜台并解除本次回调。"""
         account = self.account
         try:
             with ExitStack() as cleanup:
@@ -259,11 +258,12 @@ class Broker(ABC):
             record_quote(self.account, quote)
         return quotes
 
-    def prepare_trade_symbols(self, symbols):
-        """仅为进入本轮计划的合约补齐资料。"""
-        if self.account.broker_type in ("ctp", "tq"):
-            keys = [self._trade_keys.get(symbol, symbol) for symbol in symbols]
-            catalog_execution.ensure_instrument_symbols(self.account, keys)
+    def instruments(self, symbols):
+        """按批取得当前业务所需的合约资料。"""
+        self._catalog_checkpoint()
+        rows = self.account.catalog.load(list(symbols))
+        self._catalog_checkpoint()
+        return rows
 
     def planning_quotes(self, symbols, references):
         """分别读取必要行情和参考行情。"""
@@ -271,18 +271,14 @@ class Broker(ABC):
 
     def tick_size(self, symbol, quote):
         """读取当前合约的最小价格步长。"""
-        catalog_execution.prepare_quotes(self.account, [symbol])
         return self.get_tick_size(symbol)
 
     def subscribe_quotes(self, symbols):
         """订阅行情并取得首帧。"""
-        catalog_execution.prepare_quotes(self.account, symbols)
         self.initialize_websocket(symbols)
+        if self.account.broker_type in ("ctp", "tq"):
+            return self.get_market_data(symbols)
         return self.read_quotes(symbols)
-
-    def resolve_symbols(self, fields):
-        """按账户目录解析交易标的。"""
-        return catalog_execution.resolve_symbols(self.account.broker_type, fields, self.account)
 
     def read_assets(self, *, positions="broker", execution=None):
         """读取账户资产及持仓。"""

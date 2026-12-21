@@ -74,17 +74,6 @@ def _read_broker_quotes(
             for key, quote in rows.items():
                 local = datetime.fromtimestamp(quote.timestamp / 1000, SCHEDULER_TIMEZONE)
                 rows[key] = quote.updated(trading_day=trading_day(local.replace(tzinfo=None)).strftime("%Y%m%d"))
-        if source.kind == "ctp":
-            from axile.shared.catalog import get_catalog
-            from axile.shared.instrument_catalog_records import catalog_date, normalize_catalog_symbol
-
-            catalog = get_catalog()
-            date = catalog_date()
-            for key, quote in rows.items():
-                if exchange := quote.exchange_id:
-                    symbol = normalize_catalog_symbol(f"{exchange}.{quote.symbol}".upper())
-                    if specs := catalog.cached_signal_specs(symbol, date):
-                        rows[key] = quote.updated(volume_multiple=specs[0], price_tick=specs[1])
         return rows
     return read_tushare_quotes(source.url, source.token, symbols, QUOTE_TIMEOUT)
 

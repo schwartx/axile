@@ -2,7 +2,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axile_storage::python::json_to_py;
+use axile_storage::{instrument_catalog::rules, python::json_to_py};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::future_into_py;
 use serde_json::{json, Value};
@@ -10,7 +11,7 @@ use tokio::sync::{watch, OwnedMutexGuard};
 use tokio::task::JoinSet;
 use tonic::{Code, Status};
 
-use super::catalog::CatalogView;
+use super::catalog;
 use super::process::{Options, Process};
 use super::proto::*;
 use super::proxy::RuntimeSocket;
@@ -24,6 +25,11 @@ const DEFAULT: Option<Duration> = Some(Duration::from_secs(30));
 
 fn duration(seconds: f64) -> Result<Duration> {
     Duration::try_from_secs_f64(seconds).map_err(|_| Status::invalid_argument("无效 RPC 超时"))
+}
+
+fn catalog_deadline(seconds: f64) -> PyResult<tokio::time::Instant> {
+    tokio::time::Instant::now().checked_add(duration(seconds).map_err(rpc::error)?)
+        .ok_or_else(|| PyValueError::new_err("无效合约查询超时"))
 }
 
 fn value(data: &[u8]) -> Result<Value> {
@@ -59,20 +65,31 @@ pub(super) struct AccountSupervisor(Arc<Manager>);
 #[pymethods]
 impl AccountSupervisor {
     #[new]
-    fn new(options: Options, catalog: &CatalogView) -> PyResult<Self> {
+    fn new(options: Options) -> PyResult<Self> {
         Ok(Self(Arc::new(Manager {
             options,
             slots: Mutex::default(),
             closed: false.into(),
             events: Default::default(),
             quota: quota::Monitor::new(),
-            catalog: catalog.0.clone(),
+            catalog_timeout: catalog::source_timeout()?,
             directory: watch::Sender::new(()),
             sampling: Mutex::default(),
         })))
     }
 
-    fn start(&self, py: Python<'_>, date: String) -> PyResult<()> {
+    fn delete_instrument(&self, py: Python<'_>, exchange: &str, symbol: &str) -> PyResult<bool> {
+        py.detach(|| axile_storage::instrument_catalog::delete(&self.0.options.database, exchange, symbol))
+            .map_err(axile_storage::python::raise)
+    }
+
+    fn search_saved_futures(&self, py: Python<'_>, prefix: &str) -> PyResult<Py<PyAny>> {
+        let rows = py.detach(|| axile_storage::instrument_catalog::search(&self.0.options.database, prefix, &crate::instrument::catalog_date()))
+            .map_err(axile_storage::python::raise)?;
+        json_to_py(py, &rows)
+    }
+
+    fn start(&self, py: Python<'_>) -> PyResult<()> {
         py.detach(|| {
             let options = &self.0.options;
             if !options.diagnostic {
@@ -82,7 +99,7 @@ impl AccountSupervisor {
                     &json!({"now_ms":super::now_us()/1000}),
                 )?;
             }
-            self.0.catalog.restore(&date)
+            Ok(())
         })
         .map_err(axile_storage::python::raise)?;
         self.0.listen()?;
@@ -402,71 +419,77 @@ impl AccountSupervisor {
         })
     }
 
-    fn get_instruments<'py>(
+    fn enrich_quotes<'py>(
         &self,
         py: Python<'py>,
         account: Session,
-        shared: bool,
-        symbols: Vec<String>,
+        quotes: std::collections::HashMap<String, Py<crate::runtime::price::PyPrice>>,
         timeout: f64,
-        require_specs: bool,
-        use_cache: bool,
-        as_of: String,
     ) -> Awaitable<'py> {
-        let catalog = self.0.catalog.clone();
-        let demand = CatalogDemand {
-            symbols,
-            timeout: Some(timeout),
-            require_specs,
-            as_of,
-            ..Default::default()
-        };
+        let path=self.0.options.database.clone();
+        let process = self.0.existing(account).ok();
+        let rows = quotes
+            .into_iter()
+            .map(|(k, q)| (k, q.borrow(py).clone()))
+            .collect();
+        let deadline = catalog_deadline(timeout)?;
         future_into_py(py, async move {
-            let rows = catalog
-                .query(account.0, account.1, shared, demand, use_cache)
-                .await?;
-            output(Ok(rows))
+            catalog::enrich(path,process,rows,deadline).await
         })
     }
 
-    fn get_product_instruments<'py>(
-        &self,
-        py: Python<'py>,
-        account: Session,
-        symbols: Vec<String>,
+    fn product_rules(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let rows = py.detach(|| rules::saved(&self.0.options.database))?;
+        json_to_py(py, &rows)
+    }
+
+    fn edit_product_rule(&self, py: Python<'_>, code: String, values: std::collections::HashMap<String, f64>) -> PyResult<Py<PyAny>> {
+        let keys = crate::instrument::product_keys(vec![code])?;
+        let row = py.detach(|| rules::save(&self.0.options.database, &keys[0], json!(values), "手动修改", None,
+            crate::instrument::catalog_now().to_rfc3339()))
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        json_to_py(py, &row)
+    }
+
+    fn download_product_rule<'py>(
+        &self, py: Python<'py>, account: Session, code: String, source: String,
     ) -> Awaitable<'py> {
+        let keys = crate::instrument::product_keys(vec![code])?;
         let process = self.0.existing(account);
+        let timeout = self.0.catalog_timeout;
+        let path = self.0.options.database.clone();
         future_into_py(py, async move {
-            let reply: Instruments = process
-                .map_err(rpc::error)?
-                .call(
-                    "GetProductInstruments",
-                    Symbols { symbols },
-                    Some(Duration::from_secs(20)),
-                )
-                .await
-                .map_err(rpc::error)?;
-            Ok(reply.rows)
+            let process = process.map_err(rpc::error)?;
+            let rows = catalog::products(&process, keys.clone(), false,timeout).await?.rows;
+            let Some(latest) = rows.into_iter().filter(|r| !r.expiry.is_empty())
+                .max_by(|a, b| (&a.expiry, &a.symbol).cmp(&(&b.expiry, &b.symbol))) else {
+                return Ok(None);
+            };
+            let reply: Rates = process.call("GetSignalRates", Symbol { symbol: latest.symbol.clone() }, DEFAULT)
+                .await.map_err(rpc::error)?;
+            let mut fields = value(&reply.rates_json).map_err(rpc::error)?;
+            fields["volume_multiple"] = json!(latest.multiplier);
+            fields["tick"] = json!(latest.tick);
+            let row = tokio::task::spawn_blocking(move || rules::save(&path, &keys[0], fields, &source,
+                Some(&latest.symbol), crate::instrument::catalog_now().to_rfc3339()))
+                .await.map_err(|e| PyValueError::new_err(e.to_string()))?
+                .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            Ok(Some(output(Ok(row))?))
         })
     }
 
-    fn get_signal_rates<'py>(
+    fn download_instruments<'py>(
         &self,
         py: Python<'py>,
         account: Session,
-        symbol: String,
+        products: Vec<String>,
     ) -> Awaitable<'py> {
+        let products = crate::instrument::product_keys(products)?;
         let process = self.0.existing(account);
+        let timeout = self.0.catalog_timeout;
         future_into_py(py, async move {
-            output(
-                async {
-                    let reply: Rates = process?
-                        .call("GetSignalRates", Symbol { symbol }, DEFAULT)
-                        .await?;
-                    value(&reply.rates_json)
-                }
-                .await,
-            )
+            let process=process.map_err(rpc::error)?;
+            output(Ok(catalog::download_products(&process, products,timeout).await?))
         })
     }
 

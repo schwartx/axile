@@ -184,6 +184,7 @@ pub(crate) struct FillState {
 
 #[derive(Default)]
 pub struct Order {
+    pub(crate) unit: Option<f64>,
     pub(crate) close: Option<i8>,
     pub(crate) close_today: Option<bool>,
     pub(crate) submitted: bool,

@@ -9,7 +9,7 @@ pub(crate) mod ledger;
 pub(crate) mod api;
 mod broker;
 mod codec;
-mod price;
+pub(crate) mod price;
 mod quotes;
 mod replay;
 pub(crate) use execution::Control;
@@ -19,6 +19,8 @@ pub(crate) mod quota;
 mod schedule;
 mod server;
 mod service;
+mod signal;
+mod symbols;
 mod watch;
 
 pub(crate) use crate::pb;
@@ -68,7 +70,8 @@ pub(crate) struct Account {
     pub replay: Arc<Replay>,
     resources: Mutex<()>,
     pub quota: quota::QuotaStream,
-    pub catalog: catalog::Catalog,
+    instrument_epoch: Mutex<String>,
+    signals: Option<signal::Queries>,
     pub(crate) settings: Value,
     calendar: schedule::Calendar,
     // 从受理到最终提交独占 slot。终止只等 admission，不等交易结束。
@@ -146,6 +149,7 @@ impl Account {
             account_id,
             instance,
             key,
+            signals: (settings["brokers"][&broker_type]["signal"] == true).then(signal::Queries::new),
             broker_type,
             config: Mutex::new(config),
             broker,
@@ -158,7 +162,7 @@ impl Account {
             replay,
             resources: Mutex::new(()),
             quota: quota::QuotaStream::new(),
-            catalog: catalog::Catalog::default(),
+            instrument_epoch: Mutex::default(),
             slot: Gate::default(),
             admission: Gate::default(),
             terminating: Gate::default(),

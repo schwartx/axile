@@ -101,10 +101,10 @@ class AccountServiceStub(object):
                 request_serializer=axile_dot_shared_dot_protocol_dot_account__pb2.InstrumentsRequest.SerializeToString,
                 response_deserializer=axile_dot_shared_dot_protocol_dot_account__pb2.Instruments.FromString,
                 )
-        self.ShareCatalog = channel.stream_stream(
-                '/axile.account.v1.AccountService/ShareCatalog',
-                request_serializer=axile_dot_shared_dot_protocol_dot_account__pb2.CatalogReply.SerializeToString,
-                response_deserializer=axile_dot_shared_dot_protocol_dot_account__pb2.CatalogDemand.FromString,
+        self.QuerySignalParameters = channel.stream_stream(
+                '/axile.account.v1.AccountService/QuerySignalParameters',
+                request_serializer=axile_dot_shared_dot_protocol_dot_account__pb2.SignalParameters.SerializeToString,
+                response_deserializer=axile_dot_shared_dot_protocol_dot_account__pb2.SignalParameterRequest.FromString,
                 )
         self.GetMarginRates = channel.unary_unary(
                 '/axile.account.v1.AccountService/GetMarginRates',
@@ -130,11 +130,6 @@ class AccountServiceStub(object):
                 '/axile.account.v1.AccountService/GetValuationQuotes',
                 request_serializer=axile_dot_shared_dot_protocol_dot_account__pb2.Symbols.SerializeToString,
                 response_deserializer=axile_dot_shared_dot_protocol_dot_account__pb2.Quotes.FromString,
-                )
-        self.GetProductInstruments = channel.unary_unary(
-                '/axile.account.v1.AccountService/GetProductInstruments',
-                request_serializer=axile_dot_shared_dot_protocol_dot_account__pb2.Symbols.SerializeToString,
-                response_deserializer=axile_dot_shared_dot_protocol_dot_account__pb2.Instruments.FromString,
                 )
         self.UpdateConfig = channel.unary_unary(
                 '/axile.account.v1.AccountService/UpdateConfig',
@@ -290,7 +285,7 @@ class AccountServiceServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
-    def ShareCatalog(self, request_iterator, context):
+    def QuerySignalParameters(self, request_iterator, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -321,12 +316,6 @@ class AccountServiceServicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def GetValuationQuotes(self, request, context):
-        """Missing associated documentation comment in .proto file."""
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details('Method not implemented!')
-        raise NotImplementedError('Method not implemented!')
-
-    def GetProductInstruments(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -474,10 +463,10 @@ def add_AccountServiceServicer_to_server(servicer, server):
                     request_deserializer=axile_dot_shared_dot_protocol_dot_account__pb2.InstrumentsRequest.FromString,
                     response_serializer=axile_dot_shared_dot_protocol_dot_account__pb2.Instruments.SerializeToString,
             ),
-            'ShareCatalog': grpc.stream_stream_rpc_method_handler(
-                    servicer.ShareCatalog,
-                    request_deserializer=axile_dot_shared_dot_protocol_dot_account__pb2.CatalogReply.FromString,
-                    response_serializer=axile_dot_shared_dot_protocol_dot_account__pb2.CatalogDemand.SerializeToString,
+            'QuerySignalParameters': grpc.stream_stream_rpc_method_handler(
+                    servicer.QuerySignalParameters,
+                    request_deserializer=axile_dot_shared_dot_protocol_dot_account__pb2.SignalParameters.FromString,
+                    response_serializer=axile_dot_shared_dot_protocol_dot_account__pb2.SignalParameterRequest.SerializeToString,
             ),
             'GetMarginRates': grpc.unary_unary_rpc_method_handler(
                     servicer.GetMarginRates,
@@ -503,11 +492,6 @@ def add_AccountServiceServicer_to_server(servicer, server):
                     servicer.GetValuationQuotes,
                     request_deserializer=axile_dot_shared_dot_protocol_dot_account__pb2.Symbols.FromString,
                     response_serializer=axile_dot_shared_dot_protocol_dot_account__pb2.Quotes.SerializeToString,
-            ),
-            'GetProductInstruments': grpc.unary_unary_rpc_method_handler(
-                    servicer.GetProductInstruments,
-                    request_deserializer=axile_dot_shared_dot_protocol_dot_account__pb2.Symbols.FromString,
-                    response_serializer=axile_dot_shared_dot_protocol_dot_account__pb2.Instruments.SerializeToString,
             ),
             'UpdateConfig': grpc.unary_unary_rpc_method_handler(
                     servicer.UpdateConfig,
@@ -856,7 +840,7 @@ class AccountService(object):
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 
     @staticmethod
-    def ShareCatalog(request_iterator,
+    def QuerySignalParameters(request_iterator,
             target,
             options=(),
             channel_credentials=None,
@@ -866,9 +850,9 @@ class AccountService(object):
             wait_for_ready=None,
             timeout=None,
             metadata=None):
-        return grpc.experimental.stream_stream(request_iterator, target, '/axile.account.v1.AccountService/ShareCatalog',
-            axile_dot_shared_dot_protocol_dot_account__pb2.CatalogReply.SerializeToString,
-            axile_dot_shared_dot_protocol_dot_account__pb2.CatalogDemand.FromString,
+        return grpc.experimental.stream_stream(request_iterator, target, '/axile.account.v1.AccountService/QuerySignalParameters',
+            axile_dot_shared_dot_protocol_dot_account__pb2.SignalParameters.SerializeToString,
+            axile_dot_shared_dot_protocol_dot_account__pb2.SignalParameterRequest.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 
@@ -954,23 +938,6 @@ class AccountService(object):
         return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/GetValuationQuotes',
             axile_dot_shared_dot_protocol_dot_account__pb2.Symbols.SerializeToString,
             axile_dot_shared_dot_protocol_dot_account__pb2.Quotes.FromString,
-            options, channel_credentials,
-            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
-
-    @staticmethod
-    def GetProductInstruments(request,
-            target,
-            options=(),
-            channel_credentials=None,
-            call_credentials=None,
-            insecure=False,
-            compression=None,
-            wait_for_ready=None,
-            timeout=None,
-            metadata=None):
-        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/GetProductInstruments',
-            axile_dot_shared_dot_protocol_dot_account__pb2.Symbols.SerializeToString,
-            axile_dot_shared_dot_protocol_dot_account__pb2.Instruments.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 

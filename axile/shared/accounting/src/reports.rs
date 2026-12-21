@@ -171,7 +171,7 @@ impl Account {
         self.orders.get(key)?.read().replacement()
     }
 
-    pub fn submit(&mut self, key: OrderKey, volume: f64) -> bool {
+    pub fn submit(&mut self, key: OrderKey, volume: f64, unit: Option<f64>) -> bool {
         if self.invalid
             || self.reconciling()
             || self.orders.iter().any(|((symbol, _), o)| {
@@ -187,6 +187,7 @@ impl Account {
             return false;
         }
         let mut order = Order::default();
+        order.unit = unit;
         order.fields.2 = volume;
         order.submitted = true;
         self.orders.insert(key, Shared::new(order));
@@ -253,6 +254,7 @@ impl Account {
                 to.reported = from.reported;
                 to.revision += 1;
             }
+            to.unit = to.unit.or(from.unit);
             for (id, t) in from.fills.drain(..) {
                 t.write().fields.0.clone_from(&key.1);
                 if id.3.is_empty() || !to.fills.iter().any(|(k, _)| *k == id) {
@@ -417,15 +419,20 @@ impl Account {
                     self.trades.insert(id.clone(), old.clone());
                 }
             }
-            let unit = book
-                .legs
-                .iter()
-                .find(|leg| leg.symbol == id.0)
-                .and_then(|leg| leg.data.unit);
+            let key = (id.0.clone(), row.1 .0.clone());
+            let unit = self
+                .orders
+                .get(&key)
+                .and_then(|o| o.read().unit)
+                .or_else(|| {
+                    book.legs
+                        .iter()
+                        .find(|leg| leg.symbol == id.0)
+                        .and_then(|leg| leg.data.unit)
+                });
             let Some(entity) = self.book_fill(&row, false, unit) else {
                 continue;
             };
-            let key = (id.0.clone(), row.1 .0);
             if let Some(order) = self.orders.get(&key) {
                 order.write().attach(row.0, entity);
             } else {
@@ -550,6 +557,11 @@ impl Account {
                 .clone_from(&row.2.exchange_order_id);
         }
         if t.booked.is_some() {
+            // 外部开仓可能早于持仓快照。核对后只补乘数，不再入账。
+            if t.unit.is_none() && unit.is_some() {
+                t.unit = unit;
+                self.changed_trades.insert(row.0.clone(), entity.clone());
+            }
             return None;
         }
         t.fields.0.clone_from(&row.1 .0);
@@ -605,6 +617,14 @@ impl Account {
         unit: Option<f64>,
         freeze_open: bool,
     ) -> bool {
+        let unit = unit
+            .or_else(|| self.orders.get(&key)?.read().unit)
+            .or_else(|| {
+                let live = self.live.as_ref()?;
+                live.indices(&key.0)
+                    .iter()
+                    .find_map(|&i| live.book().legs[i].data.unit)
+            });
         let live = match self.record(&key, row, unit) {
             Ok(live) => live,
             Err(deliver) => return deliver,
@@ -614,13 +634,9 @@ impl Account {
             self.invalid = true;
             return true;
         };
-        let unit = unit.or_else(|| {
-            live.indices(&key.0)
-                .iter()
-                .find_map(|&i| live.book().legs[i].data.unit)
-        });
-        if unit.is_none_or(|v| !v.is_finite() || v <= 0.)
-            || !live.apply(&key.0, sign, qty, price, offset, unit)
+        // 外部首次开仓先记数量供柜台核对，乘数不明时禁止继续交易和估值。
+        if !live.apply(&key.0, sign, qty, price, offset, unit)
+            || unit.is_none_or(|v| !v.is_finite() || v <= 0.)
         {
             self.invalid = true;
         } else if freeze_open && matches!(offset, Offset::Open { .. }) {

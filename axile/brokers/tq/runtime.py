@@ -10,16 +10,46 @@ import threading
 from collections.abc import Awaitable, Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
+from datetime import datetime
 from functools import partial
+from math import isfinite
 from typing import Literal, TypeVar, cast
 
 from axile.algorithms.utils.clock import RealClock, clock_monotonic, get_default_clock
+from axile.brokers.cn_futures import EXCHANGES, normalize_catalog_symbol
 from axile.brokers.connection_state import ConnectionMonitor
+from axile.brokers.schedule_clock import SCHEDULER_TIMEZONE
 from axile.brokers.tq.connection import report_tq_failure
-from axile.brokers.tq.symbols import TQInstrument, TQSymbolResolver
-from axile.shared.instrument_catalog_records import EXCHANGES, Instrument, normalize_catalog_symbol
+from axile.shared._native import Instrument
 
 T = TypeVar("T")
+
+
+def from_tq(row: dict) -> Instrument:
+    """将天勤期货和期权资料转成统一字段。"""
+
+    def lots(field):
+        value = row.get(field)
+        return int(value) if value is not None and isfinite(value) and value > 0 else None
+
+    delivery = row["expire_datetime"]
+    option = row["ins_class"] == "OPTION"
+    return Instrument(
+        row["exchange_id"],
+        normalize_catalog_symbol(row["instrument_id"]).split(".")[-1],
+        row["ins_class"],
+        float(row["volume_multiple"]),
+        float(row["price_tick"]),
+        datetime.fromtimestamp(delivery, SCHEDULER_TIMEZONE).strftime("%Y%m%d") if isfinite(delivery) else "",
+        product=row["product_id"],
+        underlying=normalize_catalog_symbol(row["underlying_symbol"]).split(".")[-1] if option else "",
+        strike=float(row["strike_price"]) if option else None,
+        option_type={"CALL": "1", "PUT": "2"}[row["option_class"]] if option else "",
+        min_limit=lots("min_limit_order_volume") or 1,
+        max_limit=lots("max_limit_order_volume"),
+        min_market=lots("min_market_order_volume") or 1,
+        max_market=lots("max_market_order_volume"),
+    )
 
 
 @dataclass(slots=True)
@@ -129,7 +159,6 @@ class TQRuntime:
         self._runtime_error: BaseException | None = None
         self._close_error: BaseException | None = None
         self._api: object | None = None
-        self._resolver: TQSymbolResolver | None = None
         # condition 保护订阅登记、快照与等待状态；SDK entity / task 仅由 owner 使用。
         self._subscriptions: dict[str, _QuoteSubscription] = {}
         self._quote_condition = threading.Condition()
@@ -166,13 +195,6 @@ class TQRuntime:
         if self._startup_error is not None:
             raise RuntimeError(f"TqSdk 运行时初始化失败: {self._startup_error}") from self._startup_error
 
-    @property
-    def resolver(self) -> TQSymbolResolver:
-        """返回当前执行器的按需 symbol 解析器副本。"""
-        if self._resolver is None:
-            raise RuntimeError("TqSdk symbol 索引尚未就绪")
-        return self._resolver
-
     def is_alive(self) -> bool:
         """返回 owner thread 是否仍在运行."""
         return self._thread.is_alive() and not self._stopped.is_set()
@@ -203,6 +225,11 @@ class TQRuntime:
         if self._runtime_error is not None:
             return RuntimeError(f"TqSdk 运行时异常停止: {self._runtime_error}")
         return RuntimeError("TqSdk 运行时已经停止")
+
+    def subscription_keys(self) -> tuple[str, ...]:
+        """只返回当前会话已订阅的原生代码。"""
+        with self._quote_condition:
+            return tuple(self._subscriptions)
 
     def subscribe(self, symbols: list[str]) -> None:
         """登记共享订阅；SDK 协程由 owner 的事件泵驱动，不等待首笔行情。"""
@@ -288,7 +315,9 @@ class TQRuntime:
             for symbol, state in pending.items():
                 if not state.warned:
                     state.warned = True
-                    self._logger.warning("TQ 首次行情订阅超时 %s，耗时 %.3fs", symbol, clock_monotonic() - state.started)
+                    self._logger.warning(
+                        "TQ 首次行情订阅超时 %s，耗时 %.3fs", symbol, clock_monotonic() - state.started
+                    )
             return {symbol: deepcopy(state.snapshot) for symbol, state in states.items() if state.snapshot is not None}
 
     def quote_snapshot(self, symbol: str, *, timeout: float = 5.0) -> dict[str, object]:
@@ -326,17 +355,6 @@ class TQRuntime:
         if self._close_error is not None:
             raise RuntimeError(f"TqSdk 运行时关闭失败: {self._close_error}") from self._close_error
 
-    def _build_catalog(self, api: object) -> TQSymbolResolver:
-        return TQSymbolResolver([], loader=self._load_symbol)
-
-    def _load_symbol(self, symbol: str) -> list[TQInstrument]:
-        rows = self.query_catalog([symbol], 5.0)
-        return [TQInstrument(r.key, r.symbol, r.exchange, r.kind) for r in rows]
-
-    def install_catalog(self, rows: list[Instrument]) -> None:
-        """原子替换执行器的解析器副本，不读取实时行情规格。"""
-        self._resolver = TQSymbolResolver([TQInstrument(r.key, r.symbol, r.exchange, r.kind) for r in rows])
-
     def query_cash(self):
         """在 SDK 线程读取资金。"""
         from axile.brokers.tq.converters import to_account_assets
@@ -347,27 +365,26 @@ class TQRuntime:
             with self._connection.accessing():
                 return snapshot_entity(getattr(api, "get_account")())
 
-        return to_account_assets(self.call(query), {}, self.resolver)
+        return to_account_assets(self.call(query), {})
 
-    def query_catalog(self, symbols: list[str] | None, timeout: float | None) -> list[Instrument]:
-        """在 owner 协程内查询基础资料，调用线程只等待有界结果。"""
-        return list({row.key: row for request in self.catalog_requests(symbols, timeout) for row in request()}.values())
+    def instrument_specs(self, keys: list[str], by_product: bool) -> list[Instrument]:
+        """按品种或已解析的合约代码读取静态规格，不建立行情订阅。"""
 
-    def query_product_info(self, products: list[str], timeout: float) -> list[dict]:
-        """批量读取在市期货静态规格，无需建立逐合约行情订阅。"""
-
-        async def request(api: object, deadline: float) -> list[dict]:
-            symbols = await self._sdk_result(
-                getattr(api, "query_quotes")(ins_class="FUTURE", product_id=products, expired=False)
-            )
+        async def request(api: object, deadline: float) -> list[Instrument]:
+            symbols = keys
+            if by_product:
+                products = [item.split(".")[1] for item in keys]
+                symbols = await self._sdk_result(
+                    getattr(api, "query_quotes")(ins_class="FUTURE", product_id=products, expired=False)
+                )
             if not symbols:
                 return []
             if clock_monotonic() >= deadline:
                 raise TimeoutError("天勤合约资料查询超时")
             frame = await self._sdk_result(getattr(api, "query_symbol_info")(list(symbols)))
-            return frame.to_dict(orient="records")
+            return [from_tq(row) for row in frame.to_dict(orient="records") if not row["expired"]]
 
-        return self._catalog_command(request, clock_monotonic() + timeout)
+        return self._catalog_command(request, clock_monotonic() + 20)
 
     def _catalog_command(self, operation: Callable[[object, float], Awaitable[list[T]]], deadline: float) -> list[T]:
         timeout = deadline - clock_monotonic()
@@ -399,40 +416,39 @@ class TQRuntime:
             return await value
         return value
 
-    def catalog_requests(self, symbols: list[str] | None, timeout: float | None):
-        """按合约类别提供单次查询，两类共用同一个截止时间。"""
+    def query_keys(self, symbols: list[str], timeout: float | None = None, *, send=None) -> list[str]:
+        """按类别查询在市代码，每次 SDK 请求独立计量。"""
         deadline = clock_monotonic() + (self._command_timeout if timeout is None else timeout)
-        requested = {normalize_catalog_symbol(symbol) for symbol in symbols} if symbols is not None else None
-        products: set[str] = set()
-        if requested is not None:
-            for symbol in requested:
-                match = re.search(r"[A-Za-z_]+(?=\d)", symbol.split(".", 1)[-1])
-                if match is None:
-                    raise ValueError(f"无法解析天勤合约代码: {symbol}")
-                products.add(match.group())
-        for kind in ("FUTURE", "OPTION"):
-            filters = {"product_id": sorted(products)} if requested is not None and kind != "OPTION" else {}
-            query = partial(self._query_catalog_kind, kind, filters, requested)
-            yield partial(self._catalog_command, query, deadline)
-            if requested is not None and not requested:
-                break
+        requested = {normalize_catalog_symbol(symbol) for symbol in symbols}
+        products = set()
+        for symbol in requested:
+            match = re.search(r"[A-Za-z_]+(?=\d)", symbol.split(".", 1)[-1])
+            if match is None:
+                raise ValueError(f"无法解析天勤合约代码: {symbol}")
+            products.add(match.group())
 
-    async def _query_catalog_kind(self, kind, filters, requested, api: object, deadline: float) -> list[Instrument]:
-        if clock_monotonic() >= deadline:
-            raise TimeoutError("TQ 合约代码目录查询超时")
-        found = await self._sdk_result(getattr(api, "query_quotes")(ins_class=kind, expired=False, **filters))
-        records = []
-        for raw in found:
-            exchange, _, symbol = str(raw).partition(".")
-            if exchange not in EXCHANGES or not symbol:
-                continue
-            record = Instrument(exchange, symbol, kind)
-            if requested is None or requested.intersection((record.key, record.symbol)):
-                records.append(record)
-        if requested is not None:
-            for record in records:
-                requested.difference_update((record.key, record.symbol))
-        return records
+        async def query(kind, api, deadline):
+            if clock_monotonic() >= deadline:
+                raise TimeoutError("TQ 合约代码目录查询超时")
+            filters = {"product_id": sorted(products)} if kind == "FUTURE" else {}
+            found = await self._sdk_result(getattr(api, "query_quotes")(ins_class=kind, expired=False, **filters))
+            keys = []
+            for raw in found:
+                exchange, _, local = raw.partition(".")
+                if exchange in EXCHANGES and local and (raw in requested or local in requested):
+                    keys.append(raw)
+            return keys
+
+        keys = []
+        for kind in ("FUTURE", "OPTION"):
+            if not requested:
+                break
+            request = partial(self._catalog_command, partial(query, kind), deadline)
+            matches = send("query_instruments", request) if send else request()
+            for key in matches:
+                requested.difference_update((key, key.split(".", 1)[1]))
+            keys.extend(matches)
+        return list(dict.fromkeys(keys))
 
     def _emit(self, kind: str, payload: dict[str, object]) -> None:
         if self.on_event is not None:
@@ -520,7 +536,6 @@ class TQRuntime:
             self._connection.step("event_pump", "running")
             self._connection.succeeded()
             self._api = api
-            self._resolver = self._build_catalog(api)
         except BaseException as exc:  # noqa: BLE001 - 必须把 owner thread 初始化错误交给调用方
             self._startup_error = exc
             if self._api is not None:
