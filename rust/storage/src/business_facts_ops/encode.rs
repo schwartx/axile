@@ -727,18 +727,13 @@ fn encode_plan(
             }
         }
         if state == "invalid" {
-            let mut issues = match evidence.get("invalid_collections") {
-                None => Map::new(),
-                Some(value) => value
-                    .as_object()
-                    .cloned()
-                    .ok_or("Invalid input collection evidence")?,
-            };
-            let value = value.cloned().unwrap_or(Value::Null);
-            if !issues.contains_key(*role) {
-                issues.insert((*role).into(), audit_value(&value));
-            }
-            evidence.insert("invalid_collections".into(), Value::Object(issues));
+            evidence
+                .entry("invalid_collections")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .ok_or("Invalid input collection evidence")?
+                .entry(*role)
+                .or_insert_with(|| audit_value(value.unwrap_or(&Value::Null)));
         }
     }
 
@@ -757,12 +752,9 @@ fn encode_plan(
         if let Some(existing) = evidence
             .get("invalid_plan_values")
             .and_then(Value::as_object)
-            .filter(|values| values.contains_key(symbol))
+            .and_then(|values| values.get(symbol))
         {
-            payload.insert(
-                "audit_evidence".into(),
-                existing.get(symbol).cloned().expect("checked"),
-            );
+            payload.insert("audit_evidence".into(), existing.clone());
         }
         let (columns, issues) = store_columns(
             &payload,
@@ -770,15 +762,12 @@ fn encode_plan(
             &[],
         )?;
         if !issues.is_empty() {
-            let mut invalid = match evidence.get("invalid_plan_values") {
-                None => Map::new(),
-                Some(value) => value
-                    .as_object()
-                    .cloned()
-                    .ok_or("Invalid quantity plan evidence")?,
-            };
-            invalid.insert(symbol.clone(), Value::Object(issues.clone()));
-            evidence.insert("invalid_plan_values".into(), Value::Object(invalid));
+            evidence
+                .entry("invalid_plan_values")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .ok_or("Invalid quantity plan evidence")?
+                .insert(symbol.clone(), Value::Object(issues.clone()));
         }
         let invalid = issues.get("invalid_fields").and_then(Value::as_object);
         let mut row = Map::new();
