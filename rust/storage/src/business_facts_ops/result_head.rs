@@ -73,16 +73,8 @@ pub(crate) fn execution_head_values(
     let children = payload.keys().map(String::as_str).collect::<Vec<_>>();
     let (mut values, evidence) =
         store_columns(payload, HEAD_FIELDS, &children).map_err(facts_error)?;
-    let normalized = payload;
     for name in ["status", "error", "outcome", "outcome_reason"] {
-        values.insert(
-            format!("display_{name}"),
-            normalized
-                .get(name)
-                .filter(|value| value.is_string())
-                .cloned()
-                .unwrap_or(Value::Null),
-        );
+        values.insert(format!("display_{name}"), values[name].clone());
     }
     let input_kind = container_kind(payload, "inputs", true);
     values.insert("result_input_kind".into(), json!(input_kind));
