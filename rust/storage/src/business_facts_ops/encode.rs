@@ -826,10 +826,6 @@ fn encode_plan(
 
 /// 比较冻结输入使用同一业务口径:编码后立即按读端口径解码。
 pub(crate) fn canonical_input(payload: &Value) -> Result<Value, String> {
-    encode_decode(payload)
-}
-
-fn encode_decode(payload: &Value) -> Result<Value, String> {
     let (head, targets, symbols, plans) = encode_inputs("", payload, 0, None, "", None)?;
     business_detail::decode_input(&head, &targets, &symbols, &plans)
 }
