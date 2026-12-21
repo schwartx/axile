@@ -65,14 +65,7 @@ pub(super) fn sizing_model<'py>(
     Ok(model)
 }
 
-use super::planning::{Bounds,ErrorRow};
-pub(super) type Notification = (
-    u64,
-    &'static str,
-    u64,
-    Option<ErrorRow>,
-    Option<super::facts::PyTrade>,
-);
+use super::planning::Bounds;
 
 #[pyfunction]
 pub(super) fn volume_bounds(bounds: Bounds, cap: Option<u64>) -> PyResult<Bounds> {
@@ -141,8 +134,5 @@ impl PyCommand {
             Action::Cleanup(Cleanup::Reconcile(_)) => "cleanup_reconcile",
             Action::Stop(..) => "stop",
         }
-    }
-    fn planning_inputs(&self, quantity_offset: bool) -> Vec<(&str, f64, bool)> {
-        self.0.planning_inputs(quantity_offset)
     }
 }

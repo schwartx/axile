@@ -20,7 +20,7 @@ use super::{
     codec::{self, payload},
     ledger::{self, assets, facts::{self, PyOrder, PyTrade}, Ledger},
     price,
-    quota::{dispatch, risk},
+    quota::dispatch,
 };
 use super::{db, id, pb, schedule::Market, Account, Error, Permit, Result, Topic};
 use serde_json::{json, Value};
@@ -364,7 +364,6 @@ pub(super) fn register(m: &pyo3::Bound<'_, pyo3::types::PyModule>) -> pyo3::PyRe
     m.add_function(wrap_pyfunction!(output::execution_outcome, m)?)?;
     m.add_function(wrap_pyfunction!(output::record_conclusion, m)?)?;
     m.add_function(wrap_pyfunction!(output::is_success_status, m)?)?;
-    m.add_class::<feed::PyFeed>()?;
     m.add_function(wrap_pyfunction!(request::position_targets, m)?)?;
     m.add_function(wrap_pyfunction!(request::prepare_execution, m)?)?;
     m.add_function(wrap_pyfunction!(engine::volume_bounds, m)?)?;
@@ -373,7 +372,6 @@ pub(super) fn register(m: &pyo3::Bound<'_, pyo3::types::PyModule>) -> pyo3::PyRe
     m.add_class::<engine::PyProgress>()?;
     m.add_function(wrap_pyfunction!(executor::preview_weights, m)?)?;
     m.add_function(wrap_pyfunction!(executor::futures_scope, m)?)?;
-    m.add_class::<executor::Executor>()?;
     m.add_class::<context::Leg>()?;
     m.add_function(wrap_pyfunction!(commands::cancel_all_orders, m)?)?;
     Ok(())

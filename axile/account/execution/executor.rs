@@ -1,10 +1,8 @@
 //! 单轮执行只借用常驻账本与风控，交易接口调用期间不占用它们。
-use super::engine::{Notification, PyCommand, PyOrderState, PyProgress};
-use super::planning::{build_plan, failure, ErrorRow, PlanRow};
+use super::engine::{PyOrderState, PyProgress};
 use super::{
     facts::PyTrade,
     ledger::{error, views},
-    risk::PyRisk,
     Ledger,
 };
 use crate::runtime::quota::counters::{Permit, Shared};
@@ -12,8 +10,8 @@ use axile_accounting::engine::{self, Driver, Intent};
 use axile_accounting::resident::LedgerResult;
 use axile_accounting::sizing::Specification;
 use pyo3::{prelude::*, types::PyDict};
-use std::sync::{Arc, Mutex};
-#[pyclass(frozen, module = "axile.shared._native._trading")]
+use std::sync::Mutex;
+
 pub(crate) struct Executor {
     driver: Mutex<Driver>,
     pub ledger: Ledger,
@@ -90,126 +88,7 @@ impl Executor {
             risk,
         })
     }
-}
 
-type Answer = (
-    Option<ErrorRow>,
-    Option<String>,
-    Option<Vec<PlanRow>>,
-    Vec<engine::PricingIssue>,
-    Option<String>,
-);
-fn answer(
-    (issue, id, plans, rejections, exercise_status): Answer,
-) -> Result<engine::Reply, String> {
-    Ok(engine::Reply {
-        failure: issue.map(failure),
-        id,
-        plans: plans
-            .map(|p| p.into_iter().map(build_plan).collect::<Result<_, _>>())
-            .transpose()?,
-        rejections: rejections
-            .into_iter()
-            .map(engine::pricing_rejection)
-            .collect(),
-        exercise_status,
-    })
-}
-
-pub(super) type Advance = (
-    Vec<PyCommand>,
-    Vec<Notification>,
-    Option<f64>,
-    bool,
-    Option<u64>,
-);
-
-#[pymethods]
-impl Executor {
-    #[new]
-    #[pyo3(signature=(book,risk,run,deadline,flags,parallel,request,control))]
-    pub(super) fn new(
-        py: Python<'_>,
-        book: Py<Ledger>,
-        risk: Py<PyRisk>,
-        run: &str,
-        deadline: Option<f64>,
-        flags: (bool, bool),
-        parallel: usize,
-        request: &Bound<'_, PyAny>,
-        control: String,
-    ) -> PyResult<Self> {
-        let input = super::request::start(request)?;
-        let ledger = book.try_borrow(py)?.clone();
-        let risk = risk.try_borrow(py)?.0.clone();
-        Executor::start(ledger, risk, run, deadline, flags, parallel, input, control).map_err(error)
-    }
-    pub(super) fn advance(&self, run: &str, now: f64, wall: i64) -> PyResult<Advance> {
-        let batch = self
-            .driver()
-            .advance(
-                &mut self.ledger.lock(),
-                &mut self.risk.lock().unwrap().0,
-                run,
-                now,
-                wall,
-            )
-            .map_err(error)?;
-        let commands = batch
-            .commands
-            .into_iter()
-            .map(|c| PyCommand(Arc::new(c)))
-            .collect();
-        let notices = batch
-            .completed
-            .into_iter()
-            .map(|n| {
-                (
-                    n.ticket,
-                    n.status,
-                    n.handle,
-                    n.error
-                        .map(|f| (f.code, f.message, f.blocked, f.retry_after)),
-                    n.trade.map(PyTrade::from),
-                )
-            })
-            .collect();
-        Ok((
-            commands,
-            notices,
-            batch.wake,
-            batch.finished,
-            self.risk.lock().unwrap().0.quota.next(wall),
-        ))
-    }
-    pub(super) fn respond(
-        &self,
-        run: &str,
-        cmd: &PyCommand,
-        reply: Answer,
-        now: f64,
-    ) -> PyResult<()> {
-        self.driver()
-            .respond(
-                &mut self.ledger.lock(),
-                &mut self.risk.lock().unwrap().0,
-                run,
-                &cmd.0,
-                answer(reply).map_err(pyo3::exceptions::PyValueError::new_err)?,
-                now,
-            )
-            .map_err(error)
-    }
-    pub(super) fn strategy_finished(
-        &self,
-        run: &str,
-        leg: u64,
-        issue: Option<ErrorRow>,
-    ) -> PyResult<()> {
-        self.driver()
-            .strategy_finished(run, leg, issue.map(failure))
-            .map_err(error)
-    }
     pub(super) fn strategy_position(&self, run: &str, leg: u64) -> PyResult<PyProgress> {
         self.driver()
             .strategy_position(&self.ledger.lock(), run, leg)

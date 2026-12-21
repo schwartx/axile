@@ -10,8 +10,7 @@ use pyo3::prelude::*;
 use std::collections::{HashMap, VecDeque};
 
 // 每条执行腿独占订阅。仅逐帧消费者需要队列，盘口和决策证据共享不可变快照。
-#[pyclass(name = "MarketFeed", module = "axile.shared._native._trading")]
-pub(super) struct PyFeed {
+pub(super) struct Feed {
     run: String,
     leg: u64,
     symbol: String,
@@ -24,9 +23,7 @@ pub(super) struct PyFeed {
     decisions: HashMap<u64, Py<PyPrice>>,
 }
 
-#[pymethods]
-impl PyFeed {
-    #[new]
+impl Feed {
     pub(super) fn new(run: String, leg: u64, symbol: String, latest: Option<Py<PyPrice>>) -> Self {
         Self {
             run,
@@ -76,9 +73,6 @@ impl PyFeed {
     pub(super) fn latest(&mut self, py: Python<'_>) -> Option<Py<PyPrice>> {
         self.unread = false;
         self.latest.as_ref().map(|q| q.clone_ref(py))
-    }
-    fn refresh(&mut self, quote: Option<Py<PyPrice>>) {
-        self.latest = quote;
     }
     pub(super) fn open_stream(&mut self) -> u64 {
         self.serial += 1;

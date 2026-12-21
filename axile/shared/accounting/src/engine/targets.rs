@@ -208,3 +208,21 @@ pub fn pricing_rejection((symbol, code, mode, error): PricingIssue) -> Rejection
     let message = format!("{symbol} {detail}，无法换算目标数量");
     (symbol, None, code, message, blocked)
 }
+
+#[test]
+fn night_plan_excludes_day_only_holdings_from_liquidation() {
+    let held = HashSet::from(["IF2609".to_owned()]);
+    let mut targets = Targets {
+        current: vec![("au2612".into(), 1.)],
+        ..Default::default()
+    };
+    let deadlines = HashMap::from([("au2612".into(), Some(95400))]);
+    targets.restrict(deadlines.into(), targets.candidates(&held, |_| true));
+    let command = Command {
+        ticket: 1,
+        symbol: String::new(),
+        leg: 0,
+        action: Action::Plan(targets.candidates(&held, |_| true)),
+    };
+    assert_eq!(command.planning_inputs(false), [("au2612", 1., false)]);
+}

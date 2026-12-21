@@ -25,7 +25,7 @@ spec = importlib.util.spec_from_file_location(name, sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 def verify_trading(module):
-    if not all(callable(getattr(module, entry, None)) for entry in ('Risk', 'Executor', 'Leg', 'Quota', 'dispatch', 'start_account_storage', 'mark_contracts', 'settle_follow', 'AccountLedger', 'ReplayCapture', 'prepare_execution', 'volume_bounds')):
+    if not all(callable(getattr(module, entry, None)) for entry in ('Risk', 'Leg', 'Quota', 'dispatch', 'start_account_storage', 'mark_contracts', 'settle_follow', 'AccountLedger', 'ReplayCapture', 'prepare_execution', 'volume_bounds')):
         raise RuntimeError('Missing trading functions')
     if not module.futures_close_presets(True) or not module.futures_close_presets(False):
         raise RuntimeError('Missing futures close presets')
@@ -33,13 +33,10 @@ def verify_trading(module):
         raise RuntimeError('Missing account ledger')
     if not all(callable(getattr(module, name, None)) for name in ('cancel_all_orders', 'preview_weights', 'futures_scope')):
         raise RuntimeError('Missing account operations')
-    if not all(callable(getattr(module.Risk, method, None)) for method in ('open_control', 'open_message', 'control_snapshot', 'flush_control',
-            'wait_control', 'close_control', 'interrupt', 'control_fields', 'control_mirror', 'confirm', 'finish')):
+    if not all(callable(getattr(module.Risk, method, None)) for method in ('open_control', 'interrupt', 'signal', 'wake')):
         raise RuntimeError('Missing account risk control')
-    if not all(callable(getattr(module.Executor, method, None)) for method in ('advance', 'respond', 'strategy_position', 'strategy_finished')):
-        raise RuntimeError('Missing execution engine')
-    if not all(callable(getattr(module.MarketFeed, method, None)) for method in ('quote', 'watch', 'request', 'close')):
-        raise RuntimeError('Missing execution market feed')
+    if hasattr(module, 'Executor'):
+        raise RuntimeError('Unexpected standalone execution engine')
     basis = module.AccountAssets(available_cash=1, total_asset=1, market_value=0, currency="USD", update_time="1970-01-01T00:00:00Z", source="live")
     if not module.AccountLedger().install_assets(basis, None, (None, None), None, None):
         raise RuntimeError('Incompatible account synchronization')

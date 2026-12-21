@@ -2,7 +2,7 @@
 use super::{
     driver::Run,
     engine::{PyCommand, PyOrderState, PyProgress, Request},
-    feed::PyFeed,
+    feed::Feed,
     price::PyPrice,
     PyTrade,
 };
@@ -31,7 +31,7 @@ pub(super) struct Leg {
     rules: Py<PyAny>,
     #[pyo3(get)]
     tick_size: Option<f64>,
-    feed: Mutex<PyFeed>,
+    feed: Mutex<Feed>,
     active: AtomicBool,
 }
 impl Leg {
@@ -84,7 +84,7 @@ impl Leg {
             .function
             .as_ref()
             .ok_or_else(|| PyRuntimeError::new_err("品种未配置执行算法"))?;
-        let feed = PyFeed::new(
+        let feed = Feed::new(
             run.get().key.clone(),
             id,
             symbol.clone(),

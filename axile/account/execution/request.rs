@@ -1,7 +1,7 @@
 //! 仅提取交易引擎需要的目标与限制。
 use super::planning::{self, Market, PreparedExecution};
 use axile_accounting::engine;
-use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
+use pyo3::{prelude::*, types::PyDict};
 use std::collections::HashSet;
 
 type Targets = Vec<(String, f64)>;
@@ -41,29 +41,6 @@ pub(crate) fn position_targets<'py>(
         result.set_item(symbol, weight)?;
     }
     Ok(result)
-}
-
-pub(super) fn start(request: &Bound<'_, PyAny>) -> PyResult<engine::Start> {
-    if request.is_instance_of::<pyo3::types::PyList>() {
-        let current: Targets = request.extract()?;
-        return Ok(engine::Start {
-            targets: (
-                current,
-                vec![],
-                HashSet::new(),
-                HashSet::new(),
-                HashSet::new(),
-                false,
-            )
-                .into(),
-            ..Default::default()
-        });
-    }
-    request
-        .extract::<PyRefMut<PreparedExecution>>()?
-        .start
-        .take()
-        .ok_or_else(|| PyValueError::new_err("本轮计划已启动"))
 }
 
 fn execution_inputs(request: &Bound<'_, PyAny>) -> PyResult<engine::Start> {

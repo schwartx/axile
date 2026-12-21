@@ -70,9 +70,7 @@ def main() -> None:
     assert wallet.estimate_wallet(1, 1)[0][0] == 1010
     risk = _trading.Risk()
     risk.open_control("local", (None, "sim"), "algorithm", _core.AccountControlPolicy(timezone="UTC").flow_input(), 0)
-    engine = _trading.Executor(wallet, risk, "run", None, (False, False), 1, [("A", 0.0)], "local")
-    commands, _, _, _, _ = engine.advance("run", 0.0, 0)
-    assert commands[0].kind == "plan" and commands[0].planning_inputs(False)[0][0] == "A"
+    assert not hasattr(_trading, "Executor")
     assert callable(_trading.settle_follow) and callable(_trading.mark_contracts)
     assert callable(_core.ExecutionReplayWriter.append_bytes)
     assert callable(_core.transfer_data)
