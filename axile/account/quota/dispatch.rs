@@ -1,5 +1,5 @@
 //! SDK 调用与额度一一绑定。确认回调可能在柜台线程执行，不能重新查找当前会话。
-use super::risk::PyRisk;
+use super::{counters::{Counters, Identity, Shared}, risk::Guard};
 use crate::runtime::{execution::executor::Executor, ledger};
 use axile_accounting::engine::Command;
 use pyo3::{
@@ -75,8 +75,22 @@ pub(crate) fn request<'py>(
     metadata: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = guard.py();
-    let risk = guard.getattr("risk")?.cast_into::<PyRisk>()?;
-    let id = guard.getattr("instance_id")?.extract::<String>()?;
+    let (counters, identity) = if let Ok(g) = guard.cast::<Guard>() {
+        let session = &g.get().0;
+        (&session.risk, session.identity.clone())
+    } else {
+        let quota = guard.cast::<Quota>()?.get();
+        (&quota.counters, Identity {
+            account_id: quota.account_id,
+            broker_type: quota.broker_type.clone(),
+            execution_id: quota.execution_id.clone(),
+            instance_id: quota.instance_id.clone(),
+            context_kind: Quota::CONTEXT_KIND.into(),
+            source: Quota::SOURCE.into(),
+            started_at_ms: quota.started_at_ms,
+        })
+    };
+    let id = &identity.instance_id;
     let fields = match metadata {
         Some(m) => m.copy()?,
         None => PyDict::new(py),
@@ -87,33 +101,19 @@ pub(crate) fn request<'py>(
     let scope = COMMAND.with_borrow(|scope| {
         scope
             .as_ref()
-            .filter(|(session, _, _)| session == &id)
+            .filter(|(session, _, _)| session == id)
             .map(|(_, engine, cmd)| (engine.clone(), cmd.clone()))
     });
     let validate = || match &scope {
         Some((engine, cmd)) => engine
-            .authorize_request(cmd, &id, operation, symbol, ticket, order.as_deref())
+            .authorize_request(cmd, id, operation, symbol, ticket, order.as_deref())
             .map_err(ledger::error),
         None if ticket.is_some() => Err(PyRuntimeError::new_err("缺少预留额度凭据")),
         None => Ok((None, false, None)),
     };
-    let counters = risk.try_borrow()?.0.clone();
-    let identity = if let Ok(g) = guard.cast::<super::risk::Guard>() {
-        g.get().0.identity.clone()
-    } else {
-        super::counters::Identity {
-            account_id: guard.getattr("account_id")?.extract()?,
-            broker_type: guard.getattr("broker_type")?.extract()?,
-            execution_id: guard.getattr("execution_id")?.extract()?,
-            instance_id: id.clone(),
-            context_kind: "execution".into(),
-            source: "algorithm".into(),
-            started_at_ms: guard.getattr("started_at_ms")?.extract()?,
-        }
-    };
     let index = super::risk::acquire(
         guard,
-        &counters,
+        counters,
         &identity,
         operation,
         symbol,
@@ -172,7 +172,7 @@ pub(crate) fn request<'py>(
         counters
             .lock()
             .unwrap()
-            .finish(&id, index, outcome.into(), order, None)?;
+            .finish(id, index, outcome.into(), order, None)?;
         Ok::<_, PyErr>(value)
     })();
     if let Err(err) = &result {
@@ -181,21 +181,28 @@ pub(crate) fn request<'py>(
         counters
             .lock()
             .unwrap()
-            .finish(&id, index, "downstream_error".into(), None, limit)?;
+            .finish(id, index, "downstream_error".into(), None, limit)?;
     }
     result
 }
 
 // 连接诊断独占内存额度，无持久化会话。
-#[pyclass(frozen, get_all, module = "axile.shared._native._trading")]
+#[pyclass(frozen, module = "axile.shared._native._trading")]
 pub(in crate::runtime) struct Quota {
+    #[pyo3(get)]
     account_id: Option<u128>,
+    #[pyo3(get)]
     execution_id: Option<String>,
+    #[pyo3(get)]
     broker_type: String,
+    #[pyo3(get)]
     instance_id: String,
+    #[pyo3(get)]
     wait_clock: Py<PyAny>,
-    risk: Py<PyRisk>,
+    counters: Shared,
+    #[pyo3(get)]
     started_at_ms: i64,
+    #[pyo3(get)]
     policy: Py<PyAny>,
 }
 #[pymethods]
@@ -219,25 +226,26 @@ impl Quota {
         };
         let started_at_ms =
             (wait_clock.call_method0(py, "time")?.extract::<f64>(py)? * 1000.) as i64;
-        let risk = Bound::new(py, PyRisk::default())?;
+        let counters = Shared::default();
         let instance_id = crate::runtime::id();
-        risk.try_borrow()?.open_control(
-            py,
+        let rules = policy.bind(py).call_method0("flow_input")?.extract()?;
+        py.detach(|| Counters::open_control(
+            &counters,
             instance_id.clone(),
             (account_id, broker_type.clone()),
-            "algorithm".into(),
-            policy.bind(py).call_method0("flow_input")?.extract()?,
+            Self::SOURCE.into(),
+            rules,
             started_at_ms,
             None,
             None,
-        )?;
+        ))?;
         Ok(Self {
             account_id,
             execution_id,
             broker_type,
             instance_id,
             wait_clock,
-            risk: risk.unbind(),
+            counters,
             started_at_ms,
             policy,
         })

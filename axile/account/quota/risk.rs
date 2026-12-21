@@ -1,7 +1,7 @@
 //! 将 SDK 的额度凭据绑定到当前原生会话。
 use crate::runtime::{Account, clock::AccountClock};
 use super::{counters::{Counters,Shared,Identity,Permit},session::Session};
-use axile_accounting::control::{Quota,Policy};
+use axile_accounting::control::Quota;
 use pyo3::{prelude::*,exceptions::PyConnectionError};
 use std::{cell::RefCell,sync::{Arc,Weak}};
 // 公共端点按网络出口共享限流，签名请求使用各自的账户额度。
@@ -22,22 +22,6 @@ impl PublicRequests {
     }
 }
 
-#[derive(Default)]
-#[pyclass(subclass,name="Risk",module="axile.shared._native._trading")]
-pub(crate) struct PyRisk(pub Shared);
-
-#[pymethods]
-impl PyRisk{
-    #[new]
-    fn new()->Self{Self::default()}
-    #[pyo3(signature=(id,identity,source,policy,ms,path=None,active=None))]
-    pub(in crate::runtime) fn open_control(&self,py:Python<'_>,id:String,identity:(Option<u128>,String),source:String,policy:Policy,ms:i64,path:Option<String>,active:Option<String>)->PyResult<()>{
-        Ok(py.detach(||Counters::open_control(&self.0,id,identity,source,policy,ms,path,active))?)
-    }
-    fn wake(&self){self.0.lock().unwrap().wake();}
-    fn interrupt(&self){self.0.lock().unwrap().0.interrupt();}
-    fn signal(&self,ticket:Option<u64>){self.0.lock().unwrap().signal(ticket);}
-}
 #[pyclass(frozen)]
 pub(in crate::runtime) struct Guard(pub Session,Option<Py<PyAny>>);
 thread_local!{static CATALOG:RefCell<Option<Py<Guard>>>=const{RefCell::new(None)};}
@@ -59,7 +43,6 @@ impl Guard{
     #[getter] fn started_at_ms(&self)->i64{self.0.identity.started_at_ms}
     #[getter] fn storage_path(&self)->&str{&self.0.storage_path}
     #[getter] fn wait_clock(&self)->AccountClock{AccountClock(self.0.clock.clone())}
-    #[getter] fn risk(&self)->PyRisk{PyRisk(self.0.risk.clone())}
     #[getter] fn policy(&self)->axile_storage::account::EffectiveAccountControlPolicy{self.0.policy.clone()}
     fn _now_ms(&self)->i64{self.0.clock.ms()}
     #[pyo3(signature=(operation,call,*,symbol=None,metadata=None))]
@@ -140,10 +123,6 @@ impl AccountRisk {
     #[getter]
     fn primary(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
         Ok(Guard::primary(py, &*self.account()?)?.map(Py::into_any))
-    }
-    #[getter]
-    fn native(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        Ok(Py::new(py, PyRisk(self.account()?.risk.native.clone()))?.into_any())
     }
     fn background(&self, py: Python<'_>) -> PyResult<Lease> {
         let account = self.account()?;

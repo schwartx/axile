@@ -68,8 +68,8 @@ def main() -> None:
     assert wallet.execution_position("A", "run").net == -2
     wallet.wallet_mark("A", 96, 1, 1, 1)
     assert wallet.estimate_wallet(1, 1)[0][0] == 1010
-    risk = _trading.Risk()
-    risk.open_control("local", (None, "sim"), "algorithm", _core.AccountControlPolicy(timezone="UTC").flow_input(), 0)
+    assert not hasattr(_trading, "Risk")
+    assert _trading.Quota.standalone("sim").dispatch("query_account", lambda: True)
     assert not hasattr(_trading, "Executor")
     assert callable(_trading.settle_follow) and callable(_trading.mark_contracts)
     assert callable(_core.ExecutionReplayWriter.append_bytes)

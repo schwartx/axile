@@ -401,7 +401,6 @@ pub fn register_trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("CommandError", m.py().get_type::<ledger::CommandError>())?;
     m.add_class::<ledger::PyTurnover>()?;
     m.add_class::<risk::PublicRequests>()?;
-    m.add_class::<risk::PyRisk>()?;
     m.add_function(wrap_pyfunction!(start_account_storage, m)?)?;
     m.add_class::<Ledger>()?;
     execution::register(m)
