@@ -17,7 +17,6 @@ from axile.brokers.rebalance_signal import (
     signal_market_descriptor,
 )
 from axile.shared._native import _core
-from axile.shared.broker_type import BrokerType
 from axile.shared.db.models import Account, AccountCreate, AccountUpdate
 from axile.shared.db.models.account import AccountControlConfigError, validate_scheduled_algorithm_brokers
 from axile.shared.db.models.account_validation import _check_algorithm_broker_compat
@@ -28,12 +27,12 @@ from axile.shared.protocol.transport import encode
 from axile.shared.serialization import from_payload, parse_input, provided_fields, to_payload
 
 
-def validate_preset(preset: str, broker_type: BrokerType | str) -> None:
+def validate_preset(preset: str, broker_type: str) -> None:
     """按账户最终使用的交易接口校验控制预设。"""
     _core.ensure_account_control_preset_compatible(preset, broker_type)
 
 
-def validate_gm_schedule(broker_type: BrokerType | str, market: str, options: dict[str, Any]) -> None:
+def validate_gm_schedule(broker_type: str, market: str, options: dict[str, Any]) -> None:
     """调仓信号的特殊阶段按市场校验，交易账户仍按交易接口校验。"""
     sessions = GMSessionSettings.from_broker_options(options)
     if sessions is not None:
@@ -43,10 +42,10 @@ def validate_gm_schedule(broker_type: BrokerType | str, market: str, options: di
 
 
 async def validate_broker_account_config(
-    broker_type: BrokerType | str, config: dict[str, object], market: str, *, check_sources: bool = True
+    broker_type: str, config: dict[str, object], market: str, *, check_sources: bool = True
 ) -> dict[str, object]:
     """按交易接口模型校验账户配置并返回可直接持久化的规范化结果。"""
-    plugin = get_broker_plugin(str(broker_type))
+    plugin = get_broker_plugin(broker_type)
     try:
         validated = parse_input(plugin.account_config_model, config)
         if isinstance(validated, SignalAccountConfig):

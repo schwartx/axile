@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, time, timedelta
-from typing import Any, cast
+from typing import Any
 
 from fastapi import APIRouter, Response
 
@@ -12,7 +12,6 @@ from axile.brokers.gm_sessions import GMSessionSettings
 from axile.brokers.rebalance_signal import schedule_broker as market_broker
 from axile.brokers.schedule_clock import SCHEDULER_TIMEZONE
 from axile.main.api.routes.account_support import _account_operation, _account_read_request
-from axile.shared.broker_type import BrokerType
 from axile.shared.db.models import Account
 from axile.shared.market_calendar import CalendarDecisionStatus, evaluate_broker_calendar_moment, schedule_windows
 from axile.shared.schedule import account_cron
@@ -32,7 +31,7 @@ def _next_run_times(trigger, current, *, limit: int = 3) -> list[str]:
 
 
 def _next_execution_times(
-    trigger, current, broker_type: BrokerType | str, *, gm_sessions: GMSessionSettings | None = None, limit: int = 3
+    trigger, current, broker_type: str, *, gm_sessions: GMSessionSettings | None = None, limit: int = 3
 ) -> list[str]:
     """按轻量交易日历过滤未来真正会执行的触发时间。"""
     if current is None:
@@ -120,7 +119,7 @@ async def account_next_run_time(
 
         preview = await schedule_preview(
             SchedulePreviewRequest(
-                broker_type=cast("BrokerType", schedule_broker),
+                broker_type=schedule_broker,
                 cron_expr=account.cron_expr,
                 supplement=account.supplement,
                 broker_options=account.broker_options,

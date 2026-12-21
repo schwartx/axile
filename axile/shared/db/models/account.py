@@ -8,7 +8,6 @@ from msgspec import UNSET, Meta, UnsetType
 from axile.brokers.contracts import DEFAULT_CLEAR_TIMEOUT_SECONDS, DEFAULT_EXECUTION_TIMEOUT_SECONDS
 from axile.brokers.rebalance_signal import SIGNAL_BROKER
 from axile.brokers.schedule_settings import validate_schedule_options
-from axile.shared.broker_type import BrokerType
 from axile.shared.db.models.account_settings import SupplementSettings
 from axile.shared.db.models.account_validation import (
     _validate_algorithm_config,
@@ -20,6 +19,7 @@ from axile.shared.db.models.algorithm_schedule import AlgorithmSchedule, Product
 from axile.shared.db.models.base import now_str
 from axile.shared.db.models.performance import FeeRate, WeightType
 from axile.shared.futures_close_policy import FuturesClosePolicy
+from axile.shared.models.account_config import prepare_broker_type
 from axile.shared.models.cash_flow import CashFlowInput
 from axile.shared.serialization import provided_fields
 
@@ -69,7 +69,7 @@ class AccountBase:
     backtest_fee_rate: FeeRate = field(default=0.0)
     name: Annotated[str, Meta(description="账户名称, 必填")]
     market: Annotated[str, Meta(description="交易市场标识, 例如: A股、期货等, 必填")]
-    broker_type: Annotated[BrokerType, Meta(description="实盘交易接口, 必填")]
+    broker_type: Annotated[str, Meta(description="实盘交易接口, 必填")]
     account_control_preset: Annotated[str, Meta(description="账户控制 preset 标识, 必填")]
     account_control_override: Annotated[
         AccountControlOverrideData | None,
@@ -112,6 +112,8 @@ class AccountBase:
         ),
     ] = field(default=DEFAULT_EXECUTION_TIMEOUT_SECONDS)
     clear_timeout: Annotated[int, Meta(ge=1, description="清仓总超时（秒）")] = DEFAULT_CLEAR_TIMEOUT_SECONDS
+
+    prepare = staticmethod(prepare_broker_type)
 
     @classmethod
     def _check_leverage_fields(cls, value: Optional[float]) -> Optional[float]:
@@ -199,7 +201,7 @@ class AccountUpdate:
 
     name: str | UnsetType = UNSET
     market: str | UnsetType = UNSET
-    broker_type: BrokerType | UnsetType = UNSET
+    broker_type: str | UnsetType = UNSET
     account_control_preset: str | UnsetType = UNSET
     account_control_override: AccountControlOverrideData | None | UnsetType = UNSET
     account_config: Dict[str, Any] | UnsetType = UNSET
@@ -231,6 +233,7 @@ class AccountUpdate:
     clear_timeout: Annotated[int, Meta(ge=1)] | UnsetType = UNSET
 
     __forbid_unknown__ = True
+    prepare = staticmethod(prepare_broker_type)
 
     def validate(self) -> None:
         """只处理请求实际提交的字段。"""

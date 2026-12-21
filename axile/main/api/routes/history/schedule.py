@@ -16,7 +16,6 @@ from axile.brokers.schedule_clock import SCHEDULER_TIMEZONE
 from axile.brokers.schedule_settings import validate_schedule_options
 from axile.main.api.inputs import json_body
 from axile.main.supplement_plan import plan_supplements
-from axile.shared.broker_type import BrokerType
 from axile.shared.china_stock import STOCK_SPECIAL_WINDOWS, stock_phase
 from axile.shared.cron import Cron
 from axile.shared.db.models.account_settings import SupplementSettings
@@ -25,6 +24,7 @@ from axile.shared.market_calendar import (
     evaluate_broker_calendar_moment,
     schedule_windows,
 )
+from axile.shared.models.account_config import prepare_broker_type
 from axile.shared.schedule import effective_cron
 from axile.shared.serialization import provided_fields
 from axile.shared.trading_calendar import SHINNY_COVERAGE_START, shinny_coverage_end
@@ -36,7 +36,7 @@ router = APIRouter()
 class SchedulePreviewRequest:
     """未来原始 Cron 触发点的只读预览请求。"""
 
-    broker_type: BrokerType
+    broker_type: str
     cron_expr: str
     broker_options: dict[str, dict[str, Any]] = field(default_factory=dict)
     supplement: SupplementSettings | None = None
@@ -51,6 +51,7 @@ class SchedulePreviewRequest:
     limit: Annotated[int, Meta(ge=1, le=100)] = field(default=5)
 
     __forbid_unknown__ = True
+    prepare = staticmethod(prepare_broker_type)
 
     def validate(self) -> None:
         """在输入入口检查本对象的业务约束。"""
@@ -83,9 +84,9 @@ def _next_schedule_times(
     return result
 
 
-def _calendar_summary(broker_type: BrokerType, current: datetime) -> dict[str, Any]:
+def _calendar_summary(broker_type: str, current: datetime) -> dict[str, Any]:
     """返回交易接口当前使用的 Shinny 日历摘要。"""
-    declaration = get_broker_plugin(str(broker_type)).descriptor.calendar
+    declaration = get_broker_plugin(broker_type).descriptor.calendar
     if declaration is None:
         return {
             "requirement": "not_required",
@@ -108,8 +109,8 @@ def _calendar_summary(broker_type: BrokerType, current: datetime) -> dict[str, A
     }
 
 
-def _phase_label(broker_type: BrokerType, moment: datetime) -> str | None:
-    if str(broker_type) != "gm":
+def _phase_label(broker_type: str, moment: datetime) -> str | None:
+    if broker_type != "gm":
         return None
     phase = stock_phase(moment)
     return STOCK_SPECIAL_WINDOWS[phase][2] if phase in STOCK_SPECIAL_WINDOWS else None
@@ -156,7 +157,7 @@ async def schedule_preview(
 ) -> dict[str, Any]:
     """按时间游标只读预览未来 Cron 触发点及其交易日历动作。"""
     try:
-        get_broker_plugin(str(payload.broker_type))
+        get_broker_plugin(payload.broker_type)
         schedule_windows(payload.broker_type, GMSessionSettings.from_broker_options(payload.broker_options))
     except (KeyError, ValueError) as exc:
         raise _field_error("broker_type", str(exc)) from exc

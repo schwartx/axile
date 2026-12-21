@@ -10,20 +10,17 @@ from typing import Literal
 from axile.brokers import get_broker_plugin
 from axile.brokers.gm_sessions import GMSessionSettings
 from axile.brokers.schedule_clock import SCHEDULER_TIMEZONE, ClockWindow, parse_hhmm, window_contains
-from axile.shared.broker_type import BrokerType
 from axile.shared.china_futures import is_regular_night_session_transition, next_trading_day, night_start
 from axile.shared.china_stock import STOCK_REGULAR_WINDOWS, STOCK_SPECIAL_WINDOWS
 from axile.shared.trading_calendar import CHINA_CALENDAR_ID, is_trading_day
 
 
-def schedule_windows(
-    broker_type: BrokerType | str, sessions: GMSessionSettings | None = None
-) -> tuple[ClockWindow, ...]:
+def schedule_windows(broker_type: str, sessions: GMSessionSettings | None = None) -> tuple[ClockWindow, ...]:
     """按账户选择组装自动交易窗，各阶段保留独立补发边界。"""
-    if str(broker_type) != "gm":
+    if broker_type != "gm":
         if sessions is not None:
-            sessions.validate_broker(str(broker_type))
-        return tuple((w.start, w.end) for w in get_broker_plugin(str(broker_type)).descriptor.schedule.windows)
+            sessions.validate_broker(broker_type)
+        return tuple((w.start, w.end) for w in get_broker_plugin(broker_type).descriptor.schedule.windows)
     choice = sessions or GMSessionSettings()
     return (
         *STOCK_REGULAR_WINDOWS,
@@ -84,16 +81,15 @@ def window_end(current: datetime, windows: tuple[ClockWindow, ...]) -> datetime 
 
 
 def evaluate_broker_calendar_day(
-    broker_type: BrokerType | str,
+    broker_type: str,
     day: date,
 ) -> CalendarDayDecision:
     """判断一个交易接口在单个自然日上的日历可用性。"""
-    broker_name = str(broker_type)
-    declaration = get_broker_plugin(broker_name).descriptor.calendar
+    declaration = get_broker_plugin(broker_type).descriptor.calendar
     if declaration is None:
-        return CalendarDayDecision(broker_type=broker_name, day=day, status=CalendarDecisionStatus.NOT_REQUIRED)
+        return CalendarDayDecision(broker_type=broker_type, day=day, status=CalendarDecisionStatus.NOT_REQUIRED)
     decision = CalendarDayDecision(
-        broker_type=broker_name,
+        broker_type=broker_type,
         day=day,
         calendar_id=declaration.calendar_id,
         label=declaration.label,
@@ -113,14 +109,13 @@ def evaluate_broker_calendar_day(
 
 
 def evaluate_broker_calendar_moment(
-    broker_type: BrokerType | str,
+    broker_type: str,
     current: datetime,
     *,
     windows: tuple[ClockWindow, ...] | None = None,
 ) -> CalendarDayDecision:
     """按交易接口时段把一次触发映射到交易日并判断是否执行。"""
-    broker_name = str(broker_type)
-    descriptor = get_broker_plugin(broker_name).descriptor
+    descriptor = get_broker_plugin(broker_type).descriptor
     clock_windows = (
         windows if windows is not None else tuple((window.start, window.end) for window in descriptor.schedule.windows)
     )

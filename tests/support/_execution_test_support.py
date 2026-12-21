@@ -3,7 +3,6 @@
 import asyncio
 from datetime import datetime, timedelta
 
-from axile.shared.broker_type import BrokerType
 from axile.shared.db.models import Account
 from axile.shared.serialization import to_payload
 from tests.conftest import native_store_call
@@ -14,7 +13,7 @@ def create_account(path, **overrides):
         id=1,
         name="ctp-sim",
         market="期货",
-        broker_type=BrokerType("ctp"),
+        broker_type="ctp",
         is_started=True,
         brokerage="ctp",
         **overrides,

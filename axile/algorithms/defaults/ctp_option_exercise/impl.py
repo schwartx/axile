@@ -8,7 +8,6 @@ from msgspec import Meta
 from axile.algorithms.common.params import BaseAlgorithmParams
 from axile.algorithms.core.base import register_algorithm
 from axile.algorithms.core.context import AlgorithmContext
-from axile.shared.broker_type import BrokerType
 
 
 @dataclass(kw_only=True)
@@ -68,7 +67,7 @@ class CTPOptionExerciseParams(BaseAlgorithmParams):
 
 @register_algorithm(
     "CTP_OPTION_EXERCISE",
-    brokers=[BrokerType("ctp")],
+    brokers=["ctp"],
     params_class=CTPOptionExerciseParams,
     slots=[],
     option_exercise=True,

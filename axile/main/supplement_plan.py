@@ -3,13 +3,12 @@
 from datetime import datetime, timedelta
 
 from axile.brokers.gm_sessions import GMSessionSettings
-from axile.shared.broker_type import BrokerType
 from axile.shared.db.models.account_settings import SupplementSettings
 from axile.shared.market_calendar import evaluate_broker_calendar_moment, schedule_windows
 
 
 def plan_supplements(
-    broker_type: BrokerType | str,
+    broker_type: str,
     cron_expr: str,
     supplement: SupplementSettings,
     base: datetime,

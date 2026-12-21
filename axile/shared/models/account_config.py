@@ -10,8 +10,6 @@ from urllib.parse import urlsplit
 
 from msgspec import Meta
 
-from axile.shared.broker_type import BrokerType
-
 _CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f]")
 _DOMAIN_LABEL = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 _WINDOWS_DRIVE_PATH = re.compile(r"^[A-Za-z]:[\\/]")
@@ -106,6 +104,16 @@ def validate_windows_directory(value: str) -> str:
     raise ValueError("请输入 Windows 绝对路径")
 
 
+def prepare_broker_type(value: dict) -> dict:
+    """规范化输入中的交易接口标识，保留未提交的字段。"""
+    if "broker_type" not in value:
+        return value
+    broker_type = value["broker_type"]
+    if not isinstance(broker_type, str) or not broker_type.strip():
+        raise ValueError("交易接口标识必须是非空字符串")
+    return {**value, "broker_type": broker_type.strip().lower()}
+
+
 @dataclass(kw_only=True)
 class BaseAccountConfig:
     """
@@ -113,11 +121,12 @@ class BaseAccountConfig:
 
     Attributes
     ----------
-    broker_type : BrokerType
+    broker_type : str
         账户所属的交易接口类型。
     """
 
-    broker_type: Annotated[BrokerType, Meta(description="交易接口类型")]
+    broker_type: Annotated[str, Meta(description="交易接口类型")]
+    prepare = staticmethod(prepare_broker_type)
 
     @override
     def __str__(self) -> str:
@@ -142,7 +151,7 @@ class CTPAccountConfig(BaseAccountConfig):
         登录密码。
     """
 
-    broker_type: BrokerType = BrokerType("ctp")
+    broker_type: str = "ctp"
 
     broker_id: Annotated[str, Meta(description="经纪公司代码")]
     investor_id: Annotated[str, Meta(description="投资者代码")]
@@ -192,7 +201,7 @@ class CTPAccountConfig(BaseAccountConfig):
         if not isinstance(data, dict):
             return data
         normalized = dict(data)
-        normalized["broker_type"] = BrokerType("ctp")
+        normalized["broker_type"] = "ctp"
         return normalized
 
     def validate(self) -> None:
@@ -225,7 +234,7 @@ class GMAccountConfig(BaseAccountConfig):
         远程服务地址。
     """
 
-    broker_type: BrokerType = BrokerType("gm")
+    broker_type: str = "gm"
 
     connection_mode: Literal["terminal", "service"]
     account_id: Annotated[str, Meta(description="掘金账户ID")]
@@ -273,7 +282,7 @@ class GMAccountConfig(BaseAccountConfig):
         if not isinstance(data, dict):
             return data
         normalized = dict(data)
-        normalized["broker_type"] = BrokerType("gm")
+        normalized["broker_type"] = "gm"
         mode = normalized.get("connection_mode")
         if mode == "terminal":
             normalized.pop("serv_addr", None)
@@ -321,7 +330,7 @@ _TQ_LIVE_CREDENTIALS = ("broker_name", "account_id", "account_password")
 class TQAccountConfig(BaseAccountConfig):
     """天勤 TqSdk 账户配置."""
 
-    broker_type: BrokerType = BrokerType("tq")
+    broker_type: str = "tq"
     account_mode: Literal["live", "kq", "sim"]
     tq_username: Annotated[str, Meta(min_length=1, description="天勤账号")]
     tq_password: Annotated[str, Meta(min_length=1, description="天勤密码")]
@@ -348,7 +357,7 @@ class TQAccountConfig(BaseAccountConfig):
         if not isinstance(data, dict):
             return data
         normalized = dict(data)
-        normalized["broker_type"] = BrokerType("tq")
+        normalized["broker_type"] = "tq"
         mode = normalized.get("account_mode")
         if mode != "live":
             for key in _TQ_LIVE_CREDENTIALS:

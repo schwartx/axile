@@ -17,7 +17,6 @@ from axile.brokers.gm_market_data import GMMarketDataConfig
 from axile.brokers.market_data import MarketDataConfiguration
 from axile.brokers.registry import list_brokers
 from axile.shared._native._trading import Position
-from axile.shared.broker_type import BrokerType
 from axile.shared.models.account_config import BaseAccountConfig, validate_connection_endpoint
 from axile.shared.order_param_model import OrderParamModel
 
@@ -163,7 +162,7 @@ class SignalQuoteSource:
 class SignalAccountConfig(BaseAccountConfig):
     """账户数据和行情来源。"""
 
-    broker_type: BrokerType = BrokerType(SIGNAL_BROKER)
+    broker_type: str = SIGNAL_BROKER
     manual_assets: SignalAssets | None = None
     account_code: str | None = None
     follow_target: bool = True

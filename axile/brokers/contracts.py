@@ -25,7 +25,6 @@ if TYPE_CHECKING:
 DEFAULT_EXECUTION_TIMEOUT_SECONDS = 180
 DEFAULT_CLEAR_TIMEOUT_SECONDS = 120
 
-type BrokerId = str
 # 每批报告已核对的合约分钟数或委托数，包含查询后无法补齐的项。
 type HistoryAdvance = Callable[[int], None]
 type ExecutionBackend = Literal["process"]
