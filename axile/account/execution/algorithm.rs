@@ -177,26 +177,13 @@ impl Run {
         Python::attach(|py| {
             let run = handle.bind(py);
             let state = run.get();
-            let perform = || {
-                let frozen = py
-                    .import("axile.brokers.catalog_execution")?
-                    .getattr("catalog_frozen")?;
-                let futures = state
-                    .owner
-                    .bind(py)
-                    .getattr("session_kind")?
-                    .eq("cn_futures")?;
-                let token = frozen.call_method1("set", (futures,))?;
-                let result = dispatch::with_command(
-                    &state.session.identity.instance_id,
-                    &state.engine,
-                    &command,
-                    || commands::perform(run, &command),
-                );
-                frozen.call_method1("reset", (token,))?;
-                result
-            };
-            match perform() {
+            let result = dispatch::with_command(
+                &state.session.identity.instance_id,
+                &state.engine,
+                &command,
+                || commands::perform(run, &command),
+            );
+            match result {
                 Ok(reply) => Response::Success(reply),
                 Err(err) => failed(py, err),
             }

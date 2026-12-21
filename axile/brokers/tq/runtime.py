@@ -349,29 +349,6 @@ class TQRuntime:
 
         return to_account_assets(self.call(query), {}, self.resolver)
 
-    def catalog_related_symbols(self) -> list[str]:
-        """读取有持仓或挂单的合约。"""
-
-        def collect(api):
-            positions = getattr(api, "get_position")()
-            orders = getattr(api, "get_order")()
-            symbols = [
-                str(symbol)
-                for symbol, row in positions.items()
-                if any(
-                    float(getattr(row, name, 0) or 0) != 0
-                    for name in ("pos_long_today", "pos_long_his", "pos_short_today", "pos_short_his")
-                )
-            ]
-            symbols.extend(
-                f"{row.exchange_id}.{row.instrument_id}"
-                for row in orders.values()
-                if getattr(row, "status", "") == "ALIVE"
-            )
-            return symbols
-
-        return self.call(collect)
-
     def query_catalog(self, symbols: list[str] | None, timeout: float | None) -> list[Instrument]:
         """在 owner 协程内查询基础资料，调用线程只等待有界结果。"""
         return list({row.key: row for request in self.catalog_requests(symbols, timeout) for row in request()}.values())
@@ -437,6 +414,8 @@ class TQRuntime:
             filters = {"product_id": sorted(products)} if requested is not None and kind != "OPTION" else {}
             query = partial(self._query_catalog_kind, kind, filters, requested)
             yield partial(self._catalog_command, query, deadline)
+            if requested is not None and not requested:
+                break
 
     async def _query_catalog_kind(self, kind, filters, requested, api: object, deadline: float) -> list[Instrument]:
         if clock_monotonic() >= deadline:
@@ -450,6 +429,9 @@ class TQRuntime:
             record = Instrument(exchange, symbol, kind)
             if requested is None or requested.intersection((record.key, record.symbol)):
                 records.append(record)
+        if requested is not None:
+            for record in records:
+                requested.difference_update((record.key, record.symbol))
         return records
 
     def _emit(self, kind: str, payload: dict[str, object]) -> None:

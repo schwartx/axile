@@ -352,7 +352,7 @@ impl Broker {
     pub(super) fn account_mark(&self) -> Result<Value> {
         self.call(|broker| payload(&broker.getattr("account_mark")?))
     }
-    pub(super) fn resolve_symbols(&self, facts: &mut Value, key: Option<&str>) -> Result<bool> {
+    pub(super) fn resolve_symbols(&self, facts: &mut Value) -> Result<bool> {
         self.call(|broker| {
             let py = broker.py();
             let fields = PyDict::new(py);
@@ -373,7 +373,7 @@ impl Broker {
                 fields.set_item(name, json_to_py(py, &facts[name])?)?;
             }
             let product_controls = broker
-                .call_method1("resolve_symbols", (&fields, key))?
+                .call_method1("resolve_symbols", (&fields,))?
                 .extract()?;
             for (name, value) in fields.iter() {
                 facts[name.extract::<&str>()?] = payload(&value)?;
@@ -395,12 +395,18 @@ impl Broker {
                 .import("axile.shared.serialization")?
                 .getattr("to_payload")?;
             let assets = Bound::new(py, PyAssets::view(py, assets)?)?;
+            let candidates: Vec<_> = prices.iter().map(|row| row.0).collect();
+            broker.call_method1("prepare_trade_symbols", (candidates,))?;
             let symbols = prices
                 .iter()
                 .filter(|(_, w)| *w != 0.)
                 .map(|(s, _)| *s)
                 .collect::<Vec<_>>();
-            let quotes = broker.call_method1("preview_quotes", (symbols,))?;
+            let quotes = if symbols.is_empty() {
+                PyDict::new(py).into_any()
+            } else {
+                broker.call_method1("read_quotes", (symbols,))?
+            };
             let rules = json_to_py(py, &facts["trade_rules"])?;
             let mut inputs = Vec::new();
             let mut rejected = HashMap::new();

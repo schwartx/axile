@@ -27,7 +27,7 @@ from axile.algorithms.utils.clock import (
 )
 from axile.brokers import catalog_execution, ctp
 from axile.brokers.broker import Broker, planning_references
-from axile.brokers.cn_futures import canonicalize_cn_futures_symbol, czce_is_option_instrument
+from axile.brokers.cn_futures import canonicalize_cn_futures_symbol
 from axile.brokers.connection_state import connection_error_scope, preserve_connection_failure
 from axile.brokers.ctp import control_request, settlement
 from axile.brokers.ctp.connection import initialization_problem, report_ctp_failure, report_ctp_stage
@@ -606,7 +606,7 @@ class CTPBroker(Broker):
     def query_margin_rates(self, symbol: str) -> dict[str, object]:
         """查询当前账户单个期货合约的投机保证金参数。"""
         validate_instrument(symbol)
-        symbol = self._normalize_ctp_symbol(symbol, rate_query=True)
+        symbol = self._normalize_ctp_symbol(symbol)
         config = self._config()
         validate_config(config)
         request = td.CThostFtdcQryInstrumentMarginRateField()
@@ -662,7 +662,7 @@ class CTPBroker(Broker):
     def query_commission_rates(self, symbol: str) -> dict[str, object]:
         """读取当前账户的期货开仓、平仓和平今手续费率。"""
         validate_instrument(symbol)
-        symbol = self._normalize_ctp_symbol(symbol, rate_query=True)
+        symbol = self._normalize_ctp_symbol(symbol)
         row = self._query_commission_row(symbol)
         rates: dict[str, float] = {
             "open_ratio": row.OpenRatioByMoney,
@@ -1328,31 +1328,16 @@ class CTPBroker(Broker):
             raise CtpRequestError("订单交易日与当前 CTP 会话不一致")
         return to_order(row, trading_day=self._trading_day, front_id=self._front_id, session_id=self._session_id)
 
-    def _resolve_trade_symbol(self, symbol):
-        return self._normalize_ctp_symbol(symbol)
-
-    def _normalize_ctp_symbol(self, symbol: str, *, rate_query: bool = False) -> str:
+    def _normalize_ctp_symbol(self, symbol: str) -> str:
         """还原 CTP 合约代码，费率查询无需预先加载合约资料。"""
-        if rate_query:
-            symbol = native_contract(symbol)
+        symbol = native_contract(symbol)
         if "." in symbol:
             record = catalog_execution._catalog_record(self, symbol)
             if record is not None:
                 return record.symbol
-        if not rate_query and symbol in self._instruments:
-            return symbol
         trading_day = str(getattr(self, "_trading_day", ""))
         reference_year = int(trading_day[:4]) if len(trading_day) >= 4 and trading_day[:4].isdigit() else None
-        native_symbol = canonicalize_cn_futures_symbol(symbol, reference_year=reference_year)
-        if rate_query or native_symbol == symbol:
-            return native_symbol
-        instrument = self._instruments.get(native_symbol)
-        if instrument is None or str(getattr(instrument, "ExchangeID", "")) != "CZCE":
-            return symbol
-        want_class = td.THOST_FTDC_PC_Options if czce_is_option_instrument(native_symbol) else td.THOST_FTDC_PC_Futures
-        if getattr(instrument, "ProductClass", None) != want_class:
-            return symbol
-        return native_symbol
+        return canonicalize_cn_futures_symbol(symbol, reference_year=reference_year)
 
     def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:
         """读取已订阅的必需行情。"""

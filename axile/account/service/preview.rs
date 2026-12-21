@@ -118,7 +118,7 @@ impl Account {
     }
 
     fn preview_rows(&self, facts: &mut Value) -> Result<Value> {
-        let product_controls = self.broker.resolve_symbols(facts, None)?;
+        let product_controls = self.broker.resolve_symbols(facts)?;
         let held = self.ledger.read(|book| book.held_symbols())?;
         let values: Vec<_> = facts["curr_target"]
             .as_object()

@@ -291,7 +291,7 @@ impl<'a> Trade<'a> {
             self.facts["curr_target"] = target;
             self.facts["last_target"] = previous;
         }
-        let product_controls = account.broker.resolve_symbols(&mut self.facts, Some(self.key))?;
+        let product_controls = account.broker.resolve_symbols(&mut self.facts)?;
         let (assets, snapshot) = match initial {
             Some(assets) => assets,
             None => account.broker.initial_assets(self.key, positions, self.facts["target_mode"] == "quantity")?,

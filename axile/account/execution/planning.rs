@@ -256,6 +256,8 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
     let inputs = &run.inputs;
     let assets = run.snapshot.lock().unwrap().clone_ref(py);
     let candidates = cmd.planning_inputs(inputs.quantity && offset);
+    let symbols: Vec<_> = candidates.iter().map(|row| row.0).collect();
+    broker.call_method1("prepare_trade_symbols", (symbols,))?;
     let pricing = py.import("axile.shared.pricing")?;
     let priced = pricing.getattr("Pricing")?;
     let converted = pricing.getattr("ConvertedPricing")?;
@@ -263,7 +265,6 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
     let mut rows = Vec::new();
     for (symbol, weight, probe) in candidates {
         let rule = json_to_py(py, &inputs.rules(symbol))?.into_bound(py);
-        broker.call_method1("prepare_trade_symbol", (symbol,))?;
         let mut spec = None;
         if probe {
             let sample = pricing

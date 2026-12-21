@@ -259,8 +259,11 @@ class Broker(ABC):
             record_quote(self.account, quote)
         return quotes
 
-    def prepare_trade_symbol(self, symbol):
-        """按需补齐下单前的合约信息。"""
+    def prepare_trade_symbols(self, symbols):
+        """仅为进入本轮计划的合约补齐资料。"""
+        if self.account.broker_type in ("ctp", "tq"):
+            keys = [self._trade_keys.get(symbol, symbol) for symbol in symbols]
+            catalog_execution.ensure_instrument_symbols(self.account, keys)
 
     def planning_quotes(self, symbols, references):
         """分别读取必要行情和参考行情。"""
@@ -277,17 +280,9 @@ class Broker(ABC):
         self.initialize_websocket(symbols)
         return self.read_quotes(symbols)
 
-    def resolve_symbols(self, fields, execution):
+    def resolve_symbols(self, fields):
         """按账户目录解析交易标的。"""
-        return catalog_execution.resolve_symbols(self.account.broker_type, fields, self.account, execution)
-
-    def preview_quotes(self, symbols):
-        """用本轮已加载的合约资料读取预览行情。"""
-        token = catalog_execution.catalog_frozen.set(self.account.session_kind == "cn_futures")
-        try:
-            return self.read_quotes(symbols) if symbols else {}
-        finally:
-            catalog_execution.catalog_frozen.reset(token)
+        return catalog_execution.resolve_symbols(self.account.broker_type, fields, self.account)
 
     def read_assets(self, *, positions="broker", execution=None):
         """读取账户资产及持仓。"""

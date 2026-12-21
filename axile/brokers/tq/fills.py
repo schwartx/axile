@@ -93,10 +93,6 @@ def _query_catalog(broker, send, symbols, timeout=None):
     return list(records.values())
 
 
-def _catalog_related_symbols(runtime) -> list[str]:
-    return dispatch(runtime, "query_positions", runtime.broker._require_runtime().catalog_related_symbols)
-
-
 def on_order(broker, ledger, report, *, reset=False, cancel_error=None):
     """处理委托、重连后的完整委托集合和撤单拒绝。"""
     if cancel_error is not None:

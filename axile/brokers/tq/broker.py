@@ -87,7 +87,7 @@ class TQBroker(Broker):
         self.connection.step("api_connection", "running")
         self._sdk_keys: dict[str, set[str] | None] = {"order": set(), "trade": set()}
         runtime = self.runtime = TQRuntime(lambda: self._build_api(account_config), connection=self.connection)
-        runtime.install_catalog([])
+        self._install_catalog()
         runtime.on_event = self._receive
         runtime.on_collection = self._pump_collection
         runtime.on_quote = self._receive_quote
@@ -119,10 +119,6 @@ class TQBroker(Broker):
         if runtime is None or not runtime.is_alive():
             return "disconnected"
         return "ready" if runtime.market_synchronized else "disconnected"
-
-    def _resolve_trade_symbol(self, symbol):
-        resolver = self._require_runtime().resolver
-        return resolver.to_axile(resolver.to_tq(symbol))
 
     def _quote_snapshot(self, symbol: str) -> dict[str, object]:
         runtime = self._require_runtime()
@@ -444,11 +440,6 @@ class TQBroker(Broker):
         """分别读取必要行情和参考行情。"""
         catalog_execution.prepare_quotes(self.account, symbols)
         return self._get_planning_market_data(symbols, references)
-
-    def prepare_trade_symbol(self, symbol):
-        """补齐交易标的的合约信息。"""
-        if catalog_execution._catalog_record(self, symbol) is None:
-            catalog_execution.ensure_instrument_symbols(self.account, [symbol])
 
     def tick_size(self, symbol, quote):
         """读取当前合约的最小价格步长。"""

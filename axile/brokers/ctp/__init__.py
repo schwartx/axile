@@ -87,7 +87,7 @@ def query_statement(trading, day):
 def query_signal_rates(trading, symbol):
     """每次费率查询分别申请额度。"""
     broker = trading.broker
-    symbol = broker._normalize_ctp_symbol(symbol, rate_query=True)
+    symbol = broker._normalize_ctp_symbol(symbol)
     session = broker._rates_session
     margin = query_margin_rates(trading, symbol)
     if margin.pop("is_relative"):

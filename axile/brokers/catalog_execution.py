@@ -1,19 +1,15 @@
-"""交易接口共享的下单前资料屏障与执行固定副本。"""
+"""按需加载国内期货合约及期权标的资料。"""
 
 from __future__ import annotations
-
-from contextvars import ContextVar
 
 from axile.brokers.cn_futures import axile_symbol
 from axile.shared._native import _trading
 from axile.shared.instrument_catalog import CatalogError
 from axile.shared.instrument_catalog_records import Instrument, normalize_catalog_symbol
 
-catalog_frozen = ContextVar("catalog_frozen", default=False)
-
 
 def ensure_instrument_symbols(runtime, symbols: list[str]) -> None:
-    """递归补齐期权标的，并保留本次的独立引用。"""
+    """复用已有合约，按批补查缺失资料及期权标的。"""
     if not symbols:
         return
     broker = runtime.broker
@@ -22,13 +18,10 @@ def ensure_instrument_symbols(runtime, symbols: list[str]) -> None:
         broker._catalog_checkpoint()
         _check_catalog(runtime)
 
-    if catalog_frozen.get():
-        check_catalog()
-        missing = [symbol for symbol in symbols if _catalog_record(broker, symbol) is None]
-        if missing:
-            raise CatalogError(f"执行固定资料中缺少合约: {', '.join(dict.fromkeys(missing))}")
-        return
-    load_symbols(broker, runtime.catalog, symbols, check_catalog)
+    check_catalog()
+    missing = [s for s in dict.fromkeys(symbols) if _catalog_record(broker, s) is None]
+    if missing:
+        load_symbols(broker, runtime.catalog, missing, check_catalog)
 
 
 def load_symbols(broker, catalog, symbols, check_catalog):
@@ -87,8 +80,8 @@ def _resolve_mapping(broker_type, values, resolve):
     return result
 
 
-def resolve_symbols(broker_type, fields, runtime=None, execution=None):
-    """执行先按原始代码查目录，独立目标计算只转换已知别名。品种范围不参加合约查询。"""
+def resolve_symbols(broker_type, fields, runtime=None):
+    """整理目标和规则的代码，保留交易所限定，查询推迟到实际定量时。"""
     mappings = ("curr_target", "last_target", "trade_rules")
     lists = ("forbidden_symbols", "risk_symbols", "portfolio_closed_symbols", "held")
     scopes = set()
@@ -96,9 +89,16 @@ def resolve_symbols(broker_type, fields, runtime=None, execution=None):
         scopes = {s for name in lists if name != "held" for s in fields.get(name, ()) if _trading.futures_scope(s) == s}
         resolve = axile_symbol
         if runtime is not None:
-            symbols = [s for name in mappings for s in fields.get(name, ())]
-            symbols.extend(s for name in lists for s in fields.get(name, ()) if s not in scopes)
-            resolve = _prepare_symbols(runtime, symbols, execution)
+            keys = {}
+            for name in (*mappings, *lists):
+                for symbol in fields.get(name, ()):
+                    if "." not in symbol or symbol in scopes:
+                        continue
+                    code = resolve(symbol)
+                    key = normalize_catalog_symbol(symbol)
+                    if keys.setdefault(code, key) != key:
+                        raise CatalogError(f"合约代码存在交易所歧义: {code}", "CATALOG.AMBIGUOUS")
+            runtime.broker._trade_keys = keys
     elif broker_type == "gm":
         from axile.brokers.gm.symbols import GM_SYMBOL_RESOLVER
 
@@ -130,30 +130,6 @@ def position_inputs(broker_type, target, held, forbidden, risk):
         set(fields["risk_symbols"]),
         products,
     )
-
-
-def _prepare_symbols(runtime, symbols, execution):
-    """交易前一次加载所需合约资料。"""
-    broker = runtime.broker
-    broker._catalog_records = {}
-    _check_catalog(runtime)
-    if runtime.broker_type == "ctp":
-        assets = (
-            runtime.broker.initial_assets(execution)
-            if execution is not None
-            else runtime.ledger.read_assets(None, execution=None)
-        )
-        symbols.extend(p.symbol for p in assets.positions)
-    else:
-        from axile.brokers.tq.fills import _catalog_related_symbols
-
-        symbols.extend(_catalog_related_symbols(runtime))
-    ensure_instrument_symbols(runtime, symbols)
-    broker._catalog_checkpoint()
-    _check_catalog(runtime)
-    if execution is not None:
-        catalog_frozen.set(True)
-    return broker._resolve_trade_symbol
 
 
 def _check_catalog(runtime):
