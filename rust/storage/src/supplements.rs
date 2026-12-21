@@ -79,11 +79,11 @@ fn account_schedule(
     account_id: i64,
 ) -> Result<Option<Value>, AnalysisError> {
     let row = connection.query_row(
-        "SELECT a.trade_channel,a.portfolio_id,s.schedule FROM account a JOIN account_settings s ON s.account_id=a.id WHERE a.id=?1",
+        "SELECT a.broker_type,a.portfolio_id,s.schedule FROM account a JOIN account_settings s ON s.account_id=a.id WHERE a.id=?1",
         [account_id],
         |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?, row.get::<_, String>(2)?)),
     ).optional().map_err(database)?;
-    row.map(|(channel, portfolio, schedule)| {
+    row.map(|(broker_type, portfolio, schedule)| {
         let mut schedule: Value =
             serde_json::from_str(&schedule).map_err(|error| invalid(error.to_string()))?;
         crate::accounts::normalize_schedule(
@@ -91,7 +91,7 @@ fn account_schedule(
                 .as_object_mut()
                 .ok_or_else(|| invalid("排程配置必须是对象"))?,
         )?;
-        Ok(json!({"trade_channel":channel,"portfolio_id":portfolio,"schedule":schedule}))
+        Ok(json!({"broker_type":broker_type,"portfolio_id":portfolio,"schedule":schedule}))
     })
     .transpose()
 }
@@ -100,9 +100,9 @@ fn fingerprint(account: &Value) -> Result<String, AnalysisError> {
     let mut value = json!([
         account["schedule"]["cron_expr"],
         account["schedule"]["supplement"],
-        account["trade_channel"],
+        account["broker_type"],
         account["portfolio_id"],
-        account["schedule"]["channel_options"]
+        account["schedule"]["broker_options"]
     ]);
     value.sort_all_objects();
     let wire = crate::json_codec::dumps(&value).map_err(AnalysisError::from)?;
@@ -168,9 +168,9 @@ fn runnable_group(
     {
         return Ok(None);
     }
-    let channel = text(&account, "trade_channel")?;
+    let broker_type = text(&account, "broker_type")?;
     Ok(matches!(
-        request["calendar_status_by_channel"][channel].as_str(),
+        request["calendar_status_by_broker"][broker_type].as_str(),
         Some("available_open" | "not_required")
     )
     .then_some(group))
@@ -579,7 +579,7 @@ pub(crate) fn finish_supplement_execution(
         return Ok(());
     }
     let account_id = integer(row, "account_id")?;
-    let account = connection.query_row("SELECT id,name,trade_channel FROM account WHERE id=?1",[account_id],|row| Ok(json!({"id":row.get::<_,i64>(0)?,"name":row.get::<_,String>(1)?,"trade_channel":row.get::<_,String>(2)?}))).optional().map_err(database)?;
+    let account = connection.query_row("SELECT id,name,broker_type FROM account WHERE id=?1",[account_id],|row| Ok(json!({"id":row.get::<_,i64>(0)?,"name":row.get::<_,String>(1)?,"broker_type":row.get::<_,String>(2)?}))).optional().map_err(database)?;
     let Some(account) = account else {
         return Ok(());
     };

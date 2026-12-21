@@ -52,7 +52,7 @@ mod tests {
         .unwrap();
         assert!(validate(&db, 1).is_err());
         db.execute_batch(
-            "INSERT INTO account(id,name,market,trade_channel,brokerage,portfolio_id,created_at_us,updated_at_us)
+            "INSERT INTO account(id,name,market,broker_type,brokerage,portfolio_id,created_at_us,updated_at_us)
              VALUES(2,'other','期货','ctp','',1,0,0)"
         ).unwrap();
         let now = "2026-10-23T09:00:00Z";

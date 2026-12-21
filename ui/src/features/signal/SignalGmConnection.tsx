@@ -2,8 +2,8 @@ import { useState } from 'react'
 import { ConnectionField } from '@/components/ui/ConnectionField'
 import { DirectoryPicker } from '@/components/ui/DirectoryPicker'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
-import { ChannelConditionalReveal } from '@/features/setup/ChannelConditionalReveal'
-import { useChannelCatalogStore, useChannelDescriptor } from '@/stores/channels'
+import { BrokerConditionalReveal } from '@/features/setup/BrokerConditionalReveal'
+import { useBrokerCatalogStore, useBrokerDescriptor } from '@/stores/brokers'
 import type { SignalDraft, SignalQuoteErrors } from './signalData'
 
 export function SignalGmConnection({ draft, errors, onChange }: {
@@ -12,15 +12,15 @@ export function SignalGmConnection({ draft, errors, onChange }: {
   onChange: (patch: Partial<SignalDraft>) => void
 }) {
   const [browsing, setBrowsing] = useState(false)
-  const descriptor = useChannelDescriptor('gm')
-  const { error, refresh } = useChannelCatalogStore()
+  const descriptor = useBrokerDescriptor('gm')
+  const { error, refresh } = useBrokerCatalogStore()
   const fields = descriptor?.account_form.fields ?? []
   const mode = fields.find((field) => field.name === 'connection_mode')
 
   return <div className="grid min-w-0 gap-3">
     <ConnectionField label="掘金 Token" kind="secret" required error={errors?.gmToken}
       value={draft.gmToken} onChange={(gmToken) => onChange({ gmToken })} />
-    {mode ? <ChannelConditionalReveal field={mode} fields={fields} value={draft.gmMode}
+    {mode ? <BrokerConditionalReveal field={mode} fields={fields} value={draft.gmMode}
       onChange={(gmMode) => onChange({ gmMode: gmMode as SignalDraft['gmMode'] })}
       renderField={(field) => {
         const directory = field.kind === 'directory'

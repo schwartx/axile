@@ -4,7 +4,7 @@ import { ChoiceGroup } from '@/components/ui/ChoiceGroup'
 import { ConnectionField } from '@/components/ui/ConnectionField'
 import { PythonWorkbenchPane } from '@/components/ui/PythonWorkbenchPane'
 import { Skeleton, SkeletonLines } from '@/components/ui/Skeleton'
-import { useChannelCatalogStore } from '@/stores/channels'
+import { useBrokerCatalogStore } from '@/stores/brokers'
 import { SignalFuturesConnection } from './SignalFuturesConnection'
 import { SignalGmConnection } from './SignalGmConnection'
 import { SignalQuoteTest } from './SignalQuoteTest'
@@ -50,19 +50,19 @@ export function SignalSources({ editorOnly, functionEntry, value, onChange, iden
 }) {
   const [skeletonKind, setSkeletonKind] = useState<SignalDraft['quoteKind']>('')
   const [quoteEditorStatus, setQuoteEditorStatus] = useState<HTMLDivElement | null>(null)
-  const channels = useChannelCatalogStore((state) => state.channels)
+  const brokers = useBrokerCatalogStore((state) => state.brokers)
   const sourceErrorId = useId()
   const custom = value.quoteKind === 'custom'
   const update = (next: Partial<SignalDraft>) => onChange({ ...value, ...next })
   const quoteFields = value.quoteKind && (
     <div key={value.quoteKind} className={`relative isolate grid min-w-0 gap-3 min-h-0 flex-1 ${custom ? 'grid-rows-[minmax(0,1fr)] max-lg:min-h-72' : 'content-start overflow-y-auto'}`}>
       {value.quoteKind === 'gm' && <SignalGmConnection draft={value} errors={quoteErrors} onChange={update} />}
-      {value.quoteKind === 'channel' && <div className="grid gap-1.5 border-t border-line pt-4">
+      {value.quoteKind === 'broker' && <div className="grid gap-1.5 border-t border-line pt-4">
         <h2 className="text-base font-semibold text-ink-1">公共行情</h2>
         <p className="text-sm text-ink-2">自动读取最新价、标记价和盘口。跟随时沿用参数账户的网络和代理，补取持仓期间的资金费。</p>
       </div>}
       {(value.quoteKind === 'ctp' || value.quoteKind === 'tq') && <SignalFuturesConnection
-        channel={value.quoteKind} draft={value} errors={quoteErrors} onChange={update} />}
+        broker_type={value.quoteKind} draft={value} errors={quoteErrors} onChange={update} />}
       {value.quoteKind === 'tushare' && <div className="grid min-w-0 gap-3">
         <ConnectionField label="Tushare Token" kind="secret" required error={quoteErrors?.tushareToken}
           value={value.tushareToken} onChange={(tushareToken) => update({ tushareToken })} />
@@ -94,7 +94,7 @@ export function SignalSources({ editorOnly, functionEntry, value, onChange, iden
             setSkeletonKind(window.matchMedia('(prefers-reduced-motion: reduce)').matches ? '' : quoteKind)
             update({ quoteKind })
           }}
-          options={signalQuoteOptions(market, channels ?? [])} />
+          options={signalQuoteOptions(market, brokers ?? [])} />
         {quoteErrors?.quoteKind && <p id={sourceErrorId} role="alert" className="mt-1 text-xs text-warn">{quoteErrors.quoteKind}</p>}
       </div>
     </div>}

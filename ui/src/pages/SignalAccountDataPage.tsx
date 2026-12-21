@@ -12,8 +12,8 @@ import {
   signalQuoteConfig, signalQuoteErrors, type SignalConfig,
 } from '@/features/signal/signalData'
 import { useRead } from '@/lib/hooks/useRead'
-import { useChannelCatalogStore } from '@/stores/channels'
-import type { Account, ChannelCapability } from '@/types/api'
+import { useBrokerCatalogStore } from '@/stores/brokers'
+import type { Account, BrokerCapability } from '@/types/api'
 
 type SignalDataProps = {
   onExitEditor?: () => void
@@ -28,27 +28,27 @@ export function SignalAccountDataPage(props: SignalDataProps) {
   const { id, account } = props
   const config = useRead(useCallback((signal: AbortSignal) => getSignalConfig(id, signal), [id]),
     { queryKey: `signal-settings:${id}` })
-  const channels = useChannelCatalogStore((state) => state.channels)
-  const market = portfolioMarketDescriptor(channels ?? [], account.market)
-  const catalogError = useChannelCatalogStore((state) => state.error)
-  const refreshCatalog = useChannelCatalogStore((state) => state.refresh)
+  const brokers = useBrokerCatalogStore((state) => state.brokers)
+  const market = portfolioMarketDescriptor(brokers ?? [], account.market)
+  const catalogError = useBrokerCatalogStore((state) => state.error)
+  const refreshCatalog = useBrokerCatalogStore((state) => state.refresh)
   if (config.data && market) return <SignalDataEditor {...props} market={market} initial={config.data.account_config} />
   return <section>
     {config.error ? <EditError error={config.error} onRetry={config.refresh} />
-      : !market && (catalogError || channels)
+      : !market && (catalogError || brokers)
         ? <EditError error={catalogError ?? new Error('所选市场未注册')} onRetry={refreshCatalog} />
         : <EditLoading bare />}
   </section>
 }
 
 function SignalDataEditor({ onExitEditor, id, account, section, market, initial, onSaved, onSavingChange }: SignalDataProps & {
-  market: ChannelCapability
+  market: BrokerCapability
   initial: SignalConfig
 }) {
   const diff = useSavedCodeDiff()
   const [baseline, setBaseline] = useState(() => ({
     ...configToSignalDraft(initial), currency: initial.manual_assets?.currency ?? market.currency,
-    quoteChannel: market.channel, executionTimeout: String(account.execution_timeout),
+    quoteBroker: market.broker_type, executionTimeout: String(account.execution_timeout),
   }))
   const configured = baseline.quoteKind === 'custom'
   const editorOnly = !!onExitEditor

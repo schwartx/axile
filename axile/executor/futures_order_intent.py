@@ -1,4 +1,4 @@
-"""期货渠道共享的开平意图翻译。"""
+"""期货交易接口共享的开平意图翻译。"""
 
 from axile.executor import asset_observations
 from axile.executor.constants.trading import OrderDirection
@@ -19,7 +19,7 @@ def single_order_offset(runtime, symbol, direction, volume, position_side):
     if not is_close_intent(direction, position_side):
         return "open"
     ledger = runtime.ledger
-    if ledger.execution is None and (runtime.channel_type == "ctp" or not ledger.has_basis):
+    if ledger.execution is None and (runtime.broker_type == "ctp" or not ledger.has_basis):
         asset_observations.get_account_assets(runtime)
     policy = runtime.config.futures_close_policy if ledger.execution is not None else FuturesClosePolicy()
     rules = runtime.broker.futures_exchange(symbol), policy.overrides, policy.fallback

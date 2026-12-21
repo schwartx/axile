@@ -1,4 +1,4 @@
-"""读取渠道字典或 SDK 对象字段，数值转换失败时返回零。"""
+"""读取交易接口字典或 SDK 对象字段，数值转换失败时返回零。"""
 
 import math
 from typing import Any

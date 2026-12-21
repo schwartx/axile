@@ -134,7 +134,7 @@ message Termination {
 }
 message Assets {
   reserved 1 to 6;
-  // Full public AccountAssets representation, including channel-specific positions.
+  // Full public AccountAssets representation, including broker-specific positions.
   bytes assets_json = 7;
 }
 message StatementDate { string day = 1; }
@@ -218,7 +218,7 @@ message Instruments { repeated Instrument rows = 1; }
 // One outstanding demand per stream. Native unary GetInstruments remains independent.
 message CatalogDemand {
   string source_epoch = 1;
-  string channel = 2;
+  string broker_type = 2;
   bool enabled = 3;
   string last_execution = 4;
   repeated string symbols = 5;
@@ -290,7 +290,7 @@ message RepairProgress { string progress_id = 1; uint32 done = 2; uint32 total =
 message AccountBasic {
   string name = 1;
   optional string remark = 2;
-  string trade_channel = 3;
+  string broker_type = 3;
   string market = 4;
   string currency = 5;
   optional double long_leverage = 6;
@@ -378,7 +378,7 @@ message QuotaMessage {
 message ArchivedAccount {
   int64 account_id = 1;
   string name = 2;
-  string trade_channel = 3;
+  string broker_type = 3;
   string market = 4;
   optional int64 portfolio_id = 5;
   string archived_at = 6;

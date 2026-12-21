@@ -77,7 +77,7 @@ def test_0034_invalid_artifact_selector_blocks_downgrade_without_mutation(main_d
     native_store_call(main_database, "migration_upgrade", {"public": "0034"})
     with closing(oracle_connect(main_database)) as connection, connection:
         content = json.loads(connection.execute("SELECT content FROM execution_artifact WHERE id=4").fetchone()[0])
-        content["business_facts_ref"]["select_fields"] = ["channel_type"]
+        content["business_facts_ref"]["select_fields"] = ["broker_type"]
         connection.execute("UPDATE execution_artifact SET content=? WHERE id=4", (json.dumps(content),))
     before = _dump(main_database)
     with pytest.raises(_core.NativeError):

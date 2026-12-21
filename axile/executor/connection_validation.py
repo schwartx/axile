@@ -1,10 +1,10 @@
-"""临时验证只管理生命周期，渠道连接步骤和账户核对与正式连接共用。"""
+"""临时验证只管理生命周期，交易接口连接步骤和账户核对与正式连接共用。"""
 
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-from axile.channels import get_channel
-from axile.channels.contracts import ConnectionProgress
+from axile.brokers import get_broker_plugin
+from axile.brokers.contracts import ConnectionProgress
 from axile.executor import ctp
 from axile.executor.connection_progress import (
     ConnectionProgressTracker,
@@ -19,7 +19,7 @@ from axile.ledger import Ledger
 
 
 @contextmanager
-def validation_progress(channel: str, report: ConnectionProgress) -> Iterator[None]:
+def validation_progress(broker_type: str, report: ConnectionProgress) -> Iterator[None]:
     """把共用过程快照适配为验证任务事件，保留完整表格的按需读取。"""
     previous: dict[str, dict] = {}
 
@@ -31,7 +31,7 @@ def validation_progress(channel: str, report: ConnectionProgress) -> Iterator[No
             details = data.get("tables", {}).get(step["id"], step.get("details"))
             report(step["id"], step["status"], details)
 
-    tracker = ConnectionProgressTracker(channel, "validation", observe)
+    tracker = ConnectionProgressTracker(broker_type, "validation", observe)
     with connection_progress_scope(tracker):
         try:
             yield
@@ -43,16 +43,16 @@ def validation_progress(channel: str, report: ConnectionProgress) -> Iterator[No
             raise
 
 
-def validate_channel_connection(channel: str, config: BaseAccountConfig, report: ConnectionProgress, probe) -> None:
+def validate_broker_connection(broker_type: str, config: BaseAccountConfig, report: ConnectionProgress, probe) -> None:
     """独立验证实际柜台，不创建常驻账户或执行器。"""
-    plugin = get_channel(channel)
+    plugin = get_broker_plugin(broker_type)
     if plugin.create_broker is None:
-        raise ValueError("该渠道不支持连接交易账户")
-    with validation_progress(channel, report):
+        raise ValueError("该交易接口不支持连接交易账户")
+    with validation_progress(broker_type, report):
         broker = plugin.create_broker(config)
         try:
             ledger = Ledger()
-            guard = ctp.validation_quota() if channel == "ctp" else Quota.standalone(channel)
+            guard = ctp.validation_quota() if broker_type == "ctp" else Quota.standalone(broker_type)
             monitor = broker.connection
             report_assets(monitor, probe(broker, ledger, guard))
             sync_orders(ledger, guard.dispatch, broker.get_pending_orders)

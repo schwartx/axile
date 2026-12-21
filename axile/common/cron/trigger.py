@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 
-from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
+from axile.brokers.schedule_clock import SCHEDULER_TIMEZONE
 from axile.common.cron.fields import BaseField, DayOfMonthField, DayOfWeekField, MonthField, WeekField
 
 

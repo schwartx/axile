@@ -17,7 +17,7 @@ pub type ResultRow = (
     Vec<OrderRow>,
 );
 
-/// 自有快照。外部模型和渠道回调只在释放账本借用后构造。
+/// 自有快照。外部模型和交易接口回调只在释放账本借用后构造。
 pub struct Summary {
     pub rows: Vec<(
         ResultRow,

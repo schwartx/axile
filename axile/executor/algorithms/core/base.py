@@ -34,12 +34,12 @@ class AlgorithmMetadata:
         新建算法配置时使用的默认参数。
     params_schema : dict[str, object]
         参数模型对应的 JSON Schema。
-    channels : frozenset[str] | None
-        支持的交易渠道集合；为 ``None`` 时表示全渠道通用。
+    brokers : frozenset[str] | None
+        支持的交易接口集合；为 ``None`` 时表示全交易接口通用。
     order_param_models : frozenset[str] | None
         算法适配的订单参数模型集合；为 ``None`` 时表示全模型通用。
-        与 ``channels`` 正交:channels 约束"能不能跑",本字段约束"跑的时候
-        下单参数语义能不能被渠道满足",供配置期配对校验。
+        与 ``brokers`` 正交:brokers 约束"能不能跑",本字段约束"跑的时候
+        下单参数语义能不能被交易接口满足",供配置期配对校验。
     params_class : type | None
         参数模型类型；为 ``None`` 时表示算法自行处理原始参数对象。
     slots : frozenset[AlgorithmSlot] | None
@@ -53,15 +53,15 @@ class AlgorithmMetadata:
     description: str
     default_params: dict[str, object]
     params_schema: dict[str, object]
-    channels: frozenset[str] | None
+    brokers: frozenset[str] | None
     order_param_models: frozenset[str] | None = None
     params_class: type | None = None
     slots: frozenset[AlgorithmSlot] | None = None
 
-    def check_channel(self, channel: str, model: OrderParamModel | None, label: str = "算法") -> None:
-        """保存和执行共用渠道限制，尚未声明的委托模型留到执行时核对。"""
-        if self.channels is not None and channel not in self.channels:
-            raise ValueError(f"{label} {self.name} 不支持渠道 {channel}，仅支持 {sorted(self.channels)}")
+    def check_broker(self, broker_type: str, model: OrderParamModel | None, label: str = "算法") -> None:
+        """保存和执行共用交易接口限制，尚未声明的委托模型留到执行时核对。"""
+        if self.brokers is not None and broker_type not in self.brokers:
+            raise ValueError(f"{label} {self.name} 不支持交易接口 {broker_type}，仅支持 {sorted(self.brokers)}")
         if model is not None and self.order_param_models is not None and model.value not in self.order_param_models:
             raise ValueError(f"{label} {self.name} 不支持委托模型 {model.value}")
 
@@ -73,11 +73,11 @@ class AlgorithmMetadata:
 
     def __str__(self) -> str:
         """返回紧凑的算法元数据字符串表示."""
-        channels_str = "all" if self.channels is None else sorted(self.channels)
+        brokers_str = "all" if self.brokers is None else sorted(self.brokers)
         slots_str = "all" if self.slots is None else sorted(self.slots)
         return (
             f"AlgorithmMetadata(name={self.name}, "
-            f"channels={channels_str}, "
+            f"brokers={brokers_str}, "
             f"slots={slots_str}, "
             f"params_class={self.params_class.__name__ if self.params_class else None})"
         )
@@ -97,7 +97,7 @@ ALL_ORDER_PARAM_MODELS: list[OrderParamModel] = [
 def register_algorithm(
     name: str,
     *,
-    channels: list[str] | None = None,
+    brokers: list[str] | None = None,
     order_param_models: list[OrderParamModel] | None = None,
     params_class: type | None = None,
     slots: list[AlgorithmSlot] | None = None,
@@ -112,16 +112,16 @@ def register_algorithm(
     ----------
     name : str
         算法名称。
-    channels : list[str] | None, default=None
-        支持的交易渠道列表；为空时表示所有渠道都可使用。
+    brokers : list[str] | None, default=None
+        支持的交易接口列表；为空时表示所有交易接口都可使用。
     order_param_models : list[OrderParamModel] | None, default=None
         算法适配的订单参数模型列表；为空时表示全模型通用。
-        供账户配置期与渠道的 ``ChannelPlugin.order_param_model`` 配对校验。
+        供账户配置期与交易接口的 ``BrokerPlugin.order_param_model`` 配对校验。
     params_class : type | None, default=None
         算法参数模型类型；为空时表示算法自行解释参数对象。
     slots : list[AlgorithmSlot] | None, default=None
         算法适用的槽位列表；``None`` 表示主交易与清仓两槽通用，
-        空列表 ``[]`` 表示两槽都不适用。与 ``channels`` 不同，此处空列表
+        空列表 ``[]`` 表示两槽都不适用。与 ``brokers`` 不同，此处空列表
         不等价于 ``None``，用于把特种任务（如期权行权）排除在两槽之外。
     label : str | None, default=None
         面向用户的算法名称；为空时使用注册名称。
@@ -137,7 +137,7 @@ def register_algorithm(
 
     Notes
     -----
-    装饰器执行时只登记元数据，不做兼容性校验；真正的渠道校验延后到
+    装饰器执行时只登记元数据，不做兼容性校验；真正的交易接口校验延后到
     ``resolve_algorithm``，这样模块导入阶段不会因为当前上下文缺失而失败。
     槽位不参与执行期校验，仅供上层（如 UI）过滤候选算法。
     """
@@ -167,7 +167,7 @@ def register_algorithm(
             description=resolved_description,
             default_params=resolved_defaults,
             params_schema=params_schema,
-            channels=frozenset(str(channel) for channel in channels) if channels else None,
+            brokers=frozenset(str(broker_type) for broker_type in brokers) if brokers else None,
             order_param_models=frozenset(str(model) for model in order_param_models) if order_param_models else None,
             params_class=params_class,
             slots=frozenset(slots) if slots is not None else None,
@@ -200,7 +200,7 @@ def _ensure_algorithms_loaded() -> None:
 
 def get_algorithm(name: str) -> AlgorithmFunc:
     """
-    读取已注册的算法函数，不做渠道兼容性验证。
+    读取已注册的算法函数，不做交易接口兼容性验证。
 
     Parameters
     ----------
@@ -245,16 +245,16 @@ def get_algorithm_metadata(name: str) -> AlgorithmMetadata:
     return _algorithm_registry[name]
 
 
-def resolve_algorithm_metadata(name: str, channel: str, model: OrderParamModel) -> AlgorithmMetadata:
-    """按渠道与委托模型检查算法，执行函数和参数取自同一份注册信息。"""
+def resolve_algorithm_metadata(name: str, broker_type: str, model: OrderParamModel) -> AlgorithmMetadata:
+    """按交易接口与委托模型检查算法，执行函数和参数取自同一份注册信息。"""
     meta = get_algorithm_metadata(name)
-    meta.check_channel(channel, model)
+    meta.check_broker(broker_type, model)
     return meta
 
 
-def resolve_algorithm(name: str, channel: str, model: OrderParamModel) -> AlgorithmFunc:
-    """返回适用于当前渠道和委托参数模型的算法函数。"""
-    return resolve_algorithm_metadata(name, channel, model).func
+def resolve_algorithm(name: str, broker_type: str, model: OrderParamModel) -> AlgorithmFunc:
+    """返回适用于当前交易接口和委托参数模型的算法函数。"""
+    return resolve_algorithm_metadata(name, broker_type, model).func
 
 
 def list_algorithms() -> list[str]:

@@ -17,7 +17,7 @@ const statuses: Record<string, string> = {
 const identifiers = new Set(['order_sys_id', 'order_ref', 'cl_ord_id', 'exchange_order_id', 'client_order_id'])
 
 /** 展示成交记录自身提供的信息，主表字段不重复；缺失项不创建占位行。 */
-export function tradeDetails(trade: AccountTrade, channel?: string): TradeDetail[] {
+export function tradeDetails(trade: AccountTrade, broker_type?: string): TradeDetail[] {
   const fields = Object.entries(labels).flatMap(([key, label]) => {
     const value = trade.attributes?.[key]
     if (!value || ((key === 'cl_ord_id' || key === 'exchange_order_id') && value === trade.order_id)) return []
@@ -27,6 +27,6 @@ export function tradeDetails(trade: AccountTrade, channel?: string): TradeDetail
     return [{ key, label, text, copyable: identifiers.has(key) }]
   })
   if (trade.exchange_trade_id) fields.push({ key: 'exchange_trade_id', label: '交易所成交编号', text: trade.exchange_trade_id, copyable: true })
-  if (channel === 'gm' && trade.offset) fields.push({ key: 'offset', label: '开平', text: orderOffset(trade.offset), copyable: false })
+  if (broker_type === 'gm' && trade.offset) fields.push({ key: 'offset', label: '开平', text: orderOffset(trade.offset), copyable: false })
   return fields
 }

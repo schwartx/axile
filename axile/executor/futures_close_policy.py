@@ -52,7 +52,7 @@ class FuturesClosePolicy:
 
 @dataclass(kw_only=True)
 class FuturesCloseCapability:
-    """供公共前端渲染模式与预设，不要求前端判断渠道名称。"""
+    """供公共前端渲染模式与预设，不要求前端判断交易接口名称。"""
 
     modes: list[CloseMode]
     preset_version: str

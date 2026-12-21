@@ -1,4 +1,4 @@
-"""把 Rust 发出的单次命令翻译为渠道调用。SDK 请求期间不持有账本借用。"""
+"""把 Rust 发出的单次命令翻译为交易接口调用。SDK 请求期间不持有账本借用。"""
 
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ def answer(
 
 
 def perform(pump, owner, cmd: Any) -> tuple:
-    """按执行计划调用一次渠道操作，回执交还原始执行身份。"""
+    """按执行计划调用一次交易接口操作，回执交还原始执行身份。"""
     match cmd.kind:
         case "plan":
             from axile.executor.planning import plan
@@ -146,7 +146,7 @@ def _submit(pump, owner, cmd: Any) -> str:
 
     def validate() -> None:
         pump.checkpoint(symbol)
-        if owner.channel_type == "ctp":
+        if owner.broker_type == "ctp":
             _require_ctp_order_ready(owner, pump.execution_id)
         _authorize(pump, cmd)
         validate_quote(owner, symbol, quote, purpose)
@@ -244,7 +244,7 @@ def _read_result_assets(owner, pump) -> tuple[AccountAssets, str | None]:
         ).settlement_snapshot()
     except (ExecutionTerminated, MemoryError):
         raise
-    except Exception as exc:  # noqa: BLE001 - 收尾必须保留渠道 SDK 查询失败前的执行证据
+    except Exception as exc:  # noqa: BLE001 - 收尾必须保留交易接口 SDK 查询失败前的执行证据
         if getattr(exc, "requires_session_recovery", False):
             raise
         owner.logger.exception("执行收尾持仓查询失败")
@@ -252,7 +252,7 @@ def _read_result_assets(owner, pump) -> tuple[AccountAssets, str | None]:
 
 
 def order_rejected(exc: Exception) -> bool:
-    """只接受柜台同步拒绝码或渠道确认的拒单。"""
+    """只接受柜台同步拒绝码或交易接口确认的拒单。"""
     return getattr(exc, "return_code", None) is not None or getattr(exc, "order_rejected", False)
 
 
@@ -291,7 +291,7 @@ def place_order(
                     purpose = "sizing" if kind == OrderType.MARKET else "order"
 
                     def validate() -> None:
-                        if runtime.channel_type == "ctp":
+                        if runtime.broker_type == "ctp":
                             _require_ctp_order_ready(runtime)
                         runtime.ledger.check_submission(normalized_symbol)
                         error = (
@@ -365,12 +365,12 @@ def _send_order(
     price: float = 0,
     **kwargs: object,
 ) -> Order:
-    if runtime.channel_type == "sim":
+    if runtime.broker_type == "sim":
         return runtime.broker.place_order(authorize, symbol, direction, order_type, volume, price, **kwargs)
-    if runtime.channel_type in {"ctp", "tq"}:
+    if runtime.broker_type in {"ctp", "tq"}:
         from axile.executor.futures_order_intent import single_order_offset
 
-        if runtime.channel_type == "ctp":
+        if runtime.broker_type == "ctp":
             from axile.executor.ctp_input_validation import validate_instrument
 
             validate_instrument(symbol)
@@ -386,14 +386,14 @@ def _send_order(
         if infer_offset:
             kwargs["offset_flag"] = single_order_offset(runtime, symbol, direction, volume, kwargs.get("position_side"))
 
-        if runtime.channel_type == "tq":
+        if runtime.broker_type == "tq":
             return runtime.broker.place_order(
                 symbol, direction, order_type, volume, price, offset_flag=kwargs["offset_flag"], authorize=authorize
             )
         broker = runtime.broker
         req, order = broker.prepare_order(symbol, direction, order_type, volume, price, **kwargs)
         return broker.send_prepared_order(req, order, authorize=partial(authorize, order))
-    if runtime.channel_type == "rebalance_signal":
+    if runtime.broker_type == "rebalance_signal":
         return runtime.broker.place_order(
             symbol,
             direction,
@@ -405,7 +405,7 @@ def _send_order(
             execution_id=runtime.ledger.execution,
             **kwargs,
         )
-    if runtime.channel_type == "gm":
+    if runtime.broker_type == "gm":
         from axile.executor.gm import reports
 
         if direction == OrderDirection.SELL:
@@ -417,6 +417,6 @@ def _send_order(
     order = runtime.broker.place_order(
         symbol=symbol, direction=direction, order_type=order_type, volume=volume, price=price, **kwargs
     )
-    if runtime.channel_type == "gm":
+    if runtime.broker_type == "gm":
         order = runtime.ledger.stock_report(order)
     return order

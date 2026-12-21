@@ -12,7 +12,7 @@ from fastapi import HTTPException
 from google.protobuf.message import DecodeError
 from loguru import logger
 
-from axile.channels import get_channel
+from axile.brokers import get_broker_plugin
 from axile.common.serialization import to_payload
 from axile.executor import asset_observations, ctp
 from axile.executor.algorithms.utils.clock import clock_now_ms
@@ -244,9 +244,9 @@ class AccountService(AccountServiceServicer):
 
     async def GetSignalParameters(self, request, context):
         """来源账户只返回计算所需的合约参数。"""
-        provider = get_channel(self.runtime.config.trade_channel).signal_parameters
+        provider = get_broker_plugin(self.runtime.config.broker_type).signal_parameters
         if provider is None:
-            raise NotImplementedError("渠道不支持合约参数")
+            raise NotImplementedError("交易接口不支持合约参数")
         await self.runtime.require_idle()
         values = await self.runtime.read(lambda owner: provider(owner, list(request.symbols)))
         return pb.SignalParameters(parameters_json=encode(values))
@@ -285,7 +285,7 @@ class AccountService(AccountServiceServicer):
         return await native_call(self.runtime.catalog.fetch, request)
 
     async def _ctp(self, query):
-        if str(self.runtime.config.trade_channel) != "ctp":
+        if str(self.runtime.config.broker_type) != "ctp":
             raise NotImplementedError("此账户不支持该查询")
         return await self.runtime.read(query)
 
@@ -402,6 +402,6 @@ class AccountService(AccountServiceServicer):
         return await activity.sync(self.runtime, request)
 
     async def CancelOrder(self, request, context):
-        """命令回执不包含渠道原始报文。"""
+        """命令回执不包含交易接口原始报文。"""
         receipt = await orders.cancel(self.runtime, request)
         return pb.CommandResult(result_json=encode(display_fields(receipt)))

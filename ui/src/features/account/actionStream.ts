@@ -33,7 +33,7 @@ export interface ActionLine {
   good: boolean
 }
 
-/** 渠道声明的动作流数量与价格展示单位。 */
+/** 交易接口声明的动作流数量与价格展示单位。 */
 export interface ActionDisplayUnits {
   quantityLabel?: string
   quantityMaxDecimals?: number
@@ -66,7 +66,7 @@ function fmtQty(v: number | null, units: ActionDisplayUnits): string {
   return units.quantityLabel ? `${value} ${units.quantityLabel}` : value
 }
 
-/** 价格按通用精度格式化，并在渠道声明时追加报价单位。 */
+/** 价格按通用精度格式化，并在交易接口声明时追加报价单位。 */
 function fmtPrice(v: number | null, units: ActionDisplayUnits): string {
   if (v == null) return ''
   const value = v.toLocaleString('zh-CN', { maximumFractionDigits: 6 })
@@ -278,7 +278,7 @@ function causalRank(e: ExecutionEvent): number {
  *
  * @param events - 整条执行的事件流（`GET .../events`）。
  * @param symbol - 目标品种。
- * @param units - 渠道声明的数量与价格展示单位。
+ * @param units - 交易接口声明的数量与价格展示单位。
  * @param orders - 同一品种的订单记录，用于补足旧事件中的定价占位值。
  * @returns 该品种的动作行：决策置顶，其余按 (ts, seq)，追价撤旧单终态已抑制。
  */

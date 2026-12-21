@@ -1,4 +1,4 @@
-//! 引擎按额度安排渠道调用。移交命令不扣额，原请求在渠道领取时再次评估。
+//! 引擎按额度安排交易接口调用。移交命令不扣额，原请求在交易接口领取时再次评估。
 use super::*;
 use crate::control::{Admission, ControlSession};
 
@@ -204,7 +204,7 @@ impl Driver {
         }
         let keys: Vec<_> = self.quota_waits.keys().copied().collect();
         let window = usage.window(wall)?;
-        // 优先级相同则按入队序号。只有可以立即执行的操作才分配渠道线程。
+        // 优先级相同则按入队序号。只有可以立即执行的操作才分配交易接口线程。
         for key in keys {
             let cmd = self.quota_waits.remove(&key).unwrap();
             let check = self.eligible(book, risk, &cmd, now, &risk.controls[&id], &window);

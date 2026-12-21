@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import uuid4
 
-from axile.channels.cn_futures import catalog_year
+from axile.brokers.cn_futures import catalog_year
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso, get_default_clock
 from axile.executor.instrument_catalog_records import Instrument, normalize_catalog_symbol
 
@@ -65,7 +65,7 @@ class CatalogLimits:
 
     @classmethod
     def from_env(cls) -> CatalogLimits:
-        """配置等待完整响应的预算，与渠道请求发送间隔分别处理。"""
+        """配置等待完整响应的预算，与交易接口请求发送间隔分别处理。"""
         defaults = cls()
         source = float(os.getenv("AXILE_CATALOG_SOURCE_TIMEOUT", str(defaults.source)))
         refresh = float(os.getenv("AXILE_CATALOG_REFRESH_TIMEOUT", str(defaults.refresh)))
@@ -86,7 +86,7 @@ class _Attempt:
 @dataclass(frozen=True)
 class _Source:
     query: Query
-    channel: str = ""
+    broker_type: str = ""
     last_execution: str = ""
     enabled: bool = True
 
@@ -112,12 +112,12 @@ class InstrumentCatalog:
         self._automatic: tuple[str, float] | None = None
 
     def register(
-        self, name: str, query: Query, *, channel: str = "", last_execution: str = "", enabled: bool = True
+        self, name: str, query: Query, *, broker_type: str = "", last_execution: str = "", enabled: bool = True
     ) -> None:
         """保留已登录会话；只有启用的来源参与公共目录刷新。"""
         with self._lock:
             if not self._closed:
-                self._sources[name] = _Source(query, channel, last_execution, enabled)
+                self._sources[name] = _Source(query, broker_type, last_execution, enabled)
             automatic = self._automatic
         if enabled and automatic is not None and get_default_clock().time() <= automatic[1]:
             self.refresh(automatic[0])
@@ -174,14 +174,14 @@ class InstrumentCatalog:
                 if row.kind == "FUTURE" and row.symbol.casefold().startswith(needle) and not row.expired()
             ]
 
-    def save_signal_specs(self, rows: list[Instrument], channel: str) -> dict[str, Any] | None:
+    def save_signal_specs(self, rows: list[Instrument], broker_type: str) -> dict[str, Any] | None:
         """写入持久规格并更新对应的缓存。"""
         with self._signal_write_lock:
             with self._lock:
                 save = self._save_signal_specs if not self._closed else None
             if save is None:
                 return None
-            receipt = save(rows, channel)
+            receipt = save(rows, broker_type)
             if receipt is not None:
                 kept = set(receipt["kept"])
                 year = catalog_year()
@@ -355,10 +355,10 @@ class InstrumentCatalog:
                         (name, source)
                         for name, source in self._sources.items()
                         if name not in tried
-                        and (not require_specs or source.channel == "ctp")
+                        and (not require_specs or source.broker_type == "ctp")
                         and (name == source_name if source_name is not None else source.enabled)
                     ),
-                    key=lambda item: (item[1].channel == "ctp", item[1].last_execution),
+                    key=lambda item: (item[1].broker_type == "ctp", item[1].last_execution),
                     reverse=True,
                 )
                 if not sources:
@@ -386,7 +386,7 @@ class InstrumentCatalog:
                 if not rows:
                     raise CatalogError("合约查询返回空结果或合约已下市", "CATALOG.NOT_FOUND")
                 for row in rows:
-                    row.validate(require_specs=require_specs or source.channel == "ctp")
+                    row.validate(require_specs=require_specs or source.broker_type == "ctp")
                 if symbols is not None:
                     for symbol in symbols:
                         matches = [r for r in rows if symbol in {r.key, r.symbol}]
@@ -394,7 +394,7 @@ class InstrumentCatalog:
                             raise CatalogError(f"合约资料不存在: {symbol}", "CATALOG.NOT_FOUND")
                         if any(row != matches[0] for row in matches[1:]):
                             raise CatalogError(f"合约代码存在交易所歧义: {symbol}", "CATALOG.AMBIGUOUS")
-                return rows, source.channel
+                return rows, source.broker_type
             except Exception as exc:
                 errors.append(
                     {
@@ -418,7 +418,7 @@ class InstrumentCatalog:
 
     def _fill(self, symbols: list[str], attempt: _Attempt, require_specs: bool) -> None:
         try:
-            rows, channel = self._load(
+            rows, broker_type = self._load(
                 symbols, attempt.deadline, require_specs=require_specs, source_name=attempt.source_name
             )
             with self._lock:
@@ -428,8 +428,8 @@ class InstrumentCatalog:
                         current = self._rows.get(row.key)
                         if row.has_specs or current is None or not current.has_specs:
                             self._rows[row.key] = row
-            if channel == "ctp" and self._save_signal_specs is not None:
-                self.save_signal_specs(rows, channel)
+            if broker_type == "ctp" and self._save_signal_specs is not None:
+                self.save_signal_specs(rows, broker_type)
         except Exception as exc:
             attempt.error = exc
         finally:
@@ -473,13 +473,13 @@ class InstrumentCatalog:
 
     def _refresh(self, task: dict[str, Any]) -> None:
         try:
-            rows, channel = self._load(None, clock_monotonic() + self.limits.refresh, task)
+            rows, broker_type = self._load(None, clock_monotonic() + self.limits.refresh, task)
             with self._lock:
                 if self._closed:
                     raise CatalogError("合约目录已关闭")
                 self._rows = {row.key: row for row in rows}
-            if channel == "ctp" and self._save_signal_specs is not None:
-                self.save_signal_specs(rows, channel)
+            if broker_type == "ctp" and self._save_signal_specs is not None:
+                self.save_signal_specs(rows, broker_type)
             with self._lock:
                 task.update(status="succeeded", phase="ready", records=len(self._rows))
                 self._last_success, self._last_error = clock_now_iso(), None
@@ -528,9 +528,9 @@ class LocalInstrumentCatalogProvider:
         self.catalog = catalog or LOCAL_INSTRUMENT_CATALOG
         self.owner = uuid4().hex
 
-    def bind(self, query: Query, *, channel: str = "") -> None:
+    def bind(self, query: Query, *, broker_type: str = "") -> None:
         """登录完成后注册查询能力。"""
-        self.catalog.register(self.owner, query, channel=channel)
+        self.catalog.register(self.owner, query, broker_type=broker_type)
 
     def ensure(
         self,

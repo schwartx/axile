@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from axile.channels.cn_futures import canonicalize_cn_futures_symbol, catalog_year, czce_is_option_instrument
+from axile.brokers.cn_futures import canonicalize_cn_futures_symbol, catalog_year, czce_is_option_instrument
 from axile.executor.instrument_catalog_records import EXCHANGES, normalize_catalog_symbol
 
 _TRADE_CLASSES = frozenset({"FUTURE", "OPTION"})

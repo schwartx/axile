@@ -1,4 +1,4 @@
-"""渠道独立行情源的运行时契约。"""
+"""交易接口独立行情源的运行时契约。"""
 
 from collections.abc import Callable, Mapping, Sequence
 from typing import Literal, Protocol

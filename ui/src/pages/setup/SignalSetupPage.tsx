@@ -18,18 +18,18 @@ import { preferredSignalAccount } from '@/features/signal/signalAccountSources'
 import { SignalAssetsSetup } from '@/features/signal/SignalAssetsSetup'
 import { SignalLeverageFields } from '@/features/signal/SignalLeverageFields'
 import { SignalSources } from '@/features/signal/SignalSources'
-import { initialSignalDraft, SIGNAL_CHANNEL, signalAccountErrors, signalConfig, signalQuoteErrors, signalQuoteOptions, type SignalDraft } from '@/features/signal/signalData'
+import { initialSignalDraft, SIGNAL_BROKER, signalAccountErrors, signalConfig, signalQuoteErrors, signalQuoteOptions, type SignalDraft } from '@/features/signal/signalData'
 import { createAccount } from '@/lib/api/accounts'
 import { useRemountFade } from '@/lib/viewTransition'
-import { useChannelCatalogStore } from '@/stores/channels'
+import { useBrokerCatalogStore } from '@/stores/brokers'
 import { useDomainStore } from '@/stores/domain'
 
 export function SignalSetupPage() {
   const navigate = useNavigate()
   const portfolios = useDomainStore((state) => state.portfolios)
-  const catalog = useChannelCatalogStore((state) => state.channels)
-  const catalogError = useChannelCatalogStore((state) => state.error)
-  const refreshCatalog = useChannelCatalogStore((state) => state.refresh)
+  const catalog = useBrokerCatalogStore((state) => state.brokers)
+  const catalogError = useBrokerCatalogStore((state) => state.error)
+  const refreshCatalog = useBrokerCatalogStore((state) => state.refresh)
   const { pathname, search } = useLocation()
   const { index: step, steps } = flowOf(pathname, search)
   const nextStep = steps[step + 1]
@@ -38,7 +38,7 @@ export function SignalSetupPage() {
   const revealPortfolios = useRemountFade(Boolean(market))
   const markets = portfolioMarketOptions(catalog ?? [])
   const descriptor = portfolioMarketDescriptor(catalog ?? [], market)
-  const signalDescriptor = catalog?.find((channel) => channel.channel === SIGNAL_CHANNEL)
+  const signalDescriptor = catalog?.find((broker) => broker.broker_type === SIGNAL_BROKER)
   const showShort = descriptor?.ui.show_short_leverage ?? false
   const [leverage, setLeverage] = useState({ long: '1', short: '1' })
   const [portfolioId, setPortfolioId] = useState<number | null>(null)
@@ -58,7 +58,7 @@ export function SignalSetupPage() {
     || (showShort && leverageError(leverage.short, signalDescriptor.leverage) !== null)
     || (portfolioId !== null && !portfolio)
   const cron = scheduleKind && timer ? timerStateToCronExpr(scheduleKind, timer, schedule.night) : ''
-  const gmSessions = descriptor?.channel === 'gm' ? timer?.gm_sessions : null
+  const gmSessions = descriptor?.broker_type === 'gm' ? timer?.gm_sessions : null
   const timerBlocked = !scheduleKind || !timer || Boolean(timerEditorError(timer)) || (timer.autoOn && !cron)
 
   const chooseMarket = (nextMarket: string) => {
@@ -67,12 +67,12 @@ export function SignalSetupPage() {
     if (!next?.market) return
     setMarket(nextMarket)
     setPortfolioId(null)
-    const channel = next.market === 'ctp' ? 'ctp' : next.channel
-    const source = channel === 'ctp' || next.signal_parameters ? preferredSignalAccount(channel) : null
+    const broker_type = next.market === 'ctp' ? 'ctp' : next.broker_type
+    const source = broker_type === 'ctp' || next.signal_parameters ? preferredSignalAccount(broker_type) : null
     setData({
-      ...initialSignalDraft, currency: next.currency, quoteChannel: channel,
+      ...initialSignalDraft, currency: next.currency, quoteBroker: broker_type,
       quoteKind: signalQuoteOptions(next.market, catalog ?? [])[0]!.value,
-      quoteAccountId: channel === 'ctp' ? source : null, followAccountId: channel === 'ctp' ? null : source,
+      quoteAccountId: broker_type === 'ctp' ? source : null, followAccountId: broker_type === 'ctp' ? null : source,
     })
     setTimerDraft(null)
     setShowQuoteErrors(false)
@@ -110,8 +110,8 @@ export function SignalSetupPage() {
       const account = await createAccount({
         name: name.trim(),
         market,
-        trade_channel: SIGNAL_CHANNEL,
-        brokerage: SIGNAL_CHANNEL,
+        broker_type: SIGNAL_BROKER,
+        brokerage: SIGNAL_BROKER,
         portfolio_id: portfolioId,
         account_config: config,
         initial_deposit: { direction: 'deposit', amount: config.manual_assets?.total_asset, occurred_at: new Date().toISOString() },
@@ -121,7 +121,7 @@ export function SignalSetupPage() {
         is_started: timer.autoOn,
         cron_expr: cron,
         supplement: timerSupplement(timer),
-        ...(gmSessions ? { channel_options: { gm: gmSessions } } : {}),
+        ...(gmSessions ? { broker_options: { gm: gmSessions } } : {}),
         algorithm: { method: 'SINGLE-MAKER', params: {} },
         long_leverage: Number(leverage.long),
         short_leverage: showShort ? Number(leverage.short) : 0,
@@ -251,8 +251,8 @@ export function SignalSetupPage() {
       <WizardNav onPrev={previous} onNext={advance} nextDisabled={blocked} />
     </>}>
       {descriptor && scheduleKind && timer ? <TimerEditor
-        tradeChannel={SIGNAL_CHANNEL}
-        scheduleChannel={descriptor.channel}
+        brokerType={SIGNAL_BROKER}
+        scheduleBroker={descriptor.broker_type}
         scheduleKind={scheduleKind}
         nightSchedule={schedule.night}
         value={timer}

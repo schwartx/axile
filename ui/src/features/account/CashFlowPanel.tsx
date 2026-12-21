@@ -10,7 +10,7 @@ import { Topic, useAccountTopic } from '@/lib/api/accountWatch'
 import { useRead } from '@/lib/hooks/useRead'
 import { useDomainStore } from '@/stores/domain'
 import { amount, shanghaiLabel } from '@/features/history/costs'
-import { StatementFlows } from '@/features/channels/ctp/StatementFlows'
+import { StatementFlows } from '@/features/brokers/ctp/StatementFlows'
 import { CashFlowDateTime } from '@/features/account/CashFlowDateTime'
 import { cashFlowTimeError, cashFlowTimestamp } from '@/features/account/cashFlowTime'
 import { useRemountFade } from '@/lib/viewTransition'
@@ -20,7 +20,7 @@ const input = 'w-full rounded-md border border-line bg-field px-3 py-2 text-sm t
 
 /** 账户权益旁的出入金入口与流水弹窗；资金搬家保持中性色。 */
 export function CashFlowPanel({ accountId }: { accountId: number }) {
-  const ctp = useDomainStore(s => s.accounts?.find(a => a.account_id === accountId)?.trade_channel === 'ctp')
+  const ctp = useDomainStore(s => s.accounts?.find(a => a.account_id === accountId)?.broker_type === 'ctp')
   const [review, setReview] = useState(false)
   const [dialogOpen, setDialogOpen] = useState(false)
   const [offset, setOffset] = useState(0)
@@ -123,7 +123,7 @@ export function CashFlowPanel({ accountId }: { accountId: number }) {
       <h3 className="text-sm font-semibold text-ink-2">流水记录</h3>
       <div className="flex flex-wrap gap-2">
         <button type="button" className={button} disabled={busy || page.loading} onClick={() => { void page.refresh() }}>刷新记录</button>
-        {page.data?.sync_supported && <button type="button" className={button} disabled={busy} onClick={() => { void mutate(() => syncCashFlows(accountId), '渠道流水已同步，收益将按最新流水重算') }}>{ctp ? '同步银期转账' : '同步渠道流水'}</button>}
+        {page.data?.sync_supported && <button type="button" className={button} disabled={busy} onClick={() => { void mutate(() => syncCashFlows(accountId), '交易接口流水已同步，收益将按最新流水重算') }}>{ctp ? '同步银期转账' : '同步交易接口流水'}</button>}
         {ctp && <button type="button" className={button} disabled={busy} aria-expanded={review} onClick={() => setReview(!review)}>{review ? '收起结算单' : '历史结算单'}</button>}
         <button ref={recordButton} type="button" className={button} disabled={busy} onClick={() => begin(null)}>录入流水</button>
       </div>
@@ -158,7 +158,7 @@ function CashFlowRow({ flow, busy, voiding, onEdit, onVoid, onCancelVoid, onReso
     <td className="whitespace-nowrap py-3 pr-3 text-ink-2">{statement ? shanghaiLabel(flow.occurred_at).slice(0, 10) + ' 日终' : shanghaiLabel(flow.occurred_at)}</td>
     <td className="whitespace-nowrap pr-3">{flow.direction === 'deposit' ? '入金' : '出金'}</td>
     <td className="whitespace-nowrap pr-3">{amount(flow.amount)}</td>
-    <td className="whitespace-nowrap pr-3 text-ink-3">{statement ? '结算单' : flow.source === 'manual' ? '手工' : '渠道'} · <span className={flow.status === 'pending' ? 'text-warn' : undefined}>{flow.status === 'pending' ? '待核对，未计入' : flow.status === 'void' ? '已撤销' : '已计入'}</span></td>
+    <td className="whitespace-nowrap pr-3 text-ink-3">{statement ? '结算单' : flow.source === 'manual' ? '手工' : '交易接口'} · <span className={flow.status === 'pending' ? 'text-warn' : undefined}>{flow.status === 'pending' ? '待核对，未计入' : flow.status === 'void' ? '已撤销' : '已计入'}</span></td>
     <td className="max-w-48 pr-3"><OverflowText text={flow.note || '—'} /></td>
     <td className="py-2"><div className="flex flex-wrap items-center gap-2">
       {flow.status === 'pending' && <>

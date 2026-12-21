@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 
 import loguru
 
-from axile.channels.rebalance_signal import SIGNAL_EVENT
+from axile.brokers.rebalance_signal import SIGNAL_EVENT
 from axile.common.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATION_CODE
 from axile.common.notification_context import SYSTEM_NOTIFICATION_EVENTS
 from axile.common.notification_function import NotificationFunctionResult

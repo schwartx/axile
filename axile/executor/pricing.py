@@ -1,4 +1,4 @@
-"""渠道提供的原币约束与定量证据。执行目标仅由常驻账本从本轮输入换算。"""
+"""交易接口提供的原币约束与定量证据。执行目标仅由常驻账本从本轮输入换算。"""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ class Pricing(NamedTuple):
 
 
 class ConvertedPricing(Pricing):
-    """渠道冻结的汇率仅用于订单和报告，不参与第二次定量。"""
+    """交易接口冻结的汇率仅用于订单和报告，不参与第二次定量。"""
 
     conversion: PriceValueConversion
 
@@ -37,7 +37,7 @@ class ConvertedPricing(Pricing):
 
 
 def preview_targets(ledger, inputs: list[tuple[str, float, Pricing]]) -> dict[str, TargetSizingDecision]:
-    """读取账本定量结果，并附上渠道冻结的换汇依据。"""
+    """读取账本定量结果，并附上交易接口冻结的换汇依据。"""
     rows = preview_weights(ledger, inputs)
     for symbol, _, spec in inputs:
         if isinstance(spec, ConvertedPricing):
@@ -45,12 +45,12 @@ def preview_targets(ledger, inputs: list[tuple[str, float, Pricing]]) -> dict[st
     return rows
 
 
-def futures_pricing(broker, channel, symbol, price, rule, quote=None):
-    """组合柜台合约规格和用户规则，保留两种期货渠道的定量精度。"""
+def futures_pricing(broker, broker_type, symbol, price, rule, quote=None):
+    """组合柜台合约规格和用户规则，保留两种期货交易接口的定量精度。"""
     mode = str(rule.get("sizing_mode", "weight"))
     precision = None
     step = 1.0
-    if channel == "ctp":
+    if broker_type == "ctp":
         minimum = rule.get("最小交易单位", 1)
         if isinstance(minimum, (float, int)) and not isinstance(minimum, bool):
             step = float(minimum)
@@ -69,7 +69,7 @@ def futures_pricing(broker, channel, symbol, price, rule, quote=None):
             multiplier = float(cast(float | str, native or configured or 0))
         except (TypeError, ValueError):
             multiplier = 0
-    return Pricing(channel, mode, price, multiplier, step, precision)
+    return Pricing(broker_type, mode, price, multiplier, step, precision)
 
 
 def pricing(
@@ -124,12 +124,12 @@ def sizing_inputs(
     *,
     quote: PriceData | None = None,
 ) -> Pricing | TargetSizingDecision:
-    """读取渠道提供的外部定量条件。"""
-    if runtime.channel_type in ("tq", "ctp"):
-        return futures_pricing(runtime.broker, runtime.channel_type, symbol, price, rule, quote)
-    if runtime.channel_type != "sim" and runtime.plugin.sizing_inputs is not None:
+    """读取交易接口提供的外部定量条件。"""
+    if runtime.broker_type in ("tq", "ctp"):
+        return futures_pricing(runtime.broker, runtime.broker_type, symbol, price, rule, quote)
+    if runtime.broker_type != "sim" and runtime.plugin.sizing_inputs is not None:
         return runtime.plugin.sizing_inputs(runtime.broker, symbol, weight, price, assets, rule)
-    if runtime.channel_type == "gm":
+    if runtime.broker_type == "gm":
         mode = "quantity" if rule.get("sizing_mode") == "quantity" else "weight"
         lot = rule.get("一手数量", 100)
         return Pricing("gm", mode, price, step=float(lot) if isinstance(lot, int | float) else 100.0)

@@ -1,11 +1,11 @@
-"""只读调仓规划：复用交易渠道和常驻账本，不启动执行状态机。"""
+"""只读调仓规划：复用交易接口和常驻账本，不启动执行状态机。"""
 
 import json
 from dataclasses import replace
 from decimal import Decimal
 
 from axile.common.china_stock import SHANGHAI
-from axile.common.market_calendar import evaluate_channel_calendar_moment
+from axile.common.market_calendar import evaluate_broker_calendar_moment
 from axile.common.serialization import to_payload
 from axile.executor import pricing
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now
@@ -21,13 +21,13 @@ from axile.server.native_store import native_call, native_operation
 from axile.server.portfolio_runner import PORTFOLIO_FUNCTION_TIMEOUT_SECONDS, calculate_portfolio
 
 
-def _rows(owner, assets, target, channel, rules, forbidden, risk):
+def _rows(owner, assets, target, broker_type, rules, forbidden, risk):
     held = owner.ledger.held_symbols()
-    values = position_targets(target.targets, held, forbidden, risk, channel)
+    values = position_targets(target.targets, held, forbidden, risk, broker_type)
     closed = set(target.closed_symbols)
-    if channel in ("ctp", "tq"):
+    if broker_type in ("ctp", "tq"):
         now = clock_now(tz=SHANGHAI)
-        market = evaluate_channel_calendar_moment(channel, now)
+        market = evaluate_broker_calendar_moment(broker_type, now)
         closed.update(
             values.keys() - product_deadlines(market_window(market, now), list(values.keys() - closed)).keys()
         )
@@ -49,18 +49,18 @@ def _rows(owner, assets, target, channel, rules, forbidden, risk):
     decisions.update(pricing.preview_targets(owner.ledger, inputs))
     if held != owner.ledger.held_symbols():
         raise ValueError("预览期间持仓品种发生变化，请重新预览")
-    rows = [_row(s, decisions.get(s), s in closed, channel) for s in values]
+    rows = [_row(s, decisions.get(s), s in closed, broker_type) for s in values]
     for symbol in sorted((held | target.targets.keys() | closed) - values.keys()):
         reason = "休市，保留原仓" if symbol in closed else "禁止交易，保留原仓"
         rows.append(dict(symbol=symbol, error=reason, delta=None))
     return rows
 
 
-def _row(symbol, decision, closed, channel):
+def _row(symbol, decision, closed, broker_type):
     if closed:
         return dict(symbol=symbol, reason_code=COMMON_SESSION_CLOSED, error="休市，保留原仓", delta=None)
     current, target = decision.current_quantity, decision.target_quantity
-    if channel == "gm" and ((target or 0) < 0 or (current or 0) < 0):
+    if broker_type == "gm" and ((target or 0) < 0 or (current or 0) < 0):
         return dict(symbol=symbol, current_quantity=current, error="股票多头账户不能持有或建立空仓", delta=None)
     delta = None if current is None or target is None else float(Decimal(str(target)) - Decimal(str(current)))
     return {**to_payload(decision, mode="json"), "delta": delta}
@@ -87,13 +87,13 @@ def plan_rebalance(owner, account, target: PortfolioTarget, request):
         account.risk_symbols or [],
         {},
     )
-    token = catalog_frozen.set(account.trade_channel in ("ctp", "tq"))
+    token = catalog_frozen.set(account.broker_type in ("ctp", "tq"))
     try:
         return _rows(
             owner,
             owner.ledger.read_assets(None, execution=None),
             normalized,
-            account.trade_channel,
+            account.broker_type,
             rules,
             forbidden,
             risk,

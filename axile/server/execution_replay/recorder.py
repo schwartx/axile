@@ -41,7 +41,7 @@ class ReplayRecorder:
     root : str | Path
         服务端确定的录制根目录，不从请求取得。
     context : Mapping | None
-        冻结的渠道能力、扩展字段声明和品种语义。
+        冻结的交易接口能力、扩展字段声明和品种语义。
     """
 
     def __init__(

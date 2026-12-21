@@ -29,7 +29,7 @@ def ensure_account_current(account: Account) -> None:
 
 
 def _account_read_request() -> dict[str, object]:
-    """只传入渠道白名单与进程会话快照，账户查询直接返回最终 JSON。"""
+    """只传入交易接口白名单与进程会话快照，账户查询直接返回最终 JSON。"""
     return {**public_fields(include_secrets=True), "live_sessions": public_session_views()}
 
 

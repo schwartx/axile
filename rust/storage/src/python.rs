@@ -400,10 +400,10 @@ fn with_target_canonicalizer<T>(
     let Some(callback) = callback else {
         return task(None);
     };
-    task(Some(&|channel, symbols| {
+    task(Some(&|broker_type, symbols| {
         Python::attach(|py| {
             callback
-                .call1(py, (channel, symbols))?
+                .call1(py, (broker_type, symbols))?
                 .extract::<HashMap<String, String>>(py)
         })
         .map_err(|err| AnalysisError::new("ACCOUNT_TARGET_SYMBOL", err.to_string()))
@@ -431,18 +431,18 @@ fn account_target_view(
 }
 
 #[pyfunction]
-#[pyo3(signature = (bundle_json, channel, canonicalize=None))]
+#[pyo3(signature = (bundle_json, broker_type, canonicalize=None))]
 fn project_target_view(
     py: Python<'_>,
     bundle_json: &str,
-    channel: &str,
+    broker_type: &str,
     canonicalize: Option<Py<PyAny>>,
 ) -> PyResult<Py<PyAny>> {
     let result = py
         .detach(|| {
             let bundle = business_request("target_operation", bundle_json)?;
             with_target_canonicalizer(canonicalize.as_ref(), |aliases| {
-                crate::target_view::account(&bundle, channel, aliases)
+                crate::target_view::account(&bundle, broker_type, aliases)
             })
         })
         .map_err(raise)?;

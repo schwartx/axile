@@ -48,7 +48,7 @@ def probe(broker, ledger, guard):
     broker.connection.step("account_assets", "running")
     catalog = LocalInstrumentCatalogProvider()
     try:
-        catalog.bind(partial(_query_catalog, broker, send), channel="tq")
+        catalog.bind(partial(_query_catalog, broker, send), broker_type="tq")
         ensure = partial(catalog_execution.load_symbols, broker, catalog, check_catalog=broker._catalog_checkpoint)
         return _observe(broker, ledger, send, ensure, None, False)
     finally:

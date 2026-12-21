@@ -32,9 +32,9 @@ class AccountConnectionUnavailable(ConnectionError):
         self.formatted_traceback = "".join(traceback.format_exception(cause)) if cause is not None else None
 
 
-def connection_config_key(channel: object, config: object) -> str:
+def connection_config_key(broker_type: object, config: object) -> str:
     """比较规范化连接配置；签名不公开，也不写日志。"""
-    value = json.dumps([str(channel), config], sort_keys=True, ensure_ascii=False, default=str)
+    value = json.dumps([str(broker_type), config], sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(value.encode()).hexdigest()
 
 
@@ -52,7 +52,7 @@ def begin_connection_instance(account: object) -> ConnectionBinding | None:
     account_id = getattr(account, "id", None)
     if account_id is None:
         return None
-    key = connection_config_key(getattr(account, "trade_channel"), getattr(account, "account_config"))
+    key = connection_config_key(getattr(account, "broker_type"), getattr(account, "account_config"))
     try:
         result = native_operation_sync(
             "connection_begin", {"account_id": account_id, "config_key": key, "instance_id": uuid4().hex}

@@ -1,7 +1,7 @@
 import { Navigate, useOutletContext, useParams } from 'react-router'
 import { useReturnToAccountSettings } from '@/features/account/useAccountSettingsLink'
 import type { AccountEditContext } from '@/features/account/AccountEditGuard'
-import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
+import { SIGNAL_BROKER } from '@/features/signal/signalData'
 import { SignalAccountDataPage } from '@/pages/SignalAccountDataPage'
 import { useToastStore } from '@/stores/ui'
 
@@ -9,7 +9,7 @@ export function SignalFunctionPage({ section }: { section: 'quotes' }) {
   const { data: account, refresh } = useOutletContext<AccountEditContext>()
   const id = Number(useParams().id)
   const returnToSettings = useReturnToAccountSettings()
-  if (account.trade_channel !== SIGNAL_CHANNEL) return <Navigate to={`/accounts/${id}`} replace />
+  if (account.broker_type !== SIGNAL_BROKER) return <Navigate to={`/accounts/${id}`} replace />
   const back = () => returnToSettings(id, section)
   const onSaved = () => {
     void refresh()

@@ -141,7 +141,7 @@ impl Capture {
             .observe(
                 time,
                 topic,
-                Box::new(Fact::Channel(data)),
+                Box::new(Fact::Broker(data)),
                 size + size_of::<Fact>(),
             )
             .map_err(error)

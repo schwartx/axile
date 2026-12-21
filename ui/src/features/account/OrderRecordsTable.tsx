@@ -4,14 +4,14 @@ import { OverflowText } from '@/components/ui/OverflowText'
 import { orderDirection, orderOffset } from '@/features/account/currentOrdersModel'
 import { averageText, orderColumns, orderDetails } from '@/features/account/orderColumns'
 import type { CurrentOrder } from '@/lib/api/orders'
-import type { ChannelCapability } from '@/types/api'
+import type { BrokerCapability } from '@/types/api'
 import { useToastStore } from '@/stores/ui'
 import { RECORD_ROW, RecordTable, type RecordColumn } from '@/features/account/RecordTable'
 
 export function OrderDetails({ order }: { order: CurrentOrder }) {
   return <>
     <dt>成交均价</dt><dd>{averageText(order)}</dd>
-    {order.avg_price != null && <><dt>均价来源</dt><dd>{order.avg_price_source === 'trades' ? '逐笔成交计算' : '渠道返回'}</dd></>}
+    {order.avg_price != null && <><dt>均价来源</dt><dd>{order.avg_price_source === 'trades' ? '逐笔成交计算' : '交易接口返回'}</dd></>}
     {orderDetails(order).map(item => <div key={item.key} className="contents"><dt>{item.label}</dt><dd>{item.text}</dd></div>)}
   </>
 }
@@ -31,10 +31,10 @@ function DetailField({ label, children, wide = false }: { label: string; childre
   </div>
 }
 
-function OrderDetailPanel({ order, channel, units, formatTime, copy, showAverage }: {
+function OrderDetailPanel({ order, broker_type, units, formatTime, copy, showAverage }: {
   order: CurrentOrder
-  channel?: string
-  units?: ChannelCapability['units']
+  broker_type?: string
+  units?: BrokerCapability['units']
   formatTime: Props['formatTime']
   copy: (value?: string, label?: string) => Promise<void>
   showAverage: boolean
@@ -42,7 +42,7 @@ function OrderDetailPanel({ order, channel, units, formatTime, copy, showAverage
   const number = (value: number) => value.toLocaleString('zh-CN', { maximumFractionDigits: 8 })
   const fields = orderDetails(order)
   const commonKeys = new Set(['time_in_force', 'cum_quote'])
-  const columnKeys = new Set(orderColumns(channel).map(column => column.key))
+  const columnKeys = new Set(orderColumns(broker_type).map(column => column.key))
   const common = fields.filter(field => commonKeys.has(field.key) && !columnKeys.has(field.key))
   const extra = fields.filter(field => !commonKeys.has(field.key) && !columnKeys.has(field.key))
   const identities = Object.entries(order.native_identity).filter(([key, value]) => value != null && value !== '' && !columnKeys.has(key))
@@ -55,7 +55,7 @@ function OrderDetailPanel({ order, channel, units, formatTime, copy, showAverage
       {common.map(field => <DetailField key={field.key} label={field.label}>{field.text}</DetailField>)}
       {order.reason && <DetailField label="状态说明" wide>{order.reason}</DetailField>}
       <DetailField label="记录时间">{formatTime(order.create_time)}</DetailField>
-      {showAverage && order.avg_price != null && <DetailField label="均价来源">{order.avg_price_source === 'trades' ? '逐笔成交计算' : '渠道返回'}</DetailField>}
+      {showAverage && order.avg_price != null && <DetailField label="均价来源">{order.avg_price_source === 'trades' ? '逐笔成交计算' : '交易接口返回'}</DetailField>}
       {extra.map(field => <DetailField key={field.key} label={field.label}>{field.text}</DetailField>)}
     </dl>
     {identities.length > 0 && <details className="group mt-3 border-t border-line pt-2">
@@ -84,18 +84,18 @@ interface Props {
   loading?: boolean
   emptyText?: string
   orders: CurrentOrder[]
-  channel?: string
-  units?: ChannelCapability['units']
+  broker_type?: string
+  units?: BrokerCapability['units']
   formatTime: (value: string | null) => string
   action?: (order: CurrentOrder) => ReactNode
   statusText?: (order: CurrentOrder) => string
 }
 
-function Row({ order, channel, units, formatTime, action, statusText, showAverage = true }: Omit<Props, 'orders'> & { order: CurrentOrder }) {
+function Row({ order, broker_type, units, formatTime, action, statusText, showAverage = true }: Omit<Props, 'orders'> & { order: CurrentOrder }) {
   const [expanded, setExpanded] = useState(false)
   const panel = useId()
   const toast = useToastStore(state => state.toast)
-  const columns = orderColumns(channel)
+  const columns = orderColumns(broker_type)
   const status = statusText?.(order) ?? (order.uncertain ? '待确认' : order.status)
   const number = (value: number) => value.toLocaleString('zh-CN', { maximumFractionDigits: 8 })
   const copy = async (value = order.order_id, label = '订单编号') => {
@@ -121,14 +121,14 @@ function Row({ order, channel, units, formatTime, action, statusText, showAverag
     </tr>
     <tr><td colSpan={(showAverage ? 8 : 7) + columns.length + (action ? 1 : 0)} className="p-0">
       <div id={panel} aria-hidden={!expanded} inert={!expanded} className={`grid transition-[grid-template-rows,visibility] duration-200 motion-reduce:transition-none ${expanded ? 'grid-rows-[1fr] visible' : 'grid-rows-[0fr] invisible'}`}>
-        <div className="sticky left-0 min-h-0 min-w-0 max-w-[calc(92vw-44px)] overflow-hidden"><OrderDetailPanel order={order} channel={channel} units={units} formatTime={formatTime} copy={copy} showAverage={showAverage} /></div>
+        <div className="sticky left-0 min-h-0 min-w-0 max-w-[calc(92vw-44px)] overflow-hidden"><OrderDetailPanel order={order} broker_type={broker_type} units={units} formatTime={formatTime} copy={copy} showAverage={showAverage} /></div>
       </div>
     </td></tr>
   </tbody>
 }
 
 export function OrderRecordsTable(props: Props) {
-  const columns = orderColumns(props.channel)
+  const columns = orderColumns(props.broker_type)
   const number = (value: number) => value.toLocaleString('zh-CN', { maximumFractionDigits: 8 })
   const quantity = (volume: number, filled: number) => `${number(volume)} / ${number(filled)}${props.units?.quantity_label ? ` ${props.units.quantity_label}` : ''}`
   const samples: Record<string, string> = { trading_day: '2026-12-28', hedge_flag: '投机/套保', conditions: '立即成交剩余撤销 / 全部数量', filled_amount: '999,999.99', order_business: '普通交易', native_order_type: '止损限价' }

@@ -1,6 +1,6 @@
-import { CommissionRateQuery } from '@/features/channels/ctp/CommissionRateQuery'
-import { MarginRateQuery } from '@/features/channels/ctp/MarginRateQuery'
-import { SettlementStatement } from '@/features/channels/ctp/SettlementStatement'
+import { CommissionRateQuery } from '@/features/brokers/ctp/CommissionRateQuery'
+import { MarginRateQuery } from '@/features/brokers/ctp/MarginRateQuery'
+import { SettlementStatement } from '@/features/brokers/ctp/SettlementStatement'
 import type { AccountTool } from '@/features/tools/ToolsButton'
 
 export const tools = [

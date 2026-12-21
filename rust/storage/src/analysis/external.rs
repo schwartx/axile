@@ -48,7 +48,7 @@ fn history_orders(
         include_str!("history_orders.sql"),
         &[
             &s.account_id,
-            &s.trade_channel,
+            &s.broker_type,
             &s.baseline_time,
             &s.last_time,
             &record.unwrap_or(i64::MIN),
@@ -175,8 +175,8 @@ fn parse(state: &State, q: &Value) -> Result<Vec<Trade>, AnalysisError> {
     let trades: Vec<Trade> = serde_json::from_value(q["trades"].clone())
         .map_err(|e| failure("INVALID_REQUEST", e.to_string()))?;
     let history = q["automatic"] == true;
-    if !trades.is_empty() && history == (state.trade_channel == "ctp") {
-        return Err(failure("INVALID_REQUEST", "当前渠道不支持该成交来源"));
+    if !trades.is_empty() && history == (state.broker_type == "ctp") {
+        return Err(failure("INVALID_REQUEST", "当前交易接口不支持该成交来源"));
     }
     if trades.iter().any(|t| t.history.is_some() != history) {
         return Err(failure("INVALID_REQUEST", "补录成交来源不匹配"));

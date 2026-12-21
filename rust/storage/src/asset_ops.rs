@@ -40,7 +40,7 @@ pub fn asset_snapshot_write(path: &str, request: &Value) -> Result<Value, Analys
         .as_object()
         .is_some_and(|assets| encode::is_asset_observation(assets, result))
     {
-        return Err(invalid("渠道未返回可信账户资产"));
+        return Err(invalid("交易接口未返回可信账户资产"));
     }
     let connection = crate::storage_connection::open_writer(Path::new(path), false)?;
     crate::writer_scope::immediate(&connection, || {

@@ -26,7 +26,7 @@ class PrevCloseAuctionParams:
 
 @register_algorithm(
     "PREV-CLOSE-AUCTION",
-    channels=["gm"],
+    brokers=["gm"],
     order_param_models=[OrderParamModel.DIRECTIONAL],
     params_class=PrevCloseAuctionParams,
     slots=["trade"],
@@ -44,7 +44,11 @@ async def prev_close_auction(ctx: AlgorithmContext) -> None:
         raise ExecutionError("COMMON.NO_AVAILABLE_POSITION", "竞价无法整笔委托当前目标数量", True)
     try:
         price, reference = await ctx.compute(
-            load_percent_limit, ctx.symbol, date.fromisoformat(session["trading_day"]), ctx.params.offset_pct, buy=ctx.buy
+            load_percent_limit,
+            ctx.symbol,
+            date.fromisoformat(session["trading_day"]),
+            ctx.params.offset_pct,
+            buy=ctx.buy,
         )
     except ReferenceUnavailable as exc:
         raise ExecutionError("COMMON.MARKET_DATA.UNAVAILABLE", str(exc), True) from exc

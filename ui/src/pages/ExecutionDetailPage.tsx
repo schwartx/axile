@@ -42,9 +42,9 @@ import { EvidenceExportButton } from '@/features/account/EvidenceExportButton'
 import { Link } from '@/components/ui/nav'
 import { accountAssetTerms, positionValueLabelOf } from '@/features/dashboard/display'
 import { useDomainStore } from '@/stores/domain'
-import { useChannelDescriptor } from '@/stores/channels'
+import { useBrokerDescriptor } from '@/stores/brokers'
 import { useLiveExecStore, useRunning } from '@/stores/liveExec'
-import type { ChannelCapability, ExecOrder, ExecutionArtifact, ExecutionEvent, ExecutionStatus } from '@/types/api'
+import type { BrokerCapability, ExecOrder, ExecutionArtifact, ExecutionEvent, ExecutionStatus } from '@/types/api'
 
 /** 触发来源文案。 */
 const TRIGGER_LABEL: Record<string, string> = { manual: '手动', scheduler: '定时', empty_positions: '清仓' }
@@ -54,7 +54,7 @@ const LIQUIDITY_LABEL: Record<string, string> = { passive: '被动', aggressive:
 const ORDER_TYPE_LABEL: Record<string, string> = { LIMIT: '限价', MARKET: '市价' }
 /** 执行类型文案。 */
 const KIND_LABEL: Record<string, string> = { rebalance: '调仓', clear_positions: '清仓' }
-type DisplayUnits = ChannelCapability['units']
+type DisplayUnits = BrokerCapability['units']
 
 const DEFAULT_UNITS: DisplayUnits = {
   quantity_kind: 'custom',
@@ -64,7 +64,7 @@ const DEFAULT_UNITS: DisplayUnits = {
   notional_label: '',
 }
 
-/** 持仓/成交量按渠道精度格式化，并在需要时追加单位。 */
+/** 持仓/成交量按交易接口精度格式化，并在需要时追加单位。 */
 function fmtQty(v: number, units: DisplayUnits, withUnit = true): string {
   const value = Math.abs(v).toLocaleString('zh-CN', {
     maximumFractionDigits: units.quantity_max_decimals,
@@ -72,7 +72,7 @@ function fmtQty(v: number, units: DisplayUnits, withUnit = true): string {
   return withUnit && units.quantity_label ? `${value} ${units.quantity_label}` : value
 }
 
-/** 价格按通用精度格式化，并追加渠道报价单位。 */
+/** 价格按通用精度格式化，并追加交易接口报价单位。 */
 function fmtPrice(v: number, units: DisplayUnits, currency: string): string {
   const value = Math.abs(v).toLocaleString('zh-CN', { maximumFractionDigits: 6 })
   const label = displayCurrencyUnit(units.price_label || currency)
@@ -271,7 +271,7 @@ function SymbolChainRow({
         <div className="text-sm text-warn">目标 {fmtPosition(s.target, units)} · 实际 {fmtPosition(s.observedAfter, units)} · 相差 {fmtQty(s.target - s.observedAfter, units)}</div>}
       {s.positionPending && (
         <div className="num mt-0.5 text-[13px] text-warn">
-          执行结束时持仓待核对 · 渠道查询 {fmtPosition(s.queriedAfter, units)}
+          执行结束时持仓待核对 · 交易接口查询 {fmtPosition(s.queriedAfter, units)}
           {s.expectedAfter != null && <span> · 待核对仓位 {fmtPosition(s.expectedAfter, units)}</span>}
         </div>
       )}
@@ -551,10 +551,10 @@ export function ExecutionDetailPage() {
   const accounts = useDomainStore((s) => s.accounts)
   const item = accounts?.find((a) => a.account_id === accountId) ?? null
   const currency = currencyOf(item?.currency)
-  const descriptor = useChannelDescriptor(item?.trade_channel)
+  const descriptor = useBrokerDescriptor(item?.broker_type)
   const units = quantityDisplayUnits(descriptor?.units ?? DEFAULT_UNITS)
   const positionValueLabel = positionValueLabelOf(descriptor?.ui)
-  const assetTerms = accountAssetTerms(item?.trade_channel)
+  const assetTerms = accountAssetTerms(item?.broker_type)
 
   const statusFetcher = useCallback(
     (signal: AbortSignal): Promise<ExecutionStatus> =>
@@ -641,7 +641,7 @@ export function ExecutionDetailPage() {
             accountId={accountId}
             page="执行详情"
             name={item?.name}
-            channel={item?.trade_channel}
+            broker_type={item?.broker_type}
             market={item?.market}
             flip={false}
             back={{ to: fromPerformance ? performancePath : journalReturn, label: fromPerformance ? '返回实盘绩效' : '返回执行记录' }}

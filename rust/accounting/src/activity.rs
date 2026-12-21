@@ -89,7 +89,7 @@ pub fn fill_id(key: &FillKey) -> &str {
     if key.1.is_empty() {
         id
     } else {
-        crate::channels::trade_id(&key.2, id)
+        crate::brokers::trade_id(&key.2, id)
     }
 }
 

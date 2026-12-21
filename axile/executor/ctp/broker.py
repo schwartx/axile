@@ -19,8 +19,8 @@ from loguru import logger
 from openctp_ctp import thostmduserapi as md
 from openctp_ctp import thosttraderapi as td
 
-from axile.channels.cn_futures import canonicalize_cn_futures_symbol, czce_is_option_instrument
-from axile.channels.market_data import MarketDataStatus
+from axile.brokers.cn_futures import canonicalize_cn_futures_symbol, czce_is_option_instrument
+from axile.brokers.market_data import MarketDataStatus
 from axile.common.china_futures import (
     native_contract,
 )
@@ -142,7 +142,7 @@ def _error(info, name):
     code = int(getattr(info, "ErrorID", 0) or 0) if info else 0
     if not code:
         return None
-    reason = {31: "资金不足", 3: "CTP 登录校验失败"}.get(code, f"{name}失败，渠道返回错误码 {code}")
+    reason = {31: "资金不足", 3: "CTP 登录校验失败"}.get(code, f"{name}失败，交易接口返回错误码 {code}")
     reason_code = None
     if name == "认证" and code == 7:
         reason = "交易柜台尚未初始化，账户通道暂未就绪"
@@ -444,7 +444,7 @@ class CTPBroker(Broker):
         self._wait(market_login, "行情登录")
 
         self.on_connection("synchronized")
-        self.connection.step("channel_ready", "running")
+        self.connection.step("broker_ready", "running")
         with self._lock:
             self._require_active_connection()
             self._require_market_ready()
@@ -452,7 +452,7 @@ class CTPBroker(Broker):
                 self.on_trade(self._convert_trade(row))
             self._startup_trades.clear()
             self._ready = True
-        self.connection.step("channel_ready", "passed", step_details(self, "channel_ready"))
+        self.connection.step("broker_ready", "passed", step_details(self, "broker_ready"))
         self.connection.succeeded()
 
     def _send(self, name, req, *, rid=None, stage=None, authorize=None):
@@ -1187,8 +1187,7 @@ class CTPBroker(Broker):
             self._invalid_reason = str(reason)
             self._connection_failure = CtpSessionRecoveryRequired(
                 self._invalid_reason,
-                execution_error=getattr(reason, "execution_error", None)
-                or getattr(self, "_connection_error", None),
+                execution_error=getattr(reason, "execution_error", None) or getattr(self, "_connection_error", None),
                 return_code=getattr(reason, "return_code", None),
                 error_id=getattr(reason, "error_id", None),
                 reason_code=getattr(reason, "reason_code", None),
@@ -1681,7 +1680,7 @@ class CTPBroker(Broker):
         return has_intrinsic_value(x, prices[u].last_price)
 
     def account_mark(self):
-        """返回渠道账户标识。"""
+        """返回交易接口账户标识。"""
         c = self._config()
         return f"ctp_{c.broker_id}_{c.investor_id}"
 

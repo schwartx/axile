@@ -2,14 +2,14 @@
 
 from datetime import datetime, timedelta
 
-from axile.channels.gm_sessions import GMSessionSettings
-from axile.common.market_calendar import evaluate_channel_calendar_moment, schedule_windows
-from axile.common.trade_channel import TradeChannel
+from axile.brokers.gm_sessions import GMSessionSettings
+from axile.common.broker_type import BrokerType
+from axile.common.market_calendar import evaluate_broker_calendar_moment, schedule_windows
 from axile.server.db.models.account_settings import SupplementSettings
 
 
 def plan_supplements(
-    channel: TradeChannel | str,
+    broker_type: BrokerType | str,
     cron_expr: str,
     supplement: SupplementSettings,
     base: datetime,
@@ -18,9 +18,9 @@ def plan_supplements(
     """裁掉跨交易窗及撞上下一基础触发的步骤，同时返回需求有效期。"""
     from axile.common.schedule import effective_cron
 
-    trigger = effective_cron(cron_expr, channel, gm_sessions)
+    trigger = effective_cron(cron_expr, broker_type, gm_sessions)
     next_base = trigger.next(base, exclusive=True) if trigger else None
-    decision = evaluate_channel_calendar_moment(channel, base, windows=schedule_windows(channel, gm_sessions))
+    decision = evaluate_broker_calendar_moment(broker_type, base, windows=schedule_windows(broker_type, gm_sessions))
     return plan_steps(supplement, base, next_base, decision.closes_at if decision.allows(base) else base)
 
 

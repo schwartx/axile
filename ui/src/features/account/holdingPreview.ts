@@ -48,7 +48,7 @@ function quantity(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
 }
 
-/** 紧凑显示跨渠道持仓数量，保留最多六位有效小数。 */
+/** 紧凑显示跨交易接口持仓数量，保留最多六位有效小数。 */
 export function formatHoldingQuantity(value: number | null | undefined): string {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return '—'
   if (value === 0) return '0'

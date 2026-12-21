@@ -37,7 +37,7 @@ export function CatalogDownload({ open, load, toggle, browseSearch, onSaved, onB
   }, [load, productRetry])
 
   const options = sources.flatMap(({ value: source, label: groupLabel }) => (accounts ?? []).flatMap(account =>
-    account.trade_channel === source ? [{ value: account.account_id, label: account.name, source, groupLabel }] : []))
+    account.broker_type === source ? [{ value: account.account_id, label: account.name, source, groupLabel }] : []))
   const account = options.find(option => option.value === selectedAccountId) ?? (options.length === 1 ? options[0] : undefined)
   const missingSources = sources.filter(({ value }) => !options.some(option => option.source === value))
 

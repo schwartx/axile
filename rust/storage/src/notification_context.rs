@@ -34,7 +34,7 @@ pub(crate) fn build(request: &Value) -> Result<Value, AnalysisError> {
     }
     let is_test = request["is_test"].as_bool().unwrap_or(false);
     context["execution"]["notified_at"] = context["default_feishu_variables"]["dt"].clone();
-    context["execution"]["channel_type"] = result["channel_type"].clone();
+    context["execution"]["broker_type"] = result["broker_type"].clone();
     context["execution"]["is_test"] = json!(is_test);
     context["is_test"] = json!(is_test);
     context["event_type"] = json!("execution.finished");
@@ -379,7 +379,7 @@ fn result_context(now: &str, account: &Value, result: &Value, inputs: &Value) ->
         || !asset
             .get("market_value")
             .is_some_and(|value| value.is_null() || number(value).is_some())
-        || !result["channel_type"].is_string()
+        || !result["broker_type"].is_string()
         || !matches!(
             metadata["status"].as_str(),
             Some("SUCCEEDED" | "NOOP" | "BLOCKED" | "PARTIAL" | "FAILED")
@@ -503,7 +503,7 @@ pub(crate) fn execution_context(
         ("trigger_source", row["trigger_source"].clone()),
         ("notified_at", row["finished_at"].clone()),
         ("is_test", json!(false)),
-        ("channel_type", account["trade_channel"].clone()),
+        ("broker_type", account["broker_type"].clone()),
     ] {
         execution.insert(key.into(), value);
     }
@@ -541,11 +541,11 @@ mod tests {
     #[test]
     fn outgoing_strategy_does_not_leak_credentials() {
         let row = json!({"execution_id":"execution","kind":"rebalance","status":"FAILED","finished_at":NOW});
-        let account = json!({"id":1,"name":"test","trade_channel":"ctp"});
+        let account = json!({"id":1,"name":"test","broker_type":"ctp"});
         let detail = json!({
             "input":{"algorithm":{"method":"market","api_key":"secret","nested":{"token":"secret","safe":0}}},
             "result":{
-                "channel_type":"ctp", "status":"FAILED",
+                "broker_type":"ctp", "status":"FAILED",
                 "account_assets":{"total_asset":0,"available_cash":0,"market_value":null}
             }
         });

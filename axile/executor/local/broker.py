@@ -7,14 +7,14 @@ from uuid import uuid4
 
 import msgspec
 
-from axile.channels.rebalance_signal import SignalAccountConfig, signal_market_descriptor, signal_order_model
+from axile.brokers.rebalance_signal import SignalAccountConfig, signal_market_descriptor, signal_order_model
 from axile.common.order_param_model import OrderParamModel
 from axile.common.serialization import copy_data, encode_fields, from_payload, to_payload
 from axile.executor.broker import Broker
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import OrderDirection, OrderType, PositionDirection
 from axile.executor.local.contracts import ContractSimulation
-from axile.executor.local.quotes import _read_channel_quotes, read_custom_quotes
+from axile.executor.local.quotes import _read_broker_quotes, read_custom_quotes
 from axile.executor.local.sources import parameter_account_id, signal_market_config
 from axile.executor.pricing import Pricing
 from axile.server import product_rules
@@ -131,7 +131,7 @@ class LocalBroker(Broker):
         else:
             state = self.assets.contract_state or {}
             starts = {leg["symbol"]: leg.get("time", 0) for leg in state.get("legs", {}).values()}
-            rows = _read_channel_quotes(source, symbols, market_config=self.market_config, starts=starts)
+            rows = _read_broker_quotes(source, symbols, market_config=self.market_config, starts=starts)
         self.quotes.update(rows)
         for quote in rows.values():
             self.on_quote(quote)

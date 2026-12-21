@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import type { SystemNotificationResult } from '@/lib/api/init'
 import { orderDirection } from '@/features/account/currentOrdersModel'
 import { portfolioQuantityUnit } from '@/features/portfolio/portfolioMarkets'
-import { useChannelCatalogStore } from '@/stores/channels'
+import { useBrokerCatalogStore } from '@/stores/brokers'
 import { useDomainStore } from '@/stores/domain'
 
 const prefix = 'axile.browserNotifications.'
@@ -74,7 +74,7 @@ const labels: Record<string, string> = { SUCCEEDED: '执行成功', FAILED: '执
 
 export async function displayAccountNotification(event: FeedEvent) {
   const account = useDomainStore.getState().accounts?.find(row => row.account_id === event.id)
-  const unit = portfolioQuantityUnit(useChannelCatalogStore.getState().channels ?? [], account?.market, account?.trade_channel)
+  const unit = portfolioQuantityUnit(useBrokerCatalogStore.getState().brokers ?? [], account?.market, account?.broker_type)
   const fill = (t: Fill) => tradeLine(t, unit)
   let title: string
   let body: string

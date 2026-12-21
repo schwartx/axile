@@ -12,7 +12,7 @@ import { InitWizard } from '@/features/init/InitWizard'
 import { initStatus, initValuesFromStatus, type InitValues } from '@/lib/api/init'
 import { browserTitle } from '@/lib/browserTitle'
 import { useDomainSync } from '@/stores/domain'
-import { useChannelCatalogSync } from '@/stores/channels'
+import { useBrokerCatalogSync } from '@/stores/brokers'
 import { useBusinessSync } from '@/lib/api/businessStream'
 import { DashboardPage } from '@/pages/DashboardPage'
 import { AccountDetailPage } from '@/pages/AccountDetailPage'
@@ -33,7 +33,7 @@ import { CustomCalcDocPage } from '@/pages/docs/CustomCalcDocPage'
 import { NotificationDocPage } from '@/pages/docs/NotificationDocPage'
 import { SignalQuotesDocPage } from '@/pages/docs/SignalQuotesDocPage'
 import {
-  AcctChannel,
+  AcctBroker,
   AcctConnect,
   AcctPortfolio,
   AcctTrade,
@@ -45,7 +45,7 @@ const offlineEditorPath = /^(\/|\/portfolios\/[^/]+\/edit|\/accounts\/[^/]+\/edi
 
 /** 已完成初始化后的正常应用：单点驱动共享领域状态轮询 + 执行实时态 SSE + 滚动复位/恢复。跨两个布局分支。 */
 function ConfiguredApp() {
-  useChannelCatalogSync()
+  useBrokerCatalogSync()
   useDomainSync()
   useBusinessSync()
   return (
@@ -147,7 +147,7 @@ const router = createBrowserRouter([
         element: <WizardLayout />,
         children: [
           { index: true, element: <SetupHub /> },
-          { path: 'acct/channel', element: <AcctChannel /> },
+          { path: 'acct/broker', element: <AcctBroker /> },
           { path: 'acct/connect', element: <AcctConnect /> },
           { path: 'acct/signal', element: <SignalSetupPage /> },
           { path: 'acct/portfolio', element: <AcctPortfolio /> },

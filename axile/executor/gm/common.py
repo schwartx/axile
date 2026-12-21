@@ -159,7 +159,7 @@ def _effect(row: dict[str, Any]) -> str:
 
 
 def convert_gm_trade_to_trade_record(trade: dict[str, Any]) -> Trade | None:
-    """仅将有效成交回报转换为成交；其他回报保留在渠道日志中。"""
+    """仅将有效成交回报转换为成交；其他回报保留在交易接口日志中。"""
     if trade.get("exec_type") != ExecType_Trade:
         logger.warning("GM 非成交执行回报: {}", trade)
         return None

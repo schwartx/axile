@@ -8,16 +8,16 @@ from uuid import NAMESPACE_URL, uuid5
 
 from loguru import logger
 
-from axile.channels.gm_sessions import GMSessionSettings
-from axile.channels.rebalance_signal import schedule_channel as market_channel
-from axile.channels.schedule_clock import (
+from axile.brokers.gm_sessions import GMSessionSettings
+from axile.brokers.rebalance_signal import schedule_broker as market_broker
+from axile.brokers.schedule_clock import (
     CN_FUTURES_DAY_PREPARE,
     CN_FUTURES_NIGHT_PREPARE,
     SCHEDULER_TIMEZONE,
     parse_hhmm,
 )
 from axile.common.cron import Cron
-from axile.common.market_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
+from axile.common.market_calendar import CalendarDecisionStatus, evaluate_broker_calendar_moment, schedule_windows
 from axile.common.schedule import account_cron
 from axile.common.scheduler import Scheduler
 from axile.executor.algorithms.utils.clock import clock_now
@@ -32,23 +32,23 @@ def _now() -> datetime:
 
 
 def _windows(account, clear=False):
-    channel = market_channel(account)
-    sessions = None if clear else GMSessionSettings.from_channel_options(account.channel_options)
-    return channel, schedule_windows(channel, sessions)
+    broker_type = market_broker(account)
+    sessions = None if clear else GMSessionSettings.from_broker_options(account.broker_options)
+    return broker_type, schedule_windows(broker_type, sessions)
 
 
 def market_session(account, point=None, *, clear=False):
     """自动、手动和清仓在连接账户之前确定本次可交易窗口。"""
     point = point or _now()
-    channel, windows = _windows(account, clear)
-    return evaluate_channel_calendar_moment(channel, point, windows=windows)
+    broker_type, windows = _windows(account, clear)
+    return evaluate_broker_calendar_moment(broker_type, point, windows=windows)
 
 
 def opening_delay(account):
     """休市时等到下一个交易窗口，日历不可用时允许立即核对。"""
-    channel, windows = _windows(account)
+    broker_type, windows = _windows(account)
     now = _now()
-    decision = evaluate_channel_calendar_moment(channel, now, windows=windows)
+    decision = evaluate_broker_calendar_moment(broker_type, now, windows=windows)
     if decision.status != CalendarDecisionStatus.AVAILABLE_CLOSED:
         return 0
     starts = [datetime.combine(now.date(), parse_hhmm(start), tzinfo=now.tzinfo) for start, _ in windows]
@@ -93,7 +93,7 @@ class Schedule(Scheduler):
             "record_schedule_skip",
             {
                 "account_id": self.account.id,
-                "channel": market.channel,
+                "broker_type": market.broker_type,
                 "triggered_at": point.isoformat(),
                 "calendar_id": market.calendar_id or "",
                 "calendar_day": market.day.isoformat(),
@@ -116,7 +116,7 @@ class Schedule(Scheduler):
         if cron != self.cron:
             self.master = cron.next(now) if cron else None
             self.cron = cron
-        self.prepare = _prepare_after(now) if account.is_started and account.trade_channel in {"ctp", "tq"} else None
+        self.prepare = _prepare_after(now) if account.is_started and account.broker_type in {"ctp", "tq"} else None
         self.pending = None
         self.refresh = bool(account.supplement and cron)
         self.changed.set()

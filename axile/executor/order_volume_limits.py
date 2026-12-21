@@ -1,10 +1,10 @@
-"""单笔委托数量限制，解析渠道规格并在 SDK 边界校验。"""
+"""单笔委托数量限制，解析交易接口规格并在 SDK 边界校验。"""
 
 from __future__ import annotations
 
 from typing import Any
 
-from axile.executor.channel_fields import field_value
+from axile.executor.broker_fields import field_value
 from axile.executor.constants.trading import OrderType
 
 

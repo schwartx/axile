@@ -26,7 +26,7 @@ const POSITION_FIELDS: &[&str] = &[
 // 旧表的扩展列存储已命名的快照字段。读写边界拆装，raw 始终是不透明的字符串。
 pub(crate) const FUND_FACTS: &[&str] = &[
     "raw",
-    "channel_type",
+    "broker_type",
     "trading_day",
     "commission",
     "commission_currency",

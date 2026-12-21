@@ -82,9 +82,9 @@ async def download_instruments(request: Annotated[InstrumentDownload, Depends(js
         raise HTTPException(422, detail="请选择有效的期货品种")
     products = [".".join(PRODUCTS[code][:2]) for code in codes]
     account = await get_account(request.account_id)
-    if account is None or account.trade_channel != request.source or account.archived_at:
-        channel = "CTP" if request.source == "ctp" else "天勤"
-        raise HTTPException(422, detail=f"请选择有效的 {channel} 账户")
+    if account is None or account.broker_type != request.source or account.archived_at:
+        broker_type = "CTP" if request.source == "ctp" else "天勤"
+        raise HTTPException(422, detail=f"请选择有效的 {broker_type} 账户")
     if request.source == "ctp":
         rows = await _read_ctp_products(account, products)
     else:
@@ -170,7 +170,7 @@ async def query_instruments(query: Annotated[InstrumentQuery, Depends(json_body(
             status, detail={"code": exc.reason_code, "message": str(exc), "causes": exc.causes}
         ) from exc
     except AccountConnectionUnavailable as exc:
-        raise HTTPException(503, detail={"code": "CHANNEL_NOT_READY", "message": str(exc)}) from exc
+        raise HTTPException(503, detail={"code": "BROKER_NOT_READY", "message": str(exc)}) from exc
     return {"data": rows, "count": len(rows)}
 
 
@@ -242,7 +242,7 @@ async def download_product_rule(code: str, account_id: int):
     """用来源账户更新一个品种的模拟参数。"""
     exchange, product, _ = _product(code)
     account = await get_account(account_id)
-    if not account or account.archived_at or account.trade_channel != "ctp":
+    if not account or account.archived_at or account.broker_type != "ctp":
         raise HTTPException(422, detail="请选择有效的 CTP 账户")
     if not await try_register_account_asset_refresh(account_id):
         raise HTTPException(409, detail="来源账户正在执行或查询")

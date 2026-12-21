@@ -98,7 +98,7 @@ def fetch_tq_specs(config: TQMarketDataConfig, products: list[str]) -> list[Inst
 async def query_instruments(account, symbols, *, timeout=5.0, require_specs=False, use_cache=True):
     """优先读共享目录，缺失时只使用账户当前注册的资料来源。"""
     catalog = get_catalog()
-    if use_cache and account.trade_channel in {"ctp", "tq"}:
+    if use_cache and account.broker_type in {"ctp", "tq"}:
         cached = {
             symbol: row.wire()
             for symbol in symbols

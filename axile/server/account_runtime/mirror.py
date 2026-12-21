@@ -84,7 +84,7 @@ class QuotaStream:
             await self._exchange(message)
 
     def __call__(self, session_id, deltas=(), warning=None, *, opened=None, committed=(), closed=False):
-        """等待主进程确认本次额度，未获确认时阻止渠道调用。"""
+        """等待主进程确认本次额度，未获确认时阻止交易接口调用。"""
         if threading.get_ident() == self.thread:
             raise RuntimeError("额度确认不能阻塞账户事件循环")
         message = pb.QuotaMessage(

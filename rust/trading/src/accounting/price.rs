@@ -1,4 +1,4 @@
-//! 盘口与来源时间属于同一次观测。渠道更正时间、补齐字段时保留原快照。
+//! 盘口与来源时间属于同一次观测。交易接口更正时间、补齐字段时保留原快照。
 use super::facts::snapshot;
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 use std::sync::Arc;

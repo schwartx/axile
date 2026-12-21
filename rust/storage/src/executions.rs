@@ -28,7 +28,7 @@ const TEXT_FIELDS: &[&str] = &[
     "reason_code",
     "msg",
     "execution_kind",
-    "channel_type",
+    "broker_type",
     "display_status",
     "display_error",
     "display_outcome",
@@ -117,6 +117,8 @@ fn records(
             .or_default()
             .insert(row.get("symbol").map_err(database)?, Value::Object(fields));
     }
+    let broker = crate::migrations::brokers::column(connection, "executerecord", "channel_type")
+        .map_err(database)?;
     let headers = TEXT_FIELDS
         .iter()
         .chain(INTEGER_FIELDS)
@@ -124,7 +126,13 @@ fn records(
         .copied()
         .chain(std::iter::once("execution_time_us"))
         .chain(TIME_FIELDS.iter().map(|(_, column)| *column))
-        .map(|name| format!("r.{name}"))
+        .map(|name| {
+            if name == "broker_type" {
+                format!("r.{broker} AS broker_type")
+            } else {
+                format!("r.{name}")
+            }
+        })
         .collect::<Vec<_>>()
         .join(",");
     let mut statement = connection

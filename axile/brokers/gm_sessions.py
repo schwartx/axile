@@ -37,17 +37,17 @@ class GMSessionSettings:
             if value.time != start:
                 raise ValueError(f"{label}触发时间固定为 {start}")
         if self.after_hours.enabled:
-            raise ValueError("当前渠道尚未验证盘后定价交易能力，暂不能启用")
+            raise ValueError("当前交易接口尚未验证盘后定价交易能力，暂不能启用")
         return self
 
     @classmethod
-    def from_channel_options(cls, options: dict[str, Any]) -> "GMSessionSettings | None":
-        """从渠道配置读取 GM 排程；未配置时保留普通交易日历。"""
+    def from_broker_options(cls, options: dict[str, Any]) -> "GMSessionSettings | None":
+        """从交易接口配置读取 GM 排程；未配置时保留普通交易日历。"""
         return from_payload(cls, options["gm"]) if "gm" in options else None
 
-    def validate_channel(self, channel: str) -> None:
+    def validate_broker(self, broker_type: str) -> None:
         """特殊阶段配置仅允许用于 GM。"""
-        if str(channel) != "gm":
+        if str(broker_type) != "gm":
             raise ValueError("集合竞价和盘后定价交易配置仅适用于股票（GM）")
 
     __forbid_unknown__ = True

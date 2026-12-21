@@ -25,7 +25,7 @@ def peers(tmp_path, monkeypatch):
 def seed(path, ident=1):
     with closing(sqlite3.connect(path)) as c, c:
         c.execute(
-            "INSERT OR IGNORE INTO account(id,name,market,trade_channel,brokerage,created_at_us,updated_at_us) "
+            "INSERT OR IGNORE INTO account(id,name,market,broker_type,brokerage,created_at_us,updated_at_us) "
             "VALUES(1,'same owner','external','vendor','vendor',0,0)"
         )
         c.execute("INSERT OR IGNORE INTO account_settings VALUES(1,'{}','{}','{\"is_started\":true}','{}','{}')")
@@ -98,7 +98,7 @@ def events(database):
 def append_late_events(source):
     with closing(sqlite3.connect(source)) as db, db:
         db.executemany(
-            "INSERT INTO execution_event(execution_id,account_id,channel,algorithm,schema_version,event_uid,"
+            "INSERT INTO execution_event(execution_id,account_id,broker_type,algorithm,schema_version,event_uid,"
             "event_type,status,reason_family,reason_code,ts_local_created_us,ts_persisted_us,seq,details) "
             "VALUES(?,1,'vendor','test',1,?,'order_terminal','SUCCESS','EXCHANGE','filled',1,1,1,'{}')",
             [("exec-1", "late-event"), ("exec-2", "sentinel")],

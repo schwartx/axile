@@ -2,7 +2,7 @@
 
 
 def execution_error_message(exc: BaseException, operation: str = "执行") -> str:
-    """只回放渠道在错误发生处给出的说明，未知异常使用操作级中文。"""
+    """只回放交易接口在错误发生处给出的说明，未知异常使用操作级中文。"""
     message = getattr(exc, "execution_error", None)
     if isinstance(message, str) and message:
         return message

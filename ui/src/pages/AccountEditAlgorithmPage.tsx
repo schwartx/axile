@@ -14,7 +14,7 @@ import { getAccount } from '@/lib/api/accounts'
 import { useRead } from '@/lib/hooks/useRead'
 import { useToastStore } from '@/stores/ui'
 import { notifyAccountSettingsSave } from '@/features/account/accountSettingsNavigation'
-import { useChannelDescriptor } from '@/stores/channels'
+import { useBrokerDescriptor } from '@/stores/brokers'
 import {
   writeAccountConfigSummary,
 } from '@/features/account/configSummary'
@@ -65,7 +65,7 @@ export function AccountAlgorithmSettings({ accountId, onSavingChange }: {
   })
   const [savedAccount, setSavedAccount] = useState<Account | null>(null)
   const acc = savedAccount ?? account.data ?? accountPreview
-  const descriptor = useChannelDescriptor(acc?.trade_channel)
+  const descriptor = useBrokerDescriptor(acc?.broker_type)
 
   useEffect(() => {
     if (acc && descriptor) {
@@ -249,7 +249,7 @@ export function AccountAlgorithmSettings({ accountId, onSavingChange }: {
           </fieldset>
         </div>
         <fieldset data-setting="调仓算法范围" disabled={saving} className="min-w-0 @min-[46rem]/algorithm:col-start-2 @min-[46rem]/algorithm:row-start-3 @min-[46rem]/algorithm:mb-2">
-          <AlgorithmScopePicker key={inputRevision} channel={acc.trade_channel} capability={descriptor.algorithm_scope} products={Object.keys(products)} value={scope}
+          <AlgorithmScopePicker key={inputRevision} broker_type={acc.broker_type} capability={descriptor.algorithm_scope} products={Object.keys(products)} value={scope}
             onChange={value => withViewTransition(() => setScope(value), 'algorithm-config')}
             onAdd={key => {
               setProducts(previous => ({ ...previous, [key]: {
@@ -264,7 +264,7 @@ export function AccountAlgorithmSettings({ accountId, onSavingChange }: {
         <div className="h-full min-h-0 @min-[46rem]/algorithm:contents">
           <div className={scope === '' ? 'h-full @min-[46rem]/algorithm:contents' : 'hidden'} inert={scope !== ''}>
             <AlgorithmWorkbench
-              channel={acc.trade_channel} trade={trade} empty={empty} schedule={schedule} showEmpty
+              broker_type={acc.broker_type} trade={trade} empty={empty} schedule={schedule} showEmpty
               initialSlot={activeSlot}
               onTradeChange={value => { setSaveError(null); setTrade(value) }}
               onEmptyChange={value => { setSaveError(null); setEmpty(value) }}
@@ -272,7 +272,7 @@ export function AccountAlgorithmSettings({ accountId, onSavingChange }: {
               errors={editorErrors} onValidationError={setEditorError} saveBar={null} footer={null} />
           </div>
           {Object.entries(products).map(([key, profile]) => <div key={key} className={scope === key ? 'h-full @min-[46rem]/algorithm:contents' : 'hidden'} inert={scope !== key}>
-            <AlgorithmWorkbench channel={acc.trade_channel} trade={profile.algorithm} empty={null} schedule={profile.schedule}
+            <AlgorithmWorkbench broker_type={acc.broker_type} trade={profile.algorithm} empty={null} schedule={profile.schedule}
               showEmpty={false} product={key}
               onRestoreDefault={() => withViewTransition(() => {
                 setProducts(previous => Object.fromEntries(Object.entries(previous).filter(([name]) => name !== key)))

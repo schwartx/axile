@@ -305,7 +305,7 @@ impl Driver {
         {
             ops.remove(index);
         } else {
-            // 已进入渠道的调用须保留归属，等回执后再收回可能已发出的订单。
+            // 已进入交易接口的调用须保留归属，等回执后再收回可能已发出的订单。
             ops[0].result = Some(Ok("withdrawn"));
         }
     }
@@ -880,7 +880,7 @@ impl Job {
             .front_mut()
             .ok_or_else(|| runtime("意图已结束"))?;
         if let Some(mut f) = reply.failure {
-            // 行情或限频可在进入渠道发送窗口之前阻断，已分配的排队占用也必须释放。
+            // 行情或限频可在进入交易接口发送窗口之前阻断，已分配的排队占用也必须释放。
             if matches!(action, Action::Submit(_)) {
                 if let Some(r) = book.session.execution.reservations.get(&self.symbol) {
                     book.fail_send(&self.symbol, r.token, false)?;

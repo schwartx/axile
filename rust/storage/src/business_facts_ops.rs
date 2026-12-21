@@ -285,6 +285,18 @@ pub(crate) fn write_input(
     connection: &Connection,
     (head, targets, symbols, plans): &encode::InputRows,
 ) -> Result<(), AnalysisError> {
+    let broker = crate::migrations::brokers::column(connection, "execution_input", "channel_type")
+        .map_err(sql)?;
+    let mut legacy;
+    let head = if broker == "channel_type" {
+        legacy = head.clone();
+        if let Some(value) = legacy.remove("broker_type") {
+            legacy.insert(broker.into(), value);
+        }
+        &legacy
+    } else {
+        head
+    };
     let mut input_fields = vec![
         ("id", "text"),
         ("account_id", "integer"),
@@ -293,7 +305,7 @@ pub(crate) fn write_input(
         ("created_at", "text"),
         ("root_kind", "text"),
         ("root_value", "json"),
-        ("channel_type", "text"),
+        (broker, "text"),
         ("execution_timeout", "integer"),
         ("algorithm", "json"),
         ("symbol_algorithms", "json"),

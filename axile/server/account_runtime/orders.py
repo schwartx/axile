@@ -20,7 +20,7 @@ from axile.server.native_store import native_call
 
 
 def instance(runtime):
-    """进程与渠道会话的联合身份。"""
+    """进程与交易接口会话的联合身份。"""
     return f"{runtime.state.binding.instance_id}:{runtime.generation}"
 
 
@@ -40,7 +40,7 @@ async def operation(runtime, account, call, *, cancel_instance: str | None = Non
 
 
 def public_order(order: Order) -> dict[str, Any]:
-    """交易状态只读账本字段；渠道展示内容由浏览器解析。"""
+    """交易状态只读账本字段；交易接口展示内容由浏览器解析。"""
     identity = {
         "exchange_id": order.exchange_id,
         "trading_day": order.trading_day,
@@ -194,7 +194,7 @@ async def cancel(runtime, request):
     account = await runtime.current()
     _validate_cancel_request(request)
     order = request.order
-    if account.trade_channel == "ctp":
+    if account.broker_type == "ctp":
         from axile.executor.ctp_input_validation import validate_cancel_id, validate_instrument
 
         validate_instrument(order.symbol)

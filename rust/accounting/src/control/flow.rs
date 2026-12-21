@@ -245,7 +245,7 @@ pub enum Admission {
 impl Quota {
     pub fn bind(&mut self, id: (String, String)) -> LedgerResult<()> {
         if self.identity.as_ref().is_some_and(|v| *v != id) {
-            return Err(invalid("流控不得跨账户或渠道复用"));
+            return Err(invalid("流控不得跨账户或交易接口复用"));
         }
         self.identity = Some(id);
         Ok(())
@@ -398,7 +398,7 @@ impl Quota {
             self.schedule(key.0, key.1, w.3, Some(delay));
             return Ok(Admission::Wait(Some(delay)));
         }
-        // 交给渠道线程时仍留在队首，只有实际领取时才计数。
+        // 交给交易接口线程时仍留在队首，只有实际领取时才计数。
         if preview && hit.is_none() {
             return Ok(Admission::Ready);
         }

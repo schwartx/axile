@@ -268,7 +268,7 @@ def _build(
     account_name = (
         redactor._text(snapshot.account["name"], "$account") if profile is EvidenceProfile.INTERNAL else "账户 A"
     )
-    account = {"id": snapshot.account["id"], "name": account_name, "channel": snapshot.account["channel"]}
+    account = {"id": snapshot.account["id"], "name": account_name, "broker_type": snapshot.account["broker_type"]}
     if profile is EvidenceProfile.SHAREABLE:
         account["id"] = "account-A"
     archive = _core.EvidenceZip(str(path))

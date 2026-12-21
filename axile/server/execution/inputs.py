@@ -3,8 +3,8 @@
 from datetime import time
 from typing import Any
 
-from axile.channels import get_channel
-from axile.channels.schedule_clock import SCHEDULER_TIMEZONE, parse_hhmm, window_contains
+from axile.brokers import get_broker_plugin
+from axile.brokers.schedule_clock import SCHEDULER_TIMEZONE, parse_hhmm, window_contains
 from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.server.db.models.account import Account
@@ -43,8 +43,8 @@ def select_rebalance_algorithm(account: Account):
 
 
 def resolve_account_leverages(account: Account) -> tuple[float, float]:
-    """账户未设置的杠杆沿用渠道默认值，显式零值保持不变。"""
-    defaults = get_channel(account.trade_channel).descriptor.defaults
+    """账户未设置的杠杆沿用交易接口默认值，显式零值保持不变。"""
+    defaults = get_broker_plugin(account.broker_type).descriptor.defaults
     return (
         float(account.long_leverage if account.long_leverage is not None else defaults.long_leverage),
         float(account.short_leverage if account.short_leverage is not None else defaults.short_leverage),
@@ -52,10 +52,10 @@ def resolve_account_leverages(account: Account) -> tuple[float, float]:
 
 
 def clear_algorithm(account: Account) -> dict[str, object]:
-    """清仓采用账户配置，未配置时使用渠道默认算法。"""
+    """清仓采用账户配置，未配置时使用交易接口默认算法。"""
     if account.empty_positions_algorithm is not None:
         return dict(account.empty_positions_algorithm)
-    default = get_channel(account.trade_channel).descriptor.defaults.empty_positions_algorithm
+    default = get_broker_plugin(account.broker_type).descriptor.defaults.empty_positions_algorithm
     if default is None:
         return {"method": "SINGLE-MAKER", "params": {}}
     return to_payload(default)
@@ -76,7 +76,7 @@ def public_account(account):
         "id": account.id,
         "name": account.name,
         "market": account.market,
-        "trade_channel": str(account.trade_channel),
+        "broker_type": str(account.broker_type),
         "brokerage": account.brokerage,
         "remark": account.remark,
         "portfolio_id": account.portfolio_id,

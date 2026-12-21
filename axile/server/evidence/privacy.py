@@ -69,7 +69,7 @@ _SAFE_KEYS = set(
 id execution_id account_id key execution_kind kind context_kind trigger_source status output_status outcome
 business_facts_ref input_id asset_id view fact_path
 created_at started_at finished_at cancel_requested_at cancel_reason terminate_mode is_success
-event_uid event_type channel algorithm schema_version reason_family reason_code symbol intent_id
+event_uid event_type broker_type algorithm schema_version reason_family reason_code symbol intent_id
 order_id client_order_id ts_local_created ts_exchange ts_persisted seq details decision result
 raw_input raw_result input inputs content artifact_type metadata operation counted control_date payload
 occurred_at_ms bucket_type bucket_start scope_type delta_count delta_uid instance_id timezone

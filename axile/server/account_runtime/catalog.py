@@ -25,7 +25,7 @@ from axile.server.portfolio_runner import QUERY_BATCH_SIZE
 
 
 def wire(row: Instrument) -> pb.Instrument:
-    """保留可选规格和渠道静态扩展。"""
+    """保留可选规格和交易接口静态扩展。"""
     return pb.Instrument(
         exchange=row.exchange,
         symbol=row.symbol,
@@ -58,7 +58,7 @@ class CatalogProvider:
         self.account = account
         self.last_execution = ""
         self._priority = None
-        self.channel = ""
+        self.broker_type = ""
         self.epoch = ""
         self.query: Callable[[list[str] | None], list[Instrument]] | None = None
         self._stream = None
@@ -103,7 +103,7 @@ class CatalogProvider:
                 raise CatalogError("合约目录连接已结束")
             context, ended = self._stream
             demand.source_epoch = self.epoch
-            demand.channel = self.channel
+            demand.broker_type = self.broker_type
             demand.enabled = self.account.is_started
             demand.last_execution = self.last_execution
             try:
@@ -143,9 +143,9 @@ class CatalogProvider:
             parameters.update(json.loads(reply.parameters_json))
         return parameters
 
-    def bind(self, query: Callable[[list[str] | None], list[Instrument]], *, channel: str = "") -> None:
+    def bind(self, query: Callable[[list[str] | None], list[Instrument]], *, broker_type: str = "") -> None:
         """绑定每次实际登录的来源身份。"""
-        self.epoch, self.query, self.channel = uuid4().hex, query, channel
+        self.epoch, self.query, self.broker_type = uuid4().hex, query, broker_type
         self._request(pb.CatalogDemand(), 5)
 
     def close(self) -> None:
@@ -228,7 +228,9 @@ async def _share(process):
                     query = source_query(process, epoch, asyncio.get_running_loop()) if source else None
                 registered = current
                 if source and query:
-                    catalog.register(source, query, channel=demand.channel, enabled=enabled, last_execution=recent)
+                    catalog.register(
+                        source, query, broker_type=demand.broker_type, enabled=enabled, last_execution=recent
+                    )
             if enabled and process.source and not demand.symbols:
                 arm_catalog_preheat()
             reply = pb.CatalogReply()

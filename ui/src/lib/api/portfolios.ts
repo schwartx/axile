@@ -40,13 +40,13 @@ export function refreshPortfolioTargetSnapshot(id: number): Promise<TargetWeight
  * 校验一段自定义组合脚本（不落库、不自动调仓；脚本主动调用 executor 除外）。
  *
  * 执行用户脚本里的 `calculate_portfolio(context)` 一次并返回目标权重或错误信息。
- * 不传 `account_id` 时指定模拟渠道及快照；传则借该账户构造真实上下文执行。
+ * 不传 `account_id` 时指定模拟交易接口及快照；传则借该账户构造真实上下文执行。
  * 脚本错误以 `{ valid: false }` 结构化返回（HTTP 200）；仅账户不存在等调用错误会抛 `ApiError`。
  */
 export function validateCustomCalc(body: {
   custom_calc_py_code: string
   account_id?: number | null
-  simulation_channel?: string | null
+  simulation_broker?: string | null
   simulation_account?: SimulationAccount | null
   leverage_overrides?: TrialLeverageOverrides | null
 }): Promise<ValidateCustomCalcResult> {
@@ -105,14 +105,14 @@ export function deletePortfolio(id: number): Promise<Message> {
 
 export interface TrialSymbolControls {
   accountId: number
-  channel: string
+  broker_type: string
   forbidden_symbols: string[]
   risk_symbols: string[]
 }
 
 export function previewSymbolControls(target: Record<string, number>, controls: TrialSymbolControls, signal: AbortSignal) {
-  const { channel, forbidden_symbols, risk_symbols } = controls
+  const { broker_type, forbidden_symbols, risk_symbols } = controls
   return apiSend<Record<string, number>>('POST', '/portfolio/preview_symbol_controls', {
-    channel, target, forbidden_symbols, risk_symbols,
+    broker_type, target, forbidden_symbols, risk_symbols,
   }, signal)
 }

@@ -978,8 +978,8 @@ fn collect(
             id.as_str().ok_or_else(|| invalid("execution id"))?,
         )?);
     }
-    let account=connection.query_row("SELECT id,name,trade_channel FROM account WHERE id=?1",[account_id],|row|
-        Ok(json!({"id":row.get::<_,i64>(0)?,"name":row.get::<_,String>(1)?,"channel":row.get::<_,String>(2)?})))
+    let account=connection.query_row("SELECT id,name,broker_type FROM account WHERE id=?1",[account_id],|row|
+        Ok(json!({"id":row.get::<_,i64>(0)?,"name":row.get::<_,String>(1)?,"broker_type":row.get::<_,String>(2)?})))
         .optional().map_err(sql)?.ok_or_else(||error("EVIDENCE_ACCOUNT_NOT_FOUND","账户不存在"))?;
     let mut snapshot = Snapshot::new(account);
     if let Some(id) = execution_id {

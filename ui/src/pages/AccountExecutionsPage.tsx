@@ -20,7 +20,7 @@ import { amount, durationText, coverageText, shanghaiLabel, lossClass } from '@/
 import { useRead } from '@/lib/hooks/useRead'
 import { useRemountFade } from '@/lib/viewTransition'
 import { useDomainStore } from '@/stores/domain'
-import { useChannelDescriptor } from '@/stores/channels'
+import { useBrokerDescriptor } from '@/stores/brokers'
 import { ApiError } from '@/lib/api/client'
 
 const VIEWS = [{ value: 'executions', label: '按执行' }, { value: 'symbols', label: '按品种' }]
@@ -94,7 +94,7 @@ function ExecutionJournal({ accountId }: { accountId: number }) {
   const [params, setParams] = useSearchParams()
   const location = useLocation()
   const item = useDomainStore(s => s.accounts?.find(a => a.account_id === accountId))
-  const descriptor = useChannelDescriptor(item?.trade_channel)
+  const descriptor = useBrokerDescriptor(item?.broker_type)
   const currency = item?.currency ?? ''
   const view = params.get('view') === 'symbols' ? 'symbols' : 'executions'
   const range = (RANGES.find(r => r.value === params.get('range'))?.value ?? '30')
@@ -206,7 +206,7 @@ function ExecutionJournal({ accountId }: { accountId: number }) {
   const scopedQuery = scope ? { ...scope, symbol_search: keyword.trim() || undefined } : undefined
   return <section className="min-w-0 [&_button]:min-h-9 [&_button]:min-w-9">
     <header className="mb-2 flex flex-wrap items-center gap-3 has-[.account-page-title.sr-only]:mb-0">
-      <AccountPageTitle accountId={accountId} page="执行记录" name={item?.name} channel={item?.trade_channel} market={item?.market} />
+      <AccountPageTitle accountId={accountId} page="执行记录" name={item?.name} broker_type={item?.broker_type} market={item?.market} />
     </header>
     {(scope || parsed.error) && <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-ink-3" data-testid="journal-source">
       <Link to={`/accounts/${accountId}/history`} className="inline-flex min-h-9 items-center text-accent">返回实盘绩效</Link>

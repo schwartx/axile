@@ -2,12 +2,12 @@ import { useCallback, useState } from 'react'
 import { usePythonRun } from '@/components/ui/pythonWorkbenchState'
 import type { PythonValidationState } from '@/components/ui/PythonFunctionEditor'
 import { validateCustomCalc } from '@/lib/api/portfolios'
-import { useChannelCatalogStore } from '@/stores/channels'
+import { useBrokerCatalogStore } from '@/stores/brokers'
 import { useDomainStore } from '@/stores/domain'
 import { useSimulationAccounts } from '@/stores/simulationAccounts'
 import { useAccountConnection } from '@/stores/liveConnection'
 import { useConnectionOperation } from '@/stores/connectionOperations'
-import type { AccountOverview, ChannelCapability, SimulationAccount, TrialLeverageOverrides, ValidateCustomCalcResult } from '@/types/api'
+import type { AccountOverview, BrokerCapability, SimulationAccount, TrialLeverageOverrides, ValidateCustomCalcResult } from '@/types/api'
 import { portfolioMarketId } from './portfolioMarkets'
 
 type TrialResult = ValidateCustomCalcResult & { trialAccountId?: number | null }
@@ -23,10 +23,10 @@ export interface CustomCalcValidation {
   accountId: number | null
   setAccountId: (id: number | null) => void
   accounts: AccountOverview[]
-  simulationChannels: ChannelCapability[]
-  simulationChannel: ChannelCapability | undefined
+  simulationBrokers: BrokerCapability[]
+  simulationBroker: BrokerCapability | undefined
   simulationAccount: SimulationAccount | null
-  setSimulationChannel: (channel: string) => void
+  setSimulationBroker: (broker_type: string) => void
   blockedReason: string | null
   leverageEditing: boolean
   setLeverageDraft: (accountId: number | null, overrides: TrialLeverageOverrides | null, invalid: boolean) => void
@@ -45,14 +45,14 @@ export function useCustomCalcValidation(
   portfolioId?: number,
   preferredAccountId?: number | null,
 ): CustomCalcValidation {
-  const [selection, setSelection] = useState<{ portfolioId: number | undefined; accountId: number | null; simulationChannel?: string } | null>(null)
+  const [selection, setSelection] = useState<{ portfolioId: number | undefined; accountId: number | null; simulationBroker?: string } | null>(null)
   const [leverageDrafts, setLeverageDrafts] = useState<Record<string, { overrides: TrialLeverageOverrides | null; invalid: boolean }>>({})
   const setLeverageDraft = useCallback((id: number | null, overrides: TrialLeverageOverrides | null, invalid: boolean) => {
     setLeverageDrafts((previous) => ({ ...previous, [id ?? 'sample']: { overrides, invalid } }))
   }, [])
   const accounts = useDomainStore((state) => state.accounts)
-  const channels = useChannelCatalogStore((state) => state.channels)
-  const marketId = (value: string) => portfolioMarketId(channels ?? [], value)
+  const brokers = useBrokerCatalogStore((state) => state.brokers)
+  const marketId = (value: string) => portfolioMarketId(brokers ?? [], value)
   const matchingAccounts = (accounts ?? []).filter(
     (account) => market != null && marketId(account.market) === marketId(market),
   )
@@ -63,32 +63,32 @@ export function useCustomCalcValidation(
     ? matchingAccounts.find((account) => account.account_id === currentSelection.accountId)
     : matchingAccounts.find((account) => account.account_id === preferredAccountId) ?? boundAccount ?? matchingAccounts[0]
   const contextAccountId = selected?.account_id ?? null
-  const simulationChannels = (channels ?? []).filter((channel) => channel.simulation_account
-    && channel.market != null && market != null && marketId(channel.market) === marketId(market))
-  const simulationChannel = simulationChannels.find((channel) => channel.channel === currentSelection?.simulationChannel) ?? simulationChannels[0]
+  const simulationBrokers = (brokers ?? []).filter((broker) => broker.simulation_account
+    && broker.market != null && market != null && marketId(broker.market) === marketId(market))
+  const simulationBroker = simulationBrokers.find((broker) => broker.broker_type === currentSelection?.simulationBroker) ?? simulationBrokers[0]
   const savedSimulations = useSimulationAccounts((state) => state.accounts)
-  const simulationAccount = simulationChannel
-    ? savedSimulations[simulationChannel.channel] ?? simulationChannel.simulation_account ?? null : null
-  const channel = selected ? channels?.find((item) => item.channel === selected.trade_channel) : undefined
+  const simulationAccount = simulationBroker
+    ? savedSimulations[simulationBroker.broker_type] ?? simulationBroker.simulation_account ?? null : null
+  const broker = selected ? brokers?.find((item) => item.broker_type === selected.broker_type) : undefined
   const leverageDraft = leverageDrafts[contextAccountId ?? 'sample']
   const overrides = leverageDraft?.overrides ?? null
   const connection = useAccountConnection(contextAccountId ?? -1)
   const operation = useConnectionOperation(contextAccountId ?? -1)
   const blockedReason = leverageDraft?.invalid ? '杠杆参数有误，请先修正'
     : accounts === null && !currentSelection ? '正在加载试跑账户，请稍候'
-    : contextAccountId === null ? simulationAccount ? null : '正在加载渠道模拟账户，请稍候'
-      : channel?.supports_trading === false || channel?.independent_market_data ? null
+    : contextAccountId === null ? simulationAccount ? null : '正在加载交易接口模拟账户，请稍候'
+      : broker?.supports_trading === false || broker?.independent_market_data ? null
         : operation.pending !== null || connection.status === 'connecting' || connection.status === 'recovering' ? '账户连接操作中，请稍候'
           : connection.status === 'ready' ? null
             : connection.status === 'unknown' ? '正在确认账户连接状态'
               : '请先连接账户，确认就绪后再试跑'
   const trial = usePythonRun<TrialResult>({
-    code, contextKey: JSON.stringify(contextAccountId === null ? [simulationChannel?.channel, simulationAccount] : [contextAccountId,
-      overrides?.long_leverage ?? selected?.long_leverage ?? channel?.defaults.long_leverage ?? 1,
-      overrides?.short_leverage ?? selected?.short_leverage ?? channel?.defaults.short_leverage ?? 1]),
+    code, contextKey: JSON.stringify(contextAccountId === null ? [simulationBroker?.broker_type, simulationAccount] : [contextAccountId,
+      overrides?.long_leverage ?? selected?.long_leverage ?? broker?.defaults.long_leverage ?? 1,
+      overrides?.short_leverage ?? selected?.short_leverage ?? broker?.defaults.short_leverage ?? 1]),
     enabled: blockedReason === null,
     execute: (draft) => validateCustomCalc(contextAccountId === null
-      ? { custom_calc_py_code: draft, account_id: null, simulation_channel: simulationChannel?.channel, simulation_account: simulationAccount }
+      ? { custom_calc_py_code: draft, account_id: null, simulation_broker: simulationBroker?.broker_type, simulation_account: simulationAccount }
       : { custom_calc_py_code: draft, account_id: contextAccountId, leverage_overrides: overrides })
       .then(value => ({ ...value, trialAccountId: contextAccountId })),
     failed: (error) => {
@@ -109,10 +109,10 @@ export function useCustomCalcValidation(
     accountId: contextAccountId,
     setAccountId: (accountId) => setSelection({ portfolioId, accountId }),
     accounts: matchingAccounts,
-    simulationChannels,
-    simulationChannel,
+    simulationBrokers,
+    simulationBroker,
     simulationAccount,
-    setSimulationChannel: (simulationChannel) => setSelection({ portfolioId, accountId: null, simulationChannel }),
+    setSimulationBroker: (simulationBroker) => setSelection({ portfolioId, accountId: null, simulationBroker }),
     blockedReason,
     leverageEditing: !!(overrides || leverageDraft?.invalid),
     setLeverageDraft,

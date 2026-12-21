@@ -1,7 +1,7 @@
 /** 仪表盘展示层常量与小工具。 */
 import type { Integrity, StatusLevel } from '@/lib/derive'
-import type { ChannelCapability, TradeChannel } from '@/types/api'
-import { getChannelDescriptor } from '@/stores/channels'
+import type { BrokerCapability, BrokerType } from '@/types/api'
+import { getBrokerDescriptor } from '@/stores/brokers'
 
 /** 状态图标。 */
 export const STATUS_ICON: Record<StatusLevel, string> = {
@@ -51,8 +51,8 @@ export const INTEGRITY_ORDER: Record<Integrity, number> = {
   aligned: 2,
 }
 
-/** 渠道简称（胶囊用）。 */
-export const CHANNEL_TAG: Record<TradeChannel, string> = {
+/** 交易接口简称（胶囊用）。 */
+export const BROKER_TAG: Record<BrokerType, string> = {
   ctp: 'CTP',
   gm: '掘金',
   rebalance_signal: '调仓信号',
@@ -69,9 +69,9 @@ export interface AccountAssetTerms {
   ratioLabel: string
 }
 
-/** 按渠道返回面向用户的账户资金术语；未知插件渠道按账户权益处理。 */
-export function accountAssetTerms(channel: TradeChannel | null | undefined): AccountAssetTerms {
-  if (channel === 'gm') {
+/** 按交易接口返回面向用户的账户资金术语；未知插件交易接口按账户权益处理。 */
+export function accountAssetTerms(broker_type: BrokerType | null | undefined): AccountAssetTerms {
+  if (broker_type === 'gm') {
     return {
       fullLabel: '总资产',
       shortLabel: '资产',
@@ -87,15 +87,15 @@ export function accountAssetTerms(channel: TradeChannel | null | undefined): Acc
   }
 }
 
-/** 读取渠道声明的持仓金额称谓；目录尚未就绪时显示未知。 */
+/** 读取交易接口声明的持仓金额称谓；目录尚未就绪时显示未知。 */
 export function positionValueLabelOf(
-  ui: Pick<ChannelCapability['ui'], 'position_value_label'> | null | undefined,
+  ui: Pick<BrokerCapability['ui'], 'position_value_label'> | null | undefined,
 ): string {
   return ui ? ui.position_value_label : '未知'
 }
 
-/** 渠道 + 市场的完整描述（hero 胶囊用）。 */
-export function channelLabel(channel: TradeChannel, market: string): string {
-  const base = getChannelDescriptor(channel)?.label ?? CHANNEL_TAG[channel] ?? channel
+/** 交易接口 + 市场的完整描述（hero 胶囊用）。 */
+export function brokerLabel(broker_type: BrokerType, market: string): string {
+  const base = getBrokerDescriptor(broker_type)?.label ?? BROKER_TAG[broker_type] ?? broker_type
   return market ? `${base} · ${market}` : base
 }

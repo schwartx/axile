@@ -1,4 +1,4 @@
-"""渠道与账户流水共用的已发生资金变动。"""
+"""交易接口与账户流水共用的已发生资金变动。"""
 
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -28,8 +28,8 @@ class CashFlowInput:
 
 
 @dataclass(kw_only=True)
-class ChannelCashFlow(CashFlowInput):
-    """渠道提供稳定流水号；不携带银行账号等原始字段。"""
+class BrokerCashFlow(CashFlowInput):
+    """交易接口提供稳定流水号；不携带银行账号等原始字段。"""
 
     external_id: Annotated[str, Meta(min_length=1, max_length=200)]
 

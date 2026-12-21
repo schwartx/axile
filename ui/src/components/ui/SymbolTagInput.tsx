@@ -15,7 +15,7 @@ interface SymbolTagInputProps {
   id: string
   value: string[]
   placeholder: string
-  productControl?: { channel: string; products: Product[] }
+  productControl?: { broker_type: string; products: Product[] }
   onEditing?: (editing: boolean) => void
   compact?: boolean
   fieldBackground?: boolean
@@ -61,7 +61,7 @@ export function SymbolTagInput({
   const [focused, setFocused] = useState(false)
   const [validating, setValidating] = useState(false)
   const [error, setError] = useState('')
-  const label = (code: string) => productControl ? algorithmScopeLabel(productControl.channel, code) : code
+  const label = (code: string) => productControl ? algorithmScopeLabel(productControl.broker_type, code) : code
   const matches = productControl ? matchingProducts(productControl.products, value.filter(code => code.includes('.')).map(code => label(code).toLowerCase()), text) : []
   const showSuggestions = productControl && focused && text.trim() && !validating && !error
   const expanded = Boolean(showSuggestions && matches.length)
@@ -80,7 +80,7 @@ export function SymbolTagInput({
       edit(raw)
       setValidating(true)
       try {
-        incoming = await Promise.all(incoming.map(async item => (await validateAlgorithmScope(productControl.channel, item, controller.signal)).code))
+        incoming = await Promise.all(incoming.map(async item => (await validateAlgorithmScope(productControl.broker_type, item, controller.signal)).code))
         if (controller.signal.aborted) return
       } catch (cause) {
         if (!controller.signal.aborted) setError(shortErrorReason(cause))

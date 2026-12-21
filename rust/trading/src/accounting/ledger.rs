@@ -4,7 +4,7 @@ use super::{
     assets::{PyAssets, PyPosition},
     facts::{PyOrder, PyTrade},
 };
-use axile_accounting::channels::{BalanceUpdate, WalletDetail, WalletFunds, WalletSnapshot};
+use axile_accounting::brokers::{BalanceUpdate, WalletDetail, WalletFunds, WalletSnapshot};
 use axile_accounting::engine;
 use axile_accounting::session::OrderMetadata;
 use axile_accounting::valuation;
@@ -751,7 +751,7 @@ impl PyLedger {
         self.0.stock_tick(symbol, price, timestamp, stamp)
     }
     fn clear_stock_ticks(&mut self) {
-        self.0.channels.stock_ticks.clear()
+        self.0.brokers.stock_ticks.clear()
     }
     fn index_order_identities(
         &mut self,
@@ -848,7 +848,7 @@ impl PyLedger {
     }
 }
 
-use axile_accounting::channels::Turnover;
+use axile_accounting::brokers::Turnover;
 type PyCtpSnapshot<'a> = (Option<PyRef<'a, PyTurnover>>, f64);
 #[pyclass(name = "Turnover", module = "axile.server._native._trading")]
 pub(super) struct PyTurnover(Turnover);

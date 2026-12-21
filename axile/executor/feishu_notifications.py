@@ -42,7 +42,7 @@ def notification_fields(facts, snapshot, assets, *, logger, account_mark):
         inputs = {
             key: facts[key]
             for key in (
-                "channel_type",
+                "broker_type",
                 "curr_target",
                 "target_mode",
                 "last_target",

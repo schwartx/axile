@@ -20,16 +20,16 @@ import { IdentityHover } from '@/components/ui/IdentityHover'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { PerformanceCurveLink } from '@/features/history/PerformanceCurveLink'
 import { portfolioMarketDescriptor, portfolioQuantityUnit } from '@/features/portfolio/portfolioMarkets'
-import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
-import { INTEGRITY_ICON, INTEGRITY_TEXT_CLASS, INTEGRITY_ORDER, channelLabel } from '@/features/dashboard/display'
+import { SIGNAL_BROKER } from '@/features/signal/signalData'
+import { INTEGRITY_ICON, INTEGRITY_TEXT_CLASS, INTEGRITY_ORDER, brokerLabel } from '@/features/dashboard/display'
 import { phaseLabel, runVerb } from '@/features/dashboard/execProgress'
 import { integrityOf, needsAdjustmentAttention, gateOf, stateVerdict, formatMoney, type Integrity } from '@/lib/derive'
 import { displayCurrencyUnit, withCurrency } from '@/lib/format'
 import { useRunning } from '@/stores/liveExec'
-import type { AccountOverview, ChannelCapability } from '@/types/api'
+import type { AccountOverview, BrokerCapability } from '@/types/api'
 
 function FleetCard({
-  channel,
+  broker,
   item,
   portfolioName,
   unit,
@@ -38,7 +38,7 @@ function FleetCard({
   pinned,
   onTogglePin,
 }: {
-  channel?: ChannelCapability | null
+  broker?: BrokerCapability | null
   item: AccountOverview
   portfolioName: string | null
   unit: string
@@ -57,7 +57,7 @@ function FleetCard({
   // 服务端真源的在途执行：在跑时状态文案优先反映「正在执行」。
   const live = useRunning(item.account_id)
   const connection = useAccountConnection(item.account_id)
-  const { estimate, toggle } = useEquityEstimate(item.account_id, channel, connection.status === 'ready')
+  const { estimate, toggle } = useEquityEstimate(item.account_id, broker, connection.status === 'ready')
   const { equity, pnl } = displayedEquity(item, estimate)
   const holdings = currentHoldingPreview(estimate?.positions ?? item.positions ?? [], estimate ? (estimate.equity ?? 0) : item.total_asset).filter(row => row.volume !== 0)
 
@@ -76,12 +76,12 @@ function FleetCard({
             {item.name}
           </span>
         </IdentityHover>
-        {/* 渠道徽章与账户名同一逻辑单元：同门控挂名、同轨飞行，不与名字撕开。 */}
+        {/* 交易接口徽章与账户名同一逻辑单元：同门控挂名、同轨飞行，不与名字撕开。 */}
         <span
-          className="rounded-chip bg-fill px-2.5 py-[3px] text-xs text-ink-2 [view-transition-class:account-channel]"
-          style={transitioning ? { viewTransitionName: `account-channel-${item.account_id}` } : undefined}
+          className="rounded-chip bg-fill px-2.5 py-[3px] text-xs text-ink-2 [view-transition-class:account-broker]"
+          style={transitioning ? { viewTransitionName: `account-broker-${item.account_id}` } : undefined}
         >
-          {channelLabel(item.trade_channel, '')}
+          {brokerLabel(item.broker_type, '')}
         </span>
         {gate.gate === 'paused' && (
           <span className="rounded-chip bg-fill px-2 py-0.5 text-[12px] text-ink-3">{gate.label}</span>
@@ -187,7 +187,7 @@ export function FleetSummary({ items }: { items: AccountOverview[] }) {
       {rollup.key !== 'unknown' && INTEGRITY_ICON[rollup.key]} <span className="truncate">{rollup.text}</span>
     </span>
     <Link
-      to="/setup/acct/channel"
+      to="/setup/acct/broker"
       className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded-chip border border-line px-2 py-1 text-xs sm:px-3 sm:text-[13px] text-ink-2 transition-colors duration-150 hover:border-border-strong hover:text-ink-1 motion-reduce:transition-none"
     >
       <Plus size={14} aria-hidden />新建账户
@@ -199,11 +199,11 @@ export function FleetSummary({ items }: { items: AccountOverview[] }) {
 export function FleetView({
   items,
   portfolioNames,
-  channels,
+  brokers,
 }: {
   items: AccountOverview[]
   portfolioNames: Map<number, string>
-  channels: ChannelCapability[]
+  brokers: BrokerCapability[]
 }) {
   const { pins, listRef, togglePin } = usePinnedCards('axile-pinned-accounts')
 
@@ -215,24 +215,24 @@ export function FleetView({
   return (
     <PinnedCardList listRef={listRef} pinnedCount={sorted.filter(({ item }) => pins.has(item.account_id)).length}>
       {sorted.map(({ item }) => {
-        const channel = channels.find(({ channel }) => channel === item.trade_channel)
-        const showShort = item.trade_channel === SIGNAL_CHANNEL
-          ? portfolioMarketDescriptor(channels, item.market)?.ui.show_short_leverage ?? false
-          : channel?.ui.show_short_leverage ?? true
+        const broker = brokers.find((itemBroker) => itemBroker.broker_type === item.broker_type)
+        const showShort = item.broker_type === SIGNAL_BROKER
+          ? portfolioMarketDescriptor(brokers, item.market)?.ui.show_short_leverage ?? false
+          : broker?.ui.show_short_leverage ?? true
         const leverageText = describeLeverage(
-          item.long_leverage ?? channel?.defaults.long_leverage ?? null,
-          item.short_leverage ?? channel?.defaults.short_leverage ?? null,
+          item.long_leverage ?? broker?.defaults.long_leverage ?? null,
+          item.short_leverage ?? broker?.defaults.short_leverage ?? null,
           showShort,
         )
         return (
           <div key={item.account_id} data-pin-id={item.account_id} className="relative min-w-0">
             <FleetCard
-              channel={channel}
+              broker={broker}
               pinned={pins.has(item.account_id)}
               onTogglePin={() => togglePin(item.account_id)}
               item={item}
-              positionValueDecimals={channel?.ui.position_value_decimals ?? 0}
-              unit={portfolioQuantityUnit(channels, item.market, item.trade_channel)}
+              positionValueDecimals={broker?.ui.position_value_decimals ?? 0}
+              unit={portfolioQuantityUnit(brokers, item.market, item.broker_type)}
               portfolioName={item.portfolio_id != null ? (portfolioNames.get(item.portfolio_id) ?? null) : null}
               leverageText={leverageText}
             />

@@ -25,7 +25,7 @@ def normalize_target_weights(
 
 @dataclass(kw_only=True)
 class PortfolioTarget:
-    """一份完整的带符号目标持仓；数量使用渠道原生交易单位。"""
+    """一份完整的带符号目标持仓；数量使用交易接口原生交易单位。"""
 
     mode: TargetMode = "weight"
     targets: dict[str, float]
@@ -75,7 +75,7 @@ class PortfolioTarget:
 
 
 def apply_symbol_controls(
-    target: dict[str, float], forbidden_symbols: list[str], risk_symbols: list[str], *, channel: str = ""
+    target: dict[str, float], forbidden_symbols: list[str], risk_symbols: list[str], *, broker_type: str = ""
 ) -> dict[str, float]:
     """组合预览只应用当前目标的限制，不补账户持仓。"""
-    return position_targets(target, set(), forbidden_symbols, risk_symbols, channel)
+    return position_targets(target, set(), forbidden_symbols, risk_symbols, broker_type)

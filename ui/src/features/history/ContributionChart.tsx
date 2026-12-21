@@ -16,12 +16,12 @@ import { returnColor } from '@/features/history/performance'
 import { createTimeScale, type TimeScale, type TimeScaleMode } from '@/features/history/timeScale'
 import { displayCurrencyUnit } from '@/lib/format'
 import type { AnalysisExecutionSummary, PerformanceRange, RepairTrade } from '@/lib/api/performance'
-import type { ChannelCapability, PerformancePoint } from '@/types/api'
+import type { BrokerCapability, PerformancePoint } from '@/types/api'
 
 interface SymbolExecutions {
   trades?: RepairTrade[]
   rows: AnalysisExecutionSummary[]; symbol: string; accountId: number; snapshotId: string; range: PerformanceRange
-  units?: ChannelCapability['units']; visible: boolean
+  units?: BrokerCapability['units']; visible: boolean
 }
 
 export function SeriesSwatch({ symbol }: { symbol: string }) {

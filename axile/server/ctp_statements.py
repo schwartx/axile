@@ -14,7 +14,7 @@ async def statement_operation(account: Account, op: str, **fields) -> dict:
         "ctp_statements",
         {
             "account_id": account.id,
-            "config_key": connection_config_key(account.trade_channel, account.account_config),
+            "config_key": connection_config_key(account.broker_type, account.account_config),
             "op": op,
             "now": clock_now_iso(),
             **fields,
@@ -36,7 +36,7 @@ async def read_statement(runtime, day):
     """手工查询和盘前校准共用同一读取与归档路径。"""
     from axile.executor.ctp import query_statement
 
-    if runtime.channel_type != "ctp":
+    if runtime.broker_type != "ctp":
         raise NotImplementedError("此账户不支持该查询")
     result = await runtime.read(lambda owner: query_statement(owner, day))
     await archive_statements(runtime.config, result)

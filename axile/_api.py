@@ -4,8 +4,8 @@
 可以使用简洁的导入语句，如 `from axile import ...`。
 """
 
-# 交易渠道
-from axile.common.trade_channel import TradeChannel
+# 交易接口
+from axile.common.broker_type import BrokerType
 
 # 算法通用参数
 from axile.executor.algorithms.common.params import BaseAlgorithmParams, ChaseParamsMixin
@@ -41,8 +41,8 @@ from axile.server._native._trading import AccountAssets, Order, Position, PriceD
 load_algorithms = load_algorithm_modules
 
 __all__ = [
-    # 交易渠道
-    "TradeChannel",
+    # 交易接口
+    "BrokerType",
     # 统一模型
     "AccountAssets",
     "Order",

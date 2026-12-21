@@ -305,8 +305,8 @@ fn override_input(value: &Bound<'_, PyAny>) -> PyResult<Option<AccountControlOve
 }
 
 #[pyfunction]
-fn ensure_account_control_preset_compatible(key: &str, channel: &str) -> PyResult<()> {
-    ensure_compatible(key, channel).map_err(PyErr::from)
+fn ensure_account_control_preset_compatible(key: &str, broker_type: &str) -> PyResult<()> {
+    ensure_compatible(key, broker_type).map_err(PyErr::from)
 }
 
 #[pyfunction]

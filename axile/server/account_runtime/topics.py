@@ -1,7 +1,7 @@
 """低频主题直接读取账户配置、调度器和已提交的业务事实。"""
 
-from axile.channels import get_channel
-from axile.channels.rebalance_signal import SIGNAL_CHANNEL
+from axile.brokers import get_broker_plugin
+from axile.brokers.rebalance_signal import SIGNAL_BROKER
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.transport import encode
 from axile.server.asset_snapshots import latest_asset_snapshot
@@ -16,13 +16,13 @@ Topic = pb.WatchRequest
 
 
 def _basic(account):
-    currency = get_channel(account.trade_channel).descriptor.currency
-    if account.trade_channel == SIGNAL_CHANNEL:
+    currency = get_broker_plugin(account.broker_type).descriptor.currency
+    if account.broker_type == SIGNAL_BROKER:
         currency = (account.account_config.get("manual_assets") or {}).get("currency", "")
     return pb.AccountBasic(
         name=account.name,
         remark=account.remark,
-        trade_channel=account.trade_channel,
+        broker_type=account.broker_type,
         market=account.market,
         currency=str(currency),
         long_leverage=account.long_leverage,
@@ -33,7 +33,7 @@ def _basic(account):
 
 
 def position_fields(position, canonicalize):
-    """保留渠道合约身份和有符号净仓，供前端按品种汇总。"""
+    """保留交易接口合约身份和有符号净仓，供前端按品种汇总。"""
     fields = {}
     if (symbol := position.get("symbol")) and (canonical := canonicalize(symbol)) != symbol:
         fields["canonical_symbol"] = canonical
@@ -42,11 +42,11 @@ def position_fields(position, canonicalize):
     return fields
 
 
-def _observation(snapshot, channel):
+def _observation(snapshot, broker_type):
     if snapshot is None:
         return None
     assets = snapshot["assets"]
-    canonicalize = get_channel(channel).canonicalize_symbol
+    canonicalize = get_broker_plugin(broker_type).canonicalize_symbol
     positions = assets.get("positions")
     return {
         "id": snapshot["id"],
@@ -72,9 +72,9 @@ async def _target(account):
     target["portfolio_id"] = portfolio_id
     if not snapshot:
         return target
-    canonicalize = get_channel(account.trade_channel).canonicalize_symbol
+    canonicalize = get_broker_plugin(account.broker_type).canonicalize_symbol
     quotes = snapshot.get("reference_quotes", {})
-    if account.trade_channel == "ctp" and target["source"] == "manual" and target["target_mode"] == "quantity":
+    if account.broker_type == "ctp" and target["source"] == "manual" and target["target_mode"] == "quantity":
         target["strategy_quantity"] = True
         target["quantities"] = snapshot["normalized_weights"]
     symbols = (
@@ -92,7 +92,7 @@ async def _target(account):
 
 async def _previous_target(account, snapshot, closed):
     """全休市时提供最近完整目标，由订阅方核对当前持仓是否也全休市。"""
-    canonicalize = get_channel(account.trade_channel).canonicalize_symbol
+    canonicalize = get_broker_plugin(account.broker_type).canonicalize_symbol
     before_id = snapshot["id"]
     while previous := await get_previous_account_target_snapshots(
         account.id, snapshot["portfolio_id"], before_id=before_id, target_mode=snapshot["target_mode"]
@@ -122,9 +122,9 @@ async def read_topic(runtime, topic, frame):
             )
         )
     elif topic == Topic.OBSERVATION:
-        frame.observation_json = encode(_observation(await latest_asset_snapshot(account.id), account.trade_channel))
+        frame.observation_json = encode(_observation(await latest_asset_snapshot(account.id), account.broker_type))
     elif topic == Topic.PERFORMANCE:
-        follow = account.trade_channel == SIGNAL_CHANNEL and account.account_config.get("follow_target") is True
+        follow = account.broker_type == SIGNAL_BROKER and account.account_config.get("follow_target") is True
         frame.performance_json = encode(
             await native_operation("account_returns", {"account_id": account.id, "follow": follow})
         )

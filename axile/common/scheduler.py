@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 
 from loguru import logger
 
-from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
+from axile.brokers.schedule_clock import SCHEDULER_TIMEZONE
 from axile.common.cron import Cron
 from axile.executor.algorithms.utils.clock import clock_async_sleep, clock_now
 

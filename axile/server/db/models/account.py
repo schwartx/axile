@@ -5,11 +5,11 @@ from typing import Annotated, Any, Dict, List, Optional
 
 from msgspec import UNSET, Meta, UnsetType
 
-from axile.channels.contracts import DEFAULT_CLEAR_TIMEOUT_SECONDS, DEFAULT_EXECUTION_TIMEOUT_SECONDS
-from axile.channels.rebalance_signal import SIGNAL_CHANNEL
-from axile.channels.schedule_settings import validate_schedule_options
+from axile.brokers.contracts import DEFAULT_CLEAR_TIMEOUT_SECONDS, DEFAULT_EXECUTION_TIMEOUT_SECONDS
+from axile.brokers.rebalance_signal import SIGNAL_BROKER
+from axile.brokers.schedule_settings import validate_schedule_options
+from axile.common.broker_type import BrokerType
 from axile.common.serialization import provided_fields
-from axile.common.trade_channel import TradeChannel
 from axile.executor.futures_close_policy import FuturesClosePolicy
 from axile.executor.models.cash_flow import CashFlowInput
 from axile.server.db.models.account_settings import SupplementSettings
@@ -42,21 +42,21 @@ class AccountControlConfigError(Exception):
         return {"code": self.code, "path": self.path, "message": self.message}
 
 
-def validate_scheduled_algorithm_channels(channel, market, schedule, products):
-    """创建、复制和局部更新后的完整账户统一校验时段算法渠道。"""
-    from axile.server.db.models.account_validation import _check_algorithm_channel_compat
+def validate_scheduled_algorithm_brokers(broker_type, market, schedule, products):
+    """创建、复制和局部更新后的完整账户统一校验时段算法交易接口。"""
+    from axile.server.db.models.account_validation import _check_algorithm_broker_compat
 
     for rule in schedule:
-        _check_algorithm_channel_compat(rule.algorithm, channel, market, "时段算法")
+        _check_algorithm_broker_compat(rule.algorithm, broker_type, market, "时段算法")
     if products:
-        from axile.channels import get_channel
-        from axile.channels.algorithm_scopes import normalize_algorithm_scopes
+        from axile.brokers import get_broker_plugin
+        from axile.brokers.algorithm_scopes import normalize_algorithm_scopes
 
-        normalized = normalize_algorithm_scopes(get_channel(channel), products)
+        normalized = normalize_algorithm_scopes(get_broker_plugin(broker_type), products)
         for product, profile in normalized.items():
-            _check_algorithm_channel_compat(profile.algorithm, channel, market, f"{product} 默认算法")
+            _check_algorithm_broker_compat(profile.algorithm, broker_type, market, f"{product} 默认算法")
             for rule in profile.algorithm_schedule:
-                _check_algorithm_channel_compat(rule.algorithm, channel, market, f"{product} 时段算法")
+                _check_algorithm_broker_compat(rule.algorithm, broker_type, market, f"{product} 时段算法")
         return normalized
     return products
 
@@ -69,7 +69,7 @@ class AccountBase:
     backtest_fee_rate: FeeRate = field(default=0.0)
     name: Annotated[str, Meta(description="账户名称, 必填")]
     market: Annotated[str, Meta(description="交易市场标识, 例如: A股、期货等, 必填")]
-    trade_channel: Annotated[TradeChannel, Meta(description="实盘渠道, 必填")]
+    broker_type: Annotated[BrokerType, Meta(description="实盘交易接口, 必填")]
     account_control_preset: Annotated[str, Meta(description="账户控制 preset 标识, 必填")]
     account_control_override: Annotated[
         AccountControlOverrideData | None,
@@ -77,7 +77,7 @@ class AccountBase:
     ] = field(default=None)
     account_config: Annotated[Dict[str, Any], Meta(description="账户配置, JSON格式, 包含登录信息、API密钥等, 必填")]
     is_started: Annotated[bool, Meta(description="账户是否已启动, 布尔值, 必填")]
-    channel_options: dict[str, dict[str, Any]] = field(default_factory=dict)
+    broker_options: dict[str, dict[str, Any]] = field(default_factory=dict)
     supplement: SupplementSettings | None = None
     cron_expr: Annotated[str, Meta(description="定时任务表达式, 符合crontab语法, 必填")]
     remark: Annotated[Optional[str], Meta(description="账户备注信息, 可选")]
@@ -127,8 +127,8 @@ class AccountBase:
     def validate(self) -> None:
         """在输入入口检查本对象的业务约束。"""
         fields = provided_fields(self)
-        if "channel_options" in fields:
-            object.__setattr__(self, "channel_options", validate_schedule_options(self.channel_options))
+        if "broker_options" in fields:
+            object.__setattr__(self, "broker_options", validate_schedule_options(self.broker_options))
         if "weight_precision" in fields:
             object.__setattr__(self, "weight_precision", _validate_weight_precision(self.weight_precision))
         if "long_leverage" in fields:
@@ -142,8 +142,8 @@ class AccountBase:
         if "empty_positions_algorithm" in fields:
             _validate_algorithm_config(self.empty_positions_algorithm, "清仓算法")
         validate_algorithm_schedule(self.algorithm_schedule)
-        self.product_algorithms = validate_scheduled_algorithm_channels(
-            self.trade_channel, self.market, self.algorithm_schedule, self.product_algorithms
+        self.product_algorithms = validate_scheduled_algorithm_brokers(
+            self.broker_type, self.market, self.algorithm_schedule, self.product_algorithms
         )
 
 
@@ -159,7 +159,7 @@ class AccountCreate(AccountBase):
         """在输入入口检查本对象的业务约束。"""
         super().validate()
         if self.initial_deposit is not None and (
-            self.trade_channel != SIGNAL_CHANNEL or self.initial_deposit.direction != "deposit"
+            self.broker_type != SIGNAL_BROKER or self.initial_deposit.direction != "deposit"
         ):
             raise ValueError("首次入金只用于创建调仓信号账户")
 
@@ -199,13 +199,13 @@ class AccountUpdate:
 
     name: str | UnsetType = UNSET
     market: str | UnsetType = UNSET
-    trade_channel: TradeChannel | UnsetType = UNSET
+    broker_type: BrokerType | UnsetType = UNSET
     account_control_preset: str | UnsetType = UNSET
     account_control_override: AccountControlOverrideData | None | UnsetType = UNSET
     account_config: Dict[str, Any] | UnsetType = UNSET
     is_started: bool | UnsetType = UNSET
     cron_expr: str | UnsetType = UNSET
-    channel_options: dict[str, dict[str, Any]] | UnsetType = UNSET
+    broker_options: dict[str, dict[str, Any]] | UnsetType = UNSET
     supplement: SupplementSettings | None | UnsetType = UNSET
     remark: Optional[str] | UnsetType = UNSET
     brokerage: str | UnsetType = UNSET
@@ -236,8 +236,8 @@ class AccountUpdate:
         """只处理请求实际提交的字段。"""
         if self.algorithm_schedule is not UNSET:
             validate_algorithm_schedule(self.algorithm_schedule)
-        if self.channel_options is not UNSET:
-            self.channel_options = validate_schedule_options(self.channel_options)
+        if self.broker_options is not UNSET:
+            self.broker_options = validate_schedule_options(self.broker_options)
         if self.weight_precision is not UNSET:
             _validate_weight_precision(self.weight_precision)
         if self.long_leverage is not UNSET:

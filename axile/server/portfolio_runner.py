@@ -9,8 +9,8 @@ from multiprocessing import get_context
 from multiprocessing.connection import Connection
 from typing import TYPE_CHECKING, cast
 
-from axile.channels.market_data import MarketDataUnavailable
-from axile.channels.simulation import SimulationAccount
+from axile.brokers.market_data import MarketDataUnavailable
+from axile.brokers.simulation import SimulationAccount
 from axile.common.python_output import capture_python_output
 from axile.domain.execution import ExecutionKind
 from axile.executor import asset_observations
@@ -134,7 +134,7 @@ def _quote_reply(request: _QuoteRequest, read_quotes: QuoteReader | None) -> dic
         return read_quotes(list(dict.fromkeys(symbols)))
     except (MarketDataUnavailable, ValueError, TimeoutError) as exc:
         return exc
-    except Exception:  # noqa: BLE001 - IPC 只回传可展示的渠道错误
+    except Exception:  # noqa: BLE001 - IPC 只回传可展示的交易接口错误
         return MarketDataUnavailable("独立行情查询失败")
 
 
@@ -237,24 +237,24 @@ async def calculate_portfolio(
         weight_precision=account.weight_precision,
     )
     if runtime is None:
-        from axile.channels import get_channel
+        from axile.brokers import get_broker_plugin
         from axile.server.connection_state import AccountConnectionUnavailable
         from axile.server.market_data import read_market_data
 
-        if not trial or get_channel(str(account.trade_channel)).configure_market_data is None:
+        if not trial or get_broker_plugin(str(account.broker_type)).configure_market_data is None:
             raise AccountConnectionUnavailable("账户当前未就绪，无法读取组合资产")
 
         return await native_call(
             _run_portfolio,
             code,
             settings,
-            read_quotes=partial(read_market_data, str(account.trade_channel), account.account_config),
+            read_quotes=partial(read_market_data, str(account.broker_type), account.account_config),
             output=output,
         )
 
     def calculate(owner: AccountRuntime, read_assets=None, *, checkpoint):
         reference = None
-        if str(account.trade_channel) == "ctp" and not execution_id:
+        if str(account.broker_type) == "ctp" and not execution_id:
             from axile.executor.ctp.settlement import get_valuation_quote
 
             reference = partial(get_valuation_quote, owner)

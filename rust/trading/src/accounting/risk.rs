@@ -126,8 +126,8 @@ impl PyRisk {
         }
         let session = ControlSession::from_policy(policy, source).map_err(error)?;
         let w = session.window(ms).map_err(error)?;
-        if let (Some(account), channel) = identity {
-            self.0.quota.bind((account, channel)).map_err(error)?;
+        if let (Some(account), broker_type) = identity {
+            self.0.quota.bind((account, broker_type)).map_err(error)?;
         }
         self.0.quota.prune(&w);
         if let Some(baseline) = baseline {

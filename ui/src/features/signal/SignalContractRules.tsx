@@ -76,7 +76,7 @@ export function SignalContractRules({ value, onChange, error, domestic }: Props)
       </Tooltip>
     </div>
     {domestic ? <Row label="品种参数" hint="模拟时读取本地规则"><ProductRules /></Row> : <Row label="参数账户" hint="只读查询" top>
-      <SignalAccountPicker label="合约参数账户" channel={value.quoteChannel}
+      <SignalAccountPicker label="合约参数账户" broker_type={value.quoteBroker}
         accountId={value.followAccountId} showConnection={domestic}
         onChange={followAccountId => onChange({ followAccountId })} />
     </Row>}

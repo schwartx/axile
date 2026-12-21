@@ -5,8 +5,8 @@ import { Link, useNavigate } from '@/components/ui/nav'
 import { useReturnToAccountSettings } from '@/features/account/useAccountSettingsLink'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { Chip } from '@/components/ui/Card'
-import { channelLabel } from '@/features/dashboard/display'
-import { useChannelDescriptor } from '@/stores/channels'
+import { brokerLabel } from '@/features/dashboard/display'
+import { useBrokerDescriptor } from '@/stores/brokers'
 import { isCurrentTabClick } from '@/lib/navigationPreparation'
 import type { useAccountNavigation } from '@/features/account/useAccountNavigation'
 
@@ -21,8 +21,8 @@ function keepCurrentPage(event: MouseEvent<HTMLAnchorElement>) {
 export function AccountNavigation({ navigation }: { navigation: Navigation }) {
   const { account, current, pages, editor } = navigation
   const returnToSettings = useReturnToAccountSettings()
-  // 直达账户时，渠道目录可能晚于账户数据返回。
-  useChannelDescriptor(account.trade_channel)
+  // 直达账户时，交易接口目录可能晚于账户数据返回。
+  useBrokerDescriptor(account.broker_type)
   const root = `/accounts/${account.account_id}`
   const nameTransition = useViewTransitionState(root)
   const navigate = useNavigate()
@@ -62,9 +62,9 @@ export function AccountNavigation({ navigation }: { navigation: Navigation }) {
       <CircleUserRound size={16} aria-hidden className="hidden shrink-0 text-accent sm:block" />
       <span className="max-w-full truncate [view-transition-class:account-name]"
         style={nameTransition ? { viewTransitionName: `account-name-${account.account_id}` } : undefined}>{account.name}</span>
-      <Chip style={nameTransition ? { viewTransitionName: `account-channel-${account.account_id}` } : undefined}
-        className="[view-transition-class:account-channel] shrink-0 whitespace-nowrap font-normal max-[460px]:px-1 max-[460px]:py-0">
-        {channelLabel(account.trade_channel, account.market)}
+      <Chip style={nameTransition ? { viewTransitionName: `account-broker-${account.account_id}` } : undefined}
+        className="[view-transition-class:account-broker] shrink-0 whitespace-nowrap font-normal max-[460px]:px-1 max-[460px]:py-0">
+        {brokerLabel(account.broker_type, account.market)}
       </Chip>
     </Link>
     {(editor || tabs.length > 0) && <ChevronRight size={15} aria-hidden className="shrink-0 text-ink-3" />}

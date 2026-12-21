@@ -19,7 +19,7 @@ const DOMAINS: &[&str] = &[
     "reason_code",
     "msg",
     "execution_kind",
-    "channel_type",
+    "broker_type",
     "execution_time",
     "success",
     "termination",

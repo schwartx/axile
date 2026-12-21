@@ -9,7 +9,7 @@ import { AccountConnectionStatus } from '@/features/account/AccountConnectionSta
 import { AccountConnectionContext } from '@/lib/accountConnection'
 import { Skeleton, SkeletonLines } from '@/components/ui/Skeleton'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
-import type { TradeChannel } from '@/types/api'
+import type { BrokerType } from '@/types/api'
 import { formatObservedAt } from '@/lib/scheduleTime'
 import { PositionRecordsTable } from '@/features/account/PositionRecordsTable'
 import { HoldingsView } from '@/features/account/HoldingsView'
@@ -21,7 +21,7 @@ import { useRead } from '@/lib/hooks/useRead'
 import { useHoldingComparison } from '@/lib/hooks/useTargetSnapshot'
 import { currencyOf, observedTotalAsset, positionsOfAssets } from '@/lib/derive'
 import { useDomainStore } from '@/stores/domain'
-import { useChannelDescriptor } from '@/stores/channels'
+import { useBrokerDescriptor } from '@/stores/brokers'
 import { isExecutingStatus } from '@/features/dashboard/execProgress'
 import { useRunning } from '@/stores/liveExec'
 
@@ -32,9 +32,9 @@ function useHoldingsSnapshot(accountId: number, revision?: number | null) {
   )
 }
 
-function ArchivedHoldings({ accountId, tradeChannel }: { accountId: number; tradeChannel: TradeChannel }) {
+function ArchivedHoldings({ accountId, brokerType }: { accountId: number; brokerType: BrokerType }) {
   const snapshots = useHoldingsSnapshot(accountId)
-  const channel = useChannelDescriptor(tradeChannel)
+  const broker = useBrokerDescriptor(brokerType)
   const snapshot = snapshots.data?.data[0]
   const positions = snapshot?.assets.positions
   return <section className="min-w-0">
@@ -43,13 +43,13 @@ function ArchivedHoldings({ accountId, tradeChannel }: { accountId: number; trad
     <ErrorNotice accountId={accountId} intent="read" title="资产快照读取失败" error={snapshots.error}
       hasData={snapshots.data != null} onRetry={snapshots.refresh} />
     {(snapshots.data || !snapshots.error) && <PositionRecordsTable positions={positionsOfAssets(snapshot?.assets)}
-      channel={tradeChannel} units={channel?.units} currency={snapshot?.assets.currency} loading={snapshots.loading && !snapshots.data}
+      broker_type={brokerType} units={broker?.units} currency={snapshot?.assets.currency} loading={snapshots.loading && !snapshots.data}
       emptyText={Array.isArray(positions) ? '快照记录为空仓' : snapshot ? '快照未记录持仓明细' : '暂无保存的资产快照'} />}
   </section>
 }
 
-export function AccountHoldingsSection({ accountId, archived, tradeChannel }: { accountId: number; archived: boolean; tradeChannel: TradeChannel }) {
-  return archived ? <ArchivedHoldings accountId={accountId} tradeChannel={tradeChannel} /> : <ActiveHoldings key={accountId} accountId={accountId} />
+export function AccountHoldingsSection({ accountId, archived, brokerType }: { accountId: number; archived: boolean; brokerType: BrokerType }) {
+  return archived ? <ArchivedHoldings accountId={accountId} brokerType={brokerType} /> : <ActiveHoldings key={accountId} accountId={accountId} />
 }
 
 /** 持仓、目标及调仓对照始终读取同一账户的执行器口径。 */
@@ -59,21 +59,21 @@ function ActiveHoldings({ accountId }: { accountId: number }) {
   const accounts = useDomainStore((s) => s.accounts)
   const item = accounts?.find((a) => a.account_id === accountId) ?? null
   const accountEvidence = [{ label: '账户', value: `${item?.name ?? ''} (#${accountId})` }]
-  const assetTerms = accountAssetTerms(item?.trade_channel)
+  const assetTerms = accountAssetTerms(item?.broker_type)
   const running = useRunning(accountId)
 
   const account = useRead(useCallback((s: AbortSignal) => getAccount(accountId, s), [accountId]), {
     queryKey: `account:${accountId}`,
     revision: item?.updated_at,
   })
-  const tradeChannel = item?.trade_channel ?? account.data?.trade_channel
-  const descriptor = useChannelDescriptor(tradeChannel)
+  const brokerType = item?.broker_type ?? account.data?.broker_type
+  const descriptor = useBrokerDescriptor(brokerType)
   const { estimate, toggle, estimateEnabled } = useEquityEstimate(accountId, descriptor, connection.status === 'ready')
   const latestAssets = item?.ledger?.assets
   const { weights, comparison } = useHoldingComparison(accountId, item, latestAssets)
   const target = weights.data?.weights ?? {}
   const equity = observedTotalAsset(latestAssets, item?.total_asset)
-  const connectedAssets = useConnectedAssets(accountId, tradeChannel, account.refresh)
+  const connectedAssets = useConnectedAssets(accountId, brokerType, account.refresh)
   const portfolioId = item?.portfolio_id ?? account.data?.portfolio_id ?? null
   const holdingsStale = latestAssets?.positions_known === false || !Array.isArray(latestAssets?.positions)
   const closedComparison = closedComparisonText(comparison)

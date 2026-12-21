@@ -1,4 +1,4 @@
-"""账户风控：品种限制与账户共享的渠道额度。"""
+"""账户风控：品种限制与账户共享的交易接口额度。"""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ class Risk:
         guard = Quota(
             account_id=account.id,
             execution_id=execution_id,
-            channel=account.trade_channel,
+            broker_type=account.broker_type,
             policy=_core.resolve_control_policy(account.account_control_preset, account.account_control_override),
             context_kind="execution" if operation is None else "account_operation",
             source=operation or "algorithm",
@@ -142,7 +142,7 @@ class Risk:
 
     @contextmanager
     def background(self, account):
-        """没有上层请求的渠道维护操作按批提交。"""
+        """没有上层请求的交易接口维护操作按批提交。"""
         with self._lock:
             if self._idle is None:
                 self._idle = self.open(

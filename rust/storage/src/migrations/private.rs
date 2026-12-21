@@ -122,14 +122,17 @@ fn evidence(connection: &Connection, execution_id: Option<&str>) -> Result<Vec<V
     {
         evidence.push(content(&artifact));
     }
+    let column = super::brokers::column(connection, "execution_event", "channel").map_err(sql)?;
     let mut statement = connection
-        .prepare("SELECT DISTINCT channel FROM execution_event WHERE execution_id=?1")
+        .prepare(&format!(
+            "SELECT DISTINCT {column} FROM execution_event WHERE execution_id=?1"
+        ))
         .map_err(sql)?;
-    let channels = statement
+    let brokers = statement
         .query_map([execution_id], |row| row.get::<_, Option<String>>(0))
         .map_err(sql)?;
-    for channel in channels {
-        evidence.push(json!({"channel": channel.map_err(sql)?}));
+    for broker in brokers {
+        evidence.push(json!({"broker_type": broker.map_err(sql)?}));
     }
     Ok(evidence)
 }

@@ -18,7 +18,7 @@ const HEAD_FIELDS: &[(&str, &str)] = &[
     ("reason_code", "text"),
     ("msg", "text"),
     ("execution_kind", "text"),
-    ("channel_type", "text"),
+    ("broker_type", "text"),
     ("execution_time", "number"),
     ("success", "boolean"),
 ];
@@ -192,7 +192,7 @@ pub(crate) const EXECUTION_HEAD_COLUMNS: &[(&str, &str)] = &[
     ("reason_code", "text"),
     ("msg", "text"),
     ("execution_kind", "text"),
-    ("channel_type", "text"),
+    ("broker_type", "text"),
     ("execution_time", "number"),
     ("success", "boolean"),
     ("display_status", "text"),

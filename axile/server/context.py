@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class ContextSettings:
-    """本次计算使用的只读执行配置；杠杆已解析渠道默认值。"""
+    """本次计算使用的只读执行配置；杠杆已解析交易接口默认值。"""
 
     long_leverage: float = 1.0
     short_leverage: float = 1.0
@@ -64,7 +64,7 @@ class Context:
         return self._runtime
 
     def get_account_assets(self) -> AccountAssets:
-        """预览只读已核对的账本，试跑和执行使用渠道资产入口。"""
+        """预览只读已核对的账本，试跑和执行使用交易接口资产入口。"""
         if self._runtime is None and self._account is not None:
             return self._account
         runtime = self._require_account("资产或持仓")
@@ -80,7 +80,7 @@ class Context:
 
     @property
     def settings(self) -> ContextSettings:
-        """返回本次计算的多空杠杆及权重精度，不包含渠道凭据。"""
+        """返回本次计算的多空杠杆及权重精度，不包含交易接口凭据。"""
         return self._settings
 
     @property

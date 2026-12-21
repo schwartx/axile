@@ -1,4 +1,4 @@
-"""交易渠道的账户配置与输入校验。"""
+"""交易接口的账户配置与输入校验。"""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 from msgspec import Meta
 
-from axile.common.trade_channel import TradeChannel
+from axile.common.broker_type import BrokerType
 from axile.executor.ctp_input_validation import validate_credential
 
 _CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f]")
@@ -114,16 +114,16 @@ class BaseAccountConfig:
 
     Attributes
     ----------
-    channel_type : TradeChannel
-        账户所属的交易渠道类型。
+    broker_type : BrokerType
+        账户所属的交易接口类型。
     """
 
-    channel_type: Annotated[TradeChannel, Meta(description="交易渠道类型")]
+    broker_type: Annotated[BrokerType, Meta(description="交易接口类型")]
 
     @override
     def __str__(self) -> str:
         """返回便于记录日志的简要字符串表示."""
-        return f"{self.channel_type}AccountConfig"
+        return f"{self.broker_type}AccountConfig"
 
     __forbid_unknown__ = True
 
@@ -143,7 +143,7 @@ class CTPAccountConfig(BaseAccountConfig):
         登录密码。
     """
 
-    channel_type: TradeChannel = TradeChannel("ctp")
+    broker_type: BrokerType = BrokerType("ctp")
 
     broker_id: Annotated[str, Meta(description="经纪公司代码")]
     investor_id: Annotated[str, Meta(description="投资者代码")]
@@ -174,9 +174,9 @@ class CTPAccountConfig(BaseAccountConfig):
         )
 
     @classmethod
-    def set_channel_type(cls, data: dict[str, object] | BaseAccountConfig) -> dict[str, object] | BaseAccountConfig:
+    def set_broker_type(cls, data: dict[str, object] | BaseAccountConfig) -> dict[str, object] | BaseAccountConfig:
         """
-        在预校验阶段补齐渠道类型.
+        在预校验阶段补齐交易接口类型.
 
         Parameters
         ----------
@@ -186,12 +186,12 @@ class CTPAccountConfig(BaseAccountConfig):
         Returns
         -------
         dict[str, object] | BaseAccountConfig
-            补齐 ``channel_type`` 后的数据对象。
+            补齐 ``broker_type`` 后的数据对象。
         """
         if not isinstance(data, dict):
             return data
         normalized = dict(data)
-        normalized["channel_type"] = TradeChannel("ctp")
+        normalized["broker_type"] = BrokerType("ctp")
         return normalized
 
     def validate(self) -> None:
@@ -203,8 +203,8 @@ class CTPAccountConfig(BaseAccountConfig):
 
     @classmethod
     def prepare(cls, value):
-        """在输入入口补齐渠道标识。"""
-        return cls.set_channel_type(value)
+        """在输入入口补齐交易接口标识。"""
+        return cls.set_broker_type(value)
 
 
 @dataclass(kw_only=True)
@@ -224,7 +224,7 @@ class GMAccountConfig(BaseAccountConfig):
         远程服务地址。
     """
 
-    channel_type: TradeChannel = TradeChannel("gm")
+    broker_type: BrokerType = BrokerType("gm")
 
     connection_mode: Literal["terminal", "service"]
     account_id: Annotated[str, Meta(description="掘金账户ID")]
@@ -255,9 +255,9 @@ class GMAccountConfig(BaseAccountConfig):
         )
 
     @classmethod
-    def set_channel_type(cls, data: dict[str, object] | BaseAccountConfig) -> dict[str, object] | BaseAccountConfig:
+    def set_broker_type(cls, data: dict[str, object] | BaseAccountConfig) -> dict[str, object] | BaseAccountConfig:
         """
-        在预校验阶段补齐渠道类型.
+        在预校验阶段补齐交易接口类型.
 
         Parameters
         ----------
@@ -267,12 +267,12 @@ class GMAccountConfig(BaseAccountConfig):
         Returns
         -------
         dict[str, object] | BaseAccountConfig
-            补齐 ``channel_type`` 后的数据对象。
+            补齐 ``broker_type`` 后的数据对象。
         """
         if not isinstance(data, dict):
             return data
         normalized = dict(data)
-        normalized["channel_type"] = TradeChannel("gm")
+        normalized["broker_type"] = BrokerType("gm")
         mode = normalized.get("connection_mode")
         if mode == "terminal":
             normalized.pop("serv_addr", None)
@@ -310,7 +310,7 @@ class GMAccountConfig(BaseAccountConfig):
     @classmethod
     def prepare(cls, value):
         """按连接模式清除另一种模式的地址。"""
-        return cls.set_channel_type(value)
+        return cls.set_broker_type(value)
 
 
 _TQ_LIVE_CREDENTIALS = ("broker_name", "account_id", "account_password")
@@ -320,7 +320,7 @@ _TQ_LIVE_CREDENTIALS = ("broker_name", "account_id", "account_password")
 class TQAccountConfig(BaseAccountConfig):
     """天勤 TqSdk 账户配置."""
 
-    channel_type: TradeChannel = TradeChannel("tq")
+    broker_type: BrokerType = BrokerType("tq")
     account_mode: Literal["live", "kq", "sim"]
     tq_username: Annotated[str, Meta(min_length=1, description="天勤账号")]
     tq_password: Annotated[str, Meta(min_length=1, description="天勤密码")]
@@ -342,12 +342,12 @@ class TQAccountConfig(BaseAccountConfig):
         return _validate_single_line(value, info)
 
     @classmethod
-    def set_channel_type(cls, data: dict[str, object] | BaseAccountConfig) -> dict[str, object] | BaseAccountConfig:
-        """补齐 TqSdk 渠道类型并移除非当前模式字段."""
+    def set_broker_type(cls, data: dict[str, object] | BaseAccountConfig) -> dict[str, object] | BaseAccountConfig:
+        """补齐 TqSdk 交易接口类型并移除非当前模式字段."""
         if not isinstance(data, dict):
             return data
         normalized = dict(data)
-        normalized["channel_type"] = TradeChannel("tq")
+        normalized["broker_type"] = BrokerType("tq")
         mode = normalized.get("account_mode")
         if mode != "live":
             for key in _TQ_LIVE_CREDENTIALS:
@@ -375,7 +375,7 @@ class TQAccountConfig(BaseAccountConfig):
     @classmethod
     def prepare(cls, value):
         """按账户模式清除不适用的凭据和初始资金。"""
-        return cls.set_channel_type(value)
+        return cls.set_broker_type(value)
 
 
 AccountConfig = BaseAccountConfig

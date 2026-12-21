@@ -1,6 +1,6 @@
 //! Assemble calendar and binding metadata from Python-written scalar facts.
 //!
-//! Calendar providers remain with Python's channel registry. Rust reads their
+//! Calendar providers remain with Python's broker_type registry. Rust reads their
 //! frozen per-day decisions and never calls back across the process boundary.
 
 use chrono::{DateTime, Duration, FixedOffset, NaiveDate, NaiveDateTime};
@@ -72,7 +72,7 @@ fn append_day(ranges: &mut Vec<Value>, day: NaiveDate) {
 
 fn read_calendar(
     connection: &Connection,
-    channel: &str,
+    broker_type: &str,
     first: NaiveDate,
     last: NaiveDate,
 ) -> Result<Value, String> {
@@ -81,11 +81,11 @@ fn read_calendar(
     let mut statement = connection
         .prepare(
             "SELECT day,status,calendar_id,label FROM analysis_calendar_day \
-             WHERE channel=?1 AND day>=?2 AND day<=?3 ORDER BY day",
+             WHERE broker_type=?1 AND day>=?2 AND day<=?3 ORDER BY day",
         )
         .map_err(|error| error.to_string())?;
     let mut rows = statement
-        .query(params![channel, first_text, last_text])
+        .query(params![broker_type, first_text, last_text])
         .map_err(|error| error.to_string())?;
     let mut row = rows.next().map_err(|error| error.to_string())?;
     let mut current = first;
@@ -194,16 +194,16 @@ pub fn enrich(
     };
     let (start, end) = (local_time(start)?, local_time(end)?);
     let bindings = read_bindings(connection, account_id, start, end)?;
-    let channel: Option<String> = connection
+    let broker_type: Option<String> = connection
         .query_row(
-            "SELECT trade_channel FROM account WHERE id=?1",
+            "SELECT broker_type FROM account WHERE id=?1",
             [account_id],
             |row| row.get(0),
         )
         .optional()
         .map_err(|error| error.to_string())?;
-    let calendar = if let Some(channel) = channel {
-        read_calendar(connection, &channel, start.date(), end.date())?
+    let calendar = if let Some(broker_type) = broker_type {
+        read_calendar(connection, &broker_type, start.date(), end.date())?
     } else {
         empty_calendar("unavailable")
     };

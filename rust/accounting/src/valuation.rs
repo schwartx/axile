@@ -1,6 +1,6 @@
 //! 行情选择、估值和增量输出在同一次账本借用中完成。
 use crate::{
-    channels::Price,
+    brokers::Price,
     resident::{Resident, Updates},
 };
 use std::collections::HashMap;
@@ -72,12 +72,12 @@ pub(crate) fn ctp_prices(rows: &mut [crate::assets::Detail], day: &str) -> HashM
 
 impl Resident {
     pub(crate) fn ctp_basis(&mut self, day: String, snapshots: HashMap<String, Price>, limit: f64) {
-        if self.channels.day != day {
-            self.channels.day = day;
-            self.channels.prices.clear();
+        if self.brokers.day != day {
+            self.brokers.day = day;
+            self.brokers.prices.clear();
         }
         for (s, p) in snapshots {
-            let market = self.channels.prices.entry(s).or_default();
+            let market = self.brokers.prices.entry(s).or_default();
             if p.1 <= limit && market.last.as_ref().is_none_or(|old| old.1 < p.1) {
                 market.last = Some(p);
             }
@@ -95,12 +95,12 @@ impl Resident {
         }
         let pending = self.reconciling() || !self.settled();
         let live = self.account.live.as_mut().unwrap();
-        let markets = &mut self.channels.prices;
+        let markets = &mut self.brokers.prices;
         let basis = self.session.basis.as_ref()?;
         let (base, observed) = basis.observation();
         let cash = (base, live.cash.1, observed);
         for (symbol, (unit, quote, closed, valid, fresh)) in inputs {
-            let valid = valid && self.channels.day == day;
+            let valid = valid && self.brokers.day == day;
             let m = markets.entry(symbol.clone()).or_default();
             let previous = m.quote();
             if let Some(q) = quote.filter(|q| {
@@ -141,27 +141,22 @@ impl Resident {
         Some(((equity, rows, expired, projected), prices, pending, cash))
     }
     pub fn wallet_mark(&mut self, symbol: String, price: f64, time: i64, now: i64, age: u64) {
-        if now.abs_diff(time) > age
-            || self
-                .channels
-                .marks
-                .get(&symbol)
-                .is_some_and(|p| p.1 >= time)
+        if now.abs_diff(time) > age || self.brokers.marks.get(&symbol).is_some_and(|p| p.1 >= time)
         {
             return;
         }
-        let previous = self.channels.marks.insert(symbol.clone(), (price, time));
+        let previous = self.brokers.marks.insert(symbol.clone(), (price, time));
         if let Some(live) = &mut self.account.live {
             live.dirty(&symbol, previous.is_none_or(|p| p.0 != price));
         }
     }
     pub fn clear_marks(&mut self, symbol: Option<&str>) {
-        self.channels
+        self.brokers
             .marks
             .retain(|s, _| symbol.is_some_and(|k| k != s));
     }
     pub fn estimate_wallet(&mut self, now: i64, age: u64) -> Option<WalletView<'_>> {
-        let marks = &self.channels.marks;
+        let marks = &self.brokers.marks;
         let live = self.account.valid_live()?;
         for leg in &live.book.legs {
             if now.abs_diff(marks.get(&leg.symbol)?.1) > age {

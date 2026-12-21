@@ -1,6 +1,6 @@
-import type { ChannelAccountField, ChannelAccountFieldConstraints } from '@/types/api'
+import type { BrokerAccountField, BrokerAccountFieldConstraints } from '@/types/api'
 
-export type ConnectionFieldKind = Exclude<ChannelAccountField['kind'], 'boolean' | 'select'>
+export type ConnectionFieldKind = Exclude<BrokerAccountField['kind'], 'boolean' | 'select'>
 
 export interface ConnectionValidationContext {
   kind: ConnectionFieldKind
@@ -8,7 +8,7 @@ export interface ConnectionValidationContext {
   required: boolean
   label: string
   placeholder?: string
-  constraints?: ChannelAccountFieldConstraints | null
+  constraints?: BrokerAccountFieldConstraints | null
 }
 
 const MONEY_PATTERN = /^[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)$/

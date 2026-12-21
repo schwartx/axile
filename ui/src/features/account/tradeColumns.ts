@@ -40,7 +40,7 @@ const columns: Record<string, TradeColumn[]> = {
   ],
 }
 
-/** 渠道决定列，不因某一行缺失字段增删表头。 */
-export function tradeColumns(channel: string | undefined): TradeColumn[] {
-  return channel ? columns[channel] ?? columns.external : []
+/** 交易接口决定列，不因某一行缺失字段增删表头。 */
+export function tradeColumns(broker_type: string | undefined): TradeColumn[] {
+  return broker_type ? columns[broker_type] ?? columns.external : []
 }

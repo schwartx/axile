@@ -6,8 +6,8 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from loguru import logger
 
-from axile.channels import get_channel
-from axile.channels.simulation import SimulationAccount, validate_leverage
+from axile.brokers import get_broker_plugin
+from axile.brokers.simulation import SimulationAccount, validate_leverage
 from axile.common.serialization import copy_data, from_payload, to_payload
 from axile.executor.models.portfolio_target import apply_symbol_controls
 from axile.server._native._core import NativeError
@@ -297,7 +297,7 @@ async def preview_symbol_controls(
 ) -> dict[str, float]:
     """仅预览函数返回的目标，不读取持仓或执行组合代码。"""
     return apply_symbol_controls(
-        payload.target, payload.forbidden_symbols, payload.risk_symbols, channel=payload.channel
+        payload.target, payload.forbidden_symbols, payload.risk_symbols, broker_type=payload.broker_type
     )
 
 
@@ -314,11 +314,11 @@ async def validate_custom_calc(
     overrides = to_payload(payload.leverage_overrides, exclude_none=True) if payload.leverage_overrides else {}
     if payload.account_id is None:
         try:
-            descriptor = get_channel(payload.simulation_channel or "").descriptor
+            descriptor = get_broker_plugin(payload.simulation_broker or "").descriptor
             simulation = copy_data(payload.simulation_account or descriptor.simulation_account, deep=True)
             if simulation is None:
-                raise ValueError("该渠道未提供模拟账户预设")
-            simulation.validate_channel(descriptor)
+                raise ValueError("该交易接口未提供模拟账户预设")
+            simulation.validate_broker(descriptor)
             validate_leverage(descriptor, overrides)
         except (KeyError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -333,7 +333,7 @@ async def validate_custom_calc(
     )
     account = from_payload(Account, value)
     try:
-        validate_leverage(get_channel(account.trade_channel).descriptor, overrides)
+        validate_leverage(get_broker_plugin(account.broker_type).descriptor, overrides)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if not await try_register_account_asset_refresh(payload.account_id):

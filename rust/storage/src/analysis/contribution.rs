@@ -93,7 +93,7 @@ pub(crate) fn advance(
             s.account_id,
             s.baseline_id,
             baseline,
-            &s.trade_channel,
+            &s.broker_type,
         )?;
         s.contribution_currency = currency;
         s.initial_known = i64::from(positions.is_some());
@@ -139,7 +139,7 @@ pub(crate) fn advance(
         if !trades.is_empty() {
             for t in &trades {
                 let product = contributions::product(
-                    &s.trade_channel,
+                    &s.broker_type,
                     &t.symbol,
                     &json!({"exchange_id":t.exchange}),
                 );
@@ -173,7 +173,7 @@ pub(crate) fn advance(
                     b.fee_missing += 1;
                 }
             }
-            if s.trade_channel == "ctp" && s.contribution_currency.as_deref() == Some("CNY") {
+            if s.broker_type == "ctp" && s.contribution_currency.as_deref() == Some("CNY") {
                 for (symbol, (amount, count)) in
                     crate::ctp_fees::external_fees(source, s.account_id, &trades)?
                 {
@@ -212,7 +212,7 @@ fn apply_fills(
     let mut resolved = BTreeMap::new();
     let mut seen = BTreeMap::<String, usize>::new();
     while let Some(row) = fills.next().map_err(sql)? {
-        let t = contributions::fill(row, &s.trade_channel).map_err(sql)?;
+        let t = contributions::fill(row, &s.broker_type).map_err(sql)?;
         let b = balances
             .entry(t.symbol.clone())
             .or_insert_with(|| new_balance(s, &t.symbol, &t.product));
@@ -225,7 +225,7 @@ fn apply_fills(
             b.issues += 1;
         }
         apply(b, &t, s.contribution_currency.as_deref());
-        if s.trade_channel == "ctp" && t.fee.is_none() {
+        if s.broker_type == "ctp" && t.fee.is_none() {
             let Some(record) = row.get::<_, Option<i64>>(14).map_err(sql)? else {
                 if s.contribution_currency.as_deref() == Some("CNY") {
                     if let Some(amount) =
@@ -269,7 +269,7 @@ fn mark(
         s.account_id,
         point.record_id,
         point.observed_at,
-        &s.trade_channel,
+        &s.broker_type,
     )?;
     if s.contribution_currency.is_none() && current.is_some() {
         s.contribution_currency = currency.clone();

@@ -1,27 +1,27 @@
-"""根据渠道插件声明探测运行时依赖可用性."""
+"""根据交易接口插件声明探测运行时依赖可用性."""
 
 from __future__ import annotations
 
 import importlib.util
 
-from axile.channels import get_channel
+from axile.brokers import get_broker_plugin
 
 
-def missing_packages(channel: str) -> list[str]:
+def missing_packages(broker_type: str) -> list[str]:
     """
-    返回渠道缺失的依赖包名列表.
+    返回交易接口缺失的依赖包名列表.
 
     Parameters
     ----------
-    channel : str
-        待探测的交易渠道。
+    broker_type : str
+        待探测的交易接口。
 
     Returns
     -------
     list[str]
-        该渠道尚未安装的第三方包名；列表为空表示依赖齐备。
+        该交易接口尚未安装的第三方包名；列表为空表示依赖齐备。
     """
-    plugin = get_channel(channel)
+    plugin = get_broker_plugin(broker_type)
     missing: list[str] = []
     for package in plugin.required_modules:
         try:
@@ -33,18 +33,18 @@ def missing_packages(channel: str) -> list[str]:
     return missing
 
 
-def install_extra(channel: str) -> str | None:
+def install_extra(broker_type: str) -> str | None:
     """
-    返回渠道对应的 pyproject extra 名.
+    返回交易接口对应的 pyproject extra 名.
 
     Parameters
     ----------
-    channel : str
-        待查询的交易渠道。
+    broker_type : str
+        待查询的交易接口。
 
     Returns
     -------
     str | None
         可选依赖 extra 名；外部独立插件未使用公开包 extra 时返回 ``None``。
     """
-    return get_channel(channel).install_extra
+    return get_broker_plugin(broker_type).install_extra

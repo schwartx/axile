@@ -5,7 +5,7 @@ from typing import Any
 
 import loguru
 
-from axile.channels.rebalance_signal import SIGNAL_EVENT
+from axile.brokers.rebalance_signal import SIGNAL_EVENT
 from axile.common.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATION_CODE, SIGNAL_NOTIFICATION_CODE
 from axile.common.notification_function import (
     NotificationFunctionResult,

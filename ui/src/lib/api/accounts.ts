@@ -91,7 +91,7 @@ export interface ScheduleSkipActivity {
   kind: 'schedule_skip'
   occurred_at: string
   id: number
-  channel: string
+  broker_type: string
   reason_code: 'CALENDAR.CLOSED' | 'CALENDAR.NO_NIGHT_SESSION' | 'CALENDAR.SESSION_CLOSED' | 'BUSY'
   calendar_day: string
   calendar_id: string
@@ -197,15 +197,15 @@ export function getNextRun(id: number, signal?: AbortSignal): Promise<AccountNex
 
 /** 只读预览未来原始 Cron 触发点及其日历动作；after 严格续接其后的时间线。 */
 export function previewSchedule(
-  tradeChannel: string,
+  brokerType: string,
   cronExpr: string,
   params: { after?: string | null; limit?: number; scheduled_ats?: string[]; gm_sessions?: GMSessions | null; supplement?: { count: number; interval_minutes: number } | null } = {},
   signal?: AbortSignal,
 ): Promise<SchedulePreview> {
   return apiSend<SchedulePreview>('POST', '/account/schedule-preview', {
-    trade_channel: tradeChannel,
+    broker_type: brokerType,
     cron_expr: cronExpr,
-    channel_options: params.gm_sessions ? { gm: params.gm_sessions } : {},
+    broker_options: params.gm_sessions ? { gm: params.gm_sessions } : {},
     supplement: params.supplement ?? null,
     ...(params.scheduled_ats ? { scheduled_ats: params.scheduled_ats } : {}),
     after: params.after ?? null,

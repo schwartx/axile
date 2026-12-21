@@ -11,7 +11,7 @@ import { LeverageInput } from '@/features/account/LeverageInput'
 import { leverageError } from '@/features/account/leverage'
 import { WizardHeading, WizardPage, WizardNav, WizardTimerPage } from '@/features/setup/WizardNav'
 import { Segmented } from '@/components/ui/Segmented'
-import { ChannelConditionalReveal } from '@/features/setup/ChannelConditionalReveal'
+import { BrokerConditionalReveal } from '@/features/setup/BrokerConditionalReveal'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { ConnectionField } from '@/components/ui/ConnectionField'
 import { CreatePortfolioModal } from '@/features/portfolio/CreatePortfolioModal'
@@ -25,31 +25,31 @@ import {
 } from '@/components/ui/connectionFieldValue'
 import { createAccount } from '@/lib/api/accounts'
 import { useDomainStore } from '@/stores/domain'
-import { useChannelCatalogStore, useChannelDescriptor } from '@/stores/channels'
+import { useBrokerCatalogStore, useBrokerDescriptor } from '@/stores/brokers'
 import { initialTimerForSchedule, useWizardStore } from '@/stores/wizard'
 import { useToastStore } from '@/stores/ui'
 import { resolveCronList, cronToExpr, describeCron, fmtFire, nextFires } from '@/features/setup/cron'
 import { TimerEditor, type TimerEditorState } from '@/features/setup/TimerEditor'
 import { ACCT_STEPS, SIGNAL_STEPS } from '@/features/setup/steps'
-import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
+import { SIGNAL_BROKER } from '@/features/signal/signalData'
 import { algoLabel, validateAlgorithmRef } from '@/features/setup/algorithms'
 import { AlgorithmEditor } from '@/features/setup/AlgorithmEditor'
 import {
-  channelAccountFieldVisible,
+  brokerAccountFieldVisible,
   isConditionalRevealField,
-  updateChannelAccountConfig,
-  visibleChannelAccountConfig,
-} from '@/features/setup/channelAccountFields'
+  updateBrokerAccountConfig,
+  visibleBrokerAccountConfig,
+} from '@/features/setup/brokerAccountFields'
 import type {
-  ChannelAccountField,
-  ChannelCapability,
+  BrokerAccountField,
+  BrokerCapability,
 } from '@/types/api'
 
 function algorithmSummary(algo: { method: string; params: Record<string, unknown> }): string {
   return algoLabel(algo.method)
 }
 
-const CHANNEL_ICONS: Record<string, LucideIcon> = {
+const BROKER_ICONS: Record<string, LucideIcon> = {
   bitcoin: Bitcoin,
   'chart-candlestick': ChartCandlestick,
   landmark: Landmark,
@@ -58,77 +58,77 @@ const CHANNEL_ICONS: Record<string, LucideIcon> = {
   signal: Target,
 }
 
-const CHANNEL_ICON_OVERRIDES: Record<string, LucideIcon> = {
+const BROKER_ICON_OVERRIDES: Record<string, LucideIcon> = {
   gm: SquareTerminal,
 }
 
-function ChannelIcon({ channel }: { channel: ChannelCapability }) {
-  const Icon = CHANNEL_ICON_OVERRIDES[channel.channel] ?? CHANNEL_ICONS[channel.icon] ?? CircleHelp
+function BrokerIcon({ broker }: { broker: BrokerCapability }) {
+  const Icon = BROKER_ICON_OVERRIDES[broker.broker_type] ?? BROKER_ICONS[broker.icon] ?? CircleHelp
   return <Icon aria-hidden="true" className="h-6 w-6" strokeWidth={1.8} />
 }
 
-function accountFields(descriptor?: ChannelCapability): ChannelAccountField[] {
+function accountFields(descriptor?: BrokerCapability): BrokerAccountField[] {
   return descriptor?.account_form.fields ?? []
 }
 
-function accountConfigDefaults(fields: ChannelAccountField[]): Record<string, unknown> {
+function accountConfigDefaults(fields: BrokerAccountField[]): Record<string, unknown> {
   return Object.fromEntries(fields.filter((field) => field.default !== undefined).map((field) => [field.name, field.default]))
 }
 
-function channelDraft(channel: ChannelCapability) {
+function brokerDraft(broker: BrokerCapability) {
   return {
-    channel: channel.channel,
-    config: accountConfigDefaults(accountFields(channel)),
-    algorithm: channel.defaults.trade_algorithm ?? { method: '', params: {} },
+    broker_type: broker.broker_type,
+    config: accountConfigDefaults(accountFields(broker)),
+    algorithm: broker.defaults.trade_algorithm ?? { method: '', params: {} },
     futuresClosePolicy: defaultClosePolicy(),
-    longLeverage: String(channel.defaults.long_leverage),
-    shortLeverage: String(channel.defaults.short_leverage),
-    executionTimeout: String(channel.defaults.execution_timeout),
-    clearTimeout: String(channel.defaults.clear_timeout),
-    ...initialTimerForSchedule(channel.schedule.kind),
+    longLeverage: String(broker.defaults.long_leverage),
+    shortLeverage: String(broker.defaults.short_leverage),
+    executionTimeout: String(broker.defaults.execution_timeout),
+    clearTimeout: String(broker.defaults.clear_timeout),
+    ...initialTimerForSchedule(broker.schedule.kind),
   }
 }
 
-/* -------- 1 选渠道 -------- */
-export function AcctChannel() {
+/* -------- 1 选交易接口 -------- */
+export function AcctBroker() {
   const { acct, setAcct } = useWizardStore()
-  const catalog = useChannelCatalogStore((state) => state.channels)
-  const channels = useMemo(() => catalog?.filter((channel) =>
-    channel.channel === SIGNAL_CHANNEL || channel.supports_trading !== false
+  const catalog = useBrokerCatalogStore((state) => state.brokers)
+  const brokers = useMemo(() => catalog?.filter((broker) =>
+    broker.broker_type === SIGNAL_BROKER || broker.supports_trading !== false
   ) ?? null, [catalog])
-  const loading = useChannelCatalogStore((state) => state.loading)
-  const error = useChannelCatalogStore((state) => state.error)
-  const refresh = useChannelCatalogStore((state) => state.refresh)
+  const loading = useBrokerCatalogStore((state) => state.loading)
+  const error = useBrokerCatalogStore((state) => state.error)
+  const refresh = useBrokerCatalogStore((state) => state.refresh)
 
-  const selectChannel = (channel: ChannelCapability) => {
-    setAcct(channelDraft(channel))
+  const selectBroker = (broker: BrokerCapability) => {
+    setAcct(brokerDraft(broker))
   }
 
-  // 目录就绪后，为空草稿或失效选择落到第一个可用渠道。
+  // 目录就绪后，为空草稿或失效选择落到第一个可用交易接口。
   useEffect(() => {
-    if (!channels) return
-    if (channels.some((channel) => channel.channel === acct.channel && channel.available)) return
-    const firstAvailable = channels.find((channel) => channel.available)
-    if (firstAvailable) setAcct(channelDraft(firstAvailable))
-  }, [channels, acct.channel, setAcct])
+    if (!brokers) return
+    if (brokers.some((broker) => broker.broker_type === acct.broker_type && broker.available)) return
+    const firstAvailable = brokers.find((broker) => broker.available)
+    if (firstAvailable) setAcct(brokerDraft(firstAvailable))
+  }, [brokers, acct.broker_type, setAcct])
 
-  const selected = channels?.find((channel) => channel.channel === acct.channel)
+  const selected = brokers?.find((broker) => broker.broker_type === acct.broker_type)
   const nextDisabled = !selected?.available
-  const steps = selected?.channel === SIGNAL_CHANNEL ? SIGNAL_STEPS : ACCT_STEPS
+  const steps = selected?.broker_type === SIGNAL_BROKER ? SIGNAL_STEPS : ACCT_STEPS
 
   return (
     <div className="flex h-full flex-col">
       <div className="flex-1 overflow-y-auto">
-        <WizardPage kicker={`账户设置 · 1 / ${steps.length}`} title="选择账户渠道">
-          {loading && channels === null && <p className="text-[15px] text-ink-2">加载渠道…</p>}
-          <ErrorNotice intent="read" title="渠道目录加载失败" error={channels === null ? error : null} onRetry={refresh} />
+        <WizardPage kicker={`账户设置 · 1 / ${steps.length}`} title="选择账户交易接口">
+          {loading && brokers === null && <p className="text-[15px] text-ink-2">加载交易接口…</p>}
+          <ErrorNotice intent="read" title="交易接口目录加载失败" error={brokers === null ? error : null} onRetry={refresh} />
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            {channels?.map((ch) => {
+            {brokers?.map((ch) => {
               const available = ch.available
-              const isSelected = acct.channel === ch.channel
+              const isSelected = acct.broker_type === ch.broker_type
               return (
                 <button
-                  key={ch.channel}
+                  key={ch.broker_type}
                   disabled={!available}
                   className={`flex w-full items-start gap-4 rounded-[14px] p-[18px] text-left transition ${
                     !available
@@ -137,10 +137,10 @@ export function AcctChannel() {
                         ? 'bg-accent-soft'
                         : 'bg-card hover:bg-card-hover'
                   }`}
-                  onClick={() => available && selectChannel(ch)}
+                  onClick={() => available && selectBroker(ch)}
                 >
                   <span className="grid h-11 w-11 flex-none place-items-center rounded-xl bg-fill">
-                    <ChannelIcon channel={ch} />
+                    <BrokerIcon broker={ch} />
                   </span>
                   <span>
                     <span className={`block text-[17px] font-[620] ${available ? '' : 'text-ink-3'}`}>{ch.label}</span>
@@ -162,7 +162,7 @@ export function AcctChannel() {
 /* -------- 2 连接 -------- */
 export function AcctConnect() {
   const { acct, setAcct } = useWizardStore()
-  const descriptor = useChannelDescriptor(acct.channel)
+  const descriptor = useBrokerDescriptor(acct.broker_type)
   const navigate = useNavigate()
   const toast = useToastStore((state) => state.toast)
   const fields = accountFields(descriptor)
@@ -170,16 +170,16 @@ export function AcctConnect() {
   const [directoryPickerField, setDirectoryPickerField] = useState<string | null>(null)
   const fieldRefs = useRef<Record<string, HTMLInputElement | null>>({})
   const setField = (key: string, val: unknown) => {
-    const config = updateChannelAccountConfig(fields, acct.config, key, val)
+    const config = updateBrokerAccountConfig(fields, acct.config, key, val)
     setAcct({ config })
     setErrors((current) => {
-      const visible = new Set(fields.filter((field) => channelAccountFieldVisible(field, config)).map((field) => field.name))
+      const visible = new Set(fields.filter((field) => brokerAccountFieldVisible(field, config)).map((field) => field.name))
       return Object.fromEntries(Object.entries(current).filter(([name]) => name === 'name' || visible.has(name)))
     })
   }
 
   const fieldValidationContext = (
-    field: Pick<ChannelAccountField, 'kind' | 'required' | 'label' | 'placeholder' | 'constraints'>,
+    field: Pick<BrokerAccountField, 'kind' | 'required' | 'label' | 'placeholder' | 'constraints'>,
     value: string,
   ): ConnectionValidationContext | null => {
     if (field.kind === 'boolean' || field.kind === 'select') return null
@@ -194,7 +194,7 @@ export function AcctConnect() {
   }
 
   const validateScalarField = (
-    field: Pick<ChannelAccountField, 'kind' | 'required' | 'label' | 'placeholder' | 'constraints'>,
+    field: Pick<BrokerAccountField, 'kind' | 'required' | 'label' | 'placeholder' | 'constraints'>,
     value: string,
   ): string | null => {
     const context = fieldValidationContext(field, value)
@@ -220,8 +220,8 @@ export function AcctConnect() {
     }))
   }
 
-  const validateDynamicField = (field: ChannelAccountField, value: string) => {
-    if (!channelAccountFieldVisible(field, acct.config)) {
+  const validateDynamicField = (field: BrokerAccountField, value: string) => {
+    if (!brokerAccountFieldVisible(field, acct.config)) {
       setFieldError(field.name, null)
       return
     }
@@ -233,7 +233,7 @@ export function AcctConnect() {
     }
   }
 
-  const fillMatchedEndpoints = (source: ChannelAccountField, candidates: ClipboardCandidate[]) => {
+  const fillMatchedEndpoints = (source: BrokerAccountField, candidates: ClipboardCandidate[]) => {
     const group = source.clipboard?.group
     if (!group) return false
     const nextConfig = { ...acct.config }
@@ -241,7 +241,7 @@ export function AcctConnect() {
     const targets = fields.filter((field) => (
       field.kind === 'endpoint'
       && field.clipboard?.group === group
-      && channelAccountFieldVisible(field, nextConfig)
+      && brokerAccountFieldVisible(field, nextConfig)
     ))
     for (const target of targets) {
       if (String(nextConfig[target.name] ?? '').trim()) continue
@@ -262,7 +262,7 @@ export function AcctConnect() {
   const scalarOrder = () => [
     'name',
     ...fields
-      .filter((field) => channelAccountFieldVisible(field, acct.config) && field.kind !== 'boolean' && field.kind !== 'select')
+      .filter((field) => brokerAccountFieldVisible(field, acct.config) && field.kind !== 'boolean' && field.kind !== 'select')
       .map((field) => field.name),
   ]
 
@@ -274,7 +274,7 @@ export function AcctConnect() {
 
   const validateAndContinue = async () => {
     if (!descriptor) {
-      toast('渠道描述尚未加载，请稍后重试')
+      toast('交易接口描述尚未加载，请稍后重试')
       return
     }
 
@@ -285,7 +285,7 @@ export function AcctConnect() {
     if (nameError) nextErrors.name = nameError
 
     for (const field of fields) {
-      if (!channelAccountFieldVisible(field, acct.config)) continue
+      if (!brokerAccountFieldVisible(field, acct.config)) continue
       const value = String(acct.config[field.name] ?? field.default ?? '')
       if (field.kind === 'boolean') {
         if (field.required && typeof acct.config[field.name] !== 'boolean') nextErrors[field.name] = `请选择${field.label}`
@@ -316,7 +316,7 @@ export function AcctConnect() {
     navigate('/setup/acct/portfolio')
   }
 
-  const renderFieldControl = (field: ChannelAccountField) => {
+  const renderFieldControl = (field: BrokerAccountField) => {
     const value = acct.config[field.name] ?? field.default ?? ''
     if (field.kind === 'boolean') {
       return (
@@ -380,7 +380,7 @@ export function AcctConnect() {
           <div className="min-w-0">
           <WizardHeading
           kicker="账户设置 · 2 / 6"
-          title={`连接 ${descriptor?.label ?? acct.channel}`}
+          title={`连接 ${descriptor?.label ?? acct.broker_type}`}
           lead={descriptor?.ui.account_connect_lead || '填好凭据即可；连通性在创建账户时由后端用真实凭据校验。'}
           />
           <div className="mt-[18px] max-w-[720px]">
@@ -397,7 +397,7 @@ export function AcctConnect() {
             <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="sm:col-span-2">
                 <ConnectionField
-                  key={`account-name-${acct.channel}`}
+                  key={`account-name-${acct.broker_type}`}
                   ref={(node) => { fieldRefs.current.name = node }}
                   label="账户名称"
                   kind="text"
@@ -421,10 +421,10 @@ export function AcctConnect() {
               {fields.map((field) => {
               if (isConditionalRevealField(fields, field)) return null
               const value = acct.config[field.name] ?? field.default ?? ''
-              const visible = channelAccountFieldVisible(field, acct.config)
+              const visible = brokerAccountFieldVisible(field, acct.config)
               return (
                 <div
-                  key={`${acct.channel}:${field.name}`}
+                  key={`${acct.broker_type}:${field.name}`}
                   inert={!visible}
                   className={`${field.width === 'full' ? 'sm:col-span-2' : ''} grid transition-[grid-template-rows] duration-200 ease-[cubic-bezier(.4,0,.2,1)] motion-reduce:transition-none ${
                     visible ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'
@@ -432,7 +432,7 @@ export function AcctConnect() {
                 >
                   <div className="min-h-0 overflow-hidden">
                     {field.kind === 'select' && field.presentation === 'conditional_reveal' ? (
-                      <ChannelConditionalReveal
+                      <BrokerConditionalReveal
                         field={field}
                         fields={fields}
                         value={String(value)}
@@ -450,12 +450,12 @@ export function AcctConnect() {
           </div>
           {descriptor?.connection_validation && <ConnectionValidationAside
               descriptor={descriptor}
-              config={visibleChannelAccountConfig(fields, acct.config)}
+              config={visibleBrokerAccountConfig(fields, acct.config)}
             />}
         </div>
       </div>
       <WizardNav
-        prevTo="/setup/acct/channel"
+        prevTo="/setup/acct/broker"
         onNext={validateAndContinue}
       />
       <DirectoryPicker
@@ -518,7 +518,7 @@ export function AcctPortfolio() {
 /* -------- 4 交易方式 -------- */
 export function AcctTrade() {
   const { acct, setAcct } = useWizardStore()
-  const descriptor = useChannelDescriptor(acct.channel)
+  const descriptor = useBrokerDescriptor(acct.broker_type)
   const leverageLimits = descriptor?.leverage
   const showShortLeverage = descriptor?.ui.show_short_leverage ?? true
   const timeoutErr = executionTimeoutError(acct.executionTimeout)
@@ -541,7 +541,7 @@ export function AcctTrade() {
           <AlgorithmEditor
             onValidationError={setAlgorithmError}
             slot="trade"
-            channel={acct.channel}
+            broker_type={acct.broker_type}
             value={acct.algorithm}
             onChange={(v) => setAcct({ algorithm: v ?? descriptor?.defaults.trade_algorithm ?? acct.algorithm })}
           />
@@ -625,14 +625,14 @@ export function AcctTrade() {
 /* -------- 5 定时 -------- */
 export function AcctTimer() {
   const { acct, setAcct } = useWizardStore()
-  const descriptor = useChannelDescriptor(acct.channel)
+  const descriptor = useBrokerDescriptor(acct.broker_type)
   const scheduleKind = descriptor?.schedule.kind
 
   const timerValue: TimerEditorState = {
     autoOn: acct.autoOn,
     presetIds: acct.presetIds,
     nightOn: acct.nightOn,
-    gm_sessions: acct.channel === 'gm' ? acct.gm_sessions : null,
+    gm_sessions: acct.broker_type === 'gm' ? acct.gm_sessions : null,
     supN: acct.supN,
     supM: acct.supM,
     rawCron: acct.rawCron,
@@ -653,7 +653,7 @@ export function AcctTimer() {
     <WizardTimerPage footer={<WizardNav prevTo="/setup/acct/trade" nextTo="/setup/acct/confirm" nextDisabled={!scheduleKind} />}>
       {scheduleKind ? (
         <TimerEditor
-          tradeChannel={acct.channel}
+          brokerType={acct.broker_type}
           scheduleKind={scheduleKind}
           nightSchedule={descriptor?.schedule.night}
           value={timerValue}
@@ -664,7 +664,7 @@ export function AcctTimer() {
       ) : (
         <>
           {heading}
-          <p className="mt-[18px] text-[15px] text-ink-2">渠道能力加载中…</p>
+          <p className="mt-[18px] text-[15px] text-ink-2">交易接口能力加载中…</p>
         </>
       )}
     </WizardTimerPage>
@@ -675,7 +675,7 @@ export function AcctConfirm() {
   const { acct, resetAcct } = useWizardStore()
   const navigate = useNavigate()
   const toast = useToastStore((s) => s.toast)
-  const descriptor = useChannelDescriptor(acct.channel)
+  const descriptor = useBrokerDescriptor(acct.broker_type)
   const scheduleKind = descriptor?.schedule.kind
   const showShortLeverage = descriptor?.ui.show_short_leverage ?? true
   const [createError, setCreateError] = useState<Error | null>(null)
@@ -683,7 +683,7 @@ export function AcctConfirm() {
   const cronList = scheduleKind ? resolveCronList(scheduleKind, { ...acct, supN: 0 }, descriptor?.schedule.night) : []
   const cronExpr = cronToExpr(cronList)
   const scheduleDescription = scheduleKind
-    ? describeCron(scheduleKind, cronExpr, descriptor?.schedule.night, acct.channel === 'gm' ? acct.gm_sessions : null)
+    ? describeCron(scheduleKind, cronExpr, descriptor?.schedule.night, acct.broker_type === 'gm' ? acct.gm_sessions : null)
     : null
   const scheduleText = !acct.autoOn
     ? '已关闭'
@@ -699,7 +699,7 @@ export function AcctConfirm() {
     setCreateError(null)
     try {
       if (!descriptor) {
-        toast('渠道描述尚未加载，请稍后重试')
+        toast('交易接口描述尚未加载，请稍后重试')
         return
       }
       if (!cronExpr) {
@@ -728,16 +728,16 @@ export function AcctConfirm() {
       const account = await createAccount({
         name: acct.name,
         market: descriptor.portfolio?.market_label ?? '',
-        trade_channel: acct.channel,
+        broker_type: acct.broker_type,
         account_control_preset: descriptor.defaults.account_control_preset,
         account_control_override: null,
-        account_config: visibleChannelAccountConfig(accountFields(descriptor), acct.config),
+        account_config: visibleBrokerAccountConfig(accountFields(descriptor), acct.config),
         is_started: acct.autoOn,
         cron_expr: cronExpr,
-        channel_options: acct.channel === 'gm' && acct.gm_sessions ? { gm: acct.gm_sessions } : {},
+        broker_options: acct.broker_type === 'gm' && acct.gm_sessions ? { gm: acct.gm_sessions } : {},
         supplement: acct.supN > 0 ? { count: acct.supN, interval_minutes: acct.supM } : null,
         remark: null,
-        brokerage: acct.channel,
+        brokerage: acct.broker_type,
         weight_precision: 0.01,
         long_leverage: Number(acct.longLeverage),
         short_leverage: showShortLeverage ? Number(acct.shortLeverage) : 0,
@@ -766,7 +766,7 @@ export function AcctConfirm() {
       <div className="flex-1 overflow-y-auto">
         <WizardPage kicker="账户设置 · 6 / 6" title="确认并创建账户">
           <div className="rounded-2xl bg-surface px-7 py-6 text-[20px] leading-loose">
-            这个账户 <b className="font-[680]">{acct.name || '（未命名）'}</b> 在 <b className="font-[680]">{descriptor?.label ?? acct.channel}</b> 上，
+            这个账户 <b className="font-[680]">{acct.name || '（未命名）'}</b> 在 <b className="font-[680]">{descriptor?.label ?? acct.broker_type}</b> 上，
             {acct.portfolioId == null ? '暂不绑定组合' : <>绑定组合 <b className="font-[680]">#{acct.portfolioId}</b></>}，用 <b className="font-[680]">{intentText}</b> 的方式，
             {acct.autoOn ? '自动' : '手动'}调仓，杠杆 <b className="font-[680]">{levText}</b>。
           </div>

@@ -1,6 +1,6 @@
 # Context 查询接口
 
-在 `calculate_portfolio(context)` 中，可以通过 Context 读取账户和行情的统一模型。下表列出跨渠道查询方法。
+在 `calculate_portfolio(context)` 中，可以通过 Context 读取账户和行情的统一模型。下表列出跨交易接口查询方法。
 
 ## 函数契约
 
@@ -19,7 +19,7 @@ def calculate_portfolio(context):
 
 | 字段或方法 | 返回类型 | 含义 |
 | --- | --- | --- |
-| `settings` | `ContextSettings` | 只读执行配置：`long_leverage`、`short_leverage`、`weight_precision`；杠杆与执行层一致，已解析渠道默认值 |
+| `settings` | `ContextSettings` | 只读执行配置：`long_leverage`、`short_leverage`、`weight_precision`；杠杆与执行层一致，已解析交易接口默认值 |
 | `account` | `AccountAssets` | 本次调用内缓存的账户资产快照 |
 | `positions` | `list[Position]` | `account.positions` 的便捷入口 |
 | `get_positions(symbol=None, direction=None)` | `list[Position]` | 按标的和方向筛选持仓 |
@@ -34,7 +34,7 @@ def calculate_portfolio(context):
 
 ## 常用模型字段
 
-`context.settings` 固定为本次计算的配置快照，不包含渠道凭据。无账户试跑默认使用多空杠杆 `1.0`、权重精度 `0.01`，多空杠杆可在工作台临时调整并还原，不提供保存到账户或连接操作。无账户试跑不提供虚构的资产、持仓、行情或订单；实际读取这些数据或 `context.executor` 时会报错，提示先选择账户。不依赖账户的函数可自行读取外部信号并返回权重或目标数量。权重模式仍会在执行层应用对应方向的账户杠杆和权重精度；数量模式直接指定最终目标数量，跳过这两项缩放。
+`context.settings` 固定为本次计算的配置快照，不包含交易接口凭据。无账户试跑默认使用多空杠杆 `1.0`、权重精度 `0.01`，多空杠杆可在工作台临时调整并还原，不提供保存到账户或连接操作。无账户试跑不提供虚构的资产、持仓、行情或订单；实际读取这些数据或 `context.executor` 时会报错，提示先选择账户。不依赖账户的函数可自行读取外部信号并返回权重或目标数量。权重模式仍会在执行层应用对应方向的账户杠杆和权重精度；数量模式直接指定最终目标数量，跳过这两项缩放。
 
 组合工作台的临时杠杆只覆盖本次试跑的 `settings.long_leverage` 和 `settings.short_leverage`，不修改账户配置或已保存目标。调整后可直接试跑，确认后再显式保存到账户。未读取这两个字段的组合函数，其原始输出不会因临时杠杆而自动缩放。
 
@@ -57,9 +57,9 @@ quote = context.get_quote("rb2701")
 
 ## 缓存范围
 
-账户资产和已查询的行情只在本次函数调用内缓存，同一品种的行情会复用。下一次计算会创建新的 Context。行情 `extra` 里的渠道字段取决于所选账户的渠道。
+账户资产和已查询的行情只在本次函数调用内缓存，同一品种的行情会复用。下一次计算会创建新的 Context。行情 `extra` 里的交易接口字段取决于所选账户的交易接口。
 
-已连接的 CTP 账户在手动重算目标或运行并保存组合时直接读取参考价，试跑可用 `allow_stale=True` 读取参考价。参考价优先取最近有效报价，缓存缺价时限时查询柜台快照。返回值保留行情时间，并设置 `extra["valuation_reference"] = True`。正式调仓使用渠道的默认取价规则。
+已连接的 CTP 账户在手动重算目标或运行并保存组合时直接读取参考价，试跑可用 `allow_stale=True` 读取参考价。参考价优先取最近有效报价，缓存缺价时限时查询柜台快照。返回值保留行情时间，并设置 `extra["valuation_reference"] = True`。正式调仓使用交易接口的默认取价规则。
 
 ## 查询边界
 

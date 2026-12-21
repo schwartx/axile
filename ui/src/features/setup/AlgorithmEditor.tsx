@@ -6,14 +6,14 @@ import { ParameterNumberInput } from '@/components/ui/ParameterNumberInput'
 import { Select } from '@/components/ui/Select'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { Toggle } from '@/features/account/editUi'
-import { useChannelDescriptor } from '@/stores/channels'
+import { useBrokerDescriptor } from '@/stores/brokers'
 import {
   algorithmSchemaDefaults, algorithmSchemaFields, algorithmFieldOptions, algorithmNumericDisplay,
   validateAlgorithmSchemaParams, type AlgorithmSchemaField,
 } from '@/features/setup/algorithmSchema'
 import { algoLabel, validateAlgorithmParams, type AlgorithmRef } from '@/features/setup/algorithms'
 import { algorithmCatalog, availableAlgorithms } from '@/features/setup/algorithmCatalog'
-import type { AlgorithmInfo, AlgorithmSlot, TradeChannel } from '@/types/api'
+import type { AlgorithmInfo, AlgorithmSlot, BrokerType } from '@/types/api'
 import { useReadRecovery } from '@/lib/hooks/useReadRecovery'
 
 // 保持 Object.keys 直接包住 glob，Vite 只生成路径名单，不引入图解模块。
@@ -369,7 +369,7 @@ export function SchemaEditor({ info, params, onChange, onValidationError }: {
 
 export interface AlgorithmEditorProps {
   slot: AlgorithmSlot
-  channel: TradeChannel
+  broker_type: BrokerType
   value: AlgorithmRef | null
   onChange: (value: AlgorithmRef | null) => void
   allowClear?: boolean
@@ -378,7 +378,7 @@ export interface AlgorithmEditorProps {
   nameVtName?: string
 }
 
-export function AlgorithmEditor({ slot, channel, value, onChange, allowClear, onValidationError, nameVtName, headerAction }: AlgorithmEditorProps) {
+export function AlgorithmEditor({ slot, broker_type, value, onChange, allowClear, onValidationError, nameVtName, headerAction }: AlgorithmEditorProps) {
   useReadRecovery(() => algorithmCatalog.load())
   const catalog = useSyncExternalStore(algorithmCatalog.subscribe, algorithmCatalog.getSnapshot, algorithmCatalog.getSnapshot)
   useEffect(() => {
@@ -386,9 +386,9 @@ export function AlgorithmEditor({ slot, channel, value, onChange, allowClear, on
     if (state.data === null && !state.error) void algorithmCatalog.load()
   }, [])
   useEffect(() => { if (value === null) onValidationError?.(null) }, [value, onValidationError])
-  const descriptor = useChannelDescriptor(channel)
+  const descriptor = useBrokerDescriptor(broker_type)
   const fallback = slot === 'trade' ? descriptor?.defaults.trade_algorithm : descriptor?.defaults.empty_positions_algorithm
-  const candidates = availableAlgorithms(catalog.data ?? [], channel, slot)
+  const candidates = availableAlgorithms(catalog.data ?? [], broker_type, slot)
   const info = catalog.data?.find((algo) => algo.name === value?.method) ?? null
   const story = value && storyUrl(value.method)
   const currentAvailable = candidates.some((algo) => algo.name === value?.method)
@@ -402,8 +402,8 @@ export function AlgorithmEditor({ slot, channel, value, onChange, allowClear, on
 
   return (
     <div>
-      <ErrorNotice intent="read" hasData={catalog.data != null} contextKey={`${channel}:${slot}`} title="算法清单加载失败" evidence={[{ label: '渠道', value: channel }, { label: '槽位', value: slot }]} error={catalog.error} onRetry={() => algorithmCatalog.load()} />
-      {catalog.data && candidates.length === 0 && <p className="mb-3 text-sm text-ink-3">当前渠道无可选算法</p>}
+      <ErrorNotice intent="read" hasData={catalog.data != null} contextKey={`${broker_type}:${slot}`} title="算法清单加载失败" evidence={[{ label: '交易接口', value: broker_type }, { label: '槽位', value: slot }]} error={catalog.error} onRetry={() => algorithmCatalog.load()} />
+      {catalog.data && candidates.length === 0 && <p className="mb-3 text-sm text-ink-3">当前交易接口无可选算法</p>}
       {value === null ? (
         <div className="text-sm text-ink-3">未设置 · 使用默认清仓逻辑
           <button type="button" disabled={!fallback} className="ml-3 text-accent disabled:opacity-50"

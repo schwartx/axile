@@ -35,7 +35,7 @@ from gm.api import (  # type: ignore
 )
 from loguru import logger
 
-from axile.channels.market_data import MarketDataStatus
+from axile.brokers.market_data import MarketDataStatus
 from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
 from axile.common.serialization import encode_fields
 from axile.executor.broker import Broker
@@ -137,7 +137,7 @@ class GMBroker(Broker):
             self.bridge = None
 
     def _setup(self) -> None:
-        """初始化执行状态和渠道专属回调。"""
+        """初始化执行状态和交易接口专属回调。"""
         self.just_started = False
         self.account_id = self.account_config.account_id if isinstance(self.account_config, GMAccountConfig) else None
 
@@ -315,7 +315,7 @@ class GMBroker(Broker):
             market_value=market_value,
             positions=account_positions,
             currency="CNY",
-            channel_type="gm",
+            broker_type="gm",
             cash_balance=(cash_diagnostics["order_frozen"], cash_diagnostics["market_value"]),
             raw=encode_fields(cash_diagnostics),
         )

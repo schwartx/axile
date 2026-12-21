@@ -122,8 +122,8 @@ class AlgorithmResult:
     expected_volume: Annotated[float | None, Meta(description="起始持仓与已确认终态订单净成交推导的仓位")] = field(
         default=None
     )
-    position_confirmed: Annotated[bool | None, Meta(description="渠道持仓是否与成交证据一致；未核对时为空")] = field(
-        default=None
+    position_confirmed: Annotated[bool | None, Meta(description="交易接口持仓是否与成交证据一致；未核对时为空")] = (
+        field(default=None)
     )
     symbol: Annotated[str, Meta(description="品种代码")] = field(default="")
     algorithm: Annotated[str, Meta(description="实际执行的算法名")] = field(default="")

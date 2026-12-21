@@ -53,7 +53,7 @@ def post_close_trader_disconnect(observation: ConnectionObservation) -> bool:
     """只标记已确认收盘的交易前置断线，执行中的通知仍由存储判断。"""
     if (observation.error or {}).get("exception_type") != CtpTraderFrontDisconnected.__name__:
         return False
-    from axile.channels.schedule_clock import (
+    from axile.brokers.schedule_clock import (
         CN_FUTURES_DAY_PREPARE,
         CN_FUTURES_NIGHT_PREPARE,
         SCHEDULER_TIMEZONE,
@@ -61,7 +61,7 @@ def post_close_trader_disconnect(observation: ConnectionObservation) -> bool:
         overnight_windows,
         parse_hhmm,
     )
-    from axile.common.market_calendar import CalendarDecisionStatus, evaluate_channel_calendar_day, schedule_windows
+    from axile.common.market_calendar import CalendarDecisionStatus, evaluate_broker_calendar_day, schedule_windows
 
     local = datetime.fromisoformat(observation.observed_at).astimezone(SCHEDULER_TIMEZONE)
     windows = schedule_windows("ctp")
@@ -71,7 +71,7 @@ def post_close_trader_disconnect(observation: ConnectionObservation) -> bool:
     clock = local.time()
     if not (night_close <= clock < CN_FUTURES_DAY_PREPARE or day_close <= clock < CN_FUTURES_NIGHT_PREPARE):
         return False
-    return evaluate_channel_calendar_day("ctp", local.date()).status in {
+    return evaluate_broker_calendar_day("ctp", local.date()).status in {
         CalendarDecisionStatus.AVAILABLE_OPEN,
         CalendarDecisionStatus.AVAILABLE_CLOSED,
     }

@@ -1,4 +1,4 @@
-"""定义交易渠道插件的公开契约与描述模型."""
+"""定义交易接口插件的公开契约与描述模型."""
 
 from __future__ import annotations
 
@@ -9,15 +9,15 @@ from typing import TYPE_CHECKING, Annotated, Literal, Protocol
 
 from msgspec import Meta
 
-from axile.channels.market_data import MarketDataFactory
-from axile.channels.simulation import SimulationAccount
+from axile.brokers.market_data import MarketDataFactory
+from axile.brokers.simulation import SimulationAccount
 from axile.common.order_param_model import OrderParamModel
 from axile.executor.connection_progress import ConnectionStepDefinition as ConnectionStepDefinition
 from axile.executor.futures_close_policy import FuturesCloseCapability
 from axile.executor.models.account_config import BaseAccountConfig
 
 if TYPE_CHECKING:
-    from axile.channels.market_data import MarketDataConfiguration
+    from axile.brokers.market_data import MarketDataConfiguration
     from axile.executor.broker import Broker
     from axile.server._native._trading import PriceData
     from axile.server.account_runtime.runtime import AccountRuntime
@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 DEFAULT_EXECUTION_TIMEOUT_SECONDS = 180
 DEFAULT_CLEAR_TIMEOUT_SECONDS = 120
 
-type ChannelId = str
+type BrokerId = str
 # 每批报告已核对的合约分钟数或委托数，包含查询后无法补齐的项。
 type HistoryAdvance = Callable[[int], None]
 type ExecutionBackend = Literal["process"]
@@ -43,7 +43,7 @@ class ConnectionProgress(Protocol):
 
 
 type ConnectionValidator = Callable[[BaseAccountConfig, ConnectionProgress], None]
-type BindChannel = Callable[["AccountRuntime"], object | None]
+type BindBroker = Callable[["AccountRuntime"], object | None]
 type CanonicalizeSymbol = Callable[[str], str]
 type QuantizeTargetQuantity = Callable[[float, float, float], float]
 
@@ -56,7 +56,7 @@ def _identity_symbol(symbol: str) -> str:
 @dataclass(kw_only=True, frozen=True)
 class AlgorithmReference:
     """
-    描述渠道默认使用的算法及其参数.
+    描述交易接口默认使用的算法及其参数.
 
     Attributes
     ----------
@@ -71,9 +71,9 @@ class AlgorithmReference:
 
 
 @dataclass(kw_only=True, frozen=True)
-class ChannelDefaults:
+class BrokerDefaults:
     """
-    描述新建账户时采用的渠道默认值.
+    描述新建账户时采用的交易接口默认值.
 
     Attributes
     ----------
@@ -103,9 +103,9 @@ class ChannelDefaults:
 
 
 @dataclass(kw_only=True, frozen=True)
-class ChannelLeverage:
+class BrokerLeverage:
     """
-    描述渠道可配置的杠杆范围.
+    描述交易接口可配置的杠杆范围.
 
     Attributes
     ----------
@@ -123,9 +123,9 @@ class ChannelLeverage:
 
 
 @dataclass(kw_only=True, frozen=True)
-class ChannelUnits:
+class BrokerUnits:
     """
-    描述渠道在界面中使用的数量与价格单位.
+    描述交易接口在界面中使用的数量与价格单位.
 
     Attributes
     ----------
@@ -136,9 +136,9 @@ class ChannelUnits:
     quantity_max_decimals : int
         前端展示数量时允许保留的最大小数位数。
     price_label : str
-        价格后展示的短标签；为空时使用渠道计价币种。
+        价格后展示的短标签；为空时使用交易接口计价币种。
     notional_label : str
-        成交金额后展示的短标签；为空时使用渠道计价币种。
+        成交金额后展示的短标签；为空时使用交易接口计价币种。
     """
 
     quantity_kind: Literal["share", "contract", "base_asset", "custom"] = "custom"
@@ -149,14 +149,14 @@ class ChannelUnits:
 
 
 @dataclass(kw_only=True, frozen=True)
-class ChannelUi:
+class BrokerUi:
     """
-    描述公共前端可消费的渠道界面差异.
+    描述公共前端可消费的交易接口界面差异.
 
     Attributes
     ----------
     account_connect_lead : str
-        账户连接页的渠道专属说明；为空时使用公共说明。
+        账户连接页的交易接口专属说明；为空时使用公共说明。
     leverage_title : str
         杠杆配置区标题。
     leverage_note : str
@@ -182,7 +182,7 @@ class ChannelUi:
 
 
 @dataclass(kw_only=True, frozen=True)
-class ChannelAccountOption:
+class BrokerAccountOption:
     """描述账户表单选择字段中的一个选项."""
 
     value: str
@@ -191,7 +191,7 @@ class ChannelAccountOption:
 
 
 @dataclass(kw_only=True, frozen=True)
-class ChannelAccountFieldCondition:
+class BrokerAccountFieldCondition:
     """描述账户字段的声明式显示条件."""
 
     field: Annotated[str, Meta(min_length=1)]
@@ -199,7 +199,7 @@ class ChannelAccountFieldCondition:
 
 
 @dataclass(kw_only=True, frozen=True)
-class ChannelAccountFieldClipboard:
+class BrokerAccountFieldClipboard:
     """描述地址字段在智能剪贴板中的语义角色与批量匹配分组."""
 
     role: Literal["trading", "market-data", "rpc", "proxy"]
@@ -207,7 +207,7 @@ class ChannelAccountFieldClipboard:
 
 
 @dataclass(kw_only=True, frozen=True)
-class ChannelEndpointConstraints:
+class BrokerEndpointConstraints:
     """描述地址字段可由客户端确定的结构约束."""
 
     scheme: Literal["required", "optional", "forbidden"] = "optional"
@@ -215,7 +215,7 @@ class ChannelEndpointConstraints:
     port: Literal["required", "optional"] = "required"
     allow_path: bool = False
 
-    def validate_scheme_configuration(self) -> "ChannelEndpointConstraints":
+    def validate_scheme_configuration(self) -> "BrokerEndpointConstraints":
         """拒绝互相矛盾的协议配置."""
         if self.scheme == "required" and not self.allowed_schemes:
             raise ValueError("scheme=required 时必须声明 allowed_schemes")
@@ -229,13 +229,13 @@ class ChannelEndpointConstraints:
 
 
 @dataclass(kw_only=True, frozen=True)
-class ChannelNumberConstraints:
+class BrokerNumberConstraints:
     """描述金额字段的确定性数值下界."""
 
     gt: float | None = None
     gte: float | None = None
 
-    def validate_bounds(self) -> "ChannelNumberConstraints":
+    def validate_bounds(self) -> "BrokerNumberConstraints":
         """同一字段只允许一种下界语义."""
         if self.gt is not None and self.gte is not None:
             raise ValueError("gt 与 gte 不能同时声明")
@@ -247,17 +247,17 @@ class ChannelNumberConstraints:
 
 
 @dataclass(kw_only=True, frozen=True)
-class ChannelAccountFieldConstraints:
+class BrokerAccountFieldConstraints:
     """描述账户字段的可选结构化校验规则."""
 
-    endpoint: ChannelEndpointConstraints | None = None
-    number: ChannelNumberConstraints | None = None
+    endpoint: BrokerEndpointConstraints | None = None
+    number: BrokerNumberConstraints | None = None
 
 
 @dataclass(kw_only=True, frozen=True)
-class ChannelAccountField:
+class BrokerAccountField:
     """
-    描述渠道账户表单中的一个字段.
+    描述交易接口账户表单中的一个字段.
 
     Attributes
     ----------
@@ -272,7 +272,7 @@ class ChannelAccountField:
     required : bool
         是否要求用户填写。
     help : str | None
-        输入项下方展示的渠道专属说明。
+        输入项下方展示的交易接口专属说明。
     fillable_placeholder : bool
         占位文本是可直接填入的输入示例。
     """
@@ -286,13 +286,13 @@ class ChannelAccountField:
     fillable_placeholder: bool = False
     help: str | None = None
     default: object | None = None
-    options: tuple[ChannelAccountOption, ...] = ()
+    options: tuple[BrokerAccountOption, ...] = ()
     presentation: Literal["segmented", "conditional_reveal"] = "segmented"
-    visible_when: ChannelAccountFieldCondition | None = None
-    constraints: ChannelAccountFieldConstraints | None = None
-    clipboard: ChannelAccountFieldClipboard | None = None
+    visible_when: BrokerAccountFieldCondition | None = None
+    constraints: BrokerAccountFieldConstraints | None = None
+    clipboard: BrokerAccountFieldClipboard | None = None
 
-    def validate_constraints_match_kind(self) -> "ChannelAccountField":
+    def validate_constraints_match_kind(self) -> "BrokerAccountField":
         """确保约束类型与字段语义一致."""
         if self.presentation != "segmented" and self.kind != "select":
             raise ValueError("非默认展示模式只能用于 select 字段")
@@ -312,7 +312,7 @@ class ChannelAccountField:
 
 
 @dataclass(kw_only=True, frozen=True)
-class ChannelAccountNotice:
+class BrokerAccountNotice:
     """描述账户连接表单旁展示的一条提示."""
 
     tone: Literal["info", "warning"] = "info"
@@ -320,24 +320,24 @@ class ChannelAccountNotice:
 
 
 @dataclass(kw_only=True, frozen=True)
-class ChannelAccountForm:
-    """描述渠道账户连接表单与提示信息."""
+class BrokerAccountForm:
+    """描述交易接口账户连接表单与提示信息."""
 
-    fields: tuple[ChannelAccountField, ...] = ()
-    notices: tuple[ChannelAccountNotice, ...] = ()
+    fields: tuple[BrokerAccountField, ...] = ()
+    notices: tuple[BrokerAccountNotice, ...] = ()
 
 
 @dataclass(kw_only=True, frozen=True)
-class ChannelCalendar:
-    """描述渠道使用的共享交易日历。"""
+class BrokerCalendar:
+    """描述交易接口使用的共享交易日历。"""
 
     calendar_id: Annotated[str, Meta(pattern="^[a-z][a-z0-9_-]*$")]
     label: Annotated[str, Meta(min_length=1)]
 
 
 @dataclass(kw_only=True, frozen=True)
-class ChannelNightSchedule:
-    """描述渠道快捷排程可合并的夜盘触发时点。"""
+class BrokerNightSchedule:
+    """描述交易接口快捷排程可合并的夜盘触发时点。"""
 
     label: Annotated[str, Meta(min_length=1)]
     range_label: Annotated[str, Meta(min_length=1)]
@@ -347,28 +347,28 @@ class ChannelNightSchedule:
 
 
 @dataclass(kw_only=True, frozen=True)
-class ChannelSessionWindow:
-    """一条左闭右开的渠道可报单窗，时刻为 ``HH:MM``."""
+class BrokerSessionWindow:
+    """一条左闭右开的交易接口可报单窗，时刻为 ``HH:MM``."""
 
     start: Annotated[str, Meta(pattern="^\\d{2}:\\d{2}$")]
     end: Annotated[str, Meta(pattern="^\\d{2}:\\d{2}$")]
 
 
 @dataclass(kw_only=True, frozen=True)
-class ChannelSchedule:
-    """描述渠道采用的公共定时规则类型与可报单窗.
+class BrokerSchedule:
+    """描述交易接口采用的公共定时规则类型与可报单窗.
 
     ``windows`` 是调度市场钟：空元组表示连续交易；隔夜窗 ``start >= end``。
     节奏 crontab 由频率在这些窗内对齐，真正能否下单还要看交易日历。
     """
 
     kind: ScheduleKind
-    night: ChannelNightSchedule | None = None
-    windows: tuple[ChannelSessionWindow, ...] = ()
+    night: BrokerNightSchedule | None = None
+    windows: tuple[BrokerSessionWindow, ...] = ()
 
 
 @dataclass(kw_only=True, frozen=True)
-class ChannelPortfolioPreset:
+class BrokerPortfolioPreset:
     """描述组合向导中某市场的名称与示例标的."""
 
     market_label: Annotated[str, Meta(min_length=1)]
@@ -376,15 +376,15 @@ class ChannelPortfolioPreset:
 
 
 @dataclass(kw_only=True, frozen=True)
-class ChannelConnectionValidation:
-    """渠道的连接验证能力，具体流程由渠道自己的验证器实现。"""
+class BrokerConnectionValidation:
+    """交易接口的连接验证能力，具体流程由交易接口自己的验证器实现。"""
 
     steps: Annotated[tuple[ConnectionStepDefinition, ...], Meta(min_length=1)]
     notice: Annotated[str, Meta(min_length=1)]
 
 
 @dataclass(kw_only=True, frozen=True)
-class ChannelAlgorithmScope:
+class BrokerAlgorithmScope:
     """声明账户品种算法的代码格式，不包含具体账户配置。"""
 
     pattern: str
@@ -393,43 +393,43 @@ class ChannelAlgorithmScope:
 
 
 @dataclass(kw_only=True, frozen=True)
-class ChannelDescriptor:
+class BrokerDescriptor:
     """
-    描述前端与 API 可见的渠道静态能力.
+    描述前端与 API 可见的交易接口静态能力.
 
     Attributes
     ----------
-    channel : str
-        全局唯一的渠道标识。
+    broker_type : str
+        全局唯一的交易接口标识。
     label : str
-        面向用户的渠道名称。
+        面向用户的交易接口名称。
     description : str
-        渠道用途简述。
+        交易接口用途简述。
     icon : str
         前端图标目录中的图标标识。
     market : str
-        渠道所属市场类别。
+        交易接口所属市场类别。
     currency : str
         账户权益默认计价币种。
-    units : ChannelUnits
+    units : BrokerUnits
         数量、价格与成交金额的展示单位。
-    ui : ChannelUi
-        公共前端可消费的渠道界面差异。
-    defaults : ChannelDefaults
+    ui : BrokerUi
+        公共前端可消费的交易接口界面差异。
+    defaults : BrokerDefaults
         新建账户默认值。
-    leverage : ChannelLeverage
+    leverage : BrokerLeverage
         可配置杠杆范围。
-    account_form : ChannelAccountForm
+    account_form : BrokerAccountForm
         账户连接表单定义。
-    schedule : ChannelSchedule
-        渠道在公共前端采用的定时规则类型。
-    calendar : ChannelCalendar | None
-        渠道使用的共享交易日历；为空表示无需交易日历。
-    portfolio : ChannelPortfolioPreset
+    schedule : BrokerSchedule
+        交易接口在公共前端采用的定时规则类型。
+    calendar : BrokerCalendar | None
+        交易接口使用的共享交易日历；为空表示无需交易日历。
+    portfolio : BrokerPortfolioPreset
         组合向导使用的市场名称与示例标的。
     """
 
-    channel: Annotated[str, Meta(pattern="^[a-z][a-z0-9_-]*$")]
+    broker_type: Annotated[str, Meta(pattern="^[a-z][a-z0-9_-]*$")]
     label: Annotated[str, Meta(min_length=1)]
     description: Annotated[str, Meta(min_length=1)]
     icon: Annotated[str, Meta(min_length=1)]
@@ -438,53 +438,53 @@ class ChannelDescriptor:
     cash_flow_sync: bool = False
     realtime_equity: bool = False
     equity_help: str = ""
-    units: ChannelUnits = field(default_factory=ChannelUnits)
-    ui: ChannelUi = field(default_factory=ChannelUi)
+    units: BrokerUnits = field(default_factory=BrokerUnits)
+    ui: BrokerUi = field(default_factory=BrokerUi)
     futures_close: FuturesCloseCapability | None = None
-    algorithm_scope: ChannelAlgorithmScope | None = None
-    defaults: ChannelDefaults
-    leverage: ChannelLeverage
-    account_form: ChannelAccountForm
-    schedule: ChannelSchedule
-    calendar: ChannelCalendar | None = None
+    algorithm_scope: BrokerAlgorithmScope | None = None
+    defaults: BrokerDefaults
+    leverage: BrokerLeverage
+    account_form: BrokerAccountForm
+    schedule: BrokerSchedule
+    calendar: BrokerCalendar | None = None
     connection_steps: tuple[ConnectionStepDefinition, ...] = ()
-    connection_validation: ChannelConnectionValidation | None = None
-    portfolio: ChannelPortfolioPreset | None
+    connection_validation: BrokerConnectionValidation | None = None
+    portfolio: BrokerPortfolioPreset | None
     simulation_account: SimulationAccount | None = None
 
 
 @dataclass(frozen=True, slots=True)
-class ChannelPlugin:
+class BrokerPlugin:
     """
-    聚合一个交易渠道的静态描述与运行时能力.
+    聚合一个交易接口的静态描述与运行时能力.
 
     Attributes
     ----------
-    descriptor : ChannelDescriptor
+    descriptor : BrokerDescriptor
         API 与前端可见的静态描述。
     account_config_model : type[BaseAccountConfig]
-        用于验证渠道账户配置的 Pydantic 模型。
+        用于验证交易接口账户配置的 Pydantic 模型。
     create_broker : Callable
         创建未登录的柜台实例。
-    bind_channel : BindChannel
+    bind_broker : BindBroker
         接线柜台与账本，返回本次连接使用的估值资源。
     read_assets, estimate_equity : Callable
         资产校准与只读估值。函数在注册时确定，连接资源随当前账户传入。
     read_income, sizing_inputs : Callable
-        渠道支持的流水查询和下单定量条件。
+        交易接口支持的流水查询和下单定量条件。
     cancel_returns_order : bool
         撤单应答是否携带可交给账本核对的委托回报。
     execution_backend : ExecutionBackend
-        执行阻塞渠道逻辑所用的隔离后端。
+        执行阻塞交易接口逻辑所用的隔离后端。
     required_modules : tuple[str, ...]
         判断运行时可用性所需的顶层 Python 模块。
     install_extra : str | None
         公开包中对应的可选依赖 extra；外部插件通常为空。
     max_parallel_symbols : int | None
-        单次执行允许并行处理的最大品种数；``None`` 表示渠道不附加上限，
+        单次执行允许并行处理的最大品种数；``None`` 表示交易接口不附加上限，
         仅使用执行环境推导出的系统保护上限。
     order_param_model : OrderParamModel
-        渠道表达下单意图的参数模型；未声明时为 ``UNKNOWN``，
+        交易接口表达下单意图的参数模型；未声明时为 ``UNKNOWN``，
         算法在未知模型上按"歧义即失败"拒绝猜测下单语义。
     canonicalize_symbol : CanonicalizeSymbol
         把策略代码收到与持仓同一套标识；默认恒等。
@@ -495,13 +495,13 @@ class ChannelPlugin:
     connect_account : Callable[[BaseAccountConfig], None] | None
         用户显式触发的交易账户登录能力；为空表示不支持，健康检查不会调用。
     schedule_settings_model : type | None
-        渠道专属调度配置的校验模型；为空表示不接受专属配置。
+        交易接口专属调度配置的校验模型；为空表示不接受专属配置。
     """
 
-    descriptor: ChannelDescriptor
+    descriptor: BrokerDescriptor
     account_config_model: type[BaseAccountConfig]
     create_broker: Callable[[BaseAccountConfig], Broker] | None = None
-    bind_channel: BindChannel | None = None
+    bind_broker: BindBroker | None = None
     read_assets: Callable | None = None
     estimate_equity: Callable | None = None
     read_income: Callable | None = None
@@ -524,7 +524,7 @@ class ChannelPlugin:
     validate_connection: ConnectionValidator | None = None
     schedule_settings_model: type | None = None
     configure_market_data: MarketDataFactory | None = None
-    # 返回渠道仍能完整查询的首个上海自然日。
+    # 返回交易接口仍能完整查询的首个上海自然日。
     income_history_start: Callable[[datetime], date] | None = None
     # 只读绩效修复。行情按已结束分钟的收盘毫秒返回，指定币种时查询直接汇率。
     history_prices: (
@@ -535,7 +535,7 @@ class ChannelPlugin:
     @property
     def trading_broker_factory(self) -> Callable[[BaseAccountConfig], Broker] | None:
         """只有能接收回报并读取资产的柜台才能用于交易。"""
-        if self.bind_channel is None or self.read_assets is None:
+        if self.bind_broker is None or self.read_assets is None:
             return None
         return self.create_broker
 

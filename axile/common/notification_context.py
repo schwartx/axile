@@ -29,7 +29,7 @@ class AccountNotificationExecution(TypedDict):
     notified_at: str
     execution_time: float
     outcome_reason: str | None
-    channel_type: str
+    broker_type: str
     status: str
     success: bool
     outcome: str | None

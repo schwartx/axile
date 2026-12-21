@@ -92,7 +92,7 @@ fn list(connection: &Connection, request: &Value, table: &str) -> Result<Value, 
         )
         .map_err(sql)?;
     let columns = match table {
-        "execution_event" => "id,execution_id,account_id,channel,algorithm,schema_version,event_uid,event_type,status,reason_family,reason_code,symbol,intent_id,order_id,client_order_id,ts_local_created_us,ts_exchange_us,ts_persisted_us,seq,details",
+        "execution_event" => "id,execution_id,account_id,broker_type,algorithm,schema_version,event_uid,event_type,status,reason_family,reason_code,symbol,intent_id,order_id,client_order_id,ts_local_created_us,ts_exchange_us,ts_persisted_us,seq,details",
         _ => "id,execution_id,artifact_type,schema_version,content,created_at_us",
     };
     let mut statement = connection
@@ -144,13 +144,13 @@ fn public_event(item: &mut Value) -> Result<(), AnalysisError> {
         "reason_family",
         "INPUT|RISK|MARKET_RULE|ACCOUNT_STATE|EXECUTION_STRATEGY|EXCHANGE|SYSTEM",
     )?;
-    let channel = text(item, "channel")?
+    let broker_type = text(item, "broker_type")?
         .trim_matches(|ch: char| ch.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&ch))
         .to_lowercase();
-    if channel.is_empty() || !item["details"].is_object() {
-        return Err(invalid("事件渠道或详情无效"));
+    if broker_type.is_empty() || !item["details"].is_object() {
+        return Err(invalid("事件交易接口或详情无效"));
     }
-    item["channel"] = json!(channel);
+    item["broker_type"] = json!(broker_type);
     Ok(())
 }
 

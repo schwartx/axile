@@ -1,51 +1,51 @@
-"""调仓信号渠道的账户配置与静态能力。"""
+"""调仓信号交易接口的账户配置与静态能力。"""
 
 from dataclasses import dataclass, field
 from math import isfinite
 from typing import Literal, NotRequired, TypedDict
 
-from axile.channels.contracts import (
+from axile.brokers.contracts import (
     AlgorithmReference,
-    ChannelAccountForm,
-    ChannelDefaults,
-    ChannelDescriptor,
-    ChannelLeverage,
-    ChannelPlugin,
-    ChannelSchedule,
+    BrokerAccountForm,
+    BrokerDefaults,
+    BrokerDescriptor,
+    BrokerLeverage,
+    BrokerPlugin,
+    BrokerSchedule,
 )
-from axile.channels.market_data import MarketDataConfiguration
-from axile.channels.registry import list_channels
+from axile.brokers.market_data import MarketDataConfiguration
+from axile.brokers.registry import list_brokers
+from axile.common.broker_type import BrokerType
 from axile.common.order_param_model import OrderParamModel
-from axile.common.trade_channel import TradeChannel
 from axile.executor.gm_market_data import GMMarketDataConfig
 from axile.executor.models.account_config import BaseAccountConfig, validate_connection_endpoint
 from axile.server._native._trading import Position
 
-SIGNAL_CHANNEL = "rebalance_signal"
+SIGNAL_BROKER = "rebalance_signal"
 SIGNAL_EVENT = "signal.calculated"
 TUSHARE_API_URL = "https://api.tushare.pro"
 _QUOTE_MARKETS = {"gm": "ashare", "tushare": "ashare", "ctp": "ctp", "tq": "ctp"}
 
 
-def signal_market_descriptor(market: str) -> ChannelDescriptor:
-    """按组合使用的市场名称获取渠道声明的市场规则。"""
-    for plugin in list_channels():
+def signal_market_descriptor(market: str) -> BrokerDescriptor:
+    """按组合使用的市场名称获取交易接口声明的市场规则。"""
+    for plugin in list_brokers():
         descriptor = plugin.descriptor
         if descriptor.market and descriptor.portfolio and descriptor.portfolio.market_label == market:
             return descriptor
     raise ValueError("请选择已注册的调仓信号市场")
 
 
-def signal_order_model(descriptor: ChannelDescriptor) -> OrderParamModel:
+def signal_order_model(descriptor: BrokerDescriptor) -> OrderParamModel:
     """股票按买卖方向下单，合约按持仓方向下单。"""
     return OrderParamModel.DIRECTIONAL if descriptor.market == "ashare" else OrderParamModel.POSITION_SIDE
 
 
-def schedule_channel(account) -> str:
+def schedule_broker(account) -> str:
     """本地柜台按所选市场的交易日和时段执行。"""
-    if account.trade_channel == SIGNAL_CHANNEL:
-        return signal_market_descriptor(account.market).channel
-    return account.trade_channel
+    if account.broker_type == SIGNAL_BROKER:
+        return signal_market_descriptor(account.market).broker_type
+    return account.broker_type
 
 
 class SignalAccountContext(TypedDict):
@@ -86,8 +86,8 @@ class SignalAssets:
 class SignalQuoteSource:
     """调仓信号使用的一种独立行情来源。"""
 
-    kind: Literal["gm", "tushare", "ctp", "tq", "custom", "channel"]
-    channel: str = ""
+    kind: Literal["gm", "tushare", "ctp", "tq", "custom", "broker"]
+    broker_type: str = ""
     account_id: int | None = None
     token: str = field(default="", repr=False)
     connection_mode: Literal["terminal", "service"] = "terminal"
@@ -101,11 +101,11 @@ class SignalQuoteSource:
 
     __forbid_unknown__ = True
 
-    def validate_market(self, descriptor: ChannelDescriptor) -> None:
+    def validate_market(self, descriptor: BrokerDescriptor) -> None:
         """校验预置行情与所选市场一致。"""
-        if self.kind == "channel":
-            if self.channel != descriptor.channel:
-                raise ValueError("渠道行情与组合市场不匹配")
+        if self.kind == "broker":
+            if self.broker_type != descriptor.broker_type:
+                raise ValueError("交易接口行情与组合市场不匹配")
         elif self.kind != "custom" and _QUOTE_MARKETS[self.kind] != descriptor.market:
             raise ValueError("所选行情来源不支持该市场")
 
@@ -136,9 +136,9 @@ class SignalQuoteSource:
         """在保存和试算时校验所选来源的配置。"""
         if self.kind == "gm":
             self.gm_config()
-        elif self.kind == "channel":
-            if not any(p.descriptor.channel == self.channel and p.signal_quotes for p in list_channels()):
-                raise ValueError("该渠道未提供调仓信号行情")
+        elif self.kind == "broker":
+            if not any(p.descriptor.broker_type == self.broker_type and p.signal_quotes for p in list_brokers()):
+                raise ValueError("该交易接口未提供调仓信号行情")
         elif self.kind == "ctp" and self.account_id is not None:
             if self.account_id <= 0:
                 raise ValueError("请选择 CTP 行情账户")
@@ -163,7 +163,7 @@ class SignalQuoteSource:
 class SignalAccountConfig(BaseAccountConfig):
     """账户数据和行情来源。"""
 
-    channel_type: TradeChannel = TradeChannel(SIGNAL_CHANNEL)
+    broker_type: BrokerType = BrokerType(SIGNAL_BROKER)
     manual_assets: SignalAssets | None = None
     account_code: str | None = None
     follow_target: bool = True
@@ -216,30 +216,30 @@ def _bind_local(runtime):
     broker.on_quote = runtime._callback_dispatcher.dispatch_price_data
 
 
-def signal_plugin() -> ChannelPlugin:
+def signal_plugin() -> BrokerPlugin:
     """独立行情与本地虚拟柜台。"""
-    return ChannelPlugin(
-        descriptor=ChannelDescriptor(
-            channel=SIGNAL_CHANNEL,
+    return BrokerPlugin(
+        descriptor=BrokerDescriptor(
+            broker_type=SIGNAL_BROKER,
             label="调仓信号",
             description="使用独立行情在本地模拟成交与结算",
             icon="signal",
             market=None,
             currency="",
-            defaults=ChannelDefaults(
+            defaults=BrokerDefaults(
                 long_leverage=1,
                 short_leverage=1,
                 execution_timeout=30,
                 trade_algorithm=AlgorithmReference(method="SINGLE-MAKER", params={}),
             ),
-            leverage=ChannelLeverage(min=0, max=125, step=0.1),
-            account_form=ChannelAccountForm(),
-            schedule=ChannelSchedule(kind="continuous"),
+            leverage=BrokerLeverage(min=0, max=125, step=0.1),
+            account_form=BrokerAccountForm(),
+            schedule=BrokerSchedule(kind="continuous"),
             portfolio=None,
         ),
         account_config_model=SignalAccountConfig,
         create_broker=_local_broker,
-        bind_channel=_bind_local,
+        bind_broker=_bind_local,
         read_assets=_read_local,
         sizing_inputs=_local_sizing,
     )

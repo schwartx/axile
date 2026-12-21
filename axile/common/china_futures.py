@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from enum import StrEnum
 
-from axile.channels.schedule_clock import window_contains
+from axile.brokers.schedule_clock import window_contains
 from axile.server._native import _trading
 
 contract_product = _trading.contract_product
@@ -35,7 +35,7 @@ class ProductSession:
 
 
 class SessionStatus(StrEnum):
-    """期货品种的时段状态，不含渠道错误码。"""
+    """期货品种的时段状态，不含交易接口错误码。"""
 
     OPEN = "OPEN"
     CLOSED = "CLOSED"

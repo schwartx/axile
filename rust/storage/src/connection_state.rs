@@ -52,8 +52,8 @@ fn optional_object(value: &Value, key: &str) -> Result<Option<String>, AnalysisE
 }
 
 /// 与 Python json.dumps(sort_keys=True, ensure_ascii=False) 的签名保持兼容。
-pub fn config_key(channel: &str, config: &Value) -> Result<String, AnalysisError> {
-    let mut value = json!([channel, config]);
+pub fn config_key(broker_type: &str, config: &Value) -> Result<String, AnalysisError> {
+    let mut value = json!([broker_type, config]);
     value.sort_all_objects();
     let wire = crate::json_codec::dumps(&value).map_err(AnalysisError::from)?;
     Ok(format!("{:x}", Sha256::digest(wire.as_bytes())))
@@ -149,7 +149,7 @@ pub fn public_connection(
         .get("id")
         .and_then(Value::as_i64)
         .ok_or_else(|| invalid("account id is required"))?;
-    let key = config_key(text(account, "trade_channel")?, &account["account_config"])?;
+    let key = config_key(text(account, "broker_type")?, &account["account_config"])?;
     let mut current = json!({
         "progress":null,"status":"uninitialized","observed_at":null,"message":null,"label":null,
         "market_status":null,"worker_alive":false,"sampled_at":null,"last_success_at":null,"last_failure_at":null,
@@ -199,17 +199,17 @@ pub(crate) fn saved_key(
 ) -> Result<Option<String>, AnalysisError> {
     let row = connection
         .query_row(
-            "SELECT a.trade_channel, s.connection FROM account a
+            "SELECT a.broker_type, s.connection FROM account a
              JOIN account_settings s ON s.account_id=a.id WHERE a.id=?1",
             [account_id],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
         )
         .optional()
         .map_err(database_error)?;
-    row.map(|(channel, raw)| {
+    row.map(|(broker_type, raw)| {
         let config = serde_json::from_str(&raw)
             .map_err(|error| AnalysisError::new("CONNECTION_STATE", error.to_string()))?;
-        config_key(&channel, &config)
+        config_key(&broker_type, &config)
     })
     .transpose()
 }

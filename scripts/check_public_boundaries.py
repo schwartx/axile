@@ -11,7 +11,7 @@ _FORBIDDEN = re.compile("bi" + "nance|" + _DIGEST_API)
 
 def _source_text(path, relative):
     text = path.read_bytes().decode("utf-8", errors="ignore").casefold()
-    # 浏览器标准随机标识与摘要 API 不属于渠道声明；只豁免这一明确的成员访问。
+    # 浏览器标准随机标识与摘要 API 不属于交易接口声明；只豁免这一明确的成员访问。
     text = re.sub(rf"\b{re.escape(_DIGEST_API)}(?=\.(?:randomuuid|subtle\.digest)\b)", "", text)
     if relative in {"ui/scripts/build-replay-heat.ts", "ui/scripts/editorOffline.ts"}:
         text = text.replace("from 'node:" + _DIGEST_API + "'", "")
@@ -23,7 +23,7 @@ def _source_text(path, relative):
 
 
 def private_sources():
-    """列出受版本管理或尚未忽略的私有渠道引用。"""
+    """列出受版本管理或尚未忽略的私有交易接口引用。"""
     paths = subprocess.check_output(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"])
     for relative in paths.decode().split("\0"):
         path = Path(relative)
@@ -56,7 +56,7 @@ def response_models():
 
 
 if __name__ == "__main__":
-    errors = [f"{path}: private channel term" for path in private_sources()]
+    errors = [f"{path}: private broker term" for path in private_sources()]
     errors.extend(f"{path}:{line}: {name} sets or infers a response model" for path, name, line in response_models())
     if errors:
         raise SystemExit("\n".join(sorted(errors)))

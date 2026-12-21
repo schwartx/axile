@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 
 from loguru import logger
 
-from axile.channels.schedule_clock import (
+from axile.brokers.schedule_clock import (
     CN_FUTURES_DAY_PREPARE,
     CN_FUTURES_NIGHT_PREPARE,
     SCHEDULER_TIMEZONE,
@@ -14,7 +14,7 @@ from axile.channels.schedule_clock import (
     overnight_windows,
     parse_hhmm,
 )
-from axile.common.market_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
+from axile.common.market_calendar import CalendarDecisionStatus, evaluate_broker_calendar_moment, schedule_windows
 from axile.executor.algorithms.utils.clock import clock_now
 
 
@@ -35,7 +35,7 @@ def preheat_window(current: datetime | None = None) -> tuple[str, float] | None:
         begin = datetime.combine(now.date(), prepared, tzinfo=SCHEDULER_TIMEZONE)
         if not begin <= now <= cutoff:
             continue
-        decision = evaluate_channel_calendar_moment("ctp", opening, windows=windows)
+        decision = evaluate_broker_calendar_moment("ctp", opening, windows=windows)
         if decision.status is not CalendarDecisionStatus.AVAILABLE_OPEN:
             logger.info("跳过目录预热 | session={} calendar={}", name, decision.status)
             return None

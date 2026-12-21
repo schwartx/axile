@@ -8,7 +8,7 @@ from typing import Any
 
 from loguru import logger
 
-from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
+from axile.brokers.schedule_clock import SCHEDULER_TIMEZONE
 from axile.common.china_stock import stock_phase
 from axile.common.market_calendar import CalendarDecisionStatus
 from axile.common.serialization import to_payload
@@ -30,7 +30,7 @@ from axile.server.account_runtime import connection
 from axile.server.account_runtime.runtime import AccountRuntime
 from axile.server.account_runtime.schedule import market_session
 from axile.server.account_runtime.transport import Busy
-from axile.server.channel_capabilities import missing_packages
+from axile.server.broker_capabilities import missing_packages
 from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.core import db
 from axile.server.core.log_config import execution_log_context
@@ -61,7 +61,7 @@ async def _save_acceptance(runtime, request, execution_id, kind, market):
         "command_id": request.command_id,
         "kind": kind,
         "created_at": now,
-        "channel": account.trade_channel,
+        "broker_type": account.broker_type,
         "trigger_source": "empty_positions" if clear else request.trigger_source,
         "supplement_step_id": step,
         "algorithm": admission_algorithm(account, clear=clear),
@@ -181,7 +181,7 @@ async def _finish_closed(runtime, pump):
     code, issue = runtime.ledger.closed_reason()
     result = {
         "execution_kind": pump.kind.value,
-        "channel_type": account.trade_channel,
+        "broker_type": account.broker_type,
         "status": "BLOCKED" if issue else "NOOP",
         "success": issue is None,
         "reason_code": code,
@@ -251,7 +251,7 @@ async def _run(runtime, pump, market):
             log_context = execution_log_context(
                 account_id=runtime.account_id,
                 account_name=account.name,
-                channel=account.trade_channel,
+                broker_type=account.broker_type,
                 execution_id=key,
             )
             termination = None
@@ -261,14 +261,14 @@ async def _run(runtime, pump, market):
                     controller.start(execution_timeout(account, clear))
                     controller.checkpoint(runtime.ledger)
                     logger.info("{}开始", action)
-                    if missing_packages(account.trade_channel):
-                        raise ValueError(f"请先安装 {str(account.trade_channel).upper()} 对应的依赖")
+                    if missing_packages(account.broker_type):
+                        raise ValueError(f"请先安装 {str(account.broker_type).upper()} 对应的依赖")
                     if clear:
                         evidence = {"algorithm": clear_algorithm(account)}
                     else:
                         target, snapshot, raw = await rebalance.calculate_target(runtime, account, key)
                         evidence = await rebalance.prepare_rebalance(account, raw, target.mode)
-                        if market.channel == "gm":
+                        if market.broker_type == "gm":
                             evidence["gm_session"] = {"phase": stock_phase(now), "trading_day": market.day.isoformat()}
                         if snapshot:
                             evidence["require_portfolio_positions"] = True
@@ -428,7 +428,7 @@ def _run_engine(runtime, pump, facts, row, notification, closed):
         result = _trading.closed_result(pump.book)
     else:
         result = execution_result(pump.engine, row.execution_id, pump.strategies, pump.snapshot, pump.method)
-    result.update(execution_kind=row.kind.value, channel_type=runtime.channel_type, execution_time=elapsed)
+    result.update(execution_kind=row.kind.value, broker_type=runtime.broker_type, execution_time=elapsed)
     fields = None
     if facts.get("server_notification"):
         fields = notification_fields(

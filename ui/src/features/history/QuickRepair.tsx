@@ -4,10 +4,10 @@ import { JournalEvidenceTable, JournalRecordRow } from '@/components/ui/JournalR
 import { StatementProgress } from '@/components/ui/StatementProgress'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { getPerformanceRepairs, previewStatement, repairHistory, savePerformanceRepairs, type AnalysisChart, type RepairProgress, type StatementScope } from '@/lib/api/performance'
-import type { ChannelCapability } from '@/types/api'
+import type { BrokerCapability } from '@/types/api'
 import { assetCoverage, inSelection, selectionLabel, timeLabel, type ChartSelection } from './chartModel'
 
-type Kind = NonNullable<ChannelCapability['history_repair']>[number]
+type Kind = NonNullable<BrokerCapability['history_repair']>[number]
 type Props = {
   accountId: number
   chart: AnalysisChart

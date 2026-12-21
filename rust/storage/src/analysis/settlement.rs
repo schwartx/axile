@@ -18,7 +18,7 @@ pub(crate) fn trade_key(key: &str) -> String {
         return key.into();
     };
     let exchange = prefix.split(':').next().unwrap_or_default();
-    let id = axile_accounting::channels::trade_id(exchange, id);
+    let id = axile_accounting::brokers::trade_id(exchange, id);
     format!("{prefix}:{id}")
 }
 
@@ -260,7 +260,7 @@ pub(super) fn apply(
     q: &Value,
 ) -> Result<(), AnalysisError> {
     let account = s.account_id;
-    if s.trade_channel != "ctp" {
+    if s.broker_type != "ctp" {
         return Err(failure("INVALID_REQUEST", "账户配置已变化，请重新查询"));
     }
     let mut trades = Vec::new();

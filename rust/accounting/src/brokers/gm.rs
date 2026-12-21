@@ -10,12 +10,12 @@ impl Resident {
                 .as_ref()
                 .is_some_and(|live| !live.indices(&symbol).is_empty())
             && self
-                .channels
+                .brokers
                 .stock_ticks
                 .get(&symbol)
                 .is_none_or(|t| timestamp >= t.1)
         {
-            self.channels
+            self.brokers
                 .stock_ticks
                 .insert(symbol, (price, timestamp, stamp));
         }

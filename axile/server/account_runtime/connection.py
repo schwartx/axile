@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
-from axile.channels import get_channel
+from axile.brokers import get_broker_plugin
 from axile.common.serialization import from_payload, parse_input
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso
 from axile.executor.connection_progress import (
@@ -38,15 +38,15 @@ RECONNECT_COOLDOWN_SECONDS = 30.0
 def _create(runtime: AccountRuntime) -> Broker:
     account = runtime.config
     try:
-        plugin = get_channel(account.trade_channel)
+        plugin = get_broker_plugin(account.broker_type)
     except KeyError as exc:
-        raise ValueError(f"未注册交易渠道: {account.trade_channel}") from exc
+        raise ValueError(f"未注册交易接口: {account.broker_type}") from exc
     create_broker = plugin.trading_broker_factory
     if create_broker is None:
-        raise ValueError("该渠道不支持交易执行")
-    config = parse_input(plugin.account_config_model, {**account.account_config, "channel_type": account.trade_channel})
+        raise ValueError("该交易接口不支持交易执行")
+    config = parse_input(plugin.account_config_model, {**account.account_config, "broker_type": account.broker_type})
     broker = create_broker(config)
-    _bind_channel(runtime, plugin, broker)
+    _bind_broker(runtime, plugin, broker)
     _bind_notifications(runtime)
     return broker
 
@@ -153,7 +153,7 @@ def _reconcile(runtime):
     from axile.executor.connection_reconciliation import confirm_orders, reconcile_account_connection
 
     reconcile_account_connection(runtime)
-    # 使用钱包余额校准的渠道不会随持仓返回逐笔，重连时补查柜台可见窗口。
+    # 使用钱包余额校准的交易接口不会随持仓返回逐笔，重连时补查柜台可见窗口。
     if runtime.plugin.history_trades is not None:
         from axile.server.account_runtime.activity import sync_activity
 
@@ -220,7 +220,7 @@ def require_ready(runtime: AccountRuntime, account):
 def _confirm_connection(runtime, account, broker):
     if (
         account.id != runtime.account_id
-        or connection_config_key(account.trade_channel, account.account_config) != runtime.state.binding.config_key
+        or connection_config_key(account.broker_type, account.account_config) != runtime.state.binding.config_key
     ):
         raise unavailable(runtime)
     try:
@@ -287,18 +287,18 @@ async def connect(runtime: AccountRuntime, force: bool, *, connect_account: bool
     if runtime.next_connect_at > cooldown and clock_monotonic() < runtime.next_connect_at:
         raise unavailable(runtime) from runtime.connection_error
     if connect_account:
-        plugin = get_channel(runtime.config.trade_channel)
+        plugin = get_broker_plugin(runtime.config.broker_type)
         if plugin.connect_account is None:
-            raise NotImplementedError("当前渠道不支持连接交易账户")
+            raise NotImplementedError("当前交易接口不支持连接交易账户")
         config = from_payload(plugin.account_config_model, runtime.config.account_config)
         await native_call(plugin.connect_account, config)
     await native_call(_connect, runtime, force)
 
 
 def _advance_day(runtime):
-    """无柜台交易日事件的渠道在操作入口换日，先于核对、额度和执行绑定。"""
-    channel = runtime.channel_type
-    if channel not in ("gm", "tq"):
+    """无柜台交易日事件的交易接口在操作入口换日，先于核对、额度和执行绑定。"""
+    broker_type = runtime.broker_type
+    if broker_type not in ("gm", "tq"):
         return
     from zoneinfo import ZoneInfo
 
@@ -306,7 +306,7 @@ def _advance_day(runtime):
     from axile.executor.algorithms.utils.clock import clock_now
 
     local = clock_now(tz=ZoneInfo("Asia/Shanghai")).replace(tzinfo=None)
-    day = trading_day(local) if channel == "tq" else local.date()
+    day = trading_day(local) if broker_type == "tq" else local.date()
     if runtime.ledger.trading_day(day.strftime("%Y%m%d")):
         runtime.reconciled_revision = None
 
@@ -328,7 +328,7 @@ def _connect(runtime: AccountRuntime, force: bool):
 
         broker = runtime.broker
         if broker is not None and broker.connection_recovery_in_progress():
-            raise AccountConnectionUnavailable("渠道正在恢复连接")
+            raise AccountConnectionUnavailable("交易接口正在恢复连接")
         try:
             connected = broker if broker is not None and broker.is_connected() else None
             if connected is None and (broker is not None or runtime.connection_error is not None):
@@ -359,7 +359,7 @@ def _progress(runtime, connected):
     tracker = connected.connection.progress if connected is not None else None
     if tracker is None or tracker.run.status != "running":
         tracker = ConnectionProgressTracker(
-            str(runtime.config.trade_channel),
+            str(runtime.config.broker_type),
             "recovery" if connected is not None else "connect",
             observer=lambda data: runtime.state.observe(
                 ConnectionObservation("connecting", clock_now_iso(), kind="progress", progress=data)
@@ -419,7 +419,7 @@ def disconnect(runtime: AccountRuntime):
         _observe(runtime, "disconnected", "账户连接已主动断开")
 
 
-def _bind_channel(runtime, plugin, broker):
+def _bind_broker(runtime, plugin, broker):
     """一次连接只绑定当前代的柜台、回报和行情。"""
     from axile.executor.callbacks import CallbackDispatcher, on_quote
 
@@ -429,7 +429,7 @@ def _bind_channel(runtime, plugin, broker):
     runtime.logger = logger
     runtime._callback_dispatcher = CallbackDispatcher()
     broker.on_quote = partial(on_quote, runtime, ledger)
-    runtime.equity = plugin.bind_channel(runtime)
+    runtime.equity = plugin.bind_broker(runtime)
 
     # 旧柜台可能已取走回调，关闭后仍会到达。
     def current(callback):

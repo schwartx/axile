@@ -38,13 +38,13 @@ def calculate_portfolio(context: Context) -> dict[str, float]:
 `0.4` 表示原始目标权重，不是买 0.4 手，也不是“在现有仓位上加 40%”。账户还会应用杠杆、精度和数量规则，详见[目标与持仓](/guide/targets)。
 :::
 
-## 3. 选择账户渠道
+## 3. 选择账户交易接口
 
-点击“新建账户”，选择自己的渠道。本文使用天勤。
+点击“新建账户”，选择自己的交易接口。本文使用天勤。
 
-![公共核心的渠道选择页](../assets/screenshots/03-first-portfolio/03-public-channels.png)
+![公共核心的交易接口选择页](../assets/screenshots/03-first-portfolio/03-public-brokers.png)
 
-<p class="caption">图中只安装了天勤依赖，CTP 与掘金显示暂不可用。安装方式见[渠道参考](/reference/channels)。</p>
+<p class="caption">图中只安装了天勤依赖，CTP 与掘金显示暂不可用。安装方式见[交易接口参考](/reference/brokers)。</p>
 
 ## 4. 填写连接信息
 
@@ -83,7 +83,7 @@ def calculate_portfolio(context: Context) -> dict[str, float]:
 
 ![账户连接详情及核对状态](../assets/screenshots/03-first-portfolio/08-connection-detail.png)
 
-连接后会核对资产和委托，交易任务需另行执行。连接失败时，按详情中的提示检查凭据、渠道环境或连接设置；历史失败记录只用于排查，不能据此判断当前连接仍有故障。
+连接后会核对资产和委托，交易任务需另行执行。连接失败时，按详情中的提示检查凭据、交易接口环境或连接设置；历史失败记录只用于排查，不能据此判断当前连接仍有故障。
 
 ## 9. 核对目标后手动执行
 

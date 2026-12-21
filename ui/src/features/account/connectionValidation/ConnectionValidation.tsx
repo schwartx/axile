@@ -7,7 +7,7 @@ import { ConnectionValidationSession } from '@/features/account/connectionValida
 import { connectionValidationApi, connectionValidationApiForAccount, validationRunning, type ConnectionValidationJob } from '@/lib/api/connectionValidation'
 import { ConnectionProgressView, ConnectionMessage } from '@/features/account/connectionProgress/ConnectionProgressView'
 import { ConnectionStepErrorModal, type ConnectionErrorSelection } from '@/features/account/connectionProgress/ConnectionStepErrorModal'
-import type { ChannelCapability } from '@/types/api'
+import type { BrokerCapability } from '@/types/api'
 import { useReadRecovery } from '@/lib/hooks/useReadRecovery'
 import { useErrorPresentation } from '@/lib/errorPresentation'
 
@@ -23,9 +23,9 @@ function summary(job: ConnectionValidationJob | null, starting: boolean): string
   }
 }
 
-/** 检查项由渠道描述提供；组件不依赖 CTP 的阶段标识或数量。 */
+/** 检查项由交易接口描述提供；组件不依赖 CTP 的阶段标识或数量。 */
 export function ConnectionValidation({ descriptor, config, accountId, embedded = false }: {
-  descriptor: ChannelCapability
+  descriptor: BrokerCapability
   config: Record<string, unknown>
   accountId?: number
   embedded?: boolean
@@ -59,7 +59,7 @@ export function ConnectionValidation({ descriptor, config, accountId, embedded =
     setCancelling(false)
     setResultVersion(configVersion)
     return () => { session.current?.dispose() }
-  }, [descriptor.channel, configVersion, accountId])
+  }, [descriptor.broker_type, configVersion, accountId])
 
   const declaration = descriptor.connection_validation
   if (!declaration) return null
@@ -95,7 +95,7 @@ export function ConnectionValidation({ descriptor, config, accountId, embedded =
       accountId == null ? connectionValidationApi : connectionValidationApiForAccount(accountId),
     )
     session.current = next
-    void next.start(descriptor.channel, config)
+    void next.start(descriptor.broker_type, config)
   }
 
   return (
@@ -112,7 +112,7 @@ export function ConnectionValidation({ descriptor, config, accountId, embedded =
       <ConnectionMessage message={shownJob?.error && !shownJob.steps.some((step) => step.error) ? shownJob.error.message : null}
         onDetails={shownJob?.error ? () => setSelectedError({ stage: '连接验证', error: shownJob.error! }) : undefined} />
       <div>
-        {!descriptor.available && <p className="mt-2 text-[12px] text-warn">当前服务器缺少此渠道依赖，安装后才能验证连接。</p>}
+        {!descriptor.available && <p className="mt-2 text-[12px] text-warn">当前服务器缺少此交易接口依赖，安装后才能验证连接。</p>}
         <div inert={!shownJob?.finished_at && !(busy && shownJob)} className={`grid transition-[grid-template-rows] duration-200 motion-reduce:transition-none ${shownJob?.finished_at || (busy && shownJob) ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}>
           <div className="min-h-0 overflow-hidden">
             <div className="pt-2 text-[11px] leading-5 text-ink-3">

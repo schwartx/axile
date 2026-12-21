@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
-from axile.channels import get_channel
+from axile.brokers import get_broker_plugin
 from axile.common.order_param_model import OrderParamModel
 from axile.domain.execution import ExecutionKind, ExecutionReasonFamily
 from axile.executor.algorithms.core.base import AlgorithmFunc
@@ -74,7 +74,7 @@ class Strategy:
 
 
 def execution_result(engine, run, strategies, assets, method=None):
-    """在原生结论上补齐策略信息，保留渠道对定量结果的标注。"""
+    """在原生结论上补齐策略信息，保留交易接口对定量结果的标注。"""
     result = engine.execution_result(run, assets)
     for symbol, row in result["symbol_results"].items():
         strategy = strategies.get(symbol)
@@ -202,7 +202,7 @@ class Feed:
         self._require_active()
         subscribe = getattr(self.owner._callback_dispatcher, "market_subscription", None)
         if subscribe is None:
-            raise NotImplementedError("该渠道不提供逐笔市场成交")
+            raise NotImplementedError("该交易接口不提供逐笔市场成交")
         if self.state.open_market():
             try:
                 self.owner.broker.require_market_trades(self.symbol)
@@ -384,7 +384,7 @@ class ExecutionLoop:
         if self._event.is_set():
             return
         if wait := getattr(self.clock, "wait_execution", None):
-            # 策略在账本挂起时不占用当前时刻。渠道命令直至 respond 后才算交还。
+            # 策略在账本挂起时不占用当前时刻。交易接口命令直至 respond 后才算交还。
             suspended = {leg for leg, future in self._waiting.values() if not future.done()}
             pending = tuple(
                 cmd.ticket for cmd in self._tasks.values() if cmd.kind != "launch" or cmd.leg not in suspended
@@ -414,7 +414,7 @@ class ExecutionLoop:
                 self.control.risk,
                 self.execution_id,
                 deadline,
-                (control.channel == "ctp", allow_resting),
+                (control.broker_type == "ctp", allow_resting),
                 parallel,
                 self.target if self.virtual else self.prepared,
                 self.control.instance_id,
@@ -546,18 +546,18 @@ class Executor(ExecutionLoop):
         self._notify()
 
     def _max_parallel_symbol_workers(self) -> int:
-        """返回系统保护与渠道能力共同允许的最大品种并发数."""
+        """返回系统保护与交易接口能力共同允许的最大品种并发数."""
         try:
-            channel_limit = get_channel(self.config.trade_channel).max_parallel_symbols
+            broker_limit = get_broker_plugin(self.config.broker_type).max_parallel_symbols
         except KeyError:
             return 1
         system_limit = _system_max_parallel_symbol_workers()
-        return system_limit if channel_limit is None else min(system_limit, channel_limit)
+        return system_limit if broker_limit is None else min(system_limit, broker_limit)
 
     def algorithm_for(self, symbol):
         """优先选用品种算法，未覆盖时使用账户算法。"""
         if self.product_algorithms:
-            key = product_key(self.config.trade_channel, symbol)
+            key = product_key(self.config.broker_type, symbol)
             return self.product_algorithms.get(key, self.algorithm)
         return self.algorithm
 

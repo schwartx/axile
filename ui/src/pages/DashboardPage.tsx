@@ -6,7 +6,7 @@ import { ArchiveAction } from '@/features/account/ArchiveAction'
 import { shanghaiLabel } from '@/features/history/costs'
 import { Plus } from 'lucide-react'
 import { Link } from '@/components/ui/nav'
-import { useChannelCatalogStore } from '@/stores/channels'
+import { useBrokerCatalogStore } from '@/stores/brokers'
 import { useDomainStore } from '@/stores/domain'
 import { FleetView, FleetSkeleton, FleetSummary } from '@/features/dashboard/FleetView'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
@@ -14,7 +14,7 @@ import type { AccountOverview } from '@/types/api'
 
 /** 所有账户列表：不论几个账户都是稳定的舰队着陆页，点卡片进入单账户详情。 */
 function CurrentAccounts({ accounts }: { accounts: AccountOverview[] | null }) {
-  const channels = useChannelCatalogStore((store) => store.channels)
+  const brokers = useBrokerCatalogStore((store) => store.brokers)
   const portfolios = useDomainStore((s) => s.portfolios)
   const error = useDomainStore((s) => s.accountsError)
 
@@ -38,7 +38,7 @@ function CurrentAccounts({ accounts }: { accounts: AccountOverview[] | null }) {
           连接交易所账户后，axile 会接管它的持仓目标与定时执行。
         </p>
         <Link
-          to="/setup/acct/channel"
+          to="/setup/acct/broker"
           className="mt-6 inline-flex items-center gap-1.5 rounded-chip bg-accent-solid px-4 py-2 text-[14px] font-medium text-on-accent transition-colors duration-150 hover:underline motion-reduce:transition-none"
         >
           <Plus size={14} aria-hidden />新建账户
@@ -47,7 +47,7 @@ function CurrentAccounts({ accounts }: { accounts: AccountOverview[] | null }) {
     )
   }
 
-  return <FleetView items={accounts} portfolioNames={nameMap} channels={channels ?? []} />
+  return <FleetView items={accounts} portfolioNames={nameMap} brokers={brokers ?? []} />
 }
 
 

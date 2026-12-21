@@ -1,5 +1,5 @@
 import { useAccountSettingsLink } from '@/features/account/useAccountSettingsLink'
-import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
+import { SIGNAL_BROKER } from '@/features/signal/signalData'
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentType, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { matchPath, useLocation } from 'react-router'
 import {
@@ -20,7 +20,7 @@ import { EdgeScrollHint } from '@/components/ui/EdgeScrollHint'
 import { ResizeHandle } from '@/components/ui/ResizeHandle'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { useScrollEdges } from '@/hooks/useScrollEdges'
-import { channelLabel } from '@/features/dashboard/display'
+import { brokerLabel } from '@/features/dashboard/display'
 import { useDomainStore } from '@/stores/domain'
 import { useNavigationStore } from '@/stores/ui'
 
@@ -67,7 +67,7 @@ function sidebarDestination(to: string, location: ReturnType<typeof useLocation>
     state: { ...location.state, openedSettings: true }, viewTransition: false, preventScrollReset: true, 'aria-haspopup': 'dialog' as const }
 }
 const CREATE_NAV: RailItem[] = [
-  { label: '新建账户', icon: UserRoundPlus, to: '/setup/acct/channel', active: () => false },
+  { label: '新建账户', icon: UserRoundPlus, to: '/setup/acct/broker', active: () => false },
   { label: '新建组合', icon: FolderPlus, to: '/portfolios?new=1', active: () => false },
 ]
 
@@ -258,7 +258,7 @@ export function AppSidebar({
   const accountId = routeAccountId ?? activeAccountId
   const accountPath = (suffix = '') => accountId == null ? null : `/accounts/${accountId}${suffix}`
   const exact = (to: string | null) => (pathname: string) => to != null && pathname === to
-  // 账户段身份：块头直接署名当前账户（名称 + 渠道），本段所有条目都属于它。
+  // 账户段身份：块头直接署名当前账户（名称 + 交易接口），本段所有条目都属于它。
   const activeAccount = accounts?.find((a) => a.account_id === accountId)
   // 库里确定没有账户时收拢账户导航：三组入口此刻只有占位价值，一行说明它的归宿比 12 个禁用项安静。
   const noAccounts = accounts != null && accounts.length === 0 && accountId == null
@@ -342,7 +342,7 @@ export function AppSidebar({
     setSidebarCompact(false)
   }, [setSidebarCompact])
 
-  const signalAccount = activeAccount?.trade_channel === SIGNAL_CHANNEL
+  const signalAccount = activeAccount?.broker_type === SIGNAL_BROKER
   const accountOverview: NavItemSpec[] = [
     { label: '账户概览', icon: LayoutDashboard, to: accountPath(), active: exact(accountPath()) },
     ...(signalAccount ? [
@@ -418,7 +418,7 @@ export function AppSidebar({
                   </p>
                 </NavSection>
               ) : (
-                /* 账户段：身份块头（账户名 + 渠道）+ 左缘贯通 hairline + 统一缩进——
+                /* 账户段：身份块头（账户名 + 交易接口）+ 左缘贯通 hairline + 统一缩进——
                    整段条目属于这个账户。不用围合面板，层次靠线。 */
                 <div className={`${denseNav ? 'mt-3' : 'mt-4'} ml-1 border-l border-line pl-1 transition-[margin] duration-200 motion-reduce:transition-none`}>
                   <div className="mb-1 flex min-w-0 items-center gap-1.5 px-2.5 pt-0.5">
@@ -428,7 +428,7 @@ export function AppSidebar({
                     />
                     {activeAccount && (
                       <span className="max-w-[65%] shrink-0 truncate rounded-chip bg-fill px-1.5 py-px text-[11.5px] text-ink-2">
-                        {channelLabel(activeAccount.trade_channel, activeAccount.market)}
+                        {brokerLabel(activeAccount.broker_type, activeAccount.market)}
                       </span>
                     )}
                   </div>

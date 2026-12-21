@@ -1,4 +1,4 @@
-"""按渠道校验账户算法品种，并将实际合约归入同一品种。"""
+"""按交易接口校验账户算法品种，并将实际合约归入同一品种。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, TypeVar
 from axile.common.china_futures import FUTURES_PRODUCTS
 
 if TYPE_CHECKING:
-    from axile.channels.contracts import ChannelPlugin
+    from axile.brokers.contracts import BrokerPlugin
 
 _Value = TypeVar("_Value")
 FUTURES_SCOPE_PATTERN = r"(?:[A-Za-z]+\.)?[A-Za-z]+"
@@ -39,26 +39,26 @@ def gm_algorithm_scope(symbol: str) -> str:
 
 
 def uppercase_algorithm_scope(symbol: str) -> str:
-    """将大小写不敏感渠道的完整标的代码统一为大写。"""
+    """将大小写不敏感交易接口的完整标的代码统一为大写。"""
     return symbol.strip().upper()
 
 
-def check_algorithm_scope(plugin: ChannelPlugin, code: str) -> None:
+def check_algorithm_scope(plugin: BrokerPlugin, code: str) -> None:
     """只检查配置键的格式；执行时检查从合约得到的品种键。"""
     capability = plugin.descriptor.algorithm_scope
     if capability is None:
         raise ValueError(f"{plugin.descriptor.label} 尚未声明品种算法代码格式")
     if len(code) > 80 or re.fullmatch(capability.pattern, code.strip(), re.IGNORECASE) is None:
-        raise ValueError(f"品种代码格式不符合 {plugin.descriptor.label} 渠道: {code}")
+        raise ValueError(f"品种代码格式不符合 {plugin.descriptor.label} 交易接口: {code}")
 
 
-def normalize_algorithm_scope(plugin: ChannelPlugin, raw: str) -> str:
+def normalize_algorithm_scope(plugin: BrokerPlugin, raw: str) -> str:
     """配置输入只接受品种，不能把单合约静默扩大为整个品种。"""
     check_algorithm_scope(plugin, raw)
     return plugin.algorithm_scope_key(raw)
 
 
-def normalize_algorithm_scopes(plugin: ChannelPlugin, values: dict[str, _Value]) -> dict[str, _Value]:
+def normalize_algorithm_scopes(plugin: BrokerPlugin, values: dict[str, _Value]) -> dict[str, _Value]:
     """拒绝不同写法指向同一品种。"""
     result = {}
     for raw, value in values.items():

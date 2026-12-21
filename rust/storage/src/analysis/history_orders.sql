@@ -1,7 +1,7 @@
 -- 只读两种互斥的委托证据。失败清仓可能先收到终态，随后才记录提交，不能按事件顺序关联。
 WITH records AS (
-    SELECT id,account_id,execution_id,input_id,channel_type,created_at_us,execution_kind,status
-    FROM executerecord WHERE account_id=?1 AND result_staged=0 AND channel_type=?2
+    SELECT id,account_id,execution_id,input_id,broker_type,created_at_us,execution_kind,status
+    FROM executerecord WHERE account_id=?1 AND result_staged=0 AND broker_type=?2
       AND created_at_us>?3 AND created_at_us<=?4 AND id BETWEEN ?5 AND ?6
 ), audited AS (
     SELECT r.id AS record_id,t.symbol,t.order_id,
@@ -13,8 +13,8 @@ WITH records AS (
            1.0*json_extract(q.value,'$.index')/json_extract(b.value,'$.index') AS rate,
            r.created_at_us,r.execution_kind,t.id AS ordinal
     FROM records r
-    JOIN execution_event t INDEXED BY ix_execution_event_execution_seq ON t.account_id=r.account_id AND t.execution_id=r.execution_id AND t.channel=r.channel_type
-    JOIN execution_event s INDEXED BY ix_execution_event_execution_seq ON s.account_id=t.account_id AND s.execution_id=t.execution_id AND s.channel=t.channel
+    JOIN execution_event t INDEXED BY ix_execution_event_execution_seq ON t.account_id=r.account_id AND t.execution_id=r.execution_id AND t.broker_type=r.broker_type
+    JOIN execution_event s INDEXED BY ix_execution_event_execution_seq ON s.account_id=t.account_id AND s.execution_id=t.execution_id AND s.broker_type=t.broker_type
          AND s.symbol=t.symbol AND s.order_id=t.order_id AND s.intent_id=t.intent_id
     JOIN business_asset_snapshot a ON a.input_id=r.input_id AND a.scope='before' AND a.observation_valid=1
     JOIN business_asset_position p ON p.asset_id=a.asset_id AND p.symbol=t.symbol

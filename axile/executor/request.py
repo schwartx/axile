@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from axile.channels import get_channel
+from axile.brokers import get_broker_plugin
 
 
 def execution_timeout(account, clear):
@@ -18,11 +18,11 @@ class AlgorithmParamsError(Exception):
         self.execution_error = message
 
 
-def product_key(channel, symbol):
-    """在启用品种覆盖时由渠道解析合约，未知品种禁止回退。"""
-    from axile.channels.algorithm_scopes import check_algorithm_scope
+def product_key(broker_type, symbol):
+    """在启用品种覆盖时由交易接口解析合约，未知品种禁止回退。"""
+    from axile.brokers.algorithm_scopes import check_algorithm_scope
 
-    plugin = get_channel(channel)
+    plugin = get_broker_plugin(broker_type)
     try:
         scope = plugin.algorithm_scope_key(symbol)
         check_algorithm_scope(plugin, scope)

@@ -1,4 +1,4 @@
-"""账户请求调度与渠道调用。"""
+"""账户请求调度与交易接口调用。"""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ class AccountControlBlockedError(RuntimeError):
         *,
         account_id,
         execution_id,
-        channel,
+        broker_type,
         operation,
         symbol=None,
         details=None,
@@ -37,7 +37,7 @@ class AccountControlBlockedError(RuntimeError):
         super().__init__(message)
         self.account_id = account_id
         self.execution_id = execution_id
-        self.channel = channel
+        self.broker_type = broker_type
         self.operation = operation
         self.symbol = symbol
         self.details = details
@@ -59,14 +59,14 @@ def account_control_scope(guard, *, source=None, command=None):
 
 
 def dispatch[T](owner, operation, call: Callable[..., T], *, symbol=None, ticket=None, metadata=None) -> T:
-    """按当前账户操作的额度会话调度渠道调用。"""
+    """按当前账户操作的额度会话调度交易接口调用。"""
     guard = get_control_session(owner)
     resident = getattr(owner, "risk", None)
     if guard is None and resident is not None:
         session = resident.background(owner.config)
     else:
         if guard is None:
-            guard = Quota.standalone(owner.channel_type)
+            guard = Quota.standalone(owner.broker_type)
         session = nullcontext(guard)
     with session as guard, account_control_scope(guard):
         return guard.dispatch(operation, call, symbol=symbol, ticket=ticket, metadata=metadata)
@@ -94,18 +94,18 @@ class AccountRisk(Risk):
         return event is not None
 
     def signal(self, ticket):
-        """额度队首没有渠道线程等待时，交给执行引擎推进。"""
+        """额度队首没有交易接口线程等待时，交给执行引擎推进。"""
         if ticket is not None and not self.notify_external(ticket) and self.on_change is not None:
             self.on_change()
 
 
 @dataclass(eq=False, kw_only=True)
 class Quota:
-    """会话持有渠道回调，额度状态由账户风控独占。"""
+    """会话持有交易接口回调，额度状态由账户风控独占。"""
 
     account_id: int | None
     execution_id: str | None
-    channel: str
+    broker_type: str
     policy: Any
     baseline: dict | None = None
     wait_clock: Any = field(default_factory=get_default_clock)
@@ -120,14 +120,14 @@ class Quota:
     _lock: Any = field(default_factory=Lock, init=False)
 
     @classmethod
-    def standalone(cls, channel, run=None, *, risk=None, clock=None):
+    def standalone(cls, broker_type, run=None, *, risk=None, clock=None):
         """为不持久化的独立调用直接绑定风控。"""
         from axile.server._native._core import AccountControlPolicy
 
         guard = cls(
             account_id=None,
             execution_id=run,
-            channel=channel,
+            broker_type=broker_type,
             policy=AccountControlPolicy(timezone="UTC"),
             wait_clock=clock or get_default_clock(),
         )
@@ -143,7 +143,7 @@ class Quota:
                 return
             if self.risk is not None:
                 raise RuntimeError("流控会话不能切换风控")
-            identity = (str(self.account_id) if self.account_id is not None else None, self.channel)
+            identity = (str(self.account_id) if self.account_id is not None else None, self.broker_type)
             risk.open_control(
                 self.instance_id, identity, self.source, self.policy.flow_input(), self._now_ms(), self.baseline
             )
@@ -161,7 +161,7 @@ class Quota:
         return int(self.wait_clock.time() * 1000)
 
     def dispatch[T](self, operation, call: Callable[..., T], *, symbol=None, metadata=None, ticket=None) -> T:
-        """向风控提交渠道操作及其调用上下文。"""
+        """向风控提交交易接口操作及其调用上下文。"""
         fields = dict(metadata or {})
 
         index = self._authorize(operation, symbol, ticket, fields.pop("order_id", None))
@@ -246,7 +246,7 @@ class Quota:
             details=detail,
             account_id=self.account_id,
             execution_id=self.execution_id,
-            channel=self.channel,
+            broker_type=self.broker_type,
             operation=detail["operation"],
             symbol=detail.get("symbol"),
         )

@@ -1,4 +1,4 @@
-//! Python 只持有账户级账本。各渠道独立提供账户观测和行情。
+//! Python 只持有账户级账本。各交易接口独立提供账户观测和行情。
 mod assets;
 mod codec;
 mod engine;

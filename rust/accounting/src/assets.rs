@@ -211,7 +211,7 @@ impl Resident {
             let mut unit = None;
             let mut stamp = None;
             let quote = if stock {
-                self.channels
+                self.brokers
                     .stock_ticks
                     .get(symbol)
                     .map(|(price, timestamp, stamp)| (price, None, stamp, *timestamp))

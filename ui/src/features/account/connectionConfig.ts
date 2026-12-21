@@ -1,10 +1,10 @@
-import { channelAccountFieldVisible } from '@/features/setup/channelAccountFields'
-import type { Account, ChannelAccountField } from '@/types/api'
+import { brokerAccountFieldVisible } from '@/features/setup/brokerAccountFields'
+import type { Account, BrokerAccountField } from '@/types/api'
 
 /** 从已保存的连接值初始化编辑草稿。 */
 export function initialConnectionDraft(
   account: Pick<Account, 'connection_values'>,
-  fields: ChannelAccountField[],
+  fields: BrokerAccountField[],
 ): Record<string, unknown> {
   return Object.fromEntries(fields.map((field) => [
     field.name,
@@ -14,12 +14,12 @@ export function initialConnectionDraft(
 
 /** 将可见连接字段转换为更新载荷。 */
 export function mergedConnectionConfig(
-  fields: ChannelAccountField[],
+  fields: BrokerAccountField[],
   draft: Record<string, unknown>,
 ) {
   const next: Record<string, unknown> = {}
   for (const field of fields) {
-    if (!channelAccountFieldVisible(field, draft)) continue
+    if (!brokerAccountFieldVisible(field, draft)) continue
     const value = draft[field.name]
     if (value !== undefined && value !== null) next[field.name] = value
   }

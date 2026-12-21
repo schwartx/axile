@@ -14,8 +14,8 @@ import {
 import { TimerEditor } from '@/features/setup/TimerEditor'
 import { timerSettingsChange, useTimerSave } from '@/features/setup/timerSettings'
 import { timerEditorError } from '@/features/setup/cron'
-import { useChannelCatalogStore, useChannelDescriptor } from '@/stores/channels'
-import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
+import { useBrokerCatalogStore, useBrokerDescriptor } from '@/stores/brokers'
+import { SIGNAL_BROKER } from '@/features/signal/signalData'
 import { portfolioMarketDescriptor } from '@/features/portfolio/portfolioMarkets'
 import {
   EditError,
@@ -32,16 +32,16 @@ export function AccountTimerSettings({ account: acc, onRefresh, onSavingChange }
   const toast = useToastStore((s) => s.toast)
   const { saving, error: saveError, setError: setSaveError, save: saveSettings } = useTimerSave(accountId)
   useLayoutEffect(() => { onSavingChange?.(saving) }, [saving, onSavingChange])
-  const channel = useChannelDescriptor(acc?.trade_channel)
-  const channels = useChannelCatalogStore((state) => state.channels)
-  const catalogError = useChannelCatalogStore((state) => state.error)
-  const refreshCatalog = useChannelCatalogStore((state) => state.refresh)
-  const signal = acc?.trade_channel === SIGNAL_CHANNEL
-  const descriptor = signal ? portfolioMarketDescriptor(channels ?? [], acc.market) : channel
+  const broker_type = useBrokerDescriptor(acc?.broker_type)
+  const brokers = useBrokerCatalogStore((state) => state.brokers)
+  const catalogError = useBrokerCatalogStore((state) => state.error)
+  const refreshCatalog = useBrokerCatalogStore((state) => state.refresh)
+  const signal = acc?.broker_type === SIGNAL_BROKER
+  const descriptor = signal ? portfolioMarketDescriptor(brokers ?? [], acc.market) : broker_type
   const readTimer = useCallback(() => {
     if (!descriptor) return null
     const saved = parseSavedTimer(descriptor.schedule.kind, acc.cron_expr ?? '', descriptor.schedule.night,
-      acc.supplement, acc.channel_options.gm)
+      acc.supplement, acc.broker_options.gm)
     return signal ? { ...saved, autoOn: acc.is_started && saved.autoOn } : saved
   }, [acc, descriptor, signal])
   const [timer, setTimer] = useState(readTimer)
@@ -54,7 +54,7 @@ export function AccountTimerSettings({ account: acc, onRefresh, onSavingChange }
     if (!timer && descriptor) resetTimer()
   }, [timer, descriptor, resetTimer])
 
-  if (signal && !descriptor && (catalogError || channels))
+  if (signal && !descriptor && (catalogError || brokers))
     return <div className="px-4 pt-2 md:px-5"><EditError error={catalogError ?? new Error('所选市场未注册')} onRetry={refreshCatalog} /></div>
 
   if (!timer || !descriptor)
@@ -63,9 +63,9 @@ export function AccountTimerSettings({ account: acc, onRefresh, onSavingChange }
   const scheduleKind = descriptor.schedule.kind
   const cronNext = timerStateToCronExpr(scheduleKind, timer, descriptor.schedule.night)
   const supplement = timerSupplement(timer)
-  const gmSessions = gmTimerSessions(descriptor.channel, timer)
-  const change = timerSettingsChange(signal, descriptor.channel, {
-    cronExpr: acc.cron_expr ?? '', isStarted: acc.is_started, supplement: acc.supplement, channelOptions: acc.channel_options,
+  const gmSessions = gmTimerSessions(descriptor.broker_type, timer)
+  const change = timerSettingsChange(signal, descriptor.broker_type, {
+    cronExpr: acc.cron_expr ?? '', isStarted: acc.is_started, supplement: acc.supplement, brokerOptions: acc.broker_options,
   }, { cronExpr: cronNext, autoOn: timer.autoOn, supplement, gmSessions })
   const err = timerEditorError(timer) || (signal && timer.autoOn && !cronNext ? '请至少设置一个计算时点' : null)
   const changes = change ? [
@@ -90,8 +90,8 @@ export function AccountTimerSettings({ account: acc, onRefresh, onSavingChange }
     <section className="flex h-full flex-col">
       <div className="min-h-0 flex-1 overflow-auto">
         <TimerEditor
-          tradeChannel={acc.trade_channel}
-          scheduleChannel={descriptor.channel}
+          brokerType={acc.broker_type}
+          scheduleBroker={descriptor.broker_type}
           scheduleKind={scheduleKind}
           nightSchedule={descriptor.schedule.night}
           value={timer}

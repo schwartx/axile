@@ -1,4 +1,4 @@
-"""行情使用前的公共校验；渠道负责解释自己的时间和市场规则。"""
+"""行情使用前的公共校验；交易接口负责解释自己的时间和市场规则。"""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from axile.server._native._trading import PriceData
 
 MarketDataPurpose = Literal["sizing", "order"]
 DEFAULT_QUOTE_MAX_AGE_SECONDS = 30.0
-"""默认报价时效三十秒；渠道已有配置时覆盖此默认值。"""
+"""默认报价时效三十秒；交易接口已有配置时覆盖此默认值。"""
 
 QUOTE_FUTURE_TOLERANCE_SECONDS = 1.0
 
@@ -72,12 +72,12 @@ def quote_error(
     purpose: MarketDataPurpose = "order",
     now: float | None = None,
 ) -> str | None:
-    """先核对统一品种，再由各渠道解释交易日、时效和盘口。"""
+    """先核对统一品种，再由各交易接口解释交易日、时效和盘口。"""
     if symbol is not None and quote is not None and quote.symbol != symbol:
         return "行情品种不匹配"
-    if runtime.channel_type in ("ctp", "sim"):
+    if runtime.broker_type in ("ctp", "sim"):
         return runtime.broker.market_data_error(quote, purpose=purpose, now=now)
-    if runtime.channel_type == "gm":
+    if runtime.broker_type == "gm":
         from axile.executor.gm import reports
 
         return reports.market_data_error(runtime, quote, purpose=purpose, now=now)

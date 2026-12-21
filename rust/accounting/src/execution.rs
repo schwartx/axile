@@ -507,7 +507,7 @@ impl Resident {
                 .filter(|r| r.token == token)
                 .ok_or_else(|| runtime("委托占用已失效"))?;
             let native = r.state == SendState::Registered;
-            // 原生登记可以先于回执，其他渠道也可先收到推送，但旧单号不能再次认领。
+            // 原生登记可以先于回执，其他交易接口也可先收到推送，但旧单号不能再次认领。
             let owner = self.session.execution.owned.get(key);
             if r.state == SendState::Reserved
                 || fields.0

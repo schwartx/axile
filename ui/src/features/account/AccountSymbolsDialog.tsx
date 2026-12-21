@@ -75,7 +75,7 @@ export function AccountSymbolsDialog({ accountId, account, onDismiss, onSavingCh
   }))
   const [forbidden, setForbidden] = useState(baseline.forbidden)
   const [risk, setRisk] = useState(baseline.risk)
-  const futures = account.trade_channel === 'ctp' || account.trade_channel === 'tq'
+  const futures = account.broker_type === 'ctp' || account.broker_type === 'tq'
   const [products, setProducts] = useState<Product[]>([])
   const [catalogError, setCatalogError] = useState('')
   const [editingForbidden, setEditingForbidden] = useState(false)
@@ -102,7 +102,7 @@ export function AccountSymbolsDialog({ accountId, account, onDismiss, onSavingCh
     })
     return () => controller.abort()
   }, [futures])
-  const control = futures ? { channel: account.trade_channel, products } : undefined
+  const control = futures ? { broker_type: account.broker_type, products } : undefined
   const patch = useMemo(() => {
     const changes: SymbolDraft['patch'] = {}
     if (!sameList(forbidden, baseline.forbidden)) changes.forbidden_symbols = forbidden.length ? forbidden : null

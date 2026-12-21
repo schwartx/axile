@@ -83,12 +83,12 @@ export function SignalQuoteTest({ draft, examples, onValidate }: {
 }) {
   const symbolInputId = useId()
   const custom = draft.quoteKind === 'custom'
-  const uppercase = draft.quoteKind === 'gm' || draft.quoteKind === 'tushare' || draft.quoteKind === 'channel'
-  const currency = custom ? '' : draft.quoteKind === 'channel' ? draft.currency : 'CNY'
+  const uppercase = draft.quoteKind === 'gm' || draft.quoteKind === 'tushare' || draft.quoteKind === 'broker'
+  const currency = custom ? '' : draft.quoteKind === 'broker' ? draft.currency : 'CNY'
   const [symbols, setSymbols] = useState(() => {
     if (draft.quoteKind === 'ctp') return ['rb2701']
     if (draft.quoteKind === 'tq') return ['SHFE.rb2701']
-    if (custom || draft.quoteKind === 'channel') return examples.slice(0, MAX_SYMBOLS)
+    if (custom || draft.quoteKind === 'broker') return examples.slice(0, MAX_SYMBOLS)
     return ['600000.SH', '000001.SZ', '510300.SH']
   })
   const [running, setRunning] = useState(false)
@@ -102,12 +102,12 @@ export function SignalQuoteTest({ draft, examples, onValidate }: {
 
   // 连接草稿只在内存中比较，避免把令牌写入 DOM 或持久化。
   const target = draft.gmMode === 'service' ? draft.gmAddress.trim() : draft.gmTerminalPath?.trim()
-  const accountId = draft.quoteKind === 'channel' ? draft.followAccountId : null
+  const accountId = draft.quoteKind === 'broker' ? draft.followAccountId : null
   const config = {
     gm: [draft.gmToken.trim(), draft.gmMode, target],
     tushare: [draft.tushareToken.trim(), draft.tushareUrl.trim()],
     ctp: draft.quoteAccountId ?? draft.md_front.trim(),
-    channel: [draft.quoteChannel, accountId],
+    broker: [draft.quoteBroker, accountId],
     tq: [draft.tq_username, draft.tq_password],
     custom: draft.quoteCode,
     '': null,

@@ -181,7 +181,7 @@ impl PyRisk {
             "account_id" => account,
             "execution_id" => execution,
             "context_kind" => io.getattr("context_kind")?,
-            "channel" => io.getattr("channel")?,
+            "broker_type" => io.getattr("broker_type")?,
             "source" => source,
             "seq" => seq,
             "control_date" => date,

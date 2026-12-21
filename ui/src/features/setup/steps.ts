@@ -6,7 +6,7 @@ export interface Step {
 }
 
 export const ACCT_STEPS: Step[] = [
-  { path: '/setup/acct/channel', label: '选渠道' },
+  { path: '/setup/acct/broker', label: '选交易接口' },
   { path: '/setup/acct/connect', label: '连接' },
   { path: '/setup/acct/portfolio', label: '绑定组合' },
   { path: '/setup/acct/trade', label: '交易方式' },

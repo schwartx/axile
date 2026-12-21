@@ -95,7 +95,7 @@ class Ledger(AccountLedger):
         event_id: str | None = None,
         outcome: str = "unknown",
     ) -> None:
-        """保存渠道操作失败的审计信息。"""
+        """保存交易接口操作失败的审计信息。"""
         self.record_failure(
             (event_id or uuid4().hex, operation, outcome, symbol, order_id, message, clock_now_iso(tz=UTC))
         )
@@ -196,7 +196,7 @@ class Ledger(AccountLedger):
 
     @contextmanager
     def sending_order(self, symbol: str, reservation: int | None) -> Iterator[None]:
-        """标记渠道发送窗口，退出时处理尚未归属的回报。"""
+        """标记交易接口发送窗口，退出时处理尚未归属的回报。"""
         execution = self.begin_send(symbol, reservation)
         try:
             yield

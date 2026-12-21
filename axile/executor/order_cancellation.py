@@ -134,7 +134,7 @@ def cancel_order(
 
 
 def _send_cancel(runtime, symbol: str, order_id: str, authorize, event_id) -> bool:
-    if runtime.channel_type == "ctp":
+    if runtime.broker_type == "ctp":
         from axile.executor.ctp import dispatch as ctp_dispatch
         from axile.executor.ctp import settlement
         from axile.executor.ctp_input_validation import validate_cancel_id, validate_instrument
@@ -153,7 +153,7 @@ def _send_cancel(runtime, symbol: str, order_id: str, authorize, event_id) -> bo
                 raise
 
         return ctp_dispatch(runtime, "ReqOrderAction", cancel, symbol=symbol)
-    if runtime.channel_type in {"sim", "tq", "gm"}:
+    if runtime.broker_type in {"sim", "tq", "gm"}:
         return runtime.broker.cancel_order(symbol, order_id, authorize=authorize)
     authorize()
     if runtime.plugin.cancel_returns_order:

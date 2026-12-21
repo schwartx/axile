@@ -38,7 +38,7 @@ const columns: Record<string, OrderColumn[]> = {
   external: [column('native_order_type', '订单类型'), column('position_side', '持仓方向'), column('reduce_only', '只减仓')],
 }
 export const averageText = (order: CurrentOrder) => number(order.avg_price)
-export function orderColumns(channel?: string): OrderColumn[] { return channel ? columns[channel] ?? columns.external : [] }
+export function orderColumns(broker_type?: string): OrderColumn[] { return broker_type ? columns[broker_type] ?? columns.external : [] }
 
 const detailLabels: Record<string, string> = {
   trading_day: '交易日', hedge_flag: '投机 / 套保', native_order_type: '原生订单类型', original_order_type: '原始订单类型',

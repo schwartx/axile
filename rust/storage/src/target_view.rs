@@ -19,7 +19,7 @@ fn valid_targets(value: &Value) -> bool {
 
 fn extend_aliases<'a>(
     aliases: &mut HashMap<String, String>,
-    channel: &str,
+    broker_type: &str,
     canonicalize: Option<&Canonicalize<'_>>,
     keys: impl Iterator<Item = &'a String>,
 ) -> Result<(), AnalysisError> {
@@ -31,7 +31,7 @@ fn extend_aliases<'a>(
         .cloned()
         .collect();
     if !missing.is_empty() {
-        aliases.extend(canonicalize(channel, missing.into_iter().collect())?);
+        aliases.extend(canonicalize(broker_type, missing.into_iter().collect())?);
     }
     Ok(())
 }
@@ -326,12 +326,12 @@ pub(crate) fn portfolio(snapshot: Option<Value>) -> Result<Value, AnalysisError>
 
 pub(crate) fn account(
     bundle: &Value,
-    channel: &str,
+    broker_type: &str,
     canonicalize: Option<&Canonicalize<'_>>,
 ) -> Result<Value, AnalysisError> {
     project(
         &bundle["snapshot"],
-        channel,
+        broker_type,
         canonicalize,
         || Ok(bundle["previous"].as_array().cloned().unwrap_or_default()),
         |id| Ok(bundle["executions"][id].clone()),
@@ -340,7 +340,7 @@ pub(crate) fn account(
 
 pub(crate) fn project(
     snapshot: &Value,
-    channel: &str,
+    broker_type: &str,
     canonicalize: Option<&Canonicalize<'_>>,
     read_history: impl FnOnce() -> Result<Vec<Value>, AnalysisError>,
     mut read_sizing: impl FnMut(&str) -> Result<Value, AnalysisError>,
@@ -348,7 +348,7 @@ pub(crate) fn project(
     if snapshot.is_null() {
         return Ok(empty());
     }
-    if channel == crate::accounts::SIGNAL_CHANNEL && snapshot["signal_quantities"].is_object() {
+    if broker_type == crate::accounts::SIGNAL_BROKER && snapshot["signal_quantities"].is_object() {
         let targets = &snapshot["normalized_weights"];
         let quantities = if mode(snapshot) == "quantity" {
             targets
@@ -378,7 +378,7 @@ pub(crate) fn project(
     let mut aliases = HashMap::new();
     extend_aliases(
         &mut aliases,
-        channel,
+        broker_type,
         canonicalize,
         sizing_keys(snapshot, &current),
     )?;
@@ -406,7 +406,7 @@ pub(crate) fn project(
         history = read_history()?;
         extend_aliases(
             &mut aliases,
-            channel,
+            broker_type,
             canonicalize,
             history
                 .iter()
@@ -423,7 +423,7 @@ pub(crate) fn project(
                 .unwrap_or(Value::Null);
             extend_aliases(
                 &mut aliases,
-                channel,
+                broker_type,
                 canonicalize,
                 sizing_keys(prior, &evidence),
             )?;

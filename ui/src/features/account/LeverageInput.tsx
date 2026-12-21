@@ -26,7 +26,7 @@ interface LeverageInputProps {
   compact?: boolean
 }
 
-/** 可直接输入、亦可按渠道步进或 1 倍快步进调整的账户杠杆控件。 */
+/** 可直接输入、亦可按交易接口步进或 1 倍快步进调整的账户杠杆控件。 */
 export function LeverageInput({
   id,
   value,

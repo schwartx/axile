@@ -340,7 +340,7 @@ impl Driver {
         book.require_execution(Some(execution))?;
         risk.control(&control)?;
         if parallel == 0 {
-            return Err(invalid("渠道并发限制无效"));
+            return Err(invalid("交易接口并发限制无效"));
         }
         if book.session.execution.command_owner.is_some() {
             return Err(runtime("账户执行引擎已启动"));

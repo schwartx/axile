@@ -167,7 +167,7 @@ pub fn control_monitor_inputs(path: &str, request: &Value) -> Result<Value, Anal
         .map_err(database)?;
     let mut statement = connection
         .prepare(
-            "SELECT a.id,a.trade_channel,
+            "SELECT a.id,a.broker_type,
             coalesce(json_extract(s.execution,'$.account_control_preset'),'default'),
             json_extract(s.execution,'$.account_control_override')
          FROM account a LEFT JOIN account_settings s ON s.account_id=a.id ORDER BY a.id",
@@ -191,7 +191,7 @@ pub fn control_monitor_inputs(path: &str, request: &Value) -> Result<Value, Anal
         )?;
         accounts.push(json!({
             "id":id,"sessions":latest,"live_sessions":live,
-            "trade_channel":row.get::<_,String>(1).map_err(database)?,
+            "broker_type":row.get::<_,String>(1).map_err(database)?,
             "account_control_preset":row.get::<_,String>(2).map_err(database)?,
             "account_control_override":override_value
         }));

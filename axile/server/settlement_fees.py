@@ -17,7 +17,7 @@ async def reconcile_fees(account: Account, result: dict) -> dict:
         "settlement_fees",
         {
             "account_id": account.id,
-            "config_key": connection_config_key(account.trade_channel, account.account_config),
+            "config_key": connection_config_key(account.broker_type, account.account_config),
             "trading_day": document["trading_day"],
             "currency": document["currency"],
             "content": document["content"],
@@ -29,7 +29,7 @@ async def sync_latest_fees(runtime) -> None:
     """盘前仅借用已就绪的会话，不主动登录柜台。"""
     from axile.server.ctp_statements import read_statement
 
-    if runtime.channel_type != "ctp" or runtime.task or runtime.slot.locked():
+    if runtime.broker_type != "ctp" or runtime.task or runtime.slot.locked():
         return
     account = runtime.config
     try:

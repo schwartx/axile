@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 
-from axile.channels import get_channel
+from axile.brokers import get_broker_plugin
 from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.server._native import _core
 from axile.server.account_runtime import account_pb2 as pb
@@ -29,7 +29,7 @@ async def _download(account: Account, day: str) -> list[dict]:
     try:
         reply = await rpc(existing(account).stub.GetIncomeStatement, pb.StatementDate(day=day))
         if len(reply.rows) > 10000:
-            raise ValueError("渠道流水响应无效")
+            raise ValueError("交易接口流水响应无效")
         rows = [{field.name: getattr(row, field.name) for field in row.DESCRIPTOR.fields} for row in reply.rows]
         ids = set()
         for row in rows:
@@ -68,7 +68,7 @@ async def preview_income(
     refresh: bool,
     automatic: bool = False,
 ):
-    """优先从归档核对。缺少归档或显式刷新时，快捷修复使用渠道独立查询。"""
+    """优先从归档核对。缺少归档或显式刷新时，快捷修复使用交易接口独立查询。"""
     assert account.id is not None
     query = dict(day=day, version=version, range=range_key)
     data = None if refresh else await income_operation(account.id, config_key, "read", **query)
@@ -80,7 +80,7 @@ async def preview_income(
             return {"found": False, "items": [], "conflicts": 0}
         data = await income_operation(account.id, config_key, "save", **query, entries=entries, now=clock_now_iso())
     items = compare_income(data, currency, day)
-    if automatic and get_channel(account.trade_channel).history_prices:
+    if automatic and get_broker_plugin(account.broker_type).history_prices:
         await supplement_rates(account, items, currency)
     return {
         "found": True,

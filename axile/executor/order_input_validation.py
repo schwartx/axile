@@ -4,7 +4,7 @@ from axile.executor.constants.trading import OrderDirection, OrderType
 
 
 class OrderInputValidationError(ValueError):
-    """报单意图无效，尚未进入渠道发送。"""
+    """报单意图无效，尚未进入交易接口发送。"""
 
     @property
     def execution_error(self) -> str:

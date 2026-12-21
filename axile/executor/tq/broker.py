@@ -9,7 +9,7 @@ from functools import partial
 from typing import cast
 from uuid import uuid4
 
-from axile.channels.market_data import MarketDataStatus
+from axile.brokers.market_data import MarketDataStatus
 from axile.executor.broker import Broker, planning_references
 from axile.executor.constants.trading import OrderDirection, OrderType
 from axile.executor.instrument_catalog_records import Instrument, normalize_catalog_symbol
@@ -67,7 +67,7 @@ class TQBroker(Broker):
     _catalog_records: dict[str, Instrument]
 
     def _setup(self) -> None:
-        """初始化执行状态和渠道专属回调。"""
+        """初始化执行状态和交易接口专属回调。"""
         self._catalog_requires_specs = False
         self._catalog_records = {}
 
@@ -313,7 +313,7 @@ class TQBroker(Broker):
         return self._monitoring and self.market_data_status() == "ready"
 
     def account_mark(self) -> str:
-        """返回渠道账户标识。"""
+        """返回交易接口账户标识。"""
         config = self._config()
         return config.account_id or config.tq_username
 

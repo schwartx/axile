@@ -1,4 +1,4 @@
-//! 单轮执行只借用常驻账本与风控，渠道调用期间不占用它们。
+//! 单轮执行只借用常驻账本与风控，交易接口调用期间不占用它们。
 use super::engine::{
     answer, failure, Answer, ErrorRow, Notification, PyCommand, PyOrderState, PyProgress,
 };

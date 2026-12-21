@@ -298,8 +298,6 @@ def get_supervisor() -> AccountSupervisor:
 def existing(account) -> AccountProcess:
     """读操作只复用当前配置对应的进程。SDK 就绪性由账户在调用前核验。"""
     process = get_supervisor().current(account.id)
-    if not process or process.binding.config_key != connection_config_key(
-        account.trade_channel, account.account_config
-    ):
+    if not process or process.binding.config_key != connection_config_key(account.broker_type, account.account_config):
         raise AccountConnectionUnavailable("账户尚未连接或会话未就绪，请先连接账户")
     return process

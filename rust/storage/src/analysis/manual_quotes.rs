@@ -152,7 +152,7 @@ fn rows(c: &Connection, state: &State) -> Result<Vec<Repair>, AnalysisError> {
             time: time.clone(),
             symbol: None,
             original: item.asset,
-            reconstructed: if item.asset.is_none() && state.trade_channel == "ctp" {
+            reconstructed: if item.asset.is_none() && state.broker_type == "ctp" {
                 crate::ctp_fees::reconstruction::equity(c, state.account_id, item.id, item.time)?
             } else {
                 None
@@ -190,7 +190,7 @@ pub(super) fn repairs(c: &Connection, state: &State) -> Result<Value, AnalysisEr
         row["time"] = json!(time_us::format(time).map_err(|e| failure("ANALYSIS_FACTS", e))?);
         rows.as_array_mut().unwrap().push(row);
     }
-    let trades = if state.trade_channel == "ctp" {
+    let trades = if state.broker_type == "ctp" {
         Some(super::external::saved(
             c,
             state.account_id,
@@ -203,14 +203,16 @@ pub(super) fn repairs(c: &Connection, state: &State) -> Result<Value, AnalysisEr
     let start = time_us::local_datetime(range_start(c, state)?)
         .map_err(|e| failure("ANALYSIS_TIME", e))?
         .date();
-    Ok(json!({"rows":rows,"trades":trades,"settlement_start":start,"channel":state.trade_channel}))
+    Ok(
+        json!({"rows":rows,"trades":trades,"settlement_start":start,"broker_type":state.broker_type}),
+    )
 }
 
 fn fee_rows(
     c: &Connection,
     state: &State,
 ) -> Result<Vec<(i64, i64, crate::ctp_fees::Fee)>, AnalysisError> {
-    let mut stmt=c.prepare("SELECT e.id,e.created_at_us FROM executerecord e WHERE e.account_id=?1 AND e.channel_type='ctp' AND e.result_staged=0 AND e.created_at_us BETWEEN ?2 AND ?3 AND EXISTS (SELECT 1 FROM account_trade t WHERE t.account_id=e.account_id AND t.execution_id=e.execution_id) ORDER BY e.created_at_us,e.id").map_err(sql)?;
+    let mut stmt=c.prepare("SELECT e.id,e.created_at_us FROM executerecord e WHERE e.account_id=?1 AND e.broker_type='ctp' AND e.result_staged=0 AND e.created_at_us BETWEEN ?2 AND ?3 AND EXISTS (SELECT 1 FROM account_trade t WHERE t.account_id=e.account_id AND t.execution_id=e.execution_id) ORDER BY e.created_at_us,e.id").map_err(sql)?;
     let mut cursor = stmt
         .query(params![
             state.account_id,
@@ -377,7 +379,7 @@ pub(crate) fn save(path: &str, q: &Value) -> Result<Value, AnalysisError> {
             super::external::save(&c, &state, q)?;
         }
         if !settlements.is_empty() {
-            if state.trade_channel == "ctp" {
+            if state.broker_type == "ctp" {
                 super::settlement::apply(&c, &state, settlements, q)?;
             } else {
                 super::income::apply(&c, &state, settlements, q)?;

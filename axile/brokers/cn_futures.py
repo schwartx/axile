@@ -1,4 +1,4 @@
-"""国内期货渠道共用的合约身份与手数量化.
+"""国内期货交易接口共用的合约身份与手数量化.
 
 郑商所四位年份代码（``TA2701`` / ``TA2701C5000``）与持仓三位代码
 （``TA701`` / ``TA701C5000``）是同一张合约。只按 CZCE 品种表压缩年份，
@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
-from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
+from axile.brokers.schedule_clock import SCHEDULER_TIMEZONE
 from axile.common.china_futures import FUTURES_PRODUCTS
 from axile.executor.algorithms.utils.clock import clock_now
 

@@ -68,7 +68,7 @@ def prepare(directory: Path) -> dict:
                         "account_id": 7 if context < 4 else 8,
                         "execution_id": f"bench-E{context}",
                         "account_name": "合成账户",
-                        "channel": "ctp",
+                        "broker_type": "ctp",
                         "symbol": ["SHFE.rb2610", "CZCE.CF701"][context % 2],
                     },
                 ]

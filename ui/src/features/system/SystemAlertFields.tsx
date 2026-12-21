@@ -38,7 +38,7 @@ export function SystemAlertFields({ draft, configured, onChange, disabled, custo
           {canClear && <button type="button" className="cursor-pointer rounded-chip px-2 text-[13px] text-ink-2 enabled:hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-45" disabled={disabled}
             onClick={() => onChange({ clearKey: configured && !draft.clearKey, keyInput: '' })}><InkRewrite text={draft.clearKey ? '撤销清除' : '清除'} tone="label" /></button>}
         </div>
-        {draft.mode === 'function' ? <p className="mt-1 text-xs text-ink-3">函数可通过 AXILE_SYSTEM_FEISHU_KEY 使用此凭据，也可自行选择其他渠道。</p>
+        {draft.mode === 'function' ? <p className="mt-1 text-xs text-ink-3">函数可通过 AXILE_SYSTEM_FEISHU_KEY 使用此凭据，也可自行选择其他交易接口。</p>
           : showModeSelector && <p className="mt-1 text-xs text-ink-3">未配置 Webhook 时不发送系统告警。</p>}
       </AlertRow>
       {custom && <div inert={draft.mode !== 'function'} className={`grid transition-[grid-template-rows] duration-200 motion-reduce:transition-none ${draft.mode === 'function' ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}>

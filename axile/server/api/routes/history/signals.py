@@ -5,8 +5,8 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query
 
-from axile.channels.rebalance_signal import (
-    SIGNAL_CHANNEL,
+from axile.brokers.rebalance_signal import (
+    SIGNAL_BROKER,
     SignalAccountConfig,
 )
 from axile.common.default_account_notification import signal_order_amount
@@ -22,10 +22,10 @@ router = APIRouter()
 async def signal_config(account_id: int) -> dict[str, Any]:
     """读取调仓信号编辑页需要的函数和手动快照配置。"""
     account = await _get_account_or_404(account_id)
-    if account.trade_channel != SIGNAL_CHANNEL:
+    if account.broker_type != SIGNAL_BROKER:
         raise HTTPException(404, detail="该账户不是调仓信号账户")
     config = parse_input(SignalAccountConfig, account.account_config)
-    return {"account_config": to_payload(config, mode="json", exclude={"channel_type"})}
+    return {"account_config": to_payload(config, mode="json", exclude={"broker_type"})}
 
 
 @router.get("/{account_id}/signal/records", response_model=None)
@@ -41,7 +41,7 @@ async def list_signal_records(
 ) -> dict[str, Any]:
     """分页读取账户已保存的调仓信号。"""
     account = await _get_account_or_404(account_id)
-    if account.trade_channel != SIGNAL_CHANNEL:
+    if account.broker_type != SIGNAL_BROKER:
         raise HTTPException(404, detail="该账户不是调仓信号账户")
     since = (clock_now() - timedelta(days=days)).isoformat() if days is not None else None
     page = await native_operation(

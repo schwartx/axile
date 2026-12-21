@@ -9,7 +9,7 @@ from types import MappingProxyType
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from axile.channels.cn_futures import canonicalize_cn_futures_symbol
+from axile.brokers.cn_futures import canonicalize_cn_futures_symbol
 from axile.executor.algorithms.utils.clock import clock_now
 
 EXCHANGES = ("CFFEX", "SHFE", "DCE", "CZCE", "INE", "GFEX")
@@ -85,7 +85,7 @@ class Instrument:
         )
 
     def validate(self, *, require_specs: bool = False) -> None:
-        """允许只有代码的目录记录；渠道需要时单独检查规格。"""
+        """允许只有代码的目录记录；交易接口需要时单独检查规格。"""
         if self.exchange not in EXCHANGES or not self.symbol or self.kind not in {"FUTURE", "OPTION"}:
             raise ValueError(f"无效合约标识或类型: {self.key}")
         if not self._valid_specs(required=require_specs):
@@ -94,7 +94,7 @@ class Instrument:
             raise ValueError(f"合约已下市: {self.key}")
 
     def wire(self) -> dict[str, object]:
-        """返回合约查询结果，隔离可变的渠道扩展字段。"""
+        """返回合约查询结果，隔离可变的交易接口扩展字段。"""
         return {
             "exchange": self.exchange,
             "symbol": self.symbol,

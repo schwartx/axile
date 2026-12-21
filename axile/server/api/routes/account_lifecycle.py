@@ -12,8 +12,8 @@ from fastapi import APIRouter, Depends, Header, HTTPException, status
 from loguru import logger
 from msgspec import Meta
 
-from axile.channels.rebalance_signal import (
-    SIGNAL_CHANNEL,
+from axile.brokers.rebalance_signal import (
+    SIGNAL_BROKER,
 )
 from axile.common.serialization import parse_input, to_payload
 from axile.server._native import _core
@@ -21,7 +21,7 @@ from axile.server.account_config import (
     account_input_error_detail,
     normalize_futures_controls,
     normalize_notification,
-    validate_channel_account_config,
+    validate_broker_account_config,
     validate_gm_schedule,
     validate_preset,
 )
@@ -32,7 +32,7 @@ from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import _account_operation, _account_read_request, _get_account_or_404
 from axile.server.db.models import AccountCreate
 from axile.server.db.models.account import AccountControlConfigError
-from axile.server.db.models.account_validation import _check_algorithm_channel_compat
+from axile.server.db.models.account_validation import _check_algorithm_broker_compat
 from axile.server.db.models.base import now_str
 from axile.server.execution.runtime_locks import (
     clear_account_asset_refresh,
@@ -123,21 +123,21 @@ async def create_account(
             existing = await _account_operation("account_create_replay", {"idempotency_key": idempotency_key})
             if existing is not None:
                 return await _account_response(existing)
-        validate_preset(account.account_control_preset, account.trade_channel)
-        validate_gm_schedule(account.trade_channel, account.market, account.channel_options)
+        validate_preset(account.account_control_preset, account.broker_type)
+        validate_gm_schedule(account.broker_type, account.market, account.broker_options)
         config: dict[str, object] = account.account_config
-        account_config = await validate_channel_account_config(account.trade_channel, config, account.market)
-        if account.trade_channel == SIGNAL_CHANNEL:
+        account_config = await validate_broker_account_config(account.broker_type, config, account.market)
+        if account.broker_type == SIGNAL_BROKER:
             opening = cast("dict[str, Any]", account_config["manual_assets"])
             if account.initial_deposit is None or account.initial_deposit.amount != opening["total_asset"]:
                 raise ValueError("虚拟柜台期初入金必须与期初权益一致")
-        _check_algorithm_channel_compat(account.algorithm, account.trade_channel, account.market, "下单算法")
-        _check_algorithm_channel_compat(
-            account.empty_positions_algorithm, account.trade_channel, account.market, "清仓算法"
+        _check_algorithm_broker_compat(account.algorithm, account.broker_type, account.market, "下单算法")
+        _check_algorithm_broker_compat(
+            account.empty_positions_algorithm, account.broker_type, account.market, "清仓算法"
         )
         account_data = to_payload(account, mode="json")
         normalize_notification(account_data, account)
-        normalize_futures_controls(account_data, account.trade_channel)
+        normalize_futures_controls(account_data, account.broker_type)
         account_data["account_config"] = account_config
         request = {"account": account_data, "idempotency_key": idempotency_key, "now": now_str()}
         return await finish_before_cancel(_account_lifecycle("account_create", request))
@@ -176,13 +176,11 @@ async def copy_account(
                 to_payload(source, include={item.name for item in fields(AccountCreate)})
                 | {"name": request.name.strip(), "is_started": False, "replay_recording_enabled": False},
             )
-            validate_preset(payload.account_control_preset, payload.trade_channel)
-            config = await validate_channel_account_config(
-                payload.trade_channel, payload.account_config, payload.market
-            )
-            _check_algorithm_channel_compat(payload.algorithm, payload.trade_channel, payload.market, "下单算法")
-            _check_algorithm_channel_compat(
-                payload.empty_positions_algorithm, payload.trade_channel, payload.market, "清仓算法"
+            validate_preset(payload.account_control_preset, payload.broker_type)
+            config = await validate_broker_account_config(payload.broker_type, payload.account_config, payload.market)
+            _check_algorithm_broker_compat(payload.algorithm, payload.broker_type, payload.market, "下单算法")
+            _check_algorithm_broker_compat(
+                payload.empty_positions_algorithm, payload.broker_type, payload.market, "清仓算法"
             )
             data = {
                 "account_id": account_id,

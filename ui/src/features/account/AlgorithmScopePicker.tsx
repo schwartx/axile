@@ -6,11 +6,11 @@ import { ApiError } from '@/lib/api/client'
 import { validateAlgorithmScope } from '@/lib/api/system'
 import { shortErrorReason } from '@/lib/errorInfo'
 import { algorithmScopeLabel } from '@/features/account/productAlgorithms'
-import type { ChannelCapability } from '@/types/api'
+import type { BrokerCapability } from '@/types/api'
 
-/** 展示可配置的调仓范围，输入由渠道后端校验后才能加入草稿。 */
-export function AlgorithmScopePicker({ channel, capability, products, value, onChange, onAdd }: {
-  channel: string; capability: ChannelCapability['algorithm_scope']; products: string[]; value: string
+/** 展示可配置的调仓范围，输入由交易接口后端校验后才能加入草稿。 */
+export function AlgorithmScopePicker({ broker_type, capability, products, value, onChange, onAdd }: {
+  broker_type: string; capability: BrokerCapability['algorithm_scope']; products: string[]; value: string
   onChange: (value: string) => void; onAdd: (value: string) => void
 }) {
   const [adding, setAdding] = useState(false)
@@ -24,7 +24,7 @@ export function AlgorithmScopePicker({ channel, capability, products, value, onC
   const formatError = input && capability && !new RegExp(`^(?:${capability.pattern})$`, 'i').test(input)
     ? `格式不正确，请按示例输入：${capability.example}` : null
   const current = validation?.input === input ? validation : null
-  const label = (key: string) => algorithmScopeLabel(channel, key)
+  const label = (key: string) => algorithmScopeLabel(broker_type, key)
   const normalized = current?.code
   const duplicate = normalized && products.some(product => product.toLowerCase() === normalized.toLowerCase())
     ? `${label(normalized)} 已配置，请直接选择` : null
@@ -37,7 +37,7 @@ export function AlgorithmScopePicker({ channel, capability, products, value, onC
     setValidation(null)
     const timer = setTimeout(() => {
       if (formatError) { setValidation({ input, error: formatError }); return }
-      void validateAlgorithmScope(channel, input, controller.signal).then(result => {
+      void validateAlgorithmScope(broker_type, input, controller.signal).then(result => {
         if (!controller.signal.aborted) setValidation({ input, code: result.code })
       }).catch(reason => {
         if (!controller.signal.aborted) setValidation({
@@ -46,7 +46,7 @@ export function AlgorithmScopePicker({ channel, capability, products, value, onC
       })
     }, 300)
     return () => { clearTimeout(timer); controller.abort() }
-  }, [channel, input, capability, formatError, attempt])
+  }, [broker_type, input, capability, formatError, attempt])
 
   useEffect(() => {
     if (!adding || !inputRef.current) return

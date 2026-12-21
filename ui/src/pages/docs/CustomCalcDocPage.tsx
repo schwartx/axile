@@ -9,7 +9,7 @@ export function CustomCalcDocPage() {
     <DeveloperDoc
       category="组合"
       title="自定义组合函数"
-      intro={<>用 <InlineCode>calculate_portfolio(context)</InlineCode> 计算组合的原始目标权重。Context 提供跨渠道的统一查询；高级代码也可以直接使用当前账户的查询边界。</>}
+      intro={<>用 <InlineCode>calculate_portfolio(context)</InlineCode> 计算组合的原始目标权重。Context 提供跨交易接口的统一查询；高级代码也可以直接使用当前账户的查询边界。</>}
       sections={SECTIONS}
       markdown={buildCustomCalcMarkdown}
     >
@@ -30,7 +30,7 @@ export function CustomCalcDocPage() {
       <RuleList items={CONTRACT_RULES} />
 
       <SectionTitle id="api">Context 通用能力</SectionTitle>
-      <p className="mt-2 text-[15px] leading-7 text-ink-2">优先使用这些跨渠道能力。账户和行情缓存只在当前一次函数调用中有效。</p>
+      <p className="mt-2 text-[15px] leading-7 text-ink-2">优先使用这些跨交易接口能力。账户和行情缓存只在当前一次函数调用中有效。</p>
       <DocTable headers={['字段或方法', '类型', '含义']} minWidth={760} rows={CONTEXT_FIELDS.map((field) => [<code key="name" className="font-mono text-[13px] text-ink-1">{field.name}</code>, <code key="type" className="font-mono text-[13px] text-ink-3">{field.type}</code>, field.desc])} />
 
       <SectionTitle id="executor">查询边界</SectionTitle>

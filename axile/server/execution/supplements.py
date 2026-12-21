@@ -5,7 +5,7 @@ import json
 from datetime import datetime
 from typing import Any
 
-from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
+from axile.brokers.schedule_clock import SCHEDULER_TIMEZONE
 from axile.common.market_calendar import CalendarDecisionStatus
 from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now
@@ -15,10 +15,10 @@ from axile.server.native_store import native_operation
 
 
 def fingerprint(account: Account) -> str:
-    """仅调度身份、渠道和绑定参与组去重。"""
+    """仅调度身份、交易接口和绑定参与组去重。"""
     assert account.supplement is not None
-    value = [account.cron_expr, to_payload(account.supplement), str(account.trade_channel), account.portfolio_id]
-    value.append(account.channel_options)
+    value = [account.cron_expr, to_payload(account.supplement), str(account.broker_type), account.portfolio_id]
+    value.append(account.broker_options)
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
@@ -26,7 +26,7 @@ def calendar_context(account, market) -> dict[str, Any]:
     """受理和启动共用本次交易日判断，等待期间只比较截止时间。"""
     now = clock_now(tz=SCHEDULER_TIMEZONE)
     status = market.status if market.allows(now) else CalendarDecisionStatus.AVAILABLE_CLOSED
-    return {"now": now.isoformat(), "calendar_status_by_channel": {account.trade_channel: str(status)}}
+    return {"now": now.isoformat(), "calendar_status_by_broker": {account.broker_type: str(status)}}
 
 
 async def create_group(account: Account, base: datetime, next_base: datetime | None, closes_at):

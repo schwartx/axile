@@ -7,8 +7,8 @@ from threading import Lock
 
 from loguru import logger
 
-from axile.channels import get_channel
-from axile.channels.market_data import (
+from axile.brokers import get_broker_plugin
+from axile.brokers.market_data import (
     MarketDataConfiguration,
     MarketDataSource,
     MarketDataUnavailable,
@@ -30,19 +30,19 @@ _sources: dict[tuple[str, MarketDataConfiguration], MarketDataSource] = {}
 _lock = Lock()
 
 
-def market_config(channel: str, values: Mapping[str, object]) -> MarketDataConfiguration:
+def market_config(broker_type: str, values: Mapping[str, object]) -> MarketDataConfiguration:
     """只把行情配置交给数据源，交易会话由账户进程持有。"""
-    configure = get_channel(channel).configure_market_data
+    configure = get_broker_plugin(broker_type).configure_market_data
     if configure is None:
-        raise MarketDataUnavailable("该渠道尚未接入独立行情")
+        raise MarketDataUnavailable("该交易接口尚未接入独立行情")
     return configure(values)
 
 
 def read_market_data(
-    channel: str, values: Mapping[str, object], symbols: Sequence[str], *, timeout: float = QUOTE_TIMEOUT
+    broker_type: str, values: Mapping[str, object], symbols: Sequence[str], *, timeout: float = QUOTE_TIMEOUT
 ) -> dict[str, PriceData]:
     """仅使用行情配置获取快照。"""
-    return read_configured_market_data((channel, market_config(channel, values)), symbols, timeout=timeout)
+    return read_configured_market_data((broker_type, market_config(broker_type, values)), symbols, timeout=timeout)
 
 
 def read_configured_market_data(
@@ -64,7 +64,7 @@ def close_market_data() -> None:
     for source in sources:
         try:
             source.close()
-        except Exception:  # noqa: BLE001 - 单个渠道失败不阻断其余资源退出
+        except Exception:  # noqa: BLE001 - 单个交易接口失败不阻断其余资源退出
             logger.warning("独立行情源关闭失败")
 
 
@@ -97,7 +97,7 @@ async def account_quotes(
 ) -> dict[str, PriceData]:
     """独立源提供行情；仅显式允许参考价时复用 CTP 账户，缺项再补查。"""
     rows = {}
-    if allow_stale and account.trade_channel == "ctp":
+    if allow_stale and account.broker_type == "ctp":
         try:
             reply = await rpc(existing(account).stub.GetValuationQuotes, pb.Symbols(symbols=symbols), timeout=timeout)
         except AccountConnectionUnavailable:
@@ -108,9 +108,9 @@ async def account_quotes(
     if missing:
         rows.update(
             await asyncio.to_thread(
-                read_market_data, str(account.trade_channel), account.account_config, missing, timeout=timeout
+                read_market_data, str(account.broker_type), account.account_config, missing, timeout=timeout
             )
         )
-    if account.trade_channel == "ctp":
+    if account.broker_type == "ctp":
         await _fill_ctp_contract_specs(account, rows, timeout=timeout)
     return rows

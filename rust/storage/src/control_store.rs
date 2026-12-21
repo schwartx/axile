@@ -349,7 +349,7 @@ fn flush_records_on(connection: &Connection, request: &Value) -> Result<Value, A
 fn insert_events(connection: &Connection, events: &[Value]) -> Result<(), AnalysisError> {
     let mut event_statement = connection.prepare_cached(
         "INSERT INTO account_control_event
-         (account_id,execution_id,context_kind,source,control_date,seq,channel,operation,symbol,metadata,decision,counted,outcome,event_uid,created_at_us,occurred_at_us)
+         (account_id,execution_id,context_kind,source,control_date,seq,broker_type,operation,symbol,metadata,decision,counted,outcome,event_uid,created_at_us,occurred_at_us)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
          ON CONFLICT(event_uid) DO NOTHING",
     ).map_err(sql)?;
@@ -373,7 +373,7 @@ fn insert_events(connection: &Connection, events: &[Value]) -> Result<(), Analys
                 text(row, "source")?,
                 text(row, "control_date")?,
                 number(row, "seq")?,
-                text(row, "channel")?,
+                text(row, "broker_type")?,
                 text(row, "operation")?,
                 optional_text(row, "symbol")?,
                 metadata(row)?,

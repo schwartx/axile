@@ -425,9 +425,9 @@ class Instruments(_message.Message):
     def __init__(self, rows: _Optional[_Iterable[_Union[Instrument, _Mapping]]] = ...) -> None: ...
 
 class CatalogDemand(_message.Message):
-    __slots__ = ("source_epoch", "channel", "enabled", "last_execution", "symbols", "require_specs", "cache_only", "timeout", "parameter_account_id")
+    __slots__ = ("source_epoch", "broker_type", "enabled", "last_execution", "symbols", "require_specs", "cache_only", "timeout", "parameter_account_id")
     SOURCE_EPOCH_FIELD_NUMBER: _ClassVar[int]
-    CHANNEL_FIELD_NUMBER: _ClassVar[int]
+    BROKER_TYPE_FIELD_NUMBER: _ClassVar[int]
     ENABLED_FIELD_NUMBER: _ClassVar[int]
     LAST_EXECUTION_FIELD_NUMBER: _ClassVar[int]
     SYMBOLS_FIELD_NUMBER: _ClassVar[int]
@@ -436,7 +436,7 @@ class CatalogDemand(_message.Message):
     TIMEOUT_FIELD_NUMBER: _ClassVar[int]
     PARAMETER_ACCOUNT_ID_FIELD_NUMBER: _ClassVar[int]
     source_epoch: str
-    channel: str
+    broker_type: str
     enabled: bool
     last_execution: str
     symbols: _containers.RepeatedScalarFieldContainer[str]
@@ -444,7 +444,7 @@ class CatalogDemand(_message.Message):
     cache_only: bool
     timeout: float
     parameter_account_id: int
-    def __init__(self, source_epoch: _Optional[str] = ..., channel: _Optional[str] = ..., enabled: bool = ..., last_execution: _Optional[str] = ..., symbols: _Optional[_Iterable[str]] = ..., require_specs: bool = ..., cache_only: bool = ..., timeout: _Optional[float] = ..., parameter_account_id: _Optional[int] = ...) -> None: ...
+    def __init__(self, source_epoch: _Optional[str] = ..., broker_type: _Optional[str] = ..., enabled: bool = ..., last_execution: _Optional[str] = ..., symbols: _Optional[_Iterable[str]] = ..., require_specs: bool = ..., cache_only: bool = ..., timeout: _Optional[float] = ..., parameter_account_id: _Optional[int] = ...) -> None: ...
 
 class CatalogReply(_message.Message):
     __slots__ = ("rows", "waited_for_fill", "error", "reason_code", "causes_json", "parameters_json")
@@ -576,10 +576,10 @@ class RepairProgress(_message.Message):
     def __init__(self, progress_id: _Optional[str] = ..., done: _Optional[int] = ..., total: _Optional[int] = ...) -> None: ...
 
 class AccountBasic(_message.Message):
-    __slots__ = ("name", "remark", "trade_channel", "market", "currency", "long_leverage", "short_leverage", "portfolio_id", "updated_at")
+    __slots__ = ("name", "remark", "broker_type", "market", "currency", "long_leverage", "short_leverage", "portfolio_id", "updated_at")
     NAME_FIELD_NUMBER: _ClassVar[int]
     REMARK_FIELD_NUMBER: _ClassVar[int]
-    TRADE_CHANNEL_FIELD_NUMBER: _ClassVar[int]
+    BROKER_TYPE_FIELD_NUMBER: _ClassVar[int]
     MARKET_FIELD_NUMBER: _ClassVar[int]
     CURRENCY_FIELD_NUMBER: _ClassVar[int]
     LONG_LEVERAGE_FIELD_NUMBER: _ClassVar[int]
@@ -588,14 +588,14 @@ class AccountBasic(_message.Message):
     UPDATED_AT_FIELD_NUMBER: _ClassVar[int]
     name: str
     remark: str
-    trade_channel: str
+    broker_type: str
     market: str
     currency: str
     long_leverage: float
     short_leverage: float
     portfolio_id: int
     updated_at: str
-    def __init__(self, name: _Optional[str] = ..., remark: _Optional[str] = ..., trade_channel: _Optional[str] = ..., market: _Optional[str] = ..., currency: _Optional[str] = ..., long_leverage: _Optional[float] = ..., short_leverage: _Optional[float] = ..., portfolio_id: _Optional[int] = ..., updated_at: _Optional[str] = ...) -> None: ...
+    def __init__(self, name: _Optional[str] = ..., remark: _Optional[str] = ..., broker_type: _Optional[str] = ..., market: _Optional[str] = ..., currency: _Optional[str] = ..., long_leverage: _Optional[float] = ..., short_leverage: _Optional[float] = ..., portfolio_id: _Optional[int] = ..., updated_at: _Optional[str] = ...) -> None: ...
 
 class AccountSchedule(_message.Message):
     __slots__ = ("is_started", "is_scheduled", "next_run_time")
@@ -751,20 +751,20 @@ class QuotaMessage(_message.Message):
     def __init__(self, identity: _Optional[_Union[QuotaAck, _Mapping]] = ..., deltas: _Optional[_Iterable[_Union[QuotaDelta, _Mapping]]] = ..., committed: _Optional[_Mapping[str, int]] = ..., warning_event_json: _Optional[bytes] = ..., opened: _Optional[_Union[QuotaSession, _Mapping]] = ..., closed: bool = ...) -> None: ...
 
 class ArchivedAccount(_message.Message):
-    __slots__ = ("account_id", "name", "trade_channel", "market", "portfolio_id", "archived_at")
+    __slots__ = ("account_id", "name", "broker_type", "market", "portfolio_id", "archived_at")
     ACCOUNT_ID_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
-    TRADE_CHANNEL_FIELD_NUMBER: _ClassVar[int]
+    BROKER_TYPE_FIELD_NUMBER: _ClassVar[int]
     MARKET_FIELD_NUMBER: _ClassVar[int]
     PORTFOLIO_ID_FIELD_NUMBER: _ClassVar[int]
     ARCHIVED_AT_FIELD_NUMBER: _ClassVar[int]
     account_id: int
     name: str
-    trade_channel: str
+    broker_type: str
     market: str
     portfolio_id: int
     archived_at: str
-    def __init__(self, account_id: _Optional[int] = ..., name: _Optional[str] = ..., trade_channel: _Optional[str] = ..., market: _Optional[str] = ..., portfolio_id: _Optional[int] = ..., archived_at: _Optional[str] = ...) -> None: ...
+    def __init__(self, account_id: _Optional[int] = ..., name: _Optional[str] = ..., broker_type: _Optional[str] = ..., market: _Optional[str] = ..., portfolio_id: _Optional[int] = ..., archived_at: _Optional[str] = ...) -> None: ...
 
 class AccountList(_message.Message):
     __slots__ = ("ids", "archived")

@@ -46,7 +46,7 @@ function SignalJournal({ accountId }: { accountId: number }) {
 
   return <section className="min-w-0 [&_button]:min-h-9 [&_button]:min-w-9">
     <JournalPageHeader
-      title={<AccountPageTitle accountId={accountId} page="信号记录" name={account?.name} channel={account?.trade_channel} market={account?.market} />}
+      title={<AccountPageTitle accountId={accountId} page="信号记录" name={account?.name} broker_type={account?.broker_type} market={account?.market} />}
       actions={<JournalRefresh label="刷新信号记录" disabled={poll.loading || poll.refreshing}
         refreshing={poll.refreshing} onRefresh={() => void poll.refresh()} />} />
     <JournalFilters>

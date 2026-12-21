@@ -127,8 +127,8 @@ pub fn accept(path: &str, r: &Value) -> Result<Value> {
         }
         // 复用历史请求别名列，仅供回包丢失后按请求标识查证，不合并执行。
         let aliases = r["command_id"].as_str().map(|id| json!([id]).to_string());
-        db.execute("INSERT INTO execution_receipt(execution_id,account_id,kind,trigger_source,channel,algorithm,created_at_us,independent_request,merged_ids) VALUES(?,?,?,?,?,?,?,?,?)",
-            params![key,account,kind,source,r["channel"].as_str(),r["algorithm"].as_str(),moment(r,"created_at")?,step.is_none(),aliases]).map_err(sql)?;
+        db.execute("INSERT INTO execution_receipt(execution_id,account_id,kind,trigger_source,broker_type,algorithm,created_at_us,independent_request,merged_ids) VALUES(?,?,?,?,?,?,?,?,?)",
+            params![key,account,kind,source,r["broker_type"].as_str(),r["algorithm"].as_str(),moment(r,"created_at")?,step.is_none(),aliases]).map_err(sql)?;
         if let Some(step) = step {
             crate::supplements::attach_step(&db, key, step, r)?;
         }

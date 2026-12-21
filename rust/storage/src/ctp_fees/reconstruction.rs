@@ -14,10 +14,10 @@ pub(crate) fn equity(
     record: i64,
     at: i64,
 ) -> Result<Option<f64>, String> {
-    // A terminated command can have no channel on either the result or its frozen input.
+    // A terminated command can have no broker_type on either the result or its frozen input.
     let ctp: bool = c
         .query_row(
-            "SELECT a.trade_channel='ctp' AND coalesce(e.channel_type,a.trade_channel)='ctp'
+            "SELECT a.broker_type='ctp' AND coalesce(e.broker_type,a.broker_type)='ctp'
              FROM executerecord e JOIN account a ON a.id=e.account_id WHERE a.id=?1 AND e.id=?2",
             (account, record),
             |r| r.get(0),

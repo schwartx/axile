@@ -6,7 +6,7 @@ use serde::Serializer;
 #[derive(Serialize)]
 #[serde(untagged)]
 pub(in crate::accounting) enum Fact {
-    Channel(Value),
+    Broker(Value),
     Ledger {
         source: &'static str,
         sync_generation: u64,

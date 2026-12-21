@@ -171,9 +171,7 @@ async def _sample_card(
         _holding_weights(assets),
     )
     symbols = _sample_symbol_results(legs, algorithm)
-    fields = notification_fields(
-        facts, None, assets, logger=logger, account_mark=lambda: f"{account.name}（样例）"
-    )
+    fields = notification_fields(facts, None, assets, logger=logger, account_mark=lambda: f"{account.name}（样例）")
     fields["execution"] = {"execution_kind": "rebalance"}
     fields["result"] = {
         "inputs": fields.pop("inputs"),
@@ -186,7 +184,7 @@ async def _sample_card(
         "status": "SUCCEEDED",
         "success": True,
         "outcome": "completed",
-        "channel_type": account.trade_channel,
+        "broker_type": account.broker_type,
         "execution_time": 1.0,
     }
     context = _core.execution_notification_context(json.dumps(fields, ensure_ascii=False))
@@ -209,7 +207,9 @@ async def _build_test_card(
         raise HTTPException(status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail="账户权益查询超时，请稍后重试") from exc
     except Exception as exc:
         logger.warning(f"账户飞书测试读取权益失败: account_id={account.id}, error={exc}")
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="账户权益查询失败，请检查渠道连接") from exc
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY, detail="账户权益查询失败，请检查交易接口连接"
+        ) from exc
 
     return await _sample_card(account, assets)
 

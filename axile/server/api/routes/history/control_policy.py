@@ -13,7 +13,7 @@ router = APIRouter()
 
 
 _PRESET_META = {
-    "default": ("默认", "适合通用交易渠道"),
+    "default": ("默认", "适合通用交易接口"),
     "ctp": ("CTP", "适合 CTP 期货与期权交易"),
 }
 
@@ -50,14 +50,14 @@ _GROUP_META = {
 }
 
 
-def _compatible_presets(trade_channel: object) -> list[dict]:
+def _compatible_presets(broker_type: object) -> list[dict]:
     result: list[dict] = []
     for key in _PRESET_META:
         try:
-            _core.ensure_account_control_preset_compatible(key, trade_channel)  # type: ignore[arg-type]
+            _core.ensure_account_control_preset_compatible(key, broker_type)  # type: ignore[arg-type]
         except AccountControlConfigError:
             continue
-        name, description = _PRESET_META.get(key, ("扩展方案", "渠道提供的流控预设方案"))
+        name, description = _PRESET_META.get(key, ("扩展方案", "交易接口提供的流控预设方案"))
         result.append(dict(key=key, display_name=name, description=description))
     return result
 
@@ -71,7 +71,7 @@ async def get_account_control_policy(
     account = await _get_account_or_404(account_id)
     selected_key = preset_key or account.account_control_preset
     try:
-        _core.ensure_account_control_preset_compatible(selected_key, account.trade_channel)
+        _core.ensure_account_control_preset_compatible(selected_key, account.broker_type)
         preset_policy = _core.resolve_control_policy(selected_key)
     except AccountControlConfigError as exc:
         code = (
@@ -87,7 +87,7 @@ async def get_account_control_policy(
     for index, operation in enumerate(effective_policy.operations, start=1):
         name, description, category = _OPERATION_META.get(
             operation,
-            (f"扩展操作 {index}", "渠道提供的扩展流控操作", "扩展操作"),
+            (f"扩展操作 {index}", "交易接口提供的扩展流控操作", "扩展操作"),
         )
         operations.append(
             dict(
@@ -103,7 +103,7 @@ async def get_account_control_policy(
     for index, group in enumerate(effective_policy.groups, start=1):
         name, description = _GROUP_META.get(
             group,
-            (f"扩展共享限制 {index}", "渠道提供的共享流控限制"),
+            (f"扩展共享限制 {index}", "交易接口提供的共享流控限制"),
         )
         groups.append(dict(key=group, display_name=name, description=description))
 
@@ -111,7 +111,7 @@ async def get_account_control_policy(
     return dict(
         preset_key=selected_key,
         preset_display_name=preset_name,
-        compatible_presets=_compatible_presets(account.trade_channel),
+        compatible_presets=_compatible_presets(account.broker_type),
         timezone_display_name=(
             "中国标准时间（UTC+8）" if effective_policy.timezone == "Asia/Shanghai" else "账户配置时区"
         ),

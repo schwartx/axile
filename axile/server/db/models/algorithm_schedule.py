@@ -1,4 +1,4 @@
-"""每日分时段算法配置；与渠道市场钟共用左闭右开的隔夜语义。"""
+"""每日分时段算法配置；与交易接口市场钟共用左闭右开的隔夜语义。"""
 
 from dataclasses import dataclass, field
 from typing import Annotated, Any

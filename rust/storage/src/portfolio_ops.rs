@@ -121,8 +121,8 @@ fn update_on(connection: &Connection, request: &Value) -> Result<Value, Analysis
     {
         let bound_signal: bool = connection
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM account a WHERE a.trade_channel=?2 AND a.portfolio_id=?1)",
-                params![id, accounts::SIGNAL_CHANNEL],
+                "SELECT EXISTS(SELECT 1 FROM account a WHERE a.broker_type=?2 AND a.portfolio_id=?1)",
+                params![id, accounts::SIGNAL_BROKER],
                 |row| row.get(0),
             )
             .map_err(sql)?;

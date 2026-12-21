@@ -1,5 +1,5 @@
-import { ContractRateQuery } from '@/features/channels/ctp/ContractRateQuery'
-import { getMarginRates } from '@/features/channels/ctp/accountToolsApi'
+import { ContractRateQuery } from '@/features/brokers/ctp/ContractRateQuery'
+import { getMarginRates } from '@/features/brokers/ctp/accountToolsApi'
 import type { AccountToolProps } from '@/features/tools/ToolsButton'
 
 const percent = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 6 })

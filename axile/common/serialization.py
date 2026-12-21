@@ -315,12 +315,12 @@ def _mark_provided(value, raw):
             _mark_provided(item, source)
 
 
-def _channel_field(value: object) -> str:
+def _broker_field(value: object) -> str:
     if isinstance(value, str):
         return str(value)
     raise TypeError(f"不支持扩展字段 {type(value).__name__}")
 
 
 def encode_fields(fields: object) -> str:
-    """序列化渠道扩展信息，保留字符串子类的原值。"""
-    return msgspec.json.encode(fields, enc_hook=_channel_field).decode()
+    """序列化交易接口扩展信息，保留字符串子类的原值。"""
+    return msgspec.json.encode(fields, enc_hook=_broker_field).decode()

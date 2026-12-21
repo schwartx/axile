@@ -5,7 +5,7 @@ use crate::LiveLedger;
 use rust_decimal::{prelude::ToPrimitive, Decimal};
 use std::collections::HashSet;
 
-// 渠道只提供换算所需的行情、乘数、交易单位、精度和原币门槛。
+// 交易接口只提供换算所需的行情、乘数、交易单位、精度和原币门槛。
 pub type Specification = (
     String,
     String,

@@ -32,7 +32,7 @@ class ExecutionError(RuntimeError):
 
 
 class MarketTrade(NamedTuple):
-    """渠道原生市场成交，时间戳以毫秒计。"""
+    """交易接口原生市场成交，时间戳以毫秒计。"""
 
     timestamp: int
     price: float
@@ -238,7 +238,7 @@ class AlgorithmContext:
 
     @property
     def market_volume(self) -> float:
-        """从首次订阅市场量开始累计，按渠道实际提供的增量统计。"""
+        """从首次订阅市场量开始累计，按交易接口实际提供的增量统计。"""
         return self._feed.volume()
 
     async def _watch(self, kind: str, index: int, timeout: float | None) -> tuple:
@@ -274,7 +274,7 @@ class AlgorithmContext:
                 yield Quote(data)
 
     async def next_market_trade(self, timeout: float | None = None) -> MarketTrade | None:
-        """逐条读取订阅后收到的市场成交，仅限提供成交流的渠道。"""
+        """逐条读取订阅后收到的市场成交，仅限提供成交流的交易接口。"""
         self._feed.market_trades()
         deadline = None if timeout is None else self.now + timeout
         while (trade := self._feed.state.pop_trade()) is None:
@@ -331,7 +331,7 @@ class AlgorithmContext:
         return OrderHandle(self, await self._intent("submit", 0, quantity, price, market, retain, deadline))
 
     async def exercise(self, action: str, *, check_value: bool, interval: float, timeout: float) -> None:
-        """提交渠道期权指令并等待柜台终态。"""
+        """提交交易接口期权指令并等待柜台终态。"""
         ticket = self._pump.engine.request_exercise(
             self._pump.execution_id, self._leg, (action, int(self.target), check_value, interval), self.now + timeout
         )

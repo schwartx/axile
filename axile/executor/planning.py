@@ -1,13 +1,13 @@
-"""根据账本候选品种采集渠道规则和价格，准备策略。"""
+"""根据账本候选品种采集交易接口规则和价格，准备策略。"""
 
 from __future__ import annotations
 
 from datetime import datetime
 from typing import Any
 
-from axile.channels import get_channel
+from axile.brokers import get_broker_plugin
 from axile.common.china_stock import AUCTION_PHASES, SHANGHAI, can_cancel, stock_phase
-from axile.common.market_calendar import CalendarDayDecision, evaluate_channel_calendar_moment, schedule_windows
+from axile.common.market_calendar import CalendarDayDecision, evaluate_broker_calendar_moment, schedule_windows
 from axile.common.order_param_model import OrderParamModel
 from axile.executor import catalog_execution, pricing, quota
 from axile.executor.algorithms.core.base import resolve_algorithm_metadata
@@ -31,7 +31,7 @@ def market_window(market: CalendarDayDecision, now: datetime):
     """把入口的日历结论和上海本地时刻一次性交给引擎。"""
     midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
     return (
-        market.channel,
+        market.broker_type,
         market.allows(now),
         int(midnight.timestamp()),
         now.hour * 60 + now.minute,
@@ -48,17 +48,17 @@ def prepare_sessions(pump, market) -> bool:
 
 def require_order_time(owner, symbol, order_type, prepared):
     """独立报单在发送前判定；计划内报单只看本轮截止时间。"""
-    channel = owner.channel_type
+    broker_type = owner.broker_type
     now = clock_now(tz=SHANGHAI)
     if prepared is None:
-        if channel not in ("ctp", "tq", "gm"):
+        if broker_type not in ("ctp", "tq", "gm"):
             return
-        market = evaluate_channel_calendar_moment(channel, now, windows=schedule_windows(channel))
+        market = evaluate_broker_calendar_moment(broker_type, now, windows=schedule_windows(broker_type))
         allowed = symbol in _trading.product_deadlines(market_window(market, now), [symbol])
     else:
         allowed = prepared.allows(symbol, now.timestamp())
     if allowed:
-        if channel != "gm" or order_type == OrderType.LIMIT or stock_phase(now) not in AUCTION_PHASES:
+        if broker_type != "gm" or order_type == OrderType.LIMIT or stock_phase(now) not in AUCTION_PHASES:
             return
         message = "集合竞价仅允许限价委托"
     else:
@@ -69,7 +69,7 @@ def require_order_time(owner, symbol, order_type, prepared):
         reason_code=COMMON_SESSION_CLOSED,
         account_id=guard.account_id if guard else None,
         execution_id=owner.ledger.execution,
-        channel=channel,
+        broker_type=broker_type,
         operation="place_order",
         symbol=symbol,
     )
@@ -77,13 +77,13 @@ def require_order_time(owner, symbol, order_type, prepared):
 
 def require_cancel_time(owner, symbol, prepared):
     """撤单有独立规则，不能将期货新单的限制套用到撤单。"""
-    if owner.channel_type != "gm":
+    if owner.broker_type != "gm":
         return
     now = clock_now(tz=SHANGHAI)
     if can_cancel(stock_phase(now)):
         if prepared is not None and prepared.allows(symbol, now.timestamp()):
             return
-        if evaluate_channel_calendar_moment("gm", now).allows(now):
+        if evaluate_broker_calendar_moment("gm", now).allows(now):
             return
     raise CancelNotAllowedError("当前股票交易阶段不允许撤单，保留原委托并继续核实终态")
 
@@ -151,7 +151,7 @@ def _strategy(
     policy = None
     if (session_context := pump.gm_session) is not None:
         rule["gm_session"] = session_context
-    meta = resolve_algorithm_metadata(name, owner.channel_type, model)
+    meta = resolve_algorithm_metadata(name, owner.broker_type, model)
     try:
         strategy.params = meta.parse_params(params)
     except (ValueError, TypeError) as exc:
@@ -174,25 +174,25 @@ def _strategy(
 
 def _planning_market_data(owner, blocking: list[str], reference_symbols: tuple[str, ...]):
     """按引擎提供的清单取价，同时返回已有的参考报价。"""
-    if owner.channel_type in ("ctp", "tq"):
+    if owner.broker_type in ("ctp", "tq"):
         catalog_execution.prepare_quotes(owner, blocking)
         return owner.broker._get_planning_market_data(blocking, reference_symbols)
     return (owner.get_market_data(blocking) if blocking else {}), {}
 
 
 def order_param_model(runtime) -> OrderParamModel:
-    """返回当前渠道的订单参数模型."""
-    if runtime.channel_type in ("sim", "rebalance_signal"):
+    """返回当前交易接口的订单参数模型."""
+    if runtime.broker_type in ("sim", "rebalance_signal"):
         return runtime.broker.order_param_model
     try:
-        return get_channel(runtime.channel_type).order_param_model
+        return get_broker_plugin(runtime.broker_type).order_param_model
     except KeyError:
         return OrderParamModel.UNKNOWN
 
 
 def tick_size(runtime, symbol, quote=None):
     """天勤优先使用本次定量行情里的报价步长。"""
-    if runtime.channel_type == "tq" and quote is not None and (quote.price_tick or 0) > 0:
+    if runtime.broker_type == "tq" and quote is not None and (quote.price_tick or 0) > 0:
         return quote.price_tick
     catalog_execution.prepare_quotes(runtime, [symbol])
     return runtime.broker.get_tick_size(symbol)

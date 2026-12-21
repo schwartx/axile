@@ -301,7 +301,7 @@ fn persist_execute_record_in(
             .execute(
                 "INSERT INTO execution_asset_reference(record_id,snapshot_id)
              SELECT e.id,?2 FROM executerecord e WHERE e.id=?1
-             AND e.status='NOOP' AND e.reason_code='COMMON.SESSION.CLOSED' AND e.channel_type='ctp'
+             AND e.status='NOOP' AND e.reason_code='COMMON.SESSION.CLOSED' AND e.broker_type='ctp'
              AND NOT EXISTS (SELECT 1 FROM business_asset_binding WHERE record_id=e.id)
              AND ?2=(SELECT s.id FROM account_asset_snapshot s
                      JOIN business_asset_snapshot a ON a.asset_id=s.asset_fact_id

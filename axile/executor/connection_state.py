@@ -125,7 +125,7 @@ def _failure_evidence(error: BaseException, message: str, raw: str) -> dict[str,
     }
     if not formatted and not _has_exception_frames(error):
         details["traceback_unavailable_reason"] = "该异常在首次上报时尚未抛出，没有异常调用栈。"
-        # 去掉本函数和 failed 的内部帧，末帧定位到渠道实际的上报处。
+        # 去掉本函数和 failed 的内部帧，末帧定位到交易接口实际的上报处。
         details["reporting_stack"] = "".join(traceback.format_stack()[:-2])
     for key in ("reason_code", "error_id", "status", "status_code", "return_code", "broker_message"):
         value = getattr(error, key, None)
@@ -160,7 +160,7 @@ class ConnectionMonitor:
             notify()
 
     def step(self, step: str, status: ConnectionStepUpdate, details: dict | None = None) -> None:
-        """渠道共用的阶段上报入口；记录器在连接前由宿主注入。"""
+        """交易接口共用的阶段上报入口；记录器在连接前由宿主注入。"""
         with self._lock:
             if not self._active:
                 return
@@ -179,7 +179,7 @@ class ConnectionMonitor:
                 return
             observer = self._observer
             self.progress = ConnectionProgressTracker(
-                tracker.run.channel,
+                tracker.run.broker_type,
                 "recovery",
                 lambda data: (
                     observer(ConnectionObservation("recovering", clock_now_iso(), kind="progress", progress=data))
@@ -207,14 +207,14 @@ class ConnectionMonitor:
             raise
 
     def succeeded(self) -> None:
-        """渠道明确完成连接、认证或实际账户访问时调用。"""
+        """交易接口明确完成连接、认证或实际账户访问时调用。"""
         if self.progress is not None and self.progress.run.purpose == "recovery":
             self.step("recover_connection", "passed")
         self._publish(ConnectionObservation("ok", clock_now_iso()))
 
     @contextmanager
     def accessing(self) -> Iterator[None]:
-        """实际账户访问成功即恢复；失败分类仍由渠道负责，业务转换放在边界外。"""
+        """实际账户访问成功即恢复；失败分类仍由交易接口负责，业务转换放在边界外。"""
         with self._lock:
             revision = self._failure_revision
         yield

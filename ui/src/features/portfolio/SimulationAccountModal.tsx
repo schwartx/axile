@@ -6,7 +6,7 @@ import { Select } from '@/components/ui/Select'
 import { LeverageInput } from '@/features/account/LeverageInput'
 import { leverageError } from '@/features/account/leverage'
 import { apiSend } from '@/lib/api/client'
-import type { AccountOverview, ChannelCapability, SimulationAccount, SimulationPosition, SimulationQuote } from '@/types/api'
+import type { AccountOverview, BrokerCapability, SimulationAccount, SimulationPosition, SimulationQuote } from '@/types/api'
 
 type Section = 'account' | 'positions' | 'quotes'
 type Level = [price: string, volume: string]
@@ -45,7 +45,7 @@ export function simulationAccountDraft(value: SimulationAccount): SimulationAcco
 
 /** 同时验证所有页签；每条错误携带所属字段和行，供界面切换并定位。 */
 // oxlint-disable-next-line react/only-export-components -- 验证与表单同源，不增加独立模型文件。
-export function validateSimulationAccount(draft: SimulationAccountDraft, channel: ChannelCapability): { value?: SimulationAccount; issues: Issue[]; marketValue: number | null } {
+export function validateSimulationAccount(draft: SimulationAccountDraft, broker: BrokerCapability): { value?: SimulationAccount; issues: Issue[]; marketValue: number | null } {
   const issues: Issue[] = []
   const issue = (field: string, message: string) => {
     const [section, row] = field.split('.')
@@ -96,7 +96,7 @@ export function validateSimulationAccount(draft: SimulationAccountDraft, channel
     const lastPrice = number(row.last_price, `${prefix}.last_price`) ?? 0
     if (lastPrice <= 0) issue(`${prefix}.last_price`, '最新价需为正数')
     const specs: Pick<SimulationQuote, 'volume_multiple' | 'price_tick'> = {}
-    if (channel.units?.quantity_kind === 'contract') {
+    if (broker.units?.quantity_kind === 'contract') {
       for (const [key, label] of specFields) {
         const value = Number(row[key])
         if (!Number.isFinite(value) || value <= 0) issue(`${prefix}.${key}`, `${label}需为正数`)
@@ -109,15 +109,15 @@ export function validateSimulationAccount(draft: SimulationAccountDraft, channel
     if (!seenQuotes.has(row.symbol.trim())) issue(`positions.${row.id}.symbol`, `缺少模拟行情：${row.symbol.trim()}`)
   })
   const currency = required(draft.account.currency, 'account.currency')
-  if (channel.currency && currency !== channel.currency) issue('account.currency', `渠道币种需为 ${channel.currency}`)
+  if (broker.currency && currency !== broker.currency) issue('account.currency', `交易接口币种需为 ${broker.currency}`)
   if (/\s/.test(currency)) issue('account.currency', '币种不能包含空白字符')
   for (const field of ['long_leverage', 'short_leverage'] as const) {
-    const error = leverageError(draft[field], channel.leverage)
+    const error = leverageError(draft[field], broker.leverage)
     if (error) issue(field, error)
   }
   for (const position of positions) {
     const quote = quotes.find((item) => item.symbol === position.symbol)
-    const multiplier = channel.units?.quantity_kind === 'contract' ? quote?.volume_multiple : 1
+    const multiplier = broker.units?.quantity_kind === 'contract' ? quote?.volume_multiple : 1
     const marketValue = quote && typeof multiplier === 'number' ? position.volume * quote.last_price * multiplier : NaN
     position.market_value = Number.isFinite(marketValue) ? marketValue : null
   }
@@ -136,8 +136,8 @@ const positionColumns = [['symbol', '标的'], ['direction', '方向'], ['volume
 const quoteColumns = [['symbol', '标的'], ['last_price', '最新价'], ['volume', '成交量']] as const
 
 /** 行情快照写入草稿，须保存后才用于后续试跑。 */
-export function SimulationAccountModal({ channel, value, sources = [], onSave, onClose }: {
-  channel: ChannelCapability
+export function SimulationAccountModal({ broker, value, sources = [], onSave, onClose }: {
+  broker: BrokerCapability
   value: SimulationAccount
   sources?: Pick<AccountOverview, 'account_id' | 'name'>[]
   onSave: (value: SimulationAccount) => void
@@ -178,12 +178,12 @@ export function SimulationAccountModal({ channel, value, sources = [], onSave, o
     change({ ...draft, account: { ...draft.account, [field]: next,
       ...(field === 'total_asset' && !cashEdited ? { available_cash: next } : {}) } })
   }
-  const marketValue = validateSimulationAccount(draft, channel).marketValue
+  const marketValue = validateSimulationAccount(draft, broker).marketValue
   const positionChange = (row: PositionDraft, field: keyof PositionDraft, next: string) => change({ ...draft, positions: draft.positions.map((item) => item.id === row.id ? { ...item, [field]: next } : item) })
   const updateQuote = (row: QuoteDraft, patch: Partial<QuoteDraft>) => change({ ...draft, quotes: draft.quotes.map((item) => item.id === row.id ? { ...item, ...patch } : item) })
   const quoteSymbol = (row: QuoteDraft, symbol: string) => {
     if (symbol.trim() === row.symbol.trim()) { updateQuote(row, { symbol }); return }
-    const preset = channel.simulation_account?.quotes.find((item) => item.symbol === symbol.trim())
+    const preset = broker.simulation_account?.quotes.find((item) => item.symbol === symbol.trim())
     updateQuote(row, { symbol, volume_multiple: specText(preset?.volume_multiple), price_tick: specText(preset?.price_tick) })
   }
   const importQuote = async (row: QuoteDraft) => {
@@ -206,7 +206,7 @@ export function SimulationAccountModal({ channel, value, sources = [], onSave, o
       setIssues((current) => current.filter((issue) => issue.row !== row.id))
       setUndo(null)
       setSaveError('')
-      const missingSpecs = channel.units?.quantity_kind === 'contract' && (!imported.volume_multiple && !row.volume_multiple || !imported.price_tick && !row.price_tick)
+      const missingSpecs = broker.units?.quantity_kind === 'contract' && (!imported.volume_multiple && !row.volume_multiple || !imported.price_tick && !row.price_tick)
       if (missingSpecs) setExpanded((current) => new Set([...current, row.id]))
       setImportNotice({ symbol, message: missingSpecs ? '已填入报价，保存前请补齐合约规格' : '行情已填入草稿' })
     } catch (error) {
@@ -244,7 +244,7 @@ export function SimulationAccountModal({ channel, value, sources = [], onSave, o
   }
   const save = async () => {
     if (savingRef.current || quoteRequest.current) return
-    const result = validateSimulationAccount({ ...draft, account: { ...draft.account, currency: channel.currency } }, channel)
+    const result = validateSimulationAccount({ ...draft, account: { ...draft.account, currency: broker.currency } }, broker)
     setIssues(result.issues)
     setSaveError('')
     if (!result.value) { if (result.issues[0]) locate(result.issues[0]); return }
@@ -254,11 +254,11 @@ export function SimulationAccountModal({ channel, value, sources = [], onSave, o
     catch (error) { setSaveError(error instanceof Error && error.message ? error.message : '保存配置失败，请重试') }
     finally { savingRef.current = false; setSaving(false) }
   }
-  const longError = leverageError(draft.long_leverage, channel.leverage)
-  const shortError = leverageError(draft.short_leverage, channel.leverage)
+  const longError = leverageError(draft.long_leverage, broker.leverage)
+  const shortError = leverageError(draft.short_leverage, broker.leverage)
   const rowLabel = (section: Section, rowId?: string) => section === 'account' ? '资金与杠杆' : `${section === 'positions' ? '持仓' : '行情'}第 ${(section === 'positions' ? draft.positions : draft.quotes).findIndex((row) => row.id === rowId) + 1} 行`
 
-  return <CenteredModal open title="模拟账户设置" subtitle={channel.label} onClose={onClose} closeDisabled={saving}
+  return <CenteredModal open title="模拟账户设置" subtitle={broker.label} onClose={onClose} closeDisabled={saving}
     widthClassName="w-[1200px] h-[min(760px,86dvh)]" scrollBody={false}
     footer={<div className="mx-[22px] border-t border-line py-3">
       {(issues.length > 0 || saveError) && <div id={`${id}-errors`} role="alert" className="mb-2 text-xs text-warn">
@@ -276,35 +276,35 @@ export function SimulationAccountModal({ channel, value, sources = [], onSave, o
     <div ref={rootRef} className="quiet-scrollbar grid min-h-0 min-w-0 flex-1 auto-rows-max grid-cols-1 gap-4 overflow-y-auto overscroll-contain py-1 lg:auto-rows-auto lg:grid-cols-[340px_minmax(0,1fr)] lg:grid-rows-1 lg:overflow-hidden">
       <fieldset disabled={saving} className="quiet-scrollbar min-h-0 min-w-0 space-y-5 lg:overflow-y-auto lg:border-r lg:border-line lg:pr-4">
         <section aria-label="模拟账户资金" className="space-y-3">
-          <h3 className="text-sm font-semibold">资金<span className="ml-2 text-xs font-normal text-ink-3">{channel.currency}</span></h3>
+          <h3 className="text-sm font-semibold">资金<span className="ml-2 text-xs font-normal text-ink-3">{broker.currency}</span></h3>
           {([['total_asset', '账户权益'], ['available_cash', '可用资金']] as const).map(([field, label]) => <label key={field} data-field={`account.${field}`} className="flex flex-col gap-1 text-xs text-ink-2">
             {label}<AmountInput inlineHint value={draft.account[field]} onChange={(next) => accountChange(field, next)}
-              unit={channel.currency === 'CNY' ? '元' : channel.currency} ariaLabel={label}
+              unit={broker.currency === 'CNY' ? '元' : broker.currency} ariaLabel={label}
               invalid={!!errorFor(`account.${field}`)} describedBy={errorFor(`account.${field}`) ? `${id}-errors` : undefined} />
           </label>)}
           <div className="space-y-1 text-xs text-ink-2">
             <span>持仓市值</span>
-            <p className="tabular-nums text-sm text-ink-1">{marketValue === null ? '—' : `${marketValue.toLocaleString()} ${channel.currency === 'CNY' ? '元' : channel.currency}`}</p>
+            <p className="tabular-nums text-sm text-ink-1">{marketValue === null ? '—' : `${marketValue.toLocaleString()} ${broker.currency === 'CNY' ? '元' : broker.currency}`}</p>
           </div>
           <p className="text-xs leading-relaxed text-ink-3">持仓市值按持仓量、最新价及合约乘数自动计算。</p>
         </section>
         <section aria-label="执行杠杆" className="space-y-3 border-t border-line pt-4">
           <h3 className="text-sm font-semibold">执行杠杆</h3>
-          {(['long_leverage', 'short_leverage'] as const).filter((field) => field === 'long_leverage' || channel.ui.show_short_leverage).map((field) => {
+          {(['long_leverage', 'short_leverage'] as const).filter((field) => field === 'long_leverage' || broker.ui.show_short_leverage).map((field) => {
             const error = field === 'long_leverage' ? longError : shortError
-            const label = field === 'long_leverage' ? channel.ui.long_leverage_label : channel.ui.short_leverage_label
+            const label = field === 'long_leverage' ? broker.ui.long_leverage_label : broker.ui.short_leverage_label
             return <div key={field} data-field={field} className="space-y-1">
               <label htmlFor={`${id}-${field}`} className="text-xs text-ink-2">{label || (field === 'long_leverage' ? '多头杠杆' : '空头杠杆')}</label>
-              <LeverageInput id={`${id}-${field}`} value={draft[field]} limits={channel.leverage} invalid={!!error} describedBy={error ? `${id}-${field}-error` : undefined} onChange={(next) => change({ ...draft, [field]: next })} />
+              <LeverageInput id={`${id}-${field}`} value={draft[field]} limits={broker.leverage} invalid={!!error} describedBy={error ? `${id}-${field}-error` : undefined} onChange={(next) => change({ ...draft, [field]: next })} />
               {error && <p id={`${id}-${field}-error`} className="text-xs text-warn">{error}</p>}
             </div>
           })}
         </section>
         <div className="border-t border-line pt-3">
-          <button type="button" disabled={!channel.simulation_account || importing !== null} className={actionClass} onClick={() => {
-            if (!channel.simulation_account) return
-            setUndo(draft); setCashEdited(false); setDraft(simulationAccountDraft(channel.simulation_account)); setIssues([]); setSaveError(''); setImportNotice(null)
-          }}>恢复渠道预设</button>
+          <button type="button" disabled={!broker.simulation_account || importing !== null} className={actionClass} onClick={() => {
+            if (!broker.simulation_account) return
+            setUndo(draft); setCashEdited(false); setDraft(simulationAccountDraft(broker.simulation_account)); setIssues([]); setSaveError(''); setImportNotice(null)
+          }}>恢复交易接口预设</button>
           {undo && <div className="mt-1 flex flex-wrap items-center gap-1 text-xs text-ink-2" role="status">仅草稿已恢复<button type="button" disabled={importing !== null} className={actionClass} onClick={() => { setDraft(undo); setCashEdited(undo.account.available_cash !== undo.account.total_asset); setUndo(null); setIssues([]); setSaveError('') }}>撤回恢复</button></div>}
         </div>
       </fieldset>
@@ -342,7 +342,7 @@ export function SimulationAccountModal({ channel, value, sources = [], onSave, o
               </tr>
               <tr><td colSpan={4} className="p-0"><div id={`${id}-${row.id}`} inert={!expanded.has(row.id)} className={`grid transition-[grid-template-rows] duration-200 motion-reduce:transition-none ${expanded.has(row.id) ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}><div className="min-h-0 overflow-hidden">
                 <fieldset disabled={importing === row.id} className="grid grid-cols-2 gap-x-4 gap-y-3 px-2 pb-3">
-                  {channel.units?.quantity_kind === 'contract' && specFields.map(([field, label]) => <label key={field} className="flex min-w-0 flex-col gap-1 text-xs text-ink-2">{label}
+                  {broker.units?.quantity_kind === 'contract' && specFields.map(([field, label]) => <label key={field} className="flex min-w-0 flex-col gap-1 text-xs text-ink-2">{label}
                     {input(`quotes.${row.id}.${field}`, `${label} ${index + 1}`, row[field], (next) => updateQuote(row, { [field]: next }), true)}
                   </label>)}
                   {([['bids', '买盘'], ['asks', '卖盘']] as const).map(([side, label]) => <div key={side} className="min-w-0 space-y-1.5">

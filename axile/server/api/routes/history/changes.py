@@ -26,7 +26,7 @@ async def account_changes(
     account_id: int,
     query: Annotated[ChangeQuery, Depends(query_params(ChangeQuery))],
 ) -> Response:
-    """返回匹配的完整修改组及当时的算法、渠道名称。"""
+    """返回匹配的完整修改组及当时的算法、交易接口名称。"""
     return Response(
         content=await _account_operation("account_changes_json", {"account_id": account_id, **asdict(query)}),
         media_type="application/json",

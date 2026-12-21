@@ -1,4 +1,4 @@
-//! 渠道只传入协议字段。交易日身份、余额增量由账户管理。
+//! 交易接口只传入协议字段。交易日身份、余额增量由账户管理。
 mod ctp;
 mod fills;
 pub mod gm;
@@ -12,7 +12,7 @@ pub type Payload = Box<dyn std::any::Any + Send + Sync>;
 pub type Price = (f64, f64, Option<String>);
 
 #[derive(Default)]
-pub struct Channels {
+pub struct Brokers {
     pub prices: HashMap<String, crate::valuation::CtpMarket>,
     pub stock_ticks: HashMap<String, (f64, f64, String)>,
     pub marks: HashMap<String, (f64, i64)>,

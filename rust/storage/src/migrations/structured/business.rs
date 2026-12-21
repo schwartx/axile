@@ -34,12 +34,26 @@ fn identity(kind: &str, id: i64) -> String {
     .to_string()
 }
 fn parse(row: &Object, name: &str, table: &str, path: &str) -> Result<Value> {
-    json_value(value(row, name)).map_err(|_| {
+    let mut doc = json_value(value(row, name)).map_err(|_| {
         error(format!(
             "Cannot migrate {table} id={} path={path}: invalid JSON",
             value(row, "id")
         ))
-    })
+    })?;
+    if matches!(name, "raw_input" | "raw_result" | "content") {
+        broker_fields(&mut doc, "channel_type", "broker_type");
+    }
+    Ok(doc)
+}
+pub(in crate::migrations) fn broker_fields(doc: &mut Value, from: &str, to: &str) {
+    if let Some(map) = doc.as_object_mut() {
+        if let Some(value) = map.remove(from) {
+            map.insert(to.into(), value);
+        }
+        if let Some(input) = map.get_mut("inputs") {
+            broker_fields(input, from, to);
+        }
+    }
 }
 fn select(row: &Object, names: &[&str]) -> Object {
     row.iter()
@@ -69,8 +83,12 @@ fn update_json(
 ) -> Result<()> {
     let mut encoded = Object::new();
     for (name, payload) in fields {
+        let mut payload = (*payload).clone();
+        if matches!(*name, "raw_input" | "raw_result" | "content") {
+            broker_fields(&mut payload, "broker_type", "channel_type");
+        }
         let payload =
-            serde_json::to_string(payload).map_err(|failure| error(failure.to_string()))?;
+            serde_json::to_string(&payload).map_err(|failure| error(failure.to_string()))?;
         encoded.insert((*name).into(), Value::from(payload));
     }
     update(
@@ -985,12 +1003,14 @@ pub(super) fn upgrade(connection: &Connection) -> Result<()> {
     for (table, columns) in schema::business_columns() {
         schema::add_columns(connection, table, &columns)?;
     }
+    super::super::brokers::execution_columns(connection, true)?;
     backfill_records(connection)?;
     backfill_artifacts(connection)?;
     backfill_decisions(connection)?;
     backfill_assets(connection)?;
     backfill_targets(connection)?;
     verify_conversion(connection)?;
+    super::super::brokers::execution_columns(connection, false)?;
     for (table, columns) in REMOVED {
         for name in *columns {
             execute(
@@ -1204,11 +1224,13 @@ pub(super) fn downgrade(connection: &Connection) -> Result<()> {
     guards::drop_business(connection)?;
     let paused = pause_triggers(connection)?;
     execute(connection,"ALTER TABLE executerecord ADD COLUMN raw_input JSON NOT NULL DEFAULT '{}'; ALTER TABLE executerecord ADD COLUMN raw_result JSON NOT NULL DEFAULT '{}'; ALTER TABLE account_asset_snapshot ADD COLUMN assets JSON NOT NULL DEFAULT '{}'; ALTER TABLE target_weight_snapshot ADD COLUMN raw_weights JSON; ALTER TABLE target_weight_snapshot ADD COLUMN normalized_weights JSON;")?;
+    super::super::brokers::execution_columns(connection, true)?;
     restore_records(connection)?;
     restore_artifacts(connection)?;
     restore_decisions(connection)?;
     restore_assets(connection)?;
     restore_targets(connection)?;
+    super::super::brokers::execution_columns(connection, false)?;
     for (table, columns) in schema::business_columns() {
         schema::drop_columns(connection, table, &columns)?;
     }

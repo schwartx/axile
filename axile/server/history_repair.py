@@ -1,4 +1,4 @@
-"""按绩效观察时点读取渠道历史数据，不创建交易会话或改写执行事实。"""
+"""按绩效观察时点读取交易接口历史数据，不创建交易会话或改写执行事实。"""
 
 import asyncio
 from collections import defaultdict
@@ -9,8 +9,8 @@ from math import isfinite
 
 from fastapi import HTTPException
 
-from axile.channels import get_channel
-from axile.channels.contracts import HistoryAdvance
+from axile.brokers import get_broker_plugin
+from axile.brokers.contracts import HistoryAdvance
 from axile.server.db.models.account import Account
 from axile.server.market_data import market_config
 
@@ -47,11 +47,11 @@ async def _prices(
     currency: str | None = None,
     advance: HistoryAdvance | None = None,
 ) -> dict[int, float]:
-    plugin = get_channel(account.trade_channel)
+    plugin = get_broker_plugin(account.broker_type)
     if not plugin.history_prices or not plugin.configure_market_data:
-        raise HTTPException(422, detail="该渠道不支持历史行情")
+        raise HTTPException(422, detail="该交易接口不支持历史行情")
     try:
-        market = market_config(account.trade_channel, account.account_config)
+        market = market_config(account.broker_type, account.account_config)
         prices = await asyncio.to_thread(plugin.history_prices, market, symbol, sorted(closes), currency, advance)
         return {at: p for at, p in prices.items() if at in closes and isfinite(p) and p > 0}
     except Exception:

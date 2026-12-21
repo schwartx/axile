@@ -1,11 +1,11 @@
 import { useId } from 'react'
 import { LeverageInput } from '@/features/account/LeverageInput'
 import { leverageError, type LeverageLimits } from '@/features/account/leverage'
-import type { ChannelCapability } from '@/types/api'
+import type { BrokerCapability } from '@/types/api'
 
 export function SignalLeverageFields({ limits, ui, value, onChange }: {
   limits: LeverageLimits
-  ui: Pick<ChannelCapability['ui'], 'show_short_leverage' | 'long_leverage_label' | 'short_leverage_label'>
+  ui: Pick<BrokerCapability['ui'], 'show_short_leverage' | 'long_leverage_label' | 'short_leverage_label'>
   value: { long: string; short: string }
   onChange: (value: { long: string; short: string }) => void
 }) {

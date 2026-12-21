@@ -3,7 +3,7 @@
 import math
 from typing import Any, Optional
 
-# 账户级杠杆的通用粗粒度上限；更严格的渠道限制由渠道插件和执行器兜底。
+# 账户级杠杆的通用粗粒度上限；更严格的交易接口限制由交易接口插件和执行器兜底。
 _MAX_LEVERAGE = 125.0
 
 
@@ -80,13 +80,15 @@ def _validate_algorithm_config(config: dict[str, Any] | None, field_label: str) 
         raise ValueError(f"{field_label}参数不合法：{exc}") from exc
 
 
-def _check_algorithm_channel_compat(config: dict[str, Any] | None, channel: str, market: str, field_label: str) -> None:
+def _check_algorithm_broker_compat(
+    config: dict[str, Any] | None, broker_type: str, market: str, field_label: str
+) -> None:
     """本进程未加载的插件由执行时校验。"""
     if not config or not (method := config.get("method")):
         return
 
-    from axile.channels import get_channel
-    from axile.channels.rebalance_signal import SIGNAL_CHANNEL, signal_market_descriptor, signal_order_model
+    from axile.brokers import get_broker_plugin
+    from axile.brokers.rebalance_signal import SIGNAL_BROKER, signal_market_descriptor, signal_order_model
     from axile.common.order_param_model import OrderParamModel
     from axile.executor.algorithms.core.base import get_algorithm_metadata
 
@@ -97,9 +99,9 @@ def _check_algorithm_channel_compat(config: dict[str, Any] | None, channel: str,
     try:
         model = (
             signal_order_model(signal_market_descriptor(market))
-            if channel == SIGNAL_CHANNEL
-            else get_channel(channel).order_param_model
+            if broker_type == SIGNAL_BROKER
+            else get_broker_plugin(broker_type).order_param_model
         )
     except KeyError:
         return
-    meta.check_channel(channel, None if model is OrderParamModel.UNKNOWN else model, field_label)
+    meta.check_broker(broker_type, None if model is OrderParamModel.UNKNOWN else model, field_label)

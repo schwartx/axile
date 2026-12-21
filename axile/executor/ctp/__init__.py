@@ -16,14 +16,14 @@ def validation_quota() -> quota.Quota:
     guard = quota.Quota(
         account_id=identity.int,
         execution_id=f"connection-validation-{identity.hex}",
-        channel="ctp",
+        broker_type="ctp",
         policy=resolve_control_policy("ctp"),
     )
     guard.bind()
     return guard
 
 
-def bind_channel(runtime):
+def bind_broker(runtime):
     """连接柜台回报与账本。"""
     runtime.logger = runtime.logger.bind(account_id=runtime.account_id)
     bind_reports(runtime.broker, runtime.ledger, catalog=partial(_catalog, runtime))
@@ -51,7 +51,7 @@ def bind_reports(broker, ledger, *, catalog=None):
 
 def _catalog(trading):
     """同步合约来源。"""
-    trading.catalog.bind(partial(query_catalog, trading), channel="ctp")
+    trading.catalog.bind(partial(query_catalog, trading), broker_type="ctp")
 
 
 def query_catalog(trading, symbols, *, by_product=False):

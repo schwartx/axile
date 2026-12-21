@@ -372,7 +372,7 @@ pub(crate) fn account_target_on(
     .ok_or_else(|| invalid("目标快照不存在或不属于请求账户及组合"))?;
     crate::target_view::project(
         &snapshot,
-        text(request, "channel")?,
+        text(request, "broker_type")?,
         canonicalize,
         || {
             if snapshot["execution_id"].is_null()

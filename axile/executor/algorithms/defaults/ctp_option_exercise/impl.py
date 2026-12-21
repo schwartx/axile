@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 
 from msgspec import Meta
 
-from axile.common.trade_channel import TradeChannel
+from axile.common.broker_type import BrokerType
 from axile.executor.algorithms.common.params import BaseAlgorithmParams
 from axile.executor.algorithms.core.base import register_algorithm
 from axile.executor.algorithms.core.context import AlgorithmContext
@@ -68,7 +68,7 @@ class CTPOptionExerciseParams(BaseAlgorithmParams):
 
 @register_algorithm(
     "CTP_OPTION_EXERCISE",
-    channels=[TradeChannel("ctp")],
+    brokers=[BrokerType("ctp")],
     params_class=CTPOptionExerciseParams,
     slots=[],
     label="CTP 期权行权",

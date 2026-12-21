@@ -13,9 +13,9 @@ export class ConnectionValidationSession {
     private readonly api = connectionValidationApi,
   ) {}
 
-  async start(channel: string, config: Record<string, unknown>): Promise<void> {
+  async start(broker_type: string, config: Record<string, unknown>): Promise<void> {
     try {
-      const job = await this.api.create(channel, config)
+      const job = await this.api.create(broker_type, config)
       this.id = job.validation_id
       this.active = validationRunning(job)
       if (this.disposed) {

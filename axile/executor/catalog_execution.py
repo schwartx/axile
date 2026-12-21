@@ -1,11 +1,11 @@
-"""渠道共享的下单前资料屏障与执行固定副本。"""
+"""交易接口共享的下单前资料屏障与执行固定副本。"""
 
 from __future__ import annotations
 
 from contextvars import ContextVar
 from dataclasses import replace
 
-from axile.channels.algorithm_scopes import is_futures_product_scope
+from axile.brokers.algorithm_scopes import is_futures_product_scope
 from axile.executor import asset_observations, quota
 from axile.executor.instrument_catalog import CatalogError
 from axile.executor.instrument_catalog_records import Instrument, normalize_catalog_symbol
@@ -15,7 +15,7 @@ catalog_frozen = ContextVar("catalog_frozen", default=False)
 
 def resolve_plan_symbols(owner, target, account, forbidden, risk, previous, *, execution=None):
     """预览与交易共用别名、品种限制和冲突检查。"""
-    futures = account.trade_channel in ("ctp", "tq")
+    futures = account.broker_type in ("ctp", "tq")
 
     def scope(code):
         return futures and is_futures_product_scope(code)
@@ -25,7 +25,7 @@ def resolve_plan_symbols(owner, target, account, forbidden, risk, previous, *, e
         symbols = [*target.targets, *previous, *rules]
         symbols.extend(code for code in (*forbidden, *risk, *target.closed_symbols) if not scope(code))
         resolve = prepare_symbols(owner, symbols, execution)
-    elif owner.channel_type == "gm":
+    elif owner.broker_type == "gm":
         resolve = owner.broker._normalize_symbol
     else:
         return target, rules, forbidden, risk, previous
@@ -36,9 +36,7 @@ def resolve_plan_symbols(owner, target, account, forbidden, risk, previous, *, e
         for raw, value in values.items():
             symbol = resolve(raw)
             if symbol in normalized and normalized[symbol] != value:
-                raise ValueError(
-                    f"{account.trade_channel} 代码 {sources[symbol]} 与 {raw} 都对应 {symbol}，但配置不一致"
-                )
+                raise ValueError(f"{account.broker_type} 代码 {sources[symbol]} 与 {raw} 都对应 {symbol}，但配置不一致")
             normalized[symbol] = value
             sources.setdefault(symbol, raw)
         return normalized
@@ -103,10 +101,10 @@ def _catalog_record(broker, symbol: str) -> Instrument | None:
 
 def prepare_quotes(runtime, symbols: list[str]) -> None:
     """完整天勤行情代码可以直接订阅，CTP 需要先解析合约。"""
-    if runtime.channel_type not in ("ctp", "tq") or runtime.catalog is None or not symbols:
+    if runtime.broker_type not in ("ctp", "tq") or runtime.catalog is None or not symbols:
         return
     broker = runtime.broker
-    if runtime.channel_type == "tq":
+    if runtime.broker_type == "tq":
         missing = [s for s in symbols if "." not in s and _catalog_record(broker, s) is None]
     else:
         missing = [s for s in symbols if s not in broker._instruments]
@@ -118,7 +116,7 @@ def prepare_symbols(runtime, symbols, execution):
     broker = runtime.broker
     broker._catalog_records = {}
     _check_catalog(runtime)
-    if runtime.channel_type == "ctp":
+    if runtime.broker_type == "ctp":
         assets = (
             asset_observations.initial_assets(runtime, execution)
             if execution is not None
@@ -138,7 +136,7 @@ def prepare_symbols(runtime, symbols, execution):
 
 
 def _prepare_trade_symbol(runtime, symbol):
-    if runtime.channel_type == "tq" and _catalog_record(runtime.broker, symbol) is None:
+    if runtime.broker_type == "tq" and _catalog_record(runtime.broker, symbol) is None:
         ensure_instrument_symbols(runtime, [symbol])
 
 

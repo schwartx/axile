@@ -96,7 +96,7 @@ pub(crate) const TICK_FACTS: &[&str] = &[
 ];
 
 const INPUT_FIELDS: &[(&str, &str)] = &[
-    ("channel_type", "text"),
+    ("broker_type", "text"),
     ("execution_timeout", "integer"),
     ("algorithm", "json"),
     ("symbol_algorithms", "json"),

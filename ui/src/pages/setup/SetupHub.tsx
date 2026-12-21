@@ -20,7 +20,7 @@ export function SetupHub() {
           <span className="mt-4 inline-block text-[15px] font-semibold text-accent">开始 →</span>
         </Link>
         <Link
-          to="/setup/acct/channel"
+          to="/setup/acct/broker"
           className="rounded-card bg-card p-[26px] hover:bg-card-hover"
         >
           <div className="text-3xl">🔌</div>

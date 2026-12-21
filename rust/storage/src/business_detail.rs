@@ -358,7 +358,11 @@ pub(crate) fn decode(row: &Row<'_>, table: &str) -> Result<Object, String> {
             }
             ValueRef::Blob(_) => return Err(invalid("unexpected fact blob")),
         };
-        item.insert((*name).into(), value);
+        let name = match (table, *name) {
+            ("execution_input" | "executerecord", "channel_type") => "broker_type",
+            _ => *name,
+        };
+        item.insert(name.into(), value);
     }
     crate::time_us::decode_columns(table, &mut item)?;
     Ok(item)
@@ -563,7 +567,7 @@ fn assets_with_ownership(
     Ok(())
 }
 const INPUT: &[&str] = &[
-    "channel_type",
+    "broker_type",
     "execution_timeout",
     "algorithm",
     "symbol_algorithms",
@@ -743,7 +747,7 @@ const HEAD: &[&str] = &[
     "reason_code",
     "msg",
     "execution_kind",
-    "channel_type",
+    "broker_type",
     "execution_time",
     "success",
 ];

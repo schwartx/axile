@@ -13,8 +13,8 @@ from openctp_ctp import thosttraderapi as td
 from axile.common.serialization import encode_fields
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.asset_observations import closeable_volume
-from axile.executor.channel_fields import field_float as _float
-from axile.executor.channel_fields import field_value as _value
+from axile.executor.broker_fields import field_float as _float
+from axile.executor.broker_fields import field_value as _value
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import OrderDirection, OrderType, PositionDirection
 from axile.executor.ctp.order_identity import stable_order_id
@@ -304,7 +304,7 @@ def to_account_assets(
         total_asset=_float(account, "Balance"),
         market_value=None,
         positions=positions,
-        channel_type="ctp",
+        broker_type="ctp",
         closed_position_fees=closed_fees,
         **account_fields(account),
     )

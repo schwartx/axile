@@ -1,4 +1,4 @@
-import { FlowReview } from '@/features/channels/ctp/StatementFlows'
+import { FlowReview } from '@/features/brokers/ctp/StatementFlows'
 import { HandCoins, ArrowLeftRight, ChartCandlestick, Info, ReceiptText, RefreshCw, Search, Wallet } from 'lucide-react'
 import { Activity, Fragment, useEffect, useEffectEvent, useMemo, useState } from 'react'
 import { BackLink } from '@/components/ui/BackLink'
@@ -9,8 +9,8 @@ import { StepperNumberInput } from '@/components/ui/StepperNumberInput'
 import { Segmented } from '@/components/ui/Segmented'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
-import { useChannelDescriptor } from '@/stores/channels'
-import type { TradeChannel } from '@/types/api'
+import { useBrokerDescriptor } from '@/stores/brokers'
+import type { BrokerType } from '@/types/api'
 import { ApiError } from '@/lib/api/client'
 import { checkPerformance } from './performanceCache'
 import { QuickRepair } from './QuickRepair'
@@ -92,10 +92,10 @@ function IntradayEquity({ rows, selected }: { rows: RepairRow[]; selected: Repai
   </div>
 }
 
-export function ManualQuotePanel({ chart: latest, readVersion, accountId, accountName, channel, symbol, selection, disabled, onSaved }: {
-  chart: AnalysisChart; readVersion: string; accountId: number; accountName?: string; channel?: TradeChannel; symbol: string | null; selection: ChartSelection; disabled: boolean; onSaved: (message: string) => void
+export function ManualQuotePanel({ chart: latest, readVersion, accountId, accountName, broker_type, symbol, selection, disabled, onSaved }: {
+  chart: AnalysisChart; readVersion: string; accountId: number; accountName?: string; broker_type?: BrokerType; symbol: string | null; selection: ChartSelection; disabled: boolean; onSaved: (message: string) => void
 }) {
-  const actions = useChannelDescriptor(channel)?.history_repair ?? []
+  const actions = useBrokerDescriptor(broker_type)?.history_repair ?? []
   const historyTrades = actions.includes('trades')
   const [quick, setQuick] = useState<AbortController | null>(null)
   // 后台更新图表时保留手工草稿，不能把旧修改提交到新版本。
@@ -258,7 +258,7 @@ export function ManualQuotePanel({ chart: latest, readVersion, accountId, accoun
     setSaving(true)
     setError(null)
     try {
-      await savePerformanceRepairs(accountId, chart.version, chart.range, edits, add, remove, repair.checked, repair.preview, !channel)
+      await savePerformanceRepairs(accountId, chart.version, chart.range, edits, add, remove, repair.checked, repair.preview, !broker_type)
       setSession(null)
       onSaved(`已保存 ${count} 条修正`)
     } catch (cause) { setError(cause) }

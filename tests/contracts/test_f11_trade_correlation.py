@@ -24,7 +24,7 @@ def broker():
     from axile.executor.ctp import bind_reports
 
     session = CTPBroker(None)
-    runtime = SimpleNamespace(broker=session, ledger=Ledger(), channel_type="ctp")
+    runtime = SimpleNamespace(broker=session, ledger=Ledger(), broker_type="ctp")
     bind_reports(session, runtime.ledger)
     session._trading_day = "20260909"
     session._ready = session._trader_connected = True
@@ -82,7 +82,7 @@ def test_trade_before_order_is_retained_blocks_new_orders_and_replayed_once(brok
     _require_ctp_order_ready(runtime)
 
 
-def test_standard_reports_need_no_channel_identity():
+def test_standard_reports_need_no_broker_identity():
     """仅凭标准字段归属，弱重复不能再次阻断下单。"""
     ledger = AccountLedger()
     fields = dict(trading_day="20260909", exchange_id="X", exchange_order_id="42")

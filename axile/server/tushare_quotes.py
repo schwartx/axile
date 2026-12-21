@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from axile.channels.market_data import MarketDataUnavailable
+from axile.brokers.market_data import MarketDataUnavailable
 from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.server._native._trading import PriceData
 

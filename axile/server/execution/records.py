@@ -21,11 +21,11 @@ from axile.server.native_store import native_operation, native_operation_sync
 
 
 def input_facts(account, evidence, target, previous, *, clear=False):
-    """仅在审计与通知边界展开交易事实，绝不读取渠道凭据。"""
+    """仅在审计与通知边界展开交易事实，绝不读取交易接口凭据。"""
     from axile.server.execution.inputs import public_account
 
     facts = {
-        "channel_type": str(account.trade_channel),
+        "broker_type": str(account.broker_type),
         "trade_rules": account.trade_rules or {},
         "futures_close_policy": to_payload(account.futures_close_policy, mode="json"),
         "execution_timeout": execution_timeout(account, clear),

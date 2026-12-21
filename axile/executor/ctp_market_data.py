@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from importlib.util import find_spec
 from typing import TYPE_CHECKING
 
-from axile.channels.market_data import MarketDataUnavailable
+from axile.brokers.market_data import MarketDataUnavailable
 from axile.executor.ctp_input_validation import validate_credential
 from axile.executor.models.account_config import validate_connection_endpoint
 

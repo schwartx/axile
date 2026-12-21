@@ -1,4 +1,4 @@
-"""渠道共用的连接步骤、详情与过程快照；不保存连接凭据。"""
+"""交易接口共用的连接步骤、详情与过程快照；不保存连接凭据。"""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ type ConnectionRunResult = Literal["succeeded", "failed", "cancelled"]
 
 @dataclass(kw_only=True, frozen=True)
 class ConnectionStepDefinition:
-    """渠道声明的一个真实连接阶段。"""
+    """交易接口声明的一个真实连接阶段。"""
 
     id: Annotated[str, Meta(pattern="^[a-z][a-z0-9_]*$")]
     label: Annotated[str, Meta(min_length=1)]
@@ -45,7 +45,7 @@ class ConnectionStepError:
 
 @dataclass(kw_only=True)
 class ConnectionDetailRow:
-    """保持渠道声明顺序的键值行，允许同名字段与空值。"""
+    """保持交易接口声明顺序的键值行，允许同名字段与空值。"""
 
     key: str
     value: str | int | float | bool | None
@@ -53,7 +53,7 @@ class ConnectionDetailRow:
 
 @dataclass(kw_only=True)
 class ConnectionStepDetails:
-    """渠道提供展示内容，服务与前端不解释业务字段。"""
+    """交易接口提供展示内容，服务与前端不解释业务字段。"""
 
     title: str
     rows: list[ConnectionDetailRow]
@@ -106,7 +106,7 @@ class ConnectionRun:
     """一次连接的完整进度，独立于账户当前的可用状态。"""
 
     run_id: str = field(default_factory=lambda: uuid4().hex)
-    channel: str
+    broker_type: str
     purpose: Literal["connect", "recovery", "validation"] = "connect"
     status: Literal["queued", "running", "succeeded", "failed", "cancelled"] = "running"
     steps: list[ConnectionStep]
@@ -124,17 +124,17 @@ ACCOUNT_STEPS = (
 RECOVERY_STEPS = (ConnectionStepDefinition(id="recover_connection", label="恢复账户通道"), *ACCOUNT_STEPS)
 
 
-def connection_plan(channel: str, purpose: ConnectionPurpose = "connect") -> tuple[ConnectionStepDefinition, ...]:
-    """按渠道及用途选择步骤，不把验证附加检查混入常驻连接。"""
+def connection_plan(broker_type: str, purpose: ConnectionPurpose = "connect") -> tuple[ConnectionStepDefinition, ...]:
+    """按交易接口及用途选择步骤，不把验证附加检查混入常驻连接。"""
     if purpose == "recovery":
         return RECOVERY_STEPS
-    from axile.channels import get_channel
+    from axile.brokers import get_broker_plugin
 
-    descriptor = get_channel(channel).descriptor
+    descriptor = get_broker_plugin(broker_type).descriptor
     steps = descriptor.connection_steps
     if purpose == "validation" and descriptor.connection_validation is not None:
         steps = descriptor.connection_validation.steps
-    if channel == "ctp" and purpose == "connect":
+    if broker_type == "ctp" and purpose == "connect":
         return (*steps, READY_STEP)
     return (*steps, *ACCOUNT_STEPS)
 
@@ -163,7 +163,7 @@ class ConnectionProgressTracker:
 
     def __init__(
         self,
-        channel: str,
+        broker_type: str,
         purpose: ConnectionPurpose = "connect",
         observer: Callable[[dict], None] | None = None,
         *,
@@ -172,9 +172,9 @@ class ConnectionProgressTracker:
         self._lock = threading.RLock()
         self.observer = observer
         self.run = run or ConnectionRun(
-            channel=channel,
+            broker_type=broker_type,
             purpose=purpose,
-            steps=[ConnectionStep(**to_payload(step)) for step in connection_plan(channel, purpose)],
+            steps=[ConnectionStep(**to_payload(step)) for step in connection_plan(broker_type, purpose)],
         )
         self.tables: dict[str, ConnectionTable] = {}
 

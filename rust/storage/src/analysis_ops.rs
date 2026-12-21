@@ -1,4 +1,4 @@
-//! 分析准备和提交确认；渠道 SDK 计算在 Python、数据库事务之外完成。
+//! 分析准备和提交确认；交易接口 SDK 计算在 Python、数据库事务之外完成。
 
 use std::path::Path;
 
@@ -33,7 +33,7 @@ fn text<'a>(request: &'a Value, key: &str) -> Result<&'a str, AnalysisError> {
 fn read_context(connection: &Connection, account: i64) -> Result<Value, AnalysisError> {
     let metadata = connection
         .query_row(
-            "SELECT a.trade_channel,s.backtest FROM account a
+            "SELECT a.broker_type,s.backtest FROM account a
              LEFT JOIN account_settings s ON s.account_id=a.id WHERE a.id=?1",
             [account],
             |row| {
@@ -45,7 +45,7 @@ fn read_context(connection: &Connection, account: i64) -> Result<Value, Analysis
         )
         .optional()
         .map_err(database_error)?;
-    let Some((channel, settings)) = metadata else {
+    let Some((broker_type, settings)) = metadata else {
         return Ok(Value::Null);
     };
     let settings: Value = settings
@@ -75,7 +75,7 @@ fn read_context(connection: &Connection, account: i64) -> Result<Value, Analysis
             }
         }
     }
-    Ok(json!({"trade_channel": channel, "settings": settings,
+    Ok(json!({"broker_type": broker_type, "settings": settings,
         "first_day": first, "last_day": last}))
 }
 
@@ -88,13 +88,13 @@ pub fn context(path: &str, request: &Value) -> Result<Value, AnalysisError> {
 
 fn save_days(
     connection: &Connection,
-    channel: &str,
+    broker_type: &str,
     days: &[Value],
 ) -> Result<Value, AnalysisError> {
     let mut statement = connection
         .prepare(
-            "INSERT INTO analysis_calendar_day(channel,day,status,calendar_id,label)
-             VALUES(?1,?2,?3,?4,?5) ON CONFLICT(channel,day) DO UPDATE SET
+            "INSERT INTO analysis_calendar_day(broker_type,day,status,calendar_id,label)
+             VALUES(?1,?2,?3,?4,?5) ON CONFLICT(broker_type,day) DO UPDATE SET
              status=excluded.status,calendar_id=excluded.calendar_id,label=excluded.label",
         )
         .map_err(database_error)?;
@@ -125,7 +125,7 @@ fn save_days(
         };
         statement
             .execute(params![
-                channel,
+                broker_type,
                 day,
                 status,
                 optional("calendar_id")?,
@@ -137,13 +137,13 @@ fn save_days(
 }
 
 pub fn save_calendar(path: &str, request: &Value) -> Result<Value, AnalysisError> {
-    let channel = text(request, "channel")?;
+    let broker_type = text(request, "broker_type")?;
     let days = request
         .get("days")
         .and_then(Value::as_array)
         .ok_or_else(|| invalid("days must be an array"))?;
     let connection = crate::writer_scope::open_writer(Path::new(path))?;
-    crate::writer_scope::immediate(&connection, || save_days(&connection, channel, days))
+    crate::writer_scope::immediate(&connection, || save_days(&connection, broker_type, days))
 }
 
 fn committed(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {

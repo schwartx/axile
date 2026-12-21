@@ -126,7 +126,7 @@ async def prepare_rebalance(account: Account, curr_target, target_mode: TargetMo
     last_target = await _load_last_target_snapshot(account, target_mode)
     algorithm, products, algorithm_selection = select_rebalance_algorithm(account)
     long_leverage, short_leverage = resolve_account_leverages(account)
-    # 历史目标供记录和通知对比，旧合约不参与渠道解析。
+    # 历史目标供记录和通知对比，旧合约不参与交易接口解析。
     return {
         "last_target": last_target,
         "algorithm": algorithm,

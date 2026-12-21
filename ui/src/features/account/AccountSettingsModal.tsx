@@ -13,7 +13,7 @@ import { accountSettingsUrl, notifyAccountSettingsSave, subscribeAccountSettings
 import { NOTIFICATION_STATUS_LABEL } from '@/features/account/notificationStatus'
 import { EditLoading } from '@/features/account/editUi'
 import { portfolioMarketDescriptor } from '@/features/portfolio/portfolioMarkets'
-import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
+import { SIGNAL_BROKER } from '@/features/signal/signalData'
 import { getAccount } from '@/lib/api/accounts'
 import { useRead } from '@/lib/hooks/useRead'
 import { SignalAccountDataPage } from '@/pages/SignalAccountDataPage'
@@ -23,7 +23,7 @@ import { AccountControlSettings } from '@/pages/AccountEditControlPage'
 import { AccountPortfolioSettings } from '@/pages/AccountEditPortfolioPage'
 import { AccountTimerSettings } from '@/pages/AccountEditTimerPage'
 import { AccountHoldingsSection } from '@/pages/AccountHoldingsPage'
-import { useChannelCatalogStore } from '@/stores/channels'
+import { useBrokerCatalogStore } from '@/stores/brokers'
 import { useDomainStore } from '@/stores/domain'
 import { useToastStore } from '@/stores/ui'
 import type { Account } from '@/types/api'
@@ -77,18 +77,18 @@ function AccountSettings({ accountId, requested, onSelect, onClose }: {
   const account = useRead(useCallback((signal: AbortSignal) => getAccount(accountId, signal), [accountId]), {
     queryKey: 'account-settings:' + accountId, enabled: requested !== null, retainDataWhenDisabled: true,
   })
-  const channels = useChannelCatalogStore(s => s.channels)
-  const catalogError = useChannelCatalogStore(s => s.error)
-  const refreshChannels = useChannelCatalogStore(s => s.refresh)
+  const brokers = useBrokerCatalogStore(s => s.brokers)
+  const catalogError = useBrokerCatalogStore(s => s.error)
+  const refreshBrokers = useBrokerCatalogStore(s => s.refresh)
   const cached = useDomainStore(s => s.accounts?.find(a => a.account_id === accountId))
   const [saving, setSaving] = useState(false)
   const [notificationTab, setNotificationTab] = useState('自定义执行通知')
   const notificationPanel = `notification-panel-${accountId}`
   const data = account.data
-  const signal = (data?.trade_channel ?? cached?.trade_channel) === SIGNAL_CHANNEL
-  const channel = channels?.find(c => c.channel === data?.trade_channel)
-  const market = signal && data && portfolioMarketDescriptor(channels ?? [], data.market)
-  const leverageChannel = signal ? (channel && market ? { ...channel, ui: market.ui } : undefined) : channel
+  const signal = (data?.broker_type ?? cached?.broker_type) === SIGNAL_BROKER
+  const broker = brokers?.find(c => c.broker_type === data?.broker_type)
+  const market = signal && data && portfolioMarketDescriptor(brokers ?? [], data.market)
+  const leverageBroker = signal ? (broker && market ? { ...broker, ui: market.ui } : undefined) : broker
   const refresh = account.refresh
   useEffect(() => subscribeAccountSettingsSave(accountId, () => { void refresh() }), [accountId, refresh])
   const onSaved = (updated: Account) => {
@@ -108,15 +108,15 @@ function AccountSettings({ accountId, requested, onSelect, onClose }: {
       case 'basic': return <AccountBasicDialog accountId={accountId} name={data.name} remark={data.remark} notification={data} onSaved={onSaved} {...writes} />
       case 'quotes': return <SignalAccountDataPage id={accountId} account={data} section={id} onSaved={onSaved} {...writes} />
       case 'connection': return <AccountConnectionSettings account={data} onRefresh={account.refresh} {...writes} />
-      case 'leverage': return leverageChannel
-        ? <AccountLeverageDialog accountId={accountId} account={data} channel={leverageChannel} onSaved={onSaved} {...writes} />
-        : catalogError || channels
-          ? <ErrorNotice intent="read" title="杠杆和权重设置不可用" error={catalogError ?? new Error('尚未注册此账户的渠道或市场')} onRetry={refreshChannels} />
+      case 'leverage': return leverageBroker
+        ? <AccountLeverageDialog accountId={accountId} account={data} broker={leverageBroker} onSaved={onSaved} {...writes} />
+        : catalogError || brokers
+          ? <ErrorNotice intent="read" title="杠杆和权重设置不可用" error={catalogError ?? new Error('尚未注册此账户的交易接口或市场')} onRetry={refreshBrokers} />
           : <EditLoading bare />
       case 'symbols': return <AccountSymbolsDialog accountId={accountId} account={data} onSaved={onSaved} {...writes} />
       case 'algorithm': return <AccountAlgorithmSettings accountId={accountId} {...writes} />
       case 'control': return <AccountControlSettings accountId={accountId} {...writes} />
-      case 'holdings': return <AccountHoldingsSection accountId={accountId} tradeChannel={data.trade_channel} archived={Boolean(data.archived_at)} />
+      case 'holdings': return <AccountHoldingsSection accountId={accountId} brokerType={data.broker_type} archived={Boolean(data.archived_at)} />
       case 'portfolio': return <AccountPortfolioSettings account={data} onSaved={onSaved} {...writes} />
       case 'notification': return <div className={signal ? 'flex h-full flex-col' : 'mx-auto w-full max-w-[720px]'}>
         <div className="mb-5 border-b border-line py-3">
@@ -138,15 +138,15 @@ function AccountSettings({ accountId, requested, onSelect, onClose }: {
   const fields: Partial<Record<AccountSettingsSection, string[]>> = {
     basic: ['名称', '备注', '执行通知'],
     connection: [
-      ...(channel?.account_form.fields.filter(field => !field.visible_when).map(field => field.label) ?? []),
-      ...(channel?.connection_validation ? ['连接验证'] : []),
+      ...(broker?.account_form.fields.filter(field => !field.visible_when).map(field => field.label) ?? []),
+      ...(broker?.connection_validation ? ['连接验证'] : []),
     ],
-    leverage: leverageChannel ? [
-      leverageChannel.ui.long_leverage_label,
-      ...(leverageChannel.ui.show_short_leverage ? [leverageChannel.ui.short_leverage_label] : []), '权重精度',
+    leverage: leverageBroker ? [
+      leverageBroker.ui.long_leverage_label,
+      ...(leverageBroker.ui.show_short_leverage ? [leverageBroker.ui.short_leverage_label] : []), '权重精度',
     ] : [],
     symbols: ['禁投品种', '风险品种'],
-    algorithm: ['执行超时', '清仓超时', '回放录制', ...(channel?.algorithm_scope ? ['调仓算法范围'] : [])],
+    algorithm: ['执行超时', '清仓超时', '回放录制', ...(broker?.algorithm_scope ? ['调仓算法范围'] : [])],
     control: ['预设方案', '常用操作'],
     portfolio: ['空仓写记录', '跟随组合'],
     timer: ['排程预览'],

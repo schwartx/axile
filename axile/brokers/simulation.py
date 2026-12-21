@@ -1,4 +1,4 @@
-"""组合试跑的显式账户快照；不连接渠道，也不提供交易能力。"""
+"""组合试跑的显式账户快照；不连接交易接口，也不提供交易能力。"""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from axile.executor.constants.trading import PositionDirection
 from axile.server._native._trading import AccountAssets, Position, PriceData
 
 if TYPE_CHECKING:
-    from axile.channels.contracts import ChannelDescriptor
+    from axile.brokers.contracts import BrokerDescriptor
 
 
 def _finite_values(value: object) -> None:
@@ -30,8 +30,8 @@ def _finite_values(value: object) -> None:
             _finite_values(item)
 
 
-def validate_leverage(descriptor: ChannelDescriptor, values: dict[str, float]) -> None:
-    """复用渠道的杠杆范围和步进。"""
+def validate_leverage(descriptor: BrokerDescriptor, values: dict[str, float]) -> None:
+    """复用交易接口的杠杆范围和步进。"""
     limits = descriptor.leverage
     for name, value in values.items():
         steps = (value - limits.min) / limits.step
@@ -89,7 +89,7 @@ class SimulationAccount:
         if position.symbol not in symbols:
             raise ValueError(f"缺少模拟行情: {position.symbol}")
 
-    def validate_channel(self, descriptor: ChannelDescriptor) -> None:
+    def validate_broker(self, descriptor: BrokerDescriptor) -> None:
         """校验账户币种、杠杆及期货估值所需参数。"""
         self.validate()
         if self.account.currency != descriptor.currency:
@@ -110,7 +110,7 @@ def simulation_account_preset(
     long_leverage: float,
     short_leverage: float,
 ) -> SimulationAccount:
-    """根据渠道给定的标的、价格、数量、乘数与 tick 构造完整静态示例。"""
+    """根据交易接口给定的标的、价格、数量、乘数与 tick 构造完整静态示例。"""
     update_time = "2026-01-01T00:00:00+00:00"
     return SimulationAccount(
         account=AccountAssets(

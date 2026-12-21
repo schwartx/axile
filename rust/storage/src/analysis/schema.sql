@@ -6,7 +6,7 @@ CREATE TABLE analysis_state(
     engine_version TEXT NOT NULL,
     computed_at_us INTEGER NOT NULL,
     fee_rate REAL NOT NULL,
-    trade_channel TEXT NOT NULL,
+    broker_type TEXT NOT NULL,
     max_id INTEGER NOT NULL,
     start_us INTEGER NOT NULL,
     last_time_us INTEGER,

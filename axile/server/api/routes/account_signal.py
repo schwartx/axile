@@ -8,12 +8,12 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException
 from msgspec import Meta
 
-from axile.channels.market_data import MarketDataConfiguration, MarketDataUnavailable
-from axile.channels.rebalance_signal import (
+from axile.brokers.market_data import MarketDataConfiguration, MarketDataUnavailable
+from axile.brokers.rebalance_signal import (
     SignalQuoteSource,
 )
 from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
-from axile.executor.local.quotes import _read_channel_quotes, read_custom_quotes
+from axile.executor.local.quotes import _read_broker_quotes, read_custom_quotes
 from axile.executor.local.sources import signal_market_config
 from axile.server._native._trading import PriceData
 from axile.server.api.inputs import json_body
@@ -70,9 +70,9 @@ def _test_quotes(
         with closing((market_config or source.futures_config()).open()) as market:
             quotes = market.snapshot(symbols, timeout=QUOTE_TIMEOUT)
         missing = "未返回该合约行情"
-    elif source.kind == "channel":
-        quotes = _read_channel_quotes(source, symbols, market_config=market_config)
-        missing = "渠道未返回该标的行情"
+    elif source.kind == "broker":
+        quotes = _read_broker_quotes(source, symbols, market_config=market_config)
+        missing = "交易接口未返回该标的行情"
     else:
         quotes = read_custom_quotes(source.code, symbols)
         missing = "行情函数未返回该标的行情"

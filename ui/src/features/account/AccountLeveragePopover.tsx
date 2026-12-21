@@ -9,7 +9,7 @@ import { formatLeverage, leverageError, leverageValue } from '@/features/account
 import { leverageSettingsPatch } from '@/features/account/leverageSettings'
 import { shortErrorReason } from '@/lib/errorInfo'
 import { useToastStore } from '@/stores/ui'
-import type { Account, ChannelCapability, TrialLeverageOverrides } from '@/types/api'
+import type { Account, BrokerCapability, TrialLeverageOverrides } from '@/types/api'
 
 type Side = 'long' | 'short'
 
@@ -20,10 +20,10 @@ interface Draft {
   gap: number
 }
 
-export function AccountLeveragePopover({ accountId, account, channel, value, onTrialChange }: {
+export function AccountLeveragePopover({ accountId, account, broker, value, onTrialChange }: {
   accountId: number
   account: Account | null | undefined
-  channel: ChannelCapability | undefined
+  broker: BrokerCapability | undefined
   value: string | null
   onTrialChange?: (overrides: TrialLeverageOverrides | null, invalid: boolean, changes: TrialLeverageOverrides) => void
 }) {
@@ -35,8 +35,8 @@ export function AccountLeveragePopover({ accountId, account, channel, value, onT
   const panel = useRef<HTMLDivElement>(null)
   const [saving, setSaving] = useState(false)
   const [draft, setDraft] = useState<Draft | null>(null)
-  const showShort = channel?.ui.show_short_leverage ?? false
-  const limits = channel?.leverage
+  const showShort = broker?.ui.show_short_leverage ?? false
+  const limits = broker?.leverage
   const toggle = () => {
     if (!linked && draft) setDraft({ ...draft, gap: Number(draft.long) - Number(draft.short) })
     setLinked(!linked)
@@ -45,10 +45,10 @@ export function AccountLeveragePopover({ accountId, account, channel, value, onT
 
   // 整次编辑固定基准，账户轮询不改变原值。
   const open = () => {
-    if (!account || !channel) return
+    if (!account || !broker) return
     const base = {
-      long_leverage: account.long_leverage ?? channel.defaults.long_leverage,
-      short_leverage: account.short_leverage ?? channel.defaults.short_leverage,
+      long_leverage: account.long_leverage ?? broker.defaults.long_leverage,
+      short_leverage: account.short_leverage ?? broker.defaults.short_leverage,
       weight_precision: account.weight_precision,
     }
     try { setLinked(localStorage.getItem(preference) !== 'false') } catch { /* 保留当前选择。 */ }
@@ -57,7 +57,7 @@ export function AccountLeveragePopover({ accountId, account, channel, value, onT
     setDraft({ base, long: String(long), short: String(short), gap: long - short })
   }
 
-  // 联动时保持多空差值，任一侧到达渠道边界，两侧一起停止。
+  // 联动时保持多空差值，任一侧到达交易接口边界，两侧一起停止。
   const linkedGap = linked && showShort && draft ? draft.gap : 0
   const sideLimits = (gap: number) => {
     if (!limits || !gap) return limits
@@ -133,7 +133,7 @@ export function AccountLeveragePopover({ accountId, account, channel, value, onT
   }
   return <>
     <AccountOverviewConfigButton label="杠杆" title="调整杠杆" value={value}
-      disabled={!account || !channel || saving} popoverTarget={id} />
+      disabled={!account || !broker || saving} popoverTarget={id} />
     <div ref={panel} id={id} popover="auto" role="dialog" aria-label="调整杠杆"
       onBeforeToggle={event => { if (event.newState === 'open') open(); else if (!onTrialChange || !showActions) setDraft(null) }}
       className="select-pop-in fixed inset-auto m-0 my-1.5 w-[21rem] max-w-[calc(100vw-1rem)] rounded-xl border border-line bg-popover p-4 text-sm text-ink-1 shadow-popover [position-anchor:auto] [top:anchor(bottom)] [left:clamp(0.5rem,anchor(left),100vw_-_21.5rem)] [position-try-fallbacks:flip-block]">

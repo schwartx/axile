@@ -9,8 +9,8 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, Path, Response
 from msgspec import Meta
 
-from axile.channels import get_channel
-from axile.common.market_calendar import CalendarDecisionStatus, evaluate_channel_calendar_day
+from axile.brokers import get_broker_plugin
+from axile.common.market_calendar import CalendarDecisionStatus, evaluate_broker_calendar_day
 from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.server._native import _core
@@ -101,7 +101,7 @@ def _settlement_days(start: date) -> list[str]:
     return [
         day.isoformat()
         for day in days
-        if evaluate_channel_calendar_day("ctp", day).status == CalendarDecisionStatus.AVAILABLE_OPEN
+        if evaluate_broker_calendar_day("ctp", day).status == CalendarDecisionStatus.AVAILABLE_OPEN
     ]
 
 
@@ -121,7 +121,7 @@ async def get_repairs(account_id: AccountId, query: Annotated[RepairQuery, Depen
         return {"rows": details["rows"]}
     account = await _get_account_or_404(account_id)
     try:
-        plugin = get_channel(account.trade_channel)
+        plugin = get_broker_plugin(account.broker_type)
     except KeyError:
         plugin = None
     income = plugin is not None and plugin.income_history_start is not None
@@ -129,12 +129,12 @@ async def get_repairs(account_id: AccountId, query: Annotated[RepairQuery, Depen
         result: dict = {"rows": [], "trades": None, "deferred": True}
     else:
         result = await _query(account_id, "repairs", **window)
-        result.pop("channel")
+        result.pop("broker_type")
     start = result.pop("settlement_start", None)
     result["settlement_days"] = []
     if not plugin or (result["trades"] is None and not income):
         return result
-    config_key = connection_config_key(account.trade_channel, account.account_config)
+    config_key = connection_config_key(account.broker_type, account.account_config)
     currency = None
     if plugin.income_history_start:
         result["income_statement"] = True
@@ -215,7 +215,7 @@ async def settlement_preview(
         raise HTTPException(422, detail="交易日不在当前绩效范围")
     if preview.income_currency:
         account = await _get_account_or_404(account_id)
-        if connection_config_key(account.trade_channel, account.account_config) != preview.config_key:
+        if connection_config_key(account.broker_type, account.account_config) != preview.config_key:
             raise HTTPException(409, detail="账户配置已变化，请重新核对")
         data = await preview_income(
             account,
@@ -268,7 +268,7 @@ async def settlement_preview(
 async def trade_candidates(account_id: AccountId, body: Annotated[AnalysisQuery, Depends(json_body(AnalysisQuery))]):
     """核对本交易日尚未计入绩效的柜台成交。"""
     account = await _get_account_or_404(account_id)
-    if str(account.trade_channel) != "ctp":
+    if str(account.broker_type) != "ctp":
         raise HTTPException(422, detail="仅 CTP 支持查询柜台成交")
     try:
         trades = await query_repair_trades(account)

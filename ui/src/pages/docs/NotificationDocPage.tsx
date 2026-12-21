@@ -20,7 +20,7 @@ export function NotificationDocPage() {
       <RuleList items={CONTRACT_RULES} />
 
       <SectionTitle id="example">可复制示例</SectionTitle>
-      <p className="mt-2 text-[15px] leading-7 text-ink-2">示例从部署进程的环境变量读取通知地址。它会在试跑时跳过发送；要测试真实渠道，可按需调整此判断。</p>
+      <p className="mt-2 text-[15px] leading-7 text-ink-2">示例从部署进程的环境变量读取通知地址。它会在试跑时跳过发送；要测试真实交易接口，可按需调整此判断。</p>
       <div className="mt-4"><CodeBlock code={NOTIFY_CODE} /></div>
       <h3 className="mt-7 text-[16px] font-[600]">异步示例</h3>
       <p className="mt-2 text-[15px] leading-7 text-ink-2">入口会等待异步请求完成，再报告运行成功；总时限仍为 15 秒。</p>

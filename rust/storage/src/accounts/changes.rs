@@ -79,18 +79,18 @@ pub(super) fn record<'a>(
     fields: impl IntoIterator<Item = &'a str>,
 ) -> Result<()> {
     let mut diffs = Vec::new();
-    let channel = old["trade_channel"] != new["trade_channel"];
+    let broker_changed = old["broker_type"] != new["broker_type"];
     for name in fields {
         if matches!(name, "updated_at" | "created_at" | "id") {
             continue;
         }
-        if channel && matches!(name, "account_config" | "channel_options") {
+        if broker_changed && matches!(name, "account_config" | "broker_options") {
             continue;
         }
         compare(&mut diffs, name.into(), old.get(name), new.get(name));
     }
-    if channel {
-        for name in ["account_config", "channel_options"] {
+    if broker_changed {
+        for name in ["account_config", "broker_options"] {
             if name == "account_config" || old[name] != new[name] {
                 diffs.push((name.into(), old.get(name), new.get(name)));
             }
@@ -125,7 +125,7 @@ pub(super) fn record<'a>(
 
 fn context_root(field: &str) -> Option<&str> {
     match field.split('.').next()? {
-        "account_config" | "channel_options" if field.contains('.') => Some("trade_channel"),
+        "account_config" | "broker_options" if field.contains('.') => Some("broker_type"),
         _ => algorithm_root(field).filter(|root| *root != field),
     }
 }
@@ -176,7 +176,7 @@ fn redact(value: &mut Value) {
 fn hidden_field(field: &str) -> bool {
     matches!(
         field.split('.').next(),
-        Some("account_config" | "channel_options" | "execution_notification_code")
+        Some("account_config" | "broker_options" | "execution_notification_code")
     ) || field.split('.').any(sensitive)
 }
 fn public_value(hidden: bool, raw: Option<String>) -> Result<Value> {
@@ -246,7 +246,7 @@ fn fill_context(c: &Connection, account: i64, groups: &mut [Value]) -> Result<()
             root.split('.')
                 .fold(current.as_ref().unwrap(), |v, key| &v[decode(key)])
         };
-        let name = if root == "trade_channel" {
+        let name = if root == "broker_type" {
             value
         } else {
             &value["method"]

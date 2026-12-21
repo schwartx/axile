@@ -14,14 +14,14 @@ fn targets(fields: &Bound<'_, PyDict>) -> PyResult<Targets> {
 }
 
 #[pyfunction]
-#[pyo3(signature=(target,held,forbidden_symbols,risk_symbols,channel=""))]
+#[pyo3(signature=(target,held,forbidden_symbols,risk_symbols,broker_type=""))]
 pub(super) fn position_targets<'py>(
     py: Python<'py>,
     target: Option<&Bound<'py, PyDict>>,
     held: HashSet<String>,
     forbidden_symbols: Vec<String>,
     risk_symbols: Vec<String>,
-    channel: &str,
+    broker_type: &str,
 ) -> PyResult<Bound<'py, PyDict>> {
     let current = target.map(targets).transpose()?.unwrap_or_default();
     let plan = engine::Targets::from((
@@ -30,7 +30,7 @@ pub(super) fn position_targets<'py>(
         HashSet::new(),
         forbidden_symbols.into_iter().collect(),
         risk_symbols.into_iter().collect(),
-        matches!(channel, "ctp" | "tq"),
+        matches!(broker_type, "ctp" | "tq"),
     ));
     let result = PyDict::new(py);
     for (symbol, weight, ..) in plan.candidates(&held, |_| true) {
@@ -67,7 +67,7 @@ fn execution_inputs(request: &Bound<'_, PyAny>) -> PyResult<engine::Start> {
     let account = request.getattr("config")?;
     let forbidden: Vec<String> = request.getattr("forbidden_symbols")?.extract()?;
     let risk: Vec<String> = request.getattr("risk_symbols")?.extract()?;
-    let channel: String = account.getattr("trade_channel")?.extract()?;
+    let broker_type: String = account.getattr("broker_type")?.extract()?;
     let current = targets(target.getattr("targets")?.cast::<PyDict>()?)?;
     let previous = request
         .getattr("last_target")?
@@ -81,7 +81,7 @@ fn execution_inputs(request: &Bound<'_, PyAny>) -> PyResult<engine::Start> {
         closed.into_iter().collect(),
         forbidden.into_iter().collect(),
         risk.into_iter().collect(),
-        matches!(channel.as_str(), "ctp" | "tq"),
+        matches!(broker_type.as_str(), "ctp" | "tq"),
     );
     Ok(engine::Start {
         targets: inputs.into(),
@@ -97,11 +97,11 @@ pub(super) fn product_deadlines(
     market: Market,
     symbols: Vec<String>,
 ) -> PyResult<engine::Deadlines> {
-    let (channel, open, midnight, now, end) = market;
+    let (broker_type, open, midnight, now, end) = market;
     if !open {
         return Ok(HashMap::new());
     }
-    if !matches!(channel.as_str(), "ctp" | "tq") {
+    if !matches!(broker_type.as_str(), "ctp" | "tq") {
         return Ok(symbols.into_iter().map(|s| (s, end)).collect());
     }
     let mut allowed = HashMap::new();

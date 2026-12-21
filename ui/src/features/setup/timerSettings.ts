@@ -9,8 +9,8 @@ type TimerSettingsChange = { patch: AccountUpdatePayload; message: string }
 
 export function timerSettingsChange(
   signal: boolean,
-  scheduleChannel: string,
-  current: { cronExpr: string; isStarted?: boolean; supplement?: Supplement | null; channelOptions?: Account['channel_options'] },
+  scheduleBroker: string,
+  current: { cronExpr: string; isStarted?: boolean; supplement?: Supplement | null; brokerOptions?: Account['broker_options'] },
   next: { cronExpr: string; autoOn: boolean; supplement: Supplement | null; gmSessions: GMSessions | null },
 ): TimerSettingsChange | null {
   const enabledChanged = signal && next.autoOn !== (Boolean(current.isStarted) && Boolean(current.cronExpr.trim()))
@@ -18,7 +18,7 @@ export function timerSettingsChange(
   const supplementChanged = (!signal || next.autoOn)
     && JSON.stringify(next.supplement) !== JSON.stringify(current.supplement ?? null)
   const sessionsChanged = JSON.stringify(next.gmSessions)
-    !== JSON.stringify(gmTimerSessions(scheduleChannel, { gm_sessions: current.channelOptions?.gm }))
+    !== JSON.stringify(gmTimerSessions(scheduleBroker, { gm_sessions: current.brokerOptions?.gm }))
   if (!enabledChanged && !cronChanged && !supplementChanged && !sessionsChanged) return null
 
   const patch: AccountUpdatePayload = signal
@@ -28,7 +28,7 @@ export function timerSettingsChange(
       ...(supplementChanged ? { supplement: next.supplement } : {}),
     }
     : { cron_expr: next.cronExpr, supplement: next.supplement }
-  if (sessionsChanged && next.gmSessions) patch.channel_options = { ...current.channelOptions, gm: next.gmSessions }
+  if (sessionsChanged && next.gmSessions) patch.broker_options = { ...current.brokerOptions, gm: next.gmSessions }
   const message = enabledChanged ? (next.autoOn ? '已启动' : '已暂停')
     : signal || next.cronExpr ? '节奏已更新' : '已关闭自动调仓节奏'
   return { patch, message }

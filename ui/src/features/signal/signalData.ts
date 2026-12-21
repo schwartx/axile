@@ -1,17 +1,17 @@
 import { connectionValueError, normalizeMoneyValue } from '@/components/ui/connectionFieldValue'
 import { executionTimeoutError } from '@/features/account/executionTimeout'
-import type { ChannelAccountFieldConstraints, ChannelCapability, Position } from '@/types/api'
+import type { BrokerAccountFieldConstraints, BrokerCapability, Position } from '@/types/api'
 
-export const SIGNAL_CHANNEL = 'rebalance_signal'
+export const SIGNAL_BROKER = 'rebalance_signal'
 export const TUSHARE_API_URL = 'https://api.tushare.pro'
 export const GM_ADDRESS_LABEL = '终端 RPC 地址'
-export const TUSHARE_URL_CONSTRAINTS: ChannelAccountFieldConstraints = {
+export const TUSHARE_URL_CONSTRAINTS: BrokerAccountFieldConstraints = {
   endpoint: { scheme: 'required', allowed_schemes: ['http', 'https'], port: 'optional', allow_path: true },
 }
-export const GM_ADDRESS_CONSTRAINTS: ChannelAccountFieldConstraints = {
+export const GM_ADDRESS_CONSTRAINTS: BrokerAccountFieldConstraints = {
   endpoint: { scheme: 'forbidden', allowed_schemes: [], port: 'required', allow_path: false },
 }
-const CTP_FRONT_CONSTRAINTS: ChannelAccountFieldConstraints = {
+const CTP_FRONT_CONSTRAINTS: BrokerAccountFieldConstraints = {
   endpoint: { scheme: 'required', allowed_schemes: ['tcp'], port: 'required', allow_path: false },
 }
 
@@ -19,14 +19,14 @@ export type SignalQuoteSource =
   | { kind: 'gm'; token: string; connection_mode: 'terminal' | 'service'; serv_addr: string | null; terminal_path?: string }
   | { kind: 'tushare'; token: string; url: string }
   | { kind: 'ctp'; md_front?: string; account_id?: number | null }
-  | { kind: 'channel'; channel: string }
+  | { kind: 'broker'; broker_type: string }
   | { kind: 'tq'; tq_username: string; tq_password: string }
   | { kind: 'custom'; code: string }
 
-export function signalQuoteOptions(market: string, channels: ChannelCapability[]) {
-  const provider = channels.find(item => item.market === market && item.signal_quotes)
+export function signalQuoteOptions(market: string, brokers: BrokerCapability[]) {
+  const provider = brokers.find(item => item.market === market && item.signal_quotes)
   const options = [
-    ...(provider ? [{ market, value: 'channel' as const, label: provider.label }] : []),
+    ...(provider ? [{ market, value: 'broker' as const, label: provider.label }] : []),
     { market: 'ashare', value: 'gm', label: '掘金' },
     { market: 'ashare', value: 'tushare', label: 'Tushare' },
     { market: 'ctp', value: 'ctp', label: 'CTP' },
@@ -35,7 +35,7 @@ export function signalQuoteOptions(market: string, channels: ChannelCapability[]
   ] as const
   return options.filter((option) => option.market === null || (
     option.market === market && (
-      option.value === 'channel' || option.value === 'tushare' || channels.some((channel) => channel.channel === option.value && channel.independent_market_data)
+      option.value === 'broker' || option.value === 'tushare' || brokers.some((broker) => broker.broker_type === option.value && broker.independent_market_data)
     )
   ))
 }
@@ -92,7 +92,7 @@ export interface SignalDraft {
   followLeverage: string | null
   followTodayFirst: boolean
   followSingleMargin: boolean
-  quoteChannel: string
+  quoteBroker: string
   quoteAccountId: number | null
   positions: PositionDraft[]
   quoteKind: SignalQuoteSource['kind'] | ''
@@ -118,7 +118,7 @@ export const initialSignalDraft: SignalDraft = {
   equity: '', cash: '', currency: 'CNY', positionsKnown: false, followFeeBps: '5', followHedge: false, positions: [],
   // 首次查询百余份合约的规格、保证金和手续费需共用柜台限频。
   executionTimeout: '1200', followAccountId: null, followMarginMode: 'account', followLeverage: null,
-  followTodayFirst: false, followSingleMargin: false, quoteChannel: '', quoteAccountId: null,
+  followTodayFirst: false, followSingleMargin: false, quoteBroker: '', quoteAccountId: null,
   quoteKind: 'gm', gmToken: '', gmMode: 'service', gmTerminalPath: '', gmAddress: '', tushareToken: '', tushareUrl: TUSHARE_API_URL,
   md_front: '', tq_username: '', tq_password: '',
   quoteCode: `from axile.executor.algorithms.utils.clock import clock_now
@@ -185,7 +185,7 @@ export function configToSignalDraft(config: SignalConfig): SignalDraft {
     } : {}),
     ...(quotes.kind === 'tushare' ? { tushareToken: quotes.token, tushareUrl: quotes.url } : {}),
     ...(quotes.kind === 'ctp' ? { md_front: quotes.md_front ?? '', quoteAccountId: quotes.account_id ?? null } : {}),
-    ...(quotes.kind === 'channel' ? { quoteChannel: quotes.channel } : {}),
+    ...(quotes.kind === 'broker' ? { quoteBroker: quotes.broker_type } : {}),
     ...(quotes.kind === 'tq' ? { tq_username: quotes.tq_username, tq_password: quotes.tq_password } : {}),
     ...(quotes.kind === 'custom' ? { quoteCode: quotes.code } : {}),
   }
@@ -215,8 +215,8 @@ export function signalQuoteErrors(draft: SignalDraft): SignalQuoteErrors {
         tushareToken: connectionValueError({ kind: 'secret', value: draft.tushareToken, required: true, label: 'Tushare Token' }),
         tushareUrl: connectionValueError({ kind: 'endpoint', value: draft.tushareUrl.trim() || TUSHARE_API_URL, required: true, label: 'API URL', constraints: TUSHARE_URL_CONSTRAINTS }),
       }
-    case 'channel':
-      return draft.quoteChannel ? {} : { quoteKind: '请选择行情渠道' }
+    case 'broker':
+      return draft.quoteBroker ? {} : { quoteKind: '请选择行情交易接口' }
     case 'ctp':
       if (draft.quoteAccountId != null) return {}
       return {
@@ -245,8 +245,8 @@ export function signalQuoteConfig(draft: SignalDraft): SignalQuoteSource {
     }
     case 'tushare':
       return { kind: 'tushare', token: draft.tushareToken.trim(), url: draft.tushareUrl.trim() || TUSHARE_API_URL }
-    case 'channel':
-      return { kind: 'channel', channel: draft.quoteChannel }
+    case 'broker':
+      return { kind: 'broker', broker_type: draft.quoteBroker }
     case 'ctp':
       return draft.quoteAccountId != null
         ? { kind: 'ctp', account_id: draft.quoteAccountId }

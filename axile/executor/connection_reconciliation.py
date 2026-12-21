@@ -4,7 +4,7 @@ from axile.executor import asset_observations, order_queries
 
 
 def reconcile_account_connection(runtime) -> None:
-    """资产和委托只查询一次；渠道已完成的对账快照可以复用。"""
+    """资产和委托只查询一次；交易接口已完成的对账快照可以复用。"""
     monitor = runtime.broker.connection
     monitor.step("account_assets", "running")
     report_assets(monitor, asset_observations.get_account_assets(runtime))

@@ -9,7 +9,7 @@ from hashlib import blake2b
 
 from loguru import logger
 
-from axile.channels import get_channel
+from axile.brokers import get_broker_plugin
 from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now_ms, get_default_clock
 from axile.executor.connection_state import ConnectionObservation
@@ -47,7 +47,7 @@ class AccountState:
         self._expiry: asyncio.TimerHandle | None = None
 
     def notify(self, *topics: int) -> None:
-        """渠道线程的突发回报只向账户循环提交一次唤醒。"""
+        """交易接口线程的突发回报只向账户循环提交一次唤醒。"""
         with self._lock:
             scheduled = bool(self._pending)
             self._pending.update(topic for topic in topics if topic in self.readers)
@@ -94,7 +94,7 @@ class AccountState:
             success, failure = self._last_success_at, self._last_failure
         if observation.kind == "session":
             history: dict[str, object] = {"last_success_at": success}
-            # 会话故障由存储关联通知编号，只补交未独立落库的渠道故障。
+            # 会话故障由存储关联通知编号，只补交未独立落库的交易接口故障。
             if failure and failure.kind != "session":
                 history["last_failure"] = to_payload(failure, exclude={"status", "kind"})
             record_connection_observation(self.binding, sequence, observation, history=history)
@@ -277,7 +277,7 @@ class AccountState:
             except RuntimeError:
                 return  # 未核清不能用旧快照补齐。
             payload = display_fields(to_payload(assets, mode="json"))
-            canonicalize = get_channel(runtime.config.trade_channel).canonicalize_symbol
+            canonicalize = get_broker_plugin(runtime.config.broker_type).canonicalize_symbol
             for position in payload.get("positions") or []:
                 position.update(position_fields(position, canonicalize))
             frame.assets_json = encode(payload)
@@ -314,7 +314,7 @@ def _content_key(frame):
     return key
 
 
-# 渠道原始报文不出网，只保留表格使用的展示值。
+# 交易接口原始报文不出网，只保留表格使用的展示值。
 _DISPLAY = set(
     """min_volume stop_price filled_amount value percent target_volume target_value target_percent
 cum_quote activate_price price_rate error_msg ord_rej_reason_detail cancel_reason status_msg exchange_trade_id
@@ -333,7 +333,7 @@ def _fields(data):
 
 
 def display_fields(value):
-    """只保留可展示的渠道字段。"""
+    """只保留可展示的交易接口字段。"""
     if isinstance(value, list):
         return [display_fields(item) for item in value]
     if not isinstance(value, dict):

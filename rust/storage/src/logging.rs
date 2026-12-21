@@ -43,7 +43,7 @@ pub fn operation<T>(
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
-    for key in ["account_id", "execution_id", "symbol", "channel"] {
+    for key in ["account_id", "execution_id", "symbol", "broker_type"] {
         if let Some(value) = request.get(key).filter(|value| !value.is_null()) {
             context.insert(key.into(), value.clone());
         }
