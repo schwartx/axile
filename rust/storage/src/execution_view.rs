@@ -134,10 +134,10 @@ fn filled(orders: &[Value], prices: OrderPrices) -> (f64, Option<f64>, Option<f6
     (quantity, value, native, average)
 }
 
-fn fee(trade: &Value) -> (f64, Option<&str>) {
+fn fee(trade: &Value) -> (Option<f64>, Option<&str>) {
     (
-        number(&trade["extra"]["commission"]).unwrap_or(0.0),
-        trade["extra"]["commission_asset"]
+        number(&trade["commission"]),
+        trade["commission_asset"]
             .as_str()
             .filter(|s| !s.is_empty()),
     )
@@ -155,6 +155,10 @@ fn orders_tree(result: &Value, prices: OrderPrices) -> Vec<Value> {
     let mut by_order: HashMap<String, Vec<Value>> = HashMap::new();
     for trade in array(&result["trades"]).iter().filter(|t| t.is_object()) {
         let (fee, asset) = fee(trade);
+        let fee = match prices {
+            OrderPrices::Confirmed => fee,
+            OrderPrices::Legacy => Some(fee.unwrap_or_default()),
+        };
         let native = number(&trade["trade_value"]);
         let conversion = &trade["value_conversion"];
         by_order.entry(order_id(trade)).or_default().push(json!({
@@ -237,7 +241,7 @@ fn tca(result: &Value, average: Option<f64>, sell: bool) -> Value {
     let (mut fees, mut asset) = (0.0, None);
     for trade in trades.iter().filter(|t| t.is_object()) {
         let (amount, currency) = fee(trade);
-        fees += amount;
+        fees += amount.unwrap_or_default();
         asset = asset.or(currency);
     }
     json!({"n_orders":orders.len(),"n_trades":trades.len(),"arrival_bid":bid,"arrival_ask":ask,

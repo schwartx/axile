@@ -1003,7 +1003,7 @@ export interface ExecTrade {
   price_currency?: string | null
   value_currency?: string | null
   time: string | null
-  /** 手续费（取自成交 extra.commission）；渠道未提供时为 null。 */
+  /** 成交的 commission，渠道未提供时为 null。 */
   fee: number | null
   fee_asset: string | null
 }
