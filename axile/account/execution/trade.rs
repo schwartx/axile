@@ -295,7 +295,13 @@ impl<'a> Trade<'a> {
             (assets, snapshot) = account.sdk.initial_assets(self.key,positions,self.facts["target_mode"]=="quantity")?;
         }
         if self.clear {account.sdk.resolve_symbols(&mut self.facts, Some(self.key))?;}
-        let plan=planning::prepare_plan(&account.ledger,&self.facts,self.clear,account.descriptor()["session"]=="cn_futures",market.window(account.clock.shanghai()))?;
+        let held = account.ledger.lock().held_symbols()?;
+        let plan = planning::prepare_plan(
+            held,
+            &self.facts,
+            self.clear,
+            market.window(account.clock.shanghai()),
+        )?;
         self.checkpoint()?;
         let mut public = json!({});
         for field in [
@@ -329,7 +335,7 @@ impl<'a> Trade<'a> {
                 .collect()
         };
         account.replay.begin(self.key, symbols);
-        let closed_symbols=plan.closed_symbols();
+        let closed_symbols = plan.start.targets.closed_symbols();
         if !closed_symbols.is_empty() {
             self.facts["portfolio_closed_symbols"] = json!(closed_symbols);
         }
@@ -347,14 +353,14 @@ impl<'a> Trade<'a> {
             let inputs = planning::Inputs {
                 trigger: self.row["trigger_source"].as_str().unwrap().into(),
                 account_id: account.account_id,
-                plan,
+                deadlines: plan.deadlines,
                 quantity: self.facts["target_mode"] == "quantity",
                 algorithm: self.facts["algorithm"].clone(),
                 product_algorithms: self.facts["product_algorithms"].clone(),
                 trade_rules: self.facts["trade_rules"].clone(),
                 stock_session: self.facts["stock_session"].clone(),
             };
-            let result = driver::drive(account, self.key, self.control.clone(), inputs, snapshot)?;
+            let result = driver::drive(account, self.key, self.control.clone(), plan.start, inputs, snapshot)?;
             account.progress(self.key, "settling");
             result
         };

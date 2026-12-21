@@ -63,7 +63,7 @@ impl Run {
         invalidate_assets(&self.engine.ledger, self.book.bind(py))
     }
     fn allows(&self, symbol: &str) -> bool {
-        self.inputs.plan.allows(symbol, self.control.clock.time_us() as f64 / 1e6)
+        super::planning::allows(&self.inputs.deadlines, symbol, self.control.clock.time_us() as f64 / 1e6)
     }
 }
 

@@ -1,5 +1,4 @@
 //! 仅提取交易引擎需要的目标与限制。
-use super::planning::{self, Market, PreparedExecution};
 use axile_accounting::engine;
 use pyo3::{prelude::*, types::PyDict};
 use std::collections::HashSet;
@@ -42,47 +41,3 @@ pub(crate) fn position_targets<'py>(
     }
     Ok(result)
 }
-
-fn execution_inputs(request: &Bound<'_, PyAny>) -> PyResult<engine::Start> {
-    let target = request.getattr("target")?;
-    let account = request.getattr("config")?;
-    let forbidden: Vec<String> = request.getattr("forbidden_symbols")?.extract()?;
-    let risk: Vec<String> = request.getattr("risk_symbols")?.extract()?;
-    let broker_type: String = account.getattr("broker_type")?.extract()?;
-    let current = targets(target.getattr("targets")?.cast::<PyDict>()?)?;
-    let previous = request
-        .getattr("last_target")?
-        .cast::<PyDict>()?
-        .keys()
-        .extract::<Vec<String>>()?;
-    let closed: Vec<String> = target.getattr("closed_symbols")?.extract()?;
-    let inputs: engine::Input = (
-        current,
-        previous,
-        closed.into_iter().collect(),
-        forbidden.into_iter().collect(),
-        risk.into_iter().collect(),
-        session(request.py(), &broker_type)? == "cn_futures",
-    );
-    Ok(engine::Start {
-        targets: inputs.into(),
-        clearing: request.getattr("close_all_positions")?.extract()?,
-    })
-}
-
-#[pyfunction]
-pub(crate) fn prepare_execution(
-    request: &Bound<'_, PyAny>,
-    mut market: Market,
-) -> PyResult<PreparedExecution> {
-    market.0 = session(request.py(), &market.0)?;
-    let start = execution_inputs(request)?;
-    let held = request
-        .getattr("book")?
-        .extract::<PyRef<super::Ledger>>()?
-        .lock()
-        .held_symbols()
-        .map_err(super::ledger::error)?;
-    Ok(planning::prepare(start, held, market)?)
-}
-

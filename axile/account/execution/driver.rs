@@ -7,7 +7,7 @@ use crate::runtime::{
     quota::{counters::Counters, session::Session},
     Account, Error, Result,
 };
-use axile_accounting::engine::{Action, Command, Failure, Reply};
+use axile_accounting::engine::{Action, Command, Failure, Reply, Start};
 use pyo3::prelude::*;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -178,7 +178,8 @@ pub(super) fn drive(
     account: &Account,
     key: &str,
     control: Arc<Control>,
-    mut inputs: Inputs,
+    start: Start,
+    inputs: Inputs,
     snapshot: pyo3::Py<PyAssets>,
 ) -> Result<Value> {
     let session = account
@@ -196,7 +197,7 @@ pub(super) fn drive(
         control.deadline(),
         (account.descriptor()["check_orders"] == true, true),
         limit.map_or(n, |v| v.min(n)),
-        inputs.plan.start.take().unwrap(),
+        start,
         session.identity.instance_id.clone(),
     )?;
     let handle = Run::start(

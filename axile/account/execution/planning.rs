@@ -1,6 +1,5 @@
 //! 执行目标、品种交易窗口和委托限制在同一轮计划上冻结。
 use super::{algorithm::AlgorithmState, driver::Run};
-use crate::runtime::ledger::Ledger;
 use axile_accounting::engine::{self, Plan, Rules};
 use axile_storage::python::json_to_py;
 use pyo3::{
@@ -14,35 +13,22 @@ use std::{
     sync::Arc,
 };
 pub(crate) type Market = (String, bool, i64, u16, Option<i64>);
-#[pyclass]
-pub(crate) struct PreparedExecution {
-    pub start: Option<engine::Start>,
+pub(super) struct PreparedExecution {
+    pub start: engine::Start,
     pub deadlines: Arc<engine::Deadlines>,
-    #[pyo3(get)]
     pub all_closed: bool,
 }
 
-#[pymethods]
-impl PreparedExecution {
-    #[getter]
-    pub fn closed_symbols(&self) -> Vec<String> {
-        self.start
-            .as_ref()
-            .map(|s| s.targets.closed_symbols())
-            .unwrap_or_default()
-    }
-
-    pub fn allows(&self, symbol: &str, now: f64) -> bool {
-        self.deadlines
-            .get(symbol)
-            .is_some_and(|end| end.is_none_or(|t| now < t as f64))
-    }
+pub(super) fn allows(deadlines: &engine::Deadlines, symbol: &str, now: f64) -> bool {
+    deadlines
+        .get(symbol)
+        .is_some_and(|end| end.is_none_or(|t| now < t as f64))
 }
 
 pub(super) struct Inputs {
     pub trigger: String,
     pub account_id: i64,
-    pub plan: PreparedExecution,
+    pub deadlines: Arc<engine::Deadlines>,
     pub quantity: bool,
     pub algorithm: Value,
     pub product_algorithms: Value,
@@ -91,11 +77,10 @@ pub(crate) fn deadlines(market: Market, symbols: Vec<String>) -> Result<engine::
     Ok(allowed)
 }
 
-pub(crate) fn prepare_plan(
-    book: &Ledger,
+pub(super) fn prepare_plan(
+    held: HashSet<String>,
     facts: &serde_json::Value,
     clearing: bool,
-    futures: bool,
     market: Market,
 ) -> crate::runtime::Result<PreparedExecution> {
     let current = facts["curr_target"]
@@ -124,34 +109,35 @@ pub(crate) fn prepare_plan(
         codes("portfolio_closed_symbols"),
         codes("forbidden_symbols"),
         codes("risk_symbols"),
-        futures,
+        market.0 == "cn_futures",
     );
-    let held = book.lock().held_symbols()?;
-    prepare(
-        engine::Start {
-            targets: inputs.into(),
-            clearing,
-        },
-        held,
-        market,
-    )
-}
-
-pub(crate) fn prepare(
-    mut start: engine::Start,
-    held: HashSet<String>,
-    market: Market,
-) -> crate::runtime::Result<PreparedExecution> {
-    let rows = start.targets.candidates(&held, |_| true);
+    let mut targets = engine::Targets::from(inputs);
+    let rows = targets.candidates(&held, |_| true);
     let symbols = rows.iter().filter(|r| !r.3).map(|r| r.0.clone()).collect();
-    let deadlines = Arc::new(deadlines(market,symbols).map_err(crate::runtime::Error::invalid)?);
+    let deadlines = Arc::new(deadlines(market, symbols).map_err(crate::runtime::Error::invalid)?);
     let all_closed = !rows.is_empty() && deadlines.is_empty();
-    start.targets.restrict(deadlines.clone(), rows);
+    targets.restrict(deadlines.clone(), rows);
     Ok(PreparedExecution {
-        start: Some(start),
+        start: engine::Start { targets, clearing },
         deadlines,
         all_closed,
     })
+}
+
+#[test]
+fn night_plan_excludes_day_only_holdings_and_stops_at_gold_close() {
+    let facts = serde_json::json!({
+        "curr_target": {"au2612": 1}, "last_target": {},
+        "portfolio_closed_symbols": [], "forbidden_symbols": [], "risk_symbols": []
+    });
+    let midnight = 86400;
+    let close = midnight + 95400;
+    let market = ("cn_futures".into(), true, midnight, 22 * 60, Some(close));
+    let plan = prepare_plan(HashSet::from(["IF2609".into()]), &facts, false, market).unwrap();
+    assert_eq!(plan.start.targets.closed_symbols(), ["IF2609"]);
+    assert!(!allows(&plan.deadlines, "IF2609", (midnight + 22 * 3600) as f64));
+    assert!(allows(&plan.deadlines, "au2612", (close - 1) as f64));
+    assert!(!allows(&plan.deadlines, "au2612", close as f64));
 }
 
 pub(crate) type ErrorRow = (String, String, bool, Option<f64>);
