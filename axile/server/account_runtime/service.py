@@ -7,10 +7,8 @@ import json
 import re
 from uuid import uuid4
 
-import grpc
 from fastapi import HTTPException
 from google.protobuf.message import DecodeError
-from loguru import logger
 
 from axile.brokers import get_broker_plugin
 from axile.common.serialization import to_payload
@@ -21,7 +19,6 @@ from axile.server._native import _core
 from axile.server.account_config import apply_config
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import activity, orders, providers
-from axile.server.account_runtime.account_pb2_grpc import AccountServiceServicer
 from axile.server.account_runtime.catalog import wire
 from axile.server.account_runtime.changes import TOPICS
 from axile.server.account_runtime.execution import accept, terminate
@@ -30,7 +27,7 @@ from axile.server.account_runtime.history_repair import (
 )
 from axile.server.account_runtime.runtime import AccountRuntime
 from axile.server.account_runtime.state import display_fields
-from axile.server.account_runtime.transport import PROTOCOL_VERSION, Busy, encode, is_web
+from axile.server.account_runtime.transport import PROTOCOL_VERSION, Busy, encode
 from axile.server.native_store import native_call
 from axile.server.rebalance_preview import preview_portfolio
 
@@ -46,7 +43,7 @@ def _valid_watch(request):
     )
 
 
-class AccountService(AccountServiceServicer):
+class AccountService:
     """每个本地端点只服务一个已验证的账户。"""
 
     def __init__(self, runtime: AccountRuntime):
@@ -72,16 +69,15 @@ class AccountService(AccountServiceServicer):
                 self.pending.add(source)
                 self.committed.set()
 
-    async def _changes(self, replies):
+    async def _changes(self, call):
         self.pending.add("ready")
         self.committed.set()
         while True:
             await self.committed.wait()
             self.committed.clear()
             while self.pending:
-                await replies.put(pb.RuntimeFrame(method=self.pending.pop()))
+                await call.write(pb.RuntimeFrame(method=self.pending.pop()).SerializeToString())
             if self.runtime.closing:
-                await replies.put(None)
                 return
 
     async def UpdateConfig(self, request, context):
@@ -156,35 +152,17 @@ class AccountService(AccountServiceServicer):
 
     async def Shutdown(self, request, context):
         """已受理执行保有槽位，不能直接销毁。"""
-        if self.runtime.task or self.runtime.config_task or self.runtime.slot.locked() or self.runtime.terminating:
-            raise Busy("账户正在执行操作")
-        self.runtime.closing = True
-        context.add_done_callback(lambda _: self.shutdown.set())
+        self.runtime.shutdown(self.runtime.slot.locked())
+        self.shutdown.set()
         return pb.Empty()
 
-    async def Execute(self, request, context):
-        """清仓与调仓共用账户准入。"""
-        if is_web(context.invocation_metadata()) and (
-            request.trigger_source != "manual"
-            or request.HasField("supplement_step_id")
-            or request.session_json
-            or not re.fullmatch("[0-9a-f]{32}", request.command_id)
-        ):
-            raise ValueError("浏览器仅允许手动执行")
-        return await asyncio.shield(accept(self.runtime, request))
-
-    async def GetExecution(self, request, context):
-        """仅返回当前账户已受理的执行。"""
-        from axile.server.execution.receipts import receipt
-
-        row = await receipt(request.execution_id, self.runtime.account_id)
-        if not row or row.account_id != self.runtime.account_id:
-            raise LookupError("未受理该执行")
-        return pb.ExecutionStatus(execution_id=row.execution_id, status=row.status.value, kind=row.kind.value)
+    async def Execute(self, call):
+        """浏览器权限与命令身份由账户的原生受理入口检查。"""
+        return await asyncio.shield(accept(self.runtime, call.take_command()))
 
     async def Terminate(self, request, context):
         """明确终止一笔或账户全部执行。"""
-        if is_web(context.invocation_metadata()):
+        if context.web:
             if request.HasField("execution_id") or request.mode not in (
                 pb.TerminateRequest.GRACEFUL,
                 pb.TerminateRequest.CANCEL_PENDING,
@@ -271,14 +249,6 @@ class AccountService(AccountServiceServicer):
         quota = await asyncio.to_thread(providers.snapshot, self.runtime.account_id, display=request.display)
         return pb.Quota(sampled_at_ms=clock_now_ms(), control_json=quota)
 
-    async def MirrorQuota(self, request_iterator, context):
-        """同步保管 Rust 额度水位，独立于展示快照。"""
-        await self.runtime.risk.stream.serve(context)
-
-    async def ShareCatalog(self, request_iterator, context):
-        """主进程提供目录，账户通过同一流共享静态资料。"""
-        await self.runtime.catalog.serve(context)
-
     async def GetInstruments(self, request, context):
         """初始化中也能独立查询柜台，不能等交易槽位。"""
         self.runtime.require_active()
@@ -342,60 +312,26 @@ class AccountService(AccountServiceServicer):
         rows = await self._ctp(lambda owner: ctp.query_catalog(owner, list(request.symbols), by_product=True))
         return pb.Instruments(rows=[wire(row) for row in rows])
 
-    async def Watch(self, requests, context):
-        """复用账户业务流。单项退订或请求错误只结束对应编号。"""
-        if is_web(context.invocation_metadata()):
+    async def Watch(self, call):
+        """Rust 管理订阅编号与背压，Python 只生产当前订阅的业务帧。"""
+        if call.web:
             await self.runtime.current()
-        replies = asyncio.Queue(maxsize=1)
-        tasks = {}
-
-        async def read():
-            async for frame in requests:
-                key = frame.request_id
-                if not key:
-                    if frame.method == "ready" and key not in tasks:
-                        tasks[key] = group.create_task(self._changes(replies))
-                    elif frame.method in TOPICS:
-                        self.runtime.state.notify(*TOPICS[frame.method])
-                    continue
-                if previous := tasks.pop(key, None):
-                    previous.cancel()
-                if frame.HasField("payload"):
-                    task = group.create_task(self._watch_one(frame, replies))
-                    tasks[key] = task
-            await replies.put(None)
-
-        async with asyncio.TaskGroup() as group:
-            reader = group.create_task(read())
-            try:
-                while (reply := await replies.get()) is not None:
-                    if reply.request_id in tasks:
-                        await context.write(reply)
-                        if reply.status:
-                            tasks.pop(reply.request_id, None)
-            finally:
-                reader.cancel()
-                for task in tasks.values():
-                    task.cancel()
-
-    async def _watch_one(self, frame, replies):
-        key = frame.request_id
-        try:
-            request = pb.WatchRequest.FromString(frame.payload)
-            if not _valid_watch(request):
-                raise DecodeError("无效的订阅主题或筛选范围")
-            self.runtime.require_active()
-            async for update in self.runtime.state.watch(self.runtime, request):
-                await replies.put(pb.RuntimeFrame(request_id=key, payload=update.SerializeToString()))
-                del update
-            await replies.put(None)
+            call.finish(b"")
             return
-        except DecodeError:
-            code = grpc.StatusCode.INVALID_ARGUMENT
-        except Exception:
-            logger.exception("账户订阅失败 request_id={}", key)
-            code = grpc.StatusCode.INTERNAL
-        await replies.put(pb.RuntimeFrame(request_id=key, status=code.value[0]))
+        frame = pb.RuntimeFrame.FromString(call.data)
+        if not frame.request_id:
+            if frame.method == "ready":
+                await self._changes(call)
+            elif frame.method in TOPICS:
+                self.runtime.state.notify(*TOPICS[frame.method])
+            return
+        request = pb.WatchRequest.FromString(frame.payload)
+        if not _valid_watch(request):
+            raise DecodeError("无效的订阅主题或筛选范围")
+        self.runtime.require_active()
+        async for update in self.runtime.state.watch(self.runtime, request):
+            await call.write(update.SerializeToString())
+            del update
 
     async def Sync(self, request, context):
         """同步指定账本事实。"""

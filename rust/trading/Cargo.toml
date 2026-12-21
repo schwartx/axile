@@ -8,9 +8,22 @@ publish = false
 crate-type = ["rlib", "cdylib"]
 
 [features]
-python = ["dep:axile-storage", "dep:axile-replay", "dep:pyo3", "dep:serde_json", "dep:zstd"]
+python = [
+    "dep:axile-storage", "dep:axile-replay", "dep:pyo3", "dep:serde_json", "dep:zstd",
+    "dep:tonic", "dep:tokio", "dep:tokio-stream", "dep:tower", "dep:async-stream",
+    "dep:pyo3-async-runtimes", "dep:prost", "dep:prost-build", "dep:protox", "dep:subtle", "dep:http",
+]
 
 [dependencies]
+http = { version = "1", optional = true }
+tonic = { version = "0.14", default-features = false, features = ["server"], optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net"], optional = true }
+tokio-stream = { version = "0.1", features = ["net"], optional = true }
+tower = { version = "0.5", features = ["util"], optional = true }
+async-stream = { version = "0.3", optional = true }
+pyo3-async-runtimes = { version = "0.29", features = ["tokio-runtime"], optional = true }
+prost = { version = "0.14", optional = true }
+subtle = { version = "2", optional = true }
 axile-storage = { path = "../storage", optional = true, features = ["python"] }
 axile-replay = { path = "../replay", optional = true }
 serde_json = { version = "1", optional = true }
@@ -22,6 +35,8 @@ rust_decimal = { version = "1.42.1", default-features = false }
 pyo3 = { version = "0.29.3", features = ["abi3-py312", "extension-module"], optional = true }
 
 [build-dependencies]
+prost-build = { version = "0.14", optional = true }
+protox = { version = "0.10", optional = true }
 serde_json = { version = "1", optional = true }
 zstd = { version = "0.13", optional = true, default-features = false }
 

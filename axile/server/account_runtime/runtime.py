@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import threading
 from functools import partial
-from typing import TYPE_CHECKING
 
 from loguru import logger
 
@@ -16,6 +15,7 @@ from axile.executor.broker import Broker
 from axile.executor.quota import dispatch
 from axile.executor.replay_actions import record_quote
 from axile.ledger import Ledger
+from axile.server._native import _core
 from axile.server._native._trading import PriceData
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import connection, replay
@@ -28,35 +28,37 @@ from axile.server.db.models import Account
 from axile.server.execution.receipts import busy
 from axile.server.native_store import native_call, native_operation
 
-if TYPE_CHECKING:
-    from axile.executor.execution_pump import Executor
 
-
-class AccountRuntime:
+class AccountRuntime(_core.AccountRuntime):
     """账户常驻柜台、账本和交易操作，执行器只存在于单次交易期间。资源锁只保护切换、人工委托和会话收尾。"""
 
     logger = logger
 
+    def __new__(cls, account: Account, binding):
+        """原生运行时持有唯一账本、排程和在途任务。"""
+        from axile.server.account_runtime.schedule import Schedule
+
+        state = AccountState(binding)
+        schedule = Schedule(account, partial(state.notify, pb.WatchRequest.SCHEDULE))
+        runtime = super().__new__(cls, binding.account_id, binding.instance_id, Ledger(), schedule)
+        runtime.state = state
+        return runtime
+
     def __init__(self, account: Account, binding):
         """装配常驻账户资源。"""
         self.broker: Broker | None = None
-        self.ledger = Ledger()
         self.equity = None
-        self.executor: Executor | None = None
         self.resource_lock = threading.RLock()
         self.config = account
         self.plugin: BrokerPlugin | None = None
         self._callback_dispatcher = None
-        from axile.server.account_runtime.schedule import Schedule
 
         self.reconciled_revision: int | None = None
         self.connection_error: BaseException | None = None
         self.next_connect_at = 0.0
         self.retry_at = 0.0
-        self.state = AccountState(binding)
-        self.schedule = Schedule(account, partial(self.state.notify, pb.WatchRequest.SCHEDULE))
         self.risk = Risk(
-            binding,
+            self.quota,
             self.resource_lock,
             self.retire,
             partial(self.state.loop.call_soon_threadsafe, self.state.maintenance.set),
@@ -65,12 +67,7 @@ class AccountRuntime:
         self.generation = 0
         self.slot = asyncio.Lock()
         self.order_lock = asyncio.Lock()
-        self.task: asyncio.Task | None = None
-        self.config_task: asyncio.Task | None = None
         self.repair = None
-        self.terminating: asyncio.Task | None = None
-        self.closing = False
-        self.retired = False
         self.replay_recorder = replay.create_recorder(account, self.state)
 
     def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:
@@ -85,8 +82,7 @@ class AccountRuntime:
 
     def retire(self):
         """停止受理新操作，等待已在途的任务收尾。"""
-        if not self.retired:
-            self.retired = True
+        if self.retire_instance():
             self.state.session_changed()
             self.state.loop.call_soon_threadsafe(self.schedule.changed.set)
 
@@ -94,11 +90,6 @@ class AccountRuntime:
     def broker_type(self):
         """连接存续期间交易接口由本实例的配置确定。"""
         return self.config.broker_type
-
-    @property
-    def account_id(self) -> int:
-        """账户身份固定到进程启动时注册的连接实例。"""
-        return self.state.binding.account_id
 
     @property
     def ready(self):
@@ -185,7 +176,7 @@ class AccountRuntime:
                 recovery_due = await connection.maintain(self)
             except connection.RestartRequired:
                 if not (self.task or self.terminating or self.retired or self.closing):
-                    self.closing = True
+                    self.begin_close()
                     return
                 continue
             deadline = min((t for t in (quota_due, recovery_due) if t is not None), default=None)

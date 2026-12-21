@@ -13,13 +13,10 @@ struct Identity {
     digest: [u8; 32],
 }
 
-#[pyo3::pyclass]
-pub(crate) struct QuotaChannel(Identity);
+pub struct QuotaChannel(Identity);
 
-#[pyo3::pymethods]
 impl QuotaChannel {
-    #[new]
-    fn new(account: i64, instance: String) -> Self {
+    pub fn new(account: i64, instance: String) -> Self {
         Self(Identity {
             account,
             instance,
@@ -28,7 +25,7 @@ impl QuotaChannel {
             digest: [0; 32],
         })
     }
-    fn identity(&mut self, payload: &[u8]) -> Vec<u8> {
+    pub fn identity(&mut self, payload: &[u8]) -> Vec<u8> {
         self.0.sequence += 1;
         self.0.digest = Sha256::digest(payload).into();
         serde_json::to_vec(&self.0).expect("quota identity serializes")

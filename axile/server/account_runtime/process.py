@@ -37,17 +37,14 @@ def _parent_eof(loop, lost, done):
 
 
 async def _serve(account_id, handshake, output, lost, register):
-    import grpc
-
     from axile.executor.algorithms.utils.clock import clock_now_ms
     from axile.server._native import _trading
-    from axile.server.account_runtime.account_pb2_grpc import add_AccountServiceServicer_to_server
     from axile.server.account_runtime.changes import listen
     from axile.server.account_runtime.execution import terminate
     from axile.server.account_runtime.recovery import recover_interrupted
     from axile.server.account_runtime.runtime import AccountRuntime
     from axile.server.account_runtime.service import AccountService
-    from axile.server.account_runtime.transport import OPTIONS, Authorization
+    from axile.server.account_runtime.transport import AccountServer
     from axile.server.connection_state import begin_connection_instance
     from axile.server.core.db import database_path
     from axile.server.core.log_config import setup_logging
@@ -83,19 +80,16 @@ async def _serve(account_id, handshake, output, lost, register):
         if not handshake.get("diagnostic"):
             runtime.schedule.configure()
         service = AccountService(runtime)
-        server = grpc.aio.server(interceptors=[Authorization(handshake["token"])], options=OPTIONS)
-        add_AccountServiceServicer_to_server(service, server)
+        endpoint = AccountServer(service)
         if register is not None:
-            register(server, runtime)
-        socket = handshake.get("socket")
-        transport = grpc.LocalConnectionType.UDS if socket else grpc.LocalConnectionType.LOCAL_TCP
-        port = server.add_secure_port(socket or "127.0.0.1:0", grpc.local_server_credentials(transport))
+            register(endpoint, runtime)
         tasks = []
         lifetime.enter_context(listen(service.database_changed))
         close_storage = _trading.start_account_storage(runtime.ledger, database, account_id)
+        server = endpoint.listen(str(database), handshake["token"], handshake.get("socket"))
+        serving = asyncio.create_task(endpoint.serve(server))
         try:
-            await server.start()
-            output.write(f"{port} {binding.instance_id} {binding.config_key}\n")
+            output.write(f"{server.port} {binding.instance_id} {binding.config_key}\n")
             output.close()
             tasks = [
                 asyncio.create_task(runtime.maintain()),
@@ -104,10 +98,10 @@ async def _serve(account_id, handshake, output, lost, register):
                 asyncio.create_task(lost.wait()),
                 asyncio.create_task(runtime.schedule.run(runtime)),
             ]
-            completed, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            completed, _ = await asyncio.wait([serving, *tasks], return_when=asyncio.FIRST_COMPLETED)
             for task in completed:
                 task.result()
-            runtime.closing = True
+            runtime.begin_close()
             if lost.is_set() and runtime.task and runtime.executor is None:
                 await asyncio.gather(asyncio.shield(runtime.task), return_exceptions=True)
             if lost.is_set() and runtime.terminating:
@@ -126,7 +120,7 @@ async def _serve(account_id, handshake, output, lost, register):
                 if runtime.task:
                     await runtime.task
         finally:
-            runtime.closing = True
+            runtime.begin_close()
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
@@ -142,7 +136,9 @@ async def _serve(account_id, handshake, output, lost, register):
                 runtime.risk.stream.end_stream()
                 runtime.state.end_stream()
                 service.committed.set()
-                await server.stop(0.2)
+                serving.cancel()
+                await asyncio.gather(serving, return_exceptions=True)
+                await native_call(server.stop)
 
 
 async def _start(account_id, output, register):

@@ -100,7 +100,9 @@ async def _bootstrap(account_id, process, unix_socket, diagnostic):
         ),
         grpc.access_token_call_credentials(token),
     )
-    channel = grpc.aio.secure_channel(socket or f"127.0.0.1:{int(port)}", credentials, options=OPTIONS)
+    # UDS 默认把转义后的文件路径当作 HTTP/2 主机名，tonic 会拒绝该请求。
+    options = OPTIONS + (("grpc.default_authority", "localhost"),) if unix_socket else OPTIONS
+    channel = grpc.aio.secure_channel(socket or f"127.0.0.1:{int(port)}", credentials, options=options)
     try:
         stub = AccountServiceStub(channel)
         response = await stub.Identify(pb.Empty(), timeout=5, wait_for_ready=True)

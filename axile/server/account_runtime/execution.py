@@ -48,71 +48,48 @@ class CancelledBeforeStart(Exception):
     """准备期间被取消或失去补发需求。"""
 
 
-async def _save_acceptance(runtime, request, execution_id, kind, market):
-    clear = kind == ExecutionKind.CLEAR_POSITIONS
-    step = None if clear else request.supplement_step_id or None
+async def _save_acceptance(runtime, command, execution_id, market):
     account = runtime.config
-    context = supplements.calendar_context(account, market) if step else {}
-    now = context["now"] if step else now_str()
-    data = {
-        "account_id": runtime.account_id,
-        "instance_id": runtime.state.binding.instance_id,
-        "execution_id": execution_id,
-        "command_id": request.command_id,
-        "kind": kind,
-        "created_at": now,
-        "broker_type": account.broker_type,
-        "trigger_source": "empty_positions" if clear else request.trigger_source,
-        "supplement_step_id": step,
-        "algorithm": admission_algorithm(account, clear=clear),
-        **context,
-    }
-    accepted = await native_operation("execution_accepted", data)
-    if accepted and clear:
+    clear = command.kind == ExecutionKind.CLEAR_POSITIONS
+    context = supplements.calendar_context(account, market) if command.supplement else {}
+    now = context["now"] if context else now_str()
+    await native_call(
+        command.save,
+        db.database_path(),
+        execution_id,
+        account.broker_type,
+        now,
+        admission_algorithm(account, clear=clear),
+        context.get("calendar_status_by_broker"),
+    )
+    if clear:
         # 停调度和受理已在同一事务提交，不再发第二次配置写入。
         account.updated_at = now
         runtime.schedule.stop()
-    return accepted
 
 
-async def accept(runtime: AccountRuntime, request: pb.ExecuteRequest, *, market=None):
-    """只受理空闲账户；重复请求查原凭据，不产生下一笔交易。"""
-    if request.kind not in (pb.ExecuteRequest.REBALANCE, pb.ExecuteRequest.CLEAR_POSITIONS) or not request.command_id:
-        raise ValueError("缺少执行类型或请求标识")
-    kind = ExecutionKind(pb.ExecuteRequest.Kind.Name(request.kind).lower())
-    if kind == ExecutionKind.CLEAR_POSITIONS and (request.supplement_step_id or request.trigger_source != "manual"):
-        raise ValueError("清仓只允许手动发起")
-    occupied = runtime.task is not None
-    if not occupied and (
-        runtime.closing or runtime.retired or runtime.terminating or runtime.config_task or runtime.slot.locked()
-    ):
-        raise Busy("账户正在执行操作")
-    # 首次 await 前占位；忙时只查原请求回执，绝不等空闲后补跑。
+async def accept(runtime: AccountRuntime, command, *, market=None):
+    """先占位再等待数据库。调用方离开后，已受理的交易仍由账户完成。"""
     owner = asyncio.current_task()
-    if not occupied:
-        runtime.task = owner
+    reserved = runtime.reserve(owner, command, runtime.slot.locked())
     try:
-        previous = await receipts.receipt(request.command_id, runtime.account_id)
+        previous = await native_call(command.previous, db.database_path(), reserved)
         if previous:
-            if previous.account_id != runtime.account_id or previous.kind != kind:
-                raise ValueError("执行身份冲突")
-            return pb.ExecutionAccepted(execution_id=previous.execution_id)
-        if occupied:
-            raise Busy("账户已有执行")
+            return pb.ExecutionAccepted(execution_id=previous)
         await runtime.current()
+        kind = ExecutionKind(command.kind)
         if market is None:
             market = market_session(runtime.config, clear=kind == ExecutionKind.CLEAR_POSITIONS)
         key = new_execution_id()
         try:
-            if not await _save_acceptance(runtime, request, key, kind, market):
-                raise Busy("账户已有未收尾执行")
+            await _save_acceptance(runtime, command, key, market)
         except _core.NativeError as exc:
             if exc.args[0] == "SCHEDULE_STOPPED":
                 runtime.schedule.stop()
             if exc.args[0] in ("SUPPLEMENT_NOT_RUNNABLE", "SCHEDULE_STOPPED"):
                 raise Busy("调度请求已失效") from exc
             raise
-        runtime.executor = Executor(
+        executor = Executor(
             runtime.config,
             runtime.ledger,
             key,
@@ -120,13 +97,12 @@ async def accept(runtime: AccountRuntime, request: pb.ExecuteRequest, *, market=
             loop=runtime.state.loop,
             notify=partial(runtime.state.notify, pb.WatchRequest.EXECUTION),
         )
-        runtime.catalog.last_execution = runtime.executor.changed_at
+        runtime.launch(asyncio.create_task(_run(runtime, executor, market)), executor)
+        runtime.catalog.last_execution = executor.changed_at
         runtime.state.execution_changed()
-        runtime.task = asyncio.create_task(_run(runtime, runtime.executor, market))
         return pb.ExecutionAccepted(execution_id=key)
     finally:
-        if not occupied and runtime.task is owner:
-            runtime.task = None
+        if reserved and runtime.release(owner):
             runtime.state.maintenance.set()
 
 
@@ -306,8 +282,7 @@ async def _run(runtime, pump, market):
             evidence = records.input_facts(account, evidence, target, {}, clear=clear)
         await _record_failure(runtime, pump, evidence, action, exc, partial_result=partial_result)
     finally:
-        runtime.executor = None
-        runtime.task = None
+        runtime.release(asyncio.current_task())
         runtime.state.execution_changed()
 
 
@@ -317,13 +292,10 @@ async def terminate(runtime: AccountRuntime, request):
     reason = request.reason if request.HasField("reason") else None
     cancelled = False
     primary = None
-    if runtime.terminating:
-        raise Busy("正在终止账户执行")
-    runtime.terminating = asyncio.current_task()
+    accepting = runtime.begin_termination(asyncio.current_task())
     try:
-        # 只等待已占位的受理写入，不等待交易任务结束。
-        if runtime.task and runtime.executor is None:
-            await asyncio.gather(asyncio.shield(runtime.task), return_exceptions=True)
+        if accepting is not None:
+            await asyncio.gather(asyncio.shield(accepting), return_exceptions=True)
         if request.HasField("execution_id"):
             row = await receipts.receipt(request.execution_id, runtime.account_id)
             if not row or row.account_id != runtime.account_id:
@@ -341,10 +313,9 @@ async def terminate(runtime: AccountRuntime, request):
                 _interrupt(runtime, state, mode)
             primary = primary or state
     finally:
-        runtime.terminating = None
+        runtime.end_termination()
         runtime.state.maintenance.set()
-        if runtime.schedule.pending:
-            runtime.schedule.refresh = True
+        if runtime.schedule.invalidate_pending():
             runtime.schedule.changed.set()
     runtime.state.notify(pb.WatchRequest.EXECUTION)
     return pb.Termination(

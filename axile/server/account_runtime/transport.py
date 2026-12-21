@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
-import secrets
+from types import SimpleNamespace
 
 import grpc
 from google.protobuf.descriptor_pb2 import MethodOptions
+from google.protobuf.message import DecodeError
 from loguru import logger
 
 from axile.executor.instrument_catalog import CatalogError
+from axile.server._native._core import Busy
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.error_details import exception_details
@@ -26,18 +29,9 @@ RUNTIME_METHODS = {
 }
 
 
-def is_web(metadata) -> bool:
-    """代理固定添加传输标记，不转发浏览器提供的元数据。"""
-    return ("x-axile-transport", "websocket") in metadata
-
-
 def encode(value) -> bytes:
     """保留现有公开 JSON 的整数、可选字段及原始时间精度。"""
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
-
-
-class Busy(RuntimeError):
-    """当前操作不能与已受理的账户任务并发。"""
 
 
 class AccountRPCError(RuntimeError):
@@ -81,53 +75,83 @@ OPTIONS = (
 )
 
 
-class Authorization(grpc.aio.ServerInterceptor):
-    """鉴权发生在读取业务请求之前，未授权的流也不能订阅。"""
+def _status(exc):
+    if getattr(exc, "reason_code", None) == "CTP_NOT_INITIALIZED":
+        return grpc.StatusCode.FAILED_PRECONDITION, "柜台尚未初始化"
+    if isinstance(exc, Busy):
+        return grpc.StatusCode.ABORTED, str(exc)
+    if isinstance(exc, TimeoutError):
+        return grpc.StatusCode.DEADLINE_EXCEEDED, "交易接口操作超时"
+    if isinstance(exc, (ConnectionError, CatalogError)):
+        return grpc.StatusCode.FAILED_PRECONDITION, "账户会话或合约来源不可用"
+    if isinstance(exc, LookupError):
+        return grpc.StatusCode.NOT_FOUND, "未找到对应账户记录"
+    if isinstance(exc, NotImplementedError):
+        return grpc.StatusCode.UNIMPLEMENTED, "交易接口不支持此操作"
+    if isinstance(exc, (ValueError, DecodeError)):
+        return grpc.StatusCode.INVALID_ARGUMENT, "请求参数或账户身份无效"
+    return grpc.StatusCode.INTERNAL, "操作未完成，请核对账户状态"
 
-    def __init__(self, token: str):
-        self.authorization = f"Bearer {token}"
 
-    async def intercept_service(self, continuation, handler_call_details):
-        """把可处理的准入错误映射到原生状态，SDK 异常原文留在进程内。"""
-        supplied = dict(handler_call_details.invocation_metadata).get("authorization", "")
-        if not isinstance(supplied, str) or not secrets.compare_digest(self.authorization, supplied):
+class AccountServer:
+    """tonic 持有传输层，账户循环只运行协议中声明的业务处理函数。"""
 
-            async def reject(request, context):
-                await context.abort(grpc.StatusCode.UNAUTHENTICATED, "账户凭证无效")
+    def __init__(self, service):
+        self.service = service
+        self.handlers = []
 
-            return grpc.stream_stream_rpc_method_handler(reject)
-        if is_web(handler_call_details.invocation_metadata) and handler_call_details.method not in RUNTIME_METHODS:
+    def add_generic_rpc_handlers(self, handlers):
+        """保留本地回放入口注册的额外内部方法。"""
+        self.handlers.extend(handlers)
 
-            async def deny(request, context):
-                await context.abort(grpc.StatusCode.PERMISSION_DENIED, "该操作仅限内部调用")
+    def listen(self, database, token, socket=None):
+        """只把浏览器准入清单交给原生端点。"""
+        return self.service.runtime.listen(database, token, set(RUNTIME_METHODS), socket)
 
-            return grpc.stream_stream_rpc_method_handler(deny)
-        handler = await continuation(handler_call_details)
-        if handler is None or (method := handler.unary_unary) is None:
-            return handler
+    async def serve(self, server):
+        """每个 RPC 独立执行。远端关闭时撤销对应任务，交易受理仍由账户接管。"""
+        tasks = {}
+        async with asyncio.TaskGroup() as group:
+            while True:
+                key, call = await server.receive()
+                if call is None:
+                    if task := tasks.get(key):
+                        task.cancel()
+                else:
+                    task = group.create_task(self._invoke(call))
+                    tasks[key] = task
+                    task.add_done_callback(lambda _, k=key: tasks.pop(k, None))
+                del call
 
-        async def invoke(request, context):
-            try:
-                return await method(request, context)
-            except Exception as exc:
+    async def _invoke(self, call):
+        try:
+            if call.method == "Watch":
+                await self.service.Watch(call)
+            elif call.method == "ShareCatalog":
+                await self.service.runtime.catalog.serve(call)
+            elif call.method == "Execute":
+                result = await self.service.Execute(call)
+                call.finish(result.SerializeToString())
+            elif method := _SERVICE.methods_by_name.get(call.method):
+                request = getattr(pb, method.input_type.name).FromString(call.data)
+                result = await getattr(self.service, call.method)(request, call)
+                call.finish(result.SerializeToString())
+            else:
+                await self._extension(call)
+        except Exception as exc:
+            if not call.cancelled():
+                code, message = _status(exc)
+                if code == grpc.StatusCode.INTERNAL:
+                    logger.exception("账户操作失败 method={}", call.method)
                 details = exception_details(exc)
                 details["retry_after"] = getattr(exc, "retry_after", 0)
-                context.set_trailing_metadata((("axile-error-bin", json.dumps(details, ensure_ascii=False).encode()),))
-                if getattr(exc, "reason_code", None) == "CTP_NOT_INITIALIZED":
-                    await context.abort(grpc.StatusCode.FAILED_PRECONDITION, "柜台尚未初始化")
-                if isinstance(exc, Busy):
-                    await context.abort(grpc.StatusCode.ABORTED, str(exc))
-                if isinstance(exc, TimeoutError):
-                    await context.abort(grpc.StatusCode.DEADLINE_EXCEEDED, "交易接口操作超时")
-                if isinstance(exc, (ConnectionError, CatalogError)):
-                    await context.abort(grpc.StatusCode.FAILED_PRECONDITION, "账户会话或合约来源不可用")
-                if isinstance(exc, LookupError):
-                    await context.abort(grpc.StatusCode.NOT_FOUND, "未找到对应账户记录")
-                if isinstance(exc, NotImplementedError):
-                    await context.abort(grpc.StatusCode.UNIMPLEMENTED, "交易接口不支持此操作")
-                if isinstance(exc, ValueError):
-                    await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "请求参数或账户身份无效")
-                logger.exception("账户操作失败 method={}", handler_call_details.method)
-                await context.abort(grpc.StatusCode.INTERNAL, "操作未完成，请核对账户状态")
+                call.fail(code.value[0], message, json.dumps(details, ensure_ascii=False).encode())
+        finally:
+            call.finish(None)
 
-        return grpc.unary_unary_rpc_method_handler(invoke, handler.request_deserializer, handler.response_serializer)
+    async def _extension(self, call):
+        for handler in self.handlers:
+            if method := handler.service(SimpleNamespace(method=call.method)):
+                call.finish(await method.unary_unary(call.data, call))
+                return
+        call.fail(grpc.StatusCode.UNIMPLEMENTED.value[0], "未知账户方法", None)

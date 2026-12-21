@@ -26,7 +26,7 @@ const EVIDENCE_INPUT_STAGES: [&str; 6] = [
     "portfolio_operation",
 ];
 
-pub(crate) fn raise(error: AnalysisError) -> PyErr {
+pub fn raise(error: AnalysisError) -> PyErr {
     use std::error::Error;
     Python::attach(|py| {
         let exception = NativeError::new_err((error.code.clone(), error.error.clone()));
@@ -693,7 +693,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     m.add_class::<Store>()?;
     m.add_class::<crate::control_monitor::QuotaMonitor>()?;
-    m.add_class::<crate::quota_mirror::QuotaChannel>()?;
     m.add_class::<crate::quota_mirror::QuotaMirror>()?;
     m.add("TRANSFER_PACKAGE_VERSION", 1)?;
     m.add_class::<EvidenceCancellation>()?;

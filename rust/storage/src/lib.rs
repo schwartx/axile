@@ -31,7 +31,7 @@ pub use control_monitor::{effective_window, quota_rules};
 pub use control_policy_python::input as control_input;
 pub use control_store::{flush_records, load_baseline};
 #[cfg(feature = "python")]
-pub use quota_mirror::QuotaMessage;
+pub use quota_mirror::{QuotaChannel, QuotaMessage};
 pub(crate) mod cost_summary;
 mod ctp_fees;
 mod ctp_settlement;
@@ -79,6 +79,8 @@ pub(crate) mod portfolio_ops;
 #[cfg(feature = "python")]
 pub mod python;
 pub(crate) mod receipts;
+#[cfg(feature = "python")]
+pub use receipts::{accept as execution_accepted, lookup as execution_receipt};
 pub mod replay;
 pub(crate) mod result_reader;
 pub(crate) mod schedule;

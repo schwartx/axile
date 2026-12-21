@@ -33,8 +33,8 @@ def verify_trading(module):
         raise RuntimeError('Missing account ledger')
     if not all(callable(getattr(module, name, None)) for name in ('OrderSweep','preview_weights','clear_targets','closed_result','stage_execution','futures_scope')):
         raise RuntimeError('Missing account operations')
-    if not all(callable(getattr(module.Risk, method, None)) for method in ('control_baseline', 'open_control', 'control_snapshot', 'control_records',
-            'enqueue', 'poll', 'release', 'control_fields', 'control_mirror', 'confirm', 'finish')):
+    if not all(callable(getattr(module.Risk, method, None)) for method in ('open_control', 'open_message', 'control_snapshot', 'flush_control',
+            'wait_control', 'close_control', 'interrupt', 'control_fields', 'control_mirror', 'confirm', 'finish')):
         raise RuntimeError('Missing account risk control')
     if not all(callable(getattr(module.Executor, method, None)) for method in ('advance', 'respond', 'strategy_position', 'execution_result')):
         raise RuntimeError('Missing execution engine')
@@ -60,7 +60,7 @@ if getattr(module, 'EXECUTION_REPLAY_SCHEMA', None) != 2 or not hasattr(module.E
 if getattr(module, 'TRANSFER_PACKAGE_VERSION', None) != 1:
     raise RuntimeError('Native extension requires transfer package API 1')
 required = (
-    'Store', 'cash_flow_operation', 'close_database', 'journal', 'activity_symbols', 'execution_records',
+    'AccountRuntime', 'Schedule', 'QuotaMirror', 'Store', 'cash_flow_operation', 'close_database', 'journal', 'activity_symbols', 'execution_records',
     'execution_record_detail', 'asset_snapshots',
     'account_performance', 'analysis_query', 'analysis_save_quotes', 'analysis_update', 'account_returns', 'latest_execution_event', 'latest_cash_flow_change', 'last_execution', 'account_directory',
     'analysis_commit_confirmed',
@@ -72,7 +72,7 @@ required = (
     'account_public', 'cash_flow_operation', 'account_archive', 'execution_read', 'supplement_create_group',
     'resident_accounts', 'notifications_get_system_json',
     'AccountControlOverride', 'EffectiveAccountControlPolicy',
-    'notifications_pending', 'execution_accepted', 'execution_started', 'execution_receipts', 'execution_cancel_requested', 'execution_receipt', 'control_open', 'control_flush', 'control_recover', 'resolve_control_policy',
+    'notifications_pending', 'execution_accepted', 'execution_started', 'execution_receipts', 'execution_cancel_requested', 'execution_receipt', 'control_monitor_recover', 'resolve_control_policy',
     'logging_start', 'logging_emit', 'logging_stats', 'logging_close',
     'logging_console', 'logging_archive', 'logging_span', 'logging_scope',
     'logging_invalid', 'logging_console_failed', 'logging_archive_failed',

@@ -68,7 +68,8 @@ class CatalogProvider:
     async def serve(self, context) -> None:
         """每个流只允许一问一答。超时或取消后整流作废，迟到响应无法被复用。"""
         if self._stream is not None:
-            await context.abort(grpc.StatusCode.ALREADY_EXISTS, "目录已有订阅")
+            context.fail(grpc.StatusCode.ALREADY_EXISTS.value[0], "目录已有订阅", None)
+            return
         ended = asyncio.Event()
         self._stream = context, ended
         self._connected.set()
@@ -107,10 +108,8 @@ class CatalogProvider:
             demand.enabled = self.account.is_started
             demand.last_execution = self.last_execution
             try:
-                await context.write(demand)
-                reply = await context.read()
-                if not isinstance(reply, pb.CatalogReply):
-                    raise CatalogError("合约目录连接已结束")
+                await context.write(demand.SerializeToString())
+                reply = pb.CatalogReply.FromString(await context.read())
             except BaseException:
                 ended.set()
                 raise

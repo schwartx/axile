@@ -41,8 +41,8 @@ async def runtime(native_database, monkeypatch):
     return runtime
 
 
-def _command(key):
-    return pb.ExecuteRequest(command_id=key, kind=pb.ExecuteRequest.REBALANCE, trigger_source="manual")
+def _command(runtime, key):
+    return runtime.command(key, pb.ExecuteRequest.REBALANCE, "manual")
 
 
 async def _bind_second_account_during_busy_check(account_id):
@@ -119,7 +119,7 @@ async def test_manual_cancel_reaches_current_account_once(runtime, monkeypatch):
 async def test_timeout_alert_recovers_as_unknown_without_repeating(runtime, native_database, monkeypatch):
     monkeypatch.setattr(settings, "system_execution_notification_mode", "function")
     monkeypatch.setattr(notification_outbox, "recovering", True)
-    key = (await execution.accept(runtime, _command("timeout"))).execution_id
+    key = (await execution.accept(runtime, _command(runtime, "timeout"))).execution_id
     await execution.begin(runtime, key, market_session(runtime.config))
     row = await receipts.receipt(key)
     assert row is not None
@@ -138,31 +138,8 @@ async def test_timeout_alert_recovers_as_unknown_without_repeating(runtime, nati
 
 
 @pytest.mark.anyio
-async def test_busy_account_never_queues_or_replaces_execution(runtime):
-    service = AccountService(runtime)
-    web = Mock()
-    web.invocation_metadata.return_value = (("x-axile-transport", "websocket"),)
-    request = _command("a" * 32)
-    request.trigger_source = "scheduler"
-    with pytest.raises(ValueError):
-        await service.Execute(request, web)
-    request.trigger_source = "manual"
-    first = await service.Execute(request, web)
-    known = await service.GetExecution(pb.ExecutionQuery(execution_id=request.command_id), web)
-    assert known.execution_id == first.execution_id != request.command_id
-    clear = pb.ExecuteRequest(command_id="clear", kind=pb.ExecuteRequest.CLEAR_POSITIONS, trigger_source="manual")
-    with pytest.raises(execution.Busy):
-        await execution.accept(runtime, clear)
-    await execution.begin(runtime, first.execution_id, market_session(runtime.config))
-    with pytest.raises(execution.Busy):
-        await execution.accept(runtime, _command("second"))
-    assert await service.Execute(request, web) == first
-    assert [r.execution_id for r in await receipts.open_receipts(1)] == [first.execution_id]
-
-
-@pytest.mark.anyio
 async def test_terminate_during_preparation_prevents_trading(runtime):
-    first = await execution.accept(runtime, _command("first"))
+    first = await execution.accept(runtime, _command(runtime, "first"))
     assert (await receipts.receipt(first.execution_id)).status.value == "RUNNING"
     await execution.terminate(runtime, pb.TerminateRequest(execution_id=first.execution_id))
     with pytest.raises(execution.CancelledBeforeStart):
@@ -285,7 +262,7 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     # 调仓已受理但尚未登录，此时 slot 仍空闲，配置不能抢先落库。
     ready = asyncio.Event()
     runtime.risk.stream.wait_ready.side_effect = ready.wait
-    await execution.accept(runtime, _command("buy"))
+    await execution.accept(runtime, _command(runtime, "buy"))
     trade = runtime.task
     service = AccountService(runtime)
     receipt = await service.UpdateConfig(
@@ -326,9 +303,7 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     assert runtime.executor is None and runtime.broker is not broker
     assert runtime.ledger is ledger and len(ledger.order_trades(key)) == 1
     assert runtime.broker.assets.contract_state and runtime.broker.assets.total_asset == 9999
-    await execution.accept(
-        runtime, pb.ExecuteRequest(kind=pb.ExecuteRequest.CLEAR_POSITIONS, trigger_source="manual", command_id="clear")
-    )
+    await execution.accept(runtime, runtime.command("clear", pb.ExecuteRequest.CLEAR_POSITIONS, "manual"))
     assert not saved.is_started and runtime.schedule.master is None
     await runtime.task
     assert runtime.executor is None

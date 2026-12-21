@@ -12,7 +12,6 @@ from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso
 from axile.executor.quota import AccountRisk, Quota, account_control_scope
 from axile.server._native import _core
 from axile.server.account_runtime import providers
-from axile.server.account_runtime.mirror import QuotaStream
 from axile.server.core.db import database_path
 from axile.server.native_store import native_call
 
@@ -20,8 +19,8 @@ from axile.server.native_store import native_call
 class Risk:
     """执行、目录、人工操作和后台维护共享账户额度。"""
 
-    def __init__(self, binding, resource_lock, retire, wake):
-        self.stream = QuotaStream(binding)
+    def __init__(self, stream, resource_lock, retire, wake):
+        self.stream = stream
         self._resource_lock = resource_lock
         self._retire = retire
         self._wake = wake
