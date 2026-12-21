@@ -189,7 +189,7 @@ function ControlRuleField({
   const meta = RULES.find((item) => item.key === ruleKey)!
   const active = Boolean(custom)
   const effective = resolveAccountControlRule(preset, custom)
-  /** min_interval_ms 是渠道硬保护，不允许显式不限制 */
+  /** min_interval_ms 是交易接口硬保护，不允许显式不限制 */
   const allowUnlimited = ruleKey !== 'min_interval_ms'
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')

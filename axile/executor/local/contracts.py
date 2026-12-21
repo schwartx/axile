@@ -1,15 +1,13 @@
 """合约跟随的数据适配。估值和逐笔委托共享原生结算规则。"""
 
 from datetime import datetime, timedelta
-from itertools import batched
 from typing import Any
 
-from axile.channels import get_channel
-from axile.channels.rebalance_signal import SignalAccountConfig, signal_market_descriptor
+from axile.brokers import get_broker_plugin
+from axile.brokers.rebalance_signal import SignalAccountConfig, signal_market_descriptor
 from axile.common.serialization import copy_data, encode_fields
 from axile.executor.constants.trading import PositionDirection
 from axile.server._native._trading import AccountAssets, Position
-from axile.server.portfolio_runner import QUERY_BATCH_SIZE
 
 
 def _positions(data: dict) -> list[Position]:
@@ -44,7 +42,7 @@ class ContractSimulation:
         assets = queries.assets
         if descriptor.currency and assets.currency.strip().upper() != descriptor.currency.upper():
             raise ValueError(f"{market} 跟随账户需要以 {descriptor.currency} 计价")
-        self.plugin = get_channel(descriptor.channel)
+        self.plugin = get_broker_plugin(descriptor.broker_type)
         self.queries = queries
         self.config = config
         self.contracts: dict[str, dict[str, Any]] = {}
@@ -59,8 +57,8 @@ class ContractSimulation:
         if not symbols:
             return
         missing = [symbol for symbol in symbols if symbol not in self.parameters]
-        for batch in batched(missing, QUERY_BATCH_SIZE):
-            self.parameters.update(self.queries.contract_parameters(list(batch)))
+        if missing:
+            self.parameters.update(self.queries.contract_parameters(missing))
         self.queries.ensure_quotes(symbols)
 
     def _opening(self, assets: AccountAssets, anchors: dict[str, float]) -> dict:
@@ -95,7 +93,7 @@ class ContractSimulation:
             raise ValueError(f"{symbol} 缺少信号行情")
         adapter = self.plugin.signal_contract
         if adapter is None:
-            raise ValueError(f"{symbol} 渠道不支持合约模拟")
+            raise ValueError(f"{symbol} 交易接口不支持合约模拟")
         params = self.parameters.get(symbol)
         if not params:
             raise ValueError(f"{symbol} 未从所选账户读到保证金和费率")

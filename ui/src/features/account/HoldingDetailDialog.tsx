@@ -10,7 +10,7 @@ import { holdingActions, holdingBook, holdingTarget, projectHolding, sameHolding
 import { executableTargetFallbackText, quantityText, sizingAvailabilityText, sizingFormulas, sizingNumber, sizingReasonText, weightText } from '@/features/account/sizingEvidenceModel'
 import type { OrdersState } from '@/features/account/useCurrentOrders'
 import { displayCurrencyUnit } from '@/lib/format'
-import type { ChannelCapability, Position, TargetSizingRow, TargetWeightSnapshot } from '@/types/api'
+import type { BrokerCapability, Position, TargetSizingRow, TargetWeightSnapshot } from '@/types/api'
 
 interface HoldingDetailProps {
   estimate: Estimate | null
@@ -22,7 +22,7 @@ interface HoldingDetailProps {
   target: TargetWeightSnapshot | null
   orders: OrdersState
   currency?: string
-  units?: ChannelCapability['units']
+  units?: BrokerCapability['units']
   dataStale?: boolean
   refreshing?: boolean
   restoreFocus?: boolean

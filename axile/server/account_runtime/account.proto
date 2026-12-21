@@ -44,8 +44,8 @@ service AccountService {
   rpc UpdateConfig(ConfigUpdate) returns (ConfigReceipt) { option (runtime_access) = IMMEDIATE_LARGE; }
   rpc WaitConfig(ConfigReceipt) returns (CommandResult) { option (runtime_access) = STANDARD; }
   rpc ScheduleIdle(Empty) returns (IdleWindow);
-  rpc GetQuota(Empty) returns (Quota);
-  rpc MirrorQuota(stream QuotaAck) returns (stream QuotaMessage);
+  rpc GetQuota(QuotaRequest) returns (Quota);
+  rpc MirrorQuota(stream QuotaPacket) returns (stream QuotaPacket);
   rpc GetConnectionTable(ConnectionStep) returns (ConnectionTable) { option (runtime_access) = STANDARD; }
   rpc Watch(stream RuntimeFrame) returns (stream RuntimeFrame) { option (runtime_access) = STANDARD; }
   rpc Sync(SyncRequest) returns (SyncResult) { option (runtime_access) = STANDARD; }
@@ -134,7 +134,7 @@ message Termination {
 }
 message Assets {
   reserved 1 to 6;
-  // Full public AccountAssets representation, including channel-specific positions.
+  // Full public AccountAssets representation, including broker-specific positions.
   bytes assets_json = 7;
 }
 message StatementDate { string day = 1; }
@@ -218,7 +218,7 @@ message Instruments { repeated Instrument rows = 1; }
 // One outstanding demand per stream. Native unary GetInstruments remains independent.
 message CatalogDemand {
   string source_epoch = 1;
-  string channel = 2;
+  string broker_type = 2;
   bool enabled = 3;
   string last_execution = 4;
   repeated string symbols = 5;
@@ -290,7 +290,7 @@ message RepairProgress { string progress_id = 1; uint32 done = 2; uint32 total =
 message AccountBasic {
   string name = 1;
   optional string remark = 2;
-  string trade_channel = 3;
+  string broker_type = 3;
   string market = 4;
   string currency = 5;
   optional double long_leverage = 6;
@@ -304,6 +304,7 @@ message AccountSchedule {
   optional string next_run_time = 3;
 }
 message Equity { int64 sampled_at_ms = 1; optional bytes estimate_json = 2; }
+message QuotaRequest { bool display = 1; }
 message Quota { int64 sampled_at_ms = 1; optional bytes control_json = 2; }
 message AccountUpdate {
   int64 account_id = 14;
@@ -334,51 +335,14 @@ message AccountUpdate {
   reserved 12, 13;
 }
 
-// One outstanding acknowledgement per stream. The sequence is scoped to a stream epoch.
-message QuotaAck {
-  int64 account_id = 1;
-  string instance_id = 2;
-  string session_id = 3;
-  string epoch = 4;
-  uint64 sequence = 5;
-}
-message QuotaDelta {
-  int64 account_id = 1;
-  string execution_id = 2;
-  string context_kind = 3;
-  string source = 4;
-  string control_date = 5;
-  string bucket_type = 6;
-  string bucket_start = 7;
-  string scope_type = 8;
-  optional string symbol = 9;
-  string operation = 10;
-  int64 delta_count = 11;
-  int64 last_allowed_ms = 12;
-  string delta_uid = 13;
-}
-message QuotaSession {
-  string execution_id = 1;
-  string context_kind = 2;
-  string source = 3;
-  string timezone = 4;
-  int64 started_at_ms = 5;
-}
-message QuotaMessage {
-  QuotaAck identity = 1;
-  repeated QuotaDelta deltas = 2;
-  // Committed counts cover only the listed session buckets.
-  map<string, int64> committed = 3;
-  optional bytes warning_event_json = 4;
-  QuotaSession opened = 5;
-  bool closed = 6;
-}
+// ACK echoes the opaque identity only.
+message QuotaPacket { bytes identity = 1; bytes payload = 2; }
 
 // WatchAccounts is local to Runtime Proxy (account_id = 0, empty request).
 message ArchivedAccount {
   int64 account_id = 1;
   string name = 2;
-  string trade_channel = 3;
+  string broker_type = 3;
   string market = 4;
   optional int64 portfolio_id = 5;
   string archived_at = 6;

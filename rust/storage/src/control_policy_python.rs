@@ -25,7 +25,7 @@ impl From<ConfigError> for PyErr {
     }
 }
 
-pub(crate) fn input(value: &Bound<'_, PyAny>) -> PyResult<Value> {
+pub fn input(value: &Bound<'_, PyAny>) -> PyResult<Value> {
     input_at(value, &mut Vec::new())
 }
 
@@ -227,7 +227,6 @@ fn control_input(
             .iter()
             .map(|(k, v)| (k.clone(), control_rules(v)))
             .collect(),
-        BTreeMap::new(),
     )
 }
 model!(AccountControlPolicy, {
@@ -250,7 +249,13 @@ model!(AccountControlPolicy, {
 model!(EffectiveAccountControlPolicy, {
     pub(crate) fn flow_input(&self) -> Policy {
         let mut policy = control_input(&self.timezone, &self.operations, &self.groups);
-        policy.3.clone_from(&self.operation_groups);
+        for op in self.operation_groups.keys() {
+            policy
+                .1
+                .entry(op.clone())
+                .or_insert_with(|| (100, [None; 3], None, None, Vec::new()))
+                .4 = self.groups_for(op);
+        }
         policy
     }
     fn operation(&self, key: &str) -> Option<AccountControlOperationPolicy> {
@@ -300,8 +305,8 @@ fn override_input(value: &Bound<'_, PyAny>) -> PyResult<Option<AccountControlOve
 }
 
 #[pyfunction]
-fn ensure_account_control_preset_compatible(key: &str, channel: &str) -> PyResult<()> {
-    ensure_compatible(key, channel).map_err(PyErr::from)
+fn ensure_account_control_preset_compatible(key: &str, broker_type: &str) -> PyResult<()> {
+    ensure_compatible(key, broker_type).map_err(PyErr::from)
 }
 
 #[pyfunction]

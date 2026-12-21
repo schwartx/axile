@@ -37,7 +37,7 @@ export interface ReplayDisplayField {
 }
 export interface ReplayContext {
   schema_version: number
-  channel?: string
+  broker_type?: string
   account_mode?: string
   position_mode?: string
   environment?: string

@@ -1,5 +1,6 @@
 //! 线性合约记账。调用方提供已确认的成交、平今数量和结算事件。
 //! 执行决策消费已确认的账户事实，交易连接和外部时钟由宿主提供。
+pub mod china_futures;
 pub mod futures;
 mod holding;
 pub use holding::{Holding, Quote};
@@ -33,7 +34,7 @@ pub mod activity;
 mod raw;
 pub use raw::RawPayload;
 pub mod assets;
-pub mod channels;
+pub mod brokers;
 pub mod conclusion;
 pub mod control;
 pub mod engine;

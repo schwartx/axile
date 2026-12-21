@@ -28,7 +28,7 @@ class GMTerminalConnection:
 
     def __init__(self, token: str, account_id: str, serv_addr: str | None) -> None:
         address = urlsplit(f"http://{serv_addr or '127.0.0.1:7001'}")
-        # shortcut: 只支持终端标准端口，支持自定义网关时需由渠道增加地址配置。
+        # shortcut: 只支持终端标准端口，支持自定义网关时需由交易接口增加地址配置。
         if address.port != 7001 or not address.hostname or address.username or address.password:
             raise GMAccountConnectError("当前终端地址不支持一键连接，请在掘金终端中连接账户")
         host = f"[{address.hostname}]" if ":" in address.hostname else address.hostname
@@ -65,7 +65,7 @@ class GMTerminalConnection:
         return result
 
     def target(self) -> dict:
-        """核对目标身份及渠道，拒绝将无密码仿真登录用于其他账户。"""
+        """核对目标身份及交易接口，拒绝将无密码仿真登录用于其他账户。"""
         accounts = self.request("GET", "/v5/term/account/accounts").get("data", [])
         for item in accounts:
             if item.get("account", {}).get("account_id") == self.account_id:

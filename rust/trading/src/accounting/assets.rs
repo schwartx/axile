@@ -3,7 +3,7 @@ use super::codec::{copy_dict, index_dict, index_row, observed};
 use super::facts::snapshot;
 use axile_accounting::{
     assets::{BasisRow, Detail, FeeRow, Header, Index},
-    channels::TotalsInput,
+    brokers::TotalsInput,
     resident::{AssetView, PositionRow},
     valuation,
 };
@@ -104,7 +104,7 @@ impl PyPosition {
     pub(super) fn live(
         (symbol, long, qty, today, cost, frozen, _, free, avg): PositionRow<'_>,
     ) -> Self {
-        let snapshot = (today, cost, None, None, None, false);
+        let snapshot = (today, cost, None, None, None);
         let facts = (
             snapshot,
             String::new(),
@@ -190,20 +190,38 @@ snapshot! { PyPosition {
 impl PyPosition {
     fn from_fields(fields: &Bound<'_, PyDict>, require_value: bool) -> PyResult<Self> {
         use pyo3::exceptions::PyTypeError;
-        let names = fields.py().get_type::<Self>().getattr("__snapshot_fields__")?;
+        let names = fields
+            .py()
+            .get_type::<Self>()
+            .getattr("__snapshot_fields__")?;
         for key in fields.keys().iter() {
             if !names.contains(&key)? {
                 return Err(PyTypeError::new_err(format!("未知持仓字段 {key}")));
             }
         }
         macro_rules! required {
-            ($key:literal) => { fields.get_item($key)?.ok_or_else(|| PyTypeError::new_err(concat!("缺少持仓字段 ", $key)))?.extract()? };
+            ($key:literal) => {
+                fields
+                    .get_item($key)?
+                    .ok_or_else(|| PyTypeError::new_err(concat!("缺少持仓字段 ", $key)))?
+                    .extract()?
+            };
         }
         macro_rules! field {
-            ($key:literal) => { fields.get_item($key)?.map(|v| v.extract()).transpose()?.unwrap_or_default() };
+            ($key:literal) => {
+                fields
+                    .get_item($key)?
+                    .map(|v| v.extract())
+                    .transpose()?
+                    .unwrap_or_default()
+            };
         }
         let direction: String = required!("direction");
-        let market_value = if require_value { required!("market_value") } else { field!("market_value") };
+        let market_value = if require_value {
+            required!("market_value")
+        } else {
+            field!("market_value")
+        };
         let long = match direction.as_str() {
             Self::LONG => true,
             Self::SHORT | Self::NET => false,
@@ -215,7 +233,6 @@ impl PyPosition {
             field!("previous_settlement_price"),
             field!("position_profit"),
             field!("volume_multiple"),
-            false,
         );
         let observation = (
             field!("combination_origin"),
@@ -243,7 +260,13 @@ impl PyPosition {
                 required!("available_volume"),
                 market_value,
                 field!("avg_price"),
-                fields.get_item("raw")?.map(|v| v.extract::<String>()).transpose()?.unwrap_or_default().as_str().into(),
+                fields
+                    .get_item("raw")?
+                    .map(|v| v.extract::<String>())
+                    .transpose()?
+                    .unwrap_or_default()
+                    .as_str()
+                    .into(),
                 field!("last_price"),
                 field!("quote_asset"),
                 facts,
@@ -266,7 +289,9 @@ pub(super) struct PyAssets {
 }
 
 impl PyAssets {
-    pub(super) fn empty(&self) -> bool { self.positions.is_empty() }
+    pub(super) fn empty(&self) -> bool {
+        self.positions.is_empty()
+    }
     fn with_positions(&self, py: Python<'_>, positions: Vec<Py<PyPosition>>) -> Self {
         let mut next = Self {
             row: self.row.clone(),
@@ -291,22 +316,14 @@ impl PyAssets {
         })
     }
 
-    pub(super) fn basis(&self, day: Option<&str>) -> PyResult<BasisRow> {
+    pub(super) fn basis(&self) -> PyResult<BasisRow> {
         let mut header = self.row.clone();
         let micros = axile_storage::parse_time_us(&header.4 .0).map_err(PyValueError::new_err)?;
         header.4 .1 = micros as f64 / 1_000_000. * 1000.;
         let details = self
             .positions
             .iter()
-            .map(|position| {
-                let mut row = position.get().row.clone();
-                let (snapshot, observed, ..) = &mut row.9;
-                snapshot.2 = snapshot.2.filter(|v| *v != 0.);
-                snapshot.5 = day.is_some_and(|expected| {
-                    !expected.is_empty() && !observed.is_empty() && expected != observed
-                });
-                row
-            })
+            .map(|position| position.get().row.clone())
             .collect();
         Ok((header, details))
     }
@@ -351,7 +368,7 @@ snapshot! { PyAssets {
     currency: str = (3),
     update_time: str = (4,0),
     source: str = (5),
-    channel_type: str = (6,1),
+    broker_type: str = (6,1),
     trading_day: str = (6,2),
     commission: Option<f64> = (6,3),
     commission_currency: Option<String> = (6,4),
@@ -368,7 +385,7 @@ snapshot! { PyAssets {
     #[new]
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature=(*, available_cash, total_asset, market_value, positions=None, currency="CNY",
-        update_time=None, source="real", channel_type="", trading_day="", commission=None, commission_currency=None,
+        update_time=None, source="real", broker_type="", trading_day="", commission=None, commission_currency=None,
         closed_position_fees=None, cash_balance=None, asset_indices=None, index_generation=None,
         contract_state=None, positions_known=true, raw=""))]
     fn new(
@@ -380,7 +397,7 @@ snapshot! { PyAssets {
         currency: &str,
         update_time: Option<String>,
         source: &str,
-        channel_type: &str,
+        broker_type: &str,
         trading_day: &str,
         commission: Option<f64>,
         commission_currency: Option<String>,
@@ -400,7 +417,7 @@ snapshot! { PyAssets {
         }
         let funds = (
             raw.into(),
-            channel_type.into(),
+            broker_type.into(),
             trading_day.into(),
             commission,
             commission_currency,
@@ -425,13 +442,13 @@ snapshot! { PyAssets {
         })
     }
     #[staticmethod]
-    #[pyo3(signature = (available_cash, total_asset, positions_data, channel_type="unknown", currency="CNY"))]
+    #[pyo3(signature = (available_cash, total_asset, positions_data, broker_type="unknown", currency="CNY"))]
     fn create<'py>(
         py: Python<'py>,
         available_cash: f64,
         total_asset: f64,
         positions_data: Vec<Bound<'py, PyAny>>,
-        channel_type: &str,
+        broker_type: &str,
         currency: &str,
     ) -> PyResult<Self> {
         let positions = positions_data.into_iter().map(|item| {
@@ -443,25 +460,27 @@ snapshot! { PyAssets {
         }).collect::<PyResult<_>>()?;
         let mut result = Self::new(
             py, available_cash, total_asset, None, Some(positions), currency, None, "real",
-            channel_type, "", None, None, None, None, None, None, None, true, "",
+            broker_type, "", None, None, None, None, None, None, None, true, "",
         )?;
         result.row.2 = result.get_total_position_value();
         Ok(result)
     }
-    fn settlement_snapshot(slf:Py<Self>,py:Python<'_>)->PyResult<(Py<Self>,Option<&'static str>)>{
-        let assets=slf.get();
-        let issue=Some("最终持仓尚未确认");
-        if assets.positions.iter().any(|p|!p.get().row.2.is_finite()){
-            return Ok((Py::new(py,Self::unavailable(py)?)?,issue));
+    fn settlement_snapshot(slf: Py<Self>, py: Python<'_>) -> PyResult<(Py<Self>, Option<&'static str>)> {
+        let assets = slf.get();
+        let issue = "最终持仓尚未确认";
+        if assets.positions.iter().any(|p| !p.get().row.2.is_finite()) {
+            return Ok((Py::new(py, Self::unavailable(py)?)?, Some(issue)));
         }
-        let degraded=axile_accounting::assets::DEGRADED_SOURCES.contains(&assets.row.5.as_str());
-        Ok((slf,if degraded {issue} else {None}))
+        let unconfirmed = !assets.positions_known()
+            || axile_accounting::assets::DEGRADED_SOURCES.contains(&assets.row.5.as_str());
+        Ok((slf, unconfirmed.then_some(issue)))
     }
     #[staticmethod]
     pub(super) fn unavailable(py: Python<'_>) -> PyResult<Self> {
-        let mut assets = Self::create(py, 0., 0., Vec::new(), "", "CNY")?;
-        assets.row.5 = "unavailable".into();
-        Ok(assets)
+        Self::new(
+            py, 0., 0., None, None, "CNY", None, "unavailable", "", "",
+            None, None, None, None, None, None, None, false, "",
+        )
     }
     #[getter]
     fn positions(&self, py: Python<'_>) -> Vec<Py<PyPosition>> {

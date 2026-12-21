@@ -94,7 +94,7 @@ pub fn persist_execution_state(path: &str, request: &Value) -> Result<Value, Ana
 }
 
 pub(crate) fn persist_in(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
-    let record = if let Some(id) = request.get("staged_id") {
+    let mut record = if let Some(id) = request.get("staged_id") {
         let id = id.as_i64().ok_or_else(|| facts_error("无效暂存记录"))?;
         let row = record_row(connection, id)?;
         if row.get("execution_id") != request.get("execution_id")
@@ -109,16 +109,20 @@ pub(crate) fn persist_in(connection: &Connection, request: &Value) -> Result<Val
             )
             .map_err(sql)?;
         Value::Object(row)
+    } else if request["stage_only"] != true && crate::receipts::finished(connection, request)? {
+        // 准备期补发可能已撤回且没有交易记录，迟到的收尾不能另写一份结果。
+        return crate::execution_reads::persisted_status(connection, request);
     } else {
         persist_execute_record_in(connection, request)?
     };
     if request["stage_only"] == true {
         return Ok(record);
     }
-    if request.get("staged_id").is_none() {
-        finalize_staged_result(connection, &record, request)?;
+    if request.get("staged_id").is_none() && record["result_staged"] == 1 {
+        let id = record["id"].as_i64().unwrap();
+        finalize_staged_result(connection, id, request)?;
+        record = Value::Object(record_row(connection, id)?);
     }
-    let record = Value::Object(record_row(connection, record["id"].as_i64().unwrap())?);
     if let Some(execution_id) = record["execution_id"].as_str() {
         let status = record["task_status"]
             .as_str()
@@ -133,7 +137,7 @@ pub(crate) fn persist_in(connection: &Connection, request: &Value) -> Result<Val
         crate::receipts::finish(
             connection,
             &json!({
-                "execution_id": execution_id, "account_id": record["account_id"],
+                "execution_id": execution_id, "account_id": record["account_id"], "record_id": record["id"],
                 "status": status, "error": record["display_error"], "finished_at": finished, "now": finished,
                 "notification": request.get("notification"),
                 "server_notification": request["notification"].is_object() || request["server_notification"] == true || request["raw_result"]["server_notification_context"].is_object()
@@ -172,12 +176,9 @@ fn execution_write_error(mut error: AnalysisError) -> AnalysisError {
 
 fn finalize_staged_result(
     connection: &Connection,
-    record: &Value,
+    record_id: i64,
     request: &Value,
 ) -> Result<(), AnalysisError> {
-    if record["result_staged"] != true && record["result_staged"] != 1 {
-        return Ok(());
-    }
     let is_success = integer(request, "is_success")?;
     if !matches!(is_success, 0 | 1) {
         return Err(facts_error("执行成功标识必须为 0 或 1"));
@@ -186,7 +187,6 @@ fn finalize_staged_result(
     if raw_input.is_some_and(|value| !value.is_object()) {
         return Err(facts_error("执行输入必须是对象"));
     }
-    let record_id = record["id"].as_i64().unwrap();
     let raw_result = &request["raw_result"];
     attach_inputs(connection, request, record_id, raw_input, raw_result)?;
 
@@ -199,7 +199,7 @@ fn finalize_staged_result(
             "task_status" | "result_input_kind" | "result_input_value"
         ) || name.starts_with("termination_")
             || name == "execution_kind" && raw_result.get(name).is_some_and(|v| !v.is_null())
-            || name == "display_error" && failed
+            || name.starts_with("display_") && failed
     });
     crate::time_us::encode_columns("executerecord", &mut fields).map_err(facts_error)?;
     let mut update = String::from("UPDATE executerecord SET result_staged=0,is_success=?");
@@ -263,17 +263,10 @@ fn persist_execute_record_in(
     head.insert("is_success".into(), json!(is_success));
     head.insert("created_at".into(), json!(created_at));
     head.insert("facts_complete".into(), json!(false));
+    head.insert("result_staged".into(), json!(request["stage_only"] == true));
 
     result_head::insert_execution(connection, &head)?;
     let record_id = connection.last_insert_rowid();
-    if request["stage_only"] == true {
-        connection
-            .execute(
-                "UPDATE executerecord SET result_staged=1 WHERE id=?1",
-                [record_id],
-            )
-            .map_err(sql)?;
-    }
     let input_id = attach_inputs(connection, request, record_id, raw_input, raw_result)?;
     let root_asset_id = match (input_id, raw_result.as_object()) {
         (Some(input_id), Some(payload))
@@ -308,7 +301,7 @@ fn persist_execute_record_in(
             .execute(
                 "INSERT INTO execution_asset_reference(record_id,snapshot_id)
              SELECT e.id,?2 FROM executerecord e WHERE e.id=?1
-             AND e.status='NOOP' AND e.reason_code='COMMON.SESSION.CLOSED' AND e.channel_type='ctp'
+             AND e.status='NOOP' AND e.reason_code='COMMON.SESSION.CLOSED' AND e.broker_type='ctp'
              AND NOT EXISTS (SELECT 1 FROM business_asset_binding WHERE record_id=e.id)
              AND ?2=(SELECT s.id FROM account_asset_snapshot s
                      JOIN business_asset_snapshot a ON a.asset_id=s.asset_fact_id

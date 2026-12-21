@@ -15,7 +15,7 @@ const IDENTITY: &[&str] = &[
     "id",
     "name",
     "market",
-    "trade_channel",
+    "broker_type",
     "brokerage",
     "remark",
     "portfolio_id",
@@ -24,6 +24,14 @@ const IDENTITY: &[&str] = &[
     "updated_at",
     "created_at",
     "archived_at",
+];
+const EDITABLE_IDENTITY: [&str; 6] = [
+    "name",
+    "market",
+    "broker_type",
+    "brokerage",
+    "remark",
+    "portfolio_id",
 ];
 const DEFAULT_CLEAR_TIMEOUT: u64 = 120;
 const EXECUTION: &[&str] = &[
@@ -45,7 +53,7 @@ const EXECUTION: &[&str] = &[
     "execution_timeout",
     "clear_timeout",
 ];
-const SCHEDULE: &[&str] = &["is_started", "cron_expr", "channel_options", "supplement"];
+const SCHEDULE: &[&str] = &["is_started", "cron_expr", "broker_options", "supplement"];
 const NOTIFICATION: &[&str] = &["feishu_key", "execution_notification_code"];
 const BACKTEST: &[&str] = &["backtest_weight_type", "backtest_fee_rate"];
 const GROUPS: &[(&str, &[&str])] = &[
@@ -54,7 +62,7 @@ const GROUPS: &[(&str, &[&str])] = &[
     ("notification", NOTIFICATION),
     ("backtest", BACKTEST),
 ];
-const ACCOUNT_SELECT: &str = "SELECT a.id,a.name,a.market,a.trade_channel,a.brokerage,a.remark,
+const ACCOUNT_SELECT: &str = "SELECT a.id,a.name,a.market,a.broker_type,a.brokerage,a.remark,
     a.portfolio_id,a.copied_from_account_id,a.copied_from_account_name,a.updated_at_us,a.created_at_us,
     a.archived_at_us,s.connection,s.execution,s.schedule,s.notification,s.backtest";
 const ACCOUNT_FROM: &str = " FROM account a LEFT JOIN account_settings s ON s.account_id=a.id";
@@ -125,23 +133,24 @@ fn value(row: &Row<'_>, index: usize) -> Result<Value, AnalysisError> {
 }
 
 fn object(text: &str) -> Result<Map<String, Value>, AnalysisError> {
-    serde_json::from_str::<Value>(text)
-        .map_err(|error| AnalysisError::caused_by("ACCOUNT_DATA", error))?
-        .as_object()
-        .cloned()
-        .ok_or_else(|| AnalysisError::new("ACCOUNT_DATA", "账户配置必须是对象"))
+    let data = serde_json::from_str(text)
+        .map_err(|error| AnalysisError::caused_by("ACCOUNT_DATA", error))?;
+    match data {
+        Value::Object(values) => Ok(values),
+        _ => Err(AnalysisError::new("ACCOUNT_DATA", "账户配置必须是对象")),
+    }
 }
 
 pub(crate) fn normalize_schedule(values: &mut Map<String, Value>) -> Result<(), AnalysisError> {
-    let options = match values.remove("channel_options") {
+    let options = match values.remove("broker_options") {
         None | Some(Value::Null) => Map::new(),
         Some(Value::Object(options)) => options,
-        Some(_) => return Err(invalid("channel_options 必须是对象")),
+        Some(_) => return Err(invalid("broker_options 必须是对象")),
     };
     if options.values().any(|value| !value.is_object()) {
-        return Err(invalid("渠道调度配置必须是对象"));
+        return Err(invalid("交易接口调度配置必须是对象"));
     }
-    values.insert("channel_options".into(), Value::Object(options));
+    values.insert("broker_options".into(), Value::Object(options));
     Ok(())
 }
 
@@ -229,11 +238,19 @@ fn select_account(
         .transpose()
 }
 
-pub(crate) fn snapshot_on(
+fn snapshot_on(connection: &Connection, account_id: i64) -> Result<Option<Value>, AnalysisError> {
+    select_account(connection, account_id, false)
+}
+
+pub(crate) fn current_snapshot_on(
     connection: &Connection,
     account_id: i64,
 ) -> Result<Option<Value>, AnalysisError> {
-    select_account(connection, account_id, false)
+    let account = snapshot_on(connection, account_id)?;
+    if let Some(row) = &account {
+        ensure_not_archived(!row["archived_at"].is_null())?;
+    }
+    Ok(account)
 }
 
 pub(crate) fn load_on(
@@ -247,7 +264,14 @@ pub(crate) fn ensure_current_on(
     connection: &Connection,
     account_id: i64,
 ) -> Result<(), AnalysisError> {
-    let archived: bool = connection
+    ensure_not_archived(require_archive_state_on(connection, account_id)?)
+}
+
+pub(crate) fn require_archive_state_on(
+    connection: &Connection,
+    account_id: i64,
+) -> Result<bool, AnalysisError> {
+    connection
         .query_row(
             "SELECT archived_at_us IS NOT NULL FROM account WHERE id=?1",
             [account_id],
@@ -255,7 +279,10 @@ pub(crate) fn ensure_current_on(
         )
         .optional()
         .map_err(sql)?
-        .unwrap_or(false);
+        .ok_or_else(|| AnalysisError::new("ACCOUNT_NOT_FOUND", "账户不存在"))
+}
+
+fn ensure_not_archived(archived: bool) -> Result<(), AnalysisError> {
     if archived {
         return Err(AnalysisError::new(
             "ACCOUNT_CONFLICT",
@@ -350,33 +377,24 @@ fn settings(data: &Value, fields: &[&str]) -> Value {
     )
 }
 
-pub(crate) const SIGNAL_CHANNEL: &str = "rebalance_signal";
+pub(crate) const SIGNAL_BROKER: &str = "rebalance_signal";
 
 fn insert_on(connection: &Connection, data: &Value, now: &str) -> Result<i64, AnalysisError> {
     validate_replay_recording(data.get("replay_recording_enabled"), "ACCOUNT_INPUT")?;
     crate::control_policy::parse_override(data["account_control_override"].clone())
         .map_err(|error| AnalysisError::caused_by("ACCOUNT_INPUT", error))?;
     let portfolio_id = data["portfolio_id"].as_i64();
-    let signal_market = (data["trade_channel"] == SIGNAL_CHANNEL).then_some(&data["market"]);
+    let signal_market = (data["broker_type"] == SIGNAL_BROKER).then_some(&data["market"]);
     validate_portfolio_on(connection, portfolio_id, signal_market)?;
-    let identity = [
-        "name",
-        "market",
-        "trade_channel",
-        "brokerage",
-        "remark",
-        "portfolio_id",
-        "copied_from_account_id",
-        "copied_from_account_name",
-    ];
-    let mut arguments = identity
-        .iter()
-        .map(|name| argument(&data[*name]))
+    let mut arguments = EDITABLE_IDENTITY
+        .into_iter()
+        .chain(["copied_from_account_id", "copied_from_account_name"])
+        .map(|name| argument(&data[name]))
         .collect::<Vec<_>>();
     arguments.push(SqlValue::Integer(
         crate::time_us::parse(now).map_err(invalid)?,
     ));
-    connection.execute("INSERT INTO account(name,market,trade_channel,brokerage,remark,portfolio_id,copied_from_account_id,copied_from_account_name,created_at_us,updated_at_us)
+    connection.execute("INSERT INTO account(name,market,broker_type,brokerage,remark,portfolio_id,copied_from_account_id,copied_from_account_name,created_at_us,updated_at_us)
         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?9)", params_from_iter(arguments)).map_err(sql)?;
     let account_id = connection.last_insert_rowid();
     let mut arguments = vec![
@@ -400,7 +418,7 @@ fn insert_on(connection: &Connection, data: &Value, now: &str) -> Result<i64, An
         &json!({"portfolio_id":portfolio_id}),
         ["portfolio_id"],
     )?;
-    if data["trade_channel"] == SIGNAL_CHANNEL {
+    if data["broker_type"] == SIGNAL_BROKER {
         let mut assets = data["account_config"]["manual_assets"].clone();
         if assets.is_object() {
             if !assets["positions"].is_array() {
@@ -431,14 +449,14 @@ fn public_account(mut account: Value, request: &Value) -> Result<Value, Analysis
     account["account_control_override"] =
         crate::control_policy::public_override(&account["account_control_override"])
             .map_err(|error| AnalysisError::caused_by("ACCOUNT_DATA", error))?;
-    let channel = account["trade_channel"]
+    let broker_type = account["broker_type"]
         .as_str()
-        .ok_or_else(|| invalid("交易渠道不能为空"))?;
+        .ok_or_else(|| invalid("交易接口不能为空"))?;
     let fields = request
-        .get("channel_fields")
-        .and_then(|channels| channels.get(channel))
+        .get("broker_fields")
+        .and_then(|brokers| brokers.get(broker_type))
         .and_then(Value::as_array)
-        .ok_or_else(|| invalid(format!("未注册的交易渠道: {channel}")))?;
+        .ok_or_else(|| invalid(format!("未注册的交易接口: {broker_type}")))?;
     let config = account["account_config"]
         .as_object()
         .ok_or_else(|| invalid("account_config 必须是对象"))?;
@@ -567,7 +585,7 @@ pub fn account_create(path: &str, request: &Value) -> Result<Value, AnalysisErro
             .filter(|data| data.is_object())
             .ok_or_else(|| invalid("缺少账户配置"))?;
         let account_id = insert_on(&connection, data, now)?;
-        if data["trade_channel"] == SIGNAL_CHANNEL && data["initial_deposit"].is_object() {
+        if data["broker_type"] == SIGNAL_BROKER && data["initial_deposit"].is_object() {
             crate::cash_flows::create(
                 &connection,
                 account_id,
@@ -598,11 +616,17 @@ pub fn account_copy(path: &str, request: &Value) -> Result<Value, AnalysisError>
     let connection = writer_scope::open_writer(Path::new(path))?;
     writer_scope::immediate(&connection, || {
         let mut source = require_on(&connection, source_id)?;
-        ensure_current_on(&connection, source_id)?;
+        ensure_not_archived(!source["archived_at"].is_null())?;
         if source["is_started"] == true {
             return Err(AnalysisError::new(
                 "ACCOUNT_CONFLICT",
                 "请先暂停来源账户的自动调度",
+            ));
+        }
+        if crate::receipts::busy(&connection, source_id)? {
+            return Err(AnalysisError::new(
+                "ACCOUNT_CONFLICT",
+                "来源账户仍有未结束的执行，请等待结束",
             ));
         }
         source["copied_from_account_id"] = json!(source_id);
@@ -617,6 +641,12 @@ pub fn account_copy(path: &str, request: &Value) -> Result<Value, AnalysisError>
             source["execution_notification_code"] = Value::Null;
         }
         if let Some(config) = request.get("account_config") {
+            if request["source_updated_at"] != source["updated_at"] {
+                return Err(AnalysisError::new(
+                    "ACCOUNT_CONFLICT",
+                    "来源账户配置已更改，请刷新后重试",
+                ));
+            }
             if !config.is_object() {
                 return Err(invalid("account_config 必须是对象"));
             }
@@ -638,17 +668,8 @@ fn patch_on(
     let mut arguments = vec![SqlValue::Integer(
         crate::time_us::parse(now).map_err(invalid)?,
     )];
-    for name in IDENTITY.iter().filter(|name| {
-        !matches!(
-            **name,
-            "id" | "created_at"
-                | "updated_at"
-                | "copied_from_account_id"
-                | "copied_from_account_name"
-                | "archived_at"
-        )
-    }) {
-        if let Some(value) = data.get(*name) {
+    for name in EDITABLE_IDENTITY {
+        if let Some(value) = data.get(name) {
             arguments.push(argument(value));
             columns.push(format!("{name}=?{}", arguments.len()));
         }
@@ -691,9 +712,6 @@ fn patch_on(
             )
             .map_err(sql)?;
         let mut values = object(&raw)?;
-        if *group == "schedule" {
-            normalize_schedule(&mut values)?;
-        }
         values.extend(changes);
         if *group == "schedule" {
             normalize_schedule(&mut values)?;
@@ -718,7 +736,7 @@ pub fn account_update(path: &str, request: &Value) -> Result<Value, AnalysisErro
     let connection = writer_scope::open_writer(Path::new(path))?;
     writer_scope::immediate(&connection, || {
         let previous = require_on(&connection, account_id)?;
-        ensure_current_on(&connection, account_id)?;
+        ensure_not_archived(!previous["archived_at"].is_null())?;
         if crate::receipts::busy(&connection, account_id)? {
             return Err(AnalysisError::new(
                 "ACCOUNT_CONFLICT",
@@ -736,15 +754,15 @@ pub fn account_update(path: &str, request: &Value) -> Result<Value, AnalysisErro
         };
         crate::control_policy::parse_override(override_.clone())
             .map_err(|error| AnalysisError::caused_by(code, error))?;
-        let runtime_changed = ["account_config", "trade_channel"].iter().any(|name| {
+        let runtime_changed = ["account_config", "broker_type"].iter().any(|name| {
             data.get(*name)
                 .is_some_and(|value| value != &previous[*name])
         });
         let schedule_changed = [
             "cron_expr",
             "supplement",
-            "channel_options",
-            "trade_channel",
+            "broker_options",
+            "broker_type",
             "portfolio_id",
         ]
         .iter()
@@ -768,13 +786,11 @@ pub fn account_update(path: &str, request: &Value) -> Result<Value, AnalysisErro
                 now,
             )?;
         }
-        let is_signal = previous["trade_channel"] == SIGNAL_CHANNEL;
-        let becomes_signal = data
-            .get("trade_channel")
-            .unwrap_or(&previous["trade_channel"])
-            == SIGNAL_CHANNEL;
+        let is_signal = previous["broker_type"] == SIGNAL_BROKER;
+        let becomes_signal =
+            data.get("broker_type").unwrap_or(&previous["broker_type"]) == SIGNAL_BROKER;
         if is_signal != becomes_signal {
-            return Err(invalid("调仓信号账户与交易账户不能互换渠道"));
+            return Err(invalid("调仓信号账户与交易账户不能互换交易接口"));
         }
         if is_signal
             && data
@@ -786,7 +802,7 @@ pub fn account_update(path: &str, request: &Value) -> Result<Value, AnalysisErro
         let changed_binding = data
             .get("portfolio_id")
             .filter(|id| *id != &previous["portfolio_id"]);
-        if is_signal || data.get("is_started") == Some(&json!(true)) || changed_binding.is_some() {
+        if data.get("is_started") == Some(&json!(true)) || changed_binding.is_some() {
             validate_portfolio_on(
                 &connection,
                 changed_binding
@@ -797,15 +813,15 @@ pub fn account_update(path: &str, request: &Value) -> Result<Value, AnalysisErro
         }
         patch_on(&connection, account_id, data, now)?;
         if runtime_changed {
-            let channel = data
-                .get("trade_channel")
-                .unwrap_or(&previous["trade_channel"])
+            let broker_type = data
+                .get("broker_type")
+                .unwrap_or(&previous["broker_type"])
                 .as_str()
-                .ok_or_else(|| invalid("交易渠道不能为空"))?;
+                .ok_or_else(|| invalid("交易接口不能为空"))?;
             let config = data
                 .get("account_config")
                 .unwrap_or(&previous["account_config"]);
-            let key = crate::connection_state::config_key(channel, config)?;
+            let key = crate::connection_state::config_key(broker_type, config)?;
             crate::connection_state::reset_connection_for_config(&connection, account_id, &key)?;
         }
         let current = require_on(&connection, account_id)?;
@@ -817,7 +833,11 @@ pub fn account_update(path: &str, request: &Value) -> Result<Value, AnalysisErro
             &current,
             data.keys().map(String::as_str),
         )?;
-        public_account(current, request)
+        let instance_changed = current["connection_state"]["instance_id"] != request["instance_id"];
+        Ok(json!({
+            "account": public_account(current, request)?,
+            "instance_changed": instance_changed,
+        }))
     })
 }
 
@@ -826,6 +846,12 @@ pub fn account_delete(path: &str, request: &Value) -> Result<Value, AnalysisErro
     let connection = crate::storage_connection::open_writer(Path::new(path), true)?;
     writer_scope::immediate(&connection, || {
         require_on(&connection, account_id)?;
+        if crate::receipts::busy(&connection, account_id)? {
+            return Err(AnalysisError::new(
+                "ACCOUNT_CONFLICT",
+                "账户正在执行，暂时无法删除",
+            ));
+        }
         // 先将独立摘要与执行记录解绑，再由外键级联清理账户拥有的全部状态。
         crate::execution_ops::delete_account_executions(&connection, account_id)?;
         connection
@@ -847,18 +873,15 @@ pub fn account_archive(path: &str, request: &Value) -> Result<Value, AnalysisErr
         if !account["archived_at"].is_null() == archive {
             return Ok(account);
         }
-        if archive {
-            let busy: bool = connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM execution_receipt WHERE account_id=?1 AND outcome IS NULL)
-                 OR EXISTS(SELECT 1 FROM supplement_group WHERE account_id=?1 AND status IN ('active','cancelling'))",
-                [account_id], |row| row.get(0),
-            ).map_err(sql)?;
-            if account["is_started"] == true || busy {
-                return Err(AnalysisError::new(
-                    "ACCOUNT_CONFLICT",
-                    "请先暂停账户并处理完执行中、排队中和补单任务，再归档",
-                ));
-            }
+        if archive
+            && (account["is_started"] == true
+                || account["has_pending_supplement"] == true
+                || crate::receipts::busy(&connection, account_id)?)
+        {
+            return Err(AnalysisError::new(
+                "ACCOUNT_CONFLICT",
+                "请先暂停账户并处理完执行中、排队中和补单任务，再归档",
+            ));
         }
         let stamp = crate::time_us::parse(now).map_err(invalid)?;
         connection
@@ -939,7 +962,6 @@ pub(crate) fn stop_for_clear(
     account_id: i64,
     now: &str,
 ) -> Result<(), AnalysisError> {
-    ensure_current_on(connection, account_id)?;
     crate::supplements::cancel_groups_in_connection(
         connection,
         account_id,

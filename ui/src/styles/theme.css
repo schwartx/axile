@@ -598,9 +598,9 @@
     animation-duration: 240ms;
     animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
   }
-  /* 返回列表时工作区快照也不能遮住移动中的账户名和渠道。 */
+  /* 返回列表时工作区快照也不能遮住移动中的账户名和交易接口。 */
   ::view-transition-group(.account-name),
-  ::view-transition-group(.account-channel) {
+  ::view-transition-group(.account-broker) {
     z-index: 1;
   }
   /* 同名文字只移动一份快照，避免两种字号交叉淡化产生重影。 */
@@ -612,9 +612,9 @@
     animation: none;
     height: 100%;
   }
-  /* 列表只显示渠道，顶栏还包含市场。保持字号和左侧起点，避免短标签被拉伸。 */
-  ::view-transition-old(.account-channel),
-  ::view-transition-new(.account-channel) {
+  /* 列表只显示交易接口，顶栏还包含市场。保持字号和左侧起点，避免短标签被拉伸。 */
+  ::view-transition-old(.account-broker),
+  ::view-transition-new(.account-broker) {
     height: 100%;
     object-fit: none;
     object-position: left center;

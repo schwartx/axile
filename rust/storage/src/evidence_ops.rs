@@ -144,23 +144,9 @@ impl<'a> Budget<'a> {
         }
     }
     fn assembled(&mut self, value: &Value) -> Result<(), AnalysisError> {
-        // Python json.dumps 的默认分隔符在逗号和冒号后各有一个空格。
-        fn spaces(value: &Value) -> usize {
-            match value {
-                Value::Object(map) => {
-                    map.len().saturating_sub(1)
-                        + map.len()
-                        + map.values().map(spaces).sum::<usize>()
-                }
-                Value::Array(items) => {
-                    items.len().saturating_sub(1) + items.iter().map(spaces).sum::<usize>()
-                }
-                _ => 0,
-            }
-        }
         self.check(
             0,
-            (business_detail::wire(value).map_err(invalid)?.len() + spaces(value)) as u64,
+            crate::json_codec::dumps(value).map_err(invalid)?.len() as u64,
         )
     }
 }
@@ -992,8 +978,8 @@ fn collect(
             id.as_str().ok_or_else(|| invalid("execution id"))?,
         )?);
     }
-    let account=connection.query_row("SELECT id,name,trade_channel FROM account WHERE id=?1",[account_id],|row|
-        Ok(json!({"id":row.get::<_,i64>(0)?,"name":row.get::<_,String>(1)?,"channel":row.get::<_,String>(2)?})))
+    let account=connection.query_row("SELECT id,name,broker_type FROM account WHERE id=?1",[account_id],|row|
+        Ok(json!({"id":row.get::<_,i64>(0)?,"name":row.get::<_,String>(1)?,"broker_type":row.get::<_,String>(2)?})))
         .optional().map_err(sql)?.ok_or_else(||error("EVIDENCE_ACCOUNT_NOT_FOUND","账户不存在"))?;
     let mut snapshot = Snapshot::new(account);
     if let Some(id) = execution_id {

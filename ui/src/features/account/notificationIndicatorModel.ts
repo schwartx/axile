@@ -1,7 +1,7 @@
 import type { Account } from '@/types/api'
 
 export interface NotificationIndicatorProps {
-  account: Pick<Account, 'id' | 'execution_notification_status' | 'notification_state'> & Partial<Pick<Account, 'trade_channel'>>
+  account: Pick<Account, 'id' | 'execution_notification_status' | 'notification_state'> & Partial<Pick<Account, 'broker_type'>>
   executionId?: string | null
 }
 

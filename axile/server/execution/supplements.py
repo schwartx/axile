@@ -5,7 +5,7 @@ import json
 from datetime import datetime
 from typing import Any
 
-from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
+from axile.brokers.schedule_clock import SCHEDULER_TIMEZONE
 from axile.common.market_calendar import CalendarDecisionStatus
 from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now
@@ -15,10 +15,10 @@ from axile.server.native_store import native_operation
 
 
 def fingerprint(account: Account) -> str:
-    """仅调度身份、渠道和绑定参与组去重。"""
+    """仅调度身份、交易接口和绑定参与组去重。"""
     assert account.supplement is not None
-    value = [account.cron_expr, to_payload(account.supplement), str(account.trade_channel), account.portfolio_id]
-    value.append(account.channel_options)
+    value = [account.cron_expr, to_payload(account.supplement), str(account.broker_type), account.portfolio_id]
+    value.append(account.broker_options)
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
@@ -26,19 +26,17 @@ def calendar_context(account, market) -> dict[str, Any]:
     """受理和启动共用本次交易日判断，等待期间只比较截止时间。"""
     now = clock_now(tz=SCHEDULER_TIMEZONE)
     status = market.status if market.allows(now) else CalendarDecisionStatus.AVAILABLE_CLOSED
-    return {"now": now.isoformat(), "calendar_status_by_channel": {account.trade_channel: str(status)}}
+    return {"now": now.isoformat(), "calendar_status_by_broker": {account.broker_type: str(status)}}
 
 
 async def create_group(account: Account, base: datetime, next_base: datetime | None, closes_at):
     """保存最早补发时刻，原生事务重验配置并按主调仓点去重。"""
     from axile.server.supplement_plan import plan_steps
 
-    account_id = account.id
     assert account.supplement is not None
     planned, expires = plan_steps(account.supplement, base, next_base, closes_at)
     group = {
         "id": new_execution_id(),
-        "account_id": account_id,
         "fingerprint": fingerprint(account),
         "base_scheduled_at": base.isoformat(),
         "expires_at": expires.isoformat(),
@@ -49,12 +47,12 @@ async def create_group(account: Account, base: datetime, next_base: datetime | N
         {"id": new_execution_id(), "group_id": group["id"], "index": index, "scheduled_at": when.isoformat()}
         for index, when in enumerate(planned)
     ]
-    return await native_operation("supplement_create_group", {"account_id": account_id, "group": group, "steps": steps})
+    return await native_operation("supplement_create_group", {"account_id": account.id, "group": group, "steps": steps})
 
 
 async def cancel_groups(account_id: int, reason: str, *, pending_step: str | None = None) -> bool:
     """人工终止覆盖账户全部补发组，调度中断由写事务复核触发步骤。"""
-    changed = await native_operation(
+    return await native_operation(
         "supplement_cancel_groups",
         {
             "account_id": account_id,
@@ -63,15 +61,6 @@ async def cancel_groups(account_id: int, reason: str, *, pending_step: str | Non
             "now": clock_now(tz=SCHEDULER_TIMEZONE).isoformat(),
         },
     )
-    await _after_cancel(account_id)
-    return changed
-
-
-async def _after_cancel(account_id: int) -> None:
-    """持久化提交成功后才允许消费通知与更新执行投影。"""
-    from axile.server.execution.notification_outbox import wake_notifications
-
-    wake_notifications(account_id)
 
 
 async def pending_group(account_id: int):

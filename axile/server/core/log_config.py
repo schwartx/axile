@@ -106,7 +106,7 @@ def execution_log_context(
     *,
     account_id: object | None = None,
     account_name: str | None = None,
-    channel: object | None = None,
+    broker_type: object | None = None,
     execution_id: str | None = None,
     symbol: str | None = None,
 ) -> dict[str, object]:
@@ -119,8 +119,8 @@ def execution_log_context(
         账户主键，用于关联同一账户的所有日志。
     account_name : str | None, default=None
         账户名称，便于人工辨识。
-    channel : object | None, default=None
-        交易渠道标识。
+    broker_type : object | None, default=None
+        交易接口标识。
     execution_id : str | None, default=None
         本次执行的全局标识；填入后可 ``grep`` 出一次执行的全部日志。
     symbol : str | None, default=None
@@ -134,7 +134,7 @@ def execution_log_context(
     return {
         "account_id": account_id,
         "account_name": account_name,
-        "channel": channel,
+        "broker_type": broker_type,
         "execution_id": execution_id,
         "symbol": symbol,
     }

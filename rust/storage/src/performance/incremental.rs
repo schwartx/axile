@@ -198,7 +198,7 @@ pub(crate) fn compute(
     version: i64,
     now: i64,
 ) -> Result<(bool, usize), AnalysisError> {
-    let (channel,raw):(String,Option<String>)=source.query_row("SELECT a.trade_channel,s.backtest FROM account a LEFT JOIN account_settings s ON s.account_id=a.id WHERE a.id=?1",[account],|r|Ok((r.get(0)?,r.get(1)?))).map_err(analysis::sql)?;
+    let (broker_type,raw):(String,Option<String>)=source.query_row("SELECT a.broker_type,s.backtest FROM account a LEFT JOIN account_settings s ON s.account_id=a.id WHERE a.id=?1",[account],|r|Ok((r.get(0)?,r.get(1)?))).map_err(analysis::sql)?;
     let settings: Value = raw
         .map(|v| serde_json::from_str(&v).map_err(error))
         .transpose()?
@@ -223,7 +223,7 @@ pub(crate) fn compute(
         )
         .map_err(analysis::sql)?;
     let pending=analysis::rows(source,"SELECT max(id) AS id,created_at_us AS time FROM executerecord WHERE account_id=?1 AND result_staged=0 AND id>?2 GROUP BY created_at_us ORDER BY created_at_us",&[&account,&old.as_ref().map_or(0,|s|s.max_id)])?;
-    let reset = needs_replay(source, old.as_ref(), dirty, &pending, fee, &channel)?;
+    let reset = needs_replay(source, old.as_ref(), dirty, &pending, fee, &broker_type)?;
     let runtime = if reset {
         calculate_states(source, &request(account, key, fee))
             .map_err(error)?
@@ -269,7 +269,7 @@ pub(crate) fn compute(
     saved.engine_version = ENGINE_VERSION.into();
     saved.computed_at = now;
     saved.fee_rate = fee;
-    saved.trade_channel = channel;
+    saved.broker_type = broker_type;
     saved.max_id = maximum;
     save_runtime(stage, &runtime, &mut saved)?;
     let first = runtime.days.keys().next().cloned().unwrap_or_default();
@@ -388,11 +388,11 @@ fn needs_replay(
     dirty: Option<i64>,
     pending: &[Value],
     fee: f64,
-    channel: &str,
+    broker_type: &str,
 ) -> Result<bool, AnalysisError> {
     // The first later broker snapshot can confirm the previous missing observation.
     if let Some(s) =
-        old.filter(|s| channel == "ctp" && s.invalid_assets > 0 && s.last_asset.is_none())
+        old.filter(|s| broker_type == "ctp" && s.invalid_assets > 0 && s.last_asset.is_none())
     {
         if let Some(id) = s.last_id {
             let item = crate::fact_observation::ObservationReader::new(source)
@@ -408,7 +408,7 @@ fn needs_replay(
         s.logic_version != analysis::LOGIC_VERSION
             || s.engine_version != ENGINE_VERSION
             || s.fee_rate != fee
-            || s.trade_channel != channel
+            || s.broker_type != broker_type
             || dirty.is_some_and(|id| id <= s.max_id)
             || pending.first().is_some_and(|p| {
                 s.last_time

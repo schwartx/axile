@@ -9,20 +9,20 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, status
 from msgspec import Meta
 
-from axile.channels import get_channel
-from axile.channels.gm_sessions import GMSessionSettings
-from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
-from axile.channels.schedule_settings import validate_schedule_options
+from axile.brokers import get_broker_plugin
+from axile.brokers.gm_sessions import GMSessionSettings
+from axile.brokers.schedule_clock import SCHEDULER_TIMEZONE
+from axile.brokers.schedule_settings import validate_schedule_options
+from axile.common.broker_type import BrokerType
 from axile.common.china_stock import STOCK_SPECIAL_WINDOWS, stock_phase
 from axile.common.cron import Cron
 from axile.common.market_calendar import (
     CalendarDecisionStatus,
-    evaluate_channel_calendar_moment,
+    evaluate_broker_calendar_moment,
     schedule_windows,
 )
 from axile.common.schedule import effective_cron
 from axile.common.serialization import provided_fields
-from axile.common.trade_channel import TradeChannel
 from axile.common.trading_calendar import SHINNY_COVERAGE_START, shinny_coverage_end
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.server.api.inputs import json_body
@@ -36,9 +36,9 @@ router = APIRouter()
 class SchedulePreviewRequest:
     """未来原始 Cron 触发点的只读预览请求。"""
 
-    trade_channel: TradeChannel
+    broker_type: BrokerType
     cron_expr: str
-    channel_options: dict[str, dict[str, Any]] = field(default_factory=dict)
+    broker_options: dict[str, dict[str, Any]] = field(default_factory=dict)
     supplement: SupplementSettings | None = None
     scheduled_ats: (
         Annotated[
@@ -54,8 +54,8 @@ class SchedulePreviewRequest:
 
     def validate(self) -> None:
         """在输入入口检查本对象的业务约束。"""
-        if "channel_options" in provided_fields(self):
-            object.__setattr__(self, "channel_options", validate_schedule_options(self.channel_options))
+        if "broker_options" in provided_fields(self):
+            object.__setattr__(self, "broker_options", validate_schedule_options(self.broker_options))
 
 
 def _field_error(field: str, message: str) -> HTTPException:
@@ -83,9 +83,9 @@ def _next_schedule_times(
     return result
 
 
-def _calendar_summary(channel: TradeChannel, current: datetime) -> dict[str, Any]:
-    """返回渠道当前使用的 Shinny 日历摘要。"""
-    declaration = get_channel(str(channel)).descriptor.calendar
+def _calendar_summary(broker_type: BrokerType, current: datetime) -> dict[str, Any]:
+    """返回交易接口当前使用的 Shinny 日历摘要。"""
+    declaration = get_broker_plugin(str(broker_type)).descriptor.calendar
     if declaration is None:
         return {
             "requirement": "not_required",
@@ -96,7 +96,7 @@ def _calendar_summary(channel: TradeChannel, current: datetime) -> dict[str, Any
             "coverage_start": None,
             "coverage_end": None,
         }
-    decision = evaluate_channel_calendar_moment(channel, current)
+    decision = evaluate_broker_calendar_moment(broker_type, current)
     return {
         "requirement": "required",
         "availability": "unavailable" if decision.status is CalendarDecisionStatus.UNAVAILABLE else "available",
@@ -108,8 +108,8 @@ def _calendar_summary(channel: TradeChannel, current: datetime) -> dict[str, Any
     }
 
 
-def _phase_label(channel: TradeChannel, moment: datetime) -> str | None:
-    if str(channel) != "gm":
+def _phase_label(broker_type: BrokerType, moment: datetime) -> str | None:
+    if str(broker_type) != "gm":
         return None
     phase = stock_phase(moment)
     return STOCK_SPECIAL_WINDOWS[phase][2] if phase in STOCK_SPECIAL_WINDOWS else None
@@ -118,22 +118,20 @@ def _phase_label(channel: TradeChannel, moment: datetime) -> str | None:
 def _selected_base_preview(payload: SchedulePreviewRequest, base: datetime) -> dict[str, Any]:
     """只重算已有基础触发的补发摘要，保持原时间点及日历动作。"""
     local_time = base.astimezone(SCHEDULER_TIMEZONE)
-    decision = evaluate_channel_calendar_moment(
-        payload.trade_channel,
+    decision = evaluate_broker_calendar_moment(
+        payload.broker_type,
         local_time,
-        windows=schedule_windows(
-            payload.trade_channel, GMSessionSettings.from_channel_options(payload.channel_options)
-        ),
+        windows=schedule_windows(payload.broker_type, GMSessionSettings.from_broker_options(payload.broker_options)),
     )
     skipped = decision.status in {CalendarDecisionStatus.AVAILABLE_CLOSED, CalendarDecisionStatus.UNAVAILABLE}
     points = [local_time]
     if payload.supplement is not None and not skipped:
         points, _ = plan_supplements(
-            payload.trade_channel,
+            payload.broker_type,
             payload.cron_expr,
             payload.supplement,
             local_time,
-            GMSessionSettings.from_channel_options(payload.channel_options),
+            GMSessionSettings.from_broker_options(payload.broker_options),
         )
     return {
         "scheduled_at": local_time,
@@ -148,7 +146,7 @@ def _selected_base_preview(payload: SchedulePreviewRequest, base: datetime) -> d
         "calendar_id": decision.calendar_id,
         "label": decision.label,
         "reason_code": decision.reason_code,
-        "phase_label": _phase_label(payload.trade_channel, local_time),
+        "phase_label": _phase_label(payload.broker_type, local_time),
     }
 
 
@@ -158,18 +156,18 @@ async def schedule_preview(
 ) -> dict[str, Any]:
     """按时间游标只读预览未来 Cron 触发点及其交易日历动作。"""
     try:
-        get_channel(str(payload.trade_channel))
-        schedule_windows(payload.trade_channel, GMSessionSettings.from_channel_options(payload.channel_options))
+        get_broker_plugin(str(payload.broker_type))
+        schedule_windows(payload.broker_type, GMSessionSettings.from_broker_options(payload.broker_options))
     except (KeyError, ValueError) as exc:
-        raise _field_error("trade_channel", str(exc)) from exc
+        raise _field_error("broker_type", str(exc)) from exc
 
     evaluated_at = clock_now(tz=SCHEDULER_TIMEZONE)
-    calendar = _calendar_summary(payload.trade_channel, evaluated_at)
+    calendar = _calendar_summary(payload.broker_type, evaluated_at)
     try:
         cron = effective_cron(
             payload.cron_expr,
-            payload.trade_channel,
-            GMSessionSettings.from_channel_options(payload.channel_options),
+            payload.broker_type,
+            GMSessionSettings.from_broker_options(payload.broker_options),
         )
     except ValueError as exc:
         raise _field_error("cron_expr", str(exc)) from exc
@@ -210,21 +208,21 @@ async def schedule_preview(
         bases = _next_schedule_times(cron, start=lookback, limit=(payload.supplement.count + 1) * (payload.limit + 2))
         expanded = []
         for base in bases:
-            decision = evaluate_channel_calendar_moment(
-                payload.trade_channel,
+            decision = evaluate_broker_calendar_moment(
+                payload.broker_type,
                 base,
                 windows=schedule_windows(
-                    payload.trade_channel, GMSessionSettings.from_channel_options(payload.channel_options)
+                    payload.broker_type, GMSessionSettings.from_broker_options(payload.broker_options)
                 ),
             )
             points = [base]
             if decision.status not in {CalendarDecisionStatus.AVAILABLE_CLOSED, CalendarDecisionStatus.UNAVAILABLE}:
                 points, _ = plan_supplements(
-                    payload.trade_channel,
+                    payload.broker_type,
                     payload.cron_expr,
                     payload.supplement,
                     base,
-                    GMSessionSettings.from_channel_options(payload.channel_options),
+                    GMSessionSettings.from_broker_options(payload.broker_options),
                 )
             for index, point in enumerate(points):
                 if point > start or (payload.after is None and point == start):
@@ -241,11 +239,11 @@ async def schedule_preview(
     items = []
     for scheduled_at in page:
         local_time = scheduled_at.astimezone(SCHEDULER_TIMEZONE)
-        decision = evaluate_channel_calendar_moment(
-            payload.trade_channel,
+        decision = evaluate_broker_calendar_moment(
+            payload.broker_type,
             local_time,
             windows=schedule_windows(
-                payload.trade_channel, GMSessionSettings.from_channel_options(payload.channel_options)
+                payload.broker_type, GMSessionSettings.from_broker_options(payload.broker_options)
             ),
         )
         items.append(
@@ -264,7 +262,7 @@ async def schedule_preview(
                 "calendar_id": decision.calendar_id,
                 "label": decision.label,
                 "reason_code": decision.reason_code,
-                "phase_label": _phase_label(payload.trade_channel, local_time),
+                "phase_label": _phase_label(payload.broker_type, local_time),
                 **metadata.get(scheduled_at, {}),
             }
         )

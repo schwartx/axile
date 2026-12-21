@@ -1,10 +1,10 @@
 import { defaultClosePolicy } from '@/features/account/futuresClosePolicy'
 import type { FuturesClosePolicy } from '@/types/api'
 import { create } from 'zustand'
-import { defaultExecutionTimeoutForChannel } from '@/features/account/executionTimeout'
+import { defaultExecutionTimeoutForBroker } from '@/features/account/executionTimeout'
 import type { AlgorithmRef } from '@/features/setup/algorithms'
-import { getChannelDescriptor } from '@/stores/channels'
-import type { TradeChannel } from '@/types/api'
+import { getBrokerDescriptor } from '@/stores/brokers'
+import type { BrokerType } from '@/types/api'
 import {
   defaultTimerEditorState,
   type ScheduleKind,
@@ -16,8 +16,8 @@ import {
 /** 账户流草稿。 */
 export interface AccountDraft {
   name: string
-  channel: TradeChannel
-  /** 连接表单（渠道特定字段）。 */
+  broker_type: BrokerType
+  /** 连接表单（交易接口特定字段）。 */
   config: Record<string, unknown>
   portfolioId: number | null
   /** 主交易算法引用（`{method, params}`）；由「怎么交易」步的算法编辑器产出。 */
@@ -31,7 +31,7 @@ export interface AccountDraft {
   /** 快捷 tab 选中的预设 id（可多选，高级组合后较少使用）。 */
   presetIds: string[]
   gm_sessions?: GMSessions | null
-  /** 是否把渠道声明的夜盘时点并入快捷节奏。 */
+  /** 是否把交易接口声明的夜盘时点并入快捷节奏。 */
   nightOn: boolean
   supN: number
   supM: number
@@ -50,9 +50,9 @@ interface WizardState {
   resetAcct: () => void
 }
 
-/** 返回渠道对应的账户杠杆默认值。 */
-export function defaultLeveragesForChannel(channel: TradeChannel) {
-  const defaults = getChannelDescriptor(channel)?.defaults
+/** 返回交易接口对应的账户杠杆默认值。 */
+export function defaultLeveragesForBroker(broker_type: BrokerType) {
+  const defaults = getBrokerDescriptor(broker_type)?.defaults
   return {
     longLeverage: String(defaults?.long_leverage ?? 1),
     shortLeverage: String(defaults?.short_leverage ?? 1),
@@ -70,13 +70,13 @@ export function initialTimerForSchedule(schedule: ScheduleKind) {
 
 const initialAcct: AccountDraft = {
   name: '',
-  channel: '',
+  broker_type: '',
   config: {},
   portfolioId: null,
   algorithm: { method: '', params: {} },
   futuresClosePolicy: defaultClosePolicy(),
-  ...defaultLeveragesForChannel(''),
-  executionTimeout: defaultExecutionTimeoutForChannel(''),
+  ...defaultLeveragesForBroker(''),
+  executionTimeout: defaultExecutionTimeoutForBroker(''),
   clearTimeout: '',
   autoOn: true,
   presetIds: [],

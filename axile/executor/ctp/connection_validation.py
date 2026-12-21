@@ -1,11 +1,12 @@
 """验证临时 CTP 会话，复用原有连接顺序、查询屏障与账户控制。"""
 
+from functools import partial
 from types import MappingProxyType
 from typing import Any
 
 from openctp_ctp import thosttraderapi as td
 
-from axile.executor.ctp import settlement
+from axile.executor.ctp import bind_reports, control_request, settlement
 from axile.executor.ctp.connection_details import step_details
 from axile.executor.ctp.converters import (
     to_account_assets,
@@ -41,13 +42,11 @@ def _load_sample(broker, send) -> dict[str, InstrumentRecord]:
 def probe(broker, ledger, guard):
     """在结算确认后、放行启动成交前核对样本合约。"""
     send = guard.dispatch
-    from axile.executor.ctp import bind_reports
-
     snapshot = None
 
     def catalog():
         nonlocal snapshot
-        snapshot = reconcile_sample(broker, ledger, send)
+        snapshot = reconcile_sample(broker, ledger, partial(control_request, send))
 
     bind_reports(broker, ledger, catalog=catalog)
     broker.connect(request=send)

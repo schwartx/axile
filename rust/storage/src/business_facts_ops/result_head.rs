@@ -3,7 +3,7 @@
 use rusqlite::Connection;
 use serde_json::{json, Map, Value};
 
-use super::encode::{audit_value, is_truthy, store_columns};
+use super::encode::{audit_value, container_kind, is_truthy, store_columns};
 use super::facts_error;
 use crate::error::AnalysisError;
 
@@ -18,7 +18,7 @@ const HEAD_FIELDS: &[(&str, &str)] = &[
     ("reason_code", "text"),
     ("msg", "text"),
     ("execution_kind", "text"),
-    ("channel_type", "text"),
+    ("broker_type", "text"),
     ("execution_time", "number"),
     ("success", "boolean"),
 ];
@@ -36,23 +36,6 @@ const TERMINATION_FIELDS: &[(&str, &str)] = &[
 pub(crate) use axile_accounting::conclusion::outcome_from_status;
 use axile_accounting::conclusion::{Evidence, CLOSED};
 
-fn container_kind(payload: &Map<String, Value>, key: &str, array: bool) -> &'static str {
-    match payload.get(key) {
-        None => "absent",
-        Some(Value::Null) => "null",
-        Some(value)
-            if if array {
-                value.is_array()
-            } else {
-                value.is_object()
-            } =>
-        {
-            "value"
-        }
-        _ => "invalid",
-    }
-}
-
 fn evidence(row: &Map<String, Value>) -> Option<Evidence> {
     Some(Evidence {
         status: row.get("status")?.as_str()?.to_owned(),
@@ -64,9 +47,6 @@ fn evidence(row: &Map<String, Value>) -> Option<Evidence> {
 }
 
 fn session_closed_scope(result: &Map<String, Value>) -> Option<&'static str> {
-    if result.get("task_status").and_then(Value::as_str) == Some("TERMINATED") {
-        return None;
-    }
     let empty = Map::new();
     let symbols = match result.get("symbol_results") {
         None => &empty,
@@ -93,18 +73,10 @@ pub(crate) fn execution_head_values(
     let children = payload.keys().map(String::as_str).collect::<Vec<_>>();
     let (mut values, evidence) =
         store_columns(payload, HEAD_FIELDS, &children).map_err(facts_error)?;
-    let normalized = payload;
     for name in ["status", "error", "outcome", "outcome_reason"] {
-        values.insert(
-            format!("display_{name}"),
-            normalized
-                .get(name)
-                .filter(|value| value.is_string())
-                .cloned()
-                .unwrap_or(Value::Null),
-        );
+        values.insert(format!("display_{name}"), values[name].clone());
     }
-    let input_kind = container_kind(payload, "inputs", false);
+    let input_kind = container_kind(payload, "inputs", true);
     values.insert("result_input_kind".into(), json!(input_kind));
     values.insert(
         "result_input_value".into(),
@@ -123,7 +95,7 @@ pub(crate) fn execution_head_values(
             );
         }
     }
-    let kind = container_kind(payload, "termination", false);
+    let kind = container_kind(payload, "termination", true);
     values.insert("termination_kind".into(), json!(kind));
     values.insert("termination_cancel_ids_kind".into(), json!("absent"));
     values.insert("termination_cancel_count".into(), Value::Null);
@@ -142,7 +114,7 @@ pub(crate) fn execution_head_values(
         for (name, value) in fields {
             values.insert(format!("termination_{name}"), value);
         }
-        let ids_kind = container_kind(termination, "cancel_failed_order_ids", true);
+        let ids_kind = container_kind(termination, "cancel_failed_order_ids", false);
         values.insert("termination_cancel_ids_kind".into(), json!(ids_kind));
         if let Some(ids) = termination
             .get("cancel_failed_order_ids")
@@ -220,7 +192,7 @@ pub(crate) const EXECUTION_HEAD_COLUMNS: &[(&str, &str)] = &[
     ("reason_code", "text"),
     ("msg", "text"),
     ("execution_kind", "text"),
-    ("channel_type", "text"),
+    ("broker_type", "text"),
     ("execution_time", "number"),
     ("success", "boolean"),
     ("display_status", "text"),
@@ -257,7 +229,7 @@ pub(crate) fn insert_execution(
             ("created_at", "text"),
         ][..],
         EXECUTION_HEAD_COLUMNS,
-        &[("facts_complete", "boolean")],
+        &[("facts_complete", "boolean"), ("result_staged", "boolean")],
     ]
     .concat();
     super::insert_rows(

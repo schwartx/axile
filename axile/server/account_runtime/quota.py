@@ -1,4 +1,4 @@
-"""账户风控：品种限制与账户共享的渠道额度。"""
+"""账户风控：品种限制与账户共享的交易接口额度。"""
 
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ from loguru import logger
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso, clock_now_ms
 from axile.executor.quota import AccountRisk, Quota, account_control_scope
 from axile.server._native import _core
-from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import providers
 from axile.server.account_runtime.mirror import QuotaStream
 from axile.server.core.db import database_path
@@ -48,36 +47,21 @@ class Risk:
         guard = Quota(
             account_id=account.id,
             execution_id=execution_id,
-            channel=account.trade_channel,
+            broker_type=account.broker_type,
             policy=_core.resolve_control_policy(account.account_control_preset, account.account_control_override),
             context_kind="execution" if operation is None else "account_operation",
             source=operation or "algorithm",
             termination_checkpoint=checkpoint,
             counter_mirror=self.stream,
+            storage_path=database_path(),
         )
         with self._lock:
             active = self.primary
             if primary and active is not None:
                 raise RuntimeError("上一额度会话尚未提交")
-            _core.control_open(
-                database_path(),
-                guard,
-                clock_now_ms(),
-                self.native,
-                active.instance_id if active else None,
-            )
-            guard.bind(self.native)
+            guard.bind(self.native, active=active.instance_id if active else None)
             try:
-                guard.counter_mirror(
-                    guard.instance_id,
-                    opened=pb.QuotaSession(
-                        execution_id=guard.execution_id,
-                        context_kind=guard.context_kind,
-                        source=guard.source,
-                        timezone=guard.policy.timezone,
-                        started_at_ms=guard.started_at_ms,
-                    ),
-                )
+                guard.counter_mirror(guard.risk.open_message(guard))
             except RuntimeError:
                 # 未确认的会话可能已由主进程保管，先回收实例才能继续交易。
                 self._retire()
@@ -132,8 +116,8 @@ class Risk:
             f"catalog-{uuid4().hex}",
             operation="instrument_catalog",
             primary=False,
+            checkpoint=lambda _symbol: checkpoint(),
         )
-        guard.termination_checkpoint = lambda _symbol: checkpoint()
         try:
             with account_control_scope(guard):
                 yield
@@ -142,7 +126,7 @@ class Risk:
 
     @contextmanager
     def background(self, account):
-        """没有上层请求的渠道维护操作按批提交。"""
+        """没有上层请求的交易接口维护操作按批提交。"""
         with self._lock:
             if self._idle is None:
                 self._idle = self.open(
@@ -195,11 +179,11 @@ class Risk:
 
 def flush(guard: Quota, *, close: bool):
     """借用执行会话只保存诊断。提交回执来自同一批实际写入的累计桶。"""
-    watermarks, error = _core.control_flush(database_path(), guard, clock_now_ms(), clock_now_iso(), close)
+    receipt, error = guard.risk.flush_control(guard, clock_now_ms(), clock_now_iso(), close)
     if error:
         logger.error("额度已保存，预警等待重试: {}", error)
         return None
-    return watermarks
+    return receipt
 
 
 def close_session(guard: Quota | None):
@@ -215,6 +199,6 @@ def close_session(guard: Quota | None):
     providers.finish(guard, committed=True)
     if committed is not None:
         try:
-            guard.counter_mirror(guard.instance_id, committed=committed, closed=True)
+            guard.counter_mirror(committed)
         except RuntimeError:
             logger.exception("提交回执未获确认，账户退出后核对原始增量")

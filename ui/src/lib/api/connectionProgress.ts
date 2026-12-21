@@ -49,7 +49,7 @@ export interface ConnectionStep {
 }
 export interface ConnectionRun {
   run_id: string
-  channel: string
+  broker_type: string
   purpose: 'connect' | 'recovery' | 'validation'
   status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
   steps: ConnectionStep[]
@@ -65,7 +65,7 @@ export function connectionSourceKey(source: ConnectionProgressSource): string {
 }
 export async function getConnectionTable(source: ConnectionProgressSource, stepId: string, signal?: AbortSignal): Promise<ConnectionTable> {
   if (source.kind === 'validation') {
-    return apiGet<ConnectionTable>(`/channel-validations/${encodeURIComponent(source.validationId)}/steps/${encodeURIComponent(stepId)}/table`, signal)
+    return apiGet<ConnectionTable>(`/broker-validations/${encodeURIComponent(source.validationId)}/steps/${encodeURIComponent(stepId)}/table`, signal)
   }
   const reply = await command(source.accountId, 'getConnectionTable', { runId: source.runId, stepId }, { signal })
   return decode<ConnectionTable>(reply.tableJson)

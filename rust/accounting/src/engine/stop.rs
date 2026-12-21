@@ -10,38 +10,48 @@ pub enum Cleanup {
 #[derive(Default)]
 pub(super) struct Shutdown {
     symbols: VecDeque<String>,
-    queried: bool,
     orders: VecDeque<Key>,
     cancels: Vec<Cancellation>,
     unconfirmed: bool,
 }
 
 impl Shutdown {
-    pub(super) fn new(jobs: &[Job]) -> Self {
+    pub(super) fn new(jobs: &[Job], book: &Resident) -> Self {
+        let run = &book.session.execution;
+        let sent: HashSet<_> = run
+            .owned
+            .keys()
+            .chain(run.cancelling.keys())
+            .map(|k| &k.0)
+            .chain(&book.unknown)
+            .collect();
         Self {
-            symbols: jobs.iter().map(|j| j.symbol.clone()).collect(),
+            symbols: jobs
+                .iter()
+                .filter(|j| sent.contains(&j.symbol))
+                .map(|j| j.symbol.clone())
+                .collect(),
             ..Default::default()
         }
     }
     pub(super) fn next(&mut self, book: &Resident) -> Action {
-        while let Some(symbol) = self.symbols.front() {
-            if !self.queried {
-                self.queried = true;
-                return Action::Cleanup(Cleanup::Query(symbol.clone()));
+        while let Some(key) = self.orders.front() {
+            if book.session.is_terminal(key) {
+                self.orders.pop_front();
+                continue;
             }
-            while let Some(key) = self.orders.front() {
-                if book.session.is_terminal(key) {
-                    self.orders.pop_front();
-                    continue;
-                }
-                if self.cancels.last().is_some_and(|r| r.0 == *key) {
-                    return Action::Cleanup(Cleanup::Reconcile(key.clone()));
-                }
-                return Action::Cleanup(Cleanup::Cancel(key.clone()));
+            if self.cancels.last().is_some_and(|r| r.0 == *key) {
+                return Action::Cleanup(Cleanup::Reconcile(key.clone()));
             }
-            self.symbols.pop_front();
-            self.queried = false;
+            return Action::Cleanup(Cleanup::Cancel(key.clone()));
         }
+        if let Some(symbol) = self.symbols.pop_front() {
+            return Action::Cleanup(Cleanup::Query(symbol));
+        }
+        self.finish(book)
+    }
+
+    pub(super) fn finish(&mut self, book: &Resident) -> Action {
         for row in &mut self.cancels {
             row.3 = book.session.is_terminal(&row.0);
             self.unconfirmed |= !row.3;
@@ -52,11 +62,13 @@ impl Shutdown {
         match action {
             Cleanup::Query(symbol) => {
                 self.unconfirmed |= reply.failure.is_some() || book.unknown.contains(symbol);
-                let mut orders: Vec<_> = book
-                    .session
-                    .cancellation_basis()
-                    .into_keys()
-                    .filter(|k| k.0 == *symbol && book.session.execution.owned.contains_key(k))
+                let session = &book.session;
+                let mut orders: Vec<_> = session
+                    .execution
+                    .owned
+                    .keys()
+                    .filter(|k| k.0 == *symbol && session.get(k).is_some_and(|o| !o.terminal()))
+                    .cloned()
                     .collect();
                 orders.sort_unstable();
                 self.orders = orders.into();

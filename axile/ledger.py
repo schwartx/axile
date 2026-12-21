@@ -5,12 +5,12 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from copy import deepcopy
-from datetime import UTC, datetime
+from datetime import UTC
 from enum import Enum, auto
 from typing import Any
 from uuid import uuid4
 
-from axile.executor.algorithms.utils.clock import clock_now_iso
+from axile.executor.algorithms.utils.clock import clock_now, clock_now_iso
 from axile.server._native._trading import AccountAssets, AccountLedger, Order, Trade
 
 
@@ -31,7 +31,7 @@ class AccountRevisionChanged(RuntimeError):
 class Ledger(AccountLedger):
     """每个账户进程持有一个原生账本。在写入结束后分别通知账户和执行端。"""
 
-    __slots__ = ("on_change", "on_event", "on_disconnect")
+    __slots__ = ("cancel_requests", "on_change", "on_event", "on_disconnect")
 
     on_change: Callable[[bool], None] | None
 
@@ -40,6 +40,7 @@ class Ledger(AccountLedger):
         return super().__new__(cls, clock_now_iso(tz=UTC))
 
     def __init__(self):
+        self.cancel_requests: dict[tuple[str, str], object] = {}
         self.on_change = None
         self.on_event: Callable[[AccountEvent], None] | None = None
         self.on_disconnect: Callable[[str], None] | None = None
@@ -94,7 +95,7 @@ class Ledger(AccountLedger):
         event_id: str | None = None,
         outcome: str = "unknown",
     ) -> None:
-        """保存渠道操作失败的审计信息。"""
+        """保存交易接口操作失败的审计信息。"""
         self.record_failure(
             (event_id or uuid4().hex, operation, outcome, symbol, order_id, message, clock_now_iso(tz=UTC))
         )
@@ -195,7 +196,7 @@ class Ledger(AccountLedger):
 
     @contextmanager
     def sending_order(self, symbol: str, reservation: int | None) -> Iterator[None]:
-        """标记渠道发送窗口，退出时处理尚未归属的回报。"""
+        """标记交易接口发送窗口，退出时处理尚未归属的回报。"""
         execution = self.begin_send(symbol, reservation)
         try:
             yield
@@ -237,9 +238,9 @@ class Ledger(AccountLedger):
         raw: str = "",
     ) -> AccountAssets:
         """资金与对应的核对字段按同一账户版本更新。"""
-        stamp = clock_now_iso(tz=UTC)
+        stamp = clock_now(tz=UTC)
         update = (
-            (stamp, datetime.fromisoformat(stamp).timestamp() * 1000),
+            (stamp.isoformat(), stamp.timestamp() * 1000),
             raw,
             trading_day,
             commission,

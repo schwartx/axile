@@ -4,16 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 from collections.abc import AsyncIterator
 from typing import Any
-from uuid import uuid4
 
 import grpc
 from loguru import logger
 
 from axile.executor.algorithms.utils.clock import clock_now_iso, clock_now_ms
-from axile.server._native import _core, _trading
+from axile.server._native import _core
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import providers
 from axile.server.core.db import database_path
@@ -30,11 +28,10 @@ class AccountControlMonitor:
     """服务进程单一采样任务；订阅者只读取缓存，不触发柜台访问。"""
 
     def __init__(self) -> None:
-        self.stream_id = uuid4().hex
         self.version = 0
         self.changed = asyncio.Event()
-        self.frames: dict[int, dict[str, Any]] = {}
-        self.subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
+        self.snapshot: bytes = b""
+        self.subscribers: set[asyncio.Queue[tuple[int, str, bytes]]] = set()
         self.task: asyncio.Task[None] | None = None
         self._local_tasks: dict[int, asyncio.Task[Any]] = {}
         self._monitor = _core.QuotaMonitor()
@@ -62,88 +59,66 @@ class AccountControlMonitor:
                 logger.exception("账户流控监控采样失败，交易执行不受影响")
             await self.changed.wait()
 
-    def envelope(self, data: list[dict[str, Any]], *, kind: str = "snapshot") -> dict[str, Any]:
-        """用流会话与版本标识一帧。"""
-        return {"stream_id": self.stream_id, "version": self.version, "kind": kind, "data": data}
-
-    def snapshot(self) -> dict[str, Any]:
-        """返回最近一次完整采样及其版本，不为订阅者单独触发采样。"""
-        return self.envelope(list(self.frames.values()))
-
     @contextlib.asynccontextmanager
-    async def subscribe(self) -> AsyncIterator[asyncio.Queue[dict[str, Any]]]:
+    async def subscribe(self) -> AsyncIterator[asyncio.Queue[tuple[int, str, bytes]]]:
         """注册有界订阅，在取得首帧之前开始接收变化。"""
-        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=16)
+        queue: asyncio.Queue[tuple[int, str, bytes]] = asyncio.Queue(maxsize=16)
         self.subscribers.add(queue)
         try:
             yield queue
         finally:
             self.subscribers.discard(queue)
 
-    def _publish(self, changed: list[dict[str, Any]], removed: list[int]) -> None:
-        self.version += 1
-        frame = self.envelope(changed, kind="update")
-        frame["removed"] = removed
-        frame["freshness"] = [
-            {"account_id": f["account_id"], "sampled_at_ms": f["sampled_at_ms"], "stale": f["stale"]}
-            for f in self.frames.values()
-        ]
+    def _publish(self, update: bytes) -> None:
         for queue in self.subscribers:
             if queue.full():
                 while not queue.empty():
                     queue.get_nowait()
-                queue.put_nowait(self.snapshot())
+                queue.put_nowait((self.version, "snapshot", self.snapshot))
             else:
-                queue.put_nowait(frame)
+                queue.put_nowait((self.version, "update", update))
 
-    async def refresh(self, *, requested: bool = False) -> None:
-        """串行发布采样，防止重连和后台刷新竞争。"""
+    async def refresh(self, *, requested: bool = False, account_id: int | None = None) -> bytes | None:
+        """串行发布 Rust 生成的完整帧与增量，单账户查询使用同次采样。"""
         async with self._refresh_lock:
-            await self._refresh(requested=requested)
+            return await self._refresh(requested=requested, account_id=account_id)
 
-    async def _refresh(self, *, requested: bool = False) -> None:
-        display = requested or bool(self.subscribers)
+    async def _refresh(self, *, requested: bool, account_id: int | None) -> bytes | None:
         from axile.server.account_runtime.supervisor import get_supervisor
 
+        display = requested or account_id is not None or bool(self.subscribers)
         processes = get_supervisor().processes
         account_ids = processes.keys() | set(providers.account_ids())
         sources = await asyncio.gather(*(self._read_source(key, display, processes.get(key)) for key in account_ids))
-        sessions = {
-            str(account_id): process.mirror.active_sessions()
-            for account_id, process in get_supervisor().processes.items()
-        }
-        receipt = await native_call(
+        error, pending, version, snapshot, update, account = await native_call(
             self._monitor.refresh,
             database_path(),
             dict(zip(account_ids, sources, strict=True)),
             clock_now_ms(),
             clock_now_iso(),
-            _trading.Risk.control_history,
             display,
-            sessions,
+            {key: process.mirror for key, process in processes.items() if process.alive()},
+            account_id,
         )
-        if receipt["warning_error"]:
-            logger.error("运行中额度预警入队失败，等待下次采样: {}", receipt["warning_error"])
-        for account_id in receipt["pending_accounts"]:
-            wake_notifications(account_id)
-        if not display:
-            return
-        frames = {frame["account_id"]: frame for frame in receipt["frames"]}
-        changed = [frames[key] for key in receipt["changed"]]
-        removed = [key for key in self.frames if key not in frames]
-        self.frames = frames
-        if changed or removed:
-            self._publish(changed, removed)
+        if error:
+            logger.error("运行中额度预警入队失败，等待下次采样: {}", error)
+        for key in pending:
+            wake_notifications(key)
+        if snapshot is not None:
+            self.version, self.snapshot = version, snapshot
+            if update is not None:
+                self._publish(update)
+        return account
 
     async def _read_source(self, account_id: int, display: bool, process) -> list[tuple[Any, int, bool]]:
         sources = []
         if process and process.alive():
             try:
-                sample = await process.stub.GetQuota(pb.Empty(), timeout=0.5)
+                sample = await process.stub.GetQuota(pb.QuotaRequest(display=display), timeout=0.5)
             except grpc.aio.AioRpcError:
                 pass  # 缺样由监控器按陈旧数据处理，不能冒充零用量。
             else:
-                data = json.loads(sample.control_json) if sample.control_json else None
+                data = sample.control_json if sample.control_json else None
                 sources.append((data, sample.sampled_at_ms, not process.alive()))
         if account_id in providers.account_ids():
             task = self._local_tasks.get(account_id)

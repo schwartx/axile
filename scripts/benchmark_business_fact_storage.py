@@ -163,7 +163,7 @@ def synthetic_record(index: int, spec: DatasetSpec) -> dict:
     results = {f"S{number:03d}.SYNTHETIC": _symbol_result(index, number, when, spec) for number in range(spec.symbols)}
     targets = {symbol: 0.5 / spec.symbols for symbol in results}
     raw_input = {
-        "channel_type": "ctp",
+        "broker_type": "ctp",
         "curr_target": targets,
         "last_target": {symbol: 0.4 / spec.symbols for symbol in results},
         "strategy_target": dict(targets),
@@ -206,7 +206,7 @@ def synthetic_record(index: int, spec: DatasetSpec) -> dict:
         "error": None,
         "success": True,
         "execution_kind": "rebalance",
-        "channel_type": "ctp",
+        "broker_type": "ctp",
         "execution_time": 0.25,
         "account_assets": assets,
         "symbol_results": results,
@@ -408,7 +408,7 @@ def prepare_database(path: Path, checkout: Path) -> None:
         account = Account(
             name="synthetic",
             market="期货",
-            trade_channel="ctp",
+            broker_type="ctp",
             brokerage="synthetic",
             portfolio_id=1,
             backtest_weight_type="cs",
@@ -455,7 +455,7 @@ def prepare_database(path: Path, checkout: Path) -> None:
                     id=1,
                     name="synthetic",
                     market="期货",
-                    trade_channel="ctp",
+                    broker_type="ctp",
                     brokerage="synthetic",
                     portfolio_id=1,
                     backtest_weight_type="cs",
@@ -980,7 +980,7 @@ def run_measurement(args) -> dict:
         "analysis_fact_hashes": analysis_hashes,
         "artifact_storage_schema_versions": artifact_versions,
         "boundaries": [
-            "synthetic success-only records; channel-specific and failed/malformed history tested separately",
+            "synthetic success-only records; broker-specific and failed/malformed history tested separately",
             "no native result publication or analysis query timing",
             "no migration timing or vacuum; full production migrations create the initial schema",
             "WAL values are occupied file bytes, not cumulative bytes written",

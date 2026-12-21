@@ -3,8 +3,8 @@
 import asyncio
 from datetime import datetime, timedelta
 
+from axile.common.broker_type import BrokerType
 from axile.common.serialization import to_payload
-from axile.common.trade_channel import TradeChannel
 from axile.server.db.models import Account
 from tests.conftest import native_store_call
 
@@ -14,7 +14,7 @@ def create_account(path, **overrides):
         id=1,
         name="ctp-sim",
         market="期货",
-        trade_channel=TradeChannel("ctp"),
+        broker_type=BrokerType("ctp"),
         is_started=True,
         brokerage="ctp",
         **overrides,
@@ -70,12 +70,12 @@ def seed_execution(path, execution_id, now, *, supplement=False):
         "instance_id": binding.instance_id,
         "kind": "rebalance",
         "trigger_source": "supplement" if step_id else "manual",
-        "channel": "ctp",
+        "broker_type": "ctp",
         "algorithm": "SINGLE-MAKER",
         "supplement_step_id": step_id,
         "created_at": now,
         "now": now,
-        "calendar_status_by_channel": {"ctp": "available_open"},
+        "calendar_status_by_broker": {"ctp": "available_open"},
     }
     native_store_call(path, "execution_accepted", request)
     if supplement:

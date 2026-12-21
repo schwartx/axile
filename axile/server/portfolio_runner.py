@@ -9,10 +9,10 @@ from multiprocessing import get_context
 from multiprocessing.connection import Connection
 from typing import TYPE_CHECKING, cast
 
-from axile.channels.market_data import MarketDataUnavailable
-from axile.channels.simulation import SimulationAccount
+from axile.brokers.market_data import MarketDataUnavailable
+from axile.brokers.simulation import SimulationAccount
 from axile.common.python_output import capture_python_output
-from axile.common.serialization import copy_data
+from axile.domain.execution import ExecutionKind
 from axile.executor import asset_observations
 from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.models.portfolio_target import PortfolioTarget
@@ -25,6 +25,8 @@ from axile.server.portfolio_function import (
 )
 
 if TYPE_CHECKING:
+    from multiprocessing.process import BaseProcess
+
     from axile.server.account_runtime.runtime import AccountRuntime
 
 PORTFOLIO_FUNCTION_TIMEOUT_SECONDS = 30.0
@@ -80,8 +82,7 @@ def _run_sample_portfolio_child(
         else:
             context = Context(settings=settings)
         with capture_python_output(output):
-            result = calculate_portfolio_target(code, context)
-        payload = {"mode": result.mode, "targets": result.targets}
+            payload = calculate_portfolio_target(code, context)
     except BaseException as exc:  # noqa: BLE001 - 子进程边界统一回传结构化错误
         payload = exc if isinstance(exc, PortfolioFunctionError) else _error_from_exception(exc)
     try:
@@ -90,19 +91,14 @@ def _run_sample_portfolio_child(
         connection.close()
 
 
-def _stop_process(process: object) -> None:
-    """终止并收割仍在运行的样例子进程."""
-    is_alive = getattr(process, "is_alive")
-    join = getattr(process, "join")
-    terminate = getattr(process, "terminate")
-    if is_alive():
-        terminate()
-        join(timeout=2.0)
-    if is_alive():
-        kill = getattr(process, "kill", None)
-        if callable(kill):
-            kill()
-        join(timeout=2.0)
+def _stop_process(process: BaseProcess) -> None:
+    """终止并回收仍在运行的试跑进程。"""
+    if process.is_alive():
+        process.terminate()
+        process.join(timeout=2.0)
+    if process.is_alive():
+        process.kill()
+        process.join(timeout=2.0)
 
 
 def calculate_sample_portfolio(
@@ -138,7 +134,7 @@ def _quote_reply(request: _QuoteRequest, read_quotes: QuoteReader | None) -> dic
         return read_quotes(list(dict.fromkeys(symbols)))
     except (MarketDataUnavailable, ValueError, TimeoutError) as exc:
         return exc
-    except Exception:  # noqa: BLE001 - IPC 只回传可展示的渠道错误
+    except Exception:  # noqa: BLE001 - IPC 只回传可展示的交易接口错误
         return MarketDataUnavailable("独立行情查询失败")
 
 
@@ -153,7 +149,7 @@ def _run_portfolio(
     try:
         payload = run_portfolio_child(
             _run_sample_portfolio_child,
-            (code, settings, copy_data(simulation_account, deep=True), read_quotes is not None, output is not None),
+            (code, settings, simulation_account, read_quotes is not None, output is not None),
             PORTFOLIO_FUNCTION_TIMEOUT_SECONDS,
             read_quotes,
             name="axile-portfolio-trial",
@@ -165,7 +161,7 @@ def _run_portfolio(
         ) from None
     except EOFError as exc:
         raise _error_from_exception(RuntimeError(f"组合试跑子进程异常退出: {exc}")) from exc
-    return PortfolioTarget.from_result(payload)
+    return cast(PortfolioTarget, payload)
 
 
 def run_portfolio_child(
@@ -241,24 +237,24 @@ async def calculate_portfolio(
         weight_precision=account.weight_precision,
     )
     if runtime is None:
-        from axile.channels import get_channel
+        from axile.brokers import get_broker_plugin
         from axile.server.connection_state import AccountConnectionUnavailable
         from axile.server.market_data import read_market_data
 
-        if not trial or get_channel(str(account.trade_channel)).configure_market_data is None:
+        if not trial or get_broker_plugin(str(account.broker_type)).configure_market_data is None:
             raise AccountConnectionUnavailable("账户当前未就绪，无法读取组合资产")
 
         return await native_call(
             _run_portfolio,
             code,
             settings,
-            read_quotes=partial(read_market_data, str(account.trade_channel), account.account_config),
+            read_quotes=partial(read_market_data, str(account.broker_type), account.account_config),
             output=output,
         )
 
     def calculate(owner: AccountRuntime, read_assets=None, *, checkpoint):
         reference = None
-        if str(account.trade_channel) == "ctp" and not execution_id:
+        if str(account.broker_type) == "ctp" and not execution_id:
             from axile.executor.ctp.settlement import get_valuation_quote
 
             reference = partial(get_valuation_quote, owner)
@@ -274,9 +270,7 @@ async def calculate_portfolio(
         if execution_id:
             _ = context.account
         with capture_python_output(output):
-            target = calculate_portfolio_target(code, context, checkpoint=checkpoint)
-        target.reference_quotes = context.reference_quotes
-        return target
+            return calculate_portfolio_target(code, context, checkpoint=checkpoint)
 
     if not execution_id:
         return await native_call(runtime.read_sync, account, partial(calculate, checkpoint=checkpoint))
@@ -284,7 +278,9 @@ async def calculate_portfolio(
     def run():
         from axile.server.account_runtime.execution import bind_execution
 
-        pump = bind_execution(runtime, account, execution_id, trigger_source="portfolio_calculation")
+        pump = bind_execution(
+            runtime, account, execution_id, kind=ExecutionKind.REBALANCE, trigger_source="portfolio_calculation"
+        )
         pump.controller.checkpoint(runtime.ledger)
         return calculate(
             runtime,

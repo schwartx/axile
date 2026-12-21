@@ -43,8 +43,8 @@ import {
   schedulePreviewRows,
 } from '@/features/setup/previewTimeline'
 import { previewSchedule, type SchedulePreview } from '@/lib/api/accounts'
-import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
-import type { TradeChannel } from '@/types/api'
+import { SIGNAL_BROKER } from '@/features/signal/signalData'
+import type { BrokerType } from '@/types/api'
 
 export type { TimerEditorState }
 
@@ -70,8 +70,8 @@ function ScheduleSwitchRow({ label, description, checked, onChange }: {
 }
 
 export interface TimerEditorProps {
-  tradeChannel: TradeChannel
-  scheduleChannel?: TradeChannel
+  brokerType: BrokerType
+  scheduleBroker?: BrokerType
   scheduleKind: ScheduleKind
   nightSchedule?: NightSchedule | null
   value: TimerEditorState
@@ -97,7 +97,7 @@ export interface TimerEditorProps {
  * Parameters
  * ----------
  * scheduleKind : ScheduleKind
- *     渠道调度类型（决定预设与高级默认）。
+ *     交易接口调度类型（决定预设与高级默认）。
  * value : TimerEditorState
  *     当前意图状态。
  * onChange : fn
@@ -118,10 +118,10 @@ function calendarSummary(preview: SchedulePreview | null): { text: string; warni
   }
 }
 
-export function TimerEditor({ tradeChannel, scheduleChannel = tradeChannel, scheduleKind, nightSchedule, value, onChange, layout = 'step', leading, scheduleSummary }: TimerEditorProps) {
+export function TimerEditor({ brokerType, scheduleBroker = brokerType, scheduleKind, nightSchedule, value, onChange, layout = 'step', leading, scheduleSummary }: TimerEditorProps) {
   const v = value
-  const signalChannel = tradeChannel === SIGNAL_CHANNEL
-  const autoLabel = signalChannel ? '自动执行' : '自动调仓'
+  const signalBroker = brokerType === SIGNAL_BROKER
+  const autoLabel = signalBroker ? '自动执行' : '自动调仓'
   const tabFade = useRemountFade(v.timerTab)
   const [schedulePreview, setSchedulePreview] = useState<SchedulePreview | null>(null)
   const [previewLoadingMore, setPreviewLoadingMore] = useState(false)
@@ -152,7 +152,7 @@ export function TimerEditor({ tradeChannel, scheduleChannel = tradeChannel, sche
     onChange((prev) => ({ ...prev, ...p }))
   }
 
-  // 市场切换时若当前预设不合法，重置到该市场默认（编辑页市场不可改，向导切渠道会触发）。
+  // 市场切换时若当前预设不合法，重置到该市场默认（编辑页市场不可改，向导切交易接口会触发）。
   const previousScheduleKind = useRef(scheduleKind)
   useEffect(() => {
     const valid = PRESETS[scheduleKind].some((p) => v.presetIds.includes(p.id))
@@ -177,12 +177,12 @@ export function TimerEditor({ tradeChannel, scheduleChannel = tradeChannel, sche
   const rawErr = timerEditorError(v)
   const cronList = v.autoOn ? resolveCronList(scheduleKind, { ...v, supN: 0 }, nightSchedule) : []
   const cronExpr = rawErr ? '' : cronToExpr(cronList)
-  const gmSessions = useMemo(() => gmTimerSessions(scheduleChannel, { gm_sessions: v.gm_sessions }), [scheduleChannel, v.gm_sessions])
+  const gmSessions = useMemo(() => gmTimerSessions(scheduleBroker, { gm_sessions: v.gm_sessions }), [scheduleBroker, v.gm_sessions])
   const sessionsKey = JSON.stringify(gmSessions)
-  const previewKey = scheduleChannel && cronExpr ? `${scheduleChannel}\u0000${cronExpr}\u0000${sessionsKey}` : ''
+  const previewKey = scheduleBroker && cronExpr ? `${scheduleBroker}\u0000${cronExpr}\u0000${sessionsKey}` : ''
   // 是否会发起预览请求（与下方 effect 的提前返回条件一致）：首帧据此直接上骨架，
   // 避免「占位文案 → 骨架 → 列表」三段跳闪。
-  const expectPreview = Boolean(tradeChannel) && v.autoOn && !rawErr && Boolean(cronExpr)
+  const expectPreview = Boolean(brokerType) && v.autoOn && !rawErr && Boolean(cronExpr)
   const previewRows = schedulePreviewRows(schedulePreview?.items ?? [])
   const previewTargetRows = layout === 'page' && previewWide ? previewLimit : PREVIEW_MIN_ITEMS
   const previewCursor = schedulePreview ? schedulePreviewNextCursor(schedulePreview) : null
@@ -231,7 +231,7 @@ export function TimerEditor({ tradeChannel, scheduleChannel = tradeChannel, sche
     return () => window.clearTimeout(timer)
   }, [previewCascade.active, previewCascade.generation])
 
-  // 规则/渠道变化建立一条新的未来时间线；resize 只更新后续批次大小，不进入依赖，
+  // 规则/交易接口变化建立一条新的未来时间线；resize 只更新后续批次大小，不进入依赖，
   // 因此不会把已看到的内容清空再从「现在」重抓。
   useEffect(() => {
     const requestId = ++previewRequestId.current
@@ -244,7 +244,7 @@ export function TimerEditor({ tradeChannel, scheduleChannel = tradeChannel, sche
     supplementCache.current = { key: '', values: new Map() }
     setSupplementPreviewError(null)
 
-    if (!tradeChannel || !v.autoOn || rawErr || !cronExpr || !previewKey) {
+    if (!brokerType || !v.autoOn || rawErr || !cronExpr || !previewKey) {
       previewResultKey.current = null
       previewCascadePending.current = false
       setSchedulePreview(null)
@@ -262,7 +262,7 @@ export function TimerEditor({ tradeChannel, scheduleChannel = tradeChannel, sche
     const controller = new AbortController()
     const timer = window.setTimeout(() => {
       const limit = layout === 'page' ? previewLimitRef.current : PREVIEW_MIN_ITEMS
-      void previewSchedule(scheduleChannel, cronExpr, { limit, gm_sessions: gmSessions }, controller.signal)
+      void previewSchedule(scheduleBroker, cronExpr, { limit, gm_sessions: gmSessions }, controller.signal)
         .then((next) => {
           if (requestId !== previewRequestId.current) return
           previewResultKey.current = previewKey
@@ -282,7 +282,7 @@ export function TimerEditor({ tradeChannel, scheduleChannel = tradeChannel, sche
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [tradeChannel, scheduleChannel, v.autoOn, rawErr, cronExpr, layout, previewKey, previewRetry, gmSessions])
+  }, [brokerType, scheduleBroker, v.autoOn, rawErr, cronExpr, layout, previewKey, previewRetry, gmSessions])
 
   // 基础时间线独立于补发配置。仅为已显示的有效基础触发补算摘要，保留旧值直至结果就绪。
   useEffect(() => {
@@ -305,7 +305,7 @@ export function TimerEditor({ tradeChannel, scheduleChannel = tradeChannel, sche
       void (async () => {
         try {
           for (let start = 0; start < missing.length; start += 100) {
-            const response = await previewSchedule(scheduleChannel, cronExpr, {
+            const response = await previewSchedule(scheduleBroker, cronExpr, {
               gm_sessions: gmSessions,
               scheduled_ats: missing.slice(start, start + 100).map((item) => item.scheduled_at),
               supplement: { count: v.supN, interval_minutes: v.supM },
@@ -323,12 +323,12 @@ export function TimerEditor({ tradeChannel, scheduleChannel = tradeChannel, sche
       })()
     }, 250)
     return () => { window.clearTimeout(timer); controller.abort() }
-  }, [schedulePreview, previewKey, expectPreview, scheduleChannel, cronExpr, v.supN, v.supM, supplementPreviewRetry, gmSessions])
+  }, [schedulePreview, previewKey, expectPreview, scheduleBroker, cronExpr, v.supN, v.supM, supplementPreviewRetry, gmSessions])
 
   const loadMore = useCallback(() => {
     const cursor = previewCursor
     if (
-      !tradeChannel
+      !brokerType
       || !v.autoOn
       || rawErr
       || !cronExpr
@@ -346,7 +346,7 @@ export function TimerEditor({ tradeChannel, scheduleChannel = tradeChannel, sche
     setPreviewLoadingMore(true)
     setPreviewMoreError(null)
     void previewSchedule(
-      scheduleChannel,
+      scheduleBroker,
       cronExpr,
       { after: cursor, limit: previewTargetRows, gm_sessions: gmSessions },
       controller.signal,
@@ -366,12 +366,12 @@ export function TimerEditor({ tradeChannel, scheduleChannel = tradeChannel, sche
         if (previewAppendController.current === controller) previewAppendController.current = null
       })
   }, [
-    tradeChannel,
+    brokerType,
     v.autoOn,
     rawErr,
     cronExpr,
     previewKey,
-    scheduleChannel,
+    scheduleBroker,
     gmSessions,
     previewTargetRows,
     previewCursor,
@@ -435,7 +435,7 @@ export function TimerEditor({ tradeChannel, scheduleChannel = tradeChannel, sche
           </div>
         ) : undefined} />
 
-      <GMSessionControls channel={scheduleChannel} signalOnly={signalChannel} value={gmSessions}
+      <GMSessionControls broker_type={scheduleBroker} signalOnly={signalBroker} value={gmSessions}
         onChange={(gm_sessions) => patch({ gm_sessions })} />
 
       <div className={`grid grid-rows-[1fr] transition-[grid-template-rows] ${MOTION_LAYOUT}`}>
@@ -467,14 +467,14 @@ export function TimerEditor({ tradeChannel, scheduleChannel = tradeChannel, sche
   // !v.autoOn 只在 page 布局可达（step 的预览随总开关收进折叠区，不会渲染）。
   const previewBody = !v.autoOn ? (
     <p className="text-[14px] text-ink-3">开启{autoLabel}后显示。</p>
-  ) : !tradeChannel ? (
-    <p className="text-[14px] text-ink-3">选择交易渠道后显示。</p>
+  ) : !brokerType ? (
+    <p className="text-[14px] text-ink-3">选择交易接口后显示。</p>
   ) : rawErr ? (
     <p className="text-[14px] text-ink-3">修正自定义节奏后显示。</p>
   ) : customEmpty ? (
     <p className="text-[14px] text-ink-3">输入自定义节奏后显示。</p>
   ) : previewError ? (
-    <ErrorNotice intent="read" evidence={[{ label: '渠道', value: tradeChannel }, { label: 'Cron', value: cronExpr }]} contextKey={previewKey} title="排程预览读取失败，仍可保存" error={previewError} onRetry={() => setPreviewRetry((value) => value + 1)} />
+    <ErrorNotice intent="read" evidence={[{ label: '交易接口', value: brokerType }, { label: 'Cron', value: cronExpr }]} contextKey={previewKey} title="排程预览读取失败，仍可保存" error={previewError} onRetry={() => setPreviewRetry((value) => value + 1)} />
   ) : expectPreview && !schedulePreview ? (
     <div className="space-y-2" aria-label="正在加载排程预览">{Array.from({ length: 4 }, (_, index) => <div key={index} className="h-4 w-full animate-pulse rounded bg-fill motion-reduce:animate-none" />)}</div>
   ) : schedulePreview?.items.length ? (
@@ -483,7 +483,7 @@ export function TimerEditor({ tradeChannel, scheduleChannel = tradeChannel, sche
         const presentation = schedulePreviewItemPresentation(item, executionReasonText, v.supN > 0 ? v.supM : undefined)
         const supplement = supplementSummaries.get(Date.parse(item.scheduled_at))
         const executionLabel = <span className="inline-flex flex-wrap items-baseline gap-x-1">
-          <span>{signalChannel
+          <span>{signalBroker
             ? `执行调仓信号${item.phase_label ? ` · ${item.phase_label}` : ''}`
             : item.phase_label || '常规调仓'}</span>
           {supplement && supplement.configuredCount > 0 && <>
@@ -512,7 +512,7 @@ export function TimerEditor({ tradeChannel, scheduleChannel = tradeChannel, sche
           />
         )
       })}
-      <ErrorNotice intent="read" evidence={[{ label: '渠道', value: tradeChannel }, { label: 'Cron', value: cronExpr }, { label: '补发配置', value: `${v.supN} 次，间隔 ${v.supM} 分钟` }]} title="补发预览未更新" error={supplementPreviewError} contextKey={previewKey}
+      <ErrorNotice intent="read" evidence={[{ label: '交易接口', value: brokerType }, { label: 'Cron', value: cronExpr }, { label: '补发配置', value: `${v.supN} 次，间隔 ${v.supM} 分钟` }]} title="补发预览未更新" error={supplementPreviewError} contextKey={previewKey}
         onRetry={() => setSupplementPreviewRetry((value) => value + 1)} />
       {schedulePreview.has_more && ((layout === 'page' && previewWide) || previewRows.length < previewTargetRows) && (
         <div ref={previewSentinelRef} className="pt-1">
@@ -523,7 +523,7 @@ export function TimerEditor({ tradeChannel, scheduleChannel = tradeChannel, sche
               ))}
             </div>
           ) : previewMoreError ? (
-            <ErrorNotice intent="read" evidence={[{ label: '渠道', value: tradeChannel }, { label: 'Cron', value: cronExpr }]} contextKey={previewKey} title="未来排程续取失败" error={previewMoreError} onRetry={loadMore} />
+            <ErrorNotice intent="read" evidence={[{ label: '交易接口', value: brokerType }, { label: 'Cron', value: cronExpr }]} contextKey={previewKey} title="未来排程续取失败" error={previewMoreError} onRetry={loadMore} />
           ) : (
             <div className="h-px" aria-hidden="true" />
           )}

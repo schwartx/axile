@@ -75,10 +75,10 @@ class TraderSpi(td.CThostFtdcTraderSpi):
         self.events._on_trade(row)
 
     def OnRspOrderInsert(self, row, info, request_id, is_last):
-        self.events._on_order_insert_error(row, info, source="OnRspOrderInsert")
+        self.events.on_order(row, insert_error=info, source="OnRspOrderInsert")
 
     def OnErrRtnOrderInsert(self, row, info):
-        self.events._on_order_insert_error(row, info, source="OnErrRtnOrderInsert")
+        self.events.on_order(row, insert_error=info, source="OnErrRtnOrderInsert")
 
     def OnRspOrderAction(self, row, info, request_id, is_last):
         self.events._on_cancel_error(row, info, request_id)

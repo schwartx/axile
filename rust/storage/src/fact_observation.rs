@@ -92,7 +92,7 @@ impl<'a> ObservationReader<'a> {
                  JOIN business_asset_position p ON p.asset_id=a.asset_id
                  JOIN execution_symbol_result s ON s.record_id=e.id AND s.map_key=p.symbol
                  JOIN execution_symbol_sizing z ON z.record_id=s.record_id AND z.path=s.path || '/sizing'
-                 WHERE e.id=?1 AND e.channel_type='ctp' AND a.source='real' AND a.observation_valid=1
+                 WHERE e.id=?1 AND e.broker_type='ctp' AND a.source='real' AND a.observation_valid=1
                    AND s.status='NOOP' AND z.sizing_mode='quantity' AND z.status='SIZED'
                    AND z.target_quantity=z.current_quantity AND z.target_quantity<>0 AND z.unit_notional IS NULL
                    AND json_extract(p.extra,'$.valuation_source')='ctp_last_price'

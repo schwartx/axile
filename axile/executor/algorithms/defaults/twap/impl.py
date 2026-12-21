@@ -90,26 +90,13 @@ class TwapParams(BaseAlgorithmParams):
         """
         return self.total_duration / self.slices
 
-    def _validate_interval(self) -> "TwapParams":
-        """
-        校验单片间隔不至于过密.
-
-        Returns
-        -------
-        TwapParams
-            通过校验的参数对象。
-
-        Raises
-        ------
-        ValueError
-            单片间隔小于 0.1 秒时抛出，避免触发交易所限频。
-        """
+    def validate(self) -> None:
+        """限制单片间隔，避免过密报单。"""
         if self.interval_seconds < 0.1:
             raise ValueError(
                 f"单片间隔（total_duration / slices = {self.interval_seconds:.4f}秒）过密，"
                 f"不应小于 0.1 秒。请减少 slices 或增加 total_duration。"
             )
-        return self
 
     def __str__(self) -> str:
         """便于记录日志的字符串表示."""
@@ -119,10 +106,6 @@ class TwapParams(BaseAlgorithmParams):
             f"slices={self.slices}, "
             f"price_strategy={self.price_strategy})"
         )
-
-    def validate(self) -> None:
-        """在输入入口检查本对象的业务约束。"""
-        self._validate_interval()
 
 
 def compute_slice_quantity(

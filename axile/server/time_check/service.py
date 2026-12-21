@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from loguru import logger
 
-from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
+from axile.brokers.schedule_clock import SCHEDULER_TIMEZONE
 from axile.common.cron import Cron
 from axile.common.scheduler import Periodic
 from axile.common.serialization import copy_data, from_payload, to_payload

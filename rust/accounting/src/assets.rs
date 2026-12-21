@@ -80,6 +80,8 @@ pub struct Basis {
     pub revision: u64,
     pub degraded: bool,
     header: Header,
+    // 资金可单独刷新，但持仓估值仍从原快照时点起算。
+    cash_stamp: Option<(String, f64)>,
     rows: Vec<Detail>,
     symbols: HashMap<String, Vec<usize>>,
 }
@@ -94,6 +96,7 @@ impl Basis {
             revision,
             degraded: DEGRADED_SOURCES.contains(&header.5.as_str()),
             header,
+            cash_stamp: None,
             rows,
             symbols,
         }
@@ -107,7 +110,7 @@ impl Basis {
         &mut self,
         (stamp, raw, day, commission, currency, balance): CashUpdate,
     ) {
-        self.header.4 = stamp;
+        self.cash_stamp = Some(stamp);
         let funds = &mut self.header.6;
         funds.0.refresh(raw);
         funds.2 = day;
@@ -118,19 +121,22 @@ impl Basis {
     }
 
     pub fn header(&self) -> Header {
-        self.header.clone()
+        let mut header = self.header.clone();
+        if let Some(stamp) = &self.cash_stamp {
+            header.4.clone_from(stamp);
+        }
+        header
     }
 
     pub fn details(&self, symbol: Option<&str>) -> Vec<Detail> {
-        let copy = Detail::clone;
         match symbol {
-            None => self.rows.iter().map(copy).collect(),
+            None => self.rows.clone(),
             Some(s) => self
                 .symbols
                 .get(s)
                 .into_iter()
                 .flatten()
-                .map(|&i| copy(&self.rows[i]))
+                .map(|&i| self.rows[i].clone())
                 .collect(),
         }
     }
@@ -205,7 +211,7 @@ impl Resident {
             let mut unit = None;
             let mut stamp = None;
             let quote = if stock {
-                self.channels
+                self.brokers
                     .stock_ticks
                     .get(symbol)
                     .map(|(price, timestamp, stamp)| (price, None, stamp, *timestamp))

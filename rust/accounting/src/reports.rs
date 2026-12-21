@@ -27,9 +27,15 @@ pub(crate) enum Gap {
 
 impl Order {
     fn status(&self) -> Status {
-        if !self.reported {
+        if self.reported {
+            self.report_status()
+        } else {
             Status::Pending
-        } else if self.fields.4 == crate::activity::CANCELED {
+        }
+    }
+
+    fn report_status(&self) -> Status {
+        if self.fields.4 == crate::activity::CANCELED {
             Status::Canceled
         } else if self.terminal() {
             Status::Closed
@@ -165,7 +171,6 @@ impl Account {
         self.orders.get(key)?.read().replacement()
     }
 
-    /// 在原生发送的临界区内登记新单并占用原单的剩余量，拆单共享同一额度。
     pub fn submit(&mut self, key: OrderKey, volume: f64) -> bool {
         if self.invalid
             || self.reconciling()
@@ -190,15 +195,16 @@ impl Account {
     }
 
     /// 只处理柜台同步明确拒绝。超时或连接中断不能释放额度。
-    pub fn not_sent(&mut self, key: OrderKey) {
-        if !self.orders.get(&key).is_some_and(|o| {
+    pub fn not_sent(&mut self, key: &OrderKey) -> bool {
+        if !self.orders.get(key).is_some_and(|o| {
             let o = o.read();
-            o.status() == Status::Pending && o.traded() == 0.
+            !o.reported && o.fills.is_empty()
         }) {
-            return;
+            return false;
         }
-        self.orders.remove(&key);
+        self.orders.remove(key);
         self.revision += 1;
+        true
     }
 
     pub(crate) fn entity(&mut self, key: &OrderKey) -> Shared<Order> {
@@ -296,13 +302,7 @@ impl Account {
     ) -> bool {
         let volume = next.fields.2;
         let filled = next.fields.5;
-        let status = if next.fields.4 == crate::activity::CANCELED {
-            Status::Canceled
-        } else if next.terminal() {
-            Status::Closed
-        } else {
-            Status::Active
-        };
+        let status = next.report_status();
         let entity = self.entity(key);
         let mut order = entity.write();
         if order.reported
@@ -323,12 +323,13 @@ impl Account {
             }
             return false;
         }
-        if (order.status() == status || order.terminal())
+        let current = order.status();
+        if (current == status || order.terminal())
             && order.fields.5 == filled
             && order.fields.2 == volume
             && (order.close.is_some() || close.is_none())
         {
-            if order.status() != status {
+            if current != status {
                 return false;
             }
             order.update(next);
@@ -390,7 +391,7 @@ impl Account {
             if stored.as_ref().is_some_and(|t| !t.agrees(&row.1, &row.2)) {
                 return false;
             }
-            if stored.as_ref().is_none_or(|t| t.booked.is_none()) {
+            if traded.is_none() && stored.as_ref().is_none_or(|t| t.booked.is_none()) {
                 *changes.entry((key.0.clone(), *long)).or_default() +=
                     if *opening { qty } else { -qty };
             }
@@ -408,10 +409,9 @@ impl Account {
         }
         // 整份核对通过后才接纳新增逐笔。历史先到时原地转为已记账实体。
         for (row, _) in fills {
-            let id = row.0.clone();
-            let key = (id.0.clone(), row.1 .0.clone());
-            if !self.trades.contains_key(&id) {
-                if let Some(old) = activity.trades.get(&id) {
+            let id = &row.0;
+            if !self.trades.contains_key(id) {
+                if let Some(old) = activity.trades.get(id) {
                     *old.write() = Trade::from_row(&row);
                     activity.version += 1;
                     self.trades.insert(id.clone(), old.clone());
@@ -425,10 +425,11 @@ impl Account {
             let Some(entity) = self.book_fill(&row, false, unit) else {
                 continue;
             };
+            let key = (id.0.clone(), row.1 .0);
             if let Some(order) = self.orders.get(&key) {
-                order.write().attach(id, entity.clone());
+                order.write().attach(row.0, entity);
             } else {
-                self.unbound.entry(key).or_default().push(id);
+                self.unbound.entry(key).or_default().push(row.0);
             }
         }
         true
@@ -438,7 +439,7 @@ impl Account {
         traded.is_none_or(|n| same(n, totals.values().sum()))
             && self.orders.iter().all(|(key, o)| {
                 let o = o.read();
-                o.status() != Status::Pending && same(o.fields.5, *totals.get(key).unwrap_or(&0.))
+                o.reported && same(o.fields.5, *totals.get(key).unwrap_or(&0.))
             })
     }
 
@@ -476,6 +477,7 @@ impl Account {
     pub fn sync_wallet(
         &mut self,
         cash: (f64, f64),
+        balance: f64,
         rows: &[crate::WalletRow],
         times: HashMap<crate::WalletKey, i64>,
     ) -> bool {
@@ -498,6 +500,7 @@ impl Account {
                 live.freeze(symbol, side, frozen);
             }
         }
+        live.update_wallet(balance, rows, None);
         self.invalid = false;
         true
     }
@@ -510,7 +513,11 @@ impl Account {
     }
 
     pub fn forget_order(&mut self, key: &OrderKey) {
-        if self.orders.get(key).is_some_and(|o| !o.read().submitted) {
+        // 回报退出近期列表后，成交缺口仍需按委托号补查。
+        if self.orders.get(key).is_some_and(|o| {
+            let order = o.read();
+            !order.submitted && order.aligned()
+        }) {
             let order = self.orders.remove(key).unwrap();
             let keys: Vec<_> = order
                 .read()

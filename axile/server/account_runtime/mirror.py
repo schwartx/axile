@@ -3,15 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import threading
-from dataclasses import dataclass, field
-from uuid import uuid4
 
 import grpc
 from loguru import logger
 
-from axile.executor.algorithms.utils.clock import clock_now_iso, clock_now_ms
+from axile.executor.algorithms.utils.clock import clock_async_sleep, clock_now_iso, clock_now_ms
 from axile.server._native import _core
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.core.db import database_path
@@ -28,7 +25,6 @@ class QuotaStream:
         self._serial = asyncio.Lock()
         self._connected = asyncio.Event()
         self._stream = None
-        self._sequence = 0
         self._retry = None
 
     async def wait_ready(self):
@@ -40,7 +36,7 @@ class QuotaStream:
         if self._stream is not None:
             await context.abort(grpc.StatusCode.ALREADY_EXISTS, "额度确认流已存在")
         ended = asyncio.Event()
-        self._stream = context, uuid4().hex, ended
+        self._stream = context, _core.QuotaChannel(self.binding.account_id, self.binding.instance_id), ended
         try:
             async with self._serial:
                 if self._retry is not None:
@@ -60,17 +56,16 @@ class QuotaStream:
 
     async def _exchange(self, message):
         assert self._stream is not None
-        context, epoch, ended = self._stream
-        self._sequence += 1
-        identity = message.identity
-        identity.epoch, identity.sequence = epoch, self._sequence
+        context, channel, ended = self._stream
+        identity = channel.identity(message)
         try:
             async with asyncio.timeout(5):
-                await context.write(message)
+                await context.write(pb.QuotaPacket(identity=identity, payload=message))
                 ack = await context.read()
-                if ack != identity:
+                if ack != pb.QuotaPacket(identity=identity):
                     raise RuntimeError("额度确认身份不匹配")
         except BaseException:
+            self._retry = message
             self._connected.clear()
             ended.set()
             raise
@@ -80,26 +75,12 @@ class QuotaStream:
         async with self._serial:
             if not self._connected.is_set():
                 raise ConnectionError("额度流已中断")
-            try:
-                await self._exchange(message)
-            except BaseException:
-                self._retry = message
-                raise
+            await self._exchange(message)
 
-    def __call__(self, session_id, deltas=(), warning=None, *, opened=None, committed=(), closed=False):
-        """没有匹配的 ACK 时，Rust dispatch 不会进入渠道调用。"""
+    def __call__(self, message: bytes):
+        """等待主进程确认本次额度，未获确认时阻止交易接口调用。"""
         if threading.get_ident() == self.thread:
             raise RuntimeError("额度确认不能阻塞账户事件循环")
-        message = pb.QuotaMessage(
-            identity=pb.QuotaAck(
-                account_id=self.binding.account_id, instance_id=self.binding.instance_id, session_id=session_id
-            ),
-            deltas=[pb.QuotaDelta(**row) for row in deltas],
-            opened=opened,
-            committed=dict(committed),
-            closed=closed,
-            warning_event_json=json.dumps(warning, allow_nan=False).encode() if warning else None,
-        )
         future = asyncio.run_coroutine_threadsafe(self._confirm(message), self.loop)
         try:
             future.result(timeout=5)
@@ -108,114 +89,27 @@ class QuotaStream:
             raise RuntimeError("主进程未确认额度") from exc
 
 
-@dataclass
-class SessionDeposit:
-    """单个额度会话尚未提交的事实。"""
+async def watch_quota(handle):
+    """Rust 保管成功后才回传 ACK，断线时复用该账户实例的镜像。"""
+    from axile.server.quota_stream import monitor
 
-    metadata: dict
-    deltas: dict = field(default_factory=dict)
-    warnings: dict = field(default_factory=dict)
+    while handle.alive():
+        stream = handle.stub.MirrorQuota()
+        try:
+            async for message in stream:
+                ack = handle.mirror.receive(message.identity, message.payload)
+                await stream.write(pb.QuotaPacket(identity=ack))
+                monitor.changed.set()
+        except (grpc.RpcError, ValueError):
+            if handle.alive() and not handle.stopping:
+                logger.warning("额度确认流中断 account_id={}", handle.binding.account_id)
+        finally:
+            stream.cancel()
+        await clock_async_sleep(0.2, background=True)
 
 
-class QuotaMirror:
-    """主进程按原有 delta_uid 保管累计水位。内存副本无法覆盖父子同时崩溃。"""
-
-    def __init__(self, binding):
-        self.binding = binding
-        self.sessions: dict[str, SessionDeposit] = {}
-
-    def active_sessions(self):
-        """提供实时监控的会话身份。"""
-        return [session.metadata for session in self.sessions.values()]
-
-    def receive(self, message):
-        """在同一事件循环完成保管后才允许写 ACK。"""
-        identity = message.identity
-        session = identity.session_id
-        if (identity.account_id, identity.instance_id) != (self.binding.account_id, self.binding.instance_id):
-            raise ValueError("额度账户或实例不匹配")
-        opened = message.HasField("opened")
-        if (
-            not session
-            or not identity.epoch
-            or not identity.sequence
-            or sum((opened, message.closed, bool(message.deltas))) != 1
-        ):
-            raise ValueError("额度消息身份或水位无效")
-        if opened:
-            metadata = message.opened
-            row = {
-                **{field.name: value for field, value in metadata.ListFields()},
-                "instance_id": session,
-                "account_id": identity.account_id,
-                "status": "active",
-                "finished_at_ms": None,
-            }
-            if not all((metadata.execution_id, metadata.context_kind, metadata.source, metadata.timezone)):
-                raise ValueError("额度会话身份无效")
-            row["started_at_ms"] = metadata.started_at_ms
-            existing = self.sessions.setdefault(session, SessionDeposit(row))
-            if existing.metadata != row:
-                raise ValueError("额度会话身份已变化")
-            return
-        if message.closed:
-            deposit = self.sessions.get(session)
-            if deposit and any(row.delta_count > message.committed.get(uid, 0) for uid, row in deposit.deltas.items()):
-                raise ValueError("额度会话尚有未提交水位")
-            self.sessions.pop(session, None)
-            return
-        deposit = self.sessions.get(session)
-        if deposit is None:
-            raise ValueError("额度会话尚未登记")
-        if any(
-            row.account_id != identity.account_id
-            or row.execution_id != deposit.metadata["execution_id"]
-            or not row.delta_uid.startswith(f"{row.execution_id}:{session}:")
-            for row in message.deltas
-        ):
-            raise ValueError("额度增量不属于当前会话")
-        buckets = deposit.deltas
-        for row in message.deltas:
-            old = buckets.get(row.delta_uid)
-            if old is None or old.delta_count < row.delta_count:
-                buckets[row.delta_uid] = row
-        if message.HasField("warning_event_json"):
-            event = json.loads(message.warning_event_json)
-            if event["account_id"] != identity.account_id:
-                raise ValueError("额度预警账户不匹配")
-            deposit.warnings[event["event_uid"]] = event
-
-    async def watch(self, handle):
-        """独立于 Watch 的可靠流，断线重建时沿用该进程未提交的副本。"""
-        from axile.server.quota_stream import monitor
-
-        while handle.alive():
-            stream = handle.stub.MirrorQuota()
-            try:
-                async for message in stream:
-                    self.receive(message)
-                    await stream.write(message.identity)
-                    monitor.changed.set()
-            except (grpc.RpcError, ValueError):
-                if handle.alive() and not handle.stopping:
-                    logger.warning("额度确认流中断 account_id={}", self.binding.account_id)
-            finally:
-                stream.cancel()
-            await asyncio.sleep(0.2)
-
-    async def recover(self, process):
-        """退出和停止收流后调用。补写失败保留副本，重建账户前必须再次成功补写。"""
-        if process.returncode is None:
-            raise RuntimeError("账户尚未退出，禁止补写额度")
-        if not self.sessions:
-            return
-        deltas = [
-            {key.name: value for key, value in row.ListFields()}
-            for deposit in self.sessions.values()
-            for row in deposit.deltas.values()
-        ]
-        events = [event for deposit in self.sessions.values() for event in deposit.warnings.values()]
-        now = clock_now_ms()
-        sessions = [{**deposit.metadata, "finished_at_ms": now} for deposit in self.sessions.values()]
-        await native_call(_core.control_recover, database_path(), deltas, events, clock_now_iso(), sessions)
-        self.sessions.clear()
+async def recover_quota(handle):
+    """只在收流停止且进程已退出后补写。失败时主管保留原句柄。"""
+    if handle.process.returncode is None:
+        raise RuntimeError("账户尚未退出，禁止补写额度")
+    await native_call(handle.mirror.recover, database_path(), clock_now_ms(), clock_now_iso())

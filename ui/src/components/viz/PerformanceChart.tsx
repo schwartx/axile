@@ -17,7 +17,7 @@ import { ChartTradingOverlay } from '@/features/history/ChartTradingOverlay'
 import { executionSelection, hoverExecution } from '@/features/history/executionSelection'
 import { executionGroups, useExecutionMarkerInteraction } from '@/features/history/executionMarkers'
 import { useDomainStore } from '@/stores/domain'
-import { useChannelDescriptor } from '@/stores/channels'
+import { useBrokerDescriptor } from '@/stores/brokers'
 import { performanceViewports, type BacktestMode } from '@/features/history/viewState'
 import { cancelAccountCurveTransition, registerCurveEndpoint } from '@/features/history/curveTransition'
 import { performanceCoordinates } from '@/features/history/curveTransitionGeometry'
@@ -136,7 +136,7 @@ export function PerformanceChart(props: Props) {
 
 function CanvasPerformanceChart({ unit, expanded, data, executionIndex, externalTrades, daily, backtestMode, scaleMode, costs, intervalCost, selection, slideInterval, rangeTarget, onSelect, portfolioNames, viewKey, accountId, snapshotId, showExecutions, quotePanel }: Props) {
   const accountInfo = useDomainStore(s => s.accounts?.find(a => a.account_id === accountId))
-  const descriptor = useChannelDescriptor(accountInfo?.trade_channel)
+  const descriptor = useBrokerDescriptor(accountInfo?.broker_type)
   const currency = displayCurrencyUnit(accountInfo?.currency)
   const monetary = unit === 'amount'
   const amounts = useMemo(() => amountPoints(data), [data])

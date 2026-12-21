@@ -26,6 +26,17 @@ pub enum Intent {
     Cancel(u64),
     Replace(u64, QuoteRequest),
     Exercise(String, u64, bool, f64),
+    // 先按改价额度撤单，核清后由策略重新读盘口决定是否补报。
+    PrepareReplace(u64),
+}
+
+impl Intent {
+    fn handle(&self) -> Option<u64> {
+        match self {
+            Self::Cancel(h) | Self::PrepareReplace(h) | Self::Replace(h, _) => Some(*h),
+            _ => None,
+        }
+    }
 }
 
 pub struct Submission {
@@ -66,13 +77,10 @@ impl Operation {
         }
     }
     fn handle(&self) -> u64 {
-        match self.intent {
-            Intent::Cancel(h) | Intent::Replace(h, _) => h,
-            _ => self.ticket,
-        }
+        self.intent.handle().unwrap_or(self.ticket)
     }
     fn cancel(&self) -> bool {
-        matches!(self.intent, Intent::Cancel(_))
+        matches!(self.intent, Intent::Cancel(_) | Intent::PrepareReplace(_))
     }
 }
 
@@ -91,24 +99,34 @@ pub enum Condition {
 }
 
 impl Resident {
-    fn leg_orders(&self, leg: u64, handle: Option<u64>) -> Vec<(&Key, &Ownership)> {
-        let mut keys: Vec<_> = self
-            .session
+    fn owned_orders(
+        &self,
+        leg: u64,
+        handle: Option<u64>,
+    ) -> impl Iterator<Item = (&Key, &Ownership)> {
+        self.session
             .execution
             .owned
             .iter()
-            .filter(|(_, o)| o.leg == leg && handle.is_none_or(|h| h == o.handle))
-            .collect();
+            .filter(move |(_, o)| o.leg == leg && handle.is_none_or(|h| h == o.handle))
+    }
+
+    fn require_handle(&self, leg: u64, handle: u64) -> LedgerResult<()> {
+        if self.owned_orders(leg, Some(handle)).next().is_none() {
+            return Err(runtime("委托不属于当前执行"));
+        }
+        Ok(())
+    }
+
+    fn leg_orders(&self, leg: u64, handle: Option<u64>) -> Vec<(&Key, &Ownership)> {
+        let mut keys: Vec<_> = self.owned_orders(leg, handle).collect();
         keys.sort_unstable_by_key(|(_, o)| o.seq);
         keys
     }
 
     fn next_fill(&self, leg: u64, read: &mut HashSet<usize>) -> Option<TradeRow> {
         let mut next = None;
-        for (key, owner) in &self.session.execution.owned {
-            if owner.leg != leg {
-                continue;
-            }
+        for (key, _) in self.owned_orders(leg, None) {
             let order = self.account.orders[key].read();
             for (index, (_, t)) in order.fills.iter().enumerate() {
                 let Some(seq) = t.read().booked else { continue };
@@ -131,10 +149,7 @@ impl Resident {
         let (mut quantity, mut filled, mut pending, mut price) = (0., 0., 0., 0.);
         let (mut rejected, mut sent, mut terminal, mut aligned) = (false, false, true, true);
         let mut found = false;
-        for (key, owner) in &self.session.execution.owned {
-            if owner.leg != leg || owner.handle != handle {
-                continue;
-            }
+        for (key, owner) in self.owned_orders(leg, Some(handle)) {
             found = true;
             let order = self.account.orders[key].read();
             if details {
@@ -260,7 +275,7 @@ impl Driver {
     ) -> LedgerResult<u64> {
         self.require_owner(book, run)?;
         if let Condition::Order(h, _) = condition {
-            book.order_view(leg, h, false)?;
+            book.require_handle(leg, h)?;
         }
         let ticket = book.ticket();
         let job = self.job_mut(leg)?;
@@ -290,7 +305,7 @@ impl Driver {
         {
             ops.remove(index);
         } else {
-            // 已进入渠道的调用须保留归属，等回执后再收回可能已发出的订单。
+            // 已进入交易接口的调用须保留归属，等回执后再收回可能已发出的订单。
             ops[0].result = Some(Ok("withdrawn"));
         }
     }
@@ -341,8 +356,8 @@ impl Driver {
         if job.leg.returned {
             return Err(runtime("策略已退出"));
         }
-        if let Intent::Cancel(h) | Intent::Replace(h, _) = intent {
-            book.order_view(leg, h, false)?;
+        if let Some(h) = intent.handle() {
+            book.require_handle(leg, h)?;
             if job.leg.leave.get(&h) == Some(&LeaveOrder::CancelUnconfirmed) {
                 return Err(runtime("撤单尚未核清，禁止重复撤单和替换"));
             }
@@ -451,13 +466,7 @@ impl Job {
         let mut filled = 0.;
         let mut pending = 0.;
         let mut terminal = true;
-        for (k, _) in book
-            .session
-            .execution
-            .owned
-            .iter()
-            .filter(|(_, o)| o.leg == leg.id)
-        {
+        for (k, _) in book.owned_orders(leg.id, None) {
             let order = book.account.orders[k].read();
             let fill = order.fill_state();
             filled += fill.effective;
@@ -645,27 +654,22 @@ impl Job {
             return Ok(pieces);
         }
         // 所有原单共享同一批今昨仓，先按总可补量规划一次，再按原单额度切分。
-        let decision = if closing && self.rules.offset {
+        let mut legs = if closing && self.rules.offset {
             let p = self
                 .rules
                 .close
                 .as_ref()
                 .ok_or_else(|| Failure::failed("缺少交易所平仓规则"))?;
-            Some(
-                crate::futures::plan_close(book, &self.symbol, !buy, total, p)
-                    .map_err(Failure::failed)?,
-            )
+            crate::futures::plan_close(book, &self.symbol, !buy, total, p)
+                .map_err(Failure::failed)?
         } else {
-            None
-        };
-        let mut legs = match decision {
-            Some(close) => close.3,
-            None => vec![(total, if closing { "close" } else { "open" })],
+            vec![(total, if closing { "close" } else { "open" })]
         };
         for (parent, mut amount) in limits {
             for (capacity, offset) in &mut legs {
                 let mut volume = amount.min(*capacity);
-                if let Some(step) = self.rules.step {
+                // left 已按步长对齐，只有原单或分腿缩量后才需重算。
+                if let Some(step) = self.rules.step.filter(|_| volume < left) {
                     volume = crate::sizing::quantize(volume, step)?;
                 }
                 if volume <= 0. {
@@ -748,7 +752,7 @@ impl Job {
         }
         if now >= op.deadline {
             // 撤单排队或回执传输期间可能已成交。先读终态与逐笔，过期只禁止新发送。
-            if op.pieces.is_none() && matches!(op.intent, Intent::Replace(..) | Intent::Cancel(_)) {
+            if op.pieces.is_none() && op.intent.handle().is_some() {
                 let status = book.order_view(self.leg.id, op.handle(), false)?.1;
                 if matches!(status, "filled" | "cancelled" | "rejected") {
                     if op.cancel() || status == "filled" {
@@ -785,7 +789,7 @@ impl Job {
             }
             return Ok(Some(Action::Exercise(action.clone(), qty, check)));
         }
-        if op.pieces.is_none() && matches!(op.intent, Intent::Replace(..) | Intent::Cancel(_)) {
+        if op.pieces.is_none() && op.intent.handle().is_some() {
             let handle = op.handle();
             let mut unresolved = None;
             for (key, _) in book.leg_orders(self.leg.id, Some(handle)) {
@@ -794,7 +798,7 @@ impl Job {
                     if op.cancels.insert(key.1.clone()) {
                         return Ok(Some(Action::Cancel(
                             key.clone(),
-                            !op.cancel() && op.cancels.len() == 1,
+                            !matches!(op.intent, Intent::Cancel(_)) && op.cancels.len() == 1,
                         )));
                     }
                     unresolved.get_or_insert_with(|| Action::Reconcile(key.clone()));
@@ -841,8 +845,10 @@ impl Job {
             op.pieces = Some(pieces);
         }
         let pieces = op.pieces.as_mut().unwrap();
-        if !book.readable(Some(&self.symbol)) && self.repair_action(book).is_some() {
-            return Ok(self.repair(book, now, batch));
+        if !book.readable(Some(&self.symbol)) {
+            if let Some(request) = self.repair_action(book) {
+                return Ok(self.repair(request, now, batch));
+            }
         }
         let piece = pieces.pop_front().unwrap();
         Ok(Some(Action::Submit(piece)))
@@ -874,7 +880,7 @@ impl Job {
             .front_mut()
             .ok_or_else(|| runtime("意图已结束"))?;
         if let Some(mut f) = reply.failure {
-            // 行情或限频可在进入渠道发送窗口之前阻断，已分配的排队占用也必须释放。
+            // 行情或限频可在进入交易接口发送窗口之前阻断，已分配的排队占用也必须释放。
             if matches!(action, Action::Submit(_)) {
                 if let Some(r) = book.session.execution.reservations.get(&self.symbol) {
                     book.fail_send(&self.symbol, r.token, false)?;
@@ -965,11 +971,7 @@ impl Job {
             })
     }
 
-    fn repair(&mut self, book: &Resident, now: f64, batch: &mut Batch) -> Option<Action> {
-        let Some(request) = self.repair_action(book) else {
-            self.leg.next_check = None;
-            return None;
-        };
+    fn repair(&mut self, request: Action, now: f64, batch: &mut Batch) -> Option<Action> {
         let next = *self.leg.next_check.get_or_insert(now + 0.5);
         if now >= next {
             return Some(request);
@@ -1040,7 +1042,11 @@ impl Job {
                 continue;
             }
             if !self.leg.returned && !book.account.invalid {
-                if let Some(action) = self.repair(book, now, batch) {
+                let Some(request) = self.repair_action(book) else {
+                    self.leg.next_check = None;
+                    return Ok(false);
+                };
+                if let Some(action) = self.repair(request, now, batch) {
                     self.send(action, book, batch)?;
                 }
                 return Ok(false);

@@ -1,6 +1,6 @@
 # Rust SQLite 存储边界
 
-第一方生产代码的 SQLite 查询、业务写入、初始化和迁移由 Rust 负责。Python 保留 HTTP 鉴权与参数校验、普通 dataclass 数据对象、策略、渠道 SDK、Clock 和调度编排。`db/models/` 中的模型保留业务字段、默认值和验证规则，不持有 ORM 会话。
+第一方生产代码的 SQLite 查询、业务写入、初始化和迁移由 Rust 负责。Python 保留 HTTP 鉴权与参数校验、普通 dataclass 数据对象、策略、交易接口 SDK、Clock 和调度编排。`db/models/` 中的模型保留业务字段、默认值和验证规则，不持有 ORM 会话。
 
 存储层通过 `_core` 提供账户快照的持久化。`rust/trading` 通过 `_trading` 暴露 `rust/accounting` 的账户账本、执行引擎和流控，供实盘与仿真共用。模拟撮合和跟随结算也由 `rust/trading` 提供。`scripts/build_native_analysis.py` 同时构建这两个扩展。
 
@@ -14,7 +14,7 @@ PyO3 入口在持有 GIL 时取得请求和路径，等待数据库、查询、�
 
 ## 前端响应边界
 
-前端 API 不注册 Pydantic 响应模型。已有 Rust JSON 出口继续以 `Response` 逐字节透传；Python 只负责必要协调和公开字段投影，并在返回普通值的路由显式声明 `response_model=None`。默认值、空值、数值口径、排序与时间格式由所属输出函数负责。账户配置仍通过渠道声明的连接字段白名单回显，Webhook 和其他内部配置不进入响应。
+前端 API 不注册 Pydantic 响应模型。已有 Rust JSON 出口继续以 `Response` 逐字节透传；Python 只负责必要协调和公开字段投影，并在返回普通值的路由显式声明 `response_model=None`。默认值、空值、数值口径、排序与时间格式由所属输出函数负责。账户配置仍通过交易接口声明的连接字段白名单回显，Webhook 和其他内部配置不进入响应。
 
 委托与撤单回执由账户服务使用普通字典管理，HTTP 与 SSE 共用同一份公开快照；任务身份、版本、终态和核对落库规则不变。算法目录直接消费原生扫描结果，算法参数 JSON Schema 继续由参数模型生成。
 
@@ -23,12 +23,12 @@ PyO3 入口在持有 GIL 时取得请求和路径，等待数据库、查询、�
 ## 账户控制配置
 
 `control_policy.rs` 是 override、完整策略、默认值、严格校验和 preset 合并规则的唯一实现。
-Rust 账本和存储共享操作与分组定义。默认和 CTP 预设由存储层解析，渠道只负责提交操作。
+Rust 账本和存储共享操作与分组定义。默认和 CTP 预设由存储层解析，交易接口只负责提交操作。
 HTTP 外层账户模型只承接 JSON 对象，配置校验由 Rust 执行。服务不再提供 OpenAPI、Swagger UI 或 ReDoc；接口行为通过 HTTP 测试验证。
 
 - 保存：Python 校验账户其他字段，Rust 在写入前校验 override，数据库保留原始稀疏 JSON。
 - 读取：Rust 用配置类型补齐公开字段，并直接生成账户详情、列表的最终 JSON 字节；Python 直接返回响应。
-- 执行时，Rust 账本负责排队、计数和阻断。Python 通过 `executor/quota.py` 接入时钟、线程唤醒与渠道调用。
+- 执行时，Rust 账本负责排队、计数和阻断。Python 通过 `executor/quota.py` 接入时钟、线程唤醒与交易接口调用。
 - Rust 计算额度、排队和历史快照。服务侧负责跨进程通信和 SSE 分发。
 - 从 0047 起，计数增量携带最近放行时间。恢复时同时读取旧审计数据，按操作和品种取最新时间。正常放行不再逐笔落库，历史事件只用于诊断，不能用事件条数推算用量。
 
@@ -51,7 +51,7 @@ Rust 业务入口拥有连接和事务，内部辅助函数接收同一个 `&Con
 - 执行意图、补发步骤及通知 outbox。SDK 发送前必须提交 `pending`，发送成功后的记录故障不能把订单变成可重试发送。
 - 账户控制批次整体提交；依赖已落库事实的预警另开后续事务。执行事件审计批次允许逐行 SAVEPOINT，保留单行失败隔离。
 
-执行通知的内容统一由 `notification_context.rs` 投影，正常执行、历史预览和补发共用。Python 选择可信资产快照并提供渠道操作文字；纯计算入口 `execution_notification_context` 不接收数据库路径。补发模块只管理步骤、组状态及通知入队，通知仍在原事务内提交。账户持久化字段解码失败使用 `ACCOUNT_DATA`，HTTP 返回 500；请求校验继续使用 `ACCOUNT_INPUT` 和 422。
+执行通知的内容统一由 `notification_context.rs` 投影，正常执行、历史预览和补发共用。Python 选择可信资产快照并提供交易接口操作文字；纯计算入口 `execution_notification_context` 不接收数据库路径。补发模块只管理步骤、组状态及通知入队，通知仍在原事务内提交。账户持久化字段解码失败使用 `ACCOUNT_DATA`，HTTP 返回 500；请求校验继续使用 `ACCOUNT_INPUT` 和 422。
 
 执行输入、终态、订单、成交和资产使用固定 SQL 绑定参数；JSON 字段显式序列化，文本和数值列直接绑定。字段整理函数由在线写入和迁移共用，不再先装入按表名组织的通用批次。历史转换在删除旧列前逐表核对预期字段和落库结果。
 

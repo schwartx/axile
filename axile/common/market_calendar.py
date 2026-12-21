@@ -1,4 +1,4 @@
-"""按渠道声明评估轻量交易日历。"""
+"""按交易接口声明评估轻量交易日历。"""
 
 from __future__ import annotations
 
@@ -7,22 +7,23 @@ from datetime import date, datetime, timedelta
 from enum import StrEnum
 from typing import Literal
 
-from axile.channels import get_channel
-from axile.channels.gm_sessions import GMSessionSettings
-from axile.channels.schedule_clock import SCHEDULER_TIMEZONE, ClockWindow, parse_hhmm, window_contains
+from axile.brokers import get_broker_plugin
+from axile.brokers.gm_sessions import GMSessionSettings
+from axile.brokers.schedule_clock import SCHEDULER_TIMEZONE, ClockWindow, parse_hhmm, window_contains
+from axile.common.broker_type import BrokerType
 from axile.common.china_futures import is_regular_night_session_transition, next_trading_day, night_start
 from axile.common.china_stock import STOCK_REGULAR_WINDOWS, STOCK_SPECIAL_WINDOWS
-from axile.common.serialization import copy_data
-from axile.common.trade_channel import TradeChannel
 from axile.common.trading_calendar import CHINA_CALENDAR_ID, is_trading_day
 
 
-def schedule_windows(channel: TradeChannel | str, sessions: GMSessionSettings | None = None) -> tuple[ClockWindow, ...]:
+def schedule_windows(
+    broker_type: BrokerType | str, sessions: GMSessionSettings | None = None
+) -> tuple[ClockWindow, ...]:
     """按账户选择组装自动交易窗，各阶段保留独立补发边界。"""
-    if str(channel) != "gm":
+    if str(broker_type) != "gm":
         if sessions is not None:
-            sessions.validate_channel(str(channel))
-        return tuple((w.start, w.end) for w in get_channel(str(channel)).descriptor.schedule.windows)
+            sessions.validate_broker(str(broker_type))
+        return tuple((w.start, w.end) for w in get_broker_plugin(str(broker_type)).descriptor.schedule.windows)
     choice = sessions or GMSessionSettings()
     return (
         *STOCK_REGULAR_WINDOWS,
@@ -31,7 +32,7 @@ def schedule_windows(channel: TradeChannel | str, sessions: GMSessionSettings | 
 
 
 class CalendarDecisionStatus(StrEnum):
-    """渠道在指定自然日上的交易日历状态。"""
+    """交易接口在指定自然日上的交易日历状态。"""
 
     AVAILABLE_OPEN = "available_open"
     AVAILABLE_CLOSED = "available_closed"
@@ -53,9 +54,9 @@ type CalendarSkipReason = Literal[
 
 @dataclass(kw_only=True)
 class CalendarDayDecision:
-    """一次渠道交易日历判断结果。"""
+    """一次交易接口的交易日历判断结果。"""
 
-    channel: str
+    broker_type: str
     day: date
     status: CalendarDecisionStatus
     unavailable_reason: CalendarUnavailableReason | None = None
@@ -82,128 +83,95 @@ def window_end(current: datetime, windows: tuple[ClockWindow, ...]) -> datetime 
     return current if windows else None
 
 
-def evaluate_channel_calendar_day(
-    channel: TradeChannel | str,
+def evaluate_broker_calendar_day(
+    broker_type: BrokerType | str,
     day: date,
 ) -> CalendarDayDecision:
-    """判断一个渠道在单个自然日上的日历可用性。"""
-    channel_name = str(channel)
-    declaration = get_channel(channel_name).descriptor.calendar
+    """判断一个交易接口在单个自然日上的日历可用性。"""
+    broker_name = str(broker_type)
+    declaration = get_broker_plugin(broker_name).descriptor.calendar
     if declaration is None:
-        return CalendarDayDecision(channel=channel_name, day=day, status=CalendarDecisionStatus.NOT_REQUIRED)
-    try:
-        is_open = is_trading_day(day) if declaration.calendar_id == CHINA_CALENDAR_ID else None
-    except Exception:  # noqa: BLE001 - 由调用方按 fail-open 契约决定是否执行
-        return CalendarDayDecision(
-            channel=channel_name,
-            day=day,
-            calendar_id=declaration.calendar_id,
-            label=declaration.label,
-            status=CalendarDecisionStatus.UNAVAILABLE,
-            unavailable_reason=CalendarUnavailableReason.READ_FAILED,
-        )
-    if is_open is None:
-        return CalendarDayDecision(
-            channel=channel_name,
-            day=day,
-            calendar_id=declaration.calendar_id,
-            label=declaration.label,
-            status=CalendarDecisionStatus.UNAVAILABLE,
-            unavailable_reason=CalendarUnavailableReason.UNCOVERED,
-        )
-    return CalendarDayDecision(
-        channel=channel_name,
+        return CalendarDayDecision(broker_type=broker_name, day=day, status=CalendarDecisionStatus.NOT_REQUIRED)
+    decision = CalendarDayDecision(
+        broker_type=broker_name,
         day=day,
         calendar_id=declaration.calendar_id,
         label=declaration.label,
-        status=(CalendarDecisionStatus.AVAILABLE_OPEN if is_open else CalendarDecisionStatus.AVAILABLE_CLOSED),
-        effective_is_open=is_open,
+        status=CalendarDecisionStatus.UNAVAILABLE,
     )
+    try:
+        is_open = is_trading_day(day) if declaration.calendar_id == CHINA_CALENDAR_ID else None
+    except Exception:  # noqa: BLE001 - 读取出错和日历没有覆盖分别记录
+        decision.unavailable_reason = CalendarUnavailableReason.READ_FAILED
+        return decision
+    if is_open is None:
+        decision.unavailable_reason = CalendarUnavailableReason.UNCOVERED
+    else:
+        decision.status = CalendarDecisionStatus.AVAILABLE_OPEN if is_open else CalendarDecisionStatus.AVAILABLE_CLOSED
+        decision.effective_is_open = is_open
+    return decision
 
 
-def evaluate_channel_calendar_moment(
-    channel: TradeChannel | str,
+def evaluate_broker_calendar_moment(
+    broker_type: BrokerType | str,
     current: datetime,
     *,
     windows: tuple[ClockWindow, ...] | None = None,
 ) -> CalendarDayDecision:
-    """按渠道时段把一次触发映射到交易日并判断是否执行。"""
-    channel_name = str(channel)
-    descriptor = get_channel(channel_name).descriptor
+    """按交易接口时段把一次触发映射到交易日并判断是否执行。"""
+    broker_name = str(broker_type)
+    descriptor = get_broker_plugin(broker_name).descriptor
     clock_windows = (
         windows if windows is not None else tuple((window.start, window.end) for window in descriptor.schedule.windows)
     )
     current = current.astimezone(SCHEDULER_TIMEZONE) if current.tzinfo else current.replace(tzinfo=SCHEDULER_TIMEZONE)
     end = window_end(current, clock_windows)
-    decision = _moment(channel, current, descriptor, end == current)
+    decision = _moment(broker_type, current, descriptor, end == current)
     decision.closes_at = end
     return decision
 
 
-def _moment(channel, current, descriptor, outside):
-    if outside:
-        # 只把「今日开市」改写成市场缝；日历不可用 / 休市日保持原判定，避免盖掉 fail-open。
-        decision = evaluate_channel_calendar_day(channel, current.date())
-        if decision.status is CalendarDecisionStatus.AVAILABLE_OPEN:
-            return copy_data(
-                decision,
-                update={
-                    "status": CalendarDecisionStatus.AVAILABLE_CLOSED,
-                    "effective_is_open": False,
-                    "reason_code": "CALENDAR.SESSION_CLOSED",
-                },
-            )
-        return decision
+def _moment(broker_type, current, descriptor, outside):
     session_start = (
         night_start(current)
-        if descriptor.schedule.kind == "cn_futures" and descriptor.schedule.night is not None
+        if not outside and descriptor.schedule.kind == "cn_futures" and descriptor.schedule.night is not None
         else None
     )
     if session_start is None:
-        decision = evaluate_channel_calendar_day(channel, current.date())
-        if decision.status is CalendarDecisionStatus.AVAILABLE_CLOSED:
-            return copy_data(decision, update={"reason_code": "CALENDAR.CLOSED"})
+        decision = evaluate_broker_calendar_day(broker_type, current.date())
+        if outside and decision.status is CalendarDecisionStatus.AVAILABLE_OPEN:
+            decision.status = CalendarDecisionStatus.AVAILABLE_CLOSED
+            decision.effective_is_open = False
+            decision.reason_code = "CALENDAR.SESSION_CLOSED"
+        elif not outside and decision.status is CalendarDecisionStatus.AVAILABLE_CLOSED:
+            decision.reason_code = "CALENDAR.CLOSED"
         return decision
 
-    nominal_day = session_start + timedelta(days=1)
-    start_decision = evaluate_channel_calendar_day(channel, session_start)
-    if start_decision.status is CalendarDecisionStatus.NOT_REQUIRED:
-        return copy_data(start_decision, update={"day": nominal_day})
-    if start_decision.status is CalendarDecisionStatus.UNAVAILABLE:
-        return copy_data(start_decision, update={"day": nominal_day})
-    if start_decision.status is CalendarDecisionStatus.AVAILABLE_CLOSED:
-        return copy_data(start_decision, update={"reason_code": "CALENDAR.NO_NIGHT_SESSION"})
+    start = evaluate_broker_calendar_day(broker_type, session_start)
+    if start.status in (CalendarDecisionStatus.NOT_REQUIRED, CalendarDecisionStatus.UNAVAILABLE):
+        start.day = session_start + timedelta(days=1)
+        return start
+    if start.status is CalendarDecisionStatus.AVAILABLE_CLOSED:
+        start.reason_code = "CALENDAR.NO_NIGHT_SESSION"
+        return start
 
     def is_open(day: date) -> bool | None:
         nonlocal candidate
-        candidate = evaluate_channel_calendar_day(channel, day)
+        candidate = evaluate_broker_calendar_day(broker_type, day)
         return candidate.effective_is_open
 
-    candidate = start_decision
+    candidate = start
     trading_day = next_trading_day(session_start, is_open)
     if candidate.status is CalendarDecisionStatus.UNAVAILABLE:
         return candidate
-    if trading_day is not None:
-        if is_regular_night_session_transition(session_start, trading_day):
-            return candidate
-        return copy_data(
-            candidate,
-            update={
-                "status": CalendarDecisionStatus.AVAILABLE_CLOSED,
-                "effective_is_open": False,
-                "reason_code": "CALENDAR.NO_NIGHT_SESSION",
-            },
-        )
-
-    return copy_data(
-        start_decision,
-        update={
-            "day": nominal_day,
-            "status": CalendarDecisionStatus.AVAILABLE_CLOSED,
-            "effective_is_open": False,
-            "reason_code": "CALENDAR.NO_NIGHT_SESSION",
-        },
-    )
+    if trading_day is None:
+        candidate.day = session_start + timedelta(days=1)
+    elif is_regular_night_session_transition(session_start, trading_day):
+        return candidate
+    candidate.status = CalendarDecisionStatus.AVAILABLE_CLOSED
+    candidate.effective_is_open = False
+    candidate.reason_code = "CALENDAR.NO_NIGHT_SESSION"
+    return candidate
 
 
 __all__ = [
@@ -211,6 +179,6 @@ __all__ = [
     "CalendarDecisionStatus",
     "CalendarSkipReason",
     "CalendarUnavailableReason",
-    "evaluate_channel_calendar_day",
-    "evaluate_channel_calendar_moment",
+    "evaluate_broker_calendar_day",
+    "evaluate_broker_calendar_moment",
 ]

@@ -12,7 +12,7 @@ __all__ = ["Broker", "Executor", "CancelNotAllowedError"]
 
 
 def __getattr__(name: str) -> Any:
-    """渠道声明会读取执行常量，按需加载反向依赖渠道注册表的执行器。"""
+    """交易接口声明会读取执行常量，按需加载反向依赖交易接口注册表的执行器。"""
     if name == "Executor":
         from axile.executor.execution_pump import Executor
 

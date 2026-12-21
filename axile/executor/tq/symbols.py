@@ -5,8 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from axile.channels.cn_futures import canonicalize_cn_futures_symbol, czce_is_option_instrument
-from axile.executor.instrument_catalog_records import EXCHANGES, catalog_year, normalize_catalog_symbol
+from axile.brokers.cn_futures import canonicalize_cn_futures_symbol, catalog_year, czce_is_option_instrument
+from axile.executor.instrument_catalog_records import EXCHANGES, normalize_catalog_symbol
 
 _TRADE_CLASSES = frozenset({"FUTURE", "OPTION"})
 
@@ -18,7 +18,7 @@ def axile_symbol(symbol: str, *, reference_year: int | None = None) -> str:
         return symbol
     if dot and exchange != "CZCE":
         return local
-    return canonicalize_cn_futures_symbol(local if dot else symbol, reference_year=reference_year or catalog_year())
+    return canonicalize_cn_futures_symbol(local if dot else symbol, reference_year=reference_year)
 
 
 @dataclass(frozen=True, slots=True)

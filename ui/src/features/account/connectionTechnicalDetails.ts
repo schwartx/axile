@@ -12,7 +12,7 @@ export interface ConnectionTechnicalInfo {
 
 const labels: Record<string, string> = {
   message: '错误信息', technical_detail: '技术说明', exception_type: '异常类型', error_scope: '错误范围',
-  reason_code: '原因码', error_id: '渠道错误码', status: '错误码', status_code: '状态码', return_code: '返回码',
+  reason_code: '原因码', error_id: '交易接口错误码', status: '错误码', status_code: '状态码', return_code: '返回码',
   broker_message: '柜台原文', traceback: '原始异常栈', formatted_traceback: '原始异常栈',
   propagation_traceback: '异常传播栈', reporting_stack: '上报现场栈',
 }

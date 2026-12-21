@@ -141,6 +141,7 @@ async def _serve(account_id, handshake, output, lost, register):
                 runtime.catalog.end_stream()
                 runtime.risk.stream.end_stream()
                 runtime.state.end_stream()
+                service.committed.set()
                 await server.stop(0.2)
 
 

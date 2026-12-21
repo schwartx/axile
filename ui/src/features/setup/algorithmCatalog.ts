@@ -41,9 +41,9 @@ export function createAlgorithmCatalog(fetcher: () => Promise<AlgorithmInfo[]>) 
 
 export const algorithmCatalog = createAlgorithmCatalog(() => getAlgorithms())
 
-export function availableAlgorithms(algorithms: AlgorithmInfo[], channel: string, slot: string) {
+export function availableAlgorithms(algorithms: AlgorithmInfo[], broker_type: string, slot: string) {
   return algorithms.filter((algo) =>
-    (algo.channels === null || algo.channels.some((item) => item === channel)) &&
+    (algo.brokers === null || algo.brokers.some((item) => item === broker_type)) &&
     (algo.slots === null || algo.slots.some((item) => item === slot)),
   )
 }

@@ -16,7 +16,7 @@ interface WeightBarsProps {
   weights: Record<string, number> | Array<readonly [string, number]>
   /** 数值格式：百分比、原始权重或带方向的目标持仓。 */
   format?: 'percent' | 'raw' | 'quantity'
-  /** 数量模式的渠道单位；未知时留空。 */
+  /** 数量模式的交易接口单位；未知时留空。 */
   quantityUnit?: string
   className?: string
 }

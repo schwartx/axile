@@ -121,8 +121,8 @@ fn update_on(connection: &Connection, request: &Value) -> Result<Value, Analysis
     {
         let bound_signal: bool = connection
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM account a WHERE a.trade_channel=?2 AND a.portfolio_id=?1)",
-                params![id, accounts::SIGNAL_CHANNEL],
+                "SELECT EXISTS(SELECT 1 FROM account a WHERE a.broker_type=?2 AND a.portfolio_id=?1)",
+                params![id, accounts::SIGNAL_BROKER],
                 |row| row.get(0),
             )
             .map_err(sql)?;
@@ -216,19 +216,11 @@ fn context_on(connection: &Connection, request: &Value) -> Result<Value, Analysi
     let account_id = match explicit {
         Some(Value::Null) => None,
         Some(_) => Some(integer(request, "account_id")?),
-        None => connection
-            .query_row(
-                "SELECT a.id FROM account a WHERE a.archived_at_us IS NULL AND a.portfolio_id=?1
-             ORDER BY a.id DESC LIMIT 1",
-                [id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(sql)?,
+        None => target_ops::target_account_on(connection, id, None)?,
     };
     let account = match account_id {
         None => Value::Null,
-        Some(id) => accounts::snapshot_on(connection, id)?.ok_or_else(|| {
+        Some(id) => accounts::current_snapshot_on(connection, id)?.ok_or_else(|| {
             AnalysisError::new(
                 "NOT_FOUND",
                 if explicit.is_some() {
@@ -239,16 +231,12 @@ fn context_on(connection: &Connection, request: &Value) -> Result<Value, Analysi
             )
         })?,
     };
-    if let Some(id) = account_id {
-        accounts::ensure_current_on(connection, id)?;
-    }
     Ok(json!({"portfolio": portfolio, "account_id": account_id, "account": account}))
 }
 
 fn bound_context_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
     let account_id = integer(request, "account_id")?;
-    accounts::ensure_current_on(connection, account_id)?;
-    let account = accounts::snapshot_on(connection, account_id)?;
+    let account = accounts::current_snapshot_on(connection, account_id)?;
     let portfolio_id = account.as_ref().and_then(|a| a["portfolio_id"].as_i64());
     let portfolio = portfolio_id
         .map(|id| portfolio_on(connection, id))
@@ -258,43 +246,6 @@ fn bound_context_on(connection: &Connection, request: &Value) -> Result<Value, A
         ensure_current(portfolio)?;
     }
     Ok(json!({"account": account, "portfolio_id": portfolio_id, "portfolio": portfolio}))
-}
-
-fn target_public(snapshot: Option<Value>) -> Result<Value, AnalysisError> {
-    let has_snapshot = snapshot.is_some();
-    let snapshot = snapshot.unwrap_or(Value::Null);
-    let weights = match &snapshot["raw_weights"] {
-        Value::Object(weights) if weights.values().all(Value::is_number) => json!(weights),
-        Value::Null | Value::Bool(false) => json!({}),
-        Value::String(value) if value.is_empty() => json!({}),
-        Value::Array(value) if value.is_empty() => json!({}),
-        Value::Number(value) if value.as_f64() == Some(0.0) => json!({}),
-        _ => return Err(AnalysisError::new("TARGET_INVALID", "组合目标快照权重无效")),
-    };
-    if has_snapshot
-        && !matches!(
-            snapshot["source"].as_str(),
-            Some("manual" | "execution" | "signal")
-        )
-    {
-        return Err(AnalysisError::new("TARGET_INVALID", "组合目标快照来源无效"));
-    }
-    let mode = snapshot
-        .get("target_mode")
-        .and_then(Value::as_str)
-        .unwrap_or("weight");
-    if !matches!(mode, "weight" | "quantity") {
-        return Err(AnalysisError::new("TARGET_INVALID", "组合目标快照口径无效"));
-    }
-    let mut result = json!({"weights": if mode == "weight" { weights.clone() } else { json!({}) },
-        "target_mode":mode,"raw_targets":weights,
-        "quantities":null, "strategy_weights":null,"account_weights":null,"sizing":null,
-        "calculated_at":snapshot["calculated_at"],"source":snapshot["source"],
-        "execution_id":snapshot["execution_id"],"context_account_id":snapshot["account_id"]});
-    if let Some(prices) = snapshot.get("sizing_prices") {
-        result["sizing_prices"] = prices.clone();
-    }
-    Ok(result)
 }
 
 /// 纯 HTTP 查询返回最终视图，由绑定层直接编码为 JSON 字节。
@@ -327,7 +278,7 @@ pub fn portfolio_query(path: &str, request: &Value) -> Result<Value, AnalysisErr
         "target_snapshot" => {
             let id = integer(request, "portfolio_id")?;
             require_portfolio(&connection, id)?;
-            target_public(target_ops::latest_portfolio_target_snapshot(
+            crate::target_view::portfolio(target_ops::latest_portfolio_target_snapshot(
                 &connection,
                 id,
             )?)
@@ -350,8 +301,7 @@ pub fn portfolio_operation(path: &str, request: &Value) -> Result<Value, Analysi
             "bound_context" => bound_context_on(&connection, request),
             _ => {
                 let id = integer(request, "account_id")?;
-                accounts::ensure_current_on(&connection, id)?;
-                accounts::snapshot_on(&connection, id)?
+                accounts::current_snapshot_on(&connection, id)?
                     .ok_or_else(|| AnalysisError::new("NOT_FOUND", "账户不存在"))
             }
         };

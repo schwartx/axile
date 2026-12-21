@@ -77,7 +77,7 @@ import { shortErrorReason } from '@/lib/errorInfo'
 import { displayCurrencyUnit, fmtMoney } from '@/lib/format'
 import { describeCron } from '@/features/setup/cron'
 import { useToastStore } from '@/stores/ui'
-import { useChannelDescriptor } from '@/stores/channels'
+import { useBrokerDescriptor } from '@/stores/brokers'
 import type { Account, AccountOverview } from '@/types/api'
 import { TargetSnapshotControl } from '@/features/portfolio/TargetSnapshotControl'
 import { portfolioTargetSummary } from '@/features/portfolio/portfolioCardSummary'
@@ -122,14 +122,14 @@ export function AccountDetail({
   const [copyOpen, setCopyOpen] = useState(false)
   // 启停乐观态：确认后立刻翻转，驱动按钮/状态句日记式换字；与 item 对齐后清除。
   const [startedOverride, setStartedOverride] = useState<boolean | null>(null)
-  const channelDescriptor = useChannelDescriptor(item.trade_channel)
+  const brokerDescriptor = useBrokerDescriptor(item.broker_type)
   const [holdingSelection, setHoldingSelection] = useState<{ accountId: number; symbol: string; keyboardOpened: boolean } | null>(null)
   const selectedSymbol = holdingSelection?.accountId === accountId ? holdingSelection.symbol : null
   const [scope, setScope] = useState<Scope>({})
-  const { ledger, estimate, toggle, estimateEnabled } = useEquityEstimate(accountId, channelDescriptor, false, scope, item.ledger)
+  const { ledger, estimate, toggle, estimateEnabled } = useEquityEstimate(accountId, brokerDescriptor, false, scope, item.ledger)
   const currentOrders = useCurrentOrders(accountId, ledger, setScope)
-  const channelSchedule = channelDescriptor?.schedule
-  const scheduleKind = channelSchedule?.kind
+  const brokerSchedule = brokerDescriptor?.schedule
+  const scheduleKind = brokerSchedule?.kind
   // 组合名：领域 store 已在应用根加载（PortfolioLite 带 name），取名不增请求；未加载/找不到退回 #id。
   const portfolios = useDomainStore((s) => s.portfolios)
 
@@ -229,7 +229,7 @@ export function AccountDetail({
   // 定时任务：把存储的 crontab 反解成设置向导同款人话（命中预设时如「每 15 分钟 · 补发 2 次」）；
   // 命不中则退为「自定义执行节奏」。未来时刻统一使用服务端 CronTrigger 真源，不在此处近似推算。
   const cronExpr = account.data?.cron_expr ?? ''
-  const cronHuman = cronExpr && scheduleKind ? describeCron(scheduleKind, cronExpr, channelSchedule?.night, account.data?.channel_options.gm) : null
+  const cronHuman = cronExpr && scheduleKind ? describeCron(scheduleKind, cronExpr, brokerSchedule?.night, account.data?.broker_options.gm) : null
 
   // Hero 配置带（杠杆 / 品种控制 / 算法）：取自本组件已在轮询的账户详情，零新增请求。
   // 配置事实而非盈亏或偏离：中性色、零动效；每项兼作对应编辑分区的入口。
@@ -238,8 +238,8 @@ export function AccountDetail({
   useEffect(() => {
     if (!catalog.data && !catalog.error) void algorithmCatalog.load()
   }, [catalog.data, catalog.error])
-  const showShortLeverage = channelDescriptor?.ui.show_short_leverage ?? true
-  const positionValueLabel = positionValueLabelOf(channelDescriptor?.ui)
+  const showShortLeverage = brokerDescriptor?.ui.show_short_leverage ?? true
+  const positionValueLabel = positionValueLabelOf(brokerDescriptor?.ui)
   // 真源到位即写缓存：编辑页首帧同步读出，FLIP 落点不断档。
   useEffect(() => {
     if (acc) {
@@ -518,7 +518,7 @@ export function AccountDetail({
         </div>
 
         <div className="mt-2 flex flex-wrap items-center gap-x-6 gap-y-1.5 border-t border-line pt-2 text-[14px]">
-          <AccountLeveragePopover accountId={accountId} account={configAccount} channel={channelDescriptor}
+          <AccountLeveragePopover accountId={accountId} account={configAccount} broker={brokerDescriptor}
             value={configLoading ? null : (leverageText ?? '—')} />
           <AccountSymbolsPopover accountId={accountId} account={configAccount} loading={configLoading} text={symbolsText} />
           <div className="flex min-w-0 items-center gap-1.5">
@@ -608,14 +608,14 @@ export function AccountDetail({
               positionValueLabel,
               quantityMode: quantityTarget,
               strategyQuantity: quantityComparison?.strategy_quantity,
-              quantityLabel: channelDescriptor?.units?.quantity_label,
+              quantityLabel: brokerDescriptor?.units?.quantity_label,
             } : undefined}
           />
-          <CurrentOrdersDialog state={currentOrders} units={channelDescriptor?.units} channel={item.trade_channel} />
+          <CurrentOrdersDialog state={currentOrders} units={brokerDescriptor?.units} broker_type={item.broker_type} />
           <HoldingDetailDialog estimateEnabled={estimateEnabled} estimate={estimate} symbol={selectedSymbol} restoreFocus={!!holdingSelection?.keyboardOpened}
             positions={positions} observed={positionsObserved}
             observedAt={observedAt}
-            target={weights.data} orders={currentOrders} currency={item.currency} units={channelDescriptor?.units}
+            target={weights.data} orders={currentOrders} currency={item.currency} units={brokerDescriptor?.units}
             refreshing={refreshingAssets}
             dataStale={!latestAssets || !weights.data}
             onClose={() => setHoldingSelection(null)}
@@ -745,7 +745,7 @@ export function AccountDetail({
 }
 
 /**
- * 近期活动权益：数字与页头同一口径，单位走渠道声明的简短名（CNY→￥）。
+ * 近期活动权益：数字与页头同一口径，单位走交易接口声明的简短名（CNY→￥）。
  * 未带回权益时留空，由列布局保留对齐。
  */
 function RecentAmount({ amount, currency, compact = false }: { amount: number | null; currency: string; compact?: boolean }) {

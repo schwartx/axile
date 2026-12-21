@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use axile_accounting::conclusion::CLOSED;
 use rusqlite::{params, Connection, OptionalExtension, Params};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -69,13 +70,6 @@ fn write(
     crate::writer_scope::immediate(&connection, || task(&connection))
 }
 
-fn read(
-    path: &str,
-    task: impl FnOnce(&Connection) -> Result<Value, AnalysisError>,
-) -> Result<Value, AnalysisError> {
-    crate::with_read_snapshot(Path::new(path), task)
-}
-
 fn moment(value: &str) -> Result<i64, AnalysisError> {
     crate::time_us::parse(value).map_err(invalid)
 }
@@ -85,11 +79,11 @@ fn account_schedule(
     account_id: i64,
 ) -> Result<Option<Value>, AnalysisError> {
     let row = connection.query_row(
-        "SELECT a.trade_channel,a.portfolio_id,s.schedule,a.market FROM account a JOIN account_settings s ON s.account_id=a.id WHERE a.id=?1",
+        "SELECT a.broker_type,a.portfolio_id,s.schedule FROM account a JOIN account_settings s ON s.account_id=a.id WHERE a.id=?1",
         [account_id],
-        |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?)),
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?, row.get::<_, String>(2)?)),
     ).optional().map_err(database)?;
-    row.map(|(channel, portfolio, schedule, market)| {
+    row.map(|(broker_type, portfolio, schedule)| {
         let mut schedule: Value =
             serde_json::from_str(&schedule).map_err(|error| invalid(error.to_string()))?;
         crate::accounts::normalize_schedule(
@@ -97,67 +91,31 @@ fn account_schedule(
                 .as_object_mut()
                 .ok_or_else(|| invalid("排程配置必须是对象"))?,
         )?;
-        Ok(json!({"trade_channel":channel,"portfolio_id":portfolio,"schedule":schedule,"market":market}))
+        Ok(json!({"broker_type":broker_type,"portfolio_id":portfolio,"schedule":schedule}))
     })
     .transpose()
 }
 
-fn fingerprint_wire(value: &Value) -> Result<String, AnalysisError> {
-    Ok(match value {
-        Value::String(value) => serde_json::to_string(value)
-            .map_err(|error| invalid(error.to_string()))?
-            .chars()
-            .map(|character| {
-                if character < '\u{7f}' {
-                    character.to_string()
-                } else {
-                    character
-                        .encode_utf16(&mut [0; 2])
-                        .iter()
-                        .map(|unit| format!("\\u{unit:04x}"))
-                        .collect()
-                }
-            })
-            .collect(),
-        Value::Array(values) => format!(
-            "[{}]",
-            values
-                .iter()
-                .map(fingerprint_wire)
-                .collect::<Result<Vec<_>, _>>()?
-                .join(", ")
-        ),
-        Value::Object(values) => {
-            let mut keys: Vec<_> = values.keys().collect();
-            keys.sort();
-            format!(
-                "{{{}}}",
-                keys.into_iter()
-                    .map(|key| Ok(format!(
-                        "{}: {}",
-                        fingerprint_wire(&json!(key))?,
-                        fingerprint_wire(&values[key])?
-                    )))
-                    .collect::<Result<Vec<_>, AnalysisError>>()?
-                    .join(", ")
-            )
-        }
-        _ => value.to_string(),
-    })
-}
-
 fn fingerprint(account: &Value) -> Result<String, AnalysisError> {
-    let value = json!([
+    let mut value = json!([
         account["schedule"]["cron_expr"],
         account["schedule"]["supplement"],
-        account["trade_channel"],
+        account["broker_type"],
         account["portfolio_id"],
-        account["schedule"]["channel_options"]
+        account["schedule"]["broker_options"]
     ]);
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(fingerprint_wire(&value)?.as_bytes())
-    ))
+    value.sort_all_objects();
+    let wire = crate::json_codec::dumps(&value).map_err(AnalysisError::from)?;
+    // 既有补发指纹使用 json.dumps 默认的 ensure_ascii=True。
+    let mut ascii = String::with_capacity(wire.len());
+    for unit in wire.encode_utf16() {
+        if unit < 0x7f {
+            ascii.push(unit as u8 as char);
+        } else {
+            ascii.push_str(&format!("\\u{unit:04x}"));
+        }
+    }
+    Ok(format!("{:x}", Sha256::digest(ascii.as_bytes())))
 }
 
 fn enabled(account: &Value) -> bool {
@@ -166,10 +124,7 @@ fn enabled(account: &Value) -> bool {
         && truthy(&account["portfolio_id"])
 }
 
-pub(crate) fn steps_for_group(
-    connection: &Connection,
-    group_id: &str,
-) -> Result<Vec<Value>, AnalysisError> {
+fn steps_for_group(connection: &Connection, group_id: &str) -> Result<Vec<Value>, AnalysisError> {
     rows(
         connection,
         "SELECT * FROM supplement_step WHERE group_id=?1 ORDER BY \"index\"",
@@ -213,9 +168,9 @@ fn runnable_group(
     {
         return Ok(None);
     }
-    let channel = text(&account, "trade_channel")?;
+    let broker_type = text(&account, "broker_type")?;
     Ok(matches!(
-        request["calendar_status_by_channel"][channel].as_str(),
+        request["calendar_status_by_broker"][broker_type].as_str(),
         Some("available_open" | "not_required")
     )
     .then_some(group))
@@ -256,35 +211,17 @@ pub fn create_group(path: &str, request: &Value) -> Result<Value, AnalysisError>
     })
 }
 
-pub fn has_execution_steps(path: &str, request: &Value) -> Result<Value, AnalysisError> {
-    read(path, |connection| {
-        connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM supplement_step WHERE execution_id=?1)",
-                [text(request, "execution_id")?],
-                |row| row.get::<_, bool>(0),
-            )
-            .map(Value::Bool)
-            .map_err(database)
-    })
-}
-
 pub(crate) fn attach_step(
     connection: &Connection,
     execution_id: &str,
-    step_id: Option<&str>,
+    step_id: &str,
     request: &Value,
 ) -> Result<(), AnalysisError> {
-    let row = crate::receipts::get(connection, execution_id)?
-        .ok_or_else(|| invalid("execution receipt does not exist"))?;
-    let Some(step_id) = step_id else {
-        return Ok(());
-    };
     let step = load(connection, "supplement_step", "id", &json!(step_id))?
         .ok_or_else(|| invalid("missing supplement step"))?;
     let group = runnable_group(connection, &step, request, true)?
         .ok_or_else(|| AnalysisError::new("SUPPLEMENT_NOT_RUNNABLE", "补发需求已取消或过期"))?;
-    if group["account_id"] != row["account_id"] {
+    if group["account_id"] != request["account_id"] {
         return Err(invalid("supplement and receipt accounts differ"));
     }
     // 从本次实际受理时间起算间隔。后续步骤整体平移，组截止时间仍由下一调仓点或收盘决定。
@@ -311,35 +248,26 @@ fn revoke_cancelled_receipts(
     reason: &str,
     now: &str,
 ) -> Result<(), AnalysisError> {
-    let queued = rows(
-        connection,
-        "SELECT * FROM execution_receipt WHERE account_id=?1 AND started_at_us IS NULL AND outcome IS NULL",
-        [account_id],
-        "execution_receipt",
-    )?;
-    for row in queued {
-        let execution_id = text(&row, "execution_id")?;
-        let row = crate::receipts::get(connection, execution_id)?.unwrap();
-        if truthy(&row["independent_request"]) {
-            continue;
-        }
-        let steps = linked_steps(connection, execution_id)?;
-        if !steps.is_empty() && steps.iter().all(|step| step["status"] == "cancelled") {
-            connection.execute("UPDATE execution_receipt SET outcome='TERMINATED',finished_at_us=?2,cancel_requested_at_us=?2,cancel_reason=?3 WHERE execution_id=?1 AND started_at_us IS NULL AND outcome IS NULL",params![execution_id,moment(now)?,reason]).map_err(database)?;
-        }
-    }
+    connection
+        .execute(
+            "UPDATE execution_receipt AS r
+             SET outcome='TERMINATED', finished_at_us=?2, cancel_requested_at_us=?2, cancel_reason=?3
+             WHERE account_id=?1 AND started_at_us IS NULL AND outcome IS NULL
+               AND independent_request=0
+               AND EXISTS (SELECT 1 FROM supplement_step WHERE execution_id=r.execution_id)
+               AND NOT EXISTS (SELECT 1 FROM supplement_step
+                               WHERE execution_id=r.execution_id AND status!='cancelled')",
+            params![account_id, moment(now)?, reason],
+        )
+        .map_err(database)?;
     Ok(())
 }
 
-pub(crate) fn supplement_context(group: &Value, step: &Value) -> Value {
+fn supplement_context(group: &Value, step: &Value) -> Value {
     json!({"group_id":group["id"],"base_scheduled_at":group["base_scheduled_at"],"scheduled_at":step["scheduled_at"],"index":step["index"],"configured_count":group["configured_count"],"effective_count":group["effective_count"],"is_last":step["index"]==group["effective_count"],"group_status":group["status"],"end_reason":group["end_reason"]})
 }
 
-pub(crate) fn settle_groups(
-    connection: &Connection,
-    account_id: i64,
-    now: &str,
-) -> Result<(), AnalysisError> {
+fn settle_groups(connection: &Connection, account_id: i64, now: &str) -> Result<(), AnalysisError> {
     let groups = rows(connection,"SELECT * FROM supplement_group WHERE account_id=?1 AND status IN ('active','cancelling') ORDER BY rowid",[account_id],"supplement_group")?;
     for mut group in groups {
         let group_id = text(&group, "id")?.to_owned();
@@ -431,33 +359,30 @@ pub fn cancel_groups(path: &str, request: &Value) -> Result<Value, AnalysisError
     })
 }
 
-pub(crate) fn validate_on(connection: &Connection, request: &Value) -> Result<bool, AnalysisError> {
-    let execution_id = text(request, "execution_id")?;
+pub(crate) fn validate_on(
+    connection: &Connection,
+    request: &Value,
+    execution_id: &str,
+    account_id: i64,
+    independent: bool,
+) -> Result<bool, AnalysisError> {
     let steps = linked_steps(connection, execution_id)?;
-    if steps.is_empty() {
-        return Ok(true);
-    }
-    let row = crate::receipts::get(connection, execution_id)?
-        .ok_or_else(|| invalid("execution receipt does not exist"))?;
-    let account_id = integer(&row, "account_id")?;
-    let mut valid = truthy(&row["independent_request"]);
+    let mut valid = independent || steps.is_empty();
     let mut invalid_groups = Vec::new();
     for step in steps {
-        let current = step["status"] != "cancelled"
-            && runnable_group(connection, &step, request, false)?.is_some();
-        valid |= current;
+        if step["status"] != "cancelled"
+            && runnable_group(connection, &step, request, false)?.is_some()
+        {
+            valid = true;
+            continue;
+        }
         connection
             .execute(
-                "UPDATE supplement_step SET status=?2 WHERE id=?1",
-                params![
-                    text(&step, "id")?,
-                    if current { "queued" } else { "cancelled" }
-                ],
+                "UPDATE supplement_step SET status='cancelled' WHERE id=?1",
+                [text(&step, "id")?],
             )
             .map_err(database)?;
-        if !current {
-            invalid_groups.push(text(&step, "group_id")?.to_owned())
-        }
+        invalid_groups.push(text(&step, "group_id")?.to_owned());
     }
     for group_id in invalid_groups {
         cancel_groups_in_connection(
@@ -479,15 +404,20 @@ pub fn recover_supplements(path: &str, request: &Value) -> Result<Value, Analysi
 
 fn recover_in_connection(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
     let now = text(request, "now")?;
+    let account_id = integer(request, "account_id")?;
     let groups = rows(
         connection,
         "SELECT * FROM supplement_group WHERE account_id=?1 AND status IN ('active','cancelling') ORDER BY rowid",
-        [integer(request, "account_id")?],
+        [account_id],
         "supplement_group",
     )?;
+    if groups.is_empty() {
+        return Ok(json!([]));
+    }
+    let now_us = moment(now)?;
+    revoke_cancelled_receipts(connection, account_id, "schedule_interrupted", now)?;
     let mut scheduled = Vec::new();
     for group in groups {
-        let account_id = integer(&group, "account_id")?;
         let group_id = text(&group, "id")?;
         // 信号步骤没有交易 receipt，重启后已认领的旧计算无法继续。
         connection.execute(
@@ -508,9 +438,8 @@ fn recover_in_connection(connection: &Connection, request: &Value) -> Result<Val
             .first()
             .map(|step| moment(text(step, "scheduled_at")?))
             .transpose()?;
-        revoke_cancelled_receipts(connection, account_id, "schedule_interrupted", now)?;
         if group["status"] == "active"
-            && (last_missed || expires <= moment(now)? || next.is_some_and(|due| due >= expires))
+            && (last_missed || expires <= now_us || next.is_some_and(|due| due >= expires))
         {
             cancel_groups_in_connection(
                 connection,
@@ -529,23 +458,19 @@ fn recover_in_connection(connection: &Connection, request: &Value) -> Result<Val
 }
 
 fn session_closed_all(result: &Value) -> bool {
-    if result["reason_code"] != "COMMON.SESSION.CLOSED"
-        || !matches!(result["status"].as_str(), Some("BLOCKED" | "NOOP"))
-        || result["task_status"] == "TERMINATED"
-        || truthy(&result["orders"])
-        || truthy(&result["trades"])
-    {
-        return false;
+    fn closed(row: &Value) -> bool {
+        row["reason_code"] == CLOSED
+            && matches!(row["status"].as_str(), Some("BLOCKED" | "NOOP"))
+            && !truthy(&row["orders"])
+            && !truthy(&row["trades"])
     }
-    let Some(symbols) = result["symbol_results"].as_object() else {
-        return result.get("symbol_results").is_none();
-    };
-    symbols.values().all(|symbol| {
-        matches!(symbol["status"].as_str(), Some("BLOCKED" | "NOOP"))
-            && symbol["reason_code"] == "COMMON.SESSION.CLOSED"
-            && !truthy(&symbol["orders"])
-            && !truthy(&symbol["trades"])
-    })
+    result["task_status"] != "TERMINATED"
+        && closed(result)
+        && match result.get("symbol_results") {
+            None => true,
+            Some(Value::Object(symbols)) => symbols.values().all(closed),
+            _ => false,
+        }
 }
 
 fn finish_steps(
@@ -584,9 +509,8 @@ fn enqueue_execution_finished(
     account: &Value,
     steps: &[Value],
     groups: &Map<String, Value>,
-    record: Option<i64>,
     request: &Value,
-) -> Result<(Option<Value>, bool), AnalysisError> {
+) -> Result<bool, AnalysisError> {
     let execution_id = text(row, "execution_id")?;
     let account_id = integer(row, "account_id")?;
     let now = text(request, "now")?;
@@ -599,22 +523,27 @@ fn enqueue_execution_finished(
     };
     let needs_result = (ran && existing.is_none())
         || matches!(row["status"].as_str(), Some("SKIPPED" | "SUCCEEDED"));
-    let detail = record
-        .filter(|_| needs_result)
-        .map(|record_id| crate::notifications::execution_detail(connection, account_id, record_id))
-        .transpose()?;
+    let detail = if needs_result {
+        Some(crate::notifications::execution_detail(
+            connection,
+            account_id,
+            integer(request, "record_id")?,
+        )?)
+    } else {
+        None
+    };
     let session_closed = matches!(row["status"].as_str(), Some("SKIPPED" | "SUCCEEDED"))
         && detail
             .as_ref()
             .is_some_and(|detail| session_closed_all(&detail["result"]));
     if !ran {
-        return Ok((None, session_closed));
+        return Ok(session_closed);
     }
     if let Some(event) = existing {
         if event["account_id"] != row["account_id"] || event["event_type"] != "execution.finished" {
             return Err(invalid("notification and receipt identities differ"));
         }
-        return Ok((Some(event), session_closed));
+        return Ok(session_closed);
     }
     let mut context = crate::notification_context::execution_context(
         row,
@@ -634,8 +563,8 @@ fn enqueue_execution_finished(
     }
     let mut notification = json!({"id":event_id,"account_id":account_id,"event_type":"execution.finished","context":null,"created_at":now});
     notification["context"] = context;
-    let event = crate::notifications::enqueue_in_connection(connection, &notification)?;
-    Ok((Some(event), session_closed))
+    crate::notifications::enqueue_in_connection(connection, &notification)?;
+    Ok(session_closed)
 }
 
 /// 补发终态的步骤、通知、引用与组结算沿用同一个调用方事务。
@@ -650,34 +579,20 @@ pub(crate) fn finish_supplement_execution(
         return Ok(());
     }
     let account_id = integer(row, "account_id")?;
-    let account = connection.query_row("SELECT id,name,trade_channel FROM account WHERE id=?1",[account_id],|row| Ok(json!({"id":row.get::<_,i64>(0)?,"name":row.get::<_,String>(1)?,"trade_channel":row.get::<_,String>(2)?}))).optional().map_err(database)?;
+    let account = connection.query_row("SELECT id,name,broker_type FROM account WHERE id=?1",[account_id],|row| Ok(json!({"id":row.get::<_,i64>(0)?,"name":row.get::<_,String>(1)?,"broker_type":row.get::<_,String>(2)?}))).optional().map_err(database)?;
     let Some(account) = account else {
         return Ok(());
     };
     let now = text(request, "now")?;
     let groups = finish_steps(connection, execution_id, &steps)?;
-    let record = connection
-        .query_row(
-            "SELECT id FROM executerecord WHERE execution_id=?1",
-            [execution_id],
-            |row| row.get::<_, i64>(0),
-        )
-        .optional()
-        .map_err(database)?;
-    let (_, session_closed) =
-        enqueue_execution_finished(connection, row, &account, &steps, &groups, record, request)?;
+    let session_closed =
+        enqueue_execution_finished(connection, row, &account, &steps, &groups, request)?;
     if steps.is_empty() {
         return Ok(());
     }
     if session_closed {
         for group_id in groups.keys() {
-            cancel_groups_in_connection(
-                connection,
-                account_id,
-                "COMMON.SESSION.CLOSED",
-                Some(group_id),
-                now,
-            )?;
+            cancel_groups_in_connection(connection, account_id, CLOSED, Some(group_id), now)?;
         }
     }
     settle_groups(connection, account_id, now)

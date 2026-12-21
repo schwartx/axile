@@ -35,7 +35,7 @@ export function leverageValue(value: string, limits?: Partial<LeverageLimits>): 
   return leverage
 }
 
-/** 按运行时渠道约束校验账户杠杆。 */
+/** 按运行时交易接口约束校验账户杠杆。 */
 export function leverageError(
   value: string,
   options: { allowEmpty?: boolean } & Partial<LeverageLimits> = {},
@@ -50,7 +50,7 @@ export function leverageError(
   return null
 }
 
-/** 将合法杠杆按指定增量前后调整，并夹在渠道边界内。 */
+/** 将合法杠杆按指定增量前后调整，并夹在交易接口边界内。 */
 export function stepLeverage(
   value: string,
   direction: -1 | 1,

@@ -17,6 +17,7 @@ class Receipt:
     account_id: int
     kind: ExecutionKind
     trigger_source: str
+    independent_request: int
     status: ExecutionTaskStatus
     started_at: str | None
     cancel_requested_at: str | None

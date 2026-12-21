@@ -3,14 +3,30 @@
 from contextlib import nullcontext
 from functools import partial
 
-from axile.executor.quota import dispatch
+from axile.executor import quota
 
 
-def bind_channel(runtime):
+def validation_quota() -> quota.Quota:
+    """为临时样本查询提供独立内存身份，启用 CTP 原生限额。"""
+    from uuid import uuid4
+
+    from axile.server._native._core import resolve_control_policy
+
+    identity = uuid4()
+    guard = quota.Quota(
+        account_id=identity.int,
+        execution_id=f"connection-validation-{identity.hex}",
+        broker_type="ctp",
+        policy=resolve_control_policy("ctp"),
+    )
+    guard.bind()
+    return guard
+
+
+def bind_broker(runtime):
     """连接柜台回报与账本。"""
-    broker, ledger = runtime.broker, runtime.ledger
-
-    bind_reports(broker, ledger, catalog=partial(_catalog, runtime))
+    runtime.logger = runtime.logger.bind(account_id=runtime.account_id)
+    bind_reports(runtime.broker, runtime.ledger, catalog=partial(_catalog, runtime))
 
 
 def bind_reports(broker, ledger, *, catalog=None):
@@ -35,7 +51,7 @@ def bind_reports(broker, ledger, *, catalog=None):
 
 def _catalog(trading):
     """同步合约来源。"""
-    trading.catalog.bind(partial(query_catalog, trading), channel="ctp")
+    trading.catalog.bind(partial(query_catalog, trading), broker_type="ctp")
 
 
 def query_catalog(trading, symbols, *, by_product=False):
@@ -85,6 +101,11 @@ def query_signal_rates(trading, symbol):
     return {**margin, **rates}
 
 
+def option_insert_name(action: str) -> str:
+    """计量与发送使用同一个期权请求名。"""
+    return "ReqOptionSelfCloseInsert" if action == "self_close" else "ReqExecOrderInsert"
+
+
 _REQUESTS = {
     "ReqAuthenticate": "authenticate",
     "ReqUserLogin": "trader_login",
@@ -111,15 +132,14 @@ _REQUESTS = {
 }
 
 
-def control_request(name, fields):
-    """映射柜台原生请求名及其额度组。"""
-    operation = name
-    if name.startswith("Req"):
-        action = fields.pop("option_action", None)
-        key = (name, action) if name in {"ReqExecOrderInsert", "ReqExecOrderAction"} else name
-        if key not in _REQUESTS:
-            raise ValueError(f"未知 CTP 指令: {name}")
-        operation = _REQUESTS[key]
-        fields.update(request_name=name, group="ctp_td_global")
+def dispatch(runtime, name, call, *, symbol=None, action=None):
+    """借用账户当前额度发送 CTP 请求。"""
+    return control_request(partial(quota.dispatch, runtime), name, call, symbol=symbol, action=action)
 
-    return operation
+
+def control_request(send, name, call, *, symbol=None, action=None):
+    """连接、诊断和交易在申请额度前统一翻译原生请求。"""
+    key = (name, action) if name in {"ReqExecOrderInsert", "ReqExecOrderAction"} else name
+    if key not in _REQUESTS:
+        raise ValueError(f"未知 CTP 指令: {name}")
+    return send(_REQUESTS[key], call, symbol=symbol, metadata={"request_name": name})

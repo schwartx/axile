@@ -4,18 +4,18 @@ import { OverflowText } from '@/components/ui/OverflowText'
 import { RECORD_ROW, RecordTable, type RecordColumn } from '@/features/account/RecordTable'
 import { positionAttributes, positionEvidence, positionColumns, positionColumnText, positionCommonNumber, positionCurrencyUnit, positionDecimalText, positionDetails, positionDirection, positionNumber, positionText, positionValueLabel, recordObject } from '@/features/account/positionRecordsModel'
 import type { PositionColumn } from '@/features/account/positionRecordsModel'
-import type { ChannelCapability, Position } from '@/types/api'
+import type { BrokerCapability, Position } from '@/types/api'
 
 interface Props {
   positions: Position[]
-  channel?: string
-  units?: ChannelCapability['units']
+  broker_type?: string
+  units?: BrokerCapability['units']
   currency?: string
   loading?: boolean
   emptyText: string
 }
 
-function PositionRow({ position, channel, units, currency, columns }: Omit<Props, 'positions' | 'emptyText'> & { position: Position; columns: PositionColumn[] }) {
+function PositionRow({ position, broker_type, units, currency, columns }: Omit<Props, 'positions' | 'emptyText'> & { position: Position; columns: PositionColumn[] }) {
   const [expanded, setExpanded] = useState(false)
   const panel = useId()
   const attrs = positionAttributes(position)
@@ -23,12 +23,12 @@ function PositionRow({ position, channel, units, currency, columns }: Omit<Props
   const provenance = recordObject(extra.market_value_provenance)
   const nativeRows = Array.isArray(extra.native_positions) ? extra.native_positions.map(recordObject) : []
   const quantity = (key: 'volume' | 'available_volume') => {
-    const value = positionText(positionCommonNumber(position, key, channel))
+    const value = positionText(positionCommonNumber(position, key, broker_type))
     return value !== '—' && units?.quantity_label ? `${value} ${units.quantity_label}` : value
   }
-  const value = positionDecimalText(positionCommonNumber(position, 'market_value', channel))
+  const value = positionDecimalText(positionCommonNumber(position, 'market_value', broker_type))
   const currencyUnit = positionCurrencyUnit(currency)
-  const fields = positionDetails(position, channel)
+  const fields = positionDetails(position, broker_type)
   const evidence = [
     ['原生品种代码', position.native_symbol || extra.gm_symbol || extra.tq_symbol], ['计价币种', positionCurrencyUnit(position.quote_asset ?? extra.quote_asset)],
     ['组合持仓来源', position.combination_origin ?? extra.combination_origin],
@@ -45,7 +45,7 @@ function PositionRow({ position, channel, units, currency, columns }: Omit<Props
       <td className="num text-right" data-numeric><OverflowText text={value !== '—' && currencyUnit ? `${value} ${currencyUnit}` : value} /></td>
       {columns.map(column => {
         const pnl = column.pnl ? positionNumber(attrs[column.key]) : null
-        return <td key={column.key} data-numeric className={`num text-right ${pnl == null || pnl === 0 ? '' : pnl > 0 ? 'text-up' : 'text-down'}`}><OverflowText text={positionColumnText(position, column, channel)} /></td>
+        return <td key={column.key} data-numeric className={`num text-right ${pnl == null || pnl === 0 ? '' : pnl > 0 ? 'text-up' : 'text-down'}`}><OverflowText text={positionColumnText(position, column, broker_type)} /></td>
       })}
       <td className="sticky right-0 w-8 bg-dialog"><button type="button" aria-expanded={expanded} aria-controls={panel} aria-label={`${expanded ? '收起' : '展开'}持仓 ${position.symbol} ${positionDirection(position)}`}
         onClick={() => setExpanded(value => !value)} className="flex min-h-8 w-full cursor-pointer items-center justify-end text-ink-3 hover:text-ink-1"><ChevronDown size={15} aria-hidden className={`transition-transform duration-200 motion-reduce:transition-none ${expanded ? 'rotate-180' : ''}`} /></button></td>
@@ -63,15 +63,15 @@ function PositionRow({ position, channel, units, currency, columns }: Omit<Props
 }
 
 export function PositionRecordsTable(props: Props) {
-  const nativeColumns = positionColumns(props.channel, props.positions)
+  const nativeColumns = positionColumns(props.broker_type, props.positions)
   const columns: RecordColumn[] = [
     { key: 'symbol', label: '品种', grow: 1, sample: 'SHFE.rb2610', values: props.positions.map(position => position.symbol ?? ''), maxWidth: 180 },
     { key: 'direction', label: '方向', sample: '多头' },
     { key: 'volume', label: '持仓', grow: 1, numeric: true, sample: '99,999.99999999 手' },
     { key: 'available', label: '可用', grow: 1, numeric: true, sample: '99,999.99999999 手' },
-    { key: 'market_value', label: positionValueLabel(props.channel, props.positions), grow: 1, numeric: true, sample: '999,999.99 瑞郎' },
+    { key: 'market_value', label: positionValueLabel(props.broker_type, props.positions), grow: 1, numeric: true, sample: '999,999.99 瑞郎' },
     ...nativeColumns.map(column => ({ key: column.key, label: column.label, grow: 1, numeric: true, sample: column.key === 'today_yesterday' ? '999 / 999' : '99,999.99',
-      values: props.positions.map(position => positionColumnText(position, column, props.channel)) })),
+      values: props.positions.map(position => positionColumnText(position, column, props.broker_type)) })),
     { key: 'details', label: '详情' },
   ]
   return <RecordTable columns={columns} kind="position" loading={props.loading} empty={!props.positions.length} emptyText={props.emptyText}>

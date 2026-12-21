@@ -9,8 +9,8 @@ from zoneinfo import ZoneInfo
 from axile.common.serialization import encode_fields
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.asset_observations import closeable_volume
-from axile.executor.channel_fields import field_float as _float
-from axile.executor.channel_fields import field_value as _value
+from axile.executor.broker_fields import field_float as _float
+from axile.executor.broker_fields import field_value as _value
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import OrderDirection, OrderType, PositionDirection
 from axile.executor.position_attributes import native_number, native_position_attributes
@@ -219,7 +219,7 @@ def to_account_assets(
         total_asset=_float(account, "balance"),
         market_value=_total_value(positions),
         positions=positions,
-        channel_type="tq",
+        broker_type="tq",
     )
 
 

@@ -1,6 +1,6 @@
 import { command, decode } from '@/lib/api/runtime'
 
-export function channelFields(raw: unknown): Record<string, unknown> {
+export function brokerFields(raw: unknown): Record<string, unknown> {
   if (typeof raw !== 'string' || !raw) return {}
   try {
     const value: unknown = JSON.parse(raw)
@@ -106,7 +106,7 @@ export interface OperationFailure {
 }
 
 export interface AccountActivity {
-  channel?: string
+  broker_type?: string
   orders: CurrentOrder[]
   ended_orders?: CurrentOrder[]
   trades: AccountTrade[]
@@ -135,7 +135,7 @@ function numeric(value: unknown) {
 }
 
 export function displayOrder(order: CurrentOrder): CurrentOrder {
-  const fields = channelFields(order.raw)
+  const fields = brokerFields(order.raw)
   const attributes: NonNullable<CurrentOrder['attributes']> = {}
   for (const [key, value] of Object.entries(fields)) {
     if (Object.hasOwn(order.native_identity, key)) continue
@@ -154,7 +154,7 @@ export function displayOrder(order: CurrentOrder): CurrentOrder {
 }
 
 function displayTrade(trade: AccountTrade): AccountTrade {
-  const fields = channelFields(trade.raw)
+  const fields = brokerFields(trade.raw)
   const attributes: Record<string, string> = {}
   for (const [key, value] of Object.entries(fields)) {
     if (scalar(value) != null) attributes[key] = String(value)

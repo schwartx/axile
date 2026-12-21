@@ -1,15 +1,21 @@
-"""报单前的方向与订单类型校验。"""
+"""报单意图进入原生层前的输入校验。"""
 
 from axile.executor.constants.trading import OrderDirection, OrderType
 
 
 class OrderInputValidationError(ValueError):
-    """报单意图无效，尚未进入渠道发送。"""
+    """报单意图无效，尚未进入交易接口发送。"""
 
     @property
     def execution_error(self) -> str:
         """提供可用于执行记录及操作失败记录的明确拦截说明。"""
         return f"报单参数无效，已在发送前拦截：{self}"
+
+
+def validate_order_numbers(quantity: object, price: object) -> None:
+    """在原生转换将布尔值变成 0 或 1 之前拒绝。"""
+    if isinstance(quantity, bool) or isinstance(price, bool):
+        raise OrderInputValidationError("委托数量和价格不能是布尔值")
 
 
 def normalize_order_enums(direction: object, order_type: object) -> tuple[OrderDirection, OrderType]:

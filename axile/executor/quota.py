@@ -1,18 +1,19 @@
-"""账户请求调度与渠道调用。"""
+"""账户请求调度与交易接口调用。"""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import partial
 from threading import Event, Lock
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 from weakref import finalize
 
 from axile.executor.algorithms.utils.clock import get_default_clock
-from axile.server._native import _trading
+from axile.server._native._trading import Order, Risk
 
 _scope: ContextVar[tuple | None] = ContextVar("quota_scope", default=None)
 
@@ -26,20 +27,18 @@ class AccountControlBlockedError(RuntimeError):
         *,
         account_id,
         execution_id,
-        channel,
+        broker_type,
         operation,
         symbol=None,
-        details=None,
         reason_code=None,
         execution_error=None,
     ):
         super().__init__(message)
         self.account_id = account_id
         self.execution_id = execution_id
-        self.channel = channel
+        self.broker_type = broker_type
         self.operation = operation
         self.symbol = symbol
-        self.details = details
         self.reason_code = reason_code
         self.execution_error = execution_error or message
 
@@ -57,21 +56,21 @@ def account_control_scope(guard, *, source=None, command=None):
         _scope.reset(token)
 
 
-def dispatch(owner, operation, call, *, symbol=None, ticket=None, metadata=None):
-    """按当前账户操作的额度会话调度渠道调用。"""
+def dispatch[T](owner, operation, call: Callable[..., T], *, symbol=None, ticket=None, metadata=None) -> T:
+    """按当前账户操作的额度会话调度交易接口调用。"""
     guard = get_control_session(owner)
     resident = getattr(owner, "risk", None)
     if guard is None and resident is not None:
         session = resident.background(owner.config)
     else:
         if guard is None:
-            guard = Quota.standalone(owner.channel_type)
+            guard = Quota.standalone(owner.broker_type)
         session = nullcontext(guard)
     with session as guard, account_control_scope(guard):
         return guard.dispatch(operation, call, symbol=symbol, ticket=ticket, metadata=metadata)
 
 
-class AccountRisk(_trading.Risk):
+class AccountRisk(Risk):
     """同一账户的所有额度会话共享等待事件和执行唤醒回调。"""
 
     __slots__ = ("signals", "on_change")
@@ -80,48 +79,64 @@ class AccountRisk(_trading.Risk):
         self.signals = {}
         self.on_change = None
 
+    def register_waiter(self, ticket):
+        """为 Rust 调度的等待请求提供线程唤醒事件。"""
+        event = self.signals[ticket] = Event()
+        return event
+
     def wake(self):
         """唤醒账户内所有等待者。"""
         for event in tuple(self.signals.values()):
             event.set()
 
+    def notify_external(self, ticket):
+        """唤醒指定请求并返回是否存在等待者。"""
+        event = self.signals.get(ticket)
+        if event is not None:
+            event.set()
+        return event is not None
+
+    def signal(self, ticket):
+        """额度队首没有交易接口线程等待时，交给执行引擎推进。"""
+        if ticket is not None and not self.notify_external(ticket) and self.on_change is not None:
+            self.on_change()
+
 
 @dataclass(eq=False, kw_only=True)
 class Quota:
-    """会话持有渠道回调，额度状态由账户风控独占。"""
+    """会话持有交易接口回调，额度状态由账户风控独占。"""
 
     account_id: int | None
     execution_id: str | None
-    channel: str
+    broker_type: str
     policy: Any
-    baseline: dict | None = None
     wait_clock: Any = field(default_factory=get_default_clock)
     termination_checkpoint: Any = None
     context_kind: str = "execution"
     source: str = "algorithm"
     instance_id: str = field(default_factory=lambda: uuid4().hex, init=False)
     started_at_ms: int | None = None
-    monitor_incomplete: bool = False
-    counter_mirror: Any = None
+    storage_path: str | None = None
+    counter_mirror: Callable[[bytes], None] | None = None
     risk: Any = field(default=None, init=False)
     _lock: Any = field(default_factory=Lock, init=False)
 
     @classmethod
-    def standalone(cls, channel, run=None, *, risk=None, clock=None):
+    def standalone(cls, broker_type, run=None, *, risk=None, clock=None):
         """为不持久化的独立调用直接绑定风控。"""
-        from axile.server._native import _core
+        from axile.server._native._core import AccountControlPolicy
 
         guard = cls(
             account_id=None,
             execution_id=run,
-            channel=channel,
-            policy=_core.AccountControlPolicy(timezone="UTC"),
+            broker_type=broker_type,
+            policy=AccountControlPolicy(timezone="UTC"),
             wait_clock=clock or get_default_clock(),
         )
         guard.bind(risk)
         return guard
 
-    def bind(self, risk=None):
+    def bind(self, risk=None, *, active=None):
         """将会话绑定至唯一的账户风控。"""
         with self._lock:
             if risk is None:
@@ -130,13 +145,19 @@ class Quota:
                 return
             if self.risk is not None:
                 raise RuntimeError("流控会话不能切换风控")
-            identity = (str(self.account_id) if self.account_id is not None else None, self.channel)
+            identity = (self.account_id, self.broker_type)
+            self.started_at_ms = self._now_ms()
             risk.open_control(
-                self.instance_id, identity, self.source, self.policy.flow_input(), self._now_ms(), self.baseline
+                self.instance_id,
+                identity,
+                self.source,
+                self.policy.flow_input(),
+                self.started_at_ms,
+                self.storage_path,
+                active,
             )
             finalize(self, risk.close_control, self.instance_id)
             self.risk = risk
-            self.baseline = None
 
     @property
     def operation_source(self) -> str:
@@ -147,18 +168,21 @@ class Quota:
     def _now_ms(self):
         return int(self.wait_clock.time() * 1000)
 
-    def dispatch(self, operation, call, *, symbol=None, metadata=None, ticket=None):
-        """向风控提交渠道操作及其调用上下文。"""
+    def dispatch[T](self, operation, call: Callable[..., T], *, symbol=None, metadata=None, ticket=None) -> T:
+        """向风控提交交易接口操作及其调用上下文。"""
         fields = dict(metadata or {})
-        if self.channel == "ctp" and (operation == "place_order" or operation.startswith("Req")):
-            from axile.executor.ctp import control_request
 
-            operation = control_request(operation, fields)
-
-        index = self._authorize(operation, symbol, ticket, fields.get("order_id"))
+        index = self._authorize(operation, symbol, ticket, fields.pop("order_id", None))
         blocked = self.risk.control_fields(self, index, fields)
         if blocked is not None:
-            raise self._blocked(*blocked)
+            raise AccountControlBlockedError(
+                blocked,
+                account_id=self.account_id,
+                execution_id=self.execution_id,
+                broker_type=self.broker_type,
+                operation=operation,
+                symbol=symbol,
+            )
 
         # SDK 可能切换线程，发送许可必须绑定到原会话和本次请求。
         session = self.instance_id
@@ -168,17 +192,15 @@ class Quota:
 
         try:
             if self.counter_mirror is not None:
-                self.counter_mirror(session, *self.risk.control_mirror(self, index))
+                self.counter_mirror(self.risk.control_mirror(self, index))
             if operation in ("place_order", "cancel_order"):
                 result = call(confirm)
                 outcome = "submitted"
             else:
                 result = call()
-                fetched = operation in ("query_order", "query_trades") or (
-                    operation in ("query_account", "query_positions") and "request_name" not in fields
-                )
+                fetched = operation in ("query_order", "query_trades", "query_account", "query_positions")
                 outcome = "fetched" if fetched else "accepted"
-            order = result.order_id if operation == "place_order" and result is not None else None
+            order = cast(Order, result).order_id if operation == "place_order" and result is not None else None
             self.risk.finish(session, index, outcome, order)
         except BaseException as exc:
             self.risk.finish(session, index, "downstream_error", limit=getattr(exc, "rate_limit_observation", None))
@@ -188,94 +210,18 @@ class Quota:
     def _authorize(self, operation, symbol, ticket, order):
         scope = _scope.get()
         active = scope[2] if scope and scope[0] is self else None
-        session = self.instance_id
-        source = self.operation_source
-        checkpoint = self.termination_checkpoint
+        validate = None
         if active is None:
             if ticket is not None:
                 raise RuntimeError("缺少预留额度凭据")
-            deadline, cleanup, reserved = None, False, None
         else:
             engine, command = active
-            validate = partial(engine.authorize_request, command, session, operation, symbol, ticket, order)
-            deadline, cleanup, reserved = validate()
+            validate = partial(engine.authorize_request, command, self.instance_id, operation, symbol, ticket, order)
+        return self.risk.wait_control(self, operation, symbol, order, validate)
 
-        clock = self.wait_clock
-        ms = self._now_ms()
-        key = self.risk.enqueue(session, reserved, operation, symbol, ms, deadline)
-        event = None
-        try:
-            while True:
-                if event is not None:
-                    event.clear()
-                if checkpoint is not None and not cleanup:
-                    checkpoint(symbol)
-                ms = self._now_ms()
-                now = clock.monotonic()
-                if reserved is not None:
-                    validate()
-                index, delay, next_ticket = self.risk.poll(session, key, source, order, ms, now)
-                if index is not None:
-                    return index
-                if event is None:
-                    # 先注册再重查，避免漏掉注册期间的额度释放或中断。
-                    event = self._listen(key[1])
-                    continue
-                self._signal(next_ticket)
-                if delay is None:
-                    event.wait()
-                elif not clock.event_wait(event, delay) and clock.monotonic() <= now and self._now_ms() <= ms:
-                    raise TimeoutError("流控等待已达到时钟边界")
-        finally:
-            next_ticket = self.risk.release(key, ms)
-            if event is not None:
-                self.risk.signals.pop(key[1], None)
-            self._signal(next_ticket)
-
-    def _blocked(self, detail, message):
-        return AccountControlBlockedError(
-            message,
-            details=detail,
-            account_id=self.account_id,
-            execution_id=self.execution_id,
-            channel=self.channel,
-            operation=detail["operation"],
-            symbol=detail.get("symbol"),
-        )
-
-    def monitor_snapshot(self, display=True):
+    def monitor_snapshot(self, display=True, *, committed=None):
         """读取风控生成的监控快照。"""
-        frame = self.risk.control_snapshot(self, self._now_ms(), display)
-        if display:
-            frame["actual_policy"] = self.policy.model_dump()
-        return frame
-
-    def flush_records(self):
-        """导出待持久化的计数增量和诊断记录。"""
-        if self.risk is None or self.account_id is None or self.execution_id is None:
-            return [], []
-        return self.risk.control_records(self)
-
-    def wake(self):
-        """唤醒账户风控的所有等待者。"""
-        if self.risk is not None:
-            self.risk.wake()
-
-    def _listen(self, ticket):
-        event = getattr(self.wait_clock, "event", Event)()
-        self.risk.signals[ticket] = event
-        return event
-
-    def notify_external(self, ticket):
-        """唤醒指定请求并返回是否存在等待者。"""
-        event = self.risk.signals.get(ticket)
-        if event is not None:
-            event.set()
-        return event is not None
-
-    def _signal(self, ticket):
-        if ticket is not None and not self.notify_external(ticket) and self.risk.on_change is not None:
-            self.risk.on_change()
+        return self.risk.control_snapshot(self, self._now_ms(), display, committed)
 
 
 def get_control_session(owner):

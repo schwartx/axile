@@ -75,7 +75,7 @@ async def resolve_cash_flow(
     action: str,
     body: Annotated[CashFlowResolution, Depends(json_body(CashFlowResolution))],
 ):
-    """撤销、确认独立流水，或将待核对渠道流水关联至手工记录。"""
+    """撤销、确认独立流水，或将待核对交易接口流水关联至手工记录。"""
     if action not in {"void", "confirm", "link"}:
         raise HTTPException(404, detail="操作不存在")
     return await operation(account_id, action, id=flow_id, **to_payload(body, mode="json"))

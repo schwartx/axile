@@ -10,8 +10,7 @@ from axile.executor import asset_observations, order_queries, pricing
 from axile.executor.constants.trading import PositionDirection
 from axile.executor.models.execution_result import TargetSizingDecision
 from axile.executor.models.portfolio_target import PortfolioTarget
-from axile.executor.pricing import ConvertedPricing, Pricing
-from axile.server._native._trading import AccountAssets, Order, Position, PriceData, Trade, preview_weights
+from axile.server._native._trading import AccountAssets, Order, Position, PriceData, Trade
 
 if TYPE_CHECKING:
     from axile.server.account_runtime.runtime import AccountRuntime
@@ -19,7 +18,7 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class ContextSettings:
-    """本次计算使用的只读执行配置；杠杆已解析渠道默认值。"""
+    """本次计算使用的只读执行配置；杠杆已解析交易接口默认值。"""
 
     long_leverage: float = 1.0
     short_leverage: float = 1.0
@@ -65,7 +64,7 @@ class Context:
         return self._runtime
 
     def get_account_assets(self) -> AccountAssets:
-        """预览只读已核对的账本，试跑和执行使用渠道资产入口。"""
+        """预览只读已核对的账本，试跑和执行使用交易接口资产入口。"""
         if self._runtime is None and self._account is not None:
             return self._account
         runtime = self._require_account("资产或持仓")
@@ -81,7 +80,7 @@ class Context:
 
     @property
     def settings(self) -> ContextSettings:
-        """返回本次计算的多空杠杆及权重精度，不包含渠道凭据。"""
+        """返回本次计算的多空杠杆及权重精度，不包含交易接口凭据。"""
         return self._settings
 
     @property
@@ -142,20 +141,16 @@ class Context:
         if missing and not self._use_reference_quotes:
             for symbol, quote in owner.get_market_data(missing).items():
                 self._quotes[symbol, False] = quote
-        inputs: list[tuple[str, float, Pricing]] = []
+        inputs: list[tuple[str, float, pricing.Pricing]] = []
         for symbol, weight in weights.items():
             quote = (
                 self.get_quote(symbol) if weight and self._use_reference_quotes else self._quotes.get((symbol, False))
             )
             spec = pricing.pricing(owner, symbol, weight, assets, quote, {})
-            if isinstance(spec, TargetSizingDecision):
+            if not isinstance(spec, pricing.Pricing):
                 raise ValueError(f"{symbol} 无法换算账户权重，{spec.reason_code}")
             inputs.append((symbol, weight, spec))
-        rows = preview_weights(owner.ledger, inputs)
-        for symbol, _, spec in inputs:
-            if isinstance(spec, ConvertedPricing):
-                spec.annotate(rows[symbol])
-        return rows
+        return pricing.preview_targets(owner.ledger, inputs)
 
     @property
     def reference_quotes(self) -> dict[str, dict[str, str]]:

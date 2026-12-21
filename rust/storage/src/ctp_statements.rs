@@ -42,7 +42,7 @@ impl Archive {
         let (broker, investor): (Option<String>, Option<String>) = c.query_row(
             "SELECT json_extract(s.connection,'$.broker_id'),json_extract(s.connection,'$.investor_id')
              FROM account_settings s JOIN account a ON a.id=s.account_id
-             WHERE a.id=?1 AND a.trade_channel='ctp'",
+             WHERE a.id=?1 AND a.broker_type='ctp'",
             [account],
             |r| Ok((r.get(0)?,r.get(1)?)),
         ).map_err(sql)?;

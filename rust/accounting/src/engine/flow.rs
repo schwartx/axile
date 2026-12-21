@@ -1,12 +1,11 @@
-//! 引擎按额度安排渠道调用。移交命令不扣额，原请求在渠道领取时再次评估。
+//! 引擎按额度安排交易接口调用。移交命令不扣额，原请求在交易接口领取时再次评估。
 use super::*;
 use crate::control::{Admission, ControlSession};
 
 #[axile_trace::trace_impl(MAP_5)]
 impl Driver {
-    pub fn operation_key(
+    fn operation_key(
         &self,
-        id: &str,
         ticket: u64,
         order: Option<&str>,
     ) -> LedgerResult<crate::control::Ticket> {
@@ -14,7 +13,7 @@ impl Driver {
             .dispatching
             .get(&ticket)
             .ok_or_else(|| invalid("命令已失效"))?;
-        if self.control != id || expected.as_deref() != order || self.stop.is_some() {
+        if expected.as_deref() != order || self.stop.is_some() {
             return Err(invalid("执行已中断或流控身份不匹配"));
         }
         Ok(*key)
@@ -48,42 +47,22 @@ impl Driver {
                 "期权无内在价值，已跳过行权",
             ));
         }
+        self.require_owner(book, run)?;
+        let mut wait = None;
         let cancel = if let Action::Cancel(key, _) = &cmd.action {
+            let (_, _, replace) = self
+                .dispatching
+                .get(&cmd.ticket)
+                .ok_or_else(|| invalid("发送请求已失效"))?;
+            let session = risk.control(&self.control)?;
+            if *replace {
+                wait = Self::place_wait(risk, session, &key.0, &session.window(wall)?);
+            }
             Some(key)
         } else {
             None
         };
-        self.final_check(book, risk, run, cmd.leg, cmd.ticket, now, wall, cancel)
-    }
-
-    pub fn final_check(
-        &self,
-        book: &Resident,
-        risk: &Risk,
-        run: &str,
-        leg: u64,
-        ticket: u64,
-        now: f64,
-        wall: i64,
-        cancel: Option<&Key>,
-    ) -> Result<bool, Failure> {
-        self.require_owner(book, run)?;
-        let mut wait = None;
-        if cancel.is_some() {
-            let id = &self.control;
-            let (_, _, replace) = self
-                .dispatching
-                .get(&ticket)
-                .ok_or_else(|| invalid("发送请求已失效"))?;
-            let session = risk
-                .controls
-                .get(id)
-                .ok_or_else(|| invalid("流控会话已结束"))?;
-            if let Some(k) = cancel.filter(|_| *replace) {
-                wait = Self::place_wait(risk, session, &k.0, &session.window(wall)?);
-            }
-        }
-        self.check_command(book, run, leg, ticket, now, cancel, wait)
+        self.check_command(book, cmd.leg, cmd.ticket, now, cancel, wait)
     }
     fn place_wait(
         risk: &Risk,
@@ -107,36 +86,38 @@ impl Driver {
         id: &str,
         op: &str,
         symbol: Option<&str>,
-    ) -> LedgerResult<(Option<f64>, bool)> {
+        ticket: Option<u64>,
+        order: Option<&str>,
+    ) -> LedgerResult<(Option<f64>, bool, Option<crate::control::Ticket>)> {
         if self.control != id {
             return Err(invalid("流控请求不属于当前执行"));
         }
-        if let Action::Cleanup(action) = &cmd.action {
+        let (deadline, cleanup) = if let Action::Cleanup(action) = &cmd.action {
             let expected = match action {
                 Cleanup::Query(s) => s,
                 Cleanup::Cancel(k) | Cleanup::Reconcile(k) => &k.0,
             };
             if !(op.starts_with("query_") || matches!(op, "cancel_order" | "cancel_order_ctp"))
-                || symbol.is_some_and(|s| s.rsplit('.').next() != expected.rsplit('.').next())
+                || symbol.is_some_and(|s| s != expected)
             {
                 return Err(invalid("清理只允许本品种撤单和查询"));
             }
-            return Ok((None, true));
-        }
-        if self.stop.is_some() {
+            (None, true)
+        } else if self.stop.is_some() {
             return Err(invalid("执行已中断"));
-        }
-        Ok((self.command_deadline(&self.run, cmd)?, false))
+        } else {
+            (self.command_deadline(cmd)?, false)
+        };
+        let reserved = ticket.map(|n| self.operation_key(n, order)).transpose()?;
+        Ok((deadline, cleanup, reserved))
     }
-    fn command_deadline(&self, run: &str, cmd: &Command) -> LedgerResult<Option<f64>> {
+    fn command_deadline(&self, cmd: &Command) -> LedgerResult<Option<f64>> {
         if matches!(&cmd.action, Action::Stop(..) | Action::Cleanup(_)) {
             return Ok(None);
         }
-        self.require(run)?;
-        let driver = self;
-        let mut until = driver.deadline.unwrap_or(f64::INFINITY);
+        let mut until = self.deadline.unwrap_or(f64::INFINITY);
         if cmd.leg != 0 {
-            if let Some(op) = driver.job(cmd.leg)?.leg.operations.front() {
+            if let Some(op) = self.job(cmd.leg)?.leg.operations.front() {
                 until = until.min(op.deadline);
             }
         }
@@ -146,7 +127,6 @@ impl Driver {
         &self,
         book: &Resident,
         risk: &Risk,
-        run: &str,
         cmd: &Command,
         now: f64,
         usage: &ControlSession,
@@ -157,7 +137,7 @@ impl Driver {
                 if self.stop.is_some() {
                     return Ok(false);
                 }
-                if let Some(deadline) = self.command_deadline(run, cmd)? {
+                if let Some(deadline) = self.command_deadline(cmd)? {
                     Self::budget(deadline, now)?;
                 }
                 Ok(match &cmd.action {
@@ -178,10 +158,10 @@ impl Driver {
                 } else {
                     None
                 };
-                self.check_command(book, run, cmd.leg, cmd.ticket, now, Some(key), wait)
+                self.check_command(book, cmd.leg, cmd.ticket, now, Some(key), wait)
             }
             Action::Submit(_) => {
-                self.check_command(book, run, cmd.leg, cmd.ticket, now, None, None)?;
+                self.check_command(book, cmd.leg, cmd.ticket, now, None, None)?;
                 book.check_reservation(&cmd.symbol, cmd.ticket)?;
                 Ok(true)
             }
@@ -224,10 +204,10 @@ impl Driver {
         }
         let keys: Vec<_> = self.quota_waits.keys().copied().collect();
         let window = usage.window(wall)?;
-        // 优先级相同则按入队序号。只有可以立即执行的操作才分配渠道线程。
+        // 优先级相同则按入队序号。只有可以立即执行的操作才分配交易接口线程。
         for key in keys {
             let cmd = self.quota_waits.remove(&key).unwrap();
-            let check = self.eligible(book, risk, run, &cmd, now, &risk.controls[&id], &window);
+            let check = self.eligible(book, risk, &cmd, now, &risk.controls[&id], &window);
             let failure = if matches!(&check, Ok(true)) {
                 let usage = risk.controls.get_mut(&id).unwrap();
                 let source = usage.source.clone();
@@ -236,7 +216,7 @@ impl Driver {
                         if let Some(ms) = wait {
                             batch.by(now + ms as f64 / 1000.)
                         }
-                        if let Some(until) = self.command_deadline(run, &cmd)? {
+                        if let Some(until) = self.command_deadline(&cmd)? {
                             batch.by(until)
                         }
                         self.quota_waits.insert(key, cmd);

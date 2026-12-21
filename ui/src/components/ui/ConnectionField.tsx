@@ -5,7 +5,7 @@ import { ConnectionFieldInput } from '@/components/ui/ConnectionFieldInput'
 import type { ClipboardCandidate, ClipboardParseContext } from '@/components/ui/connectionFieldClipboard'
 import { connectionValueError, type ConnectionFieldKind } from '@/components/ui/connectionFieldValue'
 import { useConnectionFieldClipboard } from '@/components/ui/useConnectionFieldClipboard'
-import type { ChannelAccountFieldClipboard, ChannelAccountFieldConstraints } from '@/types/api'
+import type { BrokerAccountFieldClipboard, BrokerAccountFieldConstraints } from '@/types/api'
 
 export interface ConnectionFieldProps {
   label: string
@@ -18,8 +18,8 @@ export interface ConnectionFieldProps {
   help?: string
   valueHint?: string
   error?: string | null
-  clipboard?: ChannelAccountFieldClipboard | null
-  constraints?: ChannelAccountFieldConstraints | null
+  clipboard?: BrokerAccountFieldClipboard | null
+  constraints?: BrokerAccountFieldConstraints | null
   onCandidateCommit?: (candidate: ClipboardCandidate) => void | boolean | Promise<void | boolean>
   onPasteBatchMatch?: (candidates: ClipboardCandidate[]) => void | boolean | Promise<void | boolean>
   onChange: (value: string) => void

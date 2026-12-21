@@ -3,7 +3,7 @@ use crate::{Account, Holding, Leg};
 
 pub type Quantities = (f64, f64);
 pub type TargetLeg = (bool, &'static str, Quantities);
-pub type TargetPlan = (f64, Quantities, Vec<TargetLeg>);
+pub type TargetPlan = (Quantities, Vec<TargetLeg>);
 pub type CloseLeg = (f64, &'static str);
 
 #[derive(Default)]
@@ -119,7 +119,6 @@ impl FuturesPosition {
             return Err("清仓目标必须为零");
         }
         let (mut long, mut short) = self.quantities(clear)?;
-        let start = long - short;
         // 有今仓时保护整个方向，避免解锁触发平今计费。
         let targets = if clear {
             (0., 0.)
@@ -145,7 +144,7 @@ impl FuturesPosition {
                 legs.push((buy, offset, (long, short)));
             }
         }
-        Ok((start, targets, legs))
+        Ok((targets, legs))
     }
 
     fn closing(&self, sell: bool) -> &Side {
@@ -175,13 +174,12 @@ impl FuturesPosition {
     }
 
     pub fn validate_split(&self, sell: bool, volume: f64, today: bool) -> Result<(), &'static str> {
-        let side = self.closing(sell);
-        let (td, yd) = side.available_split()?;
+        let (td, yd) = self.closing(sell).available_split()?;
         let available = if today { td } else { yd };
         if volume > available {
             return Err("今昨仓已变化，需重新规划平仓");
         }
-        side.check_close_volume(volume)
+        Ok(())
     }
 
     pub fn split_close(
@@ -224,36 +222,22 @@ pub fn product(symbol: &str) -> Option<String> {
 
 pub struct Policy {
     pub split: bool,
-    pub product: Option<String>,
-    pub custom: Option<String>,
-    pub preset: Option<&'static str>,
-    pub fallback: String,
+    pub protect: bool,
+    // 无效顺序延迟到实际平仓时拒绝，开仓不读取它。
+    pub today_first: Option<bool>,
 }
 
-pub type CloseDecision = (Option<String>, String, &'static str, Vec<CloseLeg>);
 pub fn plan_close(
     ledger: &crate::resident::Resident,
     symbol: &str,
     sell: bool,
     volume: f64,
     policy: &Policy,
-) -> Result<CloseDecision, String> {
-    let product = policy.product.clone();
+) -> Result<Vec<CloseLeg>, String> {
     if !volume.is_finite() || volume <= 0. {
         return Err(format!("{symbol}: 平仓量必须是有限正数"));
     }
-    let (priority, source) = match (
-        policy.custom.clone(),
-        policy.preset,
-        policy.fallback.clone(),
-    ) {
-        (Some(p), _, _) => (p, "override"),
-        (_, Some(p), _) => (p.to_owned(), "preset"),
-        (_, _, p) => (p, "default"),
-    };
-    if !matches!(priority.as_str(), "today_first" | "yesterday_first") {
-        return Err("无效的平仓顺序".into());
-    }
+    let today_first = policy.today_first.ok_or("无效的平仓顺序")?;
     if !policy.split {
         let (_, _, _, long, short) = ledger
             .position_quantities(symbol)
@@ -261,19 +245,13 @@ pub fn plan_close(
         if volume > if sell { long } else { short } {
             return Err(format!("{symbol}: 平仓量超过可用持仓"));
         }
-        return Ok((product, priority, "exchange", vec![(volume, "close")]));
+        return Ok(vec![(volume, "close")]);
     }
-    let legs = ledger
+    ledger
         .account
         .futures(symbol, Some(sell))
-        .and_then(|p| p.split_close(sell, volume, priority == "today_first"))
-        .map_err(|e| format!("{symbol}: {e}"))?;
-    let source = if product.is_some() {
-        source
-    } else {
-        "exchange"
-    };
-    Ok((product, priority, source, legs))
+        .and_then(|p| p.split_close(sell, volume, today_first))
+        .map_err(|e| format!("{symbol}: {e}"))
 }
 
 pub fn single_offset(
@@ -283,7 +261,7 @@ pub fn single_offset(
     volume: f64,
     policy: &Policy,
 ) -> Result<&'static str, String> {
-    let (_, _, _, legs) = plan_close(ledger, symbol, sell, volume, policy)?;
+    let legs = plan_close(ledger, symbol, sell, volume, policy)?;
     match legs.as_slice() {
         [(_, offset)] => Ok(*offset),
         _ => Err("平仓涉及今昨两类持仓，请通过执行引擎拆单".into()),

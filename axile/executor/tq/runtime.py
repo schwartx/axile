@@ -7,17 +7,15 @@ import logging
 import queue
 import re
 import threading
-import time
 from collections.abc import Awaitable, Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Literal, TypeVar, cast
 
-from axile.executor.algorithms.utils.clock import clock_monotonic, get_default_clock
+from axile.executor.algorithms.utils.clock import RealClock, clock_monotonic, get_default_clock
 from axile.executor.connection_state import ConnectionMonitor
 from axile.executor.instrument_catalog_records import EXCHANGES, Instrument, normalize_catalog_symbol
-from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.executor.tq.connection import report_tq_failure
 from axile.executor.tq.symbols import TQInstrument, TQSymbolResolver
 
@@ -100,7 +98,7 @@ def _quote_value_snapshot(value: object) -> object:
 
 @dataclass(slots=True)
 class _QuoteSubscription:
-    started: float = field(default_factory=time.monotonic)
+    started: float = field(default_factory=clock_monotonic)
     task: asyncio.Task[None] | None = None
     entity: object | None = None
     snapshot: dict[str, object] | None = None
@@ -195,7 +193,8 @@ class TQRuntime:
                 raise TimeoutError("TqSdk 命令排队超时")
             command.done.wait()
         if command.error is not None:
-            if isinstance(command.error, MarketDataUnavailableError):
+            # 保留执行中断、行情和发送授权错误的类型与结构化信息。
+            if isinstance(command.error, (RuntimeError, ValueError)):
                 raise command.error
             raise RuntimeError(f"TqSdk 命令失败: {command.error}") from command.error
         return cast(T, command.result)
@@ -242,13 +241,13 @@ class TQRuntime:
             self._subscription_failed(symbol, state, exc)
             return
         if state.warned:
-            self._logger.info("TQ 行情订阅恢复 %s，耗时 %.3fs", symbol, time.monotonic() - state.started)
+            self._logger.info("TQ 行情订阅恢复 %s，耗时 %.3fs", symbol, clock_monotonic() - state.started)
 
     def _subscription_failed(self, symbol: str, state: _QuoteSubscription, error: Exception) -> None:
         with self._quote_condition:
             state.error = error
             self._quote_condition.notify_all()
-        self._logger.warning("TQ 行情订阅失败 %s，耗时 %.3fs: %s", symbol, time.monotonic() - state.started, error)
+        self._logger.warning("TQ 行情订阅失败 %s，耗时 %.3fs: %s", symbol, clock_monotonic() - state.started, error)
 
     def _publish_quote(self, state: _QuoteSubscription) -> None:
         if not self.market_synchronized:
@@ -289,7 +288,7 @@ class TQRuntime:
             for symbol, state in pending.items():
                 if not state.warned:
                     state.warned = True
-                    self._logger.warning("TQ 首次行情订阅超时 %s，耗时 %.3fs", symbol, time.monotonic() - state.started)
+                    self._logger.warning("TQ 首次行情订阅超时 %s，耗时 %.3fs", symbol, clock_monotonic() - state.started)
             return {symbol: deepcopy(state.snapshot) for symbol, state in states.items() if state.snapshot is not None}
 
     def quote_snapshot(self, symbol: str, *, timeout: float = 5.0) -> dict[str, object]:
@@ -552,6 +551,8 @@ class TQRuntime:
             self._stopped.set()
             return
         self._connection.step("event_pump", "passed")
+        # TqApi 内部用系统时间计算 wait_update 的剩余秒数。
+        sdk_clock = RealClock()
         self._ready.set()
         try:
             while True:
@@ -570,7 +571,7 @@ class TQRuntime:
                         else:
                             command.finish(result=result)
                 wait_update = getattr(api, "wait_update")
-                wait_update(deadline=time.time() + 0.05)
+                wait_update(deadline=sdk_clock.time() + 0.05)
                 self._pump_changes(api)
         except BaseException as exc:  # noqa: BLE001 - 保存事件泵异常供同步调用方读取
             self._runtime_error = exc

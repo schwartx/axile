@@ -227,8 +227,26 @@ fn views(connection: &Connection, heads: Vec<Value>) -> Result<Vec<Value>, Analy
         .collect()
 }
 
-/// 复用调用方事务；组合试跑与执行终态可以一起保存快照及明细。
-pub(crate) fn append_target_snapshot(
+/// 组合入口选取最新的在用账户，账户入口只核对指定账户。
+pub(crate) fn target_account_on(
+    connection: &Connection,
+    portfolio_id: i64,
+    account_id: Option<i64>,
+) -> Result<Option<i64>, AnalysisError> {
+    connection
+        .query_row(
+            "SELECT a.id FROM account a JOIN portfolio p ON p.id=a.portfolio_id
+             WHERE p.id=?1 AND p.archived_at_us IS NULL AND a.archived_at_us IS NULL
+               AND (?2 IS NULL OR a.id=?2) ORDER BY a.id DESC LIMIT 1",
+            params![portfolio_id, account_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql)
+}
+
+/// 在写入快照和明细的同一事务中核对绑定。
+fn append_target_snapshot(
     connection: &Connection,
     request: &Value,
 ) -> Result<Value, AnalysisError> {
@@ -242,6 +260,16 @@ pub(crate) fn append_target_snapshot(
     };
     if !matches!(source, "manual" | "execution" | "signal") {
         return Err(invalid("目标权重快照来源无效"));
+    }
+    let portfolio_refresh = source == "manual" && request["by_account"] == false;
+    if source == "manual" {
+        let selected = account_id.filter(|_| !portfolio_refresh);
+        if target_account_on(connection, portfolio_id, selected)? != account_id {
+            return Err(AnalysisError::new(
+                "ACCOUNT_CONFLICT",
+                "账户与组合的绑定已变化，请重新刷新",
+            ));
+        }
     }
     let calculated_at_us =
         crate::time_us::parse(text(request, "calculated_at")?).map_err(invalid)?;
@@ -272,105 +300,37 @@ pub(crate) fn append_target_snapshot(
     view.as_object_mut()
         .expect("snapshot identity")
         .extend(decode_snapshot_weights(&columns, &rows)?);
+    if portfolio_refresh {
+        return crate::target_view::portfolio(Some(view));
+    }
     Ok(view)
 }
 
-fn latest(
+fn read_snapshot(
     connection: &Connection,
     condition: &str,
-    parameters: &[i64],
+    parameters: impl rusqlite::Params,
 ) -> Result<Option<Value>, AnalysisError> {
     let query = format!("SELECT {HEAD_COLUMNS} FROM target_weight_snapshot WHERE {condition} ORDER BY id DESC LIMIT 1");
     let head = connection
-        .query_row(&query, rusqlite::params_from_iter(parameters), head)
+        .query_row(&query, parameters, head)
         .optional()
         .map_err(sql)?;
     Ok(views(connection, head.into_iter().collect())?.pop())
-}
-
-fn execution_target_snapshot(
-    connection: &Connection,
-    execution_id: &str,
-) -> Result<Option<Value>, AnalysisError> {
-    let stored = connection
-        .query_row(
-            &format!("SELECT {HEAD_COLUMNS} FROM target_weight_snapshot WHERE execution_id=?1"),
-            [execution_id],
-            head,
-        )
-        .optional()
-        .map_err(sql)?;
-    Ok(views(connection, stored.into_iter().collect())?.pop())
 }
 
 pub(crate) fn latest_portfolio_target_snapshot(
     connection: &Connection,
     portfolio_id: i64,
 ) -> Result<Option<Value>, AnalysisError> {
-    latest(
+    read_snapshot(
         connection,
         "portfolio_id=?1 AND raw_weights_kind NOT IN ('null','missing')",
-        &[portfolio_id],
+        [portfolio_id],
     )
 }
 
-pub(crate) fn latest_account_target_snapshot(
-    connection: &Connection,
-    account_id: i64,
-    portfolio_id: i64,
-) -> Result<Option<Value>, AnalysisError> {
-    latest(
-        connection,
-        "account_id=?1 AND portfolio_id=?2 AND normalized_weights_kind NOT IN ('null','missing')",
-        &[account_id, portfolio_id],
-    )
-}
-
-pub(crate) fn previous_account_target_snapshots(
-    connection: &Connection,
-    account_id: i64,
-    portfolio_id: i64,
-    before_id: i64,
-    limit: i64,
-) -> Result<Vec<Value>, AnalysisError> {
-    let query = format!("SELECT {HEAD_COLUMNS} FROM target_weight_snapshot WHERE account_id=?1 AND portfolio_id=?2 AND normalized_weights_kind NOT IN ('null','missing') AND execution_id IS NOT NULL AND id<?3 ORDER BY id DESC LIMIT ?4");
-    let mut statement = connection.prepare(&query).map_err(sql)?;
-    let heads = statement
-        .query_map(params![account_id, portfolio_id, before_id, limit], head)
-        .map_err(sql)?
-        .collect::<Result<_, _>>()
-        .map_err(sql)?;
-    views(connection, heads)
-}
-
-fn sizing_complete(snapshot: &Value, evidence: &Value) -> bool {
-    if snapshot["source"] != "execution" || evidence["record_id"].is_null() {
-        return false;
-    }
-    let Some(weights) = snapshot["normalized_weights"].as_object() else {
-        return false;
-    };
-    let Some(rows) = evidence["sizings"].as_object() else {
-        return false;
-    };
-    if rows.is_empty() && !weights.is_empty() {
-        return false;
-    }
-    let mode = snapshot["target_mode"].as_str().unwrap_or("weight");
-    weights
-        .iter()
-        .all(|(key, value)| value.as_f64().is_some_and(f64::is_finite) && rows.contains_key(key))
-        && rows
-            .values()
-            .all(|row| crate::target_view::ready_row(row, mode))
-        && snapshot.get("audit_evidence").is_none()
-}
-
-fn target_history(
-    connection: &Connection,
-    account_id: i64,
-    snapshot: &Value,
-) -> Result<Vec<Value>, AnalysisError> {
+fn target_history(connection: &Connection, snapshot: &Value) -> Result<Vec<Value>, AnalysisError> {
     let query = format!(
         "SELECT {HEAD_COLUMNS} FROM target_weight_snapshot
         WHERE account_id=?1 AND portfolio_id=?2 AND id<?3 AND target_mode=?4
@@ -381,7 +341,7 @@ fn target_history(
     let heads = statement
         .query_map(
             params![
-                account_id,
+                integer(snapshot, "account_id")?,
                 integer(snapshot, "portfolio_id")?,
                 integer(snapshot, "id")?,
                 text(snapshot, "target_mode")?
@@ -394,145 +354,40 @@ fn target_history(
     views(connection, heads)
 }
 
-fn account_bundle(connection: &Connection, snapshot: Value) -> Result<Value, AnalysisError> {
-    if snapshot.is_null() {
-        return Ok(json!({"snapshot":null,"previous":[],"executions":{}}));
-    }
-    let account_id = integer(&snapshot, "account_id")?;
-    let mut executions = Map::new();
-    let mut load_history = snapshot["normalized_weights"]
-        .as_object()
-        .is_some_and(|weights| !weights.is_empty());
-    if let Some(execution_id) = snapshot["execution_id"].as_str() {
-        let evidence =
-            crate::execution_reads::target_sizing_on(connection, execution_id, Some(account_id))?;
-        let inflight = evidence["record_id"].is_null()
-            && (!evidence["input_id"].is_null()
-                || evidence["artifact_versions"]["target_snapshot"]
-                    .as_i64()
-                    .is_some_and(|version| version >= 2));
-        load_history = !inflight && !sizing_complete(&snapshot, &evidence);
-        executions.insert(execution_id.into(), evidence);
-    }
-    let candidates = if load_history {
-        target_history(connection, account_id, &snapshot)?
-    } else {
-        Vec::new()
-    };
-    let mut previous = Vec::new();
-    for prior in candidates {
-        let execution_id = text(&prior, "execution_id")?;
-        let evidence =
-            crate::execution_reads::target_sizing_on(connection, execution_id, Some(account_id))?;
-        // 原始证据包保留该快照之前的候选，供使用别名的调用方自行比较。
-        let complete_match = prior["normalized_weights"] == snapshot["normalized_weights"]
-            && sizing_complete(&prior, &evidence);
-        executions.insert(execution_id.into(), evidence);
-        previous.push(prior);
-        if complete_match {
-            break;
-        }
-    }
-    Ok(json!({"snapshot":snapshot,"previous":previous,"executions":executions}))
-}
-
-/// 调用方在同一读事务内批量获取目标及冻结换算证据，不重建执行结果。
-pub(crate) fn account_evidence_on(
+pub(crate) fn account_target_on(
     connection: &Connection,
-    pairs: &Value,
-) -> Result<Value, AnalysisError> {
-    map_account_targets(connection, pairs, |_, snapshot| {
-        account_bundle(connection, snapshot.clone())
-    })
-    .map(Value::Object)
-}
-
-pub(crate) fn account_targets_on<'a>(
-    connection: &Connection,
-    pairs: &Value,
+    request: &Value,
     canonicalize: Option<&crate::target_view::Canonicalize<'_>>,
-    channel: impl Fn(i64) -> &'a str,
-) -> Result<Map<String, Value>, AnalysisError> {
-    map_account_targets(connection, pairs, |account_id, snapshot| {
-        crate::target_view::project(
-            snapshot,
-            channel(account_id),
-            canonicalize,
-            || {
-                if snapshot["execution_id"].is_null()
-                    && snapshot["normalized_weights"]
-                        .as_object()
-                        .is_some_and(Map::is_empty)
-                {
-                    return Ok(Vec::new());
-                }
-                target_history(connection, account_id, snapshot)
-            },
-            |execution| {
-                crate::execution_reads::target_sizing_on(connection, execution, Some(account_id))
-            },
-        )
-    })
-}
-
-fn map_account_targets(
-    connection: &Connection,
-    pairs: &Value,
-    mut project: impl FnMut(i64, &Value) -> Result<Value, AnalysisError>,
-) -> Result<Map<String, Value>, AnalysisError> {
-    let pairs = pairs
-        .as_array()
-        .ok_or_else(|| invalid("pairs 必须是数组"))?;
-    let mut seen = std::collections::HashSet::new();
-    for pair in pairs {
-        let account_id = integer(pair, "account_id")?;
-        integer(pair, "portfolio_id")?;
-        optional_integer(pair, "snapshot_id")?;
-        if !seen.insert(account_id) {
-            return Err(invalid("pairs 包含重复账户"));
-        }
-    }
-    if pairs.is_empty() {
-        return Ok(Map::new());
-    }
-    let query = format!("WITH pairs AS (SELECT json_extract(value,'$.account_id') AS account_id,
-            json_extract(value,'$.portfolio_id') AS portfolio_id,json_extract(value,'$.snapshot_id') AS snapshot_id FROM json_each(?1))
-        SELECT {HEAD_COLUMNS} FROM target_weight_snapshot WHERE id IN (
-            SELECT COALESCE(p.snapshot_id,(SELECT id FROM target_weight_snapshot
-                WHERE account_id=p.account_id AND portfolio_id=p.portfolio_id
-                    AND normalized_weights_kind NOT IN ('null','missing') ORDER BY id DESC LIMIT 1)) FROM pairs p)");
-    let mut statement = connection.prepare(&query).map_err(sql)?;
-    let heads = statement
-        .query_map([json!(pairs).to_string()], head)
-        .map_err(sql)?
-        .collect::<Result<_, _>>()
-        .map_err(sql)?;
-    let snapshots = views(connection, heads)?;
-    let mut result = Map::new();
-    for pair in pairs {
-        let selected = match optional_integer(pair, "snapshot_id")? {
-            Some(id) => Some(
-                snapshots
-                    .iter()
-                    .find(|snapshot| snapshot["id"] == id)
-                    .filter(|snapshot| {
-                        snapshot["account_id"] == pair["account_id"]
-                            && snapshot["portfolio_id"] == pair["portfolio_id"]
-                    })
-                    .ok_or_else(|| invalid("目标快照不存在或不属于请求账户及组合"))?,
-            ),
-            None => snapshots.iter().find(|snapshot| {
-                snapshot["account_id"] == pair["account_id"]
-                    && snapshot["portfolio_id"] == pair["portfolio_id"]
-            }),
-        };
-        let account_id = integer(pair, "account_id")?;
-        result.insert(
-            account_id.to_string(),
-            project(account_id, selected.unwrap_or(&Value::Null))?,
-        );
-    }
-    Ok(result)
+) -> Result<Value, AnalysisError> {
+    let account_id = integer(request, "account_id")?;
+    let snapshot = read_snapshot(
+        connection,
+        "id=?1 AND account_id=?2 AND portfolio_id=?3",
+        [
+            integer(request, "snapshot_id")?,
+            account_id,
+            integer(request, "portfolio_id")?,
+        ],
+    )?
+    .ok_or_else(|| invalid("目标快照不存在或不属于请求账户及组合"))?;
+    crate::target_view::project(
+        &snapshot,
+        text(request, "broker_type")?,
+        canonicalize,
+        || {
+            if snapshot["execution_id"].is_null()
+                && snapshot["normalized_weights"]
+                    .as_object()
+                    .is_some_and(Map::is_empty)
+            {
+                return Ok(Vec::new());
+            }
+            target_history(connection, &snapshot)
+        },
+        |execution| {
+            crate::execution_reads::target_sizing_on(connection, execution, Some(account_id))
+        },
+    )
 }
 
 /// 独立追加拥有一次写事务；读取在同一个只读快照内加载头和明细。
@@ -547,24 +402,17 @@ pub fn target_operation(path: &str, request: &Value) -> Result<Value, AnalysisEr
     let connection = crate::storage_connection::open_reader(Path::new(path))?;
     connection.execute_batch("BEGIN DEFERRED;").map_err(sql)?;
     match operation {
-        "account_evidence" => account_evidence_on(&connection, &request["pairs"]),
-        "execution" => Ok(
-            execution_target_snapshot(&connection, text(request, "execution_id")?)?
-                .unwrap_or(Value::Null),
-        ),
-        "latest_account" => Ok(latest_account_target_snapshot(
+        "execution" => Ok(read_snapshot(
             &connection,
-            integer(request, "account_id")?,
-            integer(request, "portfolio_id")?,
-        )?
-        .unwrap_or(Value::Null)),
-        "previous_account" => Ok(Value::Array(previous_account_target_snapshots(
+            "execution_id=?1",
+            [text(request, "execution_id")?],
+        )?.unwrap_or(Value::Null)),
+        "latest_account" => Ok(read_snapshot(
             &connection,
-            integer(request, "account_id")?,
-            integer(request, "portfolio_id")?,
-            integer(request, "before_id")?,
-            optional_integer(request, "limit")?.unwrap_or(50),
-        )?)),
+            "account_id=?1 AND portfolio_id=?2 AND normalized_weights_kind NOT IN ('null','missing')",
+            [integer(request, "account_id")?, integer(request, "portfolio_id")?],
+        )?.unwrap_or(Value::Null)),
+        "previous_account" => Ok(Value::Array(target_history(&connection, request)?)),
         _ => Err(invalid("未知目标权重快照操作")),
     }
 }

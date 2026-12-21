@@ -14,11 +14,14 @@ def normalize_quote_time(quote: PriceData, product: tuple[str, str] | None) -> P
     native = quote.trading_day
     day = resolve_quote_trading_day(quote.update_time, native, sessions, is_trading_day)
     value, status, reason = resolve_quote_time(quote.update_time, day, sessions, is_trading_day)
+    timestamp = quote.timestamp if value else 0
+    if status == "normalized":
+        timestamp = int(datetime.fromisoformat(value).timestamp() * 1000)
     return quote.updated(
         raw_trading_day=native if day != native else quote.raw_trading_day,
         trading_day=day,
         update_time=value,
-        timestamp=int(datetime.fromisoformat(value).timestamp() * 1000) if value else 0,
+        timestamp=timestamp,
         event_time_status=status,
         normalized_date=value[:10] if value else "",
         event_time_reason=reason,
@@ -37,7 +40,7 @@ def resolve_quote_trading_day(
     parsed = datetime.fromisoformat(native_time)
     if parsed.strftime("%Y%m%d") != trading_day or parsed.time() < time(17):
         return trading_day
-    if not any(session.time_begin <= parsed.time() < session.time_end for session in sessions):
+    if not any(session.contains(parsed.time()) for session in sessions):
         return trading_day
     # 沿用现有夜盘规则：只接受隔日或周五至周一，不跨长假推断。
     following = parsed.date() + timedelta(days=3 if parsed.weekday() == 4 else 1)
@@ -66,16 +69,7 @@ def resolve_quote_time(
     # 大商所 20:59 撮合行情也带次日交易日期。仅按夜盘开场匹配日期，保留原始报价时刻。
     if sessions[0].exchange_id == "DCE" and time(20, 59) <= clock < time(21):
         clock = time(21)
-    night = [s for s in sessions if s.time_begin >= time(17) or s.time_end < s.time_begin]
-    matches = [
-        s
-        for s in night
-        if (
-            s.time_begin <= clock < s.time_end
-            if s.time_end > s.time_begin
-            else clock >= s.time_begin or clock < s.time_end
-        )
-    ]
+    matches = [s for s in sessions if s.is_night and s.contains(clock)]
     if not matches:
         return native_time, "native", ""
     if len(matches) != 1:

@@ -3,19 +3,19 @@ import { ChevronDown } from 'lucide-react'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { orderDirection } from '@/features/account/currentOrdersModel'
 import type { AccountTrade, CurrentOrder } from '@/lib/api/orders'
-import { tradeColumns as channelTradeColumns, type TradeColumn } from '@/features/account/tradeColumns'
+import { tradeColumns as brokerTradeColumns, type TradeColumn } from '@/features/account/tradeColumns'
 import { OrderRecordsTable } from '@/features/account/OrderRecordsTable'
 import { TradeDetailPanel } from '@/features/account/TradeDetailPanel'
 import { RECORD_ROW, RecordTable, type RecordColumn } from '@/features/account/RecordTable'
-import type { ChannelCapability } from '@/types/api'
+import type { BrokerCapability } from '@/types/api'
 
 const number = (value: number) => value.toLocaleString('zh-CN', { maximumFractionDigits: 8 })
 
-function TradeRow({ trade, channel, units, formatTime, extraColumns }: {
-  channel?: string
+function TradeRow({ trade, broker_type, units, formatTime, extraColumns }: {
+  broker_type?: string
   extraColumns: TradeColumn[]
   trade: AccountTrade
-  units?: ChannelCapability['units']
+  units?: BrokerCapability['units']
   formatTime: (value: string | null) => string
 }) {
   const [expanded, setExpanded] = useState(false)
@@ -37,22 +37,22 @@ function TradeRow({ trade, channel, units, formatTime, extraColumns }: {
     </tr>
     <tr><td colSpan={6 + extraColumns.length} className="p-0">
       <div id={panelId} aria-hidden={!expanded} inert={!expanded} className={`grid transition-[grid-template-rows,visibility] duration-200 motion-reduce:transition-none ${expanded ? 'grid-rows-[1fr] visible' : 'grid-rows-[0fr] invisible'}`}>
-        <div className="sticky left-0 min-h-0 min-w-0 max-w-[calc(92vw-44px)] overflow-hidden"><TradeDetailPanel trade={trade} channel={channel} formatTime={formatTime} /></div>
+        <div className="sticky left-0 min-h-0 min-w-0 max-w-[calc(92vw-44px)] overflow-hidden"><TradeDetailPanel trade={trade} broker_type={broker_type} formatTime={formatTime} /></div>
       </div>
     </td></tr>
   </tbody>
 }
 
-export function ActivityRecordsTable({ trades, orders, units, formatTime, channel, loading, emptyText }: {
+export function ActivityRecordsTable({ trades, orders, units, formatTime, broker_type, loading, emptyText }: {
   loading?: boolean
   emptyText?: string
-  channel?: string
+  broker_type?: string
   trades?: AccountTrade[]
   orders?: CurrentOrder[]
-  units?: ChannelCapability['units']
+  units?: BrokerCapability['units']
   formatTime: (value: string | null) => string
 }) {
-  const extraColumns = channelTradeColumns(channel)
+  const extraColumns = brokerTradeColumns(broker_type)
   const samples: Record<string, string> = { offset: '平今', trading_day: '2026-12-28', hedge_flag: '投机/套保', commission: '0.000000000000', realized_pnl: '-99.99999999', is_maker: 'Maker', position_side: '单向' }
   const columns: RecordColumn[] = [
     { key: 'time', label: '成交时间', grow: 1, sample: '2026-12-28 23:59:59' },
@@ -64,7 +64,7 @@ export function ActivityRecordsTable({ trades, orders, units, formatTime, channe
     { key: 'details', label: '详情' },
   ]
   if (trades) return <RecordTable columns={columns} kind="trade" loading={loading} empty={!trades.length} emptyText={emptyText ?? '暂无成交记录'}>
-    {trades.map(trade => <TradeRow key={JSON.stringify(['trade', trade.symbol, trade.trade_id, trade.time])} trade={trade} channel={channel} units={units} formatTime={formatTime} extraColumns={extraColumns} />)}
+    {trades.map(trade => <TradeRow key={JSON.stringify(['trade', trade.symbol, trade.trade_id, trade.time])} trade={trade} broker_type={broker_type} units={units} formatTime={formatTime} extraColumns={extraColumns} />)}
   </RecordTable>
-  return <OrderRecordsTable orders={orders ?? []} channel={channel} units={units} formatTime={formatTime} loading={loading} emptyText={emptyText} />
+  return <OrderRecordsTable orders={orders ?? []} broker_type={broker_type} units={units} formatTime={formatTime} loading={loading} emptyText={emptyText} />
 }

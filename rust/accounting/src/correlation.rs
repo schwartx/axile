@@ -81,6 +81,18 @@ impl Resident {
         self.session.identity_conflict || !self.session.pending_fills.is_empty()
     }
 
+    fn prepare_fill(&self, row: &mut TradeRow) -> Result<Option<String>, ()> {
+        crate::activity::normalize_fill(row);
+        if row.2.exchange_order_id.is_empty() {
+            if let Some(old) = self.account.trades.get(&row.0) {
+                row.2
+                    .exchange_order_id
+                    .clone_from(&old.read().info.exchange_order_id);
+            }
+        }
+        self.resolve_fill(row)
+    }
+
     // Ok(None) 只表示尚无归属，冲突不能按缺失处理。
     fn resolve_fill(&self, row: &TradeRow) -> Result<Option<String>, ()> {
         let mut id = row.1 .0.clone();
@@ -115,13 +127,13 @@ impl Resident {
         Err(runtime("同一成交的归属或成交明细冲突，无法唯一核对"))
     }
 
+    /// 同一帧的逐笔和累计量在一次账本借用内提交，消费方不会看到中间状态。
     pub fn record_trade(
         &mut self,
         mut row: TradeRow,
         terms: TradeTerms,
         report: Option<(OrderRow, String)>,
     ) -> LedgerResult<bool> {
-        row.0 .3 = row.0 .3.trim().to_owned();
         if let Some((order, _)) = &report {
             if order.0 .0 != row.0 .0
                 || !compatible(&row.1 .0, &order.0 .1)
@@ -132,15 +144,7 @@ impl Resident {
             }
             row.1 .0.clone_from(&order.0 .1);
         }
-        if let Some(old) = self.account.trades.get(&row.0) {
-            let t = old.read();
-            if row.2.exchange_order_id.is_empty() {
-                row.2
-                    .exchange_order_id
-                    .clone_from(&t.info.exchange_order_id);
-            }
-        }
-        let Ok(id) = self.resolve_fill(&row) else {
+        let Ok(id) = self.prepare_fill(&mut row) else {
             return self.conflict();
         };
         let Some(id) = id else {
@@ -169,41 +173,35 @@ impl Resident {
             }
         }
         self.session.pending_fills.retain(|(key, _)| key != &row.0);
-        self.settle_trades()?;
-        self.book_trade(row, terms, report)
+        self.settle_trades();
+        let delivered = self.book_trade(row, terms);
+        if let Some((order, sampled)) = report {
+            self.accept_report(order, None, false, false, None, sampled)?;
+        }
+        Ok(delivered)
     }
 
-    pub fn settle_trades(&mut self) -> LedgerResult<()> {
+    pub fn settle_trades(&mut self) {
         if !std::mem::take(&mut self.session.retry_pending) || self.session.pending_fills.is_empty()
         {
-            return Ok(());
+            return;
         }
         for (key, terms) in std::mem::take(&mut self.session.pending_fills) {
             let mut row = self.account.trades[&key].read().row(&key);
             if let Some(id) = self.trade_order(&row) {
                 row.1 .0 = id;
-                self.book_trade(row, terms, None)?;
+                self.book_trade(row, terms);
             } else {
                 self.session.pending_fills.push((key, terms));
             }
         }
-        Ok(())
     }
 
     // 校准必须整批通过才能发布新关联。先收集身份，再解析同批中缺少本地编号的成交。
     pub(crate) fn align_fills(&self, rows: &mut [TradeRow]) -> Option<HashMap<Identity, String>> {
         let mut ids = HashMap::new();
         for row in rows.iter_mut() {
-            row.0 .3 = row.0 .3.trim().to_owned();
-            if let Some(old) = self.account.trades.get(&row.0) {
-                let old = old.read();
-                if row.2.exchange_order_id.is_empty() {
-                    row.2
-                        .exchange_order_id
-                        .clone_from(&old.info.exchange_order_id);
-                }
-            }
-            if let Some(id) = self.resolve_fill(row).ok()? {
+            if let Some(id) = self.prepare_fill(row).ok()? {
                 if let Some(key) = trade_identity(row) {
                     if ids.entry(key).or_insert_with(|| id.clone()) != &id {
                         return None;

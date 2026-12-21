@@ -1,4 +1,4 @@
-//! 单轮执行只借用常驻账本与风控，渠道调用期间不占用它们。
+//! 单轮执行只借用常驻账本与风控，交易接口调用期间不占用它们。
 use super::engine::{
     answer, failure, Answer, ErrorRow, Notification, PyCommand, PyOrderState, PyProgress,
 };
@@ -151,9 +151,9 @@ impl PyExecutor {
         command: Option<u64>,
         order: Option<&str>,
     ) -> PyResult<(Option<f64>, bool, Option<axile_accounting::control::Ticket>)> {
-        let (limit, cleanup) = self.0.authorize_request(&cmd.0, id, op, symbol).map_err(error)?;
-        let ticket = command.map(|n| self.0.operation_key(id, n, order)).transpose().map_err(error)?;
-        Ok((limit, cleanup, ticket))
+        self.0
+            .authorize_request(&cmd.0, id, op, symbol, command, order)
+            .map_err(error)
     }
     fn execution_result(
         slf: &Bound<'_, Self>,
@@ -248,8 +248,8 @@ impl PyExecutor {
 use axile_accounting::execution::Positions;
 use axile_accounting::sizing::Specification;
 #[pyfunction]
-pub(super) fn futures_scope(symbol: &str, products: Vec<(String, String)>) -> Option<String> {
-    axile_accounting::engine::futures_scope(symbol, &products)
+pub(super) fn futures_scope(symbol: &str) -> Option<String> {
+    axile_accounting::engine::futures_scope(symbol)
 }
 #[pyfunction]
 pub(super) fn clear_targets(
@@ -260,7 +260,7 @@ pub(super) fn clear_targets(
 }
 #[pyfunction]
 pub(super) fn closed_result(book: &Bound<'_, PyLedger>) -> PyResult<Py<PyDict>> {
-    let closed = book.try_borrow()?.0.closed_session().map_err(error)?;
+    let closed = book.try_borrow()?.0.closed_session();
     super::output::closed_result(book.py(), closed)
 }
 // A portfolio preview is one read of the resident ledger. It cannot start or alter a plan.

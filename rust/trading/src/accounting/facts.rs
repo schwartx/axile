@@ -253,7 +253,10 @@ pub(super) struct PyTrade {
 }
 
 impl From<TradeRow> for PyTrade {
-    fn from(row: TradeRow) -> Self {
+    fn from(mut row: TradeRow) -> Self {
+        if let Some(id) = row.2.native_trade_id.take() {
+            row.0 .3 = id;
+        }
         Self { row }
     }
 }
@@ -332,6 +335,7 @@ snapshot! { PyTrade {
             trade_value.unwrap_or(trade_volume * trade_price),
         );
         let info = activity::TradeInfo {
+            native_trade_id: None,
             account_id,
             conversion: conversion(value_conversion)?,
             native_symbol: native_symbol.into(),

@@ -8,60 +8,46 @@ from loguru import logger
 from axile.server._native._trading import PriceData
 
 type PriceDataCallback = Callable[[PriceData], None]
+type Subscription = tuple[PriceDataCallback, frozenset[str]]
 
 
-type Subscription[T] = tuple[T, frozenset[str]]
+def _subscription(callback: PriceDataCallback, symbols: Iterable[str] | None) -> Subscription:
+    return callback, frozenset(symbol for symbol in symbols or () if symbol)
 
 
 class CallbackDispatcher:
-    """在锁内读取监听者列表，释放锁后交付行情。"""
+    """只在订阅变化时重建列表，按收到本帧时的订阅快照在锁外交付。"""
 
     def __init__(self) -> None:
-        self._price_callbacks: list[Subscription[PriceDataCallback]] = []
+        self._price_callbacks: tuple[Subscription, ...] = ()
         self._callbacks_lock = threading.Lock()
-
-        self._stats = {
-            "price_updates_received": 0,
-        }
-
-    @staticmethod
-    def _subscription[T](callback: T, symbols: Iterable[str] | None) -> Subscription[T]:
-        return callback, frozenset(symbol for symbol in symbols or () if symbol)
-
-    def _register[T](self, callbacks: list[T], callback: T) -> None:
-        with self._callbacks_lock:
-            if callback not in callbacks:
-                callbacks.append(callback)
-
-    def _unregister[T](self, callbacks: list[T], callback: T) -> None:
-        with self._callbacks_lock:
-            if callback in callbacks:
-                callbacks.remove(callback)
+        self._stats = {"price_updates_received": 0}
 
     def register_price_callback(self, callback: PriceDataCallback, symbols: Iterable[str] | None = None) -> None:
-        """注册行情回调。"""
-        self._register(self._price_callbacks, self._subscription(callback, symbols))
+        """相同回调和品种集合只登记一次。"""
+        item = _subscription(callback, symbols)
+        with self._callbacks_lock:
+            if item not in self._price_callbacks:
+                self._price_callbacks += (item,)
 
     def unregister_price_callback(self, callback: PriceDataCallback, symbols: Iterable[str] | None = None) -> None:
-        """注销行情回调。"""
-        self._unregister(self._price_callbacks, self._subscription(callback, symbols))
-
-    @staticmethod
-    def _notify(callbacks: list[Subscription[PriceDataCallback]], value: PriceData) -> None:
-        for callback, symbols in callbacks:
-            if symbols and value.symbol not in symbols:
-                continue
-            try:
-                callback(value)
-            except Exception:
-                logger.exception("回调执行失败")
+        """只移除匹配的订阅。"""
+        item = _subscription(callback, symbols)
+        with self._callbacks_lock:
+            self._price_callbacks = tuple(entry for entry in self._price_callbacks if entry != item)
 
     def dispatch_price_data(self, price_data: PriceData) -> None:
-        """分发行情。"""
+        """按品种过滤，单个监听者失败不影响后续交付。"""
         with self._callbacks_lock:
             self._stats["price_updates_received"] += 1
-            callbacks = self._price_callbacks.copy()
-        self._notify(callbacks, price_data)
+            callbacks = self._price_callbacks
+        for callback, symbols in callbacks:
+            if symbols and price_data.symbol not in symbols:
+                continue
+            try:
+                callback(price_data)
+            except Exception:
+                logger.exception("回调执行失败")
 
     def get_callback_count(self) -> dict[str, int]:
         """
@@ -91,7 +77,7 @@ class CallbackDispatcher:
     def clear_all_callbacks(self) -> None:
         """清除所有注册的回调函数."""
         with self._callbacks_lock:
-            self._price_callbacks.clear()
+            self._price_callbacks = ()
         logger.info("已清除所有回调函数")
 
 

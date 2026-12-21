@@ -74,26 +74,31 @@ def cancel_order(
     normalized_symbol = runtime.broker._normalize_symbol(symbol)
 
     def send(confirm):
+        outcome = "blocked"
+
         def check_cancel():
+            nonlocal outcome
             from axile.executor.planning import require_cancel_time
 
             if _validate is not None:
                 _validate()
             require_cancel_time(runtime, normalized_symbol, _prepared)
             confirm()
+            outcome = "unknown"
 
         try:
             canceled = _send_cancel(runtime, normalized_symbol, order_id, check_cancel, event_id)
         except Exception as exc:
-            rejected = getattr(exc, "cancel_rejected", False)
-            outcome = "blocked" if isinstance(exc, CancelNotAllowedError) else "unknown"
+            if getattr(exc, "cancel_rejected", False):
+                outcome = "rejected"
+            message = "撤单请求未发送" if outcome == "blocked" else "撤单未确认成功，请核对订单状态"
             runtime.ledger.report_failure(
                 "cancel_order",
                 normalized_symbol,
                 order_id,
-                getattr(exc, "execution_error", None) or "撤单未确认成功，请核对订单状态",
-                outcome="rejected" if rejected else outcome,
-                event_id=event_id if rejected or outcome == "blocked" else None,
+                getattr(exc, "execution_error", None) or message,
+                outcome=outcome,
+                event_id=event_id if outcome != "unknown" else None,
             )
             raise
         if canceled:
@@ -104,6 +109,13 @@ def cancel_order(
             )
         return canceled
 
+    # 人工与策略共用同一委托的发送权，调用结束后仍以柜台回报为准。
+    requests = runtime.ledger.cancel_requests
+    key = (normalized_symbol, order_id)
+    if requests.setdefault(key, send) is not send:
+        if event_id is not None:
+            raise CancelNotAllowedError("该委托已有撤单请求在途，本次未重复提交")
+        return False
     try:
         return dispatch(
             runtime,
@@ -117,21 +129,19 @@ def cancel_order(
         if getattr(exc, "cancel_rejected", False) and not getattr(exc, "requires_session_recovery", False):
             return False
         raise
+    finally:
+        del requests[key]
 
 
 def _send_cancel(runtime, symbol: str, order_id: str, authorize, event_id) -> bool:
-    if runtime.channel_type == "ctp":
+    if runtime.broker_type == "ctp":
+        from axile.executor.ctp import dispatch as ctp_dispatch
         from axile.executor.ctp import settlement
         from axile.executor.ctp_input_validation import validate_cancel_id, validate_instrument
 
         validate_instrument(symbol)
         validate_cancel_id(order_id)
-        key = settlement._order_fields(runtime.ledger, symbol, order_id)
-        if not key:
-            order_queries.refresh_pending_orders(runtime, symbol)
-            key = settlement._order_fields(runtime.ledger, symbol, order_id)
-        if not key:
-            raise ValueError(f"找不到订单撤单键: {order_id}")
+        key = settlement.cancel_order_key(runtime, symbol, order_id)
         broker = runtime.broker
 
         def cancel():
@@ -142,9 +152,9 @@ def _send_cancel(runtime, symbol: str, order_id: str, authorize, event_id) -> bo
                 runtime.ledger.invalidate_assets()
                 raise
 
-        return dispatch(runtime, "ReqOrderAction", cancel, symbol=symbol)
-    if runtime.channel_type == "sim":
-        return runtime.broker.cancel_order(symbol, order_id, authorize)
+        return ctp_dispatch(runtime, "ReqOrderAction", cancel, symbol=symbol)
+    if runtime.broker_type in {"sim", "tq", "gm"}:
+        return runtime.broker.cancel_order(symbol, order_id, authorize=authorize)
     authorize()
     if runtime.plugin.cancel_returns_order:
         return _cancel_and_confirm(runtime, symbol, order_id)

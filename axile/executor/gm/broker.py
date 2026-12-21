@@ -35,7 +35,7 @@ from gm.api import (  # type: ignore
 )
 from loguru import logger
 
-from axile.channels.market_data import MarketDataStatus
+from axile.brokers.market_data import MarketDataStatus
 from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
 from axile.common.serialization import encode_fields
 from axile.executor.broker import Broker
@@ -52,6 +52,7 @@ from axile.executor.gm.core.api_bridge import GM_MARKET_OPERATIONS, GMSdkOperati
 from axile.executor.gm.core.strategy_bridge import GMStrategyBridge
 from axile.executor.gm_terminal import gm_rpc_port, launch_gm_terminal, wait_for_gm_port
 from axile.executor.models.account_config import GMAccountConfig
+from axile.executor.order_volume_limits import is_positive_integer_volume
 from axile.executor.position_attributes import native_number, native_position_attributes
 from axile.server._native._trading import (
     AccountAssets,
@@ -60,11 +61,6 @@ from axile.server._native._trading import (
     PriceData,
     Trade,
 )
-
-
-def _is_gm_ashare_symbol(symbol: str) -> bool:
-    """判断是否为 Axile 统一格式的沪深北 A 股标的."""
-    return symbol.endswith((".SH", ".SZ", ".BJ"))
 
 
 def _gm_available_volume(position: dict[str, Any]) -> float:
@@ -141,7 +137,7 @@ class GMBroker(Broker):
             self.bridge = None
 
     def _setup(self) -> None:
-        """初始化执行状态和渠道专属回调。"""
+        """初始化执行状态和交易接口专属回调。"""
         self.just_started = False
         self.account_id = self.account_config.account_id if isinstance(self.account_config, GMAccountConfig) else None
 
@@ -319,7 +315,7 @@ class GMBroker(Broker):
             market_value=market_value,
             positions=account_positions,
             currency="CNY",
-            channel_type="gm",
+            broker_type="gm",
             cash_balance=(cash_diagnostics["order_frozen"], cash_diagnostics["market_value"]),
             raw=encode_fields(cash_diagnostics),
         )
@@ -357,58 +353,31 @@ class GMBroker(Broker):
 
         return market_data
 
-    def _query_unfinished_order_records(self, account_id: str | None = None) -> list[Order]:
-        """获取账户级 unfinished-order 统一订单快照，不处理账户控制."""
-        query_account_id = account_id or self.account_id
-        if not query_account_id:
+    def _query_order_records(self, symbol: str | None = None, *, unfinished: bool = False) -> list[Order]:
+        """按同一账户和合约范围读取全部或未完成委托。"""
+        account_id = self.account_id
+        if not account_id:
             return []
-        return [
-            from_gm_order(order)
-            for order in cast(
-                "list[dict[str, Any]]",
-                self._request("get_unfinished_orders", account_id=self.account_id, timeout=10.0),
-            )
-            if order.get("account_id") == query_account_id
-        ]
-
-    def _query_trade_records(self, account_id: str | None = None) -> list[Trade]:
-        """获取账户级 execution reports 统一成交快照，不处理账户控制."""
-        query_account_id = account_id or self.account_id
-        if not query_account_id:
-            return []
-        return [
-            converted
-            for trade in cast(
-                "list[dict[str, Any]]",
-                self._request("get_execution_reports", account_id=self.account_id, timeout=10.0),
-            )
-            if trade.get("account_id") == query_account_id
-            and (converted := convert_gm_trade_to_trade_record(trade)) is not None
-        ]
-
-    def _query_order_records(self, account_id: str | None = None) -> list[Order]:
-        """获取账户级 all-orders 统一订单快照，不处理账户控制."""
-        query_account_id = account_id or self.account_id
-        if not query_account_id:
-            return []
-        return [
-            from_gm_order(order)
-            for order in cast(
-                "list[dict[str, Any]]",
-                self._request("get_orders", account_id=self.account_id, timeout=10.0),
-            )
-            if order.get("account_id") == query_account_id
-        ]
+        rows = self._request(
+            "get_unfinished_orders" if unfinished else "get_orders", account_id=account_id, timeout=10.0
+        )
+        orders = (from_gm_order(row) for row in rows if row.get("account_id") == account_id)
+        return [order for order in orders if symbol is None or order.symbol == symbol]
 
     def query_recent_orders(self, symbol: str | None = None) -> list[Order]:
         """读取 GM 当前可查询的账户委托。"""
-        return [order for order in self._query_order_records() if symbol is None or order.symbol == symbol]
+        return self._query_order_records(symbol)
 
     def query_recent_trades(self, symbol: str | None = None) -> list[Trade]:
         """读取 GM 当前可查询的账户成交。"""
-        return [trade for trade in self._query_trade_records() if symbol is None or trade.symbol == symbol]
+        account_id = self.account_id
+        if not account_id:
+            return []
+        rows = self._request("get_execution_reports", account_id=account_id, timeout=10.0)
+        trades = (convert_gm_trade_to_trade_record(row) for row in rows if row.get("account_id") == account_id)
+        return [trade for trade in trades if trade is not None and (symbol is None or trade.symbol == symbol)]
 
-    def cancel_order(self, symbol: str, order_id: str) -> bool:
+    def cancel_order(self, symbol: str, order_id: str, *, authorize=None) -> bool:
         """
         撤销指定订单.
 
@@ -430,6 +399,7 @@ class GMBroker(Broker):
 
         self._request(
             "order_cancel",
+            authorize=authorize,
             timeout=10.0,
             wait_cancel_orders=[{"cl_ord_id": order_id, "account_id": self.account_id}],
         )
@@ -448,9 +418,13 @@ class GMBroker(Broker):
         order_type: OrderType,
         volume: float,
         price: float = 0,
+        *,
+        authorize=None,
         **_kwargs: object,
     ) -> Order:
         """下单，返回统一订单模型."""
+        if not is_positive_integer_volume(volume):
+            raise ValueError("GM 委托数量必须为正整数")
         if order_type == OrderType.LIMIT and (not math.isfinite(price) or price <= 0):
             raise ValueError("限价委托需要有效的正数报价")
         if not self.account_id:
@@ -460,7 +434,7 @@ class GMBroker(Broker):
         position_effect = PositionEffect_Open if direction == OrderDirection.BUY else PositionEffect_Close
         gm_order_type = OrderType_Limit if order_type == OrderType.LIMIT else OrderType_Market
         order_price = price if order_type == OrderType.LIMIT and price > 0 else 0
-        gm_volume = int(volume)
+        gm_symbol = GM_SYMBOL_RESOLVER.to_gm(symbol)
         logger.info(
             f"准备下单: symbol={symbol}, volume={volume}, "
             f"side={'买开' if side == OrderSide_Buy else '卖平'}, order_type={order_type}, 价格={order_price}"
@@ -468,8 +442,9 @@ class GMBroker(Broker):
 
         order_result = self._request(
             "order_volume",
-            symbol=GM_SYMBOL_RESOLVER.to_gm(symbol),
-            volume=gm_volume,
+            authorize=authorize,
+            symbol=gm_symbol,
+            volume=int(volume),
             side=side,
             order_type=gm_order_type,
             position_effect=position_effect,
@@ -478,13 +453,25 @@ class GMBroker(Broker):
             timeout=10.0,
         )
 
-        provisional_order = self._build_provisional_order_from_submit_result(
-            result=order_result,
+        result = order_result[0] if order_result else {}
+        cl_ord_id = str(result.get("cl_ord_id") or "")
+        if not cl_ord_id.strip():
+            raise ValueError("下单结果缺少 cl_ord_id，无法构建临时订单")
+
+        provisional_order = Order(
+            order_id=cl_ord_id,
+            exchange_order_id=str(result.get("order_id") or ""),
+            client_order_id=cl_ord_id,
+            offset="CLOSE" if direction == OrderDirection.SELL else "OPEN",
             symbol=symbol,
-            direction=direction,
-            order_type=order_type,
-            volume=volume,
+            direction=direction.value,
+            order_type=order_type.value,
+            volume=float(volume),
             price=order_price,
+            status=OrderStatus.SUBMITTED,
+            create_time="",
+            update_time="",
+            native_symbol=gm_symbol,
         )
         logger.info(
             f"委托已提交，返回临时订单视图: "
@@ -515,7 +502,7 @@ class GMBroker(Broker):
 
     def get_pending_orders(self, symbol: str | None = None) -> list[Order]:
         """获取未完成订单."""
-        return [order for order in self._query_unfinished_order_records() if symbol is None or order.symbol == symbol]
+        return self._query_order_records(symbol, unfinished=True)
 
     def get_tick_size(self, symbol: str) -> float | None:
         """获取品种的最小价格变动单位."""
@@ -592,35 +579,3 @@ class GMBroker(Broker):
             )
             logger.exception(f"启动掘金终端失败: {e}")
             raise
-
-    def _build_provisional_order_from_submit_result(
-        self,
-        *,
-        result: list[dict[str, Any]],
-        symbol: str,
-        direction: OrderDirection,
-        order_type: OrderType,
-        volume: float,
-        price: float,
-    ) -> Order:
-        """根据下单返回的 cl_ord_id 构建可追踪的临时订单视图."""
-        if not result or "cl_ord_id" not in result[0]:
-            raise ValueError("下单结果缺少 cl_ord_id，无法构建临时订单")
-
-        cl_ord_id = str(result[0]["cl_ord_id"])
-        provisional_order = Order(
-            order_id=cl_ord_id,
-            exchange_order_id=str(result[0].get("order_id") or ""),
-            client_order_id=cl_ord_id,
-            offset="CLOSE" if direction == OrderDirection.SELL else "OPEN",
-            symbol=symbol,
-            direction=direction.value,
-            order_type=order_type.value,
-            volume=float(volume),
-            price=float(price),
-            status=OrderStatus.SUBMITTED,
-            create_time="",
-            update_time="",
-            native_symbol=GM_SYMBOL_RESOLVER.to_gm(symbol),
-        )
-        return provisional_order

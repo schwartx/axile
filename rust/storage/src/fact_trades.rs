@@ -2,6 +2,7 @@
 
 use rusqlite::{Connection, Statement};
 
+use crate::business_facts_ops::result_trades::ctp_direction;
 use crate::fact_prices::positive;
 use crate::fact_ticks::Prices;
 
@@ -48,6 +49,7 @@ impl<'a> TradeReader<'a> {
                         AND o.order_id=t.order_id ORDER BY o.ordinal DESC LIMIT 1),'none'),
                 CASE WHEN json_type(t.extra,'$.direction')='text' THEN json_extract(t.extra,'$.direction') END,
                 CASE WHEN f.amount IS NOT NULL THEN -f.amount
+                    WHEN t.fee IS NOT NULL THEN t.fee
                     WHEN json_type(t.extra,'$.commission') IN ('integer','real','text')
                     THEN json_extract(t.extra,'$.commission') END,coalesce(f.currency,t.fee_currency),
                 CASE WHEN json_type(t.extra,'$.offset_flag') IS NOT NULL THEN t.trade_key END
@@ -113,9 +115,11 @@ impl<'a> TradeReader<'a> {
             ) = row.map_err(|error| error.to_string())?;
             let side = if matches!(order_side.as_str(), "buy" | "sell") {
                 order_side
+            } else if let Some(side) = ctp_direction(extra_side.as_deref(), path.is_some()) {
+                side.to_ascii_lowercase()
             } else {
                 extra_side
-                    .map(|side| side.to_lowercase())
+                    .map(|side| side.to_ascii_lowercase())
                     .filter(|side| matches!(side.as_str(), "buy" | "sell"))
                     .unwrap_or_else(|| "none".into())
             };

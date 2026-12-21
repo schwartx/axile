@@ -6,7 +6,6 @@ import shutil
 import tempfile
 import threading
 from collections import OrderedDict
-from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
@@ -20,8 +19,8 @@ from loguru import logger
 from openctp_ctp import thostmduserapi as md
 from openctp_ctp import thosttraderapi as td
 
-from axile.channels.cn_futures import canonicalize_cn_futures_symbol, czce_is_option_instrument
-from axile.channels.market_data import MarketDataStatus
+from axile.brokers.cn_futures import canonicalize_cn_futures_symbol, czce_is_option_instrument
+from axile.brokers.market_data import MarketDataStatus
 from axile.common.china_futures import (
     native_contract,
 )
@@ -32,14 +31,14 @@ from axile.executor.algorithms.utils.clock import (
     clock_now_ms,
     get_default_clock,
 )
-from axile.executor.broker import Broker
+from axile.executor.broker import Broker, planning_references
 from axile.executor.connection_state import connection_error_scope, preserve_connection_failure
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import OrderType
+from axile.executor.ctp import control_request
 from axile.executor.ctp.connection import initialization_problem, report_ctp_failure, report_ctp_stage
 from axile.executor.ctp.connection_details import step_details
 from axile.executor.ctp.converters import (
-    stable_order_id,
     to_account_assets,
     to_order,
     to_price_data,
@@ -56,12 +55,15 @@ from axile.executor.ctp.options import (
     OptionActionStatus,
     OptionActionType,
     accept_option_action,
+    apply_option_report,
     build_option_cancel,
     build_option_insert,
     fail_option_action,
-    finish_option_action,
+    has_intrinsic_value,
     option_ref,
 )
+from axile.executor.ctp.order_identity import insert_error_detail, stable_order_id
+from axile.executor.ctp.query_wait import QueryIdleClock
 from axile.executor.ctp.quote_time import normalize_quote_time
 from axile.executor.ctp.quote_validation import (
     fresh_valuation_quote_error,
@@ -94,7 +96,6 @@ from axile.executor.ctp_input_validation import (
     validate_config,
     validate_instrument,
 )
-from axile.executor.ctp_query_wait import QueryIdleClock
 from axile.executor.instrument_catalog_records import Instrument, from_ctp
 from axile.executor.market_data_validation import (
     DEFAULT_QUOTE_MAX_AGE_SECONDS,
@@ -102,12 +103,7 @@ from axile.executor.market_data_validation import (
 )
 from axile.executor.models.account_config import CTPAccountConfig
 from axile.executor.order_input_validation import normalize_order_enums
-from axile.executor.order_insert_rejects import (
-    insert_error_detail,
-)
-from axile.executor.order_volume_limits import (
-    ensure_order_volume_allowed,
-)
+from axile.executor.order_volume_limits import contract_volume_bounds, ensure_order_volume_allowed
 from axile.executor.quote_diagnostics import QuoteDiagnostics
 from axile.server._native import _trading
 from axile.server._native._trading import Order, PriceData
@@ -119,7 +115,6 @@ class _PendingQuery:
     done: threading.Event
     error: Exception | None = None
     idle: QueryIdleClock | None = None
-    timeout: float | None = None
     request_id: int | None = None
 
 
@@ -147,7 +142,7 @@ def _error(info, name):
     code = int(getattr(info, "ErrorID", 0) or 0) if info else 0
     if not code:
         return None
-    reason = {31: "资金不足", 3: "CTP 登录校验失败"}.get(code, f"{name}失败，渠道返回错误码 {code}")
+    reason = {31: "资金不足", 3: "CTP 登录校验失败"}.get(code, f"{name}失败，交易接口返回错误码 {code}")
     reason_code = None
     if name == "认证" and code == 7:
         reason = "交易柜台尚未初始化，账户通道暂未就绪"
@@ -363,7 +358,7 @@ class CTPBroker(Broker):
         if stage.error:
             raise stage.error
 
-    def _install_catalog(self, rows: Mapping[str, Instrument]) -> None:
+    def _install_catalog(self) -> None:
         self._instruments = {row.symbol: row.ctp() for row in self._catalog_records.values()}
 
     def _catalog_checkpoint(self):
@@ -385,7 +380,7 @@ class CTPBroker(Broker):
             if request is None:
                 send()
             else:
-                request(name, send)
+                control_request(request, name, send)
         self._require_active_connection()
 
     def _connection_requests(self):
@@ -449,7 +444,7 @@ class CTPBroker(Broker):
         self._wait(market_login, "行情登录")
 
         self.on_connection("synchronized")
-        self.connection.step("channel_ready", "running")
+        self.connection.step("broker_ready", "running")
         with self._lock:
             self._require_active_connection()
             self._require_market_ready()
@@ -457,10 +452,10 @@ class CTPBroker(Broker):
                 self.on_trade(self._convert_trade(row))
             self._startup_trades.clear()
             self._ready = True
-        self.connection.step("channel_ready", "passed", step_details(self, "channel_ready"))
+        self.connection.step("broker_ready", "passed", step_details(self, "broker_ready"))
         self.connection.succeeded()
 
-    def _send(self, name, req, *, rid=None, stage=None):
+    def _send(self, name, req, *, rid=None, stage=None, authorize=None):
         """每次分配一个请求号。先登记回调，再调用一次原生接口。"""
         if hasattr(req, "InstrumentID"):
             validate_instrument(
@@ -470,6 +465,8 @@ class CTPBroker(Broker):
         if rid is None:
             rid = self._next_id()
         with self._sending(name, req, rid, stage):
+            if authorize is not None:
+                authorize()
             code = self.request(name, req, rid)
         if code == 0:
             return rid
@@ -486,27 +483,17 @@ class CTPBroker(Broker):
             error.cancel_rejected = True
         if code == -3:
             error.rate_limit_observation = ("*", clock_now_ms() + 1000)
-        if code == -2:
+        if code in (-1, -2):
+            if code == -2:
+                label, reason = "前置请求队列超限", "柜台返回 -2，前置未处理请求队列超限"
+            else:
+                label, reason = "交易网络异常", "原生交易请求返回 -1，网络连接失败"
             self._invalidate_connection(
                 error,
                 connection_failure=True,
-                label="前置请求队列超限",
+                label=label,
                 presentation=lambda: _session_problem(
-                    "前置请求队列超限",
-                    "柜台返回 -2，前置未处理请求队列超限；当前会话需要重建。",
-                    {"原生请求": name, "返回码": code},
-                ),
-            )
-            raise error
-        if code == -1:
-            self._invalidate_connection(
-                error,
-                connection_failure=True,
-                label="交易网络异常",
-                presentation=lambda: _session_problem(
-                    "交易网络异常",
-                    "原生交易请求返回 -1，网络连接失败；当前会话需要重建。",
-                    {"原生请求": name, "返回码": code},
+                    label, f"{reason}；当前会话需要重建。", {"原生请求": name, "返回码": code}
                 ),
             )
         raise error
@@ -545,33 +532,27 @@ class CTPBroker(Broker):
             self._query_lock.release()
 
     def _query(self, name, req, *, timeout=None) -> list[Any]:
-        with self.connection.accessing():
-            return self._query_connected(name, req, timeout=timeout)
-
-    def _query_connected(self, name, req, *, timeout=None):
         wait_seconds = self._timeout if timeout is None else timeout
-        with self._query_slot(None if name == "ReqQryInstrument" else wait_seconds):
+        with self.connection.accessing(), self._query_slot(None if name == "ReqQryInstrument" else wait_seconds):
             pending = _PendingQuery([], threading.Event())
-            pending.timeout = wait_seconds
             if name == "ReqQryInstrument":
-                pending.idle = QueryIdleClock(clock_monotonic)
+                pending.idle = QueryIdleClock(clock_monotonic, wait_seconds)
             try:
                 self._send(name, req, stage=pending)
                 if pending.idle is not None:
                     pending.idle.sent()
-                self._wait_query(pending, name, timeout=wait_seconds)
+                self._wait_query(pending, name, wait_seconds)
                 if pending.error:
                     raise pending.error
-                return list(pending.rows)
+                return pending.rows
             finally:
                 pending.done.set()
                 if pending.request_id is not None:
                     self._pending_queries.pop(pending.request_id, None)
 
-    def _wait_query(self, pending, name, *, timeout=None):
-        wait_seconds = self._timeout if timeout is None else timeout
-        deadline = clock_monotonic() + wait_seconds
+    def _wait_query(self, pending, name, wait_seconds):
         if pending.idle is None:
+            deadline = clock_monotonic() + wait_seconds
             while not pending.done.is_set():
                 remaining = max(0.0, deadline - clock_monotonic())
                 if get_default_clock().event_wait(pending.done, min(0.05, remaining)):
@@ -582,7 +563,7 @@ class CTPBroker(Broker):
             return
         while not pending.done.is_set() and not get_default_clock().event_wait(pending.done, 0.05):
             self._catalog_checkpoint()
-            if pending.idle.timed_out(wait_seconds, pending.done):
+            if pending.idle.timed_out(pending.done):
                 raise TimeoutError(f"{name}超时：连续 {wait_seconds:g} 秒无回调")
         self.logger.info(
             "CTP 合约查询完成 | records={} max_idle={:.3f}s local_processing={:.3f}s",
@@ -855,7 +836,6 @@ class CTPBroker(Broker):
             "missing_price_limits_or_tick": "缺少涨跌停或最小变价单位",
             "invalid_book_price": "盘口价格无效",
             "invalid_last_price": "参考价格无效",
-            "crossed_book": "盘口买卖价交叉",
         }.get(error, "行情校验未通过")
 
     def _load_contract(self, symbol):
@@ -892,12 +872,6 @@ class CTPBroker(Broker):
         self.logger.info(f"单订单对账未找到 {order_id}，保持未知/待对账，不伪造成撤单")
         return None
 
-    def trade_rows(self, symbol=None):
-        """读取原生成交，保留跨会话关联所需的柜台标识。"""
-        if symbol is not None:
-            validate_instrument(symbol, allow_all=True)
-        return self._query("ReqQryTrade", build_query_trades(self._config(), symbol or ""))
-
     def get_pending_orders(self, symbol=None):
         """只返回未终结委托。"""
         return [
@@ -908,7 +882,8 @@ class CTPBroker(Broker):
 
     def query_recent_trades(self, symbol=None):
         """只查询柜台成交，保留交易所委托编号供账本关联。"""
-        return [self._convert_trade(row) for row in self.trade_rows(symbol)]
+        req = build_query_trades(self._config(), "" if symbol is None else symbol)
+        return [self._convert_trade(row) for row in self._query("ReqQryTrade", req)]
 
     def build_order(self, symbol, direction, order_type, volume, price, offset):
         """一次分配前置编号，生成原生请求及对应回执。"""
@@ -944,12 +919,12 @@ class CTPBroker(Broker):
             req, order = self.prepare_order(symbol, direction, order_type, volume, price, **kwargs)
             return self.send_prepared_order(req, order)
 
-    def send_prepared_order(self, req, order):
+    def send_prepared_order(self, req, order, *, authorize=None):
         """发送已准备的原生委托，拒绝跨交易会话使用旧委托编号。"""
         with self._lock:
             if order.trading_day != self._trading_day or order.ctp_key[:2] != (self._front_id, self._session_id):
                 raise CtpRequestError("CTP 委托准备后会话已变化，请重新报单")
-            self._send("ReqOrderInsert", req)
+            self._send("ReqOrderInsert", req, authorize=authorize)
             return order
 
     def prepare_order(self, symbol, direction, order_type, volume, price=0, **kwargs):
@@ -997,12 +972,12 @@ class CTPBroker(Broker):
                 raise
         return True
 
-    def submit_option_action(self, symbol, action, volume, **kwargs):
+    def submit_option_action(self, symbol, action, volume):
         """提交期权指令。"""
         self._require_session_ready(symbol)
         if symbol not in self._instruments:
             raise ValueError(f"未知 CTP 合约: {symbol}")
-        if not isinstance(volume, int) or volume <= 0:
+        if not isinstance(volume, int) or isinstance(volume, bool) or volume <= 0:
             raise ValueError("期权指令数量必须为正整数")
         c = self._config()
         ref = self._new_ref()
@@ -1207,24 +1182,22 @@ class CTPBroker(Broker):
     def _invalidate_connection(self, reason, *, connection_failure=False, label=None, presentation=None):
         """永久撤销就绪状态；保留首个失效原因及其可读错误契约。"""
         with self._lock:
-            if self._closed:
+            if self._closed or self._invalid_reason:
                 return
-            if not self._invalid_reason:
-                self._invalid_reason = str(reason)
-                self._connection_failure = CtpSessionRecoveryRequired(
-                    self._invalid_reason,
-                    execution_error=getattr(reason, "execution_error", None)
-                    or getattr(self, "_connection_error", None),
-                    return_code=getattr(reason, "return_code", None),
-                    error_id=getattr(reason, "error_id", None),
-                    reason_code=getattr(reason, "reason_code", None),
-                )
-                if connection_failure or (isinstance(reason, BaseException) and connection_error_scope(reason)):
-                    # 先撤销会话，再发布原始故障，避免持久化期间旧会话继续接收请求。
-                    source = reason if isinstance(reason, BaseException) else self._connection_failure
-                    self.connection.failed(source, label=label, presentation=presentation)
-                    preserve_connection_failure(self._connection_failure, source)
-            self.on_connection("disconnected", str(reason))
+            self._invalid_reason = str(reason)
+            self._connection_failure = CtpSessionRecoveryRequired(
+                self._invalid_reason,
+                execution_error=getattr(reason, "execution_error", None) or getattr(self, "_connection_error", None),
+                return_code=getattr(reason, "return_code", None),
+                error_id=getattr(reason, "error_id", None),
+                reason_code=getattr(reason, "reason_code", None),
+            )
+            if connection_failure or (isinstance(reason, BaseException) and connection_error_scope(reason)):
+                # 先撤销会话，再发布原始故障，避免持久化期间旧会话继续接收请求。
+                source = reason if isinstance(reason, BaseException) else self._connection_failure
+                self.connection.failed(source, label=label, presentation=presentation)
+                preserve_connection_failure(self._connection_failure, source)
+            self.on_connection("disconnected", self._invalid_reason)
             self._ready = False
             self._monitoring = False
             self._set_market_status("disconnected")
@@ -1309,7 +1282,7 @@ class CTPBroker(Broker):
         p = self._pending_queries.get(rid)
         if not p or p.done.is_set():
             return
-        if p.idle is not None and not p.idle.enter(self._timeout if p.timeout is None else p.timeout):
+        if p.idle is not None and not p.idle.enter():
             return
         try:
             with self._lock:
@@ -1366,9 +1339,7 @@ class CTPBroker(Broker):
         if not rate_query and symbol in self._instruments:
             return symbol
         trading_day = str(getattr(self, "_trading_day", ""))
-        reference_year = (
-            int(trading_day[:4]) if len(trading_day) >= 4 and trading_day[:4].isdigit() else clock_now().year
-        )
+        reference_year = int(trading_day[:4]) if len(trading_day) >= 4 and trading_day[:4].isdigit() else None
         native_symbol = canonicalize_cn_futures_symbol(symbol, reference_year=reference_year)
         if rate_query or native_symbol == symbol:
             return native_symbol
@@ -1384,29 +1355,18 @@ class CTPBroker(Broker):
         """读取已订阅的必需行情。"""
         return self._get_planning_market_data(symbols, ())[0]
 
-    def _reference_quotes(self, market_data, reference_symbols):
-        if not reference_symbols:
-            return None
-        now = self.market_data_now()
-        cached = {
-            symbol: quote
-            for symbol in reference_symbols
-            if symbol not in market_data and (quote := self._quotes.get(symbol)) is not None
-        }
-        return now, market_data | cached
-
     def _get_planning_market_data(
         self, symbols: list[str], reference_symbols: tuple[str, ...]
-    ) -> tuple[dict[str, PriceData], tuple[float, dict[str, PriceData]] | None]:
+    ) -> tuple[dict[str, PriceData], dict[str, PriceData]]:
         """等待必需行情，并在同一次持锁期间读取已有的参考报价。"""
         if not symbols:
             if reference_symbols and self._lock.acquire(blocking=False):
                 try:
                     if not self._closed and not self._invalid_reason and self._market_status == "ready":
-                        return {}, self._reference_quotes({}, reference_symbols)
+                        return {}, planning_references({}, reference_symbols, self._quotes)
                 finally:
                     self._lock.release()
-            return {}, None
+            return {}, {}
         self.initialize_websocket(symbols)
         deadline = clock_monotonic() + self._timeout
         while clock_monotonic() < deadline:
@@ -1418,7 +1378,7 @@ class CTPBroker(Broker):
                     raise CtpRequestError(f"行情订阅失败: {errors}")
                 if all(x in self._subscription_acks and self._quote_error(x) is None for x in symbols):
                     market_data = {x: self._quotes[x] for x in symbols}
-                    return market_data, self._reference_quotes(market_data, reference_symbols)
+                    return market_data, planning_references(market_data, reference_symbols, self._quotes)
             get_default_clock().sleep(0.05)
         with self._lock:
             diagnostics = {symbol: self._quote_diagnostic(symbol) for symbol in symbols}
@@ -1482,6 +1442,11 @@ class CTPBroker(Broker):
         """返回账户执行规则所需的交易所代码。"""
         return str(getattr(self._instruments.get(symbol), "ExchangeID", ""))
 
+    def futures_volume_bounds(self, symbol: str):
+        """按同一份柜台合约返回限价、市价的数量限制。"""
+        instrument = self._instruments.get(symbol)
+        return contract_volume_bounds(instrument, OrderType.LIMIT), contract_volume_bounds(instrument, OrderType.MARKET)
+
     def _on_trade(self, row):
         with self._lock:
             if self._closed or self._invalid_reason:
@@ -1506,9 +1471,6 @@ class CTPBroker(Broker):
         e = _error(info, name)
         if e:
             self.logger.error(str(e))
-
-    def _on_order_insert_error(self, row, info, *, source):
-        self.on_order(row, insert_error=info, source=source)
 
     def get_tick_size(self, symbol):
         """返回实验最小报价单位。"""
@@ -1684,7 +1646,7 @@ class CTPBroker(Broker):
         if r:
             if _error(info, "期权指令"):
                 self._option_actions[ref] = fail_option_action(r, info, "front")
-            else:
+            elif r.status is OptionActionStatus.PENDING:
                 self._option_actions[ref] = accept_option_action(r)
 
     def _option_error(self, row, info):
@@ -1700,7 +1662,7 @@ class CTPBroker(Broker):
         r = self._option_actions.get(ref)
         if not r:
             return
-        self._option_actions[ref] = finish_option_action(r, row)
+        self._option_actions[ref] = apply_option_report(r, row)
 
     def _option_cancel_response(self, row, info):
         ref = option_ref(row)
@@ -1715,14 +1677,10 @@ class CTPBroker(Broker):
             raise ValueError(f"未知 CTP 合约: {symbol}")
         u = str(x.UnderlyingInstrID)
         prices = self.get_market_data([symbol, u])
-        return (
-            prices[u].last_price > float(x.StrikePrice)
-            if x.OptionsType == td.THOST_FTDC_CP_CallOptions
-            else prices[u].last_price < float(x.StrikePrice)
-        )
+        return has_intrinsic_value(x, prices[u].last_price)
 
     def account_mark(self):
-        """返回渠道账户标识。"""
+        """返回交易接口账户标识。"""
         c = self._config()
         return f"ctp_{c.broker_id}_{c.investor_id}"
 

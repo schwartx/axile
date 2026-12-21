@@ -3,7 +3,7 @@ import { useId, useState } from 'react'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { PortfolioCodePreview } from '@/features/portfolio/PortfolioCodePreview'
 import { PortfolioChoiceCard, PortfolioChoiceOption } from '@/features/setup/PortfolioChoiceCard'
-import { useChannelCatalogStore } from '@/stores/channels'
+import { useBrokerCatalogStore } from '@/stores/brokers'
 import { useDomainStore } from '@/stores/domain'
 import type { PortfolioLite } from '@/types/api'
 import { portfolioMarketId } from './portfolioMarkets'
@@ -29,9 +29,9 @@ export function PortfolioChoiceList({ selectedId, onSelect, market, emptyMessage
   includeUnbound?: boolean
 }) {
   const allPortfolios = useDomainStore((s) => s.portfolios)
-  const channels = useChannelCatalogStore((s) => s.channels) ?? []
-  const marketId = market === undefined ? undefined : portfolioMarketId(channels, market)
-  const portfolios = marketId === undefined ? allPortfolios : allPortfolios?.filter(item => portfolioMarketId(channels, item.market) === marketId)
+  const brokers = useBrokerCatalogStore((s) => s.brokers) ?? []
+  const marketId = market === undefined ? undefined : portfolioMarketId(brokers, market)
+  const portfolios = marketId === undefined ? allPortfolios : allPortfolios?.filter(item => portfolioMarketId(brokers, item.market) === marketId)
   const error = useDomainStore((s) => s.portfoliosError)
   const refresh = useDomainStore((s) => s.refreshPortfolios)
   const [preview, setPreview] = useState<PortfolioLite | null>(null)

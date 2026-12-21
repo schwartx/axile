@@ -7,13 +7,13 @@ from typing import Any, cast
 
 from fastapi import APIRouter, Response
 
-from axile.channels.gm_sessions import GMSessionSettings
-from axile.channels.rebalance_signal import schedule_channel as market_channel
-from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
-from axile.common.market_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
+from axile.brokers.gm_sessions import GMSessionSettings
+from axile.brokers.rebalance_signal import schedule_broker as market_broker
+from axile.brokers.schedule_clock import SCHEDULER_TIMEZONE
+from axile.common.broker_type import BrokerType
+from axile.common.market_calendar import CalendarDecisionStatus, evaluate_broker_calendar_moment, schedule_windows
 from axile.common.schedule import account_cron
 from axile.common.serialization import from_payload
-from axile.common.trade_channel import TradeChannel
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.server.api.routes.account_support import _account_operation, _account_read_request
 from axile.server.db.models import Account
@@ -32,7 +32,7 @@ def _next_run_times(trigger, current, *, limit: int = 3) -> list[str]:
 
 
 def _next_execution_times(
-    trigger, current, channel: TradeChannel | str, *, gm_sessions: GMSessionSettings | None = None, limit: int = 3
+    trigger, current, broker_type: BrokerType | str, *, gm_sessions: GMSessionSettings | None = None, limit: int = 3
 ) -> list[str]:
     """按轻量交易日历过滤未来真正会执行的触发时间。"""
     if current is None:
@@ -46,7 +46,9 @@ def _next_execution_times(
         calendar_day = local_time.date()
         if calendar_day > last_day:
             break
-        decision = evaluate_channel_calendar_moment(channel, local_time, windows=schedule_windows(channel, gm_sessions))
+        decision = evaluate_broker_calendar_moment(
+            broker_type, local_time, windows=schedule_windows(broker_type, gm_sessions)
+        )
         if decision.status not in {CalendarDecisionStatus.AVAILABLE_CLOSED, CalendarDecisionStatus.UNAVAILABLE}:
             result.append(current.isoformat())
             current = trigger.next(current, exclusive=True)
@@ -102,13 +104,13 @@ async def account_next_run_time(
     trigger = account_cron(account)
     first = trigger.next(clock_now(tz=SCHEDULER_TIMEZONE)) if trigger else None
     next_run_times = _next_run_times(trigger, first)
-    schedule_channel = market_channel(account)
+    schedule_broker = market_broker(account)
     next_execution_times = (
         _next_execution_times(
             trigger,
             first,
-            schedule_channel,
-            gm_sessions=GMSessionSettings.from_channel_options(account.channel_options),
+            schedule_broker,
+            gm_sessions=GMSessionSettings.from_broker_options(account.broker_options),
         )
         if trigger is not None
         else []
@@ -118,10 +120,10 @@ async def account_next_run_time(
 
         preview = await schedule_preview(
             SchedulePreviewRequest(
-                trade_channel=cast("TradeChannel", schedule_channel),
+                broker_type=cast("BrokerType", schedule_broker),
                 cron_expr=account.cron_expr,
                 supplement=account.supplement,
-                channel_options=account.channel_options,
+                broker_options=account.broker_options,
                 limit=30,
             )
         )

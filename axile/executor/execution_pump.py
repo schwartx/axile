@@ -11,14 +11,14 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
-from axile.channels import get_channel
+from axile.brokers import get_broker_plugin
 from axile.common.order_param_model import OrderParamModel
 from axile.domain.execution import ExecutionKind, ExecutionReasonFamily
 from axile.executor.algorithms.core.base import AlgorithmFunc
 from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError, MarketTrade
 from axile.executor.algorithms.exceptions import execution_error_message
 from axile.executor.algorithms.utils.clock import get_default_clock
-from axile.executor.commands import validate_quote
+from axile.executor.commands import order_rejected, validate_quote
 from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.executor.models.execution_result import (
     AlgorithmResult,
@@ -30,7 +30,7 @@ from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.executor.order_cancellation import CancelNotAllowedError
 from axile.executor.pricing import ConvertedPricing
 from axile.executor.quota import AccountControlBlockedError, account_control_scope
-from axile.executor.replay_actions import replay_observer
+from axile.executor.replay_actions import record_market_trade
 from axile.executor.request import product_key
 from axile.executor.termination import ExecutionTerminated, ExecutionTerminationController
 from axile.server._native import _trading
@@ -52,7 +52,7 @@ def failure(exc: Exception) -> Failure:
         return exc.reason_code, str(exc), True, None
     if isinstance(exc, AccountControlBlockedError):
         return exc.reason_code or "COMMON.ACCOUNT_CONTROL.BLOCKED", exc.execution_error, True, None
-    if getattr(exc, "return_code", None) is not None or getattr(exc, "order_rejected", False):
+    if order_rejected(exc):
         return "COMMON.ORDER.REJECTED", execution_error_message(exc, "报单"), False, None
     return "COMMON.EXECUTION.ERROR", execution_error_message(exc), False, None
 
@@ -70,10 +70,11 @@ class Strategy:
     memory: dict[str, Any] = field(default_factory=dict)
     rejection: TargetSizingDecision | None = None
     pricing: ConvertedPricing | None = None
+    reference: PriceData | None = None
 
 
 def execution_result(engine, run, strategies, assets, method=None):
-    """在原生结论上补齐策略信息，保留渠道对定量结果的标注。"""
+    """在原生结论上补齐策略信息，保留交易接口对定量结果的标注。"""
     result = engine.execution_result(run, assets)
     for symbol, row in result["symbol_results"].items():
         strategy = strategies.get(symbol)
@@ -85,8 +86,16 @@ def execution_result(engine, run, strategies, assets, method=None):
             row["algorithm"] = method(symbol) if method else ""
         row["first_tick"] = strategy.initial if strategy else None
         row["memory"] = strategy.memory if strategy else {}
-        if strategy is None or strategy.rejection is not None:
-            row["sizing"] = strategy.rejection if strategy else None
+        if strategy is None:
+            continue
+        if (quote := strategy.reference) and quote.reference_price:
+            if strategy.initial is None or not strategy.initial.book_valid:
+                result.setdefault("replay_reference_quotes", {})[symbol] = {
+                    "price": quote.reference_price,
+                    "timestamp": quote.timestamp,
+                }
+        if strategy.rejection is not None:
+            row["sizing"] = strategy.rejection
         elif strategy.pricing is not None and row["sizing"] is not None:
             strategy.pricing.annotate(row["sizing"])
     return result
@@ -119,21 +128,13 @@ class Feed:
         self._observing = False
 
     def _quote(self, raw: PriceData) -> None:
-        if self.state.quote(self.pump.engine, raw):
+        if self._active() and self.state.quote(self.pump.engine, raw):
             self.pump.signal()
 
     def _trade(self, trade: MarketTrade) -> None:
-        if observe := replay_observer(self.owner):
-            observe(
-                f"/market_trade/{self.symbol}",
-                {
-                    "symbol": self.symbol,
-                    "price": trade.price,
-                    "quantity": trade.quantity,
-                    "source_time_us": trade.timestamp * 1000,
-                    "is_maker": trade.buyer_maker,
-                },
-            )
+        if not self._active():
+            return
+        record_market_trade(self.owner, self.symbol, trade)
         if self.state.trade(self.pump.engine, trade):
             self.pump.signal()
 
@@ -144,8 +145,11 @@ class Feed:
             self.owner._callback_dispatcher.register_price_callback(self._quote, symbols=[self.symbol])
             self._observing = True
 
+    def _active(self) -> bool:
+        return self.pump.feeds.get(self.leg) is self
+
     def _require_active(self) -> None:
-        if self.pump.feeds.get(self.leg) is not self:
+        if not self._active():
             raise RuntimeError("策略已退出")
 
     def volume(self) -> float:
@@ -198,7 +202,7 @@ class Feed:
         self._require_active()
         subscribe = getattr(self.owner._callback_dispatcher, "market_subscription", None)
         if subscribe is None:
-            raise NotImplementedError("该渠道不提供逐笔市场成交")
+            raise NotImplementedError("该交易接口不提供逐笔市场成交")
         if self.state.open_market():
             try:
                 self.owner.broker.require_market_trades(self.symbol)
@@ -211,7 +215,8 @@ class Feed:
         """解除该执行腿的全部行情订阅。"""
         if self._observing:
             self.owner._callback_dispatcher.unregister_price_callback(self._quote, symbols=[self.symbol])
-        if self.state.close_market():
+            self._observing = False
+        if self.state.close():
             self.owner._callback_dispatcher.market_subscription(self.symbol, None)
 
 
@@ -238,20 +243,14 @@ class ExecutionLoop:
     def report_progress(self, phase):
         """仿真不发布实盘进度。"""
 
-    def order_context(self, symbol):
-        """返回委托关联的托管执行信息。"""
-        return {**self.execution_context, "symbol": symbol, "algorithm": self.strategies[symbol].name}
-
     virtual = False
 
     def __init__(self, book, execution_id=None):
-        self.execution_context = {}
         self.clock = get_default_clock()
         self.book = book
         self.execution_id = execution_id or self.book.execution
         if not self.execution_id:
             raise RuntimeError("当前执行未绑定账户")
-        self.reference_quotes = {}
         self.strategies: dict[str, Strategy] = {}
         self.feeds: dict[int, Feed] = {}
         self._waiting: dict[int, tuple[int, asyncio.Future[tuple]]] = {}
@@ -325,7 +324,7 @@ class ExecutionLoop:
             with account_control_scope(self.control, command=(self.engine, cmd)):
                 return perform(cmd)
         finally:
-            self.control._signal(self.engine.discard_operation(cmd.ticket, self.control._now_ms()))
+            self.control.risk.signal(self.engine.discard_operation(cmd.ticket, self.control._now_ms()))
 
     async def _command(self, perform, make_feed, logger, cmd: Any) -> None:
         try:
@@ -339,7 +338,7 @@ class ExecutionLoop:
                 try:
                     reply = await asyncio.shield(task)
                 except asyncio.CancelledError:
-                    await task
+                    await asyncio.gather(task, return_exceptions=True)
                     raise
         except ExecutionTerminated as exc:
             if cmd.kind == "stop" or cmd.kind.startswith("cleanup_") or self.book.execution != self.execution_id:
@@ -385,7 +384,7 @@ class ExecutionLoop:
         if self._event.is_set():
             return
         if wait := getattr(self.clock, "wait_execution", None):
-            # 策略在账本挂起时不占用当前时刻。渠道命令直至 respond 后才算交还。
+            # 策略在账本挂起时不占用当前时刻。交易接口命令直至 respond 后才算交还。
             suspended = {leg for leg, future in self._waiting.values() if not future.done()}
             pending = tuple(
                 cmd.ticket for cmd in self._tasks.values() if cmd.kind != "launch" or cmd.leg not in suspended
@@ -402,7 +401,7 @@ class ExecutionLoop:
             pass
 
     def _wake_calls(self):
-        self.control.wake()
+        self.control.risk.wake()
 
     def run(self, control, *, perform, make_feed, logger, deadline, allow_resting, parallel=1) -> None:
         """驱动本轮执行引擎，仿真与托管执行分别消费结算事实。"""
@@ -415,21 +414,29 @@ class ExecutionLoop:
                 self.control.risk,
                 self.execution_id,
                 deadline,
-                (control.channel == "ctp", allow_resting),
+                (control.broker_type == "ctp", allow_resting),
                 parallel,
                 self.target if self.virtual else self.prepared,
                 self.control.instance_id,
             )
-            self.control.risk.on_change = self.signal
             try:
                 asyncio.run(self._dispatch(perform, make_feed, logger))
             except ExecutionTerminated as exc:
                 # 保留撤单证据，释放已退出的策略任务和行情引用。
                 traceback.clear_frames(exc.__traceback__)
+                if result := self.partial_result():
+                    exc.raw_result = result
                 raise
             finally:
-                self.control.risk.on_change = None
                 self.engine.release_queued()
+
+    def partial_result(self) -> dict[str, object]:
+        """只取本轮已报委托，不推算中断时的最终持仓。"""
+        symbols = {}
+        for order in self.book.execution_orders(self.execution_id):
+            row = symbols.setdefault(order.symbol, {"symbol": order.symbol, "orders": []})
+            row["orders"].append(order)
+        return {"symbol_results": symbols} if symbols else {}
 
     async def _dispatch(self, perform, make_feed, logger) -> None:
         """消费执行命令和完成通知，直至本轮结束。"""
@@ -437,12 +444,13 @@ class ExecutionLoop:
         self._loop = asyncio.get_running_loop()
         controller = self.controller
 
-        def wake(interrupted):
+        def on_change(interrupted):
             if interrupted and controller:
                 controller.cancel_event.set()
             self.signal()
 
-        self.book.on_change = wake
+        self.book.on_change = on_change
+        self.control.risk.on_change = self.signal
         wake_event = controller.cancel_event if controller else None
         if wake_event is not None:
             wake_event.notify = self.signal
@@ -461,7 +469,7 @@ class ExecutionLoop:
                     self.execution_id, self.clock.monotonic(), int(self.clock.time() * 1000)
                 )
                 if ticket is not None:
-                    self.control.notify_external(ticket)
+                    self.control.risk.notify_external(ticket)
                 self._deliver(notices)
                 for cmd in commands:
                     task = self._loop.create_task(self._command(perform, make_feed, logger, cmd))
@@ -475,7 +483,7 @@ class ExecutionLoop:
                 self._active = False
             self._error = None
             self.book.on_change = None
-
+            self.control.risk.on_change = None
             if wake_event is not None:
                 wake_event.notify = None
             if self._tasks:
@@ -506,6 +514,7 @@ class Executor(ExecutionLoop):
         self._progress_loop = loop
         self._notify = notify
         self.config = config
+        self.execution_context = {}
 
     @property
     def close_all_positions(self):
@@ -521,6 +530,10 @@ class Executor(ExecutionLoop):
             algorithm=algorithm,
         )
 
+    def order_context(self, symbol):
+        """返回委托关联的托管执行信息。"""
+        return {**self.execution_context, "symbol": symbol, "algorithm": self.strategies[symbol].name}
+
     def report_progress(self, phase: str):
         """进度观察失败不改变交易结果。"""
         self._progress_loop.call_soon_threadsafe(self._advance, phase)
@@ -533,40 +546,38 @@ class Executor(ExecutionLoop):
         self._notify()
 
     def _max_parallel_symbol_workers(self) -> int:
-        """返回系统保护与渠道能力共同允许的最大品种并发数."""
+        """返回系统保护与交易接口能力共同允许的最大品种并发数."""
         try:
-            channel_limit = get_channel(self.config.trade_channel).max_parallel_symbols
+            broker_limit = get_broker_plugin(self.config.broker_type).max_parallel_symbols
         except KeyError:
             return 1
         system_limit = _system_max_parallel_symbol_workers()
-        return system_limit if channel_limit is None else min(system_limit, channel_limit)
+        return system_limit if broker_limit is None else min(system_limit, broker_limit)
 
     def algorithm_for(self, symbol):
         """优先选用品种算法，未覆盖时使用账户算法。"""
         if self.product_algorithms:
-            key = product_key(self.config.trade_channel, symbol)
+            key = product_key(self.config.broker_type, symbol)
             return self.product_algorithms.get(key, self.algorithm)
         return self.algorithm
 
     def method(self, symbol):
         """未实际下单的品种也使用本轮选中的算法记录。"""
-        return str(self.algorithm_for(symbol).get("method") or self.algorithm.get("method", "SINGLE-MAKER"))
+        return str(self.algorithm_for(symbol)["method"])
 
     def prepare(self, evidence, market, *, target: PortfolioTarget | None, limits, model, read_assets, resolve):
         """准备本轮资产、执行计划与交易时段。"""
         from axile.executor import planning
 
         self.controller.checkpoint(self.book)
-        if self.close_all_positions:
-            self.snapshot = read_assets()
-
-        self.forbidden_symbols, self.risk_symbols = limits
-        self.algorithm = evidence["algorithm"]
+        # 历史账户允许空配置，未单独覆盖的品种沿用原默认算法。
+        self.algorithm = evidence["algorithm"] or {"method": "SINGLE-MAKER"}
         self.product_algorithms = evidence.get("product_algorithms", {})
         self.gm_session = evidence.get("gm_session")
-        self.last_target = {}
+        previous = {}
         if self.close_all_positions:
-            current, self.last_target = _trading.clear_targets(
+            self.snapshot = read_assets()
+            current, previous = _trading.clear_targets(
                 self.book,
                 model in (OrderParamModel.OFFSET, OrderParamModel.POSITION_SIDE),
             )
@@ -576,9 +587,8 @@ class Executor(ExecutionLoop):
         self.target, self.trade_rules, self.forbidden_symbols, self.risk_symbols, self.last_target = resolve(
             target,
             self.config,
-            self.forbidden_symbols,
-            self.risk_symbols,
-            self.last_target,
+            *limits,
+            previous,
         )
         if not self.close_all_positions:
             self.snapshot = read_assets(

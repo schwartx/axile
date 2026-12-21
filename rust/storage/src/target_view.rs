@@ -19,7 +19,7 @@ fn valid_targets(value: &Value) -> bool {
 
 fn extend_aliases<'a>(
     aliases: &mut HashMap<String, String>,
-    channel: &str,
+    broker_type: &str,
     canonicalize: Option<&Canonicalize<'_>>,
     keys: impl Iterator<Item = &'a String>,
 ) -> Result<(), AnalysisError> {
@@ -31,7 +31,7 @@ fn extend_aliases<'a>(
         .cloned()
         .collect();
     if !missing.is_empty() {
-        aliases.extend(canonicalize(channel, missing.into_iter().collect())?);
+        aliases.extend(canonicalize(broker_type, missing.into_iter().collect())?);
     }
     Ok(())
 }
@@ -47,10 +47,19 @@ fn symbol<'a>(aliases: &'a HashMap<String, String>, name: &'a str) -> &'a str {
     aliases.get(name).map_or(name, String::as_str)
 }
 
-fn weights(value: &Value, aliases: &HashMap<String, String>) -> Map<String, Value> {
-    fields(value)
-        .map(|(key, number)| (symbol(aliases, key).to_owned(), number.clone()))
-        .collect()
+fn weights(value: &Value, aliases: &HashMap<String, String>) -> Option<Map<String, Value>> {
+    let mut result = Map::new();
+    for (key, number) in value.as_object()? {
+        let weight = number.as_f64()?;
+        if !weight.is_finite() {
+            return None;
+        }
+        let previous = result.insert(symbol(aliases, key).to_owned(), number.clone());
+        if previous.is_some_and(|other| other.as_f64() != Some(weight)) {
+            return None;
+        }
+    }
+    Some(result)
 }
 
 fn mode(snapshot: &Value) -> &str {
@@ -148,33 +157,13 @@ fn row(raw: &Value, kind: &str) -> Option<Value> {
     Some(result)
 }
 
-pub(crate) fn ready_row(raw: &Value, kind: &str) -> bool {
-    raw["status"] == "SIZED"
-        && raw
-            .get("sizing_mode")
-            .and_then(Value::as_str)
-            .unwrap_or("weight")
-            == kind
-        && raw["target_quantity"].as_f64().is_some_and(f64::is_finite)
-        && raw["reason_code"].is_string()
-        && NUMBER_FIELDS
-            .iter()
-            .chain(["account_weight"].iter())
-            .all(|field| {
-                let value = &raw[*field];
-                value.is_null() || value.as_f64().is_some_and(f64::is_finite)
-            })
-        && conversion(&raw["value_conversion"]).is_some()
-}
-
 fn rows(
     evidence: &Value,
-    snapshot: &Value,
+    kind: &str,
     aliases: &HashMap<String, String>,
+    strategy: &Map<String, Value>,
+    targets: &Map<String, Value>,
 ) -> Map<String, Value> {
-    let strategy = weights(&snapshot["raw_weights"], aliases);
-    let targets = weights(&snapshot["normalized_weights"], aliases);
-    let kind = mode(snapshot);
     let mut rows = Map::new();
     for (key, raw) in fields(&evidence["sizings"]) {
         let Some(mut row) = row(raw, kind) else {
@@ -219,7 +208,13 @@ struct Sizing {
     inflight: bool,
 }
 
-fn sizing(snapshot: &Value, evidence: &Value, aliases: &HashMap<String, String>) -> Sizing {
+fn sizing(
+    snapshot: &Value,
+    evidence: &Value,
+    aliases: &HashMap<String, String>,
+    strategy: &Map<String, Value>,
+    required: &Map<String, Value>,
+) -> Sizing {
     let mut result = Sizing {
         status: if snapshot["source"] == "manual" || snapshot["execution_id"].is_null() {
             "pending_execution"
@@ -246,8 +241,7 @@ fn sizing(snapshot: &Value, evidence: &Value, aliases: &HashMap<String, String>)
         };
         return result;
     }
-    result.rows = rows(evidence, snapshot, aliases);
-    let required = weights(&snapshot["normalized_weights"], aliases);
+    result.rows = rows(evidence, mode(snapshot), aliases, strategy, required);
     let quantities: Map<String, Value> = result
         .rows
         .iter()
@@ -278,11 +272,11 @@ fn equal_targets(
     targets: &Map<String, Value>,
     aliases: &HashMap<String, String>,
 ) -> bool {
-    if mode(previous) != mode_name || !valid_targets(&previous["normalized_weights"]) {
+    let Some(prior) = weights(&previous["normalized_weights"], aliases) else {
         return false;
-    }
-    let prior = weights(&previous["normalized_weights"], aliases);
-    targets.len() == prior.len()
+    };
+    mode(previous) == mode_name
+        && targets.len() == prior.len()
         && targets.iter().all(|(key, value)| {
             value
                 .as_f64()
@@ -291,7 +285,7 @@ fn equal_targets(
         })
 }
 
-pub(crate) fn empty() -> Value {
+fn empty() -> Value {
     public(
         &Value::Null,
         Value::Null,
@@ -301,14 +295,43 @@ pub(crate) fn empty() -> Value {
     )
 }
 
+pub(crate) fn portfolio(snapshot: Option<Value>) -> Result<Value, AnalysisError> {
+    let Some(snapshot) = snapshot else {
+        return Ok(empty());
+    };
+    if !valid_targets(&snapshot["raw_weights"]) {
+        return Err(AnalysisError::new("TARGET_INVALID", "组合目标快照权重无效"));
+    }
+    if !matches!(
+        snapshot["source"].as_str(),
+        Some("manual" | "execution" | "signal")
+    ) {
+        return Err(AnalysisError::new("TARGET_INVALID", "组合目标快照来源无效"));
+    }
+    if !matches!(mode(&snapshot), "weight" | "quantity") {
+        return Err(AnalysisError::new("TARGET_INVALID", "组合目标快照口径无效"));
+    }
+    let mut view = public(
+        &snapshot,
+        Value::Null,
+        Value::Null,
+        Value::Null,
+        Value::Null,
+    );
+    if mode(&snapshot) == "weight" {
+        view["weights"] = view["raw_targets"].clone();
+    }
+    Ok(view)
+}
+
 pub(crate) fn account(
     bundle: &Value,
-    channel: &str,
+    broker_type: &str,
     canonicalize: Option<&Canonicalize<'_>>,
 ) -> Result<Value, AnalysisError> {
     project(
         &bundle["snapshot"],
-        channel,
+        broker_type,
         canonicalize,
         || Ok(bundle["previous"].as_array().cloned().unwrap_or_default()),
         |id| Ok(bundle["executions"][id].clone()),
@@ -317,7 +340,7 @@ pub(crate) fn account(
 
 pub(crate) fn project(
     snapshot: &Value,
-    channel: &str,
+    broker_type: &str,
     canonicalize: Option<&Canonicalize<'_>>,
     read_history: impl FnOnce() -> Result<Vec<Value>, AnalysisError>,
     mut read_sizing: impl FnMut(&str) -> Result<Value, AnalysisError>,
@@ -325,7 +348,7 @@ pub(crate) fn project(
     if snapshot.is_null() {
         return Ok(empty());
     }
-    if channel == crate::accounts::SIGNAL_CHANNEL && snapshot["signal_quantities"].is_object() {
+    if broker_type == crate::accounts::SIGNAL_BROKER && snapshot["signal_quantities"].is_object() {
         let targets = &snapshot["normalized_weights"];
         let quantities = if mode(snapshot) == "quantity" {
             targets
@@ -347,18 +370,6 @@ pub(crate) fn project(
             Value::Null,
         ));
     }
-    if !valid_targets(&snapshot["normalized_weights"])
-        || (!snapshot["raw_weights"].is_null() && !valid_targets(&snapshot["raw_weights"]))
-    {
-        let mut view = empty();
-        view["target_mode"] = json!(mode(snapshot));
-        view["calculated_at"] = snapshot["calculated_at"].clone();
-        view["sizing"] = json!({
-            "status":"unavailable","rows":{}, "execution_id":snapshot["execution_id"],
-            "calculated_at":snapshot["calculated_at"]
-        });
-        return Ok(view);
-    }
     let current = snapshot["execution_id"]
         .as_str()
         .map(&mut read_sizing)
@@ -367,12 +378,27 @@ pub(crate) fn project(
     let mut aliases = HashMap::new();
     extend_aliases(
         &mut aliases,
-        channel,
+        broker_type,
         canonicalize,
         sizing_keys(snapshot, &current),
     )?;
     let normalized = weights(&snapshot["normalized_weights"], &aliases);
-    let mut projection = sizing(snapshot, &current, &aliases);
+    let raw = if snapshot["raw_weights"].is_null() {
+        Some(Map::new())
+    } else {
+        weights(&snapshot["raw_weights"], &aliases)
+    };
+    let (Some(normalized), Some(raw)) = (normalized, raw) else {
+        let mut view = empty();
+        view["target_mode"] = json!(mode(snapshot));
+        view["calculated_at"] = snapshot["calculated_at"].clone();
+        view["sizing"] = json!({
+            "status":"unavailable","rows":{}, "execution_id":snapshot["execution_id"],
+            "calculated_at":snapshot["calculated_at"]
+        });
+        return Ok(view);
+    };
+    let mut projection = sizing(snapshot, &current, &aliases, &raw, &normalized);
     let mut used_execution = &snapshot["execution_id"];
     let mut used_at = &snapshot["calculated_at"];
     let history;
@@ -380,7 +406,7 @@ pub(crate) fn project(
         history = read_history()?;
         extend_aliases(
             &mut aliases,
-            channel,
+            broker_type,
             canonicalize,
             history
                 .iter()
@@ -397,13 +423,12 @@ pub(crate) fn project(
                 .unwrap_or(Value::Null);
             extend_aliases(
                 &mut aliases,
-                channel,
+                broker_type,
                 canonicalize,
                 sizing_keys(prior, &evidence),
             )?;
-            let mut candidate = sizing(prior, &evidence, &aliases);
+            let candidate = sizing(prior, &evidence, &aliases, &raw, &normalized);
             if candidate.quantities.is_some() {
-                candidate.rows = rows(&evidence, snapshot, &aliases);
                 projection = candidate;
                 used_execution = &prior["execution_id"];
                 used_at = &prior["calculated_at"];
@@ -414,7 +439,6 @@ pub(crate) fn project(
             projection.status = "pending_execution";
         }
     }
-    let raw = weights(&snapshot["raw_weights"], &aliases);
     Ok(public(
         snapshot,
         Value::Object(normalized),

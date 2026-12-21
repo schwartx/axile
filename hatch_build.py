@@ -38,7 +38,7 @@ def verify_trading(module):
         raise RuntimeError('Missing account risk control')
     if not all(callable(getattr(module.Executor, method, None)) for method in ('advance', 'respond', 'strategy_position', 'execution_result')):
         raise RuntimeError('Missing execution engine')
-    if not all(callable(getattr(module.MarketFeed, method, None)) for method in ('quote', 'watch', 'request')):
+    if not all(callable(getattr(module.MarketFeed, method, None)) for method in ('quote', 'watch', 'request', 'close')):
         raise RuntimeError('Missing execution market feed')
     basis = module.AccountAssets(available_cash=1, total_asset=1, market_value=0, currency="USD", update_time="1970-01-01T00:00:00Z", source="live")
     if not module.AccountLedger().install_assets(basis, None, (None, None), None, None):
@@ -53,8 +53,8 @@ def verify_trading(module):
 verify_trading(module._trading)
 if getattr(module, 'ANALYSIS_FACT_SCHEMA', None) != 42:
     raise RuntimeError('Native extension requires analysis fact schema 42')
-if getattr(module, 'PUBLIC_HEAD', None) != '0052':
-    raise RuntimeError('Native extension requires public migration head 0052')
+if getattr(module, 'PUBLIC_HEAD', None) != '0053':
+    raise RuntimeError('Native extension requires public migration head 0053')
 if getattr(module, 'EXECUTION_REPLAY_SCHEMA', None) != 2 or not hasattr(module.ExecutionReplayWriter, 'append_bytes'):
     raise RuntimeError('Native extension requires execution replay schema 2')
 if getattr(module, 'TRANSFER_PACKAGE_VERSION', None) != 1:
@@ -69,7 +69,7 @@ required = (
     'migration_current', 'migration_check', 'migration_upgrade', 'migration_downgrade',
     'execution_notification_context', 'execution_result_view',
     'list_execution_events_json', 'list_execution_artifacts_json',
-    'account_public', 'cash_flow_operation', 'account_archive', 'execution_read', 'supplement_has_execution_steps',
+    'account_public', 'cash_flow_operation', 'account_archive', 'execution_read', 'supplement_create_group',
     'resident_accounts', 'notifications_get_system_json',
     'AccountControlOverride', 'EffectiveAccountControlPolicy',
     'notifications_pending', 'execution_accepted', 'execution_started', 'execution_receipts', 'execution_cancel_requested', 'execution_receipt', 'control_open', 'control_flush', 'control_recover', 'resolve_control_policy',

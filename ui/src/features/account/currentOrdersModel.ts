@@ -22,7 +22,7 @@ export function mergeReceipts(server: CancelReceipt[], local: CancelReceipt[]): 
   for (const receipt of [...local, ...server]) {
     const key = currentOrderKey(receipt)
     const previous = merged.get(key)
-    // 渠道确认的订单终态跨请求生效；请求创建时间不能表示终态的观测先后。
+    // 交易接口确认的订单终态跨请求生效；请求创建时间不能表示终态的观测先后。
     if (receipt.state === 'terminal') { merged.set(key, receipt); continue }
     if (previous?.state === 'terminal') continue
     if (previous?.request_id === receipt.request_id && previous.state === 'failed' && receipt.state !== 'failed') continue

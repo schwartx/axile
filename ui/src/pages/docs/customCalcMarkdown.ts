@@ -10,14 +10,14 @@ export const EXECUTION_TRIGGERS = [
 ]
 
 export const CONTEXT_MODES: ContextMode[] = [
-  { item: '账户与行情', sample: '渠道预设或用户配置的固定快照；未配置行情明确报错', real: '当前账户、持仓、行情和订单' },
+  { item: '账户与行情', sample: '交易接口预设或用户配置的固定快照；未配置行情明确报错', real: '当前账户、持仓、行情和订单' },
   { item: '查询能力', sample: '仅提供资产、行情及空挂单 / 成交查询，不提供交易方法', real: '读取已连接账户的资产、行情、挂单和成交' },
   { item: '运行位置', sample: '一次性子进程', real: '账户的常驻 worker' },
-  { item: '渠道副作用', sample: '不连接真实渠道', real: '查询可访问真实柜台并消耗查询额度' },
+  { item: '交易接口副作用', sample: '不连接真实交易接口', real: '查询可访问真实柜台并消耗查询额度' },
 ]
 
 export const CONTEXT_FIELDS: ContextField[] = [
-  { name: 'settings', type: 'ContextSettings', desc: '只读执行配置：long_leverage、short_leverage、weight_precision；杠杆已解析渠道默认值。工作台的临时杠杆只覆盖本次试跑，显式保存后才修改账户。模拟账户的资金、持仓、行情及杠杆由渠道预设起步，配置保存在本浏览器；每次试跑重新复制快照，不回写运行中的修改；权重精度默认 0.01；权重模式在执行层应用杠杆和精度，数量模式跳过这两项缩放' },
+  { name: 'settings', type: 'ContextSettings', desc: '只读执行配置：long_leverage、short_leverage、weight_precision；杠杆已解析交易接口默认值。工作台的临时杠杆只覆盖本次试跑，显式保存后才修改账户。模拟账户的资金、持仓、行情及杠杆由交易接口预设起步，配置保存在本浏览器；每次试跑重新复制快照，不回写运行中的修改；权重精度默认 0.01；权重模式在执行层应用杠杆和精度，数量模式跳过这两项缩放' },
   { name: 'account', type: 'AccountAssets', desc: '本次计算内缓存的账户资产快照' },
   { name: 'positions', type: 'list[Position]', desc: 'account.positions 的便捷入口' },
   { name: 'get_positions(symbol=None, direction=None)', type: 'list[Position]', desc: '按标的和多空方向筛选持仓' },
@@ -35,9 +35,9 @@ export const CONTRACT_CODE = `def calculate_portfolio(context):
 export const CALC_EXAMPLES: CalcExample[] = [
   { key: 'fixed', title: '固定目标权重', desc: '不依赖账户状态；适合固定配置或作为最小模板。', code: `def calculate_portfolio(context):
     return {"rb2610": 0.5, "ag2612": 0.5}` },
-  { key: 'quantity', title: '直接指定目标数量', desc: '期货使用整手；支持小数数量的渠道使用原生交易单位。目标不随账户权益和杠杆缩放。', code: `def calculate_portfolio(context):
+  { key: 'quantity', title: '直接指定目标数量', desc: '期货使用整手；支持小数数量的交易接口使用原生交易单位。目标不随账户权益和杠杆缩放。', code: `def calculate_portfolio(context):
     return {"mode": "quantity", "targets": {"rb2701": 3, "ag2612": -2}}` },
-  { key: 'position', title: '根据当前持仓调整目标', desc: '使用统一持仓模型，不依赖具体交易渠道。', code: `def calculate_portfolio(context):
+  { key: 'position', title: '根据当前持仓调整目标', desc: '使用统一持仓模型，不依赖具体交易接口。', code: `def calculate_portfolio(context):
     rb_positions = context.get_positions("rb2610")
     has_rb = any(position.volume > 0 for position in rb_positions)
     return {"rb2610": 0.25 if has_rb else 0.5}` },
@@ -65,8 +65,8 @@ export const CONTRACT_RULES = [
   '函数必须且只能接收一个 `context` 参数。',
   '旧的 `dict[str, float]` 按权重解释；数量模式显式返回 `{"mode": "quantity", "targets": {"rb2701": 3}}`。品种键必须为字符串，目标值必须是有限数字，布尔值不算数字。',
   '正数表示目标多头，负数表示目标空头，`0.5` 表示半仓；空字典 `{}` 表示目标空仓。',
-  '返回值表示完整目标持仓，不是买卖增量。数量模式跳过杠杆、权重精度和资金换算，保留渠道数量规则和执行控制；同一返回值不混用两种口径。',
-  '标的格式由渠道决定；使用组合创建时针对该市场生成的默认代码最稳妥。',
+  '返回值表示完整目标持仓，不是买卖增量。数量模式跳过杠杆、权重精度和资金换算，保留交易接口数量规则和执行控制；同一返回值不混用两种口径。',
+  '标的格式由交易接口决定；使用组合创建时针对该市场生成的默认代码最稳妥。',
 ]
 
 function table(headers: string[], rows: string[][]): string {
@@ -93,7 +93,7 @@ ${bullets(EXECUTION_TRIGGERS)}
 
 ${modes}
 
-试跑默认使用对应渠道的模拟账户，可在横向设置弹窗编辑资金、持仓、行情、合约扩展字段和执行杠杆，并恢复渠道预设。配置仅保存在本浏览器，各渠道独立；修改配置后旧试跑结果标为过期。缺少行情明确报错，不自动生成价格。模拟结果不写入正式生效目标；正式刷新需要真实账户。
+试跑默认使用对应交易接口的模拟账户，可在横向设置弹窗编辑资金、持仓、行情、合约扩展字段和执行杠杆，并恢复交易接口预设。配置仅保存在本浏览器，各交易接口独立；修改配置后旧试跑结果标为过期。缺少行情明确报错，不自动生成价格。模拟结果不写入正式生效目标；正式刷新需要真实账户。
 
 > 试跑不会自动执行返回的目标。脚本仍能调用外部交易接口，请只运行可信脚本。
 

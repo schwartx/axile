@@ -5,7 +5,7 @@ from __future__ import annotations
 from functools import partial
 from typing import Literal
 
-from axile.executor import catalog_execution, planning
+from axile.executor import catalog_execution
 from axile.executor.account_estimate import estimate_last
 from axile.executor.quota import dispatch
 from axile.executor.tq.converters import to_order
@@ -48,7 +48,7 @@ def probe(broker, ledger, guard):
     broker.connection.step("account_assets", "running")
     catalog = LocalInstrumentCatalogProvider()
     try:
-        catalog.bind(partial(_query_catalog, broker, send), channel="tq")
+        catalog.bind(partial(_query_catalog, broker, send), broker_type="tq")
         ensure = partial(catalog_execution.load_symbols, broker, catalog, check_catalog=broker._catalog_checkpoint)
         return _observe(broker, ledger, send, ensure, None, False)
     finally:
@@ -92,14 +92,6 @@ def _query_catalog(broker, send, symbols, timeout=None):
 
 def _catalog_related_symbols(runtime) -> list[str]:
     return dispatch(runtime, "query_positions", runtime.broker._require_runtime().catalog_related_symbols)
-
-
-def prepare_order(runtime, symbol, order_type, volume, kwargs):
-    """确定天勤开平标志并检查单笔数量。"""
-    _, maximum = planning.get_order_volume_bounds(runtime, symbol, order_type, kwargs.pop("trade_rule", None))
-    if maximum is not None and volume > maximum:
-        raise ValueError(f"TqSdk 委托数量 {volume} 超过单笔上限 {maximum}")
-    catalog_execution.ensure_instrument_symbols(runtime, [symbol])
 
 
 def on_order(broker, ledger, report, *, reset=False, cancel_error=None):

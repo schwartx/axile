@@ -30,7 +30,7 @@ function fmtLev(v: number | null): string {
   return v == null ? '—' : `${Number.isInteger(v) ? v : v.toFixed(1)}×`
 }
 
-/** 杠杆摘要；渠道不暴露空头档时只报多头。 */
+/** 杠杆摘要；交易接口不暴露空头档时只报多头。 */
 export function describeLeverage(
   longLeverage: number | null,
   shortLeverage: number | null,
@@ -77,7 +77,7 @@ export function readAccountConfigSummary(accountId: number): AccountConfigSummar
 /**
  * 由账户真源计算并写入摘要缓存。
  *
- * ``showShortLeverage`` 来自渠道目录；同一账户在各页渠道一致，文本不会因写入侧漂移。
+ * ``showShortLeverage`` 来自交易接口目录；同一账户在各页交易接口一致，文本不会因写入侧漂移。
  */
 export function writeAccountConfigSummary(
   accountId: number,

@@ -1,7 +1,7 @@
 """接入 TQ 交易 SDK。"""
 
 
-def bind_channel(runtime):
+def bind_broker(runtime):
     """连接柜台回报与账本。"""
     broker, ledger = runtime.broker, runtime.ledger
     from functools import partial
@@ -10,7 +10,7 @@ def bind_channel(runtime):
     from axile.executor.tq import fills
 
     def bind_catalog():
-        runtime.catalog.bind(partial(fills._query_catalog, broker, partial(dispatch, runtime)), channel="tq")
+        runtime.catalog.bind(partial(fills._query_catalog, broker, partial(dispatch, runtime)), broker_type="tq")
 
     bind_reports(broker, ledger, catalog=bind_catalog)
 

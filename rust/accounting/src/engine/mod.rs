@@ -14,7 +14,7 @@ use crate::control::Risk;
 use crate::execution::same;
 use crate::resident::{invalid, runtime, Key, LedgerResult, Resident};
 pub use orders::{position_side, Condition, Intent, OrderView, PositionView, Submission};
-pub use results::{EvidenceView, ResultRow, Summary};
+pub use results::{ResultRow, Summary};
 use std::collections::{HashMap, HashSet, VecDeque};
 pub use targets::{
     futures_scope, pricing_rejection, session_end, Candidate, Deadlines, Input, PricingIssue,
@@ -55,7 +55,6 @@ pub struct Rules {
     pub offset: bool,
     pub dual: bool,
     pub stock: bool,
-    pub protect: bool,
     pub clear: bool,
     pub step: Option<f64>,
     pub min_notional: f64,
@@ -247,7 +246,7 @@ struct Job {
 
 impl Rules {
     fn managed(&self) -> bool {
-        self.offset && (self.clear || self.protect)
+        self.offset && (self.clear || self.close.as_ref().is_some_and(|policy| policy.protect))
     }
 }
 
@@ -341,7 +340,7 @@ impl Driver {
         book.require_execution(Some(execution))?;
         risk.control(&control)?;
         if parallel == 0 {
-            return Err(invalid("渠道并发限制无效"));
+            return Err(invalid("交易接口并发限制无效"));
         }
         if book.session.execution.command_owner.is_some() {
             return Err(runtime("账户执行引擎已启动"));
@@ -398,9 +397,7 @@ impl Driver {
         now: f64,
     ) -> LedgerResult<()> {
         self.require_owner(book, run)?;
-        if let Some((key, _, _)) = self.dispatching.remove(&cmd.ticket) {
-            risk.quota.release(key, 0);
-        }
+        self.discard_operation(risk, cmd.ticket, 0);
         if cmd.leg == 0 {
             if self.pending != Some(cmd.ticket) {
                 return Err(runtime("失效的账户操作回执"));
@@ -443,17 +440,15 @@ impl Driver {
         Ok(())
     }
     /// 报撤进入额度队列、重新获准和实际发送共用同一份意图。已终态的撤单无需再发。
-    pub fn check_command(
+    fn check_command(
         &self,
         book: &Resident,
-        run: &str,
         leg: u64,
         ticket: u64,
         now: f64,
         cancel: Option<&Key>,
         place_wait: Option<f64>,
     ) -> Result<bool, Failure> {
-        self.require_owner(book, run)?;
         let limit = self.deadline.unwrap_or(f64::INFINITY);
         if let Some(key) = cancel {
             if book.session.is_terminal(key) {

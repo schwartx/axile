@@ -139,7 +139,7 @@ function RulesDialog({ close }: { close: () => void }) {
           <div className="min-h-0 overflow-hidden"><div className="space-y-3 rounded-lg bg-fill p-3">
             <p className="text-ink-2">按品种下载到期最晚的在市合约。全量更新会覆盖已有参数，包括手工修改。</p>
             <fieldset disabled={busy} className="flex flex-wrap items-center justify-between gap-2">
-              <SignalAccountPicker channel="ctp" label="下载来源" accountId={account} onChange={setAccount} showConnection />
+              <SignalAccountPicker broker_type="ctp" label="下载来源" accountId={account} onChange={setAccount} showConnection />
               {!progress && <div className="flex flex-wrap gap-2">
                 <button type="button" className={catalogButton} disabled={!account || !missing.length} onClick={() => void download(missing)}>
                   补齐缺失 {missing.length} 个品种

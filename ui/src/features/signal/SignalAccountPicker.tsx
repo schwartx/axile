@@ -3,8 +3,8 @@ import { AccountConnectionStatus } from '@/features/account/AccountConnectionSta
 import { useDomainStore } from '@/stores/domain'
 import { signalAccountCandidates } from './signalAccountSources'
 
-export function SignalAccountPicker({ channel, accountId, onChange, label, alternative, showConnection = false }: {
-  channel: string
+export function SignalAccountPicker({ broker_type, accountId, onChange, label, alternative, showConnection = false }: {
+  broker_type: string
   accountId: number | null
   onChange: (id: number | null) => void
   label: string
@@ -13,7 +13,7 @@ export function SignalAccountPicker({ channel, accountId, onChange, label, alter
 }) {
   const accounts = useDomainStore(state => state.accounts)
   const error = useDomainStore(state => state.accountsError)
-  const sources = signalAccountCandidates(accounts, channel)
+  const sources = signalAccountCandidates(accounts, broker_type)
   const options = sources.map(item => ({ value: item.account_id, label: item.name }))
   const missing = accounts && accountId != null && !sources.some(item => item.account_id === accountId)
   return <div className="grid min-w-0 justify-items-end gap-1.5">
@@ -27,6 +27,6 @@ export function SignalAccountPicker({ channel, accountId, onChange, label, alter
     </div>
     {error && <span className="text-xs text-warn">{error.message}</span>}
     {missing && <p role="alert" className="text-xs text-warn">账户已归档或删除，请重新选择</p>}
-    {accounts && !sources.length && !alternative && !missing && <p className="text-xs text-warn">请先添加{channel === 'ctp' ? ' CTP ' : '该市场的'}账户，或关闭跟随</p>}
+    {accounts && !sources.length && !alternative && !missing && <p className="text-xs text-warn">请先添加{broker_type === 'ctp' ? ' CTP ' : '该市场的'}账户，或关闭跟随</p>}
   </div>
 }

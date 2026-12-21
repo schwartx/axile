@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 
-from axile.common.market_calendar import CalendarDecisionStatus, evaluate_channel_calendar_day
+from axile.common.market_calendar import CalendarDecisionStatus, evaluate_broker_calendar_day
 from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.server._native import _core
@@ -30,7 +30,7 @@ router = APIRouter()
 async def _ctp_account(account_id: int) -> Account:
     account = await _get_account_or_404(account_id)
     ensure_account_current(account)
-    if str(account.trade_channel) != "ctp":
+    if str(account.broker_type) != "ctp":
         raise HTTPException(422, detail="结算单查询仅支持 CTP 账户")
     return account
 
@@ -102,7 +102,7 @@ async def query_settlement_statement(
             return cached
     status = None
     if trading_day and trading_day < clock_now(tz=ZoneInfo("Asia/Shanghai")).date():
-        status = evaluate_channel_calendar_day("ctp", trading_day).status
+        status = evaluate_broker_calendar_day("ctp", trading_day).status
         if status == CalendarDecisionStatus.AVAILABLE_CLOSED and not refresh:
             return {"documents": []}
     result = await _fetch_statement(account, day)

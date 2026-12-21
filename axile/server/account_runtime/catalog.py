@@ -7,6 +7,7 @@ import concurrent.futures
 import json
 from collections.abc import Callable
 from functools import cache
+from itertools import batched
 from uuid import uuid4
 
 import grpc
@@ -20,10 +21,11 @@ from axile.executor.instrument_catalog import (
 )
 from axile.executor.instrument_catalog_records import Instrument
 from axile.server.account_runtime import account_pb2 as pb
+from axile.server.portfolio_runner import QUERY_BATCH_SIZE
 
 
 def wire(row: Instrument) -> pb.Instrument:
-    """保留可选规格和渠道静态扩展。"""
+    """保留可选规格和交易接口静态扩展。"""
     return pb.Instrument(
         exchange=row.exchange,
         symbol=row.symbol,
@@ -56,7 +58,7 @@ class CatalogProvider:
         self.account = account
         self.last_execution = ""
         self._priority = None
-        self.channel = ""
+        self.broker_type = ""
         self.epoch = ""
         self.query: Callable[[list[str] | None], list[Instrument]] | None = None
         self._stream = None
@@ -101,7 +103,7 @@ class CatalogProvider:
                 raise CatalogError("合约目录连接已结束")
             context, ended = self._stream
             demand.source_epoch = self.epoch
-            demand.channel = self.channel
+            demand.broker_type = self.broker_type
             demand.enabled = self.account.is_started
             demand.last_execution = self.last_execution
             try:
@@ -135,12 +137,15 @@ class CatalogProvider:
 
     def contract_parameters(self, account_id, symbols):
         """经现有目录流请求另一个账户提供的只读参数。"""
-        reply = self._request(pb.CatalogDemand(parameter_account_id=account_id, symbols=symbols), 60)
-        return json.loads(reply.parameters_json)
+        parameters = {}
+        for batch in batched(symbols, QUERY_BATCH_SIZE):
+            reply = self._request(pb.CatalogDemand(parameter_account_id=account_id, symbols=batch), 60)
+            parameters.update(json.loads(reply.parameters_json))
+        return parameters
 
-    def bind(self, query: Callable[[list[str] | None], list[Instrument]], *, channel: str = "") -> None:
+    def bind(self, query: Callable[[list[str] | None], list[Instrument]], *, broker_type: str = "") -> None:
         """绑定每次实际登录的来源身份。"""
-        self.epoch, self.query, self.channel = uuid4().hex, query, channel
+        self.epoch, self.query, self.broker_type = uuid4().hex, query, broker_type
         self._request(pb.CatalogDemand(), 5)
 
     def close(self) -> None:
@@ -189,18 +194,6 @@ async def close_catalog():
     _priorities.clear()
 
 
-def _register(process, enabled, recent):
-    if process.source:
-        source, channel, epoch = process.source
-        get_catalog().register(
-            source,
-            source_query(process, epoch, asyncio.get_running_loop()),
-            channel=channel,
-            enabled=enabled,
-            last_execution=recent,
-        )
-
-
 async def share_catalog(process):
     """流失联只重建目录来源，不重发交易 RPC。"""
     while process.alive():
@@ -216,7 +209,7 @@ async def _share(process):
 
     catalog = get_catalog()
     stream = process.stub.ShareCatalog()
-    source = None
+    query = None
     registered = None
     try:
         async for demand in stream:
@@ -226,13 +219,19 @@ async def _share(process):
             _priorities[key] = recent
             current = demand.source_epoch, enabled, recent
             if current != registered:
-                if source:
-                    catalog.unregister(source)
+                epoch = demand.source_epoch
+                source = f"{process.instance_id}:{epoch}" if epoch else None
+                if source != process.source:
+                    if process.source:
+                        catalog.unregister(process.source)
+                    process.source = source
+                    query = source_query(process, epoch, asyncio.get_running_loop()) if source else None
                 registered = current
-                source = f"{process.instance_id}:{demand.source_epoch}" if demand.source_epoch else None
-                process.source = (source, demand.channel, demand.source_epoch) if source else None
-                _register(process, enabled, recent)
-            if enabled and source and not demand.symbols:
+                if source and query:
+                    catalog.register(
+                        source, query, broker_type=demand.broker_type, enabled=enabled, last_execution=recent
+                    )
+            if enabled and process.source and not demand.symbols:
                 arm_catalog_preheat()
             reply = pb.CatalogReply()
             if demand.symbols:
@@ -252,7 +251,7 @@ async def _share(process):
                             catalog.ensure_with_status,
                             list(demand.symbols),
                             timeout=demand.timeout if demand.HasField("timeout") else None,
-                            source_name=source,
+                            source_name=process.source,
                             require_specs=demand.require_specs,
                             cache_only=demand.cache_only,
                         )
@@ -266,9 +265,9 @@ async def _share(process):
             await stream.write(reply)
     finally:
         stream.cancel()
-        if source:
-            catalog.unregister(source)
-        process.source = None
+        if process.source:
+            catalog.unregister(process.source)
+            process.source = None
 
 
 def source_query(process, epoch, loop):

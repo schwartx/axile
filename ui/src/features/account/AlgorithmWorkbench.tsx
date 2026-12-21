@@ -12,14 +12,14 @@ import { AlgorithmEditor } from '@/features/setup/AlgorithmEditor'
 import { describeAlgorithmRef } from '@/features/setup/algorithms'
 import { algorithmScheduleErrors, algorithmStartChange, algorithmTimeLabel, type AlgorithmRuleDraft } from '@/features/account/algorithmSchedule'
 import { withViewTransition } from '@/lib/viewTransition'
-import type { AlgorithmRef, AlgorithmSlot, TradeChannel } from '@/types/api'
+import type { AlgorithmRef, AlgorithmSlot, BrokerType } from '@/types/api'
 
 const deleteButtonClass = "ml-auto inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-chip border border-line bg-fill/40 px-2.5 py-1.5 text-xs text-ink-1 transition-colors duration-150 hover:border-warn/50 hover:bg-warn/5 hover:text-warn active:bg-warn/10 focus-visible:outline-2 focus-visible:outline-accent motion-reduce:transition-none"
 
 interface Props {
   product?: string
   onRestoreDefault?: () => void
-  channel: TradeChannel
+  broker_type: BrokerType
   trade: AlgorithmRef
   empty: AlgorithmRef | null
   schedule: AlgorithmRuleDraft[]
@@ -83,7 +83,7 @@ function AlgorithmItem({ itemKey, label, time, algorithm, selected, error, onSel
 }
 
 /** 左栏选择配置，右栏保留各自表单实例与滚动位置，切换不丢未完成的参数草稿。 */
-export function AlgorithmWorkbench({ channel, trade, empty, schedule, onTradeChange, onEmptyChange,
+export function AlgorithmWorkbench({ broker_type, trade, empty, schedule, onTradeChange, onEmptyChange,
   onScheduleChange, errors, onValidationError, initialSlot = 'trade', tradeNameVt, emptyNameVt, footer, saveBar,
   showEmpty = true, product, onRestoreDefault }: Props) {
   const [confirm, setConfirm] = useState<ConfirmSpec | null>(null)
@@ -144,11 +144,11 @@ export function AlgorithmWorkbench({ channel, trade, empty, schedule, onTradeCha
     <section aria-label="当前算法编辑区" className="contents @min-[46rem]/algorithm:col-start-1 @min-[46rem]/algorithm:row-span-5 @min-[46rem]/algorithm:row-start-1 @min-[46rem]/algorithm:grid @min-[46rem]/algorithm:min-h-0 @min-[46rem]/algorithm:min-w-0 @min-[46rem]/algorithm:grid-rows-[minmax(0,1fr)_auto] @min-[46rem]/algorithm:border-r @min-[46rem]/algorithm:border-line @min-[46rem]/algorithm:pr-5">
       <div className="algorithm-config-editor col-start-1 row-start-2 min-h-0 min-w-0 overflow-hidden bg-dialog @min-[46rem]/algorithm:row-start-1">
         <AlgorithmPanel active={active === 'trade'} label="默认算法参数">
-          <AlgorithmEditor slot="trade" channel={channel} value={trade} onChange={value => { if (value) onTradeChange(value) }}
+          <AlgorithmEditor slot="trade" broker_type={broker_type} value={trade} onChange={value => { if (value) onTradeChange(value) }}
             onValidationError={error => onValidationError('trade', error)} nameVtName={tradeNameVt}
             headerAction={product && onRestoreDefault && <button type="button" className={deleteButtonClass}
-              aria-label={`删除 ${algorithmScopeLabel(channel, product)} 的品种配置`} onClick={() => setConfirm({
-                title: `删除 ${algorithmScopeLabel(channel, product)} 的品种配置？`,
+              aria-label={`删除 ${algorithmScopeLabel(broker_type, product)} 的品种配置`} onClick={() => setConfirm({
+                title: `删除 ${algorithmScopeLabel(broker_type, product)} 的品种配置？`,
                 body: '删除后将沿用默认算法和时段，保存全部后生效。',
                 okText: '删除配置', danger: true, onConfirm: onRestoreDefault,
               })}><Trash2 size={14} aria-hidden />删除品种配置</button>} />
@@ -171,12 +171,12 @@ export function AlgorithmWorkbench({ channel, trade, empty, schedule, onTradeCha
               onClick={() => withViewTransition(() => { onScheduleChange(schedule.filter(item => item.key !== rule.key)); setSelection('trade') }, 'algorithm-config')}><Trash2 size={14} aria-hidden />删除时段</button>
           </div>
           {timeErrors[index] && <p role="alert" className="mb-3 text-sm text-warn">{timeErrors[index]}</p>}
-          <AlgorithmEditor slot="trade" channel={channel} value={rule.algorithm} onChange={value => { if (value) update(rule.key, { algorithm: value }) }}
+          <AlgorithmEditor slot="trade" broker_type={broker_type} value={rule.algorithm} onChange={value => { if (value) update(rule.key, { algorithm: value }) }}
             onValidationError={error => onValidationError(rule.key, error)} />
           {errors[rule.key] && <p role="alert" className="py-2 text-sm text-warn">{errors[rule.key]}</p>}
         </AlgorithmPanel>)}
         {showEmpty && <AlgorithmPanel active={active === 'empty'} label="清仓算法参数">
-          <AlgorithmEditor slot="empty" channel={channel} value={empty} allowClear onChange={onEmptyChange}
+          <AlgorithmEditor slot="empty" broker_type={broker_type} value={empty} allowClear onChange={onEmptyChange}
             onValidationError={error => onValidationError('empty', error)} nameVtName={emptyNameVt} />
           {errors.empty && <p role="alert" className="py-2 text-sm text-warn">{errors.empty}</p>}
         </AlgorithmPanel>}

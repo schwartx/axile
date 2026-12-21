@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, fields
 from hashlib import blake2b
 from typing import Annotated, Any, cast
@@ -11,17 +12,16 @@ from fastapi import APIRouter, Depends, Header, HTTPException, status
 from loguru import logger
 from msgspec import Meta
 
-from axile.channels.rebalance_signal import (
-    SIGNAL_CHANNEL,
+from axile.brokers.rebalance_signal import (
+    SIGNAL_BROKER,
 )
-from axile.common.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATION_CODE
-from axile.common.notification_function import validate_notification_function
-from axile.common.serialization import parse_input, provided_fields, to_payload
+from axile.common.serialization import parse_input, to_payload
 from axile.server._native import _core
 from axile.server.account_config import (
     account_input_error_detail,
     normalize_futures_controls,
-    validate_channel_account_config,
+    normalize_notification,
+    validate_broker_account_config,
     validate_gm_schedule,
     validate_preset,
 )
@@ -32,26 +32,40 @@ from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import _account_operation, _account_read_request, _get_account_or_404
 from axile.server.db.models import AccountCreate
 from axile.server.db.models.account import AccountControlConfigError
-from axile.server.db.models.account_validation import _check_algorithm_channel_compat
+from axile.server.db.models.account_validation import _check_algorithm_broker_compat
 from axile.server.db.models.base import now_str
-from axile.server.execution import receipts
 from axile.server.execution.runtime_locks import (
     clear_account_asset_refresh,
     try_register_account_asset_refresh,
 )
-from axile.server.native_store import native_operation
+from axile.server.native_store import finish_before_cancel, native_operation
 
 router = APIRouter()
 _list_changes: set[asyncio.Event] = set()
 
 
-async def _account_lifecycle(name: str, request: dict[str, object]) -> Any:
-    """写入完成后唤醒列表。原生调用会等事务结束才传播取消，此时也要重新核对。"""
+async def _account_lifecycle(
+    name: str, request: dict[str, object], lock: AsyncExitStack | None = None
+) -> dict[str, Any]:
+    """事务结束后唤醒列表，只有提交成功才切换常驻进程。"""
     try:
-        return await _account_operation(name, request)
+        result = await _account_operation(name, request)
     finally:
         for changed in _list_changes:
             changed.set()
+
+    if name == "account_delete" or request.get("archived"):
+        await get_supervisor().stop_locked(cast(int, request["account_id"]), retired=True)
+        if name == "account_delete":
+            return {"message": "成功删除账户"}
+    elif lock is not None:
+        await lock.aclose()  # 复制或恢复已提交，启动进程前释放原锁。
+    if name == "account_create":
+        from axile.server.execution.notification_outbox import wake_notifications
+
+        result = result["account"]
+        wake_notifications(result["id"])
+    return await _account_response(result)
 
 
 async def watch_accounts(request, send):
@@ -109,38 +123,24 @@ async def create_account(
             existing = await _account_operation("account_create_replay", {"idempotency_key": idempotency_key})
             if existing is not None:
                 return await _account_response(existing)
-        validate_preset(account.account_control_preset, account.trade_channel)
-        validate_gm_schedule(account.trade_channel, account.market, account.channel_options)
+        validate_preset(account.account_control_preset, account.broker_type)
+        validate_gm_schedule(account.broker_type, account.market, account.broker_options)
         config: dict[str, object] = account.account_config
-        account_config = await validate_channel_account_config(account.trade_channel, config, account.market)
-        if account.trade_channel == SIGNAL_CHANNEL:
+        account_config = await validate_broker_account_config(account.broker_type, config, account.market)
+        if account.broker_type == SIGNAL_BROKER:
             opening = cast("dict[str, Any]", account_config["manual_assets"])
             if account.initial_deposit is None or account.initial_deposit.amount != opening["total_asset"]:
                 raise ValueError("虚拟柜台期初入金必须与期初权益一致")
-        _check_algorithm_channel_compat(account.algorithm, str(account.trade_channel), "下单算法")
-        _check_algorithm_channel_compat(account.empty_positions_algorithm, str(account.trade_channel), "清仓算法")
-        if account.execution_notification_code and account.execution_notification_code.strip():
-            validate_notification_function(account.execution_notification_code)
-        code = account.execution_notification_code
-        if code is not None and not code.strip():
-            code = None
-        if code is None and account.feishu_key and "execution_notification_code" not in provided_fields(account):
-            code = DEFAULT_ACCOUNT_NOTIFICATION_CODE
-        account_data = to_payload(account, mode="json")
-        normalize_futures_controls(account_data, account.trade_channel)
-        saved = await _account_lifecycle(
-            "account_create",
-            {
-                "account": account_data
-                | {
-                    "account_config": account_config,
-                    "execution_notification_code": code,
-                },
-                "idempotency_key": idempotency_key,
-                "now": now_str(),
-            },
+        _check_algorithm_broker_compat(account.algorithm, account.broker_type, account.market, "下单算法")
+        _check_algorithm_broker_compat(
+            account.empty_positions_algorithm, account.broker_type, account.market, "清仓算法"
         )
-        db_account = saved["account"]
+        account_data = to_payload(account, mode="json")
+        normalize_notification(account_data, account)
+        normalize_futures_controls(account_data, account.broker_type)
+        account_data["account_config"] = account_config
+        request = {"account": account_data, "idempotency_key": idempotency_key, "now": now_str()}
+        return await finish_before_cancel(_account_lifecycle("account_create", request))
     except (AccountControlConfigError, ValueError) as exc:
         logger.exception(f"创建账户失败: {exc}")
         raise HTTPException(
@@ -155,11 +155,6 @@ async def create_account(
             detail=f"服务器错误: {str(exc)}",
         ) from exc
 
-    from axile.server.execution.notification_outbox import wake_notifications
-
-    wake_notifications(db_account["id"])
-    return await _account_response(db_account)
-
 
 @router.post("/{account_id}/copy", status_code=status.HTTP_201_CREATED, response_model=None)
 async def copy_account(
@@ -167,14 +162,13 @@ async def copy_account(
     request: Annotated[AccountCopyRequest, Depends(json_body(AccountCopyRequest))],
 ) -> dict[str, Any]:
     """在来源账户完全暂停后复制配置与初始组合绑定。"""
-    async with get_supervisor().lifecycle(account_id):
+    async with AsyncExitStack() as source_lock:
+        await source_lock.enter_async_context(get_supervisor().lifecycle(account_id))
         if not request.name.strip():
             raise HTTPException(status_code=422, detail="新账户名称不能为空")
         source = await _get_account_or_404(account_id)
         if source.is_started:
             raise HTTPException(status_code=409, detail="请先暂停来源账户的自动调度")
-        if await receipts.busy(account_id):
-            raise HTTPException(status_code=409, detail="来源账户仍有未结束的执行，请等待结束")
 
         try:
             payload = parse_input(
@@ -182,43 +176,35 @@ async def copy_account(
                 to_payload(source, include={item.name for item in fields(AccountCreate)})
                 | {"name": request.name.strip(), "is_started": False, "replay_recording_enabled": False},
             )
-            validate_preset(payload.account_control_preset, payload.trade_channel)
-            config = await validate_channel_account_config(
-                payload.trade_channel, payload.account_config, payload.market
+            validate_preset(payload.account_control_preset, payload.broker_type)
+            config = await validate_broker_account_config(payload.broker_type, payload.account_config, payload.market)
+            _check_algorithm_broker_compat(payload.algorithm, payload.broker_type, payload.market, "下单算法")
+            _check_algorithm_broker_compat(
+                payload.empty_positions_algorithm, payload.broker_type, payload.market, "清仓算法"
             )
-            _check_algorithm_channel_compat(payload.algorithm, str(payload.trade_channel), "下单算法")
-            _check_algorithm_channel_compat(payload.empty_positions_algorithm, str(payload.trade_channel), "清仓算法")
-            copied = await _account_lifecycle(
-                "account_copy",
-                {
-                    "account_id": account_id,
-                    "name": request.name.strip(),
-                    "account_config": config,
-                    "now": now_str(),
-                },
-            )
+            data = {
+                "account_id": account_id,
+                "name": request.name.strip(),
+                "source_updated_at": source.updated_at,
+                "account_config": config,
+                "now": now_str(),
+            }
+            return await finish_before_cancel(_account_lifecycle("account_copy", data, source_lock))
         except AccountControlConfigError as exc:
             raise HTTPException(status_code=422, detail=exc.details) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    return await _account_response(copied)
-
 
 async def _set_account_archived(account_id: int, *, archived: bool) -> dict[str, Any]:
     """归档停止进程，恢复时按持久化配置重新启动。"""
-    async with get_supervisor().lifecycle(account_id):
+    async with AsyncExitStack() as lock:
+        await lock.enter_async_context(get_supervisor().lifecycle(account_id))
         if not await try_register_account_asset_refresh(account_id):
             raise HTTPException(409, detail="账户正在执行或刷新，请结束后再归档或恢复")
-        try:
-            result = await _account_lifecycle(
-                "account_archive", {"account_id": account_id, "archived": archived, "now": now_str()}
-            )
-        finally:
-            clear_account_asset_refresh(account_id)
-        if archived:
-            await get_supervisor().stop_locked(account_id)
-    return await _account_response(result)
+        lock.callback(clear_account_asset_refresh, account_id)
+        data = {"account_id": account_id, "archived": archived, "now": now_str()}
+        return await finish_before_cancel(_account_lifecycle("account_archive", data, lock))
 
 
 @router.post("/{account_id}/restart", status_code=204)
@@ -247,6 +233,4 @@ async def delete_account(account_id: int) -> dict[str, Any]:
     """删除账户."""
     # 先等锁再读库，避免删除期间旧的对齐任务重新启动账户进程。
     async with get_supervisor().lifecycle(account_id):
-        await _account_lifecycle("account_delete", {"account_id": account_id})
-        await get_supervisor().stop_locked(account_id)
-    return {"message": "成功删除账户"}
+        return await finish_before_cancel(_account_lifecycle("account_delete", {"account_id": account_id}))

@@ -1,5 +1,5 @@
 /**
- * 账户域页头原子：返回按钮 + 大标题（``页名 · 账户名``）+ 渠道 chip。账户名也可返回概览，
+ * 账户域页头原子：返回按钮 + 大标题（``页名 · 账户名``）+ 交易接口 chip。账户名也可返回概览，
  * 并按身份协议参与共享元素 FLIP。
  *
  * 身份协议（先命名同一逻辑物；FLIP 只在「身份对 + 几何真变」时才有信息量）：
@@ -15,8 +15,8 @@ import { useViewTransitionState } from 'react-router'
 import { Chip } from '@/components/ui/Card'
 import { BackLink, type BackLinkProps } from '@/components/ui/BackLink'
 import { Link } from '@/components/ui/nav'
-import { channelLabel } from '@/features/dashboard/display'
-import type { TradeChannel } from '@/types/api'
+import { brokerLabel } from '@/features/dashboard/display'
+import type { BrokerType } from '@/types/api'
 
 /**
  * 账户名共享元素门控：仅在「本次过渡涉及账户详情页」时为真。
@@ -32,7 +32,7 @@ export function useAccountNameVt(accountId: number): boolean {
 }
 
 /**
- * 账户域统一大标题：``页名 · 账户名`` + 渠道 chip（返回片段，外层自行排行）。
+ * 账户域统一大标题：``页名 · 账户名`` + 交易接口 chip（返回片段，外层自行排行）。
  *
  * Parameters
  * ----------
@@ -49,7 +49,7 @@ export function AccountPageTitle({
   accountId,
   page,
   name,
-  channel,
+  broker_type,
   market,
   flip = true,
   back,
@@ -57,7 +57,7 @@ export function AccountPageTitle({
   accountId: number
   page: string
   name?: string | null
-  channel?: TradeChannel
+  broker_type?: BrokerType
   market?: string
   flip?: boolean
   back?: BackLinkProps
@@ -81,11 +81,11 @@ export function AccountPageTitle({
           </Link>
         </h1>
       </div>
-      {channel && (
-        // 渠道徽章与账户名同一逻辑单元：复用 nameVt 开关同轨飞行；name 不挂名的过渡
+      {broker_type && (
+        // 交易接口徽章与账户名同一逻辑单元：复用 nameVt 开关同轨飞行；name 不挂名的过渡
         // （同槽互切）徽章也绝不挂，避免独自被抠到不同步的轨道上「晃」。
-        <Chip style={nameVt ? { viewTransitionName: `account-channel-${accountId}` } : undefined}>
-          {channelLabel(channel, market ?? '')}
+        <Chip style={nameVt ? { viewTransitionName: `account-broker-${accountId}` } : undefined}>
+          {brokerLabel(broker_type, market ?? '')}
         </Chip>
       )}
     </>

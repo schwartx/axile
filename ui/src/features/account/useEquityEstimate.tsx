@@ -11,7 +11,7 @@ import { displayActivity, displayOrder, type AccountActivity, type CurrentOrders
 import type { AccountAssets } from '@/types/api'
 import { subscribeAccount, decode, type AccountUpdate } from '@/lib/api/runtime'
 import { useLiveConnection } from '@/stores/liveConnection'
-import type { AccountOverview, ChannelCapability } from '@/types/api'
+import type { AccountOverview, BrokerCapability } from '@/types/api'
 
 const usePreferences = create<Record<number, boolean>>(() => ({}))
 
@@ -68,9 +68,9 @@ function useLedger(accountId: number, scope?: Scope, assets?: AccountOverview['l
     activity: same(activity) ? rows : null }
 }
 
-export function useEquityEstimate(accountId: number, channel: ChannelCapability | null | undefined, ready: boolean, scope?: Scope, assets?: AccountOverview['ledger']) {
-  const supported = !!channel?.realtime_equity
-  const help = channel?.equity_help
+export function useEquityEstimate(accountId: number, broker: BrokerCapability | null | undefined, ready: boolean, scope?: Scope, assets?: AccountOverview['ledger']) {
+  const supported = !!broker?.realtime_equity
+  const help = broker?.equity_help
   const id = useId()
   const enabled = usePreferences(state => state[accountId] ?? (supported && initialPreference(accountId)))
   const connected = useLiveConnection(state => state.connected)

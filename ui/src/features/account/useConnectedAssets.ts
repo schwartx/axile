@@ -1,15 +1,15 @@
 import { command, Fact } from '@/lib/api/runtime'
 import type { SyncResult } from '@/lib/api/runtime/account_pb'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { TradeChannel } from '@/types/api'
+import type { BrokerType } from '@/types/api'
 import { useAccountConnection } from '@/stores/liveConnection'
 
 const requests = new Map<number, Promise<SyncResult>>()
 
 /** 页面会话就绪后，自动刷新 CTP 以外的账户资产。 */
-export function useConnectedAssets(accountId: number, tradeChannel: TradeChannel | undefined, onSaved: () => void) {
+export function useConnectedAssets(accountId: number, brokerType: BrokerType | undefined, onSaved: () => void) {
   const connection = useAccountConnection(accountId)
-  const ready = connection.status === 'ready' && tradeChannel !== undefined && tradeChannel !== 'ctp'
+  const ready = connection.status === 'ready' && brokerType !== undefined && brokerType !== 'ctp'
   const saved = useRef(onSaved)
   saved.current = onSaved
   const [state, setState] = useState<{ accountId: number; refreshing: boolean; error: unknown }>({ accountId, refreshing: false, error: null })

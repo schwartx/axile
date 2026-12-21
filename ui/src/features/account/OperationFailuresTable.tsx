@@ -48,7 +48,7 @@ export function OperationFailuresTable({ data, formatTime, loading, emptyText }:
     { key: 'symbol', label: '品种', sample: 'SHFE.rb2610', values: events.map(event => event.symbol || '账户通知'), maxWidth: 160 },
     { key: 'operation', label: '操作', sample: '撤单', values: events.map(event => event.operation ?? '') },
     { key: 'result', label: '结果', sample: '撤单失败 / 待确认', values: events.map(event => event.label) },
-    { key: 'message', label: '失败原因', grow: 1, sample: '操作结果待确认，请核对渠道记录', values: events.map(event => event.message), maxWidth: 320 },
+    { key: 'message', label: '失败原因', grow: 1, sample: '操作结果待确认，请核对交易接口记录', values: events.map(event => event.message), maxWidth: 320 },
     { key: 'details', label: '详情' },
   ]
   return <RecordTable columns={columns} kind="event" loading={loading} empty={!events.length} emptyText={emptyText ?? '暂无操作异常'}>

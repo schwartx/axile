@@ -15,7 +15,7 @@
 
 `GlobalErrorContext` 只挂在实际提供 `ServiceConnectionStatus` 的布局内。
 无该入口的初始化页、独立页面和测试夹具保留局部错误，不能隐藏唯一的解释和重试入口。
-账户渠道异常用携带账户 ID 的 `AccountConnectionContext` 收口，局部读取入口也传入对应
+账户交易接口异常用携带账户 ID 的 `AccountConnectionContext` 收口，局部读取入口也传入对应
 `accountId`；不能根据错误文本、HTTP 503 或其他账户的异常推断归属。
 
 连接状态沿用共享 dashboard 读取：网络错误表示失联，HTTP 错误表示该接口刷新失败。

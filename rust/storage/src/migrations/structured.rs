@@ -13,7 +13,7 @@ mod schema;
 mod times;
 mod trades;
 
-pub(super) use business::convert_result_ticks;
+pub(super) use business::{broker_fields, convert_result_ticks};
 
 type Object = Map<String, Value>;
 type Result<T> = std::result::Result<T, AnalysisError>;
@@ -21,7 +21,10 @@ type Result<T> = std::result::Result<T, AnalysisError>;
 pub(super) fn create(connection: &Connection) -> Result<()> {
     execute(connection, include_str!("schema_0034.sql"))?;
     execute(connection, include_str!("structured/business.sql"))?;
-    execute(connection, include_str!("../analysis/schema.sql"))?;
+    execute(
+        connection,
+        &include_str!("../analysis/schema.sql").replace("broker_type", "trade_channel"),
+    )?;
     times::upgrade(connection)?;
     guards::install_business(connection)?;
     guards::install_analysis(connection)?;
@@ -57,7 +60,10 @@ pub(super) fn upgrade(connection: &Connection) -> Result<()> {
         execute(connection, &format!("DROP TABLE {table}"))?;
     }
     execute(connection, include_str!("structured/analysis.sql"))?;
-    execute(connection, include_str!("../analysis/schema.sql"))?;
+    execute(
+        connection,
+        &include_str!("../analysis/schema.sql").replace("broker_type", "trade_channel"),
+    )?;
     requeue_analysis(connection, state, "retry_at_us")?;
     business::upgrade(connection)?;
     account_identity::upgrade(connection)?;

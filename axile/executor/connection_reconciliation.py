@@ -4,7 +4,7 @@ from axile.executor import asset_observations, order_queries
 
 
 def reconcile_account_connection(runtime) -> None:
-    """资产和委托只查询一次；渠道已完成的对账快照可以复用。"""
+    """资产和委托只查询一次；交易接口已完成的对账快照可以复用。"""
     monitor = runtime.broker.connection
     monitor.step("account_assets", "running")
     report_assets(monitor, asset_observations.get_account_assets(runtime))
@@ -12,12 +12,9 @@ def reconcile_account_connection(runtime) -> None:
     if not current["complete"]:
         order_queries.refresh_pending_orders(runtime)
         current = runtime.ledger.order_view()
-    unresolved = [order for order in current["data"] if not order.is_active()]
-    for order in unresolved:
-        order_queries.reconcile_terminal_order(runtime, order.symbol, order.order_id)
-    if unresolved:
-        current = runtime.ledger.order_view()
-    report_orders(monitor, current)
+    for order in current["data"]:
+        if not order.is_active():
+            order_queries.reconcile_terminal_order(runtime, order.symbol, order.order_id)
 
 
 def report_assets(monitor, snapshot):
@@ -40,8 +37,11 @@ def report_assets(monitor, snapshot):
     monitor.step("pending_orders", "running")
 
 
-def report_orders(monitor, current):
-    """展示账本完成核对后的委托信息。"""
+def confirm_orders(broker, ledger) -> bool:
+    """补查结束后，用当前连接和完整委托快照确认就绪。"""
+    current = ledger.order_view()
+    if not current["complete"] or not broker.is_connected() or ledger.error:
+        return False
     order_details = {
         "title": "委托核对",
         "rows": [
@@ -49,4 +49,5 @@ def report_orders(monitor, current):
             {"key": "快照完整", "value": current["complete"]},
         ],
     }
-    monitor.step("pending_orders", "passed", order_details)
+    broker.connection.step("pending_orders", "passed", order_details)
+    return True

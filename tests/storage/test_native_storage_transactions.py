@@ -17,7 +17,7 @@ from tests.support.sqlite_oracle import online, snapshot
 
 _NOW = "2026-10-23T09:30:00+08:00"
 _LATER = "2026-10-23T09:31:00+08:00"
-_INPUT = {"curr_target": {"A": 2}, "channel_type": "ctp"}
+_INPUT = {"curr_target": {"A": 2}, "broker_type": "ctp"}
 _ASSETS = {
     "total_asset": 100.0,
     "positions": [{"symbol": "A", "volume": 2.0, "market_value": 80.0}],

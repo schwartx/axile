@@ -21,17 +21,19 @@ from axile.server.native_store import native_operation, native_operation_sync
 
 
 def input_facts(account, evidence, target, previous, *, clear=False):
-    """仅在审计与通知边界展开交易事实，绝不读取渠道凭据。"""
+    """仅在审计与通知边界展开交易事实，绝不读取交易接口凭据。"""
     from axile.server.execution.inputs import public_account
 
     facts = {
-        "channel_type": str(account.trade_channel),
+        "broker_type": str(account.broker_type),
         "trade_rules": account.trade_rules or {},
         "futures_close_policy": to_payload(account.futures_close_policy, mode="json"),
         "execution_timeout": execution_timeout(account, clear),
         "product_algorithms": {},
         **evidence,
     }
+    if clear:
+        facts["close_all_positions"] = True
     if target is None:
         return facts
     facts.update(
@@ -42,8 +44,6 @@ def input_facts(account, evidence, target, previous, *, clear=False):
         last_target=evidence.get("last_target", previous),
         feishu_account=public_account(account),
     )
-    if clear:
-        facts["close_all_positions"] = True
     if target.closed_symbols:
         facts["portfolio_closed_symbols"] = target.closed_symbols
     return facts
@@ -79,7 +79,9 @@ def _record(account_id, execution_id, result, success, created_at):
 
 def stage_termination(row: Receipt, result: dict[str, object]) -> None:
     """终止只保存已取得的部分事实，撤单反馈在最终事务提交。"""
-    request = _record(row.account_id, row.execution_id, {**result, "outcome": "terminated"}, False, now_str())
+    request = _record(
+        row.account_id, row.execution_id, {**to_payload(result, mode="json"), "outcome": "terminated"}, False, now_str()
+    )
     request["stage_only"] = True
     native_operation_sync("persist_execution_state", request)
 
@@ -156,16 +158,15 @@ def _termination(
     result = {}
     record_conclusion(result, False, True, "")
     cancel = mode == ExecutionTerminateMode.CANCEL_PENDING.value
-    attempted = feedback.cancel_attempted if feedback else False
     result["execution_kind"] = row.kind.value
     result["termination"] = {
         "reason": reason,
         "mode": mode,
         "trigger": feedback.trigger if feedback else TERMINATION_TRIGGER_OPERATOR,
-        "requested_at": row.cancel_requested_at or now,
+        "requested_at": row.cancel_requested_at if feedback or interrupted else now,
         "acked_at": feedback.acked_at if feedback else None,
         "finished_at": now,
-        "cancel_attempted": cancel if attempted is None else attempted,
+        "cancel_attempted": feedback.cancel_attempted if feedback else False,
         "cancel_failed_order_ids": feedback.cancel_failed_order_ids if feedback else [],
         "forced": feedback.forced if feedback else interrupted,
         "cancel_unconfirmed": feedback.cancel_unconfirmed if feedback else interrupted and cancel,
@@ -203,8 +204,9 @@ async def finish_termination(row: Receipt, feedback: ExecutionTerminated | None 
     """执行线程的反馈优先。进程中断没有撤单反馈，不能推断已经撤单。"""
     reason = feedback.reason if feedback and feedback.reason is not None else row.cancel_reason
     mode = (feedback.mode if feedback else None) or (row.terminate_mode or ExecutionTerminateMode.GRACEFUL).value
-    result = _termination(row, reason, mode, now_str(), feedback=feedback, interrupted=feedback is None)
-    request = _record(row.account_id, row.execution_id, result, False, now_str())
+    now = now_str()
+    result = _termination(row, reason, mode, now, feedback=feedback, interrupted=feedback is None)
+    request = _record(row.account_id, row.execution_id, result, False, now)
     if feedback and feedback.trigger == TERMINATION_TRIGGER_TIMEOUT:
         from axile.common.config import settings
         from axile.common.notification_context import EXECUTION_TIMEOUT_EVENT

@@ -105,7 +105,7 @@ function overview(id: number, publish: (row: AccountOverview | null) => void) {
     if (missing.size || !basic || !schedule || observation === undefined || !result || !returns || !target) return
     const portfolioId = basic.portfolioId == null ? null : Number(basic.portfolioId)
     if (target.portfolio_id !== portfolioId) return
-    const signal = basic.tradeChannel === 'rebalance_signal'
+    const signal = basic.brokerType === 'rebalance_signal'
     const positions = signal && !observation?.positions_known ? null : observation?.positions ?? null
     const weights = positions?.every(p => p.market_value != null)
       ? positions.map(p => Math.abs(p.market_value!)).sort((a, b) => b - a).slice(0, 12) : []
@@ -118,7 +118,7 @@ function overview(id: number, publish: (row: AccountOverview | null) => void) {
       signal ? observation?.created_at ?? null : observedAt, signal)
     const sameReturns = returns.observation_id === observationId
     publish({
-      account_id: id, name: basic.name, remark: basic.remark ?? null, market: basic.market, trade_channel: basic.tradeChannel,
+      account_id: id, name: basic.name, remark: basic.remark ?? null, market: basic.market, broker_type: basic.brokerType,
       currency: signal && observation?.currency || basic.currency, updated_at: basic.updatedAt,
       long_leverage: basic.longLeverage, short_leverage: basic.shortLeverage,
       portfolio_id: portfolioId,

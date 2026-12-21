@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
 from msgspec import Meta
 
-from axile.common.serialization import provided_fields
-
 type ClosePriority = Literal["yesterday_first", "today_first"]
 type CloseMode = Literal["rules"]
+LockProduct = Literal["IF", "IH", "IC", "IM"]
+_LOCK_PRODUCTS = get_args(LockProduct)
 
 
 @dataclass(kw_only=True, frozen=True)
@@ -22,8 +21,8 @@ class FuturesClosePolicy:
     fallback: ClosePriority = "yesterday_first"
     overrides: Annotated[dict[str, ClosePriority], Meta(max_length=200)] = field(default_factory=dict)
 
-    avoid_close_today: Annotated[list[Literal["IF", "IH", "IC", "IM"]], Meta(max_length=4)] = field(
-        default_factory=lambda: ["IC", "IF", "IH", "IM"]
+    avoid_close_today: Annotated[list[LockProduct], Meta(max_length=len(_LOCK_PRODUCTS))] = field(
+        default_factory=lambda: sorted(_LOCK_PRODUCTS)
     )
 
     @classmethod
@@ -34,32 +33,26 @@ class FuturesClosePolicy:
             return {**value, "avoid_close_today": sorted({product.upper() for product in products})}
         return value
 
-    @classmethod
-    def normalize_products(cls, value: object) -> object:
-        """拒绝月份合约键，并拒绝大小写别名产生的冲突。"""
-        if not isinstance(value, dict):
-            return value
+    __forbid_unknown__ = True
+
+    def validate(self) -> None:
+        """覆盖只接受字母品种代码，相同代码的不同写法不能冲突。"""
+        if not self.overrides:
+            return
         result = {}
-        for key, priority in value.items():
-            if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z]+", key):
+        for key, priority in self.overrides.items():
+            if not key.isascii() or not key.isalpha():
                 raise ValueError("平仓规则仅接受字母品种代码，例如 AG，不能填写 AG2611")
             product = key.upper()
             if product in result and result[product] != priority:
                 raise ValueError(f"{product}: 品种规则重复且冲突")
             result[product] = priority
-        return result
-
-    __forbid_unknown__ = True
-
-    def validate(self) -> None:
-        """在输入入口检查本对象的业务约束。"""
-        if "overrides" in provided_fields(self):
-            object.__setattr__(self, "overrides", self.normalize_products(self.overrides))
+        object.__setattr__(self, "overrides", result)
 
 
 @dataclass(kw_only=True)
 class FuturesCloseCapability:
-    """供公共前端渲染模式与预设，不要求前端判断渠道名称。"""
+    """供公共前端渲染模式与预设，不要求前端判断交易接口名称。"""
 
     modes: list[CloseMode]
     preset_version: str
@@ -75,5 +68,5 @@ def close_capability() -> FuturesCloseCapability:
         modes=["rules"],
         preset_version=_trading.PRESET_VERSION,
         notice=_trading.PRESET_NOTICE,
-        avoid_close_today_products=["IF", "IH", "IC", "IM"],
+        avoid_close_today_products=list(_LOCK_PRODUCTS),
     )

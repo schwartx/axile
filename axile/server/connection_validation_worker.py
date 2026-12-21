@@ -17,7 +17,7 @@ from axile.executor.connection_progress import connection_step_error
 
 
 def _stop(_signum: int, _frame: object) -> None:
-    """允许主线程进入渠道验证器的 finally 释放原生 API。"""
+    """允许主线程进入交易接口验证器的 finally 释放原生 API。"""
     raise SystemExit(0)
 
 
@@ -39,16 +39,16 @@ def validation_worker(connection: Connection) -> None:
     try:
         request: dict[str, object] = connection.recv()
         tempfile.tempdir = request["temp_dir"]
-        from axile.channels import get_channel
+        from axile.brokers import get_broker_plugin
 
-        channel = request["channel"]
-        if not isinstance(channel, str):
-            raise ValueError("连接验证缺少渠道标识")
-        plugin = get_channel(channel)
+        broker_type = request["broker_type"]
+        if not isinstance(broker_type, str):
+            raise ValueError("连接验证缺少交易接口标识")
+        plugin = get_broker_plugin(broker_type)
         config = from_payload(plugin.account_config_model, request["account_config"])
         validate = plugin.validate_connection
         if validate is None:
-            raise RuntimeError("渠道未声明验证器")
+            raise RuntimeError("交易接口未声明验证器")
 
         def report(step, status, details=None):
             send({"step": step, "status": status, "details": details})

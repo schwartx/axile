@@ -2,7 +2,7 @@
 import { apiGet } from '@/lib/api/client'
 import type {
   AlgorithmInfo,
-  ChannelCapability,
+  BrokerCapability,
   DirectoryListing,
   FuturesCloseCapability,
 } from '@/types/api'
@@ -17,7 +17,7 @@ type PresetTable = {
   version: string
   exchanges: Record<string, { can_choose: boolean; products: Record<string, PresetRow> }>
 }
-type ChannelMetadata = Omit<ChannelCapability, 'futures_close'> & {
+type BrokerMetadata = Omit<BrokerCapability, 'futures_close'> & {
   futures_close?: Omit<FuturesCloseCapability, 'presets'> | null
 }
 
@@ -30,29 +30,29 @@ function expandPresets(table: PresetTable): FuturesCloseCapability['presets'] {
   )
 }
 
-/** 渠道只携带策略配置，所有期货渠道共用一份规则表。 */
-export async function getChannelCapabilities(signal?: AbortSignal): Promise<ChannelCapability[]> {
-  const [channels, table] = await Promise.all([
-    apiGet<ChannelMetadata[]>('/capabilities/channels', signal),
+/** 交易接口只携带策略配置，所有期货交易接口共用一份规则表。 */
+export async function getBrokerCapabilities(signal?: AbortSignal): Promise<BrokerCapability[]> {
+  const [brokers, table] = await Promise.all([
+    apiGet<BrokerMetadata[]>('/capabilities/brokers', signal),
     apiGet<PresetTable>('/capabilities/futures-close-presets', signal),
   ])
   const presets = expandPresets(table)
-  return channels.map(({ futures_close, units, ...channel }) => {
+  return brokers.map(({ futures_close, units, ...broker }) => {
     if (futures_close && futures_close.preset_version !== table.version) throw new Error('期货平仓预设版本不一致')
     return {
-      ...channel,
+      ...broker,
       futures_close: futures_close && { ...futures_close, presets },
       units: units.quantity_kind === 'base_asset' ? { ...units, quantity_label: '' } : units,
     }
   })
 }
 
-/** 使用账户保存时的渠道规则校验品种，返回规范代码。 */
-export function validateAlgorithmScope(channel: string, code: string, signal?: AbortSignal): Promise<{ code: string }> {
-  return apiGet(`/capabilities/channels/${encodeURIComponent(channel)}/algorithm-scope?code=${encodeURIComponent(code)}`, signal)
+/** 使用账户保存时的交易接口规则校验品种，返回规范代码。 */
+export function validateAlgorithmScope(broker_type: string, code: string, signal?: AbortSignal): Promise<{ code: string }> {
+  return apiGet(`/capabilities/brokers/${encodeURIComponent(broker_type)}/algorithm-scope?code=${encodeURIComponent(code)}`, signal)
 }
 
-/** 已注册算法列表（内置 + 用户自定义）；渠道/槽位过滤在前端完成。 */
+/** 已注册算法列表（内置 + 用户自定义）；交易接口/槽位过滤在前端完成。 */
 export function getAlgorithms(signal?: AbortSignal): Promise<AlgorithmInfo[]> {
   return apiGet<AlgorithmInfo[]>('/algorithms', signal)
 }

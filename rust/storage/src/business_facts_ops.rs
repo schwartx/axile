@@ -103,13 +103,12 @@ pub fn freeze_execution_after_assets(path: &str, request: &Value) -> Result<Valu
         if !payload.contains_key("account_assets") {
             return Ok(Value::Null);
         }
-        let asset_id = format!("input:{input_id}:/after_account_assets");
         if let Some(existing) = matching_after_asset(&connection, &input_id, payload)? {
             return Ok(json!({"input_id": input_id, "asset_id": existing}));
         }
         let batch = encode_input_after_assets(&input_id, payload).map_err(facts_error)?;
-        crate::asset_ops::write_observation(&connection, batch.as_ref())?;
-        Ok(json!({"input_id": input_id, "asset_id": asset_id}))
+        crate::asset_ops::write_observation(&connection, &batch)?;
+        Ok(json!({"input_id": input_id, "asset_id": batch.root["asset_id"]}))
     })
 }
 
@@ -225,7 +224,7 @@ fn persist_before_assets(
         .map_err(sql)?;
     if existing == 0 {
         let batch = encode_input_assets(input_id, before_assets).map_err(facts_error)?;
-        crate::asset_ops::write_observation(connection, Some(&batch))?;
+        crate::asset_ops::write_observation(connection, &batch)?;
     }
     Ok(())
 }
@@ -286,6 +285,18 @@ pub(crate) fn write_input(
     connection: &Connection,
     (head, targets, symbols, plans): &encode::InputRows,
 ) -> Result<(), AnalysisError> {
+    let broker = crate::migrations::brokers::column(connection, "execution_input", "channel_type")
+        .map_err(sql)?;
+    let mut legacy;
+    let head = if broker == "channel_type" {
+        legacy = head.clone();
+        if let Some(value) = legacy.remove("broker_type") {
+            legacy.insert(broker.into(), value);
+        }
+        &legacy
+    } else {
+        head
+    };
     let mut input_fields = vec![
         ("id", "text"),
         ("account_id", "integer"),
@@ -294,7 +305,7 @@ pub(crate) fn write_input(
         ("created_at", "text"),
         ("root_kind", "text"),
         ("root_value", "json"),
-        ("channel_type", "text"),
+        (broker, "text"),
         ("execution_timeout", "integer"),
         ("algorithm", "json"),
         ("symbol_algorithms", "json"),

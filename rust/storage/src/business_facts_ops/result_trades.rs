@@ -26,19 +26,20 @@ pub(crate) fn table(c: &Connection) -> rusqlite::Result<&'static str> {
 
 pub(crate) fn key(symbol: &str, id: &Value, extra: &Value) -> Option<String> {
     let text = match id {
-        Value::String(v) => v.trim().to_string(),
-        Value::Number(v) => v.to_string(),
+        Value::String(v) => v.as_str(),
+        Value::Number(v) => &v.to_string(),
         _ => return None,
     };
     trade_key(
         symbol,
-        &text,
+        text,
         extra["exchange_id"].as_str().unwrap_or_default(),
         extra["trading_day"].as_str().unwrap_or_default(),
     )
 }
 
 fn trade_key(symbol: &str, text: &str, exchange: &str, day: &str) -> Option<String> {
+    let text = text.trim();
     if symbol.is_empty() || text.is_empty() {
         return None;
     }
@@ -48,6 +49,14 @@ fn trade_key(symbol: &str, text: &str, exchange: &str, day: &str) -> Option<Stri
         )));
     }
     Some(format!("{symbol}:{text}"))
+}
+
+pub(crate) fn ctp_direction(code: Option<&str>, has_offset: bool) -> Option<&'static str> {
+    match (has_offset, code?) {
+        (true, "0") => Some("BUY"),
+        (true, "1") => Some("SELL"),
+        _ => None,
+    }
 }
 
 pub fn conversion_reference(value: &Conversion) -> Value {
@@ -177,7 +186,7 @@ fn save_account_trades(
                 "account_id":info.account_id,"raw":raw.for_display(),"multiplier":unit
             });
             extra.as_object_mut().unwrap().retain(|_, v| !v.is_null());
-            let id = trade_key(symbol, trade_id.trim(), exchange, day)
+            let id = trade_key(symbol, trade_id, exchange, day)
                 .ok_or_else(|| facts_error("柜台成交缺少身份"))?;
             let conversion = info.conversion.as_ref();
             count += statement
@@ -189,7 +198,7 @@ fn save_account_trades(
                         .or_else(|| links.get(&(symbol.clone(), order.clone()))),
                     symbol,
                     at,
-                    json!(trade_id).to_string(),
+                    json!(info.native_trade_id.as_ref().unwrap_or(trade_id)).to_string(),
                     json!(order).to_string(),
                     volume,
                     price,

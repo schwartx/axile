@@ -214,7 +214,7 @@ function OriginalExecutionReplayPage() {
 
   return <section className={`replay-workbench${fullscreen ? ' replay-workbench-fullscreen' : ''}`} aria-label="执行回放">
     <header className="replay-desk-header">
-      <div className="flex min-w-0 flex-wrap items-center gap-3"><AccountPageTitle accountId={accountId} page="执行回放" name={item?.name} channel={item?.trade_channel ?? context?.channel} market={item?.market} flip={false} back={back} /></div>
+      <div className="flex min-w-0 flex-wrap items-center gap-3"><AccountPageTitle accountId={accountId} page="执行回放" name={item?.name} broker_type={item?.broker_type ?? context?.broker_type} market={item?.market} flip={false} back={back} /></div>
       <div className="replay-header-actions"><button type="button" onClick={() => setRevision(value => value + 1)} className={buttonClass} aria-label="重新读取已封口记录" disabled={manifestLoading || loaded.loading}><RefreshCw size={14} aria-hidden /></button></div>
     </header>
     {fullscreenError && <p role="alert" className="text-xs text-warn">无法切换全屏，请重试或检查浏览器权限。</p>}

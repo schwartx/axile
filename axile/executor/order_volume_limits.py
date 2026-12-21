@@ -1,13 +1,10 @@
-"""CTP 单笔数量限制：解析渠道规格并在 SDK 边界校验。
-
-本模块不依赖 openctp SDK，便于离线单测。
-"""
+"""单笔委托数量限制，解析交易接口规格并在 SDK 边界校验。"""
 
 from __future__ import annotations
 
 from typing import Any
 
-from axile.executor.channel_fields import field_value
+from axile.executor.broker_fields import field_value
 from axile.executor.constants.trading import OrderType
 
 
@@ -38,8 +35,7 @@ def contract_volume_bounds(instrument: object | None, order_type: OrderType | st
     """
     if instrument is None:
         return None, None
-    kind = order_type.value if isinstance(order_type, OrderType) else str(order_type)
-    if kind == OrderType.MARKET.value:
+    if order_type == OrderType.MARKET:
         min_name, max_name = "MinMarketOrderVolume", "MaxMarketOrderVolume"
     else:
         min_name, max_name = "MinLimitOrderVolume", "MaxLimitOrderVolume"
@@ -50,10 +46,12 @@ def contract_volume_bounds(instrument: object | None, order_type: OrderType | st
     return minimum, maximum
 
 
-def user_max_single_order_size(trade_rule: dict[str, Any] | None) -> int | None:
+def user_max_single_order_size(trade_rule: object) -> int | None:
     """读取用户 ``max_single_order_size``；未设置返回 None。"""
-    if not trade_rule:
+    if trade_rule is None:
         return None
+    if not isinstance(trade_rule, dict):
+        raise ValueError("trade_rule 必须是字典")
     return _as_positive_int(trade_rule.get("max_single_order_size"), field="max_single_order_size")
 
 
@@ -69,7 +67,13 @@ def effective_max_order_volume(
     from axile.server._native import _trading
 
     bounds = contract_volume_bounds(instrument, order_type)
-    return bounds if trade_rule is None else _trading.volume_bounds(bounds, user_max_single_order_size(trade_rule))
+    cap = user_max_single_order_size(trade_rule)
+    return bounds if cap is None else _trading.volume_bounds(bounds, cap)
+
+
+def is_positive_integer_volume(volume: object) -> bool:
+    """数量接受正整数和整数值浮点数。"""
+    return isinstance(volume, int | float) and not isinstance(volume, bool) and volume > 0 and volume.is_integer()
 
 
 def ensure_order_volume_allowed(
@@ -80,12 +84,7 @@ def ensure_order_volume_allowed(
     trade_rule: dict[str, Any] | None = None,
 ) -> int:
     """在原生发单前校验单笔数量，通过则返回 int(volume)。"""
-    if (
-        not isinstance(volume, (int, float))
-        or isinstance(volume, bool)
-        or not float(volume).is_integer()
-        or volume <= 0
-    ):
+    if not is_positive_integer_volume(volume):
         raise ValueError("CTP 下单数量必须为正整数")
     lots = int(volume)
     minimum, maximum = effective_max_order_volume(instrument, order_type, trade_rule)
@@ -100,5 +99,6 @@ __all__ = [
     "contract_volume_bounds",
     "effective_max_order_volume",
     "ensure_order_volume_allowed",
+    "is_positive_integer_volume",
     "user_max_single_order_size",
 ]

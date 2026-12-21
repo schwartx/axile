@@ -10,12 +10,12 @@ from zoneinfo import ZoneInfo
 
 from loguru import logger
 
-from axile.channels import get_channel
+from axile.brokers import get_broker_plugin
 from axile.common.serialization import to_payload
 from axile.executor import asset_observations
 from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.executor.order_queries import query_recent_orders, query_recent_trades
-from axile.server._native._trading import Trade
+from axile.server._native._trading import OrderStatus, Trade
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import orders
 from axile.server.account_runtime.transport import Busy
@@ -59,7 +59,7 @@ def _time(value: str | None) -> float:
 def sync_activity(runtime: Any, symbol: str | None, facts: frozenset[int]) -> list[str]:
     """只补查指定事实，查询失败保留账本原有记录。"""
     ledger = runtime.ledger
-    channel = str(runtime.channel_type)
+    broker_type = str(runtime.broker_type)
     queries = []
     errors: list[str] = []
     if pb.ORDERS in facts:
@@ -80,12 +80,14 @@ def sync_activity(runtime: Any, symbol: str | None, facts: frozenset[int]) -> li
 
         queries.append(("成交", partial(query_recent_trades, runtime), observe_trades))
     labels = "、".join(row[0] for row in queries)
-    if channel in {"ctp", "tq", "gm"}:
+    if broker_type in {"ctp", "tq", "gm"}:
         symbols = [symbol]
-        scope = "柜台当前交易日记录 + 本次连接观测" if channel in {"ctp", "tq"} else "GM 当前可查询记录 + 本次连接观测"
+        scope = (
+            "柜台当前交易日记录 + 本次连接观测" if broker_type in {"ctp", "tq"} else "GM 当前可查询记录 + 本次连接观测"
+        )
     elif symbol is None and _query_symbol(queries, None, errors, allow_unsupported=True):
         symbols = []
-        scope = "渠道近期全账户记录，每类最多1000笔；时间范围由渠道提供；另含本次连接观测"
+        scope = "交易接口近期全账户记录，每类最多1000笔；时间范围由交易接口提供；另含本次连接观测"
     else:
         symbols = [symbol] if symbol else ledger.activity_symbols()
         if not symbol:
@@ -93,7 +95,7 @@ def sync_activity(runtime: Any, symbol: str | None, facts: frozenset[int]) -> li
                 symbols = sorted(set(symbols) | {p.symbol for p in ledger.read_assets(None, execution=None).positions})
             except Exception:
                 errors.append("持仓品种读取失败，仅核对已观测品种")
-        scope = "渠道近期指定品种记录，单品种最多1000笔；另含本次连接观测"
+        scope = "交易接口近期指定品种记录，单品种最多1000笔；另含本次连接观测"
         if not symbol:
             scope += "；全部视图仅覆盖已观测及持仓品种"
         if len(symbols) > 8:
@@ -114,7 +116,7 @@ def _query_symbol(queries: list, symbol: str | None, errors: list[str], *, allow
             rows = query(symbol)
             observe(rows)
             if len(rows) >= 1000:
-                errors.append(f"{symbol or '账户'}{label}记录较多，查询结果可能被渠道截断")
+                errors.append(f"{symbol or '账户'}{label}记录较多，查询结果可能被交易接口截断")
         except NotImplementedError:
             supported = False
             if not allow_unsupported:
@@ -125,27 +127,24 @@ def _query_symbol(queries: list, symbol: str | None, errors: list[str], *, allow
 
 
 def read_activity(runtime, symbol: str | None, limit: int) -> dict:
-    """订阅只读取账本，不触发任何渠道请求。"""
+    """订阅只读取账本，不触发任何交易接口请求。"""
     ledger = runtime.ledger
-    rows, trade_rows, failure_rows, started, capacity, dropped, query = ledger.activity_snapshot(symbol)
-    scope, errors, queried_at = query or ("本次连接观测记录，尚未核对渠道记录", [], None)
+    order_rows, trades, failure_rows, started, capacity, dropped, query = ledger.activity_snapshot(symbol)
+    scope, errors, queried_at = query or ("本次连接观测记录，尚未核对交易接口记录", [], None)
     names = ("event_id", "operation", "outcome", "symbol", "order_id", "message", "time")
-    order_rows = sorted(
-        [orders.public_order(order) for order in rows],
-        key=lambda order: (_time(order["create_time"]), order["order_id"]),
-        reverse=True,
-    )
-    trades = sorted(trade_rows, key=lambda trade: (_time(trade.trade_time), trade.trade_id), reverse=True)
-    ended_orders = [order for order in order_rows if order["status"] in {"已撤销", "已拒绝", "已过期"}]
+    order_rows.sort(key=lambda order: (_time(order.create_time), order.order_id), reverse=True)
+    trades.sort(key=lambda trade: (_time(trade.trade_time), trade.trade_id), reverse=True)
+    ended = {OrderStatus.CANCELED, OrderStatus.REJECTED, OrderStatus.EXPIRED}
+    ended_orders = [order for order in order_rows if order.status in ended]
     failures = sorted(
         (dict(zip(names, row, strict=True)) for row in failure_rows),
         key=lambda row: (_time(row["time"]), row["event_id"]),
         reverse=True,
     )
     return {
-        "channel": str(runtime.config.trade_channel),
-        "orders": order_rows[:limit],
-        "ended_orders": ended_orders[:limit],
+        "broker_type": str(runtime.config.broker_type),
+        "orders": [orders.public_order(order) for order in order_rows[:limit]],
+        "ended_orders": [orders.public_order(order) for order in ended_orders[:limit]],
         "trades": [_trade(trade) for trade in trades[:limit]],
         "failures": failures[:limit],
         "scope": scope,
@@ -155,7 +154,7 @@ def read_activity(runtime, symbol: str | None, limit: int) -> dict:
         "errors": errors + ([f"本次连接记录较多，每类仅保留最近{capacity}笔"] if dropped else []),
         "symbols": ledger.activity_symbols(),
         "limit": limit,
-        "truncated": any((len(rows) > limit for rows in (order_rows, ended_orders, trades, failures))),
+        "truncated": any(len(rows) > limit for rows in (order_rows, trades, failures)),
         "generation": runtime.generation,
         "instance_id": orders.instance(runtime),
     }
@@ -172,8 +171,8 @@ async def _sync_balances(runtime, facts):
     await runtime.require_idle()
     async with runtime.slot:
         account = await runtime.current()
-        if pb.CASH_FLOWS in facts and not get_channel(account.trade_channel).descriptor.cash_flow_sync:
-            raise NotImplementedError("该渠道暂不支持流水同步，请手工录入")
+        if pb.CASH_FLOWS in facts and not get_broker_plugin(account.broker_type).descriptor.cash_flow_sync:
+            raise NotImplementedError("该交易接口暂不支持流水同步，请手工录入")
         if pb.ASSETS in facts:
             observation = await native_call(runtime.read_sync, account, asset_observations.get_account_assets)
             await save_manual_asset_snapshot(runtime.account_id, to_payload(observation, mode="json"))

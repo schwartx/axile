@@ -155,20 +155,16 @@ pub(super) fn volume_bounds(bounds: Bounds, cap: Option<u64>) -> PyResult<Bounds
 fn plan(
     (symbol, pricing, model, method, tick, limit, market, cap, policy): PlanRow,
 ) -> PyResult<Plan> {
-    let offset = model == "offset";
-    let mut protect = false;
     let close = policy.map(|(exchange, overrides, fallback, avoid)| {
-        protect = axile_accounting::futures::product(&symbol).is_some_and(|p| avoid.contains(&p));
-        crate::futures_close::policy(&symbol, &exchange, &overrides, fallback)
+        crate::futures_close::policy(&symbol, &exchange, &overrides, fallback, &avoid)
     });
     Ok(Plan {
         symbol,
         pricing,
         option: method == "CTP_OPTION_EXERCISE",
         rules: Rules {
-            offset,
+            offset: model == "offset",
             dual: model == "position_side",
-            protect,
             tick,
             limit: volume_bounds(limit, cap)?,
             market: volume_bounds(market, cap)?,
@@ -217,6 +213,7 @@ pub(super) fn intent(kind: &str, handle: u64, q: Request) -> PyResult<Intent> {
         "submit" => Intent::Submit(q),
         "replace" => Intent::Replace(handle, q),
         "cancel" => Intent::Cancel(handle),
+        "prepare_replace" => Intent::PrepareReplace(handle),
         _ => return Err(PyValueError::new_err("未知委托操作")),
     })
 }

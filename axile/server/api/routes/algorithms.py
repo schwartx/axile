@@ -51,7 +51,7 @@ def _to_public(meta: AlgorithmMetadata) -> dict[str, Any]:
         "description": meta.description,
         "default_params": meta.default_params,
         "params_schema": meta.params_schema,
-        "channels": None if meta.channels is None else sorted(meta.channels),
+        "brokers": None if meta.brokers is None else sorted(meta.brokers),
         "slots": None if meta.slots is None else sorted(meta.slots),
         "builtin": module.startswith(_BUILTIN_MODULE_PREFIX),
     }
@@ -69,7 +69,7 @@ def list_registered_algorithms() -> list[dict[str, Any]]:
 
     Notes
     -----
-    渠道与槽位过滤交由前端按当前账户上下文完成；本接口只提供结构化事实。
+    交易接口与槽位过滤交由前端按当前账户上下文完成；本接口只提供结构化事实。
     """
     algorithms = [_to_public(meta) for meta in list_algorithms_metadata()]
     algorithms.sort(key=lambda a: a["name"])

@@ -102,15 +102,11 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             data_transfer.configure_schedule()
             from axile.server.execution import notification_outbox
 
-            notification_outbox.recovering = True
-            try:
+            async with notification_outbox.recover_notifications():
                 from axile.server.time_check.service import service as time_check_service
 
                 await time_check_service.start(first_run=settings.time_check_first_run)
                 await recover_executions_on_startup()
-            finally:
-                notification_outbox.recovering = False
-            await notification_outbox.recover_notifications()
             timers = [
                 asyncio.create_task(time_check_service.timer.run(time_check_service.automatic), name="time-check"),
                 asyncio.create_task(data_transfer.pull_timer.run(data_transfer.scheduled_pull), name="data-transfer"),

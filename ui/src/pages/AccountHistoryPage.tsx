@@ -381,7 +381,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
 
   const quotePanel = snapshot && <ManualQuotePanel key={`${accountId}:${snapshot.range}`} chart={snapshot} accountId={accountId}
     readVersion={metadata?.version ?? snapshot.version}
-    accountName={account.data?.name ?? item?.name} channel={account.data?.archived_at ? undefined : account.data?.trade_channel ?? item?.trade_channel} symbol={chartSymbol} selection={selection} disabled={backtestBusy}
+    accountName={account.data?.name ?? item?.name} broker_type={account.data?.archived_at ? undefined : account.data?.broker_type ?? item?.broker_type} symbol={chartSymbol} selection={selection} disabled={backtestBusy}
     onSaved={message => {
       repair.current = { version: snapshot.version, message }
       toast(`${message}，正在重算绩效`, 5000)
@@ -394,7 +394,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
           accountId={accountId}
           page="实盘绩效"
           name={account.data?.name ?? item?.name}
-          channel={account.data?.trade_channel ?? item?.trade_channel}
+          broker_type={account.data?.broker_type ?? item?.broker_type}
           market={account.data?.market ?? item?.market}
         />
       </div>
@@ -496,7 +496,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
       <div key={chartKey} data-testid="performance-chart-stage" className="performance-chart-stage @container">
         {!snapshot || !chartData ? <PerformanceChartPlaceholder accountId={accountId} loading={backtestBusy || !metadata && !initialError} failed={!!initialError} message={loadingMessage} />
         : chartSymbol ? <SymbolPerformance chart={snapshot} rangeTarget={symbolRange} targetSamples={replaySnapshot === pendingTarget ? replay.value : null} selection={selection} slideInterval={slideInterval} symbol={chartSymbol} samples={chartSamples} currency={item?.currency ?? null} scaleMode={scale}
-          accountId={accountId} channel={account.data?.trade_channel ?? item?.trade_channel} showExecutions={markers}
+          accountId={accountId} broker_type={account.data?.broker_type ?? item?.broker_type} showExecutions={markers}
           slippage={local.value} side={costSide}
           onInterval={(start, end) => setSelection({ kind: 'interval', start, end })} />
         : <PerformanceChart unit={unit} expanded={expanded} quotePanel={quotePanel} accountId={accountId} rangeTarget={rangeTarget} snapshotId={snapshot.version} viewKey={`${accountId}:${displayedRange}`} data={chartData} executionIndex={snapshot.execution_index} externalTrades={snapshot.external_trades} daily={daily} backtestMode={backtestMode} scaleMode={scale} costs={costs} intervalCost={local.value?.summary ?? (intervalCosts.error || intervalCosts.loading ? null : intervalCosts.data?.summary ?? null)} onSelect={value => { setSelectionNotice(false); setSelection(value) }} selection={selection} slideInterval={slideInterval} portfolioNames={portfolioNames} showExecutions={markers} />}

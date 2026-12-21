@@ -122,7 +122,7 @@ impl Resident {
 impl SymbolExecution {
     pub(crate) fn dispatch(
         &mut self,
-        symbol: String,
+        symbol: &str,
         target: f64,
         position: crate::sizing::PlanPosition,
         clear: bool,
@@ -130,7 +130,7 @@ impl SymbolExecution {
         let current = position.net();
         let plan_futures = position.futures.is_some();
         let decision = if let Some(futures) = position.futures {
-            let (_, _, legs) = futures
+            let (_, legs) = futures
                 .and_then(|p| p.plan(target, clear))
                 .map_err(|e| crate::resident::invalid(format!("{symbol}: {e}")))?;
             let reduction = legs
@@ -166,13 +166,14 @@ impl SymbolExecution {
         target: f64,
     ) -> LedgerResult<&'static str> {
         let (current, long, short, free_long, free_short) = book.position_quantities(symbol)?;
-        if same(current, target) {
+        let (_, needs_open, done) = classify(current, long, short, target);
+        if done {
             return Ok("done");
         }
-        let delta = target - current;
-        if (target > long && !same(target, long)) || (target < -short && !same(target, -short)) {
+        if needs_open {
             return Ok("changed");
         }
+        let delta = target - current;
         let available = if delta < 0. { free_long } else { free_short };
         if available <= 0. {
             return Ok("frozen");
@@ -313,6 +314,7 @@ impl Resident {
         Ok(order)
     }
 
+    /// 发送前按预留数量占用原单的剩余量，拆单共享同一额度。
     pub fn sending(&mut self, symbol: &str, token: u64) -> LedgerResult<()> {
         let order = self.check_reservation(symbol, token)?;
         if let Some((id, expected)) = &order.parent {
@@ -336,19 +338,7 @@ impl Resident {
             .state = SendState::Sending;
         Ok(())
     }
-    pub(crate) fn release_replacement(&self, symbol: &str, qty: f64) {
-        if let Some((id, _)) = self
-            .session
-            .execution
-            .reservations
-            .get(symbol)
-            .and_then(|r| r.parent.as_ref())
-        {
-            self.account.orders[&(symbol.to_owned(), id.clone())]
-                .write()
-                .replaced -= qty;
-        }
-    }
+
     pub fn fail_send(&mut self, symbol: &str, token: u64, rejected: bool) -> LedgerResult<bool> {
         let order = self
             .session
@@ -359,7 +349,7 @@ impl Resident {
             .ok_or_else(|| runtime("委托占用已失效"))?;
         let state = order.state;
         if rejected && state != SendState::Reserved {
-            self.release_replacement(symbol, order.qty);
+            order.release_replacement(symbol, &self.account);
         }
         self.session.execution.reservations.remove(symbol);
         if !rejected && state != SendState::Reserved {
@@ -370,8 +360,6 @@ impl Resident {
         Ok(false)
     }
 }
-
-pub type LegCommand = (bool, &'static str, f64);
 
 #[derive(Default)]
 pub struct FuturesRun {
@@ -384,19 +372,19 @@ impl SymbolExecution {
     pub(crate) fn start_futures(
         &mut self,
         book: &Resident,
-        symbol: String,
+        symbol: &str,
         target: f64,
         clear: bool,
-        protect: bool,
-    ) -> LedgerResult<f64> {
-        let (start, goal, legs) = book.plan_target(&symbol, target, clear)?;
+    ) -> LedgerResult<()> {
+        let (goal, legs) = book.plan_target(symbol, target, clear)?;
         self.phase_target = None;
         self.futures = Some(FuturesRun {
-            protect,
+            // 只有清仓和保护今仓的调仓进入分腿计划。
+            protect: !clear,
             target: goal,
             legs: legs.into(),
         });
-        Ok(start)
+        Ok(())
     }
 
     pub(crate) fn futures_step(
@@ -404,7 +392,7 @@ impl SymbolExecution {
         book: &Resident,
         symbol: &str,
         advance: bool,
-    ) -> LedgerResult<Option<LegCommand>> {
+    ) -> LedgerResult<bool> {
         book.require_run(None)?;
         let (_, long, short, ..) = book.position_quantities(symbol)?;
         let position = (long, short);
@@ -428,21 +416,17 @@ impl SymbolExecution {
             }
             plan.legs.pop_front();
         }
-        let next = plan
-            .legs
-            .front()
-            .map(|(buy, offset, (long, short))| (*buy, *offset, long - short));
-        let protect = plan.protect;
-        if let Some((buy, offset, target)) = next {
-            book.validate_futures_order(
-                symbol,
-                !buy,
-                (target - (long - short)).abs(),
-                offset != "open",
-                protect,
-            )?;
-        }
-        Ok(next)
+        let Some(&(buy, offset, (next_long, next_short))) = plan.legs.front() else {
+            return Ok(false);
+        };
+        book.validate_futures_order(
+            symbol,
+            !buy,
+            ((next_long - next_short) - (long - short)).abs(),
+            offset != "open",
+            plan.protect,
+        )?;
+        Ok(true)
     }
 }
 
@@ -468,21 +452,13 @@ pub(crate) struct Reservation {
     pub(crate) state: SendState,
 }
 
-impl Resident {
-    pub fn sell_requires_query(&self) -> bool {
-        self.execution().is_none()
-    }
-
-    pub fn check_sell(&self, symbol: &str, qty: f64, broker: Option<f64>) -> LedgerResult<()> {
-        let available = if self.sell_requires_query() {
-            broker.ok_or_else(|| runtime("卖平前账户执行已结束，请重新查询可平数量"))?
-        } else {
-            self.position_quantities(symbol)?.3
-        };
-        if available + 1e-9 >= qty {
-            return Ok(());
+impl Reservation {
+    pub(crate) fn release_replacement(&self, symbol: &str, account: &crate::Account) {
+        if let Some((id, _)) = &self.parent {
+            account.orders[&(symbol.to_owned(), id.clone())]
+                .write()
+                .replaced -= self.qty;
         }
-        Err(crate::resident::invalid(format!("GM A股账户不支持空仓卖平或超出可平数量: symbol={symbol}, requested={qty}, available={available}")))
     }
 }
 
@@ -531,7 +507,7 @@ impl Resident {
                 .filter(|r| r.token == token)
                 .ok_or_else(|| runtime("委托占用已失效"))?;
             let native = r.state == SendState::Registered;
-            // 原生登记可以先于回执，其他渠道也可先收到推送，但旧单号不能再次认领。
+            // 原生登记可以先于回执，其他交易接口也可先收到推送，但旧单号不能再次认领。
             let owner = self.session.execution.owned.get(key);
             if r.state == SendState::Reserved
                 || fields.0

@@ -8,12 +8,12 @@ export interface ConnectionValidationJob extends ConnectionRun {
 }
 
 export const connectionValidationApi = {
-  create: (channel: string, account_config: Record<string, unknown>) =>
-    apiSend<ConnectionValidationJob>('POST', '/channel-validations', { channel, account_config }),
+  create: (broker_type: string, account_config: Record<string, unknown>) =>
+    apiSend<ConnectionValidationJob>('POST', '/broker-validations', { broker_type, account_config }),
   get: (id: string, signal?: AbortSignal, after?: number) =>
-    apiGet<ConnectionValidationJob>(`/channel-validations/${encodeURIComponent(id)}${after == null ? '' : `?after=${after}`}`, signal),
+    apiGet<ConnectionValidationJob>(`/broker-validations/${encodeURIComponent(id)}${after == null ? '' : `?after=${after}`}`, signal),
   cancel: (id: string) =>
-    apiSend<ConnectionValidationJob>('DELETE', `/channel-validations/${encodeURIComponent(id)}`),
+    apiSend<ConnectionValidationJob>('DELETE', `/broker-validations/${encodeURIComponent(id)}`),
 }
 
 export function validationRunning(job: ConnectionValidationJob): boolean {
@@ -24,7 +24,7 @@ export function validationRunning(job: ConnectionValidationJob): boolean {
 export function connectionValidationApiForAccount(accountId: number): typeof connectionValidationApi {
   return {
     ...connectionValidationApi,
-    create: (_channel, account_config) => apiSend<ConnectionValidationJob>(
+    create: (_broker, account_config) => apiSend<ConnectionValidationJob>(
       'POST', `/account/${accountId}/connection-validation`, { account_config },
     ),
   }

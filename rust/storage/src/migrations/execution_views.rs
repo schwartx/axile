@@ -167,6 +167,7 @@ pub(super) fn upgrade(connection: &Connection) -> Result<(), AnalysisError> {
         })?;
         let mut summary: Value =
             serde_json::from_str(&content).map_err(|e| invalid(e.to_string()))?;
+        super::structured::broker_fields(&mut summary, "channel_type", "broker_type");
         super::structured::convert_result_ticks(&mut summary, false)?;
         let result = crate::business_detail::read_result(connection, account.unwrap(), record)
             .map_err(invalid)?;

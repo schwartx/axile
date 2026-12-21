@@ -15,6 +15,13 @@ if TYPE_CHECKING:
     from axile.server._native._trading import AccountAssets, Order, PriceData, Trade
 
 
+def planning_references(market_data, symbols, cache):
+    """在交易接口读取快照时用缓存补齐非必需参考价，不等待新行情。"""
+    if not symbols:
+        return {}
+    return market_data | {s: q for s in symbols if s not in market_data and (q := cache.get(s)) is not None}
+
+
 def _ignore(*args, **kwargs):
     pass
 
@@ -71,7 +78,7 @@ class Broker(ABC):
             self._close()
 
     def connection_revision(self) -> int:
-        """不支持原生重连的渠道在同一实例内代次固定。"""
+        """不支持原生重连的交易接口在同一实例内代次固定。"""
         return 0
 
     def connection_recovery_in_progress(self) -> bool:
@@ -96,7 +103,7 @@ class Broker(ABC):
 
     @abstractmethod
     def account_mark(self) -> str:
-        """返回渠道账户标识。"""
+        """返回交易接口账户标识。"""
 
     @abstractmethod
     def initialize_websocket(self, symbols: list[str] | None = None) -> None:
@@ -138,7 +145,7 @@ class Broker(ABC):
         ...
 
     def reconcile_terminal_order(self, symbol: str, order_id: str, **kwargs) -> Order | None:
-        """返回柜台单笔事实。渠道无查询接口时账本沿用已确认的回报。"""
+        """返回柜台单笔事实。交易接口无查询接口时账本沿用已确认的回报。"""
         raise NotImplementedError
 
     def get_tick_size(self, symbol: str) -> float | None:
@@ -146,20 +153,15 @@ class Broker(ABC):
         raise NotImplementedError
 
     def query_recent_orders(self, symbol: str | None = None) -> list[Order]:
-        """外部渠道未实现历史查询时明确报告能力缺失。"""
+        """外部交易接口未实现历史查询时明确报告能力缺失。"""
         raise NotImplementedError
 
     def query_recent_trades(self, symbol: str | None = None) -> list[Trade]:
-        """外部渠道未实现历史查询时明确报告能力缺失。"""
+        """外部交易接口未实现历史查询时明确报告能力缺失。"""
         raise NotImplementedError
 
-    def _get_planning_market_data(
-        self, symbols: list[str], reference_symbols: tuple[str, ...]
-    ) -> tuple[dict[str, PriceData], tuple[float, dict[str, PriceData]] | None]:
-        return (dict(self.get_market_data(symbols)) if symbols else {}), None
-
     def _normalize_symbol(self, symbol: str):
-        """返回当前渠道在统一层使用的规范 symbol."""
+        """返回当前交易接口在统一层使用的规范 symbol."""
         return symbol
 
     def _market_data_order_symbols(self, symbol: str):
@@ -177,4 +179,4 @@ class Broker(ABC):
 
     def futures_exchange(self, symbol: str) -> str:
         """返回期货合约的交易所。"""
-        raise NotImplementedError("此渠道没有期货合约")
+        raise NotImplementedError("此交易接口没有期货合约")

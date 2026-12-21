@@ -6,7 +6,7 @@ import { Segmented } from '@/components/ui/Segmented'
 import { amount, lossClass, quantityText } from '@/features/history/costs'
 import { snapshotPositions, quantityUnit } from '@/features/history/executionEvidenceModel'
 import { plannedPositionAction, type SymbolChain, type ExecutionDetailModel } from '@/features/account/executionDetail'
-import type { ChannelCapability } from '@/types/api'
+import type { BrokerCapability } from '@/types/api'
 
 const actions = { open: '建仓', close: '平仓', increase: '加仓', reduce: '减仓', flip: '翻向', aligned: '持仓不变', skipped: '跳过', failed: '未完成' }
 
@@ -60,7 +60,7 @@ function ActionRow({ row, unit }: { row: SymbolChain; unit: string }) {
   </tr>
 }
 
-type ActionsTableProps = { model: ExecutionDetailModel | null; units?: ChannelCapability['units']; currency: string; hideNoop?: boolean }
+type ActionsTableProps = { model: ExecutionDetailModel | null; units?: BrokerCapability['units']; currency: string; hideNoop?: boolean }
 
 export function ExecutionActionsTable({ model, units, currency, hideNoop }: ActionsTableProps) {
   const involved = model?.symbols.filter(s => s.action !== 'aligned' || s.filled !== 0 || s.broken || s.reached === false || s.orders.some(o => (o.filled_volume ?? 0) > 0))
@@ -76,7 +76,7 @@ export function ExecutionActionsTable({ model, units, currency, hideNoop }: Acti
         </tbody></JournalEvidenceTable>
 }
 
-export function ExecutionEvidence({ model, links, units, currency, view: controlledView, onViewChange }: { model: ExecutionDetailModel | null; links?: ReactNode; units?: ChannelCapability['units']; currency: string; view?: 'actions' | 'positions'; onViewChange?: (view: 'actions' | 'positions') => void }) {
+export function ExecutionEvidence({ model, links, units, currency, view: controlledView, onViewChange }: { model: ExecutionDetailModel | null; links?: ReactNode; units?: BrokerCapability['units']; currency: string; view?: 'actions' | 'positions'; onViewChange?: (view: 'actions' | 'positions') => void }) {
   const [localView, setLocalView] = useState<'actions' | 'positions'>('actions')
   const view = controlledView ?? localView
   const setView = onViewChange ?? setLocalView

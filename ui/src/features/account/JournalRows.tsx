@@ -21,7 +21,7 @@ import { amount, quantityText, shanghaiLabel, lossClass, coverageText, durationT
 import type { JournalExecution, JournalSymbol } from '@/features/account/executionJournal'
 import { tradesFromResult, type LiveWindow } from '@/features/account/journalActivity'
 import type { SnapshotScope } from '@/features/account/journalSource'
-import type { ChannelCapability } from '@/types/api'
+import type { BrokerCapability } from '@/types/api'
 
 export interface Expansion { open: boolean; count: number; side: string; cursors?: (string | undefined)[]; evidenceView?: 'actions' | 'positions' }
 export const closedExpansion: Expansion = { open: false, count: 20, side: 'all' }
@@ -60,7 +60,7 @@ export function JournalSkeleton({ view }: { view: 'executions' | 'symbols' }) {
 }
 
 const SIDES = [{ value: 'all', label: '全部方向' }, { value: 'buy', label: '买入' }, { value: 'sell', label: '卖出' }]
-type Units = ChannelCapability['units']
+type Units = BrokerCapability['units']
 type DetailLink = (id: string | null) => ReactNode
 
 export function Slip({ summary }: { summary: CostSummary | null }) {

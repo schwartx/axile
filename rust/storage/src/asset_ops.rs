@@ -40,7 +40,7 @@ pub fn asset_snapshot_write(path: &str, request: &Value) -> Result<Value, Analys
         .as_object()
         .is_some_and(|assets| encode::is_asset_observation(assets, result))
     {
-        return Err(invalid("渠道未返回可信账户资产"));
+        return Err(invalid("交易接口未返回可信账户资产"));
     }
     let connection = crate::storage_connection::open_writer(Path::new(path), false)?;
     crate::writer_scope::immediate(&connection, || {
@@ -79,7 +79,7 @@ pub(crate) fn write_manual_snapshot(
         request.get("result").and_then(Value::as_object),
     )
     .map_err(invalid)?;
-    write_observation(connection, Some(&batch))?;
+    write_observation(connection, &batch)?;
     let asset_id = format!("snapshot:{snapshot_id}:/account_assets");
     connection
         .execute(
@@ -201,13 +201,10 @@ pub(crate) fn write_result_assets(
 
 pub(crate) fn write_observation(
     connection: &Connection,
-    observation: Option<&encode::Observation>,
+    observation: &encode::Observation,
 ) -> Result<(), AnalysisError> {
-    if let Some(observation) = observation {
-        insert_asset(connection, &observation.root)?;
-        insert_positions(connection, &observation.positions)?;
-    }
-    Ok(())
+    insert_asset(connection, &observation.root)?;
+    insert_positions(connection, &observation.positions)
 }
 
 pub(crate) fn insert_asset(
@@ -513,14 +510,14 @@ mod tests {
              VALUES(17,1,'e1','i1',1792746000000000,1)"
         ).unwrap();
         let payload = json!({"account_assets":{"total_asset":5}});
-        let before = Some(encode::encode_input_assets("i1", &payload["account_assets"]).unwrap());
+        let before = encode::encode_input_assets("i1", &payload["account_assets"]).unwrap();
         let after = encode::encode_input_after_assets("i1", payload.as_object().unwrap()).unwrap();
-        for (batch, owner, reason) in [(before, "e1", "执行前资产"), (after, "e2", "属于其他执行")]
+        for (observation, owner, reason) in
+            [(before, "e1", "执行前资产"), (after, "e2", "属于其他执行")]
         {
             db.execute("UPDATE executerecord SET execution_id=?1", [owner])
                 .unwrap();
-            let observation = batch.unwrap();
-            write_observation(&db, Some(&observation)).unwrap();
+            write_observation(&db, &observation).unwrap();
             let asset_id = observation.root["asset_id"].as_str().unwrap();
             let error = crate::writer_scope::immediate(&db, || {
                 write_result_assets(&db, 17, &payload, Some(asset_id))

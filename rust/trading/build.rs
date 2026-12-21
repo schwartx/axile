@@ -39,7 +39,7 @@ fn build_presets() {
     fs::write(out.join("exchanges.txt"), choices.join(",")).unwrap();
     fs::write(out.join("version.txt"), data["version"].as_str().unwrap()).unwrap();
     fs::write(out.join("notice.txt"), data["notice"].as_str().unwrap()).unwrap();
-    // 渠道描述已包含说明，来源路径仅用于维护预设。
+    // 交易接口描述已包含说明，来源路径仅用于维护预设。
     let object = data.as_object_mut().unwrap();
     object.remove("notice");
     object.remove("source");

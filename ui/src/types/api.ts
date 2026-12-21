@@ -7,8 +7,8 @@ import type { ConnectionRun } from '@/lib/api/connectionProgress'
  * 与后端一致，避免映射层。
  */
 
-/** 运行时注册的交易渠道标识。 */
-export type TradeChannel = string
+/** 运行时注册的交易接口标识。 */
+export type BrokerType = string
 
 
 /** 算法引用。 */
@@ -17,8 +17,8 @@ export interface AlgorithmRef {
   params: Record<string, unknown>
 }
 
-/** 渠道账户配置字段。 */
-export interface ChannelAccountFieldConstraints {
+/** 交易接口账户配置字段。 */
+export interface BrokerAccountFieldConstraints {
   endpoint?: {
     scheme: 'required' | 'optional' | 'forbidden'
     allowed_schemes: Array<'tcp' | 'http' | 'https' | 'ftp' | 'ws' | 'wss'>
@@ -31,12 +31,12 @@ export interface ChannelAccountFieldConstraints {
   } | null
 }
 
-export interface ChannelAccountFieldClipboard {
+export interface BrokerAccountFieldClipboard {
   role: 'trading' | 'market-data' | 'rpc' | 'proxy'
   group?: string | null
 }
 
-export interface ChannelAccountField {
+export interface BrokerAccountField {
   name: string
   label: string
   kind: 'text' | 'identifier' | 'secret' | 'endpoint' | 'directory' | 'money' | 'boolean' | 'select'
@@ -49,8 +49,8 @@ export interface ChannelAccountField {
   options?: Array<{ value: string; label: string; description?: string }>
   presentation?: 'segmented' | 'conditional_reveal'
   visible_when?: { field: string; equals: unknown }
-  constraints?: ChannelAccountFieldConstraints | null
-  clipboard?: ChannelAccountFieldClipboard | null
+  constraints?: BrokerAccountFieldConstraints | null
+  clipboard?: BrokerAccountFieldClipboard | null
 }
 
 export interface DirectoryEntry {
@@ -72,7 +72,7 @@ export interface AlgorithmDiscovery {
   can_use: boolean
 }
 
-/** 单个渠道的依赖可用性，对应 `ChannelCapabilityPublic`。 */
+/** 单个交易接口的依赖可用性，对应 `BrokerCapabilityPublic`。 */
 export type ClosePriority = 'yesterday_first' | 'today_first'
 export interface FuturesClosePolicy {
   mode: 'rules'
@@ -111,7 +111,7 @@ export interface SimulationQuote {
   price_tick?: number | null
 }
 
-/** 渠道模拟账户的固定输入快照，不包含连接凭据。 */
+/** 交易接口模拟账户的固定输入快照，不包含连接凭据。 */
 export interface SimulationAccount {
   account: {
     available_cash: number
@@ -128,7 +128,7 @@ export interface SimulationAccount {
   short_leverage: number
 }
 
-export interface ChannelCapability {
+export interface BrokerCapability {
   realtime_equity?: boolean
   equity_help?: string
   supports_trading?: boolean
@@ -141,15 +141,15 @@ export interface ChannelCapability {
   futures_close?: FuturesCloseCapability | null
   connection_steps?: Array<{ id: string; label: string }>
   connection_validation?: { steps: Array<{ id: string; label: string }>; notice: string } | null
-  channel: TradeChannel
+  broker_type: BrokerType
   label: string
   description: string
   icon: string
-  /** 该渠道可选依赖是否已全部安装。 */
+  /** 该交易接口可选依赖是否已全部安装。 */
   available: boolean
   /** 尚未安装的第三方包名；`available` 为 true 时为空。 */
   missing_packages: string[]
-  /** 安装该渠道依赖所用 extra 名（`uv sync --extra <extra>`）。 */
+  /** 安装该交易接口依赖所用 extra 名（`uv sync --extra <extra>`）。 */
   install_extra: string | null
   calendar: {
     calendar_id: string
@@ -204,7 +204,7 @@ export interface ChannelCapability {
     step: number
   }
   account_form: {
-    fields: ChannelAccountField[]
+    fields: BrokerAccountField[]
     notices: Array<{ tone: 'info' | 'warning'; text: string }>
   }
 }
@@ -219,8 +219,8 @@ export interface AlgorithmInfo {
   description: string
   default_params: Record<string, unknown>
   params_schema: Record<string, unknown>
-  /** 支持的渠道；`null` 表示全渠道通用。 */
-  channels: TradeChannel[] | null
+  /** 支持的交易接口；`null` 表示全交易接口通用。 */
+  brokers: BrokerType[] | null
   /** 适用槽位；`null` 表示两槽通用，空数组表示两槽都不适用。 */
   slots: AlgorithmSlot[] | null
   /** 是否为内置默认算法。 */
@@ -277,14 +277,14 @@ export interface Account {
   id: number | null
   name: string
   market: string
-  trade_channel: TradeChannel
+  broker_type: BrokerType
   account_control_preset: string
   account_control_override: AccountControlOverride | null
   account_configured: boolean
   connection_values?: Record<string, unknown>
   is_started: boolean
   cron_expr: string
-  channel_options: Record<string, Record<string, unknown>> & { gm?: GMSessions }
+  broker_options: Record<string, Record<string, unknown>> & { gm?: GMSessions }
   supplement?: { count: number; interval_minutes: number } | null
   has_pending_supplement?: boolean
   remark: string | null
@@ -480,7 +480,7 @@ export type SignalDailyPnl = {
 } | { unavailable_reason: 'cash_flow' }
 
 /** 归档账户不启动账户进程，目录只提供导航和绑定检查字段。 */
-export type AccountLink = Pick<AccountOverview, 'account_id' | 'name' | 'trade_channel' | 'market' | 'portfolio_id'> & { archived_at?: string }
+export type AccountLink = Pick<AccountOverview, 'account_id' | 'name' | 'broker_type' | 'market' | 'portfolio_id'> & { archived_at?: string }
 
 /** 页面直接按账户订阅的最新值组合卡片。 */
 export interface AccountOverview {
@@ -493,7 +493,7 @@ export interface AccountOverview {
   name: string
   remark: string | null
   market: string
-  trade_channel: TradeChannel
+  broker_type: BrokerType
   long_leverage?: number | null
   short_leverage?: number | null
   is_started: boolean
@@ -668,7 +668,7 @@ export interface TargetWeightSnapshot {
   target_mode?: TargetMode
   raw_targets?: LatestWeights
   weights: LatestWeights
-  /** 渠道量化后的目标数量（与 weights 同 key）；渠道未提供时为 null。 */
+  /** 交易接口量化后的目标数量（与 weights 同 key）；交易接口未提供时为 null。 */
   quantities?: LatestWeights | null
   /** 组合脚本直接给出的策略权重。 */
   strategy_weights?: LatestWeights | null
@@ -733,7 +733,7 @@ export interface AccountAssetSnapshotList {
   count: number
 }
 
-/** 单个持仓（字段随渠道而异，容错处理）。 */
+/** 单个持仓（字段随交易接口而异，容错处理）。 */
 export interface Position {
   canonical_symbol?: string
   net_position?: number
@@ -741,7 +741,7 @@ export interface Position {
   symbol?: string
   /** 持仓市值（幅度，恒非负；方向由 `direction` 表达）。 */
   market_value?: number | null
-  /** 持仓方向：``多头`` / ``空头``（部分渠道可能给英文）。缺失按多头处理。 */
+  /** 持仓方向：``多头`` / ``空头``（部分交易接口可能给英文）。缺失按多头处理。 */
   direction?: string
   /** 持仓数量。 */
   volume?: number
@@ -773,7 +773,7 @@ export interface ExecuteRecordHead {
   reason_code?: string | null
   msg?: string | null
   execution_kind?: string | null
-  channel_type?: string | null
+  broker_type?: string | null
   execution_time?: number | null
   success?: boolean | null
   termination_reason?: string | null
@@ -802,7 +802,7 @@ export interface ExecutionSymbolSummary {
 
 /** 执行时冻结的输入；缺失、null 和空目标分别保留。 */
 export interface ExecutionInputFacts {
-  channel_type?: string | null
+  broker_type?: string | null
   curr_target?: LatestWeights | null
   last_target?: LatestWeights | null
   strategy_weights?: LatestWeights | null
@@ -888,7 +888,7 @@ export interface ExecutionResultFacts extends ExecutionSymbolSummary {
   task_status?: string | null
   execution_kind?: string | null
   execution_time?: number | null
-  channel_type?: string | null
+  broker_type?: string | null
   success?: boolean | null
   memory?: Record<string, unknown> | null
   extra?: Record<string, unknown> | null
@@ -954,14 +954,14 @@ export interface ExecutionEvent {
   id: number | null
   execution_id: string
   account_id: number
-  channel: TradeChannel
+  broker_type: BrokerType
   algorithm: string
   event_type: string
   status: 'INFO' | 'SUCCESS' | 'WARNING' | 'ERROR'
   reason_family: string
   reason_code: string
   symbol: string | null
-  /** 渠道订单号（订单级事件才有）。 */
+  /** 交易接口订单号（订单级事件才有）。 */
   order_id: string | null
   /** 客户端订单号。 */
   client_order_id: string | null
@@ -989,7 +989,7 @@ export interface ExecutionArtifact {
 /**
  * 账户快照读取来源标。
  *
- * `assumed`、`error`、`unavailable` 是已知的退化来源；渠道或仿真器可以提供其他
+ * `assumed`、`error`、`unavailable` 是已知的退化来源；交易接口或仿真器可以提供其他
  * 有效来源标，前端必须保留其快照事实。
  */
 export type AccountSnapshotSource = 'real' | 'assumed' | 'error' | 'unavailable' | (string & {})
@@ -1003,7 +1003,7 @@ export interface ExecTrade {
   price_currency?: string | null
   value_currency?: string | null
   time: string | null
-  /** 手续费（取自成交 extra.commission）；渠道未提供时为 null。 */
+  /** 成交的 commission，交易接口未提供时为 null。 */
   fee: number | null
   fee_asset: string | null
 }
@@ -1037,8 +1037,8 @@ export interface SymbolTca {
   liquidity: 'passive' | 'aggressive' | 'mixed' | null
   /** 成交率（Σfilled/Σordered）。 */
   fill_ratio: number | null
-  /** 实付手续费。 */
-  fee: number
+  /** 全部成交的手续费合计，缺少费用或币种不一致时为 null。 */
+  fee: number | null
   fee_asset: string | null
 }
 

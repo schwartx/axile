@@ -5,14 +5,14 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
-from axile.channels import get_channel
+from axile.brokers import get_broker_plugin
 from axile.common.serialization import to_payload
 from axile.server.api.routes.account_support import _get_account_or_404
 from axile.server.connection_validation import ValidationJob, ValidationRejected, service
 from axile.server.error_details import exception_details
 
-router = APIRouter(prefix="/channel-validations", tags=["channel-validations"])
-account_router = APIRouter(prefix="/account", tags=["channel-validations"])
+router = APIRouter(prefix="/broker-validations", tags=["broker-validations"])
+account_router = APIRouter(prefix="/account", tags=["broker-validations"])
 
 
 def _public_job(job: ValidationJob) -> dict[str, Any]:
@@ -24,7 +24,7 @@ def _public_job(job: ValidationJob) -> dict[str, Any]:
             "validation_id",
             "revision",
             "run_id",
-            "channel",
+            "broker_type",
             "purpose",
             "status",
             "steps",
@@ -54,12 +54,12 @@ async def create_validation(request: Request, response: Response) -> dict[str, A
     """手动解析连接请求，校验错误保留全部诊断。"""
     response.headers["Cache-Control"] = "no-store"
     payload = await _read_config(request)
-    if not isinstance(payload.get("channel"), str):
-        raise HTTPException(422, "请指定交易渠道")
+    if not isinstance(payload.get("broker_type"), str):
+        raise HTTPException(422, "请指定交易接口")
     try:
-        channel, config = payload["channel"], payload["account_config"]
-        assert isinstance(channel, str) and isinstance(config, dict)
-        return _public_job(service.create(channel, config))
+        broker_type, config = payload["broker_type"], payload["account_config"]
+        assert isinstance(broker_type, str) and isinstance(config, dict)
+        return _public_job(service.create(broker_type, config))
     except ValidationRejected as exc:
         raise HTTPException(exc.status, exception_details(exc)) from exc
 
@@ -70,15 +70,15 @@ async def create_account_validation(account_id: int, request: Request, response:
     response.headers["Cache-Control"] = "no-store"
     payload = await _read_config(request)
     account = await _get_account_or_404(account_id)
-    channel = str(account.trade_channel)
-    plugin = get_channel(channel)
+    broker_type = str(account.broker_type)
+    plugin = get_broker_plugin(broker_type)
     if plugin.descriptor.connection_validation is None:
-        raise HTTPException(422, "渠道不支持连接验证")
+        raise HTTPException(422, "交易接口不支持连接验证")
     draft = payload["account_config"]
     assert isinstance(draft, dict)
     config = {**account.account_config, **draft}
     try:
-        return _public_job(service.create(channel, config))
+        return _public_job(service.create(broker_type, config))
     except ValidationRejected as exc:
         raise HTTPException(exc.status, exception_details(exc)) from exc
 

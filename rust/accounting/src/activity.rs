@@ -1,5 +1,5 @@
 //! 连接级历史。实时回报和历史视图共享可更新的实体，单独查询历史不参与记账。
-use crate::resident::{Key, LedgerResult};
+use crate::resident::Key;
 use crate::session::{Fields, Fill, FillKey};
 use crate::RawPayload;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -55,6 +55,7 @@ pub struct OrderInfo {
 
 #[derive(Clone, Default, PartialEq)]
 pub struct TradeInfo {
+    pub native_trade_id: Option<String>,
     pub account_id: Option<String>,
     pub conversion: Option<crate::assets::Conversion>,
     pub direction: String,
@@ -82,6 +83,25 @@ pub type Failure = (
     String,
 );
 pub type Query = (String, Vec<String>, String);
+
+pub fn fill_id(key: &FillKey) -> &str {
+    let id = key.3.trim();
+    if key.1.is_empty() {
+        id
+    } else {
+        crate::brokers::trade_id(&key.2, id)
+    }
+}
+
+/// 对账和回放按同一个键去重，展示保留柜台的原始补零。
+pub fn normalize_fill((key, _, info, _): &mut TradeRow) {
+    let id = fill_id(key);
+    if id != key.3 {
+        let original = key.3.trim();
+        info.native_trade_id = (id != original).then(|| original.to_owned());
+        key.3 = id.to_owned();
+    }
+}
 
 pub struct Recent<K, V> {
     seq: u64,
@@ -332,6 +352,7 @@ pub(crate) fn valid_fill(fields: &Fill) -> bool {
     fields.2.is_finite() && fields.2 > 0. && fields.3.is_finite() && fields.3 > 0.
 }
 
+#[derive(Default)]
 pub struct Trade {
     // 首次记账顺序只在账户会话内有效，活动明细后补不改变交付顺序。
     pub(crate) booked: Option<usize>,
@@ -349,10 +370,7 @@ impl Trade {
             fields: row.1.clone(),
             info: row.2.clone(),
             raw: row.3.clone(),
-            version: 0,
-            booked: None,
-            unit: None,
-            delivered: false,
+            ..Self::default()
         }
     }
 
@@ -445,21 +463,12 @@ impl Activity {
         }
         self.version += 1;
         let version = if historical { 0 } else { self.version };
-        let entity = booked.or_else(|| previous.cloned()).unwrap_or_else(|| {
-            Shared::new(Trade {
-                fields: fields.clone(),
-                info: info.clone(),
-                raw: RawPayload::default(),
-                version,
-                booked: None,
-                unit: None,
-                delivered: false,
-            })
-        });
+        let entity = booked.or_else(|| previous.cloned()).unwrap_or_default();
         {
             let mut t = entity.write();
             if t.booked.is_some() && (!historical || t.version == 0) {
                 // 身份和数量由记账入口确定，活动记录仅补齐明细。
+                info.native_trade_id.clone_from(&t.info.native_trade_id);
                 t.fields.1 = fields.1;
                 if t.fields.3 == 0. {
                     t.fields.3 = fields.3;
@@ -506,7 +515,7 @@ pub(crate) fn average((qty, amount): (f64, f64), reported: f64) -> Option<f64> {
 type AverageKey = (String, String, String, String);
 
 impl Activity {
-    pub fn enrich(&self, rows: &mut [OrderRow], account: &crate::Account) -> LedgerResult<()> {
+    pub fn enrich(&self, rows: &mut [OrderRow], account: &crate::Account) {
         let mut pending = Vec::new();
         for (key, fields, info, _) in rows {
             if info.avg_from_trades {
@@ -538,7 +547,7 @@ impl Activity {
             }
         }
         if pending.is_empty() {
-            return Ok(());
+            return;
         }
         let mut totals = HashMap::<AverageKey, (f64, f64)>::new();
         for (key, t) in self.trades.iter() {
@@ -562,6 +571,5 @@ impl Activity {
                 info.avg_from_trades = true;
             }
         }
-        Ok(())
     }
 }

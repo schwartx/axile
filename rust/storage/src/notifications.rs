@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use rusqlite::{params, Connection, OptionalExtension, ToSql};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
 
 use crate::error::AnalysisError;
@@ -65,26 +65,11 @@ fn event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     Ok(event)
 }
 
-fn event(
-    connection: &Connection,
-    column: &'static str,
-    key: impl ToSql,
-) -> Result<Option<Value>, AnalysisError> {
-    connection
-        .query_row(
-            &format!("SELECT {EVENT_COLUMNS} FROM notification_event WHERE {column}=?1"),
-            [key],
-            event_row,
-        )
-        .optional()
-        .map_err(database)
-}
-
 /// 在执行、补发或控制事实的事务内入队；已冻结的上下文不被覆盖。
 pub(crate) fn enqueue_in_connection(
     connection: &Connection,
     request: &Value,
-) -> Result<Value, AnalysisError> {
+) -> Result<(), AnalysisError> {
     let event_id = text(request, "id")?;
     let account_id = id(request, "account_id")?;
     let event_type = text(request, "event_type")?;
@@ -92,16 +77,7 @@ pub(crate) fn enqueue_in_connection(
     if !request["context"].is_object() {
         return Err(invalid("context must be an object"));
     }
-    let existing = event(connection, "id", event_id)?;
-    if let Some(existing) = existing {
-        if existing["account_id"] != account_id || existing["event_type"] != event_type {
-            return Err(invalid(
-                "notification identity conflicts with the existing event",
-            ));
-        }
-        return Ok(existing);
-    }
-    connection
+    let inserted = connection
         .execute(
             "INSERT INTO notification_event(id,account_id,created_at_us,event_type,context,status) \
          VALUES (?1,?2,?3,?4,?5,'pending') ON CONFLICT(id) DO NOTHING",
@@ -114,14 +90,22 @@ pub(crate) fn enqueue_in_connection(
             ],
         )
         .map_err(database)?;
-    let existing = event(connection, "id", event_id)?
-        .ok_or_else(|| database(rusqlite::Error::QueryReturnedNoRows))?;
-    if existing["account_id"] != account_id || existing["event_type"] != event_type {
+    if inserted == 1 {
+        return Ok(());
+    }
+    let matches = connection
+        .query_row(
+            "SELECT account_id=?2 AND event_type=?3 FROM notification_event WHERE id=?1",
+            params![event_id, account_id, event_type],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(database)?;
+    if !matches {
         return Err(invalid(
             "notification identity conflicts with the existing event",
         ));
     }
-    Ok(existing)
+    Ok(())
 }
 
 pub fn claim(path: &str, request: &Value) -> Result<Value, AnalysisError> {
@@ -157,8 +141,16 @@ pub fn claim(path: &str, request: &Value) -> Result<Value, AnalysisError> {
         if !settings.is_object() {
             return Err(invalid("notification settings must be an object"));
         }
-        let mut current = event(&connection, "sequence", sequence)?
-            .ok_or_else(|| invalid("notification disappeared"))?;
+        let mut current = connection
+            .query_row(
+                &format!(
+                    "UPDATE notification_event SET status='calling' \
+                     WHERE sequence=?1 AND status='pending' RETURNING {EVENT_COLUMNS}"
+                ),
+                [sequence],
+                event_row,
+            )
+            .map_err(database)?;
         let context = current["context"]
             .as_object_mut()
             .ok_or_else(|| invalid("notification context must be an object"))?;
@@ -167,8 +159,6 @@ pub fn claim(path: &str, request: &Value) -> Result<Value, AnalysisError> {
             .or_insert_with(|| json!({"id":account_id,"name":name}));
         current["code"] = json!(optional_text(&settings, "execution_notification_code")?);
         current["feishu_key"] = json!(optional_text(&settings, "feishu_key")?);
-        connection.execute("UPDATE notification_event SET status='calling' WHERE sequence=?1 AND status='pending'", [sequence]).map_err(database)?;
-        current["status"] = json!("calling");
         Ok(current)
     })
 }
@@ -191,16 +181,14 @@ pub(crate) fn pending_system_accounts(connection: &Connection) -> Result<Vec<i64
 
 fn record_account_in_connection(
     connection: &Connection,
-    request: &Value,
+    event: &Value,
+    execution: Option<&str>,
 ) -> Result<Value, AnalysisError> {
-    let account_id = id(request, "account_id")?;
-    let finished = crate::time_us::parse(text(request, "finished_at")?).map_err(invalid)?;
-    let event_type = text(request, "event_type")?;
-    let ok = request["ok"]
-        .as_bool()
-        .ok_or_else(|| invalid("ok must be a boolean"))?;
-    let execution = optional_text(request, "execution_id")?;
-    let error = optional_text(request, "error")?;
+    let account_id = id(event, "account_id")?;
+    let finished = crate::time_us::parse(text(event, "finished_at")?).map_err(invalid)?;
+    let event_type = text(event, "event_type")?;
+    let ok = event["status"] == "succeeded";
+    let error = optional_text(event, "error")?;
     let changed = connection.execute(
         "INSERT INTO account_notification_state(account_id,last_success_at_us,execution_id, \
          last_attempt_event_type,last_attempt_at_us,last_attempt_execution_id,last_attempt_ok,last_attempt_error) \
@@ -258,10 +246,10 @@ pub fn get_system(path: &str, _request: &Value) -> Result<Value, AnalysisError> 
 }
 
 /// 只终结仍在 calling 的事件；发送摘要由入口在这次提交之后独立保存。
-pub(crate) fn finish_in_connection(
+fn finish_in_connection(
     connection: &Connection,
     request: &Value,
-) -> Result<Value, AnalysisError> {
+) -> Result<Option<Value>, AnalysisError> {
     let sequence = id(request, "sequence")?;
     let finished = crate::time_us::parse(text(request, "finished_at")?).map_err(invalid)?;
     let ok = request["ok"]
@@ -273,7 +261,7 @@ pub(crate) fn finish_in_connection(
          RETURNING sequence,account_id,event_type,status,finished_at_us,error",
         params![sequence,if ok {"succeeded"} else {"failed"},finished,error],
         result_row,
-    ).optional().map_err(database).map(|row|row.unwrap_or(Value::Null))
+    ).optional().map_err(database)
 }
 
 fn result_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
@@ -308,11 +296,6 @@ fn execution_id(connection: &Connection, event: &Value) -> Result<Option<String>
         .map(Option::flatten)
 }
 
-fn account_result(event: &Value, execution_id: Option<&str>, ok: bool) -> Value {
-    json!({"account_id":event["account_id"],"execution_id":execution_id,
-        "event_type":event["event_type"],"finished_at":event["finished_at"],"ok":ok,"error":event["error"]})
-}
-
 pub fn finish(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let record_summary = match &request["record_summary"] {
         Value::Null => true,
@@ -320,22 +303,14 @@ pub fn finish(path: &str, request: &Value) -> Result<Value, AnalysisError> {
         _ => return Err(invalid("record_summary must be a boolean")),
     };
     let connection = open_writer(Path::new(path))?;
-    let event = immediate(&connection, || finish_in_connection(&connection, request))?;
-    if event.is_null() {
+    let Some(event) = immediate(&connection, || finish_in_connection(&connection, request))? else {
         return Ok(json!({"updated":false}));
-    }
+    };
     let mut result = json!({"updated":true,"status":event["status"],"finished_at":event["finished_at"],"summary_error":null});
     if record_summary && !system_event(&event) {
         if let Err(error) = immediate(&connection, || {
             let execution_id = execution_id(&connection, &event)?;
-            record_account_in_connection(
-                &connection,
-                &account_result(
-                    &event,
-                    execution_id.as_deref(),
-                    request["ok"].as_bool().unwrap(),
-                ),
-            )
+            record_account_in_connection(&connection, &event, execution_id.as_deref())
         }) {
             result["summary_error"] = json!(error.error);
         }
@@ -362,34 +337,28 @@ pub fn pending(path: &str, _: &Value) -> Result<Value, AnalysisError> {
 pub fn recover(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let finished = crate::time_us::parse(text(request, "finished_at")?).map_err(invalid)?;
     let connection = open_writer(Path::new(path))?;
-    let (unknown, accounts) = immediate(&connection, || {
-        let mut statement = connection.prepare("SELECT sequence,account_id,event_type,status,finished_at_us,error FROM notification_event WHERE status='calling' ORDER BY sequence").map_err(database)?;
+    let (mut unknown, accounts) = immediate(&connection, || {
+        let mut statement = connection.prepare(
+            "UPDATE notification_event SET status='unknown',finished_at_us=?1,error=?2 WHERE status='calling' \
+             RETURNING sequence,account_id,event_type,status,finished_at_us,error",
+        ).map_err(database)?;
         let rows = statement
-            .query_map([], result_row)
+            .query_map(params![finished, UNKNOWN], result_row)
             .map_err(database)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(database)?;
-        connection.execute("UPDATE notification_event SET status='unknown',finished_at_us=?1,error=?2 WHERE status='calling'",params![finished,UNKNOWN]).map_err(database)?;
-        let accounts = pending_accounts(&connection)?;
-        Ok((rows, accounts))
+        Ok((rows, pending_accounts(&connection)?))
     })?;
     let mut summary_errors = Vec::new();
-    let finished = crate::time_us::format(finished).map_err(invalid)?;
+    unknown.sort_unstable_by_key(|event| event["sequence"].as_i64());
     for mut event in unknown {
-        event["finished_at"] = json!(&finished);
-        event["error"] = json!(UNKNOWN);
         let result = immediate(&connection, || {
             let execution_id = execution_id(&connection, &event)?;
             if system_event(&event) {
-                record_system_in_connection(
-                    &connection,
-                    &json!({"finished_at":finished,"event_type":event["event_type"],"execution_id":execution_id,"account_id":event["account_id"],"ok":null,"error":UNKNOWN}),
-                )
+                event["execution_id"] = json!(execution_id);
+                record_system_in_connection(&connection, &event)
             } else {
-                record_account_in_connection(
-                    &connection,
-                    &account_result(&event, execution_id.as_deref(), false),
-                )
+                record_account_in_connection(&connection, &event, execution_id.as_deref())
             }
         });
         if let Err(error) = result {
@@ -404,22 +373,27 @@ pub(crate) fn execution_detail(
     account_id: i64,
     record_id: i64,
 ) -> Result<Value, AnalysisError> {
-    let result = crate::business_detail::read_result(connection, account_id, record_id)
+    let mut result = crate::business_detail::read_result(connection, account_id, record_id)
         .map_err(AnalysisError::from)?;
     let needs_input = !result["extra"]["server_notification_context"]
         .as_object()
         .is_some_and(|context| !context.is_empty())
         && result.get("inputs").is_none();
-    let mut detail = Map::new();
-    detail.insert("result".into(), result);
-    let input = if needs_input {
+    let failed = result["task_status"] == "FAILED";
+    let input = if needs_input || failed {
         let record =
             crate::business_detail::load(connection, "executerecord", "id", &json!(record_id))
                 .map_err(AnalysisError::from)?
                 .into_iter()
                 .next()
                 .ok_or_else(|| invalid("execution record does not exist"))?;
-        if record.get("input_id").is_none_or(Value::is_null) {
+        // 暂存后中断时，通知沿用收尾结论，委托和成交仍取交易原始记录。
+        if failed && record["display_status"] == "FAILED" {
+            for field in ["status", "error", "outcome", "outcome_reason"] {
+                result[field] = record[&format!("display_{field}")].clone();
+            }
+        }
+        if !needs_input || record.get("input_id").is_none_or(Value::is_null) {
             Value::Null
         } else {
             crate::business_detail::input(connection, &record["input_id"], &record)
@@ -428,6 +402,8 @@ pub(crate) fn execution_detail(
     } else {
         Value::Null
     };
+    let mut detail = Map::new();
+    detail.insert("result".into(), result);
     detail.insert("input".into(), input);
     Ok(Value::Object(detail))
 }

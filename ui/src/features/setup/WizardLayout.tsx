@@ -5,7 +5,7 @@ import { Link } from '@/components/ui/nav'
 import { Toast } from '@/components/Toast'
 import { ThemeToggle } from '@/components/ThemeToggle'
 import { BrandWordmark } from '@/components/brand/BrandWordmark'
-import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
+import { SIGNAL_BROKER } from '@/features/signal/signalData'
 import { useWizardStore } from '@/stores/wizard'
 import { flowOf, SIGNAL_STEPS, type Step } from '@/features/setup/steps'
 
@@ -43,8 +43,8 @@ function Rail({ steps, index, title }: { steps: Step[]; index: number; title: st
 /** 向导外壳：独立全屏布局（头部 + 步骤栏 + 内容）。 */
 export function WizardLayout() {
   const { pathname, search } = useLocation()
-  const channel = useWizardStore((state) => state.acct.channel)
-  const { flow, index, steps } = flowOf(pathname, search, channel === SIGNAL_CHANNEL)
+  const broker_type = useWizardStore((state) => state.acct.broker_type)
+  const { flow, index, steps } = flowOf(pathname, search, broker_type === SIGNAL_BROKER)
 
   return (
     <GlobalErrorContext.Provider value={true}><div className="flex h-screen flex-col">

@@ -10,8 +10,8 @@ import { useNavigationStore } from '@/stores/ui'
 export type AccountToolProps = { accountId: number; open: boolean }
 export type AccountTool = { value: string; label: string; panel: ComponentType<AccountToolProps> }
 
-// 渠道可在同名目录的 tools.ts 导出自己的工具列表。
-const channelTools = new Map(Object.entries(import.meta.glob<AccountTool[]>('../channels/*/tools.ts', {
+// 交易接口可在同名目录的 tools.ts 导出自己的工具列表。
+const brokerTools = new Map(Object.entries(import.meta.glob<AccountTool[]>('../brokers/*/tools.ts', {
   eager: true, import: 'tools',
 })).map(([path, tools]) => [path.split('/')[2], tools]))
 
@@ -37,12 +37,12 @@ export function ToolsButton() {
   const accountId = route?.params.id ? Number(route.params.id) : activeId
   const account = useDomainStore(state => state.accounts?.find(item => item.account_id === accountId))
   if (!account) return null
-  const tools = channelTools.get(account.trade_channel)
+  const tools = brokerTools.get(account.broker_type)
   if (!tools?.length) return null
-  return <ChannelToolbox key={account.trade_channel} accountId={account.account_id} tools={tools} />
+  return <BrokerToolbox key={account.broker_type} accountId={account.account_id} tools={tools} />
 }
 
-function ChannelToolbox({ accountId, tools }: { accountId: number; tools: AccountTool[] }) {
+function BrokerToolbox({ accountId, tools }: { accountId: number; tools: AccountTool[] }) {
   const id = useId()
   const tabPanelId = `${id}-tab-panel`
   const triggerRef = useRef<HTMLButtonElement>(null)

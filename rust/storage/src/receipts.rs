@@ -127,9 +127,9 @@ pub fn accept(path: &str, r: &Value) -> Result<Value> {
         }
         // 复用历史请求别名列，仅供回包丢失后按请求标识查证，不合并执行。
         let aliases = r["command_id"].as_str().map(|id| json!([id]).to_string());
-        db.execute("INSERT INTO execution_receipt(execution_id,account_id,kind,trigger_source,channel,algorithm,created_at_us,independent_request,merged_ids) VALUES(?,?,?,?,?,?,?,?,?)",
-            params![key,account,kind,source,r["channel"].as_str(),r["algorithm"].as_str(),moment(r,"created_at")?,step.is_none(),aliases]).map_err(sql)?;
-        if step.is_some() {
+        db.execute("INSERT INTO execution_receipt(execution_id,account_id,kind,trigger_source,broker_type,algorithm,created_at_us,independent_request,merged_ids) VALUES(?,?,?,?,?,?,?,?,?)",
+            params![key,account,kind,source,r["broker_type"].as_str(),r["algorithm"].as_str(),moment(r,"created_at")?,step.is_none(),aliases]).map_err(sql)?;
+        if let Some(step) = step {
             crate::supplements::attach_step(&db, key, step, r)?;
         }
         Ok(Value::Bool(true))
@@ -142,10 +142,20 @@ pub fn start(path: &str, r: &Value) -> Result<Value> {
     immediate(&db, || {
         let account = check_owner(&db, r)?;
         let key = text(r, "execution_id")?;
-        let waiting: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM execution_receipt WHERE execution_id=? AND account_id=? AND started_at_us IS NULL AND cancel_requested_at_us IS NULL AND outcome IS NULL)",
-            params![key,account],|row|row.get(0)).map_err(sql)?;
-        if !waiting || !crate::supplements::validate_on(&db, r)? {
+        let Some(independent) = db
+            .query_row(
+                "SELECT independent_request FROM execution_receipt
+                 WHERE execution_id=? AND account_id=? AND started_at_us IS NULL
+                   AND cancel_requested_at_us IS NULL AND outcome IS NULL",
+                params![key, account],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql)?
+        else {
+            return Ok(Value::Bool(false));
+        };
+        if !crate::supplements::validate_on(&db, r, key, account, independent)? {
             return Ok(Value::Bool(false));
         }
         let n=db.execute("UPDATE execution_receipt SET started_at_us=?,algorithm=coalesce(?,algorithm) WHERE execution_id=? AND account_id=? AND outcome IS NULL AND started_at_us IS NULL",
@@ -158,16 +168,31 @@ pub fn cancel(path: &str, r: &Value) -> Result<Value> {
     let db = open_writer(Path::new(path))?;
     immediate(&db, || {
         let key = text(r, "execution_id")?;
-        let changed = db.execute("UPDATE execution_receipt SET cancel_requested_at_us=?,cancel_reason=?,terminate_mode=? WHERE execution_id=? AND outcome IS NULL AND cancel_requested_at_us IS NULL",params![moment(r,"now")?,r["reason"].as_str(),text(r,"mode")?,key]).map_err(sql)?;
-        // 读取凭据后交易线程可能已启动；只有事务内仍未开跑才允许直接写终态。
-        if changed == 1
-            && r["record"].is_object()
-            && get(&db, key)?.is_some_and(|row| row["started_at"].is_null())
-        {
+        let before_start: Option<bool> = db
+            .query_row(
+                "UPDATE execution_receipt SET cancel_requested_at_us=?,cancel_reason=?,terminate_mode=?
+                 WHERE execution_id=? AND outcome IS NULL AND cancel_requested_at_us IS NULL
+                 RETURNING started_at_us IS NULL",
+                params![moment(r, "now")?, r["reason"].as_str(), text(r, "mode")?, key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql)?;
+        if before_start == Some(true) && r["record"].is_object() {
             crate::execution_ops::persist_in(&db, &r["record"])?;
         }
         Ok(get(&db, key)?.unwrap_or_default())
     })
+}
+
+pub(crate) fn finished(db: &Connection, r: &Value) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM execution_receipt
+         WHERE execution_id=? AND account_id=? AND outcome IS NOT NULL)",
+        params![r["execution_id"].as_str(), r["account_id"].as_i64()],
+        |row| row.get(0),
+    )
+    .map_err(sql)
 }
 
 pub(crate) fn finish(db: &Connection, r: &Value) -> Result<()> {

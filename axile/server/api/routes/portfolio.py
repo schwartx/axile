@@ -6,11 +6,11 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from loguru import logger
 
-from axile.channels import get_channel
-from axile.channels.simulation import SimulationAccount, validate_leverage
+from axile.brokers import get_broker_plugin
+from axile.brokers.simulation import SimulationAccount, validate_leverage
 from axile.common.serialization import copy_data, from_payload, to_payload
 from axile.executor.models.portfolio_target import apply_symbol_controls
-from axile.server._native import _core
+from axile.server._native._core import NativeError
 from axile.server.api.inputs import json_body
 from axile.server.db.models import Portfolio, PortfolioCreate, PortfolioUpdate, ValidateCustomCalcRequest
 from axile.server.db.models.account import Account
@@ -29,7 +29,7 @@ from axile.server.portfolio_function import PortfolioFunctionError, _error_from_
 from axile.server.portfolio_runner import calculate_sample_portfolio
 from axile.server.portfolio_targets import calculate_portfolio_for_account
 from axile.server.target_sizing import read_account_target
-from axile.server.target_weight_snapshots import append_target_weight_snapshot, target_snapshot_public
+from axile.server.target_weight_snapshots import append_target_weight_snapshot
 
 router = APIRouter(prefix="/portfolio", tags=["portfolio"])
 
@@ -37,12 +37,13 @@ router = APIRouter(prefix="/portfolio", tags=["portfolio"])
 async def _portfolio_native(name: str, request: object) -> Any:
     try:
         return await native_operation(name, request)
-    except _core.NativeError as exc:
+    except NativeError as exc:
         code, detail = exc.args
         http_status = {
             "NOT_FOUND": 404,
             "CONFLICT": 422,
             "VALIDATION": 422,
+            "TARGET_INVALID": 422,
             "ARCHIVED": 409,
             "ACCOUNT_CONFLICT": 409,
         }.get(code)
@@ -148,10 +149,8 @@ async def update_portfolio(
     return Response(value, media_type="application/json", status_code=200)
 
 
-async def _target_fields(portfolio: Portfolio, account: Account | None) -> dict[str, Any]:
+async def _target_fields(portfolio: Portfolio, account: Account) -> dict[str, Any]:
     """生成目标快照字段。"""
-    if account is None:
-        raise HTTPException(status_code=422, detail="保存或刷新生效目标需要真实账户，请先绑定或选择账户")
     try:
         raw_target = await calculate_portfolio_for_account(
             account, portfolio.custom_calc_py_code, portfolio_id=portfolio.id
@@ -168,6 +167,7 @@ async def _target_fields(portfolio: Portfolio, account: Account | None) -> dict[
     return {
         "target_mode": raw_target.mode,
         "raw_weights": raw_target.targets,
+        "portfolio_closed_symbols": raw_target.closed_symbols,
         "normalized_weights": _normalize_rebalance_target(account, raw_target.targets, target_mode=raw_target.mode),
         **({"reference_quotes": raw_target.reference_quotes} if raw_target.reference_quotes else {}),
     }
@@ -215,14 +215,20 @@ async def refresh_target_snapshot(key: int, *, by_account: bool) -> dict[str, An
         if context[binding] != first[binding]:
             raise HTTPException(409, "账户与组合的绑定已变化，请重新刷新")
         portfolio = from_payload(Portfolio, context["portfolio"])
-        account = from_payload(Account, context["account"]) if context["account"] is not None else None
+        if context["account"] is None:
+            raise HTTPException(status_code=422, detail="保存或刷新生效目标需要真实账户，请先绑定或选择账户")
+        account = from_payload(Account, context["account"])
         fields = await _target_fields(portfolio, account)
         snapshot = await append_target_weight_snapshot(
-            portfolio_id=portfolio_id, account_id=account_id, source="manual", **fields
+            portfolio_id=portfolio_id, account_id=account_id, source="manual", by_account=by_account, **fields
         )
         if by_account:
             return await read_account_target(account, snapshot)
-        return target_snapshot_public(snapshot, weight_kind="raw")
+        return snapshot
+    except NativeError as exc:
+        if exc.args[0] != "ACCOUNT_CONFLICT":
+            raise
+        raise HTTPException(409, exc.args[1]) from exc
     finally:
         clear_target_refresh(portfolio_id, account_id)
 
@@ -291,7 +297,7 @@ async def preview_symbol_controls(
 ) -> dict[str, float]:
     """仅预览函数返回的目标，不读取持仓或执行组合代码。"""
     return apply_symbol_controls(
-        payload.target, payload.forbidden_symbols, payload.risk_symbols, channel=payload.channel
+        payload.target, payload.forbidden_symbols, payload.risk_symbols, broker_type=payload.broker_type
     )
 
 
@@ -308,11 +314,11 @@ async def validate_custom_calc(
     overrides = to_payload(payload.leverage_overrides, exclude_none=True) if payload.leverage_overrides else {}
     if payload.account_id is None:
         try:
-            descriptor = get_channel(payload.simulation_channel or "").descriptor
+            descriptor = get_broker_plugin(payload.simulation_broker or "").descriptor
             simulation = copy_data(payload.simulation_account or descriptor.simulation_account, deep=True)
             if simulation is None:
-                raise ValueError("该渠道未提供模拟账户预设")
-            simulation.validate_channel(descriptor)
+                raise ValueError("该交易接口未提供模拟账户预设")
+            simulation.validate_broker(descriptor)
             validate_leverage(descriptor, overrides)
         except (KeyError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -327,7 +333,7 @@ async def validate_custom_calc(
     )
     account = from_payload(Account, value)
     try:
-        validate_leverage(get_channel(account.trade_channel).descriptor, overrides)
+        validate_leverage(get_broker_plugin(account.broker_type).descriptor, overrides)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if not await try_register_account_asset_refresh(payload.account_id):

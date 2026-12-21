@@ -295,7 +295,7 @@ impl Validate for AccountControlScopeOverride {
             if rule.unlimited {
                 return Err(ConfigError::new(
                     "CONTROL_CONFIG_PROTECTED_RULE",
-                    "min_interval_ms 不允许设置为不限制（渠道硬保护不可解除）",
+                    "min_interval_ms 不允许设置为不限制（交易接口硬保护不可解除）",
                 )
                 .at("unlimited")
                 .at("min_interval_ms"));
@@ -639,12 +639,12 @@ fn preset(key: &str) -> Result<&'static AccountControlOverride, ConfigError> {
     }
 }
 
-pub fn ensure_compatible(key: &str, channel: &str) -> Result<(), ConfigError> {
+pub fn ensure_compatible(key: &str, broker_type: &str) -> Result<(), ConfigError> {
     preset(key)?;
-    if key == "ctp" && channel != "ctp" {
+    if key == "ctp" && broker_type != "ctp" {
         return Err(ConfigError::new(
             "CONTROL_CONFIG_INCOMPATIBLE_PRESET",
-            format!("账户控制 preset `{key}` 与 trade_channel `{channel}` 不兼容"),
+            format!("账户控制 preset `{key}` 与 broker_type `{broker_type}` 不兼容"),
         )
         .at("account_control_preset"));
     }

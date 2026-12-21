@@ -1,4 +1,4 @@
-//! 盘口与来源时间属于同一次观测。渠道更正时间、补齐字段时保留原快照。
+//! 盘口与来源时间属于同一次观测。交易接口更正时间、补齐字段时保留原快照。
 use super::facts::snapshot;
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 use std::sync::Arc;
@@ -414,6 +414,10 @@ impl PyFeed {
     }
     fn close_market(&mut self) -> bool {
         self.market.take().is_some()
+    }
+    fn close(&mut self) -> bool {
+        self.streams.clear();
+        self.close_market()
     }
     fn pop_trade(&mut self) -> Option<Py<PyAny>> {
         self.market.as_mut()?.pop_front()

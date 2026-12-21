@@ -79,18 +79,18 @@ pub(super) fn record<'a>(
     fields: impl IntoIterator<Item = &'a str>,
 ) -> Result<()> {
     let mut diffs = Vec::new();
-    let channel = old["trade_channel"] != new["trade_channel"];
+    let broker_changed = old["broker_type"] != new["broker_type"];
     for name in fields {
         if matches!(name, "updated_at" | "created_at" | "id") {
             continue;
         }
-        if channel && matches!(name, "account_config" | "channel_options") {
+        if broker_changed && matches!(name, "account_config" | "broker_options") {
             continue;
         }
         compare(&mut diffs, name.into(), old.get(name), new.get(name));
     }
-    if channel {
-        for name in ["account_config", "channel_options"] {
+    if broker_changed {
+        for name in ["account_config", "broker_options"] {
             if name == "account_config" || old[name] != new[name] {
                 diffs.push((name.into(), old.get(name), new.get(name)));
             }
@@ -125,7 +125,7 @@ pub(super) fn record<'a>(
 
 fn context_root(field: &str) -> Option<&str> {
     match field.split('.').next()? {
-        "account_config" | "channel_options" if field.contains('.') => Some("trade_channel"),
+        "account_config" | "broker_options" if field.contains('.') => Some("broker_type"),
         _ => algorithm_root(field).filter(|root| *root != field),
     }
 }
@@ -151,7 +151,6 @@ fn sensitive(key: &str) -> bool {
             "accesskey",
             "pwd",
             "authkey",
-            "authorizationcode",
             "密码",
             "密钥",
             "授权码",
@@ -174,15 +173,17 @@ fn redact(value: &mut Value) {
         _ => (),
     }
 }
-fn public_value(field: &str, raw: Option<String>) -> Result<Value> {
+fn hidden_field(field: &str) -> bool {
+    matches!(
+        field.split('.').next(),
+        Some("account_config" | "broker_options" | "execution_notification_code")
+    ) || field.split('.').any(sensitive)
+}
+fn public_value(hidden: bool, raw: Option<String>) -> Result<Value> {
     let Some(raw) = raw else {
         return Ok(json!({"missing":true}));
     };
-    if matches!(
-        field.split('.').next(),
-        Some("account_config" | "channel_options" | "execution_notification_code")
-    ) || field.split('.').any(sensitive)
-    {
+    if hidden {
         return Ok(json!({"hidden":true}));
     }
     let mut v = serde_json::from_str(&raw).map_err(|_| invalid("历史配置格式错误"))?;
@@ -245,7 +246,7 @@ fn fill_context(c: &Connection, account: i64, groups: &mut [Value]) -> Result<()
             root.split('.')
                 .fold(current.as_ref().unwrap(), |v, key| &v[decode(key)])
         };
-        let name = if root == "trade_channel" {
+        let name = if root == "broker_type" {
             value
         } else {
             &value["method"]
@@ -274,16 +275,7 @@ pub(crate) fn list_json(path: &str, request: &Value) -> Result<Vec<u8>> {
     let limit = request["limit"].as_i64().unwrap_or(100).clamp(1, 500);
     let skip = request["skip"].as_i64().unwrap_or(0).max(0);
     crate::with_read_snapshot(Path::new(path), |c| {
-        if !c
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM account WHERE id=?1)",
-                [account],
-                |r| r.get::<_, bool>(0),
-            )
-            .map_err(sql)?
-        {
-            return Err(AnalysisError::new("ACCOUNT_NOT_FOUND", "账户不存在"));
-        }
+        super::require_archive_state_on(c, account)?;
         let predicate = if filter.is_empty() {
             "?2=''"
         } else if category.is_some() {
@@ -321,8 +313,9 @@ pub(crate) fn list_json(path: &str, request: &Value) -> Result<Vec<u8>> {
                 groups.push(json!({"change_id":group,"created_at":time_us::read(row,1).map_err(sql)?,"items":[]}));
             }
             let field: String = row.get(2).map_err(sql)?;
-            let old = public_value(&field, row.get(3).map_err(sql)?)?;
-            let new = public_value(&field, row.get(4).map_err(sql)?)?;
+            let hidden = hidden_field(&field);
+            let old = public_value(hidden, row.get(3).map_err(sql)?)?;
+            let new = public_value(hidden, row.get(4).map_err(sql)?)?;
             groups.last_mut().unwrap()["items"]
                 .as_array_mut()
                 .unwrap()

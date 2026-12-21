@@ -2,14 +2,14 @@ import { useAccountSettingsLink } from './useAccountSettingsLink'
 import { Bell, Check, X } from 'lucide-react'
 import { Link } from '@/components/ui/nav'
 import { Tooltip } from '@/components/ui/Tooltip'
-import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
+import { SIGNAL_BROKER } from '@/features/signal/signalData'
 import { notificationIndicator, type NotificationIndicatorProps } from './notificationIndicatorModel'
 
 /** 通知入口，悬停补充通知方式与结果详情。 */
 export function NotificationIndicator(props: NotificationIndicatorProps) {
   const { label, result, detail } = notificationIndicator(props)
   const settingsLink = useAccountSettingsLink()
-  const signal = props.account.trade_channel === SIGNAL_CHANNEL
+  const signal = props.account.broker_type === SIGNAL_BROKER
   const configured = props.account.execution_notification_status !== 'none'
   const className = `inline-flex shrink-0 items-center gap-1.5 rounded-sm text-[13px] no-underline hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-4 ${result === false ? 'text-warn' : 'text-ink-3'}`
   const icon = (

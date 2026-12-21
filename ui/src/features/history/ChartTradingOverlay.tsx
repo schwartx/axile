@@ -15,7 +15,7 @@ import { checkPerformance } from '@/features/history/performanceCache'
 import type { DetailTransaction, ExecutionEvidence } from '@/features/history/analysisExecutionDetail'
 import type { AnalysisExecutionSummary, PerformanceRange } from '@/lib/api/performance'
 import { ApiError } from '@/lib/api/client'
-import type { ChannelCapability } from '@/types/api'
+import type { BrokerCapability } from '@/types/api'
 import { tradeAction, type ExternalMarker } from './externalTrades'
 
 interface Props {
@@ -24,7 +24,7 @@ interface Props {
   plotBottom: number
   external?: ExternalMarker[]
   width: number; range: PerformanceRange; xAtTime: (time: number) => number
-  rows: AnalysisExecutionSummary[]; snapshotId: string; accountId: number; currency: string; units?: ChannelCapability['units']
+  rows: AnalysisExecutionSummary[]; snapshotId: string; accountId: number; currency: string; units?: BrokerCapability['units']
   symbol?: string; cursor?: ExecutionCursor | null; selection: ChartSelection; onSelect: (value: ChartSelection) => void
   onInspect?: (cursor: ExecutionCursor | null) => void
 }
@@ -39,7 +39,7 @@ function positionDirection(direction: string | null, quantity: number | null): s
 function stateLabel(row: AnalysisExecutionSummary): string {
   return row.noop ? '无需交易' : row.is_success === 1 ? '执行成功' : row.is_success === 0 ? '执行未成功' : '执行状态未知'
 }
-function PositionList({ detail, units, currency }: { detail: ExecutionEvidence; units?: ChannelCapability['units']; currency: string }) {
+function PositionList({ detail, units, currency }: { detail: ExecutionEvidence; units?: BrokerCapability['units']; currency: string }) {
   const positions = detail.positions
   return <div className="mt-2 border-t border-line pt-2">
     <div className="mb-1 text-ink-3">执行后持仓</div>
@@ -58,7 +58,7 @@ function afterPosition(trade: DetailTransaction, detail: ExecutionEvidence, qty:
   return positions.map(position => `${positionDirection(position.direction, position.quantity)} ${qty(position.quantity == null ? null : Math.abs(position.quantity))}`).join(' / ')
 }
 
-function Transaction({ trade, detail, currency, units }: { trade: DetailTransaction; detail: ExecutionEvidence; currency: string; units?: ChannelCapability['units'] }) {
+function Transaction({ trade, detail, currency, units }: { trade: DetailTransaction; detail: ExecutionEvidence; currency: string; units?: BrokerCapability['units'] }) {
   const qty = (value: number | null) => `${quantityText(value)} ${trade.symbol == null ? '' : quantityUnit(units, trade.symbol, currency)}`
   const loss = trade.summary.lossBp
   const side = trade.side === 'buy' ? '买入' : trade.side === 'sell' ? '卖出' : '方向未知'

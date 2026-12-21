@@ -1,4 +1,4 @@
-//! 每个账本只属于一个账户。持仓按合约与方向区分，渠道附加数据随持仓一起存放。
+//! 每个账本只属于一个账户。持仓按合约与方向区分，交易接口附加数据随持仓一起存放。
 use crate::{equity, notional, AveragePosition, Holding, Position};
 
 pub struct AccountLedger<T = Holding, P = Position> {
@@ -56,7 +56,7 @@ impl<T, P> AccountLedger<T, P> {
     }
 }
 
-/// 成交归属由交易渠道或模拟撮合确定。
+/// 成交归属由交易接口或模拟撮合确定。
 #[derive(Clone, Copy)]
 pub enum Offset {
     Open { today: bool },
@@ -107,7 +107,7 @@ impl<T> AccountLedger<T, AveragePosition> {
         )
     }
 
-    /// 费用由渠道根据实际平仓损益确定。无效成交不会改变持仓和钱包。
+    /// 费用由交易接口根据实际平仓损益确定。无效成交不会改变持仓和钱包。
     pub fn apply(
         &mut self,
         index: usize,

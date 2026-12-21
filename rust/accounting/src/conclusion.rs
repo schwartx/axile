@@ -85,26 +85,22 @@ pub fn decision(row: &crate::engine::ResultRow, strategy: bool, has_sizing: bool
         .as_ref()
         .map(|issue| issue.0.as_str())
         .filter(|s| !s.is_empty());
-    let family = match code {
-        Some("COMMON.ORDER.RESTING" | "COMMON.TARGET.NOT_REACHED") => Some("EXECUTION_STRATEGY"),
-        Some("COMMON.POSITION.UNCONFIRMED") => Some("ACCOUNT_STATE"),
-        Some(value) if !strategy || value == CLOSED => Some("MARKET_RULE"),
-        _ => None,
-    };
-    let skipped = row.1 == "NOOP";
-    let default_family = match row.1 {
-        "SUCCEEDED" | "NOOP" => "EXECUTION_STRATEGY",
-        "BLOCKED" => "ACCOUNT_STATE",
+    let family = code.map(|value| match value {
+        "COMMON.ORDER.RESTING" | "COMMON.TARGET.NOT_REACHED" => "EXECUTION_STRATEGY",
+        "COMMON.POSITION.UNCONFIRMED" => "ACCOUNT_STATE",
+        _ if !strategy || value == CLOSED => "MARKET_RULE",
+        _ if success(row.1) => "EXECUTION_STRATEGY",
+        _ if row.1 == "BLOCKED" => "ACCOUNT_STATE",
         _ => "SYSTEM",
-    };
-    let confirmation = skipped && !has_sizing && row.2 .4 == Some(true);
+    });
+    let noop = row.1 == "NOOP";
     Decision {
-        family: family.or_else(|| code.map(|_| default_family)),
-        confirmation,
+        family,
+        confirmation: noop && !has_sizing && row.2 .4 == Some(true),
         error: row
             .3
             .as_ref()
-            .filter(|_| !skipped && code != Some("COMMON.ORDER.RESTING"))
+            .filter(|_| !noop && code != Some("COMMON.ORDER.RESTING"))
             .map(|r| r.1.clone()),
     }
 }

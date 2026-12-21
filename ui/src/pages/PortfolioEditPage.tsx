@@ -22,7 +22,7 @@ import { assertPythonBaseline, usePythonDraft, usePythonSave } from '@/component
 import { PythonWorkbenchPane } from '@/components/ui/PythonWorkbenchPane'
 import { PythonRunPanel } from '@/components/ui/PythonRunPanel'
 import { WorkbenchPanel } from '@/components/ui/WorkbenchPanel'
-import { channelLabel } from '@/features/dashboard/display'
+import { brokerLabel } from '@/features/dashboard/display'
 import { describeLeverage } from '@/features/account/configSummary'
 import { WeightResult } from '@/features/portfolio/WeightResult'
 import { SnapshotResult } from '@/features/portfolio/SnapshotResult'
@@ -43,10 +43,10 @@ import {
   refreshPortfolioTargetSnapshot,
   updatePortfolio,
 } from '@/lib/api/portfolios'
-import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
+import { SIGNAL_BROKER } from '@/features/signal/signalData'
 import { triggerExecute } from '@/lib/api/executions'
 import { useDomainStore } from '@/stores/domain'
-import { useChannelCatalogStore } from '@/stores/channels'
+import { useBrokerCatalogStore } from '@/stores/brokers'
 import { useLiveExecStore } from '@/stores/liveExec'
 import { useNavigationStore, useToastStore } from '@/stores/ui'
 
@@ -79,7 +79,7 @@ export function PortfolioEditPage() {
   const sourceId: number | undefined = useLocation().state?.portfolioAccountId
   const source = accounts?.find(account => account.account_id === sourceId)
   const activeAccountId = useNavigationStore((state) => state.activeAccountId)
-  const channels = useChannelCatalogStore((state) => state.channels)
+  const brokers = useBrokerCatalogStore((state) => state.brokers)
   const refreshPortfolios = useDomainStore((state) => state.refreshPortfolios)
   const portfolios = useDomainStore((state) => state.portfolios)
   const pf = portfolio.data
@@ -148,7 +148,7 @@ export function PortfolioEditPage() {
   // 试跑状态机（与初始化向导共用）：上下文选择、结果、stale、Ctrl+Enter 的回调目标。
   const calc = useCustomCalcValidation(code, head?.market, portfolioId, sourceId ?? activeAccountId)
   const quantityUnitForAccount = (accountId: number | null | undefined) =>
-    portfolioQuantityUnit(channels ?? [], head?.market, accounts?.find((account) => account.account_id === accountId)?.trade_channel)
+    portfolioQuantityUnit(brokers ?? [], head?.market, accounts?.find((account) => account.account_id === accountId)?.broker_type)
 
   // 成功只展开返回值（左列）并切到试跑分段，失败只展开问题（右列贴代码）；两列是独立 split pane。
   useEffect(() => {
@@ -346,7 +346,7 @@ export function PortfolioEditPage() {
           className="flex h-8 min-w-0 max-w-72 items-center gap-1.5 rounded-lg px-2 text-sm font-semibold text-ink-2 hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent">
           {sourceId == null ? <Layers size={16} aria-hidden className="shrink-0 text-accent" /> : <CircleUserRound size={16} aria-hidden className="shrink-0 text-accent" />}
           <span className="truncate">{sourceId == null ? '所有组合' : source?.name ?? `账户 #${sourceId}`}</span>
-          {source && <Chip className="hidden shrink-0 font-normal sm:inline">{channelLabel(source.trade_channel, source.market)}</Chip>}
+          {source && <Chip className="hidden shrink-0 font-normal sm:inline">{brokerLabel(source.broker_type, source.market)}</Chip>}
         </Link>
         <ChevronRight size={15} aria-hidden className="shrink-0 text-ink-3" />
         <label className="flex h-8 min-w-0 cursor-text items-center gap-2 rounded-lg bg-fill px-2.5 focus-within:outline-2 focus-within:outline-accent">
@@ -402,10 +402,10 @@ export function PortfolioEditPage() {
                   accountId={calc.accountId}
                   portfolioId={portfolioId}
                   onSelect={calc.setAccountId}
-                  simulationChannels={calc.simulationChannels}
-                  simulationChannel={calc.simulationChannel}
+                  simulationBrokers={calc.simulationBrokers}
+                  simulationBroker={calc.simulationBroker}
                   simulationAccount={calc.simulationAccount}
-                  onSimulationSelect={calc.setSimulationChannel}
+                  onSimulationSelect={calc.setSimulationBroker}
                   onControlsChange={setControls}
                   onLeverageChange={calc.setLeverageDraft}
                   leverageEditing={calc.leverageEditing}
@@ -468,7 +468,7 @@ export function PortfolioEditPage() {
               target={calc.result.target} mode={calc.result.target_mode}
               controls={calc.result.trialAccountId === calc.accountId && controls?.accountId === calc.accountId ? controls : null}
               quantityUnit={calc.result.trialAccountId == null
-                ? portfolioQuantityUnit(channels ?? [], head?.market, calc.simulationChannel?.channel)
+                ? portfolioQuantityUnit(brokers ?? [], head?.market, calc.simulationBroker?.broker_type)
                 : quantityUnitForAccount(calc.result.trialAccountId)}
             />{calc.result.preview && <details className="mt-3 border-t border-line pt-2">
               <summary className="mb-2 cursor-pointer text-sm font-medium">调仓预览 · 本次试跑</summary>
@@ -531,13 +531,13 @@ export function PortfolioEditPage() {
                           text={`${account.name} · ${describeLeverage(
                             account.long_leverage ?? null,
                             account.short_leverage ?? null,
-                            account.trade_channel === SIGNAL_CHANNEL
-                              ? portfolioMarketDescriptor(channels ?? [], account.market)?.ui.show_short_leverage ?? false
-                              : channels?.find((channel) => channel.channel === account.trade_channel)?.ui.show_short_leverage ?? true,
+                            account.broker_type === SIGNAL_BROKER
+                              ? portfolioMarketDescriptor(brokers ?? [], account.market)?.ui.show_short_leverage ?? false
+                              : brokers?.find((broker) => broker.broker_type === account.broker_type)?.ui.show_short_leverage ?? true,
                           )}`}
                         />
                         <span className="flex-none rounded-chip bg-fill px-1.5 py-px text-[11.5px] text-ink-2">
-                          {channelLabel(account.trade_channel, account.market)}
+                          {brokerLabel(account.broker_type, account.market)}
                         </span>
                         <span className="ml-auto flex-none text-ink-3 transition-colors group-hover:text-ink-1" aria-hidden>
                           ›

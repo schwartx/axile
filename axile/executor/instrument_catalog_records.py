@@ -9,7 +9,7 @@ from types import MappingProxyType
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from axile.channels.cn_futures import canonicalize_cn_futures_symbol
+from axile.brokers.cn_futures import canonicalize_cn_futures_symbol
 from axile.executor.algorithms.utils.clock import clock_now
 
 EXCHANGES = ("CFFEX", "SHFE", "DCE", "CZCE", "INE", "GFEX")
@@ -39,17 +39,12 @@ def _number(value: object) -> float:
     return float(value or 0)
 
 
-def catalog_year() -> int:
-    """取交易所本地年份，批量规范化合约代码时共用一次读数。"""
-    return clock_now(tz=_SHANGHAI).year
-
-
 def normalize_catalog_symbol(symbol: str, *, reference_year: int | None = None) -> str:
     """保留交易所限定，规范郑商所年份别名。"""
     exchange, separator, local = symbol.partition(".")
     if not separator:
         local, exchange = exchange, ""
-    local = canonicalize_cn_futures_symbol(local, reference_year=reference_year or catalog_year())
+    local = canonicalize_cn_futures_symbol(local, reference_year=reference_year)
     return f"{exchange}.{local}" if exchange else local
 
 
@@ -76,27 +71,30 @@ class Instrument:
 
     def expired(self) -> bool:
         """日期型到期信息在到期日结束后才失效。"""
-        now = clock_now(tz=_SHANGHAI)
-        return bool(self.expiry and self.expiry < now.strftime("%Y%m%d"))
+        return bool(self.expiry and self.expiry < clock_now(tz=_SHANGHAI).strftime("%Y%m%d"))
 
     @property
     def has_specs(self) -> bool:
         """CTP 使用目录前需要完整的乘数和价格步长。"""
-        return all(value is not None and math.isfinite(value) and value > 0 for value in (self.multiplier, self.tick))
+        return self._valid_specs(required=True)
+
+    def _valid_specs(self, *, required: bool) -> bool:
+        return all(
+            not required if value is None else math.isfinite(value) and value > 0
+            for value in (self.multiplier, self.tick)
+        )
 
     def validate(self, *, require_specs: bool = False) -> None:
-        """允许只有代码的目录记录；渠道需要时单独检查规格。"""
+        """允许只有代码的目录记录；交易接口需要时单独检查规格。"""
         if self.exchange not in EXCHANGES or not self.symbol or self.kind not in {"FUTURE", "OPTION"}:
             raise ValueError(f"无效合约标识或类型: {self.key}")
-        if (require_specs and not self.has_specs) or any(
-            value is not None and (not math.isfinite(value) or value <= 0) for value in (self.multiplier, self.tick)
-        ):
+        if not self._valid_specs(required=require_specs):
             raise ValueError(f"合约基础规格缺失: {self.key}")
         if self.expired():
             raise ValueError(f"合约已下市: {self.key}")
 
     def wire(self) -> dict[str, object]:
-        """返回合约查询结果，隔离可变的渠道扩展字段。"""
+        """返回合约查询结果，隔离可变的交易接口扩展字段。"""
         return {
             "exchange": self.exchange,
             "symbol": self.symbol,
@@ -137,6 +135,6 @@ def from_ctp(row: Mapping[str, object]) -> Instrument | None:
         _number(row.get("VolumeMultiple")),
         _number(row.get("PriceTick")),
         str(row.get("ExpireDate", "") or ""),
-        extra=MappingProxyType({k: v for k, v in row.items() if k not in excluded}),
+        extra={k: v for k, v in row.items() if k not in excluded},
     )
     return None if record.expired() else record

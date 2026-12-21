@@ -47,7 +47,7 @@ pub(crate) struct State {
     #[serde(rename = "computed_at_us")]
     pub computed_at: i64,
     pub fee_rate: f64,
-    pub trade_channel: String,
+    pub broker_type: String,
     pub max_id: i64,
     #[serde(rename = "start_us")]
     pub start: i64,

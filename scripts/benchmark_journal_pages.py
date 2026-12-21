@@ -52,7 +52,7 @@ def scale_copy(source, target, count):
                 if index % 5 == 0:
                     database.execute(
                         "INSERT INTO schedule_skip "
-                        "(id,account_id,channel,triggered_at,calendar_id,calendar_day,calendar_label,reason_code) "
+                        "(id,account_id,broker_type,triggered_at,calendar_id,calendar_day,calendar_label,reason_code) "
                         "VALUES (?,2,'ctp',?,'synthetic',?,'合成休市','CALENDAR.CLOSED')",
                         (identity, when, when[:10]),
                     )

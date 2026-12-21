@@ -10,8 +10,9 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import uuid4
 
+from axile.brokers.cn_futures import catalog_year
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso, get_default_clock
-from axile.executor.instrument_catalog_records import Instrument, catalog_year, normalize_catalog_symbol
+from axile.executor.instrument_catalog_records import Instrument, normalize_catalog_symbol
 
 type Query = Callable[[list[str] | None, float | None], list[Instrument]]
 type SaveSignalSpecs = Callable[[list[Instrument], str], dict[str, Any] | None]
@@ -19,6 +20,11 @@ type SaveSignalSpecs = Callable[[list[Instrument], str], dict[str, Any] | None]
 
 def _signal_spec_key(symbol: str, year: int | None = None) -> str:
     return normalize_catalog_symbol(symbol.upper(), reference_year=year)
+
+
+def _catalog_keys(symbols: list[str]) -> dict[str, str]:
+    year = catalog_year()
+    return {raw: normalize_catalog_symbol(raw, reference_year=year) for raw in symbols}
 
 
 class CatalogError(RuntimeError):
@@ -59,7 +65,7 @@ class CatalogLimits:
 
     @classmethod
     def from_env(cls) -> CatalogLimits:
-        """配置等待完整响应的预算，与渠道请求发送间隔分别处理。"""
+        """配置等待完整响应的预算，与交易接口请求发送间隔分别处理。"""
         defaults = cls()
         source = float(os.getenv("AXILE_CATALOG_SOURCE_TIMEOUT", str(defaults.source)))
         refresh = float(os.getenv("AXILE_CATALOG_REFRESH_TIMEOUT", str(defaults.refresh)))
@@ -68,9 +74,10 @@ class CatalogLimits:
         return cls(source=source, refresh=refresh)
 
 
-@dataclass
+@dataclass(eq=False)
 class _Attempt:
     deadline: float | None = None
+    source_name: str | None = None
     done: threading.Event = field(default_factory=threading.Event)
     rows: list[Instrument] | None = None
     error: Exception | None = None
@@ -79,7 +86,7 @@ class _Attempt:
 @dataclass(frozen=True)
 class _Source:
     query: Query
-    channel: str = ""
+    broker_type: str = ""
     last_execution: str = ""
     enabled: bool = True
 
@@ -105,12 +112,12 @@ class InstrumentCatalog:
         self._automatic: tuple[str, float] | None = None
 
     def register(
-        self, name: str, query: Query, *, channel: str = "", last_execution: str = "", enabled: bool = True
+        self, name: str, query: Query, *, broker_type: str = "", last_execution: str = "", enabled: bool = True
     ) -> None:
         """保留已登录会话；只有启用的来源参与公共目录刷新。"""
         with self._lock:
             if not self._closed:
-                self._sources[name] = _Source(query, channel, last_execution, enabled)
+                self._sources[name] = _Source(query, broker_type, last_execution, enabled)
             automatic = self._automatic
         if enabled and automatic is not None and get_default_clock().time() <= automatic[1]:
             self.refresh(automatic[0])
@@ -136,7 +143,7 @@ class InstrumentCatalog:
     def cached(self, symbol: str) -> Instrument | None:
         """只读当前目录，缺失时不调度查询。"""
         with self._lock:
-            return self._find(symbol)
+            return self._find(normalize_catalog_symbol(symbol))
 
     def configure_signal_specs(self, rows: Iterable[Instrument], save: SaveSignalSpecs) -> None:
         """恢复已保存的静态规格，交易目录继续由在线来源提供。"""
@@ -167,14 +174,14 @@ class InstrumentCatalog:
                 if row.kind == "FUTURE" and row.symbol.casefold().startswith(needle) and not row.expired()
             ]
 
-    def save_signal_specs(self, rows: list[Instrument], channel: str) -> dict[str, Any] | None:
+    def save_signal_specs(self, rows: list[Instrument], broker_type: str) -> dict[str, Any] | None:
         """写入持久规格并更新对应的缓存。"""
         with self._signal_write_lock:
             with self._lock:
                 save = self._save_signal_specs if not self._closed else None
             if save is None:
                 return None
-            receipt = save(rows, channel)
+            receipt = save(rows, broker_type)
             if receipt is not None:
                 kept = set(receipt["kept"])
                 year = catalog_year()
@@ -193,7 +200,6 @@ class InstrumentCatalog:
             return deleted
 
     def _find(self, symbol: str) -> Instrument | None:
-        symbol = normalize_catalog_symbol(symbol)
         if "." in symbol:
             row = self._rows.get(symbol)
             return row if row is not None and not row.expired() else None
@@ -246,22 +252,21 @@ class InstrumentCatalog:
         if timeout is None and not require_specs:
             timeout = self.limits.ensure
         deadline = catalog_deadline(timeout)
+        keys = _catalog_keys(symbols)
         waited_for_fill = False
         while True:
             with self._lock:
-                current = {raw: self._find(raw) for raw in symbols}
+                current = {raw: self._find(key) for raw, key in keys.items()}
                 if require_specs:
                     current = {raw: row if row is not None and row.has_specs else None for raw, row in current.items()}
                 if all(row is not None for row in current.values()):
                     return {raw: row for raw, row in current.items() if row is not None}, waited_for_fill
-                missing = list(
-                    dict.fromkeys(normalize_catalog_symbol(raw) for raw, row in current.items() if row is None)
-                )
+                missing = list(dict.fromkeys(keys[raw] for raw, row in current.items() if row is None))
                 if cache_only:
                     raise CatalogError(f"共享目录缺少合约资料: {', '.join(missing)}", "CATALOG.NOT_FOUND")
                 waited_for_fill = True
                 fresh, waits = [], []
-                batch = _Attempt(deadline=deadline)
+                batch = _Attempt(deadline=deadline, source_name=source_name)
                 for symbol in missing:
                     attempt = self._pending_attempt(symbol, require_specs)
                     if attempt is None:
@@ -271,11 +276,11 @@ class InstrumentCatalog:
                 if fresh:
                     threading.Thread(
                         target=self._fill,
-                        args=(fresh, batch, require_specs, source_name, deadline),
+                        args=(fresh, batch, require_specs),
                         daemon=True,
                         name="instrument-demand",
                     ).start()
-            for attempt in waits:
+            for attempt in dict.fromkeys(waits):
                 while not attempt.done.is_set():
                     if checkpoint is not None:
                         checkpoint()
@@ -286,7 +291,8 @@ class InstrumentCatalog:
                 if checkpoint is not None:
                     checkpoint()
                 catalog_remaining(deadline)
-                if attempt.error is not None:
+                # 成功的静态资料可跨账户复用，其他会话失败时仍由本账户补齐。
+                if attempt.error is not None and (source_name is None or attempt.source_name == source_name):
                     raise attempt.error
             # 刷新可能替换了等待期间的结果；在同一锁内复制全部必要资料。
             catalog_remaining(deadline)
@@ -296,12 +302,11 @@ class InstrumentCatalog:
     ) -> dict[str, Instrument]:
         """有界查询指定原会话，跳过共享缓存和补齐任务，不改写缓存。"""
         deadline = catalog_deadline(timeout)
-        rows, _ = self._load(symbols, deadline, require_specs=require_specs, source_name=source_name)
+        keys = _catalog_keys(symbols)
+        unique = list(dict.fromkeys(keys.values()))
+        rows, _ = self._load(unique, deadline, require_specs=require_specs, source_name=source_name)
         catalog_remaining(deadline)
-        return {
-            symbol: next(row for row in rows if normalize_catalog_symbol(symbol) in {row.key, row.symbol})
-            for symbol in symbols
-        }
+        return {raw: next(row for row in rows if key in {row.key, row.symbol}) for raw, key in keys.items()}
 
     def _call(self, query: Query, symbols: list[str] | None, timeout: float | None) -> list[Instrument]:
         attempt = _Attempt()
@@ -350,10 +355,10 @@ class InstrumentCatalog:
                         (name, source)
                         for name, source in self._sources.items()
                         if name not in tried
-                        and (not require_specs or source.channel == "ctp")
+                        and (not require_specs or source.broker_type == "ctp")
                         and (name == source_name if source_name is not None else source.enabled)
                     ),
-                    key=lambda item: (item[1].channel == "ctp", item[1].last_execution),
+                    key=lambda item: (item[1].broker_type == "ctp", item[1].last_execution),
                     reverse=True,
                 )
                 if not sources:
@@ -381,15 +386,15 @@ class InstrumentCatalog:
                 if not rows:
                     raise CatalogError("合约查询返回空结果或合约已下市", "CATALOG.NOT_FOUND")
                 for row in rows:
-                    row.validate(require_specs=require_specs or source.channel == "ctp")
+                    row.validate(require_specs=require_specs or source.broker_type == "ctp")
                 if symbols is not None:
                     for symbol in symbols:
-                        matches = [r for r in rows if normalize_catalog_symbol(symbol) in {r.key, r.symbol}]
+                        matches = [r for r in rows if symbol in {r.key, r.symbol}]
                         if not matches:
                             raise CatalogError(f"合约资料不存在: {symbol}", "CATALOG.NOT_FOUND")
-                        if len(matches) > 1:
+                        if any(row != matches[0] for row in matches[1:]):
                             raise CatalogError(f"合约代码存在交易所歧义: {symbol}", "CATALOG.AMBIGUOUS")
-                return rows, source.channel
+                return rows, source.broker_type
             except Exception as exc:
                 errors.append(
                     {
@@ -411,26 +416,20 @@ class InstrumentCatalog:
             causes=errors,
         )
 
-    def _fill(
-        self,
-        symbols: list[str],
-        attempt: _Attempt,
-        require_specs: bool,
-        source_name: str | None,
-        deadline: float | None,
-    ) -> None:
+    def _fill(self, symbols: list[str], attempt: _Attempt, require_specs: bool) -> None:
         try:
-            rows, channel = self._load(symbols, deadline, require_specs=require_specs, source_name=source_name)
+            rows, broker_type = self._load(
+                symbols, attempt.deadline, require_specs=require_specs, source_name=attempt.source_name
+            )
             with self._lock:
                 if not self._closed:
-                    catalog_remaining(deadline)
+                    catalog_remaining(attempt.deadline)
                     for row in rows:
                         current = self._rows.get(row.key)
                         if row.has_specs or current is None or not current.has_specs:
                             self._rows[row.key] = row
-            attempt.rows = rows
-            if channel == "ctp" and self._save_signal_specs is not None:
-                self.save_signal_specs(rows, channel)
+            if broker_type == "ctp" and self._save_signal_specs is not None:
+                self.save_signal_specs(rows, broker_type)
         except Exception as exc:
             attempt.error = exc
         finally:
@@ -474,13 +473,13 @@ class InstrumentCatalog:
 
     def _refresh(self, task: dict[str, Any]) -> None:
         try:
-            rows, channel = self._load(None, clock_monotonic() + self.limits.refresh, task)
+            rows, broker_type = self._load(None, clock_monotonic() + self.limits.refresh, task)
             with self._lock:
                 if self._closed:
                     raise CatalogError("合约目录已关闭")
                 self._rows = {row.key: row for row in rows}
-            if channel == "ctp" and self._save_signal_specs is not None:
-                self.save_signal_specs(rows, channel)
+            if broker_type == "ctp" and self._save_signal_specs is not None:
+                self.save_signal_specs(rows, broker_type)
             with self._lock:
                 task.update(status="succeeded", phase="ready", records=len(self._rows))
                 self._last_success, self._last_error = clock_now_iso(), None
@@ -529,9 +528,9 @@ class LocalInstrumentCatalogProvider:
         self.catalog = catalog or LOCAL_INSTRUMENT_CATALOG
         self.owner = uuid4().hex
 
-    def bind(self, query: Query, *, channel: str = "") -> None:
+    def bind(self, query: Query, *, broker_type: str = "") -> None:
         """登录完成后注册查询能力。"""
-        self.catalog.register(self.owner, query, channel=channel)
+        self.catalog.register(self.owner, query, broker_type=broker_type)
 
     def ensure(
         self,

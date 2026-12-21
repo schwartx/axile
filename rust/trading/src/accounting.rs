@@ -1,4 +1,4 @@
-//! Python 只持有账户级账本。各渠道独立提供账户观测和行情。
+//! Python 只持有账户级账本。各交易接口独立提供账户观测和行情。
 mod assets;
 mod codec;
 mod engine;
@@ -69,7 +69,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(request::prepare_execution, m)?)?;
     m.add_function(wrap_pyfunction!(request::product_deadlines, m)?)?;
     m.add_function(wrap_pyfunction!(engine::volume_bounds, m)?)?;
-    m.add_function(wrap_pyfunction!(request::matches_symbol_control, m)?)?;
     m.add_class::<gm::GMSymbolResolver>()?;
     m.add_function(wrap_pyfunction!(codec::index_row, m)?)?;
     m.add_function(wrap_pyfunction!(codec::decode_index, m)?)?;

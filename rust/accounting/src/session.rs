@@ -67,7 +67,7 @@ pub struct OrderMetadata {
     pub parent_order_id: Option<String>,
     pub position_side: Option<String>,
     // 绑定层保存事件上下文快照。账本只使用上面的归属字段。
-    pub context: crate::channels::Payload,
+    pub context: crate::brokers::Payload,
 }
 
 #[derive(Default)]
@@ -131,7 +131,7 @@ impl Session {
         self.complete && !self.has_outstanding()
     }
 
-    pub(crate) fn has_outstanding(&self) -> bool {
+    pub fn has_outstanding(&self) -> bool {
         self.reports.len() != self.terminal.len()
     }
 
@@ -359,7 +359,7 @@ impl Resident {
                 order.terminal() && order.gap() == Some(crate::reports::Gap::Trades)
             });
         let terminal = if project {
-            self.terminal_order(key)?
+            self.terminal_order(key)
         } else {
             None
         };
@@ -378,7 +378,7 @@ impl Resident {
     ) -> LedgerResult<bool> {
         let accepted = self.merge_report(row, closing, queried, submitted, watermark, sampled)?;
         if accepted {
-            self.settle_trades()?;
+            self.settle_trades();
         }
         Ok(accepted)
     }
@@ -450,9 +450,8 @@ impl Resident {
             self.session.execution.external(key.clone());
         }
         if changed || self.session.missing(&key) {
-            self.publish(key.clone(), sampled);
+            self.publish(key, sampled);
         }
-        if terminal {}
         Ok(true)
     }
 }

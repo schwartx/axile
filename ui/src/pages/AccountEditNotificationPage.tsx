@@ -104,7 +104,7 @@ function AccountNotificationEditor({ accountId }: { accountId: number }) {
     <>{diff.modal}<NotificationWorkbench
       kind="account_notification"
       storageKey={STORAGE_KEY}
-      header={<div className="flex flex-wrap items-center gap-3"><AccountPageTitle accountId={accountId} page="执行通知函数" name={acc.name} channel={acc.trade_channel} market={acc.market} /></div>}
+      header={<div className="flex flex-wrap items-center gap-3"><AccountPageTitle accountId={accountId} page="执行通知函数" name={acc.name} broker_type={acc.broker_type} market={acc.market} /></div>}
       functionStatus={savedNotificationStatus}
       controls={<>
         <FeishuRobotSettings accountId={accountId} configured={acc.feishu_configured} draft={robot} disabled={!!busy} onChange={setRobot} />

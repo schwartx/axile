@@ -1,5 +1,5 @@
 //! GM 证券代码转换。
-use axile_accounting::channels::gm::Symbol;
+use axile_accounting::brokers::gm::Symbol;
 use pyo3::{exceptions::PyValueError, prelude::*};
 
 fn required(raw: &str) -> PyResult<Symbol<'_>> {

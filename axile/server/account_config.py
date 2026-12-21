@@ -11,73 +11,74 @@ from typing import Any, cast
 from loguru import logger
 from msgspec import UNSET
 
-from axile.channels import get_channel, list_channels
-from axile.channels.algorithm_scopes import normalize_algorithm_scope
-from axile.channels.gm_sessions import GMSessionSettings
-from axile.channels.rebalance_signal import (
-    SIGNAL_CHANNEL,
+from axile.brokers import get_broker_plugin, list_brokers
+from axile.brokers.algorithm_scopes import normalize_algorithm_scope
+from axile.brokers.gm_sessions import GMSessionSettings
+from axile.brokers.rebalance_signal import (
+    SIGNAL_BROKER,
     SignalAccountConfig,
     signal_market_descriptor,
-    validate_signal_quote_market,
 )
+from axile.common.broker_type import BrokerType
 from axile.common.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATION_CODE
 from axile.common.notification_function import validate_notification_function
-from axile.common.serialization import from_payload, parse_input, to_payload
-from axile.common.trade_channel import TradeChannel
+from axile.common.serialization import from_payload, parse_input, provided_fields, to_payload
 from axile.executor.local.sources import validate_signal_sources
 from axile.server._native import _core
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.transport import Busy, encode
-from axile.server.connection_state import connection_config_key
-from axile.server.db.models import Account, AccountUpdate, now_str
-from axile.server.db.models.account import AccountControlConfigError, validate_scheduled_algorithm_channels
-from axile.server.db.models.account_validation import _check_algorithm_channel_compat
+from axile.server.db.models import Account, AccountCreate, AccountUpdate, now_str
+from axile.server.db.models.account import AccountControlConfigError, validate_scheduled_algorithm_brokers
+from axile.server.db.models.account_validation import _check_algorithm_broker_compat
 from axile.server.native_store import native_call, native_operation
 
 
 def public_fields(*, include_secrets: bool = False) -> dict[str, object]:
-    """复用渠道表单白名单，更新回包不回显连接密钥。"""
+    """复用交易接口表单白名单，更新回包不回显连接密钥。"""
     return {
-        "channel_fields": {
-            plugin.descriptor.channel: [
+        "broker_fields": {
+            plugin.descriptor.broker_type: [
                 field.name
                 for field in plugin.descriptor.account_form.fields
                 if include_secrets or field.kind != "secret"
             ]
-            for plugin in list_channels()
+            for plugin in list_brokers()
         },
         "default_notification_hash": sha256(DEFAULT_ACCOUNT_NOTIFICATION_CODE.strip().encode()).hexdigest(),
     }
 
 
-def validate_preset(preset: str, channel: TradeChannel | str) -> None:
-    """按账户最终使用的交易渠道校验控制预设。"""
-    _core.ensure_account_control_preset_compatible(preset, channel)
+def validate_preset(preset: str, broker_type: BrokerType | str) -> None:
+    """按账户最终使用的交易接口校验控制预设。"""
+    _core.ensure_account_control_preset_compatible(preset, broker_type)
 
 
-def validate_gm_schedule(channel: TradeChannel | str, market: str, options: dict[str, Any]) -> None:
-    """调仓信号的特殊阶段按市场校验，交易账户仍按交易渠道校验。"""
-    sessions = GMSessionSettings.from_channel_options(options)
+def validate_gm_schedule(broker_type: BrokerType | str, market: str, options: dict[str, Any]) -> None:
+    """调仓信号的特殊阶段按市场校验，交易账户仍按交易接口校验。"""
+    sessions = GMSessionSettings.from_broker_options(options)
     if sessions is not None:
-        sessions.validate_channel(signal_market_descriptor(market).channel if channel == SIGNAL_CHANNEL else channel)
+        sessions.validate_broker(
+            signal_market_descriptor(market).broker_type if broker_type == SIGNAL_BROKER else broker_type
+        )
 
 
-async def validate_channel_account_config(
-    channel: TradeChannel | str, config: dict[str, object], market: str, *, check_sources: bool = True
+async def validate_broker_account_config(
+    broker_type: BrokerType | str, config: dict[str, object], market: str, *, check_sources: bool = True
 ) -> dict[str, object]:
-    """按渠道模型校验账户配置并返回可直接持久化的规范化结果。"""
-    plugin = get_channel(str(channel))
+    """按交易接口模型校验账户配置并返回可直接持久化的规范化结果。"""
+    plugin = get_broker_plugin(str(broker_type))
     try:
         validated = parse_input(plugin.account_config_model, config)
         if isinstance(validated, SignalAccountConfig):
-            validate_signal_quote_market(market, validated.quote_source.kind, validated.quote_source.channel)
+            descriptor = signal_market_descriptor(market)
+            validated.quote_source.validate_market(descriptor)
             if check_sources:
-                await validate_signal_sources(validated, market)
+                await validate_signal_sources(validated, descriptor)
     except ValueError as exc:
         raise ValueError(f"account_config: {exc}") from exc
     normalized = cast(
         "dict[str, object]",
-        to_payload(validated, mode="json", exclude_none=channel != SIGNAL_CHANNEL, exclude={"channel_type"}),
+        to_payload(validated, mode="json", exclude_none=broker_type != SIGNAL_BROKER, exclude={"broker_type"}),
     )
     for field in plugin.descriptor.account_form.fields:
         condition = field.visible_when
@@ -98,21 +99,32 @@ def account_input_error_detail(
     return error.details if isinstance(error, AccountControlConfigError) else str(error)
 
 
-def normalize_futures_controls(data: dict[str, Any], channel: str, previous: Account | None = None) -> None:
+def normalize_notification(
+    data: dict[str, Any], source: AccountCreate | AccountUpdate, current: Account | None = None
+) -> None:
+    """仅在首次绑定飞书且未填写通知函数时启用默认值，显式留空表示停用。"""
+    field = "execution_notification_code"
+    if field in provided_fields(source):
+        code = data[field]
+        if code and code.strip():
+            validate_notification_function(code)
+        else:
+            data[field] = None
+    elif data.get("feishu_key") and not (current and (current.feishu_key or current.execution_notification_code)):
+        data[field] = DEFAULT_ACCOUNT_NOTIFICATION_CODE
+
+
+def normalize_futures_controls(data: dict[str, Any], broker_type: str, previous: Account | None = None) -> None:
     """新增名单项使用分品种校验，保留原栏已有合约的精确范围。"""
-    if channel not in {"ctp", "tq"}:
+    if broker_type not in {"ctp", "tq"}:
         return
     for field in ("forbidden_symbols", "risk_symbols"):
-        if not data.get(field):
+        if not (values := data.get(field)):
             continue
+        plugin = get_broker_plugin(broker_type)
         existing = set(getattr(previous, field, None) or [])
-        normalized = []
-        for code in data[field]:
-            if code not in existing:
-                code = normalize_algorithm_scope(get_channel(channel), code)
-            if code not in normalized:
-                normalized.append(code)
-        data[field] = normalized
+        normalized = (code if code in existing else normalize_algorithm_scope(plugin, code) for code in values)
+        data[field] = list(dict.fromkeys(normalized))
 
 
 _CONFIG_TYPES = {field.name: field.type for field in fields(Account)}
@@ -156,7 +168,7 @@ async def _save_config(runtime, patch_json):
 async def update_config(runtime, data):
     """持有账户槽提交局部修改。事务成功后同步更新唯一的账户对象。"""
     changes = {key: from_payload(_CONFIG_TYPES[key], value) for key, value in data.items()}
-    saved = await native_operation(
+    result = await native_operation(
         "account_update",
         {
             "account_id": runtime.account_id,
@@ -166,19 +178,17 @@ async def update_config(runtime, data):
             **public_fields(),
         },
     )
+    saved = result["account"]
+    if result["instance_changed"]:
+        # 旧会话收尾仍使用原交易接口和凭据，新实例从数据库读取新配置。
+        runtime.retire()
+        return saved
     try:
         account = runtime.config
-        if changes.keys() & {"trade_channel", "account_config"}:
-            channel = changes.get("trade_channel", account.trade_channel)
-            config = changes.get("account_config", account.account_config)
-            if connection_config_key(channel, config) != runtime.state.binding.config_key:
-                # 旧会话收尾仍使用原渠道和凭据，新实例从数据库读取新配置。
-                runtime.retire()
-                return saved
         for name, value in changes.items():
             setattr(account, name, value)
         account.updated_at = saved["updated_at"]
-        if changes.keys() & {"is_started", "cron_expr", "supplement", "channel_options", "portfolio_id", "market"}:
+        if changes.keys() & {"is_started", "cron_expr", "supplement", "broker_options", "portfolio_id", "market"}:
             runtime.schedule.configure()
         if "replay_recording_enabled" in changes:
             await native_call(runtime.replay_recorder.configure, account.replay_recording_enabled)
@@ -194,32 +204,33 @@ async def update_config(runtime, data):
 
 
 async def prepare_patch(current: Account, patch: AccountUpdate) -> dict[str, Any]:
-    """只校验变更涉及的组合约束。未提交的同渠道凭证沿用原值。"""
+    """只校验变更涉及的组合约束。未提交的同交易接口凭证沿用原值。"""
     data: dict[str, Any] = to_payload(patch, exclude_unset=True, mode="json")
-    channel = data.get("trade_channel", current.trade_channel)
+    broker_type = data.get("broker_type", current.broker_type)
     market = data.get("market", current.market)
-    if data.keys() & {"trade_channel", "account_control_preset"}:
-        validate_preset(data.get("account_control_preset", current.account_control_preset), channel)
-    if data.keys() & {"trade_channel", "account_config", "market"}:
+    if data.keys() & {"broker_type", "account_control_preset"}:
+        validate_preset(data.get("account_control_preset", current.account_control_preset), broker_type)
+    if data.keys() & {"broker_type", "account_config", "market"}:
         config = data.get("account_config", {})
-        if channel == current.trade_channel:
+        if broker_type == current.broker_type:
             config = {**current.account_config, **config}
-        normalized = await validate_channel_account_config(
-            channel, config, market, check_sources="account_config" in data
+        normalized = await validate_broker_account_config(
+            broker_type, config, market, check_sources="account_config" in data
         )
-        if data.keys() & {"account_config", "trade_channel"}:
+        if data.keys() & {"account_config", "broker_type"}:
             data["account_config"] = normalized
-    if data.keys() & {"trade_channel", "channel_options", "market"}:
-        validate_gm_schedule(channel, market, data.get("channel_options", current.channel_options))
-    if data.keys() & {"trade_channel", "algorithm"}:
-        _check_algorithm_channel_compat(data.get("algorithm", current.algorithm), channel, "下单算法")
-    if data.keys() & {"trade_channel", "empty_positions_algorithm"}:
-        _check_algorithm_channel_compat(
-            data.get("empty_positions_algorithm", current.empty_positions_algorithm), channel, "清仓算法"
+    if data.keys() & {"broker_type", "broker_options", "market"}:
+        validate_gm_schedule(broker_type, market, data.get("broker_options", current.broker_options))
+    if data.keys() & {"broker_type", "algorithm"}:
+        _check_algorithm_broker_compat(data.get("algorithm", current.algorithm), broker_type, market, "下单算法")
+    if data.keys() & {"broker_type", "empty_positions_algorithm"}:
+        _check_algorithm_broker_compat(
+            data.get("empty_positions_algorithm", current.empty_positions_algorithm), broker_type, market, "清仓算法"
         )
-    if data.keys() & {"trade_channel", "algorithm_schedule", "product_algorithms"}:
-        products = validate_scheduled_algorithm_channels(
-            channel,
+    if data.keys() & {"broker_type", "algorithm_schedule", "product_algorithms"}:
+        products = validate_scheduled_algorithm_brokers(
+            broker_type,
+            market,
             current.algorithm_schedule if patch.algorithm_schedule is UNSET else patch.algorithm_schedule,
             current.product_algorithms if patch.product_algorithms is UNSET else patch.product_algorithms,
         )
@@ -227,21 +238,8 @@ async def prepare_patch(current: Account, patch: AccountUpdate) -> dict[str, Any
             data["product_algorithms"] = to_payload(products, mode="json")
     if data.get("portfolio_id") == -1:
         data["portfolio_id"] = None
-    normalize_futures_controls(data, channel, current)
+    normalize_futures_controls(data, broker_type, current)
     if "supplement" in data and data["supplement"] is not None and "cron_expr" not in data:
         raise ValueError("启用或修改补发时必须同时提交基础 cron_expr")
-    if (
-        isinstance(data.get("execution_notification_code"), str)
-        and not str(data["execution_notification_code"]).strip()
-    ):
-        data["execution_notification_code"] = None
-    if (
-        data.get("feishu_key")
-        and not current.feishu_key
-        and not current.execution_notification_code
-        and "execution_notification_code" not in data
-    ):
-        data["execution_notification_code"] = DEFAULT_ACCOUNT_NOTIFICATION_CODE
-    if code := data.get("execution_notification_code"):
-        validate_notification_function(code)
+    normalize_notification(data, patch, current)
     return data

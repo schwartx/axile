@@ -1,4 +1,4 @@
-//! Daily channel ledger. Downloading never changes returns or execution facts.
+//! Daily broker_type ledger. Downloading never changes returns or execution facts.
 use super::{failure, read, rows, sql, State};
 use crate::{cash_flows, connection_state, error::AnalysisError, time_us, writer_scope};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -74,9 +74,9 @@ fn preview(c: &Connection, account: i64, key: &str, q: &Value) -> Result<Value, 
         t.rate AS rate,t.price_currency AS price_currency,t.value_currency AS value_currency,0 AS external
         FROM account_trade t JOIN account a ON a.id=t.account_id
         LEFT JOIN account_income_adjustment f ON t.account_id=f.account_id AND t.trade_key=f.trade_key
-        WHERE t.account_id=?1 AND a.trade_channel=?2 AND t.supplement IS NULL
+        WHERE t.account_id=?1 AND a.broker_type=?2 AND t.supplement IS NULL
         AND t.trade_time_us>=?3 AND t.trade_time_us<?4 ORDER BY t.trade_time_us,t.trade_key",
-        &[&account,&state.trade_channel,&start,&end])?;
+        &[&account,&state.broker_type,&start,&end])?;
     for trade in super::external::saved(c, account, start - 1, end - 1)? {
         if let Some(history) = trade.history {
             let mut row = json!(history);
@@ -92,7 +92,7 @@ fn preview(c: &Connection, account: i64, key: &str, q: &Value) -> Result<Value, 
         FROM account_income_adjustment WHERE account_id=?1 AND occurred_at_us>=?2 AND occurred_at_us<?3
         UNION ALL SELECT external_id,'flow',CASE direction WHEN 'deposit' THEN amount ELSE -amount END,
         NULL,occurred_at_us,NULL,status,NULL,NULL FROM account_cash_flow WHERE account_id=?1
-        AND occurred_at_us>=?2 AND occurred_at_us<?3 AND source='channel'", &[&account,&start,&end])?;
+        AND occurred_at_us>=?2 AND occurred_at_us<?3 AND source='broker'", &[&account,&start,&end])?;
     Ok(
         json!({"entries":entries,"excluded":excluded,"downloaded_at_us":version,"fills":fills,"known":known}),
     )

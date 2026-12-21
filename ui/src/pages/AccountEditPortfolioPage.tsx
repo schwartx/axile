@@ -4,7 +4,7 @@ import type { Account } from '@/types/api'
 import { EditLoading, EditSaveBar, Row, Toggle } from '@/features/account/editUi'
 import { PortfolioChoiceList } from '@/features/portfolio/PortfolioChoiceList'
 import { type AccountUpdatePayload } from '@/lib/api/accounts'
-import { useChannelCatalogStore, useChannelDescriptor } from '@/stores/channels'
+import { useBrokerCatalogStore, useBrokerDescriptor } from '@/stores/brokers'
 import { useDomainStore } from '@/stores/domain'
 
 export function AccountPortfolioSettings({ account, onSaved, onSavingChange }: {
@@ -14,15 +14,15 @@ export function AccountPortfolioSettings({ account, onSaved, onSavingChange }: {
 }) {
   const portfolios = useDomainStore(s => s.portfolios)
   const portfoliosError = useDomainStore(s => s.portfoliosError)
-  const catalogLoading = useChannelCatalogStore(s => s.loading)
-  const catalogError = useChannelCatalogStore(s => s.error)
-  const channel = useChannelDescriptor(account.trade_channel)
+  const catalogLoading = useBrokerCatalogStore(s => s.loading)
+  const catalogError = useBrokerCatalogStore(s => s.error)
+  const broker_type = useBrokerDescriptor(account.broker_type)
   const [portfolioId, setPortfolioId] = useState(account.portfolio_id)
   const [writeEmpty, setWriteEmpty] = useState(Boolean(account.write_empty_record))
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<Error | null>(null)
 
-  if (!channel && catalogLoading) return <EditLoading bare />
+  if (!broker_type && catalogLoading) return <EditLoading bare />
 
   const patch: AccountUpdatePayload = {}
   const changes: string[] = []

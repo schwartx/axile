@@ -2,7 +2,7 @@ import { useRef } from 'react'
 import { CenteredModal } from '@/components/ui/CenteredModal'
 import type { ConnectionKeyValueDetails } from '@/lib/api/connectionProgress'
 
-/** 窄标签列保留渠道字段顺序；关闭时保留内容，直到共用弹窗完成过渡。 */
+/** 窄标签列保留交易接口字段顺序；关闭时保留内容，直到共用弹窗完成过渡。 */
 export function ConnectionStepDetailsModal({ details, onClose }: {
   details: ConnectionKeyValueDetails | null
   onClose: () => void

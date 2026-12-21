@@ -1,9 +1,9 @@
-import type { TradeChannel } from '@/types/api'
-import { getChannelDescriptor } from '@/stores/channels'
+import type { BrokerType } from '@/types/api'
+import { getBrokerDescriptor } from '@/stores/brokers'
 
-/** 返回渠道对应的账户执行超时默认值（秒）。 */
-export function defaultExecutionTimeoutForChannel(channel: TradeChannel): string {
-  return String(getChannelDescriptor(channel)?.defaults.execution_timeout ?? 180)
+/** 返回交易接口对应的账户执行超时默认值（秒）。 */
+export function defaultExecutionTimeoutForBroker(broker_type: BrokerType): string {
+  return String(getBrokerDescriptor(broker_type)?.defaults.execution_timeout ?? 180)
 }
 
 /** 校验账户执行超时，与服务端一致，仅要求正整数秒。 */

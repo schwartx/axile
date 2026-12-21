@@ -1,6 +1,5 @@
 //! 主服务连接历史；worker 观察仍通过内存和 IPC 传入。
 
-use std::collections::BTreeSet;
 use std::path::Path;
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -52,39 +51,11 @@ fn optional_object(value: &Value, key: &str) -> Result<Option<String>, AnalysisE
     }
 }
 
-fn sorted(value: &Value) -> Value {
-    match value {
-        Value::Object(values) => Value::Object(
-            values
-                .keys()
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .map(|key| (key.clone(), sorted(&values[key])))
-                .collect(),
-        ),
-        Value::Array(values) => Value::Array(values.iter().map(sorted).collect()),
-        _ => value.clone(),
-    }
-}
-
 /// 与 Python json.dumps(sort_keys=True, ensure_ascii=False) 的签名保持兼容。
-pub fn config_key(channel: &str, config: &Value) -> Result<String, AnalysisError> {
-    let compact = crate::business_detail::wire(&sorted(&json!([channel, config])))
-        .map_err(AnalysisError::from)?;
-    let mut wire = String::with_capacity(compact.len());
-    let (mut quoted, mut escaped) = (false, false);
-    for character in compact.chars() {
-        wire.push(character);
-        if escaped {
-            escaped = false;
-        } else if quoted && character == '\\' {
-            escaped = true;
-        } else if character == '"' {
-            quoted = !quoted;
-        } else if !quoted && matches!(character, ',' | ':') {
-            wire.push(' ');
-        }
-    }
+pub fn config_key(broker_type: &str, config: &Value) -> Result<String, AnalysisError> {
+    let mut value = json!([broker_type, config]);
+    value.sort_all_objects();
+    let wire = crate::json_codec::dumps(&value).map_err(AnalysisError::from)?;
     Ok(format!("{:x}", Sha256::digest(wire.as_bytes())))
 }
 
@@ -178,7 +149,7 @@ pub fn public_connection(
         .get("id")
         .and_then(Value::as_i64)
         .ok_or_else(|| invalid("account id is required"))?;
-    let key = config_key(text(account, "trade_channel")?, &account["account_config"])?;
+    let key = config_key(text(account, "broker_type")?, &account["account_config"])?;
     let mut current = json!({
         "progress":null,"status":"uninitialized","observed_at":null,"message":null,"label":null,
         "market_status":null,"worker_alive":false,"sampled_at":null,"last_success_at":null,"last_failure_at":null,
@@ -228,17 +199,17 @@ pub(crate) fn saved_key(
 ) -> Result<Option<String>, AnalysisError> {
     let row = connection
         .query_row(
-            "SELECT a.trade_channel, s.connection FROM account a
+            "SELECT a.broker_type, s.connection FROM account a
              JOIN account_settings s ON s.account_id=a.id WHERE a.id=?1",
             [account_id],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
         )
         .optional()
         .map_err(database_error)?;
-    row.map(|(channel, raw)| {
+    row.map(|(broker_type, raw)| {
         let config = serde_json::from_str(&raw)
             .map_err(|error| AnalysisError::new("CONNECTION_STATE", error.to_string()))?;
-        config_key(&channel, &config)
+        config_key(&broker_type, &config)
     })
     .transpose()
 }
@@ -296,7 +267,7 @@ fn enqueue_connection_failure_on(
     connection: &Connection,
     account_id: i64,
     key: &str,
-) -> Result<Option<Value>, AnalysisError> {
+) -> Result<Value, AnalysisError> {
     let (last_success, raw_failure, name): (Option<i64>, String, String) = connection
         .query_row(
             "SELECT s.last_success_at_us,s.last_failure,a.name
@@ -345,16 +316,22 @@ fn enqueue_connection_failure_on(
         .as_object_mut()
         .ok_or_else(|| invalid("last_failure.error must be an object or null"))?
         .insert("connection_event_id".to_owned(), json!(event_id));
-    Ok(Some(failure))
+    Ok(failure)
+}
+
+fn binding(request: &Value) -> Result<(i64, &str, &str), AnalysisError> {
+    let value = request
+        .get("binding")
+        .ok_or_else(|| invalid("binding is required"))?;
+    Ok((
+        account_id(value)?,
+        text(value, "config_key")?,
+        text(value, "instance_id")?,
+    ))
 }
 
 fn observe_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
-    let binding = request
-        .get("binding")
-        .ok_or_else(|| invalid("binding is required"))?;
-    let account_id = account_id(binding)?;
-    let key = text(binding, "config_key")?;
-    let instance = text(binding, "instance_id")?;
+    let (account_id, key, instance) = binding(request)?;
     let sequence = request
         .get("sequence")
         .and_then(Value::as_i64)
@@ -435,14 +412,17 @@ fn observe_on(connection: &Connection, request: &Value) -> Result<Value, Analysi
                 return Ok(json!({"applied": true}));
             }
         }
-        if let Some(failure) = enqueue_connection_failure_on(connection, account_id, key)? {
-            connection
-                .execute(
-                    "UPDATE account_connection_state SET error=?2,last_failure=?3 WHERE account_id=?1",
-                    params![account_id, failure["error"].to_string(), failure.to_string()],
-                )
-                .map_err(database_error)?;
-        }
+        let failure = enqueue_connection_failure_on(connection, account_id, key)?;
+        connection
+            .execute(
+                "UPDATE account_connection_state SET error=?2,last_failure=?3 WHERE account_id=?1",
+                params![
+                    account_id,
+                    failure["error"].to_string(),
+                    failure.to_string()
+                ],
+            )
+            .map_err(database_error)?;
     }
     Ok(json!({"applied": changed != 0}))
 }
@@ -453,12 +433,7 @@ pub fn connection_observe(database: &str, request: &Value) -> Result<Value, Anal
 }
 
 pub fn connection_end(database: &str, request: &Value) -> Result<Value, AnalysisError> {
-    let binding = request
-        .get("binding")
-        .ok_or_else(|| invalid("binding is required"))?;
-    let account_id = account_id(binding)?;
-    let key = text(binding, "config_key")?;
-    let instance = text(binding, "instance_id")?;
+    let (account_id, key, instance) = binding(request)?;
     let failure = optional_object(request, "last_failure")?;
     let connection = open_writer(Path::new(database))?;
     immediate(&connection, || {
@@ -473,14 +448,13 @@ pub fn connection_end(database: &str, request: &Value) -> Result<Value, Analysis
             )
             .map_err(database_error)?;
         if changed != 0 && failure.is_some() {
-            if let Some(failure) = enqueue_connection_failure_on(&connection, account_id, key)? {
-                connection
-                    .execute(
-                        "UPDATE account_connection_state SET last_failure=?2 WHERE account_id=?1",
-                        params![account_id, failure.to_string()],
-                    )
-                    .map_err(database_error)?;
-            }
+            let failure = enqueue_connection_failure_on(&connection, account_id, key)?;
+            connection
+                .execute(
+                    "UPDATE account_connection_state SET last_failure=?2 WHERE account_id=?1",
+                    params![account_id, failure.to_string()],
+                )
+                .map_err(database_error)?;
         }
         Ok(json!({"applied": changed != 0}))
     })
@@ -491,7 +465,8 @@ pub fn connection_recover(database: &str, _request: &Value) -> Result<Value, Ana
     immediate(&connection, || {
         let changed = connection
             .execute(
-                "UPDATE account_connection_state SET instance_id='',sequence=0",
+                "UPDATE account_connection_state SET instance_id='',sequence=0
+                 WHERE instance_id<>'' OR sequence<>0",
                 [],
             )
             .map_err(database_error)?;

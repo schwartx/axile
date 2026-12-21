@@ -9,6 +9,8 @@ from typing import Any
 from openctp_ctp import thosttraderapi as td
 
 from axile.executor.algorithms.utils.clock import clock_now_iso
+from axile.executor.ctp import option_insert_name
+from axile.executor.ctp.converters import price_field
 
 
 class OptionActionType(str, Enum):
@@ -48,6 +50,19 @@ class OptionActionRecord:
     extra: dict[str, object] = field(default_factory=dict)
 
 
+def has_intrinsic_value(instrument: object, underlying_price: float) -> bool:
+    """只用已识别的期权方向和有效行权价判断内在价值。"""
+    strike = price_field(instrument, "StrikePrice")
+    if not strike:
+        raise ValueError("期权行权价无效")
+    kind = getattr(instrument, "OptionsType", None)
+    if kind == td.THOST_FTDC_CP_CallOptions:
+        return underlying_price > strike
+    if kind == td.THOST_FTDC_CP_PutOptions:
+        return underlying_price < strike
+    raise ValueError("未知期权类型，无法判断行权价值")
+
+
 def build_option_insert(
     *,
     broker_id: str,
@@ -62,7 +77,6 @@ def build_option_insert(
         req = td.CThostFtdcInputOptionSelfCloseField()
         req.OptionSelfCloseRef = order_ref
         req.OptSelfCloseFlag = td.THOST_FTDC_OSCF_CloseSelfOptionPosition
-        method = "ReqOptionSelfCloseInsert"
     else:
         req = td.CThostFtdcInputExecOrderField()
         req.ExecOrderRef = order_ref
@@ -70,13 +84,12 @@ def build_option_insert(
         req.PosiDirection = td.THOST_FTDC_PD_Long
         req.ReservePositionFlag = td.THOST_FTDC_EOPF_Reserve
         req.CloseFlag = td.THOST_FTDC_EOCF_NotToClose
-        method = "ReqExecOrderInsert"
     req.BrokerID = broker_id
     req.InvestorID = investor_id
     req.InstrumentID = instrument_id
     req.Volume = volume
     req.HedgeFlag = td.THOST_FTDC_HF_Speculation
-    return req, method
+    return req, option_insert_name(action)
 
 
 def build_option_cancel(record: OptionActionRecord, *, broker_id: str, investor_id: str) -> tuple[object, str]:
@@ -115,23 +128,33 @@ def fail_option_action(record: OptionActionRecord, info: object, source: str) ->
         record,
         status=OptionActionStatus.FAILED,
         error_id=int(getattr(info, "ErrorID", 0) or 0),
-        error_msg=str(getattr(info, "ErrorMsg", "") or ""),
+        error_msg=str(getattr(info, "ErrorMsg", "") or getattr(info, "StatusMsg", "") or ""),
         error_source=source,
         finish_time=clock_now_iso(),
     )
 
 
-def finish_option_action(record: OptionActionRecord, row: object) -> OptionActionRecord:
-    """根据原生回报返回已执行或已放弃的期权指令终态。"""
-    extra = dict(record.extra)
-    extra.update(
-        {
-            "exchange_id": str(getattr(row, "ExchangeID", "") or ""),
-            "exec_order_sys_id": str(getattr(row, "ExecOrderSysID", "") or "").strip(),
-            "option_self_close_sys_id": str(getattr(row, "OptionSelfCloseSysID", "") or "").strip(),
-        }
-    )
-    status = OptionActionStatus.ABANDONED if record.action is OptionActionType.ABANDON else OptionActionStatus.EXECUTED
+def apply_option_report(record: OptionActionRecord, row: object) -> OptionActionRecord:
+    """按柜台执行结果更新期权指令，未决回报只补撤销所需的标识。"""
+    extra = {
+        **record.extra,
+        "exchange_id": str(getattr(row, "ExchangeID", "") or ""),
+        "exec_order_sys_id": str(getattr(row, "ExecOrderSysID", "") or "").strip(),
+        "option_self_close_sys_id": str(getattr(row, "OptionSelfCloseSysID", "") or "").strip(),
+    }
+    result = getattr(row, "ExecResult", "")
+    if result == td.THOST_FTDC_OER_OK:
+        status = (
+            OptionActionStatus.ABANDONED if record.action is OptionActionType.ABANDON else OptionActionStatus.EXECUTED
+        )
+    elif result == td.THOST_FTDC_OER_Canceled:
+        status = OptionActionStatus.CANCELLED
+    elif result in ("", td.THOST_FTDC_OER_NoExec, td.THOST_FTDC_OER_Unknown) and (
+        getattr(row, "OrderSubmitStatus", "") != td.THOST_FTDC_OSS_InsertRejected
+    ):
+        return replace(record, extra=extra)
+    else:
+        return fail_option_action(replace(record, extra=extra), row, "exchange")
     return replace(record, status=status, finish_time=clock_now_iso(), extra=extra)
 
 

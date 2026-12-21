@@ -2,7 +2,6 @@
 use super::*;
 use crate::activity::OrderRow;
 
-pub type EvidenceView = (String, String, String, String, f64, f64, String, f64);
 type Quantities = (
     Option<f64>,
     Option<f64>,
@@ -18,7 +17,7 @@ pub type ResultRow = (
     Vec<OrderRow>,
 );
 
-/// 自有快照。外部模型和渠道回调只在释放账本借用后构造。
+/// 自有快照。外部模型和交易接口回调只在释放账本借用后构造。
 pub struct Summary {
     pub rows: Vec<(
         ResultRow,
@@ -117,22 +116,54 @@ fn summarize(
     (status, message, code)
 }
 
+impl Resident {
+    pub(super) fn settlement_issue(&self) -> Option<Failure> {
+        (!self.readable(None)).then(|| {
+            Failure::blocked(
+                "COMMON.POSITION.UNCONFIRMED",
+                "委托与成交尚未核清，暂不可用整户持仓",
+            )
+        })
+    }
+
+    pub fn result_orders(
+        &self,
+        symbol: Option<&str>,
+    ) -> (Vec<OrderRow>, Vec<crate::execution::Evidence>) {
+        let mut owned: Vec<_> = self
+            .session
+            .execution
+            .owned
+            .iter()
+            .filter(|(k, _)| symbol.is_none_or(|s| k.0 == s))
+            .collect();
+        owned.sort_unstable_by_key(|(_, o)| o.seq);
+        let mut orders = Vec::new();
+        let mut evidence = Vec::new();
+        for (key, _) in owned {
+            if let Some(o) = self.account.orders.get(key) {
+                let o = o.read();
+                orders.push(o.row(key));
+                evidence.push(o.evidence(key));
+            }
+        }
+        self.session.activity.enrich(&mut orders, &self.account);
+        (orders, evidence)
+    }
+}
+
 impl Driver {
     pub fn engine_results(&self, book: &Resident, run: &str) -> LedgerResult<Summary> {
         self.require_owner(book, run)?;
         if self.stage != Stage::Finish {
             return Err(runtime("账户尚未完成执行"));
         }
-        let unavailable = (!book.readable(None)).then(|| {
-            Failure::blocked(
-                "COMMON.POSITION.UNCONFIRMED",
-                "委托与成交尚未核清，暂不可用整户持仓",
-            )
-        });
+        let unavailable = book.settlement_issue();
         let refresh = self.refresh_error.as_ref().or(unavailable.as_ref());
+        let degraded = refresh.is_some() && book.settled();
         let mut rows = Vec::new();
         for (symbol, target, code, message, blocked) in &self.rejections {
-            let orders = book.pending(Some(symbol));
+            let orders = book.session.active(Some(symbol), true);
             let status = if code == CLOSED && orders.is_empty() {
                 "NOOP"
             } else if *blocked {
@@ -149,33 +180,11 @@ impl Driver {
             ));
         }
         for job in &self.jobs {
-            let mut owned: Vec<_> = book
-                .session
-                .execution
-                .owned
-                .iter()
-                .filter(|(k, _)| k.0 == job.symbol)
-                .collect();
-            owned.sort_unstable_by_key(|(_, o)| o.seq);
-            let mut orders = Vec::new();
-            let mut evidence = Vec::new();
-            for (key, _) in &owned {
-                if let Some(o) = book.account.orders.get(*key) {
-                    let o = o.read();
-                    orders.push(o.row(key));
-                    evidence.push(o.evidence(key));
-                }
-            }
-            book.session.activity.enrich(&mut orders, &book.account)?;
+            let (orders, evidence) = book.result_orders(Some(&job.symbol));
             let task = job.plan.baseline.map(|_| &job.plan);
             let start = job.plan.baseline;
             let target = job.opening.or_else(|| task.and_then(|t| t.goal()));
-            let (net, outcome) = book.settlement(
-                &job.symbol,
-                task,
-                &evidence,
-                refresh.is_some() && book.account.settled(None),
-            );
+            let (net, outcome) = book.settlement(&job.symbol, task, &evidence, degraded);
             let (expected, confirmed, terminal, progress, rejected, reached) = outcome;
             let actual = (net.is_finite() && confirmed != Some(false)).then_some(net);
             let mut failure = job.error.clone();

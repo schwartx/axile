@@ -316,7 +316,7 @@ fn execution(c: &Connection, record: i64) -> rusqlite::Result<Option<Execution>>
     let mut stmt = c.prepare_cached(
         "SELECT t.trade_key,t.symbol,t.trade_id,t.trade_volume,t.trade_price,t.extra,CASE WHEN t.fee IS NULL THEN 'absent' ELSE 'value' END,t.fee,t.fee_currency,e.account_id
          FROM account_trade t JOIN executerecord e ON t.account_id=e.account_id AND t.execution_id=e.execution_id
-         WHERE e.id=?1 AND e.channel_type='ctp' AND e.result_staged=0 AND t.supplement IS NULL ORDER BY t.trade_time_us,t.trade_key")?;
+         WHERE e.id=?1 AND e.broker_type='ctp' AND e.result_staged=0 AND t.supplement IS NULL ORDER BY t.trade_time_us,t.trade_key")?;
     let mut trades = stmt.query([record])?;
     let mut execution = Execution::default();
     let mut ids = BTreeSet::new();

@@ -146,7 +146,7 @@ function openRuntime() {
       directory = {
         type: 'accounts', ids: value.ids.map(Number),
         archived: value.archived.map(a => ({
-          account_id: Number(a.accountId), name: a.name, trade_channel: a.tradeChannel, market: a.market,
+          account_id: Number(a.accountId), name: a.name, broker_type: a.brokerType, market: a.market,
           portfolio_id: a.portfolioId == null ? null : Number(a.portfolioId), archived_at: a.archivedAt,
         })),
       }

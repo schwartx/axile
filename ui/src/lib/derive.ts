@@ -18,7 +18,7 @@ import type { AccountAssets, AccountOverview, AccountRebalancePlan, Position } f
  * Returns
  * -------
  * str
- *     渠道声明的计价货币代码，拿不到渠道时返回 ``''``。
+ *     交易接口声明的计价货币代码，拿不到交易接口时返回 ``''``。
  */
 export function currencyOf(currency: string | null | undefined): string {
   return currency?.trim() ?? ''

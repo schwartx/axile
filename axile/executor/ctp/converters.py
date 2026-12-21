@@ -13,17 +13,18 @@ from openctp_ctp import thosttraderapi as td
 from axile.common.serialization import encode_fields
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.asset_observations import closeable_volume
-from axile.executor.channel_fields import field_float as _float
-from axile.executor.channel_fields import field_value as _value
+from axile.executor.broker_fields import field_float as _float
+from axile.executor.broker_fields import field_value as _value
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import OrderDirection, OrderType, PositionDirection
+from axile.executor.ctp.order_identity import stable_order_id
 from axile.executor.ctp.position_attributes import ctp_position_fields, ctp_position_totals
 from axile.executor.ctp.requests import OFFSETS
 from axile.executor.position_attributes import native_number, native_position_attributes
 from axile.server._native._trading import AccountAssets, Order, Position, PositionFee, PriceData, Trade
 
 
-def _price(row: object, name: str) -> float:
+def price_field(row: object, name: str) -> float:
     """CTP 价格缺失使用 DBL_MAX；与数量等数值字段分开清洗。"""
     value = _float(row, name)
     return value if 0 < value < 1.7976931348623157e308 else 0.0
@@ -43,11 +44,6 @@ def _time(day: str, clock: str, millisec: int = 0) -> str:
     return parsed.replace(tzinfo=_SHANGHAI, microsecond=millisec * 1000).isoformat()
 
 
-def stable_order_id(trading_day: str, front_id: int, session_id: int, order_ref: str) -> str:
-    """构造不随交易所系统编号变化的订单标识。"""
-    return f"{trading_day}:{front_id}:{session_id}:{order_ref}"
-
-
 _ORDER_STATUS = {
     td.THOST_FTDC_OST_AllTraded: OrderStatus.FILLED,
     td.THOST_FTDC_OST_PartTradedQueueing: OrderStatus.PARTIALLY_FILLED,
@@ -63,8 +59,11 @@ _ORDER_STATUS = {
 
 def to_order(row: object, *, trading_day: str, front_id: int, session_id: int) -> Order:
     """转换原生报单回报或查询帧。"""
-    row_front = int(_value(row, "FrontID", front_id) or front_id)
-    row_session = int(_value(row, "SessionID", session_id) or session_id)
+    # 显式的零值要保留，撤单时据此改用交易所委托键。
+    front = _value(row, "FrontID", None)
+    session = _value(row, "SessionID", None)
+    row_front = int(front_id if front in (None, "") else front)
+    row_session = int(session_id if session in (None, "") else session)
     order_ref = str(_value(row, "OrderRef", "") or "")
     day = str(_value(row, "TradingDay", trading_day) or trading_day)
     volume = _float(row, "VolumeTotalOriginal")
@@ -85,7 +84,7 @@ def to_order(row: object, *, trading_day: str, front_id: int, session_id: int) -
         direction=direction.value,
         order_type=price_type.value,
         volume=volume,
-        price=_price(row, "LimitPrice"),
+        price=price_field(row, "LimitPrice"),
         status=_ORDER_STATUS.get(_value(row, "OrderStatus"), OrderStatus.UNKNOWN),
         filled_volume=traded,
         avg_price=0.0,
@@ -119,11 +118,35 @@ def to_order(row: object, *, trading_day: str, front_id: int, session_id: int) -
     )
 
 
+def to_rejected_order(row: object, *, key, trading_day: str, fields, error, source: str) -> Order:
+    """拒单帧缺少普通回报的状态与系统号，优先沿用已登记的委托键。"""
+    symbol, order_id = key
+    (front, session, ref, sys_id, offset), exchange = fields
+    offset = str(_value(row, "CombOffsetFlag", offset) or "")
+    direction = OrderDirection.SELL if _value(row, "Direction") == td.THOST_FTDC_D_Sell else OrderDirection.BUY
+    price_type = OrderType.LIMIT if _value(row, "OrderPriceType") == td.THOST_FTDC_OPT_LimitPrice else OrderType.MARKET
+    error_id, error_msg = error
+    return Order(
+        order_id=order_id,
+        symbol=symbol,
+        direction=direction.value,
+        order_type=price_type.value,
+        volume=_float(row, "VolumeTotalOriginal"),
+        price=price_field(row, "LimitPrice"),
+        status=OrderStatus.REJECTED,
+        trading_day=trading_day,
+        offset=OFFSETS.get(offset, ""),
+        exchange_id=exchange,
+        ctp_key=(front, session, ref, sys_id, offset),
+        raw=encode_fields({"error_id": error_id, "error_msg": error_msg, "reject_source": source}),
+    )
+
+
 def to_trade(row: object, *, trading_day: str) -> Trade:
     """保留柜台成交标识，不推断本地委托编号。"""
     day = str(_value(row, "TradingDay", trading_day) or trading_day)
     order_ref = str(_value(row, "OrderRef", "") or "")
-    price = _price(row, "Price")
+    price = price_field(row, "Price")
     volume = _float(row, "Volume")
     trade_day = str(_value(row, "TradeDate", "") or "")
     trade_clock = str(_value(row, "TradeTime", "") or "")
@@ -161,16 +184,16 @@ def to_price_data(row: object) -> PriceData:
     volume = native_number(_value(row, "Volume", None))
     return PriceData(
         symbol=str(_value(row, "InstrumentID", "") or ""),
-        last_price=_price(row, "LastPrice"),
+        last_price=price_field(row, "LastPrice"),
         bids=[
             (price, _float(row, f"BidVolume{level}"))
             for level in range(1, 6)
-            if (price := _price(row, f"BidPrice{level}")) > 0
+            if (price := price_field(row, f"BidPrice{level}")) > 0
         ],
         asks=[
             (price, _float(row, f"AskVolume{level}"))
             for level in range(1, 6)
-            if (price := _price(row, f"AskPrice{level}")) > 0
+            if (price := price_field(row, f"AskPrice{level}")) > 0
         ],
         volume=volume if volume is not None else 0.0,
         turnover=_float(row, "Turnover"),
@@ -178,8 +201,8 @@ def to_price_data(row: object) -> PriceData:
         update_time=update_time,
         volume_is_cumulative=True,
         volume_known=volume is not None,
-        lower_limit_price=_price(row, "LowerLimitPrice"),
-        upper_limit_price=_price(row, "UpperLimitPrice"),
+        lower_limit_price=price_field(row, "LowerLimitPrice"),
+        upper_limit_price=price_field(row, "UpperLimitPrice"),
         exchange_id=str(_value(row, "ExchangeID", "") or ""),
         trading_day=str(_value(row, "TradingDay", "") or ""),
         event_millisec=millisec,
@@ -281,7 +304,7 @@ def to_account_assets(
         total_asset=_float(account, "Balance"),
         market_value=None,
         positions=positions,
-        channel_type="ctp",
+        broker_type="ctp",
         closed_position_fees=closed_fees,
         **account_fields(account),
     )
@@ -314,7 +337,7 @@ def value_positions(
             reason = "missing_multiplier"
         elif quote is None and reason is None:
             reason = "missing_quote"
-        elif quote is not None and _price({"LastPrice": quote.last_price}, "LastPrice") <= 0:
+        elif quote is not None and price_field(quote, "last_price") <= 0:
             reason = "invalid_last_price"
         observations[symbol] = (
             multiplier,

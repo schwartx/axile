@@ -9,7 +9,7 @@ export interface CashFlowDraft {
 }
 export interface CashFlow extends CashFlowDraft {
   id: number
-  source: 'manual' | 'channel'
+  source: 'manual' | 'broker'
   status: 'active' | 'pending' | 'void'
   revision: number
   external_id: string | null

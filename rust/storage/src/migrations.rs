@@ -10,6 +10,7 @@ use crate::error::AnalysisError;
 
 mod account_trades;
 mod archival;
+pub(crate) mod brokers;
 mod ctp_multiplier;
 mod error_patch;
 mod execution_views;
@@ -19,7 +20,7 @@ mod quantity_targets;
 mod single_maker;
 mod structured;
 
-pub const PUBLIC_HEAD: &str = "0052";
+pub const PUBLIC_HEAD: &str = "0053";
 pub const PRIVATE_HEAD: &str = "axon_0001";
 
 const PUBLIC_VERSION_TABLE: &str = "alembic_version";
@@ -44,7 +45,8 @@ const RECOVERY_REVISION: u32 = 48;
 const RECEIPT_REVISION: u32 = 49;
 const CHANGE_REVISION: u32 = 50;
 const TRADE_REVISION: u32 = 51;
-const PUBLIC_HEAD_NUMBER: u32 = 52;
+const OWNERSHIP_REVISION: u32 = 52;
+const PUBLIC_HEAD_NUMBER: u32 = 53;
 
 fn invalid(message: impl Into<String>) -> AnalysisError {
     AnalysisError::new("MIGRATION_VALUE", message)
@@ -98,7 +100,7 @@ impl<'a> Policy<'a> {
         for mappings in codes.as_object().expect("checked object").values() {
             let mappings = mappings
                 .as_object()
-                .ok_or_else(|| invalid("private migration channel codes must be an object"))?;
+                .ok_or_else(|| invalid("private migration broker codes must be an object"))?;
             if mappings.values().any(|message| !message.is_string()) {
                 return Err(invalid("private migration messages must be strings"));
             }
@@ -134,6 +136,7 @@ impl<'a> Policy<'a> {
                             | RECEIPT_REVISION
                             | CHANGE_REVISION
                             | TRADE_REVISION
+                            | OWNERSHIP_REVISION
                             | PUBLIC_HEAD_NUMBER
                     )
                 })
@@ -157,11 +160,11 @@ impl<'a> Policy<'a> {
     fn target_error(&self) -> AnalysisError {
         if self.codes.is_some() {
             invalid(
-                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052, private base/axon_0001",
+                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052/0053, private base/axon_0001",
             )
         } else {
             invalid(
-                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052",
+                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052/0053",
             )
         }
     }
@@ -358,7 +361,7 @@ fn state(connection: Option<&Connection>) -> Result<State, AnalysisError> {
             }
             if number >= INCOME_REVISION {
                 connection.prepare("SELECT account_id,config_key,day,entries,downloaded_at_us FROM account_income_statement LIMIT 0").map_err(sql)?;
-                if number >= PUBLIC_HEAD_NUMBER {
+                if number >= OWNERSHIP_REVISION {
                     connection
                         .prepare(
                             "SELECT trade_key,rate_at_us FROM account_income_adjustment LIMIT 0",
@@ -630,12 +633,20 @@ fn move_public(
             account_trades::migrate(connection, true)?;
             current.public = TRADE_REVISION;
         }
-        if current.public == TRADE_REVISION && target >= PUBLIC_HEAD_NUMBER {
+        if current.public == TRADE_REVISION && target >= OWNERSHIP_REVISION {
             account_trades::ownership(connection, true)?;
+            current.public = OWNERSHIP_REVISION;
+        }
+        if current.public == OWNERSHIP_REVISION && target >= PUBLIC_HEAD_NUMBER {
+            brokers::migrate(connection, true)?;
             current.public = PUBLIC_HEAD_NUMBER;
         }
     } else {
         if current.public == PUBLIC_HEAD_NUMBER && target < PUBLIC_HEAD_NUMBER {
+            brokers::migrate(connection, false)?;
+            current.public = OWNERSHIP_REVISION;
+        }
+        if current.public == OWNERSHIP_REVISION && target < OWNERSHIP_REVISION {
             account_trades::check_ownership(connection, target)?;
             account_trades::ownership(connection, false)?;
             current.public = TRADE_REVISION;
@@ -763,7 +774,7 @@ fn move_public(
         }
     }
     if current.public != target {
-        return Err(invalid("supported migration paths: 0033 through 0052"));
+        return Err(invalid("supported migration paths: 0033 through 0053"));
     }
     current.public = target;
     stamp(
@@ -953,7 +964,7 @@ fn scan(
     policy: &Policy<'_>,
     result: &mut Value,
 ) -> Result<(), AnalysisError> {
-    if current.public == PUBLIC_HEAD_NUMBER && targets.public < PUBLIC_HEAD_NUMBER {
+    if current.public >= OWNERSHIP_REVISION && targets.public < OWNERSHIP_REVISION {
         account_trades::check_ownership(connection, targets.public)?;
     }
     if current.public == TRADE_REVISION && targets.public < TRADE_REVISION {
@@ -1042,7 +1053,7 @@ pub fn migration_upgrade(path: &str, request: &Value) -> Result<Value, AnalysisE
         let current = state(connection)?;
         if current.public == 0 && targets.public < STRUCTURED_REVISION {
             return Err(invalid(
-                "empty databases can only be initialized at 0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052",
+                "empty databases can only be initialized at 0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052/0053",
             ));
         }
         if current.public == BASELINE_REVISION && targets.public >= STRUCTURED_REVISION {
@@ -1173,7 +1184,7 @@ pub(crate) fn test_database() -> Connection {
         "PRAGMA foreign_keys=ON;
          INSERT INTO portfolio(id,name,market,custom_calc_py_code,created_at_us,updated_at_us)
          VALUES(1,'test','期货','',0,0);
-         INSERT INTO account(id,name,market,trade_channel,brokerage,portfolio_id,created_at_us,updated_at_us)
+         INSERT INTO account(id,name,market,broker_type,brokerage,portfolio_id,created_at_us,updated_at_us)
          VALUES(1,'test','期货','ctp','',1,0,0);",
     ).unwrap();
     db

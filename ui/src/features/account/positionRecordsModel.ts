@@ -1,4 +1,4 @@
-import { channelFields } from '@/lib/api/orders'
+import { brokerFields } from '@/lib/api/orders'
 import type { Position } from '@/types/api'
 import { displayCurrencyUnit } from '@/lib/format'
 
@@ -16,7 +16,7 @@ export function positionEvidence(position: Position): Attributes {
   if (cached) return cached
   const extra = recordObject(position.extra)
   const raw = position.raw ?? extra.raw
-  const evidence = typeof raw === 'string' ? channelFields(raw) : extra
+  const evidence = typeof raw === 'string' ? brokerFields(raw) : extra
   parsedPositions.set(position, evidence)
   return evidence
 }
@@ -84,45 +84,45 @@ const externalColumns: PositionColumn[] = [
   { key: 'adl', label: '自动减仓排名', quantity: true },
 ]
 
-export function positionColumns(channel?: string, positions: Position[] = []): PositionColumn[] {
-  return columns[channel ?? ''] ?? externalColumns.filter(column => positions.some(position => Object.hasOwn(positionAttributes(position), column.key)))
+export function positionColumns(broker_type?: string, positions: Position[] = []): PositionColumn[] {
+  return columns[broker_type ?? ''] ?? externalColumns.filter(column => positions.some(position => Object.hasOwn(positionAttributes(position), column.key)))
 }
 
-export function positionColumnText(position: Position, column: PositionColumn, channel?: string): string {
+export function positionColumnText(position: Position, column: PositionColumn, broker_type?: string): string {
   const attrs = positionAttributes(position)
   if (column.key === 'today_yesterday') {
     const extra = positionEvidence(position)
     const today = positionNumber(position.today_volume) ?? positionNumber(attrs.today_volume)
     const yesterday = position.today_volume != null && today != null && position.volume != null
       ? position.volume - today
-      : channel === 'ctp' ? extra[position.direction === '多头' ? 'long_yd' : 'short_yd'] : attrs.yesterday_volume
+      : broker_type === 'ctp' ? extra[position.direction === '多头' ? 'long_yd' : 'short_yd'] : attrs.yesterday_volume
     return `${positionText(today)} / ${positionText(yesterday)}`
   }
-  const raw = channel === 'ctp' && column.key === 'frozen' && attrs.frozen == null ? attrs[positionDirection(position) === '多头' ? 'short_frozen' : 'long_frozen'] : attrs[column.key]
+  const raw = broker_type === 'ctp' && column.key === 'frozen' && attrs.frozen == null ? attrs[positionDirection(position) === '多头' ? 'short_frozen' : 'long_frozen'] : attrs[column.key]
   const value = column.quantity ? positionText(raw) : positionDecimalText(raw)
   const unit = positionCurrencyUnit(column.money ? attrs.margin_asset : position.quote_asset ?? positionEvidence(position).quote_asset)
-  return !columns[channel ?? ''] && (column.pnl || column.money) && value !== '—' && unit ? `${value} ${unit}` : value
+  return !columns[broker_type ?? ''] && (column.pnl || column.money) && value !== '—' && unit ? `${value} ${unit}` : value
 }
 
 export function positionDirection(position: Position): string {
   return ({ 多头: '多头', 空头: '空头', 净: '净持仓', LONG: '多头', SHORT: '空头', long: '多头', short: '空头' } as Record<string, string>)[position.direction ?? ''] ?? '—'
 }
 
-export function positionCommonNumber(position: Position, key: 'volume' | 'available_volume' | 'market_value', channel?: string): number | null {
+export function positionCommonNumber(position: Position, key: 'volume' | 'available_volume' | 'market_value', broker_type?: string): number | null {
   const attrs = positionAttributes(position)
-  if (!columns[channel ?? '']) {
+  if (!columns[broker_type ?? '']) {
     if (key === 'available_volume') return positionNumber(attrs.available_now)
     if (key === 'market_value') {
       if (!Object.hasOwn(attrs, 'native_notional')) return positionNumber(attrs.market_value)
       return positionNumber(attrs.native_notional) == null ? null : positionNumber(position.market_value)
     }
   }
-  if (channel === 'gm') {
+  if (broker_type === 'gm') {
     const field = key === 'available_volume' ? 'available_now' : key
     return positionNumber(attrs[field])
   }
-  if (key === 'available_volume' && channel === 'tq' && positionNumber(attrs.frozen) == null) return null
-  if (key === 'available_volume' && channel === 'ctp' && attrs.frozen == null && positionNumber(attrs[positionDirection(position) === '多头' ? 'short_frozen' : 'long_frozen']) == null) return null
+  if (key === 'available_volume' && broker_type === 'tq' && positionNumber(attrs.frozen) == null) return null
+  if (key === 'available_volume' && broker_type === 'ctp' && attrs.frozen == null && positionNumber(attrs[positionDirection(position) === '多头' ? 'short_frozen' : 'long_frozen']) == null) return null
   return positionNumber(position[key])
 }
 
@@ -154,11 +154,11 @@ const quantityDetails = new Set([
   'native_updated_at', 'risk_updated_at', 'adl', 'change_reason',
 ])
 
-export function positionDetails(position: Position, channel?: string): { key: string; label: string; text: string }[] {
+export function positionDetails(position: Position, broker_type?: string): { key: string; label: string; text: string }[] {
   const attrs = positionAttributes(position)
-  const shown = new Set(positionColumns(channel, [position]).map(column => column.key))
+  const shown = new Set(positionColumns(broker_type, [position]).map(column => column.key))
   if (shown.has('today_yesterday')) { shown.add('today_volume'); shown.add('yesterday_volume') }
-  if (channel === 'gm') shown.add('available_now')
+  if (broker_type === 'gm') shown.add('available_now')
   return Object.entries(detailLabels).flatMap(([key, label]) => {
     const value = attrs[key]
     if (shown.has(key) || value == null || value === '') return []
@@ -168,6 +168,6 @@ export function positionDetails(position: Position, channel?: string): { key: st
   })
 }
 
-export function positionValueLabel(channel?: string, positions: Position[] = []): string {
-  return channel === 'ctp' || channel === 'tq' ? '货值' : !columns[channel ?? ''] && positions.some(position => Object.hasOwn(positionAttributes(position), 'native_notional')) ? '名义价值' : '市值'
+export function positionValueLabel(broker_type?: string, positions: Position[] = []): string {
+  return broker_type === 'ctp' || broker_type === 'tq' ? '货值' : !columns[broker_type ?? ''] && positions.some(position => Object.hasOwn(positionAttributes(position), 'native_notional')) ? '名义价值' : '市值'
 }

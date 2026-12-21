@@ -5,9 +5,9 @@ from functools import partial
 from multiprocessing.connection import Connection
 from typing import cast
 
-from axile.channels import get_channel
-from axile.channels.market_data import MarketDataConfiguration
-from axile.channels.rebalance_signal import (
+from axile.brokers import get_broker_plugin
+from axile.brokers.market_data import MarketDataConfiguration
+from axile.brokers.rebalance_signal import (
     SignalQuoteSource,
 )
 from axile.common.function_contract import accepts_context
@@ -50,15 +50,15 @@ def _custom_quotes(
     return quotes
 
 
-def _read_channel_quotes(
+def _read_broker_quotes(
     source: SignalQuoteSource,
     symbols: list[str],
     *,
     market_config: MarketDataConfiguration | None = None,
     starts: dict[str, int] | None = None,
 ) -> dict[str, PriceData]:
-    if source.kind == "channel":
-        fetch = get_channel(source.channel).signal_quotes
+    if source.kind == "broker":
+        fetch = get_broker_plugin(source.broker_type).signal_quotes
         assert fetch is not None
         return _custom_quotes(lambda codes: fetch(codes, market_config, starts or {}), symbols)
     if source.kind == "gm":
@@ -68,7 +68,7 @@ def _read_channel_quotes(
         if source.kind == "tq":
             from datetime import datetime
 
-            from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
+            from axile.brokers.schedule_clock import SCHEDULER_TIMEZONE
             from axile.common.trading_calendar import trading_day
 
             for key, quote in rows.items():

@@ -22,14 +22,14 @@ function readAccounts(): Record<string, SimulationAccount> {
 
 interface SimulationAccountsState {
   accounts: Record<string, SimulationAccount>
-  save: (channel: string, value: SimulationAccount) => void
+  save: (broker_type: string, value: SimulationAccount) => void
 }
 
-/** 每个渠道的试跑配置只保存在本浏览器；存储失败不冒充保存成功。 */
+/** 每个交易接口的试跑配置只保存在本浏览器；存储失败不冒充保存成功。 */
 export const useSimulationAccounts = create<SimulationAccountsState>((set, get) => ({
   accounts: readAccounts(),
-  save: (channel, value) => {
-    const accounts = { ...get().accounts, [channel]: structuredClone(value) }
+  save: (broker_type, value) => {
+    const accounts = { ...get().accounts, [broker_type]: structuredClone(value) }
     try {
       localStorage.setItem(storageKey, JSON.stringify(accounts))
     } catch {

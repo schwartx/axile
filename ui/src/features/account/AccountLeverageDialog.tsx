@@ -6,7 +6,7 @@ import { WeightPrecisionInput } from '@/features/account/WeightPrecisionInput'
 import { leverageError } from '@/features/account/leverage'
 import { leverageSettingsPatch } from '@/features/account/leverageSettings'
 import { weightPrecisionError, weightPrecisionPercent } from '@/features/account/weightPrecision'
-import type { Account, ChannelCapability } from '@/types/api'
+import type { Account, BrokerCapability } from '@/types/api'
 
 function StepperRow({ id, label, hint, error, stacked = false, children }: {
   id: string
@@ -25,10 +25,10 @@ function StepperRow({ id, label, hint, error, stacked = false, children }: {
   </div>
 }
 
-export function AccountLeverageDialog({ accountId, account, channel, onSavingChange, onSaved }: {
+export function AccountLeverageDialog({ accountId, account, broker, onSavingChange, onSaved }: {
   accountId: number
   account: Account
-  channel: ChannelCapability
+  broker: BrokerCapability
   onSavingChange?: (saving: boolean) => void
   onSaved: (updated: Account) => void
 }) {
@@ -46,10 +46,10 @@ export function AccountLeverageDialog({ accountId, account, channel, onSavingCha
     reset(updated)
     onSaved(updated)
   }
-  const showShort = channel.ui.show_short_leverage
-  const longError = leverageError(long, { ...channel.leverage, allowEmpty: baseline.long_leverage == null })
+  const showShort = broker.ui.show_short_leverage
+  const longError = leverageError(long, { ...broker.leverage, allowEmpty: baseline.long_leverage == null })
   const shortError = showShort
-    ? leverageError(short, { ...channel.leverage, allowEmpty: baseline.short_leverage == null })
+    ? leverageError(short, { ...broker.leverage, allowEmpty: baseline.short_leverage == null })
     : null
   const precisionError = weightPrecisionError(precision)
   const patch = leverageSettingsPatch(baseline, {
@@ -70,16 +70,16 @@ export function AccountLeverageDialog({ accountId, account, channel, onSavingCha
     >
       <div className="@container space-y-6">
         <div className={showShort ? "grid items-start gap-5 @min-[30rem]:grid-cols-2" : undefined}>
-          <StepperRow stacked={showShort} id="account-settings-long" label={channel.ui.long_leverage_label} error={longError}
-            hint={`可设 ${channel.leverage.min}–${channel.leverage.max} 倍，每次微调 ${channel.leverage.step} 倍。`}>
+          <StepperRow stacked={showShort} id="account-settings-long" label={broker.ui.long_leverage_label} error={longError}
+            hint={`可设 ${broker.leverage.min}–${broker.leverage.max} 倍，每次微调 ${broker.leverage.step} 倍。`}>
             <div className={showShort ? undefined : "w-56 max-w-full"}>
-              <LeverageInput id="account-settings-long" value={long} onChange={setLong} limits={channel.leverage}
+              <LeverageInput id="account-settings-long" value={long} onChange={setLong} limits={broker.leverage}
                 invalid={!!longError} describedBy="account-settings-long-help" />
             </div>
           </StepperRow>
-          {showShort && <StepperRow stacked id="account-settings-short" label={channel.ui.short_leverage_label} hint={channel.leverage.min === 0 ? '设为 0 时不做空。' : undefined} error={shortError}>
-            <LeverageInput id="account-settings-short" value={short} onChange={setShort} limits={channel.leverage}
-                invalid={!!shortError} describedBy={shortError || channel.leverage.min === 0 ? 'account-settings-short-help' : undefined} />
+          {showShort && <StepperRow stacked id="account-settings-short" label={broker.ui.short_leverage_label} hint={broker.leverage.min === 0 ? '设为 0 时不做空。' : undefined} error={shortError}>
+            <LeverageInput id="account-settings-short" value={short} onChange={setShort} limits={broker.leverage}
+                invalid={!!shortError} describedBy={shortError || broker.leverage.min === 0 ? 'account-settings-short-help' : undefined} />
           </StepperRow>}
         </div>
         <StepperRow stacked id="account-settings-precision" label="权重精度" error={precisionError}

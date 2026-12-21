@@ -4,29 +4,21 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from functools import partial
-from typing import Any, cast
-
-from openctp_ctp import thosttraderapi as td
 
 from axile.common.china_futures import (
     get_product_sessions,
 )
-from axile.common.serialization import encode_fields
 from axile.common.trading_calendar import is_trading_day
-from axile.executor import catalog_execution, order_queries
-from axile.executor.algorithms.utils.clock import (
-    clock_now_iso,
-)
-from axile.executor.constants.order_status import OrderStatus
-from axile.executor.constants.trading import OrderDirection, OrderType
+from axile.executor import catalog_execution, order_cancellation, order_queries
+from axile.executor.algorithms.utils.clock import clock_now, clock_now_iso
+from axile.executor.ctp import dispatch
 from axile.executor.ctp.broker import (
     _position_catalog_symbols,
 )
 from axile.executor.ctp.converters import (
     account_fields,
-    stable_order_id,
     to_account_assets,
-    to_trade,
+    to_rejected_order,
     value_positions,
 )
 from axile.executor.ctp.equity import estimate
@@ -35,28 +27,19 @@ from axile.executor.ctp.errors import (
     CtpSessionRecoveryRequired,
 )
 from axile.executor.ctp.market_data import quote_request
+from axile.executor.ctp.order_identity import insert_error_detail, insert_reject_identity, stable_order_id
 from axile.executor.ctp.quote_time import resolve_quote_time
-from axile.executor.ctp.requests import (
-    OFFSETS,
-)
 from axile.executor.market_data_validation import (
     market_data_error as validate_quote,
 )
-from axile.executor.order_insert_rejects import (
-    insert_error_detail,
-    resolve_insert_reject_order_id,
-)
-from axile.executor.quota import dispatch
 from axile.ledger import AccountRevisionChanged
-from axile.server._native._trading import AccountAssets, Order, PriceData, Trade
+from axile.server._native._trading import AccountAssets, Order, PriceData, Trade, Turnover
 
 
-def idle_position_version(runtime, *, reconciling: bool = False) -> tuple[int, int] | None:
-    """登记账户无挂单时的回报水位，报撤请求从发送时起即使旧快照失效。"""
+def orders_idle(runtime, *, reconciling: bool = False) -> bool:
+    """确认交易在线且无未决委托，核对持仓前允许成交尚未结清。"""
     with runtime.broker._lock:
-        if not runtime.broker.is_connected():
-            return None
-        return runtime.ledger.idle_version(reconciling)
+        return runtime.broker.is_connected() and runtime.ledger.orders_idle(reconciling)
 
 
 def _index_order_identities(runtime, orders: list[Order]) -> None:
@@ -68,17 +51,54 @@ def _index_order_identities(runtime, orders: list[Order]) -> None:
             raise CtpRequestError(str(exc)) from exc
 
 
-def query_positions_and_cash(runtime):
-    """按柜台协议读取资金和持仓并完成合约计价。"""
-    accounts = dispatch(runtime, "ReqQryTradingAccount", runtime.broker.query_cash)
-    positions = dispatch(runtime, "ReqQryInvestorPosition", runtime.broker.query_positions)
-    catalog_execution.ensure_instrument_symbols(runtime, _position_catalog_symbols(positions))
+def _query_cash(runtime):
+    return dispatch(runtime, "ReqQryTradingAccount", runtime.broker.query_cash)[-1]
+
+
+def initial_assets(runtime, expected, require_positions):
+    """首次校准前清理上轮委托，执行中只读本轮持仓。"""
+    runtime.broker._require_session_ready()
+    try:
+        execution = runtime.ledger.initial_execution(expected, require_positions)
+    except RuntimeError as exc:
+        if require_positions:
+            raise CtpRequestError(str(exc)) from exc
+        raise
+    if execution is not None:
+        return read_execution_assets(runtime, execution)
+    if not orders_idle(runtime, reconciling=True):
+        order_cancellation.cancel_all_orders(runtime)
+        if not orders_idle(runtime, reconciling=True):
+            raise CtpRequestError("上轮委托或成交尚未核清，已阻断本次下单")
+    return sync_positions(runtime, expected)
+
+
+def sync_positions(runtime, execution=None):
+    """柜台分别查询持仓和资金时，按账本版本核对查询期间收到的回报。"""
+    ledger = runtime.ledger
+    if not ledger.complete:
+        order_queries.refresh_pending_orders(runtime)
+    revision = ledger.revision
     broker = runtime.broker
+    account = _query_cash(runtime)
+    positions = dispatch(runtime, "ReqQryInvestorPosition", broker.query_positions)
+    catalog_execution.ensure_instrument_symbols(runtime, _position_catalog_symbols(positions))
     quotes, errors = valuation_quotes(
-        broker, partial(dispatch, runtime), positions, cache_only=runtime.ledger.execution is not None
+        broker, partial(dispatch, runtime), positions, cache_only=ledger.execution is not None
     )
-    assets = to_account_assets(accounts[-1], positions, broker._instruments, quotes=quotes, quote_errors=errors)
-    return assets
+    assets = to_account_assets(account, positions, broker._instruments, quotes=quotes, quote_errors=errors)
+    totals = Turnover.aggregate(assets)
+    fills = query_recent_trades(runtime) if totals is None or ledger.needs_fills(totals) else None
+    with broker._lock:
+        broker._require_session_ready()
+        return ledger.remember_assets(
+            assets,
+            trading_day=broker._trading_day,
+            ctp=(totals, clock_now().timestamp() * 1000),
+            confirmed=fills,
+            execution=execution,
+            revision=revision,
+        )
 
 
 def _require_execution_ledger(runtime, execution: str | None) -> int:
@@ -109,10 +129,7 @@ def read_execution_assets(
     account = None
     if refresh_cash:
         revision = _require_execution_ledger(runtime, execution)
-        account = cast(
-            Any,
-            dispatch(runtime, "ReqQryTradingAccount", runtime.broker.query_cash)[-1],
-        )
+        account = _query_cash(runtime)
     with _execution_book(runtime, execution):
         if account is None:
             assets = runtime.ledger.read_assets(symbol, execution)
@@ -160,19 +177,17 @@ def record_trade(broker, ledger, trade: Trade) -> bool:
         )
 
 
-def _order_fields(ledger, symbol, order_id):
-    fields = ledger.ctp_order_fields((symbol, order_id))
+def cancel_order_key(runtime, symbol: str, order_id: str) -> dict[str, object]:
+    """原单缺失时先补查，再提取 CTP 撤单需要的会话号和交易所标识。"""
+    key = (symbol, order_id)
+    fields = runtime.ledger.ctp_order_fields(key)
     if fields is None:
-        return {}
-    (front, session, ref, sys_id, offset), exchange = fields
-    return {
-        "front_id": front,
-        "session_id": session,
-        "order_ref": ref,
-        "order_sys_id": sys_id,
-        "exchange_id": exchange,
-        "offset_flag": offset,
-    }
+        order_queries.refresh_pending_orders(runtime, symbol)
+        fields = runtime.ledger.ctp_order_fields(key)
+    if fields is None:
+        raise ValueError(f"找不到订单撤单键: {order_id}")
+    (front, session, ref, sys_id, _), exchange = fields
+    return dict(front_id=front, session_id=session, order_ref=ref, order_sys_id=sys_id, exchange_id=exchange)
 
 
 def _accept_report(broker, ledger, row):
@@ -180,12 +195,9 @@ def _accept_report(broker, ledger, row):
         if broker._closed or broker._invalid_reason:
             return
         try:
-            o = broker._convert_order(row)
-            if not ledger.accept_order(o):
-                return
+            ledger.accept_order(broker._convert_order(row))
         except RuntimeError as exc:
             broker._invalidate_connection(str(exc))
-            return
 
 
 def _reject_report(broker, ledger, row, info, *, source: str) -> None:
@@ -197,55 +209,23 @@ def _reject_report(broker, ledger, row, info, *, source: str) -> None:
     with broker._lock:
         if broker._closed or broker._invalid_reason:
             return
-        order_id = resolve_insert_reject_order_id(
+        identity = insert_reject_identity(
             row=row,
             trading_day=broker._trading_day,
             front_id=broker._front_id,
             session_id=broker._session_id,
-            stable_order_id=stable_order_id,
         )
-        if not order_id:
+        if identity is None:
             broker.logger.error(f"报单拒绝无法关联订单: ErrorID={error_id}, {error_msg}, source={source}")
             return
         symbol = str(getattr(row, "InstrumentID", "") or "")
-        key = _order_fields(ledger, symbol, order_id)
-        direction = getattr(row, "Direction", None)
-        if direction == td.THOST_FTDC_D_Sell:
-            direction_value = OrderDirection.SELL.value
-        else:
-            direction_value = OrderDirection.BUY.value
-        price_type = getattr(row, "OrderPriceType", None)
-        order_type_value = (
-            OrderType.LIMIT.value if price_type == td.THOST_FTDC_OPT_LimitPrice else OrderType.MARKET.value
-        )
-        try:
-            volume = float(getattr(row, "VolumeTotalOriginal", 0) or 0)
-        except (TypeError, ValueError):
-            volume = 0.0
-        try:
-            price = float(getattr(row, "LimitPrice", 0) or 0)
-        except (TypeError, ValueError):
-            price = 0.0
-        offset = str(getattr(row, "CombOffsetFlag", key.get("offset_flag", "")) or "")
-        rejected = Order(
-            order_id=order_id,
-            symbol=symbol,
-            direction=direction_value,
-            order_type=order_type_value,
-            volume=volume,
-            price=price,
-            status=OrderStatus.REJECTED,
-            trading_day=broker._trading_day,
-            offset=OFFSETS.get(offset, ""),
-            exchange_id=key.get("exchange_id", str(getattr(row, "ExchangeID", "") or "")),
-            ctp_key=(
-                int(key.get("front_id", getattr(row, "FrontID", broker._front_id))),
-                int(key.get("session_id", getattr(row, "SessionID", broker._session_id))),
-                key.get("order_ref", str(getattr(row, "OrderRef", "") or "")),
-                key.get("order_sys_id", ""),
-                offset,
-            ),
-            raw=encode_fields({"error_id": error_id, "error_msg": error_msg, "reject_source": source}),
+        order_id = stable_order_id(broker._trading_day, *identity)
+        key = (symbol, order_id)
+        fields = ledger.ctp_order_fields(key)
+        if fields is None:
+            fields = ((*identity, "", ""), str(getattr(row, "ExchangeID", "") or ""))
+        rejected = to_rejected_order(
+            row, key=key, trading_day=broker._trading_day, fields=fields, error=detail, source=source
         )
         broker.logger.error(f"报单拒绝已关联订单 {order_id}: ErrorID={error_id}, {error_msg}, source={source}")
         ledger.accept_order(rejected)
@@ -274,17 +254,22 @@ def query_recent_trades(runtime, symbol=None):
     """查询当前交易日柜台逐笔成交，沿用完整订单身份关联。"""
     broker = runtime.broker
     trades = dispatch(runtime, "ReqQryTrade", lambda: broker.query_recent_trades(symbol))
-    # 正式登录不预加载历史委托，遇到旧会话成交才补齐订单身份。
-    if runtime.ledger.missing_order_identities(trades):
+
+    def identified():
+        return [identify_trade(runtime.ledger, trade) for trade in trades]
+
+    try:
+        return identified()
+    except CtpRequestError:
+        # 正式登录不预加载历史委托，遇到旧会话成交才补齐订单身份。
         _index_order_identities(runtime, order_queries.query_recent_orders(runtime, symbol))
-    return [identify_trade(runtime.ledger, trade) for trade in trades]
+    return identified()
 
 
 def query_repair_trades(runtime) -> list[dict]:
     """只取柜台成交事实，外部终端的订单可能不在本会话。"""
     broker = runtime.broker
-    rows = dispatch(runtime, "ReqQryTrade", broker.trade_rows)
-    records = [to_trade(row, trading_day=broker._trading_day) for row in rows]
+    records = dispatch(runtime, "ReqQryTrade", broker.query_recent_trades)
     symbols = {trade.symbol for trade in records}
     catalog_execution.ensure_instrument_symbols(runtime, sorted(symbols.difference(broker._instruments)))
     trades = {}

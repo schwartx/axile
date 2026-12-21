@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple, Self
 
+from axile.executor.order_input_validation import validate_order_numbers
 from axile.server._native._trading import OrderState, PositionQuantities, PriceData, Progress, Trade
 
 if TYPE_CHECKING:
@@ -31,7 +32,7 @@ class ExecutionError(RuntimeError):
 
 
 class MarketTrade(NamedTuple):
-    """渠道原生市场成交，时间戳以毫秒计。"""
+    """交易接口原生市场成交，时间戳以毫秒计。"""
 
     timestamp: int
     price: float
@@ -129,15 +130,16 @@ class OrderHandle:
         return self._ctx._trades(self._handle)
 
     async def wait(self, timeout: float | None = None, *, or_quote: bool = False) -> str:
-        """等到终态与逐笔核清，返回 filled、cancelled、rejected 或 timeout。超时不撤单。"""
+        """已核清的 filled、cancelled、rejected 优先。or_quote 允许未读行情返回 quote，timeout 不撤单。"""
         if or_quote:
             self._ctx._feed.observe_quotes()
         outcome, _, _ = await self._ctx._watch("order_quote" if or_quote else "order", self._handle, timeout)
         return outcome
 
-    async def cancel(self, *, timeout: float = 10) -> str:
-        """等到撤单核清或已成交。未确认时抛出 ExecutionError 并保留占用。"""
-        await self._ctx._intent("cancel", self._handle, deadline=self._ctx.now + timeout)
+    async def cancel(self, *, timeout: float = 10, for_replace: bool = False) -> str:
+        """等到撤单核清或已成交。准备改价时先检查下单额度，未确认时保留占用。"""
+        kind = "prepare_replace" if for_replace else "cancel"
+        await self._ctx._intent(kind, self._handle, deadline=self._ctx.now + timeout)
         return self.status
 
     async def replace(
@@ -236,7 +238,7 @@ class AlgorithmContext:
 
     @property
     def market_volume(self) -> float:
-        """从首次订阅市场量开始累计，按渠道实际提供的增量统计。"""
+        """从首次订阅市场量开始累计，按交易接口实际提供的增量统计。"""
         return self._feed.volume()
 
     async def _watch(self, kind: str, index: int, timeout: float | None) -> tuple:
@@ -272,7 +274,7 @@ class AlgorithmContext:
                 yield Quote(data)
 
     async def next_market_trade(self, timeout: float | None = None) -> MarketTrade | None:
-        """逐条读取订阅后收到的市场成交，仅限提供成交流的渠道。"""
+        """逐条读取订阅后收到的市场成交，仅限提供成交流的交易接口。"""
         self._feed.market_trades()
         deadline = None if timeout is None else self.now + timeout
         while (trade := self._feed.state.pop_trade()) is None:
@@ -292,7 +294,10 @@ class AlgorithmContext:
         deadline: float | None = None,
     ) -> int:
         quote = None
-        if kind != "cancel":
+        if kind == "prepare_replace":
+            self._evidence.set(None)
+        elif kind in ("submit", "replace"):
+            validate_order_numbers(quantity, price)
             quote = self._evidence.get()
             if quote is None:
                 quote = self._feed.latest()
@@ -326,7 +331,7 @@ class AlgorithmContext:
         return OrderHandle(self, await self._intent("submit", 0, quantity, price, market, retain, deadline))
 
     async def exercise(self, action: str, *, check_value: bool, interval: float, timeout: float) -> None:
-        """提交渠道期权指令并等待柜台终态。"""
+        """提交交易接口期权指令并等待柜台终态。"""
         ticket = self._pump.engine.request_exercise(
             self._pump.execution_id, self._leg, (action, int(self.target), check_value, interval), self.now + timeout
         )

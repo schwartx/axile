@@ -8,7 +8,7 @@ import type { CostView } from './localAnalysis'
 import { contributionView } from './contributions'
 import { navigationTimes, pointTime, type ChartSelection } from './chartModel'
 import type { TimeScaleMode } from './timeScale'
-import { useChannelDescriptor } from '@/stores/channels'
+import { useBrokerDescriptor } from '@/stores/brokers'
 import type { RangeTarget } from './rangeZoom'
 
 function symbolCurves(chart: AnalysisChart, symbol: string, samples: [number, number][] | null, currency: string | null) {
@@ -34,15 +34,15 @@ function symbolCurves(chart: AnalysisChart, symbol: string, samples: [number, nu
   return { view, live, comparable, rows }
 }
 
-export function SymbolPerformance({ chart, rangeTarget, targetSamples, selection, slideInterval, symbol, samples, currency, scaleMode, accountId, channel, showExecutions, onInterval, slippage, side }: {
+export function SymbolPerformance({ chart, rangeTarget, targetSamples, selection, slideInterval, symbol, samples, currency, scaleMode, accountId, broker_type, showExecutions, onInterval, slippage, side }: {
   chart: AnalysisChart; selection: ChartSelection; symbol: string; samples: [number, number][] | null
   rangeTarget?: RangeTarget; targetSamples?: [number, number][] | null
-  currency: string | null; scaleMode: TimeScaleMode; accountId: number; channel?: string | null; showExecutions: boolean
+  currency: string | null; scaleMode: TimeScaleMode; accountId: number; broker_type?: string | null; showExecutions: boolean
   slideInterval?: boolean
   onInterval: (start: number, end: number) => void
   slippage: CostView | null; side: string
 }) {
-  const units = useChannelDescriptor(channel)?.units
+  const units = useBrokerDescriptor(broker_type)?.units
   const curves = useMemo(() => symbolCurves(chart, symbol, samples, currency), [chart, symbol, samples, currency])
   const domain = useMemo(() => navigationTimes(chart.result.points, chart.execution_index), [chart])
   const target = useMemo(() => {

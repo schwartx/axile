@@ -6,7 +6,7 @@ import { OverflowText } from '@/components/ui/OverflowText'
 import type { CancelReceipt, CurrentOrder } from '@/lib/api/orders'
 import { canCancelOrder, currentOrderKey, orderDirection, orderOffset, orderState, ordersSnapshotLabel } from '@/features/account/currentOrdersModel'
 import type { OrdersState } from '@/features/account/useCurrentOrders'
-import type { ChannelCapability } from '@/types/api'
+import type { BrokerCapability } from '@/types/api'
 import { shanghaiTime } from '@/features/account/executionValues'
 import { OrderRecordsTable, OrderDetails } from '@/features/account/OrderRecordsTable'
 import { ReadStatusDot } from '@/features/account/ReadStatusDot'
@@ -60,10 +60,10 @@ function OrderRow({ order: snapshotOrder, receipt, state, quantityLabel, compact
   </div>
 }
 
-export function CurrentOrdersDialog({ state, units, channel }: { state: OrdersState; units?: ChannelCapability['units']; channel?: string }) {
+export function CurrentOrdersDialog({ state, units, broker_type }: { state: OrdersState; units?: BrokerCapability['units']; broker_type?: string }) {
   return <CenteredModal open={state.open} title="持仓、委托与成交" onClose={state.close} widthClassName="w-[1440px] h-[min(760px,86dvh)]" scrollBody={false}
     footer={<div className="flex justify-end border-t border-line px-[22px] py-3"><button type="button" onClick={state.close} className="min-h-9 cursor-pointer rounded-lg border border-line px-4 text-sm text-ink-2">关闭</button></div>}>
-    <AccountActivityContent key={state.accountId} state={state} units={units} channel={channel} pendingContent={<CurrentOrdersContent state={state} units={units} channel={channel} />} />
+    <AccountActivityContent key={state.accountId} state={state} units={units} broker_type={broker_type} pendingContent={<CurrentOrdersContent state={state} units={units} broker_type={broker_type} />} />
   </CenteredModal>
 }
 
@@ -72,9 +72,9 @@ function orderColumns(compact = false): string {
     : 'grid grid-cols-[minmax(90px,1fr)_90px_90px_100px_110px_52px] gap-3'
 }
 
-function OrdersTable({ rows, state, units, compact, channel, loading, emptyText }: { loading?: boolean; emptyText?: string; rows: CurrentOrder[]; state: OrdersState; units?: ChannelCapability['units']; compact?: boolean; channel?: string }) {
+function OrdersTable({ rows, state, units, compact, broker_type, loading, emptyText }: { loading?: boolean; emptyText?: string; rows: CurrentOrder[]; state: OrdersState; units?: BrokerCapability['units']; compact?: boolean; broker_type?: string }) {
   const receiptOf = (order: CurrentOrder) => state.receipts.find(r => r.order_id === order.order_id && r.symbol === order.symbol)
-  if (!compact) return <OrderRecordsTable orders={rows.map(order => { const receipt = receiptOf(order); return receipt?.state === 'terminal' && receipt.order ? receipt.order : order })} channel={channel} units={units} loading={loading} emptyText={emptyText}
+  if (!compact) return <OrderRecordsTable orders={rows.map(order => { const receipt = receiptOf(order); return receipt?.state === 'terminal' && receipt.order ? receipt.order : order })} broker_type={broker_type} units={units} loading={loading} emptyText={emptyText}
     formatTime={value => { const timestamp = shanghaiTime(value ?? ''); return value && Number.isFinite(timestamp) ? new Date(timestamp + 8 * 3600000).toISOString().slice(0, 19).replace('T', ' ') : '未知' }} statusText={order => orderState(order, receiptOf(order))}
     action={order => <button type="button" aria-label={`撤单 ${order.symbol} ${order.order_id}`} disabled={!canCancelOrder(order, receiptOf(order), orderQueryUncertain(state))}
       onClick={() => void state.cancel(order)} className="min-h-8 cursor-pointer text-accent disabled:cursor-default disabled:text-ink-3">撤单</button>} />
@@ -101,10 +101,10 @@ function ReceiptResult({ receipt }: { receipt: CancelReceipt }) {
 }
 
 /** 账户全部委托与品种弹窗共用同一份查询、回执及撤单逻辑。 */
-export function CurrentOrdersContent({ state, units, symbolFilter, channel, compact = false }: {
+export function CurrentOrdersContent({ state, units, symbolFilter, broker_type, compact = false }: {
   state: OrdersState
-  channel?: string
-  units?: ChannelCapability['units']
+  broker_type?: string
+  units?: BrokerCapability['units']
   symbolFilter?: (symbol: string) => boolean
   compact?: boolean
 }) {
@@ -124,7 +124,7 @@ export function CurrentOrdersContent({ state, units, symbolFilter, channel, comp
     </div>
     {compact && !data?.complete && rows.length === 0 && <div className="py-6 text-center text-ink-3">—</div>}
     {compact && state.connectionReady && data && rows.length === 0 && data.complete && !state.query.stale && <p className={compact ? 'py-2 text-[13px] text-ink-3' : 'py-8 text-center text-sm text-ink-3'}>{symbolFilter ? '该品种当前无在途委托' : '当前无在途委托'}</p>}
-    {(!compact || rows.length > 0) && <OrdersTable rows={rows} state={state} units={units} compact={compact} channel={channel} loading={state.query.loading}
+    {(!compact || rows.length > 0) && <OrdersTable rows={rows} state={state} units={units} compact={compact} broker_type={broker_type} loading={state.query.loading}
       emptyText={data?.complete && !state.query.stale ? '当前无在途委托' : '委托状态待确认'} />}
     {feedback.length > 0 && <div className="mt-3 border-t border-line py-3 text-[12.5px]">{feedback.map(receipt => <ReceiptResult key={receipt.request_id} receipt={receipt} />)}</div>}
   </>

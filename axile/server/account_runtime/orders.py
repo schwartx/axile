@@ -20,7 +20,7 @@ from axile.server.native_store import native_call
 
 
 def instance(runtime):
-    """进程与渠道会话的联合身份。"""
+    """进程与交易接口会话的联合身份。"""
     return f"{runtime.state.binding.instance_id}:{runtime.generation}"
 
 
@@ -40,7 +40,7 @@ async def operation(runtime, account, call, *, cancel_instance: str | None = Non
 
 
 def public_order(order: Order) -> dict[str, Any]:
-    """交易状态只读账本字段；渠道展示内容由浏览器解析。"""
+    """交易状态只读账本字段；交易接口展示内容由浏览器解析。"""
     identity = {
         "exchange_id": order.exchange_id,
         "trading_day": order.trading_day,
@@ -97,7 +97,7 @@ def current_orders(runtime):
     """在当前委托旁展示命令回执，缺失终态不能推断撤单成功。"""
     snapshot = runtime.ledger.order_view()
     active = {(o.symbol, o.order_id): public_order(o) for o in snapshot["data"]}
-    complete = snapshot["complete"] and all(not o["uncertain"] for o in active.values())
+    complete = snapshot["complete"]
     items = []
     for key, item in runtime.state.cancel_commands.items():
         if key != item["request_id"]:
@@ -143,7 +143,7 @@ def cancel_order(runtime, request: pb.CancelRequest):
     if not snapshot["complete"]:
         order_queries.refresh_pending_orders(runtime)
         snapshot = runtime.ledger.order_view()
-    order = next((o for o in snapshot["data"] if (o.symbol, o.order_id) == key and not o.is_completed()), None)
+    order = next((o for o in snapshot["data"] if (o.symbol, o.order_id) == key), None)
     if order is None:
         order = order_queries.reconcile_terminal_order(runtime, *key)
         state = "terminal" if order else "failed"
@@ -194,9 +194,10 @@ async def cancel(runtime, request):
     account = await runtime.current()
     _validate_cancel_request(request)
     order = request.order
-    if account.trade_channel == "ctp":
-        from axile.executor.ctp_input_validation import validate_cancel_id
+    if account.broker_type == "ctp":
+        from axile.executor.ctp_input_validation import validate_cancel_id, validate_instrument
 
+        validate_instrument(order.symbol)
         validate_cancel_id(order.order_id)
     async with runtime.order_lock:
         if request.instance_id != instance(runtime):

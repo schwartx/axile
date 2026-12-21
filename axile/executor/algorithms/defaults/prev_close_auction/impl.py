@@ -1,16 +1,16 @@
 """在开盘或收盘集合竞价按昨收涨跌幅挂限价单。"""
 
 from dataclasses import dataclass
+from datetime import date
 from typing import Annotated
 
 from msgspec import Meta
 
-from axile.common.china_stock import AUCTION_PHASES, SHANGHAI
+from axile.common.china_stock import AUCTION_PHASES
 from axile.common.order_param_model import OrderParamModel
 from axile.executor.algorithms.core.base import register_algorithm
 from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError
 from axile.executor.algorithms.defaults.prev_close_auction.reference import ReferenceUnavailable, load_percent_limit
-from axile.executor.algorithms.utils.clock import clock_now
 
 _OFFSET_DESCRIPTION = "填 2 表示买入比昨收高 2%，卖出比昨收低 2%。"
 
@@ -26,7 +26,7 @@ class PrevCloseAuctionParams:
 
 @register_algorithm(
     "PREV-CLOSE-AUCTION",
-    channels=["gm"],
+    brokers=["gm"],
     order_param_models=[OrderParamModel.DIRECTIONAL],
     params_class=PrevCloseAuctionParams,
     slots=["trade"],
@@ -35,7 +35,6 @@ class PrevCloseAuctionParams:
 )
 async def prev_close_auction(ctx: AlgorithmContext) -> None:
     """使用昨收公开数据定价，只申请一笔竞价委托。"""
-    now = clock_now(tz=SHANGHAI)
     session = ctx.rules.get("gm_session")
     if not session or session["phase"] not in AUCTION_PHASES:
         raise ExecutionError("COMMON.SESSION.CLOSED", "昨收涨跌幅竞价需要已启用的 GM 集合竞价阶段", True)
@@ -45,7 +44,11 @@ async def prev_close_auction(ctx: AlgorithmContext) -> None:
         raise ExecutionError("COMMON.NO_AVAILABLE_POSITION", "竞价无法整笔委托当前目标数量", True)
     try:
         price, reference = await ctx.compute(
-            load_percent_limit, ctx.symbol, now.date(), ctx.params.offset_pct, buy=ctx.buy
+            load_percent_limit,
+            ctx.symbol,
+            date.fromisoformat(session["trading_day"]),
+            ctx.params.offset_pct,
+            buy=ctx.buy,
         )
     except ReferenceUnavailable as exc:
         raise ExecutionError("COMMON.MARKET_DATA.UNAVAILABLE", str(exc), True) from exc

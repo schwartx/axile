@@ -25,7 +25,7 @@ from axile.common.serialization import parse_input
 PROJECT_NAME = "AXILE"
 API_V1_STR = "/api/v1"
 
-# 账户 worker 内的渠道 SDK 可能切换进程工作目录。
+# 账户 worker 内的交易接口 SDK 可能切换进程工作目录。
 STARTUP_DIRECTORY = Path.cwd()
 
 # 配置文件环境变量：仅指定「读取哪个 TOML 文件」的启动期指针，**不承载任何配置值本身**。

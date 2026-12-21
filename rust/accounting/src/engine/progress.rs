@@ -134,12 +134,9 @@ impl Driver {
                 }
                 continue;
             }
-            if self.jobs.iter().any(|j| j.symbol == symbol) {
-                return Err(invalid("重复品种任务"));
-            }
             let mut job = Job {
                 plan: Default::default(),
-                symbol: symbol.clone(),
+                symbol,
                 rules,
                 option,
                 queue: Queue::Finished,
@@ -150,7 +147,7 @@ impl Driver {
                 opening: None,
             };
             match job.plan.dispatch(
-                symbol.clone(),
+                &job.symbol,
                 target,
                 position,
                 job.rules.clear && (job.rules.dual || job.rules.offset),
@@ -261,12 +258,9 @@ impl Driver {
                 let planning = book.planning(inputs.keys().map(|&symbol| symbol.as_str()));
                 let mut sized = Vec::with_capacity(plans.len());
                 for mut plan in plans {
-                    let (_, weight, risk, closed, _) = inputs
+                    let (_, weight, risk, ..) = inputs
                         .remove(&plan.symbol)
                         .ok_or_else(|| invalid("换算品种不属于本阶段"))?;
-                    if *closed {
-                        return Err(invalid("组合关闭的品种不能参与下单"));
-                    }
                     let rules = &mut plan.rules;
                     rules.clear = self.clearing || *risk;
                     let position = planning.position(&plan.symbol, !opening && rules.managed())?;
@@ -303,7 +297,6 @@ impl Driver {
                         ));
                         continue;
                     }
-                    rules.protect &= rules.offset && !rules.clear;
                     rules.step = if rules.offset || rules.stock {
                         Some(1.)
                     } else {
@@ -503,29 +496,25 @@ impl Driver {
                 continue;
             }
             if job.progress(book, now, batch)? {
-                if job.rules.managed() && job.error.is_none() && !job.resting {
+                let next_leg = if job.error.is_some() || job.resting {
+                    false
+                } else if job.rules.managed() {
                     match job.plan.futures_step(book, &job.symbol, true) {
-                        Ok(Some(_)) => {
-                            job.launch(book, now, batch);
-                            continue;
-                        }
+                        Ok(next) => next,
                         Err(e) => {
                             job.fail(e.into());
-                            continue;
+                            false
                         }
-                        _ => {}
                     }
-                }
-                if job.rules.dual
-                    && job.rules.clear
-                    && job.error.is_none()
-                    && !job.resting
-                    && job.leg.buy
-                    && book
-                        .position_quantities(&job.symbol)
-                        .is_ok_and(|p| p.2 == 0. && p.1 > 0.)
-                {
-                    job.launch(book, now, batch);
+                } else {
+                    job.rules.dual
+                        && job.rules.clear
+                        && job.leg.buy
+                        && book
+                            .position_quantities(&job.symbol)
+                            .is_ok_and(|p| p.2 == 0. && p.1 > 0.)
+                };
+                if next_leg && job.launch(book, now, batch) {
                     continue;
                 }
                 capacity += 1;
@@ -568,25 +557,18 @@ impl Driver {
                     if self.drive_jobs(book, now, &mut batch)? {
                         break;
                     }
-                    if self.stage == Stage::Reduce && !self.reduced {
-                        if self.jobs.iter().any(|j| j.queue == Queue::Open) {
-                            self.open(book);
-                        } else {
-                            self.stage = Stage::Finish;
-                        }
+                    self.stage = if self.stage == Stage::Reduce && !self.reduced {
+                        Stage::Settle
                     } else {
-                        self.stage = Stage::Refresh;
-                    }
+                        Stage::Refresh
+                    };
                 }
                 Stage::Refresh => {
-                    if book.readable(None) {
-                        self.issue(book, Action::RefreshCash, &mut batch);
-                    } else {
-                        self.refresh_error = Some(Failure::blocked(
-                            "COMMON.POSITION.UNCONFIRMED",
-                            "委托与成交尚未核清，暂不可用整户持仓",
-                        ));
+                    if let Some(issue) = book.settlement_issue() {
+                        self.refresh_error = Some(issue);
                         self.stage = Stage::Settle;
+                    } else {
+                        self.issue(book, Action::RefreshCash, &mut batch);
                     }
                 }
                 Stage::Settle => self.settle(book),
@@ -596,8 +578,10 @@ impl Driver {
                     }
                     let command = if self.stop == Some(true) && book.interruption().is_none() {
                         self.shutdown
-                            .get_or_insert_with(|| stop::Shutdown::new(&self.jobs))
+                            .get_or_insert_with(|| stop::Shutdown::new(&self.jobs, book))
                             .next(book)
+                    } else if let Some(shutdown) = self.shutdown.as_mut() {
+                        shutdown.finish(book)
                     } else {
                         Action::Stop(false, vec![])
                     };
@@ -623,14 +607,9 @@ impl Job {
         }
         .ok_or_else(|| runtime("缺少阶段目标"))?;
         if self.rules.managed() {
-            self.plan.start_futures(
-                book,
-                symbol.clone(),
-                target,
-                self.rules.clear,
-                self.rules.protect,
-            )?;
-            if self.plan.futures_step(book, symbol, false)?.is_none() {
+            self.plan
+                .start_futures(book, symbol, target, self.rules.clear)?;
+            if !self.plan.futures_step(book, symbol, false)? {
                 self.queue = Queue::Finished;
             }
         } else if matches!(self.queue, Queue::Reduce(_)) && !(self.rules.dual && self.rules.clear) {

@@ -25,7 +25,7 @@ def test_overnight_plan_never_liquidates_an_unmentioned_day_only_holding():
     assert book.install_assets(assets, None, ("run", None), None, None)
     request = SimpleNamespace(
         book=book,
-        config=SimpleNamespace(trade_channel="ctp"),
+        config=SimpleNamespace(broker_type="ctp"),
         target=PortfolioTarget(targets={"au2612": 1}),
         last_target={},
         forbidden_symbols=[],

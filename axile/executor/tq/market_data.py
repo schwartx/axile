@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from threading import Lock
 
-from axile.channels.market_data import MarketDataStatus, MarketDataUnavailable
+from axile.brokers.market_data import MarketDataStatus, MarketDataUnavailable
 from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.models.account_config import TQAccountConfig
 from axile.executor.tq.converters import to_price_data

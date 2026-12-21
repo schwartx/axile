@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from loguru import logger
 
-from axile.channels import get_channel
+from axile.brokers import get_broker_plugin
 from axile.common.serialization import parse_input, to_payload
 from axile.executor.algorithms.utils.clock import get_default_clock
 from axile.executor.connection_progress import (
@@ -58,15 +58,15 @@ class ValidationService:
         self.timeout = timeout
         self.retention = retention
 
-    def create(self, channel: str, config: dict[str, object]) -> ValidationJob:
+    def create(self, broker_type: str, config: dict[str, object]) -> ValidationJob:
         """仅显式请求才启动；所有配置校验发生在创建原生进程前。"""
         try:
-            plugin = get_channel(channel)
+            plugin = get_broker_plugin(broker_type)
         except KeyError as exc:
-            raise ValidationRejected(422, "渠道不支持连接验证") from exc
+            raise ValidationRejected(422, "交易接口不支持连接验证") from exc
         declaration = plugin.descriptor.connection_validation
         if declaration is None or plugin.validate_connection is None:
-            raise ValidationRejected(422, "渠道不支持连接验证")
+            raise ValidationRejected(422, "交易接口不支持连接验证")
         try:
             validated = parse_input(plugin.account_config_model, config)
         except ValueError as exc:
@@ -84,8 +84,8 @@ class ValidationService:
         job = ValidationJob(
             validation_id=run_id,
             run_id=run_id,
-            channel=channel,
-            steps=[ConnectionStep(id=step.id, label=step.label) for step in connection_plan(channel, "validation")],
+            broker_type=broker_type,
+            steps=[ConnectionStep(id=step.id, label=step.label) for step in connection_plan(broker_type, "validation")],
         )
         self.jobs[job.validation_id] = job
         self._start(job, normalized)
@@ -116,7 +116,7 @@ class ValidationService:
             raise ValidationRejected(404, "验证任务不存在或已过期，请重新验证") from exc
 
     async def read(self, validation_id: str, after: int | None) -> ValidationJob:
-        """版本未变化时等待渠道事件或验证结束。"""
+        """版本未变化时等待交易接口事件或验证结束。"""
         job = self.get(validation_id)
         if job.revision == after and job.status in {"queued", "running"}:
             await self.waiters.setdefault(validation_id, asyncio.Event()).wait()
@@ -130,7 +130,7 @@ class ValidationService:
     def _tracker(self, job: ValidationJob) -> ConnectionProgressTracker:
         """任务使用公共记录器，完整表格单独保留供按需读取。"""
         if job.validation_id not in self.trackers:
-            tracker = ConnectionProgressTracker(job.channel, "validation", run=job)
+            tracker = ConnectionProgressTracker(job.broker_type, "validation", run=job)
             tracker.tables = self.tables.setdefault(job.validation_id, {})
             self.trackers[job.validation_id] = tracker
         return self.trackers[job.validation_id]
@@ -141,7 +141,7 @@ class ValidationService:
         self.expires[job.validation_id] = get_default_clock().time() + self.retention
 
     def apply_event(self, job: ValidationJob, event: dict[str, object]) -> None:
-        """接受渠道声明的阶段，唤醒等待本次验证的读者。"""
+        """接受交易接口声明的阶段，唤醒等待本次验证的读者。"""
         if job.status not in {"queued", "running"}:
             return
         if "step" in event:
@@ -157,9 +157,9 @@ class ValidationService:
             return
         if event.get("result") == "failed":
             logger.warning(
-                "连接验证失败 validation_id={} channel={} reason_code={} diagnostic={}",
+                "连接验证失败 validation_id={} broker_type={} reason_code={} diagnostic={}",
                 job.validation_id,
-                job.channel,
+                job.broker_type,
                 event.get("reason_code"),
                 event.get("diagnostic"),
             )
@@ -227,7 +227,7 @@ class ValidationService:
                 try:
                     process.start()
                     child.close()
-                    parent.send({"channel": job.channel, "account_config": config, "temp_dir": directory})
+                    parent.send({"broker_type": job.broker_type, "account_config": config, "temp_dir": directory})
                     config.clear()
                     await self._monitor(job, parent)
                 finally:

@@ -9,7 +9,6 @@ Axile GM Callback Bridge Strategy.
 # pyright: reportAttributeAccessIssue=false, reportUndefinedVariable=false, reportCallIssue=false, reportArgumentType=false
 
 import queue
-import time
 from datetime import datetime
 from typing import Any, Literal, TypeAlias
 
@@ -19,7 +18,7 @@ from gm.csdk.c_sdk import TickLikeDict2  # type: ignore
 from gm.model import DictLikeAccountStatus, DictLikeExecRpt, DictLikeOrder  # type: ignore
 from gm.model.storage import Context  # type: ignore
 
-from axile.executor.algorithms.utils.clock import clock_monotonic
+from axile.executor.algorithms.utils.clock import clock_monotonic, get_default_clock
 from axile.executor.gm.common import (
     AccConnectionState,
     convert_gm_trade_to_trade_record,
@@ -61,7 +60,7 @@ def _update_startup_phase(phase: str, **details: _StartupDetailValue) -> None:
         return
     state = context.startup_state
 
-    entry: dict[str, _StartupDetailValue] = {"phase": phase, "ts": time.time()}
+    entry: dict[str, _StartupDetailValue] = {"phase": phase, "ts": get_default_clock().time()}
     if details:
         entry.update(details)
 
@@ -571,33 +570,20 @@ def _process_bridge_requests(_context: Context) -> None:
                     _emit_runtime_log("error", f"GM 估值失败: {exc}")
             return
 
-        # 原子地把 Future 从 PENDING 推进到 RUNNING：已被调用方取消时返回 False
-        # （取代旧的 `cancelled()` 守卫），成功后调用方的 cancel() 不再生效，
-        # 因此下面的 set_result / set_exception 不会与超时取消撞成 InvalidStateError。
         if not request.future.set_running_or_notify_cancel():
             continue
-
-        # deadline 二次校验：调用方超时会 cancel Future，但「已 get_nowait 取出、
-        # 尚未 dispatch」这段窗口取消标志覆盖不到。过期请求一律丢弃，绝不下发到
-        # SDK——延迟执行一笔已被上层判定失败、且可能已经重试过的下单/撤单，
-        # 风险远大于少执行一笔。
-        if request.is_expired():
-            request.future.set_exception(TimeoutError(f"GM bridge 请求已过期，跳过执行: operation={request.operation}"))
-            continue
-
-        operation = request.operation
-        if operation not in GM_MARKET_OPERATIONS and (
-            not trade_ready or getattr(context, "account_id", "") and not context.ready_event.is_set()
-        ):
-            request.future.set_exception(ConnectionError("掘金交易会话尚未就绪"))
-            continue
-        if operation in {"order_volume", "current"} and getattr(context, "stats", {}).get("market_connected") == 0:
-            request.future.set_exception(
-                MarketDataUnavailableError(str(request.kwargs.get("symbol", "")), "掘金行情通道已断开")
-            )
-            continue
-
         try:
+            request.check_deadline()
+            operation = request.operation
+            if operation not in GM_MARKET_OPERATIONS and (
+                not trade_ready or getattr(context, "account_id", "") and not context.ready_event.is_set()
+            ):
+                raise ConnectionError("掘金交易会话尚未就绪")
+            if operation in {"order_volume", "current"} and getattr(context, "stats", {}).get("market_connected") == 0:
+                raise MarketDataUnavailableError(str(request.kwargs.get("symbol", "")), "掘金行情通道已断开")
+            if request.authorize is not None:
+                request.authorize()
+                request.check_deadline()
             result = _dispatch_bridge_request(request.operation, request.kwargs)
         except Exception as exc:
             request.future.set_exception(exc)

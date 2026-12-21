@@ -1,9 +1,8 @@
 """准备调仓目标、算法与执行输入。"""
 
-from typing import Any, cast
+from typing import Any
 
-import loguru
-
+from axile.common.serialization import parse_input
 from axile.executor.models.portfolio_target import PortfolioTarget, TargetMode, normalize_target_weights
 from axile.executor.termination import ExecutionTerminated
 from axile.server.db.models.account import Account
@@ -14,13 +13,6 @@ from axile.server.execution.inputs import (
 from axile.server.native_store import native_operation
 from axile.server.portfolio_runner import calculate_portfolio
 from axile.server.target_weight_snapshots import get_execution_target_snapshot
-
-
-def admission_algorithm(account) -> str | None:
-    """动态算法等到实际执行时选择。"""
-    if account.algorithm_schedule or account.product_algorithms:
-        return None
-    return str(account.algorithm.get("method", "SINGLE-MAKER"))
 
 
 async def _portfolio_target(runtime, account, execution_id):
@@ -81,17 +73,6 @@ def _normalize_rebalance_target(
     return normalize_target_weights(curr_target, long_leverage, short_leverage, account.weight_precision)
 
 
-async def _load_last_target_snapshot(account: Account) -> dict[str, object]:
-    """加载上一次成功调仓记录中的目标快照."""
-    try:
-        evidence = await native_operation("execution_read", {"op": "last_target", "account_id": account.id})
-    except Exception as e:
-        loguru.logger.opt(exception=e).error("{}", e)
-        raise
-
-    return cast("dict[str, object]", evidence["target"]) if evidence["present"] else {}
-
-
 async def calculate_target(runtime, account: Account, execution_id):
     """单独计算账户目标，不选算法、不下单。已冻结的执行不重复运行组合。"""
     account_id = account.id
@@ -103,45 +84,50 @@ async def calculate_target(runtime, account: Account, execution_id):
             or snapshot["normalized_weights"] is None
         ):
             raise ValueError("执行目标快照不完整或不属于当前账户")
-        target_mode = snapshot.get("target_mode", "weight")
-        curr_target = snapshot["raw_weights"]
-        normalized_target = snapshot["normalized_weights"]
-        portfolio_id = None
-        closed_symbols = snapshot.get("portfolio_closed_symbols")
-    else:
-        portfolio_id, target = await _portfolio_target(runtime, account, execution_id)
-        curr_target = target.targets
-        target_mode = target.mode
-        normalized_target = _normalize_rebalance_target(account, curr_target, target_mode=target_mode)
-        closed_symbols = target.closed_symbols or None
-    target = PortfolioTarget.from_result(
-        PortfolioTarget(mode=target_mode, targets=normalized_target, closed_symbols=closed_symbols or [])
-    )
-    snapshot_data = None
-    if portfolio_id is not None:
-        snapshot_data = dict(
-            portfolio_id=portfolio_id,
-            account_id=account_id,
-            raw_weights=curr_target,
-            target_mode=target_mode,
-            normalized_weights=normalized_target,
-            source="execution",
-            execution_id=execution_id,
-            portfolio_closed_symbols=closed_symbols,
+        target = parse_input(
+            PortfolioTarget,
+            {
+                "mode": snapshot.get("target_mode", "weight"),
+                "targets": snapshot["normalized_weights"],
+                "closed_symbols": snapshot.get("portfolio_closed_symbols") or [],
+            },
         )
-    return target, snapshot_data, curr_target
+        return target, None, snapshot["raw_weights"]
 
-
-async def prepare_rebalance(account: Account, curr_target, execution_id) -> dict[str, Any]:
-    """按实际交易时刻选择策略与通知依据，不重新计算目标。"""
-    last_target = await _load_last_target_snapshot(account) or {}
-    is_supplement_step = bool(
-        account.supplement and await native_operation("supplement_has_execution_steps", {"execution_id": execution_id})
+    portfolio_id, raw = await _portfolio_target(runtime, account, execution_id)
+    target = PortfolioTarget(
+        mode=raw.mode,
+        targets=_normalize_rebalance_target(account, raw.targets, target_mode=raw.mode),
+        closed_symbols=raw.closed_symbols,
     )
+    snapshot_data = dict(
+        portfolio_id=portfolio_id,
+        account_id=account_id,
+        raw_weights=raw.targets,
+        target_mode=target.mode,
+        normalized_weights=target.targets,
+        source="execution",
+        execution_id=execution_id,
+        portfolio_closed_symbols=target.closed_symbols or None,
+    )
+    return target, snapshot_data, raw.targets
+
+
+async def _load_last_target_snapshot(account: Account, target_mode: TargetMode = "weight") -> dict[str, object]:
+    """读取同组合、同单位下可比较的上次成功目标。"""
+    previous = await native_operation(
+        "execution_read", {"op": "last_target", "account_id": account.id, "target_mode": target_mode}
+    )
+    return previous["target"] or {}
+
+
+async def prepare_rebalance(account: Account, curr_target, target_mode: TargetMode) -> dict[str, Any]:
+    """按实际交易时刻选择策略与通知依据，不重新计算目标。"""
+    last_target = await _load_last_target_snapshot(account, target_mode)
     algorithm, products, algorithm_selection = select_rebalance_algorithm(account)
     long_leverage, short_leverage = resolve_account_leverages(account)
-    # 历史目标供记录和通知对比，旧合约不参与渠道解析。
-    evidence = {
+    # 历史目标供记录和通知对比，旧合约不参与交易接口解析。
+    return {
         "last_target": last_target,
         "algorithm": algorithm,
         "product_algorithms": products,
@@ -153,6 +139,3 @@ async def prepare_rebalance(account: Account, curr_target, execution_id) -> dict
             "weight_precision": account.weight_precision,
         },
     }
-    if is_supplement_step or account.execution_notification_code:
-        evidence["server_notification"] = True
-    return evidence

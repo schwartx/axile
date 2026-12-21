@@ -1,9 +1,4 @@
-"""中国期货品种的静态交易时段表与本地判定。
-
-数据基线：OpenCTP ``http://dict.openctp.cn/times?types=futures``，抓取于 2026-08-25。
-仅覆盖 ``ProductClass=1`` 期货；期权与未知品种查表失败即拒绝。交易所调整时段或新品种
-上市时，必须更新本文件、测试并随版本发布；执行路径不进行运行时刷新或外部联网。
-"""
+"""国内期货的交易日历与估值判断，静态品种时段来自原生目录。"""
 
 from __future__ import annotations
 
@@ -12,7 +7,11 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from enum import StrEnum
 
-from axile.channels.schedule_clock import window_contains
+from axile.brokers.schedule_clock import window_contains
+from axile.server._native import _trading
+
+contract_product = _trading.contract_product
+native_contract = _trading.native_contract
 
 
 @dataclass(frozen=True)
@@ -25,9 +24,18 @@ class ProductSession:
     time_begin: time
     time_end: time
 
+    @property
+    def is_night(self) -> bool:
+        """晚间开场和跨午夜时段都属于夜盘。"""
+        return self.time_begin >= time(17) or self.time_end < self.time_begin
+
+    def contains(self, clock: time) -> bool:
+        """按本地时钟判断，含开场、排除收盘时刻。"""
+        return window_contains(self.time_begin, self.time_end, clock)
+
 
 class SessionStatus(StrEnum):
-    """期货品种的时段状态，不含渠道错误码。"""
+    """期货品种的时段状态，不含交易接口错误码。"""
 
     OPEN = "OPEN"
     CLOSED = "CLOSED"
@@ -35,87 +43,14 @@ class SessionStatus(StrEnum):
     CALENDAR_UNAVAILABLE = "CALENDAR_UNAVAILABLE"
 
 
-def _sessions(
-    exchange_id: str,
-    product_id: str,
-    *windows: tuple[str, str],
-) -> tuple[ProductSession, ...]:
-    return tuple(
-        ProductSession(
-            exchange_id=exchange_id,
-            product_id=product_id,
-            segment_no=index,
-            time_begin=time.fromisoformat(time_begin),
-            time_end=time.fromisoformat(time_end),
-        )
-        for index, (time_begin, time_end) in enumerate(windows, start=1)
+_SESSIONS = {
+    (exchange, code): tuple(
+        ProductSession(exchange, code, index, time(*divmod(start, 60)), time(*divmod(end, 60)))
+        for index, (start, end) in enumerate(windows, 1)
     )
-
-
-_DAY = (("09:00", "10:15"), ("10:30", "11:30"), ("13:30", "15:00"))
-_INDEX_DAY = (("09:30", "11:30"), ("13:00", "15:00"))
-_BOND_DAY = (("09:30", "11:30"), ("13:00", "15:15"))
-_NIGHT_23 = (("21:00", "23:00"), *_DAY)
-_NIGHT_01 = (("21:00", "01:00"), *_DAY)
-_NIGHT_0230 = (("21:00", "02:30"), *_DAY)
-
-# 静态快照，最后核对：2026-08-25。
-# 官方交易时间来源：
-# - SHFE: https://www.shfe.com.cn/services/standard/
-# - INE: https://www.ine.cn/rule/
-# - DCE: https://www.dce.com.cn/dalianshangpin/ywfw/jygl/jysj/index.html
-# - CZCE: https://www.czce.com.cn/cn/jysj/
-# - GFEX: https://www.gfex.com.cn/gfex/jysj/index.html
-# - CFFEX: https://www.cffex.com.cn/jygl/
-_GROUPS = (
-    ("CFFEX", _INDEX_DAY, "IC IF IH IM"),
-    ("CFFEX", _BOND_DAY, "T TF TL TS"),
-    ("CZCE", _DAY, "AP CJ JR LR PK PM RI RS SF SM UR WH"),
-    ("CZCE", _NIGHT_23, "CF CY FG MA OI PF PL PR PX RM SA SH SR TA ZC"),
-    ("DCE", _NIGHT_23, "a b bz c cs eb eg i j jm l l_f m p pg pp pp_f rr v y"),
-    ("DCE", _DAY, "bb fb jd lg lh v_f"),
-    ("GFEX", _DAY, "lc pd ps pt si"),
-    ("INE", _NIGHT_01, "bc"),
-    ("INE", _DAY, "ec"),
-    ("INE", _NIGHT_23, "lu nr"),
-    ("INE", _NIGHT_0230, "sc"),
-    ("SHFE", _NIGHT_01, "ad al ao cu ni pb sn ss zn"),
-    ("SHFE", _NIGHT_0230, "ag au"),
-    ("SHFE", _NIGHT_23, "br bu fu hc op rb ru sp"),
-    ("SHFE", _DAY, "wr"),
-)
-PRODUCT_SESSIONS = {
-    (exchange, product): _sessions(exchange, product, *windows)
-    for exchange, windows, products in _GROUPS
-    for product in products.split()
+    for exchange, code, windows in _trading.product_sessions()
 }
-
-FUTURES_PRODUCTS = tuple(PRODUCT_SESSIONS)
-
-# 未限定交易所的同名品种不能按插入顺序任选一个。
-_PRODUCT_KEYS: dict[tuple[str, str], tuple[str, str] | None] = {}
-for _venue, _code in FUTURES_PRODUCTS:
-    _name = _code.upper()
-    _PRODUCT_KEYS[_venue, _name] = (_venue, _code)
-    _PRODUCT_KEYS["", _name] = None if ("", _name) in _PRODUCT_KEYS else (_venue, _code)
-
-
-def contract_product(symbol: str, exchange: str = "") -> tuple[str, str] | None:
-    """从本地月份合约取唯一品种；不将期权、组合或未知代码猜成期货。"""
-    from axile.server._native import _trading
-
-    if "." in symbol:
-        return None
-    code = _trading.contract_prefix(symbol)
-    return _PRODUCT_KEYS.get((exchange, code.upper())) if code else None
-
-
-def native_contract(symbol: str, exchange: str = "") -> str:
-    """CTP 行情与费率查询共用交易所原生品种大小写。"""
-    key = _PRODUCT_KEYS.get((exchange, symbol.upper())) or contract_product(symbol, exchange)
-    if key is None:
-        return symbol
-    return key[1] + symbol[len(key[1]) :]
+FUTURES_PRODUCTS = tuple(_SESSIONS)
 
 
 def get_product_sessions(
@@ -123,7 +58,7 @@ def get_product_sessions(
     product_id: str,
 ) -> tuple[ProductSession, ...]:
     """返回静态表中给定期货品种的交易时段。"""
-    return PRODUCT_SESSIONS.get((exchange_id, product_id), ())
+    return _SESSIONS.get((exchange_id, product_id), ())
 
 
 def decide_product_session(
@@ -137,19 +72,15 @@ def decide_product_session(
         return SessionStatus.NO_SESSION_TABLE
 
     current_time = now.timetz().replace(tzinfo=None)
-    session = next((item for item in sessions if window_contains(item.time_begin, item.time_end, current_time)), None)
+    session = next((item for item in sessions if item.contains(current_time)), None)
     if session is None:
         return SessionStatus.CLOSED
     try:
-        if _is_night_session(session):
+        if session.is_night:
             return _decide_night_session(now, calendar_is_open)
         return _decision_from_calendar(calendar_is_open(now.date()))
     except Exception:  # noqa: BLE001 - 期货报单层对日历故障必须 fail-closed
         return SessionStatus.CALENDAR_UNAVAILABLE
-
-
-def _is_night_session(session: ProductSession) -> bool:
-    return session.time_begin >= time(17) or session.time_end < session.time_begin
 
 
 def _decide_night_session(
@@ -191,7 +122,7 @@ def valuation_session(
     """只供展示。夜盘开始即切换交易日，周末和长假不按自然日清零。"""
     decision = decide_product_session(sessions, now=now, calendar_is_open=calendar_is_open)
     if now.date() >= trading_day:
-        night = next((item for item in sessions if _is_night_session(item)), None)
+        night = next((item for item in sessions if item.is_night), None)
         if now.date() > trading_day or (night and now.time() >= night.time_begin):
             following = next_trading_day(trading_day, calendar_is_open)
             if following is None:

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
-from axile.channels import ChannelPlugin
+from axile.brokers import BrokerPlugin
 from axile.executor import catalog_execution
 from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.broker import Broker
@@ -45,11 +45,11 @@ class AccountRuntime:
         self.executor: Executor | None = None
         self.resource_lock = threading.RLock()
         self.config = account
-        self.plugin: ChannelPlugin | None = None
+        self.plugin: BrokerPlugin | None = None
         self._callback_dispatcher = None
         from axile.server.account_runtime.schedule import Schedule
 
-        self.reconciled_revision = None
+        self.reconciled_revision: int | None = None
         self.connection_error: BaseException | None = None
         self.next_connect_at = 0.0
         self.retry_at = 0.0
@@ -76,7 +76,7 @@ class AccountRuntime:
     def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:
         """获取市场行情。"""
         catalog_execution.prepare_quotes(self, symbols)
-        if self.channel_type not in ("ctp", "tq", "rebalance_signal"):
+        if self.broker_type not in ("ctp", "tq", "rebalance_signal"):
             quotes = dispatch(self, "query_depth_market_data", lambda: self.broker.get_market_data(symbols))
             for quote in quotes.values():
                 record_quote(self, quote)
@@ -91,9 +91,9 @@ class AccountRuntime:
             self.state.loop.call_soon_threadsafe(self.schedule.changed.set)
 
     @property
-    def channel_type(self):
-        """连接存续期间渠道由本实例的配置确定。"""
-        return self.config.trade_channel
+    def broker_type(self):
+        """连接存续期间交易接口由本实例的配置确定。"""
+        return self.config.broker_type
 
     @property
     def account_id(self) -> int:
@@ -102,8 +102,8 @@ class AccountRuntime:
 
     @property
     def ready(self):
-        """渠道登录、同代核对及 Ledger 可用性缺一不可。"""
-        return not self.retired and not self.closing and connection.ready(self) and not self.ledger.error
+        """交易接口登录、同代核对及 Ledger 可用性缺一不可。"""
+        return connection.ready_broker(self) is not None
 
     def require_active(self):
         """进程内读取沿用已绑定实例，停用后拒绝新请求。"""
@@ -134,7 +134,7 @@ class AccountRuntime:
         return self.config
 
     async def require_idle(self):
-        """拒绝与在途执行或渠道操作争用账户。"""
+        """拒绝与在途执行或交易接口操作争用账户。"""
         if await busy(self.account_id) or self.task or self.terminating or self.slot.locked():
             raise Busy("账户正在执行或查询")
 

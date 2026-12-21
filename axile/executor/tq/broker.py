@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextvars import copy_context
 from copy import deepcopy
+from functools import partial
 from typing import cast
 from uuid import uuid4
 
-from axile.channels.market_data import MarketDataStatus
-from axile.executor.broker import Broker
+from axile.brokers.market_data import MarketDataStatus
+from axile.executor.broker import Broker, planning_references
 from axile.executor.constants.trading import OrderDirection, OrderType
 from axile.executor.instrument_catalog_records import Instrument, normalize_catalog_symbol
 from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.executor.models.account_config import TQAccountConfig
+from axile.executor.order_volume_limits import is_positive_integer_volume
 from axile.executor.tq.converters import to_account_assets, to_order, to_price_data, to_trade
 from axile.executor.tq.runtime import TQRuntime, snapshot_entity
 from axile.server._native._trading import AccountAssets, Order, PriceData, Trade
@@ -41,13 +44,6 @@ class TQBroker(Broker):
 
     runtime: TQRuntime | None = None
 
-    def _open(self, config, events, connection) -> None:
-        runtime = TQRuntime(lambda: self._build_api(config), connection=connection)
-        self.runtime = runtime
-        runtime.on_event = events._receive
-        runtime.on_collection = events._pump_collection
-        runtime.on_quote = events._receive_quote
-
     def _close(self) -> None:
         if self.runtime is not None:
             self.runtime.close()
@@ -71,7 +67,7 @@ class TQBroker(Broker):
     _catalog_records: dict[str, Instrument]
 
     def _setup(self) -> None:
-        """初始化执行状态和渠道专属回调。"""
+        """初始化执行状态和交易接口专属回调。"""
         self._catalog_requires_specs = False
         self._catalog_records = {}
 
@@ -89,12 +85,15 @@ class TQBroker(Broker):
         if not isinstance(account_config, TQAccountConfig):
             raise TypeError("账户需要 TQAccountConfig")
         self.connection.step("api_connection", "running")
-        self._open(account_config, self, self.connection)
         self._sdk_keys: dict[str, set[str] | None] = {"order": set(), "trade": set()}
-        self._require_runtime().install_catalog([])
+        runtime = self.runtime = TQRuntime(lambda: self._build_api(account_config), connection=self.connection)
+        runtime.install_catalog([])
+        runtime.on_event = self._receive
+        runtime.on_collection = self._pump_collection
+        runtime.on_quote = self._receive_quote
         self.on_connection("catalog_ready")
 
-    def _install_catalog(self, rows) -> None:
+    def _install_catalog(self) -> None:
         self._require_runtime().install_catalog(list(self._catalog_records.values()))
 
     def _require_runtime(self) -> TQRuntime:
@@ -141,16 +140,11 @@ class TQBroker(Broker):
 
     def _get_planning_market_data(
         self, symbols: list[str], reference_symbols: tuple[str, ...]
-    ) -> tuple[dict[str, PriceData], tuple[float, dict[str, PriceData]] | None]:
+    ) -> tuple[dict[str, PriceData], dict[str, PriceData]]:
         market_data = self.get_market_data(symbols) if symbols else {}
         if reference_symbols and self._require_runtime().market_synchronized:
-            references = {
-                symbol: quote
-                for symbol in reference_symbols
-                if symbol not in market_data and (quote := self._quotes.get(symbol)) is not None
-            }
-            return market_data, (self.market_data_now(), market_data | references)
-        return market_data, None
+            return market_data, planning_references(market_data, reference_symbols, self._quotes)
+        return market_data, {}
 
     def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:
         """按需读取当前虚拟盘口。"""
@@ -171,6 +165,10 @@ class TQBroker(Broker):
         """返回账户执行规则所需的交易所代码。"""
         return self._require_runtime().resolver.to_tq(symbol, for_trade=True).split(".", 1)[0]
 
+    def futures_volume_bounds(self, symbol: str):
+        """天勤两类委托均从一手起。"""
+        return (1, None), (1, None)
+
     def place_order(
         self,
         symbol: str,
@@ -178,12 +176,14 @@ class TQBroker(Broker):
         order_type: OrderType,
         volume: float,
         price: float = 0,
+        *,
+        authorize=None,
         **kwargs: object,
     ) -> Order:
         """提交委托并返回柜台订单。"""
         runtime = self._require_runtime()
         _require_order_transport(symbol, runtime)
-        if not float(volume).is_integer() or volume <= 0:
+        if not is_positive_integer_volume(volume):
             raise ValueError("TqSdk 委托数量必须为正整数手")
         tq_symbol = runtime.resolver.to_tq(symbol, for_trade=True)
         offset_flag = str(kwargs.get("offset_flag", "open"))
@@ -205,16 +205,18 @@ class TQBroker(Broker):
                 "order_id": order_id,
             }
 
+            if authorize is not None:
+                authorize()
             native_order = insert_order(**arguments)
             row = snapshot_entity(native_order)
             row["order_id"] = order_id
 
             return row
 
-        result = runtime.call(submit)
+        result = runtime.call(partial(copy_context().run, submit))
         return to_order({**result, "offset": offset}, runtime.resolver)
 
-    def cancel_order(self, symbol: str, order_id: str) -> bool:
+    def cancel_order(self, symbol: str, order_id: str, *, authorize=None) -> bool:
         """按委托编号提交撤单。"""
         runtime = self._require_runtime()
 
@@ -222,9 +224,11 @@ class TQBroker(Broker):
             if not runtime.synchronized:
                 raise ConnectionError("天勤交易会话尚未同步")
 
+            if authorize is not None:
+                authorize()
             return getattr(api, "cancel_order")(order_id)
 
-        runtime.call(cancel)
+        runtime.call(partial(copy_context().run, cancel))
         return True
 
     def _query_order_rows(self) -> list[dict[str, object]]:
@@ -309,7 +313,7 @@ class TQBroker(Broker):
         return self._monitoring and self.market_data_status() == "ready"
 
     def account_mark(self) -> str:
-        """返回渠道账户标识。"""
+        """返回交易接口账户标识。"""
         config = self._config()
         return config.account_id or config.tq_username
 

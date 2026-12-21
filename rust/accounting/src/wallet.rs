@@ -78,16 +78,18 @@ impl Wallet {
         Ok(())
     }
 
+    fn last_position_time(&self, key: &WalletKey) -> Option<i64> {
+        self.latest
+            .get(key)
+            .max(self.projected_at.get(key))
+            .copied()
+    }
+
     fn observe(&mut self, key: &WalletKey, through: i64, delta: f64) {
         if delta.abs() <= 1e-12 {
             return;
         }
-        let after = self
-            .latest
-            .get(key)
-            .max(self.projected_at.get(key))
-            .copied()
-            .unwrap_or_default();
+        let after = self.last_position_time(key).unwrap_or_default();
         let changes = self.ahead.entry(key.clone()).or_default();
         if let Some(last) = changes
             .last_mut()
@@ -125,8 +127,7 @@ impl Wallet {
     }
 
     pub(crate) fn stale(&self, key: &WalletKey, time: i64) -> bool {
-        self.latest.get(key).is_some_and(|last| time < *last)
-            || self.projected_at.get(key).is_some_and(|last| time < *last)
+        self.last_position_time(key).is_some_and(|last| time < last)
     }
 }
 
@@ -152,9 +153,6 @@ impl LiveLedger {
         balance: f64,
         cash: (f64, f64),
     ) -> LedgerResult<()> {
-        if !balance.is_finite() || !cash.1.is_finite() {
-            return Err(invalid("钱包观测无效"));
-        }
         let mismatch = || invalid("资金观测中的持仓与实时账本不一致");
         if self.book.legs.len() != rows.len() {
             return Err(mismatch());

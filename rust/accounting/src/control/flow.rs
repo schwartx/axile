@@ -1,18 +1,13 @@
 //! 账户持有队列及绝对计数。上下文只持有配置和本次落库的审计增量。
 use super::*;
-use crate::resident::{invalid, LedgerResult};
+use crate::resident::{invalid, runtime, LedgerResult};
 use chrono::{DateTime, Timelike, Utc};
 use chrono_tz::Tz;
 
 pub type Ticket = (i64, u64);
 pub type Operation = (i64, Rules, Option<Rules>, Option<i64>, Vec<String>);
 pub type Groups = BTreeMap<String, (Rules, Vec<String>)>;
-pub type Policy = (
-    String,
-    Operations,
-    BTreeMap<String, Rules>,
-    BTreeMap<String, BTreeSet<String>>,
-);
+pub type Policy = (String, Operations, BTreeMap<String, Rules>);
 pub type Operations = BTreeMap<String, Operation>;
 pub type Warning = (i64, i64, i64, i64);
 pub type Receipt = (Request, i64, Vec<(i64, Hit)>, Option<Hit>, Option<Warning>);
@@ -31,7 +26,7 @@ pub struct ControlSession {
     pub timezone: Tz,
     pub operations: Operations,
     pub groups: Groups,
-    pub deltas: Deltas,
+    deltas: Deltas,
     warned: BTreeSet<(String, String)>,
     pub source: String,
     pub events: BTreeMap<usize, AuditRow>,
@@ -42,14 +37,8 @@ pub struct ControlSession {
 
 impl ControlSession {
     pub fn from_policy(policy: Policy, source: String) -> LedgerResult<Self> {
-        let (zone, mut operations, limits, memberships) = policy;
+        let (zone, operations, limits) = policy;
         let timezone = zone.parse().map_err(|_| invalid("流控时区无效"))?;
-        for (op, groups) in memberships {
-            operations
-                .entry(op)
-                .or_insert_with(|| (100, [None; 3], None, None, Vec::new()))
-                .4 = groups.into_iter().collect();
-        }
         let mut groups: Groups = limits
             .into_iter()
             .map(|(key, rules)| (key, (rules, Vec::new())))
@@ -101,13 +90,25 @@ impl ControlSession {
     pub fn interrupt(&mut self) {
         self.issued.clear();
     }
-    pub fn outcome(&mut self, index: usize, value: String) {
+    pub fn outcome(
+        &mut self,
+        index: usize,
+        value: String,
+        order: Option<String>,
+    ) -> LedgerResult<()> {
         self.issued.remove(&index);
         let Some(row) = self.events.get_mut(&index) else {
-            return;
+            return match order {
+                Some(_) => Err(runtime("流控记录已过期")),
+                None => Ok(()),
+            };
         };
         row.2 = value;
+        if order.is_some() {
+            row.3 = order;
+        }
         self.expire(index);
+        Ok(())
     }
     pub fn diagnostic((receipt, _, outcome, _): &AuditRow) -> bool {
         !receipt.2.is_empty()
@@ -125,6 +126,68 @@ impl ControlSession {
             self.events.remove(&index);
             self.expired.push(index);
         }
+    }
+    pub fn deltas(
+        &self,
+        index: Option<usize>,
+    ) -> LedgerResult<Vec<((Bucket, String), (i64, i64))>> {
+        let Some(i) = index else {
+            return Ok(self
+                .deltas
+                .iter()
+                .map(|(key, n)| (key.clone(), *n))
+                .collect());
+        };
+        let (receipt, source, _, _) = self
+            .events
+            .get(&i)
+            .ok_or_else(|| runtime("流控记录已过期"))?;
+        let (_, _, op, symbol, _) = &receipt.0;
+        let w = self.window(receipt.1)?;
+        let mut rows = Vec::new();
+        for local in std::iter::once(None).chain(symbol.as_deref().map(Some)) {
+            for bucket in buckets(&w, op, local) {
+                let key = (bucket, source.clone());
+                if let Some(count) = self.deltas.get(&key) {
+                    rows.push((key, *count));
+                }
+            }
+        }
+        Ok(rows)
+    }
+    fn scopes<'a>(&'a self, op: &str, symbol: Option<&'a str>) -> Vec<Scope<'a>> {
+        let Some((op, (_, account, local, _, groups))) = self.operations.get_key_value(op) else {
+            return Vec::new();
+        };
+        let members = std::slice::from_ref(op);
+        let mut scopes = vec![Scope {
+            name: "account",
+            key: op,
+            symbol: None,
+            members,
+            rules: *account,
+        }];
+        if let (Some(symbol), Some(rules)) = (symbol, local) {
+            scopes.push(Scope {
+                name: "symbol",
+                key: op,
+                symbol: Some(symbol),
+                members,
+                rules: *rules,
+            });
+        }
+        for group in groups {
+            if let Some((rules, ops)) = self.groups.get(group) {
+                scopes.push(Scope {
+                    name: "group",
+                    key: group,
+                    symbol: None,
+                    members: ops,
+                    rules: *rules,
+                });
+            }
+        }
+        scopes
     }
     pub fn groups_for(&self, op: &str) -> Vec<String> {
         self.operations
@@ -182,7 +245,7 @@ pub enum Admission {
 impl Quota {
     pub fn bind(&mut self, id: (String, String)) -> LedgerResult<()> {
         if self.identity.as_ref().is_some_and(|v| *v != id) {
-            return Err(invalid("流控不得跨账户或渠道复用"));
+            return Err(invalid("流控不得跨账户或交易接口复用"));
         }
         self.identity = Some(id);
         Ok(())
@@ -224,38 +287,7 @@ impl Quota {
         symbol: Option<&str>,
         w: &Window,
     ) -> Option<Hit> {
-        let members = [op.to_owned()];
-        let mut scopes = Vec::new();
-        if let Some((_, account, local, _, groups)) = usage.operations.get(op) {
-            scopes.push(Scope {
-                name: "account",
-                key: op,
-                symbol: None,
-                members: &members,
-                rules: *account,
-            });
-            if let (Some(symbol), Some(rules)) = (symbol, local) {
-                scopes.push(Scope {
-                    name: "symbol",
-                    key: op,
-                    symbol: Some(symbol),
-                    members: &members,
-                    rules: *rules,
-                });
-            }
-            for group in groups {
-                if let Some((rules, ops)) = usage.groups.get(group) {
-                    scopes.push(Scope {
-                        name: "group",
-                        key: group,
-                        symbol: None,
-                        members: ops,
-                        rules: *rules,
-                    });
-                }
-            }
-        }
-        let hit = self.decide(scopes.into_iter(), w);
+        let hit = self.decide(usage.scopes(op, symbol).into_iter(), w);
         let delay = self.cooldown(usage, op, w.3);
         if delay > 0 && hit.as_ref().is_none_or(|h| !h.2 .3 && h.2 .4 < delay) {
             return Some(("account", op.to_owned(), ("broker", delay, 0, false, delay)));
@@ -302,30 +334,19 @@ impl Quota {
             return Err(invalid("发送许可已跨越计数窗口"));
         }
         // 排队后发生的 SDK 调度延迟不能缩短下一次实际发送间隔。
-        if let Some(policy) = session.operations.get(op) {
-            let mut intervals = Vec::new();
-            intervals.push((vec![op.clone()], None, policy.1[2]));
-            if let (Some(s), Some(rules)) = (symbol, policy.2) {
-                intervals.push((vec![op.clone()], Some(s.as_str()), rules[2]));
-            }
-            for group in &policy.4 {
-                if let Some((rules, ops)) = session.groups.get(group) {
-                    intervals.push((ops.clone(), None, rules[2]));
+        let scopes = session.scopes(op, symbol.as_deref());
+        for scope in &scopes {
+            if let Some((interval, _)) = scope.rules[2] {
+                if self
+                    .last(scope.members, scope.symbol)
+                    .is_some_and(|t| t > receipt.1 && ms - t < interval)
+                {
+                    return Err(invalid("已有更新的发送占用，最小发送间隔未满足"));
                 }
             }
-            for (ops, sym, rule) in intervals {
-                if let Some((interval, _)) = rule {
-                    if self
-                        .last(&ops, sym)
-                        .is_some_and(|t| t > receipt.1 && ms - t < interval)
-                    {
-                        return Err(invalid("已有更新的发送占用，最小发送间隔未满足"));
-                    }
-                }
-            }
-            if policy.2.is_some() && symbol.is_some() {
-                self.last.insert((symbol.clone(), op.clone()), ms);
-            }
+        }
+        if scopes.iter().any(|scope| scope.symbol.is_some()) {
+            self.last.insert((symbol.clone(), op.clone()), ms);
         }
         self.last.insert((None, op.clone()), ms);
         Ok(())
@@ -377,19 +398,17 @@ impl Quota {
             self.schedule(key.0, key.1, w.3, Some(delay));
             return Ok(Admission::Wait(Some(delay)));
         }
-        // 交给渠道线程时仍留在队首，只有实际领取时才计数。
+        // 交给交易接口线程时仍留在队首，只有实际领取时才计数。
         if preview && hit.is_none() {
             return Ok(Admission::Ready);
         }
         let entry = self.queue.remove(&key).unwrap();
         let (_, _, op, symbol, _) = &entry.request;
-        if hit.is_none() {
+        let warning = if hit.is_none() {
             let local = symbol
                 .clone()
                 .filter(|_| usage.operations.get(op).is_some_and(|o| o.2.is_some()));
             self.change(w, op, local, source, &mut usage.deltas);
-        }
-        let warning = if hit.is_none() {
             usage.warning(self, op, w)
         } else {
             None
@@ -412,7 +431,7 @@ pub struct Risk {
 
 pub enum Progress {
     Wait(Option<f64>),
-    Complete(usize, Option<Hit>),
+    Complete(usize),
     Timeout,
 }
 
@@ -484,9 +503,8 @@ impl Risk {
             }
             Admission::Ready => unreachable!(),
             Admission::Done(receipt) => {
-                let blocked = receipt.3.clone();
                 let index = session.record(receipt, source, order.map(str::to_owned), deadline);
-                Ok(Progress::Complete(index, blocked))
+                Ok(Progress::Complete(index))
             }
         }
     }
@@ -495,12 +513,7 @@ impl Risk {
 #[test]
 fn broker_cooldown_invalidates_a_handoff_before_send() {
     let mut book = Risk::default();
-    let policy = (
-        "UTC".into(),
-        Operations::new(),
-        BTreeMap::new(),
-        BTreeMap::new(),
-    );
+    let policy = ("UTC".into(), Operations::new(), BTreeMap::new());
     let session = ControlSession::from_policy(policy, "algorithm".into()).unwrap();
     book.controls.insert("run".into(), session);
     let ticket = book
@@ -509,7 +522,8 @@ fn broker_cooldown_invalidates_a_handoff_before_send() {
     let result = book
         .progress_operation("run", ticket, "algorithm", None, 100, 0.)
         .unwrap();
-    assert!(matches!(result, Progress::Complete(0, None)));
+    assert!(matches!(result, Progress::Complete(0)));
+    assert!(book.controls["run"].events[&0].0 .3.is_none());
 
     book.quota.feedback("*", 200);
     let session = book.controls.get_mut("run").unwrap();

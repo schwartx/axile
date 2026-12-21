@@ -15,7 +15,7 @@ def order_guard(limits, clock):
     return Quota(
         account_id=1,
         execution_id="guard",
-        channel="ctp",
+        broker_type="ctp",
         policy=_core.resolve_control_policy("default", override),
         wait_clock=clock,
     )

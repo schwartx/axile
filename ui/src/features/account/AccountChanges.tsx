@@ -8,7 +8,7 @@ import { TEXT } from '@/features/account/editUi'
 
 const labels: Record<string, string> = {
   portfolio_id: '绑定组合', long_leverage: '多头杠杆', short_leverage: '空头杠杆',
-  is_started: '自动调仓', cron_expr: '调仓时间', trade_channel: '交易渠道', account_config: '柜台配置',
+  is_started: '自动调仓', cron_expr: '调仓时间', broker_type: '交易接口', account_config: '柜台配置',
   algorithm: '调仓算法', empty_positions_algorithm: '清仓算法', algorithm_schedule: '分时算法',
   name: '账户名称', remark: '备注', weight_precision: '权重精度', forbidden_symbols: '禁用品种',
   'supplement.count': '补发次数', 'supplement.interval_minutes': '补发间隔（分钟）',

@@ -2,7 +2,7 @@
 
 [![PyPI version](https://img.shields.io/pypi/v/axile)](https://pypi.org/project/axile/)
 
-Axile 是一个通过 Web 界面配置和运行的交易执行服务。输入投资组合的目标权重或目标数量后，它按品种交易规则规划并执行调仓；权重模式会根据账户权益换算数量。内置 CTP、天勤和掘金渠道，支持插件扩展。
+Axile 是一个通过 Web 界面配置和运行的交易执行服务。输入投资组合的目标权重或目标数量后，它按品种交易规则规划并执行调仓；权重模式会根据账户权益换算数量。内置 CTP、天勤和掘金交易接口，支持插件扩展。
 
 [使用文档](https://schwartx.github.io/axile/) · [创建第一个组合](https://schwartx.github.io/axile/guide/first-portfolio.html)
 
@@ -24,7 +24,7 @@ Axile 是一个通过 Web 界面配置和运行的交易执行服务。输入投
 
 ## 安装
 
-需要 Python 3.12 或以上。使用 [uv](https://docs.astral.sh/uv/) 从 [PyPI](https://pypi.org/project/axile/) 安装，以天勤渠道为例：
+需要 Python 3.12 或以上。使用 [uv](https://docs.astral.sh/uv/) 从 [PyPI](https://pypi.org/project/axile/) 安装，以天勤交易接口为例：
 
 ```bash
 mkdir axile-workspace
@@ -36,7 +36,7 @@ uv run axile
 
 打开 <http://127.0.0.1:8000>，按向导完成初始化，保存后重新运行 `uv run axile`。后续从同一目录启动。
 
-CTP 和掘金分别安装 `axile[ctp]`、`axile[gm]`，平台限制与账户模式见[渠道与配置](https://schwartx.github.io/axile/reference/channels.html)。服务仅允许监听本机回环地址。
+CTP 和掘金分别安装 `axile[ctp]`、`axile[gm]`，平台限制与账户模式见[交易接口与配置](https://schwartx.github.io/axile/reference/brokers.html)。服务仅允许监听本机回环地址。
 
 升级前停服并备份数据库，先用副本验证。降包不能恢复旧库；恢复旧备份会丢失之后的新增记录。见[升级与回退](docs/performance/business-facts.md#升级与回退)。
 

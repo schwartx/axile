@@ -1,7 +1,8 @@
 //! 同一监控实例持有去重水位和历史缓存，避免 Python 逐条重建业务数据。
 use super::*;
 use crate::control_policy::{parse_override, resolve, EffectiveAccountControlPolicy};
-use crate::python::{json_to_py, raise};
+use crate::python::raise;
+use crate::quota_mirror::QuotaMirror;
 use pyo3::prelude::*;
 use sha2::{Digest, Sha256};
 
@@ -18,6 +19,9 @@ struct Cache {
 #[derive(Default)]
 pub(crate) struct QuotaMonitor {
     accounts: BTreeMap<i64, Cache>,
+    version: u64,
+    stream_id: String,
+    published: BTreeSet<i64>,
 }
 
 fn fingerprint(value: &Value) -> String {
@@ -102,7 +106,7 @@ impl Cache {
         let saved = json!(policy);
         let window = json!([fingerprint(&saved), minute]);
         Ok(json!({
-            "account_id":id,"trade_channel":account["trade_channel"],"control_date":day,
+            "account_id":id,"broker_type":account["broker_type"],"control_date":day,
             "timezone":policy.timezone,"start_ms":start,"end_ms":end,"now_ms":now,
             "active_instance_id":frame["instance_id"],"mark_incomplete":mark,
             "live_sessions":account["live_sessions"],
@@ -303,32 +307,47 @@ impl Cache {
 impl QuotaMonitor {
     #[new]
     fn new() -> Self {
-        Self::default()
+        Self {
+            stream_id: uuid::Uuid::new_v4().simple().to_string(),
+            ..Self::default()
+        }
     }
 
     fn refresh(
         &mut self,
         py: Python<'_>,
         path: String,
-        sources: BTreeMap<i64, Py<PyAny>>,
+        sources: BTreeMap<i64, Vec<(Option<Vec<u8>>, i64, bool)>>,
         now: i64,
         created_at: String,
-        history: &Bound<'_, PyAny>,
         display: bool,
-        sessions: &Bound<'_, PyAny>,
-    ) -> PyResult<Py<PyAny>> {
-        let sessions = crate::control_policy_python::input(sessions)?;
-        let sources: BTreeMap<i64, Value> = sources
-            .into_iter()
-            .map(|(id, rows)| Ok((id, crate::control_policy_python::input(rows.bind(py))?)))
-            .collect::<PyResult<_>>()?;
-        let rows = |id: &i64| {
-            sources
-                .get(id)
-                .and_then(Value::as_array)
-                .map(Vec::as_slice)
-                .unwrap_or_default()
-        };
+        mirrors: BTreeMap<i64, Py<QuotaMirror>>,
+        account_id: Option<i64>,
+    ) -> PyResult<(
+        Option<String>,
+        Vec<i64>,
+        u64,
+        Option<Vec<u8>>,
+        Option<Vec<u8>>,
+        Option<Vec<u8>>,
+    )> {
+        let mut sessions = json!({});
+        for (id, mirror) in mirrors {
+            sessions[id.to_string()] = mirror.bind(py).try_borrow()?.active_sessions();
+        }
+        let mut decoded = BTreeMap::new();
+        for (id, samples) in sources {
+            let mut rows = Vec::new();
+            for (data, sampled, stale) in samples {
+                let frame: Option<Value> = data
+                    .map(|bytes| serde_json::from_slice(&bytes))
+                    .transpose()
+                    .map_err(|e| raise(invalid(e.to_string())))?;
+                rows.push(json!([frame, sampled, stale]));
+            }
+            decoded.insert(id, rows);
+        }
+        let rows = |id: &i64| decoded.get(id).map(Vec::as_slice).unwrap_or_default();
         let inputs = py
             .detach(|| control_monitor_inputs(&path, &sessions))
             .map_err(raise)?;
@@ -379,12 +398,18 @@ impl QuotaMonitor {
             {
                 Value::Null
             } else {
-                let result = history.call1((
-                    policies.remove(&id).unwrap().flow_input(),
-                    json_to_py(py, &cache.history)?,
-                    now,
-                ))?;
-                crate::control_policy_python::input(&result)?
+                let policy = policies.remove(&id).unwrap().flow_input();
+                let session = ControlSession::from_policy(policy, String::new())
+                    .map_err(|_| raise(invalid("无效流控策略")))?;
+                let window = session
+                    .window(now)
+                    .map_err(|_| raise(invalid("无效额度窗口")))?;
+                let baseline: crate::control_store::Baseline =
+                    serde_json::from_value(cache.history.clone())
+                        .map_err(|e| raise(invalid(e.to_string())))?;
+                let mut quota = Quota::default();
+                baseline.restore(&mut quota, &window);
+                Value::Array(quota_rules(&quota, &session, &window, &[]))
             };
             let frame = cache
                 .render(request, state, rows(&id), rules)
@@ -392,14 +417,45 @@ impl QuotaMonitor {
             if frame.as_object().unwrap().iter().any(|(key, val)| {
                 !matches!(key.as_str(), "seq" | "sampled_at_ms") && &cache.previous[key] != val
             }) {
-                changed.push(id);
+                changed.push(frame.clone());
             }
             cache.previous = frame.clone();
             frames.push(frame);
         }
-        json_to_py(
-            py,
-            &json!({"frames":frames,"changed":changed,"warning_error":receipt["warning_error"],"pending_accounts":receipt["pending_accounts"]}),
-        )
+        let warning_error = receipt["warning_error"].as_str().map(str::to_owned);
+        let pending = serde_json::from_value(receipt["pending_accounts"].clone())
+            .map_err(|e| raise(invalid(e.to_string())))?;
+        if !display {
+            return Ok((warning_error, pending, self.version, None, None, None));
+        }
+        let ids = self.accounts.keys().copied().collect::<BTreeSet<_>>();
+        let removed = self.published.difference(&ids).copied().collect::<Vec<_>>();
+        self.published = ids;
+        let update = if changed.is_empty() && removed.is_empty() {
+            None
+        } else {
+            self.version += 1;
+            let freshness=frames.iter().map(|f|json!({
+                "account_id":f["account_id"],"sampled_at_ms":f["sampled_at_ms"],"stale":f["stale"]
+            })).collect::<Vec<_>>();
+            Some(
+                json!({"stream_id":self.stream_id,"version":self.version,"kind":"update",
+                        "data":changed,"removed":removed,"freshness":freshness})
+                .to_string()
+                .into_bytes(),
+            )
+        };
+        let snapshot = json!({"stream_id":self.stream_id,"version":self.version,"kind":"snapshot","data":frames});
+        let account = account_id
+            .and_then(|id| self.accounts.get(&id))
+            .map(|c| c.previous.to_string().into_bytes());
+        Ok((
+            warning_error,
+            pending,
+            self.version,
+            Some(snapshot.to_string().into_bytes()),
+            update,
+            account,
+        ))
     }
 }

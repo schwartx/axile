@@ -50,7 +50,7 @@ function ConnectionStatusRow({ label, value, icon, tone }: {
   </div>
 }
 
-/** 展示共享实时状态；渠道提供内容，公共 UI 只解析通用导航意图。 */
+/** 展示共享实时状态；交易接口提供内容，公共 UI 只解析通用导航意图。 */
 const marketLabels: Record<MarketDataStatus, string> = {
   uninitialized: '未使用',
   connecting: '连接中',

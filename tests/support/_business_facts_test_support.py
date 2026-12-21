@@ -14,7 +14,7 @@ def rows(path, name):
 def seed_account(path, account_id=1):
     sql(
         path,
-        "INSERT OR IGNORE INTO account (id,name,market,trade_channel,brokerage,created_at_us,updated_at_us) "
+        "INSERT OR IGNORE INTO account (id,name,market,broker_type,brokerage,created_at_us,updated_at_us) "
         "VALUES (?,'oracle','期货','ctp','',0,0)",
         (account_id,),
     )

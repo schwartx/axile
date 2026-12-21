@@ -6,7 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Response
 from msgspec import Meta
 
-from axile.channels.market_data import MarketDataUnavailable
+from axile.brokers.market_data import MarketDataUnavailable
 from axile.common.serialization import to_payload
 from axile.server.account_runtime.transport import AccountRPCError
 from axile.server.api.inputs import json_body
@@ -49,7 +49,7 @@ async def market_quotes(
     except ValueError as exc:
         raise HTTPException(422, detail=str(exc)) from exc
     except (ImportError, KeyError, MarketDataUnavailable) as exc:
-        message = str(exc) if isinstance(exc, MarketDataUnavailable) else "行情渠道不可用"
+        message = str(exc) if isinstance(exc, MarketDataUnavailable) else "行情交易接口不可用"
         raise HTTPException(503, detail=message) from exc
     except TimeoutError as exc:
         raise HTTPException(504, detail=str(exc)) from exc

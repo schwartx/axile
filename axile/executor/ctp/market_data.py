@@ -9,7 +9,7 @@ from threading import Condition, Lock
 
 from openctp_ctp import thostmduserapi as md
 
-from axile.channels.market_data import MarketDataStatus, MarketDataUnavailable
+from axile.brokers.market_data import MarketDataStatus, MarketDataUnavailable
 from axile.common.china_futures import contract_product, native_contract
 from axile.common.serialization import copy_data
 from axile.executor.algorithms.utils.clock import clock_monotonic, get_default_clock

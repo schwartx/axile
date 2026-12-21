@@ -184,6 +184,7 @@ fn channel<'a>(documents: impl Iterator<Item = &'a Map<String, Value>>) -> Optio
     let mut found = BTreeSet::new();
     for document in documents {
         for value in [
+            document.get("broker_type"),
             document.get("channel_type"),
             document.get("channel"),
             document

@@ -10,7 +10,7 @@ from typing import Any, Iterator
 LOG_CONTEXT_FIELDS = (
     "account_id",
     "account_name",
-    "channel",
+    "broker_type",
     "execution_id",
     "symbol",
     "algorithm",

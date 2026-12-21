@@ -35,9 +35,9 @@ import {
   targetDirectionClass,
   type PortfolioTargetState,
 } from '@/features/portfolio/portfolioCardSummary'
-import { channelLabel } from '@/features/dashboard/display'
+import { brokerLabel } from '@/features/dashboard/display'
 import { useDomainStore } from '@/stores/domain'
-import { useChannelCatalogStore } from '@/stores/channels'
+import { useBrokerCatalogStore } from '@/stores/brokers'
 import { useToastStore } from '@/stores/ui'
 import type { AccountLink, AccountOverview, PortfolioLite } from '@/types/api'
 
@@ -64,7 +64,7 @@ function CurrentPortfolios() {
 
   const portfolios = useDomainStore((s) => s.portfolios)
   const accounts = useDomainStore((s) => s.accounts)
-  const channels = useChannelCatalogStore((s) => s.channels)
+  const brokers = useBrokerCatalogStore((s) => s.brokers)
   const portfoliosError = useDomainStore((s) => s.portfoliosError)
   const accountsError = useDomainStore((s) => s.accountsError)
   const archived = useDomainStore(s => s.archived)
@@ -205,11 +205,11 @@ function CurrentPortfolios() {
           columns="grid-cols-[repeat(auto-fill,minmax(min(100%,360px),1fr))]">
           {list.map((p, index) => {
             const targetFetch = p.id == null ? undefined : targetFetches[p.id]
-            const contextChannel = accounts?.find((account) => account.account_id === targetFetch?.snapshot?.context_account_id)?.trade_channel
+            const contextBroker = accounts?.find((account) => account.account_id === targetFetch?.snapshot?.context_account_id)?.broker_type
             return <div key={p.id} data-pin-id={p.id} className="relative min-w-0">
               <PortfolioCard p={p} pinned={isPinned(p)} onTogglePin={togglePin}
                 targetState={targetStates[index]} targetFetch={targetFetch}
-                quantityUnit={portfolioQuantityUnit(channels ?? [], p.market, contextChannel)}
+                quantityUnit={portfolioQuantityUnit(brokers ?? [], p.market, contextBroker)}
                 followers={followersOf(p.id)} accountsReady={complete} accountsError={accountsError} onDelete={askDelete} onDuplicate={setCreateMode} />
             </div>
           })}
@@ -479,7 +479,7 @@ function PortfolioFollowerLink({ account, showId = false }: { account: AccountLi
       to={to}
       className="-m-1 flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 rounded-md p-1 text-inherit hover:bg-fill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
       onClick={(event) => event.stopPropagation()}
-      aria-label={`查看账户 ${account.name}，${channelLabel(account.trade_channel, account.market)}`}
+      aria-label={`查看账户 ${account.name}，${brokerLabel(account.broker_type, account.market)}`}
     >
       <span
         className="min-w-0 text-[14px] font-[580] text-ink-1 [overflow-wrap:anywhere]"
@@ -488,8 +488,8 @@ function PortfolioFollowerLink({ account, showId = false }: { account: AccountLi
         {account.name}
       </span>
       {showId && <span className="text-[12px] text-ink-3">#{account.account_id}{account.archived_at ? ' · 已归档' : ''}</span>}
-      <span className="text-[12px] text-ink-3" style={transitioning ? { viewTransitionName: `account-channel-${account.account_id}` } : undefined}>
-        {channelLabel(account.trade_channel, account.market)}
+      <span className="text-[12px] text-ink-3" style={transitioning ? { viewTransitionName: `account-broker-${account.account_id}` } : undefined}>
+        {brokerLabel(account.broker_type, account.market)}
       </span>
     </Link>
   )

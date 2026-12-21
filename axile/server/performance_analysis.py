@@ -28,7 +28,7 @@ def ensure_native_capabilities() -> None:
         "instrument_catalog_list",
         "instrument_catalog_delete",
         "execution_read",
-        "supplement_has_execution_steps",
+        "supplement_create_group",
         "analysis_update",
         "analysis_query",
         "analysis_save_quotes",
@@ -51,8 +51,8 @@ def ensure_native_capabilities() -> None:
     )
     if getattr(_core, "ANALYSIS_FACT_SCHEMA", None) != 42:
         raise RuntimeError("Native analysis extension requires direct business facts schema 0035; rebuild the wheel")
-    if getattr(_core, "PUBLIC_HEAD", None) != "0052":
-        raise RuntimeError("Native analysis extension requires migration head 0052; rebuild the wheel")
+    if getattr(_core, "PUBLIC_HEAD", None) != "0053":
+        raise RuntimeError("Native analysis extension requires migration head 0053; rebuild the wheel")
     missing = [name for name in required if not callable(getattr(_core, name, None))]
     if missing:
         raise RuntimeError(f"Native analysis extension must export {', '.join(missing)}; rebuild the wheel")
@@ -113,14 +113,14 @@ class AnalysisManager:
         return await native_call(_core.queue_claim, self._database_path(), get_default_clock().time(), uuid4().hex)
 
     async def _run_native(self, row) -> None:
-        """Python 准备渠道日历；Rust 直接读取业务事实并原子发布。"""
+        """Python 准备交易接口日历；Rust 直接读取业务事实并原子发布。"""
         from axile.server.analysis_calendar import ensure_calendar_facts
 
         metadata = await native_operation("analysis_context", {"account_id": row["account_id"]})
         if metadata is None:
             return
-        channel = metadata["trade_channel"]
-        await ensure_calendar_facts(channel, metadata["first_day"], metadata["last_day"])
+        broker_type = metadata["broker_type"]
+        await ensure_calendar_facts(broker_type, metadata["first_day"], metadata["last_day"])
         receipt = await native_operation(
             "analysis_update",
             {

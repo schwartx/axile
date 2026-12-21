@@ -2,7 +2,7 @@ export interface NotificationField { name: string; type: string; desc: string }
 
 export const NOTIFICATION_FIELDS: NotificationField[] = [
   { name: 'event_id', type: 'str | None', desc: '由 execution ID 生成的事件标识；试跑样例可能没有 ID。' },
-  { name: 'account', type: 'dict', desc: '账户 ID、名称、市场、交易渠道等公开配置；不包含连接凭据。' },
+  { name: 'account', type: 'dict', desc: '账户 ID、名称、市场、交易接口等公开配置；不包含连接凭据。' },
   { name: 'event_type', type: 'str', desc: 'execution.finished 或 supplement.cancelled。' },
   { name: 'execution', type: 'dict | None', desc: '本次执行的 ID、类型、触发来源、状态、结论、错误与通知时间。' },
   { name: 'strategy', type: 'dict', desc: '算法、品种算法和交易规则等配置；疑似凭据字段会被移除。' },
@@ -24,7 +24,7 @@ export const EXECUTION_FIELDS: NotificationField[] = [
   { name: 'execution.notified_at', type: 'str', desc: '通知上下文构造时间，格式为 YYYY-MM-DD HH:MM:SS。' },
   { name: 'execution.execution_time', type: 'float', desc: '本次交易执行耗时，单位为秒。' },
   { name: 'execution.outcome_reason', type: 'str | None', desc: '执行结论的具体说明。' },
-  { name: 'execution.channel_type', type: 'str', desc: '本次执行的交易渠道。' },
+  { name: 'execution.broker_type', type: 'str', desc: '本次执行的交易接口。' },
   { name: 'execution.status / success', type: 'str / bool', desc: '执行状态和成功标记。' },
   { name: 'execution.outcome / reason_code', type: 'str / str | None', desc: '执行结论和机器可读原因码。' },
   { name: 'execution.error', type: 'str | None', desc: '执行错误；没有错误时为空。' },
@@ -77,7 +77,7 @@ export const CONTRACT_RULES = [
   '调用结果是 awaitable 时等待其完成；普通返回值被忽略。不支持生成器或异步生成器。',
   '异步入口必须自行 await 后台任务；入口结束后，未完成任务会被取消。',
   '每个账户最多保存一个通知函数；源码为空时不通知。默认飞书通知也是一个可编辑函数。',
-  '函数可自行选择通知渠道；已配置的账户飞书 Key 通过子进程环境变量 AXILE_ACCOUNT_FEISHU_KEY 提供。',
+  '函数可自行选择通知交易接口；已配置的账户飞书 Key 通过子进程环境变量 AXILE_ACCOUNT_FEISHU_KEY 提供。',
   '函数在独立进程中运行，最长 15 秒。失败只记录通知错误，不改变交易结果，也不会自动补发默认飞书卡片。',
 ]
 

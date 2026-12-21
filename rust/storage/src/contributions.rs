@@ -15,8 +15,8 @@ pub(crate) struct Position {
     pub(crate) product: String,
 }
 
-pub(crate) fn product(channel: &str, symbol: &str, extra: &Value) -> String {
-    if !matches!(channel, "tq" | "ctp") {
+pub(crate) fn product(broker_type: &str, symbol: &str, extra: &Value) -> String {
+    if !matches!(broker_type, "tq" | "ctp") {
         return symbol.into();
     }
     let native = extra
@@ -48,7 +48,7 @@ pub(crate) fn positions(
     account: i64,
     record: Option<i64>,
     at: i64,
-    channel: &str,
+    broker_type: &str,
 ) -> Result<(Option<String>, Option<BTreeMap<String, Position>>), AnalysisError> {
     let root = connection.query_row(
         &format!("SELECT a.asset_id,a.currency,a.positions_kind,a.positions_count,a.observation_valid,a.source
@@ -108,7 +108,7 @@ pub(crate) fn positions(
         let p = output.entry(symbol.clone()).or_insert_with(|| Position {
             quantity: 0.0,
             value: Some(0.0),
-            product: product(channel, &symbol, &extra),
+            product: product(broker_type, &symbol, &extra),
         });
         p.quantity += quantity * sign;
         p.value = p.value.zip(value).map(|(a, b)| a + b);
@@ -127,7 +127,7 @@ pub(crate) struct Fill {
     pub(crate) converted_currency: Option<String>,
 }
 
-pub(crate) fn fill(row: &rusqlite::Row<'_>, channel: &str) -> rusqlite::Result<Fill> {
+pub(crate) fn fill(row: &rusqlite::Row<'_>, broker_type: &str) -> rusqlite::Result<Fill> {
     let symbol: String = row.get(1)?;
     let extra: Value = serde_json::from_str(&row.get::<_, Option<String>>(6)?.unwrap_or_default())
         .unwrap_or(Value::Null);
@@ -193,7 +193,7 @@ pub(crate) fn fill(row: &rusqlite::Row<'_>, channel: &str) -> rusqlite::Result<F
         amount,
         fee,
         currency,
-        product: product(channel, &symbol, &extra),
+        product: product(broker_type, &symbol, &extra),
         converted_currency: if conversion_recorded {
             Some(value_currency.unwrap_or_else(|| "[unknown]".into()))
         } else {

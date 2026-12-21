@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 from fastapi import HTTPException
 from msgspec import Meta
 
-from axile.channels import get_channel
+from axile.brokers import get_broker_plugin
 from axile.common.serialization import parse_input, to_payload
 from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.server.account_runtime import account_pb2 as pb
@@ -82,10 +82,10 @@ class ManualQuotes(AnalysisQuery):
 
 
 async def fetch_trades(account, orders, progress):
-    """成交查询使用渠道独立读客户端，逐批更新进度。"""
-    provider = get_channel(account.trade_channel).history_trades
+    """成交查询使用交易接口独立读客户端，逐批更新进度。"""
+    provider = get_broker_plugin(account.broker_type).history_trades
     if provider is None:
-        raise HTTPException(422, detail="该渠道不支持历史成交")
+        raise HTTPException(422, detail="该交易接口不支持历史成交")
     progress.start(len(orders))
     if not orders:
         return []

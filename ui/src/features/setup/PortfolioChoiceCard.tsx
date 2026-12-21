@@ -8,7 +8,7 @@ import { portfolioQuantityUnit } from '@/features/portfolio/portfolioMarkets'
 import { getPortfolioTargetSnapshot } from '@/lib/api/portfolios'
 import { useRead } from '@/lib/hooks/useRead'
 import { useDomainStore } from '@/stores/domain'
-import { useChannelCatalogStore } from '@/stores/channels'
+import { useBrokerCatalogStore } from '@/stores/brokers'
 import type { PortfolioLite } from '@/types/api'
 
 export function PortfolioChoiceOption({ compactRows = false, groupName, title, selected, disabled, onSelect, meta, details, action, time }: {
@@ -52,9 +52,9 @@ export function PortfolioChoiceCard({ compactRows = false, groupName, portfolio,
   const reader = useCallback((signal: AbortSignal) => getPortfolioTargetSnapshot(portfolio.id!, signal), [portfolio.id])
   const snapshot = useRead(reader, { queryKey: `setup-portfolio:${portfolio.id}:${portfolio.updated_at}`, enabled: portfolio.id != null })
   const accounts = useDomainStore((state) => state.accounts)
-  const channels = useChannelCatalogStore((state) => state.channels)
-  const contextChannel = accounts?.find((account) => account.account_id === snapshot.data?.context_account_id)?.trade_channel
-  const quantityUnit = portfolioQuantityUnit(channels ?? [], portfolio.market, contextChannel)
+  const brokers = useBrokerCatalogStore((state) => state.brokers)
+  const contextBroker = accounts?.find((account) => account.account_id === snapshot.data?.context_account_id)?.broker_type
+  const quantityUnit = portfolioQuantityUnit(brokers ?? [], portfolio.market, contextBroker)
   const state = portfolioTargetState(snapshot.data, snapshot.loading, snapshot.error, snapshot.stale)
   const calculated = state.kind === 'ready' || state.kind === 'empty'
   const summary = state.kind === 'ready' ? state.summary : null

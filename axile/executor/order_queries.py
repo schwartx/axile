@@ -5,12 +5,12 @@ from __future__ import annotations
 from functools import partial
 from typing import TYPE_CHECKING
 
+from axile.executor.ctp import dispatch as ctp_dispatch
 from axile.executor.quota import dispatch
 from axile.executor.termination import ExecutionTerminated
-from axile.server._native._trading import Order, Trade
 
 if TYPE_CHECKING:
-    from axile.server._native._trading import Order
+    from axile.server._native._trading import Order, Trade
 
 
 def sync_orders(ledger, send, read, *, drop_missing=False, force=False, symbol=None):
@@ -26,7 +26,7 @@ def sync_orders(ledger, send, read, *, drop_missing=False, force=False, symbol=N
 
 
 def repair_missing_trades(broker, ledger, send):
-    """只有按单补查的渠道需要逐笔取回账本缺少的成交。"""
+    """只有按单补查的交易接口需要逐笔取回账本缺少的成交。"""
     for symbol, order_id in ledger.missing_orders():
         symbol = broker._normalize_symbol(symbol)
         rows = send(
@@ -59,9 +59,9 @@ def refresh_pending_orders(runtime, symbol: str | None = None, *, _reservation: 
 
 
 def _read_pending(runtime, symbol: str | None = None) -> list[Order]:
-    if runtime.channel_type == "ctp":
+    if runtime.broker_type == "ctp":
         return _read_recent_orders(runtime, symbol)
-    if runtime.channel_type == "gm":
+    if runtime.broker_type == "gm":
         from axile.executor.gm import reports
 
         return reports.get_pending_orders(runtime, symbol)
@@ -69,22 +69,25 @@ def _read_pending(runtime, symbol: str | None = None) -> list[Order]:
 
 
 def query_trades(runtime, symbol, order_id, _reservation=None):
-    """补查与组合查询使用同一笔授权。"""
-    symbol = runtime.broker._normalize_symbol(symbol)
+    """按规范标的和委托号读取逐笔。"""
+    return _query_trades(runtime, runtime.broker._normalize_symbol(symbol), order_id, _reservation)
+
+
+def _query_trades(runtime, symbol, order_id, reservation):
     return dispatch(
         runtime,
         "query_trades",
         lambda: _read_trades(runtime, symbol, order_id),
         symbol=symbol,
-        ticket=_reservation,
+        ticket=reservation,
         metadata={"order_id": str(order_id)},
     )
 
 
 def _read_trades(runtime, symbol: str, order_id: str) -> list[Trade]:
-    if runtime.channel_type == "ctp":
+    if runtime.broker_type == "ctp":
         return [trade for trade in _read_recent_trades(runtime, symbol) if trade.order_id == order_id]
-    if runtime.channel_type == "gm":
+    if runtime.broker_type == "gm":
         from axile.executor.gm import reports
 
         return reports.query_trades(runtime, symbol, order_id)
@@ -106,13 +109,13 @@ def reconcile_terminal_order(runtime, symbol: str, order_id: str, *, _reservatio
 
 
 def _read_order(runtime, symbol: str, order_id: str) -> Order | None:
-    """返回柜台单笔事实。渠道无查询接口时账本沿用已确认的回报。"""
-    if runtime.channel_type == "gm":
+    """返回柜台单笔事实。交易接口无查询接口时账本沿用已确认的回报。"""
+    if runtime.broker_type == "gm":
         from axile.executor.gm import reports
 
         return reports.reconcile_terminal_order(runtime, symbol, order_id)
-    if runtime.channel_type == "ctp":
-        return dispatch(runtime, "ReqQryOrder", partial(runtime.broker.reconcile_terminal_order, symbol, order_id))
+    if runtime.broker_type == "ctp":
+        return ctp_dispatch(runtime, "ReqQryOrder", partial(runtime.broker.reconcile_terminal_order, symbol, order_id))
     return runtime.broker.reconcile_terminal_order(symbol, order_id)
 
 
@@ -137,7 +140,8 @@ def _accept_order_query(
 
 def repair_order_trades(runtime, symbol: str, order_id: str, *, reservation: int | None = None) -> None:
     """执行账本下发的成交补查，按实时成交入口逐笔交付。"""
-    rows = query_trades(runtime, symbol, order_id, reservation)
+    symbol = runtime.broker._normalize_symbol(symbol)
+    rows = _query_trades(runtime, symbol, order_id, reservation)
     deliver_trades(runtime.broker, rows, symbol, order_id)
 
 
@@ -150,17 +154,17 @@ def deliver_trades(broker, rows, symbol, order_id):
 
 
 def query_recent_orders(runtime, symbol: str | None = None) -> list[Order]:
-    """读取渠道可查询的近期委托，具体时间范围由渠道声明。"""
+    """读取交易接口可查询的近期委托，具体时间范围由交易接口声明。"""
     normalized = None if symbol is None else runtime.broker._normalize_symbol(symbol)
     return dispatch(runtime, "query_order", lambda: _read_recent_orders(runtime, normalized), symbol=normalized)
 
 
 def _read_recent_orders(runtime, symbol: str | None = None) -> list[Order]:
-    """外部渠道未实现历史查询时明确报告能力缺失。"""
-    if runtime.channel_type == "ctp":
+    """外部交易接口未实现历史查询时明确报告能力缺失。"""
+    if runtime.broker_type == "ctp":
         broker = runtime.broker
-        return dispatch(runtime, "ReqQryOrder", partial(broker.query_recent_orders, symbol))
-    if runtime.channel_type == "gm":
+        return ctp_dispatch(runtime, "ReqQryOrder", partial(broker.query_recent_orders, symbol))
+    if runtime.broker_type == "gm":
         from axile.executor.gm import reports
 
         return reports.query_recent_orders(runtime, symbol)
@@ -174,12 +178,12 @@ def query_recent_trades(runtime, symbol: str | None = None) -> list[Trade]:
 
 
 def _read_recent_trades(runtime, symbol: str | None = None) -> list[Trade]:
-    """外部渠道未实现历史查询时明确报告能力缺失。"""
-    if runtime.channel_type == "ctp":
+    """外部交易接口未实现历史查询时明确报告能力缺失。"""
+    if runtime.broker_type == "ctp":
         from axile.executor.ctp import settlement
 
         return settlement.query_recent_trades(runtime, symbol)
-    if runtime.channel_type == "gm":
+    if runtime.broker_type == "gm":
         from axile.executor.gm import reports
 
         return reports.query_recent_trades(runtime, symbol)

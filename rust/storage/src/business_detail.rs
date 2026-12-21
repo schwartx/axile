@@ -1,105 +1,13 @@
 //! Frozen execution facts. No model defaults or legacy payload fallback.
 
-use crate::business_facts_ops::encode::{INPUT_FACTS, ORDER_FACTS, TICK_FACTS, TRADE_FACTS};
+use crate::business_facts_ops::encode::{
+    join_pointer as pointer, INPUT_FACTS, ORDER_FACTS, TICK_FACTS, TRADE_FACTS,
+};
+use crate::business_facts_ops::result_symbols::TICK_FIELDS;
+use crate::business_facts_ops::result_trades::ctp_direction;
 use rusqlite::{types::ValueRef, Connection, Row};
 use serde_json::{json, Map, Value};
-
-// Python's notification hashes include insertion order and its JSON float spelling.
-pub(crate) fn wire(value: &serde_json::Value) -> Result<String, String> {
-    use serde_json::Value;
-    Ok(match value {
-        Value::Null => "null".into(),
-        Value::Bool(b) => b.to_string(),
-        Value::String(s) => serde_json::to_string(s).map_err(invalid)?,
-        Value::Number(n) => number_wire(n)?,
-        Value::Array(values) => format!(
-            "[{}]",
-            values
-                .iter()
-                .map(wire)
-                .collect::<Result<Vec<_>, _>>()?
-                .join(",")
-        ),
-        Value::Object(map) => format!(
-            "{{{}}}",
-            map.iter()
-                .map(|(key, value)| Ok(format!(
-                    "{}:{}",
-                    serde_json::to_string(key).map_err(invalid)?,
-                    wire(value)?
-                )))
-                .collect::<Result<Vec<_>, String>>()?
-                .join(",")
-        ),
-    })
-}
-fn number_wire(n: &serde_json::Number) -> Result<String, String> {
-    let raw = n.to_string();
-    let digits = raw.strip_prefix('-').unwrap_or(&raw);
-    // 大整数属于冻结证据与哈希，先转 f64 会改变原值。
-    if !digits.is_empty() && digits.bytes().all(|value| value.is_ascii_digit()) {
-        return Ok(if raw == "-0" { "0".into() } else { raw });
-    }
-    Ok({
-        let f = n
-            .as_f64()
-            .filter(|value| value.is_finite())
-            .ok_or_else(|| invalid("invalid float"))?;
-        let raw = serde_json::Number::from_f64(f)
-            .ok_or_else(|| invalid("invalid float"))?
-            .to_string();
-        let negative = raw.starts_with('-');
-        let unsigned = raw.trim_start_matches('-');
-        let (mantissa, explicit) = if let Some((a, b)) = unsigned.split_once(['e', 'E']) {
-            (a, b.parse::<i32>().map_err(invalid)?)
-        } else {
-            (unsigned, 0)
-        };
-        let decimal = mantissa.find('.').unwrap_or(mantissa.len()) as i32;
-        let digits = mantissa.replace('.', "");
-        let first = digits.find(|c| c != '0');
-        if let Some(first) = first {
-            let exponent = explicit + decimal - first as i32 - 1;
-            let significant = digits[first..].trim_end_matches('0');
-            let sign = if negative { "-" } else { "" };
-            if !(-4..16).contains(&exponent) {
-                let mut m = significant[..1].to_string();
-                if significant.len() > 1 {
-                    m.push('.');
-                    m.push_str(&significant[1..]);
-                }
-                format!(
-                    "{sign}{m}e{}{:02}",
-                    if exponent < 0 { "-" } else { "+" },
-                    exponent.abs()
-                )
-            } else {
-                let point = exponent + 1;
-                let mut fixed = if point <= 0 {
-                    format!("0.{}{}", "0".repeat((-point) as usize), significant)
-                } else if point as usize >= significant.len() {
-                    format!(
-                        "{}{}.0",
-                        significant,
-                        "0".repeat(point as usize - significant.len())
-                    )
-                } else {
-                    format!(
-                        "{}.{}",
-                        &significant[..point as usize],
-                        &significant[point as usize..]
-                    )
-                };
-                fixed.insert_str(0, sign);
-                fixed
-            }
-        } else if f.is_sign_negative() {
-            "-0.0".into()
-        } else {
-            "0.0".into()
-        }
-    })
-}
+use std::collections::HashMap;
 
 /// Read one authorized record inside the caller's Store snapshot.
 pub fn read(conn: &Connection, account_id: i64, record_id: i64) -> Result<Value, String> {
@@ -450,7 +358,11 @@ pub(crate) fn decode(row: &Row<'_>, table: &str) -> Result<Object, String> {
             }
             ValueRef::Blob(_) => return Err(invalid("unexpected fact blob")),
         };
-        item.insert((*name).into(), value);
+        let name = match (table, *name) {
+            ("execution_input" | "executerecord", "channel_type") => "broker_type",
+            _ => *name,
+        };
+        item.insert(name.into(), value);
     }
     crate::time_us::decode_columns(table, &mut item)?;
     Ok(item)
@@ -507,9 +419,6 @@ fn ordered(mut rows: Rows, count: &Value) -> Result<Rows, String> {
         }
     }
     Ok(rows)
-}
-fn pointer(path: &str, key: &str) -> String {
-    format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"))
 }
 fn merge(target: &mut Object, fragment: Object) -> Result<(), String> {
     for (key, value) in fragment {
@@ -658,7 +567,7 @@ fn assets_with_ownership(
     Ok(())
 }
 const INPUT: &[&str] = &[
-    "channel_type",
+    "broker_type",
     "execution_timeout",
     "algorithm",
     "symbol_algorithms",
@@ -838,7 +747,7 @@ const HEAD: &[&str] = &[
     "reason_code",
     "msg",
     "execution_kind",
-    "channel_type",
+    "broker_type",
     "execution_time",
     "success",
 ];
@@ -947,71 +856,77 @@ fn find<'a>(rows: &'a Rows, key: &str, value: &str) -> Result<Option<&'a Object>
     Ok(found)
 }
 
+fn symbol_paths(rows: &Rows) -> Result<HashMap<&str, &Object>, String> {
+    let mut paths = HashMap::with_capacity(rows.len());
+    for row in rows {
+        if paths.insert(text(row, "path")?, row).is_some() {
+            return Err(invalid("duplicate symbol fact path"));
+        }
+    }
+    Ok(paths)
+}
+
+fn sizing(row: &Object, conversions: &HashMap<&str, &Object>) -> Result<Value, String> {
+    let mut value = node(row, SIZING)?;
+    if let Some(sizing) = value.as_object_mut() {
+        let path = pointer(text(row, "path")?, "value_conversion");
+        if let Some(conversion) = conversions.get(path.as_str()) {
+            sizing.insert("value_conversion".into(), node(conversion, CONVERSION)?);
+        } else if get(row, "conversion_recorded")? == &json!(true) {
+            return Err(invalid("missing sizing conversion"));
+        }
+    }
+    Ok(value)
+}
+
+/// 仅读取已冻结的定量和换算，沿用执行详情的字段与空值规则。
+pub(crate) fn read_sizing_rows(conn: &Connection, record_id: i64) -> Result<Value, String> {
+    let id = json!(record_id);
+    let mut rows = load(conn, "execution_symbol_sizing", "record_id", &id)?;
+    let conversions = load(conn, "execution_symbol_conversion", "record_id", &id)?;
+    let conversions = symbol_paths(&conversions)?;
+    rows.sort_by_key(|row| row.get("ordinal").and_then(Value::as_i64).unwrap_or(0));
+    let mut result = Object::new();
+    for row in rows {
+        let value = sizing(&row, &conversions)?;
+        if value.is_object() {
+            result.insert(text(&row, "map_key")?.into(), value);
+        }
+    }
+    Ok(Value::Object(result))
+}
+
 fn symbols(conn: &Connection, id: &Value, result: &mut Object) -> Result<(), String> {
     let collections = load(conn, "execution_symbol_collection", "record_id", id)?;
     let results = load(conn, "execution_symbol_result", "record_id", id)?;
     let sizings = load(conn, "execution_symbol_sizing", "record_id", id)?;
     let conversions = load(conn, "execution_symbol_conversion", "record_id", id)?;
+    let conversions = symbol_paths(&conversions)?;
     let ticks = load(conn, "execution_symbol_tick", "record_id", id)?;
     let targets = load(conn, "execution_symbol_target", "record_id", id)?;
-    for rows in [
-        &collections,
-        &results,
-        &sizings,
-        &conversions,
-        &ticks,
-        &targets,
+    let collections = symbol_paths(&collections)?;
+    let results = symbol_paths(&results)?;
+    let sizings = symbol_paths(&sizings)?;
+    let ticks = symbol_paths(&ticks)?;
+    let targets = symbol_paths(&targets)?;
+    let tick_refs: Vec<_> = TICK_FIELDS.iter().map(|(name, _)| *name).collect();
+    for (name, source) in [
+        ("symbol_results", &results),
+        ("first_ticks", &ticks),
+        ("target_volume", &targets),
     ] {
-        let mut paths = std::collections::HashSet::new();
-        for row in rows {
-            if !paths.insert(text(row, "path")?) {
-                return Err(invalid("duplicate symbol fact path"));
-            }
-        }
-    }
-    let mut tick_names = vec![
-        "symbol".to_string(),
-        "last_price".into(),
-        "bids".into(),
-        "asks".into(),
-    ];
-    tick_names.extend(
-        [
-            "volume",
-            "turnover",
-            "timestamp",
-            "update_time",
-            "timestamp_datetime",
-            "book_valid",
-            "extra",
-        ]
-        .iter()
-        .map(|s| s.to_string()),
-    );
-    let tick_refs = tick_names.iter().map(String::as_str).collect::<Vec<_>>();
-    for name in ["symbol_results", "first_ticks", "target_volume"] {
         let path = format!("/{name}");
-        let Some(root) = find(&collections, "path", &path)? else {
+        let Some(root) = collections.get(path.as_str()) else {
             continue;
         };
         let mut value = node(root, &[])?;
         if let Some(map) = value.as_object_mut() {
-            let source = if name == "symbol_results" {
-                &results
-            } else if name == "first_ticks" {
-                &ticks
-            } else {
-                &targets
-            };
+            let prefix = format!("{path}/");
             let members = ordered(
                 source
                     .iter()
-                    .filter(|r| {
-                        r.get("path")
-                            .and_then(Value::as_str)
-                            .is_some_and(|p| p.starts_with(&format!("{path}/")))
-                    })
-                    .cloned()
+                    .filter(|(path, _)| path.starts_with(&prefix))
+                    .map(|(_, row)| (*row).clone())
                     .collect(),
                 get(root, "member_count")?,
             )?;
@@ -1048,37 +963,21 @@ fn symbols(conn: &Connection, id: &Value, result: &mut Object) -> Result<(), Str
                             }
                         }
                         availability(view, &row, &["target_volume", "final_volume"])?;
-                        for (field, source, specs, flag) in [
-                            ("sizing", &sizings, SIZING, "sizing_recorded"),
-                            ("first_tick", &ticks, tick_refs.as_slice(), "tick_recorded"),
-                        ] {
-                            let nested = pointer(child, field);
-                            if let Some(saved) = find(source, "path", &nested)? {
-                                let mut decoded = node(saved, specs)?;
-                                if field == "first_tick" {
-                                    if let Some(tick) = decoded.as_object_mut() {
-                                        restore_facts(tick, TICK_FACTS);
-                                    }
-                                } else if field == "sizing" {
-                                    if let Some(sizing) = decoded.as_object_mut() {
-                                        let conversion_path = pointer(&nested, "value_conversion");
-                                        if let Some(conversion) =
-                                            find(&conversions, "path", &conversion_path)?
-                                        {
-                                            sizing.insert(
-                                                "value_conversion".into(),
-                                                node(conversion, CONVERSION)?,
-                                            );
-                                        } else if get(saved, "conversion_recorded")? == &json!(true)
-                                        {
-                                            return Err(invalid("missing sizing conversion"));
-                                        }
-                                    }
-                                }
-                                view.insert(field.into(), decoded);
-                            } else if get(&row, flag)? == &json!(true) {
-                                return Err(invalid("missing nested symbol fact"));
+                        let path = pointer(child, "sizing");
+                        if let Some(saved) = sizings.get(path.as_str()) {
+                            view.insert("sizing".into(), sizing(saved, &conversions)?);
+                        } else if get(&row, "sizing_recorded")? == &json!(true) {
+                            return Err(invalid("missing nested symbol fact"));
+                        }
+                        let path = pointer(child, "first_tick");
+                        if let Some(saved) = ticks.get(path.as_str()) {
+                            let mut value = node(saved, &tick_refs)?;
+                            if let Some(tick) = value.as_object_mut() {
+                                restore_facts(tick, TICK_FACTS);
                             }
+                            view.insert("first_tick".into(), value);
+                        } else if get(&row, "tick_recorded")? == &json!(true) {
+                            return Err(invalid("missing nested symbol fact"));
                         }
                     }
                 } else if name == "target_volume" {
@@ -1097,6 +996,14 @@ fn symbols(conn: &Connection, id: &Value, result: &mut Object) -> Result<(), Str
     }
     Ok(())
 }
+fn restore_trade(view: &mut Object) {
+    restore_facts(view, TRADE_FACTS);
+    let code = view.get("direction").and_then(Value::as_str);
+    if let Some(side) = ctp_direction(code, view.contains_key("offset_flag")) {
+        view.insert("direction".into(), json!(side));
+    }
+}
+
 pub(crate) fn collections(
     conn: &Connection,
     id: &Value,
@@ -1162,13 +1069,10 @@ pub(crate) fn collections(
                     continue;
                 }
                 let mut view = fields(&row, specs)?;
-                restore_facts(&mut view, if trade { TRADE_FACTS } else { ORDER_FACTS });
-                if trade && view.contains_key("offset_flag") {
-                    match view.get("direction").and_then(Value::as_str) {
-                        Some("0") => view["direction"] = json!("BUY"),
-                        Some("1") => view["direction"] = json!("SELL"),
-                        _ => {}
-                    }
+                if trade {
+                    restore_trade(&mut view);
+                } else {
+                    restore_facts(&mut view, ORDER_FACTS);
                 }
                 availability(&mut view, &row, ids)?;
                 if trade {
@@ -1316,14 +1220,7 @@ fn account_trades(
         let evidence = serde_json::from_str(meta["audit_evidence"].as_str().unwrap_or("{}"))
             .map_err(invalid)?;
         let mut view = columns(&t, TRADE, &evidence)?;
-        restore_facts(&mut view, TRADE_FACTS);
-        if view.contains_key("offset_flag") {
-            match view.get("direction").and_then(Value::as_str) {
-                Some("0") => view["direction"] = json!("BUY"),
-                Some("1") => view["direction"] = json!("SELL"),
-                _ => {}
-            }
-        }
+        restore_trade(&mut view);
         for key in ["trade_id", "order_id"] {
             let default = if t[key].is_null() { "absent" } else { "value" };
             t.insert(

@@ -1,4 +1,4 @@
-"""在公共报撤接口外侧观察调用，保留账户控制拒绝及同步身份。"""
+"""记录策略收到的公开行情和报撤操作，保留账户控制拒绝及同步身份。"""
 
 from collections.abc import Callable
 from enum import Enum
@@ -9,8 +9,8 @@ from typing import Any
 from uuid import uuid4
 
 from axile.executor import quota
+from axile.executor.algorithms.utils.clock import clock_now_us
 from axile.executor.market_data_validation import DEFAULT_QUOTE_MAX_AGE_SECONDS
-from axile.executor.quote_quality import quote_observation
 
 
 def replay_observer(owner):
@@ -27,9 +27,7 @@ def record_quote(owner, quote):
     try:
         bids, asks = ([{"price": p, "quantity": q} for p, q in side] for side in (quote.bids, quote.asks))
         depth = {"bid": len(bids), "ask": len(asks)}
-        quality = quote_observation(bids, asks, validity_us=int(DEFAULT_QUOTE_MAX_AGE_SECONDS * 1_000_000))
-        if quote.valid_until_us:
-            quality["valid_until_us"] = quote.valid_until_us
+        received = clock_now_us()
         observe(
             f"/quote/{quote.symbol}",
             {
@@ -40,15 +38,32 @@ def record_quote(owner, quote):
                 "asks": asks,
                 "available_depth": depth,
                 "depth_coverage": {"kind": "top_n", **depth, "unlisted": "unknown"},
-                **quality,
+                "book_valid": quote.book_valid,
+                "received_time_us": received,
+                "valid_until_us": quote.valid_until_us or received + int(DEFAULT_QUOTE_MAX_AGE_SECONDS * 1_000_000),
                 "last_price": quote.last_price,
                 "last_price_kind": quote.price_basis or "trade",
-                "volume": quote.volume if quote.volume_known else None,
+                "volume": quote.known_volume,
                 "volume_kind": "cumulative" if quote.volume_is_cumulative else "delta",
             },
         )
     except Exception:  # 录制失败不能中断策略回调
         return
+
+
+def record_market_trade(owner, symbol: str, trade) -> None:
+    """将市场逐笔的毫秒时间转成录制使用的微秒。"""
+    if observe := replay_observer(owner):
+        observe(
+            f"/market_trade/{symbol}",
+            {
+                "symbol": symbol,
+                "price": trade.price,
+                "quantity": trade.quantity,
+                "source_time_us": trade.timestamp * 1000,
+                "is_maker": trade.buyer_maker,
+            },
+        )
 
 
 def _intent_value(value: object) -> object:

@@ -6,7 +6,7 @@ from datetime import datetime
 from functools import partial
 from typing import Literal
 
-from axile.common.china_stock import SHANGHAI, stock_phase
+from axile.common.china_stock import AUCTION_PHASES, SHANGHAI, stock_phase
 from axile.common.serialization import encode_fields
 from axile.executor import market_data_validation, order_queries
 from axile.executor.algorithms.utils.clock import get_default_clock
@@ -59,17 +59,37 @@ def _assets(broker, ledger, send, positions, execution):
     order_queries.sync_orders(
         ledger,
         send,
-        lambda: ledger.stock_reports(broker._query_order_records()),
+        lambda: ledger.stock_reports(broker.query_recent_orders()),
         drop_missing=True,
     )
     revision = ledger.revision
-    fills = send("query_trades", broker._query_trade_records)
+    fills = send("query_trades", broker.query_recent_trades)
     fills = ledger.stock_reports(fills)
     positions_raw = send("query_positions", broker._query_positions)
     cash = send("query_account", broker._query_cash)
     assets = broker._assets(positions_raw, cash)
     ledger.remember_assets(assets, execution, revision=revision, confirmed=fills)
     return assets
+
+
+def check_sell(runtime, symbol: str, volume: float) -> None:
+    """核对 A 股可卖量，查询柜台期间也可能开始新一轮执行。"""
+    if not symbol.endswith((".SH", ".SZ", ".BJ")):
+        return
+    ledger = runtime.ledger
+    available = None
+    if ledger.execution is None:
+        available = dispatch(runtime, "query_positions", partial(runtime.broker._get_available_long_volume, symbol))
+    if (execution := ledger.execution) is not None:
+        position = ledger.execution_position(symbol, execution)
+        available = position.available_long if position is not None else None
+    if available is None:
+        raise RuntimeError("卖平前账户执行已结束或持仓未核清，请重新查询可平数量")
+    if available + 1e-9 >= volume:
+        return
+    raise ValueError(
+        f"GM A股账户不支持空仓卖平或超出可平数量: symbol={symbol}, requested={volume}, available={available}"
+    )
 
 
 def on_order(broker, ledger, order: Order) -> None:
@@ -122,7 +142,7 @@ def market_data_error(runtime, quote, *, purpose: MarketDataPurpose = "order", n
     quoted = datetime.fromtimestamp(quote.timestamp / 1000, SHANGHAI)
     if quoted.date() != current.date():
         return "行情不属于当前交易日"
-    if stock_phase(current) in {"opening_cancelable", "opening_locked", "closing_auction"}:
-        if stock_phase(quoted) != stock_phase(current):
-            return "行情不属于当前竞价阶段"
+    phase = stock_phase(current)
+    if phase in AUCTION_PHASES and stock_phase(quoted) != phase:
+        return "行情不属于当前竞价阶段"
     return None

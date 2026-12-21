@@ -7,15 +7,15 @@ from uuid import uuid4
 
 import msgspec
 
-from axile.channels.rebalance_signal import SignalAccountConfig, signal_market_descriptor
+from axile.brokers.rebalance_signal import SignalAccountConfig, signal_market_descriptor, signal_order_model
 from axile.common.order_param_model import OrderParamModel
 from axile.common.serialization import copy_data, encode_fields, from_payload, to_payload
 from axile.executor.broker import Broker
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import OrderDirection, OrderType, PositionDirection
 from axile.executor.local.contracts import ContractSimulation
-from axile.executor.local.quotes import _read_channel_quotes, read_custom_quotes
-from axile.executor.local.sources import signal_market_config
+from axile.executor.local.quotes import _read_broker_quotes, read_custom_quotes
+from axile.executor.local.sources import parameter_account_id, signal_market_config
 from axile.executor.pricing import Pricing
 from axile.server import product_rules
 from axile.server._native import _trading
@@ -66,7 +66,9 @@ class LocalBroker(Broker):
         """仅使用运行时绑定的账户编号，开户配置不能指定账本。"""
         self.account_id = account_id
         self.market = market
-        self.stock = signal_market_descriptor(self.market).market == "ashare"
+        descriptor = signal_market_descriptor(market)
+        self.order_param_model = signal_order_model(descriptor)
+        self.parameter_account_id = parameter_account_id(self.config, descriptor)
         self.catalog = catalog
 
     def connect(self, *, request=None):
@@ -88,13 +90,13 @@ class LocalBroker(Broker):
                 market_value=None,
                 source="signal_opening",
             )
-        self.market_config = asyncio.run(signal_market_config(self.config.quote_source, self.config.follow_account_id))
+        self.market_config = asyncio.run(signal_market_config(self.config.quote_source, self.parameter_account_id))
         self.connected = True
 
     @property
-    def order_param_model(self):
-        """合约由执行引擎区分买卖与开平，股票只提交买卖方向。"""
-        return OrderParamModel.DIRECTIONAL if self.stock else OrderParamModel.POSITION_SIDE
+    def stock(self):
+        """股票柜台按买卖方向处理持仓和结算。"""
+        return self.order_param_model is OrderParamModel.DIRECTIONAL
 
     def is_connected(self):
         """返回当前模拟会话的连接状态。"""
@@ -129,7 +131,7 @@ class LocalBroker(Broker):
         else:
             state = self.assets.contract_state or {}
             starts = {leg["symbol"]: leg.get("time", 0) for leg in state.get("legs", {}).values()}
-            rows = _read_channel_quotes(source, symbols, market_config=self.market_config, starts=starts)
+            rows = _read_broker_quotes(source, symbols, market_config=self.market_config, starts=starts)
         self.quotes.update(rows)
         for quote in rows.values():
             self.on_quote(quote)
@@ -142,8 +144,8 @@ class LocalBroker(Broker):
 
     def contract_parameters(self, symbols):
         """产品规则来自本地设置，分档参数由来源账户只读提供。"""
-        if self.config.follow_account_id is not None:
-            return self.catalog.contract_parameters(self.config.follow_account_id, symbols)
+        if self.parameter_account_id is not None:
+            return self.catalog.contract_parameters(self.parameter_account_id, symbols)
         return product_rules.reader()(symbols)
 
     def get_tick_size(self, symbol):
@@ -151,7 +153,7 @@ class LocalBroker(Broker):
         self.ensure_quotes([symbol])
         return self.quotes[symbol].price_tick or (0.01 if self.stock else None)
 
-    def sizing_inputs(self, symbol, weight, price, assets, rule):
+    def sizing_inputs(self, symbol, price, rule):
         """按交易市场提供委托手数和合约乘数。"""
         mode = "quantity" if rule.get("sizing_mode") == "quantity" else "weight"
         if self.stock:
@@ -160,7 +162,7 @@ class LocalBroker(Broker):
         simulation.prepare([symbol])
         contract = simulation.contract(symbol)
         return Pricing(
-            "ctp" if self.config.follow_account_id is None else "spot",
+            "ctp" if self.parameter_account_id is None else "spot",
             mode,
             price,
             contract["unit"],
@@ -180,9 +182,8 @@ class LocalBroker(Broker):
             p.symbol: p.volume if p.direction == PositionDirection.LONG else -p.volume for p in self.assets.positions
         }
 
-    def _stock(self, targets, symbol=None, price=None):
-        previous = self._quantities()
-        prices = {s: price if s == symbol else self.quotes[s].last_price for s in previous.keys() | targets.keys()}
+    def _stock(self, previous, targets, symbol=None, price=None):
+        prices = {s: price if s == symbol else self.quotes[s].last_price for s in targets}
         status, equity, cash, fee, value, values = _trading.settle_follow(
             self.assets.total_asset, self.assets.available_cash, self.config.follow_fee_bps, previous, targets, prices
         )
@@ -230,7 +231,8 @@ class LocalBroker(Broker):
             self.quotes.clear()
             self.ensure_quotes([p.symbol for p in self.assets.positions])
             if self.stock:
-                assets, _, _ = self._stock(self._quantities())
+                current = self._quantities()
+                assets, _, _ = self._stock(current, current)
             else:
                 simulation = self._contracts()
                 assets = simulation.mark()
@@ -240,15 +242,15 @@ class LocalBroker(Broker):
                         raise ValueError("本轮发生强平，不再调仓")
             return assets
 
-    def _settle(self, symbol, direction, volume, price, kwargs, limit):
+    def _settle(self, symbol, direction, volume, price, side, limit):
         quantities = self._quantities()
-        side = str(kwargs.get("position_side", "")).upper()
         key = f"{symbol}:{side}" if self.config.follow_hedge else symbol
         change = volume if direction == OrderDirection.BUY else -volume
-        quantities[key] = quantities.get(key, 0) + (-change if self.config.follow_hedge and side == "SHORT" else change)
+        target = quantities.get(key, 0) + (-change if self.config.follow_hedge and side == "SHORT" else change)
         if self.stock:
-            assets, fee, error = self._stock(quantities, symbol, price)
+            assets, fee, error = self._stock(quantities, quantities | {key: target}, symbol, price)
             return assets, fee, error, 1.0, volume, price, direction == OrderDirection.BUY
+        quantities[key] = target
         simulation = self._contracts()
         valuation = simulation.mark()
         if simulation.liquidation:
@@ -288,7 +290,7 @@ class LocalBroker(Broker):
                 filled = 0
             if filled:
                 assets, fee, error, unit, filled, best, opening = self._settle(
-                    symbol, direction, filled, best, kwargs, price if order_type == OrderType.LIMIT else None
+                    symbol, direction, filled, best, side, price if order_type == OrderType.LIMIT else None
                 )
                 if error:
                     filled = 0
@@ -341,7 +343,8 @@ class LocalBroker(Broker):
 
     def reconcile_terminal_order(self, symbol, order_id, **kwargs):
         """返回本地委托终态。"""
-        return self.orders.get(order_id)
+        order = self.orders.get(order_id)
+        return order if order is not None and order.symbol == symbol else None
 
     def query_trades(self, symbol, order_id):
         """查询指定委托的成交。"""

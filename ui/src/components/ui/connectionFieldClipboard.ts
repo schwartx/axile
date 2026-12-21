@@ -4,9 +4,9 @@ import {
   normalizeMoneyValue,
   type ConnectionFieldKind,
 } from '@/components/ui/connectionFieldValue'
-import type { ChannelAccountFieldClipboard, ChannelAccountFieldConstraints } from '@/types/api'
+import type { BrokerAccountFieldClipboard, BrokerAccountFieldConstraints } from '@/types/api'
 
-export type ClipboardCandidateRole = ChannelAccountFieldClipboard['role']
+export type ClipboardCandidateRole = BrokerAccountFieldClipboard['role']
 
 export interface ClipboardCandidate {
   id: string
@@ -22,8 +22,8 @@ export interface ClipboardParseContext {
   kind: ConnectionFieldKind
   fieldLabel: string
   placeholder?: string
-  clipboard?: ChannelAccountFieldClipboard | null
-  constraints?: ChannelAccountFieldConstraints | null
+  clipboard?: BrokerAccountFieldClipboard | null
+  constraints?: BrokerAccountFieldConstraints | null
 }
 
 export interface ClipboardParseResult {

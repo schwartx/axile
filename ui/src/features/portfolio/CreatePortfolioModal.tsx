@@ -8,7 +8,7 @@ import {
   portfolioTemplate,
 } from '@/features/portfolio/portfolioMarkets'
 import { createPortfolio, createPortfolioCopy } from '@/lib/api/portfolios'
-import { useChannelCatalogStore } from '@/stores/channels'
+import { useBrokerCatalogStore } from '@/stores/brokers'
 import { useDomainStore } from '@/stores/domain'
 import { useToastStore } from '@/stores/ui'
 import type { Portfolio, PortfolioLite } from '@/types/api'
@@ -30,14 +30,14 @@ export function CreatePortfolioModal({
   onCreated: (created: Portfolio) => void
   duplicateFrom?: PortfolioLite | null
 }) {
-  const channels = useChannelCatalogStore((state) => state.channels)
-  const loading = useChannelCatalogStore((state) => state.loading)
-  const catalogError = useChannelCatalogStore((state) => state.error)
-  const refreshCatalog = useChannelCatalogStore((state) => state.refresh)
+  const brokers = useBrokerCatalogStore((state) => state.brokers)
+  const loading = useBrokerCatalogStore((state) => state.loading)
+  const catalogError = useBrokerCatalogStore((state) => state.error)
+  const refreshCatalog = useBrokerCatalogStore((state) => state.refresh)
   const refreshPortfolios = useDomainStore((state) => state.refreshPortfolios)
   const toast = useToastStore((state) => state.toast)
 
-  const markets = portfolioMarketOptions(channels ?? [])
+  const markets = portfolioMarketOptions(brokers ?? [])
   const [name, setName] = useState('')
   const [market, setMarket] = useState('')
   const [submitting, setSubmitting] = useState(false)

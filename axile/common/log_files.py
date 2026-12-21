@@ -91,14 +91,14 @@ def _message_text(record: dict[str, Any], used: set[str], maximum: int | None = 
 
 
 def context_text(context: dict[str, Any]) -> str:
-    """沿用终端上的账户、渠道、合约和短执行标识。"""
+    """沿用终端上的账户、交易接口、合约和短执行标识。"""
     parts = []
     account_id, account_name = context.get("account_id"), context.get("account_name")
     if account_name:
         parts.append(str(account_name) + (f"#{account_id}" if account_id is not None else ""))
     elif account_id is not None:
         parts.append(f"账户#{account_id}")
-    for field in ("channel", "symbol"):
+    for field in ("broker_type", "symbol"):
         if context.get(field):
             parts.append(str(context[field]))
     if context.get("execution_id"):

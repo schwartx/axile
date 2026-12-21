@@ -3,10 +3,10 @@
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from axile.executor.models.cash_flow import ChannelCashFlow
+from axile.executor.models.cash_flow import BrokerCashFlow
 
 
-def transfer_to_cash_flow(row: object) -> ChannelCashFlow | None:
+def transfer_to_cash_flow(row: object) -> BrokerCashFlow | None:
     """仅接收有效成功记录；未知方向或币种拒绝整个同步。"""
     from openctp_ctp import thosttraderapi as td
 
@@ -31,7 +31,7 @@ def transfer_to_cash_flow(row: object) -> ChannelCashFlow | None:
     serial = int(getattr(row, "PlateSerial"))
     if serial <= 0:
         raise ValueError("CTP 流水缺少可靠流水号")
-    return ChannelCashFlow(
+    return BrokerCashFlow(
         direction=direction,
         amount=getattr(row, "TradeAmount"),
         occurred_at=time,

@@ -20,14 +20,14 @@ function Identifier({ value, label }: { value: string; label: string }) {
   </span>
 }
 
-export function TradeDetailPanel({ trade, channel, formatTime }: {
-  trade: AccountTrade; channel?: string; formatTime: (value: string | null) => string
+export function TradeDetailPanel({ trade, broker_type, formatTime }: {
+  trade: AccountTrade; broker_type?: string; formatTime: (value: string | null) => string
 }) {
   return <div className="@container pb-4 text-xs text-ink-2"><dl className="grid grid-cols-1 gap-x-6 gap-y-2 @xl:grid-cols-2 @4xl:grid-cols-3">
     <Field label="订单编号">{trade.order_id ? <Identifier value={trade.order_id} label="订单编号" /> : '未知'}</Field>
     <Field label="成交编号"><Identifier value={trade.trade_id} label="成交编号" /></Field>
     <Field label="记录时间">{formatTime(trade.time)}</Field>
-    {tradeDetails(trade, channel).map(field => <Field key={field.key} label={field.label}>
+    {tradeDetails(trade, broker_type).map(field => <Field key={field.key} label={field.label}>
       {field.copyable ? <Identifier value={field.text} label={field.label} /> : field.text}
     </Field>)}
   </dl></div>

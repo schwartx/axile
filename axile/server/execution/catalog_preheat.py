@@ -3,40 +3,39 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
 
 from loguru import logger
 
-from axile.channels import get_channel
-from axile.channels.schedule_clock import (
+from axile.brokers.schedule_clock import (
     CN_FUTURES_DAY_PREPARE,
     CN_FUTURES_NIGHT_PREPARE,
-    is_overnight_window,
+    SCHEDULER_TIMEZONE,
+    day_windows,
+    overnight_windows,
     parse_hhmm,
 )
-from axile.common.market_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment
-from axile.common.trade_channel import TradeChannel
+from axile.common.market_calendar import CalendarDecisionStatus, evaluate_broker_calendar_moment, schedule_windows
 from axile.executor.algorithms.utils.clock import clock_now
-
-_SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 
 def preheat_window(current: datetime | None = None) -> tuple[str, float] | None:
     """返回有效盘前场次与截止时间，恰好距开盘三分钟仍允许。"""
-    now = current or clock_now(tz=_SHANGHAI)
-    now = now.astimezone(_SHANGHAI) if now.tzinfo else now.replace(tzinfo=_SHANGHAI)
-    windows = get_channel(TradeChannel("ctp")).descriptor.schedule.windows
-    day = [parse_hhmm(w.start) for w in windows if not is_overnight_window(w.start, w.end)]
-    night = [parse_hhmm(w.start) for w in windows if is_overnight_window(w.start, w.end)]
-    for name, prepared, opens in (("day", CN_FUTURES_DAY_PREPARE, day), ("night", CN_FUTURES_NIGHT_PREPARE, night)):
+    now = current or clock_now(tz=SCHEDULER_TIMEZONE)
+    now = now.astimezone(SCHEDULER_TIMEZONE) if now.tzinfo else now.replace(tzinfo=SCHEDULER_TIMEZONE)
+    windows = schedule_windows("ctp")
+    for name, prepared, opens in (
+        ("day", CN_FUTURES_DAY_PREPARE, day_windows(windows)),
+        ("night", CN_FUTURES_NIGHT_PREPARE, overnight_windows(windows)),
+    ):
         if not opens:
             continue
-        opening = datetime.combine(now.date(), min(opens), tzinfo=_SHANGHAI)
+        start = min(parse_hhmm(label) for label, _ in opens)
+        opening = datetime.combine(now.date(), start, tzinfo=SCHEDULER_TIMEZONE)
         cutoff = opening - timedelta(minutes=3)
-        begin = datetime.combine(now.date(), prepared, tzinfo=_SHANGHAI)
+        begin = datetime.combine(now.date(), prepared, tzinfo=SCHEDULER_TIMEZONE)
         if not begin <= now <= cutoff:
             continue
-        decision = evaluate_channel_calendar_moment(TradeChannel("ctp"), opening)
+        decision = evaluate_broker_calendar_moment("ctp", opening, windows=windows)
         if decision.status is not CalendarDecisionStatus.AVAILABLE_OPEN:
             logger.info("跳过目录预热 | session={} calendar={}", name, decision.status)
             return None

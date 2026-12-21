@@ -181,7 +181,7 @@ pub fn control_audit_executions(path: &str, request: &Value) -> Result<Value, An
     Ok(json!({"data":data,"count":count}))
 }
 
-pub(crate) const EVENT_COLUMNS: &str = "id,account_id,control_date,execution_id,context_kind,source,seq,channel,operation,symbol,metadata,decision,counted,outcome,event_uid,created_at_us,occurred_at_us";
+pub(crate) const EVENT_COLUMNS: &str = "id,account_id,control_date,execution_id,context_kind,source,seq,broker_type,operation,symbol,metadata,decision,counted,outcome,event_uid,created_at_us,occurred_at_us";
 
 pub(crate) fn event(row: &Row<'_>) -> Result<Value, AnalysisError> {
     let metadata: String = row.get(10).map_err(database)?;
@@ -201,7 +201,7 @@ pub(crate) fn event(row: &Row<'_>) -> Result<Value, AnalysisError> {
         "context_kind":row.get::<_,String>(4).map_err(database)?,
         "source":row.get::<_,String>(5).map_err(database)?,
         "seq":row.get::<_,i64>(6).map_err(database)?,
-        "channel":row.get::<_,String>(7).map_err(database)?,
+        "broker_type":row.get::<_,String>(7).map_err(database)?,
         "operation":row.get::<_,String>(8).map_err(database)?,
         "symbol":row.get::<_,Option<String>>(9).map_err(database)?,
         "metadata":metadata,"decision":decision(&row.get::<_,String>(11).map_err(database)?)?,

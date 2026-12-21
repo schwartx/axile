@@ -175,7 +175,7 @@ async def test_overdue_rebalances_collapse_without_moving_the_next_tick(runtime,
     """一次长执行跨过两个时刻时，避免漏调仓或连续执行两轮。"""
     from datetime import datetime
 
-    from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
+    from axile.brokers.schedule_clock import SCHEDULER_TIMEZONE
     from axile.server.account_runtime import schedule
 
     first = datetime(2026, 10, 23, 9, 18, tzinfo=SCHEDULER_TIMEZONE)
@@ -199,7 +199,7 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     """缺少该回归时，普通执行快照可能覆盖虚拟柜台的手续费、持仓成本和结算游标。"""
     from datetime import datetime
 
-    from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
+    from axile.brokers.schedule_clock import SCHEDULER_TIMEZONE
     from axile.common.serialization import to_payload
     from axile.executor.algorithms.utils.clock import clock_now_ms
     from axile.executor.local.broker import LocalBroker
@@ -225,7 +225,7 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
         id=1,
         name="local",
         market="期货",
-        trade_channel="rebalance_signal",
+        broker_type="rebalance_signal",
         is_started=True,
         brokerage="rebalance_signal",
         portfolio_id=1,

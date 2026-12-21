@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from axile.channels import get_channel
+from axile.brokers import get_broker_plugin
 from axile.common.serialization import to_payload
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.db.models.account import Account
@@ -20,7 +20,7 @@ def replay_root() -> Path:
 
 def create_recorder(account: Account, state) -> ReplayRecorder:
     """账户配置确定本实例的录制环境，连接切换只需重新绑定账本。"""
-    context: dict[str, object] = {"channel": str(account.trade_channel)}
+    context: dict[str, object] = {"broker_type": str(account.broker_type)}
     mode = account.account_config.get("account_mode")
     if mode in ("live", "kq", "sim"):
         context.update(account_mode=mode, environment="live" if mode == "live" else "demo")
@@ -30,12 +30,12 @@ def create_recorder(account: Account, state) -> ReplayRecorder:
         )
     supported = False
     try:
-        descriptor = get_channel(str(account.trade_channel)).descriptor
+        descriptor = get_broker_plugin(str(account.broker_type)).descriptor
         supported = True
         context["units"] = to_payload(descriptor.units, mode="json")
         context["currency"] = descriptor.currency
     except (KeyError, RuntimeError):
-        # 历史读取及开关状态不要求当前安装对应渠道插件。
+        # 历史读取及开关状态不要求当前安装对应交易接口插件。
         pass
     recorder = ReplayRecorder(
         state.binding.account_id,

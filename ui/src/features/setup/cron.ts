@@ -1,7 +1,7 @@
 /**
  * 定时任务 → crontab 编译（从原型移植为纯函数）。
  *
- * 第一性原理：执行时刻 = 账户节奏 ∩ 渠道市场钟（左闭右开可报单窗）。
+ * 第一性原理：执行时刻 = 账户节奏 ∩ 交易接口市场钟（左闭右开可报单窗）。
  * 每段开盘先打一枪，再按频率走；A 股不补临收点，期货保留收盘对齐。
  * 前台只给频率/补发，时刻从市场钟推出来再编成 crontab（北京时间）。
  * 多条规则用 ``|`` 拼接（后端 `parse_cron_expr` 支持）。
@@ -58,7 +58,7 @@ export function defaultNightOn(market: ScheduleKind): boolean {
   return market === 'cn_futures'
 }
 
-/** 渠道市场钟（左闭右开）。空数组 = 连续交易。 */
+/** 交易接口市场钟（左闭右开）。空数组 = 连续交易。 */
 export interface SessionWindow {
   start: string
   end: string
@@ -897,14 +897,14 @@ export function timerEditorError(state: TimerEditorState): string | null {
       continue
     }
     if (value.time !== time) return `特殊阶段触发时间固定为 ${time}。`
-    if (key === 'after_hours' && value.enabled) return '当前渠道尚未验证盘后定价交易能力，暂不能启用。'
+    if (key === 'after_hours' && value.enabled) return '当前交易接口尚未验证盘后定价交易能力，暂不能启用。'
   }
   return state.timerTab === 'custom' ? (state.rawCron.trim() ? cronError(state.rawCron) : '自定义节奏不能为空。') : null
 }
 
 
-export function gmTimerSessions(channel: string | null | undefined, state: Pick<TimerIntent, 'gm_sessions'>): GMSessions | null {
-  return channel === 'gm' ? state.gm_sessions ?? defaultGMSessions() : null
+export function gmTimerSessions(broker_type: string | null | undefined, state: Pick<TimerIntent, 'gm_sessions'>): GMSessions | null {
+  return broker_type === 'gm' ? state.gm_sessions ?? defaultGMSessions() : null
 }
 
 export type Supplement = { count: number; interval_minutes: number }

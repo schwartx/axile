@@ -12,7 +12,7 @@ from importlib.metadata import Distribution, PackageNotFoundError, packages_dist
 from pathlib import Path
 from typing import Any
 
-from axile.channels.registry import get_registered_channel_entry_point
+from axile.brokers.registry import get_registered_broker_entry_point
 from axile.executor.algorithms.utils.clock import clock_now
 
 
@@ -48,9 +48,9 @@ def _distribution_contains(distribution: Distribution, filename: str) -> bool:
     return project.is_absolute() and origin.is_relative_to(project.resolve())
 
 
-def _registered_executor_package(channel: str, module: str) -> tuple[str, str] | None:
+def _registered_executor_package(broker_type: str, module: str) -> tuple[str, str] | None:
     """发行包和执行器文件归属一致时，返回已安装版本。"""
-    entry_point = get_registered_channel_entry_point(channel)
+    entry_point = get_registered_broker_entry_point(broker_type)
     if entry_point is None:
         return None
     root = module.partition(".")[0]
@@ -72,14 +72,14 @@ def _registered_executor_package(channel: str, module: str) -> tuple[str, str] |
     return None
 
 
-def execution_environment(executor: object, channel: str, algorithm: str) -> dict[str, Any]:
+def execution_environment(executor: object, broker_type: str, algorithm: str) -> dict[str, Any]:
     """冻结执行器实现所属包及源码摘要，导出时不冒充历史版本。"""
     executor_type = type(executor)
     module = executor_type.__module__
     root = module.partition(".")[0]
     packages: dict[str, str | None] = {}
     if root != "axile":
-        registered = _registered_executor_package(channel, module)
+        registered = _registered_executor_package(broker_type, module)
         if registered is not None:
             name, installed_version = registered
             packages[name] = installed_version
@@ -93,7 +93,7 @@ def execution_environment(executor: object, channel: str, algorithm: str) -> dic
     return {
         "captured_at": clock_now(tz=UTC).isoformat(),
         "python_version": platform.python_version(),
-        "channel": channel,
+        "broker_type": broker_type,
         "algorithm": algorithm,
         "executor_module": module,
         "executor_class": executor_type.__qualname__,

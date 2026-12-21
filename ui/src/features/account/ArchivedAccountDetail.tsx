@@ -7,12 +7,12 @@ import { Card, Chip } from '@/components/ui/Card'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { Link } from '@/components/ui/nav'
 import { ArchiveAction } from '@/features/account/ArchiveAction'
-import { channelLabel } from '@/features/dashboard/display'
+import { brokerLabel } from '@/features/dashboard/display'
 import { shanghaiLabel } from '@/features/history/costs'
 import { describeCron } from '@/features/setup/cron'
 import { getPortfolio } from '@/lib/api/portfolios'
 import { useRead } from '@/lib/hooks/useRead'
-import { useChannelDescriptor } from '@/stores/channels'
+import { useBrokerDescriptor } from '@/stores/brokers'
 import type { Account } from '@/types/api'
 
 /** 归档详情只读保存的配置；不挂载会刷新柜台资产的运行面板。 */
@@ -22,10 +22,10 @@ export function ArchivedAccountDetail({ account, onChanged }: {
 }) {
   const [historyOpen, setHistoryOpen] = useState(false)
   const settingsLink = useAccountSettingsLink()
-  const channel = useChannelDescriptor(account.trade_channel)
+  const broker = useBrokerDescriptor(account.broker_type)
   const cron = account.cron_expr.trim()
-  const schedule = cron && channel?.schedule
-    ? describeCron(channel.schedule.kind, cron, channel.schedule.night, account.channel_options.gm)
+  const schedule = cron && broker?.schedule
+    ? describeCron(broker.schedule.kind, cron, broker.schedule.night, account.broker_options.gm)
     : null
   const portfolio = useRead(useCallback((signal: AbortSignal) => getPortfolio(account.portfolio_id!, signal), [account.portfolio_id]), {
     queryKey: `archived-account:${account.id}:portfolio:${account.portfolio_id}`,
@@ -51,9 +51,9 @@ export function ArchivedAccountDetail({ account, onChanged }: {
       <div className="px-5 py-5 sm:px-6 sm:py-6">
         <dl className="space-y-5 text-[14px] leading-6">
           <div className="grid grid-cols-[5.5rem_minmax(0,1fr)] items-baseline gap-x-4 sm:grid-cols-[6rem_minmax(0,1fr)]">
-            <dt className="text-ink-2">交易渠道</dt>
-            <dd className="min-w-0 [overflow-wrap:anywhere]">{channelLabel(account.trade_channel, account.market)}
-              {account.brokerage && account.brokerage !== account.trade_channel && <span className="ml-3 text-ink-2">{account.brokerage}</span>}
+            <dt className="text-ink-2">交易接口</dt>
+            <dd className="min-w-0 [overflow-wrap:anywhere]">{brokerLabel(account.broker_type, account.market)}
+              {account.brokerage && account.brokerage !== account.broker_type && <span className="ml-3 text-ink-2">{account.brokerage}</span>}
             </dd>
           </div>
           <div className="grid grid-cols-[5.5rem_minmax(0,1fr)] items-baseline gap-x-4 sm:grid-cols-[6rem_minmax(0,1fr)]">

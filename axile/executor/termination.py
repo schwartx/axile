@@ -5,18 +5,14 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC
 
-from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now
+from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso
 
 TERMINATION_TRIGGER_OPERATOR = "operator"
 TERMINATION_TRIGGER_DISCONNECT = "disconnect"
 TERMINATION_TRIGGER_EXTERNAL_ORDER = "external_order"
 TERMINATION_TRIGGER_TIMEOUT = "timeout"
-
-
-def termination_ack_now() -> str:
-    """沿用终止记录的本地 ISO 秒精度。"""
-    return clock_now().isoformat(timespec="seconds")
 
 
 class ExecutionTerminated(RuntimeError):
@@ -44,10 +40,8 @@ class ExecutionTerminated(RuntimeError):
 
     Notes
     -----
-    ``trigger`` 与 ``mode`` 是**正交**的两个维度：``mode`` 只回答「要不要撤挂单」，
-    ``trigger`` 只回答「是谁终止的」。总超时在检查点终止本轮执行，其 ``mode`` 为 ``graceful``
-    （不撤单，残留挂单交由下次执行开工前的 ``cancel_all_orders`` 清理）；人工终止的
-    ``mode`` 由调用方指定。因此**不能靠 ``mode`` 反推 ``trigger``**，反之亦然。
+    ``trigger`` 记录终止来源，``mode`` 决定是否请求撤单。人工终止时由调用方指定模式。
+    断线、外部委托和总超时使用 ``graceful``，本轮停止发新单，未决委托仍由账本跟踪。
     """
 
     def __init__(
@@ -59,7 +53,7 @@ class ExecutionTerminated(RuntimeError):
         acked_at: str | None = None,
         trigger: str = TERMINATION_TRIGGER_OPERATOR,
         forced: bool = False,
-        cancel_attempted: bool | None = None,
+        cancel_attempted: bool = False,
         cancel_unconfirmed: bool = False,
         cancel_details: dict[str, str] | None = None,
         cancel_outcomes: dict[str, dict[str, object]] | None = None,
@@ -152,9 +146,9 @@ class ExecutionTerminationController:
         # 人工请求的首次确认独立于超时或断线，后到请求不能沿用更早的时间。
         with self._ack_lock:
             if trigger == TERMINATION_TRIGGER_OPERATOR:
-                self._operator_ack = self._operator_ack or termination_ack_now()
+                self._operator_ack = self._operator_ack or clock_now_iso(tz=UTC)
                 ack = self._operator_ack
             else:
-                self._stop_ack = self._stop_ack or termination_ack_now()
+                self._stop_ack = self._stop_ack or clock_now_iso(tz=UTC)
                 ack = self._stop_ack
         raise ExecutionTerminated(reason=reason, mode=mode, acked_at=ack, trigger=trigger)

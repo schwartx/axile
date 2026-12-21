@@ -185,7 +185,7 @@ pub fn page(
         r.execution_time_us,
         EXISTS(SELECT 1 FROM execution_symbol_collection c WHERE c.record_id=r.id AND c.path='/symbol_results' AND c.node_kind='object'),
         (SELECT count(*) FROM account_trade t WHERE t.account_id=r.account_id AND t.execution_id=r.execution_id AND t.supplement IS NULL),
-        p.kind,k.id,k.triggered_at_us,k.channel,k.calendar_id,k.calendar_day,k.calendar_label,k.reason_code
+        p.kind,k.id,k.triggered_at_us,k.broker_type,k.calendar_id,k.calendar_day,k.calendar_label,k.reason_code
         FROM page p LEFT JOIN executerecord r ON p.kind=0 AND r.id=p.id
         LEFT JOIN schedule_skip k ON p.kind=1 AND k.id=p.id
         ORDER BY p.occurred_at DESC,p.id DESC,p.kind"
@@ -197,7 +197,7 @@ pub fn page(
             data.push(
                 json!({"kind":"schedule_skip","id":row.get::<_, i64>(15).map_err(database)?,
                 "occurred_at":crate::time_us::read(row,16).map_err(database)?,
-                "channel":row.get::<_, String>(17).map_err(database)?,
+                "broker_type":row.get::<_, String>(17).map_err(database)?,
                 "calendar_id":row.get::<_, String>(18).map_err(database)?,
                 "calendar_day":row.get::<_, String>(19).map_err(database)?,
                 "calendar_label":row.get::<_, String>(20).map_err(database)?,

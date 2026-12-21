@@ -141,7 +141,7 @@ impl Capture {
             .observe(
                 time,
                 topic,
-                Box::new(Fact::Channel(data)),
+                Box::new(Fact::Broker(data)),
                 size + size_of::<Fact>(),
             )
             .map_err(error)
@@ -280,7 +280,7 @@ impl Binding {
             return;
         }
         let mut key = trade.row.0.clone();
-        key.3 = key.3.trim().to_owned();
+        key.3 = activity::fill_id(&key).to_owned();
         pending.retain(|k| k != &key);
         self.capture_resolved(book, py, (*version, std::mem::take(pending)));
         let fact = book.booked_trade(&key);

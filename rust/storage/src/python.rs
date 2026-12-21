@@ -255,121 +255,6 @@ fn instrument_specs_save(
     json_to_py(py, &result)
 }
 
-#[pyfunction]
-fn control_open(
-    py: Python<'_>,
-    path: &str,
-    io: &Bound<'_, PyAny>,
-    now: i64,
-    risk: &Bound<'_, PyAny>,
-    active: Option<String>,
-) -> PyResult<()> {
-    let zone = io
-        .getattr("policy")?
-        .getattr("timezone")?
-        .extract::<String>()?;
-    let (day, start, end) =
-        crate::control_monitor::effective_window(now, &zone).map_err(PyTypeError::new_err)?;
-    let request = serde_json::json!({
-        "account_id": crate::control_policy_python::input(&io.getattr("account_id")?)?,
-        "control_date": day, "start_ms": start, "end_ms": end, "active_instance_id": active
-    });
-    let cached = risk
-        .call_method1("control_baseline", (&day, &zone))?
-        .extract::<Option<bool>>()?;
-    let baseline = py
-        .detach(|| {
-            let baseline = if cached.is_none() {
-                Some(crate::control_store::load_baseline(path, &request)?)
-            } else {
-                None
-            };
-            Ok::<_, AnalysisError>(baseline)
-        })
-        .map_err(raise)?;
-    io.setattr("started_at_ms", now)?;
-    io.setattr(
-        "monitor_incomplete",
-        baseline.as_ref().map(|b| b.incomplete).or(cached),
-    )?;
-    io.setattr("baseline", baseline)
-}
-
-#[pyfunction]
-fn control_flush(
-    py: Python<'_>,
-    path: &str,
-    io: &Bound<'_, PyAny>,
-    now: i64,
-    created: &str,
-    close: bool,
-) -> PyResult<(Vec<(String, i64)>, Option<String>)> {
-    let records = io.call_method0("flush_records")?;
-    let events = crate::control_policy_python::input(&records.get_item(1)?)?;
-    if !close && events.as_array().is_some_and(Vec::is_empty) {
-        return Ok((vec![], None));
-    }
-    let mut request =
-        serde_json::json!({"counter_deltas":[],"events":events,"warning_created_at":created});
-    let mut committed = Vec::new();
-    if close {
-        let deltas = records.get_item(0)?;
-        for row in deltas.try_iter()? {
-            let row = row?;
-            committed.push((
-                row.get_item("delta_uid")?.extract()?,
-                row.get_item("delta_count")?.extract()?,
-            ));
-        }
-        request["counter_deltas"] = crate::control_policy_python::input(&deltas)?;
-        let mut session = serde_json::json!({"finished_at_ms":now});
-        for key in [
-            "instance_id",
-            "account_id",
-            "execution_id",
-            "context_kind",
-            "source",
-            "started_at_ms",
-        ] {
-            session[key] = crate::control_policy_python::input(&io.getattr(key)?)?;
-        }
-        session["timezone"] =
-            crate::control_policy_python::input(&io.getattr("policy")?.getattr("timezone")?)?;
-        request["close_session"] = session;
-    }
-    let receipt = py
-        .detach(|| crate::control_store::flush_records(path, &request))
-        .map_err(raise)?;
-    Ok((
-        committed,
-        receipt["warning_error"].as_str().map(str::to_owned),
-    ))
-}
-
-#[pyfunction]
-fn control_recover(
-    py: Python<'_>,
-    path: &str,
-    deltas: &Bound<'_, PyAny>,
-    events: &Bound<'_, PyAny>,
-    created: &str,
-    sessions: &Bound<'_, PyAny>,
-) -> PyResult<()> {
-    let request = serde_json::json!({
-        "recover_sessions":crate::control_policy_python::input(sessions)?,
-        "counter_deltas":crate::control_policy_python::input(deltas)?,
-        "events":crate::control_policy_python::input(events)?,
-        "warning_created_at":created,
-    });
-    let receipt = py
-        .detach(|| crate::control_store::flush_records(path, &request))
-        .map_err(raise)?;
-    if let Some(error) = receipt["warning_error"].as_str() {
-        return Err(pyo3::exceptions::PyRuntimeError::new_err(error.to_owned()));
-    }
-    Ok(())
-}
-
 fn business_operation(
     py: Python<'_>,
     path: &str,
@@ -402,10 +287,10 @@ fn with_target_canonicalizer<T>(
     let Some(callback) = callback else {
         return task(None);
     };
-    task(Some(&|channel, symbols| {
+    task(Some(&|broker_type, symbols| {
         Python::attach(|py| {
             callback
-                .call1(py, (channel, symbols))?
+                .call1(py, (broker_type, symbols))?
                 .extract::<HashMap<String, String>>(py)
         })
         .map_err(|err| AnalysisError::new("ACCOUNT_TARGET_SYMBOL", err.to_string()))
@@ -422,23 +307,9 @@ fn account_target_view(
     let result = py
         .detach(|| {
             let request = business_request("account_target_view", request_json)?;
-            let channel = request["channel"].as_str().ok_or_else(|| {
-                AnalysisError::new("INVALID_REQUEST", "target channel must be a string")
-            })?;
-            let account_id = request["pairs"][0]["account_id"].as_i64().ok_or_else(|| {
-                AnalysisError::new("INVALID_REQUEST", "target account id must be an integer")
-            })?;
             with_target_canonicalizer(Some(&canonicalize), |aliases| {
                 crate::with_read_snapshot(Path::new(path), |connection| {
-                    let mut targets = crate::target_ops::account_targets_on(
-                        connection,
-                        &request["pairs"],
-                        aliases,
-                        |_| channel,
-                    )?;
-                    Ok(targets
-                        .remove(&account_id.to_string())
-                        .expect("requested account target"))
+                    crate::target_ops::account_target_on(connection, &request, aliases)
                 })
             })
         })
@@ -447,18 +318,18 @@ fn account_target_view(
 }
 
 #[pyfunction]
-#[pyo3(signature = (bundle_json, channel, canonicalize=None))]
+#[pyo3(signature = (bundle_json, broker_type, canonicalize=None))]
 fn project_target_view(
     py: Python<'_>,
     bundle_json: &str,
-    channel: &str,
+    broker_type: &str,
     canonicalize: Option<Py<PyAny>>,
 ) -> PyResult<Py<PyAny>> {
     let result = py
         .detach(|| {
             let bundle = business_request("target_operation", bundle_json)?;
             with_target_canonicalizer(canonicalize.as_ref(), |aliases| {
-                crate::target_view::account(&bundle, channel, aliases)
+                crate::target_view::account(&bundle, broker_type, aliases)
             })
         })
         .map_err(raise)?;
@@ -552,7 +423,6 @@ business_operations! { register_business_operations, business_operation, PyAny;
     execution_started => crate::receipts::start,
     execution_cancel_requested => crate::receipts::cancel,
     supplement_create_group => crate::supplements::create_group,
-    supplement_has_execution_steps => crate::supplements::has_execution_steps,
     supplement_cancel_groups => crate::supplements::cancel_groups,
     supplement_recover => crate::supplements::recover_supplements,
     resident_accounts => crate::schedule::resident_accounts,
@@ -807,9 +677,6 @@ fn settlement_trading_day(content: &str, day: &str) -> PyResult<String> {
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_function(wrap_pyfunction!(control_open, m)?)?;
-    m.add_function(wrap_pyfunction!(control_flush, m)?)?;
-    m.add_function(wrap_pyfunction!(control_recover, m)?)?;
     m.add_function(wrap_pyfunction!(instrument_specs_load, m)?)?;
     m.add_function(wrap_pyfunction!(instrument_specs_save, m)?)?;
     m.add_function(wrap_pyfunction!(settlement_trading_day, m)?)?;
@@ -826,6 +693,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     m.add_class::<Store>()?;
     m.add_class::<crate::control_monitor::QuotaMonitor>()?;
+    m.add_class::<crate::quota_mirror::QuotaChannel>()?;
+    m.add_class::<crate::quota_mirror::QuotaMirror>()?;
     m.add("TRANSFER_PACKAGE_VERSION", 1)?;
     m.add_class::<EvidenceCancellation>()?;
     crate::control_policy_python::register(m)?;

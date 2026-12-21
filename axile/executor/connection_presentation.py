@@ -1,4 +1,4 @@
-"""渠道无关的连接问题展示契约；内容不参与连接或执行判断。"""
+"""交易接口无关的连接问题展示契约；内容不参与连接或执行判断。"""
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -34,7 +34,7 @@ class ConnectionAction:
 
 @dataclass(kw_only=True)
 class ConnectionPresentation:
-    """渠道提供的动态故障内容，仅在详情接口返回。"""
+    """交易接口提供的动态故障内容，仅在详情接口返回。"""
 
     title: str | None = None
     summary: str | None = None
@@ -74,7 +74,7 @@ def connection_problem(
     facts_title: str = "已确认的信息",
     steps_title: str = "建议检查",
 ) -> dict[str, object]:
-    """供渠道组合常见信息块；事实与建议的具体文字由调用方决定。"""
+    """供交易接口组合常见信息块；事实与建议的具体文字由调用方决定。"""
     sections: list[dict[str, object]] = []
     if facts:
         sections.append(

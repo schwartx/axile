@@ -118,13 +118,13 @@ class Authorization(grpc.aio.ServerInterceptor):
                 if isinstance(exc, Busy):
                     await context.abort(grpc.StatusCode.ABORTED, str(exc))
                 if isinstance(exc, TimeoutError):
-                    await context.abort(grpc.StatusCode.DEADLINE_EXCEEDED, "渠道操作超时")
+                    await context.abort(grpc.StatusCode.DEADLINE_EXCEEDED, "交易接口操作超时")
                 if isinstance(exc, (ConnectionError, CatalogError)):
                     await context.abort(grpc.StatusCode.FAILED_PRECONDITION, "账户会话或合约来源不可用")
                 if isinstance(exc, LookupError):
                     await context.abort(grpc.StatusCode.NOT_FOUND, "未找到对应账户记录")
                 if isinstance(exc, NotImplementedError):
-                    await context.abort(grpc.StatusCode.UNIMPLEMENTED, "渠道不支持此操作")
+                    await context.abort(grpc.StatusCode.UNIMPLEMENTED, "交易接口不支持此操作")
                 if isinstance(exc, ValueError):
                     await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "请求参数或账户身份无效")
                 logger.exception("账户操作失败 method={}", handler_call_details.method)

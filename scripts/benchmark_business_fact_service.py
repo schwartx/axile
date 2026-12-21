@@ -215,7 +215,7 @@ async def serve(config: dict) -> None:
 
     def reject_subprocess(event, _arguments):
         if event == "subprocess.Popen":
-            raise AssertionError("Native analysis and channel subprocesses are disabled in this benchmark")
+            raise AssertionError("Native analysis and broker_type subprocesses are disabled in this benchmark")
 
     sys.addaudithook(reject_subprocess)
     listener = socket.socket()
@@ -651,7 +651,7 @@ def compare(args) -> None:
         "sample_seconds": SAMPLE_SECONDS,
         "native_analysis": "disabled equally",
         "limits": [
-            "No trading/channel/scheduler/analysis lifecycle and no live account acceptance",
+            "No trading/broker_type/scheduler/analysis lifecycle and no live account acceptance",
             "Cold is first use per endpoint in one fresh service; preceding endpoints may warm imports/DB; OS page cache is retained",
             "DB creation/migration excluded; full process peak includes app startup and untimed committed-evidence rereads",
             "Small repeat counts are descriptive and cannot establish production tail latency",
