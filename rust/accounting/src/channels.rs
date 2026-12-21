@@ -4,7 +4,7 @@ mod fills;
 pub mod gm;
 mod wallet;
 
-pub use fills::{confirmed, side, TotalsInput, Turnover};
+pub use fills::{confirmed, side, trade_id, TotalsInput, Turnover};
 use std::collections::HashMap;
 pub use wallet::{BalanceUpdate, WalletDetail, WalletFunds, WalletSnapshot};
 

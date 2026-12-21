@@ -1,6 +1,19 @@
 use crate::resident::{invalid, LedgerResult};
 use std::collections::HashMap;
 
+/// 上期所同一数字成交号在柜台回报和结算单中分别以空格和零补位。
+pub fn trade_id<'a>(exchange: &str, id: &'a str) -> &'a str {
+    if exchange != "SHFE" || !id.starts_with('0') || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return id;
+    }
+    let digits = id.trim_start_matches('0');
+    if digits.is_empty() {
+        "0"
+    } else {
+        digits
+    }
+}
+
 pub fn side(
     row: &crate::activity::TradeRow,
     cash_stock: bool,

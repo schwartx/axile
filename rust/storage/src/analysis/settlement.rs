@@ -12,17 +12,14 @@ use std::{
     path::Path,
 };
 
-// SHFE pads numeric trade IDs with spaces in CTP and zeros in statements.
 // Only normalize comparisons. Stored keys remain usable for audit and removal.
 pub(crate) fn trade_key(key: &str) -> String {
     let Some((prefix, id)) = key.rsplit_once(':') else {
         return key.into();
     };
-    if !key.starts_with("SHFE:") || id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
-        return key.into();
-    }
-    let digits = id.trim_start_matches('0');
-    format!("{prefix}:{}", if digits.is_empty() { "0" } else { digits })
+    let exchange = prefix.split(':').next().unwrap_or_default();
+    let id = axile_accounting::channels::trade_id(exchange, id);
+    format!("{prefix}:{id}")
 }
 
 pub(crate) fn register_trade_key(c: &Connection) -> rusqlite::Result<()> {
