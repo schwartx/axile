@@ -344,7 +344,17 @@ impl<'a> Trade<'a> {
             account.ledger.closed_result(account.clock.time_us())?
         } else {
             account.ledger.lock().initial_execution(Some(self.key), positions)?;
-            let result = driver::drive(account,self.key,self.control.clone(),plan,&self.facts,self.row["trigger_source"].as_str().unwrap(),snapshot)?;
+            let inputs = planning::Inputs {
+                trigger: self.row["trigger_source"].as_str().unwrap().into(),
+                account_id: account.account_id,
+                plan,
+                quantity: self.facts["target_mode"] == "quantity",
+                algorithm: self.facts["algorithm"].clone(),
+                product_algorithms: self.facts["product_algorithms"].clone(),
+                trade_rules: self.facts["trade_rules"].clone(),
+                stock_session: self.facts["stock_session"].clone(),
+            };
+            let result = driver::drive(account, self.key, self.control.clone(), inputs, snapshot)?;
             account.progress(self.key, "settling");
             result
         };

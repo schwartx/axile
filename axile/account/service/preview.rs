@@ -1,19 +1,10 @@
 //! 试算和正式执行使用同一套目标精度、合约窗口和账本定量。
 use super::{db, encode, pb, Account, Error, Result};
-use crate::runtime::execution::normalize;
-use axile_accounting::{conclusion, engine, sizing::Sizing};
+use crate::runtime::execution::{normalize, output::sizing_row};
+use axile_accounting::{conclusion, engine};
 use rust_decimal::{prelude::ToPrimitive, Decimal};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashSet};
-
-fn sizing_row(symbol: &str, size: Sizing, conversion: Value) -> Value {
-    let (equity, raw, target, current, step, unit, value, minimum, reason) = size.values;
-    json!({"symbol":symbol,"sizing_mode":size.mode,"account_weight":size.weight,"equity":equity,
-        "reference_price":size.price,"unit_multiplier":size.multiplier,"unit_notional":unit,
-        "target_notional":value,"raw_quantity":raw,"target_quantity":target,"current_quantity":current,
-        "quantity_step":step,"min_quantity":size.minimum,"min_notional":minimum,"reason_code":reason,
-        "status":if target.is_some() {"SIZED"}else{"UNAVAILABLE"},"value_conversion":if target.is_some() {conversion}else{Value::Null}})
-}
 
 fn delta(row: &mut Value, stock: bool) {
     let current = row["current_quantity"].as_f64();
@@ -183,7 +174,7 @@ impl Account {
             let planning = book.planning(inputs.iter().map(|(s, ..)| s.as_str()));
             for (symbol, weight, spec, conversion) in &inputs {
                 let size = planning.preview(symbol, *weight, spec)?;
-                decisions.insert(symbol.clone(), sizing_row(symbol, size, conversion.clone()));
+                decisions.insert(symbol.clone(), sizing_row(symbol, &size, conversion.clone()));
             }
             Ok(())
         })?;

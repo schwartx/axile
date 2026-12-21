@@ -2,7 +2,6 @@
 use super::engine::{Notification, PyCommand, PyOrderState, PyProgress};
 use super::planning::{build_plan, failure, ErrorRow, PlanRow};
 use super::{
-    assets::PyAssets,
     facts::PyTrade,
     ledger::{command_error, error, views},
     risk::PyRisk,
@@ -10,15 +9,10 @@ use super::{
 };
 use crate::runtime::quota::counters::{Permit, Shared};
 use axile_accounting::engine::{self, Driver, Intent};
-use axile_accounting::execution::Positions;
-use axile_accounting::resident::Key;
 use axile_accounting::resident::LedgerResult;
 use axile_accounting::sizing::Specification;
-use pyo3::{exceptions::PyRuntimeError, prelude::*, types::PyDict};
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-};
+use pyo3::{prelude::*, types::PyDict};
+use std::sync::{Arc, Mutex};
 #[pyclass(frozen, module = "axile.shared._native._trading")]
 pub(crate) struct Executor {
     driver: Mutex<Driver>,
@@ -253,26 +247,6 @@ impl Executor {
         self.authorize_request(&cmd.0, id, op, symbol, command, order)
             .map_err(error)
     }
-    pub(super) fn execution_result(
-        slf: &Bound<'_, Self>,
-        run: &str,
-        assets: &Bound<'_, PyAny>,
-    ) -> PyResult<Py<PyDict>> {
-        let engine = slf.get();
-        let summary = engine
-            .driver()
-            .engine_results(&engine.ledger.lock(), run)
-            .map_err(error)?;
-        let assets: Py<PyAssets> = if assets.is_callable() {
-            if let Some(issue) = summary.refresh_error.as_deref().filter(|s| !s.is_empty()) {
-                return Err(PyRuntimeError::new_err(issue.to_owned()));
-            }
-            assets.call0()?.extract()?
-        } else {
-            assets.extract()?
-        };
-        super::output::execution_result(slf.py(), summary, assets)
-    }
     pub(super) fn strategy_position(&self, run: &str, leg: u64) -> PyResult<PyProgress> {
         self.driver()
             .strategy_position(&self.ledger.lock(), run, leg)
@@ -344,18 +318,6 @@ impl Executor {
 pub(super) fn futures_scope(symbol: &str) -> Option<String> {
     axile_accounting::engine::futures_scope(symbol)
 }
-#[pyfunction]
-pub(super) fn clear_targets(
-    book: &Ledger,
-    include_frozen: bool,
-) -> PyResult<(Positions, Positions)> {
-    book.lock().clear_targets(include_frozen).map_err(error)
-}
-#[pyfunction]
-pub(super) fn closed_result(book: &Bound<'_, Ledger>) -> PyResult<Py<PyDict>> {
-    let closed = book.try_borrow()?.lock().closed_session();
-    super::output::closed_result(book.py(), closed)
-}
 // A portfolio preview is one read of the resident ledger. It cannot start or alter a plan.
 #[pyfunction]
 pub(super) fn preview_weights<'py>(
@@ -384,33 +346,4 @@ pub(super) fn preview_weights<'py>(
         )?;
     }
     Ok(out)
-}
-
-#[pyclass(name = "OrderSweep", module = "axile.shared._native._trading")]
-pub(super) struct PySweep(engine::Sweep);
-
-#[pymethods]
-impl PySweep {
-    #[new]
-    pub(super) fn new(book: &mut Ledger) -> PyResult<Self> {
-        engine::Sweep::begin(&mut book.lock())
-            .map(Self)
-            .map_err(error)
-    }
-    pub(super) fn advance(&mut self, book: &Ledger, issue: Option<ErrorRow>) -> Option<PyCommand> {
-        self.0.respond(issue.map(failure));
-        self.0.next(&book.lock(), false).map(|action| {
-            PyCommand(Arc::new(engine::Command {
-                ticket: 0,
-                symbol: String::new(),
-                leg: 0,
-                action,
-            }))
-        })
-    }
-
-    pub(super) fn finish(&self, book: &mut Ledger) -> (HashMap<Key, f64>, Option<(bool, String)>) {
-        let pending = self.0.pending(&book.lock());
-        (book.lock().cancel_deltas(), pending)
-    }
 }

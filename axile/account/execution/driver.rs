@@ -1,8 +1,6 @@
 //! 账户的阻塞工作线程推进引擎。插件只接收命令和完成通知，不参与定时和额度调度。
 use super::{
-    assets::PyAssets,
-    executor::Executor,
-    planning::{Inputs, PreparedExecution},
+    algorithm::Strategy, assets::PyAssets, context::Leg, executor::Executor, planning::Inputs,
     Control, Ledger,
 };
 use crate::runtime::{
@@ -10,7 +8,7 @@ use crate::runtime::{
     Account, Error, Result,
 };
 use axile_accounting::engine::{Action, Command, Failure, Reply};
-use pyo3::{prelude::*, types::PyDict};
+use pyo3::prelude::*;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -32,8 +30,8 @@ pub(super) struct Run {
     pub owner: Py<PyAny>,
     pub book: Py<Ledger>,
     pub snapshot: Mutex<Py<PyAssets>>,
-    pub strategies: Py<PyDict>,
-    pub legs: Py<PyDict>,
+    pub strategies: Mutex<HashMap<String, Strategy>>,
+    pub legs: Mutex<HashMap<u64, Py<Leg>>>,
     pub(super) waiting: Mutex<HashMap<u64, (u64, Py<PyAny>)>>,
     pub(super) runner: Py<PyAny>,
     pub(super) event_loop: Py<PyAny>,
@@ -176,13 +174,11 @@ impl Run {
     }
 }
 
-pub(crate) fn drive(
+pub(super) fn drive(
     account: &Account,
     key: &str,
     control: Arc<Control>,
-    mut plan: PreparedExecution,
-    facts: &Value,
-    trigger: &str,
+    mut inputs: Inputs,
     snapshot: pyo3::Py<PyAssets>,
 ) -> Result<Value> {
     let session = account
@@ -200,15 +196,9 @@ pub(crate) fn drive(
         control.deadline(),
         (account.descriptor()["check_orders"] == true, true),
         limit.map_or(n, |v| v.min(n)),
-        plan.start.take().unwrap(),
+        inputs.plan.start.take().unwrap(),
         session.identity.instance_id.clone(),
     )?;
-    let inputs = Inputs {
-        facts: facts.clone(),
-        trigger: trigger.into(),
-        account_id: account.account_id,
-        deadlines: plan.deadlines,
-    };
     let handle = Run::start(
         &account.sdk,
         key,
@@ -248,5 +238,5 @@ pub(crate) fn drive(
         closed?;
         driver.engine_results(&engine.ledger.lock(), key)?
     };
-    run.output(summary)
+    Python::attach(|py| Ok(super::output::result(py, run, summary)?))
 }

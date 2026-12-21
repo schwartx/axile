@@ -25,18 +25,18 @@ spec = importlib.util.spec_from_file_location(name, sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 def verify_trading(module):
-    if not all(callable(getattr(module, entry, None)) for entry in ('Risk', 'Executor', 'Leg', 'Quota', 'dispatch', 'start_account_storage', 'mark_contracts', 'settle_follow', 'AccountLedger', 'ReplayCapture', 'prepare_execution', 'product_deadlines', 'volume_bounds')):
+    if not all(callable(getattr(module, entry, None)) for entry in ('Risk', 'Executor', 'Leg', 'Quota', 'dispatch', 'start_account_storage', 'mark_contracts', 'settle_follow', 'AccountLedger', 'ReplayCapture', 'prepare_execution', 'volume_bounds')):
         raise RuntimeError('Missing trading functions')
     if not module.futures_close_presets(True) or not module.futures_close_presets(False):
         raise RuntimeError('Missing futures close presets')
     if not all(callable(getattr(module.AccountLedger, method, None)) for method in ('bind_replay', 'initial_execution')):
         raise RuntimeError('Missing account ledger')
-    if not all(callable(getattr(module, name, None)) for name in ('OrderSweep','preview_weights','clear_targets','closed_result','stage_execution','futures_scope')):
+    if not all(callable(getattr(module, name, None)) for name in ('cancel_all_orders', 'preview_weights', 'futures_scope')):
         raise RuntimeError('Missing account operations')
     if not all(callable(getattr(module.Risk, method, None)) for method in ('open_control', 'open_message', 'control_snapshot', 'flush_control',
             'wait_control', 'close_control', 'interrupt', 'control_fields', 'control_mirror', 'confirm', 'finish')):
         raise RuntimeError('Missing account risk control')
-    if not all(callable(getattr(module.Executor, method, None)) for method in ('advance', 'respond', 'strategy_position', 'execution_result')):
+    if not all(callable(getattr(module.Executor, method, None)) for method in ('advance', 'respond', 'strategy_position', 'strategy_finished')):
         raise RuntimeError('Missing execution engine')
     if not all(callable(getattr(module.MarketFeed, method, None)) for method in ('quote', 'watch', 'request', 'close')):
         raise RuntimeError('Missing execution market feed')

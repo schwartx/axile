@@ -254,7 +254,7 @@ pub(super) fn filled_ratio(row: &OrderRow) -> f64 {
     }
 }
 
-fn order(row: &OrderRow, execution: Option<String>) -> Value {
+pub(in crate::runtime) fn order(row: &OrderRow, execution: Option<String>) -> Value {
     let mut value = order_fields(row);
     let fields = &row.1;
     value["direction"] = json!(fields.0);

@@ -54,31 +54,16 @@ pub(super) fn sizing_model<'py>(
     symbol: &str,
     sizing: &Sizing,
 ) -> PyResult<Bound<'py, TargetSizingDecision>> {
-    let (equity, raw, target, current, step, unit, value, minimum, reason) = sizing.values;
+    let row = super::output::sizing_row(symbol, sizing, serde_json::Value::Null);
+    let fields = axile_storage::python::json_to_py(py, &row)?;
+    let status = row["status"].as_str().unwrap();
+    fields
+        .bind(py)
+        .set_item("status", member(py, "TargetSizingStatus", status)?)?;
     let model = Bound::new(py, TargetSizingDecision)?;
-    let fields = model.getattr("__dict__")?;
-    fields.set_item("symbol", symbol)?;
-    fields.set_item("sizing_mode", &sizing.mode)?;
-    fields.set_item("account_weight", sizing.weight)?;
-    fields.set_item("equity", equity)?;
-    fields.set_item("reference_price", sizing.price)?;
-    fields.set_item("unit_multiplier", sizing.multiplier)?;
-    fields.set_item("unit_notional", unit)?;
-    fields.set_item("target_notional", value)?;
-    fields.set_item("raw_quantity", raw)?;
-    fields.set_item("target_quantity", target)?;
-    fields.set_item("current_quantity", current)?;
-    fields.set_item("quantity_step", step)?;
-    fields.set_item("min_quantity", sizing.minimum)?;
-    fields.set_item("min_notional", minimum)?;
-    fields.set_item("reason_code", reason)?;
-    let status = if target.is_some() {
-        "SIZED"
-    } else {
-        "UNAVAILABLE"
-    };
-    fields.set_item("status", member(py, "TargetSizingStatus", status)?)?;
-    fields.set_item("value_conversion", py.None())?;
+    model
+        .getattr("__dict__")?
+        .call_method1("update", (fields,))?;
     Ok(model)
 }
 

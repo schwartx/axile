@@ -3,7 +3,7 @@ use super::{
     driver::Run,
     codec::observed,
     commands::{execution_error, rejected, truth},
-    context::{validate_quote, Leg},
+    context::validate_quote,
     dispatch,
     engine::PyCommand,
     ledger,
@@ -63,9 +63,7 @@ impl Run {
         invalidate_assets(&self.engine.ledger, self.book.bind(py))
     }
     fn allows(&self, symbol: &str) -> bool {
-        self
-            .inputs
-            .allows(symbol, self.control.clock.time_us() as f64 / 1e6)
+        self.inputs.plan.allows(symbol, self.control.clock.time_us() as f64 / 1e6)
     }
 }
 
@@ -143,11 +141,18 @@ impl Request {
             unreachable!()
         };
         let owner = self.owner.bind(py);
-        let strategy = run.get().strategy(py, &cmd.get().0.symbol)?;
+        let (rules, conversion) = {
+            let strategies = run.get().strategies.lock().unwrap();
+            let strategy = &strategies[&cmd.get().0.symbol];
+            (
+                strategy.rules.clone_ref(py),
+                strategy.conversion.as_ref().map(|item| item.clone_ref(py)),
+            )
+        };
         let kw = PyDict::new(py);
         if owner.getattr("order_param_model")?.eq("offset")? {
             kw.set_item("offset_flag", s.offset)?;
-            kw.set_item("trade_rule", strategy.get_item("rules")?)?;
+            kw.set_item("trade_rule", rules)?;
         }
         if let Some(side) = s.side {
             kw.set_item("position_side", side)?;
@@ -167,9 +172,8 @@ impl Request {
             ),
             Some(&kw),
         )?;
-        let pricing = strategy.get_item("pricing")?;
-        if !pricing.is_none() {
-            order = order.call_method1("with_conversion", (pricing.getattr("conversion")?,))?;
+        if let Some(conversion) = conversion {
+            order = order.call_method1("with_conversion", (conversion,))?;
         }
         let run = run.get();
         let wake = self.ledger.submitted(
@@ -431,16 +435,13 @@ pub(super) fn submit(
     let owner = run.owner.bind(py);
     let broker = owner.getattr("broker")?;
     let symbol = &cmd.get().0.symbol;
-    let quote = run
+    let leg = run
         .legs
-        .bind(py)
-        .get_item(cmd.get().0.leg)?
-        .map(|v| {
-            v.cast_into::<Leg>()
-                .map(|leg| leg.get().decision(py, sub.intent))
-        })
-        .transpose()?
-        .flatten();
+        .lock()
+        .unwrap()
+        .get(&cmd.get().0.leg)
+        .map(|leg| leg.clone_ref(py));
+    let quote = leg.and_then(|leg| leg.get().decision(py, sub.intent));
     if quote.is_none() {
         return Err(execution_error(
             py,
@@ -483,7 +484,7 @@ pub(super) fn submit(
     };
     let order = req.invoke(py)?;
     let id: String = order.getattr("order_id")?.extract()?;
-    let algorithm: String = run.strategy(py, symbol)?.get_item("name")?.extract()?;
+    let algorithm = run.strategies.lock().unwrap()[symbol].name.clone();
     let context = serde_json::json!({
         "trigger_source": run.inputs.trigger,
         "account_id": run.inputs.account_id,

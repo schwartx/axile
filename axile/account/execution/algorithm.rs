@@ -1,7 +1,6 @@
 //! 一轮算法共享 Rust 驱动和账本。只有策略协程和 Future 回调在 asyncio 线程运行。
 use super::{
-    commands, context::Leg, dispatch, engine::PyCommand, executor::Executor, output, payload,
-    Ledger, PyTrade,
+    commands, context::Leg, dispatch, engine::PyCommand, executor::Executor, Ledger, PyTrade,
 };
 use crate::runtime::{
     broker::Broker,
@@ -15,15 +14,24 @@ use crate::runtime::{
     quota::session::Session,
     Result,
 };
-use axile_accounting::engine::{Command, Notice, Reply, Summary};
+use axile_accounting::engine::{Command, Notice, Reply};
 use pyo3::{exceptions::PyMemoryError, prelude::*, types::PyDict};
-use serde_json::Value;
 use std::sync::{Arc, Mutex};
 
+pub(super) struct Strategy {
+    pub name: String,
+    pub memory: Py<PyDict>,
+    pub initial: Option<Py<super::price::PyPrice>>,
+    pub reference: Option<Py<super::price::PyPrice>>,
+    pub conversion: Option<Py<PyAny>>,
+    pub rejection: Option<Py<PyAny>>,
+    pub function: Option<Py<PyAny>>,
+    pub params: Py<PyAny>,
+    pub rules: Py<PyAny>,
+    pub tick: Option<f64>,
+}
+
 impl Run {
-    pub fn strategy<'py>(&self, py: Python<'py>, symbol: &str) -> PyResult<Bound<'py, PyAny>> {
-        self.strategies.bind(py).as_any().get_item(symbol)
-    }
     pub fn suspend<'py>(
         slf: &Bound<'py, Self>,
         ticket: u64,
@@ -55,9 +63,9 @@ impl Run {
         for f in futures {
             f.call_method0(py, "cancel")?;
         }
-        let ctx = self.legs.bind(py).call_method1("pop", (leg, py.None()))?;
-        if !ctx.is_none() {
-            Leg::close(ctx.cast::<Leg>()?)?;
+        let ctx = self.legs.lock().unwrap().remove(&leg);
+        if let Some(ctx) = ctx {
+            Leg::close(ctx.bind(py))?;
         }
         Ok(())
     }
@@ -145,8 +153,8 @@ impl Run {
                     control,
                     completed: Default::default(),
                     snapshot: Mutex::new(snapshot),
-                    strategies: PyDict::new(py).unbind(),
-                    legs: PyDict::new(py).unbind(),
+                    strategies: Mutex::default(),
+                    legs: Mutex::default(),
                     waiting: Mutex::default(),
                     event_loop: runner.getattr("loop")?.unbind(),
                     runner: runner.unbind(),
@@ -219,13 +227,11 @@ impl Run {
         Python::attach(|py| {
             self.book.setattr(py, "on_change", py.None())?;
             self.runner.call_method0(py, "close")?;
-            for leg in self.legs.bind(py).keys().extract::<Vec<u64>>()? {
+            let legs: Vec<_> = self.legs.lock().unwrap().keys().copied().collect();
+            for leg in legs {
                 self.close_leg(py, leg)?;
             }
             Ok(())
         })
-    }
-    pub(super) fn output(&self, summary: Summary) -> Result<Value> {
-        Python::attach(|py| Ok(payload(&output::result(py, self, summary)?)?))
     }
 }

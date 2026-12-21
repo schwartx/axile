@@ -1,43 +1,69 @@
 //! 执行目标、品种交易窗口和委托限制在同一轮计划上冻结。
-use super::{driver::Run, engine::PyCommand};
+use super::{algorithm::Strategy, driver::Run};
+use crate::runtime::ledger::Ledger;
+use axile_accounting::engine::{self, Plan, Rules};
 use axile_storage::python::json_to_py;
 use pyo3::{
     exceptions::{PyTypeError, PyValueError},
     prelude::*,
     types::{PyDict, PyTuple},
 };
-use crate::runtime::ledger::Ledger;
-use axile_accounting::engine::{self,Plan,Rules};
-use std::{collections::{HashMap,HashSet},sync::Arc};
 use serde_json::Value;
-pub(crate) type Market=(String,bool,i64,u16,Option<i64>);
-pub(crate) struct PreparedExecution{
-    pub start:Option<engine::Start>,
-    pub deadlines:Arc<engine::Deadlines>,
-    pub all_closed:bool,
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+pub(crate) type Market = (String, bool, i64, u16, Option<i64>);
+#[pyclass]
+pub(crate) struct PreparedExecution {
+    pub start: Option<engine::Start>,
+    pub deadlines: Arc<engine::Deadlines>,
+    #[pyo3(get)]
+    pub all_closed: bool,
 }
-impl PreparedExecution{
-    pub fn closed_symbols(&self)->Vec<String>{self.start.as_ref().map(|s|s.targets.closed_symbols()).unwrap_or_default()}
-}
-pub(crate) struct Inputs{
-    pub facts:Value,
-    pub trigger:String,
-    pub account_id:i64,
-    pub deadlines:Arc<engine::Deadlines>,
-}
-impl Inputs{
-    pub fn allows(&self,symbol:&str,now:f64)->bool{
-        self.deadlines.get(symbol).is_some_and(|end|end.is_none_or(|t|now<t as f64))
+
+#[pymethods]
+impl PreparedExecution {
+    #[getter]
+    pub fn closed_symbols(&self) -> Vec<String> {
+        self.start
+            .as_ref()
+            .map(|s| s.targets.closed_symbols())
+            .unwrap_or_default()
     }
-    pub fn algorithm(&self,product:Option<&str>)->&Value{
-        product.and_then(|code|self.facts["product_algorithms"].get(code)).unwrap_or(&self.facts["algorithm"])
+
+    pub fn allows(&self, symbol: &str, now: f64) -> bool {
+        self.deadlines
+            .get(symbol)
+            .is_some_and(|end| end.is_none_or(|t| now < t as f64))
     }
-    pub fn rules(&self,symbol:&str)->Value{
-        let mut rule=self.facts["trade_rules"].get(symbol).cloned().unwrap_or_else(||serde_json::json!({}));
-        if self.facts["target_mode"]=="quantity"{rule["sizing_mode"]="quantity".into();}
+}
+
+pub(super) struct Inputs {
+    pub trigger: String,
+    pub account_id: i64,
+    pub plan: PreparedExecution,
+    pub quantity: bool,
+    pub algorithm: Value,
+    pub product_algorithms: Value,
+    pub trade_rules: Value,
+    pub stock_session: Value,
+}
+
+impl Inputs {
+    fn rules(&self, symbol: &str) -> Value {
+        let mut rule = self
+            .trade_rules
+            .get(symbol)
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}));
+        if self.quantity {
+            rule["sizing_mode"] = "quantity".into();
+        }
         rule
     }
 }
+
 pub(crate) fn deadlines(market: Market, symbols: Vec<String>) -> Result<engine::Deadlines, String> {
     let (session, open, midnight, now, end) = market;
     if !open {
@@ -186,37 +212,34 @@ pub(crate) fn failure((code, message, blocked, retry_after): ErrorRow) -> engine
     }
 }
 
-
-
-pub(super) fn algorithm<'py>(py: Python<'py>, run: &Run, symbol: &str) -> PyResult<Bound<'py, PyAny>> {
+pub(super) fn algorithm<'a>(py: Python<'_>, run: &'a Run, symbol: &str) -> PyResult<&'a Value> {
     let inputs = &run.inputs;
-    let product: Option<String> = if inputs.facts["product_algorithms"]
+    let product: Option<String> = if inputs
+        .product_algorithms
         .as_object()
         .is_some_and(|items| !items.is_empty())
     {
         Some(
             py.import("axile.shared.request")?
-                .call_method1(
-                    "product_key",
-                    (&run.session.identity.broker_type, symbol),
-                )?
+                .call_method1("product_key", (&run.session.identity.broker_type, symbol))?
                 .extract()?,
         )
     } else {
         None
     };
-    Ok(json_to_py(py, inputs.algorithm(product.as_deref()))?.into_bound(py))
+    Ok(product
+        .and_then(|code| inputs.product_algorithms.get(&code))
+        .unwrap_or(&inputs.algorithm))
 }
 
-pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &PyCommand) -> PyResult<engine::Reply> {
+pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult<engine::Reply> {
     let owner = run.owner.bind(py);
     let broker = owner.getattr("broker")?;
     let model = owner.getattr("order_param_model")?;
     let offset = model.eq("offset")?;
     let inputs = &run.inputs;
-    let quantity = inputs.facts["target_mode"] == "quantity";
     let assets = run.snapshot.lock().unwrap().clone_ref(py);
-    let candidates = cmd.0.planning_inputs(quantity && offset);
+    let candidates = cmd.planning_inputs(inputs.quantity && offset);
     let pricing = py.import("axile.shared.pricing")?;
     let priced = pricing.getattr("Pricing")?;
     let converted = pricing.getattr("ConvertedPricing")?;
@@ -240,7 +263,6 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &PyCommand) -> PyResult<engin
         rows.push((symbol, weight, rule));
     }
     let (blocking, refs, unchanged) = cmd
-        .0
         .quote_requests(&run.engine.ledger.lock(), facts)
         .map_err(super::ledger::error)?;
     let quotes = owner.call_method1("planning_quotes", (blocking, PyTuple::new(py, refs)?))?;
@@ -273,26 +295,38 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &PyCommand) -> PyResult<engin
             (pair.get_item(0)?, pair.get_item(1)?.extract()?)
         };
         let config = algorithm(py, run, symbol)?;
-        let name: String = config.get_item("method")?.extract()?;
-        let strategies = run.strategies.bind(py);
-        let strategy = match strategies.get_item(symbol)? {
-            Some(s) => s.cast_into::<PyDict>()?,
-            None => {
-                let s = PyDict::new(py);
-                s.set_item("name", &name)?;
-                s.set_item("memory", PyDict::new(py))?;
-                s.set_item("initial", py.None())?;
-                strategies.set_item(symbol, &s)?;
-                s
-            }
-        };
+        let name = config["method"]
+            .as_str()
+            .ok_or_else(|| PyValueError::new_err("缺少算法名称"))?;
         let accepted = spec.is_instance(&priced)?;
-        if accepted || (!strategy.contains("function")? && !quote.is_none()) {
-            strategy.set_item("initial", &quote)?;
+        let conversion = if spec.is_instance(&converted)? {
+            Some(spec.getattr("conversion")?.unbind())
+        } else {
+            None
+        };
+        let initial = quote.extract()?;
+        let reference_tick = reference.extract()?;
+        {
+            let mut strategies = run.strategies.lock().unwrap();
+            let strategy = strategies.entry(symbol.into()).or_insert_with(|| Strategy {
+                name: name.into(),
+                memory: PyDict::new(py).unbind(),
+                initial: None,
+                reference: None,
+                conversion: None,
+                rejection: None,
+                function: None,
+                params: py.None(),
+                rules: py.None(),
+                tick: None,
+            });
+            if accepted || (strategy.function.is_none() && !quote.is_none()) {
+                strategy.initial = initial;
+            }
+            strategy.conversion = conversion;
+            strategy.rejection = (!accepted).then(|| spec.clone().unbind());
+            strategy.reference = reference_tick;
         }
-        strategy.set_item("pricing", spec.is_instance(&converted)?.then_some(&spec))?;
-        strategy.set_item("rejection", (!accepted).then_some(&spec))?;
-        strategy.set_item("reference", &reference)?;
         if !accepted {
             errors.push(engine::pricing_rejection((
                 symbol.into(),
@@ -302,16 +336,16 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &PyCommand) -> PyResult<engin
             )));
             continue;
         }
-        let session = &inputs.facts["stock_session"];
+        let session = &inputs.stock_session;
         if !session.is_null() {
             rule.set_item("stock_session", json_to_py(py, session)?)?;
         }
         let meta = py.import("axile.algorithms.core.base")?.call_method1(
             "resolve_algorithm_metadata",
-            (&name, owner.getattr("broker_type")?, &model),
+            (name, owner.getattr("broker_type")?, &model),
         )?;
         let params = meta
-            .call_method1("parse_params", (config.call_method1("get", ("params",))?,))
+            .call_method1("parse_params", (json_to_py(py, &config["params"])?,))
             .map_err(|err| {
                 if err.is_instance_of::<PyValueError>(py) || err.is_instance_of::<PyTypeError>(py) {
                     if let Ok(exc) = py.import("axile.shared.request").and_then(|m| {
@@ -333,10 +367,15 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &PyCommand) -> PyResult<engin
                 (symbol, if quote.is_none() { &reference } else { &quote }),
             )?
             .extract()?;
-        strategy.set_item("tick", tick)?;
-        strategy.set_item("function", meta.getattr("func")?)?;
-        strategy.set_item("params", params)?;
-        strategy.set_item("rules", &rule)?;
+        let function = meta.getattr("func")?.unbind();
+        {
+            let mut strategies = run.strategies.lock().unwrap();
+            let strategy = strategies.get_mut(symbol).unwrap();
+            strategy.tick = tick;
+            strategy.function = Some(function);
+            strategy.params = params.unbind();
+            strategy.rules = rule.clone().unbind();
+        }
         let mut policy = None;
         let mut bounds = ((None, None), (None, None));
         if offset {
@@ -364,18 +403,24 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &PyCommand) -> PyResult<engin
         } else {
             None
         };
-        plans.push(build_plan((
-            symbol.into(),
-            spec.extract()?,
-            model.extract()?,
-            meta.getattr("option_exercise")?.extract()?,
-            tick,
-            bounds.0,
-            bounds.1,
-            cap,
-            policy,
-        )).map_err(PyValueError::new_err)?);
+        plans.push(
+            build_plan((
+                symbol.into(),
+                spec.extract()?,
+                model.extract()?,
+                meta.getattr("option_exercise")?.extract()?,
+                tick,
+                bounds.0,
+                bounds.1,
+                cap,
+                policy,
+            ))
+            .map_err(PyValueError::new_err)?,
+        );
     }
-    Ok(engine::Reply {plans: Some(plans), rejections: errors, ..Default::default()})
+    Ok(engine::Reply {
+        plans: Some(plans),
+        rejections: errors,
+        ..Default::default()
+    })
 }
-

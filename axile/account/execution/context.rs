@@ -19,6 +19,7 @@ use std::sync::{
 #[pyclass(frozen, subclass, module = "axile.shared._native._trading")]
 pub(super) struct Leg {
     run: Py<Run>,
+    function: Py<PyAny>,
     id: u64,
     #[pyo3(get)]
     symbol: String,
@@ -75,37 +76,46 @@ impl Leg {
     fn new(py: Python<'_>, run: Py<Run>, cmd: &PyCommand) -> PyResult<Self> {
         let id = cmd.0.leg;
         let symbol = cmd.0.symbol.clone();
-        let strategy = run.get().strategy(py, &symbol)?;
+        let strategies = run.get().strategies.lock().unwrap();
+        let strategy = strategies
+            .get(&symbol)
+            .ok_or_else(|| PyRuntimeError::new_err("品种未完成规划"))?;
+        let function = strategy
+            .function
+            .as_ref()
+            .ok_or_else(|| PyRuntimeError::new_err("品种未配置执行算法"))?;
         let feed = PyFeed::new(
             run.get().key.clone(),
             id,
             symbol.clone(),
-            strategy.get_item("initial")?.extract()?,
+            strategy.initial.as_ref().map(|v| v.clone_ref(py)),
         );
         Ok(Self {
-            run,
+            run: run.clone_ref(py),
+            function: function.clone_ref(py),
             id,
             symbol,
             feed: Mutex::new(feed),
             active: true.into(),
-            params: strategy.get_item("params")?.unbind(),
-            memory: strategy.get_item("memory")?.unbind(),
-            rules: strategy.get_item("rules")?.unbind(),
-            tick_size: strategy.get_item("tick")?.extract()?,
+            params: strategy.params.clone_ref(py),
+            memory: strategy.memory.clone_ref(py).into_any(),
+            rules: strategy.rules.clone_ref(py),
+            tick_size: strategy.tick,
         })
     }
     fn _invoke<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
         let leg = slf.get();
         let py = slf.py();
         let run = leg.run.get();
-        run.legs.bind(py).set_item(leg.id, slf)?;
+        run.legs
+            .lock()
+            .unwrap()
+            .insert(leg.id, slf.clone().unbind());
         leg.dispatcher(py)?.call_method1(
             "register_price_callback",
             (slf.getattr("_quote")?, [&leg.symbol]),
         )?;
-        run.strategy(py, &leg.symbol)?
-            .get_item("function")?
-            .call1((slf,))
+        leg.function.bind(py).call1((slf,))
     }
     fn _quote(&self, py: Python<'_>, data: Py<PyPrice>) -> PyResult<()> {
         let run = self.run.get();

@@ -110,12 +110,15 @@ pub(super) fn perform(slf: &Bound<'_, Run>, cmd: &Bound<'_, PyCommand>) -> PyRes
     let action = &cmd.get().0.action;
     let mut reply = Reply::default();
     match action {
-        Action::Plan(_) => return planning::plan(py, run, cmd.get()),
+        Action::Plan(_) => return planning::plan(py, run, &cmd.get().0),
         Action::Subscribe(symbols) => {
             let quotes = owner.call_method1("subscribe", (symbols.clone(),))?;
             for symbol in symbols {
-                run.strategy(py, symbol)?
-                    .set_item("initial", quotes.call_method1("get", (symbol,))?)?;
+                let initial = quotes.call_method1("get", (symbol,))?.extract()?;
+                let mut strategies = run.strategies.lock().unwrap();
+                let strategy = strategies.get_mut(symbol)
+                    .ok_or_else(|| pyo3::exceptions::PyKeyError::new_err(symbol.clone()))?;
+                strategy.initial = initial;
             }
         }
         Action::Submit(sub) => reply.id = Some(orders::submit(slf, cmd, sub)?),
@@ -154,9 +157,8 @@ pub(super) fn perform(slf: &Bound<'_, Run>, cmd: &Bound<'_, PyCommand>) -> PyRes
                 let data = PyDict::new(py);
                 data.set_item("order_ref", &reply.id)?;
                 data.set_item("final_status", &reply.exercise_status)?;
-                run.strategy(py, symbol)?
-                    .get_item("memory")?
-                    .set_item("option_action", data)?;
+                let memory = run.strategies.lock().unwrap()[symbol].memory.clone_ref(py);
+                memory.bind(py).set_item("option_action", data)?;
             }
         }
         Action::RefreshCash => refresh(py, run)?,

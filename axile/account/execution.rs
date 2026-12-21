@@ -5,7 +5,7 @@ mod context;
 pub(crate) mod engine;
 pub(super) mod executor;
 pub(super) mod orders;
-mod output;
+pub(super) mod output;
 mod feed;
 pub(crate) mod request;
 pub(crate) mod planning;
@@ -367,19 +367,14 @@ pub(super) fn register(m: &pyo3::Bound<'_, pyo3::types::PyModule>) -> pyo3::PyRe
     m.add_class::<feed::PyFeed>()?;
     m.add_function(wrap_pyfunction!(request::position_targets, m)?)?;
     m.add_function(wrap_pyfunction!(request::prepare_execution, m)?)?;
-    m.add_function(wrap_pyfunction!(request::product_deadlines, m)?)?;
     m.add_function(wrap_pyfunction!(engine::volume_bounds, m)?)?;
     m.add_class::<engine::PyCommand>()?;
     m.add_class::<engine::PyOrderState>()?;
     m.add_class::<engine::PyProgress>()?;
     m.add_function(wrap_pyfunction!(executor::preview_weights, m)?)?;
-    m.add_function(wrap_pyfunction!(executor::closed_result, m)?)?;
-    m.add_function(wrap_pyfunction!(output::stage_execution, m)?)?;
-    m.add_function(wrap_pyfunction!(executor::clear_targets, m)?)?;
     m.add_function(wrap_pyfunction!(executor::futures_scope, m)?)?;
     m.add_class::<executor::Executor>()?;
     m.add_class::<context::Leg>()?;
     m.add_function(wrap_pyfunction!(commands::cancel_all_orders, m)?)?;
-    m.add_class::<executor::PySweep>()?;
     Ok(())
 }
