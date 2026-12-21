@@ -51,6 +51,14 @@ fn trade_key(symbol: &str, text: &str, exchange: &str, day: &str) -> Option<Stri
     Some(format!("{symbol}:{text}"))
 }
 
+pub(crate) fn ctp_direction(code: Option<&str>, has_offset: bool) -> Option<&'static str> {
+    match (has_offset, code?) {
+        (true, "0") => Some("BUY"),
+        (true, "1") => Some("SELL"),
+        _ => None,
+    }
+}
+
 pub fn conversion_reference(value: &Conversion) -> Value {
     let index = |v: &axile_accounting::assets::Index| {
         json!({

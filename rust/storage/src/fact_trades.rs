@@ -2,6 +2,7 @@
 
 use rusqlite::{Connection, Statement};
 
+use crate::business_facts_ops::result_trades::ctp_direction;
 use crate::fact_prices::positive;
 use crate::fact_ticks::Prices;
 
@@ -114,9 +115,11 @@ impl<'a> TradeReader<'a> {
             ) = row.map_err(|error| error.to_string())?;
             let side = if matches!(order_side.as_str(), "buy" | "sell") {
                 order_side
+            } else if let Some(side) = ctp_direction(extra_side.as_deref(), path.is_some()) {
+                side.to_ascii_lowercase()
             } else {
                 extra_side
-                    .map(|side| side.to_lowercase())
+                    .map(|side| side.to_ascii_lowercase())
                     .filter(|side| matches!(side.as_str(), "buy" | "sell"))
                     .unwrap_or_else(|| "none".into())
             };

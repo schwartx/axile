@@ -4,6 +4,7 @@ use crate::business_facts_ops::encode::{
     join_pointer as pointer, INPUT_FACTS, ORDER_FACTS, TICK_FACTS, TRADE_FACTS,
 };
 use crate::business_facts_ops::result_symbols::TICK_FIELDS;
+use crate::business_facts_ops::result_trades::ctp_direction;
 use rusqlite::{types::ValueRef, Connection, Row};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -991,6 +992,14 @@ fn symbols(conn: &Connection, id: &Value, result: &mut Object) -> Result<(), Str
     }
     Ok(())
 }
+fn restore_trade(view: &mut Object) {
+    restore_facts(view, TRADE_FACTS);
+    let code = view.get("direction").and_then(Value::as_str);
+    if let Some(side) = ctp_direction(code, view.contains_key("offset_flag")) {
+        view.insert("direction".into(), json!(side));
+    }
+}
+
 pub(crate) fn collections(
     conn: &Connection,
     id: &Value,
@@ -1056,13 +1065,10 @@ pub(crate) fn collections(
                     continue;
                 }
                 let mut view = fields(&row, specs)?;
-                restore_facts(&mut view, if trade { TRADE_FACTS } else { ORDER_FACTS });
-                if trade && view.contains_key("offset_flag") {
-                    match view.get("direction").and_then(Value::as_str) {
-                        Some("0") => view["direction"] = json!("BUY"),
-                        Some("1") => view["direction"] = json!("SELL"),
-                        _ => {}
-                    }
+                if trade {
+                    restore_trade(&mut view);
+                } else {
+                    restore_facts(&mut view, ORDER_FACTS);
                 }
                 availability(&mut view, &row, ids)?;
                 if trade {
@@ -1210,14 +1216,7 @@ fn account_trades(
         let evidence = serde_json::from_str(meta["audit_evidence"].as_str().unwrap_or("{}"))
             .map_err(invalid)?;
         let mut view = columns(&t, TRADE, &evidence)?;
-        restore_facts(&mut view, TRADE_FACTS);
-        if view.contains_key("offset_flag") {
-            match view.get("direction").and_then(Value::as_str) {
-                Some("0") => view["direction"] = json!("BUY"),
-                Some("1") => view["direction"] = json!("SELL"),
-                _ => {}
-            }
-        }
+        restore_trade(&mut view);
         for key in ["trade_id", "order_id"] {
             let default = if t[key].is_null() { "absent" } else { "value" };
             t.insert(
