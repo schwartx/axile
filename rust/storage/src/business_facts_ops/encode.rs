@@ -1141,19 +1141,15 @@ pub(crate) fn encode_input_assets(input_id: &str, assets: &Value) -> Result<Obse
 pub(crate) fn encode_input_after_assets(
     input_id: &str,
     payload: &Map<String, Value>,
-) -> Result<Option<Observation>, String> {
-    let Some(assets) = payload.get("account_assets") else {
-        return Ok(None);
-    };
-    let observation = encode_observation(
-        assets,
+) -> Result<Observation, String> {
+    encode_observation(
+        &payload["account_assets"],
         &format!("input:{input_id}:/after_account_assets"),
         "/after_account_assets",
         "after_pending",
         Some(input_id),
         Some(payload),
-    )?;
-    Ok(Some(observation))
+    )
 }
 
 /// 手工快照与执行观测复用同一列编码,缺失资产不能制造空观测。

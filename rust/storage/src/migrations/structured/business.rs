@@ -611,14 +611,13 @@ fn backfill_artifact_views(connection: &Connection) -> Result<()> {
                 );
             } else {
                 let batch = if before {
-                    encode::encode_input_assets(&input_id, assets).map(Some)
+                    encode::encode_input_assets(&input_id, assets)
                 } else {
                     let payload = serde_json::json!({"account_assets":assets});
                     encode::encode_input_after_assets(&input_id, payload.as_object().unwrap())
                 }
                 .map_err(error)?;
-                crate::asset_ops::write_observation(connection, batch.as_ref())
-                    .map_err(write_error)?;
+                crate::asset_ops::write_observation(connection, &batch).map_err(write_error)?;
             }
             if !encode::py_eq(&asset_value(connection, &asset_id)?, &expected_asset) {
                 return Err(error(format!(
@@ -756,7 +755,7 @@ fn backfill_assets(connection: &Connection) -> Result<()> {
                 result.as_ref().and_then(Value::as_object),
             )
             .map_err(error)?;
-            crate::asset_ops::write_observation(connection, Some(&batch)).map_err(write_error)?;
+            crate::asset_ops::write_observation(connection, &batch).map_err(write_error)?;
             format!("snapshot:{}:/account_assets", integer(&row, "id")?)
         };
         connection
