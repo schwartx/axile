@@ -128,20 +128,27 @@ class OrderHandle:
 
     async def wait(self, timeout: float | None = None, *, or_quote: bool = False) -> str:
         """已核清的 filled、cancelled、rejected 优先。or_quote 允许未读行情返回 quote，timeout 不撤单。"""
-        outcome, _, _ = await self._ctx._watch("order_quote" if or_quote else "order", self._handle, timeout)
+        deadline = self._ctx._deadline(timeout)
+        outcome, _, _ = await self._ctx._wait_order(self._handle, or_quote, deadline)
         return outcome
 
     async def cancel(self, *, timeout: float = 10, for_replace: bool = False) -> str:
         """等到撤单核清或已成交。准备改价时先检查下单额度，未确认时保留占用。"""
-        kind = "prepare_replace" if for_replace else "cancel"
-        await self._ctx._intent(kind, self._handle, deadline=self._ctx.now + timeout)
+        deadline = self._ctx.now + timeout
+        if for_replace:
+            self._ctx._evidence.set(None)
+            await self._ctx._prepare_replace(self._handle, deadline)
+        else:
+            await self._ctx._cancel(self._handle, deadline)
         return self.status
 
     async def replace(
         self, *, price: float | None = None, market: bool = False, quantity: float | None = None, timeout: float = 10
     ) -> Self:
         """撤单核清后仅补可替换余量。若额度在期限内不可用，保留原单并抛出带等待提示的异常。"""
-        await self._ctx._intent("replace", self._handle, quantity, price, market, deadline=self._ctx.now + timeout)
+        deadline = self._ctx.now + timeout
+        request, quote = self._ctx._order_input(quantity, price, market, False)
+        await self._ctx._receipt(self._ctx._replace(self._handle, request, quote, deadline))
         return self
 
 
@@ -208,26 +215,25 @@ class AlgorithmContext(Leg):
         self._evidence.set(data)
         return Quote(data)
 
-    async def _watch(self, kind: str, index: int, timeout: float | None) -> tuple:
-        deadline = None if timeout is None else self.now + timeout
-        return await self._wait_for(kind, index, deadline)
+    def _deadline(self, timeout: float | None) -> float | None:
+        return None if timeout is None else self.now + timeout
 
     async def sleep(self, seconds: float) -> None:
         """按执行时钟等待指定秒数。"""
-        await self._watch("time", 0, seconds)
+        await self._wait_until(self.now + seconds)
 
     async def until(self, timestamp: float) -> None:
         """等到指定的单调时间点。"""
-        await self._wait_for("time", 0, timestamp)
+        await self._wait_until(timestamp)
 
     async def next_trade(self, timeout: float | None = None) -> Trade | None:
         """按账本成交身份逐笔消费本腿成交，截止时返回 None。"""
-        _, _, trade = await self._watch("trade", 0, timeout)
+        _, _, trade = await self._wait_trade(self._deadline(timeout))
         return trade
 
     async def next_quote(self, timeout: float | None = None) -> Quote | None:
         """只取最新盘口。两次读取间的多次更新会合并。"""
-        result, _, _ = await self._watch("quote", 0, timeout)
+        result, _, _ = await self._wait_quote(self._deadline(timeout))
         return self.quote if result == "ready" else None
 
     async def quotes(self) -> AsyncIterator[Quote]:
@@ -236,7 +242,7 @@ class AlgorithmContext(Leg):
         try:
             while True:
                 while (data := self._pop_quote(stream)) is None:
-                    await self._wait_for("quote", 0, None, stream)
+                    await self._wait_quote(None, stream)
                 self._evidence.set(data)
                 yield Quote(data)
         finally:
@@ -245,41 +251,25 @@ class AlgorithmContext(Leg):
     async def next_market_trade(self, timeout: float | None = None) -> MarketTrade | None:
         """逐条读取订阅后收到的市场成交，仅限提供成交流的交易接口。"""
         self._market_trades()
-        deadline = None if timeout is None else self.now + timeout
+        deadline = self._deadline(timeout)
         while (trade := self._pop_trade()) is None:
-            result, _, _ = await self._wait_for("market", 0, deadline)
+            result, _, _ = await self._wait_market(deadline)
             if result == "timeout":
                 return None
         return trade
 
-    async def _intent(
-        self,
-        kind: str,
-        handle: int,
-        quantity: float | None = None,
-        price: float | None = None,
-        market: bool = False,
-        retain: bool = False,
-        deadline: float | None = None,
-    ) -> int:
-        quote = None
-        if kind == "prepare_replace":
-            self._evidence.set(None)
-        elif kind in ("submit", "replace"):
-            validate_order_numbers(quantity, price)
-            quote = self._evidence.get()
-            if quote is None:
-                quote = self._latest()
-            self._evidence.set(None)
-            if market:
-                price = quote.last_price
-        ident, future = self._request(
-            kind,
-            handle,
-            (quantity, 0.0 if price is None else price, market, retain),
-            deadline,
-            quote,
-        )
+    def _order_input(self, quantity: float | None, price: float | None, market: bool, retain: bool):
+        validate_order_numbers(quantity, price)
+        quote = self._evidence.get()
+        if quote is None:
+            quote = self._latest()
+        self._evidence.set(None)
+        if market:
+            price = quote.last_price
+        return (quantity, 0.0 if price is None else price, market, retain), quote
+
+    async def _receipt(self, pending) -> int:
+        ident, future = pending
         try:
             _, handle, _ = await future
             return handle
@@ -296,7 +286,8 @@ class AlgorithmContext(Leg):
         deadline: float | None = None,
     ) -> OrderHandle:
         """返回已获得发送回执的句柄。柜台受理、部分成交与核清由句柄分别呈现。"""
-        return OrderHandle(self, await self._intent("submit", 0, quantity, price, market, retain, deadline))
+        request, quote = self._order_input(quantity, price, market, retain)
+        return OrderHandle(self, await self._receipt(self._submit(request, quote, deadline)))
 
     async def exercise(self, action: str, *, check_value: bool, interval: float, timeout: float) -> None:
         """提交交易接口期权指令并等待柜台终态。"""

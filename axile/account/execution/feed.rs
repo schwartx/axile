@@ -1,33 +1,10 @@
 //! 交易算法订阅的逐笔行情与决策快照。
 use super::{executor::Executor, ledger::error};
-use axile_accounting::engine::{Condition, Intent};
+use axile_accounting::engine::Intent;
 use crate::runtime::price::PyPrice;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use std::collections::{HashMap, VecDeque};
-
-fn condition(kind: &str, ref_id: u64, ready: bool) -> PyResult<Condition> {
-    Ok(match kind {
-        "time" => Condition::Until,
-        "order" => Condition::Order(ref_id, None),
-        "order_quote" => Condition::Order(ref_id, Some(ready)),
-        "quote" => Condition::Quote(ready),
-        "market" => Condition::Market(ready),
-        "trade" => Condition::Trade,
-        _ => return Err(PyValueError::new_err("未知等待条件")),
-    })
-}
-
-pub(super) type Request = (Option<f64>, f64, bool, bool);
-fn intent(kind: &str, handle: u64, q: Request) -> PyResult<Intent> {
-    Ok(match kind {
-        "submit" => Intent::Submit(q),
-        "replace" => Intent::Replace(handle, q),
-        "cancel" => Intent::Cancel(handle),
-        "prepare_replace" => Intent::PrepareReplace(handle),
-        _ => return Err(PyValueError::new_err("未知委托操作")),
-    })
-}
 
 // 每条执行腿独占订阅。仅逐帧消费者需要队列，盘口和决策证据共享不可变快照。
 pub(super) struct Feed {
@@ -123,30 +100,14 @@ impl Feed {
         self.market.as_mut()?.pop_front()
     }
 
-    // 到达和等待登记均在同一借用内完成，避免在空队列检查后漏掉唤醒。
-    pub(super) fn watch(
-        &self,
-        engine: &Executor,
-        kind: &str,
-        index: u64,
-        deadline: Option<f64>,
-        stream: Option<u64>,
-    ) -> PyResult<u64> {
-        let ready = match stream {
+    pub(super) fn quote_ready(&self, stream: Option<u64>) -> bool {
+        match stream {
             Some(id) => self.streams.get(&id).is_some_and(|q| !q.is_empty()),
-            None if kind == "market" => self.market.as_ref().is_some_and(|q| !q.is_empty()),
             None => self.unread,
-        };
-        engine
-            .driver()
-            .watch(
-                &mut engine.ledger.lock(),
-                &self.run,
-                self.leg,
-                condition(kind, index, ready)?,
-                deadline,
-            )
-            .map_err(error)
+        }
+    }
+    pub(super) fn market_ready(&self) -> bool {
+        self.market.as_ref().is_some_and(|q| !q.is_empty())
     }
     pub(super) fn volume(&mut self, engine: &Executor) -> PyResult<(Option<f64>, bool)> {
         let q = self
@@ -166,9 +127,7 @@ impl Feed {
     pub(super) fn request(
         &mut self,
         engine: &Executor,
-        kind: &str,
-        handle: u64,
-        q: Request,
+        intent: Intent,
         deadline: Option<f64>,
         quote: Option<Py<PyPrice>>,
     ) -> PyResult<u64> {
@@ -178,7 +137,7 @@ impl Feed {
                 &mut engine.ledger.lock(),
                 &self.run,
                 self.leg,
-                intent(kind, handle, q)?,
+                intent,
                 deadline,
             )
             .map_err(error)?;

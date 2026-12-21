@@ -2,10 +2,11 @@
 use super::{
     driver::Run,
     engine::{PyCommand, PyOrderState, PyProgress},
-    feed::{Feed, Request},
+    feed::Feed,
     price::PyPrice,
     PyTrade,
 };
+use axile_accounting::engine::{Condition, Intent};
 use pyo3::{
     exceptions::{PyNotImplementedError, PyRuntimeError, PyValueError},
     prelude::*,
@@ -34,7 +35,27 @@ pub(super) struct Leg {
     feed: Mutex<Feed>,
     active: AtomicBool,
 }
+type Request = (Option<f64>, f64, bool, bool);
+
 impl Leg {
+    fn wait<'py>(&self, py: Python<'py>, deadline: Option<f64>, condition: impl FnOnce(&Feed) -> Condition) -> PyResult<Bound<'py, PyAny>> {
+        self.check()?;
+        let engine = &self.run.get().engine;
+        // 检查未读行情和登记等待共用锁，避免漏掉唤醒。
+        let ticket = {
+            let feed = self.feed.lock().unwrap();
+            let condition = condition(&feed);
+            engine.driver().watch(&mut engine.ledger.lock(), &self.run.get().key, self.id, condition, deadline)
+                .map_err(super::ledger::error)?
+        };
+        Run::suspend(self.run.bind(py), ticket, self.id)
+    }
+    fn request<'py>(&self, py: Python<'py>, intent: Intent, deadline: Option<f64>, quote: Option<Py<PyPrice>>) -> PyResult<(u64, Bound<'py, PyAny>)> {
+        self.check()?;
+        let ticket = self.feed.lock().unwrap().request(&self.run.get().engine, intent, deadline, quote)?;
+        Ok((ticket, Run::suspend(self.run.bind(py), ticket, self.id)?))
+    }
+
     fn check(&self) -> PyResult<()> {
         if !self.active.load(Ordering::Acquire) {
             return Err(PyRuntimeError::new_err("策略已退出"));
@@ -237,44 +258,33 @@ impl Leg {
     fn _pop_trade(&self) -> Option<Py<PyAny>> {
         self.feed.lock().unwrap().pop_trade()
     }
-    #[pyo3(signature=(kind,index,deadline,stream=None))]
-    fn _wait_for<'py>(
-        &self,
-        py: Python<'py>,
-        kind: &str,
-        index: u64,
-        deadline: Option<f64>,
-        stream: Option<u64>,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        self.check()?;
-        let ticket = self.feed.lock().unwrap().watch(
-            &self.run.get().engine,
-            kind,
-            index,
-            deadline,
-            stream,
-        )?;
-        Run::suspend(self.run.bind(py), ticket, self.id)
+    fn _wait_until<'py>(&self, py: Python<'py>, deadline: f64) -> PyResult<Bound<'py, PyAny>> {
+        self.wait(py, Some(deadline), |_| Condition::Until)
     }
-    fn _request<'py>(
-        &self,
-        py: Python<'py>,
-        kind: &str,
-        handle: u64,
-        q: Request,
-        deadline: Option<f64>,
-        quote: Option<Py<PyPrice>>,
-    ) -> PyResult<(u64, Bound<'py, PyAny>)> {
-        self.check()?;
-        let ticket = self.feed.lock().unwrap().request(
-            &self.run.get().engine,
-            kind,
-            handle,
-            q,
-            deadline,
-            quote,
-        )?;
-        Ok((ticket, Run::suspend(self.run.bind(py), ticket, self.id)?))
+    fn _wait_order<'py>(&self, py: Python<'py>, handle: u64, or_quote: bool, deadline: Option<f64>) -> PyResult<Bound<'py, PyAny>> {
+        self.wait(py, deadline, |f| Condition::Order(handle, or_quote.then(|| f.quote_ready(None))))
+    }
+    #[pyo3(signature=(deadline, stream=None))]
+    fn _wait_quote<'py>(&self, py: Python<'py>, deadline: Option<f64>, stream: Option<u64>) -> PyResult<Bound<'py, PyAny>> {
+        self.wait(py, deadline, |f| Condition::Quote(f.quote_ready(stream)))
+    }
+    fn _wait_market<'py>(&self, py: Python<'py>, deadline: Option<f64>) -> PyResult<Bound<'py, PyAny>> {
+        self.wait(py, deadline, |f| Condition::Market(f.market_ready()))
+    }
+    fn _wait_trade<'py>(&self, py: Python<'py>, deadline: Option<f64>) -> PyResult<Bound<'py, PyAny>> {
+        self.wait(py, deadline, |_| Condition::Trade)
+    }
+    fn _submit<'py>(&self, py: Python<'py>, q: Request, quote: Py<PyPrice>, deadline: Option<f64>) -> PyResult<(u64, Bound<'py, PyAny>)> {
+        self.request(py, Intent::Submit(q), deadline, Some(quote))
+    }
+    fn _replace<'py>(&self, py: Python<'py>, handle: u64, q: Request, quote: Py<PyPrice>, deadline: f64) -> PyResult<(u64, Bound<'py, PyAny>)> {
+        self.request(py, Intent::Replace(handle, q), Some(deadline), Some(quote))
+    }
+    fn _cancel<'py>(&self, py: Python<'py>, handle: u64, deadline: f64) -> PyResult<Bound<'py, PyAny>> {
+        Ok(self.request(py, Intent::Cancel(handle), Some(deadline), None)?.1)
+    }
+    fn _prepare_replace<'py>(&self, py: Python<'py>, handle: u64, deadline: f64) -> PyResult<Bound<'py, PyAny>> {
+        Ok(self.request(py, Intent::PrepareReplace(handle), Some(deadline), None)?.1)
     }
     fn _forget(&self, ticket: u64) {
         self.feed.lock().unwrap().forget(ticket)
