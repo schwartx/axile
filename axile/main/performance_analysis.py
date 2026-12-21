@@ -41,7 +41,6 @@ def ensure_native_capabilities() -> None:
         "queue_recover",
         "queue_claim",
         "queue_next_retry",
-        "watch_database",
         "queue_fail",
         "queue_release",
         "analysis_context",

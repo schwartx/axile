@@ -1,12 +1,9 @@
 """只传已提交的变化来源。订阅值由账户进程读取，通知和绩效队列由主进程消费。"""
 
 import asyncio
-from contextlib import contextmanager
 
 from axile.main.browser_feed import feed
 from axile.main.execution import notification_outbox
-from axile.shared._native import _core
-from axile.shared.core.db import database_path
 from axile.shared.protocol import account_pb2 as pb
 
 notification_listeners: set[asyncio.Event] = set()
@@ -20,17 +17,6 @@ TOPICS = {
     "target_weight_snapshot": (Topic.TARGET,),
     "executerecord": (Topic.RESULT, Topic.ACTIVITY, Topic.ORDERS, Topic.TARGET),
 }
-
-
-@contextmanager
-def listen(receive):
-    """每个进程只观察自己打开的数据库，在所属事件循环交付。"""
-    loop = asyncio.get_running_loop()
-    _core.watch_database(database_path(), lambda changes: loop.call_soon_threadsafe(receive, changes))
-    try:
-        yield
-    finally:
-        _core.watch_database(database_path(), None)
 
 
 def background(account_id, source, analysis):

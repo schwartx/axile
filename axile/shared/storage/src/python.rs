@@ -649,7 +649,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     crate::execution_replay_python::register(m)?;
     m.add_function(wrap_pyfunction!(close_database, m)?)?;
     m.add_function(wrap_pyfunction!(queue_claim, m)?)?;
-    m.add_function(wrap_pyfunction!(crate::changes::watch_database, m)?)?;
     register_queue_operations(m)?;
     register_store_bytes(m)?;
     register_business_operations(m)?;

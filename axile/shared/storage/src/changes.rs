@@ -1,5 +1,4 @@
 //! 只收集变动的表与行号。连接归还时事务已结束，回调不在 SQLite 写锁内运行。
-use pyo3::prelude::*;
 use rusqlite::{hooks::Action, Connection};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -17,22 +16,6 @@ impl std::fmt::Debug for Callback {
 
 type Listener = (PathBuf, Callback);
 static LISTENER: Mutex<Option<Listener>> = Mutex::new(None);
-
-#[pyfunction]
-pub(crate) fn watch_database(path: &str, callback: Option<Py<PyAny>>) -> PyResult<()> {
-    if let Some(callback) = callback {
-        listen_database(path, move |changes| {
-            Python::try_attach(|py| {
-                if let Err(err) = callback.call1(py, (changes,)) {
-                    err.write_unraisable(py, None);
-                }
-            });
-        })?;
-    } else {
-        unlisten_database();
-    }
-    Ok(())
-}
 
 pub fn listen_database(path: &str, callback: impl Fn(Updates) + Send + Sync + 'static) -> std::io::Result<()> {
     *LISTENER.lock().unwrap() = Some((Path::new(path).canonicalize()?, Callback(Arc::new(callback))));

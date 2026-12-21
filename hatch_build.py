@@ -65,7 +65,7 @@ required = (
     'account_performance', 'analysis_query', 'analysis_save_quotes', 'analysis_update', 'account_returns', 'latest_execution_event', 'latest_cash_flow_change', 'last_execution', 'account_directory',
     'analysis_commit_confirmed',
     'persist_execution_state', 'freeze_execution_input', 'freeze_execution_after_assets',
-    'watch_database', 'queue_next_retry', 'queue_enqueue', 'queue_recover', 'queue_claim', 'queue_fail', 'queue_release',
+    'queue_next_retry', 'queue_enqueue', 'queue_recover', 'queue_claim', 'queue_fail', 'queue_release',
     'migration_current', 'migration_check', 'migration_upgrade', 'migration_downgrade',
     'execution_notification_context', 'execution_result_view',
     'list_execution_events_json', 'list_execution_artifacts_json',
