@@ -104,14 +104,24 @@ impl Leg {
         }
         Ok(())
     }
+    fn market_unavailable<T>(&self, py: Python<'_>, message: &str) -> PyResult<T> {
+        Err(PyErr::from_value(
+            py.import("axile.shared.market_data_validation")?
+                .call_method1("MarketDataUnavailableError", (&self.symbol, message))?,
+        ))
+    }
+
     fn require_market_trades(&self, py: Python<'_>) -> PyResult<()> {
-        py.detach(|| {
+        match py.detach(|| {
             self.run
                 .get()
                 .broker
                 .query("require_market_trades", serde_json::json!(self.symbol))
-        })?;
-        Ok(())
+        }) {
+            Ok(_) => Ok(()),
+            Err(e) if e.interrupts_execution() => Err(e.into()),
+            Err(e) => self.market_unavailable(py, &e.message),
+        }
     }
 
     pub fn close(&self) {
@@ -206,22 +216,22 @@ impl Leg {
         let account = self.run.get().broker.account()?;
         let checks = super::price::validation::Validation::new(&account);
         if let Some(error) = checks.error(&self.symbol, data.as_ref(), "sizing") {
-            return Err(unavailable(py, &self.symbol, error)?);
+            return self.market_unavailable(py, error);
         }
         Ok(data)
     }
     #[getter]
     fn market_volume(&self, py: Python<'_>) -> PyResult<f64> {
         self.check()?;
-        let observation = self.feed.lock().unwrap().volume();
-        match observation {
-            Ok(Some(total)) => Ok(total),
-            Ok(None) => {
-                self.require_market_trades(py)?;
-                self.feed.lock().unwrap().start_trades();
-                Ok(0.)
+        loop {
+            let observation = self.feed.lock().unwrap().volume();
+            match observation {
+                Ok(Some(total)) => return Ok(total),
+                Ok(None) => self
+                    .require_market_trades(py)
+                    .inspect_err(|_| self.feed.lock().unwrap().abort_trades())?,
+                Err(message) => return self.market_unavailable(py, message),
             }
-            Err(message) => Err(unavailable(py, &self.symbol, message)?),
         }
     }
     #[getter]
@@ -389,10 +399,4 @@ impl Leg {
             .request_exercise(&r.key, self.id, request, deadline)?;
         Callbacks::suspend(self.run.bind(py), ticket, self.id)
     }
-}
-fn unavailable(py: Python<'_>, symbol: &str, message: &str) -> PyResult<PyErr> {
-    Ok(PyErr::from_value(
-        py.import("axile.shared.market_data_validation")?
-            .call_method1("MarketDataUnavailableError", (symbol, message))?,
-    ))
 }

@@ -50,18 +50,22 @@ impl Broker {
         )?)
     }
 
-    pub fn quotes(&self, symbols: &[&str], subscribe: bool) -> Result<HashMap<String, PriceData>> {
+    pub fn quotes(
+        &self,
+        symbols: &[&str],
+        purpose: QuoteUse,
+    ) -> Result<HashMap<String, PriceData>> {
         let keys = symbols.iter().map(|&s| s.to_owned()).collect::<Vec<_>>();
-        self.request_quotes(symbols, subscribe, &self.specs(&keys)?)
+        self.request_quotes(symbols, purpose, &self.specs(&keys)?)
     }
 
     pub fn request_quotes(
         &self,
         symbols: &[&str],
-        subscribe: bool,
+        purpose: QuoteUse,
         specs: &crate::instrument::Rows,
     ) -> Result<pricing::Quotes> {
-        if symbols.is_empty() {
+        if symbols.is_empty() && matches!(purpose, QuoteUse::Snapshot) {
             return Ok(HashMap::new());
         }
         let a = self.account()?;
@@ -72,10 +76,16 @@ impl Broker {
                     json!({"exchange":row.exchange,"tick":row.tick,"multiplier":row.multiplier});
             }
         }
-        let out = self.query(
-            if subscribe { "subscribe" } else { "quotes" },
-            json!({"symbols":symbols,"contracts":contracts}),
-        )?;
+        let mut args = json!({"symbols":symbols,"contracts":contracts});
+        let operation = match purpose {
+            QuoteUse::Snapshot => "quotes",
+            QuoteUse::Execution => "subscribe",
+            QuoteUse::Valuation => {
+                args["valuation"] = Value::Bool(true);
+                "subscribe"
+            }
+        };
+        let out = self.query(operation, args)?;
         let mut result = HashMap::new();
         for q in out.quotes {
             if let Some(q) = events::accept_quote(&a, q, None)? {
@@ -91,7 +101,7 @@ impl Broker {
         let mut quote = match cached.filter(|q| q.row.1 > 0.) {
             Some(q) => q,
             None => self
-                .quotes(&[symbol], false)?
+                .quotes(&[symbol], QuoteUse::Snapshot)?
                 .remove(symbol)
                 .filter(|q| q.row.1 > 0.)
                 .ok_or_else(|| Error::invalid(format!("{symbol} 缺少参考行情")))?,
@@ -452,7 +462,7 @@ impl Broker {
                 .map(|(s, _)| s.to_string())
                 .collect::<Vec<_>>(),
         )?;
-        let mut quotes = self.request_quotes(&symbols, false, &instruments)?;
+        let mut quotes = self.request_quotes(&symbols, QuoteUse::Snapshot, &instruments)?;
         let pricing = pricing::Pricing::new(&account, assets, prices.iter().copied(), &quotes)?;
         let mut inputs = Vec::new();
         let mut rejected = HashMap::new();

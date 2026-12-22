@@ -3,6 +3,8 @@
 use super::assets::PyAssets;
 use super::planning::{volume_bounds, Bounds};
 use super::price::{validation::Validation, PriceData};
+#[cfg(feature = "python")]
+use crate::runtime::broker::QuoteUse;
 use crate::runtime::catalog::InstrumentRules;
 use crate::{pb::Instrument, runtime::Account};
 use axile_accounting::assets::{Conversion, Header};
@@ -460,7 +462,8 @@ pub(in crate::runtime) fn size_weights<'py>(
         }
     }
     if !pending.is_empty() {
-        let mut fresh = py.detach(|| broker.request_quotes(&pending, false, &instruments))?;
+        let mut fresh =
+            py.detach(|| broker.request_quotes(&pending, QuoteUse::Snapshot, &instruments))?;
         for symbol in pending {
             if let Some(mut tick) = fresh.remove(symbol) {
                 tick.valuation_reference = reference;

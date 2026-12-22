@@ -5,6 +5,7 @@ use super::{
     pricing,
 };
 use crate::runtime::{
+    broker::QuoteUse,
     price::{validation, PriceData},
     quota::charge::Meter,
     Account, Error, Result,
@@ -47,7 +48,7 @@ fn execute(run: &Run, cmd: &Command) -> Result<Reply> {
         Action::Subscribe(symbols) => {
             b.quotes(
                 &symbols.iter().map(String::as_str).collect::<Vec<_>>(),
-                true,
+                QuoteUse::Execution,
             )?;
             let mut strategies = run.strategies.lock().unwrap();
             for symbol in symbols {
@@ -207,7 +208,7 @@ fn exercise(run: &Run, cmd: &Command) -> Result<Value> {
         if option.underlying.is_empty() {
             return Err(Error::invalid("缺少期权标的"));
         }
-        b.quotes(&[symbol, &option.underlying], true)?;
+        b.quotes(&[symbol, &option.underlying], QuoteUse::Execution)?;
     }
     let a = b.account()?;
     let charge = Meter::new(&run.session).acquire(op, Some(symbol), None, None)?;

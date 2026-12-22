@@ -3,8 +3,7 @@
 import sys
 from importlib import import_module
 
-from axile.shared._native import _core as _core
-
+_core = import_module("axile.shared._native._core")
 Instrument = _core.Instrument
 _trading = _core._trading
 sys.modules[f"{__name__}._trading"] = _trading

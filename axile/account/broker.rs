@@ -35,6 +35,12 @@ fn decode(data: &S) -> Result<Value> {
     serde_json::from_str(text(data)?).map_err(|_| Error::invalid("交易接口返回的 JSON 无效"))
 }
 
+pub(super) enum QuoteUse {
+    Snapshot,
+    Execution,
+    Valuation,
+}
+
 struct Host {
     // 断开连接取得写锁，等在途回报入账后再清除账本。
     account: RwLock<Weak<Account>>,

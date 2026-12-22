@@ -50,6 +50,7 @@ struct Contract {
 struct Subscription {
     Contract spec;
     std::optional<Depth> book;
+    bool valuation = false, execution = false;
     string error;
 };
 
@@ -83,6 +84,8 @@ struct Connection {
         string status = "submitted";
     };
     std::map<string, OptionRequest> options;
+    // 行情请求按批次变更订阅。SPI 只用 mutex，首次推送可以在订阅调用内到达。
+    std::timed_mutex price_requests;
     std::map<string, Subscription> subscriptions;
     bool trader_front = false;
     int md_login = 0;
@@ -186,12 +189,14 @@ struct Connection {
             throw Error("CTP 委托号已超出范围");
         return std::to_string(n);
     }
-    int subscribe(std::vector<string> &symbols) {
+    int set_market(std::vector<string> &symbols, bool enabled) {
         if (symbols.empty())
             return 0;
         std::vector<char *> ptrs;
         for (auto &s : symbols)
             ptrs.push_back(s.data());
+        if (!enabled)
+            return market->UnSubscribeMarketData(ptrs.data(), int(ptrs.size()));
         const int rc = market->SubscribeMarketData(ptrs.data(), int(ptrs.size()));
         if (rc) {
             std::lock_guard lock(mutex);
@@ -200,6 +205,44 @@ struct Connection {
             updated.notify_all();
         }
         return rc;
+    }
+
+    void update_subscriptions(const std::map<string, Contract> &items, bool stream, bool valuation) {
+        std::vector<string> pending, expired;
+        {
+            std::lock_guard lock(mutex);
+            if ((!market_up || lost) && !items.empty())
+                throw Error("CTP 行情未连接");
+            for (auto &[symbol, sub] : subscriptions) {
+                if (valuation)
+                    sub.valuation = false;
+                else if (stream && (items.empty() || !trader))
+                    sub.execution = false;
+                if (!sub.valuation && !sub.execution && !items.count(symbol))
+                    expired.push_back(symbol);
+            }
+            for (const auto &[symbol, item] : items) {
+                auto [it, added] = subscriptions.try_emplace(symbol);
+                auto &sub = it->second;
+                sub.spec = item;
+                sub.valuation |= valuation;
+                sub.execution |= stream && !valuation;
+                if (added || !sub.error.empty()) {
+                    sub.error.clear();
+                    pending.push_back(symbol);
+                }
+            }
+        }
+        const int removed = market_up ? set_market(expired, false) : 0;
+        if (!removed && !expired.empty()) {
+            std::lock_guard lock(mutex);
+            for (const auto &symbol : expired)
+                subscriptions.erase(symbol);
+        }
+        if (auto rc = set_market(pending, true))
+            throw rejected(rc, "SubscribeMarketData");
+        if (removed)
+            throw rejected(removed, "UnSubscribeMarketData");
     }
 
     int price_data(const Depth &r, const Contract &spec, const AxCall *reply = nullptr) {
@@ -275,6 +318,7 @@ struct MdSpi final : CThostFtdcMdSpi {
     }
     void OnRspUserLogin(CThostFtdcRspUserLoginField *, Info *e, int id, bool) override {
         c.receive([&] {
+            std::unique_lock batch(c.price_requests);
             std::vector<string> symbols;
             {
                 std::lock_guard lock(c.mutex);
@@ -287,8 +331,9 @@ struct MdSpi final : CThostFtdcMdSpi {
                         symbols.push_back(symbol);
             }
             c.updated.notify_all();
-            if (c.market_up && c.subscribe(symbols))
+            if (c.market_up && c.set_market(symbols, true))
                 return -1;
+            batch.unlock();
             return c.event("market_changed", nullptr);
         });
     }

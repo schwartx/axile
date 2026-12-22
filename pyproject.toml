@@ -126,7 +126,6 @@ max-complexity = 15
 pythonVersion = "3.12"
 typeCheckingMode = "basic"
 reportMissingTypeStubs = false
-stubPath = "stubs"
 venvPath = "."
 venv = ".venv"
 include = [

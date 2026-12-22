@@ -1,5 +1,6 @@
 //! Python 账户进程入口。回调只持有账户弱引用。
 use super::{
+    broker::QuoteUse,
     clock::AccountClock,
     codec,
     error::Busy,
@@ -236,7 +237,7 @@ impl StrategyAccount {
         Ok(py.detach(|| {
             b.quotes(
                 &symbols.iter().map(String::as_str).collect::<Vec<_>>(),
-                false,
+                QuoteUse::Snapshot,
             )
         })?)
     }

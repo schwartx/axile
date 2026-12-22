@@ -304,7 +304,7 @@ impl Broker {
                 .as_ref()
                 .is_none_or(|q| q.freshness_error(now()).is_some())
         {
-            let result = self.request_quotes(&[symbol], false, specs);
+            let result = self.request_quotes(&[symbol], QuoteUse::Snapshot, specs);
             quote = cache.last(symbol);
             if result.is_err() && quote.is_none() {
                 return missing("quote_query_failed");
@@ -364,7 +364,7 @@ impl Broker {
                 .collect();
             held.dedup();
             // 估值订阅失败不影响持仓事实，缺价合约仍可逐个查快照。
-            let _ = self.request_quotes(&held, true, &specs);
+            let _ = self.request_quotes(&held, QuoteUse::Valuation, &specs);
         }
         let mut details = Vec::<Detail>::new();
         let mut closed = Vec::new();

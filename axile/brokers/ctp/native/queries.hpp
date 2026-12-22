@@ -111,15 +111,14 @@ void Broker::connect(const AxCall &call, bool market_only) {
 }
 
 Json Broker::prices(const AxCall &call, const Json &q, bool stream) {
-    std::vector<Contract> items;
+    std::map<string, Contract> items;
     for (const auto &key : q.at("symbols").get<std::vector<string>>()) {
         const auto spec = q.at("contracts").value(key, Json::object());
-        items.push_back({key, spec.value("exchange", ""), spec.value("tick", 0.), spec.value("multiplier", 0.)});
+        items[code(key)] = {key, spec.value("exchange", ""), spec.value("tick", 0.), spec.value("multiplier", 0.)};
     }
     // 交易前置的快照一次只能查一个合约。批量取价共用一次行情订阅。
     if (!stream && items.size() == 1) {
-        const auto &item = items.front();
-        const auto local = code(item.key);
+        const auto &[local, item] = *items.begin();
         CThostFtdcQryDepthMarketDataField req{};
         put(req.InstrumentID, local);
         put(req.ExchangeID, item.exchange);
@@ -133,35 +132,26 @@ Json Broker::prices(const AxCall &call, const Json &q, bool stream) {
         return nullptr;
     }
 
-    std::vector<string> pending;
-    {
-        std::lock_guard lock(mutex);
-        if (!market_up || lost)
-            throw Error("CTP 行情未连接");
-        for (const auto &item : items) {
-            auto [it, added] = subscriptions.try_emplace(code(item.key));
-            auto &sub = it->second;
-            sub.spec = item;
-            if (added || !sub.error.empty()) {
-                sub.error.clear();
-                pending.push_back(it->first);
-            }
-        }
-    }
-    if (auto rc = subscribe(pending))
-        throw rejected(rc, "SubscribeMarketData");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(q.value("timeout", 3.0));
+    std::unique_lock batch(price_requests, std::defer_lock);
+    if (!batch.try_lock_until(deadline))
+        throw Error::timeout("CTP 等待行情查询超时");
+
+    update_subscriptions(items, stream, q.value("valuation", false));
+    if (items.empty())
+        return nullptr;
     std::unique_lock lock(mutex);
-    updated.wait_for(lock, std::chrono::duration<double>(q.value("timeout", 3.0)), [&] {
+    updated.wait_until(lock, deadline, [&] {
         return !market_up || lost || std::all_of(items.begin(), items.end(), [&](const auto &item) {
-            const auto &sub = subscriptions.at(code(item.key));
+            const auto &sub = subscriptions.at(item.first);
             return sub.book || !sub.error.empty();
         });
     });
     if (lost || !market_up)
         throw Error("CTP 行情已断开");
     std::vector<std::pair<const Contract *, Depth>> books;
-    for (const auto &item : items) {
-        const auto &sub = subscriptions.at(code(item.key));
+    for (const auto &[symbol, item] : items) {
+        const auto &sub = subscriptions.at(symbol);
         if (!sub.error.empty())
             throw Error("CTP " + item.key + " 行情订阅失败 " + sub.error);
         if (sub.book)
@@ -311,8 +301,8 @@ Json Broker::handle(const AxCall &call, const string &name, const Json &args) {
         step("broker_ready", "passed");
         return nullptr;
     }
-    if (name == "subscribe" && args.at("symbols").empty())
-        return nullptr; // 持仓估值与执行共用行情连接。
+    if (name == "subscribe" && args.at("symbols").empty() && !ready)
+        return nullptr;
     if (!ready || lost)
         throw Error("CTP 尚未登录或交易会话已断开");
     if (name == "quotes" || name == "subscribe")

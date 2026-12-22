@@ -3,8 +3,7 @@ use super::{
     driver::{AlgorithmState, Run},
     pricing::{self, Price},
 };
-use crate::runtime::clock::Local;
-use crate::runtime::Error;
+use crate::runtime::{broker::QuoteUse, clock::Local, Error};
 use axile_accounting::engine::{self, Candidate, Plan, Rules};
 use axile_accounting::market::{MarketSession, ProductSession};
 #[cfg(feature = "python")]
@@ -267,7 +266,7 @@ pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<e
             rows.push((symbol, weight, rule, unchanged));
         }
     }
-    let mut quotes = broker.request_quotes(&required, false, &instruments)?;
+    let mut quotes = broker.request_quotes(&required, QuoteUse::Snapshot, &instruments)?;
     let pricing = pricing::Pricing::new(&account, &header, candidates, &quotes)?;
     let cache = account.quotes.lock().unwrap().clone();
     let mut plans = Vec::new();

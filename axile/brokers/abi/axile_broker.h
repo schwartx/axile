@@ -153,11 +153,13 @@ typedef struct {
    order, open_orders, recent_orders {symbol,order_id} -> orders
    order_trades, recent_trades {symbol,order_id} -> trades
      A null filter means all symbols or orders in the current session.
-   quotes, subscribe {symbols,contracts,timeout?} -> quotes
+   quotes, subscribe {symbols,contracts,timeout?,valuation?} -> quotes
      contracts maps symbols to {exchange,tick,multiplier}. timeout is in seconds.
      A subscription may deliver the initial quotes via AxHost.quote before
-     returning. An empty subscribe ends execution demand, even after failure.
-     Keep any feeds still needed for account valuation. No metering on release.
+     returning. A subscribe with valuation:true replaces the symbols needed
+     for position valuation. Other account subscriptions request execution feeds.
+     An empty list releases the corresponding demand, even after failure.
+     Keep any feeds needed by the other use. No metering on release.
    require_market_trades symbol -> success only after subscription is confirmed.
      Participation uses quote volume when known. For books without volume,
      deliver market_trade events. Emit clear_books or clear_trades on loss

@@ -176,10 +176,8 @@ impl Feed {
     pub(super) fn market_ready(&self) -> bool {
         self.market.as_ref().is_some_and(|q| !q.is_empty())
     }
-    pub(super) fn start_trades(&mut self) {
-        if matches!(self.volume, Volume::Idle) {
-            self.volume = Volume::Trades(0.);
-        }
+    pub(super) fn abort_trades(&mut self) {
+        self.volume = Volume::Idle;
     }
     pub(super) fn volume(&mut self) -> Result<Option<f64>, &'static str> {
         match self.volume {
@@ -194,6 +192,8 @@ impl Feed {
             .ok_or("无市场量观测起点")?;
         if !q.volume_is_cumulative && matches!(self.volume, Volume::Idle) {
             if !q.volume_known {
+                // 确认订阅期间也会收到成交或断流，先记下本腿的观测起点。
+                self.volume = Volume::Trades(0.);
                 return Ok(None);
             }
             self.volume = Volume::Delta(0.);
