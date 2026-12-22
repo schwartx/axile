@@ -48,14 +48,23 @@ impl Service {
         }
         request.patch_json = match serde_json::from_slice::<Value>(&request.patch_json) {
             Ok(patch) if plain_patch(&patch) => return Ok(data),
-            Ok(patch) => self
-                .python
-                .bytes(
-                    "account_lifecycle.prepare_update",
-                    json!({"source":current,"values":patch}),
-                )
-                .await
-                .map_err(|_| Code::InvalidArgument)?,
+            Ok(patch) => {
+                let mut prepared = self
+                    .python
+                    .bytes(
+                        "account_lifecycle.prepare_update",
+                        json!({"source":current,"values":patch}),
+                    )
+                    .await
+                    .map_err(|_| Code::InvalidArgument)?;
+                if patch.get("execution_notification_code").is_some() {
+                    let mut values: Value =
+                        serde_json::from_slice(&prepared).map_err(|_| Code::Internal)?;
+                    self.requirements.register(&mut values);
+                    prepared = values.to_string().into_bytes();
+                }
+                prepared
+            }
             Err(error) => json!({"_error":error.to_string()}).to_string().into_bytes(),
         };
         Ok(request.encode_to_vec())

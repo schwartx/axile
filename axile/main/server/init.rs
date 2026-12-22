@@ -229,13 +229,14 @@ async fn test_notification(
     Input(body): Input<Trial>,
 ) -> Result<Json<Value>> {
     let key = selected_key(&app, body.key).await;
-    let result = app
-        .python
-        .call(
-            "account_feishu.run_system",
-            json!({"code":body.code,"context":sample_context(body.event_type),"key":key}),
-        )
-        .await?;
+    let result = super::notifications::run_script(
+        &app,
+        None,
+        &body.code,
+        Some(&key),
+        sample_context(body.event_type),
+    )
+    .await?;
     let message = if result["ok"] == true {
         "样例函数运行成功"
     } else {

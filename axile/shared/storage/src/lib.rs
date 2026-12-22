@@ -157,9 +157,10 @@ pub mod server {
     pub use crate::control_policy::{ensure_compatible, ConfigError};
     pub use crate::database_probe::probe as database_probe;
     pub use crate::notifications::{
-        claim as notification_claim, finish as notification_finish,
-        get_system as system_notification, preview as notification_preview,
-        record_system as notification_record_system, recover as notification_recover,
+        claim as notification_claim, context_data as notification_context_data,
+        finish as notification_finish, get_system as system_notification,
+        preview as notification_preview, record_system as notification_record_system,
+        recover as notification_recover, scripts as notification_scripts,
     };
     pub use crate::receipts::{lock_supervisor, recover_on_startup};
     pub use crate::time_check::{

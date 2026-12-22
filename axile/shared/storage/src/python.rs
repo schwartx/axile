@@ -301,7 +301,6 @@ business_operations! { register_business_operations, business_operation, PyAny;
     notifications_finish => crate::notifications::finish,
     notifications_recover => crate::notifications::recover,
     notifications_record_system => crate::notifications::record_system,
-    notifications_context_data => crate::notifications::context_data,
     notifications_preview => crate::notifications::preview,
     signal_records => crate::notifications::signal_records,
     execution_receipts => crate::receipts::open,

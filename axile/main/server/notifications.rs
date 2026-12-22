@@ -5,8 +5,8 @@ mod signal;
 use std::{collections::HashMap, net::Ipv4Addr, time::Duration};
 
 use axile_storage::server::{
-    notification_claim, notification_finish, notification_preview, notification_record_system,
-    notification_recover,
+    notification_claim, notification_context_data, notification_finish, notification_preview,
+    notification_record_system, notification_recover, notification_scripts,
 };
 use axum::{
     extract::{Path, State},
@@ -18,6 +18,7 @@ use axum::{
 use futures_util::{stream::FuturesUnordered, StreamExt};
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tokio::{sync::mpsc::UnboundedReceiver, task::JoinHandle, time::timeout};
 
 use super::{now, params::Input, App, Error, Result};
@@ -53,6 +54,17 @@ pub(super) async fn start(app: &App, mut rx: UnboundedReceiver<i64>) -> Result<J
     }
     let app = app.clone();
     Ok(tokio::spawn(async move {
+        // 在派发前准备旧配置，不在启动或交易路径等待 Python。
+        match app.db(notification_scripts).await {
+            Ok(scripts) => {
+                for code in scripts {
+                    if let Err(error) = requirements(&app, &code, false).await {
+                        eprintln!("准备通知声明失败: {}", error.1);
+                    }
+                }
+            }
+            Err(error) => eprintln!("读取通知声明失败: {}", error.1),
+        }
         let mut running = HashMap::new();
         let mut tasks = FuturesUnordered::new();
         loop {
@@ -127,7 +139,7 @@ async fn send_next(app: &App, id: i64) -> Result<bool> {
 async fn system(app: &App, context: &Value) -> Delivery {
     let config = super::init::system_notification(app).await;
     let delivery = send_system(app, &config, context);
-    let result = if context["event_type"] == "execution_timeout" {
+    let result = if config["mode"] != "function" && context["event_type"] == "execution_timeout" {
         timeout(Duration::from_secs(5), delivery)
             .await
             .unwrap_or_else(|_| Err("总超时告警发送超时，未自动重发".into()))
@@ -149,14 +161,14 @@ async fn send_system(app: &App, config: &Value, context: &Value) -> Delivery {
     let key = config["key"].as_str().unwrap_or_default();
     if config["mode"] == "function" {
         return script_result(
-            app.python
-                .call(
-                    "account_feishu.run_system",
-                    json!({
-                        "code":config["code"],"key":key,"context":context
-                    }),
-                )
-                .await,
+            run_script(
+                app,
+                None,
+                config["code"].as_str().unwrap_or_default(),
+                Some(key),
+                context.clone(),
+            )
+            .await,
         );
     }
     if key.is_empty() {
@@ -183,16 +195,95 @@ fn script_result(value: Result<Value>) -> Delivery {
     }
 }
 
-async fn run_account(
+// 只共享静态声明，不保留历史脚本原文或可变的执行环境。
+#[derive(Default)]
+pub(super) struct Requirements(std::sync::Mutex<HashMap<[u8; 32], Value>>);
+
+impl Requirements {
+    pub(super) fn register(&self, data: &mut Value) {
+        if let Some(names) = data
+            .as_object_mut()
+            .and_then(|obj| obj.remove("_notification_requires"))
+        {
+            let code = data["execution_notification_code"].as_str().unwrap();
+            self.0
+                .lock()
+                .unwrap()
+                .insert(Sha256::digest(code).into(), names);
+        }
+    }
+}
+
+async fn requirements(app: &App, code: &str, trial: bool) -> Result<Value> {
+    let hash: [u8; 32] = Sha256::digest(code).into();
+    if let Some(names) = app.requirements.0.lock().unwrap().get(&hash) {
+        return Ok(names.clone());
+    }
+    let names = app
+        .python
+        .call("account_feishu.requirements", json!({"code":code}))
+        .await?;
+    if !trial && names.is_array() {
+        app.requirements
+            .0
+            .lock()
+            .unwrap()
+            .insert(hash, names.clone());
+    }
+    Ok(names)
+}
+
+pub(super) async fn run_script(
     app: &App,
-    id: i64,
+    account: Option<i64>,
     code: &str,
     key: Option<&str>,
-    context: Value,
+    mut context: Value,
 ) -> Result<Value> {
-    let mut request = json!({"code":code,"account_id":id,"feishu_key":key});
-    request["context"] = context;
-    app.python.call("account_feishu.run_account", request).await
+    let seconds = if account.is_none()
+        && context["event_type"] == "execution_timeout"
+        && context["is_test"] != true
+    {
+        5
+    } else {
+        15
+    };
+    let deadline = now_us() + seconds * 1_000_000;
+    let run = async {
+        if let Some(id) = account.filter(|_| {
+            context["event_type"] == "execution.finished" && code.contains("NOTIFICATION_REQUIRES")
+        }) {
+            let names = requirements(app, code, context["is_test"] == true).await?;
+            let Some(names) = names.as_array() else {
+                return Ok(names);
+            };
+            if !names.is_empty() {
+                let daily = names.iter().any(|name| name == "daily_return");
+                let history = names.iter().any(|name| name == "supplement_history");
+                context = match app
+                    .db(move |path| notification_context_data(path, id, context, daily, history))
+                    .await
+                {
+                    Ok(value) => value,
+                    Err(error) => {
+                        let message = format!("加载通知附加数据失败：{}", error.1);
+                        return Ok(json!({"ok":false,"error":message,"traceback":message}));
+                    }
+                };
+            }
+        }
+        let mut request =
+            json!({"code":code,"account_id":account,"key":key,"deadline_us":deadline});
+        request["context"] = context;
+        app.python.call("account_feishu.run", request).await
+    };
+    match timeout(Duration::from_secs(seconds as u64), run).await {
+        Ok(Ok(Value::Null)) | Err(_) => {
+            let message = format!("通知函数执行超时（{seconds} 秒），未自动重发");
+            Ok(json!({"ok":false,"error":message,"traceback":message}))
+        }
+        Ok(result) => result,
+    }
 }
 
 async fn account(app: &App, event: &mut Value) -> Option<Delivery> {
@@ -214,7 +305,7 @@ async fn account(app: &App, event: &mut Value) -> Option<Delivery> {
     }
     let id = event["account_id"].as_i64().unwrap();
     Some(script_result(
-        run_account(app, id, code, key, context).await,
+        run_script(app, Some(id), code, key, context).await,
     ))
 }
 
@@ -236,7 +327,7 @@ fn preview_time() -> String {
 
 async fn default_card(app: &App, key: &str, context: &Value) -> Delivery {
     if context["event_type"] == "signal.calculated" {
-        let plugins = app.plugins().await.map_err(|_| "无法读取交易接口声明")?;
+        let plugins = app.plugins.get().unwrap_or(&Value::Null);
         let card = signal::card(context, &plugins["brokers"])?;
         post_card(key, card, 15).await
     } else {
@@ -472,7 +563,7 @@ async fn test_script(
             "error_line":null,"traceback":error,"output":{"stdout":"","stderr":""}
         })));
     }
-    let result = run_account(&app, id, &body.code, key, context).await?;
+    let result = run_script(&app, Some(id), &body.code, key, context).await?;
     let message = if result["ok"] == true {
         SUCCESS
     } else {

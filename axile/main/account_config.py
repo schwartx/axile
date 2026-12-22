@@ -84,7 +84,9 @@ def normalize_notification(
     if field in provided_fields(source):
         code = data[field]
         if code and code.strip():
-            validate_notification_function(code)
+            names = validate_notification_function(code)
+            if "NOTIFICATION_REQUIRES" in code:
+                data["_notification_requires"] = names
         else:
             data[field] = None
     elif data.get("feishu_key") and not (current and (current.feishu_key or current.execution_notification_code)):

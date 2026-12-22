@@ -75,10 +75,10 @@ async def notify(context: AccountNotificationContext) -> None:
 export const CONTRACT_RULES = [
   '入口支持同步 `def notify(context)` 和异步 `async def notify(context)`，必须且只能接收一个位置参数。',
   '调用结果是 awaitable 时等待其完成；普通返回值被忽略。不支持生成器或异步生成器。',
-  '异步入口必须自行 await 后台任务；入口结束后，未完成任务会被取消。',
+  '异步入口复用主事件循环，请自行 await 后台任务，避免阻塞调用。',
   '每个账户最多保存一个通知函数；源码为空时不通知。默认飞书通知也是一个可编辑函数。',
-  '函数可自行选择通知交易接口；已配置的账户飞书 Key 通过子进程环境变量 AXILE_ACCOUNT_FEISHU_KEY 提供。',
-  '函数在独立进程中运行，最长 15 秒。失败只记录通知错误，不改变交易结果，也不会自动补发默认飞书卡片。',
+  '函数可自行选择通知交易接口；已配置的账户飞书 Key 可在脚本中通过 os.getenv("AXILE_ACCOUNT_FEISHU_KEY") 读取。',
+  '请只运行可信脚本。主进程最多等待 15 秒，超时无法强制终止同步线程，也不会自动重发。失败只记录通知错误，不改变交易结果，也不会自动补发默认飞书卡片。',
 ]
 
 export const TEST_RULES = [

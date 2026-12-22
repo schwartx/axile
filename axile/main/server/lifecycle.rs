@@ -137,13 +137,14 @@ async fn create(
     } else {
         Value::Null
     };
-    let account = app
+    let mut account = app
         .python
         .call(
             "account_lifecycle.prepare_create",
             json!({"body":body, "replay":!existing.is_null()}),
         )
         .await?;
+    app.requirements.register(&mut account);
     let fields = app.account_fields().await?;
     app.jobs
         .in_flight

@@ -409,7 +409,7 @@ pub(super) fn card(data: &Value, brokers: &Value) -> Result<Value> {
         .flatten()
         .map(|(_, v)| &v["market"])
         .find(|m| m["id"] == market);
-    let signal = Signal::read(data, selected.is_some() && market == "cn_stock")?;
+    let signal = Signal::read(data, market == "cn_stock")?;
     let (status, color) = signal.status()?;
     let test = if data["is_test"] == true {
         "【测试】"
@@ -443,7 +443,13 @@ pub(super) fn card(data: &Value, brokers: &Value) -> Result<Value> {
             .format("%m-%d %H:%M")
             .to_string();
     }
-    let label = selected.and_then(|v| v["label"].as_str()).unwrap_or(market);
+    let label = selected
+        .and_then(|v| v["label"].as_str())
+        .unwrap_or(match market {
+            "cn_stock" => "A股",
+            "cn_futures" => "期货",
+            _ => market,
+        });
     let subtitle = [label, trigger, &timestamp, status]
         .into_iter()
         .filter(|s| !s.is_empty())
