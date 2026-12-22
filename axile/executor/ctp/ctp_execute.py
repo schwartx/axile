@@ -107,7 +107,6 @@ from axile.executor.market_data_validation import (
     DEFAULT_QUOTE_MAX_AGE_SECONDS,
     QUOTE_FUTURE_TOLERANCE_SECONDS,
     MarketDataUnavailableError,
-    market_data_error,
 )
 from axile.executor.models.execution_result import (
     AlgorithmResult,
@@ -2291,15 +2290,14 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         with self._lock:
             self._require_session_ready()
             quote = self._valuation_quotes.get(symbol)
-        if market_data_error(quote, now=self.market_data_now(), max_age=float("inf"), purpose="sizing"):
+        if quote is None:
             if symbol not in self._instruments:
                 self._ensure_instrument_symbols([symbol], timeout=min(self._timeout, 3.0))
             if symbol not in self._instruments:
                 raise ValueError(f"未知 CTP 合约: {symbol}")
-            quote = self._query_valuation_snapshot(symbol)
-            if error := market_data_error(quote, now=self.market_data_now(), max_age=float("inf"), purpose="sizing"):
-                raise ValueError(f"无法获取 CTP 参考行情: {symbol}，{error}")
-        assert quote is not None
+            quote = self._query_valuation_snapshot(symbol, reference_only=True)
+            if quote is None:
+                raise ValueError(f"无法获取 CTP 参考行情: {symbol}，行情未就绪")
         selected = copy_data(quote, deep=True)
         quote_exchange = selected.extra.get("exchange_id") or getattr(self._instruments.get(symbol), "ExchangeID", "")
         if exchange and quote_exchange != exchange:
@@ -2309,7 +2307,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         selected.extra["valuation_reference"] = True
         return selected
 
-    def _query_valuation_snapshot(self, symbol):
+    def _query_valuation_snapshot(self, symbol, *, reference_only=False):
         """从交易柜台查询单合约快照；失败时保留已有估值行情。"""
         validate_instrument(symbol)
         instrument = self._instruments[symbol]
@@ -2327,10 +2325,13 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                     continue
                 self._normalize_quote_time(quote)
                 received_at = self.market_data_now()
-                if not 0 < quote.timestamp <= (received_at + QUOTE_FUTURE_TOLERANCE_SECONDS) * 1000:
-                    continue
                 quote.extra["received_at"] = received_at
                 quote.extra["valuation_source"] = "ctp_snapshot_last_price"
+                if not 0 < quote.timestamp <= (received_at + QUOTE_FUTURE_TOLERANCE_SECONDS) * 1000:
+                    # 盘前快照可供手动估算，但写入缓存会挡住开盘后的行情。
+                    if reference_only:
+                        return quote
+                    continue
                 with self._lock:
                     previous = self._valuation_quotes.get(symbol)
                     if previous is None or quote.timestamp >= previous.timestamp:
