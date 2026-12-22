@@ -98,6 +98,41 @@ pub enum Condition {
     Order(u64, Option<bool>),
 }
 
+pub enum Watch {
+    Ready(&'static str, Option<Box<TradeRow>>),
+    Pending(u64),
+}
+
+impl Condition {
+    fn poll(
+        &self,
+        book: &Resident,
+        leg: u64,
+        fills_read: &mut HashSet<usize>,
+        now: f64,
+        deadline: f64,
+    ) -> LedgerResult<Option<(&'static str, Option<TradeRow>)>> {
+        let expired = now >= deadline;
+        let status = match self {
+            Self::Until if expired => Some("ready"),
+            Self::Quote(true) | Self::Market(true) => Some("ready"),
+            Self::Order(handle, quote) => match book.order_view(leg, *handle, false)?.1 {
+                terminal @ ("filled" | "cancelled" | "rejected") => Some(terminal),
+                _ if *quote == Some(true) => Some("quote"),
+                _ => None,
+            },
+            Self::Trade => {
+                if let Some(trade) = book.next_fill(leg, fills_read) {
+                    return Ok(Some(("ready", Some(trade))));
+                }
+                None
+            }
+            _ => None,
+        };
+        Ok(status.or(expired.then_some("timeout")).map(|s| (s, None)))
+    }
+}
+
 impl Resident {
     fn owned_orders(
         &self,
@@ -272,22 +307,38 @@ impl Driver {
         leg: u64,
         condition: Condition,
         deadline: Option<f64>,
-    ) -> LedgerResult<u64> {
+        now: Option<f64>,
+    ) -> LedgerResult<Watch> {
         self.require_owner(book, run)?;
-        if let Condition::Order(h, _) = condition {
-            book.require_handle(leg, h)?;
-        }
-        let ticket = book.ticket();
+        let active = self.stop.is_none() && !book.account.invalid;
         let job = self.job_mut(leg)?;
         if job.leg.returned || deadline.is_some_and(|v| !v.is_finite()) {
             return Err(invalid("等待请求无效"));
         }
+        let deadline = deadline.unwrap_or(f64::INFINITY);
+        // 同一条成交只能交给一个等待者，后登记的协程不能抢走前一个的成交。
+        let queued_trade = matches!(condition, Condition::Trade)
+            && job
+                .leg
+                .waits
+                .iter()
+                .any(|w| matches!(w.condition, Condition::Trade));
+        if let Some(now) = now.filter(|_| active && !queued_trade) {
+            if let Some((status, trade)) =
+                condition.poll(book, leg, &mut job.leg.fills_read, now, deadline)?
+            {
+                return Ok(Watch::Ready(status, trade.map(Box::new)));
+            }
+        } else if let Condition::Order(handle, _) = condition {
+            book.require_handle(leg, handle)?;
+        }
+        let ticket = book.ticket();
         job.leg.waits.push(Wait {
             ticket,
             condition,
-            deadline: deadline.unwrap_or(f64::INFINITY),
+            deadline,
         });
-        Ok(ticket)
+        Ok(Watch::Pending(ticket))
     }
 
     pub fn withdraw(&mut self, run: &str, leg: u64, ticket: u64) {
@@ -525,42 +576,24 @@ impl Job {
                 batch.reject(w.ticket, f.clone());
                 return false;
             }
-            let mut trade = None;
-            let mut outcome = "ready";
-            let satisfied = match &w.condition {
-                Condition::Until => now >= w.deadline,
-                Condition::Quote(ready) | Condition::Market(ready) => *ready,
-                Condition::Order(handle, _) => {
-                    book.order_view(leg.id, *handle, false).is_ok_and(|o| {
-                        outcome = o.1;
-                        matches!(outcome, "filled" | "cancelled" | "rejected")
-                    })
-                }
-                Condition::Trade => {
-                    trade = book.next_fill(leg.id, &mut leg.fills_read);
-                    trade.is_some()
-                }
-            };
-            let quote = matches!(w.condition, Condition::Order(_, Some(true)));
-            if satisfied || quote || now >= w.deadline {
-                batch.completed.push(Notice {
+            match w
+                .condition
+                .poll(book, leg.id, &mut leg.fills_read, now, w.deadline)
+            {
+                Ok(Some((status, trade))) => batch.completed.push(Notice {
                     ticket: w.ticket,
-                    status: if satisfied {
-                        outcome
-                    } else if quote {
-                        "quote"
-                    } else {
-                        "timeout"
-                    },
+                    status,
                     handle: 0,
                     error: None,
                     trade,
-                });
-                false
-            } else {
-                batch.by(w.deadline);
-                true
+                }),
+                Ok(None) => {
+                    batch.by(w.deadline);
+                    return true;
+                }
+                Err(error) => batch.reject(w.ticket, error.into()),
             }
+            false
         });
     }
 }
@@ -756,11 +789,7 @@ impl Job {
                 let status = book.order_view(self.leg.id, op.handle(), false)?.1;
                 if matches!(status, "filled" | "cancelled" | "rejected") {
                     if op.cancel() || status == "filled" {
-                        op.result = Some(Ok(if op.cancel() {
-                            "confirmed"
-                        } else {
-                            "unchanged"
-                        }));
+                        op.result = Some(Ok(if op.cancel() { status } else { "unchanged" }));
                         return Ok(None);
                     }
                 } else if !op.cancels.is_empty() || op.ticket == 0 {
@@ -814,7 +843,7 @@ impl Job {
                 return Ok(None);
             }
             if op.cancel() {
-                op.result = Some(Ok("confirmed"));
+                op.result = Some(Ok(book.order_view(self.leg.id, handle, false)?.1));
                 return Ok(None);
             }
         }

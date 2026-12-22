@@ -81,12 +81,12 @@ class Quote:
     @property
     def bid(self) -> float:
         """买一价，使用前可检查 book_valid。"""
-        return self._data.bids[0][0]
+        return self._data.best_bid
 
     @property
     def ask(self) -> float:
         """卖一价，使用前可检查 book_valid。"""
-        return self._data.asks[0][0]
+        return self._data.best_ask
 
     @property
     def bids(self) -> tuple[tuple[float, float], ...]:
@@ -122,6 +122,11 @@ class Quote:
     def book_valid(self) -> bool:
         """双边盘口可用且未交叉。"""
         return self._data.book_valid
+
+
+async def _wait(result):
+    """已满足的等待直接返回结果，只有未就绪的条件才持有 Future。"""
+    return result if isinstance(result, tuple) else await result
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,7 +186,7 @@ class OrderHandle:
 
     async def wait_until(self, deadline: float | None, *, or_quote: bool = False) -> str:
         """等到执行时钟的绝对截止时间，超时保留委托。"""
-        outcome, _, _ = await self._ctx._wait_order(self._handle, or_quote, deadline)
+        outcome, _, _ = await _wait(self._ctx._wait_order(self._handle, or_quote, deadline))
         return outcome
 
     async def quotes(self, *, until: float) -> AsyncIterator[Quote]:
@@ -198,10 +203,10 @@ class OrderHandle:
     async def _cancel_until(self, deadline: float, for_replace: bool) -> str:
         if for_replace:
             self._ctx._evidence.set(None)
-            await self._ctx._prepare_replace(self._handle, deadline)
+            status, _, _ = await self._ctx._prepare_replace(self._handle, deadline)
         else:
-            await self._ctx._cancel(self._handle, deadline)
-        return self.status
+            status, _, _ = await self._ctx._cancel(self._handle, deadline)
+        return status
 
     async def replace(
         self,
@@ -232,42 +237,17 @@ class AlgorithmContext(Leg):
     """一条执行腿的策略接口。时间使用实盘或仿真的单调秒数。"""
 
     def __init__(self, run, command):
-        self.initial, self.target, self.start, self.buy, self.closing, self.clearing = self.progress().setup
+        self.initial, self.target, self.start, self.buy, self.closing, self.clearing = self._setup()
         # 并发任务各自沿用作出决策时的原始行情，不能用别的协程的新帧刷新旧报价。
-        self._evidence: ContextVar[PriceData | None] = ContextVar("quote", default=None)
+        self._evidence: ContextVar[Quote | None] = ContextVar("quote", default=None)
 
     @property
     def position(self) -> PositionQuantities:
         """当前可核清的净仓、双边数量及各自可平量。"""
-        values = self.progress().position
+        values = self._position()
         if values is None:
             raise ExecutionError("COMMON.POSITION.UNCONFIRMED", "持仓与成交尚未核清", True)
         return values
-
-    @property
-    def filled(self) -> float:
-        """本腿已核对的有效成交数量。"""
-        return self.progress().filled
-
-    @property
-    def pending(self) -> float:
-        """尚未释放的委托数量。"""
-        return self.progress().pending
-
-    @property
-    def remaining(self) -> float:
-        """尚需成交的数量，含在途部分。"""
-        return self.progress().remaining
-
-    @property
-    def available(self) -> float:
-        """扣除在途量、冻结和数量步长约束后的可发量。"""
-        return self.progress().available
-
-    @property
-    def finished(self) -> bool:
-        """当前执行腿已核清且达到目标。"""
-        return self.progress().finished
 
     @property
     def orders(self) -> list[OrderHandle]:
@@ -287,29 +267,34 @@ class AlgorithmContext(Leg):
     @property
     def quote(self) -> Quote:
         """读取最新行情，缺失或无效时拒绝用其报价。"""
-        data = self._latest()
-        self._evidence.set(data)
-        return Quote(data, self.buy)
+        return self._observe(self._latest())
+
+    def _observe(self, data: PriceData) -> Quote:
+        quote = self._evidence.get()
+        if quote is None or quote._data is not data:
+            quote = Quote(data, self.buy)
+            self._evidence.set(quote)
+        return quote
 
     def _deadline(self, timeout: float | None) -> float | None:
         return None if timeout is None else self.now + timeout
 
     async def sleep(self, seconds: float) -> None:
         """按执行时钟等待指定秒数。"""
-        await self._wait_until(self.now + seconds)
+        await _wait(self._wait_until(self.now + seconds))
 
     async def until(self, timestamp: float) -> None:
         """等到指定的单调时间点。"""
-        await self._wait_until(timestamp)
+        await _wait(self._wait_until(timestamp))
 
     async def next_trade(self, timeout: float | None = None) -> Trade | None:
         """按账本成交身份逐笔消费本腿成交，截止时返回 None。"""
-        _, _, trade = await self._wait_trade(self._deadline(timeout))
+        _, _, trade = await _wait(self._wait_trade(self._deadline(timeout)))
         return trade
 
     async def next_quote(self, timeout: float | None = None) -> Quote | None:
         """只取最新盘口。两次读取间的多次更新会合并。"""
-        result, _, _ = await self._wait_quote(self._deadline(timeout))
+        result, _, _ = await _wait(self._wait_quote(self._deadline(timeout)))
         return self.quote if result == "ready" else None
 
     async def quotes(self) -> AsyncIterator[Quote]:
@@ -318,9 +303,8 @@ class AlgorithmContext(Leg):
         try:
             while True:
                 while (data := self._pop_quote(stream)) is None:
-                    await self._wait_quote(None, stream)
-                self._evidence.set(data)
-                yield Quote(data, self.buy)
+                    await _wait(self._wait_quote(None, stream))
+                yield self._observe(data)
         finally:
             self._close_stream(stream)
 
@@ -329,17 +313,19 @@ class AlgorithmContext(Leg):
         self._market_trades()
         deadline = self._deadline(timeout)
         while (trade := self._pop_trade()) is None:
-            result, _, _ = await self._wait_market(deadline)
+            result, _, _ = await _wait(self._wait_market(deadline))
             if result == "timeout":
                 return None
         return trade
 
     def _order_input(self, quantity: float | None, price: float | None, market: bool, retain: bool):
         validate_order_numbers(quantity, price)
-        quote = self._evidence.get()
-        if quote is None:
+        evidence = self._evidence.get()
+        if evidence is None:
             quote = self._latest()
-        self._evidence.set(None)
+        else:
+            quote = evidence._data
+            self._evidence.set(None)
         if market:
             price = quote.last_price
         return (quantity, 0.0 if price is None else price, market, retain), quote
@@ -392,6 +378,7 @@ class _AlgorithmLoop:
         self.loop = self._runner.get_loop()
         self._thread = Thread(target=self._serve, name="axile-algorithm")
         self._tasks = set()
+        self._waiting: dict[int, tuple[int, asyncio.Future]] = {}
         self._thread.start()
 
     def _serve(self):
@@ -411,16 +398,36 @@ class _AlgorithmLoop:
     async def _invoke(run, command):
         await AlgorithmContext(run, command)._invoke()
 
+    def suspend(self, run, leg, ticket):
+        future = self.loop.create_future()
+        self._waiting[ticket] = leg, future
+        future.add_done_callback(partial(self._withdraw, run, ticket))
+        return future
+
+    def _withdraw(self, run, ticket, future):
+        if future.cancelled() and (entry := self._waiting.pop(ticket, None)) is not None:
+            run.withdraw(entry[0], ticket)
+
+    def cancel_leg(self, leg):
+        for owner, future in self._waiting.values():
+            if owner == leg:
+                future.cancel()
+
+    def deliver(self, notices):
+        # 即使柜台先回报，也等登记 Future 的协程交还事件循环后再整批处理。
+        self.loop.call_soon_threadsafe(self._resolve, notices)
+
+    def _resolve(self, notices):
+        for ticket, result, error in notices:
+            entry = self._waiting.pop(ticket, None)
+            if entry is None or entry[1].done():
+                continue
+            future = entry[1]
+            if error is None:
+                future.set_result(result)
+            else:
+                future.set_exception(ExecutionError(*error))
+
     def close(self):
         self.loop.call_soon_threadsafe(self.loop.stop)
         self._thread.join()
-
-
-def _resolve(run, ticket, result, error):
-    # 让创建 Future 的协程先交还事件循环，避免快速回执早于登记。
-    future = run.take_future(ticket)
-    if future is not None and not future.done():
-        if error is None:
-            future.set_result(result)
-        else:
-            future.set_exception(ExecutionError(*error))

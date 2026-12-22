@@ -15,7 +15,11 @@ use crate::runtime::{
     Result,
 };
 use axile_accounting::engine::{Command, Notice, Reply};
-use pyo3::{exceptions::PyMemoryError, prelude::*, types::PyDict};
+use pyo3::{
+    exceptions::PyMemoryError,
+    prelude::*,
+    types::{PyDict, PyList},
+};
 use std::sync::{Arc, Mutex};
 
 pub(super) struct ResolvedAlgorithm {
@@ -44,30 +48,13 @@ impl Run {
     ) -> PyResult<Bound<'py, PyAny>> {
         let run = slf.get();
         let py = slf.py();
-        let future = run.event_loop.bind(py).call_method0("create_future")?;
-        run.waiting
-            .lock()
-            .unwrap()
-            .insert(ticket, (leg, future.clone().unbind()));
-        let callback = py
-            .import("functools")?
-            .call_method1("partial", (slf.getattr("withdraw")?, ticket))?;
-        future.call_method1("add_done_callback", (callback,))?;
+        let future = run.runner.get(py).unwrap().bind(py)
+            .call_method1("suspend", (slf, leg, ticket))?;
         run.control.wake.notify_one();
         Ok(future)
     }
     fn close_leg(&self, py: Python<'_>, leg: u64) -> PyResult<()> {
-        let futures: Vec<_> = self
-            .waiting
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|(id, _)| *id == leg)
-            .map(|(_, f)| f.clone_ref(py))
-            .collect();
-        for f in futures {
-            f.call_method0(py, "cancel")?;
-        }
+        self.runner.get(py).unwrap().call_method1(py, "cancel_leg", (leg,))?;
         let ctx = self.legs.lock().unwrap().remove(&leg);
         if let Some(ctx) = ctx {
             Leg::close(ctx.bind(py))?;
@@ -78,22 +65,9 @@ impl Run {
 
 #[pymethods]
 impl Run {
-    fn take_future(&self, ticket: u64) -> Option<Py<PyAny>> {
-        self.waiting
-            .lock()
-            .unwrap()
-            .remove(&ticket)
-            .map(|(_, future)| future)
-    }
-    fn withdraw(&self, ticket: u64, future: &Bound<'_, PyAny>) -> PyResult<()> {
-        let holder = self.waiting.lock().unwrap().remove(&ticket);
-        if let Some((leg, _)) = holder {
-            if future.call_method0("cancelled")?.is_truthy()? {
-                self.engine.withdraw(&self.key, leg, ticket);
-                self.control.wake.notify_one();
-            }
-        }
-        Ok(())
+    fn withdraw(&self, leg: u64, ticket: u64) {
+        self.engine.withdraw(&self.key, leg, ticket);
+        self.control.wake.notify_one();
     }
     fn finished(&self, cmd: &PyCommand, task: &Bound<'_, PyAny>) {
         let py = task.py();
@@ -136,9 +110,6 @@ impl Run {
         Python::attach(|py| {
             let catalog = broker.catalog.get().unwrap().clone();
             let broker = broker.runtime.get().unwrap().bind(py);
-            let runner = py
-                .import("axile.algorithms.core.context")?
-                .call_method0("_AlgorithmLoop")?;
             let run = Bound::new(
                 py,
                 Run {
@@ -155,9 +126,7 @@ impl Run {
                     rule_views: PyDict::new(py).unbind(),
                     strategies: Mutex::default(),
                     legs: Mutex::default(),
-                    waiting: Mutex::default(),
-                    event_loop: runner.getattr("loop")?.unbind(),
-                    runner: runner.unbind(),
+                    runner: pyo3::sync::PyOnceLock::new(),
                 },
             )?;
             Ok(Arc::new(run.unbind()))
@@ -166,9 +135,12 @@ impl Run {
     pub(super) fn launch(handle: &Py<Self>, command: Arc<Command>) -> Result<()> {
         Python::attach(|py| {
             let run = handle.bind(py);
-            run.get()
-                .runner
-                .call_method1(py, "launch", (run, PyCommand(command)))?;
+            let runner = run.get().runner.get_or_try_init(py, || {
+                py.import("axile.algorithms.core.context")?
+                    .call_method0("_AlgorithmLoop")
+                    .map(Bound::unbind)
+            })?;
+            runner.call_method1(py, "launch", (run, PyCommand(command)))?;
             Ok(())
         })
     }
@@ -191,26 +163,24 @@ impl Run {
     pub(super) fn deliver(handle: &Py<Self>, notices: Vec<Notice>) -> Result<()> {
         Python::attach(|py| {
             let run = handle.bind(py).get();
-            let resolve = py
-                .import("axile.algorithms.core.context")?
-                .getattr("_resolve")?;
-            for n in notices {
-                let result = (n.status, n.handle, n.trade.map(PyTrade::from));
-                let error = n
-                    .error
-                    .map(|f| (f.code, f.message, f.blocked, f.retry_after));
-                run.event_loop.call_method1(
-                    py,
-                    "call_soon_threadsafe",
-                    (&resolve, handle.bind(py), n.ticket, result, error),
-                )?;
-            }
+            let batch = PyList::new(
+                py,
+                notices.into_iter().map(|n| {
+                    let result = (n.status, n.handle, n.trade.map(PyTrade::from));
+                    let error = n.error.map(|f| (f.code, f.message, f.blocked, f.retry_after));
+                    (n.ticket, result, error)
+                }),
+            )?;
+            run.runner.get(py).unwrap().call_method1(py, "deliver", (batch,))?;
             Ok(())
         })
     }
     pub(super) fn close(&self) -> Result<()> {
         Python::attach(|py| {
-            self.runner.call_method0(py, "close")?;
+            let Some(runner) = self.runner.get(py) else {
+                return Ok(());
+            };
+            runner.call_method0(py, "close")?;
             let legs: Vec<_> = self.legs.lock().unwrap().keys().copied().collect();
             for leg in legs {
                 self.close_leg(py, leg)?;
