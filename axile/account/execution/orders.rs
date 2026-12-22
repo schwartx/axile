@@ -9,6 +9,7 @@ use super::{
     price::PyPrice,
     Ledger, PyOrder,
 };
+use crate::runtime::{api::account, Account};
 use axile_accounting::{
     activity,
     engine::{Action, Command, Submission},
@@ -23,22 +24,13 @@ use std::sync::{
 
 pyo3::create_exception!(_trading, CancelNotAllowedError, PyRuntimeError);
 
-fn changed(book: &Bound<'_, Ledger>, source: &str) -> PyResult<()> {
-    let event = book
-        .py()
-        .import("axile.shared.ledger")?
-        .getattr("AccountEvent")?
-        .getattr(source)?;
-    book.call_method1("changed", (event,))?;
-    Ok(())
-}
-
-fn invalidate_assets(ledger: &Ledger, book: &Bound<'_, Ledger>) -> PyResult<()> {
-    ledger.lock().invalidate();
-    changed(book, "BALANCE")
-}
-
 impl Run {
+    fn orders_changed(&self, account: &Account) {
+        account.changed("ORDER");
+        self.control.wake.notify_one();
+    }
+
+
     fn authorize(&self, cmd: &Command, valuable: Option<bool>) -> PyResult<bool> {
         let clock = &self.control.clock;
         self.engine.authorize(&self.key, cmd, clock.monotonic(), clock.ms(), valuable).map_err(ledger::command_error)
@@ -60,7 +52,9 @@ impl Run {
         self.owner
             .bind(py)
             .getattr("broker")?.call_method1("require_order_ready", (&self.key,))?;
-        invalidate_assets(&self.engine.ledger, self.book.bind(py))
+        self.engine.ledger.lock().invalidate();
+        account(self.owner.bind(py))?.changed("BALANCE");
+        Ok(())
     }
     fn allows(&self, symbol: &str) -> bool {
         super::planning::allows(&self.inputs.deadlines, symbol, self.control.clock.time_us() as f64 / 1e6)
@@ -133,6 +127,7 @@ impl Request {
     fn place<'py>(
         &self,
         py: Python<'py>,
+        account: &Account,
         authorize: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
         self.validate(py)?;
@@ -188,19 +183,19 @@ impl Request {
             order.cast::<PyOrder>()?.get(),
             observed(py, None)?,
         )?;
-        if let Some(wake) = wake {
-            run.book.call_method1(py, "orders_changed", (wake,))?;
+        if wake.is_some() {
+            run.orders_changed(account);
         }
         Ok(order)
     }
-    fn report(&self, book: &Bound<'_, Ledger>, message: &str, outcome: &str) -> PyResult<()> {
+    fn report(&self, py: Python<'_>, account: &Account, message: &str, outcome: &str) -> PyResult<()> {
         let id = self
             .event
             .as_ref()
             .filter(|id| outcome != "unknown" && !id.is_empty())
             .cloned()
             .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
-        let sampled = observed(book.py(), None)?;
+        let sampled = observed(py, None)?;
         self.ledger.lock().record_failure((
             id,
             self.operation().into(),
@@ -210,10 +205,11 @@ impl Request {
             message.into(),
             sampled,
         ));
-        changed(book, "FAILURE")
+        account.changed("FAILURE");
+        Ok(())
     }
-    fn failed(&self, book: &Bound<'_, Ledger>, err: &PyErr) -> PyResult<()> {
-        let exc = err.value(book.py());
+    fn failed(&self, py: Python<'_>, account: &Account, err: &PyErr) -> PyResult<()> {
+        let exc = err.value(py);
         let sent = self.confirmed.load(Ordering::Acquire);
         let (outcome, default) = if self.order_id.is_some() {
             let outcome = if truth(exc, "cancel_rejected") {
@@ -238,7 +234,8 @@ impl Request {
                 if blocked {
                     self.ledger.lock().not_sent(key);
                 } else {
-                    invalidate_assets(&self.ledger, book)?;
+                    self.ledger.lock().invalidate();
+                    account.changed("BALANCE");
                 }
             }
             let unknown = self
@@ -251,14 +248,14 @@ impl Request {
                 "下单未确认成功，请查看执行详情；未据此认定订单已结束",
             )
         };
-        let msg = if err.is_instance_of::<CancelNotAllowedError>(book.py()) {
+        let msg = if err.is_instance_of::<CancelNotAllowedError>(py) {
             Some(exc.to_string())
         } else {
             exc.getattr("execution_error")
                 .ok()
                 .and_then(|v| v.extract::<String>().ok())
         };
-        self.report(book, msg.as_deref().unwrap_or(default), outcome)
+        self.report(py, account, msg.as_deref().unwrap_or(default), outcome)
     }
 }
 
@@ -316,7 +313,7 @@ impl Request {
         let py = slf.py();
         let req = slf.get();
         let owner = req.owner.bind(py);
-        let book = owner.getattr("ledger")?.cast_into::<Ledger>()?;
+        let account = account(owner)?;
         let authorize = py
             .import("functools")?
             .call_method1("partial", (slf.getattr("authorize")?, confirm))?;
@@ -326,11 +323,11 @@ impl Request {
                 (&req.symbol, id, authorize, &req.event),
             );
             match &result {
-                Err(err) => req.failed(&book, err)?,
+                Err(err) => req.failed(py, &account, err)?,
                 Ok(sent) if sent.is_truthy()? => {
                     req.ledger.expire_orders();
                 }
-                Ok(_) => req.report(&book, "撤单未提交成功或结果待确认", "unknown")?,
+                Ok(_) => req.report(py, &account, "撤单未提交成功或结果待确认", "unknown")?,
             }
             return result;
         }
@@ -340,13 +337,13 @@ impl Request {
             .lock()
             .begin_send(req.symbol.clone(), req.ticket)
             .map_err(ledger::error)?;
-        let result = req.place(py, &authorize);
+        let result = req.place(py, &account, &authorize);
         let fail = match &result {
-            Err(e) => req.failed(&book, e),
+            Err(e) => req.failed(py, &account, e),
             Ok(_) => Ok(()),
         };
-        let wake = req.ledger.lock().end_send(&req.symbol, session.as_deref());
-        book.call_method1("orders_changed", (wake,))?;
+        req.ledger.lock().end_send(&req.symbol, session.as_deref());
+        req.execution.as_ref().unwrap().0.get().orders_changed(&account);
         fail?;
         result
     }
@@ -358,7 +355,8 @@ impl Request {
         order_id: Option<String>,
     ) -> PyResult<()> {
         let owner = self.owner.bind(py);
-        let stock = owner.getattr("session_kind")?.eq("cn_stock")?;
+        let account = account(owner)?;
+        let stock = account.descriptor()["session"] == "cn_stock";
         if self.order_id.is_some() {
             if let Some((run, cmd)) = &self.execution {
                 if self.ticket.is_some() && !run.get().authorize(cmd, None)? {
@@ -370,11 +368,7 @@ impl Request {
                     )?);
                 }
             }
-            if stock
-                && !owner
-                    .call_method0("stock_cancel_allowed")?
-                    .is_truthy()?
-            {
+            if stock && !account.stock_cancel_allowed() {
                 return Err(CancelNotAllowedError::new_err(
                     "当前股票交易阶段不允许撤单，保留原委托并继续核实终态",
                 ));
@@ -392,9 +386,7 @@ impl Request {
             }
             if stock
                 && matches!(&cmd.action,Action::Submit(s) if s.market)
-                && owner
-                    .call_method0("stock_auction")?
-                    .is_truthy()?
+                && account.stock_auction()
             {
                 return Err(execution_error(
                     py,
@@ -492,7 +484,7 @@ pub(super) fn submit(
             context: (symbol.clone(), context.to_string()),
         },
     )?;
-    changed(run.book.bind(py), "ORDER")?;
+    account(owner)?.changed("ORDER");
     if terminal.is_none() && broker.hasattr("expect_order_ack")? {
         broker.call_method1("expect_order_ack", (symbol, &id))?;
     }
@@ -535,11 +527,7 @@ pub(super) fn cancel(
     fields.set_item("symbol", &key.0)?;
     fields.set_item("order_id", &key.1)?;
     let req = Request {
-        ledger: owner
-            .getattr("ledger")?
-            .cast::<Ledger>()?
-            .try_borrow()?
-            .clone(),
+        ledger: account(owner)?.ledger.clone(),
         owner: owner.clone().unbind(),
         symbol: key.0.clone(),
         execution: command.map(|(r, c)| (r.clone().unbind(), c.clone())),

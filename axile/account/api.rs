@@ -52,13 +52,6 @@ impl Broker {
                 .import("axile.brokers")?
                 .call_method1("get_broker_plugin", (&account.broker_type,))?;
             runtime.setattr("plugin", &plugin)?;
-            runtime.setattr(
-                "session_kind",
-                plugin
-                    .getattr("descriptor")?
-                    .getattr("schedule")?
-                    .getattr("kind")?,
-            )?;
             runtime.setattr("logger", py.import("loguru")?.getattr("logger")?)?;
             let _ = self.runtime.set(runtime.into_any().unbind());
             Ok(())
@@ -246,12 +239,6 @@ impl AccountRuntime {
         result.map_err(|e| PyRuntimeError::new_err(e.to_string()))??;
         Ok(())
     }
-    fn stock_auction(&self) -> PyResult<bool> {
-        Ok(self.owner()?.stock_auction())
-    }
-    fn stock_cancel_allowed(&self) -> PyResult<bool> {
-        Ok(self.owner()?.stock_cancel_allowed())
-    }
     #[getter]
     fn config_time(&self) -> PyResult<String> {
         Ok(self.owner()?.config.lock().unwrap()["updated_at"]
@@ -294,23 +281,7 @@ impl AccountRuntime {
         Ok(())
     }
     fn changed(&self, source: &str) -> PyResult<()> {
-        use pb::watch_request::Topic::*;
-        let account = self.owner()?;
-        let topics: &[_] = match source {
-            "QUOTE" => &[Estimate],
-            "BALANCE" => &[Assets, Estimate],
-            "ORDER" => &[Orders, Activity, Assets, Estimate],
-            "FAILURE" => &[Activity, Orders],
-            "SESSION" => {
-                account.session_changed();
-                return Ok(());
-            }
-            "MARKET" => &[Connection, Estimate],
-            _ => return Ok(()),
-        };
-        for topic in topics {
-            account.notify(*topic);
-        }
+        self.owner()?.changed(source);
         Ok(())
     }
     fn interrupt(&self, reason: String) -> PyResult<()> {
@@ -330,6 +301,31 @@ fn message(py: Python<'_>, name: &str, data: impl prost::Message) -> PyResult<Py
         .getattr(name)?
         .call_method1("FromString", (PyBytes::new(py, &data.encode_to_vec()),))?
         .unbind())
+}
+
+pub(super) fn account(runtime: &Bound<'_, PyAny>) -> PyResult<Arc<Account>> {
+    runtime.cast::<AccountRuntime>()?.get().owner()
+}
+
+impl Account {
+    pub(super) fn changed(&self, source: &str) {
+        use pb::watch_request::Topic::*;
+        let topics: &[_] = match source {
+            "QUOTE" => &[Estimate],
+            "BALANCE" => &[Assets, Estimate],
+            "ORDER" => &[Orders, Activity, Assets, Estimate],
+            "FAILURE" => &[Activity, Orders],
+            "SESSION" => {
+                self.session_changed();
+                return;
+            }
+            "MARKET" => &[Connection, Estimate],
+            _ => return,
+        };
+        for topic in topics {
+            self.notify(*topic);
+        }
+    }
 }
 
 fn closed() -> PyErr {

@@ -192,10 +192,15 @@ model!(AccountControlScopePolicy, {});
 model!(AccountControlOperationOverride, {});
 model!(AccountControlOperationPolicy, {});
 model!(AccountControlOverride, {});
-model!(AccountControlPolicy, {
-    fn flow_input(&self) -> Policy {
-        control_input(&self.timezone, &self.operations, &self.groups)
+pub fn flow_input(policy: &Bound<'_, PyAny>) -> PyResult<Policy> {
+    if let Ok(effective) = policy.cast::<EffectiveAccountControlPolicy>() {
+        return Ok(effective.get().engine_policy());
     }
+    let policy = policy.cast::<AccountControlPolicy>()?.get();
+    Ok(control_input(&policy.timezone, &policy.operations, &policy.groups))
+}
+
+model!(AccountControlPolicy, {
     fn operation(&self, key: &str) -> Option<AccountControlOperationPolicy> {
         self.operations.get(key).cloned()
     }
@@ -210,7 +215,6 @@ model!(AccountControlPolicy, {
     }
 });
 model!(EffectiveAccountControlPolicy, {
-    pub fn flow_input(&self) -> Policy { self.engine_policy() }
     fn operation(&self, key: &str) -> Option<AccountControlOperationPolicy> {
         self.operations.get(key).cloned()
     }

@@ -385,7 +385,7 @@ impl QuotaMonitor {
             {
                 Value::Null
             } else {
-                let policy = policies.remove(&id).unwrap().flow_input();
+                let policy = policies.remove(&id).unwrap().engine_policy();
                 let session = ControlSession::from_policy(policy, String::new())
                     .map_err(|_| invalid("无效流控策略"))?;
                 let window = session.window(now).map_err(|_| invalid("无效额度窗口"))?;

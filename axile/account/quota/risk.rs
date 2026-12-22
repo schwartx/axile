@@ -64,7 +64,7 @@ impl Quota {
         py: Python<'_>, account_id: Option<u128>, execution_id: Option<String>,
         broker_type: String, policy: &Bound<'_, PyAny>, wait_clock: Option<&AccountClock>,
     ) -> PyResult<Self> {
-        let rules = policy.call_method0("flow_input")?.extract()?;
+        let rules = axile_storage::flow_input(policy)?;
         let clock = wait_clock.map(|c| c.0.clone()).or_else(clock::installed).unwrap_or_else(|| Clock::new(None));
         let session = py.detach(|| Guard::standalone(account_id, broker_type, execution_id, rules, clock))?;
         Ok(Self { session, check: None })

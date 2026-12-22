@@ -29,7 +29,7 @@ mod quota_mirror;
 pub use control_policy::{is_cleanup_operation, operation_label, operations};
 pub use control_monitor::{effective_window, quota_rules};
 #[cfg(feature = "python")]
-pub use control_policy_python::input as control_input;
+pub use control_policy_python::{flow_input, input as control_input};
 pub use control_store::{flush_records, load_baseline};
 #[cfg(feature = "runtime")]
 pub use quota_mirror::{QuotaMessage, QuotaMirror, QuotaState};
