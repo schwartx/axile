@@ -1,3 +1,4 @@
+from axile.shared.protocol import quota_pb2 as _quota_pb2
 from google.protobuf import descriptor_pb2 as _descriptor_pb2
 from google.protobuf.internal import containers as _containers
 from google.protobuf.internal import enum_type_wrapper as _enum_type_wrapper
@@ -607,12 +608,12 @@ class QuotaRequest(_message.Message):
     def __init__(self, display: bool = ...) -> None: ...
 
 class Quota(_message.Message):
-    __slots__ = ("sampled_at_ms", "control_json")
+    __slots__ = ("sampled_at_ms", "snapshot")
     SAMPLED_AT_MS_FIELD_NUMBER: _ClassVar[int]
-    CONTROL_JSON_FIELD_NUMBER: _ClassVar[int]
+    SNAPSHOT_FIELD_NUMBER: _ClassVar[int]
     sampled_at_ms: int
-    control_json: bytes
-    def __init__(self, sampled_at_ms: _Optional[int] = ..., control_json: _Optional[bytes] = ...) -> None: ...
+    snapshot: _quota_pb2.Snapshot
+    def __init__(self, sampled_at_ms: _Optional[int] = ..., snapshot: _Optional[_Union[_quota_pb2.Snapshot, _Mapping]] = ...) -> None: ...
 
 class AccountUpdate(_message.Message):
     __slots__ = ("account_id", "instance_id", "revision", "reset", "connection", "execution", "equity", "assets_json", "activity_json", "current_orders_json", "basic", "schedule", "observation_json", "performance_json", "result_json", "target_json", "generation", "recording", "repair", "journal_event_id", "flow_updated_at_us")
@@ -661,12 +662,12 @@ class AccountUpdate(_message.Message):
     def __init__(self, account_id: _Optional[int] = ..., instance_id: _Optional[str] = ..., revision: _Optional[int] = ..., reset: bool = ..., connection: _Optional[_Union[Connection, _Mapping]] = ..., execution: _Optional[_Union[Progress, _Mapping]] = ..., equity: _Optional[_Union[Equity, _Mapping]] = ..., assets_json: _Optional[bytes] = ..., activity_json: _Optional[bytes] = ..., current_orders_json: _Optional[bytes] = ..., basic: _Optional[_Union[AccountBasic, _Mapping]] = ..., schedule: _Optional[_Union[AccountSchedule, _Mapping]] = ..., observation_json: _Optional[bytes] = ..., performance_json: _Optional[bytes] = ..., result_json: _Optional[bytes] = ..., target_json: _Optional[bytes] = ..., generation: _Optional[int] = ..., recording: _Optional[_Union[ReplayStatus, _Mapping]] = ..., repair: _Optional[_Union[RepairProgress, _Mapping]] = ..., journal_event_id: _Optional[int] = ..., flow_updated_at_us: _Optional[int] = ...) -> None: ...
 
 class QuotaPacket(_message.Message):
-    __slots__ = ("payload", "instance_id")
-    PAYLOAD_FIELD_NUMBER: _ClassVar[int]
+    __slots__ = ("instance_id", "state")
     INSTANCE_ID_FIELD_NUMBER: _ClassVar[int]
-    payload: bytes
+    STATE_FIELD_NUMBER: _ClassVar[int]
     instance_id: str
-    def __init__(self, payload: _Optional[bytes] = ..., instance_id: _Optional[str] = ...) -> None: ...
+    state: _quota_pb2.State
+    def __init__(self, instance_id: _Optional[str] = ..., state: _Optional[_Union[_quota_pb2.State, _Mapping]] = ...) -> None: ...
 
 class ArchivedAccount(_message.Message):
     __slots__ = ("account_id", "name", "broker_type", "market", "portfolio_id", "archived_at")

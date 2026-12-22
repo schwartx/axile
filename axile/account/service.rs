@@ -42,7 +42,7 @@ async fn dispatch(
         "Identify" => {
             read::<Empty>(input)?;
             Identity {
-                protocol: 34,
+                protocol: 35,
                 signal_account: account.signals.is_some(),
                 account_id: account.account_id,
                 instance_id: account.instance.clone(),
@@ -188,10 +188,10 @@ impl Account {
             }
             "GetQuota" => {
                 let request: QuotaRequest = read(input)?;
-                let control_json = self.risk.snapshot(request.display)?.as_ref().map(encode);
+                let snapshot = self.risk.snapshot(request.display)?;
                 Quota {
                     sampled_at_ms: self.clock.ms(),
-                    control_json,
+                    snapshot,
                 }
                 .encode_to_vec()
             }

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axile_storage::QuotaMonitor;
+use axile_storage::{QuotaMonitor, QuotaSample};
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::future_into_py;
 use tokio::sync::{watch, Mutex as AsyncMutex, Notify};
@@ -68,8 +68,14 @@ impl Monitor {
                 mirrors.insert(id, process.mirror.clone());
             }
             if let Ok(sample) = sample {
-                let data = sample.control_json.filter(|bytes| !bytes.is_empty());
-                sources.insert(id, vec![(data, sample.sampled_at_ms, !process.alive())]);
+                sources.insert(
+                    id,
+                    QuotaSample {
+                        snapshot: sample.snapshot,
+                        sampled_at_ms: sample.sampled_at_ms,
+                        stale: !process.alive(),
+                    },
+                );
             }
         }
         let path = owner.options.database.clone();

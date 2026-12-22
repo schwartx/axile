@@ -6,7 +6,7 @@ use std::path::Path;
 #[cfg(feature = "python")]
 mod frames;
 #[cfg(feature = "python")]
-pub use frames::{QuotaFrames, QuotaMonitor};
+pub use frames::{QuotaFrames, QuotaMonitor, QuotaSample};
 
 use chrono::{DateTime, Datelike, NaiveDate, SecondsFormat, Utc};
 use chrono_tz::Tz;
@@ -18,15 +18,17 @@ use crate::control_audit::{event, EVENT_COLUMNS};
 use crate::error::AnalysisError;
 
 use crate::notifications::{pending_system_accounts, CONTROL_WARNING};
+#[cfg(feature = "runtime")]
 use axile_accounting::control::{ControlSession, QueueRow, Quota, Rules, Window};
 
 /// 实时和历史采样使用相同的窗口、合约模板和共享组口径。
+#[cfg(feature = "runtime")]
 pub fn quota_rules(
     quota: &Quota,
     session: &ControlSession,
     w: &Window,
     waiting: &[QueueRow],
-) -> Vec<Value> {
+) -> Vec<crate::quota::Rule> {
     let (mut ops, mut symbols) = quota.names(w);
     ops.extend(session.operations.keys().map(String::as_str));
     ops.extend(["place_order", "cancel_order"]);
@@ -62,13 +64,14 @@ pub fn quota_rules(
                     Some(quota.count(members, symbol, &w.0, kind, start))
                 };
                 let diff = limit.zip(value).map(|(l, v)| (l - v).max(0));
-                result.push(json!({
-                    "id":format!("{}:{op}:{key}",label.unwrap_or(scope)), "operation":op,
-                    "scope":scope,"symbol":label,"rule":key,"value":value,"limit":limit,
-                    "remaining":(if i==2 { None } else { diff }),
-                    "estimated_wait_ms":(if i==2 { diff.unwrap_or(0) } else { 0 }),
-                    "on_trigger":rule.map(|(_,block)| if block { "block" } else { "wait" }),
-                }));
+                result.push(crate::quota::Rule {
+                    id: format!("{}:{op}:{key}",label.unwrap_or(scope)),
+                    operation: op.into(), scope: scope.into(), symbol: label.map(str::to_owned),
+                    rule: key.into(), value, limit,
+                    remaining: if i == 2 { None } else { diff },
+                    estimated_wait_ms: if i == 2 { diff.unwrap_or(0) } else { 0 },
+                    on_trigger: rule.map(|(_,block)| if block { "block" } else { "wait" }.into()),
+                });
             }
         };
     for op in ops {
@@ -355,11 +358,12 @@ impl QuotaWarning {
     }
 
     fn event_id(&self) -> String {
-        format!(
-            "account-control.warning:{}:{}:{}:{}",
-            self.account_id, self.timezone, self.control_date, self.operation
-        )
+        warning_id(self.account_id, &self.timezone, &self.control_date, &self.operation)
     }
+}
+
+fn warning_id(account: i64, timezone: &str, date: &str, operation: &str) -> String {
+    format!("account-control.warning:{account}:{timezone}:{date}:{operation}")
 }
 
 pub(crate) fn enqueue_quota_warnings_on(

@@ -99,7 +99,7 @@ line-length = 120
 extend-exclude = [
     ".git",
     ".venv",
-    "axile/shared/protocol/account_pb2*.py*",
+    "axile/shared/protocol/*_pb2*.py*",
     "build",
     "dist",
 ]

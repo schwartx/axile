@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package axile.account.v1;
 
+import "axile/shared/protocol/quota.proto";
 import "google/protobuf/descriptor.proto";
 
 enum RuntimeAccess {
@@ -15,6 +16,7 @@ extend google.protobuf.MethodOptions {
 }
 
 // Regenerate with grpcio-tools 1.62.3 in an isolated environment:
+// python -m grpc_tools.protoc -I. --python_out=. --pyi_out=. axile/shared/protocol/quota.proto
 // python -m grpc_tools.protoc -I. --python_out=. --pyi_out=. --grpc_python_out=. axile/shared/protocol/account.proto
 service AccountService {
   rpc Identify(Empty) returns (Identity);
@@ -300,7 +302,12 @@ message AccountSchedule {
 }
 message Equity { int64 sampled_at_ms = 1; optional bytes estimate_json = 2; }
 message QuotaRequest { bool display = 1; }
-message Quota { int64 sampled_at_ms = 1; optional bytes control_json = 2; }
+message Quota {
+  reserved 2;
+  reserved "control_json";
+  int64 sampled_at_ms = 1;
+  axile.quota.v1.Snapshot snapshot = 3;
+}
 message AccountUpdate {
   int64 account_id = 14;
   reserved 15, 16;
@@ -331,7 +338,12 @@ message AccountUpdate {
 }
 
 // ACK echoes the opaque identity only.
-message QuotaPacket { reserved 1; bytes payload = 2; string instance_id = 3; }
+message QuotaPacket {
+  reserved 1, 2;
+  reserved "payload";
+  string instance_id = 3;
+  axile.quota.v1.State state = 4;
+}
 
 // WatchAccounts is local to Runtime Proxy (account_id = 0, empty request).
 message ArchivedAccount {

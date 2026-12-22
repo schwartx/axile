@@ -147,6 +147,7 @@ impl Account {
         let account = Arc::new(Self {
             path: database,
             account_id,
+            quota: quota::QuotaStream::new(instance.clone()),
             instance,
             key,
             signals: (settings["brokers"][&broker_type]["signal"] == true).then(signal::Queries::new),
@@ -161,7 +162,6 @@ impl Account {
             risk: Risk::default(),
             replay,
             resources: Mutex::new(()),
-            quota: quota::QuotaStream::new(),
             instrument_epoch: Mutex::default(),
             slot: Gate::default(),
             admission: Gate::default(),

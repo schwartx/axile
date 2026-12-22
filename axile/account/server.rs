@@ -54,7 +54,7 @@ impl Endpoint {
             .max_encoding_message_size(64 << 20);
         if method == "MirrorQuota" {
             let service = service_fn(move |_: tonic::Request<Vec<u8>>| {
-                let stream = account.quota.serve(account.instance.clone());
+                let stream = account.quota.serve();
                 std::future::ready(Ok::<_, Status>(tonic::Response::new(stream)))
             });
             Ok(grpc.server_streaming(service, req).await)
