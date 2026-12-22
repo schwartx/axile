@@ -15,7 +15,7 @@ def test_unmentioned_and_risky_holdings_are_closed_but_forbidden_symbols_never_t
     assert account.update_curr_target({**targets, "cu2610": 0.05}, forbidden_symbols=["cu2610", "IF2609"]) == targets
 
 
-def test_contract_alias_never_creates_a_second_liquidation_target():
-    target = {"SHFE.au2612": 1.0, "SHFE.au2702": 0.5, "DCE.m2701": 0.2}
-    result = _trading.position_targets(target, {"au2612"}, ["SHFE.au2702"], ["DCE.m"], "ctp")
-    assert result == {"au2612": 1.0, "m2701": 0.0}
+def test_futures_controls_exclude_a_contract_and_close_an_entire_product():
+    target = {"au2612": 1.0, "au2702": 0.5, "m2701": 0.2}
+    result = _trading.position_targets(target, {"au2612", "m2705"}, ["au2702"], ["DCE.m"], "ctp")
+    assert result == {"au2612": 1.0, "m2701": 0.0, "m2705": 0.0}

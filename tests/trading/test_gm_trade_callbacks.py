@@ -83,6 +83,24 @@ def test_gm_auction_keeps_last_trade_and_validates_reference_at_use():
     assert from_gm_current(tick).stock_reference_price == 10.0
 
 
+def test_delayed_gm_snapshot_keeps_newer_subscription_quote(monkeypatch):
+    """查询期间已收到更新的订阅行情，规划和缓存应使用同一帧。"""
+    from axile.brokers.gm.broker import GMBroker
+
+    received = []
+    broker = GMBroker(None, on_quote=received.append)
+    context = SimpleNamespace(broker=broker, stats={}, stop_event=None)
+    monkeypatch.setattr(gm_strategy, "_get_bridge_context", lambda: context)
+    now = datetime.fromisoformat("2026-12-22T10:00:01+08:00")
+    gm_strategy.on_tick(None, SimpleNamespace(symbol="SHSE.600000", price=10.1, created_at=now))
+    older = {"symbol": "SHSE.600000", "price": 10.0, "created_at": now.replace(second=0)}
+    monkeypatch.setattr(broker, "_request", lambda *args, **kwargs: [older])
+
+    result = broker.get_market_data(["600000.SH"])
+    assert result["600000.SH"] is broker.quotes["600000.SH"] is received[0]
+    assert received[0].source == "gm.subscription"
+
+
 def test_gm_equity_subscription_only_tracks_its_own_account(monkeypatch):
     """关闭估值订阅时只撤掉监控订阅，不动交易正在使用的行情。"""
     from axile.brokers.gm import equity

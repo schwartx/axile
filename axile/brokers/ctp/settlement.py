@@ -17,9 +17,9 @@ from axile.brokers.ctp.errors import (
     CtpRequestError,
     CtpSessionRecoveryRequired,
 )
-from axile.brokers.ctp.market_data import quote_request
 from axile.brokers.ctp.order_identity import insert_error_detail, insert_reject_identity, stable_order_id
 from axile.brokers.ctp.quote_time import resolve_quote_time
+from axile.brokers.ctp_input_validation import validate_instrument
 from axile.shared._native._trading import (
     AccountAssets,
     Order,
@@ -315,7 +315,7 @@ def query_repair_trades(runtime) -> list[dict]:
 def get_valuation_quote(runtime, symbol: str) -> PriceData:
     """读取最近有效的参考价格，缓存缺价时限时查询柜台快照。"""
     broker = runtime.broker
-    exchange, symbol = quote_request(symbol)
+    validate_instrument(symbol)
     with broker._lock:
         broker._require_session_ready()
         quote = broker.quotes.last(symbol)
@@ -331,8 +331,6 @@ def get_valuation_quote(runtime, symbol: str) -> PriceData:
             raise ValueError(f"无法获取 CTP 参考行情: {symbol}，{error}")
     assert quote is not None
     quote_exchange = quote.exchange_id or broker.instruments([symbol])[symbol].exchange
-    if exchange and quote_exchange != exchange:
-        raise ValueError(f"无法确认 {symbol} 的行情归属 {exchange}")
     return quote.updated(valuation_reference=True, **({"exchange_id": quote_exchange} if quote_exchange else {}))
 
 

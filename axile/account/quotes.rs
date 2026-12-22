@@ -16,6 +16,30 @@ pub(super) struct Entry {
 }
 
 impl Entry {
+    fn update(
+        &mut self,
+        py: Python<'_>,
+        quote: Py<PyPrice>,
+        book: bool,
+        last: bool,
+    ) -> PyResult<()> {
+        let q = quote.get();
+        let current = |old: &Option<Py<PyPrice>>| {
+            old.as_ref()
+                .is_none_or(|p| q.timestamp >= p.get().timestamp)
+        };
+        if last && q.row.1.is_finite() && q.row.1 > 0. && current(&self.last) {
+            self.last = Some(quote.clone_ref(py));
+        }
+        if book && current(&self.book) {
+            self.book = Some(quote);
+            if self.mark.is_some() {
+                self.merge_mark(py)?;
+            }
+        }
+        Ok(())
+    }
+
     fn merge_mark(&mut self, py: Python<'_>) -> PyResult<()> {
         if let Some(book) = &mut self.book {
             let mut q = book.get().clone();
@@ -80,22 +104,17 @@ impl Quotes {
         book: bool,
         last: bool,
     ) -> PyResult<()> {
-        let mut rows = self.0.lock().unwrap();
-        let q = quote.get();
-        let row = rows.entry(q.row.0.clone()).or_default();
-        let current = |old: &Option<Py<PyPrice>>| {
-            old.as_ref().is_none_or(|p| q.timestamp >= p.get().timestamp)
-        };
-        if last && q.row.1.is_finite() && q.row.1 > 0. && current(&row.last) {
-            row.last = Some(quote.clone_ref(py));
-        }
-        if book && current(&row.book) {
-            row.book = Some(quote);
-            if row.mark.is_some() {
-                row.merge_mark(py)?;
-            }
-        }
-        Ok(())
+        self.read()
+            .entry(quote.get().row.0.clone())
+            .or_default()
+            .update(py, quote, book, last)
+    }
+    /// 返回写入后的盘口，过期快照沿用已有的新报价。
+    fn merge_snapshot(&self, py: Python<'_>, quote: Py<PyPrice>) -> PyResult<Py<PyPrice>> {
+        let mut rows = self.read();
+        let row = rows.entry(quote.get().row.0.clone()).or_default();
+        row.update(py, quote, true, true)?;
+        Ok(row.book.as_ref().unwrap().clone_ref(py))
     }
     pub(super) fn get(&self, py: Python<'_>, symbol: &str) -> Option<Py<PyPrice>> {
         self.read()

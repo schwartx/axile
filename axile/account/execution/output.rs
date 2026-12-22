@@ -183,7 +183,7 @@ pub(super) fn result(
         } else if let Some(s) = strategy {
             json!(s.name)
         } else {
-            super::planning::algorithm(py, run, symbol)?["method"].clone()
+            super::planning::algorithm(run, symbol)?["method"].clone()
         };
         fields["first_tick"] = Value::Null;
         fields["memory"] = json!({});

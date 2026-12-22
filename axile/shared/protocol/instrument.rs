@@ -43,50 +43,8 @@ pub(crate) fn catalog_date() -> String {
     catalog_now().format("%Y%m%d").to_string()
 }
 
-#[pyfunction(signature=(symbol,reference_year=None))]
-pub(crate) fn normalize_catalog_symbol(symbol: &str, reference_year: Option<i32>) -> String {
-    let local = symbol.strip_prefix("CZCE.").unwrap_or(symbol);
-    let n = local.bytes().take_while(u8::is_ascii_alphabetic).count();
-    let rest = &local[n..];
-    if n == 0
-        || rest.bytes().take_while(u8::is_ascii_digit).count() != 4
-        || !axile_accounting::china_futures::local_product(&local[..n], "CZCE")
-            .is_some_and(|(_, p, _)| p == &local[..n])
-    {
-        return symbol.into();
-    }
-    let suffix = &rest[4..];
-    if !suffix.is_empty()
-        && !(suffix.starts_with(['C', 'P'])
-            && suffix.len() > 1
-            && suffix[1..].bytes().all(|b| b.is_ascii_digit()))
-    {
-        return symbol.into();
-    }
-    let year = reference_year.unwrap_or_else(|| chrono::Datelike::year(&catalog_now()));
-    let requested = 2000 + rest[..2].parse::<i32>().unwrap();
-    if (2000 + requested % 10..2100)
-        .step_by(10)
-        .min_by_key(|v| (v - year).abs())
-        != Some(requested)
-    {
-        return symbol.into();
-    }
-    format!("{}{}", &symbol[..symbol.len() - rest.len()], &rest[1..])
-}
-
 pub(crate) fn domestic(broker: &str) -> bool {
     matches!(broker, "ctp" | "tq")
-}
-
-#[pyfunction(signature=(symbol,reference_year=None))]
-pub(crate) fn axile_symbol(symbol: &str, reference_year: Option<i32>) -> String {
-    match symbol.split_once('.') {
-        Some(("CZCE", local)) => normalize_catalog_symbol(local, reference_year),
-        Some(("SHFE" | "CFFEX" | "INE" | "DCE" | "GFEX", local)) => local.into(),
-        Some(_) => symbol.into(),
-        None => normalize_catalog_symbol(symbol, reference_year),
-    }
 }
 
 pub(crate) type Rows = HashMap<String, Instrument>;
@@ -166,8 +124,8 @@ fn unique<T>(key: &str, mut matches: impl Iterator<Item = T>) -> Result<Option<T
 
 impl Instrument {
     pub(crate) fn lookup<'a>(rows: &'a Rows, key: &str) -> Result<Option<&'a Self>, String> {
-        if key.contains('.') {
-            return Ok(rows.get(key));
+        if let Some(row) = rows.get(key) {
+            return Ok(Some(row));
         }
         unique(key, rows.values().filter(|r| r.symbol == key))
     }
@@ -211,15 +169,13 @@ impl Instrument {
     // 独立行情与连接检测只解析 SDK 返回的在市代码，不构造缺少规格的合约。
     #[staticmethod]
     fn resolve_keys(symbols: Vec<String>, keys: Vec<String>) -> PyResult<Vec<String>> {
-        let year = chrono::Datelike::year(&catalog_now());
         symbols
             .into_iter()
             .map(|symbol| {
-                let key = normalize_catalog_symbol(&symbol, Some(year));
                 let matches = keys.iter().filter(|k| {
-                    **k == key || k.split_once('.').is_some_and(|(_, local)| local == key)
+                    **k == symbol || k.split_once('.').is_some_and(|(_, local)| local == symbol)
                 });
-                unique(&key, matches)
+                unique(&symbol, matches)
                     .map_err(PyValueError::new_err)?
                     .cloned()
                     .ok_or_else(|| PyValueError::new_err(format!("合约资料不存在: {symbol}")))

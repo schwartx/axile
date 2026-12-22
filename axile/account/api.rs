@@ -333,7 +333,6 @@ impl AccountRuntime {
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_function(pyo3::wrap_pyfunction!(super::symbols::account_target_view, m)?)?;
     let mut builder = tokio::runtime::Builder::new_multi_thread();
     builder
         .worker_threads(2)

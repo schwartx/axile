@@ -151,7 +151,7 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     sql(
         native_database,
         "INSERT INTO portfolio (id,name,market,custom_calc_py_code,created_at_us,updated_at_us) VALUES (1,?,?,?,?,?)",
-        ("test", "cn_futures", "def calculate_portfolio(context): return {'SHFE.rb2705': 0.1}", 0, 0),
+        ("test", "cn_futures", "def calculate_portfolio(context): return {'rb2705': 0.1}", 0, 0),
     )
     config = dict(
         quote_source=dict(kind="custom", code="test"),

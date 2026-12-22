@@ -7,16 +7,22 @@ mod exchange;
 #[path = "shared/trading/futures_close.rs"]
 mod futures_close;
 #[cfg(feature = "python")]
+#[path = "brokers/gm/symbols.rs"]
+mod gm;
+#[cfg(feature = "python")]
 #[path = "shared/trading/input.rs"]
 mod input;
+#[cfg(feature = "python")]
+#[path = "shared/protocol/instrument.rs"]
+mod instrument;
 #[path = "shared/trading/market.rs"]
 mod market;
 #[cfg(feature = "runtime")]
 #[path = "shared/trading/product_index.rs"]
 mod product_index;
 #[cfg(feature = "python")]
-#[path = "shared/protocol/instrument.rs"]
-mod instrument;
+#[path = "brokers/tq/symbols.rs"]
+mod tq;
 #[cfg(feature = "runtime")]
 #[allow(dead_code)]
 pub(crate) mod pb {
@@ -138,8 +144,10 @@ mod python {
         axile_storage::python::register(m)?;
         m.add_class::<crate::pb::Instrument>()?;
         m.add_function(pyo3::wrap_pyfunction!(crate::instrument::catalog_products,m)?)?;
-        m.add_function(pyo3::wrap_pyfunction!(crate::instrument::normalize_catalog_symbol,m)?)?;
-        m.add_function(pyo3::wrap_pyfunction!(crate::instrument::axile_symbol,m)?)?;
+        m.add_function(wrap_pyfunction!(crate::tq::tq_to_axile, m)?)?;
+        m.add_function(wrap_pyfunction!(crate::gm::to_gm, m)?)?;
+        m.add_function(wrap_pyfunction!(crate::gm::gm_to_axile, m)?)?;
+        m.add_function(wrap_pyfunction!(crate::gm::gm_tick_size, m)?)?;
         crate::supervisor::register(m)?;
         crate::runtime::api::register(m)?;
         m.add_wrapped(pyo3::wrap_pymodule!(_trading))

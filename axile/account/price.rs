@@ -110,14 +110,8 @@ pub(crate) struct PyPrice {
 }
 
 impl PyPrice {
-    pub(crate) fn instrument_key(&self, year: i32) -> Option<String> {
-        if self.exchange_id.is_empty() {
-            return None;
-        }
-        Some(crate::instrument::normalize_catalog_symbol(
-            &format!("{}.{}", self.exchange_id, self.row.0),
-            Some(year),
-        ))
+    pub(crate) fn instrument_key(&self) -> Option<String> {
+        (!self.exchange_id.is_empty()).then(|| format!("{}.{}", self.exchange_id, self.row.0))
     }
 
     pub(crate) fn use_specs(&mut self, row: &crate::pb::Instrument) {

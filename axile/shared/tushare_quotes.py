@@ -22,10 +22,9 @@ def read_tushare_quotes(
 ) -> dict[str, PriceData]:
     """按股票、沪市 ETF 和深市 ETF 分批查询，保留请求标识。"""
     batches: dict[tuple[str, str | None], list[str]] = {}
-    for symbol in symbols:
-        code = symbol.upper()
+    for code in symbols:
         if re.fullmatch(r"[0-9]{6}\.(?:SH|SZ|BJ)", code) is None:
-            raise ValueError(f"Tushare 实时报价需要股票或 ETF 代码（含交易所后缀）：{symbol}")
+            raise ValueError(f"Tushare 实时报价需要股票或 ETF 代码（含交易所后缀）：{code}")
         if code.startswith("5") and code.endswith(".SH"):
             endpoint = ("rt_etf_k", "HQ_FND_TICK")
         elif code.startswith("15") and code.endswith(".SZ"):
@@ -49,7 +48,7 @@ def read_tushare_quotes(
                         continue
                     raise MarketDataUnavailable(f"Tushare 暂无行情：{code}")
                 quotes[code] = _snapshot(code, by_code[code])
-    return {symbol: quotes[symbol.upper()] for symbol in symbols if symbol.upper() in quotes}
+    return {symbol: quotes[symbol] for symbol in symbols if symbol in quotes}
 
 
 def _query(

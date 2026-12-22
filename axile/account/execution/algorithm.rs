@@ -32,7 +32,6 @@ pub(super) struct AlgorithmState {
     pub conversion: Option<Py<PyAny>>,
     pub rejection: Option<Py<PyAny>>,
     pub algorithm: Option<Arc<ResolvedAlgorithm>>,
-    pub rules: Py<PyAny>,
     pub tick: Option<f64>,
     pub instrument: Option<(crate::pb::Instrument, Option<u64>)>,
 }
@@ -162,6 +161,7 @@ impl Run {
                     completed: Default::default(),
                     snapshot: Mutex::new(snapshot),
                     algorithms: Mutex::default(),
+                    rule_views: PyDict::new(py).unbind(),
                     strategies: Mutex::default(),
                     legs: Mutex::default(),
                     waiting: Mutex::default(),

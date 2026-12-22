@@ -284,28 +284,27 @@ impl<'a> Trade<'a> {
         notification: Value,
     ) -> Result<(Value, String)> {
         let account = self.account;
-        let mut initial = None;
         let positions = self.facts["require_portfolio_positions"] == true;
+        let (assets, snapshot) = account.broker.initial_assets(
+            self.key,
+            positions,
+            self.facts["target_mode"] == "quantity",
+        )?;
         if self.clear {
-            initial = Some(account.broker.initial_assets(self.key, false, false)?);
             let (target, previous) = account
                 .ledger
                 .clear_targets(account.broker.split_positions()?)?;
             self.facts["curr_target"] = target;
             self.facts["last_target"] = previous;
         }
-        let (product_controls, trade_keys) = account.resolve_symbols(&mut self.facts)?;
-        let (assets, snapshot) = match initial {
-            Some(assets) => assets,
-            None => account.broker.initial_assets(self.key, positions, self.facts["target_mode"] == "quantity")?,
-        };
         let held = account.ledger.lock().held_symbols()?;
         let plan = planning::prepare_plan(
             held,
             &self.facts,
             self.clear,
-            product_controls,
-            market, account.clock.shanghai(),
+            crate::instrument::domestic(&account.broker_type),
+            market,
+            account.clock.shanghai(),
         )?;
         self.checkpoint()?;
         let mut public = json!({});
@@ -340,10 +339,7 @@ impl<'a> Trade<'a> {
                 .collect()
         };
         account.replay.begin(self.key, symbols);
-        let closed_symbols = plan.start.targets.closed_symbols();
-        if !closed_symbols.is_empty() {
-            self.facts["portfolio_closed_symbols"] = json!(closed_symbols);
-        }
+        self.facts["portfolio_closed_symbols"] = json!(plan.start.targets.closed_symbols());
         db::freeze_execution_input(
             &account.path,
             &json!({"account_id":account.account_id,"execution_id":self.key,
@@ -359,7 +355,6 @@ impl<'a> Trade<'a> {
                 trigger: self.row["trigger_source"].as_str().unwrap().into(),
                 account_id: account.account_id,
                 deadlines: plan.deadlines,
-                trade_keys,
                 quantity: self.facts["target_mode"] == "quantity",
                 algorithm: self.facts["algorithm"].clone(),
                 product_algorithms: self.facts["product_algorithms"].clone(),

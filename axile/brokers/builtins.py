@@ -9,7 +9,7 @@ from axile.brokers.algorithm_scopes import (
     FUTURES_SCOPE_PATTERN,
     GM_SCOPE_PATTERN,
     futures_algorithm_scope,
-    gm_algorithm_scope,
+    uppercase_algorithm_scope,
 )
 from axile.brokers.contracts import (
     DEFAULT_EXECUTION_TIMEOUT_SECONDS,
@@ -37,12 +37,10 @@ from axile.brokers.contracts import (
 )
 from axile.brokers.ctp import bind_broker as _bind_ctp
 from axile.brokers.ctp_input_validation import validate_cancel as validate_ctp_cancel
-from axile.brokers.gm import sizing_inputs as gm_sizing_inputs
 from axile.brokers.gm_sessions import GMSessionSettings
 from axile.brokers.local.contracts import signal_contract_rules
 from axile.brokers.simulation import simulation_account_preset
 from axile.brokers.tq import bind_broker as _bind_tq
-from axile.shared.china_futures import axile_symbol
 from axile.shared.futures_close_policy import close_capability
 from axile.shared.market import CN_FUTURES, CN_STOCK
 from axile.shared.models.account_config import BaseAccountConfig, CTPAccountConfig, GMAccountConfig, TQAccountConfig
@@ -300,7 +298,6 @@ def _ctp_plugin() -> BrokerPlugin:
         install_extra="ctp",
         max_parallel_symbols=None,
         order_param_model=OrderParamModel.OFFSET,
-        canonicalize_symbol=axile_symbol,
         signal_contract=signal_contract_rules,
     )
 
@@ -314,11 +311,8 @@ def _connect_gm_account(config: BaseAccountConfig) -> None:
 
 def _gm_plugin() -> BrokerPlugin:
     """构造掘金内置交易接口插件."""
-    from axile.brokers.gm.symbols import GM_SYMBOL_RESOLVER
-
     return BrokerPlugin(
-        algorithm_scope_key=gm_algorithm_scope,
-        canonicalize_symbol=GM_SYMBOL_RESOLVER.to_axile,
+        algorithm_scope_key=uppercase_algorithm_scope,
         connect_account=_connect_gm_account,
         schedule_settings_model=GMSessionSettings,
         validate_connection=_validate_gm_connection,
@@ -426,7 +420,6 @@ def _gm_plugin() -> BrokerPlugin:
         bind_broker=_bind_gm,
         read_assets=_read_gm,
         trading_day_source="date",
-        sizing_inputs=gm_sizing_inputs,
         configure_market_data=_configure_gm_market_data,
         required_modules=("gm",),
         install_extra="gm",
@@ -553,7 +546,6 @@ def _tq_plugin() -> BrokerPlugin:
         install_extra="tqsdk",
         max_parallel_symbols=None,
         order_param_model=OrderParamModel.OFFSET,
-        canonicalize_symbol=axile_symbol,
         signal_contract=signal_contract_rules,
     )
 

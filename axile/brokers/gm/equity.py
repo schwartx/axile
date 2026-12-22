@@ -2,7 +2,7 @@
 
 from gm.api import subscribe, unsubscribe
 
-from axile.brokers.gm.symbols import GM_SYMBOL_RESOLVER
+from axile.shared._native._core import to_gm
 
 
 class GMEquity:
@@ -20,7 +20,7 @@ class GMEquity:
             self.request = True
 
     def _subscribe(self, symbols: set[str], trading: list[str]) -> None:
-        wanted = {GM_SYMBOL_RESOLVER.to_gm(symbol) for symbol in symbols} - set(trading)
+        wanted = {to_gm(symbol) for symbol in symbols} - set(trading)
         # 交易接管同一标的后，页面关闭不能退掉交易订阅。
         self.symbols.difference_update(trading)
         if removed := self.symbols - wanted:

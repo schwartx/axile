@@ -12,7 +12,6 @@ from axile.brokers.tq.converters import to_price_data
 from axile.brokers.tq.runtime import TQRuntime
 from axile.shared._native import Instrument
 from axile.shared._native._trading import PriceData
-from axile.shared.china_futures import normalize_catalog_symbol
 from axile.shared.models.account_config import TQAccountConfig
 
 
@@ -88,21 +87,19 @@ class TQMarketData:
         return self._runtime
 
     def _read(self, runtime: TQRuntime, symbols: Sequence[str], deadline: float) -> dict[str, PriceData]:
-        bare = [symbol for symbol in symbols if "." not in symbol]
+        requested = list(symbols)
         try:
-            native = {s: normalize_catalog_symbol(s) for s in symbols if "." in s}
-            if bare:
-                keys = runtime.query_keys(bare, self._remaining(deadline))
-                native.update(zip(bare, Instrument.resolve_keys(bare, keys), strict=True))
-            rows = runtime.quote_snapshots(list(native.values()), timeout=self._remaining(deadline))
+            keys = runtime.query_keys(requested, self._remaining(deadline))
+            native = Instrument.resolve_keys(requested, keys)
+            rows = runtime.quote_snapshots(native, timeout=self._remaining(deadline))
         except RuntimeError:
             raise MarketDataUnavailable("天勤行情查询失败") from None
-        if any(code not in rows for code in native.values()):
+        if any(code not in rows for code in native):
             self._remaining(deadline)
             raise MarketDataUnavailable("天勤未收到所需行情")
-        result = {symbol: to_price_data(rows[code]) for symbol, code in native.items()}
-        for symbol, quote in result.items():
-            row = rows[native[symbol]]
+        result = {}
+        for code in native:
+            row = rows[code]
             fields = {}
             for source, field_name in (
                 ("pre_settlement", "pre_settlement_price"),
@@ -112,9 +109,10 @@ class TQMarketData:
                 value = row.get(source)
                 if isinstance(value, int | float) and 0 < value < float("inf"):
                     fields[field_name] = value
+            quote = to_price_data(row, source="tq.subscription", **fields)
             if quote.last_price <= 0 or quote.timestamp <= 0:
                 raise MarketDataUnavailable(f"天勤暂无 {quote.symbol} 的有效报价")
-            result[symbol] = quote.updated(source="tq.subscription", time_basis="exchange", **fields)
+            result[quote.symbol] = quote
         return result
 
     @staticmethod

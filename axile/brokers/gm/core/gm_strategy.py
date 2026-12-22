@@ -195,6 +195,7 @@ def _convert_tick(tick: TickLikeDict2) -> PriceData:
             "timestamp": timestamp_ms,
             "dt": dt_str,
         },
+        source="gm.subscription",
     )
 
 
@@ -342,7 +343,6 @@ def on_tick(_context: Context, tick: TickLikeDict2) -> None:
 
         if broker:
             price_data = _convert_tick(tick)
-            price_data = price_data.updated(source="gm.subscription", time_basis="exchange")
             broker.quotes.update(price_data)
             broker.on_quote(price_data)
 

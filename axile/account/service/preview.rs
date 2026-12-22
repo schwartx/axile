@@ -105,10 +105,10 @@ impl Account {
             short,
             config["weight_precision"].as_f64().unwrap(),
         );
-        let mut facts = json!({"curr_target":weights,"last_target":{},"portfolio_closed_symbols":raw["closed_symbols"],
+        let facts = json!({"curr_target":weights,"last_target":{},"portfolio_closed_symbols":raw["closed_symbols"],
             "target_mode":raw["mode"],"forbidden_symbols":config["forbidden_symbols"],"risk_symbols":config["risk_symbols"],
             "product_algorithms":{},"trade_rules":config["trade_rules"]});
-        match self.query(|| self.preview_rows(&mut facts)) {
+        match self.query(|| self.preview_rows(&facts)) {
             Ok(_) if self.clock.monotonic() >= deadline => {
                 reply.planning_error = "组合计算超时".into()
             }
@@ -118,8 +118,7 @@ impl Account {
         Ok(reply)
     }
 
-    fn preview_rows(&self, facts: &mut Value) -> Result<Value> {
-        let (product_controls, trade_keys) = self.resolve_symbols(facts)?;
+    fn preview_rows(&self, facts: &Value) -> Result<Value> {
         let held = self.ledger.read(|book| book.held_symbols())?;
         let mut closed = planning::codes(facts, "portfolio_closed_symbols");
         let futures = self.market_schedule == MarketSchedule::CnFutures;
@@ -129,7 +128,11 @@ impl Account {
             .chain(&closed)
             .cloned()
             .collect();
-        let plan = planning::targets(facts, product_controls, Default::default())?;
+        let plan = planning::targets(
+            facts,
+            crate::instrument::domestic(&self.broker_type),
+            Default::default(),
+        )?;
         let candidates = plan.candidates(&held, |_| true);
         if futures {
             let now = self.clock.shanghai();
@@ -149,7 +152,7 @@ impl Account {
             .map(|c| (c.0.as_str(), c.1))
             .collect();
         let assets = self.ledger.assets(None, None)?;
-        let (inputs, mut decisions) = self.broker.sizing_inputs(assets, &prices, facts, &self.broker_type, &trade_keys)?;
+        let (inputs, mut decisions) = self.broker.sizing_inputs(assets, &prices, facts)?;
         self.ledger.read(|book| -> Result<()> {
             let planning = book.planning(inputs.iter().map(|(s, ..)| s.as_str()));
             for (symbol, weight, spec, conversion) in &inputs {

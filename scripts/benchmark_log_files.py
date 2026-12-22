@@ -69,7 +69,7 @@ def prepare(directory: Path) -> dict:
                         "execution_id": f"bench-E{context}",
                         "account_name": "合成账户",
                         "broker_type": "ctp",
-                        "symbol": ["SHFE.rb2610", "CZCE.CF701"][context % 2],
+                        "symbol": ["rb2610", "CF701"][context % 2],
                     },
                 ]
             )

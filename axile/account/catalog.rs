@@ -4,13 +4,13 @@ use super::{
     pb::{self, Instrument},
     Account, Error, Result,
 };
-use crate::instrument::{self, normalize_catalog_symbol, Rows};
+use crate::instrument::{self, Rows};
 use pyo3::{
     exceptions::{PyConnectionError, PyValueError},
     prelude::*,
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     sync::{Arc, Weak},
     time::Duration,
 };
@@ -210,26 +210,16 @@ impl Instruments {
     fn select(
         &self,
         py: Python<'_>,
-        symbols: &[&str],
-        keys: &HashMap<String, String>,
+        symbols: Vec<String>,
         day: &str,
         local_only: bool,
     ) -> PyResult<Rows> {
-        let year = chrono::Datelike::year(&self.account()?.clock.shanghai());
-        let requested: Vec<_> = symbols
-            .iter()
-            .map(|&raw| {
-                keys.get(raw)
-                    .cloned()
-                    .unwrap_or_else(|| normalize_catalog_symbol(raw, Some(year)))
-            })
-            .collect();
-        let rows = self.read(py, &requested, day, local_only)?;
+        let rows = self.read(py, &symbols, day, local_only)?;
         let mut selected = Rows::new();
-        for (&raw, key) in symbols.iter().zip(requested) {
+        for key in symbols {
             match Instrument::lookup(&rows, &key) {
                 Ok(Some(row)) => {
-                    selected.insert(raw.to_owned(), row.clone());
+                    selected.insert(key, row.clone());
                 }
                 Ok(None) if local_only => (),
                 Ok(None) => {
@@ -245,14 +235,13 @@ impl Instruments {
         Ok(selected)
     }
 
-    pub(super) fn prepare(
+    pub(super) fn prepare<'a>(
         &self,
         py: Python<'_>,
-        symbols: &[&str],
-        keys: &HashMap<String, String>,
+        symbols: impl ExactSizeIterator<Item = &'a str>,
     ) -> PyResult<Rows> {
         let account = self.account()?;
-        if !instrument::domestic(&account.broker_type) || symbols.is_empty() {
+        if !instrument::domestic(&account.broker_type) || symbols.len() == 0 {
             return Ok(Rows::new());
         }
         let day = if account.broker_type == "ctp" {
@@ -260,7 +249,7 @@ impl Instruments {
         } else {
             String::new()
         };
-        self.select(py, symbols, keys, &day, false)
+        self.select(py, symbols.map(str::to_owned).collect(), &day, false)
     }
 
     pub(super) fn check_current(&self, py: Python<'_>, row: &Instrument) -> PyResult<()> {
@@ -292,13 +281,12 @@ impl Instruments {
     }
     #[pyo3(signature=(symbols, *, local_only=false))]
     fn load(&self, py: Python<'_>, symbols: Vec<String>, local_only: bool) -> PyResult<Rows> {
-        let names: Vec<_> = symbols.iter().map(String::as_str).collect();
-        self.select(py, &names, &HashMap::new(), "", local_only)
+        self.select(py, symbols, "", local_only)
     }
 
     fn option(&self, py: Python<'_>, symbol: &str) -> PyResult<Instrument> {
         let row = self
-            .select(py, &[symbol], &HashMap::new(), "", false)?
+            .select(py, vec![symbol.to_owned()], "", false)?
             .remove(symbol)
             .unwrap();
         let underlying = row

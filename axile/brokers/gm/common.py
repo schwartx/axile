@@ -17,15 +17,15 @@ from gm.api import (  # type: ignore  # pyright: ignore[reportUnknownVariableTyp
 )
 from loguru import logger
 
-from axile.brokers.gm.symbols import GM_SYMBOL_RESOLVER
 from axile.brokers.position_attributes import native_number
+from axile.shared._native._core import gm_to_axile
 from axile.shared._native._trading import Order, PriceData, Trade
 from axile.shared.constants.order_status import OrderStatus
 from axile.shared.constants.trading import OrderDirection, OrderType
 from axile.shared.serialization import encode_fields
 
 
-def from_gm_price(tick: dict[str, Any]) -> PriceData:
+def from_gm_price(tick: dict[str, Any], *, source: str = "") -> PriceData:
     """保留柜台原始成交价和盘口。"""
     bid_prices: list[Any] = tick["bid_price"] if tick["bid_price"] else []
     ask_prices: list[Any] = tick["ask_price"] if tick["ask_price"] else []
@@ -34,7 +34,7 @@ def from_gm_price(tick: dict[str, Any]) -> PriceData:
     gm_symbol = str(tick["symbol"])
     volume = native_number(tick.get("volume"))
     return PriceData(
-        symbol=GM_SYMBOL_RESOLVER.to_axile(gm_symbol),
+        symbol=gm_to_axile(gm_symbol),
         last_price=float(tick["price"]),
         bids=[(float(price), float(quantity)) for price, quantity in zip(bid_prices, bid_volumes) if float(price) > 0],
         asks=[(float(price), float(quantity)) for price, quantity in zip(ask_prices, ask_volumes) if float(price) > 0],
@@ -43,6 +43,8 @@ def from_gm_price(tick: dict[str, Any]) -> PriceData:
         timestamp=tick["timestamp"],
         update_time=tick["dt"],
         native_symbol=gm_symbol,
+        source=source,
+        time_basis="exchange" if source else "",
         volume_known=volume is not None,
     )
 
@@ -62,9 +64,7 @@ def from_gm_current(tick: dict[str, Any]) -> PriceData:
         levels = [(quote[f"{side}_p"], quote.get(f"{side}_v", 0)) for quote in quotes if quote.get(f"{side}_p", 0) > 0]
         data[f"{side}_price"] = [price for price, _ in levels]
         data[f"{side}_volume"] = [volume for _, volume in levels]
-    result = from_gm_price(data)
-    result = result.updated(source="gm.current", time_basis="exchange")
-    return result
+    return from_gm_price(data, source="gm.current")
 
 
 def convert_gm_side_to_direction(side: int) -> OrderDirection:
@@ -179,7 +179,7 @@ def convert_gm_trade_to_trade_record(trade: dict[str, Any]) -> Trade | None:
             trade_volume=trade_volume,
             trade_price=trade_price,
         ),
-        symbol=GM_SYMBOL_RESOLVER.to_axile(gm_symbol),
+        symbol=gm_to_axile(gm_symbol),
         order_id=_get_gm_actionable_order_id(trade),
         trade_time=trade_time or "",
         trade_volume=trade_volume,
@@ -208,7 +208,7 @@ def from_gm_order(order: dict[str, Any]) -> Order:
         account_id=order.get("account_id"),
         exchange_order_id=str(order.get("order_id") or ""),
         client_order_id=str(order.get("cl_ord_id") or ""),
-        symbol=GM_SYMBOL_RESOLVER.to_axile(gm_symbol),
+        symbol=gm_to_axile(gm_symbol),
         direction=convert_gm_side_to_direction(order.get("side", 0)).value,
         order_type=convert_gm_order_type_to_type(order.get("order_type", 0)).value,
         volume=float(order.get("volume", 0)),

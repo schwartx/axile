@@ -1,12 +1,9 @@
 //! 逐条处理原生引擎发出的命令。调用 SDK 期间释放账本借用。
-use crate::runtime::broker::query;
 use super::{
-    driver::Run,
-    assets::PyAssets,
-    engine::PyCommand,
-    planning::ErrorRow,
-    orders, planning, Ledger,
+    assets::PyAssets, driver::Run, engine::PyCommand, orders, planning, planning::ErrorRow,
+    pricing, Ledger,
 };
+use crate::runtime::broker::query;
 use axile_accounting::{
     engine::{Action, Cancellation, Cleanup, Command, Reply, Sweep},
     resident::Key,
@@ -113,9 +110,12 @@ pub(super) fn perform(slf: &Bound<'_, Run>, cmd: &Arc<Command>) -> PyResult<Repl
     match action {
         Action::Plan(_) => return planning::plan(py, run, cmd),
         Action::Subscribe(symbols) => {
-            let quotes = owner.getattr("broker")?.call_method1("subscribe_quotes", (symbols.clone(),))?;
+            let quotes = owner
+                .getattr("broker")?
+                .call_method1("subscribe_quotes", (symbols,))?
+                .cast_into::<PyDict>()?;
             for symbol in symbols {
-                let initial = quotes.call_method1("get", (symbol,))?.extract()?;
+                let initial = pricing::quote(&quotes, symbol)?;
                 let mut strategies = run.strategies.lock().unwrap();
                 let strategy = strategies.get_mut(symbol)
                     .ok_or_else(|| pyo3::exceptions::PyKeyError::new_err(symbol.clone()))?;

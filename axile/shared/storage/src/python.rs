@@ -240,7 +240,7 @@ fn project_target_view(
     let result = py
         .detach(|| {
             let bundle = business_request("target_operation", bundle_json)?;
-            crate::target_view::account(&bundle, broker_type, None)
+            crate::target_view::account(&bundle, broker_type)
         })
         .map_err(raise)?;
     json_to_py(py, &result)
@@ -344,6 +344,7 @@ business_operations! { register_business_operations, business_operation, PyAny;
     record_schedule_skip => crate::schedule::record_schedule_skip,
     portfolio_operation => crate::portfolio_ops::portfolio_operation,
     target_operation => crate::target_ops::target_operation,
+    account_target_view => crate::target_ops::account_target_view,
     persist_execution_state => crate::execution_ops::persist_execution_state,
     asset_snapshot_write => crate::asset_ops::asset_snapshot_write,
     asset_snapshot_latest => crate::asset_ops::asset_snapshot_latest,

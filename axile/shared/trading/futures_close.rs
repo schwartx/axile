@@ -25,16 +25,6 @@ fn contract_product(symbol: &str, exchange: &str) -> Option<(&'static str, &'sta
     Some((venue, code))
 }
 
-#[cfg(feature = "python")]
-#[pyfunction(signature = (symbol, exchange=""))]
-fn native_contract(symbol: &str, exchange: &str) -> String {
-    let prefix = axile_accounting::futures::contract_prefix(symbol).unwrap_or(symbol);
-    match axile_accounting::china_futures::local_product(prefix, exchange) {
-        Some((_, code, _)) => format!("{code}{}", &symbol[prefix.len()..]),
-        None => symbol.to_owned(),
-    }
-}
-
 #[cfg_attr(feature = "python", pyfunction)]
 fn futures_product(symbol: &str) -> Option<String> {
     axile_accounting::futures::product(symbol)
@@ -119,7 +109,6 @@ fn product_sessions() -> Vec<axile_accounting::china_futures::Product> {
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(futures_close_presets, m)?)?;
     m.add_function(wrap_pyfunction!(contract_product, m)?)?;
-    m.add_function(wrap_pyfunction!(native_contract, m)?)?;
     m.add_function(wrap_pyfunction!(product_sessions, m)?)?;
     m.add_function(wrap_pyfunction!(futures_product, m)?)?;
     m.add(

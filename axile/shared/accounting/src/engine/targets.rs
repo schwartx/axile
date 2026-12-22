@@ -22,7 +22,9 @@ pub struct Targets {
 }
 
 impl From<Input> for Targets {
-    fn from((current, previous, closed, forbidden, risk, product_controls): Input) -> Self {
+    fn from((current, previous, closed, forbidden, risk, futures): Input) -> Self {
+        // 只有按交易所限定的品种（如 DCE.m）需要额外匹配整类合约。
+        let product_controls = futures && forbidden.iter().chain(&risk).any(|s| s.contains('.'));
         Self {
             current,
             previous,

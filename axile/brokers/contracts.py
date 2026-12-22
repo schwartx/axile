@@ -43,12 +43,12 @@ class ConnectionProgress(Protocol):
 
 type ConnectionValidator = Callable[[BaseAccountConfig, ConnectionProgress], None]
 type BindBroker = Callable[["AccountRuntime"], object | None]
-type CanonicalizeSymbol = Callable[[str], str]
+type AlgorithmScopeKey = Callable[[str], str]
 type QuantizeTargetQuantity = Callable[[float, float, float], float]
 
 
-def _identity_symbol(symbol: str) -> str:
-    """默认不做合约别名合并."""
+def _symbol_scope(symbol: str) -> str:
+    """默认按完整标的代码选取算法。"""
     return symbol
 
 
@@ -440,10 +440,8 @@ class BrokerPlugin:
     order_param_model : OrderParamModel
         交易接口表达下单意图的参数模型；未声明时为 ``UNKNOWN``，
         算法在未知模型上按"歧义即失败"拒绝猜测下单语义。
-    canonicalize_symbol : CanonicalizeSymbol
-        把策略代码收到与持仓同一套标识；默认恒等。
-    algorithm_scope_key : CanonicalizeSymbol
-        将配置品种或实际合约归一为算法范围键；不适用的合约抛 ValueError。
+    algorithm_scope_key : AlgorithmScopeKey
+        将用户输入的配置项转换为品种键。执行时按标准标的代码或国内期货品种查表。
     quantize_target_quantity : QuantizeTargetQuantity | None
         提供独立的权重换算函数。账户执行和预览由账本根据定量条件计算目标。
     connect_account : Callable[[BaseAccountConfig], None] | None
@@ -465,8 +463,7 @@ class BrokerPlugin:
     install_extra: str | None = None
     max_parallel_symbols: int | None = 1
     order_param_model: OrderParamModel = OrderParamModel.UNKNOWN
-    canonicalize_symbol: CanonicalizeSymbol = _identity_symbol
-    algorithm_scope_key: CanonicalizeSymbol = _identity_symbol
+    algorithm_scope_key: AlgorithmScopeKey = _symbol_scope
     quantize_target_quantity: QuantizeTargetQuantity | None = None
     signal_contract: Callable[[str, PriceData, dict], dict] | None = None
     signal_quotes: (

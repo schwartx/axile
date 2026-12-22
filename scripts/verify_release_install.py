@@ -90,7 +90,7 @@ def main() -> None:
     assert _core.PUBLIC_HEAD == "0054"
     assert _core.ANALYSIS_FACT_SCHEMA == 42
     assert _core.EXECUTION_REPLAY_SCHEMA == 2
-    assert callable(_core.catalog_products) and callable(_core.normalize_catalog_symbol)
+    assert callable(_core.catalog_products) and callable(_core.tq_to_axile)
     assert callable(_core.AccountSupervisor)
     assert callable(_core.execution_replay_rebuild)
     assert callable(_core.ReplayIndex)

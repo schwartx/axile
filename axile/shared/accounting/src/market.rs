@@ -165,8 +165,7 @@ impl MarketSession {
         }
         // 风控允许品种代码，实际报单必须是带月份的合约。
         let unknown = || format!("{symbol} 未配置合约交易时段");
-        futures::contract_prefix(symbol.rsplit('.').next().unwrap_or_default())
-            .ok_or_else(unknown)?;
+        futures::contract_prefix(symbol).ok_or_else(unknown)?;
         let (_, _, windows) = china_futures::scope(symbol).ok_or_else(unknown)?;
         let minute = time(now);
         let Some(end) = windows

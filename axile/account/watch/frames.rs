@@ -291,11 +291,10 @@ impl Account {
     }
 
     fn project(&self, portfolio: &Value, snapshot: &Value) -> Result<Value> {
-        Ok(crate::runtime::symbols::target_view(
+        Ok(db::account_target_view(
             &self.path,
             &json!({"account_id":self.account_id,"broker_type":self.broker_type,
             "portfolio_id":portfolio,"snapshot_id":snapshot["id"]}),
-            Some(chrono::Datelike::year(&self.clock.shanghai())),
         )?)
     }
 
@@ -322,35 +321,12 @@ impl Account {
             target["strategy_quantity"] = json!(true);
             target["quantities"] = snapshot["normalized_weights"].clone();
         }
-        let mut aliases = json!({});
-        for symbol in ["weights", "quantities"]
+        target["reference_quote_times"] = quotes
+            .as_object()
             .into_iter()
-            .flat_map(|k| {
-                target[k]
-                    .as_object()
-                    .into_iter()
-                    .flat_map(|m| m.keys().map(String::as_str))
-            })
-            .chain(
-                target["portfolio_closed_symbols"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str),
-            )
-        {
-            let alias = self.canonical(quotes[symbol]["symbol"].as_str().unwrap_or(symbol))?;
-            if alias != symbol {
-                aliases[symbol] = json!(alias);
-            }
-        }
-        let mut times = json!({});
-        for quote in quotes.as_object().into_iter().flat_map(|v| v.values()) {
-            times[self.canonical(quote["symbol"].as_str().unwrap())?] =
-                quote["update_time"].clone();
-        }
-        target["symbols"] = aliases;
-        target["reference_quote_times"] = times;
+            .flatten()
+            .map(|(symbol, quote)| (symbol.clone(), quote["update_time"].clone()))
+            .collect();
         if snapshot["normalized_weights"] == json!({})
             && snapshot["portfolio_closed_symbols"]
                 .as_array()
@@ -367,8 +343,7 @@ impl Account {
             .unwrap()
             .iter()
             .filter_map(Value::as_str)
-            .map(|s| self.canonical(s))
-            .collect::<Result<HashSet<_>>>()?;
+            .collect::<HashSet<_>>();
         let mut before = snapshot["id"].clone();
         loop {
             let rows = db::target_operation(
@@ -379,7 +354,7 @@ impl Account {
             let Some(rows) = rows.as_array().filter(|r| !r.is_empty()) else {
                 return Ok(Value::Null);
             };
-            'next: for item in rows {
+            for item in rows {
                 if item["portfolio_closed_symbols"]
                     .as_array()
                     .is_some_and(|s| !s.is_empty())
@@ -387,12 +362,10 @@ impl Account {
                     continue;
                 }
                 let projected = self.project(portfolio, item)?;
-                if let Some(sizes) = projected["quantities"].as_object() {
-                    for symbol in sizes.keys() {
-                        if !closed.contains(&self.canonical(symbol)?) {
-                            continue 'next;
-                        }
-                    }
+                if projected["quantities"]
+                    .as_object()
+                    .is_some_and(|sizes| sizes.keys().all(|s| closed.contains(s.as_str())))
+                {
                     return Ok(projected);
                 }
             }

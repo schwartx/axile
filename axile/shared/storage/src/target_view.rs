@@ -1,65 +1,19 @@
 //! Public target projection from one frozen bundle.
 
-use std::collections::{BTreeSet, HashMap};
-
 use serde_json::{json, Map, Value};
 
 use crate::error::AnalysisError;
-
-pub(crate) type Canonicalize<'a> =
-    dyn Fn(&str, Vec<String>) -> Result<HashMap<String, String>, AnalysisError> + 'a;
 
 fn fields(value: &Value) -> impl Iterator<Item = (&String, &Value)> {
     value.as_object().into_iter().flatten()
 }
 
-fn valid_targets(value: &Value) -> bool {
-    value.is_object() && fields(value).all(|(_, v)| v.as_f64().is_some_and(f64::is_finite))
-}
-
-fn extend_aliases<'a>(
-    aliases: &mut HashMap<String, String>,
-    broker_type: &str,
-    canonicalize: Option<&Canonicalize<'_>>,
-    keys: impl Iterator<Item = &'a String>,
-) -> Result<(), AnalysisError> {
-    let Some(canonicalize) = canonicalize else {
-        return Ok(());
-    };
-    let missing: BTreeSet<_> = keys
-        .filter(|key| !aliases.contains_key(*key))
-        .cloned()
-        .collect();
-    if !missing.is_empty() {
-        aliases.extend(canonicalize(broker_type, missing.into_iter().collect())?);
-    }
-    Ok(())
-}
-
-fn sizing_keys<'a>(snapshot: &'a Value, evidence: &'a Value) -> impl Iterator<Item = &'a String> {
-    ["raw_weights", "normalized_weights"]
-        .into_iter()
-        .flat_map(|name| fields(&snapshot[name]).map(|(key, _)| key))
-        .chain(fields(&evidence["sizings"]).map(|(key, _)| key))
-}
-
-fn symbol<'a>(aliases: &'a HashMap<String, String>, name: &'a str) -> &'a str {
-    aliases.get(name).map_or(name, String::as_str)
-}
-
-fn weights(value: &Value, aliases: &HashMap<String, String>) -> Option<Map<String, Value>> {
-    let mut result = Map::new();
-    for (key, number) in value.as_object()? {
-        let weight = number.as_f64()?;
-        if !weight.is_finite() {
-            return None;
-        }
-        let previous = result.insert(symbol(aliases, key).to_owned(), number.clone());
-        if previous.is_some_and(|other| other.as_f64() != Some(weight)) {
-            return None;
-        }
-    }
-    Some(result)
+fn weights(value: &Value) -> Option<&Map<String, Value>> {
+    let items = value.as_object()?;
+    items
+        .values()
+        .all(|v| v.as_f64().is_some_and(f64::is_finite))
+        .then_some(items)
 }
 
 fn mode(snapshot: &Value) -> &str {
@@ -160,7 +114,6 @@ fn row(raw: &Value, kind: &str) -> Option<Value> {
 fn rows(
     evidence: &Value,
     kind: &str,
-    aliases: &HashMap<String, String>,
     strategy: &Map<String, Value>,
     targets: &Map<String, Value>,
 ) -> Map<String, Value> {
@@ -169,7 +122,6 @@ fn rows(
         let Some(mut row) = row(raw, kind) else {
             continue;
         };
-        let key = symbol(aliases, key);
         row["symbol"] = json!(key);
         if kind == "quantity" {
             for field in [
@@ -211,7 +163,6 @@ struct Sizing {
 fn sizing(
     snapshot: &Value,
     evidence: &Value,
-    aliases: &HashMap<String, String>,
     strategy: &Map<String, Value>,
     required: &Map<String, Value>,
 ) -> Sizing {
@@ -241,7 +192,7 @@ fn sizing(
         };
         return result;
     }
-    result.rows = rows(evidence, mode(snapshot), aliases, strategy, required);
+    result.rows = rows(evidence, mode(snapshot), strategy, required);
     let quantities: Map<String, Value> = result
         .rows
         .iter()
@@ -250,8 +201,7 @@ fn sizing(
         .collect();
     if result.rows.len() == quantities.len()
         && required.keys().all(|key| quantities.contains_key(key))
-        && fields(&evidence["sizings"])
-            .all(|(key, _)| result.rows.contains_key(symbol(aliases, key)))
+        && result.rows.len() == fields(&evidence["sizings"]).count()
     {
         result.status = "available";
         result.quantities = Some(quantities);
@@ -266,13 +216,8 @@ fn sizing(
     result
 }
 
-fn equal_targets(
-    previous: &Value,
-    mode_name: &str,
-    targets: &Map<String, Value>,
-    aliases: &HashMap<String, String>,
-) -> bool {
-    let Some(prior) = weights(&previous["normalized_weights"], aliases) else {
+fn equal_targets(previous: &Value, mode_name: &str, targets: &Map<String, Value>) -> bool {
+    let Some(prior) = weights(&previous["normalized_weights"]) else {
         return false;
     };
     mode(previous) == mode_name
@@ -285,7 +230,7 @@ fn equal_targets(
         })
 }
 
-fn empty() -> Value {
+pub(crate) fn empty() -> Value {
     public(
         &Value::Null,
         Value::Null,
@@ -299,7 +244,7 @@ pub(crate) fn portfolio(snapshot: Option<Value>) -> Result<Value, AnalysisError>
     let Some(snapshot) = snapshot else {
         return Ok(empty());
     };
-    if !valid_targets(&snapshot["raw_weights"]) {
+    if weights(&snapshot["raw_weights"]).is_none() {
         return Err(AnalysisError::new("TARGET_INVALID", "组合目标快照权重无效"));
     }
     if !matches!(
@@ -324,15 +269,10 @@ pub(crate) fn portfolio(snapshot: Option<Value>) -> Result<Value, AnalysisError>
     Ok(view)
 }
 
-pub(crate) fn account(
-    bundle: &Value,
-    broker_type: &str,
-    canonicalize: Option<&Canonicalize<'_>>,
-) -> Result<Value, AnalysisError> {
+pub(crate) fn account(bundle: &Value, broker_type: &str) -> Result<Value, AnalysisError> {
     project(
         &bundle["snapshot"],
         broker_type,
-        canonicalize,
         || Ok(bundle["previous"].as_array().cloned().unwrap_or_default()),
         |id| Ok(bundle["executions"][id].clone()),
     )
@@ -341,7 +281,6 @@ pub(crate) fn account(
 pub(crate) fn project(
     snapshot: &Value,
     broker_type: &str,
-    canonicalize: Option<&Canonicalize<'_>>,
     read_history: impl FnOnce() -> Result<Vec<Value>, AnalysisError>,
     mut read_sizing: impl FnMut(&str) -> Result<Value, AnalysisError>,
 ) -> Result<Value, AnalysisError> {
@@ -355,8 +294,8 @@ pub(crate) fn project(
         } else {
             &snapshot["signal_quantities"]
         };
-        let ready = valid_targets(targets)
-            && valid_targets(quantities)
+        let ready = weights(targets).is_some()
+            && weights(quantities).is_some()
             && fields(targets).all(|(key, _)| quantities.get(key).is_some());
         return Ok(public(
             snapshot,
@@ -375,18 +314,12 @@ pub(crate) fn project(
         .map(&mut read_sizing)
         .transpose()?
         .unwrap_or(Value::Null);
-    let mut aliases = HashMap::new();
-    extend_aliases(
-        &mut aliases,
-        broker_type,
-        canonicalize,
-        sizing_keys(snapshot, &current),
-    )?;
-    let normalized = weights(&snapshot["normalized_weights"], &aliases);
+    let normalized = weights(&snapshot["normalized_weights"]);
+    let empty_raw = Map::new();
     let raw = if snapshot["raw_weights"].is_null() {
-        Some(Map::new())
+        Some(&empty_raw)
     } else {
-        weights(&snapshot["raw_weights"], &aliases)
+        weights(&snapshot["raw_weights"])
     };
     let (Some(normalized), Some(raw)) = (normalized, raw) else {
         let mut view = empty();
@@ -398,22 +331,14 @@ pub(crate) fn project(
         });
         return Ok(view);
     };
-    let mut projection = sizing(snapshot, &current, &aliases, &raw, &normalized);
+    let mut projection = sizing(snapshot, &current, raw, normalized);
     let mut used_execution = &snapshot["execution_id"];
     let mut used_at = &snapshot["calculated_at"];
     let history;
     if projection.quantities.is_none() && !projection.inflight {
         history = read_history()?;
-        extend_aliases(
-            &mut aliases,
-            broker_type,
-            canonicalize,
-            history
-                .iter()
-                .flat_map(|prior| fields(&prior["normalized_weights"]).map(|(key, _)| key)),
-        )?;
         for prior in &history {
-            if !equal_targets(prior, mode(snapshot), &normalized, &aliases) {
+            if !equal_targets(prior, mode(snapshot), normalized) {
                 continue;
             }
             let evidence = prior["execution_id"]
@@ -421,13 +346,7 @@ pub(crate) fn project(
                 .map(&mut read_sizing)
                 .transpose()?
                 .unwrap_or(Value::Null);
-            extend_aliases(
-                &mut aliases,
-                broker_type,
-                canonicalize,
-                sizing_keys(prior, &evidence),
-            )?;
-            let candidate = sizing(prior, &evidence, &aliases, &raw, &normalized);
+            let candidate = sizing(prior, &evidence, raw, normalized);
             if candidate.quantities.is_some() {
                 projection = candidate;
                 used_execution = &prior["execution_id"];
@@ -441,8 +360,8 @@ pub(crate) fn project(
     }
     Ok(public(
         snapshot,
-        Value::Object(normalized),
-        Value::Object(raw),
+        Value::Object(normalized.clone()),
+        Value::Object(raw.clone()),
         json!(projection.quantities),
         json!({
             "status":projection.status,"rows":projection.rows,"execution_id":used_execution,"calculated_at":used_at

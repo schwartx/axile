@@ -20,7 +20,6 @@ mod schedule;
 mod server;
 mod service;
 mod signal;
-mod symbols;
 mod watch;
 
 pub(crate) use crate::pb;

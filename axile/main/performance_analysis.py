@@ -24,7 +24,7 @@ def ensure_native_capabilities() -> None:
         "account_public",
         "cash_flow_operation",
         "catalog_products",
-        "normalize_catalog_symbol",
+        "tq_to_axile",
         "AccountSupervisor",
         "instrument_catalog_list",
         "execution_read",

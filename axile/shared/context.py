@@ -121,12 +121,9 @@ class Context:
         else:
             quotes = self.get_market_data([symbol])
             quote = quotes.get(symbol)
-            if quote is None and len(quotes) == 1:
-                quote = next(iter(quotes.values()))
             if quote is None:
                 raise ValueError(f"无法获取行情: {symbol}")
         self._quotes[symbol, use_reference] = quote
-        self._quotes[quote.symbol, use_reference] = quote
         return quote
 
     def size_weights(self, weights: dict[str, float]) -> dict[str, TargetSizingDecision]:

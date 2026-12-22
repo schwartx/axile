@@ -18,13 +18,3 @@ def bind_reports(broker, ledger, *, closed=None):
     broker.on_trade = partial(reports.record_trade, broker, ledger)
     broker.on_connection = on_connection
     broker.on_account_change = ledger.invalidate_assets
-
-
-def sizing_inputs(broker, symbol, weight, price, assets, rule):
-    """GM 股票按整手定量。"""
-    from axile.shared.pricing import Pricing
-
-    mode = "quantity" if rule.get("sizing_mode") == "quantity" else "weight"
-    lot = rule.get("一手数量", 100)
-    kind = "stock" if symbol.endswith((".SH", ".SZ", ".BJ")) else "board_lot"
-    return Pricing(kind, mode, price, step=float(lot) if isinstance(lot, int | float) else 100.0)

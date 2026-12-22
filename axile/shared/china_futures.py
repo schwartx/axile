@@ -1,19 +1,15 @@
-"""国内期货的合约转换和原生品种时段查询。"""
+"""国内期货的合约品种和原生交易时段查询。"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import time
 
-from axile.shared._native import _core, _trading
+from axile.shared._native import _trading
 
 EXCHANGES = ("CFFEX", "SHFE", "DCE", "CZCE", "INE", "GFEX")
 
-normalize_catalog_symbol = _core.normalize_catalog_symbol
-axile_symbol = _core.axile_symbol
-
 contract_product = _trading.contract_product
-native_contract = _trading.native_contract
 
 
 def fill_offset(exchange: str, offset: str) -> str:

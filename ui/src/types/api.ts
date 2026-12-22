@@ -648,7 +648,6 @@ export type TargetMode = 'weight' | 'quantity'
 
 export interface TargetWeightSnapshot {
   portfolio_id?: number | null
-  symbols?: Record<string, string>
   reference_quote_times?: Record<string, string>
   strategy_quantity?: boolean
   previous?: TargetWeightSnapshot

@@ -6,7 +6,6 @@ from typing import Any
 from axile.brokers import get_broker_plugin
 from axile.brokers.rebalance_signal import SignalAccountConfig, signal_market_descriptor
 from axile.shared._native._trading import AccountAssets, Position, PriceData
-from axile.shared.china_futures import axile_symbol
 from axile.shared.constants.trading import PositionDirection
 from axile.shared.market import CN_FUTURES
 from axile.shared.serialization import copy_data, encode_fields
@@ -22,10 +21,7 @@ def signal_contract_rules(symbol: str, quote: PriceData, params: dict) -> dict:
     day = quote.trading_day
     if not day:
         raise ValueError(f"{symbol} 缺少交易日 trading_day")
-    year = int(str(day)[:4])
-    contract = axile_symbol(symbol, reference_year=year)
-    instrument = axile_symbol(rules.pop("instrument_id"), reference_year=year)
-    if instrument.casefold() != contract.casefold():
+    if rules.pop("instrument_id") != symbol:
         raise ValueError(f"{symbol} 合约与费率参数不匹配")
     if not all(k in rules for k in ("long_ratio", "short_ratio", "open_ratio", "close_ratio", "close_today_ratio")):
         raise ValueError(f"{symbol} 本地品种参数缺少多空保证金或开平仓费率")

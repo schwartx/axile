@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from contextvars import copy_context
-from copy import deepcopy
 from functools import partial
 from typing import cast
 from uuid import uuid4
@@ -14,8 +13,8 @@ from axile.brokers.market_data import MarketDataStatus
 from axile.brokers.tq.converters import to_account_assets, to_order, to_price_data, to_trade
 from axile.brokers.tq.runtime import TQRuntime, snapshot_entity
 from axile.shared._native import Instrument
+from axile.shared._native._core import tq_to_axile
 from axile.shared._native._trading import AccountAssets, Order, PriceData, Trade
-from axile.shared.china_futures import axile_symbol, normalize_catalog_symbol
 from axile.shared.constants.trading import OrderType
 from axile.shared.market_data_validation import MarketDataUnavailableError
 from axile.shared.models.account_config import TQAccountConfig
@@ -83,7 +82,6 @@ class TQBroker(Broker):
         runtime = self.runtime = TQRuntime(lambda: self._build_api(account_config), connection=self.connection)
         runtime.on_event = self._receive
         runtime.on_collection = self._pump_collection
-        runtime.on_quote = self._receive_quote
         self.on_connection("catalog_ready")
 
     def download_instruments(self, keys, by_product):
@@ -124,10 +122,7 @@ class TQBroker(Broker):
 
     def _quote_keys(self, symbols):
         runtime = self._require_runtime()
-        keys = [normalize_catalog_symbol(symbol) for symbol in symbols]
-        local = {s for s in keys if "." not in s}
-        if not local:
-            return keys
+        local = set(symbols)
         resolved = {}
         for key in runtime.subscription_keys():
             code = key.partition(".")[2]
@@ -142,15 +137,10 @@ class TQBroker(Broker):
             else:
                 native = Instrument.resolve_keys(missing, runtime.query_keys(missing, 5.0))
                 resolved.update(zip(missing, native, strict=True))
-        return [resolved.get(key, key) for key in keys]
-
-    def _market_data_order_symbols(self, symbol: str) -> tuple[str, str]:
-        native_symbol = self._quote_keys([symbol])[0]
-        return native_symbol, axile_symbol(native_symbol)
+        return [resolved[symbol] for symbol in symbols]
 
     def _market_data_matches_order_symbol(self, symbol: str, quote: PriceData) -> bool:
-        native_symbol, quote_symbol = self._market_data_order_symbols(symbol)
-        return quote.symbol == quote_symbol and quote.native_symbol == native_symbol
+        return quote.symbol == symbol and quote.native_symbol == self._quote_keys([symbol])[0]
 
     def _get_planning_market_data(
         self, symbols: list[str], reference_symbols: tuple[str, ...]
@@ -167,10 +157,8 @@ class TQBroker(Broker):
         rows = runtime.quote_snapshots(tq_symbols)
         result: dict[str, PriceData] = {}
         for row in rows.values():
-            quote = to_price_data(row)
-            quote = quote.updated(source="tq.subscription", time_basis="exchange")
-            self.quotes.update(quote)
-            result[quote.symbol] = self.quotes[quote.symbol]
+            quote = to_price_data(row, source="tq.subscription")
+            result[quote.symbol] = self.quotes.merge_snapshot(quote)
         if result:
             self.on_quote()
         return result
@@ -258,16 +246,12 @@ class TQBroker(Broker):
 
     def query_recent_orders(self, symbol: str | None = None) -> list[Order]:
         """读取天勤当前同步的账户委托集合。"""
-        if symbol is not None:
-            symbol = axile_symbol(symbol)
         rows = self._query_order_rows()
         orders = [to_order(row) for row in rows]
         return [order for order in orders if symbol is None or order.symbol == symbol]
 
     def query_recent_trades(self, symbol: str | None = None) -> list[Trade]:
         """读取天勤当前交易日的账户成交集合。"""
-        if symbol is not None:
-            symbol = axile_symbol(symbol)
         rows = self._query_trade_rows()
         trades = [to_trade(row) for row in rows]
         return [trade for trade in trades if symbol is None or trade.symbol == symbol]
@@ -287,9 +271,6 @@ class TQBroker(Broker):
         """返回交易接口账户标识。"""
         config = self._config()
         return config.account_id or config.tq_username
-
-    def _receive_quote(self, publish):
-        self._receive("quote", deepcopy(publish()))
 
     def _receive(self, kind, payload) -> bool:
         try:
@@ -349,7 +330,7 @@ class TQBroker(Broker):
         elif kind == "notification":
             message = str(row.get("content") or "")
             if "撤单" in message and any(word in message for word in ("失败", "拒绝")):
-                symbol = axile_symbol(str(row.get("instrument_id") or row.get("symbol") or ""))
+                symbol = tq_to_axile(str(row.get("instrument_id") or row.get("symbol") or ""))
                 self.on_order({**row, "symbol": symbol}, cancel_error=message)
 
     def _catalog_checkpoint(self):
