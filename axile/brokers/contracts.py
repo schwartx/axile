@@ -486,7 +486,7 @@ class BrokerPlugin:
         交易接口表达下单意图的参数模型；未声明时为 ``UNKNOWN``，
         算法在未知模型上按"歧义即失败"拒绝猜测下单语义。
     algorithm_scope_key : AlgorithmScopeKey
-        将配置品种或实际合约归一为算法范围键；不适用的合约抛 ValueError。
+        将用户输入的配置项转换为品种键。执行时按标准标的代码或国内期货品种查表。
     quantize_target_quantity : QuantizeTargetQuantity | None
         提供独立的权重换算函数。账户执行和预览由账本根据定量条件计算目标。
     connect_account : Callable[[BaseAccountConfig], None] | None

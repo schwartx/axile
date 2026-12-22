@@ -75,7 +75,7 @@ def _gm_quotes_worker(pipe: Connection, config: GMMarketDataConfig) -> None:
                     if quote.timestamp > 0 and (
                         (isfinite(quote.last_price) and quote.last_price > 0) or quote.book_valid
                     ):
-                        quotes[str(quote.native_symbol)] = quote
+                        quotes[quote.symbol] = quote
                 except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
                     continue
             pipe.send(quotes)
@@ -109,19 +109,19 @@ class GMMarketData:
 
     def snapshot(self, symbols: Sequence[str], *, timeout: float, allow_partial: bool = False) -> dict[str, PriceData]:
         """读取掘金 current，诊断查询可保留已返回的部分标的。"""
-        native = {symbol: to_gm(symbol) for symbol in symbols}
+        requested = list(dict.fromkeys(symbols))
         deadline = clock_monotonic() + timeout
         if not self._io.acquire(timeout=max(0.0, timeout)):
             raise TimeoutError("等待掘金行情查询超时")
         try:
-            quotes = self._read(native, deadline)
-            if not allow_partial and (missing := [symbol for symbol in native if symbol not in quotes]):
+            quotes = self._read(requested, deadline)
+            if not allow_partial and (missing := [symbol for symbol in requested if symbol not in quotes]):
                 raise MarketDataUnavailable(f"掘金暂无行情：{', '.join(missing)}")
             return quotes
         finally:
             self._io.release()
 
-    def _read(self, native: dict[str, str], deadline: float) -> dict[str, PriceData]:
+    def _read(self, symbols: list[str], deadline: float) -> dict[str, PriceData]:
         if self._status == "disconnected":
             raise MarketDataUnavailable("掘金行情源已关闭")
         if self._process is None or not self._process.is_alive():
@@ -129,7 +129,7 @@ class GMMarketData:
             self._status = "connecting"
         try:
             pipe = self._pipe if self._pipe is not None else self._start(deadline)
-            pipe.send(list(dict.fromkeys(native.values())))
+            pipe.send([to_gm(symbol) for symbol in symbols])
             if not pipe.poll(max(0.0, deadline - clock_monotonic())):
                 raise TimeoutError("掘金行情查询超时")
             rows = pipe.recv()
@@ -148,7 +148,7 @@ class GMMarketData:
             self._status = "unavailable"
             raise MarketDataUnavailable("掘金行情查询失败，请检查终端和行情权限")
         self._status = "ready"
-        return {symbol: rows[code] for symbol, code in native.items() if code in rows}
+        return {symbol: rows[symbol] for symbol in symbols if symbol in rows}
 
     def _start(self, deadline: float) -> Connection:
         config = self._config

@@ -7,22 +7,22 @@ mod exchange;
 #[path = "shared/trading/futures_close.rs"]
 mod futures_close;
 #[cfg(feature = "python")]
+#[path = "brokers/gm/symbols.rs"]
+mod gm;
+#[cfg(feature = "python")]
 #[path = "shared/trading/input.rs"]
 mod input;
+#[cfg(feature = "python")]
+#[path = "shared/protocol/instrument.rs"]
+mod instrument;
 #[path = "shared/trading/market.rs"]
 mod market;
 #[cfg(feature = "runtime")]
 #[path = "shared/trading/product_index.rs"]
 mod product_index;
 #[cfg(feature = "python")]
-#[path = "brokers/gm/symbols.rs"]
-mod gm;
-#[cfg(feature = "python")]
 #[path = "brokers/tq/symbols.rs"]
 mod tq;
-#[cfg(feature = "python")]
-#[path = "shared/protocol/instrument.rs"]
-mod instrument;
 #[cfg(feature = "runtime")]
 #[allow(dead_code)]
 pub(crate) mod pb {

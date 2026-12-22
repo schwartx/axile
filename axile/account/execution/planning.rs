@@ -124,7 +124,12 @@ pub(in crate::runtime) fn targets(
     }
     Ok(engine::Targets::from((
         current,
-        facts["last_target"].as_object().unwrap().keys().cloned().collect(),
+        facts["last_target"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect(),
         closed,
         codes(facts, "forbidden_symbols"),
         codes(facts, "risk_symbols"),
@@ -161,7 +166,14 @@ fn night_plan_excludes_day_only_holdings_and_stops_at_gold_close() {
     let midnight = 86400;
     let close = midnight + 95400;
     let market = ("cn_futures".into(), true, midnight, 22 * 60, Some(close));
-    let plan = prepare_plan(HashSet::from(["IF2609".into()]), &facts, false, true, market).unwrap();
+    let plan = prepare_plan(
+        HashSet::from(["IF2609".into()]),
+        &facts,
+        false,
+        true,
+        market,
+    )
+    .unwrap();
     assert_eq!(plan.start.targets.closed_symbols(), ["IF2609"]);
     assert!(!allows(&plan.deadlines, "IF2609", (midnight + 22 * 3600) as f64));
     assert!(allows(&plan.deadlines, "au2612", (close - 1) as f64));
@@ -192,27 +204,24 @@ pub(crate) fn failure((code, message, blocked, retry_after): ErrorRow) -> engine
     }
 }
 
-pub(super) fn algorithm<'a>(py: Python<'_>, run: &'a Run, symbol: &str) -> PyResult<&'a Value> {
+pub(super) fn algorithm<'a>(run: &'a Run, symbol: &str) -> PyResult<&'a Value> {
     let inputs = &run.inputs;
-    let product: Option<String> = if inputs
-        .product_algorithms
-        .as_object()
-        .is_some_and(|items| !items.is_empty())
+    let products = &inputs.product_algorithms;
+    let selected = if crate::instrument::domestic(&run.session.identity.broker_type)
+        && products.as_object().is_some_and(|items| !items.is_empty())
     {
-        let kind = &run.session.identity.broker_type;
-        Some(if crate::instrument::domestic(kind) {
-            engine::futures_scope(symbol).filter(|name| !name.contains('_'))
-                .ok_or_else(|| PyValueError::new_err(format!("无法识别 {symbol} 的算法品种，已阻止使用账户默认算法")))?
-        } else {
-            py.import("axile.brokers.algorithm_scopes")?
-                .call_method1("product_key", (kind, symbol))?.extract()?
-        })
+        let key = engine::futures_scope(symbol)
+            .filter(|name| !name.contains('_'))
+            .ok_or_else(|| {
+                PyValueError::new_err(format!(
+                    "无法识别 {symbol} 的算法品种，已阻止使用账户默认算法"
+                ))
+            })?;
+        products.get(key)
     } else {
-        None
+        products.get(symbol)
     };
-    Ok(product
-        .and_then(|code| inputs.product_algorithms.get(&code))
-        .unwrap_or(&inputs.algorithm))
+    Ok(selected.unwrap_or(&inputs.algorithm))
 }
 
 // 重规划沿用本轮首次解析的配置。插件校验期间不持有锁。
@@ -266,7 +275,9 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
     let assets = run.snapshot.lock().unwrap().clone_ref(py);
     let pricing = pricing::Pricing::new(owner, assets.bind(py).as_any())?;
     let candidates = cmd.planning_inputs(inputs.quantity && offset);
-    let mut instruments = run.catalog.prepare(py, candidates.iter().map(|row| row.0))?;
+    let mut instruments = run
+        .catalog
+        .prepare(py, candidates.iter().map(|row| row.0))?;
     let mut facts = HashMap::new();
     let mut rows = Vec::new();
     for (symbol, weight, probe) in candidates {
@@ -305,7 +316,7 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
             quote.as_ref(),
             fixed,
         )?;
-        let config = algorithm(py, run, symbol)?;
+        let config = algorithm(run, symbol)?;
         let name = config["method"]
             .as_str()
             .ok_or_else(|| PyValueError::new_err("缺少算法名称"))?;

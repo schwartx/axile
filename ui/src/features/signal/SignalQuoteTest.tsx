@@ -2,7 +2,6 @@ import { ChevronRight, TriangleAlert } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { Card } from '@/components/ui/Card'
 import { ErrorDetailsModal } from '@/components/ui/ErrorDetailsModal'
-import { appendUniqueSymbols } from '@/components/ui/symbolTags'
 import { SymbolTagInput } from '@/components/ui/SymbolTagInput'
 import { ValidationCardHeader } from '@/features/account/connectionValidation/ValidationCardHeader'
 import { errorInfo, shortErrorReason, type ErrorInfo } from '@/lib/errorInfo'
@@ -83,11 +82,9 @@ export function SignalQuoteTest({ draft, examples, onValidate }: {
 }) {
   const symbolInputId = useId()
   const custom = draft.quoteKind === 'custom'
-  const uppercase = draft.quoteKind === 'gm' || draft.quoteKind === 'tushare' || draft.quoteKind === 'broker'
   const currency = custom ? '' : draft.quoteKind === 'broker' ? draft.currency : 'CNY'
   const [symbols, setSymbols] = useState(() => {
-    if (draft.quoteKind === 'ctp') return ['rb2701']
-    if (draft.quoteKind === 'tq') return ['SHFE.rb2701']
+    if (draft.quoteKind === 'ctp' || draft.quoteKind === 'tq') return ['rb2701']
     if (custom || draft.quoteKind === 'broker') return examples.slice(0, MAX_SYMBOLS)
     return ['600000.SH', '000001.SZ', '510300.SH']
   })
@@ -161,7 +158,7 @@ export function SignalQuoteTest({ draft, examples, onValidate }: {
             </div>
             <SymbolTagInput id={symbolInputId} value={symbols} compact invalid={tooMany}
               describedBy={`${symbolInputId}-help`} placeholder="输入或粘贴标的"
-              onChange={(next) => setSymbols(uppercase ? appendUniqueSymbols([], next.map((symbol) => symbol.toUpperCase())) : next)} />
+              onChange={setSymbols} />
           </div>
         </form>
         {rows.length > 0 && <div aria-label="测试结果 · 行情时间为北京时间" className="mt-2.5 divide-y divide-line border-t border-line">

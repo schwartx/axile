@@ -46,7 +46,7 @@ export const CALC_EXAMPLES: CalcExample[] = [
     ag_price = context.get_price("ag2612")
     return {"rb2610": 1.0} if rb_price < ag_price else {"ag2612": 1.0}` },
   { key: 'tq-contract', title: '读取 TQ 合约信息', desc: '从统一行情读取 TQ 的最小变动价位和合约乘数。', code: `def calculate_portfolio(context):
-    quote = context.get_quote("KQ.m@SHFE.rb")
+    quote = context.get_quote("rb2610")
     multiplier = float(quote.volume_multiple)
     price_tick = float(quote.price_tick)
     return {quote.symbol: min(1.0, 100.0 / (multiplier * price_tick))}` },
@@ -66,7 +66,7 @@ export const CONTRACT_RULES = [
   '旧的 `dict[str, float]` 按权重解释；数量模式显式返回 `{"mode": "quantity", "targets": {"rb2701": 3}}`。品种键必须为字符串，目标值必须是有限数字，布尔值不算数字。',
   '正数表示目标多头，负数表示目标空头，`0.5` 表示半仓；空字典 `{}` 表示目标空仓。',
   '返回值表示完整目标持仓，不是买卖增量。数量模式跳过杠杆、权重精度和资金换算，保留交易接口数量规则和执行控制；同一返回值不混用两种口径。',
-  '标的格式由交易接口决定；使用组合创建时针对该市场生成的默认代码最稳妥。',
+  '查询行情、读取持仓和返回目标都使用相同的标准代码，如 `600000.SH`、`rb2610`。大小写要一致。',
 ]
 
 function table(headers: string[], rows: string[][]): string {
