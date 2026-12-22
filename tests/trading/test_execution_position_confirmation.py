@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from axile.common.serialization import copy_data, to_payload
+from axile.common.serialization import copy_data
 from axile.common.trade_channel import TradeChannel
 from axile.executor.algorithms.utils.final_position import save_position_checkpoint
 from axile.executor.algorithms.utils.order_tracker import OrderTracker
@@ -14,7 +14,6 @@ from axile.executor.models.unified_order import TradeRecord
 from axile.server.execution.audit_sink import ServerExecutionAuditSink
 from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import seed_account
-from tests.support._native_read_views import persist_terminal
 from tests.support.algorithm_fakes import ClockStub
 from tests.trading.test_execution_phase_settlement import (
     SELL,
@@ -56,33 +55,37 @@ def pending(path, op="pending_order_terminals", account_id=1):
     return native_store_call(path, "execution_read", {"op": op, "account_id": account_id})
 
 
-def test_recovered_late_fill_blocks_until_account_position_catches_up(native_database):
+@pytest.mark.parametrize("start", [None, 900])
+def test_recovered_late_fill_replans_from_broker_position(native_database, start):
     seed_account(native_database, 2)
     late = sell_order(300, OrderStatus.PARTIALLY_FILLED)
     tracker = OrderTracker(audited_source("late-fill"), start_volume=800)
     tracker.add_order(late)
     assert pending(native_database, account_id=2) == []
-    replacement = engine([assets(sell=900)] * 2)
+    replacement = engine([assets(sell=900), assets()])
+    attach_audit(replacement._runtime, "replacement")
+    request = inputs(replacement, buy=False)
+    groups = pending(native_database)
+    groups[0]["start_volume"] = start
+    request.extra["pending_order_terminals"] = groups
+    request.extra["pending_positions"] = {SELL: 600}
+    terminal = copy_data(late, update={"status": OrderStatus.CANCELED})
+    replacement._owner.reconcile_terminal_order = Mock(return_value=terminal)
+
+    assert replacement.run(request).status == "NOOP"
+    assert pending(native_database) == []
+
+
+def test_unknown_terminal_still_blocks(native_database):
+    tracker = OrderTracker(audited_source("late-fill"), start_volume=800)
+    tracker.add_order(sell_order(300, OrderStatus.PARTIALLY_FILLED))
+    replacement = engine([assets()])
     attach_audit(replacement._runtime, "replacement")
     request = inputs(replacement, buy=False)
     request.extra["pending_order_terminals"] = pending(native_database)
     replacement._owner.reconcile_terminal_order = Mock(return_value=None)
     assert replacement.run(request).status == "BLOCKED"
-    terminal = copy_data(late, update={"filled_volume": 0, "status": OrderStatus.CANCELED})
-    replacement._owner.reconcile_terminal_order.return_value = terminal
-    assert replacement.run(request).status == "BLOCKED"
-
-    positions = pending(native_database, "pending_positions")
-    assert positions == {SELL: 500}
-    caught_up = engine([assets(), assets()])
-    request = inputs(caught_up, buy=False)
-    request.extra["pending_positions"] = positions
-    confirmed = caught_up.run(request)
-    assert confirmed.status == "NOOP"
-    persist_terminal(
-        native_database, "confirmed", to_payload(confirmed, mode="json"), created_at="2026-11-21T10:00:00+08:00"
-    )
-    assert pending(native_database, "pending_positions") == {}
+    assert pending(native_database)
 
 
 @pytest.mark.parametrize("trade_first", [False, True])

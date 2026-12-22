@@ -408,11 +408,7 @@ async def _record_closed_session(
     account: AccountContext, standard: UnifiedStandardInput, audit_input: dict[str, object], execution_id: str | None
 ) -> dict[str, Any] | None:
     """全休市时复用历史资产 ID，保留逐合约休市证据，不派发交易。"""
-    if (
-        str(account.trade_channel) != "ctp"
-        or standard.extra["pending_positions"]
-        or standard.extra["pending_order_terminals"]
-    ):
+    if str(account.trade_channel) != "ctp" or standard.extra["pending_order_terminals"]:
         return None
     symbols = set(standard.curr_target) | set(cast("list[str]", standard.extra.get("portfolio_closed_symbols", [])))
     now = clock_now(tz=SHANGHAI)
@@ -513,9 +509,6 @@ async def trade(
         "algorithm_selection": algorithm_selection,
         "pending_order_terminals": await native_operation(
             "execution_read", {"op": "pending_order_terminals", "account_id": account.id}
-        ),
-        "pending_positions": await native_operation(
-            "execution_read", {"op": "pending_positions", "account_id": account.id}
         ),
     }
     if is_supplement_step or (execution_id and requires_notification_data(account.execution_notification_code)):

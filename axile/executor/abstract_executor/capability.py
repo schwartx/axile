@@ -141,7 +141,7 @@ class AbstractExecutorCapabilityMixin:
 
     def _create_non_trading_output(self, standard_input: UnifiedStandardInput) -> UnifiedStandardOutput:
         """
-        创建休市跳过输出；有待核对的委托或仓位时返回受阻。
+        创建休市跳过输出；有待核对的委托时返回受阻。
 
         Parameters
         ----------
@@ -151,7 +151,7 @@ class AbstractExecutorCapabilityMixin:
         Returns
         -------
         UnifiedStandardOutput
-            无待核对的委托和仓位时为 ``NOOP``，否则为 ``BLOCKED``。
+            无待核对的委托时为 ``NOOP``，否则为 ``BLOCKED``。
         """
         executor = _executor(self)
         runtime = executor.require_execution_runtime()
@@ -163,8 +163,6 @@ class AbstractExecutorCapabilityMixin:
             reason_code, error = "COMMON.ORDER.TERMINAL_UNCONFIRMED", "非交易时段，仍有未决委托"
         elif retained:
             error = "非交易时段，仍有未决委托"
-        elif extra.get("pending_positions") or executor.pending_positions:
-            reason_code, error = "COMMON.POSITION.UNCONFIRMED", "非交易时段，仍有成交后的持仓待核对"
 
         symbol_results = {
             symbol: AlgorithmResult(
