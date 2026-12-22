@@ -32,7 +32,10 @@ def main() -> None:
     package = Path(axile.__file__).resolve().parent
     assert not package.is_relative_to(repository), f"必须从隔离环境导入 wheel: {package}"
     assert version("axile") == expected
-    ledger = _trading.AccountLedger()
+    assert not hasattr(_trading, "AccountLedger")
+    assert callable(_core.AccountRuntime.size_weights)
+    assert _trading.InstrumentRules(tick=0.1, quantity_step=0.005).quantity_step == 0.005
+    reports = _trading.StandaloneReports()
     assets = _trading.AccountAssets(
         total_asset=1000,
         available_cash=900,
@@ -41,17 +44,16 @@ def main() -> None:
         update_time="1970-01-01T00:00:00Z",
         source="live",
     )
-    assert ledger.install_assets(assets, "day", (None, None), None, (None, 0))
-    assert ledger.submit(("A", "1"), 2)
+    assert reports.on_assets(assets, None, trading_day="day")
     order = _trading.Order("1", "A", "BUY", "LIMIT", 2, 100, status="已撤销", filled_volume=1, avg_price=100)
-    assert ledger.report(order, None, False, "")[0]
+    reports.accept_submission("A", None, order)
+    assert reports.order(("A", "1")) == order
     trade = _trading.Trade(
         "1", "A", "1", trade_volume=1, trade_price=100, exchange_id="EX", direction="BUY", offset="OPEN"
     )
-    assert ledger.record_trade(trade, (10, False, False), None)[0]
-    assert ledger.position_quantities("A").net == 1
+    assert reports.on_trade(trade, unit=10)
     # 执行结果会跨进程传给通知和 API，必须能恢复嵌套的原生只读快照。
-    snapshot = ledger.read_assets(None, None)
+    snapshot = reports.read_assets(None, None)
     restored, fill = pickle.loads(pickle.dumps((snapshot, trade)))
     assert isinstance(restored, _trading.AccountAssets) and isinstance(restored.positions[0], _trading.Position)
     assert restored.positions[0].volume == 1 and fill == trade
@@ -69,7 +71,8 @@ def main() -> None:
             volume=0,
         )
     )
-    wallet = _trading.AccountLedger()
+    wallet = _trading.StandaloneReports()
+    wallet.prepare_execution("run")
     funds = (1000, 900, ("1970-01-01T00:00:00Z", 0), "", None)
     detail = (("A", False, -2, 100, "USDC"), 0, None, -200, "{}")
     indices = {
@@ -94,7 +97,7 @@ def main() -> None:
     assert callable(_core.AccountSupervisor)
     assert callable(_core.execution_replay_rebuild)
     assert callable(_core.ReplayIndex)
-    assert callable(_trading.ReplayCapture) and callable(_trading.AccountLedger.bind_replay)
+    assert callable(_trading.ReplayCapture) and callable(reports.bind_replay)
     static = package / "main" / "_static"
     assert (static / "index.html").is_file()
     assert list(static.rglob("*.wasm")), "wheel 缺少回放 WASM"

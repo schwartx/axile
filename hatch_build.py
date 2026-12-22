@@ -25,29 +25,33 @@ spec = importlib.util.spec_from_file_location(name, sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 def verify_trading(module):
-    if not all(callable(getattr(module, entry, None)) for entry in ('Leg', 'Quota', 'dispatch', 'start_account_storage', 'mark_contracts', 'settle_follow', 'AccountLedger', 'ReplayCapture')):
+    if not all(callable(getattr(module, entry, None)) for entry in ('Leg', 'Quota', 'dispatch', 'start_account_storage', 'mark_contracts', 'settle_follow', 'StandaloneReports', 'ReplayCapture', 'InstrumentRules')):
         raise RuntimeError('Missing trading functions')
     if not module.futures_close_presets(True) or not module.futures_close_presets(False):
         raise RuntimeError('Missing futures close presets')
-    if not all(callable(getattr(module.AccountLedger, method, None)) for method in ('bind_replay', 'initial_execution')):
-        raise RuntimeError('Missing account ledger')
-    if not all(callable(getattr(module, name, None)) for name in ('cancel_all_orders', 'preview_weights', 'futures_scope')):
+    if not all(callable(getattr(module.StandaloneReports, method, None)) for method in ('bind_replay', 'initial_execution', 'on_order', 'on_trade')):
+        raise RuntimeError('Missing account report handlers')
+    if not all(callable(getattr(module, name, None)) for name in ('cancel_all_orders', 'futures_scope', 'market_data_error', 'ctp_market_data_error')):
         raise RuntimeError('Missing account operations')
     if hasattr(module, 'Risk') or not callable(module.Quota.dispatch):
         raise RuntimeError('Incompatible account quota API')
-    if hasattr(module, 'Executor') or hasattr(module, 'prepare_execution'):
+    if any(hasattr(module, name) for name in ('Executor', 'prepare_execution', 'AccountLedger', 'preview_weights')):
         raise RuntimeError('Unexpected standalone execution API')
+    # This isolated probe loads only the extension. Supply the clock normally bound by the Python package.
+    module._bind(lambda: 1_000_000, None, {})
     basis = module.AccountAssets(available_cash=1, total_asset=1, market_value=0, currency="USD", update_time="1970-01-01T00:00:00Z", source="live")
-    if not module.AccountLedger().install_assets(basis, None, (None, None), None, None):
+    if not module.StandaloneReports().on_assets(basis, None):
         raise RuntimeError('Incompatible account synchronization')
-    wallet = module.AccountLedger()
+    wallet = module.StandaloneReports()
     wallet.wallet_snapshot(({}, "USD", {}, {"USD": 1}, None, set()), (1, 1, ("1970-01-01T00:00:00Z", 0), "", None), [], wallet.revision, (None, False))
-    if not wallet.valid or not wallet.has_basis:
+    if not wallet.basis_current:
         raise RuntimeError('Incompatible account ledger')
     valuation, session = module.mark_contracts({"wallet": 1, "legs": {}}, {}, False)
     if valuation["equity"] != 1 or session.settle({}, {})["equity"] != 1:
         raise RuntimeError('Incompatible contract simulation API')
 verify_trading(module._trading)
+if not callable(module.AccountRuntime.size_weights):
+    raise RuntimeError('Missing account target sizing')
 if getattr(module, 'ANALYSIS_FACT_SCHEMA', None) != 42:
     raise RuntimeError('Native extension requires analysis fact schema 42')
 if getattr(module, 'PUBLIC_HEAD', None) != '0054':
