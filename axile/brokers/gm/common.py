@@ -25,7 +25,7 @@ from axile.shared.constants.trading import OrderDirection, OrderType
 from axile.shared.serialization import encode_fields
 
 
-def from_gm_price(tick: dict[str, Any]) -> PriceData:
+def from_gm_price(tick: dict[str, Any], *, source: str = "") -> PriceData:
     """保留柜台原始成交价和盘口。"""
     bid_prices: list[Any] = tick["bid_price"] if tick["bid_price"] else []
     ask_prices: list[Any] = tick["ask_price"] if tick["ask_price"] else []
@@ -43,6 +43,8 @@ def from_gm_price(tick: dict[str, Any]) -> PriceData:
         timestamp=tick["timestamp"],
         update_time=tick["dt"],
         native_symbol=gm_symbol,
+        source=source,
+        time_basis="exchange" if source else "",
         volume_known=volume is not None,
     )
 
@@ -62,9 +64,7 @@ def from_gm_current(tick: dict[str, Any]) -> PriceData:
         levels = [(quote[f"{side}_p"], quote.get(f"{side}_v", 0)) for quote in quotes if quote.get(f"{side}_p", 0) > 0]
         data[f"{side}_price"] = [price for price, _ in levels]
         data[f"{side}_volume"] = [volume for _, volume in levels]
-    result = from_gm_price(data)
-    result = result.updated(source="gm.current", time_basis="exchange")
-    return result
+    return from_gm_price(data, source="gm.current")
 
 
 def convert_gm_side_to_direction(side: int) -> OrderDirection:
