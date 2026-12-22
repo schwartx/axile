@@ -165,8 +165,7 @@ class TQBroker(Broker):
         rows = runtime.quote_snapshots(tq_symbols)
         result: dict[str, PriceData] = {}
         for row in rows.values():
-            quote = to_price_data(row)
-            quote = quote.updated(source="tq.subscription", time_basis="exchange")
+            quote = to_price_data(row, source="tq.subscription")
             self.quotes.update(quote)
             result[quote.symbol] = self.quotes[quote.symbol]
         if result:

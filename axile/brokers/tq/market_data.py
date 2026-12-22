@@ -100,9 +100,9 @@ class TQMarketData:
         if any(code not in rows for code in native.values()):
             self._remaining(deadline)
             raise MarketDataUnavailable("天勤未收到所需行情")
-        result = {symbol: to_price_data(rows[code]) for symbol, code in native.items()}
-        for symbol, quote in result.items():
-            row = rows[native[symbol]]
+        result = {}
+        for symbol, code in native.items():
+            row = rows[code]
             fields = {}
             for source, field_name in (
                 ("pre_settlement", "pre_settlement_price"),
@@ -112,9 +112,10 @@ class TQMarketData:
                 value = row.get(source)
                 if isinstance(value, int | float) and 0 < value < float("inf"):
                     fields[field_name] = value
+            quote = to_price_data(row, source="tq.subscription", **fields)
             if quote.last_price <= 0 or quote.timestamp <= 0:
                 raise MarketDataUnavailable(f"天勤暂无 {quote.symbol} 的有效报价")
-            result[symbol] = quote.updated(source="tq.subscription", time_basis="exchange", **fields)
+            result[symbol] = quote
         return result
 
     @staticmethod

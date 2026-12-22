@@ -48,7 +48,7 @@ def _native_code(row: object) -> tuple[str, str]:
     return exchange, f"{exchange}.{local}" if exchange and "." not in local else local
 
 
-def to_price_data(row: object) -> PriceData:
+def to_price_data(row: object, *, source: str = "", **prices: float) -> PriceData:
     """转换天勤行情快照."""
     exchange, full_symbol = _native_code(row)
     timestamp_nano = _value(row, "datetime", 0)
@@ -77,8 +77,11 @@ def to_price_data(row: object) -> PriceData:
         volume_known=volume is not None,
         native_symbol=full_symbol,
         exchange_id=exchange,
+        source=source,
+        time_basis="exchange" if source else "",
         price_tick=_float(row, "price_tick"),
         volume_multiple=_float(row, "volume_multiple"),
+        **prices,
     )
 
 
