@@ -2,6 +2,7 @@
 use super::{db, Account, Control, Error, Market, Result};
 use super::{driver,planning};
 use axile_accounting::conclusion;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -361,6 +362,8 @@ impl<'a> Trade<'a> {
                 algorithm: self.facts["algorithm"].clone(),
                 product_algorithms: self.facts["product_algorithms"].clone(),
                 trade_rules: self.facts["trade_rules"].clone(),
+                futures_close_policy: Option::deserialize(&self.facts["futures_close_policy"])?
+                    .unwrap_or_default(),
                 stock_session: self.facts["stock_session"].clone(),
             };
             let result = driver::drive(account, self.key, self.control.clone(), plan.start, inputs, snapshot)?;

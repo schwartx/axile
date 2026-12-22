@@ -37,6 +37,7 @@ pub(super) struct Inputs {
     pub algorithm: Value,
     pub product_algorithms: Value,
     pub trade_rules: Value,
+    pub futures_close_policy: crate::futures_close::FuturesClosePolicy,
     pub trade_keys: HashMap<String, String>,
     pub stock_session: Value,
 }
@@ -147,7 +148,6 @@ fn night_plan_excludes_day_only_holdings_and_stops_at_gold_close() {
 
 pub(crate) type ErrorRow = (String, String, bool, Option<f64>);
 pub(crate) type Bounds = (Option<u64>, Option<u64>);
-pub(crate) type PolicyRow = (String, HashMap<String, String>, String, Vec<String>);
 pub(crate) type PlanRow = (
     String,
     axile_accounting::sizing::Specification,
@@ -157,7 +157,7 @@ pub(crate) type PlanRow = (
     Bounds,
     Bounds,
     Option<u64>,
-    Option<PolicyRow>,
+    Option<axile_accounting::futures::Policy>,
 );
 pub(crate) fn volume_bounds(bounds: Bounds, cap: Option<u64>) -> Result<Bounds,String> {
     let (min, max) = bounds;
@@ -173,11 +173,8 @@ pub(crate) fn volume_bounds(bounds: Bounds, cap: Option<u64>) -> Result<Bounds,S
 }
 
 pub(super) fn build_plan(
-    (symbol, pricing, model, option, tick, limit, market, cap, policy): PlanRow,
+    (symbol, pricing, model, option, tick, limit, market, cap, close): PlanRow,
 ) -> Result<Plan,String> {
-    let close = policy.map(|(exchange, overrides, fallback, avoid)| {
-        crate::futures_close::policy(&symbol, &exchange, &overrides, fallback, &avoid)
-    });
     Ok(Plan {
         symbol,
         pricing,
@@ -370,26 +367,17 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
                 (symbol, if quote.is_none() { &reference } else { &quote }),
             )?.extract()?
         };
-        let mut policy = None;
-        let mut bounds = ((None, None), (None, None));
-        if offset {
-            let settings = owner.getattr("config")?.getattr("futures_close_policy")?;
-            policy = Some((
-                if let Some(row) = &instrument {
-                    row.exchange.clone()
-                } else {
-                    broker.call_method1("futures_exchange", (symbol,))?.extract()?
-                },
-                settings.getattr("overrides")?.extract()?,
-                settings.getattr("fallback")?.extract()?,
-                settings.getattr("avoid_close_today")?.extract()?,
-            ));
-            bounds = if let Some(row) = &instrument {
-                (row.bounds(false), row.bounds(true))
-            } else {
-                broker.call_method1("futures_volume_bounds", (symbol,))?.extract()?
-            };
-        }
+        let (policy, bounds) = if !offset {
+            (None, ((None, None), (None, None)))
+        } else if let Some(row) = &instrument {
+            let policy = inputs.futures_close_policy.resolve(symbol, &row.exchange);
+            (Some(policy), (row.bounds(false), row.bounds(true)))
+        } else {
+            let exchange: String = broker.call_method1("futures_exchange", (symbol,))?.extract()?;
+            let policy = inputs.futures_close_policy.resolve(symbol, &exchange);
+            let bounds = broker.call_method1("futures_volume_bounds", (symbol,))?.extract()?;
+            (Some(policy), bounds)
+        };
         {
             let mut strategies = run.strategies.lock().unwrap();
             let strategy = strategies.get_mut(symbol).unwrap();

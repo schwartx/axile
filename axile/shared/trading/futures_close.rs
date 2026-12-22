@@ -49,33 +49,64 @@ fn futures_close_priority(product: &str) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn policy(
-    symbol: &str,
-    exchange: &str,
-    overrides: &std::collections::HashMap<String, String>,
-    fallback: String,
-    avoid: &[String],
-) -> Policy {
-    let product = futures_product(symbol);
-    let priority = product.as_deref().and_then(|code| {
-        overrides
-            .get(code)
-            .map(String::as_str)
-            .or_else(|| futures_close_priority(code))
-    });
-    let today_first = match priority.unwrap_or(&fallback) {
-        TODAY => Some(true),
-        YESTERDAY => Some(false),
-        _ => None,
-    };
-    let split = include_str!(concat!(env!("OUT_DIR"), "/exchanges.txt"))
-        .split(',')
-        .any(|name| name == exchange);
-    Policy {
-        split,
-        protect: product.as_ref().is_some_and(|p| avoid.contains(p)),
-        today_first,
+#[derive(serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct FuturesClosePolicy {
+    pub overrides: std::collections::HashMap<String, String>,
+    pub fallback: String,
+    pub avoid_close_today: Vec<String>,
+}
+
+impl Default for FuturesClosePolicy {
+    fn default() -> Self {
+        Self {
+            overrides: Default::default(),
+            fallback: YESTERDAY.into(),
+            avoid_close_today: ["IC", "IF", "IH", "IM"].map(String::from).into(),
+        }
     }
+}
+
+impl FuturesClosePolicy {
+    pub fn resolve(&self, symbol: &str, exchange: &str) -> Policy {
+        let product = futures_product(symbol);
+        let priority = product.as_deref().and_then(|code| {
+            self.overrides
+                .get(code)
+                .map(String::as_str)
+                .or_else(|| futures_close_priority(code))
+        });
+        let today_first = match priority.unwrap_or(&self.fallback) {
+            TODAY => Some(true),
+            YESTERDAY => Some(false),
+            _ => None,
+        };
+        let split = include_str!(concat!(env!("OUT_DIR"), "/exchanges.txt"))
+            .split(',')
+            .any(|name| name == exchange);
+        Policy {
+            split,
+            protect: product
+                .as_ref()
+                .is_some_and(|p| self.avoid_close_today.contains(p)),
+            today_first,
+        }
+    }
+}
+
+#[test]
+fn close_policy_snapshot() {
+    let defaults: FuturesClosePolicy = serde_json::from_str("{}").unwrap();
+    for symbol in ["IF2609", "IH2609", "IC2609", "IM2609"] {
+        assert!(defaults.resolve(symbol, "CFFEX").protect);
+    }
+    let custom: FuturesClosePolicy =
+        serde_json::from_str(r#"{"overrides":{"IF":"today_first"},"avoid_close_today":[]}"#)
+            .unwrap();
+    let rules = custom.resolve("IF2609", "CFFEX");
+    assert!(!rules.protect);
+    assert_eq!(rules.today_first, Some(true));
+    assert_eq!(custom.resolve("ZZZ2609", "").today_first, Some(false));
 }
 
 #[cfg(feature = "python")]

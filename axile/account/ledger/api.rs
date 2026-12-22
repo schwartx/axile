@@ -587,7 +587,12 @@ impl Ledger {
         policy: (String, HashMap<String, String>, String),
     ) -> PyResult<&'static str> {
         let (exchange, overrides, fallback) = policy;
-        let rules = crate::futures_close::policy(symbol, &exchange, &overrides, fallback, &[]);
+        let rules = crate::futures_close::FuturesClosePolicy {
+            overrides,
+            fallback,
+            avoid_close_today: Vec::new(),
+        }
+        .resolve(symbol, &exchange);
         axile_accounting::futures::single_offset(&self.lock(), symbol, sell, volume, &rules)
             .map_err(PyValueError::new_err)
     }
