@@ -12,10 +12,11 @@ interface Props {
   units?: ChannelCapability['units']
   currency?: string
   loading?: boolean
+  estimated?: boolean
   emptyText: string
 }
 
-function PositionRow({ position, channel, units, currency, columns }: Omit<Props, 'positions' | 'emptyText'> & { position: Position; columns: PositionColumn[] }) {
+function PositionRow({ position, channel, units, currency, columns, estimated }: Omit<Props, 'positions' | 'emptyText'> & { position: Position; columns: PositionColumn[] }) {
   const [expanded, setExpanded] = useState(false)
   const panel = useId()
   const attrs = positionAttributes(position)
@@ -26,7 +27,7 @@ function PositionRow({ position, channel, units, currency, columns }: Omit<Props
     const value = positionText(positionCommonNumber(position, key, channel))
     return value !== '—' && units?.quantity_label ? `${value} ${units.quantity_label}` : value
   }
-  const value = positionDecimalText(positionCommonNumber(position, 'market_value', channel))
+  const value = positionDecimalText(estimated ? position.market_value : positionCommonNumber(position, 'market_value', channel))
   const currencyUnit = positionCurrencyUnit(currency)
   const fields = positionDetails(position, channel)
   const evidence = [
