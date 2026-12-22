@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from contextvars import copy_context
-from copy import deepcopy
 from functools import partial
 from typing import cast
 from uuid import uuid4
@@ -83,7 +82,6 @@ class TQBroker(Broker):
         runtime = self.runtime = TQRuntime(lambda: self._build_api(account_config), connection=self.connection)
         runtime.on_event = self._receive
         runtime.on_collection = self._pump_collection
-        runtime.on_quote = self._receive_quote
         self.on_connection("catalog_ready")
 
     def download_instruments(self, keys, by_product):
@@ -287,9 +285,6 @@ class TQBroker(Broker):
         """返回交易接口账户标识。"""
         config = self._config()
         return config.account_id or config.tq_username
-
-    def _receive_quote(self, publish):
-        self._receive("quote", deepcopy(publish()))
 
     def _receive(self, kind, payload) -> bool:
         try:

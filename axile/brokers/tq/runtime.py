@@ -165,7 +165,6 @@ class TQRuntime:
         self._logger = logging.getLogger(__name__)
         self.on_event: Callable[[str, dict[str, object]], bool] | None = None
         self.on_collection: Callable[..., None] | None = None
-        self.on_quote: Callable[..., None] | None = None
         self.synchronized = True
         self.market_synchronized = True
         self.connection_revision = 0
@@ -280,17 +279,11 @@ class TQRuntime:
         if not self.market_synchronized:
             return
 
-        def publish():
-            snapshot = cast(dict[str, object], _quote_value_snapshot(snapshot_entity(state.entity)))
-            with self._quote_condition:
-                state.snapshot = snapshot
-                self._quote_condition.notify_all()
-            return snapshot
-
-        if self.on_quote is None:
-            publish()
-        else:
-            self.on_quote(publish)
+        snapshot = cast(dict[str, object], _quote_value_snapshot(snapshot_entity(state.entity)))
+        with self._quote_condition:
+            state.snapshot = snapshot
+            self._quote_condition.notify_all()
+        self._emit("quote", snapshot)
 
     def quote_snapshots(self, symbols: list[str], *, timeout: float = 5.0) -> dict[str, dict[str, object]]:
         """在调用线程按单次总 deadline 等待首份快照，返回已就绪合约的独立副本。
