@@ -1,4 +1,4 @@
-//! 额度变化触发一次合并采样。ACK 不等待采样、数据库或浏览器。
+//! 额度变化触发一次合并采样。
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

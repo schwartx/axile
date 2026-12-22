@@ -661,12 +661,12 @@ class AccountUpdate(_message.Message):
     def __init__(self, account_id: _Optional[int] = ..., instance_id: _Optional[str] = ..., revision: _Optional[int] = ..., reset: bool = ..., connection: _Optional[_Union[Connection, _Mapping]] = ..., execution: _Optional[_Union[Progress, _Mapping]] = ..., equity: _Optional[_Union[Equity, _Mapping]] = ..., assets_json: _Optional[bytes] = ..., activity_json: _Optional[bytes] = ..., current_orders_json: _Optional[bytes] = ..., basic: _Optional[_Union[AccountBasic, _Mapping]] = ..., schedule: _Optional[_Union[AccountSchedule, _Mapping]] = ..., observation_json: _Optional[bytes] = ..., performance_json: _Optional[bytes] = ..., result_json: _Optional[bytes] = ..., target_json: _Optional[bytes] = ..., generation: _Optional[int] = ..., recording: _Optional[_Union[ReplayStatus, _Mapping]] = ..., repair: _Optional[_Union[RepairProgress, _Mapping]] = ..., journal_event_id: _Optional[int] = ..., flow_updated_at_us: _Optional[int] = ...) -> None: ...
 
 class QuotaPacket(_message.Message):
-    __slots__ = ("identity", "payload")
-    IDENTITY_FIELD_NUMBER: _ClassVar[int]
+    __slots__ = ("payload", "instance_id")
     PAYLOAD_FIELD_NUMBER: _ClassVar[int]
-    identity: bytes
+    INSTANCE_ID_FIELD_NUMBER: _ClassVar[int]
     payload: bytes
-    def __init__(self, identity: _Optional[bytes] = ..., payload: _Optional[bytes] = ...) -> None: ...
+    instance_id: str
+    def __init__(self, payload: _Optional[bytes] = ..., instance_id: _Optional[str] = ...) -> None: ...
 
 class ArchivedAccount(_message.Message):
     __slots__ = ("account_id", "name", "broker_type", "market", "portfolio_id", "archived_at")

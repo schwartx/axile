@@ -39,7 +39,6 @@ impl State {
 pub(crate) struct Control {
     pub(crate) clock: Arc<Clock>,
     state: Mutex<State>,
-    pub cancelled: Notify,
     pub wake: Arc<Notify>,
 }
 
@@ -48,7 +47,6 @@ impl Control {
         Self {
             clock,
             state: Mutex::default(),
-            cancelled: Notify::new(),
             wake: Arc::default(),
         }
     }
@@ -66,12 +64,10 @@ impl Control {
     }
     pub fn terminate(&self, mode: &str, reason: Option<&str>) {
         self.state.lock().unwrap().operator = Some((mode.into(), reason.map(String::from)));
-        self.cancelled.notify_one();
         self.wake.notify_one();
     }
     pub fn disconnect(&self, reason: String) {
         self.state.lock().unwrap().failure = Some(reason);
-        self.cancelled.notify_one();
         self.wake.notify_one();
     }
     // 推进引擎只需要知道是否停止，以及是否同时撤单。

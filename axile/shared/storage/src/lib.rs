@@ -32,7 +32,7 @@ pub use control_monitor::{effective_window, quota_rules};
 pub use control_policy_python::input as control_input;
 pub use control_store::{flush_records, load_baseline};
 #[cfg(feature = "runtime")]
-pub use quota_mirror::{QuotaChannel, QuotaMessage, QuotaMirror};
+pub use quota_mirror::{QuotaMessage, QuotaMirror, QuotaState};
 pub(crate) mod cost_summary;
 mod ctp_fees;
 mod ctp_settlement;

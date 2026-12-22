@@ -307,6 +307,7 @@ impl Account {
             })
             .await;
         self.watch.close();
+        self.quota.close();
         self.clock.uninstall();
         server.stop().await?;
         result

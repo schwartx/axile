@@ -49,7 +49,7 @@ async def _events(supervisor, analysis):
             elif source == "error":
                 logger.error("账户主管异常 account_id={} {}", key, detail)
             elif source == "quota_disconnected":
-                logger.warning("额度确认流中断 account_id={}", key)
+                logger.warning("额度通知流中断 account_id={}", key)
             elif source != "closed":
                 background(key, source, analysis)
         if any(source == "closed" for _, source, _ in events):

@@ -1,4 +1,4 @@
-//! gRPC I/O 线程不持有 GIL，交易线程等待额度确认时仍能收发数据。
+//! gRPC I/O 线程不持有 GIL，独立处理本机请求和订阅。
 use super::Error;
 use super::{service, watch, Account};
 use http::{Request, Response};
@@ -52,16 +52,17 @@ impl Endpoint {
         let mut grpc = Grpc::new(Payload)
             .max_decoding_message_size(64 << 20)
             .max_encoding_message_size(64 << 20);
-        if matches!(method.as_str(), "Watch" | "MirrorQuota" | "QuerySignalParameters") {
+        if method == "MirrorQuota" {
+            let service = service_fn(move |_: tonic::Request<Vec<u8>>| {
+                let stream = account.quota.serve(account.instance.clone());
+                std::future::ready(Ok::<_, Status>(tonic::Response::new(stream)))
+            });
+            Ok(grpc.server_streaming(service, req).await)
+        } else if matches!(method.as_str(), "Watch" | "QuerySignalParameters") {
             let service = service_fn(move |request: tonic::Request<Streaming<Vec<u8>>>| {
                 let input = request.into_inner();
                 let result: Result<Replies, Status> = match method.as_str() {
                     "Watch" => Ok(watch::serve(account.clone(), web, input)),
-                    "MirrorQuota" => {
-                        account
-                            .quota
-                            .serve(account.account_id, account.instance.clone(), input)
-                    }
                     _ => super::signal::serve(account.clone(), input),
                 };
                 std::future::ready(result.map(tonic::Response::new))

@@ -1,4 +1,4 @@
-//! 额度 ACK 不调用 Python。Watch 每个账户实例只开一条流，每位订阅者只留最新帧。
+//! Watch 每个账户实例只开一条流，每位订阅者只留最新帧。
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -40,27 +40,13 @@ impl Events {
 }
 
 pub(super) async fn mirror(process: &Process, owner: &Manager) {
-    let client = &process.client;
-    let book = &process.mirror;
     loop {
-        let (tx, rx) = mpsc::channel(1);
-        let stream = client
-            .stream(
-                "/axile.account.v1.AccountService/MirrorQuota",
-                ReceiverStream::new(rx),
-                false,
-            )
-            .await;
-        if let Ok(mut stream) = stream {
+        if let Ok(mut stream) = process.client.mirror_quota().await {
             while let Ok(Some(data)) = stream.message().await {
-                let Ok(mut packet) = QuotaPacket::decode(data) else {
-                    break;
-                };
-                if book.accept(&packet.identity, &packet.payload).is_err() {
-                    break;
-                }
-                packet.payload.clear();
-                if tx.send(packet.encode_to_vec().into()).await.is_err() {
+                let Ok(packet) = QuotaPacket::decode(data) else { break };
+                if packet.instance_id != process.identity.instance_id
+                    || process.mirror.accept(&packet.payload).is_err()
+                {
                     break;
                 }
                 owner.quota.changed.notify_one();

@@ -104,13 +104,13 @@ impl Counters {
         risk.0.controls.insert(id, session);
         Ok(())
     }
-    pub(crate) fn open_message(&self, io: &Identity) -> Result<Vec<u8>> {
+    pub(crate) fn open_message(&self, io: &Identity) -> Result<QuotaMessage> {
         let id = io.instance_id.clone();
         let session = self.0.control(&id)?;
         let mut metadata = session_metadata(io, session)?;
         metadata["status"] = json!("active");
         metadata["finished_at_ms"] = Value::Null;
-        encode_message(QuotaMessage::Open(metadata))
+        Ok(QuotaMessage::Open(metadata))
     }
     pub(crate) fn close_control(&mut self, id: &str) {
         self.1.remove(id);
@@ -141,7 +141,7 @@ impl Counters {
         now: i64,
         created: &str,
         close: bool,
-    ) -> Result<(Option<Vec<u8>>, Option<String>)> {
+    ) -> Result<Option<String>> {
         let id = io.instance_id.clone();
         let slf=shared.lock().unwrap();
         let session = slf.0.control(&id)?;
@@ -152,37 +152,20 @@ impl Counters {
             }
         }
         if !close && events.is_empty() {
-            return Ok((None, None));
+            return Ok(None);
         }
         let mut request = json!({"events":events,"warning_created_at":created,"counter_deltas":[]});
-        let mut receipt = None;
         if close {
             let deltas = Self::deltas_for(session, io, &id, None)?;
-            let counts = deltas
-                .iter()
-                .map(|row| {
-                    (
-                        row["delta_uid"].as_str().unwrap().to_owned(),
-                        row["delta_count"].as_i64().unwrap(),
-                    )
-                })
-                .collect();
             request["counter_deltas"] = Value::Array(deltas);
             let mut metadata = session_metadata(io, session)?;
             metadata["finished_at_ms"] = json!(now);
             request["close_session"] = metadata;
-            receipt = Some(QuotaMessage::Commit {
-                session: id,
-                counts,
-            });
         }
         drop(slf);
         let result = axile_storage::flush_records(path,&request)
             .map_err(|e| Error::internal(e.to_string()))?;
-        if let Some(error) = result["warning_error"].as_str() {
-            return Ok((None, Some(error.to_owned())));
-        }
-        Ok((receipt.map(encode_message).transpose()?, None))
+        Ok(result["warning_error"].as_str().map(str::to_owned))
     }
     pub(crate) fn control_fields(
         &mut self,
@@ -202,7 +185,7 @@ impl Counters {
             })
             .transpose()
     }
-    pub(crate) fn control_mirror(&self, io: &Identity, index: usize) -> Result<Vec<u8>> {
+    pub(crate) fn control_mirror(&self, io: &Identity, index: usize) -> Result<QuotaMessage> {
         let id = io.instance_id.clone();
         let session = self.0.control(&id)?;
         let row = &session.events[&index];
@@ -212,7 +195,7 @@ impl Counters {
             None
         };
         let deltas = Self::deltas_for(session, io, &id, Some(index))?;
-        encode_message(QuotaMessage::Update {
+        Ok(QuotaMessage::Update {
             session: id,
             deltas,
             warning,
@@ -252,10 +235,6 @@ fn session_metadata(io:&Identity,session:&ControlSession)->Result<Value>{
     metadata["timezone"]=json!(session.timezone.name());
     Ok(metadata)
 }
-fn encode_message(message: QuotaMessage) -> Result<Vec<u8>> {
-    serde_json::to_vec(&message).map_err(|e| Error::internal(e.to_string()))
-}
-
 use axile_accounting::control::{Ticket,Progress};
 use crate::runtime::clock::Clock;
 pub(crate) type Permit=(Option<f64>,bool,Option<Ticket>);

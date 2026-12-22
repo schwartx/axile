@@ -44,7 +44,7 @@ service AccountService {
   rpc WaitConfig(ConfigReceipt) returns (CommandResult) { option (runtime_access) = STANDARD; }
   rpc ScheduleIdle(Empty) returns (IdleWindow);
   rpc GetQuota(QuotaRequest) returns (Quota);
-  rpc MirrorQuota(stream QuotaPacket) returns (stream QuotaPacket);
+  rpc MirrorQuota(Empty) returns (stream QuotaPacket);
   rpc GetConnectionTable(ConnectionStep) returns (ConnectionTable) { option (runtime_access) = STANDARD; }
   rpc Watch(stream RuntimeFrame) returns (stream RuntimeFrame) { option (runtime_access) = STANDARD; }
   rpc Sync(SyncRequest) returns (SyncResult) { option (runtime_access) = STANDARD; }
@@ -331,7 +331,7 @@ message AccountUpdate {
 }
 
 // ACK echoes the opaque identity only.
-message QuotaPacket { bytes identity = 1; bytes payload = 2; }
+message QuotaPacket { reserved 1; bytes payload = 2; string instance_id = 3; }
 
 // WatchAccounts is local to Runtime Proxy (account_id = 0, empty request).
 message ArchivedAccount {

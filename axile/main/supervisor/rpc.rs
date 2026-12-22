@@ -123,6 +123,14 @@ impl Client {
         Ok(response.into_inner())
     }
 
+    pub async fn mirror_quota(&self) -> Result<Streaming<Bytes>, Status> {
+        self.ready().await?.server_streaming(
+            self.request(Bytes::new(), false),
+            PathAndQuery::from_static("/axile.account.v1.AccountService/MirrorQuota"),
+            Raw,
+        ).await.map(|response| response.into_inner())
+    }
+
     pub async fn stream(
         &self,
         path: &'static str,

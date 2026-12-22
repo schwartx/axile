@@ -105,11 +105,7 @@ impl Risk {
             }),
         });
         let message=self.native.lock().unwrap().open_message(&guard.identity)?;
-        if let Err(e) = account.quota.confirm(message) {
-            self.native.lock().unwrap().close_control(&guard.identity.instance_id);
-            account.stop(false);
-            return Err(e);
-        }
+        account.quota.publish(message);
         Ok(guard)
     }
 
@@ -144,14 +140,11 @@ impl Risk {
         SCOPED.with_borrow(|scope|scope.as_ref().map(|(guard,_)|guard.clone())).or_else(||self.state.lock().unwrap().primary.clone())
     }
     fn flush(&self, account:&Account,guard:&Session,close:bool)->Result<()>{
-        let (commit,warning)=Counters::flush_control(&self.native,&account.path,&guard.identity,account.clock.ms(),&account.clock.now(),close)?;
+        let warning=Counters::flush_control(&self.native,&account.path,&guard.identity,account.clock.ms(),&account.clock.now(),close)?;
         if let Some(warning) = warning {
             eprintln!("额度已保存，预警等待重试 {warning}");
-        }
-        if let Some(commit) = commit {
-            if let Err(e) = account.quota.confirm(commit) {
-                eprintln!("额度提交回执未确认 {e}");
-            }
+        } else if close {
+            account.quota.publish(axile_storage::QuotaMessage::Commit(guard.identity.instance_id.clone()));
         }
         Ok(())
     }

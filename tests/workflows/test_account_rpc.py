@@ -3,6 +3,8 @@
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime
+from functools import partial
+from threading import Event
 
 import grpc
 import pytest
@@ -20,7 +22,7 @@ from tests.support._execution_test_support import create_account
 
 @asynccontextmanager
 async def account_rpc(path, *, scheduled=False):
-    """不开额度确认流，执行会停在交易前，测试可验证此时的受理与终止。"""
+    """使用隔离的本机账户服务和可控交易时钟。"""
     before = get_default_clock()
     point = datetime(2026, 12, 18, 9, 17, tzinfo=SCHEDULER_TIMEZONE)
     clock = _core.AccountClock(int(point.timestamp() * 1_000_000))
@@ -51,9 +53,17 @@ async def account_rpc(path, *, scheduled=False):
         set_default_clock(before)
 
 
+def hold_connection(release, runtime):
+    """在连接阶段保持执行占用，直到测试发出终止命令。"""
+    release.wait(5)
+    raise ConnectionError("测试连接结束")
+
+
 @pytest.mark.anyio
 async def test_busy_account_never_queues_or_replaces_execution(native_database, monkeypatch):
     monkeypatch.setattr(db, "database_path", lambda: str(native_database))
+    release = Event()
+    monkeypatch.setattr("axile.brokers.registry.create", partial(hold_connection, release))
     create_account(native_database, portfolio_id=None)
     async with account_rpc(native_database) as (stub, *_):
         web = (("x-axile-transport", "websocket"),)
@@ -77,4 +87,5 @@ async def test_busy_account_never_queues_or_replaces_execution(native_database, 
         assert await stub.Execute(request, metadata=web) == first
         assert [r.execution_id for r in await receipts.open_receipts(1)] == [first.execution_id]
         await stub.Terminate(pb.TerminateRequest(execution_id=first.execution_id))
+        release.set()
         assert (await receipts.receipt(first.execution_id)).status.value == "TERMINATED"

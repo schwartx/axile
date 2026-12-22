@@ -1,74 +1,126 @@
-//! 账户实例的未提交额度。重复传输只取累计计数的最大值。
+//! 每个快照包含当前账户全部未提交的额度会话，按累计值覆盖，落库后移除。
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-#[derive(Serialize, Deserialize)]
-struct Identity {
-    account: i64,
-    instance: String,
-    epoch: String,
-    sequence: u64,
-    digest: [u8; 32],
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct QuotaState {
+    sessions: BTreeMap<String, Deposit>,
 }
 
-pub struct QuotaChannel(Identity);
+pub enum QuotaMessage {
+    Open(Value),
+    Update {
+        session: String,
+        deltas: Vec<Value>,
+        warning: Option<Value>,
+    },
+    Commit(String),
+}
 
-impl QuotaChannel {
-    pub fn new(account: i64, instance: String) -> Self {
-        Self(Identity {
-            account,
-            instance,
-            epoch: uuid::Uuid::new_v4().to_string(),
-            sequence: 0,
-            digest: [0; 32],
-        })
-    }
-    pub fn identity(&mut self, payload: &[u8]) -> Vec<u8> {
-        self.0.sequence += 1;
-        self.0.digest = Sha256::digest(payload).into();
-        serde_json::to_vec(&self.0).expect("quota identity serializes")
+impl QuotaState {
+    pub fn apply(&mut self, message: QuotaMessage) {
+        match message {
+            QuotaMessage::Open(metadata) => {
+                let id = metadata["instance_id"].as_str().unwrap().to_owned();
+                self.sessions.insert(
+                    id,
+                    Deposit {
+                        metadata,
+                        ..Default::default()
+                    },
+                );
+            }
+            QuotaMessage::Commit(id) => {
+                self.sessions.remove(&id);
+            }
+            QuotaMessage::Update {
+                session,
+                deltas,
+                warning,
+            } => {
+                let Some(deposit) = self.sessions.get_mut(&session) else {
+                    return;
+                };
+                for row in deltas {
+                    let uid = row["delta_uid"].as_str().unwrap();
+                    if deposit
+                        .deltas
+                        .get(uid)
+                        .is_none_or(|old| old["delta_count"].as_i64() < row["delta_count"].as_i64())
+                    {
+                        deposit.deltas.insert(uid.to_owned(), row);
+                    }
+                }
+                if let Some(event) = warning {
+                    deposit
+                        .warnings
+                        .insert(event["event_uid"].as_str().unwrap().to_owned(), event);
+                }
+            }
+        }
     }
 }
 
 #[derive(Clone)]
-pub struct QuotaMirror(Arc<Mutex<Book>>);
-
-struct Book {
+pub struct QuotaMirror {
     account: i64,
-    instance: String,
-    sessions: BTreeMap<String, Deposit>,
+    state: Arc<Mutex<QuotaState>>,
 }
 
 impl QuotaMirror {
-    pub fn new(account: i64, instance: String) -> Self {
-        Self(Arc::new(Mutex::new(Book {
+    pub fn new(account: i64) -> Self {
+        Self {
             account,
-            instance,
-            sessions: BTreeMap::new(),
-        })))
+            state: Default::default(),
+        }
     }
 
-    pub fn accept(&self, identity: &[u8], payload: &[u8]) -> Result<(), &'static str> {
-        let id: Identity = serde_json::from_slice(identity).map_err(|_| "额度确认身份无效")?;
-        let mut book = self.0.lock().unwrap();
-        if id.account != book.account
-            || id.instance != book.instance
-            || id.epoch.is_empty()
-            || id.sequence == 0
-            || id.digest != <[u8; 32]>::from(Sha256::digest(payload))
-        {
-            return Err("额度账户、实例或消息身份不匹配");
+    pub fn accept(&self, payload: &[u8]) -> Result<(), &'static str> {
+        let snapshot: QuotaState = serde_json::from_slice(payload).map_err(|_| "无效额度快照")?;
+        for (id, deposit) in &snapshot.sessions {
+            let metadata = &deposit.metadata;
+            let execution = key(metadata, "execution_id")?;
+            for field in ["context_kind", "source", "timezone"] {
+                key(metadata, field)?;
+            }
+            if key(metadata, "instance_id")? != id
+                || metadata["account_id"] != self.account
+                || !metadata["started_at_ms"].is_i64()
+                || metadata["status"] != "active"
+            {
+                return Err("额度会话身份无效");
+            }
+            let prefix = format!("{execution}:{id}:");
+            for (uid, row) in &deposit.deltas {
+                count(row)?;
+                if row["account_id"] != self.account
+                    || row["execution_id"] != execution
+                    || key(row, "delta_uid")? != uid
+                    || !uid.starts_with(&prefix)
+                {
+                    return Err("额度增量不属于当前会话");
+                }
+            }
+            for (uid, event) in &deposit.warnings {
+                if event["account_id"] != self.account
+                    || event["execution_id"] != execution
+                    || key(event, "event_uid")? != uid
+                    || !uid.starts_with(&prefix)
+                    || event["metadata"]["quota_warning"]["account_id"] != self.account
+                {
+                    return Err("额度预警不属于当前会话");
+                }
+            }
         }
-        let message = serde_json::from_slice(payload).map_err(|_| "无效额度消息")?;
-        book.apply(message)
+        *self.state.lock().unwrap() = snapshot;
+        Ok(())
     }
 
     pub(crate) fn active_sessions(&self) -> Value {
         Value::Array(
-            self.0
+            self.state
                 .lock()
                 .unwrap()
                 .sessions
@@ -77,34 +129,18 @@ impl QuotaMirror {
                 .collect(),
         )
     }
-}
 
-#[derive(Serialize, Deserialize)]
-pub enum QuotaMessage {
-    Open(Value),
-    Update {
-        session: String,
-        deltas: Vec<Value>,
-        warning: Option<Value>,
-    },
-    Commit {
-        session: String,
-        counts: BTreeMap<String, i64>,
-    },
-}
-
-impl QuotaMirror {
     pub fn recover(
         &self,
         path: &str,
         now: i64,
         created: &str,
     ) -> Result<(), crate::error::AnalysisError> {
-        self.0.lock().unwrap().recover(path, now, created)
+        self.state.lock().unwrap().recover(path, now, created)
     }
 }
 
-impl Book {
+impl QuotaState {
     fn recover(
         &mut self,
         path: &str,
@@ -134,7 +170,7 @@ impl Book {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Deposit {
     metadata: Value,
     deltas: BTreeMap<String, Value>,
@@ -153,81 +189,4 @@ fn count(row: &Value) -> Result<i64, &'static str> {
         .as_i64()
         .filter(|n| *n > 0)
         .ok_or("额度计数无效")
-}
-
-impl Book {
-    fn apply(&mut self, message: QuotaMessage) -> Result<(), &'static str> {
-        let account = self.account;
-        match message {
-            QuotaMessage::Open(metadata) => {
-                let session = key(&metadata, "instance_id")?.to_owned();
-                for field in ["execution_id", "context_kind", "source", "timezone"] {
-                    key(&metadata, field)?;
-                }
-                if metadata["account_id"] != account
-                    || !metadata["started_at_ms"].is_i64()
-                    || metadata["status"] != "active"
-                    || self
-                        .sessions
-                        .get(&session)
-                        .is_some_and(|s| s.metadata != metadata)
-                {
-                    return Err("额度会话身份无效");
-                }
-                self.sessions.entry(session).or_default().metadata = metadata;
-            }
-            QuotaMessage::Commit { session, counts } => {
-                if session.is_empty() {
-                    return Err("缺少额度会话");
-                }
-                if let Some(deposit) = self.sessions.get(&session) {
-                    for (uid, row) in &deposit.deltas {
-                        if count(row)? > counts.get(uid).copied().unwrap_or(0) {
-                            return Err("额度会话尚有未提交水位");
-                        }
-                    }
-                }
-                self.sessions.remove(&session);
-            }
-            QuotaMessage::Update {
-                session,
-                deltas,
-                warning,
-            } => {
-                let deposit = self.sessions.get_mut(&session).ok_or("额度会话尚未登记")?;
-                let execution = key(&deposit.metadata, "execution_id")?;
-                let prefix = format!("{execution}:{session}:");
-                if deltas.is_empty() {
-                    return Err("缺少额度增量");
-                }
-                for row in &deltas {
-                    count(row)?;
-                    if row["account_id"] != account
-                        || row["execution_id"] != execution
-                        || !key(row, "delta_uid")?.starts_with(&prefix)
-                    {
-                        return Err("额度增量不属于当前会话");
-                    }
-                }
-                if let Some(event) = warning {
-                    let uid = key(&event, "event_uid")?;
-                    if event["account_id"] != account
-                        || event["execution_id"] != execution
-                        || !uid.starts_with(&prefix)
-                        || event["metadata"]["quota_warning"]["account_id"] != account
-                    {
-                        return Err("额度预警不属于当前会话");
-                    }
-                    deposit.warnings.insert(uid.to_owned(), event);
-                }
-                for row in deltas {
-                    let uid = key(&row, "delta_uid")?;
-                    if deposit.deltas.get(uid).map(count).transpose()?.unwrap_or(0) < count(&row)? {
-                        deposit.deltas.insert(uid.to_owned(), row);
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
 }

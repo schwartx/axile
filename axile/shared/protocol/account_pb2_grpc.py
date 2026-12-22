@@ -151,9 +151,9 @@ class AccountServiceStub(object):
                 request_serializer=axile_dot_shared_dot_protocol_dot_account__pb2.QuotaRequest.SerializeToString,
                 response_deserializer=axile_dot_shared_dot_protocol_dot_account__pb2.Quota.FromString,
                 )
-        self.MirrorQuota = channel.stream_stream(
+        self.MirrorQuota = channel.unary_stream(
                 '/axile.account.v1.AccountService/MirrorQuota',
-                request_serializer=axile_dot_shared_dot_protocol_dot_account__pb2.QuotaPacket.SerializeToString,
+                request_serializer=axile_dot_shared_dot_protocol_dot_account__pb2.Empty.SerializeToString,
                 response_deserializer=axile_dot_shared_dot_protocol_dot_account__pb2.QuotaPacket.FromString,
                 )
         self.GetConnectionTable = channel.unary_unary(
@@ -345,7 +345,7 @@ class AccountServiceServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
-    def MirrorQuota(self, request_iterator, context):
+    def MirrorQuota(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -513,9 +513,9 @@ def add_AccountServiceServicer_to_server(servicer, server):
                     request_deserializer=axile_dot_shared_dot_protocol_dot_account__pb2.QuotaRequest.FromString,
                     response_serializer=axile_dot_shared_dot_protocol_dot_account__pb2.Quota.SerializeToString,
             ),
-            'MirrorQuota': grpc.stream_stream_rpc_method_handler(
+            'MirrorQuota': grpc.unary_stream_rpc_method_handler(
                     servicer.MirrorQuota,
-                    request_deserializer=axile_dot_shared_dot_protocol_dot_account__pb2.QuotaPacket.FromString,
+                    request_deserializer=axile_dot_shared_dot_protocol_dot_account__pb2.Empty.FromString,
                     response_serializer=axile_dot_shared_dot_protocol_dot_account__pb2.QuotaPacket.SerializeToString,
             ),
             'GetConnectionTable': grpc.unary_unary_rpc_method_handler(
@@ -1010,7 +1010,7 @@ class AccountService(object):
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 
     @staticmethod
-    def MirrorQuota(request_iterator,
+    def MirrorQuota(request,
             target,
             options=(),
             channel_credentials=None,
@@ -1020,8 +1020,8 @@ class AccountService(object):
             wait_for_ready=None,
             timeout=None,
             metadata=None):
-        return grpc.experimental.stream_stream(request_iterator, target, '/axile.account.v1.AccountService/MirrorQuota',
-            axile_dot_shared_dot_protocol_dot_account__pb2.QuotaPacket.SerializeToString,
+        return grpc.experimental.unary_stream(request, target, '/axile.account.v1.AccountService/MirrorQuota',
+            axile_dot_shared_dot_protocol_dot_account__pb2.Empty.SerializeToString,
             axile_dot_shared_dot_protocol_dot_account__pb2.QuotaPacket.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)

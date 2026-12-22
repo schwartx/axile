@@ -137,11 +137,6 @@ async def test_overdue_rebalances_collapse_without_moving_the_next_tick(native_d
         assert len(rows(native_database, "execution_receipt")) == 1
 
 
-async def acknowledge(stream):
-    async for packet in stream:
-        await stream.write(pb.QuotaPacket(identity=packet.identity))
-
-
 @pytest.mark.anyio
 async def test_virtual_broker_preview_fill_restore_and_clear(native_database, monkeypatch):
     """缺少该回归时，普通执行快照可能覆盖虚拟柜台的手续费、持仓成本和结算游标。"""
@@ -214,46 +209,40 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
         },
     )
     async with account_rpc(native_database) as (stub, sdk, clock, _):
-        stream = stub.MirrorQuota()
-        ack = asyncio.create_task(acknowledge(stream))
-        try:
-            assert (await stub.Connect(pb.ConnectRequest(force=True), timeout=5)).ready
-            plan = await stub.PlanRebalance(pb.PortfolioRequest(portfolio_id=1), timeout=5)
-            assert json.loads(plan.rows_json)[0]["delta"] == 10, plan
-            assert not sdk.broker.orders
-            await stub.Disconnect(pb.Empty())
-            for kind, key in [(pb.ExecuteRequest.REBALANCE, "buy"), (pb.ExecuteRequest.CLEAR_POSITIONS, "clear")]:
-                accepted = await stub.Execute(pb.ExecuteRequest(command_id=key, kind=kind, trigger_source="manual"))
-                if key == "buy":
-                    receipt = await stub.UpdateConfig(
-                        pb.ConfigUpdate(
-                            patch_json=b'{"long_leverage":3,"execution_timeout":65,"clear_timeout":90,"backtest_fee_rate":0.001}'
-                        )
+        assert (await stub.Connect(pb.ConnectRequest(force=True), timeout=5)).ready
+        plan = await stub.PlanRebalance(pb.PortfolioRequest(portfolio_id=1), timeout=5)
+        assert json.loads(plan.rows_json)[0]["delta"] == 10, plan
+        assert not sdk.broker.orders
+        await stub.Disconnect(pb.Empty())
+        for kind, key in [(pb.ExecuteRequest.REBALANCE, "buy"), (pb.ExecuteRequest.CLEAR_POSITIONS, "clear")]:
+            accepted = await stub.Execute(pb.ExecuteRequest(command_id=key, kind=kind, trigger_source="manual"))
+            if key == "buy":
+                receipt = await stub.UpdateConfig(
+                    pb.ConfigUpdate(
+                        patch_json=b'{"long_leverage":3,"execution_timeout":65,"clear_timeout":90,"backtest_fee_rate":0.001}'
                     )
-                    assert receipt.deferred
-                async with asyncio.timeout(6):
-                    while True:
-                        clock.advance_to(clock.time_us() + 100_000)
-                        await asyncio.sleep(0.01)
-                        result = await stub.GetExecution(pb.ExecutionQuery(execution_id=accepted.execution_id))
-                        if result.status != "RUNNING":
-                            break
-                assert result.status == "SUCCEEDED", rows(native_database, "execution_receipt")
-                if key == "buy":
-                    updated = await stub.WaitConfig(receipt, timeout=3)
-                    assert json.loads(updated.result_json)["account"]["long_leverage"] == 3
-                    assert sdk.config.execution_timeout == 65 and sdk.config.clear_timeout == 90
-                    assert sdk.broker.assets.total_asset == 9999 and sdk.broker.assets.available_cash == 9899
-                    trade = next(iter(sdk.broker.trades.values()))
-                    trade_key = (trade.symbol, trade.order_id)
-                    broker = sdk.broker
-                    await stub.Disconnect(pb.Empty())
-                    assert (await stub.Connect(pb.ConnectRequest(force=True))).ready
-                    assert sdk.broker is not broker and len(sdk.ledger.order_trades(trade_key)) == 1
-                    assert sdk.broker.assets.contract_state and sdk.broker.assets.total_asset == 9999
-            stopped = await get_account(1)
-            assert stopped and not stopped.is_started
-            assert not sdk.broker.assets.positions and sdk.broker.assets.total_asset == pytest.approx(9997.001)
-        finally:
-            stream.cancel()
-            await asyncio.gather(ack, return_exceptions=True)
+                )
+                assert receipt.deferred
+            async with asyncio.timeout(6):
+                while True:
+                    clock.advance_to(clock.time_us() + 100_000)
+                    await asyncio.sleep(0.01)
+                    result = await stub.GetExecution(pb.ExecutionQuery(execution_id=accepted.execution_id))
+                    if result.status != "RUNNING":
+                        break
+            assert result.status == "SUCCEEDED", rows(native_database, "execution_receipt")
+            if key == "buy":
+                updated = await stub.WaitConfig(receipt, timeout=3)
+                assert json.loads(updated.result_json)["account"]["long_leverage"] == 3
+                assert sdk.config.execution_timeout == 65 and sdk.config.clear_timeout == 90
+                assert sdk.broker.assets.total_asset == 9999 and sdk.broker.assets.available_cash == 9899
+                trade = next(iter(sdk.broker.trades.values()))
+                trade_key = (trade.symbol, trade.order_id)
+                broker = sdk.broker
+                await stub.Disconnect(pb.Empty())
+                assert (await stub.Connect(pb.ConnectRequest(force=True))).ready
+                assert sdk.broker is not broker and len(sdk.ledger.order_trades(trade_key)) == 1
+                assert sdk.broker.assets.contract_state and sdk.broker.assets.total_asset == 9999
+        stopped = await get_account(1)
+        assert stopped and not stopped.is_started
+        assert not sdk.broker.assets.positions and sdk.broker.assets.total_asset == pytest.approx(9997.001)

@@ -27,7 +27,7 @@ impl<'a> Trade<'a> {
         }
     }
 
-    pub fn run(&mut self, market: Market, ready: Result<()>) -> Result<()> {
+    pub fn run(&mut self, market: Market) -> Result<()> {
         let account = self.account;
         let outcome = if market.status == "unavailable" {
             Err(Error::invalid("交易日历不可用，无法确认交易时段"))
@@ -38,7 +38,7 @@ impl<'a> Trade<'a> {
                 "outcome_reason":issue.unwrap_or(conclusion::CLOSED_MESSAGE),"symbol_results":{}});
             return account.finish(self.row, result, issue, None);
         } else {
-            ready.and_then(|_| self.connected(&market))
+            self.control.checkpoint(None).and_then(|_| self.connected(&market))
         };
         match outcome {
             Ok(Some(request)) => account.commit(&request),

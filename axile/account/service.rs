@@ -42,7 +42,7 @@ async fn dispatch(
         "Identify" => {
             read::<Empty>(input)?;
             Identity {
-                protocol: 33,
+                protocol: 34,
                 signal_account: account.signals.is_some(),
                 account_id: account.account_id,
                 instance_id: account.instance.clone(),

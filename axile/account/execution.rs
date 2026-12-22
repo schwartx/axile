@@ -179,17 +179,8 @@ impl Account {
         let account = self.clone();
         let execution_id = key.clone();
         tokio::spawn(async move {
-            let ready = if market.allows(account.clock.shanghai()) {
-                tokio::select! {
-                    biased;
-                    _ = control.cancelled.notified() => control.checkpoint(None),
-                    result = account.quota.ready() => result,
-                }
-            } else {
-                Ok(())
-            };
             let result = account
-                .blocking(move |account| account.run_execution(&key, market, ready, control))
+                .blocking(move |account| account.run_execution(&key, market, control))
                 .await;
             if let Err(error) = result {
                 account.stop(false);
@@ -341,7 +332,6 @@ impl Account {
         &self,
         key: &str,
         market: Market,
-        ready: Result<()>,
         control: Arc<Control>,
     ) -> Result<()> {
         let row = self.receipt(key)?;
@@ -352,7 +342,7 @@ impl Account {
             return Ok(());
         }
         let mut trade = trade::Trade::new(self, &row, control);
-        trade.run(market, ready)
+        trade.run(market)
     }
 }
 

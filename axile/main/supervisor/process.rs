@@ -127,7 +127,7 @@ impl Options {
             identity,
             pid,
             client,
-            mirror: QuotaMirror::new(id, instance.to_string()),
+            mirror: QuotaMirror::new(id),
             stop: watch::Sender::new(None),
             exit: watch::Sender::new(None),
         })

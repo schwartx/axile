@@ -116,7 +116,7 @@ pub(crate) fn request<'py>(
     let result = (|| {
         if let Some(session) = &quota.session.account {
             let payload = counters.lock().unwrap().control_mirror(identity, index)?;
-            py.detach(|| session.stream.confirm(payload))?;
+            session.stream.publish(payload);
         }
         let (value, outcome) = match operation {
             "place_order" | "cancel_order" => {
