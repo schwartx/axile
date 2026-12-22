@@ -1,5 +1,6 @@
 //! 算法通过执行腿提交意图，通过 runtime 访问同一账户。
 use super::{
+    dispatcher::CallbackDispatcher,
     driver::Run,
     engine::{PyCommand, PyOrderState, PyProgress},
     feed::Feed,
@@ -17,7 +18,7 @@ use std::sync::{
     Mutex,
 };
 
-#[pyclass(frozen, subclass, module = "axile.shared._native._trading")]
+#[pyclass(frozen, subclass, weakref, module = "axile.shared._native._trading")]
 pub(super) struct Leg {
     run: Py<Run>,
     function: Py<PyAny>,
@@ -32,6 +33,7 @@ pub(super) struct Leg {
     rules: Py<PyAny>,
     #[pyo3(get)]
     tick_size: Option<f64>,
+    dispatcher: Py<CallbackDispatcher>,
     feed: Mutex<Feed>,
     active: AtomicBool,
 }
@@ -62,21 +64,19 @@ impl Leg {
         }
         Ok(())
     }
-    fn dispatcher<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.run
-            .get()
-            .owner
-            .bind(py)
-            .getattr("_callback_dispatcher")
+    pub(super) fn quote(&self, data: &Bound<'_, PyPrice>) {
+        let run = self.run.get();
+        if self.active.load(Ordering::Acquire)
+            && self.feed.lock().unwrap().quote(&run.engine, data)
+        {
+            run.control.wake.notify_one();
+        }
     }
     pub fn close(slf: &Bound<'_, Self>) -> PyResult<()> {
         let leg = slf.get();
         leg.active.store(false, Ordering::Release);
-        let dispatcher = leg.dispatcher(slf.py())?;
-        dispatcher.call_method1(
-            "unregister_price_callback",
-            (slf.getattr("_quote")?, [&leg.symbol]),
-        )?;
+        let dispatcher = leg.dispatcher.bind(slf.py());
+        dispatcher.try_borrow_mut()?.unsubscribe(slf);
         if leg.feed.lock().unwrap().close() {
             dispatcher.call_method1("market_subscription", (&leg.symbol, slf.py().None()))?;
         }
@@ -97,6 +97,8 @@ impl Leg {
     fn new(py: Python<'_>, run: Py<Run>, cmd: &PyCommand) -> PyResult<Self> {
         let id = cmd.0.leg;
         let symbol = cmd.0.symbol.clone();
+        let dispatcher = run.get().owner.bind(py).getattr("_callback_dispatcher")?
+            .cast_into::<CallbackDispatcher>()?.unbind();
         let strategies = run.get().strategies.lock().unwrap();
         let strategy = strategies
             .get(&symbol)
@@ -116,6 +118,7 @@ impl Leg {
             function: function.clone_ref(py),
             id,
             symbol,
+            dispatcher,
             feed: Mutex::new(feed),
             active: true.into(),
             params: strategy.params.clone_ref(py),
@@ -132,20 +135,8 @@ impl Leg {
             .lock()
             .unwrap()
             .insert(leg.id, slf.clone().unbind());
-        leg.dispatcher(py)?.call_method1(
-            "register_price_callback",
-            (slf.getattr("_quote")?, [&leg.symbol]),
-        )?;
+        leg.dispatcher.try_borrow_mut(py)?.subscribe(&leg.symbol, slf)?;
         leg.function.bind(py).call1((slf,))
-    }
-    fn _quote(&self, py: Python<'_>, data: Py<PyPrice>) -> PyResult<()> {
-        let run = self.run.get();
-        if self.active.load(Ordering::Acquire)
-            && self.feed.lock().unwrap().quote(py, &run.engine, data)
-        {
-            run.control.wake.notify_one();
-        }
-        Ok(())
     }
     fn _trade(&self, py: Python<'_>, trade: Py<PyAny>) -> PyResult<()> {
         if !self.active.load(Ordering::Acquire) {
@@ -163,7 +154,7 @@ impl Leg {
         let leg = slf.get();
         leg.check()?;
         let py = slf.py();
-        let dispatcher = leg.dispatcher(py)?;
+        let dispatcher = leg.dispatcher.bind(py);
         if !dispatcher.hasattr("market_subscription")? {
             return Err(PyNotImplementedError::new_err(
                 "该交易接口不提供逐笔市场成交",

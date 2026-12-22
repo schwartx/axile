@@ -2,6 +2,7 @@
 mod algorithm;
 mod commands;
 mod context;
+mod dispatcher;
 pub(crate) mod engine;
 pub(super) mod executor;
 pub(super) mod orders;
@@ -356,6 +357,7 @@ pub(super) fn register(m: &pyo3::Bound<'_, pyo3::types::PyModule>) -> pyo3::PyRe
     m.add_function(wrap_pyfunction!(executor::preview_weights, m)?)?;
     m.add_function(wrap_pyfunction!(executor::futures_scope, m)?)?;
     m.add_class::<context::Leg>()?;
+    m.add_class::<dispatcher::CallbackDispatcher>()?;
     m.add_function(wrap_pyfunction!(commands::cancel_all_orders, m)?)?;
     Ok(())
 }

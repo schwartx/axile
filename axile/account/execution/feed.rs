@@ -40,11 +40,9 @@ impl Feed {
             decisions: HashMap::new(),
         }
     }
-    pub(super) fn quote(&mut self, py: Python<'_>, engine: &Executor, quote: Py<PyPrice>) -> bool {
+    pub(super) fn quote(&mut self, engine: &Executor, quote: &Bound<'_, PyPrice>) -> bool {
         let data = quote.get();
-        if data.row.0 != self.symbol {
-            return false;
-        }
+        debug_assert_eq!(data.row.0, self.symbol);
         let volume = if self.incremental {
             data.known_volume()
         } else {
@@ -53,7 +51,7 @@ impl Feed {
         let mut notify = !self.unread || self.incremental;
         for queue in self.streams.values_mut() {
             notify |= queue.is_empty();
-            queue.push_back(quote.clone_ref(py));
+            queue.push_back(quote.clone().unbind());
         }
         self.unread = true;
         notify

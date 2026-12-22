@@ -226,6 +226,7 @@ class Broker(ABC):
                 cleanup.callback(self.close)
                 account.catalog.close()
         finally:
+            account._callback_dispatcher.clear_all_callbacks()
             account.equity = account._callback_dispatcher = None
             account.ledger.on_change = account.ledger.on_event = account.ledger.on_disconnect = None
 
