@@ -166,8 +166,7 @@ class TQBroker(Broker):
         result: dict[str, PriceData] = {}
         for row in rows.values():
             quote = to_price_data(row, source="tq.subscription")
-            self.quotes.update(quote)
-            result[quote.symbol] = self.quotes[quote.symbol]
+            result[quote.symbol] = self.quotes.merge_snapshot(quote)
         if result:
             self.on_quote()
         return result
