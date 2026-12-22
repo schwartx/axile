@@ -16,11 +16,11 @@ from math import isfinite
 from typing import Literal, TypeVar, cast
 
 from axile.algorithms.utils.clock import RealClock, clock_monotonic, get_default_clock
-from axile.brokers.cn_futures import EXCHANGES, normalize_catalog_symbol
 from axile.brokers.connection_state import ConnectionMonitor
 from axile.brokers.schedule_clock import SCHEDULER_TIMEZONE
 from axile.brokers.tq.connection import report_tq_failure
 from axile.shared._native import Instrument
+from axile.shared.china_futures import EXCHANGES, axile_symbol, normalize_catalog_symbol
 
 T = TypeVar("T")
 
@@ -36,13 +36,13 @@ def from_tq(row: dict) -> Instrument:
     option = row["ins_class"] == "OPTION"
     return Instrument(
         row["exchange_id"],
-        normalize_catalog_symbol(row["instrument_id"]).split(".")[-1],
+        axile_symbol(row["instrument_id"]),
         row["ins_class"],
         float(row["volume_multiple"]),
         float(row["price_tick"]),
         datetime.fromtimestamp(delivery, SCHEDULER_TIMEZONE).strftime("%Y%m%d") if isfinite(delivery) else "",
         product=row["product_id"],
-        underlying=normalize_catalog_symbol(row["underlying_symbol"]).split(".")[-1] if option else "",
+        underlying=axile_symbol(row["underlying_symbol"]) if option else "",
         strike=float(row["strike_price"]) if option else None,
         option_type={"CALL": "1", "PUT": "2"}[row["option_class"]] if option else "",
         min_limit=lots("min_limit_order_volume") or 1,

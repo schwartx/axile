@@ -5,9 +5,38 @@ from typing import Any
 
 from axile.brokers import get_broker_plugin
 from axile.brokers.rebalance_signal import SignalAccountConfig, signal_market_descriptor
-from axile.shared._native._trading import AccountAssets, Position
+from axile.shared._native._trading import AccountAssets, Position, PriceData
+from axile.shared.china_futures import axile_symbol
 from axile.shared.constants.trading import PositionDirection
 from axile.shared.serialization import copy_data, encode_fields
+
+
+def signal_contract_rules(symbol: str, quote: PriceData, params: dict) -> dict:
+    """使用独立行情、最终保证金与开平费率构建期货模拟参数。"""
+    rules = dict(params)
+    if rules.keys() & {"book", "events", "mark", "time", "tiers", "price_bound", "history_required"}:
+        raise ValueError(f"{symbol} 请分开提供国内期货合约参数和行情事件")
+    if rules.pop("is_relative", False):
+        raise ValueError(f"{symbol} 本地品种参数使用了相对保证金，需先合并交易所基准")
+    day = quote.trading_day
+    if not day:
+        raise ValueError(f"{symbol} 缺少交易日 trading_day")
+    year = int(str(day)[:4])
+    contract = axile_symbol(symbol, reference_year=year)
+    instrument = axile_symbol(rules.pop("instrument_id"), reference_year=year)
+    if instrument.casefold() != contract.casefold():
+        raise ValueError(f"{symbol} 合约与费率参数不匹配")
+    if not all(k in rules for k in ("long_ratio", "short_ratio", "open_ratio", "close_ratio", "close_today_ratio")):
+        raise ValueError(f"{symbol} 本地品种参数缺少多空保证金或开平仓费率")
+    if rules.get("isolated"):
+        raise ValueError("国内期货仅支持账户保证金模式")
+    unit = rules.pop("volume_multiple", None)
+    if isinstance(unit, bool) or not isinstance(unit, int | float) or not 0 < unit < float("inf"):
+        raise ValueError(
+            f"{symbol} 缺少有效合约乘数，无法换算目标手数。使用 CTP 独立行情时，请在「期货合约资料」中下载对应品种。"
+        )
+    rules.update(unit=unit, day=str(day), step=1.0)
+    return rules
 
 
 def _positions(data: dict) -> list[Position]:

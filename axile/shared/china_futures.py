@@ -1,4 +1,4 @@
-"""国内期货的交易日历与时段判断，静态品种时段来自原生目录。"""
+"""国内期货的合约代码、交易日历与时段判断。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,12 @@ from datetime import date, datetime, time, timedelta
 from enum import StrEnum
 
 from axile.brokers.schedule_clock import window_contains
-from axile.shared._native import _trading
+from axile.shared._native import _core, _trading
+
+EXCHANGES = ("CFFEX", "SHFE", "DCE", "CZCE", "INE", "GFEX")
+
+normalize_catalog_symbol = _core.normalize_catalog_symbol
+axile_symbol = _core.axile_symbol
 
 contract_product = _trading.contract_product
 native_contract = _trading.native_contract

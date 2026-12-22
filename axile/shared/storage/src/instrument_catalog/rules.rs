@@ -82,7 +82,13 @@ pub fn parameters(path: &str, symbols: Vec<String>) -> Result<Value> {
     let snapshot = saved(path)?;
     let mut result = json!({});
     for symbol in symbols {
-        let (exchange, contract) = symbol.rsplit_once('.').unwrap_or(("", &symbol));
+        let (exchange, contract) = symbol
+            .split_once('.')
+            .filter(|(prefix, _)| {
+                axile_accounting::china_futures::products()
+                    .any(|(venue, ..)| venue.eq_ignore_ascii_case(prefix))
+            })
+            .unwrap_or(("", &symbol));
         let (venue, product, _) = axile_accounting::futures::contract_prefix(contract)
             .and_then(|code| {
                 axile_accounting::china_futures::local_product(code, &exchange.to_uppercase())

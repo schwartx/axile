@@ -27,7 +27,6 @@ from axile.algorithms.utils.clock import (
 )
 from axile.brokers import ctp
 from axile.brokers.broker import Broker, planning_references
-from axile.brokers.cn_futures import canonicalize_cn_futures_symbol
 from axile.brokers.connection_state import connection_error_scope, preserve_connection_failure
 from axile.brokers.ctp import control_request, settlement
 from axile.brokers.ctp.connection import initialization_problem, report_ctp_failure, report_ctp_stage
@@ -95,6 +94,7 @@ from axile.brokers.quote_diagnostics import QuoteDiagnostics
 from axile.shared._native import Instrument, _trading
 from axile.shared._native._trading import Order, PriceData
 from axile.shared.china_futures import (
+    axile_symbol,
     native_contract,
 )
 from axile.shared.constants.order_status import OrderStatus
@@ -1273,7 +1273,7 @@ class CTPBroker(Broker):
         symbol = native_contract(symbol)
         trading_day = str(getattr(self, "_trading_day", ""))
         reference_year = int(trading_day[:4]) if len(trading_day) >= 4 and trading_day[:4].isdigit() else None
-        symbol = canonicalize_cn_futures_symbol(symbol, reference_year=reference_year)
+        symbol = axile_symbol(symbol, reference_year=reference_year)
         return self.instruments([symbol])[symbol]
 
     def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:
