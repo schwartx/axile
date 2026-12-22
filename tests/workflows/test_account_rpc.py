@@ -10,8 +10,7 @@ import grpc
 import pytest
 
 from axile.account.process import _settings
-from axile.algorithms.utils.clock import get_default_clock, set_default_clock
-from axile.brokers.schedule_clock import SCHEDULER_TIMEZONE
+from axile.algorithms.utils.clock import SCHEDULER_TIMEZONE, get_default_clock, set_default_clock
 from axile.main.execution import receipts
 from axile.shared._native import _core
 from axile.shared.core import db

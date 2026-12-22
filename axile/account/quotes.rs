@@ -83,7 +83,11 @@ impl Quotes {
         if !newer(&row.book) {
             return (false, false, true);
         }
-        let last = q.row.1.is_finite() && q.row.1 > 0. && newer(&row.last);
+        let last = q.timestamp > 0
+            && q.timestamp as f64 <= limit
+            && q.row.1.is_finite()
+            && q.row.1 > 0.
+            && newer(&row.last);
         if last {
             row.last = Some(quote.clone_ref(py));
         }

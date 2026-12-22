@@ -10,47 +10,35 @@ from pathlib import Path
 
 
 def _settings():
-    from shinny_calendar import CalendarUtility
-
     from axile.brokers import list_brokers
     from axile.brokers.rebalance_signal import SIGNAL_BROKER
+    from axile.brokers.registry import market_schedules
     from axile.shared.account_fields import public_fields
     from axile.shared.config import settings
     from axile.shared.protocol.transport import encode
     from axile.shared.serialization import to_payload
 
     brokers = {}
-    markets = {}
     for plugin in list_brokers():
         descriptor = plugin.descriptor
-        schedule = descriptor.schedule
-        calendar = descriptor.calendar
         brokers[descriptor.broker_type] = {
-            "session": schedule.kind,
-            "realtime_equity": descriptor.realtime_equity,
+            "valuation": descriptor.valuation,
             "signal": descriptor.broker_type == SIGNAL_BROKER,
             "trading_day_source": plugin.trading_day_source,
             "settlement_queries": plugin.settlement_queries,
             "check_orders": plugin.check_orders,
             "max_parallel_symbols": plugin.max_parallel_symbols,
             "manual_quantities": plugin.manual_quantities,
-            "windows": [[window.start, window.end] for window in schedule.windows],
-            "calendar": calendar.calendar_id if calendar else None,
-            "label": calendar.label if calendar else None,
-            "night": schedule.kind == "cn_futures" and schedule.night is not None,
             "currency": descriptor.currency,
             "units": to_payload(descriptor.units, mode="json"),
             "defaults": to_payload(descriptor.defaults, mode="json"),
             "history_trades": plugin.history_trades is not None,
             "cash_flow_sync": descriptor.cash_flow_sync,
         }
-        if descriptor.market and descriptor.portfolio:
-            markets.setdefault(descriptor.portfolio.market_label, descriptor.broker_type)
     return encode(
         {
             "brokers": brokers,
-            "markets": markets,
-            "holidays": sorted(day.isoformat() for day in CalendarUtility().holidays),
+            "markets": market_schedules(),
             "public_fields": public_fields(),
             "notify_timeout": settings.system_execution_notification_mode != "default"
             or bool(settings.exe_err_feishu_key),

@@ -3,7 +3,7 @@ import { Clock, TriangleAlert } from 'lucide-react'
 import { CenteredModal } from '@/components/ui/CenteredModal'
 import { ConfirmModal, type ConfirmSpec } from '@/components/ui/ConfirmModal'
 import { Tooltip } from '@/components/ui/Tooltip'
-import { cronError, cronToExpr, parseSavedTimer, resolveCronList, type TimerEditorState } from '@/features/setup/cron'
+import { UNRESTRICTED, cronError, cronToExpr, parseSavedTimer, resolveCronList, type TimerEditorState } from '@/features/setup/cron'
 import { MOTION_LAYOUT } from '@/lib/viewTransition'
 import { runTimeCheck, saveTimeCheck, type TimeCheckSettings } from '@/lib/api/timeCheck'
 import { useTimeCheck } from '@/stores/timeCheck'
@@ -26,7 +26,7 @@ export function TimeCheckButton() {
   const busy = pending !== null
   const [actionError, setActionError] = useState<string | null>(null)
   const [confirm, setConfirm] = useState<ConfirmSpec | null>(null)
-  const cron = timer ? cronToExpr(resolveCronList('continuous', { ...timer, supN: 0 })) : ''
+  const cron = timer ? cronToExpr(resolveCronList(UNRESTRICTED, timer)) : ''
   const rawError = timer?.timerTab === 'custom' ? cronError(timer.rawCron) : null
   const settings = draft ? { ...draft, cron_expr: cron } : null
   const dirty = !!settings && JSON.stringify(settings) !== baseline
@@ -48,7 +48,7 @@ export function TimeCheckButton() {
     if (!config) return
     setActionError(null)
     setDraft({ ...config })
-    setTimer(parseSavedTimer('continuous', config.cron_expr, null))
+    setTimer(parseSavedTimer(UNRESTRICTED, config.cron_expr, null))
     setBaseline(JSON.stringify(config))
   }
   useEffect(() => {
@@ -73,7 +73,7 @@ export function TimeCheckButton() {
       const saved = await saveTimeCheck(settings)
       useTimeCheck.getState().accept(saved)
       setDraft(saved.settings)
-      setTimer(parseSavedTimer('continuous', saved.settings.cron_expr, null))
+      setTimer(parseSavedTimer(UNRESTRICTED, saved.settings.cron_expr, null))
       setBaseline(JSON.stringify(saved.settings))
     } catch (error) { setActionError(error instanceof Error ? error.message : String(error)) }
     finally { setPending(null) }

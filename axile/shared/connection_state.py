@@ -6,16 +6,14 @@ import hashlib
 import json
 import math
 import traceback
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from uuid import uuid4
 
 from loguru import logger
 
 from axile.brokers.connection_state import (
     CONNECTION_ERROR_SCOPE,
-    ConnectionObservation,
 )
-from axile.brokers.ctp.errors import post_close_trader_disconnect
 from axile.shared.native_store import native_operation_sync
 
 
@@ -61,28 +59,3 @@ def begin_connection_instance(account: object) -> ConnectionBinding | None:
     except Exception:
         logger.exception("账户连接实例注册失败，不改变原始操作")
         return None
-
-
-def record_connection_observation(
-    binding: ConnectionBinding | None,
-    sequence: int,
-    observation: ConnectionObservation,
-    *,
-    history: dict[str, object] | None = None,
-) -> None:
-    """只覆盖当前配置及实例的更新观察；正常时同时删除旧错误。"""
-    if binding is None:
-        return
-    try:
-        native_operation_sync(
-            "connection_observe",
-            {
-                "binding": asdict(binding),
-                "sequence": sequence,
-                "observation": asdict(observation),
-                "history": history,
-                "post_close_trader_disconnect": post_close_trader_disconnect(observation),
-            },
-        )
-    except Exception:
-        logger.exception("账户连接状态保存失败，不覆盖原始操作错误")

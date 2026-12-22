@@ -1,9 +1,9 @@
 """股票（GM）阶段边界，供调度与集合竞价算法共用。"""
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
-from axile.brokers.schedule_clock import last_tradable_hhmm, rhythm_hhmm
 from axile.shared.china_stock import STOCK_SPECIAL_WINDOWS
 from axile.shared.serialization import from_payload
 
@@ -22,22 +22,21 @@ class GMSessionTime:
 class GMSessionSettings:
     """GM 自动调仓阶段；盘后专用委托尚未验证，禁止启用。"""
 
-    opening_cancelable: GMSessionTime = GMSessionTime(time=STOCK_SPECIAL_WINDOWS["opening_cancelable"][0])
-    opening_locked: GMSessionTime = GMSessionTime(time=STOCK_SPECIAL_WINDOWS["opening_locked"][0])
-    closing_auction: GMSessionTime = GMSessionTime(time=STOCK_SPECIAL_WINDOWS["closing_auction"][0])
-    after_hours: GMSessionTime = GMSessionTime(time=STOCK_SPECIAL_WINDOWS["after_hours"][0])
+    opening_cancelable: GMSessionTime = GMSessionTime(time=STOCK_SPECIAL_WINDOWS["opening_cancelable"]["start"])
+    opening_locked: GMSessionTime = GMSessionTime(time=STOCK_SPECIAL_WINDOWS["opening_locked"]["start"])
+    closing_auction: GMSessionTime = GMSessionTime(time=STOCK_SPECIAL_WINDOWS["closing_auction"]["start"])
+    after_hours: GMSessionTime = GMSessionTime(time=STOCK_SPECIAL_WINDOWS["after_hours"]["start"])
 
     def validate_times(self) -> "GMSessionSettings":
         """校验阶段内触发时间，拒绝尚未验证的盘后能力。"""
-        for name, (start, end, label) in STOCK_SPECIAL_WINDOWS.items():
+        for name, window in STOCK_SPECIAL_WINDOWS.items():
+            start, last = window["start"], window["last"]
             value = getattr(self, name)
             if name == "opening_locked":
-                if value.time not in rhythm_hhmm(((start, end),), 1):
-                    last = last_tradable_hhmm(start, end)
+                if not re.fullmatch(r"[0-9]{2}:[0-9]{2}", value.time) or not start <= value.time <= last:
                     raise ValueError(f"早盘不可撤单阶段触发时间须在 {start}–{last}")
-                continue
-            if value.time != start:
-                raise ValueError(f"{label}触发时间固定为 {start}")
+            elif value.time != start:
+                raise ValueError(f"{window['label']}触发时间固定为 {start}")
         if self.after_hours.enabled:
             raise ValueError("当前交易接口尚未验证盘后定价交易能力，暂不能启用")
         return self

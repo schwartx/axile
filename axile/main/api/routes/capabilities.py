@@ -12,6 +12,9 @@ from axile.brokers.algorithm_scopes import normalize_algorithm_scope
 from axile.brokers.connection_progress import connection_plan
 from axile.main.broker_capabilities import install_extra, missing_packages
 from axile.main.compression import preferred_encoding
+from axile.shared._native import _trading
+from axile.shared.china_stock import STOCK_SPECIAL_WINDOWS
+from axile.shared.market import CN_STOCK
 from axile.shared.serialization import to_payload
 
 router = APIRouter(prefix="/capabilities", tags=["capabilities"])
@@ -36,8 +39,6 @@ def validate_algorithm_scope(
 @router.get("/futures-close-presets")
 def futures_close_presets(request: Request) -> Response:
     """CTP 和 TQ 共用同一份构建时压缩的品种预设。"""
-    from axile.shared._native import _trading
-
     headers = {"Vary": "Accept-Encoding"}
     compressed = preferred_encoding(request.headers.get("accept-encoding", "")) == b"zstd"
     if compressed:
@@ -67,7 +68,6 @@ def list_broker_capabilities() -> list[dict[str, Any]]:
             descriptor,
             mode="json",
             include={
-                "realtime_equity",
                 "equity_help",
                 "futures_close",
                 "algorithm_scope",
@@ -83,14 +83,18 @@ def list_broker_capabilities() -> list[dict[str, Any]]:
                 "defaults",
                 "leverage",
                 "account_form",
-                "calendar",
-                "schedule",
                 "portfolio",
                 "simulation_account",
                 "connection_steps",
                 "connection_validation",
             },
         )
+        public["realtime_equity"] = descriptor.valuation is not None
+        if market := descriptor.market:
+            schedule = dict(_trading.MARKET_SCHEDULES[market.schedule])
+            if market == CN_STOCK:
+                schedule["phases"] = STOCK_SPECIAL_WINDOWS
+            public["market"]["schedule"] = schedule
         if descriptor.connection_validation is not None:
             public["connection_validation"]["steps"] = [
                 to_payload(step, mode="json") for step in connection_plan(descriptor.broker_type, "validation")

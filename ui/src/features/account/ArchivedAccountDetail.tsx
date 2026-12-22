@@ -12,7 +12,7 @@ import { shanghaiLabel } from '@/features/history/costs'
 import { describeCron } from '@/features/setup/cron'
 import { getPortfolio } from '@/lib/api/portfolios'
 import { useRead } from '@/lib/hooks/useRead'
-import { useBrokerDescriptor } from '@/stores/brokers'
+import { useMarket } from '@/stores/brokers'
 import type { Account } from '@/types/api'
 
 /** 归档详情只读保存的配置；不挂载会刷新柜台资产的运行面板。 */
@@ -22,10 +22,10 @@ export function ArchivedAccountDetail({ account, onChanged }: {
 }) {
   const [historyOpen, setHistoryOpen] = useState(false)
   const settingsLink = useAccountSettingsLink()
-  const broker = useBrokerDescriptor(account.broker_type)
+  const market = useMarket(account.market)
   const cron = account.cron_expr.trim()
-  const schedule = cron && broker?.schedule
-    ? describeCron(broker.schedule.kind, cron, broker.schedule.night, account.broker_options.gm)
+  const schedule = cron && market?.schedule
+    ? describeCron(market.schedule, cron, account.broker_options.gm)
     : null
   const portfolio = useRead(useCallback((signal: AbortSignal) => getPortfolio(account.portfolio_id!, signal), [account.portfolio_id]), {
     queryKey: `archived-account:${account.id}:portfolio:${account.portfolio_id}`,

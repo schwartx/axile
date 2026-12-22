@@ -60,6 +60,7 @@ pub(crate) struct Account {
     pub instance: String,
     pub key: String,
     pub broker_type: String,
+    pub market_schedule: axile_accounting::market::MarketSchedule,
     pub clock: Arc<clock::Clock>,
     pub config: Mutex<Value>,
     pub broker: Broker,
@@ -72,7 +73,6 @@ pub(crate) struct Account {
     instrument_epoch: Mutex<String>,
     signals: Option<signal::Queries>,
     pub(crate) settings: Value,
-    calendar: schedule::Calendar,
     // 从受理到最终提交独占 slot。终止只等 admission，不等交易结束。
     slot: Gate,
     admission: Gate,
@@ -131,6 +131,10 @@ impl Account {
             return Ok(None);
         }
         let broker_type = config["broker_type"].as_str().unwrap().to_owned();
+        let market_id = config["market"].as_str().unwrap();
+        let market_schedule = settings["markets"][market_id].as_str()
+            .ok_or_else(|| Error::invalid(format!("未注册市场 {market_id}")))?
+            .parse().map_err(Error::invalid)?;
         let key = db::config_key(&broker_type, &config["account_config"])?;
         let instance = id();
         let binding = json!({"account_id":account_id,"instance_id":instance,"config_key":key});
@@ -151,10 +155,10 @@ impl Account {
             key,
             signals: (settings["brokers"][&broker_type]["signal"] == true).then(signal::Queries::new),
             broker_type,
+            market_schedule,
             config: Mutex::new(config),
             broker,
             clock,
-            calendar: schedule::Calendar::new(&settings)?,
             settings,
             ledger,
             quotes: Default::default(),

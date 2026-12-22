@@ -363,6 +363,8 @@ fn start_account_storage(
 }
 
 pub fn register_trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    super::schedule::preview::register(m)?;
+    super::schedule::templates::register(m)?;
     m.add(
         "COMMON_SESSION_CLOSED",
         axile_accounting::conclusion::CLOSED,

@@ -1,4 +1,5 @@
 //! 额度确认发生在 SDK 最终发送点。确认后抛错按未知结果处理，不能释放为未发送。
+use axile_accounting::market::MarketSchedule;
 use super::{
     driver::Run,
     codec::{member, observed},
@@ -352,7 +353,7 @@ impl Request {
     ) -> PyResult<()> {
         let owner = self.owner.bind(py);
         let account = account(owner)?;
-        let stock = account.descriptor()["session"] == "cn_stock";
+        let stock = account.market_schedule == MarketSchedule::CnStock;
         if self.order_id.is_some() {
             if let Some((run, cmd)) = &self.execution {
                 if self.ticket.is_some() && !run.get().authorize(cmd, None)? {

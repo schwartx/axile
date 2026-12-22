@@ -124,7 +124,7 @@ async def test_overdue_rebalances_collapse_without_moving_the_next_tick(native_d
     sql(
         native_database,
         "INSERT INTO portfolio (id,name,market,custom_calc_py_code,created_at_us,updated_at_us) VALUES (1,?,?,?,?,?)",
-        ("test", "期货", "def calculate_portfolio(context): return {}", 0, 0),
+        ("test", "cn_futures", "def calculate_portfolio(context): return {}", 0, 0),
     )
     create_account(native_database, portfolio_id=1, cron_expr="16,18,20,31 9 * * *")
     async with account_rpc(native_database, scheduled=True) as (stub, _, clock, _):
@@ -151,7 +151,7 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     sql(
         native_database,
         "INSERT INTO portfolio (id,name,market,custom_calc_py_code,created_at_us,updated_at_us) VALUES (1,?,?,?,?,?)",
-        ("test", "期货", "def calculate_portfolio(context): return {'rb2705': 0.1}", 0, 0),
+        ("test", "cn_futures", "def calculate_portfolio(context): return {'rb2705': 0.1}", 0, 0),
     )
     config = dict(
         quote_source=dict(kind="custom", code="test"),
@@ -160,7 +160,7 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     account = Account(
         id=1,
         name="local",
-        market="期货",
+        market="cn_futures",
         broker_type="rebalance_signal",
         is_started=True,
         brokerage="rebalance_signal",

@@ -8,7 +8,6 @@ import { useSimulationAccounts } from '@/stores/simulationAccounts'
 import { useAccountConnection } from '@/stores/liveConnection'
 import { useConnectionOperation } from '@/stores/connectionOperations'
 import type { AccountOverview, BrokerCapability, SimulationAccount, TrialLeverageOverrides, ValidateCustomCalcResult } from '@/types/api'
-import { portfolioMarketId } from './portfolioMarkets'
 
 type TrialResult = ValidateCustomCalcResult & { trialAccountId?: number | null }
 
@@ -52,9 +51,8 @@ export function useCustomCalcValidation(
   }, [])
   const accounts = useDomainStore((state) => state.accounts)
   const brokers = useBrokerCatalogStore((state) => state.brokers)
-  const marketId = (value: string) => portfolioMarketId(brokers ?? [], value)
   const matchingAccounts = (accounts ?? []).filter(
-    (account) => market != null && marketId(account.market) === marketId(market),
+    (account) => account.market === market,
   )
   const boundAccount = portfolioId === undefined ? undefined
     : matchingAccounts.find((account) => account.portfolio_id === portfolioId)
@@ -64,7 +62,7 @@ export function useCustomCalcValidation(
     : matchingAccounts.find((account) => account.account_id === preferredAccountId) ?? boundAccount ?? matchingAccounts[0]
   const contextAccountId = selected?.account_id ?? null
   const simulationBrokers = (brokers ?? []).filter((broker) => broker.simulation_account
-    && broker.market != null && market != null && marketId(broker.market) === marketId(market))
+    && market != null && broker.market?.id === market)
   const simulationBroker = simulationBrokers.find((broker) => broker.broker_type === currentSelection?.simulationBroker) ?? simulationBrokers[0]
   const savedSimulations = useSimulationAccounts((state) => state.accounts)
   const simulationAccount = simulationBroker

@@ -121,7 +121,7 @@ fn positions(
 
 impl Account {
     pub(super) fn estimate(&self, subscribed: bool) -> Result<Value> {
-        if self.descriptor()["realtime_equity"] != true {
+        if self.descriptor()["valuation"].is_null() {
             return Ok(Value::Null);
         }
         if self.broker.selects_equity() {
@@ -137,10 +137,10 @@ impl Account {
             return Ok(Value::Null);
         }
         let quotes = self.quotes.lock().unwrap().clone();
-        match self.descriptor()["session"].as_str() {
-            Some("cn_futures") => return self.futures_estimate(&quotes),
-            Some("continuous") => return wallet(&quotes, &self.ledger, self.clock.ms()),
-            Some("cn_stock") => {}
+        match self.descriptor()["valuation"].as_str() {
+            Some("futures") => return self.futures_estimate(&quotes),
+            Some("wallet") => return wallet(&quotes, &self.ledger, self.clock.ms()),
+            Some("stock") => {}
             _ => return Ok(Value::Null),
         }
         let point = self.clock.shanghai();
@@ -208,7 +208,7 @@ impl Account {
             |basis, symbol, q| {
                 let (_, _, windows) = axile_accounting::china_futures::scope(symbol)?;
                 let (closed, valid, next) =
-                    self.calendar.futures_valuation_window(point, date, windows);
+                    crate::runtime::schedule::futures_valuation_window(point, date, windows);
                 let mut market = Market {
                     unit: None,
                     closed,
@@ -219,8 +219,7 @@ impl Account {
                     market.valid
                         && q.timestamp > 0
                         && if q.trading_day.is_empty() {
-                            self.calendar
-                                .trading_day(local(q.timestamp * 1000))
+                            crate::runtime::schedule::trading_day(local(q.timestamp * 1000))
                                 .is_ok_and(|d| d == day)
                         } else {
                             q.trading_day == day

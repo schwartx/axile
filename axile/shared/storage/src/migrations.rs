@@ -15,12 +15,13 @@ mod ctp_multiplier;
 mod error_patch;
 mod execution_views;
 pub(crate) mod legacy_result;
+mod markets;
 mod private;
 mod quantity_targets;
 mod single_maker;
 mod structured;
 
-pub const PUBLIC_HEAD: &str = "0053";
+pub const PUBLIC_HEAD: &str = "0054";
 pub const PRIVATE_HEAD: &str = "axon_0001";
 
 const PUBLIC_VERSION_TABLE: &str = "alembic_version";
@@ -46,7 +47,8 @@ const RECEIPT_REVISION: u32 = 49;
 const CHANGE_REVISION: u32 = 50;
 const TRADE_REVISION: u32 = 51;
 const OWNERSHIP_REVISION: u32 = 52;
-const PUBLIC_HEAD_NUMBER: u32 = 53;
+const BROKER_REVISION: u32 = 53;
+const PUBLIC_HEAD_NUMBER: u32 = 54;
 
 fn invalid(message: impl Into<String>) -> AnalysisError {
     AnalysisError::new("MIGRATION_VALUE", message)
@@ -64,6 +66,7 @@ struct State {
 
 struct Policy<'a> {
     codes: Option<&'a Value>,
+    market_labels: &'a Value,
 }
 
 #[derive(Clone, Copy)]
@@ -81,7 +84,7 @@ impl<'a> Policy<'a> {
             .get("private_rules")
             .filter(|value| !value.is_null())
         else {
-            return Ok(Self { codes: None });
+            return Ok(Self { codes: None, market_labels: &Value::Null });
         };
         for (field, expected) in [
             ("revision", PRIVATE_HEAD),
@@ -105,7 +108,7 @@ impl<'a> Policy<'a> {
                 return Err(invalid("private migration messages must be strings"));
             }
         }
-        Ok(Self { codes: Some(codes) })
+        Ok(Self { codes: Some(codes), market_labels: &profile["market_labels"] })
     }
 
     fn targets(&self, request: &Value, explicit: bool) -> Result<Targets, AnalysisError> {
@@ -137,6 +140,7 @@ impl<'a> Policy<'a> {
                             | CHANGE_REVISION
                             | TRADE_REVISION
                             | OWNERSHIP_REVISION
+                            | BROKER_REVISION
                             | PUBLIC_HEAD_NUMBER
                     )
                 })
@@ -160,11 +164,11 @@ impl<'a> Policy<'a> {
     fn target_error(&self) -> AnalysisError {
         if self.codes.is_some() {
             invalid(
-                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052/0053, private base/axon_0001",
+                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052/0053/0054, private base/axon_0001",
             )
         } else {
             invalid(
-                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052/0053",
+                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052/0053/0054",
             )
         }
     }
@@ -516,6 +520,7 @@ fn move_public(
     current: &mut State,
     target: u32,
     upgrade: bool,
+    market_labels: &Value,
 ) -> Result<Option<Value>, AnalysisError> {
     let mut report = None;
     if current.public == target {
@@ -637,12 +642,20 @@ fn move_public(
             account_trades::ownership(connection, true)?;
             current.public = OWNERSHIP_REVISION;
         }
-        if current.public == OWNERSHIP_REVISION && target >= PUBLIC_HEAD_NUMBER {
+        if current.public == OWNERSHIP_REVISION && target >= BROKER_REVISION {
             brokers::migrate(connection, true)?;
+            current.public = BROKER_REVISION;
+        }
+        if current.public == BROKER_REVISION && target >= PUBLIC_HEAD_NUMBER {
+            markets::migrate(connection, true, market_labels)?;
             current.public = PUBLIC_HEAD_NUMBER;
         }
     } else {
         if current.public == PUBLIC_HEAD_NUMBER && target < PUBLIC_HEAD_NUMBER {
+            markets::migrate(connection, false, market_labels)?;
+            current.public = BROKER_REVISION;
+        }
+        if current.public == BROKER_REVISION && target < BROKER_REVISION {
             brokers::migrate(connection, false)?;
             current.public = OWNERSHIP_REVISION;
         }
@@ -774,7 +787,7 @@ fn move_public(
         }
     }
     if current.public != target {
-        return Err(invalid("supported migration paths: 0033 through 0053"));
+        return Err(invalid("supported migration paths: 0033 through 0054"));
     }
     current.public = target;
     stamp(
@@ -1053,7 +1066,7 @@ pub fn migration_upgrade(path: &str, request: &Value) -> Result<Value, AnalysisE
         let current = state(connection)?;
         if current.public == 0 && targets.public < STRUCTURED_REVISION {
             return Err(invalid(
-                "empty databases can only be initialized at 0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052/0053",
+                "empty databases can only be initialized at 0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052/0053/0054",
             ));
         }
         if current.public == BASELINE_REVISION && targets.public >= STRUCTURED_REVISION {
@@ -1085,7 +1098,7 @@ pub fn migration_upgrade(path: &str, request: &Value) -> Result<Value, AnalysisE
             None
         };
         let initial_report = if current.public == 0 {
-            move_public(connection, &mut current, targets.public, true)?
+            move_public(connection, &mut current, targets.public, true, policy.market_labels)?
         } else {
             None
         };
@@ -1100,7 +1113,7 @@ pub fn migration_upgrade(path: &str, request: &Value) -> Result<Value, AnalysisE
             current.private = true;
         }
         let report =
-            move_public(connection, &mut current, targets.public, true)?.or(initial_report);
+            move_public(connection, &mut current, targets.public, true, policy.market_labels)?.or(initial_report);
         if current.public >= STRUCTURED_REVISION {
             // 已有 0034 数据库也需补齐索引，无需重建业务事实。
             structured::install_query_indexes(connection)?;
@@ -1175,14 +1188,14 @@ pub fn migration_downgrade(path: &str, request: &Value) -> Result<Value, Analysi
             private::restore_errors(connection, PRIVATE_BACKUP_TABLE, true)?;
         }
         if current.public > BASELINE_REVISION && targets.public <= BASELINE_REVISION {
-            move_public(connection, &mut current, BASELINE_REVISION, false)?;
+            move_public(connection, &mut current, BASELINE_REVISION, false, policy.market_labels)?;
         }
         if current.private && targets.private == Some(false) {
             private::restore_errors(connection, PRIVATE_BACKUP_TABLE, false)?;
             stamp(connection, PRIVATE_VERSION_TABLE, None)?;
             current.private = false;
         }
-        move_public(connection, &mut current, targets.public, false)?;
+        move_public(connection, &mut current, targets.public, false, policy.market_labels)?;
         let mut result = result_json(current, targets);
         result["dependency_satisfied"] = json!(true);
         Ok(result)
@@ -1194,7 +1207,7 @@ pub(crate) fn test_database() -> Connection {
     let db = Connection::open_in_memory().unwrap();
     crate::calendar::register_time_function(&db).unwrap();
     db.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
-    move_public(&db, &mut State::default(), PUBLIC_HEAD_NUMBER, true).unwrap();
+    move_public(&db, &mut State::default(), PUBLIC_HEAD_NUMBER, true, &Value::Null).unwrap();
     db.execute_batch(
         "PRAGMA foreign_keys=ON;
          INSERT INTO portfolio(id,name,market,custom_calc_py_code,created_at_us,updated_at_us)

@@ -3,6 +3,7 @@ use super::planning::{volume_bounds, Bounds};
 use super::price::PyPrice;
 use super::Ledger;
 use crate::{pb::Instrument, runtime::Account};
+use axile_accounting::market::MarketSchedule;
 use axile_accounting::sizing::{Sizing, Specification};
 use axile_storage::python::json_to_py;
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
@@ -74,7 +75,7 @@ pub(in crate::runtime) fn check_volume(
     Ok(())
 }
 
-// 柜台决定参考价来源，本地股票只沿用整手定量，不套用 GM 的竞价参考价。
+// 市场决定参考价，柜台决定整手规则。
 pub(in crate::runtime) struct Pricing<'a, 'py> {
     owner: &'a Bound<'py, PyAny>,
     assets: &'a Bound<'py, PyAny>,
@@ -146,7 +147,7 @@ impl<'a, 'py> Pricing<'a, 'py> {
         Ok(Self {
             owner,
             assets,
-            stock_reference: descriptor["session"] == "cn_stock",
+            stock_reference: account.market_schedule == MarketSchedule::CnStock,
             stock,
             integer_futures: account.broker_type == "tq",
         })

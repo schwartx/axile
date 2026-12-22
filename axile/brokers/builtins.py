@@ -22,18 +22,14 @@ from axile.brokers.contracts import (
     BrokerAccountNotice,
     BrokerAccountOption,
     BrokerAlgorithmScope,
-    BrokerCalendar,
     BrokerConnectionValidation,
     BrokerDefaults,
     BrokerDescriptor,
     BrokerEndpointConstraints,
     BrokerLeverage,
-    BrokerNightSchedule,
     BrokerNumberConstraints,
     BrokerPlugin,
     BrokerPortfolioPreset,
-    BrokerSchedule,
-    BrokerSessionWindow,
     BrokerUi,
     BrokerUnits,
     ConnectionProgress,
@@ -43,31 +39,15 @@ from axile.brokers.ctp import bind_broker as _bind_ctp
 from axile.brokers.ctp_input_validation import validate_cancel as validate_ctp_cancel
 from axile.brokers.gm_sessions import GMSessionSettings
 from axile.brokers.local.contracts import signal_contract_rules
-from axile.brokers.schedule_clock import (
-    CN_FUTURES_WINDOWS,
-    CN_STOCK_WINDOWS,
-    close_lead_hhmm,
-    overnight_windows,
-    rhythm_hhmm,
-)
 from axile.brokers.simulation import simulation_account_preset
 from axile.brokers.tq import bind_broker as _bind_tq
 from axile.shared.futures_close_policy import close_capability
+from axile.shared.market import CN_FUTURES, CN_STOCK
 from axile.shared.models.account_config import BaseAccountConfig, CTPAccountConfig, GMAccountConfig, TQAccountConfig
 from axile.shared.order_param_model import OrderParamModel
 
 _LEVERAGE = BrokerLeverage(min=0, max=125, step=0.1)
 _SINGLE_MAKER = AlgorithmReference(method="SINGLE-MAKER", params={})
-_CN_STOCK_SESSION_WINDOWS = tuple(BrokerSessionWindow(start=start, end=end) for start, end in CN_STOCK_WINDOWS)
-_CN_FUTURES_SESSION_WINDOWS = tuple(BrokerSessionWindow(start=start, end=end) for start, end in CN_FUTURES_WINDOWS)
-_CN_FUTURES_NIGHT_WINDOWS = overnight_windows(CN_FUTURES_WINDOWS)
-_CHINA_FUTURES_NIGHT = BrokerNightSchedule(
-    label="夜盘",
-    range_label="21:00–次日 02:30",
-    close=(close_lead_hhmm(*_CN_FUTURES_NIGHT_WINDOWS[0]),),
-    m15=tuple(rhythm_hhmm(_CN_FUTURES_NIGHT_WINDOWS, 15)),
-    m60=tuple(rhythm_hhmm(_CN_FUTURES_NIGHT_WINDOWS, 60)),
-)
 
 
 _CTP_STEPS = tuple(
@@ -200,7 +180,6 @@ def _ctp_plugin() -> BrokerPlugin:
         algorithm_scope_key=futures_algorithm_scope,
         descriptor=BrokerDescriptor(
             broker_type="ctp",
-            realtime_equity=True,
             equity_help=(
                 "按已有快照、成交回报和已订阅行情估算持仓与权益，不额外查询柜台。"
                 "休市使用同交易日最后有效行情，缺价时可显示柜台快照中的持仓盈亏。"
@@ -221,12 +200,8 @@ def _ctp_plugin() -> BrokerPlugin:
             label="CTP",
             description="通过期货公司柜台连接国内期货市场",
             icon="chart-candlestick",
-            market="ctp",
-            schedule=BrokerSchedule(
-                kind="cn_futures",
-                night=_CHINA_FUTURES_NIGHT,
-                windows=_CN_FUTURES_SESSION_WINDOWS,
-            ),
+            market=CN_FUTURES,
+            valuation="futures",
             currency="CNY",
             units=BrokerUnits(
                 quantity_kind="contract",
@@ -266,7 +241,7 @@ def _ctp_plugin() -> BrokerPlugin:
                 empty_positions_algorithm=AlgorithmReference(method="SINGLE-MAKER", params={"max_wait_seconds": 10}),
             ),
             leverage=_LEVERAGE,
-            portfolio=BrokerPortfolioPreset(market_label="期货", example_symbols=("rb2610", "ag2612")),
+            portfolio=BrokerPortfolioPreset(example_symbols=("rb2610", "ag2612")),
             account_form=BrokerAccountForm(
                 fields=(
                     BrokerAccountField(
@@ -309,7 +284,6 @@ def _ctp_plugin() -> BrokerPlugin:
                     BrokerAccountField(name="auth_code", label="授权码", kind="secret", width="half"),
                 )
             ),
-            calendar=BrokerCalendar(calendar_id="china", label="中国交易日历"),
         ),
         account_config_model=CTPAccountConfig,
         create_broker=_create_ctp_broker,
@@ -353,7 +327,6 @@ def _gm_plugin() -> BrokerPlugin:
                 example="600000.SH",
                 description="股票和 ETF 需带交易所；仅校验格式，不核验交易所归属，填错会不匹配。",
             ),
-            realtime_equity=True,
             equity_help=(
                 "以掘金账户净资产为基准，按最新价更新持仓市值和浮动盈亏。"
                 "未收到行情时沿用掘金持仓快照。执行期间继续更新，估值仅供展示。"
@@ -361,8 +334,8 @@ def _gm_plugin() -> BrokerPlugin:
             label="掘金",
             description="通过本机终端或 RPC 服务连接掘金量化",
             icon="landmark",
-            market="ashare",
-            schedule=BrokerSchedule(kind="cn_stock", windows=_CN_STOCK_SESSION_WINDOWS),
+            market=CN_STOCK,
+            valuation="stock",
             currency="CNY",
             units=BrokerUnits(
                 quantity_kind="share",
@@ -386,7 +359,6 @@ def _gm_plugin() -> BrokerPlugin:
             ),
             leverage=_LEVERAGE,
             portfolio=BrokerPortfolioPreset(
-                market_label="A股",
                 example_symbols=("600000.SH", "000001.SZ"),
             ),
             account_form=BrokerAccountForm(
@@ -442,7 +414,6 @@ def _gm_plugin() -> BrokerPlugin:
                     ),
                 ),
             ),
-            calendar=BrokerCalendar(calendar_id="china", label="中国交易日历"),
         ),
         account_config_model=GMAccountConfig,
         create_broker=_create_gm_broker,
@@ -470,7 +441,6 @@ def _tq_plugin() -> BrokerPlugin:
                 steps=_TQ_STEPS, notice="使用当前配置建立临时会话并核对账户；不保存配置、不下单。"
             ),
             broker_type="tq",
-            realtime_equity=True,
             equity_help=(
                 "按天勤账户快照、逐笔成交和已订阅的最新价估算持仓与权益。"
                 "缺少行情时沿用快照价格，可用资金沿用查询值。执行期间继续更新，估值仅供展示。"
@@ -484,12 +454,8 @@ def _tq_plugin() -> BrokerPlugin:
             label="天勤",
             description="通过天勤连接国内期货、期权与组合市场",
             icon="radio-tower",
-            market="ctp",
-            schedule=BrokerSchedule(
-                kind="cn_futures",
-                night=_CHINA_FUTURES_NIGHT,
-                windows=_CN_FUTURES_SESSION_WINDOWS,
-            ),
+            market=CN_FUTURES,
+            valuation="futures",
             currency="CNY",
             units=BrokerUnits(
                 quantity_kind="contract",
@@ -509,7 +475,7 @@ def _tq_plugin() -> BrokerPlugin:
                 empty_positions_algorithm=_SINGLE_MAKER,
             ),
             leverage=_LEVERAGE,
-            portfolio=BrokerPortfolioPreset(market_label="期货", example_symbols=("rb2610", "ag2612")),
+            portfolio=BrokerPortfolioPreset(example_symbols=("rb2610", "ag2612")),
             account_form=BrokerAccountForm(
                 fields=(
                     BrokerAccountField(
@@ -569,7 +535,6 @@ def _tq_plugin() -> BrokerPlugin:
                     ),
                 ),
             ),
-            calendar=BrokerCalendar(calendar_id="china", label="中国交易日历"),
         ),
         account_config_model=TQAccountConfig,
         create_broker=_create_tq_broker,

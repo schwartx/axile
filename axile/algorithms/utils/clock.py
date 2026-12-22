@@ -11,6 +11,9 @@ import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Protocol, cast
+from zoneinfo import ZoneInfo
+
+SCHEDULER_TIMEZONE = ZoneInfo("Asia/Shanghai")
 
 
 class Clock(Protocol):

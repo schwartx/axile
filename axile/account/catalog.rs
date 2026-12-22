@@ -33,7 +33,7 @@ impl Account {
         }
         let mut rows = self.broker.download_instruments(keys, products)?;
         if self.broker_type == "ctp" {
-            let day = self.calendar.trading_day(self.clock.shanghai())?;
+            let day = crate::runtime::schedule::trading_day(self.clock.shanghai())?;
             for row in &mut rows {
                 row.limits_day.clone_from(&day);
             }
@@ -245,7 +245,7 @@ impl Instruments {
             return Ok(Rows::new());
         }
         let day = if account.broker_type == "ctp" {
-            account.calendar.trading_day(account.clock.shanghai())?
+            crate::runtime::schedule::trading_day(account.clock.shanghai())?
         } else {
             String::new()
         };
@@ -257,7 +257,7 @@ impl Instruments {
         let now = account.clock.shanghai();
         if !row.current(&now.format("%Y%m%d").to_string())
             || (account.broker_type == "ctp"
-                && row.limits_day != account.calendar.trading_day(now)?)
+                && row.limits_day != crate::runtime::schedule::trading_day(now)?)
         {
             return Err(self.issue(
                 py,

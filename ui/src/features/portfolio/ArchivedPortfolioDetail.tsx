@@ -1,3 +1,4 @@
+import { marketLabel } from '@/stores/brokers'
 import { useCallback } from 'react'
 import { BackLink } from '@/components/ui/BackLink'
 import { Card, Chip } from '@/components/ui/Card'
@@ -23,7 +24,7 @@ export function ArchivedPortfolioDetail({ portfolio, onChanged }: {
         <h1 className="text-lg font-semibold">{portfolio.name}</h1><Chip>已归档</Chip>
         <ArchiveAction kind="portfolio" id={portfolio.id!} name={portfolio.name} archivedAt={portfolio.archived_at} onChanged={onChanged} />
       </div>
-      <p className="text-sm text-ink-2">{portfolio.market} · 归档于 {shanghaiLabel(portfolio.archived_at!)}</p>
+      <p className="text-sm text-ink-2">{marketLabel(portfolio.market)} · 归档于 {shanghaiLabel(portfolio.archived_at!)}</p>
       {portfolio.description && <p className="text-sm">{portfolio.description}</p>}
       <h2 className="font-semibold">保存的组合代码</h2>
       <pre tabIndex={0} aria-label="保存的组合代码" className="max-h-[55vh] overflow-auto rounded-lg bg-fill p-4 text-sm">{portfolio.custom_calc_py_code}</pre>

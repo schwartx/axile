@@ -1,13 +1,10 @@
-"""国内期货的合约代码、交易日历与时段判断。"""
+"""国内期货的合约品种和原生交易时段查询。"""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
-from enum import StrEnum
+from datetime import time
 
-from axile.brokers.schedule_clock import window_contains
 from axile.shared._native import _trading
 
 EXCHANGES = ("CFFEX", "SHFE", "DCE", "CZCE", "INE", "GFEX")
@@ -37,16 +34,7 @@ class ProductSession:
 
     def contains(self, clock: time) -> bool:
         """按本地时钟判断，含开场、排除收盘时刻。"""
-        return window_contains(self.time_begin, self.time_end, clock)
-
-
-class SessionStatus(StrEnum):
-    """期货品种的时段状态，不含交易接口错误码。"""
-
-    OPEN = "OPEN"
-    CLOSED = "CLOSED"
-    NO_SESSION_TABLE = "NO_SESSION_TABLE"
-    CALENDAR_UNAVAILABLE = "CALENDAR_UNAVAILABLE"
+        return _trading.session_contains(self.time_begin, self.time_end, clock)
 
 
 _SESSIONS = {
@@ -65,80 +53,3 @@ def get_product_sessions(
 ) -> tuple[ProductSession, ...]:
     """返回静态表中给定期货品种的交易时段。"""
     return _SESSIONS.get((exchange_id, product_id), ())
-
-
-def decide_product_session(
-    sessions: Sequence[ProductSession],
-    *,
-    now: datetime,
-    calendar_is_open: Callable[[date], bool | None],
-) -> SessionStatus:
-    """按品种静态时段和交易日历判断当前时刻是否允许报单。"""
-    if not sessions:
-        return SessionStatus.NO_SESSION_TABLE
-
-    current_time = now.timetz().replace(tzinfo=None)
-    session = next((item for item in sessions if item.contains(current_time)), None)
-    if session is None:
-        return SessionStatus.CLOSED
-    try:
-        if session.is_night:
-            return _decide_night_session(now, calendar_is_open)
-        return _decision_from_calendar(calendar_is_open(now.date()))
-    except Exception:  # noqa: BLE001 - 期货报单层对日历故障必须 fail-closed
-        return SessionStatus.CALENDAR_UNAVAILABLE
-
-
-def _decide_night_session(
-    now: datetime,
-    calendar_is_open: Callable[[date], bool | None],
-) -> SessionStatus:
-    session_start_day = night_start(now)
-    if session_start_day is None:
-        return SessionStatus.CLOSED
-    start = _decision_from_calendar(calendar_is_open(session_start_day))
-    if start is not SessionStatus.OPEN:
-        return start
-    trading_day = next_trading_day(session_start_day, calendar_is_open)
-    if trading_day is None:
-        return SessionStatus.CALENDAR_UNAVAILABLE
-    if not is_regular_night_session_transition(session_start_day, trading_day):
-        return SessionStatus.CLOSED
-    return SessionStatus.OPEN
-
-
-def next_trading_day(session_start_day: date, calendar_is_open: Callable[[date], bool | None]) -> date | None:
-    """向后查找两周，缺失日期不可跳过。"""
-    for offset in range(1, 15):
-        candidate = session_start_day + timedelta(days=offset)
-        state = calendar_is_open(candidate)
-        if state is None:
-            return None
-        if state:
-            return candidate
-    return None
-
-
-def _decision_from_calendar(is_open: bool | None) -> SessionStatus:
-    if is_open is None:
-        return SessionStatus.CALENDAR_UNAVAILABLE
-    if not is_open:
-        return SessionStatus.CLOSED
-    return SessionStatus.OPEN
-
-
-def is_regular_night_session_transition(session_start_day: date, trading_day: date) -> bool:
-    """判断自然日晚盘能否归入给定的下一个交易日。"""
-    if trading_day == session_start_day + timedelta(days=1):
-        return True
-    return session_start_day.weekday() == 4 and trading_day == session_start_day + timedelta(days=3)
-
-
-def night_start(current: datetime) -> date | None:
-    """返回期货夜盘所属的起始自然日，日盘时段返回 ``None``。"""
-    local_time = current.timetz().replace(tzinfo=None)
-    if local_time >= time(21):
-        return current.date()
-    if local_time < time(2, 30):
-        return current.date() - timedelta(days=1)
-    return None

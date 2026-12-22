@@ -18,9 +18,9 @@ from axile.shared._native import _core
 from axile.shared.connection_state import AccountConnectionUnavailable
 from axile.shared.db.models.account import Account
 from axile.shared.error_details import exception_details
-from axile.shared.market_calendar import CalendarDecisionStatus, evaluate_broker_calendar_day
 from axile.shared.protocol.transport import AccountRPCError, rpc
 from axile.shared.serialization import to_payload
+from axile.shared.trading_calendar import is_trading_day
 
 router = APIRouter()
 
@@ -100,11 +100,11 @@ async def query_settlement_statement(
             return cached
     status = None
     if trading_day and trading_day < clock_now(tz=ZoneInfo("Asia/Shanghai")).date():
-        status = evaluate_broker_calendar_day("ctp", trading_day).status
-        if status == CalendarDecisionStatus.AVAILABLE_CLOSED and not refresh:
+        status = is_trading_day(trading_day)
+        if status is False and not refresh:
             return {"documents": []}
     result = await _fetch_statement(account, day)
-    if status == CalendarDecisionStatus.AVAILABLE_OPEN and not result["documents"]:
+    if status is True and not result["documents"]:
         await _archive(account, "empty", day=day)
     return result
 

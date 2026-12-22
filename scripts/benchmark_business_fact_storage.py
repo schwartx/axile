@@ -397,7 +397,7 @@ def prepare_database(path: Path, checkout: Path) -> None:
         initialize_benchmark_database(path)
         portfolio = Portfolio(
             name="synthetic",
-            market="期货",
+            market="cn_futures",
             custom_calc_py_code="def calc(): return {}",
             created_at="2025-01-01T09:00:00",
             updated_at="2025-01-01T09:00:00",
@@ -407,7 +407,7 @@ def prepare_database(path: Path, checkout: Path) -> None:
         )
         account = Account(
             name="synthetic",
-            market="期货",
+            market="cn_futures",
             broker_type="ctp",
             brokerage="synthetic",
             portfolio_id=1,
@@ -443,7 +443,7 @@ def prepare_database(path: Path, checkout: Path) -> None:
                 Portfolio(
                     id=1,
                     name="synthetic",
-                    market="期货",
+                    market="cn_futures",
                     custom_calc_py_code="def calc(): return {}",
                     created_at="2025-01-01T09:00:00",
                     updated_at="2025-01-01T09:00:00",
@@ -454,7 +454,7 @@ def prepare_database(path: Path, checkout: Path) -> None:
                 Account(
                     id=1,
                     name="synthetic",
-                    market="期货",
+                    market="cn_futures",
                     broker_type="ctp",
                     brokerage="synthetic",
                     portfolio_id=1,

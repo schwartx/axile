@@ -17,7 +17,7 @@ fn request(account: i64, key: &str, fee: f64) -> PerformanceRequest {
         account_id: account,
         range: Some(range(key)),
         include_backtest: true,
-        include_metadata: false,
+        metadata_markets: None,
         require_observation_facts: true,
         expected_source_version: SourceVersionCheck::Skip,
         backtest_fee_rate: fee,

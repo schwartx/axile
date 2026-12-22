@@ -219,7 +219,7 @@ impl Account {
         let now = self.clock.shanghai();
         let day = match self.descriptor()["trading_day_source"].as_str() {
             Some("date") => now.format("%Y%m%d").to_string(),
-            Some("calendar") => self.calendar.trading_day(now)?,
+            Some("calendar") => crate::runtime::schedule::trading_day(now)?,
             _ => return Ok(()),
         };
         if self.ledger.trading_day(day)? {
@@ -467,7 +467,7 @@ impl Account {
             return Ok(Some(deadline));
         }
         if !self.ledger.lock().session.has_outstanding() {
-            let delay = self.opening_delay()?;
+            let delay = self.opening_delay();
             if delay > 0. {
                 return Ok(Some(now + delay));
             }

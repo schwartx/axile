@@ -8,7 +8,7 @@ import { portfolioQuantityUnit } from '@/features/portfolio/portfolioMarkets'
 import { getPortfolioTargetSnapshot } from '@/lib/api/portfolios'
 import { useRead } from '@/lib/hooks/useRead'
 import { useDomainStore } from '@/stores/domain'
-import { useBrokerCatalogStore } from '@/stores/brokers'
+import { marketLabel, useBrokerCatalogStore } from '@/stores/brokers'
 import type { PortfolioLite } from '@/types/api'
 
 export function PortfolioChoiceOption({ compactRows = false, groupName, title, selected, disabled, onSelect, meta, details, action, time }: {
@@ -67,7 +67,7 @@ export function PortfolioChoiceCard({ compactRows = false, groupName, portfolio,
     <div className="min-w-0">
       <PortfolioChoiceOption compactRows={compactRows} groupName={groupName} title={portfolio.name} selected={selected} disabled={portfolio.id == null} onSelect={onSelect}
         meta={<>
-          <span className="shrink-0 rounded-md bg-fill px-1.5 py-0.5 text-xs text-ink-2">{portfolio.market}</span>
+          <span className="shrink-0 rounded-md bg-fill px-1.5 py-0.5 text-xs text-ink-2">{marketLabel(portfolio.market)}</span>
           {summary && <span className="hidden shrink-0 items-center gap-2 text-xs text-ink-3 @min-[24rem]:inline-flex">
             <span>{summary.activeCount} 个品种</span>
             {summary.mode !== 'quantity' && <span className="hidden gap-2 @min-[38rem]:inline-flex">

@@ -1,16 +1,20 @@
 //! 调度只保留一个到期点。交易结束后重新读取时钟，过期的点合并到最近一次。
 mod cron;
 mod market;
+pub(super) mod preview;
+pub(super) mod templates;
 use super::{
     clock::{iso, local, Local},
     db,
     execution::Command,
     id, pb, Account, Error, Permit, Result, Topic,
 };
+use axile_accounting::china_futures::{MARKET_WINDOWS, NIGHT};
 use chrono::Duration;
 pub(super) use cron::Cron;
-use market::{contains, midnight, minute, time};
-pub(super) use market::{Calendar, Market};
+use market::{contains, minute};
+use axile_accounting::market::{midnight, time, MarketSchedule, MarketSession};
+pub(super) use market::{futures_valuation_window, trading_day};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -72,27 +76,31 @@ impl Schedule {
     }
 }
 
+const PREPARE: u16 = 30;
+const OPENS: [u16; 2] = [MARKET_WINDOWS[0].0, NIGHT.0];
+
 fn next_fee_preheat(now: Local) -> Local {
     let day = midnight(now);
-    [510, 1230, 1950]
+    OPENS
         .into_iter()
-        .map(|m| day + Duration::minutes(m))
+        .chain([OPENS[0] + 1440])
+        .map(|m| day + Duration::minutes(i64::from(m - PREPARE)))
         .find(|t| *t > now)
         .unwrap()
 }
 
-fn effective(config: &Value, broker: &str, stock: bool) -> Result<String> {
+fn effective(config: &Value, schedule: MarketSchedule) -> Result<String> {
     let mut text = config["cron_expr"]
         .as_str()
         .unwrap_or_default()
         .trim()
         .to_owned();
-    if text.is_empty() || config["is_started"] != true || config["portfolio_id"].is_null() {
+    if text.is_empty() {
         return Ok(String::new());
     }
-    if stock {
+    if schedule == MarketSchedule::CnStock {
         for (name, start, _) in axile_accounting::china_stock::SPECIAL {
-            let session = &config["broker_options"][broker][name];
+            let session = &config["broker_options"]["gm"][name];
             if session["enabled"] == true {
                 let at = session["time"]
                     .as_str()
@@ -106,20 +114,43 @@ fn effective(config: &Value, broker: &str, stock: bool) -> Result<String> {
     Ok(text)
 }
 
+// 基础点和每次补发都必须早于下一基础点及本场收盘。
+fn plan_steps(
+    point: Local,
+    next: Option<Local>,
+    close: Option<Local>,
+    count: i64,
+    interval: i64,
+) -> (Local, impl Iterator<Item = Local>) {
+    let expires = next
+        .into_iter()
+        .chain(close)
+        .min()
+        .unwrap_or_else(|| point + Duration::days(1));
+    let times = (0..=count)
+        .map(move |i| point + Duration::minutes(i * interval))
+        .take_while(move |&at| at < expires);
+    (expires, times)
+}
+
 impl Account {
     pub(super) fn configure(&self) -> Result<()> {
         let now = self.clock.shanghai();
         let config = self.config.lock().unwrap();
         let enabled = config["is_started"] == true;
-        let broker = self.market_broker(&config)?;
-        let expression = effective(&config, &broker, self.settings["brokers"][&broker]["session"] == "cn_stock")?;
+        let expression = if enabled && !config["portfolio_id"].is_null() {
+            effective(&config, self.market_schedule)?
+        } else {
+            String::new()
+        };
         let cron = Cron::parse(&expression)?;
         let mut state = self.schedule.lock().unwrap();
         if state.expression != expression {
             state.next = cron.next(now, false);
         }
         state.expression = expression;
-        state.fee_preheat = (enabled && self.descriptor()["session"] == "cn_futures"
+        state.fee_preheat = (enabled
+            && self.market_schedule == MarketSchedule::CnFutures
             && self.descriptor()["settlement_queries"] == true)
             .then(|| next_fee_preheat(now));
         state.step = None;
@@ -212,15 +243,16 @@ impl Account {
         match action {
             Some(Action::Refresh) => self.refresh_step(),
             Some(Action::PreheatFees) => {
-                let since = match time(now) {
-                    510..=537 => 540,
-                    1230..=1257 => 1260,
-                    _ => return Ok(()),
+                let Some(open) = OPENS
+                    .into_iter()
+                    .find(|&m| (m - PREPARE..m).contains(&time(now)))
+                else {
+                    return Ok(());
                 };
-                let start = midnight(now) + Duration::minutes(since);
+                let start = midnight(now) + Duration::minutes(i64::from(open));
                 if self.ready()?
                     && now <= start - Duration::minutes(3)
-                    && self.market(start, false)?.allows(start)
+                    && self.market(start, false).allows(start)
                 {
                     self.preheat_fees()?;
                 }
@@ -269,7 +301,7 @@ impl Account {
         self: &Arc<Self>,
         permits: (Permit, Permit),
         point: Local,
-        market: Market,
+        market: MarketSession,
         step: Option<String>,
     ) -> Result<()> {
         let command = step.clone().unwrap_or_else(|| {
@@ -287,16 +319,17 @@ impl Account {
         }
     }
 
-    fn scheduled_market(&self, point: Local, now: Local) -> Result<Option<Market>> {
-        let market = self.market(point, false)?;
+    fn scheduled_market(&self, point: Local, now: Local) -> Result<Option<MarketSession>> {
+        let market = self.market(point, false);
         if market.allows(now) {
             return Ok(Some(market));
         }
+        let (calendar_id, label) = market.schedule.calendar().unwrap();
         db::record_schedule_skip(
             &self.path,
-            &json!({"account_id":self.account_id,"broker_type":market.broker,
-            "triggered_at":iso(point),"calendar_id":market.calendar,"calendar_day":market.day.to_string(),
-            "calendar_label":market.label,"reason_code":if market.status=="unavailable" {"CALENDAR.UNAVAILABLE"}else{market.reason}}),
+            &json!({"account_id":self.account_id,"broker_type":self.broker_type,
+            "triggered_at":iso(point),"calendar_id":calendar_id,"calendar_day":market.day.to_string(),
+            "calendar_label":label,"reason_code":market.reason}),
         )?;
         Ok(None)
     }
@@ -347,14 +380,9 @@ impl Account {
             "broker_options":config["broker_options"]},"broker_type":self.broker_type,"portfolio_id":config["portfolio_id"]}),
         )?;
         drop(config);
-        let expires = next
-            .into_iter()
-            .chain(close)
-            .min()
-            .unwrap_or(point + Duration::days(1));
+        let (expires, planned) = plan_steps(point, next, close, count, interval);
         let key = id();
-        let steps:Vec<_>=(0..=count).map(|index|(index,point+Duration::minutes(index*interval)))
-            .take_while(|(_,at)|*at<expires)
+        let steps: Vec<_> = planned.enumerate()
             .map(|(index,at)|json!({"id":id(),"group_id":key,"index":index,"scheduled_at":iso(at)})).collect();
         let group = json!({"id":key,"fingerprint":fingerprint,"base_scheduled_at":iso(point),
             "expires_at":iso(expires),"configured_count":count,"effective_count":steps.len()-1});

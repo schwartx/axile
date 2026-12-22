@@ -59,11 +59,11 @@ export function schedulePreviewItemPresentation(
   reasonText: (reasonCode: string | null | undefined, fallback: string) => string,
   intervalMinutes?: number,
 ): SchedulePreviewItemPresentation {
-  if (item.calendar_status === 'available_closed') {
+  if (item.calendar_status === 'unavailable') return { text: '日历不可用，跳过执行', tone: 'warning' }
+  if (item.action === 'skip') {
     return { text: reasonText(item.reason_code, '休市').replace(/，已跳过$/, ''), tone: 'muted' }
   }
-  if (item.calendar_status === 'unavailable') return { text: '日历不可用，跳过执行', tone: 'warning' }
-  if (item.action === 'execute' && item.base_scheduled_at && intervalMinutes != null) {
+  if (item.base_scheduled_at && intervalMinutes != null) {
     const index = item.index ?? 0
     const count = Math.max(0, (item.effective_count ?? 0) - Math.max(0, index - 1))
     const label = index > 0 ? '待补' : '补'

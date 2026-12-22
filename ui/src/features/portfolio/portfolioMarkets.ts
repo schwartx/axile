@@ -6,17 +6,12 @@ export interface PortfolioMarketOption {
   exampleSymbols: string[]
 }
 
-/** 交易接口市场标识和组合市场名称可以指向同一个市场。 */
-export function portfolioMarketId(brokers: BrokerCapability[], market: string): string {
-  return brokers.find(broker => broker.market === market || broker.portfolio?.market_label === market)?.market ?? market
-}
-
 /** 优先使用上下文账户的交易接口单位；样例或缺少账户信息时按组合市场解析。 */
 export function portfolioQuantityUnit(
   brokers: BrokerCapability[], market: string | null | undefined, broker_type?: BrokerType,
 ): string {
   const descriptor = brokers.find((item) => item.broker_type === broker_type && item.supports_trading !== false)
-    ?? brokers.find((item) => item.market === market || item.portfolio?.market_label === market)
+    ?? brokers.find((item) => item.market?.id === market)
   return descriptor?.units.quantity_label ?? ''
 }
 
@@ -25,20 +20,20 @@ export function portfolioMarketOptions(brokers: BrokerCapability[]): PortfolioMa
   const seen = new Set<string>()
   const options: PortfolioMarketOption[] = []
   for (const broker of brokers) {
-    if (!broker.market || !broker.portfolio || seen.has(broker.market)) continue
-    seen.add(broker.market)
+    if (!broker.market || !broker.portfolio || seen.has(broker.market.id)) continue
+    seen.add(broker.market.id)
     options.push({
-      value: broker.market,
-      label: broker.portfolio.market_label,
+      value: broker.market.id,
+      label: broker.market.label,
       exampleSymbols: broker.portfolio.example_symbols,
     })
   }
   return options
 }
 
-/** 找到与组合创建时使用的市场名称对应的交易接口描述。 */
+/** 按组合市场 ID 选择提供示例和账户能力的交易接口。 */
 export function portfolioMarketDescriptor(brokers: BrokerCapability[], market: string) {
-  return brokers.find((broker) => broker.market && broker.portfolio?.market_label === market)
+  return brokers.find((broker) => broker.market?.id === market && broker.portfolio)
 }
 
 /** 根据交易接口提供的标的生成最小可运行组合函数。 */

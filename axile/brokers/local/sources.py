@@ -4,6 +4,7 @@ from axile.brokers import BrokerDescriptor, get_broker_plugin
 from axile.brokers.market_data import MarketDataConfiguration, MarketDataUnavailable
 from axile.brokers.rebalance_signal import SignalAccountConfig, SignalQuoteSource
 from axile.shared.db.models.account import Account
+from axile.shared.market import CN_FUTURES, CN_STOCK
 from axile.shared.market_data import market_config
 from axile.shared.repositories import get_account
 
@@ -17,7 +18,7 @@ async def _source(account_id: int, broker_type: str) -> Account:
 
 def parameter_account_id(config: SignalAccountConfig, descriptor: BrokerDescriptor) -> int | None:
     """国内期货用本地品种规则，股票无需合约参数。"""
-    if descriptor.market in ("ashare", "ctp"):
+    if descriptor.market in (CN_STOCK, CN_FUTURES):
         return None
     if config.follow_account_id is None:
         raise ValueError("请选择合约参数账户")

@@ -15,7 +15,6 @@ dependencies = [
     "pandas>=2.2.3",
     "python-dotenv>=1.1.0",
     "python-multipart>=0.0.18",
-    "shinny-calendar>=1.0.2026,<2",
     "typer>=0.20.1",
     "tomlkit>=0.15.0",
     "ty>=0.0.83,<0.1",
@@ -63,9 +62,6 @@ axile = "axile.cli.main:main"
 name = "pypi"
 url = "https://pypi.org/simple/"
 default = true
-
-[tool.uv.sources]
-shinny-calendar = { index = "pypi" }
 
 [build-system]
 requires = ["hatchling"]

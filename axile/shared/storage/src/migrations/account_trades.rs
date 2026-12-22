@@ -150,6 +150,7 @@ pub(super) fn ownership(c: &Connection, upgrade: bool) -> Result<(), AnalysisErr
             &mut super::State::default(),
             super::TRADE_REVISION,
             true,
+            &serde_json::Value::Null,
         )?;
         c.execute_batch("DROP TRIGGER business_facts_0034_record_retain_assets;
             DROP INDEX account_trade_time; DROP INDEX account_trade_execution; DROP INDEX account_trade_identity;
