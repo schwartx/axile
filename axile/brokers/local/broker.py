@@ -19,20 +19,17 @@ from axile.shared.constants.trading import OrderDirection, OrderType, PositionDi
 from axile.shared.db.models.base import now_str
 from axile.shared.native_store import native_operation_sync
 from axile.shared.order_param_model import OrderParamModel
-from axile.shared.pricing import Pricing
 from axile.shared.serialization import copy_data, encode_fields, from_payload, to_payload
 
 
-def bind_reports(broker, ledger):
+def bind_reports(broker, sink):
     """独立接收本地成交。"""
-    broker.on_trade = partial(record_trade, broker, ledger)
+    broker.on_trade = partial(record_trade, broker, sink)
 
 
-def record_trade(broker, ledger, trade, order=None):
+def record_trade(broker, sink, trade, order=None):
     """实时和补查都使用撮合时的乘数。"""
-    return ledger.apply_trade(
-        trade, msgspec.json.decode(trade.raw)["unit"], cash_stock=broker.stock, require_close_split=False, order=order
-    )
+    return sink.on_trade(trade, unit=msgspec.json.decode(trade.raw)["unit"], cash_stock=broker.stock, order=order)
 
 
 def read_account(trading, *, positions, execution):
@@ -41,12 +38,12 @@ def read_account(trading, *, positions, execution):
     with broker.lock:
         if positions == "local":
             assets = broker.assets
-            trading.ledger.apply_cash(trading.ledger.revision, assets.total_asset, assets.available_cash)
+            broker.reports.on_cash(broker.reports.revision, assets.total_asset, assets.available_cash)
             return assets
         # 撮合、入账和资产读取共用这把锁。新柜台实例的成交列表不能代表整日成交。
-        revision = trading.ledger.revision
+        revision = broker.reports.revision
         assets = broker.get_account_assets(execution=execution)
-        return trading.ledger.remember_assets(assets, execution, revision=revision)
+        return broker.reports.on_assets(assets, execution, revision=revision)
 
 
 class LocalBroker(Broker):
@@ -154,19 +151,17 @@ class LocalBroker(Broker):
         self.ensure_quotes([symbol])
         return self.quotes[symbol].price_tick or (0.01 if self.stock else None)
 
-    def sizing_inputs(self, symbol, price, rule):
-        """为本地合约模拟提供交易单位和合约乘数。"""
-        mode = "quantity" if rule.get("sizing_mode") == "quantity" else "weight"
+    def instrument_rules(self, symbols):
+        """同批合约只读取一次参数和行情。"""
         simulation = self._contracts()
-        simulation.prepare([symbol])
-        contract = simulation.contract(symbol)
-        return Pricing(
-            "futures" if self.parameter_account_id is None else "spot",
-            mode,
-            price,
-            contract["unit"],
-            step=contract["step"],
-        )
+        simulation.prepare(symbols)
+        rows = {}
+        for symbol in symbols:
+            contract = simulation.contract(symbol)
+            rows[symbol] = _trading.InstrumentRules(
+                tick=self.quotes[symbol].price_tick, multiplier=contract["unit"], quantity_step=contract["step"]
+            )
+        return rows
 
     def _contracts(self):
         return ContractSimulation(self, self.market, self.config, self.assets.contract_state, {})
@@ -386,6 +381,6 @@ class LocalBroker(Broker):
             price,
             authorize=authorize,
             validate_quote=partial(quote_error, self.account, symbol=symbol),
-            execution_id=self.account.ledger.execution,
+            execution_id=self.reports.execution,
             **kwargs,
         )

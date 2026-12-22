@@ -26,12 +26,6 @@ use std::sync::{
 pyo3::create_exception!(_trading, CancelNotAllowedError, PyRuntimeError);
 
 impl Run {
-    fn orders_changed(&self, account: &Account) {
-        account.changed("ORDER");
-        self.control.wake.notify_one();
-    }
-
-
     fn authorize(&self, cmd: &Command, valuable: Option<bool>) -> PyResult<bool> {
         let clock = &self.control.clock;
         self.engine.authorize(&self.key, cmd, clock.monotonic(), clock.ms(), valuable).map_err(ledger::command_error)
@@ -140,10 +134,7 @@ impl Request {
         let (conversion, instrument) = {
             let strategies = run.get().strategies.lock().unwrap();
             let strategy = &strategies[&cmd.symbol];
-            (
-                strategy.conversion.as_ref().map(|item| item.clone_ref(py)),
-                strategy.instrument.clone(),
-            )
+            (strategy.conversion.as_deref().cloned(), strategy.instrument.clone())
         };
         let kw = PyDict::new(py);
         if let Some((row, cap)) = instrument {
@@ -168,22 +159,21 @@ impl Request {
                 s.price,
             ),
             Some(&kw),
-        )?;
-        if let Some(conversion) = conversion {
-            order = order.call_method1("with_conversion", (conversion,))?;
+        )?.cast_into::<PyOrder>()?;
+        if conversion.is_some() {
+            order = Bound::new(py, order.get().converted(conversion))?;
         }
-        let run = run.get();
-        let wake = self.ledger.submitted(
+        let changed = self.ledger.submitted(
             py,
             &self.symbol,
             self.ticket,
-            order.cast::<PyOrder>()?.get(),
+            order.get(),
             observed(py, None)?,
         )?;
-        if wake.is_some() {
-            run.orders_changed(account);
+        if changed {
+            account.orders_changed();
         }
-        Ok(order)
+        Ok(order.into_any())
     }
     fn report(&self, py: Python<'_>, account: &Account, message: &str, outcome: &str) -> PyResult<()> {
         let id = self
@@ -340,7 +330,7 @@ impl Request {
             Ok(_) => Ok(()),
         };
         req.ledger.lock().end_send(&req.symbol, session.as_deref());
-        req.execution.as_ref().unwrap().0.get().orders_changed(&account);
+        account.orders_changed();
         fail?;
         result
     }

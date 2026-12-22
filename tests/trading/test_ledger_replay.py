@@ -13,7 +13,7 @@ from tests.support._execution_test_support import create_account
 @pytest.mark.parametrize("early", [False, True])
 def test_retransmission_is_booked_and_recorded_once(tmp_path, early, native_database):
     create_account(native_database)
-    ledger = _trading.AccountLedger()
+    ledger = _trading.StandaloneReports()
     close_storage = _trading.start_account_storage(ledger, native_database, 1)
     capture = _trading.ReplayCapture(lambda: 10)
     root = str(tmp_path)
@@ -24,17 +24,15 @@ def test_retransmission_is_booked_and_recorded_once(tmp_path, early, native_data
     trade = _trading.Trade(
         "0007", "A", "" if early else "O", trade_volume=1, trade_price=100, direction="BUY", offset="OPEN", **fields
     )
-    terms = (10, False, False)
-    report = None if early else (order, "")
+    report = None if early else order
 
     ledger.prepare_execution("case")
     sending = ledger.begin_send("A", None)
-    first, effects = ledger.record_trade(trade, terms, report)
+    first = ledger.on_trade(trade, unit=10, order=report)
     if early:
         assert not first
-        first, effects = ledger.report(order, None, False, "")
-    assert effects is not None
-    duplicate, _ = ledger.record_trade(copy_data(trade, update={"trade_id": " 7"}), terms, report)
+        first = ledger.on_order(order)
+    duplicate = ledger.on_trade(copy_data(trade, update={"trade_id": " 7"}), unit=10, order=report)
     capture.finish(False)
 
     assert first and not duplicate
@@ -42,7 +40,7 @@ def test_retransmission_is_booked_and_recorded_once(tmp_path, early, native_data
     ledger.end_send("A", sending)
     ledger.remember_metadata(("A", "O"), ("case", None, None, None, ("A", {})))
     ledger.end_execution()
-    ledger.disconnect("drop")
+    ledger.disconnected("drop")
     close_storage()
     (row,) = rows(native_database, "account_trade")
     assert (json.loads(row["trade_id"]), row["execution_id"]) == ("0007", "case")
@@ -51,12 +49,12 @@ def test_retransmission_is_booked_and_recorded_once(tmp_path, early, native_data
 
 
 def test_broken_recording_clock_cannot_reject_a_fill():
-    ledger = _trading.AccountLedger()
+    ledger = _trading.StandaloneReports()
     capture = _trading.ReplayCapture(lambda: -1)
     ledger.bind_replay(capture)
     trade = _trading.Trade("T", "A", "O", trade_volume=1, trade_price=100, direction="BUY", offset="OPEN")
 
-    accepted, _ = ledger.record_trade(trade, (10, False, False), None)
+    accepted = ledger.on_trade(trade, unit=10)
 
     assert accepted
     assert [row.trade_id for row in ledger.order_trades(("A", "O"))] == ["T"]

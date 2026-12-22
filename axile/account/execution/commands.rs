@@ -1,7 +1,7 @@
 //! 逐条处理原生引擎发出的命令。调用 SDK 期间释放账本借用。
 use super::{
     assets::PyAssets, driver::Run, engine::PyCommand, orders, planning, planning::ErrorRow,
-    pricing, Ledger,
+    pricing,
 };
 use crate::runtime::broker::query;
 use axile_accounting::{
@@ -110,13 +110,13 @@ pub(super) fn perform(slf: &Bound<'_, Run>, cmd: &Arc<Command>) -> PyResult<Repl
     match action {
         Action::Plan(_) => return planning::plan(py, run, cmd),
         Action::Subscribe(symbols) => {
-            let quotes = owner
+            let mut quotes = owner
                 .getattr("broker")?
                 .call_method1("subscribe_quotes", (symbols,))?
-                .cast_into::<PyDict>()?;
+                .extract::<pricing::Quotes>()?;
+            let mut strategies = run.strategies.lock().unwrap();
             for symbol in symbols {
-                let initial = pricing::quote(&quotes, symbol)?;
-                let mut strategies = run.strategies.lock().unwrap();
+                let initial = quotes.remove(symbol).flatten();
                 let strategy = strategies.get_mut(symbol)
                     .ok_or_else(|| pyo3::exceptions::PyKeyError::new_err(symbol.clone()))?;
                 strategy.initial = initial;
@@ -256,7 +256,7 @@ fn stop(py: Python<'_>, run: &Run, unconfirmed: bool, rows: &[Cancellation]) -> 
 pub(super) fn cancel_all_orders(owner: &Bound<'_, PyAny>) -> PyResult<HashMap<Key, f64>> {
     let py = owner.py();
     query(owner, &Action::QueryOrders, None)?;
-    let book = owner.getattr("ledger")?.cast_into::<Ledger>()?.try_borrow()?.clone();
+    let book = crate::runtime::api::account(owner)?.ledger.clone();
     let mut sweep = Sweep::begin(&mut book.lock()).map_err(super::ledger::error)?;
     let result = (|| -> PyResult<()> {
         loop {

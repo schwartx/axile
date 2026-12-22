@@ -44,7 +44,6 @@ class ConnectionProgress(Protocol):
 type ConnectionValidator = Callable[[BaseAccountConfig, ConnectionProgress], None]
 type BindBroker = Callable[["AccountRuntime"], object | None]
 type AlgorithmScopeKey = Callable[[str], str]
-type QuantizeTargetQuantity = Callable[[float, float, float], float]
 
 
 def _symbol_scope(symbol: str) -> str:
@@ -424,8 +423,10 @@ class BrokerPlugin:
         接线柜台与账本，返回本次连接使用的估值资源。
     read_assets : Callable
         读取并校准柜台资产。函数在注册时确定，连接资源随当前账户传入。
-    read_income, sizing_inputs : Callable
-        交易接口支持的流水查询和下单定量条件。
+    read_income : Callable
+        交易接口支持的流水查询。
+    instrument_kind : str
+        合约类型。账户按类型解释批量合约资料和交易规则。
     cancel_returns_order : bool
         撤单应答是否携带可交给账本核对的委托回报。
     execution_backend : ExecutionBackend
@@ -442,8 +443,6 @@ class BrokerPlugin:
         算法在未知模型上按"歧义即失败"拒绝猜测下单语义。
     algorithm_scope_key : AlgorithmScopeKey
         将用户输入的配置项转换为品种键。执行时按标准标的代码或国内期货品种查表。
-    quantize_target_quantity : QuantizeTargetQuantity | None
-        提供独立的权重换算函数。账户执行和预览由账本根据定量条件计算目标。
     connect_account : Callable[[BaseAccountConfig], None] | None
         用户显式触发的交易账户登录能力；为空表示不支持，健康检查不会调用。
     schedule_settings_model : type | None
@@ -456,7 +455,7 @@ class BrokerPlugin:
     bind_broker: BindBroker | None = None
     read_assets: Callable | None = None
     read_income: Callable | None = None
-    sizing_inputs: Callable | None = None
+    instrument_kind: Literal["spot", "stock", "futures", "integer_futures", "linear"] = "spot"
     cancel_returns_order: bool = False
     execution_backend: ExecutionBackend = "process"
     required_modules: tuple[str, ...] = ()
@@ -464,7 +463,6 @@ class BrokerPlugin:
     max_parallel_symbols: int | None = 1
     order_param_model: OrderParamModel = OrderParamModel.UNKNOWN
     algorithm_scope_key: AlgorithmScopeKey = _symbol_scope
-    quantize_target_quantity: QuantizeTargetQuantity | None = None
     signal_contract: Callable[[str, PriceData, dict], dict] | None = None
     signal_quotes: (
         Callable[[list[str], MarketDataConfiguration | None, dict[str, int]], dict[str, PriceData]] | None

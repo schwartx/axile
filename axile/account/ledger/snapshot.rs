@@ -256,7 +256,7 @@ fn index(row: &Index) -> Value {
     )
 }
 
-pub(super) fn conversion(row: &Conversion) -> Value {
+pub(in crate::runtime) fn conversion(row: &Conversion) -> Value {
     let reference = match &row.3 {
         Some((quote, base, generation)) => json!({
             "quote_index": index(quote), "base_index": index(base), "generation":generation

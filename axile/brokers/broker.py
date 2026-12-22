@@ -15,13 +15,13 @@ from axile.brokers.connection_progress import connection_progress_scope
 from axile.brokers.connection_state import ConnectionMonitor
 from axile.brokers.orders import deliver_trades, sync_orders
 from axile.brokers.replay_actions import record_quote
-from axile.shared._native._trading import AccountQuotes, dispatch
+from axile.shared._native._trading import AccountQuotes, InstrumentRules, dispatch
 from axile.shared.order_param_model import OrderParamModel
 from axile.shared.serialization import to_payload
 from axile.shared.termination import ExecutionTerminated
 
 if TYPE_CHECKING:
-    from axile.shared._native._trading import AccountAssets, Order, PriceData, Trade
+    from axile.shared._native._trading import AccountAssets, BrokerReports, Order, PriceData, Trade
     from axile.shared.constants.trading import OrderDirection, OrderType
 
 
@@ -39,6 +39,8 @@ def _ignore(*args, **kwargs):
 
 class Broker(ABC):
     """单个账户的交易接口。构造时不打开网络连接。"""
+
+    reports: BrokerReports
 
     def __init__(
         self,
@@ -185,7 +187,7 @@ class Broker(ABC):
         """将回报绑定到本次连接，忽略旧连接的迟到事件。"""
         self.account = account
         account._callback_dispatcher = CallbackDispatcher()
-        self.on_quote = partial(on_quote, account, account.ledger)
+        self.on_quote = partial(on_quote, account, self)
         account.equity = account.plugin.bind_broker(account)
 
         # 已解绑的柜台仍可能交付在途回调。
@@ -201,8 +203,6 @@ class Broker(ABC):
         self.on_account_change = current(self.on_account_change)
         self.on_connection = current(self.on_connection)
         self.on_quote = current(self.on_quote)
-        account.ledger.on_disconnect = current(account.interrupt)
-        account.ledger.on_event = current(lambda event: account.changed(event.name))
         self.connection.on_market_change = current(partial(account.changed, "MARKET"))
         self.connection.bind(current(lambda observation: account.observe(to_payload(observation, mode="json"))))
 
@@ -221,7 +221,6 @@ class Broker(ABC):
         finally:
             account._callback_dispatcher.clear_all_callbacks()
             account.equity = account._callback_dispatcher = None
-            account.ledger.on_change = account.ledger.on_event = account.ledger.on_disconnect = None
 
     def market_status(self):
         """读取行情链路状态。"""
@@ -257,9 +256,12 @@ class Broker(ABC):
         """分别读取必要行情和参考行情。"""
         return (self.read_quotes(symbols) if symbols else {}), {}
 
-    def tick_size(self, symbol, quote):
-        """读取当前合约的最小价格步长。"""
-        return self.get_tick_size(symbol)
+    def instrument_rules(self, symbols: list[str]) -> dict[str, InstrumentRules]:
+        """按批读取合约规格，不接收目标、账户资产或调仓参数。"""
+        return {
+            symbol: InstrumentRules(tick=self.get_tick_size(symbol), min_notional=self.get_min_notional(symbol))
+            for symbol in symbols
+        }
 
     def subscribe_quotes(self, symbols):
         """订阅行情并取得首帧。"""
@@ -286,21 +288,21 @@ class Broker(ABC):
 
     def initial_assets(self, expected, require_positions=False, quantity=False):
         """优先复用本轮执行已核准的持仓基准。"""
-        ledger = self.account.ledger
-        execution = ledger.initial_execution(expected, require_positions)
+        sink = self.reports
+        execution = sink.initial_execution(expected, require_positions)
         if execution is not None:
-            return ledger.read_assets(None, execution=execution)
+            return sink.read_assets(None, execution=execution)
         return self.read_assets(execution=expected)
 
     def pending_orders(self, symbol=None):
         """核对委托后返回对应品种的账本视图。"""
         self.refresh_orders(symbol)
-        return self.account.ledger.pending(symbol)
+        return self.reports.pending(symbol)
 
     def refresh_orders(self, symbol: str | None = None, reservation: int | None = None) -> None:
         """一次柜台查询更新同一账户委托索引，执行引擎无需导出订单列表。"""
         sync_orders(
-            self.account.ledger,
+            self.reports,
             partial(dispatch, self.account, ticket=reservation),
             partial(self._read_pending, symbol),
             force=True,
@@ -325,7 +327,7 @@ class Broker(ABC):
         """执行核对、管理查询及清理共用一次单笔查询授权。"""
 
         def reconcile():
-            watermark = self.account.ledger.order_version
+            watermark = self.reports.order_version
             report = self._read_order(symbol, order_id)
             return self._accept_order_query((symbol, order_id), report, watermark, project=reservation is None)
 
@@ -342,7 +344,7 @@ class Broker(ABC):
         self, key: tuple[str, str], report: Order | None, watermark: int, *, project: bool
     ) -> Order | None:
         reconciled = getattr(self, "order_reconciled", None)
-        terminal, repair = self.account.ledger.accept_confirmation(
+        terminal, repair = self.reports.on_confirmation(
             key, report, watermark, project=project or reconciled is not None
         )
         if terminal is not None and reconciled is not None:
@@ -386,7 +388,7 @@ class Broker(ABC):
 
     def send_order(self, authorize, symbol, direction, order_type, volume, price, **kwargs):
         """在实际发送委托时确认授权。"""
-        kwargs["quantity_aligned"] = self.account.ledger.execution is not None
+        kwargs["quantity_aligned"] = self.reports.execution is not None
         authorize()
         return self.place_order(
             symbol=symbol, direction=direction, order_type=order_type, volume=volume, price=price, **kwargs
@@ -401,14 +403,14 @@ class Broker(ABC):
 
     def _cancel_and_confirm(self, symbol: str, order_id: str) -> bool:
         """按撤单前的委托版本核对柜台应答。"""
-        watermark = self.account.ledger.order_version
+        watermark = self.reports.order_version
         try:
             reply = self.cancel_order(symbol, order_id)
         except (MemoryError, ExecutionTerminated):
             raise
         except Exception as exc:
             # 限流期间先反馈额度，不再立即发送核对请求。
-            if getattr(exc, "rate_limit_observation", None) is not None or self.account.ledger.execution is not None:
+            if getattr(exc, "rate_limit_observation", None) is not None or self.reports.execution is not None:
                 raise
             if self.reconcile_order(symbol, order_id) is None:
                 raise

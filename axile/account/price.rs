@@ -1,6 +1,11 @@
 //! 盘口与来源时间属于同一次观测。交易接口更正时间、补齐字段时保留原快照。
+pub(super) mod validation;
 use super::ledger::facts::snapshot;
-use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
+use pyo3::{
+    exceptions::{PyIndexError, PyValueError},
+    prelude::*,
+    types::PyDict,
+};
 use std::sync::Arc;
 use axile_storage::number_value;
 use serde_json::{json, Value};
@@ -66,7 +71,7 @@ pub(crate) struct PyPrice {
     #[pyo3(get)]
     pub(super) volume_multiple: Option<f64>,
     #[pyo3(get)]
-    price_tick: Option<f64>,
+    pub(super) price_tick: Option<f64>,
     #[pyo3(get)]
     valuation_reference: bool,
     #[pyo3(get)]
@@ -341,6 +346,20 @@ price_snapshot! {
     #[getter]
     pub(super) fn book_valid(&self) -> bool {
         valid(&self.row.2, &self.row.3)
+    }
+    #[getter]
+    fn best_bid(&self) -> PyResult<f64> {
+        self.row.2
+            .first()
+            .map(|v| v.0)
+            .ok_or_else(|| PyIndexError::new_err("list index out of range"))
+    }
+    #[getter]
+    fn best_ask(&self) -> PyResult<f64> {
+        self.row.3
+            .first()
+            .map(|v| v.0)
+            .ok_or_else(|| PyIndexError::new_err("list index out of range"))
     }
     fn get_spread(&self) -> Option<f64> {
         Some(self.row.3.first()?.0 - self.row.2.first()?.0)

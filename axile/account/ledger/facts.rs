@@ -63,6 +63,14 @@ pub(crate) struct PyOrder {
     pub execution_id: Option<String>,
 }
 
+impl PyOrder {
+    pub(in crate::runtime) fn converted(&self, value: Option<axile_accounting::assets::Conversion>) -> Self {
+        let mut next = self.clone();
+        next.row.2.conversion = value;
+        next
+    }
+}
+
 impl From<OrderRow> for PyOrder {
     fn from(row: OrderRow) -> Self {
         Self {
@@ -171,9 +179,7 @@ order_fields! { snapshot PyOrder [] |order, py| {
         self.row.0 == other.row.0 && self.row.1 == other.row.1 && self.row.2 == other.row.2
     }
     fn with_conversion(&self, value: &Bound<'_, PyAny>) -> PyResult<Self> {
-        let mut next = self.clone();
-        next.row.2.conversion = conversion(Some(value))?;
-        Ok(next)
+        Ok(self.converted(conversion(Some(value))?))
     }
     #[getter]
     fn direction<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
@@ -189,7 +195,7 @@ order_fields! { snapshot PyOrder [] |order, py| {
     }
     #[getter]
     fn value_conversion(&self, py: Python<'_>) -> PyResult<Option<Py<PriceValueConversion>>> {
-        evidence(py, &self.row.2.conversion)
+        evidence(py, self.row.2.conversion.as_ref())
     }
     #[getter]
     fn remaining_volume(&self) -> f64 {
@@ -322,7 +328,7 @@ trade_fields! { snapshot PyTrade [] |trade, py| {
     }
     #[getter]
     fn value_conversion(&self, py: Python<'_>) -> PyResult<Option<Py<PriceValueConversion>>> {
-        evidence(py, &self.row.2.conversion)
+        evidence(py, self.row.2.conversion.as_ref())
     }
     fn __repr__(&self) -> String {
         let ((symbol, _, _, id), (order, _, qty, price, _), ..) = &self.row;

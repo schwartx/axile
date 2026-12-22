@@ -29,11 +29,14 @@ pub(crate) fn restore(py: Python<'_>) -> &Py<PyAny> {
 
 pub(crate) fn observed(py: Python<'_>, time: Option<String>) -> PyResult<String> {
     if let Some(time) = time { return Ok(time); }
-    let us = match crate::runtime::clock::installed() {
+    axile_storage::utc_observation(time_us(py)?).map_err(PyValueError::new_err)
+}
+
+pub(crate) fn time_us(py: Python<'_>) -> PyResult<i64> {
+    Ok(match crate::runtime::clock::installed() {
         Some(clock) => clock.time_us(),
         None => bindings(py).0.call0(py)?.extract(py)?,
-    };
-    axile_storage::utc_observation(us).map_err(PyValueError::new_err)
+    })
 }
 
 #[pyclass(dict, module = "axile.shared._native._trading")]
@@ -136,10 +139,10 @@ pub(super) fn decode_index(py: Python<'_>, row: Index) -> PyResult<Py<PyDict>> {
 
 #[pyfunction]
 pub(super) fn decode_conversion(py: Python<'_>, value: Option<Conversion>) -> PyResult<Option<Py<PriceValueConversion>>> {
-    evidence(py, &value)
+    evidence(py, value.as_ref())
 }
 
-pub(crate) fn evidence(py: Python<'_>, value: &Option<Conversion>) -> PyResult<Option<Py<PriceValueConversion>>> {
+pub(crate) fn evidence(py: Python<'_>, value: Option<&Conversion>) -> PyResult<Option<Py<PriceValueConversion>>> {
     let Some(value) = value else { return Ok(None) };
     Ok(Some(Py::new(py, PriceValueConversion {
         price_currency: value.0.clone(),

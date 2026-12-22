@@ -3,15 +3,15 @@ use super::{
     dispatcher::CallbackDispatcher,
     driver::Run,
     engine::{PyCommand, PyOrderState, PyProgress},
+    facts::PyQuantities,
     feed::Feed,
     price::PyPrice,
     PyTrade,
 };
-use axile_accounting::engine::{Condition, Intent};
+use axile_accounting::engine::{Condition, Intent, Watch};
 use pyo3::{
     exceptions::{PyNotImplementedError, PyRuntimeError, PyValueError},
     prelude::*,
-    types::PyDict,
 };
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -46,15 +46,28 @@ type Request = (Option<f64>, f64, bool, bool);
 impl Leg {
     fn wait<'py>(&self, py: Python<'py>, deadline: Option<f64>, condition: impl FnOnce(&Feed) -> Condition) -> PyResult<Bound<'py, PyAny>> {
         self.check()?;
-        let engine = &self.run.get().engine;
-        // 检查未读行情和登记等待共用锁，避免漏掉唤醒。
-        let ticket = {
+        let run = self.run.get();
+        // 读取未消费行情、检查条件和登记等待共用锁，避免在检查与登记之间漏掉回报。
+        let watch = {
             let feed = self.feed.lock().unwrap();
-            let condition = condition(&feed);
-            engine.driver().watch(&mut engine.ledger.lock(), &self.run.get().key, self.id, condition, deadline)
+            let mut driver = run.engine.driver();
+            let mut book = run.engine.ledger.lock();
+            let now = run
+                .control
+                .stop_requested(book.interruption())
+                .is_none()
+                .then(|| run.control.clock.monotonic());
+            driver
+                .watch(&mut book, &run.key, self.id, condition(&feed), deadline, now)
                 .map_err(super::ledger::error)?
         };
-        Run::suspend(self.run.bind(py), ticket, self.id)
+        match watch {
+            Watch::Ready(status, trade) => {
+                let trade = trade.map(|row| PyTrade::from(*row));
+                Ok((status, 0, trade).into_pyobject(py)?.into_any())
+            }
+            Watch::Pending(ticket) => Run::suspend(self.run.bind(py), ticket, self.id),
+        }
     }
     fn request<'py>(&self, py: Python<'py>, intent: Intent, deadline: Option<f64>, quote: Option<Py<PyPrice>>) -> PyResult<(u64, Bound<'py, PyAny>)> {
         self.check()?;
@@ -250,6 +263,37 @@ impl Leg {
         let r = self.run.get();
         r.engine.strategy_position(&r.key, self.id)
     }
+    fn _setup(&self) -> PyResult<(f64, f64, f64, bool, bool, bool)> {
+        Ok(self.progress()?.row.1)
+    }
+    fn _position(&self) -> PyResult<Option<PyQuantities>> {
+        Ok(self.progress()?.row.0.map(|row| PyQuantities { row }))
+    }
+    /// 本腿已核对的有效成交数量。
+    #[getter]
+    fn filled(&self) -> PyResult<f64> {
+        Ok(self.progress()?.row.2.0)
+    }
+    /// 尚未释放的委托数量。
+    #[getter]
+    fn pending(&self) -> PyResult<f64> {
+        Ok(self.progress()?.row.2.1)
+    }
+    /// 尚需成交的数量，含在途部分。
+    #[getter]
+    fn remaining(&self) -> PyResult<f64> {
+        Ok(self.progress()?.row.2.2)
+    }
+    /// 扣除在途量、冻结和数量步长约束后的可发量。
+    #[getter]
+    fn available(&self) -> PyResult<f64> {
+        Ok(self.progress()?.row.2.3)
+    }
+    /// 当前执行腿已核清且达到目标。
+    #[getter]
+    fn finished(&self) -> PyResult<bool> {
+        Ok(self.progress()?.row.2.4)
+    }
     fn _orders(&self) -> PyResult<Vec<u64>> {
         let r = self.run.get();
         r.engine.strategy_orders(&r.key, self.id)
@@ -332,22 +376,10 @@ pub(super) fn validate_quote(
     quote: Option<&Py<PyPrice>>,
     purpose: &str,
 ) -> PyResult<()> {
-    if let Some(error) = quote_error(owner, symbol, quote, purpose)? {
-        return Err(unavailable(owner.py(), symbol, &error)?);
+    let account = crate::runtime::api::account(owner)?;
+    let checks = super::price::validation::Validation::new(&account, &owner.getattr("broker")?)?;
+    if let Some(error) = checks.error(symbol, quote.map(Py::get), purpose) {
+        return Err(unavailable(owner.py(), symbol, error)?);
     }
     Ok(())
-}
-
-pub(super) fn quote_error(
-    owner: &Bound<'_, PyAny>,
-    symbol: &str,
-    quote: Option<&Py<PyPrice>>,
-    purpose: &str,
-) -> PyResult<Option<String>> {
-    let py = owner.py();
-    let kw = PyDict::new(py);
-    kw.set_item("symbol", symbol)?;
-    kw.set_item("purpose", purpose)?;
-    py.import("axile.shared.market_data_validation")?
-        .call_method("quote_error", (owner, quote), Some(&kw))?.extract()
 }

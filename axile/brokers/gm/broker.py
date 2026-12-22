@@ -570,8 +570,8 @@ class GMBroker(Broker):
 
     def read_assets(self, *, positions="broker", execution=None):
         """读取账户资产及持仓。"""
-        if positions == "broker" and self.account.ledger.execution is not None:
-            return self.account.ledger.read_assets(None, execution=execution)
+        if positions == "broker" and self.reports.execution is not None:
+            return self.reports.read_assets(None, execution=execution)
         return super().read_assets(positions=positions, execution=execution)
 
     def _read_order(self, symbol, order_id):
@@ -614,7 +614,7 @@ class GMBroker(Broker):
             authorize=authorize,
             **kwargs,
         )
-        return reports.identify(self.account.ledger, order)
+        return reports.identify(self.reports, order)
 
     def send_cancel(self, symbol, order_id, authorize, event_id):
         """提交撤单并返回柜台受理结果。"""

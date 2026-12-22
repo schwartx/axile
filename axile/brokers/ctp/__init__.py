@@ -25,27 +25,27 @@ def validation_quota() -> quota.Quota:
 def bind_broker(runtime):
     """连接柜台回报与账本。"""
     runtime.logger = runtime.logger.bind(account_id=runtime.account_id)
-    bind_reports(runtime.broker, runtime.ledger, catalog=runtime.catalog.bind)
+    bind_reports(runtime.broker, runtime.broker.reports, catalog=runtime.catalog.bind)
 
 
-def bind_reports(broker, ledger, *, catalog=None):
+def bind_reports(broker, sink, *, catalog=None):
     """独立接收委托、成交和连接状态。"""
     from axile.brokers.ctp import settlement
 
     def on_connection(state, reason=""):
         if state == "trading_day":
-            ledger.trading_day(reason)
+            sink.trading_day(reason)
         elif state == "disconnected":
-            ledger.disconnected(reason)
-        elif state == "market_lost" and ledger.execution is not None:
-            ledger.invalidate_assets()
+            sink.disconnected(reason)
+        elif state == "market_lost" and sink.execution is not None:
+            sink.invalidate_assets()
         elif catalog and state == "synchronized":
             catalog()
 
-    broker.on_order = partial(settlement.on_order, broker, ledger)
-    broker.on_trade = partial(settlement.record_trade, broker, ledger)
+    broker.on_order = partial(settlement.on_order, broker, sink)
+    broker.on_trade = partial(settlement.record_trade, broker, sink)
     broker.on_connection = on_connection
-    broker.on_account_change = ledger.invalidate_assets
+    broker.on_account_change = sink.invalidate_assets
 
 
 def query_catalog(trading, symbols, by_product=False):

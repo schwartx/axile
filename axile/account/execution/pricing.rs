@@ -1,18 +1,25 @@
 //! 预览、交易计划和组合权重换算共用相同的账本输入。
 use super::planning::{volume_bounds, Bounds};
-use super::price::PyPrice;
-use super::Ledger;
+use super::{
+    assets::PyAssets,
+    price::{validation::Validation, PyPrice},
+};
+use crate::runtime::catalog::InstrumentRules;
 use crate::{pb::Instrument, runtime::Account};
+use axile_accounting::assets::{Conversion, Header};
 use axile_accounting::market::MarketSchedule;
 use axile_accounting::sizing::{Sizing, Specification};
-use axile_storage::python::json_to_py;
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 use serde_json::{json, Value};
-use std::{borrow::Cow, sync::LazyLock};
+use std::{borrow::Cow, collections::HashMap, sync::LazyLock};
 
-pub(in crate::runtime) enum Price<'py> {
-    Ready(Specification, Option<Bound<'py, PyAny>>),
-    Rejected(Bound<'py, PyAny>, Option<String>),
+pub(in crate::runtime) type Quotes = HashMap<String, Option<Py<PyPrice>>>;
+
+pub(in crate::runtime) type PricedTarget = (String, f64, Specification, Option<Box<Conversion>>);
+
+pub(in crate::runtime) enum Price {
+    Ready(Specification, Option<Box<Conversion>>, Option<f64>),
+    Rejected(Sizing, Option<&'static str>),
 }
 
 pub(in crate::runtime) fn rules(rule: Option<&Value>, quantity: bool) -> Cow<'_, Value> {
@@ -75,13 +82,12 @@ pub(in crate::runtime) fn check_volume(
     Ok(())
 }
 
-// 市场决定参考价，柜台决定整手规则。
-pub(in crate::runtime) struct Pricing<'a, 'py> {
-    owner: &'a Bound<'py, PyAny>,
-    assets: &'a Bound<'py, PyAny>,
-    stock_reference: bool,
-    stock: Option<Stock>,
-    integer_futures: bool,
+pub(in crate::runtime) struct Pricing<'a> {
+    assets: &'a Header,
+    checks: Validation,
+    kind: &'a str,
+    signal: bool,
+    session: HashMap<String, InstrumentRules>,
 }
 
 enum Stock {
@@ -109,14 +115,9 @@ impl Stock {
             Some((_, "SH" | "SZ" | "BJ")) => "stock",
             _ => "board_lot",
         };
-        let mode = if rule["sizing_mode"] == "quantity" {
-            "quantity"
-        } else {
-            "weight"
-        };
         Ok((
             kind.into(),
-            mode.into(),
+            mode(rule).into(),
             price,
             1.,
             Some(step),
@@ -128,29 +129,182 @@ impl Stock {
     }
 }
 
-impl<'a, 'py> Pricing<'a, 'py> {
-    pub(in crate::runtime) fn new(
-        owner: &'a Bound<'py, PyAny>,
-        assets: &'a Bound<'py, PyAny>,
-    ) -> PyResult<Self> {
-        let account = crate::runtime::api::account(owner)?;
-        let descriptor = account.descriptor();
-        let stock = if account.broker_type == "gm" {
-            Some(Stock::Gm)
-        } else if descriptor["signal"] == true
-            && owner.getattr("broker")?.getattr("stock")?.is_truthy()?
-        {
-            Some(Stock::Local)
+fn precision(rule: &Value) -> PyResult<Option<i32>> {
+    rule["quantity_precision"]
+        .as_i64()
+        .map(i32::try_from)
+        .transpose()
+        .map_err(|_| PyValueError::new_err("数量精度超出范围"))
+}
+
+fn mode(rule: &Value) -> &'static str {
+    if rule["sizing_mode"] == "quantity" {
+        "quantity"
+    } else {
+        "weight"
+    }
+}
+
+impl Instrument {
+    pub(super) fn specification(
+        &self,
+        kind: &str,
+        rule: &Value,
+        price: f64,
+    ) -> PyResult<Specification> {
+        let (mode, step, precision) = if kind == "integer_futures" {
+            (rule["sizing_mode"].as_str().unwrap_or("weight"), 1., None)
         } else {
-            None
+            (
+                mode(rule),
+                rule["最小交易单位"].as_f64().unwrap_or(1.),
+                precision(rule)?,
+            )
         };
+        Ok((
+            kind.into(),
+            mode.into(),
+            price,
+            self.multiplier,
+            Some(step),
+            precision,
+            None,
+            None,
+            None,
+        ))
+    }
+}
+
+// 只使用本轮资产快照。即使规划期间指数刷新，委托与审计也保留同一份证据。
+fn conversion(assets: &Header, quote: &str) -> PyResult<Conversion> {
+    let base = &assets.3;
+    if quote == base {
+        return Ok((quote.into(), base.clone(), 1., None));
+    }
+    let funds = &assets.6;
+    let index = |asset: &str| {
+        let row = funds.7.get(asset).ok_or_else(|| {
+            PyValueError::new_err(format!(
+                "{asset}USD: missing reference valuation in account snapshot"
+            ))
+        })?;
+        if !row.1.is_finite() || row.1 <= 0. {
+            return Err(PyValueError::new_err(format!(
+                "{asset}USD.index: non-finite or non-positive number"
+            )));
+        }
+        Ok(row)
+    };
+    let b = index(base)?;
+    let q = index(quote)?;
+    Ok((
+        quote.into(),
+        base.clone(),
+        q.1 / b.1,
+        Some((q.clone(), b.clone(), funds.8)),
+    ))
+}
+
+fn rejected(
+    mode: &str,
+    weight: f64,
+    equity: f64,
+    code: &'static str,
+    error: Option<&'static str>,
+) -> Price {
+    let quantity = mode == "quantity";
+    Price::Rejected(
+        Sizing {
+            mode: mode.into(),
+            weight: if quantity { 0. } else { weight },
+            price: None,
+            multiplier: None,
+            minimum: None,
+            values: (
+                equity,
+                quantity.then_some(weight),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                code,
+            ),
+        },
+        error,
+    )
+}
+
+impl Account {
+    pub(super) fn instrument_kind(&self) -> &str {
+        if self.descriptor()["signal"] != true {
+            return self.descriptor()["instrument_kind"].as_str().unwrap();
+        }
+        match self.market_schedule {
+            MarketSchedule::CnStock => "stock",
+            MarketSchedule::CnFutures => "futures",
+            MarketSchedule::Unrestricted => "spot",
+        }
+    }
+}
+
+impl<'a> Pricing<'a> {
+    pub(in crate::runtime) fn new<'s>(
+        account: &'a Account,
+        broker: &Bound<'_, PyAny>,
+        assets: &'a Header,
+        symbols: impl Iterator<Item = (&'s str, f64)>,
+        quotes: &Quotes,
+    ) -> PyResult<Self> {
+        let signal = account.descriptor()["signal"] == true;
+        let kind = account.instrument_kind();
+        let mut session = HashMap::new();
+        if kind == "linear" || kind == "spot" || (signal && kind == "futures") {
+            // 缺行情的品种逐项拒绝，不让模拟合约再次查询或中断整批。
+            let requested: Vec<_> = symbols
+                .filter_map(|(symbol, weight)| {
+                    (weight == 0. || quotes.get(symbol).is_some_and(Option::is_some))
+                        .then_some(symbol)
+                })
+                .collect();
+            if !requested.is_empty() {
+                session = broker
+                    .call_method1("instrument_rules", (requested,))?
+                    .extract()?;
+            }
+        }
         Ok(Self {
-            owner,
             assets,
-            stock_reference: account.market_schedule == MarketSchedule::CnStock,
-            stock,
-            integer_futures: account.broker_type == "tq",
+            checks: Validation::new(account, broker)?,
+            kind,
+            signal,
+            session,
         })
+    }
+
+    fn reference(
+        &self,
+        symbol: &str,
+        quote: Option<&PyPrice>,
+    ) -> Result<f64, (&'static str, &'static str)> {
+        let Some(q) = quote else {
+            return Err(("COMMON.SIZING.MISSING_MARKET_DATA", "缺少行情数据"));
+        };
+        let price = if self.checks.stock {
+            q.stock_reference_price()
+        } else {
+            q.row.1
+        };
+        if let Some(error) = self.checks.error(symbol, Some(q), "sizing") {
+            let code = if !price.is_finite() || price <= 0. {
+                "COMMON.SIZING.INVALID_PRICE"
+            } else {
+                "COMMON.MARKET_DATA.UNAVAILABLE"
+            };
+            return Err((code, error));
+        }
+        Ok(price)
     }
 
     pub(in crate::runtime) fn price(
@@ -161,112 +315,112 @@ impl<'a, 'py> Pricing<'a, 'py> {
         instrument: Option<&Instrument>,
         quote: Option<&Py<PyPrice>>,
         fixed: Option<f64>,
-    ) -> PyResult<Price<'py>> {
-        let owner = self.owner;
-        let assets = self.assets;
-        let py = owner.py();
-        let mode = rule["sizing_mode"].as_str().unwrap_or("weight");
-        let price = if let Some(price) = fixed {
-            price
-        } else if weight == 0. {
-            0.
-        } else {
-            let (price, error) = if let Some(tick) = quote {
-                let q = tick.get();
-                (
-                    if self.stock_reference {
-                        q.stock_reference_price()
-                    } else {
-                        q.row.1
-                    },
-                    super::context::quote_error(owner, symbol, quote, "sizing")?,
-                )
-            } else {
-                (0., Some("缺少行情数据".to_owned()))
-            };
-            if let Some(error) = error {
-                let code = if quote.is_none() {
-                    "COMMON.SIZING.MISSING_MARKET_DATA"
-                } else if !price.is_finite() || price <= 0. {
-                    "COMMON.SIZING.INVALID_PRICE"
-                } else {
-                    "COMMON.MARKET_DATA.UNAVAILABLE"
-                };
-                let equity = assets.getattr("total_asset")?.extract()?;
-                let size = Sizing {
-                    mode: mode.into(),
-                    weight: if mode == "quantity" { 0. } else { weight },
-                    price: None,
-                    multiplier: None,
-                    minimum: None,
-                    values: (
-                        equity,
-                        (mode == "quantity").then_some(weight),
-                        None,
-                        None,
-                        None,
-                        None,
-                        None,
-                        None,
+    ) -> PyResult<Price> {
+        let quote = quote.map(Py::get);
+        let price = match fixed {
+            Some(price) => price,
+            None if weight == 0. => 0.,
+            None => match self.reference(symbol, quote) {
+                Ok(price) => price,
+                Err((code, error)) => {
+                    return Ok(rejected(
+                        mode(rule),
+                        weight,
+                        self.assets.0,
                         code,
-                    ),
-                };
-                let rejection = super::output::TargetSizingDecision::from_sizing(py, symbol, size)?;
-                return Ok(Price::Rejected(
-                    Bound::new(py, rejection)?.into_any(),
-                    Some(error),
-                ));
-            }
-            price
+                        Some(error),
+                    ))
+                }
+            },
         };
         if let Some(row) = instrument {
-            let (kind, mode, step, precision) = if self.integer_futures {
-                ("integer_futures", mode, 1., None)
-            } else {
-                let step = rule["最小交易单位"].as_f64().unwrap_or(1.);
-                let precision = rule["quantity_precision"]
-                    .as_i64()
-                    .map(i32::try_from)
-                    .transpose()
-                    .map_err(|_| PyValueError::new_err("数量精度超出范围"))?;
-                (
-                    "futures",
-                    if mode == "quantity" { mode } else { "weight" },
-                    step,
-                    precision,
-                )
-            };
             return Ok(Price::Ready(
-                (
-                    kind.into(),
-                    mode.into(),
-                    price,
-                    row.multiplier,
-                    Some(step),
-                    precision,
-                    None,
-                    None,
-                    None,
-                ),
+                row.specification(self.kind, rule, price)?,
                 None,
+                Some(row.tick),
             ));
         }
-        if let Some(stock) = &self.stock {
+        if self.kind == "stock" {
+            let (stock, tick) = if self.signal {
+                (
+                    Stock::Local,
+                    quote
+                        .and_then(|q| q.price_tick)
+                        .filter(|t| *t != 0.)
+                        .or(Some(0.01)),
+                )
+            } else {
+                (Stock::Gm, crate::gm::gm_tick_size(symbol))
+            };
             return Ok(Price::Ready(
                 stock.specification(symbol, rule, price)?,
                 None,
+                tick,
             ));
         }
-        let plugin = py.import("axile.shared.pricing")?;
-        let spec = plugin.call_method1(
-            "sizing_inputs",
-            (owner, symbol, weight, price, assets, json_to_py(py, rule)?),
-        )?;
-        if !spec.is_instance(&plugin.getattr("Pricing")?)? {
-            return Ok(Price::Rejected(spec, None));
+        let row = self
+            .session
+            .get(symbol)
+            .ok_or_else(|| PyValueError::new_err(format!("缺少合约资料: {symbol}")))?;
+        let notional = if weight == 0. { None } else { row.min_notional };
+        if self.kind == "linear" {
+            let Some(step) = row.quantity_step.filter(|n| *n > 0.) else {
+                return Ok(rejected(
+                    mode(rule),
+                    weight,
+                    self.assets.0,
+                    "MISSING_QUANTITY_STEP",
+                    None,
+                ));
+            };
+            let quote = row
+                .quote_asset
+                .as_deref()
+                .filter(|q| !q.is_empty())
+                .ok_or_else(|| {
+                    PyValueError::new_err(format!("{symbol}: missing quoteAsset metadata"))
+                })?;
+            let evidence = conversion(self.assets, quote)?;
+            let converted = price * evidence.2;
+            if price != 0. && (!converted.is_finite() || converted <= 0.) {
+                return Err(PyValueError::new_err(format!(
+                    "price in {}: non-finite or non-positive number",
+                    evidence.1
+                )));
+            }
+            let spec = (
+                self.kind.into(),
+                mode(rule).into(),
+                converted,
+                row.multiplier,
+                Some(step),
+                None,
+                row.min_quantity,
+                notional,
+                Some(price),
+            );
+            return Ok(Price::Ready(spec, Some(Box::new(evidence)), row.tick));
         }
-        let conversion = spec.is_instance(&plugin.getattr("ConvertedPricing")?)?;
-        Ok(Price::Ready(spec.extract()?, conversion.then_some(spec)))
+        let (step, precision) = if self.signal {
+            (row.quantity_step, None)
+        } else {
+            (
+                Some(rule["最小交易单位"].as_f64().unwrap_or(1.)),
+                precision(rule)?,
+            )
+        };
+        let spec = (
+            self.kind.into(),
+            mode(rule).into(),
+            price,
+            row.multiplier,
+            step,
+            precision,
+            None,
+            notional,
+            None,
+        );
+        Ok(Price::Ready(spec, None, row.tick))
     }
 }
 
@@ -286,41 +440,29 @@ fn stock_sizing_keeps_broker_lots_and_target_mode() {
     );
 }
 
-pub(in crate::runtime) fn quote<'py>(
-    quotes: &Bound<'py, PyDict>,
-    key: impl IntoPyObject<'py>,
-) -> PyResult<Option<Py<PyPrice>>> {
-    match quotes.get_item(key)? {
-        Some(row) if !row.is_none() => Ok(Some(row.cast_into::<PyPrice>()?.unbind())),
-        _ => Ok(None),
-    }
-}
-
-pub(in crate::runtime) fn quotes<'py>(
-    broker: &Bound<'py, PyAny>,
+pub(in crate::runtime) fn quotes(
+    broker: &Bound<'_, PyAny>,
     symbols: Vec<&str>,
     prepared: bool,
-) -> PyResult<Bound<'py, PyDict>> {
+) -> PyResult<Quotes> {
     if symbols.is_empty() {
-        return Ok(PyDict::new(broker.py()));
+        return Ok(Quotes::new());
     }
     let method = if prepared {
         "get_market_data"
     } else {
         "read_quotes"
     };
-    Ok(broker
-        .call_method1(method, (symbols,))?
-        .cast_into::<PyDict>()?)
+    broker.call_method1(method, (symbols,))?.extract()
 }
 
 pub(in crate::runtime) fn size_weights<'py>(
     py: Python<'py>,
     account: &Account,
     weights: &Bound<'py, PyDict>,
-    assets: &Bound<'py, PyAny>,
+    assets: &PyAssets,
     cache: &Bound<'py, PyDict>,
-    reference: Option<&Bound<'py, PyAny>>,
+    reference: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let owner = account.broker.runtime.get().unwrap().bind(py);
     let rows = weights
@@ -333,49 +475,60 @@ pub(in crate::runtime) fn size_weights<'py>(
         .get()
         .unwrap()
         .prepare(py, rows.iter().map(|(symbol, _)| symbol.as_str()))?;
+    let broker = owner.getattr("broker")?;
+    let mut data = Quotes::new();
     let mut pending = Vec::new();
     for (symbol, weight) in &rows {
-        if *weight != 0. && !cache.contains((symbol, reference.is_some()))? {
-            if let Some(read) = reference {
-                cache.set_item((symbol, true), read.call1((symbol,))?)?;
-            } else {
-                pending.push(symbol.as_str());
-            }
+        if *weight == 0. {
+            continue;
+        }
+        if let Some(tick) = cache.get_item((symbol, reference))? {
+            data.insert(symbol.clone(), tick.extract()?);
+        } else {
+            pending.push(symbol.as_str());
         }
     }
     if !pending.is_empty() {
-        for (symbol, quote) in
-            quotes(&owner.getattr("broker")?, pending, !instruments.is_empty())?.iter()
-        {
-            cache.set_item((symbol, false), quote)?;
+        let fresh = if reference {
+            let requested = PyDict::new(py);
+            for symbol in pending {
+                let row = instruments
+                    .get(symbol)
+                    .ok_or_else(|| PyValueError::new_err(format!("缺少合约资料: {symbol}")))?;
+                requested.set_item(symbol, row.clone())?;
+            }
+            broker
+                .call_method1("valuation_references", (requested,))?
+                .extract::<Quotes>()?
+        } else {
+            quotes(&broker, pending, !instruments.is_empty())?
+        };
+        for (symbol, tick) in fresh {
+            cache.set_item((&symbol, reference), tick.as_ref())?;
+            data.insert(symbol, tick);
         }
     }
     let mut inputs = Vec::new();
-    let mut conversions = Vec::new();
     let empty = json!({});
-    let pricing = Pricing::new(owner, assets)?;
+    let pricing = Pricing::new(
+        account,
+        &broker,
+        &assets.row,
+        rows.iter().map(|r| (r.0.as_str(), r.1)),
+        &data,
+    )?;
     for (symbol, weight) in rows {
-        let tick = quote(cache, (&symbol, reference.is_some()))?;
+        let tick = data.remove(&symbol).flatten();
         let instrument = instruments.get(&symbol);
         match pricing.price(&symbol, weight, &empty, instrument, tick.as_ref(), None)? {
-            Price::Ready(spec, converted) => {
-                if let Some(item) = converted {
-                    conversions.push((symbol.clone(), item));
-                }
-                inputs.push((symbol, weight, spec));
-            }
+            Price::Ready(spec, conversion, _) => inputs.push((symbol, weight, spec, conversion)),
             Price::Rejected(row, _) => {
                 return Err(PyValueError::new_err(format!(
                     "{symbol} 无法换算账户权重，{}",
-                    row.getattr("reason_code")?
+                    super::output::sizing_reason(&account.broker_type, row.values.8)
                 )))
             }
         }
     }
-    let book = account.broker.ledger.bind(py).cast::<Ledger>()?;
-    let result = super::executor::preview_weights(book, inputs)?;
-    for (symbol, spec) in conversions {
-        spec.call_method1("annotate", (result.get_item(symbol)?.unwrap(),))?;
-    }
-    Ok(result)
+    super::executor::preview_weights(py, account, inputs)
 }

@@ -8,7 +8,6 @@ use super::{
 use crate::runtime::quota::counters::{Permit, Shared};
 use axile_accounting::engine::{self, Driver, Intent};
 use axile_accounting::resident::LedgerResult;
-use axile_accounting::sizing::Specification;
 use pyo3::{prelude::*, types::PyDict};
 use std::sync::Mutex;
 
@@ -164,29 +163,30 @@ pub(super) fn futures_scope(symbol: &str) -> Option<String> {
     axile_accounting::engine::futures_scope(symbol)
 }
 // A portfolio preview is one read of the resident ledger. It cannot start or alter a plan.
-#[pyfunction]
 pub(super) fn preview_weights<'py>(
-    book: &Bound<'py, Ledger>,
-    inputs: Vec<(String, f64, Specification)>,
+    py: Python<'py>,
+    account: &crate::runtime::Account,
+    inputs: Vec<super::pricing::PricedTarget>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let rows = {
-        let ledger = book.try_borrow()?;
-        let book = ledger.lock();
+        let book = account.ledger.lock();
         let planning = book.planning(inputs.iter().map(|row| row.0.as_str()));
         inputs
             .iter()
-            .map(|(symbol, weight, spec)| {
+            .map(|(symbol, weight, spec, _)| {
                 planning
                     .preview(symbol, *weight, spec)
                     .map_err(error)
             })
             .collect::<PyResult<Vec<_>>>()?
     };
-    let out = PyDict::new(book.py());
-    for ((symbol, ..), size) in inputs.iter().zip(rows) {
+    let out = PyDict::new(py);
+    for ((symbol, _, _, conversion), size) in inputs.iter().zip(rows) {
         out.set_item(
             symbol,
-            super::output::TargetSizingDecision::from_sizing(book.py(), symbol, size)?,
+            super::output::TargetSizingDecision::from_sizing(
+                py, symbol, size, conversion.as_deref(), &account.broker_type,
+            )?,
         )?;
     }
     Ok(out)

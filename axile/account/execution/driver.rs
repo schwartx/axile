@@ -5,14 +5,14 @@ use super::{
     context::Leg,
     executor::Executor,
     planning::Inputs,
-    Control, Ledger,
+    Control,
 };
 use crate::runtime::{
     quota::{counters::Counters, session::Session},
     Account, Error, Result,
 };
 use axile_accounting::engine::{Action, Command, Failure, Reply, Start};
-use pyo3::prelude::*;
+use pyo3::{prelude::*, sync::PyOnceLock};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -33,15 +33,12 @@ pub(super) struct Run {
     pub session: Session,
     pub(super) completed: Mutex<Vec<(Arc<Command>, Response)>>,
     pub owner: Py<PyAny>,
-    pub book: Py<Ledger>,
     pub snapshot: Mutex<Py<PyAssets>>,
     pub algorithms: Mutex<HashMap<Value, Arc<ResolvedAlgorithm>>>,
     pub rule_views: Py<pyo3::types::PyDict>,
     pub strategies: Mutex<HashMap<String, AlgorithmState>>,
     pub legs: Mutex<HashMap<u64, Py<Leg>>>,
-    pub(super) waiting: Mutex<HashMap<u64, (u64, Py<PyAny>)>>,
-    pub(super) runner: Py<PyAny>,
-    pub(super) event_loop: Py<PyAny>,
+    pub(super) runner: PyOnceLock<Py<PyAny>>,
 }
 impl Run {
     pub fn complete(&self, cmd: Arc<Command>, reply: Response) {

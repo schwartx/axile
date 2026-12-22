@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from functools import partial
 from typing import Literal
 
@@ -15,13 +16,13 @@ def get_account_assets(
 ) -> AccountAssets:
     """执行期复用本轮持仓，单独更新资金时核对查询版本。"""
     if positions == "local":
-        revision = runtime.ledger.revision
+        revision = runtime.broker.reports.revision
         sdk = runtime.broker._require_runtime()
         cash = dispatch(runtime, "query_account", sdk.query_cash)
-        return runtime.ledger.apply_cash(revision, cash.total_asset, cash.available_cash)
+        return runtime.broker.reports.on_cash(revision, cash.total_asset, cash.available_cash)
     return _observe(
         runtime.broker,
-        runtime.ledger,
+        runtime.broker.reports,
         partial(dispatch, runtime),
         runtime.broker.instruments,
         execution,
@@ -29,12 +30,12 @@ def get_account_assets(
     )
 
 
-def probe(broker, ledger, guard):
+def probe(broker, sink, guard):
     """登录并核对本次持仓的在市代码。"""
     send = guard.dispatch
     from axile.brokers.tq import bind_reports
 
-    bind_reports(broker, ledger)
+    bind_reports(broker, sink)
     broker.connect(request=send)
 
     broker.connection.step("account_assets", "running")
@@ -45,38 +46,46 @@ def probe(broker, ledger, guard):
             Instrument.resolve_keys(symbols, keys)
         return {}
 
-    return _observe(broker, ledger, send, ensure, None, False)
+    return _observe(broker, sink, send, ensure, None, False)
 
 
-def _observe(broker, ledger, send, ensure, execution, valuation_cache_only):
+@contextmanager
+def _order_set(sink, *, reset=False):
+    """委托截面读取中断时，撤销该截面的完整性。"""
+    if sink.complete and not reset:
+        yield None
+        return
+    try:
+        yield sink.order_version
+    except (ValueError, TypeError, KeyError, RuntimeError):
+        sink.orders_uncertain("委托截面不完整，等待重新同步")
+        raise
+
+
+def _observe(broker, sink, send, ensure, execution, valuation_cache_only):
     def read(api):
-        with ledger.order_set() as watermark:
+        with _order_set(sink) as watermark:
             account, positions, fills, orders = broker.query_account(api, include_orders=watermark is not None)
             if watermark is not None:
-                ledger.accept_orders(orders, watermark, drop_missing=True)
-        return account, positions, fills, ledger.revision
+                sink.on_orders(orders, watermark, drop_missing=True)
+        return account, positions, fills, sink.revision
 
     sdk = broker._require_runtime()
     account, positions, fills, revision = send("query_account", lambda: sdk.call(read))
     instruments = ensure(list(positions))
     assets = broker.value_positions(account, positions, instruments, valuation_cache_only=valuation_cache_only)
-    return ledger.remember_assets(assets, execution, revision=revision, confirmed=fills)
+    return sink.on_assets(assets, execution, revision=revision, confirmed=fills)
 
 
-def record_trade(broker, ledger, trade: Trade) -> bool:
+def record_trade(broker, sink, trade: Trade) -> bool:
     """用合约乘数将当日成交写入账户账本。"""
-    return ledger.apply_trade(
-        trade,
-        None,
-        cash_stock=False,
-        require_close_split=True,
-    )
+    return sink.on_trade(trade, require_close_split=True)
 
 
-def on_order(broker, ledger, report, *, reset=False, cancel_error=None):
+def on_order(broker, sink, report, *, reset=False, cancel_error=None):
     """处理委托、重连后的完整委托集合和撤单拒绝。"""
     if cancel_error is not None:
-        ledger.report_failure(
+        sink.report_failure(
             "cancel_order",
             report["symbol"],
             str(report["order_id"]) if report.get("order_id") else None,
@@ -85,8 +94,8 @@ def on_order(broker, ledger, report, *, reset=False, cancel_error=None):
             event_id=f"tq-notify-{report.get('notification_id')}",
         )
     elif reset:
-        with ledger.order_set(reset=True) as watermark:
+        with _order_set(sink, reset=True) as watermark:
             orders = [to_order(value) for value in report]
-            ledger.accept_orders(orders, watermark, drop_missing=True)
+            sink.on_orders(orders, watermark, drop_missing=True)
     else:
-        ledger.accept_order(report)
+        sink.on_order(report)

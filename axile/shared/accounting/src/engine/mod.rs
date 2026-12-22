@@ -13,7 +13,7 @@ pub use stop::{Cancellation, Cleanup};
 use crate::control::Risk;
 use crate::execution::same;
 use crate::resident::{invalid, runtime, Key, LedgerResult, Resident};
-pub use orders::{position_side, Condition, Intent, OrderView, PositionView, Submission};
+pub use orders::{position_side, Condition, Intent, OrderView, PositionView, Submission, Watch};
 pub use results::{ResultRow, Summary};
 use std::collections::{HashMap, HashSet, VecDeque};
 pub use targets::{

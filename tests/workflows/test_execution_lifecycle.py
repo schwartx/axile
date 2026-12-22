@@ -54,10 +54,22 @@ async def test_target_refresh_rejects_changed_account_binding(native_database, m
 
 
 @pytest.mark.anyio
-async def test_offline_account_does_not_publish_trusted_orders(native_database):
-    create_account(native_database, portfolio_id=None)
+async def test_offline_account_does_not_publish_trusted_orders(native_database, monkeypatch):
+    monkeypatch.setattr(db, "database_path", lambda: str(native_database))
+    create_account(
+        native_database,
+        portfolio_id=None,
+        broker_type="rebalance_signal",
+        account_config=dict(
+            quote_source=dict(kind="custom", code="test"),
+            manual_assets=dict(total_asset=10000, available_cash=10000, currency="CNY", positions=[]),
+        ),
+    )
     async with account_rpc(native_database) as (stub, sdk, *_):
-        sdk.ledger.accept_orders([], sdk.ledger.order_version, drop_missing=True)
+        assert (await stub.Connect(pb.ConnectRequest(force=True), timeout=5)).ready
+        assert not hasattr(sdk, "ledger")
+        assert not hasattr(sdk.broker.reports, "prepare_execution")
+        await stub.Disconnect(pb.Empty())
         frame = await snapshot(stub, pb.WatchRequest.ORDERS)
         assert not frame.HasField("current_orders_json")
 
@@ -151,7 +163,13 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
     sql(
         native_database,
         "INSERT INTO portfolio (id,name,market,custom_calc_py_code,created_at_us,updated_at_us) VALUES (1,?,?,?,?,?)",
-        ("test", "cn_futures", "def calculate_portfolio(context): return {'rb2705': 0.1}", 0, 0),
+        (
+            "test",
+            "cn_futures",
+            "def calculate_portfolio(context): return {'rb2705': 1000 / context.account.total_asset}",
+            0,
+            0,
+        ),
     )
     config = dict(
         quote_source=dict(kind="custom", code="test"),
@@ -241,7 +259,7 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
                 broker = sdk.broker
                 await stub.Disconnect(pb.Empty())
                 assert (await stub.Connect(pb.ConnectRequest(force=True))).ready
-                assert sdk.broker is not broker and len(sdk.ledger.order_trades(trade_key)) == 1
+                assert sdk.broker is not broker and len(sdk.broker.reports.order_trades(trade_key)) == 1
                 assert sdk.broker.assets.contract_state and sdk.broker.assets.total_asset == 9999
         stopped = await get_account(1)
         assert stopped and not stopped.is_started
@@ -262,15 +280,14 @@ async def test_futures_watch_uses_session_day_and_quote_age(native_database, mon
     day = "20261218"
 
     def create(runtime):
-        if broker_type == "ctp":
-            runtime.ledger.trading_day(day)
-
         def assets():
-            runtime.ledger.accept_orders([], runtime.ledger.order_version, drop_missing=True)
+            if broker_type == "ctp":
+                runtime.broker.reports.trading_day(day)
+            runtime.broker.reports.on_orders([], runtime.broker.reports.order_version, drop_missing=True)
             basis = account_snapshot(positions=[(symbol, 1, PositionDirection.LONG)], quote_trading_day=day)
             if broker_type == "ctp":
-                return runtime.ledger.remember_assets(basis, None, trading_day=day, settlement=(None, clock_now_ms()))
-            return runtime.ledger.remember_assets(basis, None)
+                return runtime.broker.reports.on_assets(basis, None, trading_day=day, settlement=(None, clock_now_ms()))
+            return runtime.broker.reports.on_assets(basis, None)
 
         return SimpleNamespace(
             bind_account_runtime=lambda rt: None,

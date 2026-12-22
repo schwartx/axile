@@ -151,13 +151,13 @@ impl Account {
             .filter(|c| !closed.contains(&c.0))
             .map(|c| (c.0.as_str(), c.1))
             .collect();
-        let assets = self.ledger.assets(None, None)?;
-        let (inputs, mut decisions) = self.broker.sizing_inputs(assets, &prices, facts)?;
+        let (assets, _) = self.ledger.assets(None, None)?;
+        let (inputs, mut decisions) = self.broker.plan_prices(&assets, &prices, facts)?;
         self.ledger.read(|book| -> Result<()> {
             let planning = book.planning(inputs.iter().map(|(s, ..)| s.as_str()));
             for (symbol, weight, spec, conversion) in &inputs {
                 let size = planning.preview(symbol, *weight, spec)?;
-                decisions.insert(symbol.clone(), sizing_row(symbol, &size, conversion.clone()));
+                decisions.insert(symbol.clone(), sizing_row(symbol, &size, conversion.as_deref(), &self.broker_type));
             }
             Ok(())
         })?;

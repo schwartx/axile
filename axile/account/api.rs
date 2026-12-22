@@ -45,7 +45,6 @@ impl Broker {
                 },
             )?;
             let catalog = self.catalog.get_or_init(|| Instruments { owner: Arc::downgrade(account) });
-            runtime.setattr("ledger", self.ledger.bind(py))?;
             runtime.setattr("risk", AccountRisk(Arc::downgrade(account)))?;
             runtime.setattr("catalog", catalog.clone())?;
             let plugin = py
@@ -115,9 +114,8 @@ impl AccountRuntime {
     ) -> PyResult<Option<Py<Self>>> {
         let settings =
             serde_json::from_slice(settings).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        let book = py.import("axile.shared.ledger")?.call_method0("Ledger")?;
-        let ledger = book.cast::<Ledger>()?.try_borrow()?.clone();
-        let broker = Broker::new(book.unbind());
+        let ledger = Ledger::new(Some(clock.0.now()));
+        let broker = Broker::new();
         let startup = Startup {
             database,
             account_id,
@@ -250,9 +248,9 @@ impl AccountRuntime {
         &self,
         py: Python<'py>,
         weights: &Bound<'py, pyo3::types::PyDict>,
-        assets: &Bound<'py, PyAny>,
+        assets: &assets::PyAssets,
         quotes: &Bound<'py, pyo3::types::PyDict>,
-        reference: Option<&Bound<'py, PyAny>>,
+        reference: bool,
     ) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
         let account = self.owner()?;
         execution::pricing::size_weights(py, &account, weights, assets, quotes, reference)
@@ -279,10 +277,8 @@ impl AccountRuntime {
         self.owner()?.changed(source);
         Ok(())
     }
-    fn interrupt(&self, reason: String) -> PyResult<()> {
-        let account = self.owner()?;
-        account.disconnect_execution(reason);
-        Ok(account.risk.interrupt()?)
+    fn preview_assets(&self, py: Python<'_>) -> PyResult<assets::PyAssets> {
+        assets::PyAssets::view(py, self.owner()?.ledger.assets(None, None).map_err(ledger::error)?)
     }
     #[getter]
     fn observer(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
@@ -347,11 +343,11 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 #[pyfunction]
 fn start_account_storage(
     py: Python<'_>,
-    ledger: Py<Ledger>,
+    reports: Py<ledger::StandaloneReports>,
     path: std::path::PathBuf,
     account_id: i64,
 ) -> PyResult<Bound<'_, pyo3::types::PyCFunction>> {
-    let book = ledger.try_borrow(py)?.clone();
+    let book = reports.bind(py).as_super().get().ledger.clone();
     let writer = book.start_writer(&path.to_string_lossy(), account_id)?;
     let worker = std::sync::Mutex::new(Some(writer));
     pyo3::types::PyCFunction::new_closure(py, None, None, move |args, _| -> PyResult<()> {
@@ -390,6 +386,8 @@ pub fn register_trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(codec::conversion, m)?)?;
     m.add_function(wrap_pyfunction!(codec::decode_conversion, m)?)?;
     m.add_class::<super::price::PyPrice>()?;
+    super::price::validation::register(m)?;
+    m.add_class::<super::catalog::InstrumentRules>()?;
     m.add_class::<facts::PyOrder>()?;
     m.add_class::<facts::PyTrade>()?;
     m.add_class::<facts::PyQuantities>()?;
@@ -408,7 +406,9 @@ pub fn register_trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<ledger::PyTurnover>()?;
     m.add_class::<risk::PublicRequests>()?;
     m.add_function(wrap_pyfunction!(start_account_storage, m)?)?;
-    m.add_class::<Ledger>()?;
+    m.add_class::<ledger::BrokerReports>()?;
+    m.add_class::<ledger::StandaloneReports>()?;
+    m.add("AccountRevisionChanged", m.py().get_type::<ledger::AccountRevisionChanged>())?;
     m.add_class::<super::quotes::Quotes>()?;
     use super::watch::estimate;
     m.add("DEFAULT_QUOTE_MAX_AGE_SECONDS", estimate::DEFAULT_QUOTE_MAX_AGE_SECONDS)?;

@@ -10,9 +10,16 @@ from axile.brokers.ctp import settlement
 from axile.brokers.ctp.broker import CTPBroker
 from axile.brokers.ctp.errors import CtpRequestError
 from axile.brokers.ctp.settlement import _require_ctp_order_ready
-from axile.shared._native._trading import AccountLedger, Order, PositionFee, PriceData, Trade, Turnover
+from axile.shared._native._trading import (
+    AccountRevisionChanged,
+    Order,
+    PositionFee,
+    PriceData,
+    StandaloneReports,
+    Trade,
+    Turnover,
+)
 from axile.shared.constants.trading import PositionDirection
-from axile.shared.ledger import AccountRevisionChanged, Ledger
 from axile.shared.market_data_validation import quote_error
 from axile.shared.serialization import copy_data
 from tests.support.account_snapshot import account_snapshot
@@ -24,8 +31,9 @@ def broker():
     from axile.brokers.ctp import bind_reports
 
     session = CTPBroker(None)
-    runtime = SimpleNamespace(broker=session, ledger=Ledger(), broker_type="ctp")
-    bind_reports(session, runtime.ledger)
+    session.reports = StandaloneReports()
+    runtime = SimpleNamespace(broker=session, broker_type="ctp")
+    bind_reports(session, runtime.broker.reports)
     session._trading_day = "20260909"
     session._ready = session._trader_connected = True
     identity = dict(TradingDay="20260909", OrderRef="10", InstrumentID="ag2612", ExchangeID="SHFE", OrderSysID="100")
@@ -59,7 +67,7 @@ def test_old_session_same_ref_uses_exchange_identity(broker):
     runtime.broker._on_trade(broker.trade)
     runtime.broker._on_trade(broker.trade)
     runtime.broker._on_trade(changed(broker.trade, TradeID="T2"))
-    received = runtime.ledger.order_trades(("ag2612", "20260909:7:1:10"))
+    received = runtime.broker.reports.order_trades(("ag2612", "20260909:7:1:10"))
     assert [(t.trade_id, t.order_id) for t in received] == [("T1", "20260909:7:1:10"), ("T2", "20260909:7:1:10")]
 
 
@@ -70,30 +78,30 @@ def test_trade_before_order_is_retained_blocks_new_orders_and_replayed_once(brok
     runtime.broker._on_trade(trade)
     runtime.broker._on_trade(trade)
     key = ("ag2612", "20260909:7:1:11")
-    assert not runtime.ledger.order_trades(key)
-    assert runtime.ledger.orders_blocked()
+    assert not runtime.broker.reports.order_trades(key)
+    assert runtime.broker.reports.orders_blocked()
     with pytest.raises(CtpRequestError, match="未归属"):
         _require_ctp_order_ready(runtime)
     runtime.broker.on_order(changed(broker.order, OrderSysID="late", OrderRef="11"))
-    assert [trade.order_id for trade in runtime.ledger.order_trades(key)] == ["20260909:7:1:11"]
+    assert [trade.order_id for trade in runtime.broker.reports.order_trades(key)] == ["20260909:7:1:11"]
     runtime.broker._on_trade(trade)
     runtime.broker.on_order(changed(broker.order, OrderSysID="late", OrderRef="11"))
-    assert len(runtime.ledger.order_trades(key)) == 1
+    assert len(runtime.broker.reports.order_trades(key)) == 1
     _require_ctp_order_ready(runtime)
 
 
 def test_standard_reports_need_no_broker_identity():
     """仅凭标准字段归属，弱重复不能再次阻断下单。"""
-    ledger = AccountLedger()
+    ledger = StandaloneReports()
     fields = dict(trading_day="20260909", exchange_id="X", exchange_order_id="42")
     order = Order("local", "A", "BUY", "LIMIT", 1, 100, status="已成交", filled_volume=1, **fields)
     trade = Trade("T", "A", trade_volume=1, trade_price=100, direction="BUY", offset="OPEN", **fields)
     with pytest.raises(RuntimeError, match="唯一"):
         ledger.identify_trade(trade)
     assert not ledger.orders_blocked()
-    ledger.record_trade(trade, (10, False, False), None)
-    ledger.report(order, None, False, "")
-    ledger.record_trade(copy_data(trade, update={"exchange_order_id": ""}), (10, False, False), None)
+    ledger.on_trade(trade, unit=10)
+    ledger.on_order(order)
+    ledger.on_trade(copy_data(trade, update={"exchange_order_id": ""}), unit=10)
     assert not ledger.orders_blocked()
     assert [t.trade_id for t in ledger.order_trades(("A", "local"))] == ["T"]
 
@@ -101,11 +109,11 @@ def test_standard_reports_need_no_broker_identity():
 @pytest.mark.parametrize("change", [{"trade_volume": 2}, {"exchange_order_id": "100"}])
 def test_conflicting_pending_fill_cannot_use_a_known_order(broker, change):
     """同一成交不能在补齐委托时静默变更数量或归属。"""
-    ledger = broker.runtime.ledger
+    ledger = broker.runtime.broker.reports
     trade = broker.runtime.broker._convert_trade(changed(broker.trade, OrderSysID="late"))
-    ledger.record_trade(trade, (10, False, True), None)
+    ledger.on_trade(trade, unit=10, require_close_split=True)
     with pytest.raises(RuntimeError, match="冲突"):
-        ledger.record_trade(copy_data(trade, update=change), (10, False, True), None)
+        ledger.on_trade(copy_data(trade, update=change), unit=10, require_close_split=True)
     assert ledger.orders_blocked()
     assert not ledger.order_trades(("ag2612", "20260909:7:1:10"))
 
@@ -116,8 +124,8 @@ def test_ambiguous_mapping_cannot_overwrite_previous_identity(broker):
     with pytest.raises(CtpRequestError, match="歧义"):
         settlement._index_order_identities(runtime, [runtime.broker._convert_order(changed(broker.order, SessionID=9))])
     with pytest.raises(CtpRequestError, match="唯一"):
-        settlement.identify_trade(runtime.ledger, runtime.broker._convert_trade(broker.trade))
-    assert runtime.ledger.orders_blocked()
+        settlement.identify_trade(runtime.broker.reports, runtime.broker._convert_trade(broker.trade))
+    assert runtime.broker.reports.orders_blocked()
     with pytest.raises(CtpRequestError, match="歧义"):
         _require_ctp_order_ready(runtime)
 
@@ -181,19 +189,19 @@ def test_late_trade_already_in_account_snapshot_is_not_counted_twice(broker):
     runtime.broker.on_order(order)
     ctp = (Turnover.aggregate(assets), clock_now_ms())
     with pytest.raises(AccountRevisionChanged):
-        runtime.ledger.remember_assets(assets, None, trading_day=runtime.broker._trading_day, settlement=ctp)
-    confirmed = [settlement.identify_trade(runtime.ledger, runtime.broker._convert_trade(trade))]
-    runtime.ledger.remember_assets(
+        runtime.broker.reports.on_assets(assets, None, trading_day=runtime.broker._trading_day, settlement=ctp)
+    confirmed = [settlement.identify_trade(runtime.broker.reports, runtime.broker._convert_trade(trade))]
+    runtime.broker.reports.on_assets(
         assets, None, trading_day=runtime.broker._trading_day, settlement=ctp, confirmed=confirmed
     )
 
-    assert runtime.ledger.positions()[0].volume == 1
+    assert runtime.broker.reports.positions()[0].volume == 1
     runtime.broker._on_trade(changed(trade, TradeID="T2", Price=9100))
     runtime.broker._on_trade(trade)
     runtime.broker._on_trade(trade)
     runtime.broker.on_order(changed(order, VolumeTraded=2, OrderStatus=td.THOST_FTDC_OST_AllTraded))
-    assert runtime.ledger.positions()[0].volume == 2
-    assert runtime.ledger.positions()[0].position_cost == 271500
+    assert runtime.broker.reports.positions()[0].volume == 2
+    assert runtime.broker.reports.positions()[0].position_cost == 271500
 
 
 def test_trade_identity_is_shared_by_orders_and_fills():
@@ -201,24 +209,23 @@ def test_trade_identity_is_shared_by_orders_and_fills():
     fields = dict(trading_day="20260909", exchange_id="X", exchange_order_id="42")
     order = Order("other", "A", "BUY", "LIMIT", 1, 100, status="已成交", filled_volume=1, **fields)
     first = Trade("T1", "A", "L", trade_volume=1, trade_price=100, direction="BUY", offset="OPEN", **fields)
-    terms = (10, False, False)
     for order_first in (True, False):
-        ledger = AccountLedger()
+        ledger = StandaloneReports()
         if order_first:
-            ledger.report(order, None, False, "")
+            ledger.on_order(order)
             with pytest.raises(RuntimeError):
-                ledger.record_trade(first, terms, None)
+                ledger.on_trade(first, unit=10)
         else:
-            ledger.record_trade(first, terms, None)
+            ledger.on_trade(first, unit=10)
             with pytest.raises(RuntimeError):
-                ledger.report(order, None, False, "")
+                ledger.on_order(order)
         assert ledger.orders_blocked()
 
     second = copy_data(first, update={"trade_id": "T2", "order_id": ""})
     for rows in ((first, second), (second, first)):
-        ledger = AccountLedger()
+        ledger = StandaloneReports()
         for row in rows:
-            ledger.record_trade(row, terms, None)
+            ledger.on_trade(row, unit=10)
         assert not ledger.orders_blocked()
         assert sorted(t.trade_id for t in ledger.order_trades(("A", "L"))) == ["T1", "T2"]
 
@@ -226,13 +233,11 @@ def test_trade_identity_is_shared_by_orders_and_fills():
 @pytest.mark.parametrize("local_id", ["L", ""])
 def test_booked_trade_price_conflict_blocks_orders(local_id):
     """无论是否提供本地编号，重复成交不能改变已记账价格。"""
-    ledger = AccountLedger()
+    ledger = StandaloneReports()
     fields = dict(trading_day="20260909", exchange_id="X", exchange_order_id="42")
     trade = Trade("T", "A", "L", trade_volume=1, trade_price=100, direction="BUY", offset="OPEN", **fields)
-    ledger.record_trade(trade, (10, False, False), None)
+    ledger.on_trade(trade, unit=10)
     with pytest.raises(RuntimeError):
-        ledger.record_trade(
-            copy_data(trade, update={"trade_price": 110, "order_id": local_id}), (10, False, False), None
-        )
+        ledger.on_trade(copy_data(trade, update={"trade_price": 110, "order_id": local_id}), unit=10)
     assert ledger.orders_blocked()
     assert [t.trade_price for t in ledger.order_trades(("A", "L"))] == [100]
