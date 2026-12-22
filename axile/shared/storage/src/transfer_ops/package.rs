@@ -43,12 +43,12 @@ fn iso(time: DateTime<FixedOffset>) -> String {
     )
 }
 #[derive(Clone, Deserialize, Serialize)]
-pub(super) struct Entry {
+pub struct Entry {
     pub size: u64,
     pub sha256: String,
 }
 #[derive(Deserialize, Serialize)]
-pub(super) struct Manifest {
+pub struct Manifest {
     pub format: u32,
     pub batch: String,
     pub source_id: String,

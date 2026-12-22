@@ -46,6 +46,7 @@ impl Changes {
         let pending = rows.clone();
         connection.update_hook(Some(move |action, _: &str, table: &str, row| {
             let change = match table {
+                "account" => ("account", row),
                 "account_analysis" => ("account_analysis", row),
                 "target_weight_snapshot" => ("target_weight_snapshot", row),
                 "account_asset_snapshot" => ("account_asset_snapshot", row),
@@ -72,7 +73,7 @@ impl Changes {
         let mut changes = BTreeSet::new();
         for &(table, row) in self.rows.lock().unwrap().iter() {
             let account: i64 = match table {
-                "account_analysis" | "feed" | "system_notification_state" => row,
+                "account" | "account_analysis" | "feed" | "system_notification_state" => row,
                 _ => {
                     let sql = format!("SELECT account_id FROM {table} WHERE rowid=?1");
                     let Ok(Some(id)) =

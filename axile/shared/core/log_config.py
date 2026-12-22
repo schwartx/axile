@@ -2,7 +2,6 @@
 
 参考:
 - https://github.com/MatthewScholefield/loguru-logging-intercept/blob/main/loguru_logging_intercept.py
-- https://github.com/MatthewScholefield/uvicorn-loguru-integration/blob/main/uvicorn_loguru_integration.py.
 """
 
 import atexit
@@ -43,8 +42,6 @@ class InterceptHandler(logging.Handler):
 
 LOGGING_MODULES = (
     "",
-    "uvicorn.error",
-    "uvicorn.access",
     "sqlalchemy.engine.Engine",
 )
 
@@ -54,17 +51,10 @@ MODULE_LOG_LEVELS = {
     "urllib3": logging.WARNING,
     "httpx": logging.WARNING,
     "httpcore": logging.WARNING,
-    "uvicorn.access": logging.WARNING,
-    "starlette.middleware.errors": logging.WARNING,
     "sqlalchemy": logging.WARNING,
     "sqlalchemy.engine.Engine": logging.WARNING,
     "sqlalchemy.pool": logging.WARNING,
     "aiosqlite": logging.WARNING,
-}
-
-SUPPRESSED_INFO_LOGGERS = {
-    "uvicorn.access",
-    "starlette.middleware.errors",
 }
 
 
@@ -87,18 +77,14 @@ _COMPONENT_PREFIXES: tuple[tuple[str, LogComponent], ...] = (
     ("axile.brokers.ctp", LogComponent.CTP),
     ("axile.brokers.gm", LogComponent.GM),
     ("axile.brokers.tq", LogComponent.TQ),
-    ("axile.main.api", LogComponent.API),
+    ("axile.main.adapters", LogComponent.API),
     ("axile.account.process", LogComponent.WORKER),
     ("axile.account.schedule", LogComponent.SCHEDULER),
-    ("axile.main.error_notifications", LogComponent.NOTIFICATION),
-    ("axile.main.feishu_notifications", LogComponent.NOTIFICATION),
     ("axile.main.execution", LogComponent.EXECUTION),
     ("axile.account", LogComponent.EXECUTION),
     ("sqlalchemy", LogComponent.DATABASE),
     ("aiosqlite", LogComponent.DATABASE),
     ("axile.shared.scheduler", LogComponent.SCHEDULER),
-    ("uvicorn", LogComponent.SERVICE),
-    ("starlette", LogComponent.SERVICE),
 )
 
 
@@ -166,15 +152,6 @@ def _exception_payload(exception: Any) -> dict[str, str] | None:
     }
 
 
-def _sink_filter(record: dict[str, Any]) -> bool:
-    """过滤低价值第三方日志，保留 WARNING 及以上."""
-    logger_name = record.get("name", "")
-    level_no = record["level"].no
-    if logger_name in SUPPRESSED_INFO_LOGGERS and level_no < logging.WARNING:
-        return False
-    return True
-
-
 def setup_logging() -> None:
     """安装进程内共享 sink；重复调用不创建重复写线程。"""
     global _sink
@@ -194,7 +171,6 @@ def setup_logging() -> None:
         "sink": _sink,
         "format": lambda record: "{message}",
         "level": level,
-        "filter": _sink_filter,
         "backtrace": False,
         "diagnose": False,
     }

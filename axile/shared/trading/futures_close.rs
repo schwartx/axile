@@ -9,7 +9,7 @@ const TODAY: &str = "today_first";
 
 #[cfg(feature = "python")]
 #[pyfunction]
-fn futures_close_presets(compressed: bool) -> &'static [u8] {
+pub(crate) fn futures_close_presets(compressed: bool) -> &'static [u8] {
     if compressed {
         include_bytes!(concat!(env!("OUT_DIR"), "/presets.json.zst"))
     } else {

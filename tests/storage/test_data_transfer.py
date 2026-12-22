@@ -7,19 +7,26 @@ from contextlib import closing
 
 import pytest
 
-from axile.main import data_transfer as transfer
 from axile.shared._native import _core
 
 
 @pytest.fixture
-def peers(tmp_path, monkeypatch):
+def peers(tmp_path):
     source = tmp_path / "source" / "axile.db"
     target = tmp_path / "target" / "axile.db"
     for p in (source, target):
         p.parent.mkdir()
         _core.migration_upgrade(str(p), "{}")
-    monkeypatch.setattr(transfer, "database_path", lambda: str(source))
     return source, target
+
+
+def transfer(path, action, **values):
+    request = {"action": action, "source_id": "1" * 32, **values}
+    return _core.transfer_data(str(path), json.dumps(request))
+
+
+def export(source):
+    return transfer(source, "export_package", plan={}, algorithm_directories=[])
 
 
 def seed(path, ident=1):
@@ -35,58 +42,58 @@ def seed(path, ident=1):
         )
 
 
-def test_reimport_deduplicates_and_disables_live_schedule(peers, monkeypatch):
+def test_reimport_deduplicates_and_disables_live_schedule(peers):
     source, target = peers
     seed(source)
     seed(source, 2)
-    package, manifest = transfer.export_package(transfer.TransferPlan())
-    with pytest.raises(ValueError):
-        transfer.acknowledge(
-            {"batch": manifest["batch"], "source_id": manifest["source_id"], "manifest_sha256": "forged"},
-            transfer.TransferPlan(execution_days=1),
+    report = export(source)
+    manifest = report["manifest"]
+    plan = {"execution_days": 1}
+    with pytest.raises(_core.NativeError, match="接收确认与本机数据包不符"):
+        transfer(
+            source,
+            "acknowledge",
+            receipt={"batch": manifest["batch"], "source_id": manifest["source_id"], "manifest_sha256": "forged"},
+            plan=plan,
         )
-    monkeypatch.setattr(transfer, "database_path", lambda: str(target))
-    receipt = transfer.import_package(package)
-    transfer.import_package(package)
+    receipt = transfer(target, "import_package", package=report["package"])["receipt"]
+    transfer(target, "import_package", package=report["package"])
     with closing(sqlite3.connect(target)) as c, c:
         assert c.execute("select count(*) from executerecord").fetchone() == (2,)
         assert json.loads(c.execute("select schedule from account_settings").fetchone()[0])["is_started"] is False
-    monkeypatch.setattr(transfer, "database_path", lambda: str(source))
-    transfer.acknowledge(receipt, transfer.TransferPlan(execution_days=1))
+    transfer(source, "acknowledge", receipt=receipt, plan=plan)
     with closing(sqlite3.connect(source)) as c, c:
         assert c.execute("select count(*) from executerecord").fetchone() == (1,)
 
 
-def test_receiver_changes_are_not_overwritten(peers, monkeypatch):
+def test_receiver_changes_are_not_overwritten(peers):
     source, target = peers
     seed(source)
-    package, _ = transfer.export_package(transfer.TransferPlan())
-    with monkeypatch.context() as receiver:
-        receiver.setattr(transfer, "database_path", lambda: str(target))
-        transfer.import_package(package)
+    transfer(target, "import_package", package=export(source)["package"])
     for path, owner in ((source, "source"), (target, "receiver")):
         with closing(sqlite3.connect(path)) as c, c:
             c.execute("UPDATE account SET name=? WHERE id=1", (owner,))
     seed(source, 2)
-    package, _ = transfer.export_package(transfer.TransferPlan())
-    monkeypatch.setattr(transfer, "database_path", lambda: str(target))
+    package = export(source)["package"]
     with pytest.raises(_core.NativeError, match="独立新增或修改"):
-        transfer.import_package(package)
+        transfer(target, "import_package", package=package)
     with closing(sqlite3.connect(target)) as c:
         assert c.execute("SELECT name FROM account WHERE id=1").fetchone() == ("receiver",)
         assert c.execute("SELECT count(*) FROM executerecord").fetchone() == (1,)
 
 
-def acknowledge_revision(target, plan, monkeypatch):
+def acknowledge_revision(source, target):
     staging = target.parent / "direct"
     staging.mkdir(exist_ok=True)
-    prepared = transfer._operation("prepare_direct", **transfer._plan_request(plan))
+    plan = {"execution_days": 1}
+    prepared = transfer(source, "prepare_direct", plan=plan)
     manifest = prepared["manifest"]
     (staging / "database.sqlite3").write_bytes(base64.b64decode(prepared["database"]))
-    with monkeypatch.context() as context:
-        context.setattr(transfer, "database_path", lambda: str(target))
-        receipt = transfer._install_direct(staging, manifest)
-    assert transfer.acknowledge(receipt, plan)["cleanup_pending"]
+    request = dict(staging=str(staging), manifest=manifest)
+    result = transfer(target, "import_direct", **request)
+    if result.get("rebuild_required"):
+        result = transfer(target, "import_direct", rebuild=True, **request)
+    assert transfer(source, "acknowledge", receipt=result["receipt"], plan=plan)["cleanup_pending"]
     return manifest
 
 
@@ -105,19 +112,18 @@ def append_late_events(source):
         )
 
 
-def test_direct_old_receipt_keeps_late_event_until_fresh_receipt(peers, monkeypatch):
+def test_direct_old_receipt_keeps_late_event_until_fresh_receipt(peers):
     source, target = peers
     for ident in (1, 2):
         seed(source, ident)
-    plan = transfer.TransferPlan(execution_days=1)
-    original = acknowledge_revision(target, plan, monkeypatch)
+    original = acknowledge_revision(source, target)
     append_late_events(source)
-    result = transfer._operation("cleanup_acknowledged", batch=original["batch"], source_id=original["source_id"])
+    result = transfer(source, "cleanup_acknowledged", batch=original["batch"])
     assert result["removed_executions"] == 0
     assert events(source) == ["late-event"]
-    fresh = acknowledge_revision(target, plan, monkeypatch)
+    fresh = acknowledge_revision(source, target)
     assert fresh["execution_digests"] != original["execution_digests"]
-    result = transfer._operation("cleanup_acknowledged", batch=fresh["batch"], source_id=fresh["source_id"])
+    result = transfer(source, "cleanup_acknowledged", batch=fresh["batch"])
     assert result["removed_executions"] == 1
     assert events(target) == ["late-event"]
     assert events(source) == []

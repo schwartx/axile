@@ -12,7 +12,7 @@ pub(crate) mod planning;
 pub(crate) mod pricing;
 pub(crate) mod driver;
 mod trade;
-pub(super) use trade::normalize;
+pub(crate) use trade::normalize;
 mod control;
 pub(crate) use control::Control;
 mod records;

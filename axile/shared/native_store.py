@@ -3,7 +3,6 @@
 import asyncio
 import json
 from collections.abc import Callable, Coroutine
-from threading import Event
 from typing import Any
 
 from axile.shared._native import _core
@@ -54,23 +53,3 @@ async def _drain_native(worker: asyncio.Task[Any]) -> None:
             break
     if not worker.cancelled():
         worker.exception()
-
-
-async def native_evidence_operation(request: object, cancelled: Event) -> Any:
-    """原生证据导出检查共享取消标记，结束线程后再向上传播取消。"""
-    from axile.shared.core.db import database_path
-
-    control = _core.EvidenceCancellation()
-    request_json = json.dumps(request, ensure_ascii=False, allow_nan=False)
-    worker = asyncio.create_task(asyncio.to_thread(_core.collect_evidence, database_path(), request_json, control))
-    try:
-        while not worker.done():
-            if cancelled.is_set():
-                control.cancel()
-                return await asyncio.shield(worker)
-            await asyncio.wait({worker}, timeout=0.05)
-        return worker.result()
-    except asyncio.CancelledError:
-        control.cancel()
-        await _drain_native(worker)
-        raise

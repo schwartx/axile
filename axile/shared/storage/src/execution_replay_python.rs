@@ -24,17 +24,7 @@ impl ReplayReadLease {
     #[new]
     fn new(py: Python<'_>, root: &str, account: u64, recording: &str) -> PyResult<Self> {
         py.detach(|| {
-            let directory = execution_replay::account_directory(Path::new(root), account, false)?;
-            execution_replay::identifier(recording)?;
-            let path = execution_replay::child_file(&directory, &format!(".raw-{recording}.lock"))?;
-            let file = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(path)
-                .map_err(execution_replay::io_error)?;
-            fs2::FileExt::try_lock_shared(&file).map_err(execution_replay::io_error)?;
+            let file = execution_replay::ReplayIndex::pin(Path::new(root), account, recording)?;
             Ok(Self { _lock: file })
         })
         .map_err(raise)
@@ -46,19 +36,7 @@ impl ReplayReadOwner {
     #[new]
     fn new(py: Python<'_>, root: &str) -> PyResult<Self> {
         py.detach(|| {
-            let directory = Path::new(root)
-                .canonicalize()
-                .map_err(execution_replay::io_error)?;
-            let path = execution_replay::child_file(&directory, ".read-owner-v2.lock")?;
-            let file = std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(path)
-                .map_err(execution_replay::io_error)?;
-            fs2::FileExt::try_lock_exclusive(&file).map_err(|_| {
-                execution_replay::failure("BUSY", "read executor still owns replay I/O")
-            })?;
+            let file = execution_replay::ReplayIndex::claim_owner(Path::new(root))?;
             Ok(Self { _lock: file })
         })
         .map_err(raise)

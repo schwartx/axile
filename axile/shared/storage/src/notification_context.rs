@@ -6,7 +6,7 @@ use crate::error::AnalysisError;
 use crate::json_codec::number_value;
 use serde_json::{json, Map, Value};
 
-pub(crate) fn build(request: &Value) -> Result<Value, AnalysisError> {
+pub fn build(request: &Value) -> Result<Value, AnalysisError> {
     let text = |field| {
         request.get(field).and_then(Value::as_str).ok_or_else(|| {
             AnalysisError::new("NOTIFICATION_INPUT", format!("{field} must be text"))

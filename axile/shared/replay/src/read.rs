@@ -1,3 +1,13 @@
+use std::{
+    fs::{File, OpenOptions},
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
+
 use crate::common::{failure, ReplayResult};
 use rusqlite::{types::Value, Connection, OpenFlags};
 use serde_json::Value as Json;
@@ -91,21 +101,109 @@ impl ReplayIndex {
         db.execute_batch("BEGIN").map_err(error)?;
         Ok(Self(db))
     }
-    pub fn lookup(
-        &self,
-        operation: &str,
-        parameters: &str,
-    ) -> ReplayResult<(Vec<String>, Vec<Vec<Value>>)> {
-        if parameters.len() > 600 * 1024 {
-            return Err(failure("BUDGET", "replay lookup parameters"));
-        }
-        lookup_rows(
-            &self.0,
-            operation,
-            serde_json::from_str(parameters).map_err(error)?,
-        )
+    pub fn metadata(&self, request: &Json, budget: &ReadBudget) -> ReplayResult<Json> {
+        let out = crate::pages::metadata(&self.0, request, budget);
+        budget.check()?;
+        out
     }
-    pub fn locations(&self, request: &Json) -> ReplayResult<serde_json::Map<String, Json>> {
-        crate::pages::locations(&self.0, request)
+
+    pub fn claim_owner(root: &Path) -> ReplayResult<File> {
+        let directory = root.canonicalize().map_err(crate::io_error)?;
+        let path = crate::child_file(&directory, ".read-owner-v2.lock")?;
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+            .map_err(crate::io_error)?;
+        fs2::FileExt::try_lock_exclusive(&file)
+            .map_err(|_| failure("BUSY", "read executor still owns replay I/O"))?;
+        Ok(file)
+    }
+
+    pub fn pin(root: &Path, account: u64, recording: &str) -> ReplayResult<File> {
+        let directory = crate::account_directory(root, account, false)?;
+        crate::identifier(recording)?;
+        let path = crate::child_file(&directory, &format!(".raw-{recording}.lock"))?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+            .map_err(crate::io_error)?;
+        fs2::FileExt::try_lock_shared(&file).map_err(crate::io_error)?;
+        Ok(file)
+    }
+}
+
+/// SQLite reports in groups of 100 instructions. Charge the unfinished group even on cancellation.
+pub struct ReadBudget {
+    started: Instant,
+    deadline: Mutex<Instant>,
+    remaining: usize,
+    canceled: AtomicBool,
+    steps: AtomicUsize,
+    bytes: AtomicUsize,
+}
+
+impl ReadBudget {
+    pub const STEPS: usize = 200_000;
+
+    pub fn new(remaining: usize, deadline: Instant) -> Arc<Self> {
+        Arc::new(Self {
+            started: Instant::now(),
+            deadline: Mutex::new(deadline),
+            remaining,
+            canceled: false.into(),
+            steps: 100.into(),
+            bytes: 0.into(),
+        })
+    }
+
+    pub fn usage(&self) -> (usize, usize) {
+        (self.steps.load(Relaxed), self.bytes.load(Relaxed))
+    }
+
+    pub fn renew(&self, deadline: Instant) {
+        *self.deadline.lock().unwrap() = deadline;
+    }
+
+    pub fn cancel(&self) {
+        self.canceled.store(true, Relaxed);
+    }
+
+    pub fn canceled(&self) -> bool {
+        self.canceled.load(Relaxed) || Instant::now() >= *self.deadline.lock().unwrap()
+    }
+
+    pub fn check(&self) -> ReplayResult<()> {
+        let steps = self.steps.load(Relaxed);
+        if self.canceled() {
+            return Err(failure("READ_CANCELED", "409"));
+        }
+        if steps > self.remaining {
+            return Err(failure("ROOT_INDEX_BUDGET", "413"));
+        }
+        if steps > Self::STEPS {
+            return Err(failure("INDEX_BUDGET", "413"));
+        }
+        if self.started.elapsed() > Duration::from_secs(2) {
+            return Err(failure("INDEX_DEADLINE", "408"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn charge(&self, steps: usize, bytes: usize) -> ReplayResult<()> {
+        self.bytes.fetch_add(bytes, Relaxed);
+        self.steps.fetch_add(steps, Relaxed);
+        self.check()
+    }
+
+    pub fn progress(
+        self: &Arc<Self>,
+    ) -> impl FnMut() -> bool + Send + std::panic::RefUnwindSafe + 'static {
+        let budget = self.clone();
+        move || budget.charge(100, 0).is_err()
     }
 }

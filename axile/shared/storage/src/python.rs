@@ -8,8 +8,6 @@ use pyo3::Py;
 use rusqlite::Connection;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 
 use crate::error::AnalysisError;
 use crate::performance::{self, PerformanceRequest, SourceVersionCheck};
@@ -45,25 +43,6 @@ pub fn raise(error: AnalysisError) -> PyErr {
 #[pyclass]
 struct Store {
     path: PathBuf,
-}
-
-#[pyclass]
-struct EvidenceCancellation {
-    cancelled: Arc<AtomicBool>,
-}
-
-#[pymethods]
-impl EvidenceCancellation {
-    #[new]
-    fn new() -> Self {
-        Self {
-            cancelled: Arc::new(AtomicBool::new(false)),
-        }
-    }
-
-    fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Relaxed);
-    }
 }
 
 #[pymethods]
@@ -370,26 +349,6 @@ business_operations! { register_bytes_operations, business_bytes_operation, PyBy
     account_changes_json => crate::accounts::changes::list_json,
 }
 
-#[pyfunction]
-#[pyo3(signature = (path, request_json, control=None))]
-fn collect_evidence(
-    py: Python<'_>,
-    path: String,
-    request_json: &str,
-    control: Option<&EvidenceCancellation>,
-) -> PyResult<Py<PyAny>> {
-    let cancelled = control
-        .map(|control| Arc::clone(&control.cancelled))
-        .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
-    let result = py
-        .detach(|| {
-            let request = business_request("collect_evidence", request_json)?;
-            crate::evidence_ops::collect_evidence_with_control(&path, &request, &cancelled)
-        })
-        .map_err(raise)?;
-    json_to_py(py, &result)
-}
-
 business_operations! { register_json_operations, business_json_operation, PyBytes;
     list_execution_events_json => crate::audit_ops::list_execution_events_json,
     list_execution_artifacts_json => crate::audit_ops::list_execution_artifacts_json,
@@ -601,7 +560,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     m.add_class::<Store>()?;
     m.add("TRANSFER_PACKAGE_VERSION", 1)?;
-    m.add_class::<EvidenceCancellation>()?;
     crate::control_policy_python::register(m)?;
     crate::logging_python::register(m)?;
     crate::execution_replay_python::register(m)?;
@@ -612,8 +570,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     register_business_operations(m)?;
     register_json_operations(m)?;
     register_bytes_operations(m)?;
-    m.add_function(wrap_pyfunction!(collect_evidence, m)?)?;
-    m.add_class::<crate::evidence_zip::EvidenceZip>()?;
     m.add_function(wrap_pyfunction!(project_target_view, m)?)?;
     m.add_function(wrap_pyfunction!(execution_notification_context, m)?)?;
     m.add_function(wrap_pyfunction!(execution_result_view, m)?)?;

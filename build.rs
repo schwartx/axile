@@ -34,7 +34,7 @@ fn main() {
         config.extern_path(".axile.quota.v1", "::axile_storage::quota");
         #[cfg(feature = "python")]
         {
-            config.type_attribute(".axile.account.v1.Income", "#[derive(pyo3::IntoPyObject)]");
+            config.type_attribute(".axile.account.v1.Income", "#[derive(serde::Serialize)]");
             config.type_attribute(
                 ".axile.account.v1.Instrument",
                 r#"#[pyo3::pyclass(frozen, eq, from_py_object, module = "axile.shared._native")]"#,

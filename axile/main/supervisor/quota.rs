@@ -4,8 +4,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axile_storage::{QuotaMonitor, QuotaSample};
-use pyo3::prelude::*;
-use pyo3_async_runtimes::tokio::future_into_py;
 use tokio::sync::{watch, Mutex as AsyncMutex, Notify};
 use tokio::task::JoinSet;
 
@@ -14,8 +12,8 @@ use super::{internal, observation, Manager, Result};
 
 struct Published {
     version: u64,
-    snapshot: Vec<u8>,
-    update: Option<Vec<u8>>,
+    snapshot: Arc<str>,
+    update: Option<Arc<str>>,
 }
 
 pub(super) struct Monitor {
@@ -99,8 +97,13 @@ impl Monitor {
         if let Some(snapshot) = frames.snapshot {
             self.latest.send_replace(Some(Arc::new(Published {
                 version: frames.version,
-                snapshot,
-                update: frames.update,
+                snapshot: String::from_utf8(snapshot).map_err(internal)?.into(),
+                update: frames
+                    .update
+                    .map(String::from_utf8)
+                    .transpose()
+                    .map_err(internal)?
+                    .map(Into::into),
             })));
         }
         Ok(frames.account)
@@ -109,36 +112,30 @@ impl Monitor {
     pub async fn subscribe(&self, owner: &Manager) -> Result<Feed> {
         let rx = self.latest.subscribe();
         self.refresh(owner, None).await?;
-        Ok(Feed(Arc::new(AsyncMutex::new((rx, None)))))
+        Ok(Feed { rx, last: None })
     }
 }
 
-type Cursor = (watch::Receiver<Option<Arc<Published>>>, Option<u64>);
+pub(super) struct Feed {
+    rx: watch::Receiver<Option<Arc<Published>>>,
+    last: Option<u64>,
+}
 
-#[pyclass(frozen)]
-pub(super) struct Feed(Arc<AsyncMutex<Cursor>>);
-
-#[pymethods]
 impl Feed {
-    fn next<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let cursor = self.0.clone();
-        future_into_py(py, async move {
-            let mut cursor = cursor.lock().await;
-            let (rx, last) = &mut *cursor;
-            while rx.changed().await.is_ok() {
-                let current = rx.borrow_and_update().clone().unwrap();
-                if *last == Some(current.version) {
-                    continue;
-                }
-                let previous = last.replace(current.version);
-                if previous.is_some_and(|v| v + 1 == current.version) {
-                    if let Some(update) = &current.update {
-                        return Ok(Some(("update", update.clone())));
-                    }
-                }
-                return Ok(Some(("snapshot", current.snapshot.clone())));
+    pub async fn next(&mut self) -> Option<(&'static str, Arc<str>)> {
+        while self.rx.changed().await.is_ok() {
+            let current = self.rx.borrow_and_update().clone()?;
+            if self.last == Some(current.version) {
+                continue;
             }
-            Ok(None)
-        })
+            let previous = self.last.replace(current.version);
+            if previous.is_some_and(|v| v + 1 == current.version) {
+                if let Some(update) = &current.update {
+                    return Some(("update", update.clone()));
+                }
+            }
+            return Some(("snapshot", current.snapshot.clone()));
+        }
+        None
     }
 }

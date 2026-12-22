@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, Offset, TimeZone};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, Offset, TimeZone, Utc};
 use chrono_tz::Tz;
 use rusqlite::{params, types::Value as SqlValue, Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
@@ -265,15 +265,27 @@ fn preflight(
     Ok(())
 }
 
-fn window_boundary(value: &Value) -> Result<i64, AnalysisError> {
-    if let Some(ms) = value.as_i64() {
-        return crate::time_us::from_millis(ms).map_err(invalid);
-    }
-    let micros = (value.as_f64().ok_or_else(|| invalid("window boundary"))? * 1000.0).round();
-    if !micros.is_finite() || micros < i64::MIN as f64 || micros >= i64::MAX as f64 {
-        return Err(invalid("window boundary overflows microseconds"));
-    }
-    Ok(micros as i64)
+/// 历史桶允许只保存日期、小时或分钟，调用处先统一日期与时间分隔符。
+pub fn evidence_naive_time(raw: &str) -> Option<NaiveDateTime> {
+    ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%dT%H:%M", "%Y-%m-%dT%H"]
+        .iter()
+        .find_map(|pattern| NaiveDateTime::parse_from_str(raw, pattern).ok())
+        .or_else(|| {
+            NaiveDate::parse_from_str(raw, "%Y-%m-%d")
+                .ok()?
+                .and_hms_opt(0, 0, 0)
+        })
+}
+
+/// 日期发现和计数对账同用 ZoneInfo 的 fold=0，缺口沿用跳时前的偏移。
+pub fn evidence_local_time(time: NaiveDateTime, zone: Tz) -> Option<DateTime<Utc>> {
+    let offset = (0..=24).find_map(|hours| {
+        let prior = time.checked_sub_signed(chrono::Duration::hours(hours))?;
+        zone.offset_from_local_datetime(&prior).earliest()
+    })?;
+    DateTime::from_timestamp_micros(
+        time.and_utc().timestamp_micros() - i64::from(offset.fix().local_minus_utc()) * 1_000_000,
+    )
 }
 
 struct Window<'a> {
@@ -292,54 +304,21 @@ impl<'a> Window<'a> {
             .map_err(invalid)?;
         Ok(Self {
             request,
-            start: window_boundary(&request["start_ms"])?,
-            end: window_boundary(&request["end_ms"])?,
+            start: crate::time_us::from_millis(integer(request, "start_ms")?).map_err(invalid)?,
+            end: crate::time_us::from_millis(integer(request, "end_ms")?).map_err(invalid)?,
             zone,
         })
     }
     fn time(&self, value: &Value) -> Option<i64> {
         let raw = value.as_str()?;
+        let Some(zone) = self.zone else {
+            return crate::time_us::parse(raw).ok();
+        };
         let normalized = raw.replacen(' ', "T", 1);
         if let Ok(parsed) = DateTime::parse_from_rfc3339(&normalized) {
             return Some(parsed.timestamp_micros());
         }
-        let naive = ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%dT%H:%M", "%Y-%m-%dT%H"]
-            .iter()
-            .find_map(|pattern| NaiveDateTime::parse_from_str(&normalized, pattern).ok())
-            .or_else(|| {
-                NaiveDate::parse_from_str(&normalized, "%Y-%m-%d")
-                    .ok()?
-                    .and_hms_opt(0, 0, 0)
-            })?;
-        let offset = if let Some(zone) = self.zone {
-            // fold=0 采用较早一侧;跳时缺口沿用跳时前的 offset。
-            let offset = zone
-                .offset_from_local_datetime(&naive)
-                .earliest()
-                .or_else(|| {
-                    (1..=24).find_map(|hours| {
-                        zone.offset_from_local_datetime(&(naive - chrono::Duration::hours(hours)))
-                            .earliest()
-                    })
-                })?;
-            offset.fix().local_minus_utc() as i64
-        } else {
-            let key = naive.format("%Y-%m-%dT%H:%M:%S").to_string();
-            self.request["local_offsets"]
-                .as_array()?
-                .iter()
-                .rev()
-                .find(|row| {
-                    row[0]
-                        .as_str()
-                        .is_some_and(|boundary| boundary <= key.as_str())
-                })?[1]
-                .as_i64()?
-        };
-        naive
-            .and_utc()
-            .timestamp_micros()
-            .checked_sub(offset.checked_mul(1_000_000)?)
+        evidence_local_time(evidence_naive_time(&normalized)?, zone).map(|t| t.timestamp_micros())
     }
     fn coarse(&self, column: &str) -> Result<(String, Vec<SqlValue>), AnalysisError> {
         Ok((

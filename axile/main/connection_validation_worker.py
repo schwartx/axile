@@ -1,19 +1,11 @@
-"""隔离原生 SDK；通过私有 Pipe 传递凭据与安全阶段事件。"""
+"""隔离原生 SDK；只通过私有管道接收配置，返回进度及表格。"""
 
-from __future__ import annotations
-
+import json
 import os
 import signal
+import sys
 import tempfile
 import threading
-import traceback
-from multiprocessing.connection import Connection
-from pathlib import Path
-
-from loguru import logger
-
-from axile.brokers.connection_progress import connection_step_error
-from axile.shared.serialization import from_payload, to_payload
 
 
 def _stop(_signum: int, _frame: object) -> None:
@@ -21,55 +13,65 @@ def _stop(_signum: int, _frame: object) -> None:
     raise SystemExit(0)
 
 
-def validation_worker(connection: Connection) -> None:
-    """运行单个验证会话；柜台错误原文与结构化阶段结果一并返回。"""
-    logger.remove()
-    # 原生库可能直接写 stdout/stderr；凭据和原始柜台响应不可进入服务日志。
-    with open(os.devnull, "w") as sink:
-        os.dup2(sink.fileno(), 1)
-        os.dup2(sink.fileno(), 2)
-    if os.name != "nt":
-        signal.signal(signal.SIGTERM, _stop)
+def main() -> None:
+    """一次进程只验证一个配置，退出时关闭进度管道。"""
+    # 先隔离 SDK 的原生输出，避免凭据和柜台响应写进服务日志或进度通道。
+    with os.fdopen(os.dup(1), "wb") as output:
+        with open(os.devnull, "w") as sink:
+            os.dup2(sink.fileno(), 1)
+            os.dup2(sink.fileno(), 2)
+        if os.name != "nt":
+            signal.signal(signal.SIGTERM, _stop)
+        request = json.load(sys.stdin.buffer)
+        tempfile.tempdir = request["temp_dir"]
+        _validate(request, output)
+
+
+def _validate(request, output) -> None:
+    from axile.brokers import get_broker_plugin
+    from axile.brokers.connection_progress import ConnectionProgressTracker, ConnectionRun, connection_step_error
+    from axile.shared.serialization import from_payload, to_payload
+
+    run = from_payload(ConnectionRun, request["progress"])
+    tracker = ConnectionProgressTracker(run.broker_type, "validation", run=run)
     lock = threading.Lock()
 
-    def send(event: dict[str, object]) -> None:
+    def send(step=None):
+        data = tracker.snapshot()
+        if step in tracker.tables:
+            data["tables"] = {step: to_payload(tracker.tables[step], mode="json")}
+        output.write(json.dumps(data, ensure_ascii=False, allow_nan=False).encode() + b"\n")
+        output.flush()
+
+    def report(step, status, details=None):
         with lock:
-            connection.send(event)
+            if run.status not in {"queued", "running"} or status not in {"running", "passed"}:
+                return
+            if not any(item.id == step for item in run.steps):
+                return
+            run.status = "running"
+            tracker.step(step, status, details if isinstance(details, dict) else None)
+            send(step)
 
     try:
-        request: dict[str, object] = connection.recv()
-        tempfile.tempdir = request["temp_dir"]
-        from axile.brokers import get_broker_plugin
-
-        broker_type = request["broker_type"]
-        if not isinstance(broker_type, str):
-            raise ValueError("连接验证缺少交易接口标识")
-        plugin = get_broker_plugin(broker_type)
+        plugin = get_broker_plugin(run.broker_type)
         config = from_payload(plugin.account_config_model, request["account_config"])
         validate = plugin.validate_connection
         if validate is None:
             raise RuntimeError("交易接口未声明验证器")
-
-        def report(step, status, details=None):
-            send({"step": step, "status": status, "details": details})
-
         validate(config, report)
-        send({"result": "succeeded"})
-    except Exception as exc:  # noqa: BLE001 - 在进程边界组装结构化错误
-        error = connection_step_error(exc)
-        send(
-            {
-                **to_payload(error, mode="json"),
-                "result": "failed",
-                # 仅保留异常类型及代码位置；不包含异常原文、源码行或局部变量。
-                "diagnostic": {
-                    "exception_type": type(exc).__name__,
-                    "frames": [
-                        f"{Path(frame.filename).name}:{frame.lineno}:{frame.name}"
-                        for frame in traceback.extract_tb(exc.__traceback__)[-8:]
-                    ],
-                },
-            }
-        )
-    finally:
-        connection.close()
+    except Exception as exc:  # noqa: BLE001 - 在进程边界保留原始诊断
+        with lock:
+            error = connection_step_error(exc)
+            if not any(step.status != "pending" for step in run.steps):
+                error.message = "连接验证初始化失败"
+            tracker.finish("failed", error)
+            send()
+    else:
+        with lock:
+            tracker.finish()
+            send()
+
+
+if __name__ == "__main__":
+    main()

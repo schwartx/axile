@@ -80,10 +80,23 @@ pub fn open(path: &str, r: &Value) -> Result<Value> {
 
 /// 锁随文件句柄释放，保留文件以免跨进程同时锁住不同 inode。
 pub fn lock_account(database: &Path, account: i64) -> std::io::Result<std::fs::File> {
+    lock(database, &format!("account-{account}"))
+}
+
+pub fn lock_supervisor(database: &Path) -> std::io::Result<std::fs::File> {
+    lock(database, "supervisor").map_err(|error| match error.kind() {
+        std::io::ErrorKind::WouldBlock => {
+            std::io::Error::new(error.kind(), "该数据库已有主进程在运行")
+        }
+        _ => error,
+    })
+}
+
+fn lock(database: &Path, key: &str) -> std::io::Result<std::fs::File> {
     let database = database.canonicalize()?;
     let mut name = std::ffi::OsString::from(".");
     name.push(database.file_name().unwrap());
-    name.push(format!(".account-{account}.lock"));
+    name.push(format!(".{key}.lock"));
     let file = std::fs::OpenOptions::new()
         .read(true)
         .append(true)

@@ -98,7 +98,7 @@ fn preview(c: &Connection, account: i64, key: &str, q: &Value) -> Result<Value, 
     )
 }
 
-pub(crate) fn operation(path: &str, q: &Value) -> Result<Value, AnalysisError> {
+pub fn operation(path: &str, q: &Value) -> Result<Value, AnalysisError> {
     let path = Path::new(path);
     let account = q["account_id"]
         .as_i64()

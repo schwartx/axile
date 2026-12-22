@@ -1,8 +1,9 @@
-"""静态检查公共源码与前端 HTTP 响应投影。"""
+"""静态检查公共源码与主进程 HTTP 服务边界。"""
 
 import ast
 import re
 import subprocess
+import tomllib
 from pathlib import Path
 
 _DIGEST_API = "cryp" + "to"
@@ -33,30 +34,29 @@ def private_sources():
             yield relative
 
 
-def response_models():
-    """定位路由装饰器显式指定或通过返回类型推导的响应模型。"""
-    methods = {"get", "post", "put", "patch", "delete", "head", "options", "trace", "api_route"}
-    responses = {"Response", "StreamingResponse", "FileResponse", "JSONResponse", "PlainTextResponse"}
-    for path in Path("axile/main/api/routes").rglob("*.py"):
-        for node in ast.walk(ast.parse(path.read_text())):
-            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+def python_web_servers():
+    """主进程的请求处理由 Axum 统一承接。"""
+    frameworks = {"fastapi", "starlette", "uvicorn"}
+    project = Path("pyproject.toml")
+    for dependency in tomllib.loads(project.read_text(encoding="utf-8"))["project"]["dependencies"]:
+        name = re.split(r"[^a-z0-9_.-]", dependency.casefold(), maxsplit=1)[0]
+        if name in frameworks:
+            yield f"{project}: Python web server dependency {name}"
+    for path in Path("axile").rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                modules = [item.name for item in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                modules = [node.module]
+            else:
                 continue
-            for call in node.decorator_list:
-                if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
-                    continue
-                if call.func.attr not in methods:
-                    continue
-                model = next((kw.value for kw in call.keywords if kw.arg == "response_model"), None)
-                if model is None:
-                    model = node.returns
-                    if model is None or ast.unparse(model) in responses:
-                        continue
-                if ast.unparse(model) != "None":
-                    yield path, node.name, call.lineno
+            for module in modules:
+                if module.split(".")[0] in frameworks:
+                    yield f"{path}:{node.lineno}: Python web server import {module}"
 
 
 if __name__ == "__main__":
     errors = [f"{path}: private broker term" for path in private_sources()]
-    errors.extend(f"{path}:{line}: {name} sets or infers a response model" for path, name, line in response_models())
+    errors.extend(python_web_servers())
     if errors:
         raise SystemExit("\n".join(sorted(errors)))

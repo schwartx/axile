@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any, cast
 
 from msgspec import UNSET
@@ -23,8 +22,6 @@ from axile.shared.db.models.account_validation import _check_algorithm_broker_co
 from axile.shared.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATION_CODE
 from axile.shared.market import CN_STOCK
 from axile.shared.notification_function import validate_notification_function
-from axile.shared.protocol import account_pb2 as pb
-from axile.shared.protocol.transport import encode
 from axile.shared.serialization import from_payload, parse_input, provided_fields, to_payload
 
 
@@ -105,38 +102,6 @@ def normalize_futures_controls(data: dict[str, Any], broker_type: str, previous:
         existing = set(getattr(previous, field, None) or [])
         normalized = (code if code in existing else normalize_algorithm_scope(plugin, code) for code in values)
         data[field] = list(dict.fromkeys(normalized))
-
-
-async def validate_update(account_id: int, payload: bytes) -> bytes:
-    """在 WebSocket 输入边界校验账户表单与用户脚本。账户只接收规范化补丁。"""
-    from axile.shared.repositories import get_account
-
-    request = pb.ConfigUpdate.FromString(payload)
-    current = await get_account(account_id)
-    if not current or current.archived_at:
-        raise LookupError("账户不存在")
-    try:
-        patch = parse_input(AccountUpdate, json.loads(request.patch_json))
-        data = await prepare_patch(current, patch)
-        # 依赖现有凭据或算法的校验结果只适用于这次读取的配置。
-        if data.keys() & {
-            "broker_type",
-            "market",
-            "account_config",
-            "broker_options",
-            "algorithm",
-            "empty_positions_algorithm",
-            "algorithm_schedule",
-            "product_algorithms",
-            "account_control_preset",
-            "forbidden_symbols",
-            "risk_symbols",
-            "feishu_key",
-        }:
-            data["_expected_updated_at"] = current.updated_at
-    except (AccountControlConfigError, ValueError, TypeError) as exc:
-        data = {"_error": account_input_error_detail(exc, None)}
-    return pb.ConfigUpdate(patch_json=encode(data)).SerializeToString()
 
 
 async def prepare_patch(current: Account, patch: AccountUpdate) -> dict[str, Any]:

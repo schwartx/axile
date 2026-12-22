@@ -1,30 +1,18 @@
 //! 只读预览与账户共享 Cron、市场判断及补发截止时间，不创建账户或持久化任务。
 use super::{effective, market, midnight, plan_steps, time, Cron, Local};
-use crate::runtime::{clock::iso, codec::payload, Error};
+use crate::runtime::{clock::iso, Result};
 use axile_accounting::market::{CalendarStatus, MarketSchedule, MarketSession};
-use axile_storage::python::json_to_py;
-use chrono::{Duration, FixedOffset, NaiveDateTime};
+use chrono::Duration;
 use pyo3::{exceptions::PyValueError, prelude::*};
 use serde_json::{json, Value};
 
-fn shanghai(value: NaiveDateTime) -> Local {
-    value
-        .and_local_timezone(FixedOffset::east_opt(8 * 3600).unwrap())
-        .unwrap()
-}
-
-fn invalid(error: Error) -> PyErr {
-    PyValueError::new_err(error.message)
-}
-
 #[pyfunction]
 fn validate_account_cron(expr: &str) -> PyResult<()> {
-    Cron::parse(expr).map_err(invalid)?;
+    Cron::parse(expr).map_err(|error| PyValueError::new_err(error.message))?;
     Ok(())
 }
 
-#[pyclass(frozen, module = "axile.shared._native._trading")]
-struct SchedulePreview {
+pub(crate) struct SchedulePreview {
     schedule: MarketSchedule,
     windows: Vec<(u16, u16)>,
     cron: Cron,
@@ -72,21 +60,14 @@ impl SchedulePreview {
             "phase": market.phase,
         })
     }
-}
 
-#[pymethods]
-impl SchedulePreview {
-    #[new]
-    fn new(
-        schedule: &str,
-        config: &Bound<'_, PyAny>,
+    pub fn new(
+        schedule: MarketSchedule,
+        config: &Value,
         supplement: Option<(u8, u8)>,
-    ) -> PyResult<Self> {
-        let schedule = schedule.parse().map_err(PyValueError::new_err)?;
-        let config = payload(config)?;
+    ) -> Result<Self> {
         let windows = market::windows(schedule, &config["broker_options"], false);
-        let expr = effective(&config, schedule).map_err(invalid)?;
-        let cron = Cron::parse(&expr).map_err(invalid)?;
+        let cron = Cron::parse(&effective(config, schedule)?)?;
         Ok(Self {
             schedule,
             windows,
@@ -95,40 +76,32 @@ impl SchedulePreview {
         })
     }
 
-    #[getter]
-    fn scheduled(&self) -> bool {
-        self.cron.scheduled()
-    }
-
-    #[getter]
-    fn calendar(&self) -> Option<(&'static str, &'static str)> {
+    pub fn calendar(&self) -> Option<(&'static str, &'static str)> {
         self.schedule.calendar()
     }
 
-    fn status(&self, point: NaiveDateTime) -> &'static str {
-        self.market(shanghai(point)).status.as_str()
+    pub fn status(&self, point: Local) -> CalendarStatus {
+        self.market(point).status
     }
 
-    fn page(
+    pub fn page(
         &self,
-        py: Python<'_>,
-        start: NaiveDateTime,
+        start: Local,
         exclusive: bool,
         limit: usize,
-        selected: Option<Vec<NaiveDateTime>>,
-    ) -> PyResult<Py<PyAny>> {
+        selected: Option<Vec<Local>>,
+    ) -> Vec<Value> {
         let mut items = Vec::new();
-        if !self.scheduled() {
-            return json_to_py(py, &json!([]));
+        if !self.cron.scheduled() {
+            return items;
         }
         if let Some(bases) = selected {
-            for base in bases.into_iter().map(shanghai) {
+            for base in bases {
                 let market = self.market(base);
                 let points = self.points(base, self.cron.next(base, true), &market);
                 items.push(self.item(&market, &points, 0, true));
             }
         } else {
-            let start = shanghai(start);
             // 补发不能越过下一基础点，所以最多只需回看上一组。
             let mut current = self
                 .supplement
@@ -149,11 +122,11 @@ impl SchedulePreview {
                 }
             }
         }
-        json_to_py(py, &Value::Array(items))
+        items
     }
 
-    fn next_times(&self, start: NaiveDateTime) -> (Vec<Local>, Vec<Local>) {
-        let Some(first) = self.cron.next(shanghai(start), false) else {
+    pub fn next_times(&self, start: Local) -> (Vec<Local>, Vec<Local>) {
+        let Some(first) = self.cron.next(start, false) else {
             return (Vec::new(), Vec::new());
         };
         let runs: Vec<_> = std::iter::successors(Some(first), |&at| self.cron.next(at, true))
@@ -192,6 +165,5 @@ impl SchedulePreview {
 }
 
 pub(in crate::runtime) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_function(wrap_pyfunction!(validate_account_cron, m)?)?;
-    m.add_class::<SchedulePreview>()
+    m.add_function(wrap_pyfunction!(validate_account_cron, m)?)
 }

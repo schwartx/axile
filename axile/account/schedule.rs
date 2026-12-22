@@ -1,7 +1,7 @@
 //! 调度只保留一个到期点。交易结束后重新读取时钟，过期的点合并到最近一次。
 mod cron;
 mod market;
-pub(super) mod preview;
+pub(crate) mod preview;
 pub(super) mod templates;
 use super::{
     clock::{iso, local, Local},
@@ -11,7 +11,7 @@ use super::{
 };
 use axile_accounting::china_futures::{MARKET_WINDOWS, NIGHT};
 use chrono::Duration;
-pub(super) use cron::Cron;
+pub(crate) use cron::Cron;
 use market::{contains, minute};
 use axile_accounting::market::{midnight, time, MarketSchedule, MarketSession};
 pub(super) use market::{futures_valuation_window, trading_day};

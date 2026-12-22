@@ -296,15 +296,26 @@ pub fn portfolio_operation(path: &str, request: &Value) -> Result<Value, Analysi
     ) {
         let connection = crate::storage_connection::open_reader(Path::new(path))?;
         connection.execute_batch("BEGIN DEFERRED;").map_err(sql)?;
-        return match operation {
-            "context" => context_on(&connection, request),
-            "bound_context" => bound_context_on(&connection, request),
-            _ => {
-                let id = integer(request, "account_id")?;
-                accounts::current_snapshot_on(&connection, id)?
-                    .ok_or_else(|| AnalysisError::new("NOT_FOUND", "账户不存在"))
-            }
+        if operation == "validation_context" {
+            let id = integer(request, "account_id")?;
+            return accounts::current_snapshot_on(&connection, id)?
+                .ok_or_else(|| AnalysisError::new("NOT_FOUND", "账户不存在"));
+        }
+        let (context, binding) = if operation == "context" {
+            (context_on(&connection, request)?, "account_id")
+        } else {
+            (bound_context_on(&connection, request)?, "portfolio_id")
         };
+        if request
+            .get("expected_binding")
+            .is_some_and(|id| id != &context[binding])
+        {
+            return Err(AnalysisError::new(
+                "ACCOUNT_CONFLICT",
+                "账户与组合的绑定已变化，请重新刷新",
+            ));
+        }
+        return Ok(context);
     }
     let connection = writer_scope::open_writer(Path::new(path))?;
     writer_scope::immediate(&connection, || match operation {

@@ -1,12 +1,13 @@
 //! 管理端按需读 SQLite，下载交给指定账户。
 use super::{
     proto::{Instruments, InstrumentsRequest},
-    rpc, Process,
+    Process,
 };
-use crate::{instrument, runtime::price::PyPrice};
+use crate::instrument;
+use axile_storage::error::AnalysisError;
 use pyo3::prelude::*;
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, time::Duration};
 
 pyo3::create_exception!(_core, CatalogError, pyo3::exceptions::PyException);
 
@@ -29,30 +30,24 @@ pub(super) async fn products(
     products: Vec<String>,
     save_products: bool,
     timeout: Duration,
-) -> PyResult<Instruments> {
+) -> super::Result<Instruments> {
     let request = InstrumentsRequest {
         products,
         save_products,
         ..Default::default()
     };
-    process
-        .call("GetInstruments", request, Some(timeout))
-        .await
-        .map_err(rpc::error)
+    process.call("GetInstruments", request, Some(timeout)).await
 }
 
 pub(super) async fn download_products(
     process: &Process,
     products: Vec<String>,
     timeout: Duration,
-) -> PyResult<Value> {
+) -> super::Result<Option<Value>> {
     let Instruments { rows, kept } =
         self::products(process, products.clone(), true, timeout).await?;
     if rows.is_empty() {
-        return Err(CatalogError::new_err((
-            "所选品种没有返回有效的在市期货规格",
-            "CATALOG.NOT_FOUND",
-        )));
+        return Ok(None);
     }
     let missing: Vec<_> = products
         .iter()
@@ -63,25 +58,30 @@ pub(super) async fn download_products(
         })
         .map(|p| p.split('.').next_back().unwrap().to_ascii_lowercase())
         .collect();
-    Ok(json!({"saved": rows.len() - kept as usize, "kept": kept, "missing": missing}))
+    Ok(Some(
+        json!({"saved": rows.len() - kept as usize, "kept": kept, "missing": missing}),
+    ))
 }
 
 pub(super) async fn enrich(
     path: String,
-    process: Option<Arc<Process>>,
-    mut quotes: HashMap<String, PyPrice>,
+    process: Option<&Process>,
+    quotes: &mut serde_json::Map<String, Value>,
     deadline: tokio::time::Instant,
-) -> PyResult<HashMap<String, PyPrice>> {
+) -> Result<(), AnalysisError> {
     let date = instrument::catalog_date();
     let keys: HashMap<_, _> = quotes
         .iter()
-        .filter_map(|(k, q)| q.instrument_key().map(|s| (k.clone(), s)))
+        .filter_map(|(k, q)| {
+            let exchange = q["exchange_id"].as_str().filter(|v| !v.is_empty())?;
+            let symbol = q["symbol"].as_str()?;
+            Some((k.clone(), format!("{exchange}.{symbol}")))
+        })
         .collect();
     let requested: Vec<_> = keys.values().cloned().collect();
     let mut rows = tokio::task::spawn_blocking(move || instrument::load(&path, &date, &requested))
         .await
-        .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?
-        .map_err(axile_storage::python::raise)?;
+        .map_err(|e| AnalysisError::caused_by("INSTRUMENT_CATALOG", e))??;
     if let Some(process) = process {
         let symbols: Vec<_> = keys
             .values()
@@ -105,8 +105,10 @@ pub(super) async fn enrich(
     }
     for (key, symbol) in keys {
         if let Some(row) = rows.get(&symbol) {
-            quotes.get_mut(&key).unwrap().use_specs(row);
+            let quote = &mut quotes[&key];
+            quote["volume_multiple"] = json!(row.multiplier);
+            quote["price_tick"] = json!(row.tick);
         }
     }
-    Ok(quotes)
+    Ok(())
 }

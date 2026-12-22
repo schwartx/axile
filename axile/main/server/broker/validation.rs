@@ -1,0 +1,369 @@
+//! 凭据只用于一次验证。结果按版本长轮询，完整表格单独保存，取消后等 SDK 进程回收。
+use std::{
+    collections::HashMap,
+    io,
+    process::Stdio,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use axum::{
+    body::to_bytes,
+    extract::{Path, Request, State},
+    http::{header, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use serde_json::{json, Value};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::{Child, Command},
+    sync::watch,
+    time::{timeout, Instant},
+};
+use tokio_util::sync::CancellationToken;
+
+use super::super::{now, App, Error, Params, Result};
+
+pub(super) fn routes() -> Router<App> {
+    Router::new()
+        .route("/broker-validations", post(create))
+        .route(
+            "/account/{account_id}/connection-validation",
+            post(create_for_account),
+        )
+        .route(
+            "/broker-validations/{validation_id}",
+            get(read).delete(cancel),
+        )
+        .route(
+            "/broker-validations/{validation_id}/steps/{step_id}/table",
+            get(table),
+        )
+}
+
+#[derive(Default)]
+pub(in crate::supervisor::server) struct Validations(Mutex<HashMap<String, Arc<Job>>>);
+
+struct Job {
+    progress: watch::Sender<Snapshot>,
+    stop: CancellationToken,
+}
+
+struct Snapshot {
+    run: Value,
+    tables: HashMap<String, Value>,
+    expires: Option<Instant>,
+}
+
+impl Validations {
+    fn get(&self, id: &str) -> Result<Arc<Job>> {
+        let mut jobs = self.0.lock().unwrap();
+        jobs.retain(|_, job| !job.expired());
+        jobs.get(id)
+            .cloned()
+            .ok_or_else(|| rejection(404, "验证任务不存在或已过期，请重新验证"))
+    }
+
+    fn create(&self, app: &App, request: Value) -> Result<Value> {
+        let mut jobs = self.0.lock().unwrap();
+        jobs.retain(|_, job| !job.expired());
+        if jobs
+            .values()
+            .any(|job| job.progress.borrow().expires.is_none())
+        {
+            return Err(rejection(
+                409,
+                "已有连接验证正在运行，请等待完成或取消后重试",
+            ));
+        }
+        if jobs.len() >= 128 {
+            return Err(rejection(429, "验证任务过多，请稍后重试"));
+        }
+        let mut run = request["progress"].clone();
+        let id = run["run_id"].as_str().unwrap().to_owned();
+        run["validation_id"] = json!(id);
+        run["revision"] = json!(0);
+        let job = Arc::new(Job {
+            progress: watch::Sender::new(Snapshot {
+                run: run.clone(),
+                tables: HashMap::new(),
+                expires: None,
+            }),
+            stop: app.stop.child_token(),
+        });
+        jobs.insert(id, job.clone());
+        let executable = app.config["executable"].as_str().unwrap().to_owned();
+        tokio::spawn(job.start(executable, request));
+        Ok(run)
+    }
+
+    pub(in crate::supervisor::server) async fn close(&self) {
+        let jobs = std::mem::take(&mut *self.0.lock().unwrap());
+        for job in jobs.into_values() {
+            if job.progress.borrow().expires.is_none() {
+                job.cancel().await;
+            }
+        }
+    }
+}
+
+impl Job {
+    fn expired(&self) -> bool {
+        self.progress
+            .borrow()
+            .expires
+            .is_some_and(|t| Instant::now() >= t)
+    }
+
+    async fn cancel(&self) -> Value {
+        self.stop.cancel();
+        let mut reader = self.progress.subscribe();
+        let result = reader
+            .wait_for(|state| state.expires.is_some())
+            .await
+            .unwrap();
+        result.run.clone()
+    }
+
+    fn publish(&self, mut run: Value, done: bool) {
+        self.progress.send_modify(|state| {
+            if let Some(Value::Object(tables)) = run.as_object_mut().unwrap().remove("tables") {
+                state.tables.extend(tables);
+            }
+            run["validation_id"] = state.run["validation_id"].clone();
+            run["revision"] = json!(state.run["revision"].as_u64().unwrap() + 1);
+            state.run = run;
+            if done {
+                state.expires = Some(Instant::now() + Duration::from_secs(600));
+            }
+        });
+    }
+
+    async fn start(self: Arc<Self>, executable: String, request: Value) {
+        let result = self.spawn(executable, request).await;
+        let run = match result {
+            Ok(run) => run,
+            Err(error) => {
+                let message = if error.kind() == io::ErrorKind::UnexpectedEof {
+                    "验证进程异常退出，请检查 SDK 和运行环境"
+                } else {
+                    "验证进程初始化失败"
+                };
+                self.interrupt(Some((
+                    "CONNECTION.WORKER_FAILED",
+                    message,
+                    error.to_string(),
+                )))
+            }
+        };
+        self.publish(run, true);
+    }
+
+    // 超时、崩溃和取消时，验证器无法自行发布最后一帧。
+    fn interrupt(&self, failure: Option<(&str, &str, String)>) -> Value {
+        let mut run = self.progress.borrow().run.clone();
+        let finished = now();
+        let failed = failure.is_some();
+        let error = failure
+            .map(|(reason_code, message, details)| {
+                json!({
+                    "reason_code":reason_code,"message":message,"details":details,
+                    "traceback":null,"error_id":null
+                })
+            })
+            .unwrap_or(Value::Null);
+        for step in run["steps"].as_array_mut().unwrap() {
+            match step["status"].as_str() {
+                Some("pending") => step["status"] = json!("skipped"),
+                Some("running") => {
+                    step["status"] = if failed {
+                        json!("failed")
+                    } else {
+                        json!("skipped")
+                    };
+                    step["error"] = error.clone();
+                    step["finished_at"] = json!(finished);
+                }
+                _ => {}
+            }
+        }
+        run["status"] = if failed {
+            json!("failed")
+        } else {
+            json!("cancelled")
+        };
+        run["finished_at"] = json!(finished);
+        run["error"] = error;
+        run
+    }
+
+    async fn spawn(&self, executable: String, mut request: Value) -> io::Result<Value> {
+        if self.stop.is_cancelled() {
+            return Ok(self.interrupt(None));
+        }
+        let temporary = tempfile::Builder::new()
+            .prefix("axile-validation-")
+            .tempdir()?;
+        request["temp_dir"] = json!(temporary.path());
+        let mut child = Command::new(executable)
+            .args(["-m", "axile.main.connection_validation_worker"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()?;
+        let result = tokio::select! {
+            biased;
+            _ = self.stop.cancelled() => Ok(self.interrupt(None)),
+            result = timeout(Duration::from_secs(180), self.monitor(&mut child, request)) => match result {
+                Ok(run) => run,
+                Err(_) => Ok(self.interrupt(Some(("CONNECTION.TIMEOUT", "连接验证超时，请检查网络和测试柜台状态",String::new())))),
+            }
+        };
+        release(&mut child).await;
+        result
+    }
+
+    async fn monitor(&self, child: &mut Child, request: Value) -> io::Result<Value> {
+        {
+            let mut input = child.stdin.take().unwrap();
+            let bytes = serde_json::to_vec(&request)?;
+            drop(request);
+            input.write_all(&bytes).await?;
+        }
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        while let Some(line) = lines.next_line().await? {
+            let run: Value = serde_json::from_str(&line)?;
+            if !run["steps"]
+                .as_array()
+                .is_some_and(|steps| steps.iter().all(Value::is_object))
+            {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            match run["status"].as_str() {
+                Some("running") => self.publish(run, false),
+                Some("succeeded" | "failed") => return Ok(run),
+                _ => return Err(io::ErrorKind::InvalidData.into()),
+            }
+        }
+        Err(io::ErrorKind::UnexpectedEof.into())
+    }
+}
+
+async fn release(child: &mut Child) {
+    if matches!(
+        timeout(Duration::from_millis(500), child.wait()).await,
+        Ok(Ok(_))
+    ) {
+        return;
+    }
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        // SAFETY: 当前对象独占该子进程，wait 尚未回收 PID。SIGTERM 允许 SDK 执行 finally。
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGTERM);
+        }
+        if matches!(
+            timeout(Duration::from_secs(3), child.wait()).await,
+            Ok(Ok(_))
+        ) {
+            return;
+        }
+    }
+    let _ = child.kill().await;
+}
+
+fn rejection(status: u16, message: &str) -> Error {
+    Error::new(
+        status,
+        json!({"message":message,"technical_detail":message,"exception_type":"ValidationRejected"}),
+    )
+}
+
+fn reply(status: StatusCode, data: Value) -> Response {
+    (status, [(header::CACHE_CONTROL, "no-store")], Json(data)).into_response()
+}
+
+async fn create(State(app): State<App>, request: Request) -> Result<Response> {
+    validate(app, None, request).await
+}
+
+async fn create_for_account(
+    State(app): State<App>,
+    Path(account_id): Path<i64>,
+    request: Request,
+) -> Result<Response> {
+    validate(app, Some(account_id), request).await
+}
+
+async fn validate(app: App, account_id: Option<i64>, request: Request) -> Result<Response> {
+    let data = to_bytes(request.into_body(), 64 * 1024)
+        .await
+        .map_err(|_| Error::new(413, "连接配置过大"))?;
+    let payload: Value = serde_json::from_slice(&data)
+        .map_err(|e| Error::invalid(format!("连接配置格式不正确：{e}")))?;
+    let draft = payload["account_config"]
+        .as_object()
+        .ok_or_else(|| Error::invalid("请填写连接配置"))?;
+    let (broker, config) = if let Some(id) = account_id {
+        let mut account = app.account(id).await?;
+        let mut config = account["account_config"].take();
+        config
+            .as_object_mut()
+            .ok_or_else(|| Error::new(500, "账户配置无效"))?
+            .extend(draft.clone());
+        (account["broker_type"].take(), config)
+    } else {
+        if !payload["broker_type"].is_string() {
+            return Err(Error::invalid("请指定交易接口"));
+        }
+        (
+            payload["broker_type"].clone(),
+            payload["account_config"].clone(),
+        )
+    };
+    let prepared = app
+        .python
+        .call(
+            "connection_validation.prepare",
+            json!({"broker_type":broker,"config":config}),
+        )
+        .await?;
+    Ok(reply(
+        StatusCode::ACCEPTED,
+        app.validations.create(&app, prepared)?,
+    ))
+}
+
+async fn read(State(app): State<App>, Path(id): Path<String>, params: Params) -> Result<Response> {
+    let after = params.optional_int("after", i64::MIN, i64::MAX)?;
+    let job = app.validations.get(&id)?;
+    let mut reader = job.progress.subscribe();
+    let state = reader
+        .wait_for(|state| state.expires.is_some() || state.run["revision"].as_i64() != after)
+        .await
+        .unwrap();
+    Ok(reply(StatusCode::OK, state.run.clone()))
+}
+
+async fn cancel(State(app): State<App>, Path(id): Path<String>) -> Result<Response> {
+    let job = app.validations.get(&id)?;
+    Ok(reply(StatusCode::OK, job.cancel().await))
+}
+
+async fn table(
+    State(app): State<App>,
+    Path((id, step)): Path<(String, String)>,
+) -> Result<Response> {
+    let job = app.validations.get(&id)?;
+    let table = job
+        .progress
+        .borrow()
+        .tables
+        .get(&step)
+        .cloned()
+        .ok_or_else(|| rejection(404, "该检查项尚无记录表格"))?;
+    Ok(reply(StatusCode::OK, table))
+}

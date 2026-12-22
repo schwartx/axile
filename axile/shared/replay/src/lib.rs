@@ -14,7 +14,8 @@ mod rebuild;
 mod recorder;
 pub use common::ReplayResult;
 pub use raw::{RawWriter, EVENT_LIMIT};
-pub use read::ReplayIndex;
+pub use read::{ReadBudget, ReplayIndex};
+pub const METADATA_BYTES: usize = pages::METADATA_BYTES;
 pub use rebuild::rebuild;
 pub use recorder::{Drain, Recorder};
 

@@ -32,7 +32,7 @@ export default defineConfig({
     port: 1420,
   },
   build: {
-    // FastAPI 以 SPA fallback 同源托管此目录（见 README「启动」）。
+    // Axum 同源托管此目录，前端路由回退到 index.html。
     outDir: '../axile/main/_static',
     emptyOutDir: true,
     rolldownOptions: {

@@ -23,7 +23,7 @@ use rusqlite::{params, types::Value as SqlValue, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::Path;
-pub(crate) const LOGIC_VERSION: &str = "41";
+pub const LOGIC_VERSION: &str = "41";
 pub(crate) const TABLES: [&str; 5] = [
     "analysis_state",
     "analysis_replay_position",
@@ -187,7 +187,7 @@ pub(crate) fn state(
 }
 
 /// Calculate in an independent scratch database, then atomically compare and apply only changed days.
-pub(crate) fn update(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+pub fn update(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let account = request["account_id"]
         .as_i64()
         .filter(|id| *id > 0)

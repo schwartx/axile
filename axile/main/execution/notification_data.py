@@ -1,31 +1,14 @@
-"""读取执行时的备用资产快照和通知脚本声明的数据。"""
+"""读取通知脚本声明的附加数据。"""
 
 from math import isfinite
 from typing import Any
 
-import loguru
-
-from axile.brokers.rebalance_signal import SIGNAL_EVENT
-from axile.main.asset_snapshots import latest_asset_snapshot
 from axile.shared._native import _core
-from axile.shared.db.models.account import Account
-from axile.shared.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATION_CODE, SIGNAL_NOTIFICATION_CODE
 from axile.shared.native_store import native_operation_sync
 from axile.shared.notification_function import (
     NotificationFunctionResult,
     run_notification_function,
 )
-
-
-async def load_notification_snapshot(account: Account) -> dict[str, object] | None:
-    """仅为配置了执行通知的账户读取备用资产，查询失败不影响执行。"""
-    if not account.execution_notification_code or account.id is None:
-        return None
-    try:
-        return await latest_asset_snapshot(account.id, include_unit_values=True)
-    except Exception as exc:
-        loguru.logger.opt(exception=exc).warning("飞书通知备用资产快照读取失败: account_id={}", account.id)
-        return None
 
 
 def run_account_notification(
@@ -65,6 +48,4 @@ def run_account_notification(
             raise ValueError(f"加载通知附加数据失败：{exc.args[1]}") from exc
         return additions | data
 
-    if context.get("event_type") == SIGNAL_EVENT and code.strip() == DEFAULT_ACCOUNT_NOTIFICATION_CODE.strip():
-        code = SIGNAL_NOTIFICATION_CODE
     return run_notification_function(code, context, feishu_key=feishu_key, load_context=load_context)

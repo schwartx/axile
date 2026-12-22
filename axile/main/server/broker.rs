@@ -1,0 +1,227 @@
+//! 文件浏览和插件能力由主服务提供，动态导入与自定义行情仅在调用时进入 Python。
+mod validation;
+
+use crate::supervisor::server::params::Input;
+use axum::{
+    extract::{Path, State},
+    http::{header, HeaderMap},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{fs, io, path::PathBuf};
+
+use super::{raw_json, App, Error, Params, Result};
+pub(super) use validation::Validations;
+
+pub(super) fn routes() -> Router<App> {
+    Router::new()
+        .route("/utils/directories", get(directories))
+        .route("/algorithms", get(algorithms))
+        .route("/algorithms/discover", get(discover))
+        .route("/algorithms/load", post(load))
+        .route("/capabilities/brokers", get(brokers))
+        .route(
+            "/capabilities/brokers/{broker_type}/algorithm-scope",
+            get(scope),
+        )
+        .route("/capabilities/futures-close-presets", get(presets))
+        .route("/account/signal/quote-test", post(test_quotes))
+        .merge(validation::routes())
+}
+
+fn directory(raw: &str) -> Result<PathBuf> {
+    let path = std::path::Path::new(raw);
+    let expanded = if let Ok(relative) = path.strip_prefix("~") {
+        std::env::home_dir()
+            .ok_or_else(|| Error::new(403, "无法访问该目录"))?
+            .join(relative)
+    } else if raw.is_empty() {
+        PathBuf::from(".")
+    } else {
+        path.to_owned()
+    };
+    let path = fs::canonicalize(expanded).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => Error::new(404, "目录不存在"),
+        _ => Error::new(403, "无法访问该目录"),
+    })?;
+    if !path.is_dir() {
+        return Err(Error::new(400, "路径不是目录"));
+    }
+    Ok(path)
+}
+
+fn display(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy();
+    #[cfg(windows)]
+    {
+        if let Some(share) = text.strip_prefix(r"\\?\UNC\") {
+            return format!(r"\\{share}");
+        }
+        if let Some(drive) = text.strip_prefix(r"\\?\") {
+            return drive.to_owned();
+        }
+    }
+    text.into_owned()
+}
+
+async fn directories(q: Params) -> Result<Json<Value>> {
+    tokio::task::spawn_blocking(move || {
+        let path = directory(q.get("path").unwrap_or("."))?;
+        let denied = |_| Error::new(403, "没有权限读取该目录");
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(&path).map_err(denied)? {
+            let child = entry.map_err(denied)?.path();
+            if child.is_dir() {
+                entries.push(json!({"name":child.file_name().unwrap().to_string_lossy(),"path":display(&child)}));
+            }
+        }
+        entries.sort_by_cached_key(|entry| entry["name"].as_str().unwrap().to_lowercase());
+        Ok(Json(json!({"path": display(&path), "parent":path.parent().map(display), "entries":entries})))
+    }).await?
+}
+
+pub(super) fn scan(raw: &str) -> Result<Value> {
+    let path = directory(raw)?;
+    let preview = axile_storage::server::scan_algorithm_directory(&path)
+        .map_err(|_| Error::new(403, "无法读取该目录"))?;
+    let data = serde_json::to_value(preview).map_err(Error::internal)?;
+    #[cfg(windows)]
+    let data = {
+        let mut data = data;
+        data["path"] = json!(display(&path));
+        data["parent"] = json!(path.parent().map(display));
+        for entry in data["entries"].as_array_mut().unwrap() {
+            entry["path"] = json!(display(&path.join(entry["name"].as_str().unwrap())));
+        }
+        data
+    };
+    Ok(data)
+}
+
+async fn discover(q: Params) -> Result<Json<Value>> {
+    tokio::task::spawn_blocking(move || scan(q.get("path").unwrap_or(".")).map(Json)).await?
+}
+
+#[derive(Deserialize)]
+struct AlgorithmFile {
+    directory: String,
+    file: String,
+}
+
+async fn load(State(app): State<App>, Input(request): Input<AlgorithmFile>) -> Result<Response> {
+    let directory = request.directory;
+    let mut preview = tokio::task::spawn_blocking(move || scan(&directory))
+        .await?
+        .map_err(|_| Error::new(400, "无法读取目录"))?;
+    preview["entries"].take();
+    let result = app
+        .python
+        .bytes(
+            "algorithms.load_algorithm_file",
+            json!({"preview":preview,"file":request.file}),
+        )
+        .await?;
+    Ok(raw_json(result))
+}
+
+async fn algorithms(State(app): State<App>) -> Result<Response> {
+    Ok(raw_json(
+        app.python
+            .bytes("algorithms.list_registered_algorithms", json!({}))
+            .await?,
+    ))
+}
+
+async fn brokers(State(app): State<App>) -> Result<Response> {
+    let plugins = app.plugins().await?;
+    let brokers = &plugins["brokers"];
+    let ordered: Vec<_> = plugins["broker_order"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| &brokers[id.as_str().unwrap()])
+        .collect();
+    Ok(Json(ordered).into_response())
+}
+
+async fn scope(
+    State(app): State<App>,
+    Path(broker_type): Path<String>,
+    q: Params,
+) -> Result<Response> {
+    let code = q.required("code")?;
+    if !(1..=80).contains(&code.chars().count()) {
+        return Err(Error::invalid("品种代码长度须为 1 至 80 个字符"));
+    }
+    Ok(raw_json(
+        app.python
+            .bytes(
+                "capabilities.validate_algorithm_scope",
+                json!({"broker_type":broker_type,"code":code}),
+            )
+            .await?,
+    ))
+}
+
+// 预压缩文件小于全局压缩阈值，单独协商。质量相同时沿用 Zstd 预设。
+fn prefers_zstd(headers: &HeaderMap) -> bool {
+    let (mut zstd, mut gzip, mut wildcard) = (None, None, 0.0);
+    for header in headers.get_all(header::ACCEPT_ENCODING) {
+        for entry in header.to_str().unwrap_or_default().split(',') {
+            let mut parts = entry.split(';');
+            let name = parts.next().unwrap().trim();
+            let mut quality = 1.0;
+            for (key, value) in parts.filter_map(|param| param.split_once('=')) {
+                if key.trim().eq_ignore_ascii_case("q") {
+                    quality = value
+                        .trim()
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|q| (0.0..=1.0).contains(q))
+                        .unwrap_or(0.0);
+                }
+            }
+            if name.eq_ignore_ascii_case("zstd") {
+                zstd = Some(quality);
+            } else if name.eq_ignore_ascii_case("gzip") {
+                gzip = Some(quality);
+            } else if name == "*" {
+                wildcard = quality;
+            }
+        }
+    }
+    let zstd = zstd.unwrap_or(wildcard);
+    zstd > 0.0 && zstd >= gzip.unwrap_or(wildcard)
+}
+
+async fn presets(headers: HeaderMap) -> Response {
+    let compressed = prefers_zstd(&headers);
+    let mut response = (
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::VARY, "Accept-Encoding"),
+        ],
+        crate::futures_close::futures_close_presets(compressed),
+    )
+        .into_response();
+    if compressed {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_ENCODING, "zstd".parse().unwrap());
+    }
+    response
+}
+
+async fn test_quotes(State(app): State<App>, Input(payload): Input<Value>) -> Result<Response> {
+    Ok(raw_json(
+        app.python
+            .bytes(
+                "account_signal.test_signal_quotes",
+                json!({"request":payload}),
+            )
+            .await?,
+    ))
+}
