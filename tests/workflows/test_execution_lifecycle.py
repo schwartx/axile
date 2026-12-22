@@ -249,8 +249,9 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
 
 
 @pytest.mark.anyio
-async def test_ctp_watch_uses_session_day_and_quote_age(native_database, monkeypatch):
-    """同一笔成交在盘中超时、午休、夜盘换日分别对应缺价、保留、基准失效。"""
+@pytest.mark.parametrize("broker_type", ["ctp", "tq"])
+async def test_futures_watch_uses_session_day_and_quote_age(native_database, monkeypatch, broker_type):
+    """两种行情来源在盘中超时、午休、夜盘换日时都应缺价、保留、基准失效。"""
     from types import SimpleNamespace
 
     from axile.algorithms.utils.clock import clock_now_ms
@@ -261,10 +262,15 @@ async def test_ctp_watch_uses_session_day_and_quote_age(native_database, monkeyp
     day = "20261218"
 
     def create(runtime):
+        if broker_type == "ctp":
+            runtime.ledger.trading_day(day)
+
         def assets():
             runtime.ledger.accept_orders([], runtime.ledger.order_version, drop_missing=True)
-            basis = account_snapshot(positions=[(symbol, 1, PositionDirection.LONG)])
-            return runtime.ledger.remember_assets(basis, None, trading_day=day)
+            basis = account_snapshot(positions=[(symbol, 1, PositionDirection.LONG)], quote_trading_day=day)
+            if broker_type == "ctp":
+                return runtime.ledger.remember_assets(basis, None, trading_day=day, settlement=(None, clock_now_ms()))
+            return runtime.ledger.remember_assets(basis, None)
 
         return SimpleNamespace(
             bind_account_runtime=lambda rt: None,
@@ -276,13 +282,12 @@ async def test_ctp_watch_uses_session_day_and_quote_age(native_database, monkeyp
             read_assets=assets,
             release_account=lambda: None,
             market_status=lambda: "ready",
-            market_session=lambda: (day, True),
         )
 
     monkeypatch.setattr(db, "database_path", lambda: str(native_database))
     monkeypatch.setattr("axile.brokers.registry.create", create)
     monkeypatch.setattr("axile.brokers.registry.history_trades", lambda *args: [])
-    create_account(native_database, portfolio_id=None)
+    create_account(native_database, broker_type=broker_type, portfolio_id=None)
     async with account_rpc(native_database) as (stub, sdk, clock, _):
         assert (await stub.Connect(pb.ConnectRequest(force=True), timeout=5)).ready
         sdk.broker.quotes.update(
@@ -292,7 +297,7 @@ async def test_ctp_watch_uses_session_day_and_quote_age(native_database, monkeyp
                 bids=[],
                 asks=[],
                 volume=1,
-                trading_day=day,
+                trading_day=day if broker_type == "ctp" else "",
                 received_at=clock_now_ms() / 1000,
                 timestamp=clock_now_ms(),
                 update_time=now_str(),

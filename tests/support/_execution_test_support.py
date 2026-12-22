@@ -8,14 +8,14 @@ from axile.shared.serialization import to_payload
 from tests.conftest import native_store_call
 
 
-def create_account(path, **overrides):
+def create_account(path, *, broker_type="ctp", **overrides):
     account = Account(
         id=1,
-        name="ctp-sim",
+        name=f"{broker_type}-sim",
         market="期货",
-        broker_type="ctp",
+        broker_type=broker_type,
         is_started=True,
-        brokerage="ctp",
+        brokerage=broker_type,
         **overrides,
     )
     result = native_store_call(

@@ -72,6 +72,7 @@ def to_price_data(row: object) -> PriceData:
         volume=volume if volume is not None else 0.0,
         turnover=_float(row, "amount"),
         timestamp=timestamp,
+        received_at=clock_now().timestamp(),
         update_time=update_time,
         volume_is_cumulative=True,
         volume_known=volume is not None,

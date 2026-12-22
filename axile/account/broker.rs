@@ -22,11 +22,16 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
+struct Session {
+    broker: Py<PyAny>,
+    select_equity: bool,
+}
+
 pub(crate) struct Broker {
     pub(super) catalog: OnceLock<super::catalog::Instruments>,
     pub(super) runtime: OnceLock<Py<PyAny>>,
     pub(super) ledger: Py<PyAny>,
-    session: Mutex<Option<Py<PyAny>>>,
+    session: Mutex<Option<Session>>,
 }
 
 pub(crate) struct Progress(Py<PyAny>);
@@ -60,7 +65,7 @@ impl Broker {
             .lock()
             .unwrap()
             .as_ref()
-            .map(|s| s.clone_ref(py))
+            .map(|s| s.broker.clone_ref(py))
     }
 
     fn call<T>(&self, f: impl FnOnce(&Bound<'_, PyAny>) -> PyResult<T>) -> Result<T> {
@@ -110,7 +115,10 @@ impl Broker {
                 .import("axile.brokers.registry")?
                 .call_method1("create", (rt,))?;
             broker.setattr("quotes", rt.getattr("quotes")?)?;
-            *self.session.lock().unwrap() = Some(broker.clone().unbind());
+            *self.session.lock().unwrap() = Some(Session {
+                select_equity: broker.hasattr("select_equity")?,
+                broker: broker.clone().unbind(),
+            });
             broker.call_method1("bind_account_runtime", (rt,))?;
             Ok(())
         })
@@ -124,7 +132,7 @@ impl Broker {
     pub(super) fn close(&self) -> Result<()> {
         self.account(|rt| {
             let session = self.session.lock().unwrap().take();
-            if let Some(broker) = session {
+            if let Some(Session { broker, .. }) = session {
                 rt.call_method0("_reset_quotes")?;
                 broker.call_method0(rt.py(), "release_account")?;
             }
@@ -169,12 +177,13 @@ impl Broker {
             None => Ok(None),
         })
     }
+    pub(super) fn selects_equity(&self) -> bool {
+        self.session.lock().unwrap().as_ref().is_some_and(|s| s.select_equity)
+    }
     pub(super) fn select_equity(&self, symbols: Option<std::collections::HashSet<String>>) -> Result<bool> {
         self.call(|broker| broker.call_method1("select_equity", (symbols,))?.extract())
     }
-    pub(super) fn market_session(&self) -> Result<Option<(String, bool)>> {
-        self.call(|broker| broker.call_method0("market_session")?.extract())
-    }
+
     pub(super) fn initial_assets(
         &self,
         key: &str,

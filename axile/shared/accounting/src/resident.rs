@@ -238,6 +238,10 @@ impl Resident {
         !self.session.pending_fills.is_empty() || self.account.needs_fills(totals.volume)
     }
 
+    pub fn current_trading_day(&self) -> &str {
+        &self.trading_day
+    }
+
     pub fn trading_day(&mut self, day: String) -> bool {
         let changed = !self.trading_day.is_empty() && self.trading_day != day;
         if changed {

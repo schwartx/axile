@@ -9,6 +9,7 @@ def account_snapshot(
     total_asset: float = 1000.0,
     positions: list[tuple[str, float, PositionDirection]] | None = None,
     today: float = 0,
+    quote_trading_day: str | None = None,
 ) -> AccountAssets:
     """构造带持仓的账户资产快照。"""
     holdings = [
@@ -20,6 +21,7 @@ def account_snapshot(
             direction=direction,
             avg_price=100,
             last_price=100,
+            quote_trading_day=quote_trading_day,
             today_volume=today,
             volume_multiple=1,
         )

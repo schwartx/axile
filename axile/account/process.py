@@ -27,6 +27,7 @@ def _settings():
         calendar = descriptor.calendar
         brokers[descriptor.broker_type] = {
             "session": schedule.kind,
+            "realtime_equity": descriptor.realtime_equity,
             "signal": descriptor.broker_type == SIGNAL_BROKER,
             "trading_day_source": plugin.trading_day_source,
             "settlement_queries": plugin.settlement_queries,
