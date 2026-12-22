@@ -1,7 +1,5 @@
 """交易限制必须在清仓目标生成时生效。"""
 
-import pytest
-
 from axile.shared._native import _trading
 from axile.shared.constants.trading import PositionDirection
 from tests.support.account_snapshot import account_snapshot
@@ -21,11 +19,3 @@ def test_contract_alias_never_creates_a_second_liquidation_target():
     target = {"SHFE.au2612": 1.0, "SHFE.au2702": 0.5, "DCE.m2701": 0.2}
     result = _trading.position_targets(target, {"au2612"}, ["SHFE.au2702"], ["DCE.m"], "ctp")
     assert result == {"au2612": 1.0, "m2701": 0.0}
-
-
-def test_gm_stock_aliases_cannot_bypass_controls_or_hide_conflicting_targets():
-    target = {"SHSE.600000": 0.3, "SZSE.000001": 0.2, "920000.BJ": 0.1}
-    result = _trading.position_targets(target, {"600000.SH"}, ["000001.SZ"], ["BJSE.920000"], "gm")
-    assert result == {"600000.SH": 0.3, "920000.BJ": 0.0}
-    with pytest.raises(ValueError, match="配置不一致"):
-        _trading.position_targets({**target, "600000.SH": 0.5}, set(), [], [], "gm")

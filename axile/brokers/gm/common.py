@@ -17,8 +17,8 @@ from gm.api import (  # type: ignore  # pyright: ignore[reportUnknownVariableTyp
 )
 from loguru import logger
 
-from axile.brokers.gm.symbols import GM_SYMBOL_RESOLVER
 from axile.brokers.position_attributes import native_number
+from axile.shared._native._core import gm_to_axile
 from axile.shared._native._trading import Order, PriceData, Trade
 from axile.shared.constants.order_status import OrderStatus
 from axile.shared.constants.trading import OrderDirection, OrderType
@@ -34,7 +34,7 @@ def from_gm_price(tick: dict[str, Any], *, source: str = "") -> PriceData:
     gm_symbol = str(tick["symbol"])
     volume = native_number(tick.get("volume"))
     return PriceData(
-        symbol=GM_SYMBOL_RESOLVER.to_axile(gm_symbol),
+        symbol=gm_to_axile(gm_symbol),
         last_price=float(tick["price"]),
         bids=[(float(price), float(quantity)) for price, quantity in zip(bid_prices, bid_volumes) if float(price) > 0],
         asks=[(float(price), float(quantity)) for price, quantity in zip(ask_prices, ask_volumes) if float(price) > 0],
@@ -179,7 +179,7 @@ def convert_gm_trade_to_trade_record(trade: dict[str, Any]) -> Trade | None:
             trade_volume=trade_volume,
             trade_price=trade_price,
         ),
-        symbol=GM_SYMBOL_RESOLVER.to_axile(gm_symbol),
+        symbol=gm_to_axile(gm_symbol),
         order_id=_get_gm_actionable_order_id(trade),
         trade_time=trade_time or "",
         trade_volume=trade_volume,
@@ -208,7 +208,7 @@ def from_gm_order(order: dict[str, Any]) -> Order:
         account_id=order.get("account_id"),
         exchange_order_id=str(order.get("order_id") or ""),
         client_order_id=str(order.get("cl_ord_id") or ""),
-        symbol=GM_SYMBOL_RESOLVER.to_axile(gm_symbol),
+        symbol=gm_to_axile(gm_symbol),
         direction=convert_gm_side_to_direction(order.get("side", 0)).value,
         order_type=convert_gm_order_type_to_type(order.get("order_type", 0)).value,
         volume=float(order.get("volume", 0)),

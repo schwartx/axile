@@ -46,10 +46,10 @@ from axile.brokers.gm.common import (
 from axile.brokers.gm.connection import report_gm_failure
 from axile.brokers.gm.core.api_bridge import GM_MARKET_OPERATIONS, GMSdkOperation
 from axile.brokers.gm.core.strategy_bridge import GMStrategyBridge
-from axile.brokers.gm.symbols import GM_SYMBOL_RESOLVER
 from axile.brokers.gm_terminal import gm_rpc_port, launch_gm_terminal, wait_for_gm_port
 from axile.brokers.market_data import MarketDataStatus
 from axile.brokers.position_attributes import native_number, native_position_attributes
+from axile.shared._native._core import gm_tick_size, gm_to_axile, to_gm
 from axile.shared._native._trading import (
     AccountAssets,
     Order,
@@ -199,7 +199,7 @@ class GMBroker(Broker):
         if self.bridge is None or not self.is_connected():
             raise ConnectionError("GM 交易连接尚未就绪，请先准备账户连接")
         if symbols:
-            codes = [GM_SYMBOL_RESOLVER.to_gm(symbol) for symbol in symbols if symbol]
+            codes = [to_gm(symbol) for symbol in symbols if symbol]
             self.bridge.request_symbols(list(dict.fromkeys(codes)))
 
     def _request(self, operation: GMSdkOperation, *, timeout: float = 30.0, **kwargs: Any) -> Any:
@@ -292,7 +292,7 @@ class GMBroker(Broker):
             volume = float(pos_dict.get("volume", 0))
             value = float(pos_dict.get("market_value", 0))
             position = Position(
-                symbol=GM_SYMBOL_RESOLVER.to_axile(str(pos_dict.get("symbol", ""))),
+                symbol=gm_to_axile(str(pos_dict.get("symbol", ""))),
                 volume=volume,
                 available_volume=_gm_available_volume(pos_dict),
                 market_value=value,
@@ -325,7 +325,7 @@ class GMBroker(Broker):
 
     def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:
         """获取市场数据."""
-        gm_symbols = [GM_SYMBOL_RESOLVER.to_gm(symbol) for symbol in symbols]
+        gm_symbols = [to_gm(symbol) for symbol in symbols]
         logger.info(f"开始获取以下标的的实时行情快照: {symbols}")
 
         market_data: dict[str, PriceData] = {}
@@ -437,7 +437,7 @@ class GMBroker(Broker):
         position_effect = PositionEffect_Open if direction == OrderDirection.BUY else PositionEffect_Close
         gm_order_type = OrderType_Limit if order_type == OrderType.LIMIT else OrderType_Market
         order_price = price if order_type == OrderType.LIMIT and price > 0 else 0
-        gm_symbol = GM_SYMBOL_RESOLVER.to_gm(symbol)
+        gm_symbol = to_gm(symbol)
         logger.info(
             f"准备下单: symbol={symbol}, volume={volume}, "
             f"side={'买开' if side == OrderSide_Buy else '卖平'}, order_type={order_type}, 价格={order_price}"
@@ -466,7 +466,7 @@ class GMBroker(Broker):
             exchange_order_id=str(result.get("order_id") or ""),
             client_order_id=cl_ord_id,
             offset="CLOSE" if direction == OrderDirection.SELL else "OPEN",
-            symbol=GM_SYMBOL_RESOLVER.to_axile(gm_symbol),
+            symbol=symbol,
             direction=direction.value,
             order_type=order_type.value,
             volume=float(volume),
@@ -494,9 +494,10 @@ class GMBroker(Broker):
         if not positions:
             return 0.0
         available_long_volume = 0.0
+        gm_symbol = to_gm(symbol)
         for pos in positions:  # pyright: ignore[reportUnknownVariableType]
             pos_dict = cast("dict[str, Any]", pos)
-            if GM_SYMBOL_RESOLVER.to_axile(str(pos_dict.get("symbol", ""))) != symbol:
+            if pos_dict.get("symbol") != gm_symbol:
                 continue
             if int(pos_dict.get("side", 1)) != 1:
                 continue
@@ -509,11 +510,7 @@ class GMBroker(Broker):
 
     def get_tick_size(self, symbol: str) -> float | None:
         """获取品种的最小价格变动单位."""
-        try:
-            return GM_SYMBOL_RESOLVER.tick_size(symbol)
-        except Exception as e:
-            self.logger.warning(f"获取 {symbol} tick_size 失败: {e}")
-            return None
+        return gm_tick_size(symbol)
 
     def account_mark(self) -> str:
         """获取GM账户标识."""

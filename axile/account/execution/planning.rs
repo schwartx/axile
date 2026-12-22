@@ -344,7 +344,7 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
             rules.limit = row.bounds(false);
             rules.market = row.bounds(true);
         } else if run.session.identity.broker_type == "gm" {
-            rules.tick = crate::runtime::symbols::gm_tick_size(symbol);
+            rules.tick = crate::gm::gm_tick_size(symbol);
         } else {
             rules.tick = broker
                 .call_method1("tick_size", (symbol, tick_quote))?

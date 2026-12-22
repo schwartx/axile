@@ -8,7 +8,6 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException
 from msgspec import Meta
 
-from axile.brokers.gm.symbols import GM_SYMBOL_RESOLVER
 from axile.brokers.local.quotes import _read_broker_quotes, read_custom_quotes
 from axile.brokers.local.sources import signal_market_config
 from axile.brokers.market_data import MarketDataConfiguration, MarketDataUnavailable
@@ -16,7 +15,6 @@ from axile.brokers.rebalance_signal import (
     SignalQuoteSource,
 )
 from axile.main.api.inputs import json_body
-from axile.shared._native._trading import PriceData
 from axile.shared.error_details import exception_details
 from axile.shared.market_data import QUOTE_TIMEOUT
 from axile.shared.tushare_quotes import read_tushare_quotes
@@ -35,34 +33,20 @@ class SignalQuoteTestRequest:
     __forbid_unknown__ = True
 
 
-def _read_gm_test_quotes(source: SignalQuoteSource, symbols: list[str], errors: dict[str, str]) -> dict[str, PriceData]:
-    for symbol in symbols:
-        try:
-            GM_SYMBOL_RESOLVER.to_gm(symbol)
-        except ValueError as exc:
-            errors[symbol] = str(exc)
-    valid = [symbol for symbol in symbols if symbol not in errors]
-    if valid:
-        with closing(source.gm_config().open()) as market:
-            try:
-                return market.snapshot(valid, timeout=QUOTE_TIMEOUT, allow_partial=True)
-            except (TimeoutError, MarketDataUnavailable) as exc:
-                errors.update({symbol: str(exc) for symbol in valid})
-    return {}
-
-
 def _test_quotes(
     payload: SignalQuoteTestRequest, market_config: MarketDataConfiguration | None = None
 ) -> dict[str, Any]:
     source = payload.quote_source
-    if source.kind in ("gm", "tushare"):
-        symbols = list(dict.fromkeys(symbol.strip().upper() for symbol in payload.symbols))
-    else:
-        symbols = list(dict.fromkeys(symbol.strip() for symbol in payload.symbols))
-    errors: dict[str, str] = {}
+    symbols = list(dict.fromkeys(payload.symbols))
     if source.kind == "gm":
-        quotes = _read_gm_test_quotes(source, symbols, errors)
-        missing = "掘金未返回该标的行情"
+        with closing(source.gm_config().open()) as market:
+            try:
+                quotes = market.snapshot(symbols, timeout=QUOTE_TIMEOUT, allow_partial=True)
+            except (TimeoutError, MarketDataUnavailable) as exc:
+                quotes = {}
+                missing = str(exc)
+            else:
+                missing = "掘金未返回该标的行情"
     elif source.kind == "tushare":
         quotes = read_tushare_quotes(source.url, source.token, symbols, QUOTE_TIMEOUT, allow_partial=True)
         missing = "Tushare 未返回该标的行情"
@@ -88,7 +72,7 @@ def _test_quotes(
                 }
                 if (quote := quotes.get(symbol)) is not None
                 else None,
-                "error": None if quote is not None else errors.get(symbol, missing),
+                "error": None if quote is not None else missing,
             }
             for symbol in symbols
         ],

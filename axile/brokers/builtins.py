@@ -9,7 +9,6 @@ from axile.brokers.algorithm_scopes import (
     FUTURES_SCOPE_PATTERN,
     GM_SCOPE_PATTERN,
     futures_algorithm_scope,
-    gm_algorithm_scope,
 )
 from axile.brokers.contracts import (
     DEFAULT_EXECUTION_TIMEOUT_SECONDS,
@@ -339,11 +338,7 @@ def _connect_gm_account(config: BaseAccountConfig) -> None:
 
 def _gm_plugin() -> BrokerPlugin:
     """构造掘金内置交易接口插件."""
-    from axile.brokers.gm.symbols import GM_SYMBOL_RESOLVER
-
     return BrokerPlugin(
-        algorithm_scope_key=gm_algorithm_scope,
-        canonicalize_symbol=GM_SYMBOL_RESOLVER.to_axile,
         connect_account=_connect_gm_account,
         schedule_settings_model=GMSessionSettings,
         validate_connection=_validate_gm_connection,

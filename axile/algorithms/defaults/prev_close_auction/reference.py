@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import importlib
-from datetime import date, datetime
+from datetime import date
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation
 from typing import Any
 
-from axile.brokers.gm.symbols import GM_SYMBOL_RESOLVER
-from axile.shared.china_stock import SHANGHAI
+from axile.brokers.gm.reference import daily_instrument
 
 
 class ReferenceUnavailable(ValueError):
@@ -26,46 +24,14 @@ def positive_decimal(value: object, name: str) -> Decimal:
     return result
 
 
-def _day(value: object) -> date:
-    if isinstance(value, datetime):
-        return value.astimezone(SHANGHAI).date() if value.tzinfo else value.date()
-    if isinstance(value, date):
-        return value
-    if isinstance(value, str):
-        try:
-            parsed = datetime.fromisoformat(value)
-            return _day(parsed)
-        except ValueError:
-            pass
-    raise ReferenceUnavailable("交易日期缺失或无效")
-
-
 def load_percent_limit(
     symbol: str, trading_day: date, offset_pct: float, *, buy: bool, api: Any = None
 ) -> tuple[Decimal, dict[str, object]]:
     """用 GM 当日昨收基准计算限价，并按报价单位和涨跌停价收紧。"""
     try:
-        gm_symbol = GM_SYMBOL_RESOLVER.to_gm(symbol)
+        today = daily_instrument(symbol, trading_day, api)
     except ValueError as exc:
         raise ReferenceUnavailable(str(exc)) from exc
-    day = trading_day.isoformat()
-    try:
-        api = importlib.import_module("gm.api") if api is None else api
-        rows = api.get_history_instruments(
-            symbols=gm_symbol,
-            start_date=day,
-            end_date=day,
-            fields="symbol,trade_date,pre_close,upper_limit,lower_limit,is_suspended,price_tick,sec_type",
-            df=False,
-        )
-    except Exception as exc:
-        raise ReferenceUnavailable(f"GM 当日证券资料查询失败（{type(exc).__name__}）") from exc
-    if not isinstance(rows, list):
-        raise ReferenceUnavailable("GM 未返回完整的行情记录列表")
-    matches = [row for row in rows if row.get("symbol") == gm_symbol and _day(row.get("trade_date")) == trading_day]
-    if len(matches) != 1:
-        raise ReferenceUnavailable(f"{day} 行情缺失或重复")
-    today = matches[0]
     if today.get("sec_type") not in (1, 2):
         raise ReferenceUnavailable("竞价仅支持股票和基金")
     if today.get("is_suspended") not in (False, 0):

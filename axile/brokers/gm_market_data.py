@@ -13,9 +13,9 @@ from threading import Lock
 from typing import cast
 
 from axile.algorithms.utils.clock import clock_monotonic
-from axile.brokers.gm.symbols import GM_SYMBOL_RESOLVER
 from axile.brokers.gm_terminal import gm_rpc_port, launch_gm_terminal, wait_for_gm_port
 from axile.brokers.market_data import MarketDataStatus, MarketDataUnavailable
+from axile.shared._native._core import to_gm
 from axile.shared._native._trading import PriceData
 from axile.shared.models.account_config import GMAccountConfig
 
@@ -109,7 +109,7 @@ class GMMarketData:
 
     def snapshot(self, symbols: Sequence[str], *, timeout: float, allow_partial: bool = False) -> dict[str, PriceData]:
         """读取掘金 current，诊断查询可保留已返回的部分标的。"""
-        native = {symbol: GM_SYMBOL_RESOLVER.to_gm(symbol) for symbol in symbols}
+        native = {symbol: to_gm(symbol) for symbol in symbols}
         deadline = clock_monotonic() + timeout
         if not self._io.acquire(timeout=max(0.0, timeout)):
             raise TimeoutError("等待掘金行情查询超时")

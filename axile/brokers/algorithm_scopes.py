@@ -10,7 +10,7 @@ if TYPE_CHECKING:
 
 _Value = TypeVar("_Value")
 FUTURES_SCOPE_PATTERN = r"(?:[A-Za-z]+\.)?[A-Za-z]+"
-GM_SCOPE_PATTERN = r"(?:[0-9]{6}\.(?:SH|SZ|BJ)|(?:SHSE|SZSE|BJSE)\.[0-9]{6})"
+GM_SCOPE_PATTERN = r"[0-9]{6}\.(?:SH|SZ|BJ)"
 
 
 def futures_algorithm_scope(symbol: str) -> str:
@@ -21,13 +21,6 @@ def futures_algorithm_scope(symbol: str) -> str:
     if key is None:
         raise ValueError(f"期货品种未知或交易所不明确: {symbol}")
     return key
-
-
-def gm_algorithm_scope(symbol: str) -> str:
-    """复用掘金代码转换，统一使用 Axile 的完整证券代码。"""
-    from axile.brokers.gm.symbols import GM_SYMBOL_RESOLVER
-
-    return GM_SYMBOL_RESOLVER.normalize(symbol.strip().upper())
 
 
 def uppercase_algorithm_scope(symbol: str) -> str:
