@@ -29,7 +29,8 @@ def planning_references(market_data, symbols, cache):
     """在交易接口读取快照时用缓存补齐非必需参考价，不等待新行情。"""
     if not symbols:
         return {}
-    return market_data | {s: q for s in symbols if s not in market_data and (q := cache.get(s)) is not None}
+    missing = [s for s in symbols if s not in market_data]
+    return market_data | cache.snapshot(missing) if missing else market_data
 
 
 def _ignore(*args, **kwargs):

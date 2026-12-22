@@ -347,7 +347,7 @@ impl Broker {
             let mut rejected = HashMap::new();
             for &(symbol, weight) in prices {
                 let rule = pricing::rules(facts["trade_rules"].get(symbol), facts["target_mode"] == "quantity");
-                let quote = quotes.call_method1("get", (symbol,))?;
+                let quote = quotes.get_item(symbol)?.unwrap_or_else(|| py.None().into_bound(py));
                 match pricing.price(symbol, weight, &rule, instruments.get(symbol), &quote, None)? {
                     Price::Ready(spec, converted) => {
                         let conversion = if let Some(item) = converted {

@@ -148,17 +148,6 @@ fn night_plan_excludes_day_only_holdings_and_stops_at_gold_close() {
 
 pub(crate) type ErrorRow = (String, String, bool, Option<f64>);
 pub(crate) type Bounds = (Option<u64>, Option<u64>);
-pub(crate) type PlanRow = (
-    String,
-    axile_accounting::sizing::Specification,
-    String,
-    bool,
-    Option<f64>,
-    Bounds,
-    Bounds,
-    Option<u64>,
-    Option<axile_accounting::futures::Policy>,
-);
 pub(crate) fn volume_bounds(bounds: Bounds, cap: Option<u64>) -> Result<Bounds,String> {
     let (min, max) = bounds;
     let max = max.into_iter().chain(cap).min();
@@ -170,25 +159,6 @@ pub(crate) fn volume_bounds(bounds: Bounds, cap: Option<u64>) -> Result<Bounds,S
         }
     }
     Ok((min, max))
-}
-
-pub(super) fn build_plan(
-    (symbol, pricing, model, option, tick, limit, market, cap, close): PlanRow,
-) -> Result<Plan,String> {
-    Ok(Plan {
-        symbol,
-        pricing,
-        option,
-        rules: Rules {
-            offset: model == "offset",
-            dual: model == "position_side",
-            tick,
-            limit: volume_bounds(limit, cap)?,
-            market: volume_bounds(market, cap)?,
-            close,
-            ..Rules::default()
-        },
-    })
 }
 
 pub(crate) fn failure((code, message, blocked, retry_after): ErrorRow) -> engine::Failure {
@@ -269,6 +239,7 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
     let broker = owner.getattr("broker")?;
     let model = broker.getattr("parameter_model")?;
     let offset = model.eq("offset")?;
+    let dual = model.eq("position_side")?;
     let inputs = &run.inputs;
     let assets = run.snapshot.lock().unwrap().clone_ref(py);
     let pricing = pricing::Pricing::new(owner, assets.bind(py).as_any())?;
@@ -295,17 +266,18 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
     let (blocking, refs, unchanged) = cmd
         .quote_requests(&run.engine.ledger.lock(), facts)
         .map_err(super::ledger::error)?;
-    let quotes = broker.call_method1("planning_quotes", (blocking, PyTuple::new(py, refs)?))?;
+    let (quotes, references): (Bound<'_, PyDict>, Bound<'_, PyDict>) = broker
+        .call_method1("planning_quotes", (blocking, PyTuple::new(py, refs)?))?
+        .extract()?;
     let mut plans = Vec::new();
     let mut errors = Vec::new();
     for (symbol, weight, rule, instrument) in rows {
-        let quote = quotes.get_item(0)?.call_method1("get", (symbol,))?;
-        let reference = quotes.get_item(1)?.call_method1("get", (symbol,))?;
-        let fixed = if unchanged.contains(symbol) {
-            Some(if reference.is_none() { 0. } else { reference.getattr("reference_price")?.extract()? })
-        } else {
-            None
-        };
+        let quote = quotes.get_item(symbol)?.unwrap_or_else(|| py.None().into_bound(py));
+        let reference = references.get_item(symbol)?.unwrap_or_else(|| py.None().into_bound(py));
+        let reference_tick: Option<Py<super::price::PyPrice>> = reference.extract()?;
+        let fixed = unchanged.contains(symbol).then(|| {
+            reference_tick.as_ref().map_or(0., |q| q.get().reference_price())
+        });
         let priced = pricing.price(symbol, weight, &rule,
             instrument.as_ref(), &quote, fixed)?;
         let config = algorithm(py, run, symbol)?;
@@ -324,7 +296,6 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
             }
         };
         let initial = quote.extract()?;
-        let reference_tick = reference.extract()?;
         {
             let mut strategies = run.strategies.lock().unwrap();
             let strategy = strategies.entry(symbol.into()).or_insert_with(|| AlgorithmState {
@@ -352,41 +323,32 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
             None
         };
         let resolved = resolve_algorithm(run, config, name, &model)?;
-        let option_exercise = resolved.option_exercise;
-        let (tick, policy, bounds) = if offset {
+        let mut rules = Rules { offset, dual, ..Rules::default() };
+        if offset {
             let row = instrument.as_ref().ok_or_else(|| {
                 PyValueError::new_err(format!("缺少合约资料: {symbol}"))
             })?;
-            let policy = inputs.futures_close_policy.resolve(symbol, &row.exchange);
-            (Some(row.tick), Some(policy), (row.bounds(false), row.bounds(true)))
+            rules.tick = Some(row.tick);
+            rules.close = Some(inputs.futures_close_policy.resolve(symbol, &row.exchange));
+            rules.limit = row.bounds(false);
+            rules.market = row.bounds(true);
         } else {
-            let tick = broker.call_method1(
+            rules.tick = broker.call_method1(
                 "tick_size",
                 (symbol, if quote.is_none() { &reference } else { &quote }),
             )?.extract()?;
-            (tick, None, ((None, None), (None, None)))
-        };
+        }
+        rules.limit = volume_bounds(rules.limit, cap).map_err(PyValueError::new_err)?;
+        rules.market = volume_bounds(rules.market, cap).map_err(PyValueError::new_err)?;
+        let option = resolved.option_exercise;
         {
             let mut strategies = run.strategies.lock().unwrap();
             let strategy = strategies.get_mut(symbol).unwrap();
-            strategy.tick = tick;
+            strategy.tick = rules.tick;
             strategy.instrument = instrument.map(|row| (row, cap));
             strategy.algorithm = Some(resolved);
         }
-        plans.push(
-            build_plan((
-                symbol.into(),
-                spec,
-                model.extract()?,
-                option_exercise,
-                tick,
-                bounds.0,
-                bounds.1,
-                cap,
-                policy,
-            ))
-            .map_err(PyValueError::new_err)?,
-        );
+        plans.push(Plan { symbol: symbol.into(), pricing: spec, option, rules });
     }
     Ok(engine::Reply {
         plans: Some(plans),
