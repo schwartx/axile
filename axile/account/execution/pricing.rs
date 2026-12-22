@@ -6,17 +6,22 @@ use axile_accounting::sizing::{Sizing, Specification};
 use axile_storage::python::json_to_py;
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap, sync::LazyLock};
 
 pub(in crate::runtime) enum Price<'py> {
     Ready(Specification, Option<Bound<'py, PyAny>>),
     Rejected(Bound<'py, PyAny>, Option<String>),
 }
 
-pub(in crate::runtime) fn rules(rules: &Value, symbol: &str, quantity: bool) -> Value {
-    let mut rule = rules.get(symbol).cloned().unwrap_or_else(|| json!({}));
-    if quantity {
-        rule["sizing_mode"] = "quantity".into();
+pub(in crate::runtime) fn rules(rule: Option<&Value>, quantity: bool) -> Cow<'_, Value> {
+    static EMPTY: LazyLock<Value> = LazyLock::new(|| json!({}));
+    static QUANTITY: LazyLock<Value> = LazyLock::new(|| json!({"sizing_mode":"quantity"}));
+    let Some(rule) = rule else {
+        return Cow::Borrowed(if quantity { &QUANTITY } else { &EMPTY });
+    };
+    let mut rule = Cow::Borrowed(rule);
+    if quantity && rule["sizing_mode"] != "quantity" {
+        rule.to_mut()["sizing_mode"] = "quantity".into();
     }
     rule
 }

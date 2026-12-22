@@ -278,7 +278,7 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
     let mut facts = HashMap::new();
     let mut rows = Vec::new();
     for (symbol, weight, probe) in candidates {
-        let rule = pricing::rules(&inputs.trade_rules, symbol, inputs.quantity);
+        let rule = pricing::rules(inputs.trade_rules.get(symbol), inputs.quantity);
         let instrument = instruments.remove(symbol);
         let spec = if probe {
             match pricing.price(symbol, weight, &rule,
@@ -335,7 +335,6 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
                 conversion: None,
                 rejection: None,
                 algorithm: None,
-                rules: py.None(),
                 tick: None,
                 instrument: None,
             });
@@ -352,7 +351,6 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
         } else {
             None
         };
-        let rule = json_to_py(py, &rule)?;
         let resolved = resolve_algorithm(run, config, name, &model)?;
         let option_exercise = resolved.option_exercise;
         let (tick, policy, bounds) = if offset {
@@ -374,7 +372,6 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
             strategy.tick = tick;
             strategy.instrument = instrument.map(|row| (row, cap));
             strategy.algorithm = Some(resolved);
-            strategy.rules = rule;
         }
         plans.push(
             build_plan((

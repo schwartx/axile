@@ -131,6 +131,8 @@ async def main(ctx):
 
 `ctx.params` 只读。同一轮执行中，使用相同算法配置的标的共享参数，重新规划也沿用这份参数。每个标的的进度单独保存在 `ctx.memory`，例如用 `ctx.memory["remaining"] = ctx.params.slices - 1` 记录剩余片数。
 
+用 `ctx.rules.get("price")` 读取当前标的的交易规则。规则及其嵌套数据只读，同一轮重新规划时保持不变。需要在执行中更新的值写入 `ctx.memory`。
+
 自定义参数类及其嵌套模型使用 `@dataclass(kw_only=True, frozen=True)`。继承 `BaseAlgorithmParams` 或 `ChaseParamsMixin` 的旧脚本也要加上 `frozen=True`。未声明参数类时，可以按键读取传入的配置。执行时字典变为只读映射，数组变为元组，集合变为 `frozenset`。账户中保存的 JSON 格式不变。
 
 ### 数量和方向

@@ -36,6 +36,7 @@ pub(super) struct Run {
     pub book: Py<Ledger>,
     pub snapshot: Mutex<Py<PyAssets>>,
     pub algorithms: Mutex<HashMap<Value, Arc<ResolvedAlgorithm>>>,
+    pub rule_views: Py<pyo3::types::PyDict>,
     pub strategies: Mutex<HashMap<String, AlgorithmState>>,
     pub legs: Mutex<HashMap<u64, Py<Leg>>>,
     pub(super) waiting: Mutex<HashMap<u64, (u64, Py<PyAny>)>>,

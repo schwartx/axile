@@ -346,7 +346,7 @@ impl Broker {
             let mut inputs = Vec::new();
             let mut rejected = HashMap::new();
             for &(symbol, weight) in prices {
-                let rule = pricing::rules(&facts["trade_rules"], symbol, facts["target_mode"] == "quantity");
+                let rule = pricing::rules(facts["trade_rules"].get(symbol), facts["target_mode"] == "quantity");
                 let quote = quotes.call_method1("get", (symbol,))?;
                 match pricing.price(symbol, weight, &rule, instruments.get(symbol), &quote, None)? {
                     Price::Ready(spec, converted) => {

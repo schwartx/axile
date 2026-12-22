@@ -36,8 +36,6 @@ pub(super) struct Leg {
     #[pyo3(get)]
     memory: Py<PyAny>,
     #[pyo3(get)]
-    rules: Py<PyAny>,
-    #[pyo3(get)]
     tick_size: Option<f64>,
     dispatcher: Py<CallbackDispatcher>,
     feed: Mutex<Feed>,
@@ -99,6 +97,22 @@ impl Leg {
     fn runtime(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         self.run.get().owner.getattr(py, "runtime")
     }
+    /// 同轮重规划沿用首次读取的规则。未单独配置的标的共用默认值。
+    #[getter]
+    fn rules<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let run = self.run.get();
+        let views = run.rule_views.bind(py);
+        let configured = run.inputs.trade_rules.get(&self.symbol);
+        let key = configured.map(|_| self.symbol.as_str());
+        if let Some(view) = views.get_item(key)? {
+            return Ok(view);
+        }
+        let rule = super::pricing::rules(configured, run.inputs.quantity);
+        let view = py.import("axile.algorithms.core.base")?
+            .call_method1("_readonly", (axile_storage::python::json_to_py(py, &rule)?,))?;
+        views.set_item(key, &view)?;
+        Ok(view)
+    }
     /// 股票调仓开始时的交易阶段和交易日，同轮执行共享。
     #[getter]
     fn stock_session(&self) -> Option<&Py<StockSession>> {
@@ -134,7 +148,6 @@ impl Leg {
             active: true.into(),
             params: algorithm.params.clone_ref(py),
             memory: strategy.memory.clone_ref(py).into_any(),
-            rules: strategy.rules.clone_ref(py),
             tick_size: strategy.tick,
         })
     }
