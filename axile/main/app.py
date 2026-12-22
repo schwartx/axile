@@ -58,9 +58,6 @@ async def serve(host="127.0.0.1", port=0, *, migration_runner=None, diagnostic=F
                 await native_call(initialize_database, migration_runner)
             stack.push_async_callback(native_call, _core.close_database, database_path())
             supervisor = await stack.enter_async_context(account_services(diagnostic=diagnostic))
-            from axile.shared.market_data import close_market_data
-
-            stack.push_async_callback(native_call, close_market_data)
         server = await _core.Server.start(
             host, port, Path(__file__).with_name("_static"), _configuration(headless), invoke, supervisor
         )

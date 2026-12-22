@@ -1,4 +1,4 @@
-//! 文件浏览和插件能力由主服务提供，动态导入与自定义行情仅在调用时进入 Python。
+//! 文件浏览和插件能力由主服务提供，行情草稿交给账户进程。
 mod validation;
 
 use crate::supervisor::server::params::Input;
@@ -215,13 +215,49 @@ async fn presets(headers: HeaderMap) -> Response {
     response
 }
 
-async fn test_quotes(State(app): State<App>, Input(payload): Input<Value>) -> Result<Response> {
-    Ok(raw_json(
-        app.python
-            .bytes(
-                "account_signal.test_signal_quotes",
-                json!({"request":payload}),
-            )
-            .await?,
-    ))
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QuoteTest {
+    quote_source: Value,
+    follow_account_id: Option<i64>,
+    symbols: Vec<String>,
+}
+
+async fn test_quotes(
+    State(app): State<App>,
+    Input(payload): Input<QuoteTest>,
+) -> Result<Json<Value>> {
+    if !(1..=10).contains(&payload.symbols.len())
+        || payload
+            .symbols
+            .iter()
+            .any(|symbol| !(1..=80).contains(&symbol.chars().count()))
+    {
+        return Err(Error::invalid(
+            "每次测试 1 至 10 个标的，代码长度为 1 至 80 个字符",
+        ));
+    }
+    let mut symbols = Vec::new();
+    for symbol in payload.symbols {
+        if !symbols.contains(&symbol) {
+            symbols.push(symbol);
+        }
+    }
+    let source = payload.quote_source;
+    let id = match source["kind"].as_str() {
+        Some("ctp") => source["account_id"].as_i64(),
+        Some("broker") => payload.follow_account_id,
+        _ => None,
+    };
+    let request = json!({"op":"signal", "source":source,"symbols":symbols,"follow_account_id":payload.follow_account_id});
+    let mut data = app.query_plugin(id, request).await?;
+    let items: Vec<_> = symbols
+        .into_iter()
+        .map(|symbol| {
+            let quote = data["quotes"].get_mut(&symbol).map(Value::take);
+            let error = quote.is_none().then_some(&data["missing"]);
+            json!({"symbol":symbol,"quote":quote,"error":error})
+        })
+        .collect();
+    Ok(Json(json!({"items":items})))
 }

@@ -3,7 +3,7 @@
 from typing import Any
 
 from axile.brokers.market_data import MarketDataUnavailable
-from axile.main.adapters import AdapterError
+from axile.shared.adapter_input import AdapterError
 from axile.shared.market_data import read_market_data
 
 

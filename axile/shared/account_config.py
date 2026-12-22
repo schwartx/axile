@@ -26,11 +26,6 @@ from axile.shared.notification_function import validate_notification_function
 from axile.shared.serialization import from_payload, parse_input, provided_fields, to_payload
 
 
-def validate_preset(preset: str, broker_type: str) -> None:
-    """按账户最终使用的交易接口校验控制预设。"""
-    _core.ensure_account_control_preset_compatible(preset, broker_type)
-
-
 def validate_gm_schedule(broker_type: str, market: str, options: dict[str, Any]) -> None:
     """调仓信号的特殊阶段按市场校验，交易账户仍按交易接口校验。"""
     sessions = GMSessionSettings.from_broker_options(options)

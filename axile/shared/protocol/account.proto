@@ -41,6 +41,7 @@ service AccountService {
   rpc GetSignalRates(Symbol) returns (Rates);
   rpc GetCommissionRates(Symbol) returns (Rates) { option (runtime_access) = STANDARD; }
   rpc GetSettlementInfo(StatementDate) returns (Settlement);
+  rpc QueryPlugin(PluginQuery) returns (CommandResult);
   rpc GetValuationQuotes(Symbols) returns (Quotes);
   rpc UpdateConfig(ConfigUpdate) returns (ConfigReceipt) { option (runtime_access) = IMMEDIATE_LARGE; }
   rpc WaitConfig(ConfigReceipt) returns (CommandResult) { option (runtime_access) = STANDARD; }
@@ -173,6 +174,7 @@ message SyncResult {
   repeated string errors = 1;
   string cash_flow_sync = 2;
 }
+message PluginQuery { bytes request_json = 1; }
 message HistoryRequest { bytes data_json = 1; string progress_id = 2; }
 message SignalParameters { bytes parameters_json = 1; string error = 2; }
 message SignalParameterRequest { int64 account_id = 1; repeated string symbols = 2; }

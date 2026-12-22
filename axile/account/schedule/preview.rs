@@ -12,6 +12,38 @@ fn validate_account_cron(expr: &str) -> PyResult<()> {
     Ok(())
 }
 
+pub(crate) fn validate_phase(
+    name: &str,
+    time: &str,
+    enabled: bool,
+) -> std::result::Result<(), String> {
+    let (_, start, end) = axile_accounting::china_stock::SPECIAL
+        .into_iter()
+        .find(|(key, _, _)| *key == name)
+        .ok_or_else(|| format!("未知交易阶段 {name}"))?;
+    let hhmm = |m: u16| format!("{:02}:{:02}", m / 60, m % 60);
+    if name == "opening_locked" {
+        if !(start..end).any(|m| time == hhmm(m)) {
+            return Err(format!(
+                "早盘不可撤单阶段触发时间须在 {}–{}",
+                hhmm(start),
+                hhmm(end - 1)
+            ));
+        }
+    } else if time != hhmm(start) {
+        return Err(format!("交易阶段 {name} 触发时间固定为 {}", hhmm(start)));
+    }
+    if name == "after_hours" && enabled {
+        return Err("当前交易接口尚未验证盘后定价交易能力，暂不能启用".into());
+    }
+    Ok(())
+}
+
+#[pyfunction]
+fn validate_stock_phase(name: &str, time: &str, enabled: bool) -> PyResult<()> {
+    validate_phase(name, time, enabled).map_err(PyValueError::new_err)
+}
+
 pub(crate) struct SchedulePreview {
     schedule: MarketSchedule,
     windows: Vec<(u16, u16)>,
@@ -165,5 +197,6 @@ impl SchedulePreview {
 }
 
 pub(in crate::runtime) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(validate_stock_phase, m)?)?;
     m.add_function(wrap_pyfunction!(validate_account_cron, m)?)
 }

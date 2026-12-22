@@ -30,7 +30,8 @@ def main() -> None:
 def _validate(request, output) -> None:
     from axile.brokers import get_broker_plugin
     from axile.brokers.connection_progress import ConnectionProgressTracker, ConnectionRun, connection_step_error
-    from axile.shared.serialization import from_payload, to_payload
+    from axile.shared.error_details import exception_details
+    from axile.shared.serialization import from_payload, parse_input, to_payload
 
     run = from_payload(ConnectionRun, request["progress"])
     tracker = ConnectionProgressTracker(run.broker_type, "validation", run=run)
@@ -53,12 +54,18 @@ def _validate(request, output) -> None:
             tracker.step(step, status, details if isinstance(details, dict) else None)
             send(step)
 
+    plugin = get_broker_plugin(run.broker_type)
+    validate = plugin.validate_connection
     try:
-        plugin = get_broker_plugin(run.broker_type)
-        config = from_payload(plugin.account_config_model, request["account_config"])
-        validate = plugin.validate_connection
         if validate is None:
-            raise RuntimeError("交易接口未声明验证器")
+            raise ValueError("交易接口不支持连接验证")
+        config = parse_input(plugin.account_config_model, request["account_config"])
+    except (TypeError, ValueError) as exc:
+        output.write(json.dumps({"invalid": exception_details(exc)}).encode() + b"\n")
+        return
+    output.write(b'{"accepted":true}\n')
+    output.flush()
+    try:
         validate(config, report)
     except Exception as exc:  # noqa: BLE001 - 在进程边界保留原始诊断
         with lock:

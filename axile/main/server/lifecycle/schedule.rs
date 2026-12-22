@@ -13,9 +13,17 @@ use serde_json::{json, Map, Value};
 use super::{db, App, Error, Result};
 use crate::runtime::{
     clock::{iso, local, Local},
-    schedule::preview::SchedulePreview,
+    schedule::preview::{validate_phase, SchedulePreview},
 };
 use crate::supervisor::now_us;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Phase {
+    #[serde(default)]
+    enabled: bool,
+    time: String,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -111,17 +119,21 @@ pub(super) async fn preview(
     } else {
         None
     };
-    let options = if input.broker_options.is_empty() {
-        json!({})
-    } else {
-        app.python
-            .call(
-                "schedule.broker_options",
-                json!({"options":input.broker_options}),
-            )
-            .await?
-    };
-    let config = json!({"cron_expr":input.cron_expr,"broker_options": options});
+    for (broker, phases) in &input.broker_options {
+        if broker != "gm" {
+            return Err(field_error(
+                "broker_options",
+                format!("交易接口 {broker} 不支持专属调度配置"),
+            ));
+        }
+        for (name, value) in phases {
+            let Input(phase): Input<Phase> = serde_json::from_value(value.clone())
+                .map_err(|e| field_error("broker_options", e.to_string()))?;
+            validate_phase(name, &phase.time, phase.enabled)
+                .map_err(|e| field_error("broker_options", e))?;
+        }
+    }
+    let config = json!({"cron_expr":input.cron_expr,"broker_options": input.broker_options});
     let plan = prepare(
         &app.plugins().await?["markets"],
         &input.market,

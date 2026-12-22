@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, Command},
-    sync::watch,
+    sync::{oneshot, watch},
     time::{timeout, Instant},
 };
 use tokio_util::sync::CancellationToken;
@@ -66,7 +66,7 @@ impl Validations {
             .ok_or_else(|| rejection(404, "验证任务不存在或已过期，请重新验证"))
     }
 
-    fn create(&self, app: &App, request: Value) -> Result<Value> {
+    fn create(&self, app: &App, request: Value) -> Result<(Value, oneshot::Receiver<Result<()>>)> {
         let mut jobs = self.0.lock().unwrap();
         jobs.retain(|_, job| !job.expired());
         if jobs
@@ -95,8 +95,9 @@ impl Validations {
         });
         jobs.insert(id, job.clone());
         let executable = app.config["executable"].as_str().unwrap().to_owned();
-        tokio::spawn(job.start(executable, request));
-        Ok(run)
+        let (ready, accepted) = oneshot::channel();
+        tokio::spawn(job.start(executable, request, ready));
+        Ok((run, accepted))
     }
 
     pub(in crate::supervisor::server) async fn close(&self) {
@@ -141,8 +142,14 @@ impl Job {
         });
     }
 
-    async fn start(self: Arc<Self>, executable: String, request: Value) {
-        let result = self.spawn(executable, request).await;
+    async fn start(
+        self: Arc<Self>,
+        executable: String,
+        request: Value,
+        ready: oneshot::Sender<Result<()>>,
+    ) {
+        let mut ready = Some(ready);
+        let result = self.spawn(executable, request, &mut ready).await;
         let run = match result {
             Ok(run) => run,
             Err(error) => {
@@ -158,7 +165,16 @@ impl Job {
                 )))
             }
         };
-        self.publish(run, true);
+        if let Some(tx) = ready {
+            let error = match run.get("invalid") {
+                Some(detail) => Error::invalid(detail.clone()),
+                None => Error::new(503, "验证进程初始化失败"),
+            };
+            self.publish(self.interrupt(None), true);
+            let _ = tx.send(Err(error));
+        } else {
+            self.publish(run, true);
+        }
     }
 
     // 超时、崩溃和取消时，验证器无法自行发布最后一帧。
@@ -199,7 +215,12 @@ impl Job {
         run
     }
 
-    async fn spawn(&self, executable: String, mut request: Value) -> io::Result<Value> {
+    async fn spawn(
+        &self,
+        executable: String,
+        mut request: Value,
+        ready: &mut Option<oneshot::Sender<Result<()>>>,
+    ) -> io::Result<Value> {
         if self.stop.is_cancelled() {
             return Ok(self.interrupt(None));
         }
@@ -217,7 +238,7 @@ impl Job {
         let result = tokio::select! {
             biased;
             _ = self.stop.cancelled() => Ok(self.interrupt(None)),
-            result = timeout(Duration::from_secs(180), self.monitor(&mut child, request)) => match result {
+            result = timeout(Duration::from_secs(180), self.monitor(&mut child, request, ready)) => match result {
                 Ok(run) => run,
                 Err(_) => Ok(self.interrupt(Some(("CONNECTION.TIMEOUT", "连接验证超时，请检查网络和测试柜台状态",String::new())))),
             }
@@ -226,7 +247,12 @@ impl Job {
         result
     }
 
-    async fn monitor(&self, child: &mut Child, request: Value) -> io::Result<Value> {
+    async fn monitor(
+        &self,
+        child: &mut Child,
+        request: Value,
+        ready: &mut Option<oneshot::Sender<Result<()>>>,
+    ) -> io::Result<Value> {
         {
             let mut input = child.stdin.take().unwrap();
             let bytes = serde_json::to_vec(&request)?;
@@ -234,6 +260,15 @@ impl Job {
             input.write_all(&bytes).await?;
         }
         let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let first = lines
+            .next_line()
+            .await?
+            .ok_or(io::ErrorKind::UnexpectedEof)?;
+        let check: Value = serde_json::from_str(&first)?;
+        if check["accepted"] != true {
+            return Ok(check);
+        }
+        let _ = ready.take().unwrap().send(Ok(()));
         while let Some(line) = lines.next_line().await? {
             let run: Value = serde_json::from_str(&line)?;
             if !run["steps"]
@@ -324,17 +359,35 @@ async fn validate(app: App, account_id: Option<i64>, request: Request) -> Result
             payload["account_config"].clone(),
         )
     };
-    let prepared = app
-        .python
-        .call(
-            "connection_validation.prepare",
-            json!({"broker_type":broker,"config":config}),
-        )
-        .await?;
-    Ok(reply(
-        StatusCode::ACCEPTED,
-        app.validations.create(&app, prepared)?,
-    ))
+    let steps = app.plugins().await?["brokers"][broker.as_str().unwrap()]["connection_validation"]
+        ["steps"]
+        .as_array()
+        .ok_or_else(|| Error::invalid("交易接口不支持连接验证"))?;
+    let steps: Vec<_> = steps
+        .iter()
+        .map(|step| {
+            json!({
+                "id":step["id"], "label":step["label"], "status":"pending",
+                "started_at":null, "finished_at":null, "error":null, "details":null
+            })
+        })
+        .collect();
+    let progress = json!({
+        "run_id":crate::runtime::id(), "broker_type":broker, "purpose":"validation",
+        "status":"queued", "steps":steps, "created_at":now(), "finished_at":null, "error":null
+    });
+    let (run, accepted) = app
+        .validations
+        .create(&app, json!({"progress":progress,"account_config":config}))?;
+    if let Err(error) = accepted.await.map_err(Error::internal)? {
+        app.validations
+            .0
+            .lock()
+            .unwrap()
+            .remove(run["run_id"].as_str().unwrap());
+        return Err(error);
+    }
+    Ok(reply(StatusCode::ACCEPTED, run))
 }
 
 async fn read(State(app): State<App>, Path(id): Path<String>, params: Params) -> Result<Response> {

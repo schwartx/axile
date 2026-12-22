@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 
 from axile.algorithms.utils.clock import clock_now
 from axile.brokers import get_broker_plugin
-from axile.main.adapters import AdapterError
+from axile.shared.adapter_input import AdapterError
 
 
 def income_start(broker_type: str) -> str:

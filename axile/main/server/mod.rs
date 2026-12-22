@@ -13,6 +13,7 @@ mod init;
 mod lifecycle;
 mod notifications;
 mod params;
+mod plugin;
 mod portfolio;
 mod python;
 mod replay;

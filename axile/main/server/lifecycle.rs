@@ -92,13 +92,18 @@ impl Service {
         Ok(Json(self.operation(db::account_public, request).await?))
     }
 
-    async fn created(&self, account: Value, fields: Value) -> Result<(StatusCode, Json<Value>)> {
+    async fn created(
+        &self,
+        account: Value,
+        fields: Value,
+        prepared: Option<tokio::process::Child>,
+    ) -> Result<(StatusCode, Json<Value>)> {
         if account["archived_at"].is_null() {
             let id = account["id"].as_i64().unwrap();
             let manager = self.manager()?;
             let slot = manager.slot(id);
             let _gate = slot.gate.lock().await;
-            manager.ensure(id, &slot).await;
+            manager.ensure(id, &slot, prepared).await;
         }
         Ok((
             StatusCode::CREATED,
@@ -119,6 +124,14 @@ async fn info(State(app): State<App>, Path(id): Path<String>) -> Result<Response
     ))
 }
 
+fn check_preset(account: &Value) -> Result<()> {
+    db::ensure_compatible(
+        account["account_control_preset"].as_str().unwrap(),
+        account["broker_type"].as_str().unwrap(),
+    )
+    .map_err(|e| Error::invalid(json!(e)))
+}
+
 async fn create(
     State(app): State<App>,
     headers: HeaderMap,
@@ -137,22 +150,26 @@ async fn create(
     } else {
         Value::Null
     };
-    let mut account = app
-        .python
-        .call(
-            "account_lifecycle.prepare_create",
-            json!({"body":body, "replay":!existing.is_null()}),
-        )
-        .await?;
-    app.requirements.register(&mut account);
+    let request = json!({"op":"create","body":body,"replay":!existing.is_null()});
     let fields = app.account_fields().await?;
+    if !existing.is_null() {
+        app.query_plugin(existing["id"].as_i64(), request).await?;
+        return app.created(existing, fields, None).await;
+    }
+    let (mut account, child) = app.prepare_account(request).await?;
+    check_preset(&account)?;
+    if account["broker_type"] == "rebalance_signal"
+        && (account["initial_deposit"].is_null()
+            || account["initial_deposit"]["amount"].as_f64()
+                != account["account_config"]["manual_assets"]["total_asset"].as_f64())
+    {
+        return Err(Error::invalid("虚拟柜台期初入金必须与期初权益一致"));
+    }
+    app.requirements.register(&mut account);
     app.jobs
         .in_flight
         .clone()
         .spawn(async move {
-            if !existing.is_null() {
-                return app.created(existing, fields).await;
-            }
             let mut result = app
                 .operation(
                     db::account_create,
@@ -161,7 +178,7 @@ async fn create(
                 .await?;
             let account = result["account"].take();
             app.jobs.notify(account["id"].as_i64().unwrap());
-            app.created(account, fields).await
+            app.created(account, fields, Some(child)).await
         })
         .await?
 }
@@ -187,12 +204,9 @@ async fn copy(
     if source["is_started"] == true {
         return Err(Error::new(409, "请先暂停来源账户的自动调度"));
     }
-    let config = app
-        .python
-        .call(
-            "account_lifecycle.prepare_copy",
-            json!({"source":source, "name":name}),
-        )
+    check_preset(&source)?;
+    let (config, child) = app
+        .prepare_account(json!({"op":"copy","source":source,"name":name}))
         .await?;
     let request = json!({"account_id":id, "name":name, "source_updated_at":source["updated_at"], "account_config":config, "now":now()});
     app.jobs
@@ -201,7 +215,7 @@ async fn copy(
         .spawn(async move {
             let account = app.operation(db::account_copy, request).await?;
             drop(gate);
-            app.created(account, fields).await
+            app.created(account, fields, Some(child)).await
         })
         .await?
 }
@@ -220,7 +234,7 @@ async fn restart(State(app): State<App>, Path(id): Path<i64>, q: Params) -> Resu
                 .filter(|p| p.identity.instance_id == instance)
                 .ok_or_else(|| Error::new(409, "账户进程已切换，请刷新连接详情"))?;
             process.stop.send_replace(Some(true));
-            app.manager()?.start(id, &slot).await?;
+            app.manager()?.start(id, &slot, None).await?;
             Ok(StatusCode::NO_CONTENT)
         })
         .await?
@@ -257,7 +271,7 @@ async fn set_archived(app: App, id: i64, archived: bool) -> Result<Json<Value>> 
             if archived {
                 manager.stop(&slot, true).await?;
             } else {
-                manager.ensure(id, &slot).await;
+                manager.ensure(id, &slot, None).await;
             }
             app.public_account(account, fields).await
         })

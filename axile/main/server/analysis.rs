@@ -380,7 +380,7 @@ pub(super) async fn supplement_rates(
     if !supports_history(&app.plugins().await?["brokers"][broker], "quotes") {
         return Ok(());
     }
-    // 只使用观察时点之前已经结束的分钟，按来源币种去重后一次进入 Python。
+    // 只使用观察时点之前已经结束的分钟，按来源币种去重后一次查询。
     let close = |row: &Value| row["time_us"].as_i64().unwrap().div_euclid(60_000_000) * 60_000 - 1;
     let mut closes = HashMap::<&str, BTreeSet<i64>>::new();
     for row in items.iter().filter(|row| row["needs_rate"] == true) {
@@ -389,9 +389,11 @@ pub(super) async fn supplement_rates(
             .or_default()
             .insert(close(row));
     }
-    let rates = app.python.call(
-        "account_analysis.history_prices",
-        json!({"broker_type":broker, "account_config":account["account_config"], "closes":closes, "currency":currency}),
+    if closes.is_empty() {
+        return Ok(());
+    }
+    let rates = app.query_plugin(account["id"].as_i64(),
+        json!({"op":"history","broker_type":broker, "account_config":account["account_config"], "closes":closes, "currency":currency}),
     ).await?;
     for item in items.iter_mut().filter(|row| row["needs_rate"] == true) {
         item.as_object_mut().unwrap().remove("needs_rate");
@@ -451,11 +453,7 @@ async fn repairs(State(app): State<App>, Path(id): Path<i64>, q: Params) -> Resu
             return Ok(Json(data));
         }
         let earliest = app
-            .python
-            .call(
-                "account_analysis.income_start",
-                json!({"broker_type": broker}),
-            )
+            .query_plugin(Some(id), json!({"op":"income","broker_type":broker}))
             .await?;
         let first = date(scope["first"].as_str().unwrap())?.max(date(earliest.as_str().unwrap())?);
         let last = date(scope["last"].as_str().unwrap())?.min(today.pred_opt().unwrap());

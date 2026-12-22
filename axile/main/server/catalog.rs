@@ -327,10 +327,10 @@ async fn quotes(
         .filter(|s| !rows.contains_key(*s))
         .collect();
     if !missing.is_empty() {
-        let data = app.python.bytes("market_data.read_quotes",json!({
-            "broker_type":broker, "config":config, "symbols":missing, "timeout":body.timeout_seconds
+        let data = app.query_plugin(Some(id), json!({
+            "op":"quotes","broker_type":broker, "config":config, "symbols":missing, "timeout":body.timeout_seconds
         })).await?;
-        rows.extend(serde_json::from_slice::<Map<String, Value>>(&data).map_err(Error::internal)?);
+        rows.extend(serde_json::from_value::<Map<String, Value>>(data).map_err(Error::internal)?);
     }
     if broker == "ctp" {
         let process = manager

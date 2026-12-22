@@ -280,6 +280,12 @@ class SyncResult(_message.Message):
     cash_flow_sync: str
     def __init__(self, errors: _Optional[_Iterable[str]] = ..., cash_flow_sync: _Optional[str] = ...) -> None: ...
 
+class PluginQuery(_message.Message):
+    __slots__ = ("request_json",)
+    REQUEST_JSON_FIELD_NUMBER: _ClassVar[int]
+    request_json: bytes
+    def __init__(self, request_json: _Optional[bytes] = ...) -> None: ...
+
 class HistoryRequest(_message.Message):
     __slots__ = ("data_json", "progress_id")
     DATA_JSON_FIELD_NUMBER: _ClassVar[int]

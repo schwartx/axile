@@ -43,15 +43,27 @@ pub(super) struct Process {
 }
 
 impl Options {
-    pub async fn launch(&self, id: i64) -> Result<(Arc<Process>, Child), Status> {
-        let mut child = Command::new(&self.executable)
-            .args(["-m", &self.module, "--account-id", &id.to_string()])
+    pub fn spawn(&self, args: &[&str]) -> std::io::Result<Child> {
+        Command::new(&self.executable)
+            .args(["-m", &self.module])
+            .args(args)
             .env_clear()
             .envs(&self.env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
-            .spawn()?;
+            .spawn()
+    }
+
+    pub async fn launch(
+        &self,
+        id: i64,
+        prepared: Option<Child>,
+    ) -> Result<(Arc<Process>, Child), Status> {
+        let mut child = match prepared {
+            Some(child) => child,
+            None => self.spawn(&["--account-id", &id.to_string()])?,
+        };
         let result = timeout(Duration::from_secs(15), self.bootstrap(&mut child, id))
             .await
             .unwrap_or_else(|_| Err(Status::deadline_exceeded("账户进程启动超时")));
@@ -69,7 +81,7 @@ impl Options {
         let mut bytes = [0_u8; 32];
         getrandom::fill(&mut bytes).map_err(|e| Status::internal(e.to_string()))?;
         let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-        let mut hello = json!({"token": token, "database": self.database});
+        let mut hello = json!({"token": token, "database": self.database, "account_id": id});
         if self.diagnostic {
             hello["diagnostic"] = json!(true);
         }
