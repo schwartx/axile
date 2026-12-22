@@ -71,7 +71,7 @@ API 的 `product_algorithms` 是按品种的完整替换映射，省略字段保
 
 SINGLE-MAKER 的“到期前改报对手价”默认关闭。开启后，勾选开仓、平仓或两者，设置提前秒数和相对首次挂价最多让几跳。算法针对本方限价单，在本轮截止前确认旧单已撤，按最新一档对手价补报剩余量一次。撤单前后都要满足一跳价差和让价限制。普通追单可独立开启；启用它时请关闭“追单市价兜底”。
 
-自定义算法也能声明同样的参数组。在布尔字段的 schema 上用 `x-controls` 列出本组字段名，按列表顺序展开，组在开关的 `x-order` 位置显示。每个子项只属于一个组。收起后保留参数值，启用条件由算法参数模型校验。字符串枚举数组（`type: array`，`items.enum` 为字符串列表）显示为多选，标签读取字段的 `x-enum-labels`。
+自定义算法可以用 `Switch(controls=[...])` 组合开关与子项，用 `MultiChoice` 声明多选。详见下方的[参数和运行状态](#参数和运行状态)。
 
 以 TWAP 为例：
 
@@ -99,25 +99,38 @@ algorithm = {
 
 ## 开发自定义下单算法
 
-一个文件即可声明策略。每次调用处理一个品种的一个执行阶段。以下算法使用本方报价，等五秒后按当时盘口改价，再等五秒撤余单。
+一个 Python 文件即可声明策略。每次调用处理一个品种的一个执行阶段。下面的算法先挂本方价，超时后可选择再报一次。首次等待结束后，撤单、重新报价和等待成交共用接下来的 5 秒。改价使用撤单核清后的最新盘口。
 
 ```python
-from axile.algorithms.api import ALL_ORDER_PARAM_MODELS, register_algorithm
+from axile.algorithms.api import AlgorithmContext, Choice, Number, Switch, parameters, register_algorithm
 
 
-@register_algorithm("TWO-QUOTES", order_param_models=ALL_ORDER_PARAM_MODELS)
-async def main(ctx):
+@parameters
+class Params:
+    wait_seconds: int = Number("首次等待", default=5, min=1, unit="秒")
+    reprice: bool = Switch("超时改价", default=True, controls=["side"])
+    side: str = Choice("改报价格", default="PASSIVE", options={"PASSIVE": "本方价", "ACTIVE": "对手价"})
+
+
+@register_algorithm("TWO-QUOTES", label="两次报价")
+async def main(ctx: AlgorithmContext, params: Params):
+    """先挂本方价，超时后按选定的一档价格补报余量。"""
     if not ctx.available:
         return
-    quote = ctx.quote
-    order = await ctx.submit(price=quote.bid if ctx.buy else quote.ask)
-    if await order.wait(timeout=5) != "timeout":
+    first = ctx.start + params.wait_seconds
+    deadline = first + 5
+    order = await ctx.limit(ctx.quote.passive, deadline=first)
+    if await order.wait_until(first) != "timeout" or not params.reprice:
         return
-    quote = ctx.quote
-    await order.replace(price=quote.bid if ctx.buy else quote.ask)
-    if await order.wait(timeout=5) == "timeout":
-        await order.cancel()
+    if ctx.now < deadline:
+        await order.replace(
+            price=lambda q: q.passive if params.side == "PASSIVE" else q.active,
+            timeout=deadline - ctx.now,
+        )
+        await order.wait_until(deadline)
 ```
+
+没有参数时只写 `async def main(ctx)`，省略参数类即可。需要参数时，注册器从第二个参数的类型注解读取模型。原有的 `@register_algorithm(..., params_class=Params)` 加单参数入口仍能使用 `ctx.params`。
 
 在高级设置点击“添加算法目录”，进入存放脚本的文件夹。目录选择器会自动显示当前层发现的算法名称和来源脚本；没有算法或存在读取问题时，不能使用该目录。只检查当前层普通 `.py` 文件，不递归扫描子目录，不导入执行脚本，也不读取 `pyproject.toml`。脚本无需打包安装。
 
@@ -129,11 +142,20 @@ async def main(ctx):
 
 ### 参数和运行状态
 
-`ctx.params` 只读。同一轮执行中，使用相同算法配置的标的共享参数，重新规划也沿用这份参数。每个标的的进度单独保存在 `ctx.memory`，例如用 `ctx.memory["remaining"] = ctx.params.slices - 1` 记录剩余片数。
+`@parameters` 生成只读、仅接受关键字参数的 dataclass。声明字段的同时就定义了输入校验和编辑表单，无需为新算法改前端。只需默认控件的字段可直接写 `threshold: float = 0.5`。
 
-用 `ctx.rules.get("price")` 读取当前标的的交易规则。规则及其嵌套数据只读，同一轮重新规划时保持不变。需要在执行中更新的值写入 `ctx.memory`。
+| 字段 | 声明示例 | 取值与显示 |
+|---|---|---|
+| 数值 | `Number("参与率", default=0.1, gt=0, max=1, unit="%", scale=100, step=1)` | 策略读取 0.1，界面显示 10%。`min` 含下界，`gt` 不含下界，`max` 含上界。 |
+| 单选 | `Choice("挂价", default="BID", options={"BID": "买一", "ASK": "卖一"})` | 键是允许的配置值，值是界面文案。传入按同一组键组织的 `descriptions` 可展示说明卡片。 |
+| 多选 | `MultiChoice("范围", default=("close",), options={"open": "开仓", "close": "平仓"})` | 字段类型写 `tuple[str, ...]`，配置保存为数组。 |
+| 开关 | `Switch("超时改价", controls=["side"])` | 默认关闭。打开时按列表顺序展开子项，收起时保留取值。每个子项只属于一个组。 |
 
-自定义参数类及其嵌套模型使用 `@dataclass(kw_only=True, frozen=True)`。继承 `BaseAlgorithmParams` 或 `ChaseParamsMixin` 的旧脚本也要加上 `frozen=True`。未声明参数类时，可以按键读取传入的配置。执行时字典变为只读映射，数组变为元组，集合变为 `frozenset`。账户中保存的 JSON 格式不变。
+用 `description` 添加字段说明，`order` 控制显示顺序。组合约束写在参数类的 `validate(self)` 中，不合法时抛出 `ValueError`。保存和执行入口都校验参数。开关仅控制显示，策略需自行判断何时执行相应逻辑。
+
+同一轮执行中使用相同配置的标的共享参数。`params` 和 `ctx.params` 是同一只读对象。每个标的的运行状态放在 `ctx.memory`。也可以使用普通的 `@dataclass(kw_only=True, frozen=True)` 和 `Annotated` 自行声明约束。未声明模型时，字典配置以只读映射提供，数组转为元组，集合转为 `frozenset`。
+
+用 `ctx.rules.get("price")` 读取当前标的的交易规则。规则及其嵌套数据只读，同一轮重新规划时保持不变。
 
 ### 数量和方向
 
@@ -155,22 +177,26 @@ async def main(ctx):
 
 | 操作 | 返回与影响 |
 | --- | --- |
-| `await ctx.submit(price=..., quantity=...)` | 取得发送回执后返回句柄。省略数量时使用允许量，市价单用 `market=True`。交易所可以随后拒绝。 |
-| `order.snapshot()` | 读取实际订单编号、价格、成交和占用。状态包括 `sent`、`accepted`、`partial`、`reconciling`、`filled`、`cancelled`、`rejected`。 |
+| `await ctx.limit(price, quantity=...)` | 按限价提交，省略数量时使用可用量。可传 `deadline` 限制发送时间。取得发送回执后返回句柄，交易所可以随后拒绝。 |
+| `await ctx.market(quantity=...)` | 请求市价单，同样支持 `deadline`。交易接口与品种必须支持市价单。 |
+| `order.snapshot()` | 一次读取实际订单编号、价格、成交和占用。也可单独读 `order.price`、`order.initial_price`、`order.quantity` 和 `order.pending`。状态包括 `sent`、`accepted`、`partial`、`reconciling`、`filled`、`cancelled`、`rejected`。 |
 | `await order.wait(timeout=5)` | 核清后返回终态，或返回 `timeout` 且保留委托。加 `or_quote=True` 时新行情也可返回 `quote`。 |
+| `await order.wait_until(deadline)` | 使用与 `ctx.now` 相同的绝对时间等待，超时保留委托，返回值与 `wait` 一致。 |
+| `async for quote in order.quotes(until=deadline)` | 有余量时先给当前盘口，再合并更新。委托核清或到期即结束，无需等下一帧行情。 |
 | `await order.cancel()` | 等待终态和成交核清，返回最终状态。期限内未核清会抛出 `COMMON.ORDER.TERMINAL_UNCONFIRMED`，保留占用。 |
 | `await order.replace(price=...)` | 先确认撤销，扣除迟到成交，按当前可用量补余单。返回同一逻辑句柄，原单全成时不补。 |
 
-需要在原单撤销后重新定价时，先用 `await order.cancel(for_replace=True, timeout=...)` 预判补单额度并等待撤单核清。返回 `cancelled` 后重读 `ctx.quote`，符合条件才用原句柄 `order.replace` 补报，传入剩余时间。直接传固定价格给 `order.replace` 会沿用原报价决策。
+传入数字时，`order.replace(price=ctx.quote.active)` 使用撤单前已经选定的价格。传入同步函数时，`order.replace(price=lambda q: q.active)` 先检查补单额度、撤单并核清成交，再用新盘口调用函数。原单已全成，或撤单核清时已到截止时间，就直接返回原句柄。函数返回 `None` 时原单已撤，余量不再补报。若希望条件不满足时保留挂单，应先检查当前盘口，符合条件后才调用改价。
 
 改价的 `timeout` 包括流控排队、撤单核清和发送前复核。如果下单额度在截止前不会恢复，引擎保留原挂单，抛出 `ExecutionError`，错误码为 `COMMON.ACCOUNT_CONTROL.REPLACE_DEFERRED`。有恢复时间时，`exc.retry_after` 给出建议等待秒数。算法可以等待原单成交或额度恢复，随后重读行情。这个提示不预占额度，其他品种可能在此期间使用额度。
 
-如果排队期间原单成交，撤单和改价会在成交核清后返回已成交的句柄状态。若已撤单、补单尚未发送就超过截止时间，操作返回 `COMMON.EXECUTION.TIMEOUT` 异常，原单的实际状态仍可通过句柄读取。
+如果排队期间原单成交，撤单和改价会在成交核清后返回已成交的句柄状态。补单进入发送队列后，若在发出前超过截止时间，操作返回 `COMMON.EXECUTION.TIMEOUT` 异常，原单的实际状态仍可通过句柄读取。
 
-明确拒单和发送结果未知分别报告 `COMMON.ORDER.REJECTED` 和 `COMMON.ORDER.SEND_UNKNOWN`。未知发送或撤单未核清时不得直接重试。策略返回后引擎负责收尾，报表以账本核算为准。需要跨轮挂单时可在提交时传 `retain=True`，仅适用于有持久化审计的非清仓任务。
+明确拒单和发送结果未知分别报告 `COMMON.ORDER.REJECTED` 和 `COMMON.ORDER.SEND_UNKNOWN`。未知发送或撤单未核清时不得直接重试。策略返回后引擎负责收尾，报表以账本核算为准。需要跨轮挂单时可在 `ctx.limit` 中传 `retain=True`，仅适用于有持久化审计的非清仓任务。
 
 ### 行情和时间
 
+- `ctx.quote.passive` 取本方一档，`ctx.quote.active` 取对手一档。方向随当前执行腿确定。`mid` 为中间价，`spread` 为卖一减买一。四者都需要有效双边盘口，可先用 `quote.book_valid` 判断。
 - `ctx.quote` 读取最新盘口，含 `bid`、`ask`、`bids`、`asks`、`last`、`volume` 和毫秒 `timestamp`。最小价位见 `ctx.tick_size`。
 - `ctx.quote.volume` 是原始成交量，缺失时为 `None`。`volume_is_cumulative` 表示它是累计读数。
 - `ctx.market_volume` 返回从本腿首次读取开始的市场量。增量按收到的行情帧计入。累计量以首次读取为起点，重复或迟到的读数不重复计量。缺失观测或新时间点的累计量回退时报告行情不可用。

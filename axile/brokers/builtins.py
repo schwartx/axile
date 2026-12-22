@@ -11,10 +11,6 @@ from axile.brokers.algorithm_scopes import (
     futures_algorithm_scope,
     gm_algorithm_scope,
 )
-from axile.brokers.cn_futures import (
-    axile_symbol,
-    signal_contract_rules,
-)
 from axile.brokers.contracts import (
     DEFAULT_EXECUTION_TIMEOUT_SECONDS,
     AlgorithmReference,
@@ -46,6 +42,7 @@ from axile.brokers.contracts import (
 from axile.brokers.ctp import bind_broker as _bind_ctp
 from axile.brokers.ctp_input_validation import validate_cancel as validate_ctp_cancel
 from axile.brokers.gm_sessions import GMSessionSettings
+from axile.brokers.local.contracts import signal_contract_rules
 from axile.brokers.schedule_clock import (
     CN_FUTURES_WINDOWS,
     CN_STOCK_WINDOWS,
@@ -55,6 +52,7 @@ from axile.brokers.schedule_clock import (
 )
 from axile.brokers.simulation import simulation_account_preset
 from axile.brokers.tq import bind_broker as _bind_tq
+from axile.shared.china_futures import axile_symbol
 from axile.shared.futures_close_policy import close_capability
 from axile.shared.models.account_config import BaseAccountConfig, CTPAccountConfig, GMAccountConfig, TQAccountConfig
 from axile.shared.order_param_model import OrderParamModel

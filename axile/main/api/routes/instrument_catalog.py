@@ -6,7 +6,6 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from msgspec import Meta
 
-from axile.brokers.cn_futures import EXCHANGES
 from axile.main.api.inputs import json_body
 from axile.main.api.routes.account_support import ensure_account_current
 from axile.main.execution.runtime_locks import (
@@ -15,6 +14,7 @@ from axile.main.execution.runtime_locks import (
 )
 from axile.main.supervisor import get_supervisor, session
 from axile.shared._native import _core
+from axile.shared.china_futures import EXCHANGES
 from axile.shared.connection_state import AccountConnectionUnavailable
 from axile.shared.native_store import native_call, native_operation
 from axile.shared.protocol.transport import AccountRPCError, rpc

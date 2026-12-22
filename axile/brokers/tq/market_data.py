@@ -7,12 +7,12 @@ from dataclasses import dataclass, field
 from threading import Lock
 
 from axile.algorithms.utils.clock import clock_monotonic
-from axile.brokers.cn_futures import normalize_catalog_symbol
 from axile.brokers.market_data import MarketDataStatus, MarketDataUnavailable
 from axile.brokers.tq.converters import to_price_data
 from axile.brokers.tq.runtime import TQRuntime
 from axile.shared._native import Instrument
 from axile.shared._native._trading import PriceData
+from axile.shared.china_futures import normalize_catalog_symbol
 from axile.shared.models.account_config import TQAccountConfig
 
 
