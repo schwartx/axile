@@ -359,24 +359,18 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
         }
         let resolved = resolve_algorithm(run, config, name, &model)?;
         let option_exercise = resolved.option_exercise;
-        let tick: Option<f64> = if let Some(row) = &instrument {
-            Some(row.tick)
+        let (tick, policy, bounds) = if offset {
+            let row = instrument.as_ref().ok_or_else(|| {
+                PyValueError::new_err(format!("缺少合约资料: {symbol}"))
+            })?;
+            let policy = inputs.futures_close_policy.resolve(symbol, &row.exchange);
+            (Some(row.tick), Some(policy), (row.bounds(false), row.bounds(true)))
         } else {
-            broker.call_method1(
+            let tick = broker.call_method1(
                 "tick_size",
                 (symbol, if quote.is_none() { &reference } else { &quote }),
-            )?.extract()?
-        };
-        let (policy, bounds) = if !offset {
-            (None, ((None, None), (None, None)))
-        } else if let Some(row) = &instrument {
-            let policy = inputs.futures_close_policy.resolve(symbol, &row.exchange);
-            (Some(policy), (row.bounds(false), row.bounds(true)))
-        } else {
-            let exchange: String = broker.call_method1("futures_exchange", (symbol,))?.extract()?;
-            let policy = inputs.futures_close_policy.resolve(symbol, &exchange);
-            let bounds = broker.call_method1("futures_volume_bounds", (symbol,))?.extract()?;
-            (Some(policy), bounds)
+            )?.extract()?;
+            (tick, None, ((None, None), (None, None)))
         };
         {
             let mut strategies = run.strategies.lock().unwrap();

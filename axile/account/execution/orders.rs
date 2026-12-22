@@ -150,10 +150,6 @@ impl Request {
             super::pricing::check_volume(&row, s.quantity, s.market, cap)?;
             kw.set_item("instrument", row)?;
             kw.set_item("offset_flag", s.offset)?;
-        } else if owner.getattr("broker")?.getattr("parameter_model")?.eq("offset")? {
-            let rules = run.get().strategies.lock().unwrap()[&cmd.symbol].rules.clone_ref(py);
-            kw.set_item("offset_flag", s.offset)?;
-            kw.set_item("trade_rule", rules)?;
         }
         if let Some(side) = s.side {
             kw.set_item("position_side", side)?;

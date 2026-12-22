@@ -184,10 +184,6 @@ class Broker(ABC):
         _ = symbol
         return None
 
-    def futures_exchange(self, symbol: str) -> str:
-        """返回期货合约的交易所。"""
-        raise NotImplementedError("此交易接口没有期货合约")
-
     def bind_account_runtime(self, account):
         """将回报绑定到本次连接，忽略旧连接的迟到事件。"""
         self.account = account
