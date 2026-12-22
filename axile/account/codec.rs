@@ -36,23 +36,58 @@ pub(crate) fn observed(py: Python<'_>, time: Option<String>) -> PyResult<String>
     axile_storage::utc_observation(us).map_err(PyValueError::new_err)
 }
 
-// Python 调用方使用 dataclass 的初始化签名，Rust 直接写入同一个对象。
-macro_rules! model {
-    ($name:ident) => {
-        #[pyclass(dict, module = "axile.shared._native._trading")]
-        pub(crate) struct $name;
+#[pyclass(dict, module = "axile.shared._native._trading")]
+pub(crate) struct AlgorithmResult;
 
-        #[pymethods]
-        impl $name {
-            #[new]
-            #[pyo3(signature=(**_kwargs))]
-            fn new(_kwargs: Option<&Bound<'_, PyDict>>) -> Self { Self }
-            fn __getnewargs__<'py>(&self, py: Python<'py>) -> Bound<'py, PyTuple> { PyTuple::empty(py) }
-        }
-    };
+#[pymethods]
+impl AlgorithmResult {
+    #[new]
+    #[pyo3(signature=(**_kwargs))]
+    fn new(_kwargs: Option<&Bound<'_, PyDict>>) -> Self { Self }
+    fn __getnewargs__<'py>(&self, py: Python<'py>) -> Bound<'py, PyTuple> { PyTuple::empty(py) }
 }
-model!(PriceValueConversion);
-model!(AlgorithmResult);
+
+#[pyclass(frozen, get_all, module = "axile.shared._native._trading")]
+pub(crate) struct PriceValueConversion {
+    price_currency: String,
+    value_currency: String,
+    rate: f64,
+    reference: Py<PyDict>,
+}
+
+#[pymethods]
+impl PriceValueConversion {
+    #[new]
+    #[pyo3(signature=(*, price_currency, value_currency, rate, reference=None))]
+    fn new(
+        py: Python<'_>, price_currency: String, value_currency: String, rate: f64,
+        reference: Option<Py<PyDict>>,
+    ) -> Self {
+        Self {
+            price_currency, value_currency, rate,
+            reference: reference.unwrap_or_else(|| PyDict::new(py).unbind()),
+        }
+    }
+
+    fn __eq__(&self, py: Python<'_>, other: &Self) -> PyResult<bool> {
+        Ok(self.price_currency == other.price_currency && self.value_currency == other.value_currency
+            && self.rate == other.rate && self.reference.bind(py).eq(other.reference.bind(py))?)
+    }
+
+    fn __reduce__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyTuple>> {
+        let py = slf.py();
+        let value = slf.get();
+        let data = conversion_fields(py, &value.price_currency, &value.value_currency, value.rate, value.reference.bind(py))?;
+        (restore(py), (slf.get_type(), data)).into_pyobject(py)
+    }
+
+    fn validate(&self) -> PyResult<()> {
+        if !self.rate.is_finite() {
+            return Err(PyValueError::new_err("rate 必须是有限数值"));
+        }
+        Ok(())
+    }
+}
 
 use crate::runtime::ledger::snapshot::INDEX_FIELDS;
 
@@ -70,13 +105,13 @@ pub(crate) fn index_dict<'py>(py: Python<'py>, row: &Index) -> PyResult<Bound<'p
 #[pyfunction]
 pub(crate) fn conversion(value: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Conversion>> {
     let Some(value) = value else { return Ok(None) };
-    let currency: String = value.getattr("value_currency")?.extract()?;
-    let reference = value.getattr("reference")?;
+    let model = value.cast::<PriceValueConversion>()?.get();
+    let reference = model.reference.bind(value.py()).as_any();
     let indices = if reference.is_truthy()? {
         let base = if reference.contains("base_index")? {
             reference.get_item("base_index")?
         } else {
-            reference.get_item(format!("{}_index", currency.to_lowercase()))?
+            reference.get_item(format!("{}_index", model.value_currency.to_lowercase()))?
         };
         Some((
             index_row(&reference.get_item("quote_index")?)?,
@@ -87,9 +122,9 @@ pub(crate) fn conversion(value: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Co
         None
     };
     Ok(Some((
-        value.getattr("price_currency")?.extract()?,
-        currency,
-        value.getattr("rate")?.extract()?,
+        model.price_currency.clone(),
+        model.value_currency.clone(),
+        model.rate,
         indices,
     )))
 }
@@ -105,26 +140,40 @@ pub(super) fn decode_conversion(py: Python<'_>, value: Option<Conversion>) -> Py
 }
 
 pub(crate) fn evidence(py: Python<'_>, value: &Option<Conversion>) -> PyResult<Option<Py<PriceValueConversion>>> {
-    let Some(fields) = conversion_dict(py, value)? else { return Ok(None) };
-    let model = Bound::new(py, PriceValueConversion)?;
-    model.getattr("__dict__")?.cast::<PyDict>()?.update(fields.as_mapping())?;
-    Ok(Some(model.unbind()))
+    let Some(value) = value else { return Ok(None) };
+    Ok(Some(Py::new(py, PriceValueConversion {
+        price_currency: value.0.clone(),
+        value_currency: value.1.clone(),
+        rate: value.2,
+        reference: conversion_reference(py, value)?.unbind(),
+    })?))
 }
 
-pub(crate) fn conversion_dict<'py>(py: Python<'py>, value: &Option<Conversion>) -> PyResult<Option<Bound<'py, PyDict>>> {
-    let Some(value) = value else { return Ok(None) };
+fn conversion_reference<'py>(py: Python<'py>, value: &Conversion) -> PyResult<Bound<'py, PyDict>> {
     let reference = PyDict::new(py);
     if let Some((quote, base, generation)) = &value.3 {
         reference.set_item("quote_index", index_dict(py, quote)?)?;
         reference.set_item("base_index", index_dict(py, base)?)?;
         reference.set_item("generation", generation)?;
     }
+    Ok(reference)
+}
+
+pub(crate) fn conversion_dict<'py>(py: Python<'py>, value: &Option<Conversion>) -> PyResult<Option<Bound<'py, PyDict>>> {
+    let Some(value) = value else { return Ok(None) };
+    let reference = conversion_reference(py, value)?;
+    conversion_fields(py, &value.0, &value.1, value.2, &reference).map(Some)
+}
+
+fn conversion_fields<'py>(
+    py: Python<'py>, price: &str, currency: &str, rate: f64, reference: &Bound<'py, PyDict>,
+) -> PyResult<Bound<'py, PyDict>> {
     let out = PyDict::new(py);
-    out.set_item("price_currency", &value.0)?;
-    out.set_item("value_currency", &value.1)?;
-    out.set_item("rate", value.2)?;
+    out.set_item("price_currency", price)?;
+    out.set_item("value_currency", currency)?;
+    out.set_item("rate", rate)?;
     out.set_item("reference", reference)?;
-    Ok(Some(out))
+    Ok(out)
 }
 
 // 合约状态由字典、列表、元组和标量组成，保留同一状态中共享的容器。
@@ -208,6 +257,18 @@ pub(crate) fn payload(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
             .map(|item| payload(&item?))
             .collect::<PyResult<Vec<_>>>()
             .map(Value::Array);
+    }
+    if let Ok(model) = obj.cast::<PriceValueConversion>() {
+        let value = model.get();
+        return Ok(serde_json::json!({
+            "price_currency": value.price_currency,
+            "value_currency": value.value_currency,
+            "rate": axile_storage::number_value(value.rate),
+            "reference": payload(value.reference.bind(obj.py()).as_any())?,
+        }));
+    }
+    if let Ok(decision) = obj.cast::<super::execution::output::TargetSizingDecision>() {
+        return decision.try_borrow()?.payload(obj.py());
     }
     if let Ok(order) = obj.cast::<PyOrder>() {
         return payload(order.get().to_dict(obj.py())?.as_any());

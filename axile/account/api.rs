@@ -200,12 +200,7 @@ impl AccountRuntime {
         account
             .risk
             .snapshot(true)?
-            .map(|bytes| {
-                Ok(py
-                    .import("json")?
-                    .call_method1("loads", (PyBytes::new(py, &bytes),))?
-                    .unbind())
-            })
+            .map(|frame| json_to_py(py, &frame))
             .transpose()
     }
     #[getter]

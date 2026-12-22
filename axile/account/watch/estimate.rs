@@ -1,5 +1,6 @@
 //! 账户订阅从同一份行情选择价格，账本核算后在这里组装展示字段。
 use crate::runtime::{
+    clock::{iso, local},
     ledger::{error, Ledger},
     price::PyPrice,
     quotes::Quotes,
@@ -226,6 +227,8 @@ pub(in crate::runtime) fn estimate_wallet(
     let result = match book.estimate_wallet(&marks, now, age) {
         None => json!({"status":if valid {"quotes"} else {"refresh"}}),
         Some(((equity, rows, projected), (base, available, observed), pending)) => {
+            let observed = axile_storage::parse_time_us(observed)
+                .map_err(pyo3::exceptions::PyValueError::new_err)?;
             let until = rows
                 .iter()
                 .map(|r| r.5 .1)
@@ -234,36 +237,14 @@ pub(in crate::runtime) fn estimate_wallet(
             let positions: Vec<_> = rows.into_iter().map(|row| {
                     let (s,long,volume,free,avg,(price,time),value,profit,converted) = row;
                     json!({"symbol":s,"direction":direction(long),"volume":volume,"available_volume":free,
-                        "avg_price":avg,"price":price,"market_value":value,"quote_time":time,
+                        "avg_price":avg,"price":price,"market_value":value,"quote_time":iso(local(time * 1000)),
                         "unrealized_pnl":converted,"closed":false,"pnl":null,"open_price":avg,"mark_price":price,
                         "native_unrealized_pnl":profit})
                 }).collect();
             json!({"status":"ok","valid_until":until,"price_basis":"mark","base":base,"available":available,
-                    "equity":equity,"observed_at":observed,"positions":positions,"projected":projected,"expired":false,"reconciling":pending})
+                    "equity":equity,"observed_at":iso(local(observed)),"positions":positions,"projected":projected,"expired":false,"reconciling":pending})
         }
     };
     drop(book);
-    let out = json_to_py(py, &result)?;
-    if result["status"] == "ok" {
-        let dt = py.import("datetime")?.getattr("datetime")?;
-        let local = |stamp: Bound<'_, PyAny>| -> PyResult<String> {
-            stamp
-                .call_method0("astimezone")?
-                .call_method0("isoformat")?
-                .extract()
-        };
-        out.bind(py).set_item(
-            "observed_at",
-            local(dt.call_method1("fromisoformat", (result["observed_at"].as_str().unwrap(),))?)?,
-        )?;
-        for row in out.bind(py).get_item("positions")?.try_iter()? {
-            let row = row?;
-            let t = row.get_item("quote_time")?.extract::<f64>()?;
-            row.set_item(
-                "quote_time",
-                local(dt.call_method1("fromtimestamp", (t / 1000.,))?)?,
-            )?;
-        }
-    }
-    Ok(out)
+    json_to_py(py, &result)
 }

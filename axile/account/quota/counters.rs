@@ -122,7 +122,7 @@ impl Counters {
         ms: i64,
         display: bool,
         committed: Option<bool>,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<Value> {
         let mut frame = self.snapshot_for(io, ms, display)?;
         if display {
             frame["actual_policy"] = json!(policy);
@@ -131,9 +131,7 @@ impl Counters {
             frame["status"] = json!(if done { "idle" } else { "incomplete" });
             frame["committed"] = json!(done);
         }
-        let bytes =
-            serde_json::to_vec(&frame).map_err(|e| Error::internal(e.to_string()))?;
-        Ok(bytes)
+        Ok(frame)
     }
     pub(crate) fn flush_control(
         shared:&Shared,path:&str,

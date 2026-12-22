@@ -1,6 +1,7 @@
 """同一个原生扩展提供数据库和交易接口。"""
 
 import sys
+from importlib import import_module
 
 from axile.shared._native import _core as _core
 
@@ -20,17 +21,14 @@ def native_model(schema):
     return model
 
 
-def _bind():
+def _bind(*execution_enums):
     from axile.algorithms.utils.clock import clock_now_us
     from axile.shared.constants import trading
-    from axile.shared.models import execution_result as result
     from axile.shared.serialization import from_payload
 
-    enums = (
-        trading.OrderDirection, trading.OrderType, trading.PositionDirection, result.ExecutionStatus,
-        result.ExecutionReasonFamily, result.ExecutionOutcome, result.TargetSizingStatus,
-    )
+    enums = (trading.OrderDirection, trading.OrderType, trading.PositionDirection, *execution_enums)
     _trading._bind(clock_now_us, from_payload, {enum.__name__: {e.value: e for e in enum} for enum in enums})
 
 
-_bind()
+# 由模型模块在枚举定义完成后绑定，允许它作为首个导入入口。
+import_module("axile.shared.models.execution_result")

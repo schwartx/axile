@@ -10,11 +10,11 @@ from typing import Annotated, cast
 
 from msgspec import UNSET, Meta
 
-from axile.shared._native import native_model
+from axile.shared._native import _bind, native_model
 from axile.shared._native._trading import AccountAssets, Order, PriceData, execution_outcome
 from axile.shared._native._trading import is_success_status as is_success_status
 from axile.shared.domain.execution import ExecutionReasonFamily
-from axile.shared.models.value_conversion import PriceValueConversion
+from axile.shared.models import value_conversion
 
 
 class ExecutionStatus(StrEnum):
@@ -86,9 +86,9 @@ class TargetSizingDecision:
     quantity_step: Annotated[float | None, Meta(description="数量步长或整手单位")] = field(default=None)
     min_quantity: Annotated[float | None, Meta(description="最小可交易数量")] = field(default=None)
     min_notional: Annotated[float | None, Meta(description="最小可交易名义价值")] = field(default=None)
-    value_conversion: Annotated[PriceValueConversion | None, Meta(description="规划时冻结的金额换算依据")] = field(
-        default=None
-    )
+    value_conversion: Annotated[
+        "value_conversion.PriceValueConversion | None", Meta(description="规划时冻结的金额换算依据")
+    ] = field(default=None)
 
     def __reduce__(self):
         """按公开字段恢复原生换算结果和换汇依据。"""
@@ -176,3 +176,6 @@ class AlgorithmResult:
         return is_success_status(self.status)
 
     __json_properties__ = ("success",)
+
+
+_bind(ExecutionStatus, ExecutionReasonFamily, ExecutionOutcome, TargetSizingStatus)

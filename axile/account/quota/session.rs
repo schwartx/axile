@@ -3,6 +3,7 @@ use super::counters::{Counters,Identity,Shared};
 use crate::runtime::ledger::Ledger;
 use crate::runtime::{Account,clock::Clock,id, quota::QuotaStream, Control, Error, Result};
 use axile_storage::account::{parse_override, resolve, EffectiveAccountControlPolicy};
+use serde_json::Value;
 use std::{cell::RefCell,sync::{Arc,Mutex}};
 pub(crate) type Session = Arc<Guard>;
 thread_local! {
@@ -49,7 +50,7 @@ impl Guard {
 #[derive(Default)]
 struct State {
     primary: Option<Session>,
-    last: Option<Vec<u8>>,
+    last: Option<Value>,
     background: Option<Session>,
     due: f64,
     users: usize,
@@ -149,10 +150,10 @@ impl Risk {
         Ok(())
     }
 
-    fn frame(&self,guard:&Session,display:bool,committed:Option<bool>)->Result<Vec<u8>>{
+    fn frame(&self,guard:&Session,display:bool,committed:Option<bool>)->Result<Value>{
         self.native.lock().unwrap().control_snapshot(&guard.account.as_ref().unwrap().policy,&guard.identity,guard.clock.ms(),display,committed)
     }
-    pub fn snapshot(&self, display: bool) -> Result<Option<Vec<u8>>> {
+    pub fn snapshot(&self, display: bool) -> Result<Option<Value>> {
         let guard = {
             let state = self.state.lock().unwrap();
             let Some(guard) = &state.primary else {

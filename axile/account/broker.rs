@@ -325,9 +325,6 @@ impl Broker {
         self.call(|broker| {
             let py = broker.py();
             let owner = self.runtime.get().unwrap().bind(py);
-            let serialize = py
-                .import("axile.shared.serialization")?
-                .getattr("to_payload")?;
             let assets = Bound::new(py, PyAssets::view(py, assets)?)?;
             let candidates: Vec<_> = prices.iter().map(|row| row.0).collect();
             let instruments = self.catalog.get().unwrap().prepare(py, &candidates, keys)?;
@@ -347,14 +344,14 @@ impl Broker {
                 match pricing {
                     Price::Ready(spec, converted) => {
                         let conversion = if let Some(item) = converted {
-                            payload(&serialize.call1((item.getattr("conversion")?,))?)?
+                            payload(&item.getattr("conversion")?)?
                         } else {
                             Value::Null
                         };
                         inputs.push((symbol.to_owned(), weight, spec, conversion));
                     }
                     Price::Rejected(row, _) => {
-                        rejected.insert(symbol.to_owned(), payload(&serialize.call1((row,))?)?);
+                        rejected.insert(symbol.to_owned(), payload(&row)?);
                     }
                 }
             }

@@ -65,6 +65,16 @@ pub(crate) struct TargetSizingDecision {
 }
 
 impl TargetSizingDecision {
+    pub(in crate::runtime) fn payload(&self, py: Python<'_>) -> PyResult<Value> {
+        let mut row = sizing_row(&self.symbol, &self.sizing, Value::Null);
+        row["status"] = payload(self.status.bind(py))?;
+        row["reason_code"] = self.reason_code().into();
+        if let Some(conversion) = &self.value_conversion {
+            row["value_conversion"] = payload(conversion.bind(py))?;
+        }
+        Ok(row)
+    }
+
     pub(super) fn from_sizing(py: Python<'_>, symbol: &str, sizing: Sizing) -> PyResult<Self> {
         let status = if sizing.values.2.is_some() { "SIZED" } else { "UNAVAILABLE" };
         Ok(Self {
@@ -156,7 +166,6 @@ pub(super) fn result(
     let serialize = py
         .import("axile.shared.serialization")?
         .getattr("to_payload")?;
-    let export = |item: &Py<PyAny>| payload(&serialize.call1((item,))?);
     // 工作线程和算法均已退出，序列化 Python 对象期间不持有策略锁。
     let strategies = std::mem::take(&mut *run.strategies.lock().unwrap());
     for (row, decision, sizing) in summary.rows {
@@ -182,7 +191,7 @@ pub(super) fn result(
             if let Some(initial) = &s.initial {
                 fields["first_tick"] = payload(initial.bind(py))?;
             }
-            fields["memory"] = export(s.memory.as_any())?;
+            fields["memory"] = payload(&serialize.call1((&s.memory,))?)?;
             if let Some(reference) = s.reference.as_ref().map(Py::get) {
                 if reference.reference_price() != 0.
                     && !s.initial.as_ref().is_some_and(|q| q.get().book_valid())
@@ -192,12 +201,12 @@ pub(super) fn result(
             }
         }
         fields["sizing"] = if let Some(rejection) = strategy.and_then(|s| s.rejection.as_ref()) {
-            export(rejection)?
+            payload(rejection.bind(py))?
         } else if let Some(size) = sizing {
             let conversion = strategy
                 .and_then(|s| s.conversion.as_ref())
                 .filter(|_| size.values.2.is_some())
-                .map(export)
+                .map(|item| payload(item.bind(py)))
                 .transpose()?
                 .unwrap_or(Value::Null);
             sizing_row(symbol, &size, conversion)

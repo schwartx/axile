@@ -28,12 +28,15 @@ macro_rules! snapshot {
     ($class:ident {
         $($name:ident : $ty:ty = ($($index:tt),+),)*
     } [$($other:ident),*] |$this:ident, $py:ident| { $($extra:ident: $value:expr,)* } $($methods:tt)*) => {
+        impl $class {
+            const SNAPSHOT_FIELDS: &'static [&'static str] = &[$(stringify!($name),)* $(stringify!($other),)* $(stringify!($extra)),*];
+        }
         $crate::runtime::ledger::facts::view! { $class {
             $($name: $ty = ($($index),+),)*
         }
             #[classattr]
             fn __snapshot_fields__(py: Python<'_>) -> PyResult<Py<pyo3::types::PyTuple>> {
-                Ok(pyo3::types::PyTuple::new(py, [$(stringify!($name),)* $(stringify!($other),)* $(stringify!($extra)),*])?.unbind())
+                Ok(pyo3::types::PyTuple::new(py, Self::SNAPSHOT_FIELDS)?.unbind())
             }
             pub(crate) fn _snapshot<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
                 let out = PyDict::new(py);
