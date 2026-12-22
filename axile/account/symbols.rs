@@ -28,6 +28,18 @@ fn required_gm_parts(symbol: &str) -> PyResult<(&str, &'static str, &'static str
         .ok_or_else(|| PyValueError::new_err(format!("GM 股票代码格式或交易所不受支持: {symbol}")))
 }
 
+/// 规划阶段使用已统一的账户代码。北交所沿用未指定价位的处理。
+pub(super) fn gm_tick_size(symbol: &str) -> Option<f64> {
+    let (code, exchange) = symbol.split_once('.')?;
+    if !matches!(exchange, "SH" | "SZ") {
+        return None;
+    }
+    let small = code.starts_with('5')
+        || code.starts_with("12")
+        || (exchange == "SZ" && (code.starts_with("158") || code.starts_with("159")));
+    Some(if small { 0.001 } else { 0.01 })
+}
+
 /// 统一 GM 与策略使用的 A 股代码。
 #[pyclass(frozen, name = "GMSymbolResolver", module = "axile.brokers.gm.symbols")]
 pub(super) struct GmSymbolResolver;
@@ -49,6 +61,10 @@ impl GmSymbolResolver {
     fn normalize(&self, symbol: &str) -> PyResult<String> {
         let (code, exchange, _) = required_gm_parts(symbol)?;
         Ok(format!("{code}.{exchange}"))
+    }
+
+    fn tick_size(&self, symbol: &str) -> PyResult<Option<f64>> {
+        Ok(gm_tick_size(&self.normalize(symbol)?))
     }
 
     /// 转换已知股票代码，保留其他品种。

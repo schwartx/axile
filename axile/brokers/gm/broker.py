@@ -510,19 +510,7 @@ class GMBroker(Broker):
     def get_tick_size(self, symbol: str) -> float | None:
         """获取品种的最小价格变动单位."""
         try:
-            symbol = GM_SYMBOL_RESOLVER.normalize(symbol)
-            code_parts = symbol.split(".")
-            code = code_parts[0] if code_parts else symbol
-
-            is_stock_market = any(suffix in symbol.upper() for suffix in [".SH", ".SZ", ".SHSE", ".SZSE"])
-
-            if is_stock_market:
-                if code.startswith(("5", "12")) or (symbol.endswith(".SZ") and code.startswith(("158", "159"))):
-                    return 0.001
-                return 0.01
-
-            return None
-
+            return GM_SYMBOL_RESOLVER.tick_size(symbol)
         except Exception as e:
             self.logger.warning(f"获取 {symbol} tick_size 失败: {e}")
             return None
