@@ -186,7 +186,12 @@ fn evidence(row: &Value) -> conclusion::Evidence {
 
 impl Account {
     pub(super) fn stage_result(
-        &self, row: &Value, facts: &Value, mut raw: Value, elapsed: f64, notification: Value,
+        &self,
+        row: &Value,
+        facts: &Value,
+        mut raw: Value,
+        elapsed: f64,
+        notification: Value,
     ) -> Result<(Value, String)> {
         let key = &row["execution_id"];
         let status = raw["status"]
@@ -251,6 +256,6 @@ impl Account {
                 }
             }
         }
-        json!({"inputs":inputs,"assets":current,"now":self.clock.now(),"account_mark":self.broker.account_mark().unwrap_or_default()})
+        json!({"inputs":inputs,"assets":current,"now":self.clock.now(),"account_mark":self.broker().and_then(|b|b.account_mark()).unwrap_or_default()})
     }
 }

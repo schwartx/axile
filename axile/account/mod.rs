@@ -1,14 +1,16 @@
-//! 单账户进程。只有券商、用户组合和交易算法跨越 Python 边界。
+//! 单账户进程。所有交易接口使用相同的 ABI、额度与账本。
+#[cfg(feature = "python")]
+pub(crate) mod api;
+mod broker;
 pub(crate) mod catalog;
 pub(crate) mod clock;
+#[cfg(feature = "python")]
+pub(crate) mod codec;
 mod config;
 mod connection;
 mod error;
 pub(crate) mod execution;
 pub(crate) mod ledger;
-pub(crate) mod api;
-mod broker;
-mod codec;
 pub(crate) mod price;
 mod quotes;
 mod replay;
@@ -24,13 +26,13 @@ mod watch;
 
 pub(crate) use crate::pb;
 
-use ledger::Ledger;
-use quota::session::Risk;
-use broker::Broker;
-use replay::Replay;
 use axile_storage::account as db;
-pub(crate) use error::{Error, Result};
+use broker::Broker;
+pub use error::{Error, Result};
+use ledger::Ledger;
 use pb::watch_request::Topic;
+use quota::session::Risk;
+use replay::Replay;
 use serde_json::{json, Value};
 use std::{
     fs::File,
@@ -60,10 +62,13 @@ pub(crate) struct Account {
     pub instance: String,
     pub key: String,
     pub broker_type: String,
+    broker_entry: crate::broker_registry::Entry,
+    descriptor: Value,
     pub market_schedule: axile_accounting::market::MarketSchedule,
     pub clock: Arc<clock::Clock>,
     pub config: Mutex<Value>,
-    pub broker: Broker,
+    broker: Mutex<Option<Arc<Broker>>>,
+    pub owner: std::sync::Weak<Account>,
     pub ledger: Ledger,
     quotes: Mutex<quotes::Quotes>,
     pub risk: Risk,
@@ -73,6 +78,8 @@ pub(crate) struct Account {
     instrument_epoch: Mutex<String>,
     signals: Option<signal::Queries>,
     pub(crate) settings: Value,
+    #[cfg(not(feature = "python"))]
+    strategy: Strategy,
     // 从受理到最终提交独占 slot。终止只等 admission，不等交易结束。
     slot: Gate,
     admission: Gate,
@@ -93,8 +100,8 @@ pub(crate) struct Account {
     lost: AtomicBool,
 }
 
-pub(crate) struct Running {
-    pub account: Arc<Account>,
+pub struct Running {
+    pub(crate) account: Arc<Account>,
     pub port: u16,
     pub worker: tokio::task::JoinHandle<Result<()>>,
 }
@@ -106,35 +113,46 @@ pub(crate) struct Startup {
     pub socket: Option<String>,
     pub diagnostic: bool,
     pub settings: Value,
+    #[cfg(not(feature = "python"))]
+    pub strategy: Strategy,
     pub clock: Arc<clock::Clock>,
 }
 
 impl Account {
     pub(crate) fn descriptor(&self) -> &Value {
-        &self.settings["brokers"][&self.broker_type]
+        &self.descriptor
     }
 
-    pub fn start(startup: Startup, ledger: Ledger, broker: Broker) -> Result<Option<Running>> {
+    pub fn start(startup: Startup, ledger: Ledger) -> Result<Option<Running>> {
+        #[cfg(not(feature = "python"))]
+        let strategy = startup.strategy;
         let Startup {
             database,
             account_id,
             token,
             socket,
             diagnostic,
-            settings,
+            mut settings,
             clock,
+            ..
         } = startup;
         let path = Path::new(&database);
-        let lock = axile_storage::lock_account(path,account_id).map_err(|_| Error::busy("账户进程已存在"))?;
+        let lock = axile_storage::lock_account(path, account_id)
+            .map_err(|_| Error::busy("账户进程已存在"))?;
         let config = db::account_get(&database, &json!({"account_id":account_id}))?;
         if config.is_null() || !config["archived_at"].is_null() {
             return Ok(None);
         }
         let broker_type = config["broker_type"].as_str().unwrap().to_owned();
+        let (broker_entry, mut descriptor) = crate::broker_registry::resolve(&broker_type)?;
+        settings["public_fields"]["broker_fields"][&broker_type] =
+            descriptor["public_fields"].take();
         let market_id = config["market"].as_str().unwrap();
-        let market_schedule = settings["markets"][market_id].as_str()
+        let market_schedule = descriptor["markets"][market_id]
+            .as_str()
             .ok_or_else(|| Error::invalid(format!("未注册市场 {market_id}")))?
-            .parse().map_err(Error::invalid)?;
+            .parse()
+            .map_err(Error::invalid)?;
         let key = db::config_key(&broker_type, &config["account_config"])?;
         let instance = id();
         let binding = json!({"account_id":account_id,"instance_id":instance,"config_key":key});
@@ -147,19 +165,24 @@ impl Account {
         )?;
         clock.install();
         let replay = Replay::new();
-        let account = Arc::new(Self {
+        let account = Arc::new_cyclic(|owner| Self {
+            owner: owner.clone(),
             path: database,
             account_id,
             quota: quota::QuotaStream::new(instance.clone()),
             instance,
             key,
-            signals: (settings["brokers"][&broker_type]["signal"] == true).then(signal::Queries::new),
+            signals: (descriptor["signal"] == true).then(signal::Queries::new),
             broker_type,
+            broker_entry,
+            descriptor,
             market_schedule,
             config: Mutex::new(config),
-            broker,
+            broker: Default::default(),
             clock,
             settings,
+            #[cfg(not(feature = "python"))]
+            strategy,
             ledger,
             quotes: Default::default(),
             risk: Risk::default(),
@@ -185,7 +208,7 @@ impl Account {
             lost: AtomicBool::new(false),
         });
         account.replay.bind(&account);
-        account.broker.bind(&account)?;
+
         account.recover()?;
         if !diagnostic {
             account.configure()?;
@@ -304,6 +327,7 @@ impl Account {
         let result = self
             .blocking(move |account| {
                 let close = account.close();
+                broker::public::close();
                 let storage = account.ledger.close_writer(writer);
                 db::unlisten_database();
                 close.and(storage)
@@ -316,3 +340,29 @@ impl Account {
         result
     }
 }
+
+impl Account {
+    pub(super) fn changed(&self, source: &str) {
+        use pb::watch_request::Topic::*;
+        let topics: &[_] = match source {
+            "QUOTE" => &[Estimate],
+            "BALANCE" => &[Assets, Estimate],
+            "ORDER" => &[Orders, Activity, Assets, Estimate],
+            "FAILURE" => &[Activity, Orders],
+            "SESSION" => {
+                self.session_changed();
+                return;
+            }
+            "MARKET" => &[Connection, Estimate],
+            _ => return,
+        };
+        for topic in topics {
+            self.notify(*topic);
+        }
+    }
+}
+
+#[cfg(not(feature = "python"))]
+mod standalone;
+#[cfg(not(feature = "python"))]
+pub use standalone::{start_account, validate_connection, Strategy};

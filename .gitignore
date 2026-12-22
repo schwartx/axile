@@ -6,6 +6,12 @@ logs/
 output.json
 # C extensions
 *.so
+/axile/brokers/ctp/native/Frameworks/
+/axile/brokers/ctp/native/*.dylib
+/axile/brokers/ctp/native/*.dll
+/axile/brokers/ctp/native/*.lib
+/axile/brokers/ctp/native/*.exp
+/axile/brokers/ctp/native/*.obj
 .idea
 cache_data/
 dagster_logs/

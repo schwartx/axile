@@ -23,6 +23,13 @@ def load_algorithms():
 def query(data: bytes, *, standalone: bool = False) -> bytes:
     """启动管道与已认证的内部 RPC 使用同一组固定操作。"""
     request = json.loads(data)
+    if request["op"] in {"quotes", "income", "history"}:
+        from axile.shared._native import _core
+
+        try:
+            return _core.market_request(data)
+        finally:
+            _core.close_markets()
     try:
         op = request.pop("op")
         if standalone and op in {"create", "copy"}:
@@ -36,18 +43,6 @@ def query(data: bytes, *, standalone: bool = False) -> bytes:
 
 
 def _read(op, request, standalone):
-    if op == "quotes":
-        from axile.account.market_data import read_quotes
-
-        return read_quotes(**request)
-    if op == "history":
-        from axile.account.account_analysis import history_prices
-
-        return history_prices(**request)
-    if op == "income":
-        from axile.account.account_analysis import income_start
-
-        return income_start(**request)
     if op == "signal":
         from axile.account.account_signal import test_signal_quotes
 

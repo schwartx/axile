@@ -91,17 +91,17 @@ def list_broker_capabilities() -> list[dict[str, Any]]:
         public.update(
             available=not missing, missing_packages=missing, install_extra=install_extra(descriptor.broker_type)
         )
-        public["supports_trading"] = plugin.trading_broker_factory is not None
-        public["signal_quotes"] = plugin.signal_quotes is not None
-        public["signal_parameters"] = plugin.signal_parameters is not None
+        public["supports_trading"] = plugin.native or plugin.create_broker is not None
+        public["signal_quotes"] = plugin.signal_quotes
+        public["signal_parameters"] = plugin.signal_parameters
         public["history_repair"] = [
             kind
             for kind, provider in (
                 ("quotes", plugin.history_prices),
                 ("trades", plugin.history_trades),
-                ("income", plugin.income_history_start),
+                ("income", plugin.income_history),
             )
-            if provider is not None
+            if provider
         ]
         public["independent_market_data"] = not missing and plugin.configure_market_data is not None
         result.append(public)

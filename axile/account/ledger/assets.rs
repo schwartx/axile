@@ -244,9 +244,6 @@ impl PyAssets {
         Ok(value)
     }
 
-    pub(crate) fn empty(&self) -> bool {
-        self.positions.is_empty()
-    }
     fn details(&self) -> impl Iterator<Item = &Detail> {
         self.positions.iter().map(|p| &p.get().row)
     }

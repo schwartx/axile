@@ -4,8 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field, is_dataclass
-from datetime import date, datetime
-from typing import TYPE_CHECKING, Annotated, Literal, Protocol
+from typing import TYPE_CHECKING, Annotated, Literal
 
 from msgspec import Meta
 
@@ -19,30 +18,12 @@ from axile.shared.order_param_model import OrderParamModel
 
 if TYPE_CHECKING:
     from axile.brokers.broker import Broker
-    from axile.brokers.market_data import MarketDataConfiguration
-    from axile.shared._native._core import AccountRuntime
     from axile.shared._native._trading import PriceData
 
 DEFAULT_EXECUTION_TIMEOUT_SECONDS = 180
 DEFAULT_CLEAR_TIMEOUT_SECONDS = 120
 
-# 每批报告已核对的合约分钟数或委托数，包含查询后无法补齐的项。
-type HistoryAdvance = Callable[[int], None]
-type ExecutionBackend = Literal["process"]
 
-
-class ConnectionProgress(Protocol):
-    """上报阶段状态及可选的结构化详情。"""
-
-    def __call__(
-        self, step: str, status: Literal["running", "passed"], details: dict[str, object] | None = None
-    ) -> None:
-        """接收阶段状态和可选详情。"""
-        ...
-
-
-type ConnectionValidator = Callable[[BaseAccountConfig, ConnectionProgress], None]
-type BindBroker = Callable[["AccountRuntime"], object | None]
 type AlgorithmScopeKey = Callable[[str], str]
 
 
@@ -419,18 +400,8 @@ class BrokerPlugin:
         用于验证交易接口账户配置的 Pydantic 模型。
     create_broker : Callable
         创建未登录的柜台实例。
-    bind_broker : BindBroker
-        接线柜台与账本，返回本次连接使用的估值资源。
-    read_assets : Callable
-        读取并校准柜台资产。函数在注册时确定，连接资源随当前账户传入。
-    read_income : Callable
-        交易接口支持的流水查询。
     instrument_kind : str
         合约类型。账户按类型解释批量合约资料和交易规则。
-    cancel_returns_order : bool
-        撤单应答是否携带可交给账本核对的委托回报。
-    execution_backend : ExecutionBackend
-        执行阻塞交易接口逻辑所用的隔离后端。
     required_modules : tuple[str, ...]
         判断运行时可用性所需的顶层 Python 模块。
     install_extra : str | None
@@ -452,55 +423,33 @@ class BrokerPlugin:
     descriptor: BrokerDescriptor
     account_config_model: type[BaseAccountConfig]
     create_broker: Callable[[BaseAccountConfig], Broker] | None = None
-    bind_broker: BindBroker | None = None
-    read_assets: Callable | None = None
-    read_income: Callable | None = None
     instrument_kind: Literal["spot", "stock", "futures", "integer_futures", "linear"] = "spot"
-    cancel_returns_order: bool = False
-    execution_backend: ExecutionBackend = "process"
+    native: bool = False
+    installed: bool = True
     required_modules: tuple[str, ...] = ()
     install_extra: str | None = None
     max_parallel_symbols: int | None = 1
     order_param_model: OrderParamModel = OrderParamModel.UNKNOWN
     algorithm_scope_key: AlgorithmScopeKey = _symbol_scope
     signal_contract: Callable[[str, PriceData, dict], dict] | None = None
-    signal_quotes: (
-        Callable[[list[str], MarketDataConfiguration | None, dict[str, int]], dict[str, PriceData]] | None
-    ) = None
-    signal_parameters: Callable[[AccountRuntime, list[str]], dict[str, dict]] | None = None
+    signal_quotes: bool = False
+    signal_parameters: bool = False
     connect_account: Callable[[BaseAccountConfig], None] | None = None
-    validate_connection: ConnectionValidator | None = None
     schedule_settings_model: type | None = None
     configure_market_data: MarketDataFactory | None = None
-    # 返回交易接口仍能完整查询的首个上海自然日。
-    income_history_start: Callable[[datetime], date] | None = None
-    # 只读绩效修复。行情按已结束分钟的收盘毫秒返回，指定币种时查询直接汇率。
-    history_prices: (
-        Callable[[MarketDataConfiguration, str, list[int], str | None, HistoryAdvance | None], dict[int, float]] | None
-    ) = None
-    history_trades: Callable[[dict, list[dict], HistoryAdvance], list[dict]] | None = None
+    market_fields: tuple[str, ...] = ()
+    income_history: bool = False
+    history_prices: bool = False
+    history_trades: bool = False
     trading_day_source: Literal["broker", "calendar", "date"] = "broker"
     settlement_queries: bool = False
     check_orders: bool = False
     manual_quantities: bool = False
-    # 手动撤单受理时可能尚未连接柜台。
-    validate_cancel: Callable[[str, str], None] | None = None
-
-    @property
-    def trading_broker_factory(self) -> Callable[[BaseAccountConfig], Broker] | None:
-        """只有能接收回报并读取资产的柜台才能用于交易。"""
-        if self.bind_broker is None or self.read_assets is None:
-            return None
-        return self.create_broker
 
     def __post_init__(self) -> None:
         """校验插件运行时契约中的基本不变量."""
         if self.schedule_settings_model is not None and not is_dataclass(self.schedule_settings_model):
             raise TypeError("schedule_settings_model 必须是 dataclass")
-        if self.execution_backend != "process":
-            raise ValueError("执行后端仅支持 process")
-        if (self.validate_connection is None) != (self.descriptor.connection_validation is None):
-            raise ValueError("连接验证描述与验证器必须同时声明")
         if not issubclass(self.account_config_model, BaseAccountConfig):
             raise TypeError("account_config_model 必须继承 BaseAccountConfig")
         if self.max_parallel_symbols is not None and self.max_parallel_symbols < 1:

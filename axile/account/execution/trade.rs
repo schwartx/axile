@@ -1,9 +1,12 @@
 //! 组合只交付原始目标。算法选择、精度、启动事务、输入冻结和结果提交由账户决定。
+#[cfg(feature = "python")]
+use super::context::StockSession;
 use super::{db, Account, Control, Error, Result};
-use axile_accounting::market::{MarketSession, MarketSchedule, CalendarStatus};
-use super::{context::StockSession, driver, planning};
-use pyo3::{Py, Python};
+use super::{driver, planning};
 use axile_accounting::conclusion;
+use axile_accounting::market::{CalendarStatus, MarketSchedule, MarketSession};
+#[cfg(feature = "python")]
+use pyo3::{Py, Python};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -41,7 +44,9 @@ impl<'a> Trade<'a> {
                 "outcome_reason":issue.unwrap_or(conclusion::CLOSED_MESSAGE),"symbol_results":{}});
             return account.finish(self.row, result, issue, None);
         } else {
-            self.control.checkpoint(None).and_then(|_| self.connected(&market))
+            self.control
+                .checkpoint(None)
+                .and_then(|_| self.connected(&market))
         };
         match outcome {
             Ok(Some(request)) => account.commit(&request),
@@ -107,7 +112,9 @@ impl<'a> Trade<'a> {
     }
 
     fn checkpoint(&self) -> Result<()> {
-        self.account.ledger.read(|book| self.control.checkpoint(book.interruption()))
+        self.account
+            .ledger
+            .read(|book| self.control.checkpoint(book.interruption()))
     }
 
     fn bind(&self) -> Result<()> {
@@ -127,11 +134,7 @@ impl<'a> Trade<'a> {
         Ok(())
     }
 
-    fn prepare(
-        &mut self,
-        config: &Value,
-        market: &MarketSession,
-    ) -> Result<Option<Value>> {
+    fn prepare(&mut self, config: &Value, market: &MarketSession) -> Result<Option<Value>> {
         let account = self.account;
         let snapshot = if self.clear {
             self.facts = json!({"algorithm":account.clear_algorithm(config),"close_all_positions":true,
@@ -216,11 +219,7 @@ impl<'a> Trade<'a> {
         outcome.map(|(request, _)| Some(request))
     }
 
-    fn rebalance(
-        &mut self,
-        config: &Value,
-        market: &MarketSession,
-    ) -> Result<Value> {
+    fn rebalance(&mut self, config: &Value, market: &MarketSession) -> Result<Value> {
         let account = self.account;
         let context = db::portfolio_operation(
             &account.path,
@@ -229,6 +228,7 @@ impl<'a> Trade<'a> {
         let portfolio = context["portfolio_id"]
             .as_i64()
             .ok_or_else(|| Error::invalid("无法调仓，该账户未绑定组合"))?;
+        #[cfg(feature = "python")]
         let code = context["portfolio"]["custom_calc_py_code"]
             .as_str()
             .ok_or_else(|| {
@@ -238,7 +238,9 @@ impl<'a> Trade<'a> {
             })?;
         self.bind()?;
         let (long, short) = account.leverages(config);
-        let raw=account.broker.portfolio(code,Some(self.key),&json!({"long_leverage":long,"short_leverage":short,"weight_precision":config["weight_precision"]}))?;
+        #[cfg(not(feature = "python"))]
+        let code = "";
+        let raw=account.portfolio(code,Some(self.key),&json!({"long_leverage":long,"short_leverage":short,"weight_precision":config["weight_precision"]}))?;
         self.checkpoint()?;
         let mode = &raw["mode"];
         let precision = config["weight_precision"].as_f64().unwrap();
@@ -272,7 +274,8 @@ impl<'a> Trade<'a> {
             self.facts["portfolio_closed_symbols"] = raw["closed_symbols"].clone();
         }
         if market.schedule == MarketSchedule::CnStock {
-            self.facts["stock_session"] = json!({"phase":market.phase,"trading_day":market.day.to_string()});
+            self.facts["stock_session"] =
+                json!({"phase":market.phase,"trading_day":market.day.to_string()});
         }
         Ok(snapshot)
     }
@@ -285,7 +288,7 @@ impl<'a> Trade<'a> {
     ) -> Result<(Value, String)> {
         let account = self.account;
         let positions = self.facts["require_portfolio_positions"] == true;
-        let (assets, snapshot) = account.broker.initial_assets(
+        let assets = account.broker()?.initial_assets(
             self.key,
             positions,
             self.facts["target_mode"] == "quantity",
@@ -293,7 +296,7 @@ impl<'a> Trade<'a> {
         if self.clear {
             let (target, previous) = account
                 .ledger
-                .clear_targets(account.broker.split_positions()?)?;
+                .clear_targets(account.broker()?.split_positions()?)?;
             self.facts["curr_target"] = target;
             self.facts["last_target"] = previous;
         }
@@ -302,7 +305,7 @@ impl<'a> Trade<'a> {
             held,
             &self.facts,
             self.clear,
-            crate::instrument::domestic(&account.broker_type),
+            account.uses_catalog(),
             market,
             account.clock.shanghai(),
         )?;
@@ -350,7 +353,10 @@ impl<'a> Trade<'a> {
         let raw = if plan.all_closed {
             account.ledger.closed_result(account.clock.time_us())?
         } else {
-            account.ledger.lock().initial_execution(Some(self.key), positions)?;
+            account
+                .ledger
+                .lock()
+                .initial_execution(Some(self.key), positions)?;
             let inputs = planning::Inputs {
                 trigger: self.row["trigger_source"].as_str().unwrap().into(),
                 account_id: account.account_id,
@@ -361,18 +367,29 @@ impl<'a> Trade<'a> {
                 trade_rules: self.facts["trade_rules"].clone(),
                 futures_close_policy: Option::deserialize(&self.facts["futures_close_policy"])?
                     .unwrap_or_default(),
+                #[cfg(feature = "python")]
                 stock_session: if !self.clear && market.schedule == MarketSchedule::CnStock {
-                    let session = StockSession { phase: market.phase, trading_day: market.day };
+                    let session = StockSession {
+                        phase: market.phase,
+                        trading_day: market.day,
+                    };
                     Some(Python::attach(|py| Py::new(py, session))?)
                 } else {
                     None
                 },
             };
-            let result = driver::drive(account, self.key, self.control.clone(), plan.start, inputs, snapshot)?;
+            let result =
+                driver::drive(account, self.key, self.control.clone(), plan.start, inputs)?;
             account.progress(self.key, "settling");
             result
         };
-        account.stage_result(self.row, &self.facts, raw, self.control.elapsed(), notification)
+        account.stage_result(
+            self.row,
+            &self.facts,
+            raw,
+            self.control.elapsed(),
+            notification,
+        )
     }
 }
 
@@ -391,7 +408,7 @@ pub(crate) fn normalize(raw: &Value, long: f64, short: f64, precision: f64) -> V
 
 impl Account {
     pub(in crate::runtime) fn leverages(&self, config: &Value) -> (f64, f64) {
-        let defaults = &self.settings["brokers"][&self.broker_type]["defaults"];
+        let defaults = &self.descriptor()["defaults"];
         let leverage = |field: &str| {
             config[field]
                 .as_f64()
@@ -405,8 +422,7 @@ impl Account {
         if !config["empty_positions_algorithm"].is_null() {
             return config["empty_positions_algorithm"].clone();
         }
-        let default =
-            &self.settings["brokers"][&self.broker_type]["defaults"]["empty_positions_algorithm"];
+        let default = &self.descriptor()["defaults"]["empty_positions_algorithm"];
         if default.is_null() {
             json!({"method":"SINGLE-MAKER","params":{}})
         } else {

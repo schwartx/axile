@@ -80,16 +80,13 @@ fn positions(
     {
         let rows = quotes.read();
         for symbol in book.symbols() {
-            let q = rows
-                .get(symbol)
-                .and_then(|r| {
-                    if stock {
-                        r.book.as_ref()
-                    } else {
-                        r.last.as_ref()
-                    }
-                })
-                .map(|p| p.get());
+            let q = rows.get(symbol).and_then(|r| {
+                if stock {
+                    r.book.as_ref()
+                } else {
+                    r.last.as_ref()
+                }
+            });
             let Some((market, stamp, expires)) = select(basis, symbol, q) else {
                 return Ok(json!({"status":"refresh"}));
             };
@@ -124,12 +121,12 @@ impl Account {
         if self.descriptor()["valuation"].is_null() {
             return Ok(Value::Null);
         }
-        if self.broker.selects_equity() {
+        if self.descriptor()["select_equity"] == true {
             let symbols = self.ledger.read(|book| {
                 (subscribed && book.valid())
                     .then(|| book.symbols().into_iter().map(String::from).collect())
             });
-            if !self.broker.select_equity(symbols)? {
+            if !self.broker()?.select_equity(symbols)? {
                 return Ok(Value::Null);
             }
         }
@@ -192,7 +189,7 @@ impl Account {
         if day.is_empty() {
             return Ok(json!({"status":"refresh"}));
         }
-        let ready = self.broker.market_status()?.as_deref() == Some("ready");
+        let ready = self.market_status()?.as_deref() == Some("ready");
         let date = NaiveDate::parse_from_str(&day, "%Y%m%d")
             .map_err(|_| Error::invalid("无效的柜台交易日"))?;
         let point = self.clock.shanghai();

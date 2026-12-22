@@ -7,12 +7,13 @@ use crate::runtime::{
     Account,
 };
 use axile_accounting::{china_stock, market::MarketSchedule};
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
 
 type Issue = Option<&'static str>;
 
-#[pyfunction]
-#[pyo3(signature=(timestamp_ms, *, now, max_age, future_tolerance=FUTURE))]
+#[cfg_attr(feature = "python", pyfunction)]
+#[cfg_attr(feature="python", pyo3(signature=(timestamp_ms, *, now, max_age, future_tolerance=FUTURE)))]
 fn quote_time_error(timestamp_ms: i64, now: f64, max_age: f64, future_tolerance: f64) -> Issue {
     if !now.is_finite() || timestamp_ms <= 0 {
         return Some("行情时间无效");
@@ -24,8 +25,8 @@ fn quote_time_error(timestamp_ms: i64, now: f64, max_age: f64, future_tolerance:
     (age > max_age).then_some("行情已过期")
 }
 
-#[pyfunction]
-#[pyo3(signature=(quote, *, now, max_age, purpose, stock=false, future_tolerance=FUTURE))]
+#[cfg_attr(feature = "python", pyfunction)]
+#[cfg_attr(feature="python", pyo3(signature=(quote, *, now, max_age, purpose, stock=false, future_tolerance=FUTURE)))]
 fn market_data_error(
     quote: Option<&PyPrice>,
     now: f64,
@@ -64,9 +65,9 @@ fn market_data_error(
     (!q.book_valid()).then_some("缺少真实盘口")
 }
 
-#[pyfunction]
-#[pyo3(signature=(price, *, tick, lower, upper))]
-fn price_in_bounds(price: f64, tick: f64, lower: f64, upper: f64) -> bool {
+#[cfg_attr(feature = "python", pyfunction)]
+#[cfg_attr(feature="python", pyo3(signature=(price, *, tick, lower, upper)))]
+pub(in crate::runtime) fn price_in_bounds(price: f64, tick: f64, lower: f64, upper: f64) -> bool {
     if ![price, tick, lower, upper].into_iter().all(f64::is_finite)
         || tick <= 0.
         || lower <= 0.
@@ -92,7 +93,7 @@ fn freshness(q: &PyPrice, now: f64, day: &str, max_age: f64) -> Issue {
         .then_some("stale_receive_time")
 }
 
-#[pyfunction]
+#[cfg_attr(feature = "python", pyfunction)]
 fn valuation_quote_error(quote: Option<&PyPrice>) -> Issue {
     let Some(q) = quote else {
         return Some("missing_quote");
@@ -100,8 +101,8 @@ fn valuation_quote_error(quote: Option<&PyPrice>) -> Issue {
     (!q.row.1.is_finite() || q.row.1 <= 0.).then_some("invalid_last_price")
 }
 
-#[pyfunction]
-#[pyo3(signature=(quote, *, now, trading_day, max_age))]
+#[cfg_attr(feature = "python", pyfunction)]
+#[cfg_attr(feature="python", pyo3(signature=(quote, *, now, trading_day, max_age)))]
 fn fresh_valuation_quote_error(
     quote: Option<&PyPrice>,
     now: f64,
@@ -111,8 +112,8 @@ fn fresh_valuation_quote_error(
     valuation_quote_error(quote).or_else(|| freshness(quote?, now, trading_day, max_age))
 }
 
-#[pyfunction]
-#[pyo3(signature=(quote, *, now, trading_day, max_age, tick))]
+#[cfg_attr(feature = "python", pyfunction)]
+#[cfg_attr(feature="python", pyo3(signature=(quote, *, now, trading_day, max_age, tick)))]
 fn ctp_quote_error(
     quote: Option<&PyPrice>,
     now: f64,
@@ -142,8 +143,8 @@ fn ctp_quote_error(
         .then_some("invalid_book_price")
 }
 
-#[pyfunction]
-#[pyo3(signature=(quote, *, now, trading_day, purpose))]
+#[cfg_attr(feature = "python", pyfunction)]
+#[cfg_attr(feature="python", pyo3(signature=(quote, *, now, trading_day, purpose)))]
 fn ctp_market_data_error(
     quote: Option<&PyPrice>,
     now: f64,
@@ -185,29 +186,17 @@ pub(in crate::runtime) struct Validation {
 }
 
 impl Validation {
-    pub(in crate::runtime) fn new(account: &Account, broker: &Bound<'_, PyAny>) -> PyResult<Self> {
-        let trading_day = if account.broker_type == "ctp" {
-            Some(broker.getattr("_trading_day")?.extract()?)
-        } else {
-            None
-        };
-        let disconnected = account.broker_type == "gm"
-            && broker
-                .call_method0("market_data_status")?
-                .eq("disconnected")?;
-        Ok(Self {
+    pub(in crate::runtime) fn new(account: &Account) -> Self {
+        Self {
             stock: account.market_schedule == MarketSchedule::CnStock,
             now: account.clock.time_us() as f64 / 1e6,
-            future: if broker.getattr("account_config")?.is_none() {
-                0.
-            } else {
-                FUTURE
-            },
-            trading_day,
-            disconnected,
-        })
+            future: FUTURE,
+            trading_day: (account.descriptor()["settlement_queries"] == true)
+                .then(|| account.ledger.lock().current_trading_day().to_owned()),
+            disconnected: account.market_schedule == MarketSchedule::CnStock
+                && account.market_status().ok().flatten().as_deref() == Some("disconnected"),
+        }
     }
-
     pub(in crate::runtime) fn error(
         &self,
         symbol: &str,
@@ -227,6 +216,7 @@ impl Validation {
     }
 }
 
+#[cfg(feature = "python")]
 pub(in crate::runtime) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(quote_time_error, m)?)?;
     m.add_function(wrap_pyfunction!(market_data_error, m)?)?;

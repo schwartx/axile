@@ -189,21 +189,6 @@ def _local_broker(config):
     return LocalBroker(config)
 
 
-def _read_local(runtime, *, positions, execution):
-    from axile.brokers.local.broker import read_account
-
-    return read_account(runtime, positions=positions, execution=execution)
-
-
-def _bind_local(runtime):
-    from axile.brokers.local.broker import bind_reports
-
-    broker = runtime.broker
-    broker.bind_account(runtime.account_id, runtime.config.market)
-    bind_reports(broker, runtime.broker.reports)
-    broker.on_quote = runtime._callback_dispatcher.dispatch_price_data
-
-
 def signal_plugin() -> BrokerPlugin:
     """独立行情与本地虚拟柜台。"""
     return BrokerPlugin(
@@ -226,6 +211,4 @@ def signal_plugin() -> BrokerPlugin:
         ),
         account_config_model=SignalAccountConfig,
         create_broker=_local_broker,
-        bind_broker=_bind_local,
-        read_assets=_read_local,
     )

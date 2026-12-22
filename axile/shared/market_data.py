@@ -47,6 +47,9 @@ def read_configured_market_data(
 
 def close_market_data() -> None:
     """释放当前服务使用的独立行情会话。"""
+    from axile.shared._native import _core
+
+    _core.close_markets()
     with _lock:
         sources = tuple(_sources.values())
         _sources.clear()

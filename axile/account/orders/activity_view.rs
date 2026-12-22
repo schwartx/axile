@@ -1,7 +1,7 @@
 //! 订阅只读本地记录。显式同步才查询交易接口，不以查询失败覆盖原有事实。
-use axile_accounting::market::MarketSchedule;
 use super::{optional, public_order, Account, Result, Topic};
 use axile_accounting::activity::{TradeRow, CANCELED, EXPIRED, REJECTED};
+use axile_accounting::market::MarketSchedule;
 use serde_json::{json, Value};
 use std::{cmp::Reverse, collections::BTreeSet, sync::atomic::Ordering};
 
@@ -43,27 +43,34 @@ impl Account {
             let name = optional(target).unwrap_or("账户");
             for label in &labels {
                 let result = if *label == "委托" {
-                    self.broker.recent_orders(optional(target)).map(|rows| {
-                        let count = rows.len();
-                        self.ledger.write(|ledger| {
-                            for order in rows {
-                                ledger.observe_order(order);
-                            }
-                        });
-                        count
-                    })
+                    self.broker()
+                        .and_then(|b| b.recent_orders(optional(target)))
+                        .map(|rows| {
+                            let count = rows.len();
+                            self.ledger.write(|ledger| {
+                                for order in rows {
+                                    ledger.observe_order(order);
+                                }
+                            });
+                            count
+                        })
                 } else {
-                    self.broker.recent_trades(optional(target)).and_then(|rows| {
-                        let count = rows.len();
-                        let specs = if crate::instrument::domestic(&self.broker_type) {
-                            let keys: Vec<_> = rows.iter().map(|r| format!("{}.{}", r.0.2, r.0.0)).collect();
-                            crate::instrument::load(&self.path, "", &keys)?
-                        } else {
-                            Default::default()
-                        };
-                        self.ledger.trades(rows, &specs, errors)?;
-                        Ok(count)
-                    })
+                    self.broker()
+                        .and_then(|b| b.recent_trades(optional(target)))
+                        .and_then(|rows| {
+                            let count = rows.len();
+                            let specs = if self.uses_catalog() {
+                                let keys: Vec<_> = rows
+                                    .iter()
+                                    .map(|r| format!("{}.{}", r.0 .2, r.0 .0))
+                                    .collect();
+                                crate::instrument::load(&self.path, "", &keys)?
+                            } else {
+                                Default::default()
+                            };
+                            self.ledger.trades(rows, &specs, errors)?;
+                            Ok(count)
+                        })
                 };
                 match result {
                     Ok(n) if n >= 1000 => {

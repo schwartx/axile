@@ -55,9 +55,10 @@ def _validate(request, output) -> None:
             send(step)
 
     plugin = get_broker_plugin(run.broker_type)
-    validate = plugin.validate_connection
+    from axile.shared._native import _core
+
     try:
-        if validate is None:
+        if plugin.descriptor.connection_validation is None:
             raise ValueError("交易接口不支持连接验证")
         config = parse_input(plugin.account_config_model, request["account_config"])
     except (TypeError, ValueError) as exc:
@@ -66,7 +67,7 @@ def _validate(request, output) -> None:
     output.write(b'{"accepted":true}\n')
     output.flush()
     try:
-        validate(config, report)
+        _core.validate_connection(run.broker_type, to_payload(config, mode="json"), report)
     except Exception as exc:  # noqa: BLE001 - 在进程边界保留原始诊断
         with lock:
             error = connection_step_error(exc)

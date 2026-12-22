@@ -4,18 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from importlib.util import find_spec
-from typing import TYPE_CHECKING
 
 from axile.brokers.ctp_input_validation import validate_credential
-from axile.brokers.market_data import MarketDataUnavailable
+from axile.brokers.market_data import PublicMarket
 from axile.shared.models.account_config import validate_connection_endpoint
-
-if TYPE_CHECKING:
-    from axile.brokers.ctp.market_data import CtpMarketData
-
-if find_spec("openctp_ctp") is None:
-    raise ImportError("当前服务未安装 CTP 行情依赖")
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,10 +45,14 @@ class CtpMarketDataConfig:
             password,
         )
 
-    def open(self) -> CtpMarketData:
-        """构造未连接的行情源。"""
-        try:
-            from axile.brokers.ctp.market_data import CtpMarketData
-        except ImportError as exc:
-            raise MarketDataUnavailable("无法加载 CTP 行情依赖") from exc
-        return CtpMarketData(self)
+    def open(self) -> PublicMarket:
+        """仅传行情前置和登录字段。"""
+        return PublicMarket(
+            "ctp",
+            (
+                ("md_front", self.front),
+                ("broker_id", self.broker_id),
+                ("investor_id", self.investor_id),
+                ("password", self.password),
+            ),
+        )

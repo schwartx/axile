@@ -1,13 +1,18 @@
 //! 单轮执行只借用常驻账本与风控，交易接口调用期间不占用它们。
+#[cfg(feature = "python")]
 use super::engine::{PyOrderState, PyProgress};
+use super::Ledger;
+#[cfg(feature = "python")]
 use super::{
     facts::PyTrade,
     ledger::{error, views},
-    Ledger,
 };
 use crate::runtime::quota::counters::{Permit, Shared};
-use axile_accounting::engine::{self, Driver, Intent};
+#[cfg(feature = "python")]
+use axile_accounting::engine::Intent;
+use axile_accounting::engine::{self, Driver};
 use axile_accounting::resident::LedgerResult;
+#[cfg(feature = "python")]
 use pyo3::{prelude::*, types::PyDict};
 use std::sync::Mutex;
 
@@ -91,12 +96,14 @@ impl Executor {
         })
     }
 
+    #[cfg(feature = "python")]
     pub(super) fn strategy_position(&self, run: &str, leg: u64) -> PyResult<PyProgress> {
         self.driver()
             .strategy_position(&self.ledger.lock(), run, leg)
             .map(|row| PyProgress { row })
             .map_err(error)
     }
+    #[cfg(feature = "python")]
     pub(super) fn strategy_volume(
         &self,
         run: &str,
@@ -108,11 +115,13 @@ impl Executor {
             .strategy_volume(run, leg, volume, cumulative_at)
             .map_err(error)
     }
+    #[cfg(feature = "python")]
     pub(super) fn strategy_orders(&self, run: &str, leg: u64) -> PyResult<Vec<u64>> {
         self.driver()
             .strategy_orders(&self.ledger.lock(), run, leg)
             .map_err(error)
     }
+    #[cfg(feature = "python")]
     pub(super) fn strategy_trades(
         &self,
         run: &str,
@@ -124,6 +133,7 @@ impl Executor {
             .map(views)
             .map_err(error)
     }
+    #[cfg(feature = "python")]
     pub(super) fn strategy_order(
         &self,
         run: &str,
@@ -138,6 +148,7 @@ impl Executor {
     pub(super) fn withdraw(&self, run: &str, leg: u64, ticket: u64) {
         self.driver().withdraw(run, leg, ticket)
     }
+    #[cfg(feature = "python")]
     pub(super) fn request_exercise(
         &self,
         run: &str,
@@ -158,11 +169,13 @@ impl Executor {
     }
 }
 
+#[cfg(feature = "python")]
 #[pyfunction]
 pub(super) fn futures_scope(symbol: &str) -> Option<String> {
     axile_accounting::engine::futures_scope(symbol)
 }
 // A portfolio preview is one read of the resident ledger. It cannot start or alter a plan.
+#[cfg(feature = "python")]
 pub(super) fn preview_weights<'py>(
     py: Python<'py>,
     account: &crate::runtime::Account,
@@ -173,11 +186,7 @@ pub(super) fn preview_weights<'py>(
         let planning = book.planning(inputs.iter().map(|row| row.0.as_str()));
         inputs
             .iter()
-            .map(|(symbol, weight, spec, _)| {
-                planning
-                    .preview(symbol, *weight, spec)
-                    .map_err(error)
-            })
+            .map(|(symbol, weight, spec, _)| planning.preview(symbol, *weight, spec).map_err(error))
             .collect::<PyResult<Vec<_>>>()?
     };
     let out = PyDict::new(py);
@@ -185,7 +194,11 @@ pub(super) fn preview_weights<'py>(
         out.set_item(
             symbol,
             super::output::TargetSizingDecision::from_sizing(
-                py, symbol, size, conversion.as_deref(), &account.broker_type,
+                py,
+                symbol,
+                size,
+                conversion.as_deref(),
+                &account.broker_type,
             )?,
         )?;
     }

@@ -21,8 +21,8 @@ dependencies = [
 
 
 [project.optional-dependencies]
-# CTP交易所版本依赖
-ctp = ["openctp-ctp==6.7.11.*"]
+# CTP 插件从官方 SDK 单独构建。
+ctp = ["nlohmann-json==3.12.0"]
 gm = [
     "gm==3.0.193; sys_platform != 'darwin'",
     "psutil>=7.0.0",
@@ -103,7 +103,6 @@ task-tags = ["TODO", "FIXME", "HACK", "NOTE", "SAFETY", "PERF", "COMPAT"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**/*.py" = ["D", "E402"]
-"stubs/openctp_ctp/*.pyi" = ["D"]
 "axile/main/execution/factory.py" = ["E402"]
 
 

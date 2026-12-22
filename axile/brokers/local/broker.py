@@ -1,11 +1,8 @@
 """本地虚拟柜台。仅持有行情和合约参数读取器，委托在本进程完成。"""
 
 import asyncio
-from functools import partial
 from threading import RLock
 from uuid import uuid4
-
-import msgspec
 
 from axile.brokers.broker import Broker
 from axile.brokers.local.contracts import ContractSimulation
@@ -22,30 +19,6 @@ from axile.shared.order_param_model import OrderParamModel
 from axile.shared.serialization import copy_data, encode_fields, from_payload, to_payload
 
 
-def bind_reports(broker, sink):
-    """独立接收本地成交。"""
-    broker.on_trade = partial(record_trade, broker, sink)
-
-
-def record_trade(broker, sink, trade, order=None):
-    """实时和补查都使用撮合时的乘数。"""
-    return sink.on_trade(trade, unit=msgspec.json.decode(trade.raw)["unit"], cash_stock=broker.stock, order=order)
-
-
-def read_account(trading, *, positions, execution):
-    """本地撮合和账户校准共用一次加锁的资产读取。"""
-    broker = trading.broker
-    with broker.lock:
-        if positions == "local":
-            assets = broker.assets
-            broker.reports.on_cash(broker.reports.revision, assets.total_asset, assets.available_cash)
-            return assets
-        # 撮合、入账和资产读取共用这把锁。新柜台实例的成交列表不能代表整日成交。
-        revision = broker.reports.revision
-        assets = broker.get_account_assets(execution=execution)
-        return broker.reports.on_assets(assets, execution, revision=revision)
-
-
 class LocalBroker(Broker):
     """按独立盘口一次成交可交易部分，余量撤销。成交资产先落库再回报。"""
 
@@ -55,7 +28,6 @@ class LocalBroker(Broker):
         self.orders = {}
         self.trades = {}
         self.connected = False
-        self.monitoring = False
 
     def bind_account(self, account_id, market):
         """仅使用运行时绑定的账户编号，开户配置不能指定账本。"""
@@ -99,7 +71,6 @@ class LocalBroker(Broker):
     def _close(self):
         """关闭本地模拟会话。"""
         self.connected = False
-        self.monitoring = False
 
     def account_mark(self):
         """返回本地账户标识。"""
@@ -111,11 +82,6 @@ class LocalBroker(Broker):
 
     def initialize_websocket(self, symbols=None):
         """启用行情快照回调。"""
-        self.monitoring = True
-
-    def is_monitoring(self):
-        """返回行情订阅状态。"""
-        return self.monitoring
 
     def get_market_data(self, symbols):
         """仅从行情配置取数，缺失或过期不能成交。"""
@@ -128,10 +94,10 @@ class LocalBroker(Broker):
             rows = _read_broker_quotes(source, symbols, market_config=self.market_config, starts=starts)
         if source.kind == "ctp":
             names = {k: f"{q.exchange_id}.{q.symbol}" for k, q in rows.items() if q.exchange_id}
-            specs = self.account.catalog.load(list(names.values()), local_only=True)
+            specs = self.events.lookup("catalog", {"symbols": list(names.values())})
             for key, symbol in names.items():
                 if spec := specs.get(symbol):
-                    rows[key] = rows[key].updated(volume_multiple=spec.multiplier, price_tick=spec.tick)
+                    rows[key] = rows[key].updated(volume_multiple=spec["multiplier"], price_tick=spec["tick"])
         for quote in rows.values():
             self.quotes.update(quote)
             self.on_quote(quote)
@@ -144,7 +110,7 @@ class LocalBroker(Broker):
 
     def contract_parameters(self, symbols):
         """产品规则来自本地设置，分档参数由来源账户只读提供。"""
-        return self.account.contract_parameters(self.parameter_account_id, symbols)
+        return self.events.lookup("signal_parameters", {"account_id": self.parameter_account_id, "symbols": symbols})
 
     def get_tick_size(self, symbol):
         """读取盘口的最小价格变动单位。"""
@@ -263,16 +229,12 @@ class LocalBroker(Broker):
         avg = sum(f["quantity"] * f["price"] for f in fills) / filled
         return assets, report["fee"], "", unit, filled, avg, fills[0]["open"]
 
-    def place_order(
-        self, symbol, direction, order_type, volume, price=0, *, authorize, validate_quote, execution_id, **kwargs
-    ):
+    def place_order(self, symbol, direction, order_type, volume, price=0, *, authorize, execution_id, **kwargs):
         """按当前盘口撮合已授权的本地委托。"""
         with self.lock:
             if symbol not in self.quotes or any(p.symbol not in self.quotes for p in self.assets.positions):
                 raise ValueError("模拟委托缺少已准备的行情")
             quote = self.quotes[symbol]
-            if error := validate_quote(quote):
-                raise ValueError(error)
             buy = direction == OrderDirection.BUY
             levels = quote.asks if buy else quote.bids
             best, depth = levels[0] if levels else (0, 0)
@@ -329,7 +291,7 @@ class LocalBroker(Broker):
                     raw=encode_fields({"unit": unit}),
                 )
                 self.trades[key] = trade
-                self.on_trade(trade, order)
+                self.on_trade(trade, order, unit=unit)
             return order
 
     def get_pending_orders(self, symbol=None):
@@ -363,24 +325,16 @@ class LocalBroker(Broker):
         """返回当前柜台的报单参数类型。"""
         return self.order_param_model
 
-    def read_quotes(self, symbols):
-        """读取组合所需的行情快照。"""
-        return self.get_market_data(symbols)
+    def account_snapshot(self, refresh, execution):
+        """本地撮合与快照读取共用同一把锁。"""
+        with self.lock:
+            return (self.assets if refresh else self.get_account_assets(execution=execution)), ()
 
     def send_order(self, authorize, symbol, direction, order_type, volume, price, **kwargs):
-        """在实际发送委托时确认授权。"""
-        from functools import partial
+        """在实际撮合前由宿主确认订单与最新报价。"""
+        return self.place_order(symbol, direction, order_type, volume, price, authorize=authorize, **kwargs)
 
-        from axile.shared.market_data_validation import quote_error
-
-        return self.place_order(
-            symbol,
-            direction,
-            order_type,
-            volume,
-            price,
-            authorize=authorize,
-            validate_quote=partial(quote_error, self.account, symbol=symbol),
-            execution_id=self.reports.execution,
-            **kwargs,
-        )
+    def send_cancel(self, symbol, order_id, authorize, event_id):
+        """本地撮合不保留活动委托。"""
+        authorize()
+        return False

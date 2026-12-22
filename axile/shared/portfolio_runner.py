@@ -25,7 +25,7 @@ from axile.shared.python_output import capture_python_output
 if TYPE_CHECKING:
     from multiprocessing.process import BaseProcess
 
-    from axile.shared._native._core import AccountRuntime
+    from axile.shared._native._core import StrategyAccount
 
 PORTFOLIO_FUNCTION_TIMEOUT_SECONDS = 30.0
 """手动试算、刷新或预览共用的时间上限。"""
@@ -211,7 +211,7 @@ def run_portfolio_child(
         process.close()
 
 
-def run_account_portfolio(owner: AccountRuntime, code, key, options):
+def run_account_portfolio(owner: StrategyAccount, code, key, options):
     """运行用户函数，复用本次执行已经校准的账户快照。"""
     from axile.shared.error_details import json_error_value
     from axile.shared.serialization import to_payload
@@ -244,10 +244,10 @@ def run_account_portfolio(owner: AccountRuntime, code, key, options):
                 output=output,
             )
         else:
-            read_assets = partial(owner.broker.initial_assets, key) if key else None
+            read_assets = partial(owner.portfolio_assets, key) if key else None
             if options.get("preview"):
                 read_assets = owner.preview_assets
-            reference = owner.broker.valuation_quote if owner.broker_type == "ctp" and not key else None
+            reference = owner.reference_quote if owner.broker_type == "ctp" and not key else None
             context = Context(
                 owner,
                 read_assets=read_assets,

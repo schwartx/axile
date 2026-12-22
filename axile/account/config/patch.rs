@@ -1,8 +1,12 @@
 //! 只接受客户端字段。配置版本来自本实例，插件只接收自身负责的变更。
-use super::super::{codec::payload, schedule::Cron};
+#[cfg(feature = "python")]
+use super::super::codec::payload;
+use super::super::schedule::Cron;
 use super::{Error, Result};
 use crate::futures_close::FuturesClosePolicy;
+#[cfg(feature = "python")]
 use axile_storage::python::json_to_py;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
 use serde_json::{json, Map, Value};
 
@@ -163,6 +167,7 @@ fn validate(data: &mut Map<String, Value>, current: &Value) -> Result<Value> {
     Ok(plugins)
 }
 
+#[cfg(feature = "python")]
 fn plugins(current: &Value, data: &mut Map<String, Value>, fields: Value) -> Result<()> {
     Python::attach(|py| -> PyResult<()> {
         let module = py.import("axile.shared.account_config")?;
@@ -213,6 +218,7 @@ fn plugins(current: &Value, data: &mut Map<String, Value>, fields: Value) -> Res
     Ok(())
 }
 
+#[cfg(feature = "python")]
 fn py_settings(current: &Value) -> Value {
     let mut settings = json!({});
     for key in [
@@ -246,11 +252,19 @@ pub(super) fn prepare(current: &Value, patch: &mut Value) -> Result<bool> {
         .iter()
         .any(|k| data.contains_key(*k));
     if has_plugins {
+        #[cfg(feature = "python")]
         plugins(current, data, fields)?;
+        #[cfg(not(feature = "python"))]
+        return Err(Error::unsupported("插件表单校验需要管理服务"));
     }
     if data.get("portfolio_id") == Some(&json!(-1)) {
         data.insert("portfolio_id".into(), Value::Null);
     }
+    #[cfg(not(feature = "python"))]
+    if data.contains_key("execution_notification_code") || data.contains_key("feishu_key") {
+        return Err(Error::unsupported("通知函数配置需要 Python"));
+    }
+    #[cfg(feature = "python")]
     if let Some(code) = data.get_mut("execution_notification_code") {
         if let Some(text) = code.as_str().filter(|s| !s.trim().is_empty()) {
             Python::attach(|py| -> PyResult<()> {

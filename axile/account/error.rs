@@ -52,9 +52,7 @@ impl Error {
 
     pub fn status(self) -> Status {
         let message = match self.code {
-            Code::FailedPrecondition if self.details["not_initialized"] == true => {
-                "柜台尚未初始化"
-            }
+            Code::FailedPrecondition if self.details["not_initialized"] == true => "柜台尚未初始化",
             Code::FailedPrecondition => "账户会话或合约来源不可用",
             Code::DeadlineExceeded => "交易接口操作超时",
             Code::Aborted => &self.message,
@@ -111,14 +109,18 @@ impl From<axile_accounting::resident::Error> for Error {
 }
 
 impl std::fmt::Display for Error {
-    fn fmt(&self, f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.message)
     }
 }
 
+#[cfg(feature = "python")]
 use super::codec::payload;
+#[cfg(feature = "python")]
 pyo3::create_exception!(_core, Busy, PyRuntimeError);
+#[cfg(feature = "python")]
 use axile_storage::python::json_to_py;
+#[cfg(feature = "python")]
 use pyo3::{
     exceptions::{
         PyConnectionError, PyLookupError, PyNotImplementedError, PyRuntimeError, PyTimeoutError,
@@ -128,8 +130,7 @@ use pyo3::{
     types::PyDict,
 };
 
-
-
+#[cfg(feature = "python")]
 impl From<PyErr> for Error {
     fn from(error: PyErr) -> Self {
         Python::attach(|py| {
@@ -224,6 +225,7 @@ impl From<PyErr> for Error {
     }
 }
 
+#[cfg(feature = "python")]
 impl From<Error> for PyErr {
     fn from(error: Error) -> Self {
         if let Some(feedback) = error.details.get("termination") {

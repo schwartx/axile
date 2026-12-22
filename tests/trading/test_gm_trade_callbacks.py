@@ -34,7 +34,8 @@ def test_early_native_trade_callback_replays_after_canonical_order_is_added(monk
     book = StandaloneReports()
     trades = []
     context = SimpleNamespace(
-        broker=SimpleNamespace(on_trade=trades.append), stats={"execution_report_received": 0, "errors": 0}
+        broker=SimpleNamespace(account_id="account-1", on_trade=trades.append),
+        stats={"execution_report_received": 0, "errors": 0},
     )
     monkeypatch.setattr(gm_strategy, "_get_bridge_context", lambda: context)
     monkeypatch.setattr(gm_strategy, "_is_stopped", lambda: False)

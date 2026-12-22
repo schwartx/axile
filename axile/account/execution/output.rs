@@ -1,6 +1,10 @@
 //! 账户执行结论取自同一批品种结果，保留委托和首笔行情的原生快照。
+#[cfg(feature = "python")]
 use super::codec::member;
-use super::{assets::PyAssets, driver::Run, ledger::snapshot, payload};
+use super::driver::Run;
+use super::ledger::snapshot;
+#[cfg(feature = "python")]
+use super::payload;
 use axile_accounting::{
     assets::Conversion,
     conclusion,
@@ -8,9 +12,11 @@ use axile_accounting::{
     sizing::Sizing,
 };
 use axile_storage::number_value;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
 use serde_json::{json, Value};
 
+#[cfg(feature = "python")]
 #[pyfunction]
 pub(super) fn execution_outcome(status: &str, terminated: bool) -> PyResult<&'static str> {
     if terminated {
@@ -19,6 +25,7 @@ pub(super) fn execution_outcome(status: &str, terminated: bool) -> PyResult<&'st
     conclusion::outcome_from_status(status)
         .ok_or_else(|| pyo3::exceptions::PyKeyError::new_err(status.to_owned()))
 }
+#[cfg(feature = "python")]
 #[pyfunction]
 pub(super) fn is_success_status(status: &str) -> bool {
     conclusion::success(status)
@@ -40,7 +47,10 @@ fn number(value: Option<f64>) -> Value {
     value.map_or(Value::Null, number_value)
 }
 
-fn symbol_fields(row: &ResultRow, decision: &conclusion::Decision) -> crate::runtime::Result<Value> {
+fn symbol_fields(
+    row: &ResultRow,
+    decision: &conclusion::Decision,
+) -> crate::runtime::Result<Value> {
     let (symbol, state, (start, target, final_volume, expected, confirmed), issue, _) = row;
     let outcome = conclusion::outcome_from_status(state)
         .ok_or_else(|| crate::runtime::Error::invalid("无效执行状态"))?;
@@ -53,6 +63,7 @@ fn symbol_fields(row: &ResultRow, decision: &conclusion::Decision) -> crate::run
     }))
 }
 
+#[cfg(feature = "python")]
 #[pyclass(module = "axile.shared._native._trading")]
 pub(crate) struct TargetSizingDecision {
     sizing: Sizing,
@@ -65,6 +76,7 @@ pub(crate) struct TargetSizingDecision {
     reason: Option<String>,
 }
 
+#[cfg(feature = "python")]
 impl TargetSizingDecision {
     pub(in crate::runtime) fn payload(&self, py: Python<'_>) -> PyResult<Value> {
         let mut row = sizing_row(&self.symbol, &self.sizing, None, "");
@@ -77,9 +89,17 @@ impl TargetSizingDecision {
     }
 
     pub(super) fn from_sizing(
-        py: Python<'_>, symbol: &str, sizing: Sizing, conversion: Option<&Conversion>, broker: &str,
+        py: Python<'_>,
+        symbol: &str,
+        sizing: Sizing,
+        conversion: Option<&Conversion>,
+        broker: &str,
     ) -> PyResult<Self> {
-        let status = if sizing.values.2.is_some() { "SIZED" } else { "UNAVAILABLE" };
+        let status = if sizing.values.2.is_some() {
+            "SIZED"
+        } else {
+            "UNAVAILABLE"
+        };
         let value_conversion = if sizing.values.2.is_some() {
             super::codec::evidence(py, conversion)?.map(Py::into_any)
         } else {
@@ -100,10 +120,12 @@ impl TargetSizingDecision {
 }
 
 // Python dataclass 的初始化和字段修改直接写入同一份 Sizing。
+#[cfg(feature = "python")]
 macro_rules! sizing_fields {
     ($($name:ident, $setter:ident: $ty:ty = $field:ident $(.$index:tt)?;)*) => {
         #[pymethods]
-        impl TargetSizingDecision {
+        #[cfg(feature="python")]
+impl TargetSizingDecision {
             #[new]
             #[pyo3(signature=(**_kwargs))]
             fn new(py: Python<'_>, _kwargs: Option<&Bound<'_, pyo3::types::PyDict>>) -> Self {
@@ -133,6 +155,7 @@ macro_rules! sizing_fields {
     };
 }
 
+#[cfg(feature = "python")]
 sizing_fields! {
     sizing_mode, set_sizing_mode: String = mode;
     account_weight, set_account_weight: f64 = weight;
@@ -149,16 +172,23 @@ sizing_fields! {
     min_notional, set_min_notional: Option<f64> = values.7;
 }
 
-pub(in crate::runtime) fn sizing_reason<'a>(broker: &str, code: &'a str) -> std::borrow::Cow<'a, str> {
+pub(in crate::runtime) fn sizing_reason<'a>(
+    broker: &str,
+    code: &'a str,
+) -> std::borrow::Cow<'a, str> {
     match code {
-        "MISSING_QUANTITY_STEP" | "PURE_REDUCE_BELOW_MIN_NOTIONAL" | "BELOW_MIN_NOTIONAL" =>
-            format!("{}.SIZING.{code}", broker.to_ascii_uppercase()).into(),
+        "MISSING_QUANTITY_STEP" | "PURE_REDUCE_BELOW_MIN_NOTIONAL" | "BELOW_MIN_NOTIONAL" => {
+            format!("{}.SIZING.{code}", broker.to_ascii_uppercase()).into()
+        }
         _ => code.into(),
     }
 }
 
 pub(in crate::runtime) fn sizing_row(
-    symbol: &str, size: &Sizing, conversion: Option<&Conversion>, broker: &str,
+    symbol: &str,
+    size: &Sizing,
+    conversion: Option<&Conversion>,
+    broker: &str,
 ) -> Value {
     let (equity, raw, target, current, step, unit, value, minimum, reason) = size.values;
     json!({
@@ -173,22 +203,24 @@ pub(in crate::runtime) fn sizing_row(
     })
 }
 
-pub(super) fn result(
-    py: Python<'_>,
-    run: &Run,
-    summary: Summary,
-) -> PyResult<Value> {
-    let assets = run.snapshot.lock().unwrap().clone_ref(py);
-    let mut result = summary_fields(&summary, assets.get().empty());
-    result["account_assets"] = if summary.unavailable {
-        payload(Py::new(py, PyAssets::unavailable(py)?)?.bind(py))?
-    } else {
-        payload(assets.bind(py))?
+pub(super) fn result(run: &Run, summary: Summary) -> crate::runtime::Result<Value> {
+    let mut result = {
+        let assets = run.snapshot.lock().unwrap();
+        let (header, rows) = &assets.0;
+        let mut result = summary_fields(&summary, rows.is_empty());
+        result["account_assets"] = if summary.unavailable {
+            snapshot::assets(
+                &snapshot::unavailable(run.control.clock.now()),
+                std::iter::empty(),
+            )
+        } else {
+            snapshot::assets(
+                header,
+                rows.iter().map(|p| snapshot::position(p, false, None)),
+            )
+        };
+        result
     };
-    let serialize = py
-        .import("axile.shared.serialization")?
-        .getattr("to_payload")?;
-    // 工作线程和算法均已退出，序列化 Python 对象期间不持有策略锁。
     let strategies = std::mem::take(&mut *run.strategies.lock().unwrap());
     for (row, decision, sizing) in summary.rows {
         let mut fields = symbol_fields(&row, &decision)?;
@@ -211,12 +243,23 @@ pub(super) fn result(
         fields["memory"] = json!({});
         if let Some(s) = strategy {
             if let Some(initial) = &s.initial {
-                fields["first_tick"] = payload(initial.bind(py))?;
+                fields["first_tick"] = initial.payload();
             }
-            fields["memory"] = payload(&serialize.call1((&s.memory,))?)?;
-            if let Some(reference) = s.reference.as_ref().map(Py::get) {
+            #[cfg(feature = "python")]
+            {
+                fields["memory"] = Python::attach(|py| {
+                    let serialize = py
+                        .import("axile.shared.serialization")?
+                        .getattr("to_payload")?;
+                    payload(&serialize.call1((&s.memory,))?)
+                })?;
+            }
+            if let Some((id, status)) = &s.option {
+                fields["memory"]["option_action"] = json!({"order_ref":id,"final_status":status});
+            }
+            if let Some(reference) = s.reference.as_ref() {
                 if reference.reference_price() != 0.
-                    && !s.initial.as_ref().is_some_and(|q| q.get().book_valid())
+                    && !s.initial.as_ref().is_some_and(|q| q.book_valid())
                 {
                     result["replay_reference_quotes"][symbol] = json!({"price": reference.reference_price(), "timestamp": reference.timestamp});
                 }
@@ -226,7 +269,12 @@ pub(super) fn result(
         fields["sizing"] = if let Some(rejection) = strategy.and_then(|s| s.rejection.as_ref()) {
             sizing_row(symbol, rejection, None, broker)
         } else if let Some(size) = sizing {
-            sizing_row(symbol, &size, strategy.and_then(|s| s.conversion.as_deref()), broker)
+            sizing_row(
+                symbol,
+                &size,
+                strategy.and_then(|s| s.conversion.as_deref()),
+                broker,
+            )
         } else {
             Value::Null
         };

@@ -40,6 +40,7 @@ pub use quota_mirror::{QuotaMessage, QuotaMirror};
 pub(crate) mod cost_summary;
 mod ctp_fees;
 mod ctp_settlement;
+pub use ctp_settlement::trading_day as settlement_trading_day;
 mod ctp_statements;
 pub(crate) mod database_probe;
 pub mod error;
@@ -101,7 +102,9 @@ pub mod account {
         account_returns, manual_quotes::save as save_corrections, query as analysis_query,
     };
     pub use crate::changes::{listen_database, unlisten_database};
-    pub use crate::control_policy::{ensure_compatible, parse_override, resolve, EffectiveAccountControlPolicy};
+    pub use crate::control_policy::{
+        ensure_compatible, parse_override, resolve, EffectiveAccountControlPolicy,
+    };
     pub use crate::ctp_statements::operation as statements;
     pub use crate::portfolio_ops::portfolio_query;
 

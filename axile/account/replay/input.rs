@@ -7,9 +7,21 @@ pub(super) fn quote(q: &crate::runtime::price::PyPrice, received: i64) -> Option
     use crate::runtime::watch::estimate::DEFAULT_QUOTE_MAX_AGE_SECONDS;
     let (symbol, last, bids, asks, ..) = q.row.as_ref();
     let volume = q.known_volume();
-    let source = if q.source.is_empty() { "executor" } else { &q.source };
-    let kind = if q.price_basis.is_empty() { "trade" } else { &q.price_basis };
-    let volume_kind = if q.volume_is_cumulative { "cumulative" } else { "delta" };
+    let source = if q.source.is_empty() {
+        "executor"
+    } else {
+        &q.source
+    };
+    let kind = if q.price_basis.is_empty() {
+        "trade"
+    } else {
+        &q.price_basis
+    };
+    let volume_kind = if q.volume_is_cumulative {
+        "cumulative"
+    } else {
+        "delta"
+    };
     let stamp = q.timestamp.checked_mul(1000)?;
     let until = match q.valid_until_us {
         None | Some(0) => received.checked_add((DEFAULT_QUOTE_MAX_AGE_SECONDS * 1e6) as i64)?,
@@ -17,19 +29,37 @@ pub(super) fn quote(q: &crate::runtime::price::PyPrice, received: i64) -> Option
     };
     // 与 freeze_json 相同的预算：固定字段 21 节点、451 字节，每档 3 节点、73 字节。
     let depth = bids.len() + asks.len();
-    let bytes = 451 + depth * 73 + symbol.len() + source.len() + kind.len() + volume_kind.len()
+    let bytes = 451
+        + depth * 73
+        + symbol.len()
+        + source.len()
+        + kind.len()
+        + volume_kind.len()
         + 24 * (usize::from(stamp != 0) + usize::from(volume.is_some()));
-    if symbol.is_empty() || symbol.ends_with('/') || symbol.len() > 1024
-        || 21 + depth * 3 > 16_384 || bytes > 512 * 1024
-        || [received, stamp, until].iter().any(|t| t.unsigned_abs() >= 1 << 53)
-        || !last.is_finite() || volume.is_some_and(|v| !v.is_finite())
-        || bids.iter().chain(asks).any(|(p, q)| !p.is_finite() || !q.is_finite())
+    if symbol.is_empty()
+        || symbol.ends_with('/')
+        || symbol.len() > 1024
+        || 21 + depth * 3 > 16_384
+        || bytes > 512 * 1024
+        || [received, stamp, until]
+            .iter()
+            .any(|t| t.unsigned_abs() >= 1 << 53)
+        || !last.is_finite()
+        || volume.is_some_and(|v| !v.is_finite())
+        || bids
+            .iter()
+            .chain(asks)
+            .any(|(p, q)| !p.is_finite() || !q.is_finite())
     {
         return None;
     }
-    let levels = |side: &[(f64, f64)]| Value::Array(side.iter().map(|(p, q)| {
-        json!({"price": p, "quantity": q})
-    }).collect());
+    let levels = |side: &[(f64, f64)]| {
+        Value::Array(
+            side.iter()
+                .map(|(p, q)| json!({"price": p, "quantity": q}))
+                .collect(),
+        )
+    };
     let mut value = json!({
         "symbol": symbol, "source": source, "source_time_us": (stamp != 0).then_some(stamp),
         "bids": null, "asks": null,
@@ -171,7 +201,7 @@ impl Snapshot<'_> {
         self.policy.seed(s).ok()?;
         self.text(s)
     }
-    pub fn order(&mut self, o: &PyOrder, phase: &'static str) -> Option<Input> {
+    pub fn order(&mut self, o: &OrderData, phase: &'static str) -> Option<Input> {
         let ((symbol, id), f, info, _) = &o.row;
         Some(Input::Order(Order {
             symbol: self.symbol(symbol)?,
@@ -204,7 +234,7 @@ impl Snapshot<'_> {
             confirmed_book: false,
         })
     }
-    pub fn trade(&mut self, t: &activity::TradeRow, paired: Option<&PyOrder>) -> Option<Input> {
+    pub fn trade(&mut self, t: &activity::TradeRow, paired: Option<&OrderData>) -> Option<Input> {
         let ((symbol, day, exchange, _), f, info, _) = t;
         let execution_id = match paired
             .filter(|o| o.row.0 .0 == *symbol && o.row.0 .1 == f.0)

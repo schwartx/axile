@@ -11,15 +11,18 @@ crate-type = ["rlib", "cdylib"]
 [features]
 python = ["runtime", "dep:pyo3", "dep:pyo3-async-runtimes", "axile-storage/python",
     "dep:axum", "dep:tower-http", "dep:futures-util", "dep:tokio-util", "dep:form_urlencoded", "dep:tempfile",
-    "dep:regex", "dep:zip", "dep:chrono-tz", "dep:flate2", "dep:toml_edit",
+    "dep:zip", "dep:chrono-tz", "dep:flate2", "dep:toml_edit",
     "dep:reqwest", "dep:url", "dep:libc", "dep:base64", "dep:hmac", "dep:rusqlite"]
 runtime = [
+    "dep:axile-broker-abi", "dep:libloading", "dep:regex",
     "dep:axile-storage", "dep:axile-replay", "dep:serde_json", "dep:zstd",
     "dep:chrono", "dep:uuid", "dep:sha2", "dep:tonic", "dep:tokio", "dep:tokio-stream", "dep:getrandom", "dep:tower", "dep:async-stream",
     "dep:prost", "dep:prost-build", "dep:protox", "dep:subtle", "dep:http",
 ]
 
 [dependencies]
+axile-broker-abi = { path = "axile/brokers/abi", optional = true }
+libloading = { version = "0.8", optional = true }
 toml_edit = { version = "0.25", features = ["serde"], optional = true }
 regex = { version = "1", optional = true }
 zip = { version = "=9.0.5", default-features = false, features = ["deflate-flate2-zlib-rs"], optional = true }

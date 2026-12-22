@@ -1,0 +1,79 @@
+//! Temporary read-only session for the account setup screen.
+use super::*;
+use crate::runtime::quota::session::Guard;
+
+impl Broker {
+    pub(super) fn standalone(
+        entry: &Entry,
+        broker_type: &str,
+        config: Value,
+        preset: &str,
+        market_only: bool,
+    ) -> Result<(Self, Session)> {
+        let policy = axile_storage::account::resolve(preset.into(), None)
+            .map_err(|e| Error::invalid(e.to_string()))?;
+        let clock = Clock::new(None);
+        let session = Guard::standalone(
+            None,
+            broker_type.to_owned(),
+            None,
+            policy.engine_policy(),
+            clock.clone(),
+        )?;
+        let broker = Self::open(
+            entry,
+            &json!({"broker_type":broker_type,"account_config":config,"market_only":market_only}),
+            Weak::new(),
+            clock,
+        )?;
+        Ok((broker, session))
+    }
+
+    pub(in crate::runtime) fn validate(
+        id: &str,
+        config: Value,
+        progress: std::sync::mpsc::Sender<Value>,
+    ) -> Result<Value> {
+        let (entry, info) = crate::broker_registry::resolve(id)?;
+        let preset = info["defaults"]["account_control_preset"]
+            .as_str()
+            .unwrap_or("default");
+        let (broker, session) = Self::standalone(&entry, id, config, preset, false)?;
+        *broker.host.progress.lock().unwrap() = Some(progress);
+        let query = |name: &str, args: Value| broker.request(name, &args, Some(&session));
+        query("connect", json!({"validation":true,"login":true}))?;
+        let probe = |step: &str, name: &str| -> Result<()> {
+            broker.step(step, "running", &Value::Null)?;
+            let response = query(name, json!({"symbol":null,"order_id":null}))?;
+            let rows = match name {
+                "recent_orders" | "open_orders" => response.orders.len(),
+                "recent_trades" => response.trades.len(),
+                _ => response.value.as_array().map_or(1, Vec::len),
+            };
+            broker.step(
+                step,
+                "passed",
+                &json!({"title":"账户核对","rows":[{"key":"记录数","value":rows}]}),
+            )
+        };
+        if info["settlement_queries"] == true {
+            for (step, op) in [
+                ("query_orders", "recent_orders"),
+                ("query_trades", "recent_trades"),
+                ("query_positions", "positions"),
+                ("query_account", "assets"),
+            ] {
+                probe(step, op)?;
+            }
+        } else {
+            probe("account_assets", "assets")?;
+            probe("pending_orders", "open_orders")?;
+        }
+        let state = broker.state()?;
+        if state["connected"] != true {
+            return Err(Error::unavailable("核对期间账户已断开"));
+        }
+        broker.step("ready", "passed", &Value::Null)?;
+        Ok(state)
+    }
+}

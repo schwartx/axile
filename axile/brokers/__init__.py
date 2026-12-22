@@ -19,7 +19,6 @@ from axile.brokers.contracts import (
     BrokerPortfolioPreset,
     BrokerUi,
     BrokerUnits,
-    ExecutionBackend,
 )
 from axile.brokers.registry import (
     ENTRY_POINT_GROUP,
@@ -60,7 +59,6 @@ __all__ = [
     "BrokerUnits",
     "BrokerPluginLoadError",
     "DuplicateBrokerError",
-    "ExecutionBackend",
     "SimulationAccount",
     "find_market",
     "get_broker_plugin",

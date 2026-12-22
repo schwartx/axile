@@ -31,7 +31,7 @@ def verify_trading(module):
         raise RuntimeError('Missing futures close presets')
     if not all(callable(getattr(module.StandaloneReports, method, None)) for method in ('bind_replay', 'initial_execution', 'on_order', 'on_trade')):
         raise RuntimeError('Missing account report handlers')
-    if not all(callable(getattr(module, name, None)) for name in ('cancel_all_orders', 'futures_scope', 'market_data_error', 'ctp_market_data_error')):
+    if not all(callable(getattr(module, name, None)) for name in ('futures_scope', 'market_data_error', 'ctp_market_data_error')):
         raise RuntimeError('Missing account operations')
     if hasattr(module, 'Risk') or not callable(module.Quota.dispatch):
         raise RuntimeError('Incompatible account quota API')
@@ -50,7 +50,7 @@ def verify_trading(module):
     if valuation["equity"] != 1 or session.settle({}, {})["equity"] != 1:
         raise RuntimeError('Incompatible contract simulation API')
 verify_trading(module._trading)
-if not callable(module.AccountRuntime.size_weights):
+if not callable(module.StrategyAccount.size_weights):
     raise RuntimeError('Missing account target sizing')
 if getattr(module, 'ANALYSIS_FACT_SCHEMA', None) != 42:
     raise RuntimeError('Native extension requires analysis fact schema 42')
@@ -61,7 +61,7 @@ if getattr(module, 'EXECUTION_REPLAY_SCHEMA', None) != 2 or not hasattr(module.E
 if getattr(module, 'TRANSFER_PACKAGE_VERSION', None) != 1:
     raise RuntimeError('Native extension requires transfer package API 1')
 required = (
-    'AccountRuntime', 'AccountClock', 'Store', 'cash_flow_operation', 'close_database', 'journal', 'activity_symbols', 'execution_records',
+    'AccountWorker', 'broker_manifests', 'AccountClock', 'Store', 'cash_flow_operation', 'close_database', 'journal', 'activity_symbols', 'execution_records',
     'execution_record_detail', 'asset_snapshots',
     'account_performance', 'analysis_query', 'analysis_save_quotes', 'analysis_update', 'account_returns', 'latest_execution_event', 'latest_cash_flow_change', 'last_execution', 'account_directory',
     'analysis_commit_confirmed',

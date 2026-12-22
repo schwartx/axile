@@ -10,37 +10,13 @@ from pathlib import Path
 
 
 def _settings():
-    from axile.brokers import list_brokers
-    from axile.brokers.rebalance_signal import SIGNAL_BROKER
-    from axile.brokers.registry import market_schedules
-    from axile.shared.account_fields import public_fields
+    from axile.shared.account_fields import DEFAULT_NOTIFICATION_HASH
     from axile.shared.config import settings
     from axile.shared.protocol.transport import encode
-    from axile.shared.serialization import to_payload
 
-    brokers = {}
-    for plugin in list_brokers():
-        descriptor = plugin.descriptor
-        brokers[descriptor.broker_type] = {
-            "valuation": descriptor.valuation,
-            "instrument_kind": plugin.instrument_kind,
-            "signal": descriptor.broker_type == SIGNAL_BROKER,
-            "trading_day_source": plugin.trading_day_source,
-            "settlement_queries": plugin.settlement_queries,
-            "check_orders": plugin.check_orders,
-            "max_parallel_symbols": plugin.max_parallel_symbols,
-            "manual_quantities": plugin.manual_quantities,
-            "currency": descriptor.currency,
-            "units": to_payload(descriptor.units, mode="json"),
-            "defaults": to_payload(descriptor.defaults, mode="json"),
-            "history_trades": plugin.history_trades is not None,
-            "cash_flow_sync": descriptor.cash_flow_sync,
-        }
     return encode(
         {
-            "brokers": brokers,
-            "markets": market_schedules(),
-            "public_fields": public_fields(),
+            "public_fields": {"default_notification_hash": DEFAULT_NOTIFICATION_HASH},
             "notify_timeout": settings.system_execution_notification_mode != "default"
             or bool(settings.exe_err_feishu_key),
         }
@@ -54,7 +30,7 @@ def start(account_id, handshake, *, clock=None, parent=False):
 
     clock = clock or _core.AccountClock()
     set_default_clock(clock)
-    return _core.AccountRuntime.start(
+    return _core.AccountWorker.start(
         handshake["database"],
         account_id,
         handshake["token"],

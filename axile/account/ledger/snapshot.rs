@@ -19,9 +19,12 @@ macro_rules! field {
         $value.map_or(Value::Null, number_value)
     };
     (Option<(Option<f64>, Option<f64>)>, $value:expr) => {
-        $value.map_or(Value::Null, |(a, b)| Value::Array(vec![
-            a.map_or(Value::Null, number_value), b.map_or(Value::Null, number_value),
-        ]))
+        $value.map_or(Value::Null, |(a, b)| {
+            Value::Array(vec![
+                a.map_or(Value::Null, number_value),
+                b.map_or(Value::Null, number_value),
+            ])
+        })
     };
     ($other:ty, $value:expr) => {
         json!($value)
@@ -172,10 +175,15 @@ macro_rules! trade_fields {
 }
 trade_fields! { native trade_fields: TradeRow }
 
-impl super::facts::PyTrade {
+impl super::TradeData {
     pub(crate) fn payload(&self) -> Value {
         let mut value = trade_fields(&self.row);
-        value["value_conversion"] = self.row.2.conversion.as_ref().map_or(Value::Null, conversion);
+        value["value_conversion"] = self
+            .row
+            .2
+            .conversion
+            .as_ref()
+            .map_or(Value::Null, conversion);
         value["raw"] = json!(self.row.3.for_display());
         value
     }
@@ -224,7 +232,7 @@ pub(super) fn own_assets((header, mut details, live): AssetView<'_>) -> BasisRow
     (header, details)
 }
 
-pub(super) fn unavailable(time: String) -> Header {
+pub(in crate::runtime) fn unavailable(time: String) -> Header {
     (
         0.,
         0.,
@@ -274,16 +282,22 @@ pub(crate) fn position_defaults() -> (Value, Value) {
     )
 }
 
-pub(super) fn position(row: &Detail, net: bool, isolated: Option<f64>) -> Value {
+pub(in crate::runtime) fn position(row: &Detail, net: bool, isolated: Option<f64>) -> Value {
     let mut value = position_fields(row);
-    value["direction"] = json!(if net { "净" } else if row.1 { "多头" } else { "空头" });
+    value["direction"] = json!(if net {
+        "净"
+    } else if row.1 {
+        "多头"
+    } else {
+        "空头"
+    });
     value["isolated"] = isolated.map_or(Value::Null, number_value);
     value["fee_rows"] = Value::Array(row.9 .5.iter().map(fee_fields).collect());
     value["raw"] = json!(row.6.for_display());
     value
 }
 
-pub(super) fn assets(header: &Header, positions: impl Iterator<Item = Value>) -> Value {
+pub(in crate::runtime) fn assets(header: &Header, positions: impl Iterator<Item = Value>) -> Value {
     let mut value = assets_fields(header);
     let funds = &header.6;
     value["positions"] = Value::Array(positions.collect());
@@ -345,7 +359,10 @@ impl Ledger {
 
     pub fn assets_snapshot(&self) -> Result<Value> {
         let (header, details) = self.assets(None, None)?;
-        Ok(assets(&header, details.iter().map(|p| position(p, false, None))))
+        Ok(assets(
+            &header,
+            details.iter().map(|p| position(p, false, None)),
+        ))
     }
 
     pub fn order_results(&self, key: &str) -> Option<Value> {

@@ -23,6 +23,8 @@ def missing_packages(broker_type: str) -> list[str]:
     """
     plugin = get_broker_plugin(broker_type)
     missing: list[str] = []
+    if not plugin.installed:
+        missing.append(plugin.descriptor.broker_type)
     for package in plugin.required_modules:
         try:
             found = importlib.util.find_spec(package) is not None

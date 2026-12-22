@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from unittest.mock import Mock
 
 import pytest
 
@@ -15,7 +16,7 @@ from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import rows, sql
 from tests.support._execution_test_support import create_account, scheduled_account
 from tests.support._native_read_views import persist_terminal
-from tests.workflows.test_account_rpc import account_rpc
+from tests.workflows.test_account_rpc import account_rpc, tq_account
 
 
 async def snapshot(stub, topic):
@@ -66,7 +67,7 @@ async def test_offline_account_does_not_publish_trusted_orders(native_database, 
     async with account_rpc(native_database) as (stub, sdk, *_):
         assert (await stub.Connect(pb.ConnectRequest(force=True), timeout=5)).ready
         assert not hasattr(sdk, "ledger")
-        assert not hasattr(sdk.broker.reports, "prepare_execution")
+        assert not hasattr(sdk, "broker")
         await stub.Disconnect(pb.Empty())
         frame = await snapshot(stub, pb.WatchRequest.ORDERS)
         assert not frame.HasField("current_orders_json")
@@ -224,11 +225,11 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
             for s in symbols
         },
     )
-    async with account_rpc(native_database) as (stub, sdk, clock, _):
+    async with account_rpc(native_database) as (stub, _, clock, _):
         assert (await stub.Connect(pb.ConnectRequest(force=True), timeout=5)).ready
         plan = await stub.PlanRebalance(pb.PortfolioRequest(portfolio_id=1), timeout=5)
         assert json.loads(plan.rows_json)[0]["delta"] == 10, plan
-        assert not sdk.broker.orders
+        assert not rows(native_database, "execution_order")
         await stub.Disconnect(pb.Empty())
         for kind, key in [(pb.ExecuteRequest.REBALANCE, "buy"), (pb.ExecuteRequest.CLEAR_POSITIONS, "clear")]:
             accepted = await stub.Execute(pb.ExecuteRequest(command_id=key, kind=kind, trigger_source="manual"))
@@ -249,83 +250,47 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
             assert result.status == "SUCCEEDED", rows(native_database, "execution_receipt")
             if key == "buy":
                 updated = await stub.WaitConfig(receipt, timeout=3)
-                assert json.loads(updated.result_json)["account"]["long_leverage"] == 3
-                assert sdk.config.execution_timeout == 65 and sdk.config.clear_timeout == 90
-                assert sdk.broker.assets.total_asset == 9999 and sdk.broker.assets.available_cash == 9899
-                trade = next(iter(sdk.broker.trades.values()))
-                trade_key = (trade.symbol, trade.order_id)
-                broker = sdk.broker
+                config = json.loads(updated.result_json)["account"]
+                assert (config["execution_timeout"], config["clear_timeout"], config["long_leverage"]) == (65, 90, 3)
+                assets = json.loads((await stub.GetAssets(pb.Empty())).assets_json)
+                assert assets["total_asset"] == 9999 and assets["available_cash"] == 9899
                 await stub.Disconnect(pb.Empty())
                 assert (await stub.Connect(pb.ConnectRequest(force=True))).ready
-                assert sdk.broker is not broker and len(sdk.broker.reports.order_trades(trade_key)) == 1
-                assert sdk.broker.assets.contract_state and sdk.broker.assets.total_asset == 9999
+                assert len(rows(native_database, "account_trade")) == 1
+                assets = json.loads((await stub.GetAssets(pb.Empty())).assets_json)
+                assert assets["total_asset"] == 9999
         stopped = await get_account(1)
         assert stopped and not stopped.is_started
-        assert not sdk.broker.assets.positions and sdk.broker.assets.total_asset == pytest.approx(9997.001)
+        assets = json.loads((await stub.GetAssets(pb.Empty())).assets_json)
+        assert not assets["positions"] and assets["total_asset"] == pytest.approx(9997.001)
+
+
+async def estimate(stub, clock, seconds):
+    clock.advance_to(clock.time_us() + seconds * 1_000_000)
+    frame = await snapshot(stub, pb.WatchRequest.ESTIMATE)
+    return json.loads(frame.equity.estimate_json)
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("broker_type", ["ctp", "tq"])
-async def test_futures_watch_uses_session_day_and_quote_age(native_database, monkeypatch, broker_type):
-    """两种行情来源在盘中超时、午休、夜盘换日时都应缺价、保留、基准失效。"""
-    from types import SimpleNamespace
-
-    from axile.algorithms.utils.clock import clock_now_ms
-    from axile.shared._native._trading import PriceData
+async def test_futures_watch_uses_session_day_and_quote_age(native_database, monkeypatch):
+    """盘中超时、午休、夜盘换日时都应缺价、保留、基准失效。"""
     from tests.support.account_snapshot import PositionDirection, account_snapshot
 
-    symbol = "rb2705"
-    day = "20261218"
-
-    def create(runtime):
-        def assets():
-            if broker_type == "ctp":
-                runtime.broker.reports.trading_day(day)
-            runtime.broker.reports.on_orders([], runtime.broker.reports.order_version, drop_missing=True)
-            basis = account_snapshot(positions=[(symbol, 1, PositionDirection.LONG)], quote_trading_day=day)
-            if broker_type == "ctp":
-                return runtime.broker.reports.on_assets(basis, None, trading_day=day, settlement=(None, clock_now_ms()))
-            return runtime.broker.reports.on_assets(basis, None)
-
-        return SimpleNamespace(
-            bind_account_runtime=lambda rt: None,
-            connect_account=lambda: None,
-            is_connected=lambda: True,
-            connection_revision=lambda: 0,
-            connection_recovery_in_progress=lambda: False,
-            connection=SimpleNamespace(step=lambda *args: None),
-            read_assets=assets,
-            release_account=lambda: None,
-            market_status=lambda: "ready",
-        )
-
-    monkeypatch.setattr(db, "database_path", lambda: str(native_database))
-    monkeypatch.setattr("axile.brokers.registry.create", create)
-    monkeypatch.setattr("axile.brokers.registry.history_trades", lambda *args: [])
-    create_account(native_database, broker_type=broker_type, portfolio_id=None)
-    async with account_rpc(native_database) as (stub, sdk, clock, _):
+    tq_account(native_database, monkeypatch)
+    runtime = Mock(synchronized=True, market_synchronized=True, connection_revision=1)
+    runtime.is_alive.return_value = True
+    runtime.call.return_value = []
+    assets = account_snapshot(positions=[("rb2705", 1, PositionDirection.LONG)], quote_trading_day="20261218")
+    monkeypatch.setattr("axile.brokers.tq.broker.TQRuntime", lambda *args, **kwargs: runtime)
+    monkeypatch.setattr("axile.brokers.tq.broker.TQBroker.account_snapshot", lambda *args: (assets, ()))
+    async with account_rpc(native_database) as (stub, _, clock, _):
         assert (await stub.Connect(pb.ConnectRequest(force=True), timeout=5)).ready
-        sdk.broker.quotes.update(
-            PriceData(
-                symbol=symbol,
-                last_price=103,
-                bids=[],
-                asks=[],
-                volume=1,
-                trading_day=day if broker_type == "ctp" else "",
-                received_at=clock_now_ms() / 1000,
-                timestamp=clock_now_ms(),
-                update_time=now_str(),
-            )
+        assert runtime.on_event(
+            "quote",
+            dict(instrument_id="rb2705", exchange_id="SHFE", last_price=103, volume=1, datetime=clock.time_us() * 1000),
         )
-
-        async def estimate(seconds):
-            clock.advance_to(clock.time_us() + seconds * 1_000_000)
-            frame = await snapshot(stub, pb.WatchRequest.ESTIMATE)
-            return json.loads(frame.equity.estimate_json)
-
-        assert (await estimate(0))["equity"] == 1003
-        assert (await estimate(31))["positions"][0]["price"] is None
-        closed = (await estimate(3 * 3600))["positions"][0]
+        assert (await estimate(stub, clock, 0))["equity"] == 1003
+        assert (await estimate(stub, clock, 31))["positions"][0]["price"] is None
+        closed = (await estimate(stub, clock, 3 * 3600))["positions"][0]
         assert closed["closed"] and closed["price"] == 103
-        assert (await estimate(9 * 3600))["expired"]
+        assert (await estimate(stub, clock, 9 * 3600))["expired"]

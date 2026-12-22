@@ -1,6 +1,7 @@
 """交易接口独立行情源的运行时契约。"""
 
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
 from axile.shared._native._trading import PriceData
@@ -42,3 +43,41 @@ class MarketDataConfiguration(Protocol):
     def open(self) -> MarketDataSource:
         """构造行情源，连接按首次读取启动。"""
         ...
+
+
+@dataclass(frozen=True, slots=True)
+class PublicMarket:
+    """独立行情的请求参数。会话由 Rust 持有。"""
+
+    broker_type: str
+    fields: tuple[tuple[str, object], ...] = field(repr=False)
+
+    @classmethod
+    def configure(cls, broker_type, fields, values):
+        """仅提取插件声明的行情字段。"""
+        return cls(broker_type, tuple((key, values[key]) for key in fields if key in values))
+
+    def values(self):
+        """返回独立行情参数。"""
+        return dict(self.fields)
+
+    def open(self):
+        """延迟到首个行情请求时连接。"""
+        return self
+
+    def snapshot(self, symbols, *, timeout):
+        """读取 Rust 行情缓存中的订阅快照。"""
+        from axile.shared._native import _core
+
+        try:
+            return _core.public_quotes(
+                self.broker_type,
+                self.values(),
+                "subscribe",
+                {"symbols": list(symbols), "contracts": {}, "timeout": timeout},
+            )
+        except RuntimeError as exc:
+            raise MarketDataUnavailable(str(exc)) from exc
+
+    def close(self):
+        """配置本身没有连接资源。"""

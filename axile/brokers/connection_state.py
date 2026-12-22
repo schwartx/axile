@@ -14,10 +14,7 @@ from loguru import logger
 from axile.algorithms.utils.clock import clock_now_iso
 from axile.brokers.connection_presentation import PresentationInput, presentation_snapshot
 from axile.brokers.connection_progress import (
-    ConnectionProgressTracker,
     ConnectionStepUpdate,
-    connection_step_error,
-    current_connection_progress,
 )
 
 CONNECTION_ERROR_SCOPE = "account_connection"
@@ -151,7 +148,7 @@ class ConnectionMonitor:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._observer: ConnectionObserver | None = None
-        self.progress = current_connection_progress()
+        self.progress = None
         self._active = True
         self._failure_revision = 0
         self.on_market_change = None
@@ -160,7 +157,6 @@ class ConnectionMonitor:
         """在连接前绑定当前账户的观察者。"""
         with self._lock:
             self._observer = observer
-            self.progress = current_connection_progress() or self.progress
 
     def market_changed(self) -> None:
         """行情连接独立于交易会话，不改变交易核对结论。"""
@@ -172,7 +168,6 @@ class ConnectionMonitor:
         with self._lock:
             if not self._active:
                 return
-            self.progress = self.progress or current_connection_progress()
             tracker = self.progress
         if tracker is not None:
             tracker.step(step, status, details)
@@ -182,20 +177,6 @@ class ConnectionMonitor:
         with self._lock:
             if not self._active:
                 return
-            tracker = self.progress
-            if tracker is None or (tracker.run.status == "running" and tracker.run.purpose == "recovery"):
-                return
-            observer = self._observer
-            self.progress = ConnectionProgressTracker(
-                tracker.run.broker_type,
-                "recovery",
-                lambda data: (
-                    observer(ConnectionObservation("recovering", clock_now_iso(), kind="progress", progress=data))
-                    if observer
-                    else None
-                ),
-            )
-            self.progress.step("recover_connection", "running")
             self._publish(ConnectionObservation("recovering", clock_now_iso(), "正在恢复账户通道"))
 
     def close(self) -> None:
@@ -216,8 +197,6 @@ class ConnectionMonitor:
 
     def succeeded(self) -> None:
         """交易接口明确完成连接、认证或实际账户访问时调用。"""
-        if self.progress is not None and self.progress.run.purpose == "recovery":
-            self.step("recover_connection", "passed")
         self._publish(ConnectionObservation("ok", clock_now_iso()))
 
     @contextmanager
@@ -235,8 +214,6 @@ class ConnectionMonitor:
         """连接故障发生处标记归属并固定完整异常链。"""
         if not self._active:
             return
-        if self.progress is not None:
-            self.progress.finish("failed", connection_step_error(error))
         error.error_scope = CONNECTION_ERROR_SCOPE  # type: ignore[attr-defined]
         previous = _failure_observation(error)
         if previous is not None:

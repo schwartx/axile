@@ -8,13 +8,13 @@ from functools import partial
 from typing import cast
 from uuid import uuid4
 
-from axile.brokers.broker import Broker, planning_references
+from axile.brokers.broker import Broker
 from axile.brokers.market_data import MarketDataStatus
 from axile.brokers.tq.converters import to_account_assets, to_order, to_price_data, to_trade
 from axile.brokers.tq.runtime import TQRuntime, snapshot_entity
 from axile.shared._native import Instrument
 from axile.shared._native._core import tq_to_axile
-from axile.shared._native._trading import AccountAssets, Order, PriceData, Trade
+from axile.shared._native._trading import Order, PriceData, Trade
 from axile.shared.constants.trading import OrderType
 from axile.shared.market_data_validation import MarketDataUnavailableError
 from axile.shared.models.account_config import TQAccountConfig
@@ -63,10 +63,6 @@ class TQBroker(Broker):
             account = TqKq()
         return TqApi(account=account, auth=auth)
 
-    def _setup(self) -> None:
-        """初始化执行状态和交易接口专属回调。"""
-        self._monitoring = False
-
     def _config(self) -> TQAccountConfig:
         if not isinstance(self.account_config, TQAccountConfig):
             raise RuntimeError("TqSdk 配置不可用")
@@ -82,19 +78,15 @@ class TQBroker(Broker):
         runtime = self.runtime = TQRuntime(lambda: self._build_api(account_config), connection=self.connection)
         runtime.on_event = self._receive
         runtime.on_collection = self._pump_collection
-        self.on_connection("catalog_ready")
 
     def download_instruments(self, keys, by_product):
         """通过已连接的账户会话下载合约。"""
-        from axile.shared._native._trading import dispatch
-
-        send = partial(dispatch, self.account)
         runtime = self._require_runtime()
         if not by_product:
-            keys = runtime.query_keys(keys, send=send)
+            keys = runtime.query_keys(keys)
             if not keys:
                 return []
-        return send("query_instruments", partial(runtime.instrument_specs, keys, by_product))
+        return runtime.instrument_specs(keys, by_product)
 
     def _require_runtime(self) -> TQRuntime:
         if self.runtime is None:
@@ -132,23 +124,9 @@ class TQBroker(Broker):
                 resolved[code] = key
         missing = sorted(local.difference(resolved))
         if missing:
-            if hasattr(self, "account"):
-                resolved.update({s: row.key for s, row in self.instruments(missing).items()})
-            else:
-                native = Instrument.resolve_keys(missing, runtime.query_keys(missing, 5.0))
-                resolved.update(zip(missing, native, strict=True))
+            native = Instrument.resolve_keys(missing, runtime.query_keys(missing, 5.0))
+            resolved.update(zip(missing, native, strict=True))
         return [resolved[symbol] for symbol in symbols]
-
-    def _market_data_matches_order_symbol(self, symbol: str, quote: PriceData) -> bool:
-        return quote.symbol == symbol and quote.native_symbol == self._quote_keys([symbol])[0]
-
-    def _get_planning_market_data(
-        self, symbols: list[str], reference_symbols: tuple[str, ...]
-    ) -> tuple[dict[str, PriceData], dict[str, PriceData]]:
-        market_data = self.get_market_data(symbols) if symbols else {}
-        if reference_symbols and self._require_runtime().market_synchronized:
-            return market_data, planning_references(market_data, reference_symbols, self.quotes)
-        return market_data, {}
 
     def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:
         """按需读取当前虚拟盘口。"""
@@ -159,18 +137,16 @@ class TQBroker(Broker):
         for row in rows.values():
             quote = to_price_data(row, source="tq.subscription")
             result[quote.symbol] = self.quotes.merge_snapshot(quote)
-        if result:
-            self.on_quote()
         return result
 
-    def send_order(self, authorize, symbol, direction, order_type, volume, price, *, instrument, offset_flag):
+    def send_order(self, authorize, symbol, direction, order_type, volume, price, *, instrument, offset_flag, **kwargs):
         """使用交易计划的原生合约代码，在发送前确认授权。"""
         runtime = self._require_runtime()
         _require_order_transport(symbol, runtime)
         offset = _OFFSET_MAP.get(str(offset_flag))
         if offset is None:
             raise ValueError(f"TqSdk 不支持开平标志: {offset_flag}")
-        tq_symbol = instrument.key
+        tq_symbol = instrument
         order_id = uuid4().hex
 
         def submit(api: object) -> dict[str, object]:
@@ -261,11 +237,6 @@ class TQBroker(Broker):
         if symbols:
             runtime = self._require_runtime()
             runtime.subscribe(self._quote_keys(symbols))
-            self._monitoring = True
-
-    def is_monitoring(self) -> bool:
-        """检查行情监控状态。"""
-        return self._monitoring and self.market_data_status() == "ready"
 
     def account_mark(self) -> str:
         """返回交易接口账户标识。"""
@@ -321,29 +292,31 @@ class TQBroker(Broker):
         elif kind == "market_connection":
             if row.get("ready") is not True:
                 self.quotes.clear()
+                self.on_connection("clear_books")
             self.connection.market_changed()
         elif kind == "orders.reset":
             rows = cast(list[dict[str, object]], row["rows"])
-            self.on_order(rows, reset=True)
+            for order in rows:
+                self.on_order(to_order(order))
+            self.on_connection("uncertain", "天勤委托集合已替换")
         elif kind == "trade":
             self.on_trade(to_trade(row))
         elif kind == "notification":
             message = str(row.get("content") or "")
             if "撤单" in message and any(word in message for word in ("失败", "拒绝")):
                 symbol = tq_to_axile(str(row.get("instrument_id") or row.get("symbol") or ""))
-                self.on_order({**row, "symbol": symbol}, cancel_error=message)
+                self.events.cancel_rejected(symbol, str(row.get("order_id") or ""), message)
 
-    def _catalog_checkpoint(self):
-        if self._closed:
-            raise ConnectionError("天勤会话已关闭")
-
-    def get_account_assets(self) -> AccountAssets:
-        """在同一 SDK 周期读取资金与持仓。"""
+    def account_snapshot(self, refresh, execution):
+        """一次 wait_update 内取得资金、持仓与已确认的成交。"""
         runtime = self._require_runtime()
-        account, positions, _, _ = runtime.call(lambda api: self.query_account(api, include_orders=False))
-        return self.value_positions(account, positions, self.instruments(positions), valuation_cache_only=False)
+        if refresh:
+            return runtime.query_cash(), ()
+        account, positions, fills = runtime.call(self.query_account)
+        instruments = {row.key: row for row in runtime.instrument_specs(list(positions), False)} if positions else {}
+        return self.value_positions(account, positions, instruments, valuation_cache_only=bool(execution)), fills
 
-    def query_account(self, api, *, include_orders):
+    def query_account(self, api):
         """同一次 SDK 更新中读取资金、持仓和成交。"""
         runtime = self._require_runtime()
 
@@ -352,11 +325,6 @@ class TQBroker(Broker):
         with self.connection.accessing():
             native_account = getattr(api, "get_account")()
             native_positions = getattr(api, "get_position")()
-            orders = (
-                [to_order(row) for key, row in getattr(api, "get_order")().items() if not str(key).startswith("_")]
-                if include_orders
-                else None
-            )
             # 同一次 wait_update 中的原生持仓和逐笔共享一个观测时点。
             fills = [to_trade(row) for key, row in getattr(api, "get_trade")().items() if not str(key).startswith("_")]
         account = snapshot_entity(native_account)
@@ -368,7 +336,7 @@ class TQBroker(Broker):
                 for name in ("pos_long_today", "pos_long_his", "pos_short_today", "pos_short_his")
             )
         }
-        return account, positions, fills, orders
+        return account, positions, fills
 
     def value_positions(self, account, positions, instruments, *, valuation_cache_only):
         """使用本次读取的持仓和合约行情换算资产。"""
@@ -380,34 +348,6 @@ class TQBroker(Broker):
         else:
             quotes = runtime.quote_snapshots(symbols) if symbols else {}
         return to_account_assets(account, positions, quotes, instruments)
-
-    def read_quotes(self, symbols):
-        """读取组合所需的行情快照。"""
-        return self.get_market_data(symbols)
-
-    def planning_quotes(self, symbols, references):
-        """分别读取必要行情和参考行情。"""
-        return self._get_planning_market_data(symbols, references)
-
-    def read_assets(self, *, positions="broker", execution=None):
-        """读取账户资产及持仓。"""
-        if positions == "broker" and self.reports.execution is not None:
-            return self.reports.read_assets(None, execution=execution)
-        return super().read_assets(positions=positions, execution=execution)
-
-    def initial_assets(self, expected, require_positions=False, quantity=False):
-        """优先复用本轮执行已核准的持仓基准。"""
-        if not quantity:
-            return super().initial_assets(expected, require_positions)
-        from axile.brokers.tq import fills
-
-        sink = self.reports
-        execution = sink.initial_execution(expected, require_positions)
-        if execution is not None:
-            return sink.read_assets(None, execution=execution)
-        return fills.get_account_assets(self.account, execution=expected, valuation_cache_only=True)
-
-    order_error = ValueError
 
     def send_cancel(self, symbol, order_id, authorize, event_id):
         """提交撤单并返回柜台受理结果。"""

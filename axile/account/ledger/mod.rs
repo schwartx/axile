@@ -1,11 +1,18 @@
 //! 每个账户持有一份常驻账本。交易接口只交付回报，账户负责变更通知。
 #[macro_use]
 pub(crate) mod snapshot;
+#[cfg(feature = "python")]
 mod api;
-pub(crate) use api::{command_error, error, views, AccountRevisionChanged, BrokerReports, CommandError, PyTurnover, StandaloneReports};
+#[cfg(feature = "python")]
+pub(crate) use api::{
+    error, views, AccountRevisionChanged, CommandError, PyTurnover, StandaloneReports,
+};
+#[cfg(feature = "python")]
 pub(crate) mod assets;
+#[cfg(feature = "python")]
 pub(crate) mod facts;
-use super::{Error, Result};
+use super::{replay, Error, Result};
+use axile_accounting::activity::OrderRow;
 use axile_accounting::resident::Key;
 use axile_accounting::{activity::TradeRow, assets::DEGRADED_SOURCES, resident::Resident};
 use serde_json::{json, Value};
@@ -75,10 +82,17 @@ impl Ledger {
         self.publish_trades()?;
         Ok(self.lock().trading_day(day))
     }
-    pub fn trades(&self, rows: Vec<TradeRow>, specs: &crate::instrument::Rows, errors: &mut Vec<String>) -> Result<()> {
+    pub fn trades(
+        &self,
+        rows: Vec<TradeRow>,
+        specs: &crate::instrument::Rows,
+        errors: &mut Vec<String>,
+    ) -> Result<()> {
         self.write(|ledger| {
             for row in rows {
-                let unit = specs.get(&format!("{}.{}", row.0.2, row.0.0)).map(|r| r.multiplier);
+                let unit = specs
+                    .get(&format!("{}.{}", row.0 .2, row.0 .0))
+                    .map(|r| r.multiplier);
                 if let Err(error) = ledger.historical_trade(row, unit) {
                     errors.push(Error::from(error).message);
                 }
@@ -157,5 +171,88 @@ impl Ledger {
             }
         }
         Ok(assets)
+    }
+}
+
+#[derive(Clone)]
+#[cfg_attr(
+    feature = "python",
+    pyo3::pyclass(
+        frozen,
+        skip_from_py_object,
+        name = "Order",
+        module = "axile.shared._native._trading"
+    )
+)]
+pub(crate) struct OrderData {
+    pub row: OrderRow,
+    pub execution_id: Option<String>,
+}
+
+impl From<OrderRow> for OrderData {
+    fn from(row: OrderRow) -> Self {
+        Self {
+            row,
+            execution_id: None,
+        }
+    }
+}
+
+#[cfg_attr(
+    feature = "python",
+    pyo3::pyclass(frozen, name = "Trade", module = "axile.shared._native._trading")
+)]
+pub(crate) struct TradeData {
+    pub row: TradeRow,
+}
+
+impl From<TradeRow> for TradeData {
+    fn from(mut row: TradeRow) -> Self {
+        if let Some(id) = row.2.native_trade_id.take() {
+            row.0 .3 = id;
+        }
+        Self { row }
+    }
+}
+
+pub(in crate::runtime) type Cursor = ((u64, u64, bool), replay::Cursor);
+
+impl Ledger {
+    // 回放只需检查本次调用前尚未归属的键，不保留第二份成交。
+    pub(in crate::runtime) fn cursor(&self) -> Cursor {
+        let book = self.lock();
+        (
+            book.change_cursor(),
+            self.replay()
+                .map(|replay| replay.cursor(&book))
+                .unwrap_or_default(),
+        )
+    }
+
+    pub(in crate::runtime) fn capture_invalidated(
+        &self,
+        book: std::sync::MutexGuard<'_, Resident>,
+    ) {
+        if let Some(replay) = self.replay() {
+            let keys: Vec<_> = book.session.active_keys().cloned().collect();
+            // 录制可能调用 Python 时钟，先释放账本锁。
+            drop(book);
+            replay.capture_invalidated(&keys);
+        }
+    }
+
+    pub(in crate::runtime) fn replay(&self) -> Option<Arc<replay::Binding>> {
+        self.inner.replay.lock().unwrap().clone()
+    }
+
+    pub(in crate::runtime) fn finish(&self, before: Cursor) -> crate::runtime::Result<bool> {
+        self.publish_trades()?;
+        if let Some(replay) = self.replay() {
+            replay.capture_resolved(&self.lock(), before.1);
+        }
+        Ok(self.lock().change_cursor() != before.0)
+    }
+    pub(in crate::runtime) fn set_replay(&self, binding: Option<Arc<replay::Binding>>) {
+        *self.inner.replay.lock().unwrap() = binding;
     }
 }

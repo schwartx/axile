@@ -1,15 +1,18 @@
 //! 盘口与来源时间属于同一次观测。交易接口更正时间、补齐字段时保留原快照。
 pub(super) mod validation;
+#[cfg(feature = "python")]
 use super::ledger::facts::snapshot;
+use axile_storage::number_value;
+#[cfg(feature = "python")]
 use pyo3::{
     exceptions::{PyIndexError, PyValueError},
     prelude::*,
     types::PyDict,
 };
-use std::sync::Arc;
-use axile_storage::number_value;
 use serde_json::{json, Value};
+use std::sync::Arc;
 
+pub(crate) use PriceData as PyPrice;
 type Levels = Vec<(f64, f64)>;
 
 fn valid_side(side: &Levels, descending: bool) -> bool {
@@ -33,85 +36,53 @@ fn valid(bids: &Levels, asks: &Levels) -> bool {
 // 信号跟随使用的标记价与可选资金费。行情不保留任何 SDK 对象。
 type MarkEvent = (i64, f64, Option<f64>);
 
-#[derive(Clone, PartialEq)]
-#[pyclass(
-    frozen,
-    skip_from_py_object,
-    name = "PriceData",
-    module = "axile.shared._native._trading"
+#[derive(Clone, PartialEq, Default)]
+#[cfg_attr(
+    feature = "python",
+    pyclass(
+        frozen,
+        from_py_object,
+        name = "PriceData",
+        module = "axile.shared._native._trading"
+    )
 )]
-pub(crate) struct PyPrice {
-    pub(super) row: Arc<(String, f64, Levels, Levels, f64, f64)>,
-    #[pyo3(get)]
-    pub(super) timestamp: i64,
-    #[pyo3(get)]
-    pub(super) update_time: String,
-    #[pyo3(get)]
-    volume_known: bool,
-    #[pyo3(get)]
-    pub(super) volume_is_cumulative: bool,
-    #[pyo3(get)]
-    pub(super) source: String,
-    #[pyo3(get)]
-    time_basis: String,
-    #[pyo3(get)]
-    native_symbol: String,
-    #[pyo3(get)]
-    exchange_id: String,
-    #[pyo3(get)]
-    pub(super) trading_day: String,
-    #[pyo3(get)]
-    pub(super) received_at: f64,
-    #[pyo3(get)]
-    lower_limit_price: f64,
-    #[pyo3(get)]
-    upper_limit_price: f64,
-    #[pyo3(get)]
-    pre_settlement_price: Option<f64>,
-    #[pyo3(get)]
-    pub(super) volume_multiple: Option<f64>,
-    #[pyo3(get)]
-    pub(super) price_tick: Option<f64>,
-    #[pyo3(get)]
-    valuation_reference: bool,
-    #[pyo3(get)]
-    valuation_source: Option<String>,
-    #[pyo3(get)]
-    event_date: String,
-    #[pyo3(get)]
-    event_clock: String,
-    #[pyo3(get)]
-    event_millisec: i64,
-    #[pyo3(get)]
-    event_time_source: String,
-    #[pyo3(get)]
-    event_time_status: String,
-    #[pyo3(get)]
-    event_time_reason: String,
-    #[pyo3(get)]
-    raw_trading_day: String,
-    #[pyo3(get)]
-    normalized_date: String,
-    #[pyo3(get)]
-    pub(super) price_basis: String,
-    #[pyo3(get)]
-    last_trade_price: Option<f64>,
-    #[pyo3(get)]
-    pub(super) mark_price: Option<f64>,
-    #[pyo3(get)]
-    quote_to_base_rate: Option<f64>,
-    #[pyo3(get)]
-    follow_events: Option<Vec<MarkEvent>>,
-    #[pyo3(get)]
-    sim_time_us: Option<i64>,
-    #[pyo3(get)]
-    sim_seq: Option<i64>,
-    #[pyo3(get)]
-    pub(super) valid_until_us: Option<i64>,
-    #[pyo3(get)]
-    field_quality: Option<std::collections::HashMap<String, String>>,
-    #[pyo3(get)]
-    error: Option<String>,
+pub(crate) struct PriceData {
+    pub(crate) row: Arc<(String, f64, Levels, Levels, f64, f64)>,
+    pub(crate) timestamp: i64,
+    pub(crate) update_time: String,
+    pub(crate) volume_known: bool,
+    pub(crate) volume_is_cumulative: bool,
+    pub(crate) source: String,
+    pub(crate) time_basis: String,
+    pub(crate) native_symbol: String,
+    pub(crate) exchange_id: String,
+    pub(crate) trading_day: String,
+    pub(crate) received_at: f64,
+    pub(crate) lower_limit_price: f64,
+    pub(crate) upper_limit_price: f64,
+    pub(crate) pre_settlement_price: Option<f64>,
+    pub(crate) volume_multiple: Option<f64>,
+    pub(crate) price_tick: Option<f64>,
+    pub(crate) valuation_reference: bool,
+    pub(crate) valuation_source: Option<String>,
+    pub(crate) event_date: String,
+    pub(crate) event_clock: String,
+    pub(crate) event_millisec: i64,
+    pub(crate) event_time_source: String,
+    pub(crate) event_time_status: String,
+    pub(crate) event_time_reason: String,
+    pub(crate) raw_trading_day: String,
+    pub(crate) normalized_date: String,
+    pub(crate) price_basis: String,
+    pub(crate) last_trade_price: Option<f64>,
+    pub(crate) mark_price: Option<f64>,
+    pub(crate) quote_to_base_rate: Option<f64>,
+    pub(crate) follow_events: Option<Vec<MarkEvent>>,
+    pub(crate) sim_time_us: Option<i64>,
+    pub(crate) sim_seq: Option<i64>,
+    pub(crate) valid_until_us: Option<i64>,
+    pub(crate) field_quality: Option<std::collections::HashMap<String, String>>,
+    pub(crate) error: Option<String>,
 }
 
 // Python 快照和内部 JSON 共用字段顺序，非有限价格保留原值。
@@ -133,6 +104,7 @@ macro_rules! price_snapshot {
                 value
             }
         }
+#[cfg(feature="python")]
         snapshot! { PyPrice {
             symbol: str = (0),
             last_price: f64 = (1),
@@ -140,7 +112,12 @@ macro_rules! price_snapshot {
             asks: Levels = (3),
             volume: f64 = (4),
             turnover: f64 = (5),
-        } [$($name),*] |_price, _py| {} $($methods)* }
+        } [$($name),*] |_price, _py| {}
+            $(
+                #[getter]
+                fn $name(&self,py:Python<'_>)->PyResult<Py<PyAny>>{pyo3::IntoPyObjectExt::into_py_any(&self.$name,py)}
+            )*
+            $($methods)* }
     };
     (@value $v:expr, number) => { number_value($v) };
     (@value $v:expr, optional) => { $v.map_or(Value::Null, number_value) };
@@ -310,32 +287,16 @@ price_snapshot! {
         }
     }
 
-    #[getter]
-    pub(super) fn known_volume(&self) -> Option<f64> {
-        self.volume_known.then_some(self.row.4)
-    }
     #[staticmethod]
-    fn valid_book(bids: Levels, asks: Levels) -> bool {
-        valid(&bids, &asks)
-    }
+    fn valid_book(bids: Levels, asks: Levels) -> bool {valid(&bids,&asks)}
     #[getter]
-    pub(super) fn stock_reference_price(&self) -> f64 {
-        let minute = (self.timestamp.div_euclid(60_000) + 8 * 60).rem_euclid(1440) as u16;
-        axile_accounting::china_stock::reference_price(
-            minute,
-            self.row.1,
-            self.row.2.first().map(|x| x.0),
-            self.row.3.first().map(|x| x.0),
-        )
-    }
+    fn get_known_volume(&self)->Option<f64>{self.known_volume()}
     #[getter]
-    pub(super) fn reference_price(&self)->f64 {
-        if self.timestamp>0 && self.row.1.is_finite() && self.row.1>0. {self.row.1} else {0.}
-    }
+    fn get_reference_price(&self)->f64{self.reference_price()}
     #[getter]
-    pub(super) fn book_valid(&self) -> bool {
-        valid(&self.row.2, &self.row.3)
-    }
+    fn get_stock_reference_price(&self)->f64{self.stock_reference_price()}
+    #[getter]
+    fn get_book_valid(&self)->bool{self.book_valid()}
     #[getter]
     fn best_bid(&self) -> PyResult<f64> {
         self.row.2
@@ -384,5 +345,30 @@ price_snapshot! {
             "PriceData(symbol={}, last_price={}, timestamp={})",
             self.row.0, self.row.1, self.timestamp
         )
+    }
+}
+
+impl PriceData {
+    pub(super) fn known_volume(&self) -> Option<f64> {
+        self.volume_known.then_some(self.row.4)
+    }
+    pub(super) fn stock_reference_price(&self) -> f64 {
+        let minute = (self.timestamp.div_euclid(60_000) + 8 * 60).rem_euclid(1440) as u16;
+        axile_accounting::china_stock::reference_price(
+            minute,
+            self.row.1,
+            self.row.2.first().map(|x| x.0),
+            self.row.3.first().map(|x| x.0),
+        )
+    }
+    pub(super) fn reference_price(&self) -> f64 {
+        if self.timestamp > 0 && self.row.1.is_finite() && self.row.1 > 0. {
+            self.row.1
+        } else {
+            0.
+        }
+    }
+    pub(super) fn book_valid(&self) -> bool {
+        valid(&self.row.2, &self.row.3)
     }
 }

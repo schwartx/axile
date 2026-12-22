@@ -1,7 +1,11 @@
 //! SDK 调用与额度一一绑定。确认回调可能在柜台线程执行，不能重新查找当前会话。
+#[cfg(feature = "python")]
 use super::risk::{AccountRisk, Quota};
-use crate::runtime::{execution::executor::Executor, ledger};
+use crate::runtime::execution::executor::Executor;
+#[cfg(feature = "python")]
+use crate::runtime::ledger;
 use axile_accounting::engine::Command;
+#[cfg(feature = "python")]
 use pyo3::{
     exceptions::PyRuntimeError,
     prelude::*,
@@ -9,6 +13,7 @@ use pyo3::{
 };
 use std::{cell::RefCell, sync::Arc};
 
+#[cfg(feature = "python")]
 pyo3::create_exception!(_trading, AccountControlBlockedError, PyRuntimeError);
 
 thread_local! {
@@ -19,23 +24,40 @@ pub(in crate::runtime) fn with_command<T>(
     instance: &str,
     engine: &Arc<Executor>,
     cmd: &Arc<Command>,
-    call: impl FnOnce() -> PyResult<T>,
-) -> PyResult<T> {
+    call: impl FnOnce() -> T,
+) -> T {
     let old = COMMAND.replace(Some((instance.to_owned(), engine.clone(), cmd.clone())));
     let result = call();
     COMMAND.set(old);
     result
 }
 
+pub(super) fn current_command(id: &str) -> Option<(Arc<Executor>, Arc<Command>)> {
+    COMMAND.with_borrow(|scope| {
+        scope
+            .as_ref()
+            .filter(|(session, _, _)| session == id)
+            .map(|(_, engine, cmd)| (engine.clone(), cmd.clone()))
+    })
+}
+
+#[cfg(feature = "python")]
 #[pyfunction]
-pub(in crate::runtime) fn get_control_session(owner: &Bound<'_, PyAny>) -> PyResult<Option<Py<Quota>>> {
+pub(in crate::runtime) fn get_control_session(
+    owner: &Bound<'_, PyAny>,
+) -> PyResult<Option<Py<Quota>>> {
     if !owner.hasattr("risk")? {
         return Ok(owner.getattr("primary_quota")?.extract()?);
     }
-    let account = owner.getattr("risk")?.cast::<AccountRisk>()?.get().account()?;
+    let account = owner
+        .getattr("risk")?
+        .cast::<AccountRisk>()?
+        .get()
+        .account()?;
     Quota::primary(owner.py(), &account)
 }
 
+#[cfg(feature = "python")]
 #[pyfunction]
 #[pyo3(signature=(owner,operation,call,*,symbol=None,ticket=None,metadata=None))]
 pub(in crate::runtime) fn dispatch<'py>(
@@ -47,7 +69,8 @@ pub(in crate::runtime) fn dispatch<'py>(
     metadata: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = owner.py();
-    let send = |quota: &Bound<'py, Quota>| request(quota, operation, call, symbol, ticket, metadata);
+    let send =
+        |quota: &Bound<'py, Quota>| request(quota, operation, call, symbol, ticket, metadata);
     if let Some(guard) = get_control_session(owner)? {
         return send(guard.bind(py));
     }
@@ -55,13 +78,25 @@ pub(in crate::runtime) fn dispatch<'py>(
         let guard = Quota::standalone(owner.getattr("broker_type")?.extract()?)?;
         return send(&Bound::new(py, guard)?);
     }
-    let account = owner.getattr("risk")?.cast::<AccountRisk>()?.get().account()?;
+    let account = owner
+        .getattr("risk")?
+        .cast::<AccountRisk>()?
+        .get()
+        .account()?;
     let session = py.detach(|| account.risk.lease(&account, false))?;
-    let result = Bound::new(py, Quota { session: session.clone(), check: None }).and_then(|q| send(&q));
+    let result = Bound::new(
+        py,
+        Quota {
+            session: session.clone(),
+            check: None,
+        },
+    )
+    .and_then(|q| send(&q));
     py.detach(|| account.risk.release_lease(&account, session, false))?;
     result
 }
 
+#[cfg(feature = "python")]
 pub(crate) fn request<'py>(
     guard: &Bound<'py, Quota>,
     operation: &str,
@@ -82,12 +117,7 @@ pub(crate) fn request<'py>(
     let order = fields
         .call_method1("pop", ("order_id", py.None()))?
         .extract::<Option<String>>()?;
-    let scope = COMMAND.with_borrow(|scope| {
-        scope
-            .as_ref()
-            .filter(|(session, _, _)| session == id)
-            .map(|(_, engine, cmd)| (engine.clone(), cmd.clone()))
-    });
+    let scope = current_command(id);
     let validate = || match &scope {
         Some((engine, cmd)) => engine
             .authorize_request(cmd, id, operation, symbol, ticket, order.as_deref())
@@ -98,20 +128,23 @@ pub(crate) fn request<'py>(
     let index = quota.acquire(py, operation, symbol, order.as_deref(), validate)?;
     let mut input = super::counters::MetadataFields::new();
     if !fields.is_empty() {
-        let serde_json::Value::Object(values) = axile_storage::control_input(fields.as_any())? else {
+        let serde_json::Value::Object(values) = axile_storage::control_input(fields.as_any())?
+        else {
             unreachable!("metadata is a Python dict")
         };
         for (key, value) in values {
-            if !matches!(key.as_str(), "account_control_hit" | "account_control_wait_hits" | "quota_warning") {
+            if !matches!(
+                key.as_str(),
+                "account_control_hit" | "account_control_wait_hits" | "quota_warning"
+            ) {
                 input.insert(key, value.into());
             }
         }
     }
-    let blocked =
-        counters
-            .lock()
-            .unwrap()
-            .control_fields(identity, index, input)?;
+    let blocked = counters
+        .lock()
+        .unwrap()
+        .control_fields(identity, index, input)?;
     if let Some(message) = blocked {
         let err = AccountControlBlockedError::new_err(message.clone());
         let exc = err.value(py);
@@ -134,7 +167,12 @@ pub(crate) fn request<'py>(
                 let confirm =
                     PyCFunction::new_closure(py, None, None, move |_, _| -> PyResult<()> {
                         let s = &io.get().session;
-                        s.risk.lock().unwrap().confirm(&s.identity.instance_id, index, s.clock.ms(), s.clock.monotonic())?;
+                        s.risk.lock().unwrap().confirm(
+                            &s.identity.instance_id,
+                            index,
+                            s.clock.ms(),
+                            s.clock.monotonic(),
+                        )?;
                         Ok(())
                     })?;
                 (call.call1((confirm,))?, "submitted")

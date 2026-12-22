@@ -1,20 +1,20 @@
-//! 柜台回报在原生账本中核对，释放账本锁后再通知账户。
+//! 独立账本供离线回放与校验使用，不接受运行中账户的引用。
 use super::facts::PyQuantities;
 use super::Ledger;
 use super::{
     assets::{PyAssets, PyPosition},
     facts::{PyOrder, PyTrade},
 };
-use crate::runtime::{codec::observed, replay, Account};
+use crate::runtime::{codec::observed, replay};
 use axile_accounting::engine;
+use axile_accounting::resident::*;
 use axile_accounting::session::OrderMetadata;
-use axile_accounting::wallet::{BalanceUpdate, WalletDetail, WalletFunds, WalletSnapshot};
-use axile_accounting::{resident::*, WalletRow};
+use axile_accounting::wallet::{WalletDetail, WalletFunds, WalletSnapshot};
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
 };
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 type PyOrderMetadata = (
     Option<String>,
@@ -43,48 +43,14 @@ pub(crate) fn command_error(e: impl Into<engine::Failure>) -> PyErr {
     CommandError::new_err((f.message, f.code, f.retry_after))
 }
 
-type Cursor = ((u64, u64, bool), replay::Cursor);
-
 impl Ledger {
-    // 回放只需检查本次调用前尚未归属的键，不保留第二份成交。
-    fn cursor(&self) -> Cursor {
-        let book = self.lock();
-        (
-            book.change_cursor(),
-            self.replay()
-                .map(|replay| replay.cursor(&book))
-                .unwrap_or_default(),
-        )
-    }
-
-    pub(super) fn capture_invalidated(&self, book: std::sync::MutexGuard<'_, Resident>) {
-        if let Some(replay) = self.replay() {
-            let keys: Vec<_> = book.session.active_keys().cloned().collect();
-            // 录制可能调用 Python 时钟，先释放账本锁。
-            drop(book);
-            replay.capture_invalidated(&keys);
-        }
-    }
-
-    fn replay(&self) -> Option<Arc<replay::Binding>> {
-        self.inner.replay.lock().unwrap().clone()
-    }
-
-    fn finish(&self, py: Python<'_>, before: Cursor) -> PyResult<bool> {
-        self.publish_trades()?;
-        if let Some(replay) = self.replay() {
-            replay.capture_resolved(&self.lock(), py, before.1);
-        }
-        Ok(self.lock().change_cursor() != before.0)
-    }
     pub(crate) fn bind_replay(&self, py: Python<'_>, capture: Option<Py<replay::Capture>>) {
         let binding =
-            capture.map(|handle| Arc::new(replay::Binding::new(py, handle, &self.lock())));
-        *self.inner.replay.lock().unwrap() = binding;
+            capture.map(|handle| Arc::new(replay::Binding::standalone(py, handle, &self.lock())));
+        self.set_replay(binding);
     }
     pub(crate) fn submitted(
         &self,
-        py: Python<'_>,
         symbol: &str,
         token: Option<u64>,
         row: &PyOrder,
@@ -95,43 +61,20 @@ impl Ledger {
             .submitted(symbol, token, row.row.clone(), sampled)
             .map_err(command_error)?;
         if let Some(replay) = self.replay() {
-            replay.capture_order(&self.lock(), py, row, "submitted");
+            replay.capture_order(&self.lock(), row, "submitted");
         }
-        self.finish(py, before)
+        Ok(self.finish(before)?)
     }
 }
 
 pyo3::create_exception!(_trading, AccountRevisionChanged, PyRuntimeError);
 
-#[pyclass(frozen, subclass, module = "axile.shared._native._trading")]
-pub(crate) struct BrokerReports {
+#[pyclass(frozen, module = "axile.shared._native._trading")]
+pub(crate) struct StandaloneReports {
     pub(crate) ledger: Ledger,
-    owner: Weak<Account>,
 }
 
-impl BrokerReports {
-    pub(crate) fn new(account: &Arc<Account>) -> Self {
-        Self {
-            ledger: account.ledger.clone(),
-            owner: Arc::downgrade(account),
-        }
-    }
-
-    fn changed(&self, source: &str) {
-        if let Some(account) = self.owner.upgrade() {
-            account.changed(source);
-        }
-    }
-
-    fn finish(&self, py: Python<'_>, before: Cursor) -> PyResult<()> {
-        if self.ledger.finish(py, before)? {
-            if let Some(account) = self.owner.upgrade() {
-                account.orders_changed();
-            }
-        }
-        Ok(())
-    }
-
+impl StandaloneReports {
     fn fill(
         &self,
         py: Python<'_>,
@@ -150,110 +93,31 @@ impl BrokerReports {
             .record_trade(row.row.clone(), terms, report)
             .map_err(error)?;
         if let Some(replay) = self.ledger.replay() {
-            replay.capture_fill(
-                &self.ledger.lock(),
-                py,
-                row,
-                order,
-                delivered,
-                &mut before.1,
-            );
+            replay.capture_fill(&self.ledger.lock(), row, order, delivered, &mut before.1);
         }
-        self.finish(py, before)?;
+        self.ledger.finish(before)?;
         Ok(delivered)
-    }
-
-    fn session_invalidated(&self, reason: String) -> PyResult<()> {
-        if let Some(account) = self.owner.upgrade() {
-            account.disconnect_execution(reason);
-            account.risk.interrupt()?;
-            account.session_changed();
-        }
-        Ok(())
     }
 }
 
 #[pymethods]
-impl BrokerReports {
-    fn missing_orders(&self) -> Vec<Key> {
-        self.ledger
-            .lock()
-            .missing_orders()
-            .into_iter()
-            .map(|(s, k)| (s.to_owned(), k.to_owned()))
-            .collect()
-    }
-    fn needs_fills(&self, totals: &PyTurnover) -> bool {
-        self.ledger.lock().needs_fills(&totals.0)
+impl StandaloneReports {
+    #[new]
+    fn new(py: Python<'_>) -> PyResult<Self> {
+        Ok(Self {
+            ledger: Ledger::new(Some(observed(py, None)?)),
+        })
     }
 
-    fn trading_day(&self, day: String) -> PyResult<()> {
-        if self.ledger.trading_day(day)? {
-            self.session_invalidated("交易日切换，等待账户同步".into())?;
-        }
-        Ok(())
-    }
     fn disconnected(&self, py: Python<'_>, reason: String) -> PyResult<()> {
         let stamp = observed(py, None)?;
         self.ledger.capture_invalidated(self.ledger.lock());
-        self.ledger
-            .lock()
-            .disconnect(Some(reason.clone()), Some(stamp));
-        self.session_invalidated(reason)
-    }
-    fn orders_uncertain(&self, message: &str) {
-        self.ledger.invalidate_orders(message);
-        if let Some(account) = self.owner.upgrade() {
-            account.session_changed();
-            account.orders_changed();
-        }
-    }
-    fn invalidate_assets(&self) {
-        self.ledger.lock().invalidate();
-        self.changed("BALANCE");
-    }
-    fn quote_changed(&self) {
-        self.changed("QUOTE");
-    }
-    #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature=(operation,symbol,order_id,message,*,event_id=None,outcome="unknown"))]
-    fn report_failure(
-        &self,
-        py: Python<'_>,
-        operation: String,
-        symbol: String,
-        order_id: Option<String>,
-        message: String,
-        event_id: Option<String>,
-        outcome: &str,
-    ) -> PyResult<()> {
-        let stamp = observed(py, None)?;
-        self.ledger.lock().record_failure((
-            event_id.unwrap_or_else(crate::runtime::id),
-            operation,
-            outcome.into(),
-            symbol,
-            order_id,
-            message,
-            stamp,
-        ));
-        self.changed("FAILURE");
+        self.ledger.lock().disconnect(Some(reason), Some(stamp));
         Ok(())
-    }
-    #[getter]
-    fn execution(&self) -> Option<String> {
-        self.ledger.lock().execution().map(String::from)
     }
     #[getter]
     fn order_version(&self) -> u64 {
         self.ledger.lock().order_version()
-    }
-    #[getter]
-    fn complete(&self) -> bool {
-        self.ledger.lock().complete()
-    }
-    fn orders_idle(&self, reconciling: bool) -> bool {
-        self.ledger.lock().orders_idle(reconciling)
     }
     fn initial_execution(
         &self,
@@ -264,12 +128,6 @@ impl BrokerReports {
             .lock()
             .initial_execution(expected, portfolio)
             .map(|id| id.map(String::from))
-            .map_err(error)
-    }
-    fn execution_revision(&self, execution: Option<&str>) -> PyResult<u64> {
-        self.ledger
-            .lock()
-            .execution_revision(execution)
             .map_err(error)
     }
     fn require_order_session(&self, expected: Option<&str>) -> PyResult<()> {
@@ -283,7 +141,6 @@ impl BrokerReports {
     #[pyo3(signature=(assets,execution,*,revision=None,confirmed=None,settlement=None,cash_stock=false,trading_day=None))]
     fn on_assets(
         &self,
-        py: Python<'_>,
         assets: Py<PyAssets>,
         execution: Option<String>,
         revision: Option<u64>,
@@ -292,11 +149,6 @@ impl BrokerReports {
         cash_stock: bool,
         trading_day: Option<&str>,
     ) -> PyResult<Py<PyAssets>> {
-        let topic = if confirmed.is_some() {
-            "ORDER"
-        } else {
-            "BALANCE"
-        };
         let basis = assets.get().basis()?;
         let confirmed = confirmed.map(|fills| {
             fills
@@ -327,10 +179,9 @@ impl BrokerReports {
         }
         self.ledger.publish_trades()?;
         if let Some(replay) = self.ledger.replay() {
-            replay.capture_assets(&self.ledger.lock(), py);
-            replay.capture_resolved(&self.ledger.lock(), py, pending);
+            replay.capture_assets(&self.ledger.lock());
+            replay.capture_resolved(&self.ledger.lock(), pending);
         }
-        self.changed(topic);
         Ok(assets)
     }
     #[getter]
@@ -357,56 +208,6 @@ impl BrokerReports {
         PyAssets::view(py, self.ledger.assets(symbol, execution).map_err(error)?)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature=(revision,total,available,*,trading_day="",commission=None,commission_currency=None,cash_balance=None,raw=""))]
-    fn on_cash(
-        &self,
-        py: Python<'_>,
-        revision: u64,
-        total: f64,
-        available: f64,
-        trading_day: &str,
-        commission: Option<f64>,
-        commission_currency: Option<String>,
-        cash_balance: Option<(Option<f64>, Option<f64>)>,
-        raw: &str,
-    ) -> PyResult<PyAssets> {
-        let us = crate::runtime::codec::time_us(py)?;
-        let stamp = (
-            axile_storage::utc_observation(us).map_err(PyValueError::new_err)?,
-            us as f64 / 1000.,
-        );
-        let cash = (total, available);
-        let row = self
-            .ledger
-            .lock()
-            .refresh_cash(
-                revision,
-                cash,
-                (
-                    stamp,
-                    raw.into(),
-                    trading_day.into(),
-                    commission,
-                    commission_currency,
-                    cash_balance,
-                ),
-            )
-            .map_err(error)?
-            .map(super::snapshot::own_assets)
-            .ok_or_else(|| {
-                AccountRevisionChanged::new_err("资金查询期间委托或成交发生变化，请重新读取账户")
-            })?;
-        let result = PyAssets::view(py, row)?;
-        if let Some(replay) = self.ledger.replay() {
-            replay.capture_cash(py, cash, revision);
-        }
-        self.changed("BALANCE");
-        Ok(result)
-    }
-    fn pending(&self, symbol: Option<&str>) -> Vec<PyOrder> {
-        views(self.ledger.lock().pending(symbol))
-    }
     #[pyo3(signature=(rows,watermark,*,drop_missing=false,symbol=None))]
     fn on_orders(
         &self,
@@ -430,34 +231,10 @@ impl BrokerReports {
             )
             .map_err(error)?;
         if let Some(replay) = self.ledger.replay() {
-            replay.capture_orders(&self.ledger.lock(), py, &rows, &accepted, missing);
+            replay.capture_orders(&self.ledger.lock(), &rows, &accepted, missing);
         }
-        self.finish(py, before)?;
+        self.ledger.finish(before)?;
         Ok(accepted)
-    }
-    fn on_confirmation(
-        &self,
-        py: Python<'_>,
-        key: Key,
-        row: Option<&PyOrder>,
-        watermark: u64,
-        project: bool,
-    ) -> PyResult<(Option<PyOrder>, bool)> {
-        let sampled = observed(py, None)?;
-        let before = self.ledger.cursor();
-        let (accepted, terminal, repair) = self
-            .ledger
-            .lock()
-            .confirm_order(key, row.map(|o| o.row.clone()), watermark, sampled, project)
-            .map_err(error)?;
-        if let Some(row) = row.filter(|_| accepted) {
-            if let Some(replay) = self.ledger.replay() {
-                replay.capture_order(&self.ledger.lock(), py, row, "report");
-            }
-        }
-
-        self.finish(py, before)?;
-        Ok((terminal.map(PyOrder::from), repair))
     }
     fn on_order(&self, py: Python<'_>, row: &PyOrder) -> PyResult<bool> {
         let sampled = observed(py, None)?;
@@ -469,16 +246,12 @@ impl BrokerReports {
             .map_err(error)?;
         if accepted {
             if let Some(replay) = self.ledger.replay() {
-                replay.capture_order(&self.ledger.lock(), py, row, "report");
+                replay.capture_order(&self.ledger.lock(), row, "report");
             }
         }
 
-        self.finish(py, before)?;
+        self.ledger.finish(before)?;
         Ok(accepted)
-    }
-    #[setter]
-    fn set_trade_unit(&self, value: f64) {
-        self.ledger.lock().trade_unit = Some(value);
     }
     fn order_trades(&self, key: Key) -> Vec<PyTrade> {
         views(self.ledger.lock().order_trades(key))
@@ -509,32 +282,12 @@ impl BrokerReports {
             order,
         )
     }
-    fn on_wallet_trade(
-        &self,
-        py: Python<'_>,
-        row: &PyTrade,
-        asset: String,
-        order: Option<&PyOrder>,
-    ) -> PyResult<bool> {
-        self.fill(py, row, TradeTerms::Wallet(asset), order)
-    }
-    fn resolve_order_ids(
-        &self,
-        py: Python<'_>,
-        rows: Vec<(String, String, String)>,
-    ) -> PyResult<Vec<String>> {
-        let before = self.ledger.cursor();
-        let ids = self.ledger.lock().resolve_order_ids(rows).map_err(error)?;
-        self.finish(py, before)?;
-        Ok(ids)
-    }
-
     fn order(&self, key: Key) -> Option<PyOrder> {
         let book = self.ledger.lock();
         let order = book.session.get(&key)?;
         Some(order.row(&key).into())
     }
-    fn index_order_identities(&self, py: Python<'_>, rows: Vec<Py<PyOrder>>) -> PyResult<()> {
+    fn index_order_identities(&self, rows: Vec<Py<PyOrder>>) -> PyResult<()> {
         let before = self.ledger.cursor();
         for order in rows {
             let row = &order.get().row;
@@ -545,7 +298,8 @@ impl BrokerReports {
                 .map_err(error)?;
         }
         self.ledger.lock().settle_trades();
-        self.finish(py, before)
+        self.ledger.finish(before)?;
+        Ok(())
     }
     fn identify_trade(&self, trade: &PyTrade) -> PyResult<PyTrade> {
         let mut row = trade.row.clone();
@@ -583,54 +337,14 @@ impl BrokerReports {
         let result = result.map(|view| PyAssets::view(py, view)).transpose()?;
         if result.is_some() {
             if let Some(replay) = self.ledger.replay() {
-                replay.capture_assets(&self.ledger.lock(), py);
+                replay.capture_assets(&self.ledger.lock());
             }
-        }
-        if result.is_some() {
-            self.changed("BALANCE");
         }
         Ok(result)
     }
-    fn wallet_update(
-        &self,
-        py: Python<'_>,
-        mut updates: Vec<BalanceUpdate>,
-        mut positions: Vec<WalletRow>,
-        time: i64,
-        order: bool,
-    ) -> PyResult<bool> {
-        let accepted = self
-            .ledger
-            .lock()
-            .wallet_update(&mut updates, &mut positions, time, order)
-            .map_err(error)?;
-        if let Some(replay) = self.ledger.replay().filter(|_| accepted) {
-            replay.capture_wallet(py, &positions, &updates);
-        }
-        if accepted {
-            self.changed("BALANCE");
-        }
-        Ok(accepted)
-    }
-}
-
-// 临时验证和离线回放使用独立状态，不能接管运行中账户的执行。
-#[pyclass(extends=BrokerReports, frozen, module="axile.shared._native._trading")]
-pub(crate) struct StandaloneReports;
-
-#[pymethods]
-impl StandaloneReports {
-    #[new]
-    fn new(py: Python<'_>) -> PyResult<PyClassInitializer<Self>> {
-        Ok(PyClassInitializer::from(BrokerReports {
-            ledger: Ledger::new(Some(observed(py, None)?)),
-            owner: Weak::new(),
-        })
-        .add_subclass(Self))
-    }
-    fn order_snapshot(slf: &Bound<'_, Self>) -> OrderView<PyOrder, PyOrder> {
+    fn order_snapshot(&self) -> OrderView<PyOrder, PyOrder> {
         let (active, resolved, complete, issue, version, sampled) =
-            slf.as_super().get().ledger.lock().order_snapshot();
+            self.ledger.lock().order_snapshot();
         let active = active
             .into_iter()
             .map(|(row, execution)| {
@@ -641,58 +355,41 @@ impl StandaloneReports {
             .collect();
         (active, views(resolved), complete, issue, version, sampled)
     }
-    fn bind_replay(slf: &Bound<'_, Self>, py: Python<'_>, capture: Option<Py<replay::Capture>>) {
-        slf.as_super().get().ledger.bind_replay(py, capture)
+    fn bind_replay(&self, py: Python<'_>, capture: Option<Py<replay::Capture>>) {
+        self.ledger.bind_replay(py, capture)
     }
     fn accept_submission(
-        slf: &Bound<'_, Self>,
+        &self,
         py: Python<'_>,
         symbol: &str,
         token: Option<u64>,
         order: &PyOrder,
     ) -> PyResult<()> {
-        slf.as_super()
-            .get()
-            .ledger
-            .submitted(py, symbol, token, order, observed(py, None)?)?;
+        self.ledger
+            .submitted(symbol, token, order, observed(py, None)?)?;
         Ok(())
     }
-    fn prepare_execution(slf: &Bound<'_, Self>, id: &str) -> PyResult<()> {
-        slf.as_super()
-            .get()
-            .ledger
-            .lock()
-            .prepare_execution(id)
-            .map_err(error)
+    fn prepare_execution(&self, id: &str) -> PyResult<()> {
+        self.ledger.lock().prepare_execution(id).map_err(error)
     }
-    fn end_execution(slf: &Bound<'_, Self>) {
-        slf.as_super().get().ledger.lock().end_execution();
+    fn end_execution(&self) {
+        self.ledger.lock().end_execution();
     }
-    fn begin_send(
-        slf: &Bound<'_, Self>,
-        symbol: String,
-        reservation: Option<u64>,
-    ) -> PyResult<Option<String>> {
-        slf.as_super()
-            .get()
-            .ledger
+    fn begin_send(&self, symbol: String, reservation: Option<u64>) -> PyResult<Option<String>> {
+        self.ledger
             .lock()
             .begin_send(symbol, reservation)
             .map_err(error)
     }
-    fn end_send(slf: &Bound<'_, Self>, symbol: &str, execution: Option<&str>) -> bool {
-        slf.as_super()
-            .get()
-            .ledger
-            .lock()
-            .end_send(symbol, execution)
+    fn end_send(&self, symbol: &str, execution: Option<&str>) -> bool {
+        self.ledger.lock().end_send(symbol, execution)
     }
     #[getter]
-    fn order_snapshot_version(slf: &Bound<'_, Self>) -> u64 {
-        slf.as_super().get().ledger.lock().order_snapshot_version()
+    fn order_snapshot_version(&self) -> u64 {
+        self.ledger.lock().order_snapshot_version()
     }
     fn remember_metadata(
-        slf: &Bound<'_, Self>,
+        &self,
         py: Python<'_>,
         key: Key,
         data: PyOrderMetadata,
@@ -702,9 +399,7 @@ impl StandaloneReports {
             context.0,
             crate::runtime::codec::payload(context.1.bind(py).as_any())?.to_string(),
         );
-        Ok(slf
-            .as_super()
-            .get()
+        Ok(self
             .ledger
             .record_metadata(
                 key,
@@ -718,26 +413,22 @@ impl StandaloneReports {
             )?
             .map(PyOrder::from))
     }
-    fn historical_trade(slf: &Bound<'_, Self>, row: &PyTrade) -> PyResult<()> {
-        slf.as_super()
-            .get()
-            .ledger
+    fn historical_trade(&self, row: &PyTrade) -> PyResult<()> {
+        self.ledger
             .lock()
             .historical_trade(row.row.clone(), None)
             .map_err(error)?;
-        Ok(slf.as_super().get().ledger.publish_trades()?)
+        Ok(self.ledger.publish_trades()?)
     }
     #[pyo3(signature = (symbol=None))]
-    fn positions(slf: &Bound<'_, Self>, symbol: Option<&str>) -> Option<Vec<PyPosition>> {
-        slf.as_super()
-            .get()
-            .ledger
+    fn positions(&self, symbol: Option<&str>) -> Option<Vec<PyPosition>> {
+        self.ledger
             .lock()
             .positions(symbol)
             .map(|rows| rows.into_iter().map(PyPosition::live).collect())
     }
-    fn orders_blocked(slf: &Bound<'_, Self>) -> bool {
-        slf.as_super().get().ledger.lock().blocked()
+    fn orders_blocked(&self) -> bool {
+        self.ledger.lock().blocked()
     }
 }
 

@@ -114,17 +114,14 @@ async fn dispatch(
                             if cancelled.is_closed() {
                                 break;
                             }
-                            match a.broker.valuation_quote(&symbol) {
+                            match a.broker()?.valuation_quote(&symbol) {
                                 Ok(quote) => {
                                     quotes.quotes_json.insert(symbol, encode(&quote));
                                 }
                                 Err(e)
                                     if e.code == tonic::Code::InvalidArgument
                                         || e.reason()
-                                            .is_some_and(|s| s.starts_with("CATALOG.")) =>
-                                {
-                                    ()
-                                }
+                                            .is_some_and(|s| s.starts_with("CATALOG.")) => {}
                                 Err(e) => return Err(e),
                             }
                         }
@@ -173,14 +170,25 @@ impl Account {
         use pb::*;
         let response = match method {
             "QueryPlugin" => {
-                use pyo3::{prelude::*, types::PyBytes};
                 let request = read::<PluginQuery>(input)?;
-                let result_json = Python::attach(|py| -> PyResult<Vec<u8>> {
-                    py.import("axile.account.queries")?
-                        .call_method1("query", (PyBytes::new(py, &request.request_json),))?
-                        .extract()
-                })?;
-                CommandResult { result_json }.encode_to_vec()
+                let query: Value = serde_json::from_slice(&request.request_json)?;
+                match query["op"].as_str() {
+                    Some("quotes" | "history" | "income")
+                        if query["broker_type"] == self.broker_type =>
+                    {
+                        result(&super::broker::public::query(
+                            &self.broker_entry,
+                            self.descriptor(),
+                            &query,
+                        ))
+                    }
+                    #[cfg(feature = "python")]
+                    Some("create" | "copy" | "signal") => CommandResult {
+                        result_json: super::api::draft(&request.request_json)?,
+                    }
+                    .encode_to_vec(),
+                    _ => return Err(Error::invalid("未知账户插件请求")),
+                }
             }
             "GetExecution" => self.status(read(input)?)?.encode_to_vec(),
             "GetConnectionTable" => self.connection_table(read(input)?)?.encode_to_vec(),
@@ -223,7 +231,7 @@ impl Account {
                 self.require_ready()?;
                 let rows = self
                     .risk
-                    .scoped(self, "order_query", || self.broker.repair_trades())?;
+                    .scoped(self, "order_query", || self.broker()?.repair_trades())?;
                 Trades {
                     trades_json: rows.iter().map(encode).collect(),
                 }
@@ -253,12 +261,12 @@ impl Account {
             }
             "GetIncomeStatement" => {
                 let date: StatementDate = read(input)?;
-                let rows = self.query(|| self.broker.income(&date.day))?;
+                let rows = self.query(|| self.broker()?.income(&date.day))?;
                 Ok(IncomeStatement { rows }.encode_to_vec())
             }
             "GetSignalParameters" => {
                 let request: Symbols = read(input)?;
-                let values = self.query(|| self.broker.signal_parameters(request.symbols))?;
+                let values = self.query(|| self.broker()?.signal_parameters(request.symbols))?;
                 Ok(SignalParameters {
                     parameters_json: encode(&values),
                     ..Default::default()
@@ -280,9 +288,9 @@ impl Account {
                 }
                 self.require_settlement_queries()?;
                 let rates = self.query(|| match method {
-                    "GetMarginRates" => self.broker.margin_rates(&symbol),
-                    "GetCommissionRates" => self.broker.commission_rates(&symbol),
-                    _ => self.broker.signal_rates(&symbol),
+                    "GetMarginRates" => self.broker()?.rates("margin_rates", &symbol),
+                    "GetCommissionRates" => self.broker()?.rates("commission_rates", &symbol),
+                    _ => self.broker()?.rates("signal_rates", &symbol),
                 })?;
                 Ok(Rates {
                     rates_json: encode(&rates),
@@ -301,20 +309,35 @@ impl Account {
         }
     }
 
-    pub(super) fn preheat_fees(&self)->Result<()> {
-        let result=self.statement("")?;
-        if let Some([document])=result["documents"].as_array().map(Vec::as_slice) {
-            db::settlement_fees(&self.path,&json!({"account_id":self.account_id,"config_key":self.key,
-                "trading_day":document["trading_day"],"currency":document["currency"],"content":document["content"]}))?;
+    pub(super) fn preheat_fees(&self) -> Result<()> {
+        let result = self.statement("")?;
+        if let Some([document]) = result["documents"].as_array().map(Vec::as_slice) {
+            db::settlement_fees(
+                &self.path,
+                &json!({"account_id":self.account_id,"config_key":self.key,
+                "trading_day":document["trading_day"],"currency":document["currency"],"content":document["content"]}),
+            )?;
         }
         Ok(())
     }
 
     fn statement(&self, day: &str) -> Result<Value> {
-        let mut result = self.query(|| self.broker.statement(day))?;
+        let mut result = self.query(|| self.broker()?.statement(day))?;
         let documents = result["documents"]
             .as_array_mut()
             .ok_or_else(|| Error::invalid("结算单缺少文档"))?;
+        for doc in documents.iter_mut() {
+            let parsed = axile_storage::settlement_trading_day(
+                doc["content"].as_str().unwrap_or_default(),
+                doc["trading_day"].as_str().unwrap_or_default(),
+            )
+            .map_err(Error::invalid)?;
+            doc["trading_day"] = json!(parsed);
+        }
+        documents.retain(|d| {
+            !d["content"].as_str().unwrap_or_default().trim().is_empty()
+                && (day.is_empty() || d["trading_day"] == day)
+        });
         if !documents.is_empty()
             && documents
                 .iter()

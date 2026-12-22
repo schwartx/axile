@@ -12,7 +12,7 @@ from axile.shared.models.execution_result import TargetSizingDecision
 from axile.shared.models.portfolio_target import PortfolioTarget
 
 if TYPE_CHECKING:
-    from axile.shared._native._core import AccountRuntime
+    from axile.shared._native._core import StrategyAccount
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,7 +29,7 @@ class Context:
 
     def __init__(
         self,
-        runtime: AccountRuntime | None = None,
+        runtime: StrategyAccount | None = None,
         *,
         read_assets: Callable[[], AccountAssets] | None = None,
         simulation: AccountAssets | None = None,
@@ -55,7 +55,7 @@ class Context:
             raise ValueError("读取账户、持仓、行情或订单数据需要先选择账户")
         return self
 
-    def _require_account(self, data: str) -> AccountRuntime:
+    def _require_account(self, data: str) -> StrategyAccount:
         if self._runtime is None:
             if self._read_quotes is None:
                 raise ValueError("读取账户、持仓、行情或订单数据需要先选择账户")
@@ -69,13 +69,13 @@ class Context:
         sdk = self._require_account("资产或持仓")
         if self._read_assets is not None:
             return self._read_assets()
-        return sdk.broker.read_assets()
+        return sdk.portfolio_assets()
 
     def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:
         """批量读取当前组合的行情源。"""
         if self._read_quotes is not None:
             return self._read_quotes(symbols)
-        return self._require_account("行情").broker.read_quotes(symbols)
+        return self._require_account("行情").portfolio_quotes(symbols)
 
     @property
     def settings(self) -> ContextSettings:
@@ -154,13 +154,13 @@ class Context:
         """返回当前账户的未完成订单."""
         if self._runtime is None and self._account is not None:
             return []
-        return self._require_account("委托").broker.pending_orders(symbol)
+        return self._require_account("委托").portfolio_orders(symbol)
 
     def query_trades(self, symbol: str, order_id: str) -> list[Trade]:
         """返回指定订单的成交明细."""
         if self._runtime is None and self._account is not None:
             return []
-        return self._require_account("成交").broker.order_trades(symbol, order_id)
+        return self._require_account("成交").portfolio_trades(symbol, order_id)
 
 
 __all__ = ["Context", "ContextSettings"]

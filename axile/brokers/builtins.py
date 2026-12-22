@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
-from dataclasses import replace
+from dataclasses import MISSING, field, make_dataclass, replace
+from functools import partial
+from typing import Annotated, Literal
+
+from msgspec import Meta
 
 from axile.brokers.algorithm_scopes import (
     FUTURES_SCOPE_PATTERN,
@@ -32,35 +37,27 @@ from axile.brokers.contracts import (
     BrokerPortfolioPreset,
     BrokerUi,
     BrokerUnits,
-    ConnectionProgress,
     ConnectionStepDefinition,
 )
-from axile.brokers.ctp import bind_broker as _bind_ctp
-from axile.brokers.ctp_input_validation import validate_cancel as validate_ctp_cancel
 from axile.brokers.gm_sessions import GMSessionSettings
 from axile.brokers.local.contracts import signal_contract_rules
 from axile.brokers.simulation import simulation_account_preset
-from axile.brokers.tq import bind_broker as _bind_tq
 from axile.shared.futures_close_policy import close_capability
 from axile.shared.market import CN_FUTURES, CN_STOCK
-from axile.shared.models.account_config import BaseAccountConfig, CTPAccountConfig, GMAccountConfig, TQAccountConfig
+from axile.shared.models.account_config import (
+    BaseAccountConfig,
+    CTPAccountConfig,
+    GMAccountConfig,
+    TQAccountConfig,
+    _validate_single_line,
+    validate_connection_endpoint,
+)
 from axile.shared.order_param_model import OrderParamModel
 
 _LEVERAGE = BrokerLeverage(min=0, max=125, step=0.1)
 _SINGLE_MAKER = AlgorithmReference(method="SINGLE-MAKER", params={})
 
 
-_CTP_STEPS = tuple(
-    ConnectionStepDefinition(id=key, label=label)
-    for key, label in (
-        ("trader_connection", "交易前置连接"),
-        ("authenticate", "授权码认证"),
-        ("trader_login", "交易账户登录"),
-        ("settlement", "结算确认"),
-        ("market_login", "行情登录"),
-        ("broker_ready", "交易接口会话就绪"),
-    )
-)
 _GM_STEPS = tuple(
     ConnectionStepDefinition(id=key, label=label)
     for key, label in (
@@ -76,38 +73,6 @@ _TQ_STEPS = tuple(
         ("event_pump", "启动实时更新"),
     )
 )
-
-
-def _validate_gm_connection(config: BaseAccountConfig, report: ConnectionProgress) -> None:
-    """在临时会话中复用 GM 工厂及真实账户核对。"""
-    from axile.brokers.connection_validation import validate_broker_connection
-    from axile.brokers.gm.reports import probe
-
-    validate_broker_connection("gm", config, report, probe)
-
-
-def _validate_tq_connection(config: BaseAccountConfig, report: ConnectionProgress) -> None:
-    """在临时会话中复用 TQ 工厂及真实账户核对。"""
-    from axile.brokers.connection_validation import validate_broker_connection
-    from axile.brokers.tq.fills import probe
-
-    validate_broker_connection("tq", config, report, probe)
-
-
-def _create_ctp_broker(config: BaseAccountConfig):
-    from axile.brokers.ctp.broker import CTPBroker
-
-    if not isinstance(config, CTPAccountConfig):
-        raise TypeError("CTP 交易接口需要 CTPAccountConfig")
-    return CTPBroker(config)
-
-
-def _read_ctp(runtime, *, positions, execution):
-    from axile.brokers.ctp import settlement
-
-    if positions == "local" or runtime.broker.reports.execution is not None:
-        return settlement.read_execution_assets(runtime, execution, refresh_cash=positions == "local")
-    return settlement.sync_positions(runtime, execution)
 
 
 def _configure_ctp_market_data(values: Mapping[str, object]):
@@ -131,32 +96,12 @@ def _configure_gm_market_data(values: Mapping[str, object]):
     return GMMarketDataConfig.from_account_config(values)
 
 
-def _validate_ctp_connection(config: BaseAccountConfig, report: ConnectionProgress) -> None:
-    """延迟加载 SDK，并通过正常执行器验证一个临时会话。"""
-    from axile.brokers.connection_validation import validate_broker_connection
-    from axile.brokers.ctp.connection_validation import probe
-
-    validate_broker_connection("ctp", config, report, probe)
-
-
 def _create_gm_broker(config: BaseAccountConfig):
     from axile.brokers.gm.broker import GMBroker
 
     if not isinstance(config, GMAccountConfig):
         raise TypeError("GM 交易接口需要 GMAccountConfig")
     return GMBroker(config)
-
-
-def _read_gm(runtime, *, positions, execution):
-    from axile.brokers.gm.reports import get_account_assets
-
-    return get_account_assets(runtime, positions=positions, execution=execution)
-
-
-def _bind_gm(runtime):
-    from axile.brokers.gm import bind_reports
-
-    bind_reports(runtime.broker, runtime.broker.reports, closed=runtime._callback_dispatcher.clear_all_callbacks)
 
 
 def _create_tq_broker(config: BaseAccountConfig):
@@ -167,140 +112,94 @@ def _create_tq_broker(config: BaseAccountConfig):
     return TQBroker(config)
 
 
-def _read_tq(runtime, *, positions, execution):
-    from axile.brokers.tq.fills import get_account_assets
+def _form_model(descriptor: BrokerDescriptor) -> type[BaseAccountConfig]:
+    """从已安装插件的表单声明构造管理端输入模型。"""
 
-    return get_account_assets(runtime, positions=positions, execution=execution)
-
-
-def _ctp_plugin() -> BrokerPlugin:
-    """构造 CTP 内置交易接口插件."""
-    return BrokerPlugin(
-        validate_cancel=validate_ctp_cancel,
-        algorithm_scope_key=futures_algorithm_scope,
-        descriptor=BrokerDescriptor(
-            broker_type="ctp",
-            equity_help=(
-                "按已有快照、成交回报和已订阅行情估算持仓与权益，不额外查询柜台。"
-                "休市使用同交易日最后有效行情，缺价时可显示柜台快照中的持仓盈亏。"
-                "持仓未对齐时，继续按上一次已对齐的快照估值。"
-                "权益含平仓价差，未扣快照后的手续费。"
-                "当日持仓盈亏按昨仓昨结价和今仓开仓价计算，仅计未平仓部分，不扣手续费。"
-                "收益贡献为基准以来的盈亏变化除以基准权益。"
-                "可用资金和资金使用率沿用上次查询值。"
-                "执行期间继续更新，估值仅供展示。"
-            ),
-            cash_flow_sync=True,
-            algorithm_scope=BrokerAlgorithmScope(
-                pattern=FUTURES_SCOPE_PATTERN,
-                example="ag",
-                description="只需品种代码，如 ag；自动识别交易所，适用于所有月份期货合约。",
-            ),
-            futures_close=close_capability(),
-            label="CTP",
-            description="通过期货公司柜台连接国内期货市场",
-            icon="chart-candlestick",
-            market=CN_FUTURES,
-            valuation="futures",
-            currency="CNY",
-            units=BrokerUnits(
-                quantity_kind="contract",
-                quantity_label="手",
-                quantity_max_decimals=0,
-            ),
-            ui=BrokerUi(
-                position_value_label="货值",
-                account_connect_lead="填写凭据后可验证账户连接；验证通过仅代表本次接入成功。",
-            ),
-            connection_steps=_CTP_STEPS,
-            connection_validation=BrokerConnectionValidation(
-                notice="使用当前凭据连接柜台，查询账户并确认当日结算；不创建账户、不下单。",
-                steps=tuple(
-                    ConnectionStepDefinition(id=key, label=label)
-                    for key, label in (
-                        ("trader_connection", "交易前置连接"),
-                        ("authenticate", "授权码认证"),
-                        ("trader_login", "交易账户登录"),
-                        ("settlement", "结算确认"),
-                        ("instruments", "合约查询（螺纹钢）"),
-                        ("market_login", "行情登录"),
-                        ("query_orders", "订单查询"),
-                        ("query_trades", "成交查询"),
-                        ("query_positions", "持仓查询"),
-                        ("query_account", "资金查询"),
-                        ("broker_ready", "交易接口会话就绪"),
+    def validate(config):
+        for item in descriptor.account_form.fields:
+            value = getattr(config, item.name)
+            condition = item.visible_when
+            if condition and getattr(config, condition.field) != condition.equals:
+                setattr(config, item.name, None)
+            elif value is not None:
+                if item.kind in ("identifier", "secret"):
+                    _validate_single_line(value, item.label)
+                elif item.constraints and (endpoint := item.constraints.endpoint):
+                    if not item.required and not value.strip():
+                        setattr(config, item.name, None)
+                        continue
+                    validate_connection_endpoint(
+                        value,
+                        scheme=endpoint.scheme,
+                        allowed_schemes=frozenset(endpoint.allowed_schemes),
+                        port=endpoint.port,
+                        allow_path=endpoint.allow_path,
                     )
-                ),
-            ),
-            defaults=BrokerDefaults(
-                account_control_preset="ctp",
-                long_leverage=1,
-                short_leverage=1,
-                execution_timeout=DEFAULT_EXECUTION_TIMEOUT_SECONDS,
-                trade_algorithm=_SINGLE_MAKER,
-                empty_positions_algorithm=AlgorithmReference(method="SINGLE-MAKER", params={"max_wait_seconds": 10}),
-            ),
-            leverage=_LEVERAGE,
-            portfolio=BrokerPortfolioPreset(example_symbols=("rb2610", "ag2612")),
-            account_form=BrokerAccountForm(
-                fields=(
-                    BrokerAccountField(
-                        name="broker_id",
-                        label="期货公司代码",
-                        kind="identifier",
-                        width="half",
-                        placeholder="9999",
-                        fillable_placeholder=True,
-                    ),
-                    BrokerAccountField(name="investor_id", label="投资者号", kind="identifier", width="half"),
-                    BrokerAccountField(name="password", label="密码", kind="secret", width="full"),
-                    BrokerAccountField(
-                        name="td_front",
-                        label="交易前置",
-                        kind="endpoint",
-                        width="full",
-                        placeholder="tcp://...",
-                        constraints=BrokerAccountFieldConstraints(
-                            endpoint=BrokerEndpointConstraints(
-                                scheme="required", allowed_schemes=("tcp",), port="required"
-                            )
-                        ),
-                        clipboard=BrokerAccountFieldClipboard(role="trading", group="ctp-fronts"),
-                    ),
-                    BrokerAccountField(
-                        name="md_front",
-                        label="行情前置",
-                        kind="endpoint",
-                        width="full",
-                        placeholder="tcp://...",
-                        constraints=BrokerAccountFieldConstraints(
-                            endpoint=BrokerEndpointConstraints(
-                                scheme="required", allowed_schemes=("tcp",), port="required"
-                            )
-                        ),
-                        clipboard=BrokerAccountFieldClipboard(role="market-data", group="ctp-fronts"),
-                    ),
-                    BrokerAccountField(name="app_id", label="应用 ID", kind="identifier", width="half"),
-                    BrokerAccountField(name="auth_code", label="授权码", kind="secret", width="half"),
-                )
-            ),
-        ),
-        account_config_model=CTPAccountConfig,
-        instrument_kind="futures",
-        create_broker=_create_ctp_broker,
-        bind_broker=_bind_ctp,
-        read_assets=_read_ctp,
-        settlement_queries=True,
-        check_orders=True,
-        manual_quantities=True,
-        configure_market_data=_configure_ctp_market_data,
-        validate_connection=_validate_ctp_connection,
-        required_modules=("openctp_ctp",),
-        install_extra="ctp",
-        max_parallel_symbols=None,
-        order_param_model=OrderParamModel.OFFSET,
-        signal_contract=signal_contract_rules,
+
+    fields = [("broker_type", Literal[descriptor.broker_type], descriptor.broker_type)]
+    for item in descriptor.account_form.fields:
+        annotation = {"money": float, "boolean": bool}.get(item.kind, str)
+        if item.options:
+            annotation = Literal[tuple(option.value for option in item.options)]
+        if item.constraints and item.constraints.number:
+            bounds = item.constraints.number
+            annotation = Annotated[annotation, Meta(gt=bounds.gt, ge=bounds.gte)]
+        default = item.default
+        if not item.required:
+            annotation = annotation | None
+        elif default is None:
+            default = MISSING
+        fields.append((item.name, annotation, field(default=default, repr=item.kind not in ("secret", "endpoint"))))
+    return make_dataclass(
+        "NativeAccountConfig", fields, bases=(BaseAccountConfig,), kw_only=True, namespace={"validate": validate}
     )
+
+
+def _contract(broker_type, symbol, quote, params):
+    from axile.shared._native import _core
+
+    data = {"symbol": symbol, "mark": quote.mark_price, "rate": quote.quote_to_base_rate, "params": params}
+    return _core.public_query(broker_type, {}, "signal_contract", data)
+
+
+def _native_plugins():
+    """管理端仅读取 Rust 发现的公开元数据。"""
+    from axile.brokers.market_data import PublicMarket
+    from axile.shared._native import _core
+    from axile.shared.serialization import from_payload
+
+    for info in json.loads(_core.broker_manifests()):
+        descriptor = from_payload(BrokerDescriptor, info["descriptor"])
+        kind = descriptor.broker_type
+        ctp = kind == "ctp"
+        market = _configure_ctp_market_data if ctp else None
+        if not ctp and (fields := info.get("market_fields")):
+            market = partial(PublicMarket.configure, kind, fields)
+        yield BrokerPlugin(
+            descriptor=descriptor,
+            native=True,
+            installed=info["installed"],
+            account_config_model=CTPAccountConfig if ctp else _form_model(descriptor),
+            instrument_kind=info["instrument_kind"],
+            trading_day_source=info["trading_day_source"],
+            settlement_queries=info["settlement_queries"],
+            check_orders=info["check_orders"],
+            manual_quantities=info["manual_quantities"],
+            configure_market_data=market,
+            signal_quotes=info.get("signal_quotes", False),
+            signal_parameters=info.get("signal_parameters", False),
+            history_prices=info.get("history_prices", False),
+            history_trades=info.get("history_trades", False),
+            income_history=info.get("income_history", False),
+            install_extra="ctp" if ctp else None,
+            max_parallel_symbols=info["max_parallel_symbols"],
+            order_param_model=OrderParamModel(info["order_param_model"]),
+            signal_contract=signal_contract_rules
+            if ctp
+            else partial(_contract, kind)
+            if info.get("signal_parameters")
+            else None,
+        )
 
 
 def _connect_gm_account(config: BaseAccountConfig) -> None:
@@ -316,7 +215,6 @@ def _gm_plugin() -> BrokerPlugin:
         algorithm_scope_key=uppercase_algorithm_scope,
         connect_account=_connect_gm_account,
         schedule_settings_model=GMSessionSettings,
-        validate_connection=_validate_gm_connection,
         descriptor=BrokerDescriptor(
             connection_steps=_GM_STEPS,
             connection_validation=BrokerConnectionValidation(
@@ -419,10 +317,9 @@ def _gm_plugin() -> BrokerPlugin:
         account_config_model=GMAccountConfig,
         instrument_kind="stock",
         create_broker=_create_gm_broker,
-        bind_broker=_bind_gm,
-        read_assets=_read_gm,
         trading_day_source="date",
         configure_market_data=_configure_gm_market_data,
+        market_fields=("token", "connection_mode", "serv_addr"),
         required_modules=("gm",),
         install_extra="gm",
         max_parallel_symbols=None,
@@ -436,7 +333,6 @@ def _tq_plugin() -> BrokerPlugin:
     sim = BrokerAccountFieldCondition(field="account_mode", equals="sim")
     return BrokerPlugin(
         algorithm_scope_key=futures_algorithm_scope,
-        validate_connection=_validate_tq_connection,
         descriptor=BrokerDescriptor(
             connection_steps=_TQ_STEPS,
             connection_validation=BrokerConnectionValidation(
@@ -541,10 +437,9 @@ def _tq_plugin() -> BrokerPlugin:
         account_config_model=TQAccountConfig,
         instrument_kind="integer_futures",
         create_broker=_create_tq_broker,
-        bind_broker=_bind_tq,
-        read_assets=_read_tq,
         trading_day_source="calendar",
         configure_market_data=_configure_tq_market_data,
+        market_fields=("tq_username", "tq_password"),
         required_modules=("tqsdk",),
         install_extra="tqsdk",
         max_parallel_symbols=None,
@@ -554,17 +449,10 @@ def _tq_plugin() -> BrokerPlugin:
 
 
 def builtin_broker_plugins() -> tuple[BrokerPlugin, ...]:
-    """
-    按固定展示顺序返回公开包内置交易接口.
-
-    Returns
-    -------
-    tuple[BrokerPlugin, ...]
-        依次为 CTP、掘金与天勤交易接口插件。
-    """
+    """读取已安装原生接口的描述和内置 Python 接口。"""
     from axile.brokers.rebalance_signal import signal_plugin
 
-    plugins = (_ctp_plugin(), _gm_plugin(), _tq_plugin())
+    plugins = (*_native_plugins(), _gm_plugin(), _tq_plugin())
     futures = (("rb2610", 3500, 2, 10, 1), ("ag2612", 8000, 1, 15, 1))
     stocks = (("600000.SH", 10, 1000, 1, 0.01), ("000001.SZ", 12, 1000, 1, 0.01))
     return tuple(
@@ -580,5 +468,7 @@ def builtin_broker_plugins() -> tuple[BrokerPlugin, ...]:
                 ),
             ),
         )
+        if plugin.descriptor.broker_type in {"ctp", "tq", "gm"}
+        else plugin
         for plugin in plugins
     ) + (signal_plugin(),)

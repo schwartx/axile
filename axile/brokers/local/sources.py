@@ -22,7 +22,7 @@ def parameter_account_id(config: SignalAccountConfig, descriptor: BrokerDescript
         return None
     if config.follow_account_id is None:
         raise ValueError("请选择合约参数账户")
-    if get_broker_plugin(descriptor.broker_type).signal_parameters is None:
+    if not get_broker_plugin(descriptor.broker_type).signal_parameters:
         raise ValueError("该市场不支持从账户读取合约参数")
     return config.follow_account_id
 

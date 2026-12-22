@@ -371,7 +371,9 @@ def on_order_status(_context: Context, order: DictLikeOrder) -> None:
             stats["order_status_received"] += 1
 
         if broker:
-            broker.on_order(_convert_order(order))
+            report = _convert_order(order)
+            if report.account_id == broker.account_id:
+                broker.on_order(report)
 
     except Exception as e:
         _emit_runtime_log("error", f"处理订单状态回调出错: {e}")
@@ -399,7 +401,7 @@ def on_execution_report(_context: Context, execrpt: DictLikeExecRpt) -> None:
 
         if broker:
             trade_record = _convert_execrpt_to_trade(execrpt)
-            if trade_record is not None:
+            if trade_record is not None and trade_record.account_id == broker.account_id:
                 broker.on_trade(trade_record)
 
     except Exception as e:

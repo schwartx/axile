@@ -231,11 +231,6 @@ class GMBroker(Broker):
                 return cash
         return bridge.call(operation, timeout=timeout, **kwargs)
 
-    def is_monitoring(self) -> bool:
-        """检查是否正在监控."""
-        bridge = self.bridge
-        return bridge is not None and bridge.is_running()
-
     def before_close(self) -> None:
         """停止回调客户端并清理资源."""
         self.on_connection("closed")
@@ -482,28 +477,6 @@ class GMBroker(Broker):
         )
         return provisional_order
 
-    def _get_available_long_volume(self, symbol: str) -> float:
-        """获取指定标的当前可平的多头数量."""
-        if not self.account_id:
-            return 0.0
-
-        positions = cast(
-            "list[Any]",
-            self._query_positions(),
-        )
-        if not positions:
-            return 0.0
-        available_long_volume = 0.0
-        gm_symbol = to_gm(symbol)
-        for pos in positions:  # pyright: ignore[reportUnknownVariableType]
-            pos_dict = cast("dict[str, Any]", pos)
-            if pos_dict.get("symbol") != gm_symbol:
-                continue
-            if int(pos_dict.get("side", 1)) != 1:
-                continue
-            available_long_volume += _gm_available_volume(pos_dict)
-        return available_long_volume
-
     def get_pending_orders(self, symbol: str | None = None) -> list[Order]:
         """获取未完成订单."""
         return self._query_order_records(symbol, unfinished=True)
@@ -568,44 +541,20 @@ class GMBroker(Broker):
             logger.exception(f"启动掘金终端失败: {e}")
             raise
 
-    def read_assets(self, *, positions="broker", execution=None):
-        """读取账户资产及持仓。"""
-        if positions == "broker" and self.reports.execution is not None:
-            return self.reports.read_assets(None, execution=execution)
-        return super().read_assets(positions=positions, execution=execution)
+    def account_snapshot(self, refresh, execution):
+        """在同一轮对账中读取成交、持仓和资金。"""
+        if refresh:
+            return self._assets([], self._query_cash()), ()
+        fills = self.query_recent_trades()
+        return self.get_account_assets(), fills
 
-    def _read_order(self, symbol, order_id):
-        from axile.brokers.gm import reports
-
-        return reports.reconcile_terminal_order(self.account, symbol, order_id)
-
-    def _read_pending(self, symbol):
-        from axile.brokers.gm import reports
-
-        return reports.get_pending_orders(self.account, symbol)
-
-    def _read_trades(self, symbol, order_id):
-        from axile.brokers.gm import reports
-
-        return reports.query_trades(self.account, symbol, order_id)
-
-    def _read_recent_orders(self, symbol):
-        from axile.brokers.gm import reports
-
-        return reports.query_recent_orders(self.account, symbol)
-
-    def _read_recent_trades(self, symbol):
-        from axile.brokers.gm import reports
-
-        return reports.query_recent_trades(self.account, symbol)
+    def reconcile_terminal_order(self, symbol, order_id, **kwargs):
+        """只采纳柜台返回的委托状态。"""
+        return next((o for o in self.query_recent_orders(symbol) if o.order_id == order_id), None)
 
     def send_order(self, authorize, symbol, direction, order_type, volume, price, **kwargs):
         """在实际发送委托时确认授权。"""
-        from axile.brokers.gm import reports
-
-        if direction == OrderDirection.SELL:
-            reports.check_sell(self.account, symbol, volume)
-        order = self.place_order(
+        return self.place_order(
             symbol=symbol,
             direction=direction,
             order_type=order_type,
@@ -614,7 +563,6 @@ class GMBroker(Broker):
             authorize=authorize,
             **kwargs,
         )
-        return reports.identify(self.reports, order)
 
     def send_cancel(self, symbol, order_id, authorize, event_id):
         """提交撤单并返回柜台受理结果。"""

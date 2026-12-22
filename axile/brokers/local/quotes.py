@@ -5,7 +5,6 @@ from functools import partial
 from multiprocessing.connection import Connection
 from typing import cast
 
-from axile.brokers import get_broker_plugin
 from axile.brokers.market_data import MarketDataConfiguration
 from axile.brokers.rebalance_signal import (
     SignalQuoteSource,
@@ -58,9 +57,16 @@ def _read_broker_quotes(
     starts: dict[str, int] | None = None,
 ) -> dict[str, PriceData]:
     if source.kind == "broker":
-        fetch = get_broker_plugin(source.broker_type).signal_quotes
-        assert fetch is not None
-        return _custom_quotes(lambda codes: fetch(codes, market_config, starts or {}), symbols)
+        from axile.shared._native import _core
+
+        values = market_config.values() if market_config else {}
+
+        def fetch(codes):
+            return _core.public_quotes(
+                source.broker_type, values, "signal_quotes", {"symbols": codes, "starts": starts or {}}
+            )
+
+        return _custom_quotes(fetch, symbols)
     if source.kind == "gm":
         return read_configured_market_data(("gm", source.gm_config()), symbols)
     if source.kind in ("ctp", "tq"):

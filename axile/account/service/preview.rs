@@ -1,8 +1,10 @@
 //! 试算和正式执行使用同一套目标精度、合约窗口和账本定量。
-use axile_accounting::market::MarketSchedule;
-use super::{db, encode, pb, Account, Error, Result};
+#[cfg(feature = "python")]
+use super::db;
+use super::{encode, pb, Account, Error, Result};
 use crate::runtime::execution::{normalize, output::sizing_row, planning};
 use axile_accounting::conclusion;
+use axile_accounting::market::MarketSchedule;
 use rust_decimal::{prelude::ToPrimitive, Decimal};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -29,6 +31,9 @@ impl Account {
     ) -> Result<pb::RebalancePlan> {
         self.current()?;
         let config = self.config.lock().unwrap().clone();
+        #[cfg(not(feature = "python"))]
+        let code = String::new();
+        #[cfg(feature = "python")]
         let code = if let Some(source) = &request.draft_source {
             source.clone()
         } else {
@@ -58,7 +63,7 @@ impl Account {
         );
         let parameters = json!({"long_leverage":long,"short_leverage":short,"weight_precision":config["weight_precision"],
             "capture_output":request.capture_output,"trial":request.trial,"preview":plan,"ready":ready,"deadline":deadline});
-        let calculate = || self.broker.portfolio(&code, None, &parameters);
+        let calculate = || self.portfolio(&code, None, &parameters);
         let raw = if ready {
             self.query(calculate)?
         } else {
@@ -128,11 +133,7 @@ impl Account {
             .chain(&closed)
             .cloned()
             .collect();
-        let plan = planning::targets(
-            facts,
-            crate::instrument::domestic(&self.broker_type),
-            Default::default(),
-        )?;
+        let plan = planning::targets(facts, self.uses_catalog(), Default::default())?;
         let candidates = plan.candidates(&held, |_| true);
         if futures {
             let now = self.clock.shanghai();
@@ -141,9 +142,8 @@ impl Account {
                 .map(|c| c.0.clone())
                 .filter(|s| !closed.contains(s))
                 .collect();
-            let allowed =
-                planning::deadlines(&self.market(now, false), now, symbols.clone())
-                    .map_err(Error::invalid)?;
+            let allowed = planning::deadlines(&self.market(now, false), now, symbols.clone())
+                .map_err(Error::invalid)?;
             closed.extend(symbols.into_iter().filter(|s| !allowed.contains_key(s)));
         }
         let prices: Vec<_> = candidates
@@ -152,12 +152,15 @@ impl Account {
             .map(|c| (c.0.as_str(), c.1))
             .collect();
         let (assets, _) = self.ledger.assets(None, None)?;
-        let (inputs, mut decisions) = self.broker.plan_prices(&assets, &prices, facts)?;
+        let (inputs, mut decisions) = self.broker()?.plan_prices(&assets, &prices, facts)?;
         self.ledger.read(|book| -> Result<()> {
             let planning = book.planning(inputs.iter().map(|(s, ..)| s.as_str()));
             for (symbol, weight, spec, conversion) in &inputs {
                 let size = planning.preview(symbol, *weight, spec)?;
-                decisions.insert(symbol.clone(), sizing_row(symbol, &size, conversion.as_deref(), &self.broker_type));
+                decisions.insert(
+                    symbol.clone(),
+                    sizing_row(symbol, &size, conversion.as_deref(), &self.broker_type),
+                );
             }
             Ok(())
         })?;

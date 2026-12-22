@@ -100,7 +100,12 @@ type Frame = (pb::AccountUpdate, [u8; 32], Option<i64>);
 
 impl Account {
     pub(crate) fn execution_frame(&self) -> pb::Progress {
-        self.execution.lock().unwrap().as_ref().map(|e| e.progress.clone()).unwrap_or_default()
+        self.execution
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|e| e.progress.clone())
+            .unwrap_or_default()
     }
 
     pub(super) fn frame(&self, request: pb::WatchRequest) -> Result<Frame> {
@@ -253,7 +258,7 @@ impl Account {
         let currency = if self.descriptor()["signal"] == true {
             &data["account_config"]["manual_assets"]["currency"]
         } else {
-            &self.settings["brokers"][&self.broker_type]["currency"]
+            &self.descriptor()["currency"]
         };
         pb::AccountBasic {
             name: data["name"].as_str().unwrap_or_default().into(),

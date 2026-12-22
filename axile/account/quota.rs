@@ -1,6 +1,8 @@
 //! 只保留当前未落库的累计额度。慢订阅者和重连订阅者都从最新快照继续。
+pub(super) mod charge;
 pub(super) mod counters;
 pub(super) mod dispatch;
+#[cfg(feature = "python")]
 pub(super) mod risk;
 pub(super) mod session;
 

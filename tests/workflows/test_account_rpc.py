@@ -28,7 +28,7 @@ async def account_rpc(path, *, scheduled=False):
     settings = _settings()
     set_default_clock(clock)
     try:
-        runtime = _core.AccountRuntime.start(str(path), 1, "test", settings, clock, diagnostic=not scheduled)
+        runtime = _core.AccountWorker.start(str(path), 1, "test", settings, clock, diagnostic=not scheduled)
         credentials = grpc.composite_channel_credentials(
             grpc.local_channel_credentials(), grpc.access_token_call_credentials("test")
         )
@@ -52,7 +52,18 @@ async def account_rpc(path, *, scheduled=False):
         set_default_clock(before)
 
 
-def hold_connection(release, runtime):
+def tq_account(native_database, monkeypatch):
+    """为隔离账户服务提供本地模拟配置。"""
+    monkeypatch.setattr(db, "database_path", lambda: str(native_database))
+    create_account(
+        native_database,
+        broker_type="tq",
+        portfolio_id=None,
+        account_config={"account_mode": "sim", "tq_username": "test", "tq_password": "test"},
+    )
+
+
+def hold_connection(release):
     """在连接阶段保持执行占用，直到测试发出终止命令。"""
     release.wait(5)
     raise ConnectionError("测试连接结束")
@@ -60,10 +71,9 @@ def hold_connection(release, runtime):
 
 @pytest.mark.anyio
 async def test_busy_account_never_queues_or_replaces_execution(native_database, monkeypatch):
-    monkeypatch.setattr(db, "database_path", lambda: str(native_database))
+    tq_account(native_database, monkeypatch)
     release = Event()
-    monkeypatch.setattr("axile.brokers.registry.create", partial(hold_connection, release))
-    create_account(native_database, portfolio_id=None)
+    monkeypatch.setattr("axile.brokers.tq.broker.TQBroker.connect", partial(hold_connection, release))
     async with account_rpc(native_database) as (stub, *_):
         web = (("x-axile-transport", "websocket"),)
         request = pb.ExecuteRequest(kind=pb.ExecuteRequest.REBALANCE, trigger_source="scheduler", command_id="a" * 32)

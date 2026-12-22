@@ -1,29 +1,42 @@
 //! 手动、定时、补发共用一条路径。占位发生在第一次等待之前，回执提交后交易独立于 RPC。
+#[cfg(feature = "python")]
 mod algorithm;
+#[cfg(feature = "python")]
+mod algorithm_error;
 mod commands;
+#[cfg(feature = "python")]
 mod context;
-mod dispatcher;
+#[cfg(feature = "python")]
 pub(crate) mod engine;
 pub(super) mod executor;
-pub(super) mod orders;
-pub(super) mod output;
 mod feed;
+pub(super) mod output;
+#[cfg(not(feature = "python"))]
+mod strategy;
+pub(super) use feed::Streams;
+pub(crate) mod driver;
 pub(crate) mod planning;
 pub(crate) mod pricing;
-pub(crate) mod driver;
 mod trade;
 pub(crate) use trade::normalize;
 mod control;
 pub(crate) use control::Control;
 mod records;
 
+#[cfg(feature = "python")]
 use super::{
     codec::{self, payload},
-    ledger::{self, assets, facts::{self, PyOrder, PyTrade}, Ledger},
+    ledger::{
+        assets,
+        facts::{self, PyTrade},
+    },
+};
+use super::{db, id, pb, Account, Error, Permit, Result, Topic};
+use super::{
+    ledger::{self, Ledger},
     price,
     quota::dispatch,
 };
-use super::{db, id, pb, Account, Error, Permit, Result, Topic};
 use axile_accounting::market::MarketSession;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -337,12 +350,7 @@ impl Account {
         }
     }
 
-    fn run_execution(
-        &self,
-        key: &str,
-        market: MarketSession,
-        control: Arc<Control>,
-    ) -> Result<()> {
+    fn run_execution(&self, key: &str, market: MarketSession, control: Arc<Control>) -> Result<()> {
         let row = self.receipt(key)?;
         if row.is_null() {
             return Err(Error::internal("找不到已受理的执行"));
@@ -355,6 +363,7 @@ impl Account {
     }
 }
 
+#[cfg(feature = "python")]
 pub(super) fn register(m: &pyo3::Bound<'_, pyo3::types::PyModule>) -> pyo3::PyResult<()> {
     use pyo3::{types::PyModuleMethods, wrap_pyfunction};
     m.add_function(wrap_pyfunction!(output::execution_outcome, m)?)?;
@@ -365,7 +374,5 @@ pub(super) fn register(m: &pyo3::Bound<'_, pyo3::types::PyModule>) -> pyo3::PyRe
     m.add_function(wrap_pyfunction!(executor::futures_scope, m)?)?;
     m.add_class::<context::Leg>()?;
     m.add_class::<context::StockSession>()?;
-    m.add_class::<dispatcher::CallbackDispatcher>()?;
-    m.add_function(wrap_pyfunction!(commands::cancel_all_orders, m)?)?;
     Ok(())
 }

@@ -149,11 +149,14 @@ impl Clock {
     }
 }
 
+#[cfg(feature = "python")]
 use pyo3::{exceptions::PyValueError, prelude::*};
 
+#[cfg(feature = "python")]
 #[pyclass(frozen, module = "axile.shared._native._core")]
 pub(super) struct AccountClock(pub Arc<Clock>);
 
+#[cfg(feature = "python")]
 #[pymethods]
 impl AccountClock {
     #[new]

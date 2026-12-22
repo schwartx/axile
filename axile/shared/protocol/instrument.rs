@@ -1,14 +1,17 @@
 //! 标准合约只使用交易所和原生代码作为标识。
 use crate::{pb::Instrument, runtime::clock};
+#[cfg(feature = "python")]
+use axile_storage::python::json_to_py;
 use axile_storage::{
     error::AnalysisError,
     instrument_catalog::{self, params},
-    python::json_to_py,
 };
+#[cfg(feature = "python")]
 use pyo3::{exceptions::PyValueError, prelude::*};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
+#[cfg(feature = "python")]
 #[pyfunction]
 pub(crate) fn catalog_products(py: Python<'_>) -> PyResult<Py<PyAny>> {
     json_to_py(py, &products())
@@ -168,6 +171,7 @@ impl Instrument {
     }
 }
 
+#[cfg(feature = "python")]
 #[pymethods]
 impl Instrument {
     // 独立行情与连接检测只解析 SDK 返回的在市代码，不构造缺少规格的合约。
@@ -224,6 +228,11 @@ impl Instrument {
         }
     }
     #[getter]
+    fn get_key(&self) -> String {
+        self.key()
+    }
+}
+impl Instrument {
     pub(crate) fn key(&self) -> String {
         format!("{}.{}", self.exchange, self.symbol)
     }

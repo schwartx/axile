@@ -1,19 +1,12 @@
 //! 按批读取 SQLite，缺失时只向当前会话查询。结果归调用方所有。
 use super::{
-    id,
     pb::{self, Instrument},
     Account, Error, Result,
 };
 use crate::instrument::{self, Rows};
-use pyo3::{
-    exceptions::{PyConnectionError, PyValueError},
-    prelude::*,
-};
-use std::{
-    collections::HashSet,
-    sync::{Arc, Weak},
-    time::Duration,
-};
+#[cfg(feature = "python")]
+use pyo3::prelude::*;
+use std::{collections::HashSet, sync::Arc, time::Duration};
 
 fn failure(code: &str, message: impl Into<String>) -> Error {
     let mut e = Error::unavailable(message);
@@ -26,18 +19,19 @@ fn lookup<'a>(rows: &'a Rows, key: &str) -> Result<Option<&'a Instrument>> {
 }
 
 impl Account {
+    pub(super) fn uses_catalog(&self) -> bool {
+        matches!(
+            self.descriptor()["instrument_kind"].as_str(),
+            Some("futures" | "integer_futures")
+        ) && self.descriptor()["signal"] != true
+    }
+
     fn download(&self, keys: Vec<String>, products: bool) -> Result<Vec<Instrument>> {
         let epoch = self.instrument_epoch.lock().unwrap().clone();
         if epoch.is_empty() {
             return Err(Error::unavailable("合约查询会话不可用"));
         }
-        let mut rows = self.broker.download_instruments(keys, products)?;
-        if self.broker_type == "ctp" {
-            let day = crate::runtime::schedule::trading_day(self.clock.shanghai())?;
-            for row in &mut rows {
-                row.limits_day.clone_from(&day);
-            }
-        }
+        let rows = self.broker()?.instruments(keys, products)?;
         if *self.instrument_epoch.lock().unwrap() != epoch {
             return Err(Error::unavailable("合约查询会话已失效"));
         }
@@ -77,7 +71,12 @@ impl Account {
         Ok(pb::Instruments { rows, kept })
     }
 
-    fn resolve(self: &Arc<Self>, keys: &[String], day: &str, local_only: bool) -> Result<Rows> {
+    pub(super) fn resolve(
+        self: &Arc<Self>,
+        keys: &[String],
+        day: &str,
+        local_only: bool,
+    ) -> Result<Rows> {
         self.require_active()?;
         let date = self.clock.shanghai().format("%Y%m%d").to_string();
         let valid = |row: &Instrument| day.is_empty() || row.limits_day == day;
@@ -147,7 +146,7 @@ impl Account {
         let session = self.risk.primary();
         let guard = session.as_ref().and_then(|s| s.account.as_ref());
         let deadline = (self.broker_type == "tq").then(|| self.clock.monotonic() + 15.);
-        let result = pyo3_async_runtimes::tokio::get_runtime().block_on(async {
+        let result = tokio::runtime::Handle::current().block_on(async {
             let task = self.blocking(move |a| a.download(keys, false));
             tokio::pin!(task);
             loop {
@@ -176,9 +175,17 @@ impl Account {
 }
 
 /// 仅在本轮使用的交易所规格。价格和名义金额保留合约计价币。
-#[derive(Clone)]
-#[pyclass(frozen, from_py_object, get_all, module = "axile.shared._native._trading")]
-pub(super) struct InstrumentRules {
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(
+    feature = "python",
+    pyclass(
+        frozen,
+        from_py_object,
+        get_all,
+        module = "axile.shared._native._trading"
+    )
+)]
+pub(crate) struct InstrumentRules {
     pub tick: Option<f64>,
     pub multiplier: f64,
     pub quantity_step: Option<f64>,
@@ -187,6 +194,7 @@ pub(super) struct InstrumentRules {
     pub quote_asset: Option<String>,
 }
 
+#[cfg(feature = "python")]
 #[pymethods]
 impl InstrumentRules {
     #[new]
@@ -199,128 +207,13 @@ impl InstrumentRules {
         min_notional: Option<f64>,
         quote_asset: Option<String>,
     ) -> Self {
-        Self { tick, multiplier, quantity_step, min_quantity, min_notional, quote_asset }
-    }
-}
-
-#[derive(Clone)]
-#[pyclass(frozen, skip_from_py_object)]
-pub(super) struct Instruments {
-    pub owner: Weak<Account>,
-}
-
-impl Instruments {
-    fn account(&self) -> PyResult<Arc<Account>> {
-        self.owner
-            .upgrade()
-            .ok_or_else(|| PyConnectionError::new_err("账户已关闭"))
-    }
-    fn issue(&self, py: Python<'_>, message: &str, code: &str) -> PyResult<PyErr> {
-        let err = crate::supervisor::catalog::CatalogError::new_err(message.to_owned());
-        err.value(py).setattr("reason_code", code)?;
-        err.value(py).setattr("execution_error", message)?;
-        Ok(err)
-    }
-
-    fn read(&self, py: Python<'_>, keys: &[String], day: &str, local_only: bool) -> PyResult<Rows> {
-        let account = self.account()?;
-        match py.detach(|| account.resolve(keys, day, local_only)) {
-            Ok(rows) => Ok(rows),
-            Err(e) => match e.reason() {
-                Some(code) if code.starts_with("CATALOG.") => {
-                    Err(self.issue(py, &e.message, code)?)
-                }
-                _ => Err(e.into()),
-            },
+        Self {
+            tick,
+            multiplier,
+            quantity_step,
+            min_quantity,
+            min_notional,
+            quote_asset,
         }
-    }
-
-    fn select(
-        &self,
-        py: Python<'_>,
-        symbols: Vec<String>,
-        day: &str,
-        local_only: bool,
-    ) -> PyResult<Rows> {
-        let rows = self.read(py, &symbols, day, local_only)?;
-        let mut selected = Rows::new();
-        for key in symbols {
-            match Instrument::lookup(&rows, &key) {
-                Ok(Some(row)) => {
-                    selected.insert(key, row.clone());
-                }
-                Ok(None) if local_only => (),
-                Ok(None) => {
-                    return Err(self.issue(
-                        py,
-                        &format!("缺少合约资料: {key}"),
-                        "CATALOG.NOT_FOUND",
-                    )?)
-                }
-                Err(e) => return Err(self.issue(py, &e, "CATALOG.AMBIGUOUS")?),
-            }
-        }
-        Ok(selected)
-    }
-
-    pub(super) fn prepare<'a>(
-        &self,
-        py: Python<'_>,
-        symbols: impl ExactSizeIterator<Item = &'a str>,
-    ) -> PyResult<Rows> {
-        let account = self.account()?;
-        if !instrument::domestic(&account.broker_type) || symbols.len() == 0 {
-            return Ok(Rows::new());
-        }
-        let day = if account.broker_type == "ctp" {
-            crate::runtime::schedule::trading_day(account.clock.shanghai())?
-        } else {
-            String::new()
-        };
-        self.select(py, symbols.map(str::to_owned).collect(), &day, false)
-    }
-
-    pub(super) fn check_current(&self, py: Python<'_>, row: &Instrument) -> PyResult<()> {
-        let account = self.account()?;
-        let now = account.clock.shanghai();
-        if !row.current(&now.format("%Y%m%d").to_string())
-            || (account.broker_type == "ctp"
-                && row.limits_day != crate::runtime::schedule::trading_day(now)?)
-        {
-            return Err(self.issue(
-                py,
-                &format!("合约资料已过期，需重新生成计划: {}", row.key()),
-                "CATALOG.EXPIRED",
-            )?);
-        }
-        Ok(())
-    }
-}
-
-#[pymethods]
-impl Instruments {
-    fn bind(&self) -> PyResult<()> {
-        *self.account()?.instrument_epoch.lock().unwrap() = id();
-        Ok(())
-    }
-    fn close(&self) -> PyResult<()> {
-        self.account()?.instrument_epoch.lock().unwrap().clear();
-        Ok(())
-    }
-    #[pyo3(signature=(symbols, *, local_only=false))]
-    fn load(&self, py: Python<'_>, symbols: Vec<String>, local_only: bool) -> PyResult<Rows> {
-        self.select(py, symbols, "", local_only)
-    }
-
-    fn option(&self, py: Python<'_>, symbol: &str) -> PyResult<Instrument> {
-        let row = self
-            .select(py, vec![symbol.to_owned()], "", false)?
-            .remove(symbol)
-            .unwrap();
-        let underlying = row
-            .dependency()
-            .ok_or_else(|| PyValueError::new_err(format!("缺少期权标的: {symbol}")))?;
-        self.read(py, &[underlying], "", false)?;
-        Ok(row)
     }
 }

@@ -47,6 +47,9 @@ jobs:
         key: native-manylinux228-v1-${{ runner.os }}-${{ runner.arch }}-rust-1.99.1-python-3.12-${{ hashFiles('Cargo.lock', 'axile/shared/**/Cargo.lock') }}-${{ github.sha }}
         restore-keys: |
           native-manylinux228-v1-${{ runner.os }}-${{ runner.arch }}-rust-1.99.1-python-3.12-${{ hashFiles('Cargo.lock', 'axile/shared/**/Cargo.lock') }}-
+    - name: Install libclang for the C ABI bindings
+      if: runner.os == 'Linux'
+      run: dnf install -y clang-devel
     - name: Build native extension
       run: |
         export CARGO_TARGET_DIR="$RUNNER_TEMP/axile-storage-target"

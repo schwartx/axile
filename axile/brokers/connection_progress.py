@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import threading
 import traceback
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
-from contextvars import ContextVar
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Annotated, Literal
 from uuid import uuid4
@@ -251,50 +249,3 @@ class ConnectionProgressTracker:
             if step.status == "failed":
                 step.error = enriched
         self.publish()
-
-
-_progress: ContextVar[ConnectionProgressTracker | None] = ContextVar("connection_progress", default=None)
-
-
-def current_connection_progress() -> ConnectionProgressTracker | None:
-    """供构造期间及同线程连接步骤取得当前过程。"""
-    return _progress.get()
-
-
-@contextmanager
-def connection_progress_scope(tracker: ConnectionProgressTracker) -> Iterator[None]:
-    """后台线程通过 ConnectionMonitor 捕获记录器，不依赖线程上下文继承。"""
-    token = _progress.set(tracker)
-    try:
-        tracker.publish()
-        yield
-    finally:
-        _progress.reset(token)
-
-
-def begin_progress(runtime, connected):
-    """为一次连接或恢复创建进度回调。"""
-    tracker = runtime.broker.connection.progress if connected else None
-    if tracker is None or tracker.run.status != "running":
-        tracker = ConnectionProgressTracker(
-            str(runtime.broker_type),
-            "recovery" if connected else "connect",
-            observer=lambda data: runtime.observe({"kind": "progress", "progress": data}),
-        )
-    runtime._progress = tracker
-    if connected:
-        tracker.step("recover_connection", "running")
-        tracker.step("recover_connection", "passed")
-
-    def finish(details):
-        try:
-            if details is None:
-                tracker.finish()
-            else:
-                error = RuntimeError(details.get("technical_detail") or details.get("message") or "连接失败")
-                vars(error).update(details)
-                tracker.finish("failed", connection_step_error(error))
-        finally:
-            runtime._progress = None
-
-    return finish

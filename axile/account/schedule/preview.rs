@@ -3,9 +3,11 @@ use super::{effective, market, midnight, plan_steps, time, Cron, Local};
 use crate::runtime::{clock::iso, Result};
 use axile_accounting::market::{CalendarStatus, MarketSchedule, MarketSession};
 use chrono::Duration;
+#[cfg(feature = "python")]
 use pyo3::{exceptions::PyValueError, prelude::*};
 use serde_json::{json, Value};
 
+#[cfg(feature = "python")]
 #[pyfunction]
 fn validate_account_cron(expr: &str) -> PyResult<()> {
     Cron::parse(expr).map_err(|error| PyValueError::new_err(error.message))?;
@@ -39,6 +41,7 @@ pub(crate) fn validate_phase(
     Ok(())
 }
 
+#[cfg(feature = "python")]
 #[pyfunction]
 fn validate_stock_phase(name: &str, time: &str, enabled: bool) -> PyResult<()> {
     validate_phase(name, time, enabled).map_err(PyValueError::new_err)
@@ -196,6 +199,7 @@ impl SchedulePreview {
     }
 }
 
+#[cfg(feature = "python")]
 pub(in crate::runtime) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(validate_stock_phase, m)?)?;
     m.add_function(wrap_pyfunction!(validate_account_cron, m)?)

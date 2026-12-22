@@ -1,44 +1,66 @@
 //! 账户的阻塞工作线程推进引擎。插件只接收命令和完成通知，不参与定时和额度调度。
-use super::{
-    algorithm::{AlgorithmState, ResolvedAlgorithm},
-    assets::PyAssets,
-    context::Leg,
-    executor::Executor,
-    planning::Inputs,
-    Control,
-};
+#[cfg(feature = "python")]
+use super::{algorithm::ResolvedAlgorithm, context::Leg};
+use super::{executor::Executor, planning::Inputs, Control};
 use crate::runtime::{
     quota::{counters::Counters, session::Session},
     Account, Error, Result,
 };
 use axile_accounting::engine::{Action, Command, Failure, Reply, Start};
+#[cfg(feature = "python")]
 use pyo3::{prelude::*, sync::PyOnceLock};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tokio::task::JoinSet;
 
+#[cfg(feature = "python")]
+type Handle = Arc<Py<Run>>;
+#[cfg(not(feature = "python"))]
+type Handle = Arc<Run>;
+
+pub(super) struct AlgorithmState {
+    pub name: String,
+    #[cfg(feature = "python")]
+    pub memory: Py<pyo3::types::PyDict>,
+    pub initial: Option<super::price::PriceData>,
+    pub reference: Option<super::price::PriceData>,
+    pub conversion: Option<Box<axile_accounting::assets::Conversion>>,
+    pub rejection: Option<axile_accounting::sizing::Sizing>,
+    #[cfg(feature = "python")]
+    pub algorithm: Option<Arc<ResolvedAlgorithm>>,
+    pub option: Option<(String, String)>,
+    pub tick: Option<f64>,
+    pub instrument: Option<(crate::pb::Instrument, Option<u64>)>,
+}
+
+pub(super) struct Snapshot(pub axile_accounting::assets::BasisRow);
 pub(crate) enum Response {
     Success(Reply),
     Failed(Error, Failure),
     Fatal(Error),
 }
-#[pyclass(frozen)]
+#[cfg_attr(feature = "python", pyclass(frozen))]
 pub(super) struct Run {
-    pub catalog: crate::runtime::catalog::Instruments,
+    pub broker: Arc<crate::runtime::broker::Broker>,
     pub key: String,
     pub engine: Arc<Executor>,
     pub inputs: Inputs,
     pub control: Arc<Control>,
     pub session: Session,
     pub(super) completed: Mutex<Vec<(Arc<Command>, Response)>>,
-    pub owner: Py<PyAny>,
-    pub snapshot: Mutex<Py<PyAssets>>,
+    pub snapshot: Mutex<Snapshot>,
+    #[cfg(feature = "python")]
     pub algorithms: Mutex<HashMap<Value, Arc<ResolvedAlgorithm>>>,
+    #[cfg(feature = "python")]
     pub rule_views: Py<pyo3::types::PyDict>,
     pub strategies: Mutex<HashMap<String, AlgorithmState>>,
+    #[cfg(feature = "python")]
     pub legs: Mutex<HashMap<u64, Py<Leg>>>,
+    #[cfg(feature = "python")]
     pub(super) runner: PyOnceLock<Py<PyAny>>,
+    #[cfg(not(feature = "python"))]
+    pub(super) intents: Mutex<HashMap<u64, Arc<Command>>>,
 }
 impl Run {
     pub fn complete(&self, cmd: Arc<Command>, reply: Response) {
@@ -129,7 +151,7 @@ impl Run {
         risk.signal(next);
     }
     async fn process(
-        handle: &Arc<Py<Self>>,
+        handle: &Handle,
         account: &Account,
         workers: &mut JoinSet<(Arc<Command>, Response)>,
     ) -> Result<()> {
@@ -158,7 +180,13 @@ impl Run {
                     }
                     let worker = handle.clone();
                     workers.spawn_blocking(move || {
-                        let reply = Self::perform(&worker, cmd.clone());
+                        let run = worker.get();
+                        let reply = super::dispatch::with_command(
+                            &run.session.identity.instance_id,
+                            &run.engine,
+                            &cmd,
+                            || super::commands::perform(run, &run.broker, &cmd),
+                        );
                         (cmd, reply)
                     });
                 }
@@ -184,7 +212,6 @@ pub(super) fn drive(
     control: Arc<Control>,
     start: Start,
     inputs: Inputs,
-    snapshot: pyo3::Py<PyAssets>,
 ) -> Result<Value> {
     let session = account
         .risk
@@ -204,15 +231,32 @@ pub(super) fn drive(
         start,
         session.identity.instance_id.clone(),
     )?;
-    let handle = Run::start(
-        &account.broker,
-        key,
-        engine,
+    let snapshot = Snapshot(account.ledger.assets(None, Some(key))?);
+    let run = Run {
+        broker: account.broker()?,
+        key: key.into(),
+        engine: Arc::new(engine),
         inputs,
         session,
         control,
-        snapshot,
-    )?;
+        completed: Default::default(),
+        snapshot: Mutex::new(snapshot),
+        strategies: Default::default(),
+        #[cfg(feature = "python")]
+        algorithms: Default::default(),
+        #[cfg(feature = "python")]
+        rule_views: Python::attach(|py| pyo3::types::PyDict::new(py).unbind()),
+        #[cfg(feature = "python")]
+        legs: Default::default(),
+        #[cfg(feature = "python")]
+        runner: PyOnceLock::new(),
+        #[cfg(not(feature = "python"))]
+        intents: Default::default(),
+    };
+    #[cfg(feature = "python")]
+    let handle = Arc::new(Python::attach(|py| Py::new(py, run))?);
+    #[cfg(not(feature = "python"))]
+    let handle = Arc::new(run);
     let run = handle.get();
     let engine = &run.engine;
     engine.risk.lock().unwrap().3 = Some(run.control.wake.clone());
@@ -243,5 +287,5 @@ pub(super) fn drive(
         closed?;
         driver.engine_results(&engine.ledger.lock(), key)?
     };
-    Python::attach(|py| Ok(super::output::result(py, run, summary)?))
+    super::output::result(run, summary)
 }

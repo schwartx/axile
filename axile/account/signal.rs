@@ -4,12 +4,8 @@ use super::{
     server::Replies,
     Account,
 };
-use axile_storage::python::json_to_py;
+use super::{Error, Result as AccountResult};
 use prost::Message;
-use pyo3::{
-    exceptions::{PyConnectionError, PyTimeoutError, PyValueError},
-    prelude::*,
-};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot, Mutex};
@@ -60,50 +56,43 @@ pub(super) fn serve(
 impl Account {
     pub(super) fn contract_parameters(
         &self,
-        py: Python<'_>,
         account_id: Option<i64>,
         symbols: Vec<String>,
-    ) -> PyResult<Py<PyAny>> {
+    ) -> AccountResult<Value> {
         let Some(account_id) = account_id else {
-            let values = py
-                .detach(|| {
-                    axile_storage::instrument_catalog::rules::parameters(&self.path, symbols)
-                })
-                .map_err(|e| PyValueError::new_err(e.to_string()))?;
-            return json_to_py(py, &values);
+            return axile_storage::instrument_catalog::rules::parameters(&self.path, symbols)
+                .map_err(|e| Error::invalid(e.to_string()));
         };
         let signals = self
             .signals
             .as_ref()
-            .ok_or_else(|| PyValueError::new_err("仅模拟账户可查询费率"))?;
+            .ok_or_else(|| Error::invalid("仅模拟账户可查询费率"))?;
         let mut fields = json!({});
         for batch in symbols.chunks(50) {
             let request = SignalParameterRequest {
                 account_id,
                 symbols: batch.to_vec(),
             };
-            let reply = py.detach(|| {
-                pyo3_async_runtimes::tokio::get_runtime().block_on(async {
-                    let (tx, rx) = oneshot::channel();
-                    let query = async {
-                        signals.sender.send((request, tx)).await.ok()?;
-                        rx.await.ok()
-                    };
-                    tokio::select! {
-                        reply = query => reply.ok_or_else(|| PyConnectionError::new_err("费率查询连接已结束")),
-                        _ = self.clock.wait_deadline(self.clock.monotonic() + 60.) =>
-                            Err(PyTimeoutError::new_err("费率查询超时")),
-                    }
-                })
+            let reply = tokio::runtime::Handle::current().block_on(async {
+                let (tx, rx) = oneshot::channel();
+                let query = async {
+                    signals.sender.send((request, tx)).await.ok()?;
+                    rx.await.ok()
+                };
+                tokio::select! {
+                    reply = query => reply.ok_or_else(|| Error::unavailable("费率查询连接已结束")),
+                    _ = self.clock.wait_deadline(self.clock.monotonic() + 60.) =>
+                        Err(Error::unavailable("费率查询超时")),
+                }
             })?;
             if !reply.error.is_empty() {
-                return Err(PyConnectionError::new_err(reply.error));
+                return Err(Error::unavailable(reply.error));
             }
             let values: serde_json::Map<String, Value> =
                 serde_json::from_slice(&reply.parameters_json)
-                    .map_err(|e| PyValueError::new_err(e.to_string()))?;
+                    .map_err(|e| Error::invalid(e.to_string()))?;
             fields.as_object_mut().unwrap().extend(values);
         }
-        json_to_py(py, &fields)
+        Ok(fields)
     }
 }

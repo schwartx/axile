@@ -1,6 +1,7 @@
 //! 账本行的不可变 Python 视图。查询结果拥有该时点的数据，不能借用随后会更新的实体。
+pub(crate) use super::{OrderData as PyOrder, TradeData as PyTrade};
 use crate::runtime::codec::{conversion, evidence, member, observed, PriceValueConversion};
-use axile_accounting::activity::{self, NativeIdentity, OrderRow, TradeRow};
+use axile_accounting::activity::{self, NativeIdentity};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
@@ -55,35 +56,9 @@ macro_rules! snapshot {
 }
 pub(crate) use snapshot;
 
-#[derive(Clone)]
-#[pyclass(frozen, skip_from_py_object, name = "Order", module = "axile.shared._native._trading")]
-pub(crate) struct PyOrder {
-    pub row: OrderRow,
-    #[pyo3(get)]
-    pub execution_id: Option<String>,
-}
-
-impl PyOrder {
-    pub(in crate::runtime) fn converted(&self, value: Option<axile_accounting::assets::Conversion>) -> Self {
-        let mut next = self.clone();
-        next.row.2.conversion = value;
-        next
-    }
-}
-
-impl From<OrderRow> for PyOrder {
-    fn from(row: OrderRow) -> Self {
-        Self {
-            row,
-            execution_id: None,
-        }
-    }
-}
-
-order_fields! { snapshot PyOrder [] |order, py| {
+order_fields! { snapshot PyOrder [execution_id] |order, py| {
     direction: order.direction(py)?,
     order_type: order.order_type(py)?,
-    execution_id: &order.execution_id,
     value_conversion: crate::runtime::codec::conversion_dict(py, &order.row.2.conversion)?,
     raw: order.raw(),
 }
@@ -96,6 +71,8 @@ order_fields! { snapshot PyOrder [] |order, py| {
     #[classattr]
     const MARKET: &'static str = activity::MARKET_ORDER;
 
+    #[getter]
+    fn execution_id(&self)->Option<&str>{self.execution_id.as_deref()}
     #[new]
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (order_id, symbol, direction, order_type, volume, price=0., *,
@@ -179,7 +156,7 @@ order_fields! { snapshot PyOrder [] |order, py| {
         self.row.0 == other.row.0 && self.row.1 == other.row.1 && self.row.2 == other.row.2
     }
     fn with_conversion(&self, value: &Bound<'_, PyAny>) -> PyResult<Self> {
-        Ok(self.converted(conversion(Some(value))?))
+        let mut row=self.clone();row.row.2.conversion=conversion(Some(value))?;Ok(row)
     }
     #[getter]
     fn direction<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
@@ -224,20 +201,6 @@ order_fields! { snapshot PyOrder [] |order, py| {
     fn __repr__(&self) -> String {
         let ((symbol, id), (direction, _, volume, price, status, ..), ..) = &self.row;
         format!("Order(id={id}, symbol={symbol}, {direction} {volume} @ {price}, status={status})")
-    }
-}
-
-#[pyclass(frozen, name = "Trade", module = "axile.shared._native._trading")]
-pub(crate) struct PyTrade {
-    pub row: TradeRow,
-}
-
-impl From<TradeRow> for PyTrade {
-    fn from(mut row: TradeRow) -> Self {
-        if let Some(id) = row.2.native_trade_id.take() {
-            row.0 .3 = id;
-        }
-        Self { row }
     }
 }
 
@@ -394,4 +357,3 @@ view! { PyQuantities {
     available_long: f64 = (3),
     available_short: f64 = (4),
 } }
-
