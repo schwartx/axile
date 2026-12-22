@@ -148,7 +148,9 @@ impl Account {
             .map(|c| (c.0.as_str(), c.1))
             .collect();
         let assets = self.ledger.assets(None, None)?;
-        let (inputs, mut decisions) = self.broker.sizing_inputs(assets, &prices, facts, &trade_keys)?;
+        let (inputs, mut decisions) =
+            self.broker
+                .sizing_inputs(assets, &prices, facts, &trade_keys)?;
         self.ledger.read(|book| -> Result<()> {
             let planning = book.planning(inputs.iter().map(|(s, ..)| s.as_str()));
             for (symbol, weight, spec, conversion) in &inputs {

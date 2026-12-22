@@ -252,8 +252,7 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
         let rule = pricing::rules(inputs.trade_rules.get(symbol), inputs.quantity);
         let instrument = instruments.remove(symbol);
         let spec = if probe {
-            match pricing.price(symbol, weight, &rule,
-                instrument.as_ref(), py.None().bind(py), Some(0.))? {
+            match pricing.price(symbol, weight, &rule, instrument.as_ref(), None, Some(0.))? {
                 Price::Ready(spec, _) => Some(spec),
                 Price::Rejected(..) => None,
             }
@@ -272,14 +271,19 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
     let mut plans = Vec::new();
     let mut errors = Vec::new();
     for (symbol, weight, rule, instrument) in rows {
-        let quote = quotes.get_item(symbol)?.unwrap_or_else(|| py.None().into_bound(py));
-        let reference = references.get_item(symbol)?.unwrap_or_else(|| py.None().into_bound(py));
-        let reference_tick: Option<Py<super::price::PyPrice>> = reference.extract()?;
-        let fixed = unchanged.contains(symbol).then(|| {
-            reference_tick.as_ref().map_or(0., |q| q.get().reference_price())
-        });
-        let priced = pricing.price(symbol, weight, &rule,
-            instrument.as_ref(), &quote, fixed)?;
+        let quote = pricing::quote(&quotes, symbol)?;
+        let reference = pricing::quote(&references, symbol)?;
+        let fixed = unchanged
+            .contains(symbol)
+            .then(|| reference.as_ref().map_or(0., |q| q.get().reference_price()));
+        let priced = pricing.price(
+            symbol,
+            weight,
+            &rule,
+            instrument.as_ref(),
+            quote.as_ref(),
+            fixed,
+        )?;
         let config = algorithm(py, run, symbol)?;
         let name = config["method"]
             .as_str()
@@ -295,7 +299,10 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
                 (None, None, Some(row.unbind()))
             }
         };
-        let initial = quote.extract()?;
+        let tick_quote = quote
+            .as_ref()
+            .or(reference.as_ref())
+            .map(|q| q.clone_ref(py));
         {
             let mut strategies = run.strategies.lock().unwrap();
             let strategy = strategies.entry(symbol.into()).or_insert_with(|| AlgorithmState {
@@ -309,12 +316,12 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
                 tick: None,
                 instrument: None,
             });
-            if spec.is_some() || (strategy.algorithm.is_none() && !quote.is_none()) {
-                strategy.initial = initial;
+            if spec.is_some() || (strategy.algorithm.is_none() && quote.is_some()) {
+                strategy.initial = quote;
             }
             strategy.conversion = conversion;
             strategy.rejection = rejection;
-            strategy.reference = reference_tick;
+            strategy.reference = reference;
         }
         let Some(spec) = spec else { continue };
         let cap = if offset || matches!(spec.0.as_str(), "stock" | "board_lot") {
@@ -323,7 +330,11 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
             None
         };
         let resolved = resolve_algorithm(run, config, name, &model)?;
-        let mut rules = Rules { offset, dual, ..Rules::default() };
+        let mut rules = Rules {
+            offset,
+            dual,
+            ..Rules::default()
+        };
         if offset {
             let row = instrument.as_ref().ok_or_else(|| {
                 PyValueError::new_err(format!("缺少合约资料: {symbol}"))
@@ -335,10 +346,9 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
         } else if run.session.identity.broker_type == "gm" {
             rules.tick = crate::runtime::symbols::gm_tick_size(symbol);
         } else {
-            rules.tick = broker.call_method1(
-                "tick_size",
-                (symbol, if quote.is_none() { &reference } else { &quote }),
-            )?.extract()?;
+            rules.tick = broker
+                .call_method1("tick_size", (symbol, tick_quote))?
+                .extract()?;
         }
         rules.limit = volume_bounds(rules.limit, cap).map_err(PyValueError::new_err)?;
         rules.market = volume_bounds(rules.market, cap).map_err(PyValueError::new_err)?;
@@ -350,7 +360,12 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
             strategy.instrument = instrument.map(|row| (row, cap));
             strategy.algorithm = Some(resolved);
         }
-        plans.push(Plan { symbol: symbol.into(), pricing: spec, option, rules });
+        plans.push(Plan {
+            symbol: symbol.into(),
+            pricing: spec,
+            option,
+            rules,
+        });
     }
     Ok(engine::Reply {
         plans: Some(plans),

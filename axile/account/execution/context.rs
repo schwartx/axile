@@ -108,8 +108,10 @@ impl Leg {
             return Ok(view);
         }
         let rule = super::pricing::rules(configured, run.inputs.quantity);
-        let view = py.import("axile.algorithms.core.base")?
-            .call_method1("_readonly", (axile_storage::python::json_to_py(py, &rule)?,))?;
+        let view = py.import("axile.algorithms.core.base")?.call_method1(
+            "_readonly",
+            (axile_storage::python::json_to_py(py, &rule)?,),
+        )?;
         views.set_item(key, &view)?;
         Ok(view)
     }
@@ -330,7 +332,7 @@ pub(super) fn validate_quote(
     quote: Option<&Py<PyPrice>>,
     purpose: &str,
 ) -> PyResult<()> {
-    if let Some(error) = quote_error(owner, symbol, quote.map(|q| q.bind(owner.py()).as_any()), purpose)? {
+    if let Some(error) = quote_error(owner, symbol, quote, purpose)? {
         return Err(unavailable(owner.py(), symbol, &error)?);
     }
     Ok(())
@@ -339,7 +341,7 @@ pub(super) fn validate_quote(
 pub(super) fn quote_error(
     owner: &Bound<'_, PyAny>,
     symbol: &str,
-    quote: Option<&Bound<'_, PyAny>>,
+    quote: Option<&Py<PyPrice>>,
     purpose: &str,
 ) -> PyResult<Option<String>> {
     let py = owner.py();

@@ -1,5 +1,6 @@
 //! 预览、交易计划和组合权重换算共用相同的账本输入。
 use super::planning::{volume_bounds, Bounds};
+use super::price::PyPrice;
 use super::Ledger;
 use crate::{pb::Instrument, runtime::Account};
 use axile_accounting::sizing::{Sizing, Specification};
@@ -157,7 +158,7 @@ impl<'a, 'py> Pricing<'a, 'py> {
         weight: f64,
         rule: &Value,
         instrument: Option<&Instrument>,
-        quote: &Bound<'py, PyAny>,
+        quote: Option<&Py<PyPrice>>,
         fixed: Option<f64>,
     ) -> PyResult<Price<'py>> {
         let owner = self.owner;
@@ -169,18 +170,18 @@ impl<'a, 'py> Pricing<'a, 'py> {
         } else if weight == 0. {
             0.
         } else {
-            let (price, error) = if quote.is_none() {
-                (0., Some("缺少行情数据".to_owned()))
-            } else {
-                let q = quote.cast::<crate::runtime::price::PyPrice>()?.get();
+            let (price, error) = if let Some(tick) = quote {
+                let q = tick.get();
                 (
                     if self.stock_reference {
                         q.stock_reference_price()
                     } else {
                         q.row.1
                     },
-                    super::context::quote_error(owner, symbol, Some(quote), "sizing")?,
+                    super::context::quote_error(owner, symbol, quote, "sizing")?,
                 )
+            } else {
+                (0., Some("缺少行情数据".to_owned()))
             };
             if let Some(error) = error {
                 let code = if quote.is_none() {
@@ -284,6 +285,16 @@ fn stock_sizing_keeps_broker_lots_and_target_mode() {
     );
 }
 
+pub(in crate::runtime) fn quote<'py>(
+    quotes: &Bound<'py, PyDict>,
+    key: impl IntoPyObject<'py>,
+) -> PyResult<Option<Py<PyPrice>>> {
+    match quotes.get_item(key)? {
+        Some(row) if !row.is_none() => Ok(Some(row.cast_into::<PyPrice>()?.unbind())),
+        _ => Ok(None),
+    }
+}
+
 pub(in crate::runtime) fn quotes<'py>(
     broker: &Bound<'py, PyAny>,
     symbols: Vec<&str>,
@@ -346,10 +357,8 @@ pub(in crate::runtime) fn size_weights<'py>(
     let empty = json!({});
     let pricing = Pricing::new(owner, assets)?;
     for (raw, symbol, weight, instrument) in &rows {
-        let quote = cache
-            .get_item((*symbol, reference.is_some()))?
-            .unwrap_or_else(|| py.None().into_bound(py));
-        match pricing.price(symbol, *weight, &empty, *instrument, &quote, None)? {
+        let tick = quote(cache, (*symbol, reference.is_some()))?;
+        match pricing.price(symbol, *weight, &empty, *instrument, tick.as_ref(), None)? {
             Price::Ready(spec, converted) => {
                 if let Some(item) = converted {
                     conversions.push((raw.to_string(), item));
