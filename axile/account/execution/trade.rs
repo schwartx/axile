@@ -395,7 +395,11 @@ pub(crate) fn normalize(
             .flatten()
             .filter_map(Value::as_str);
         for symbol in names.chain(closed) {
-            if symbol.contains('.') || symbol.trim() != symbol {
+            // 本地期权的行权价可以带小数点。
+            let qualified = symbol
+                .split_once('.')
+                .is_some_and(|(venue, _)| venue.bytes().all(|b| b.is_ascii_alphabetic()));
+            if qualified || symbol.trim() != symbol {
                 return Err(Error::invalid(format!(
                     "交易目标请使用不带交易所前缀的本地合约代码: {symbol}"
                 )));

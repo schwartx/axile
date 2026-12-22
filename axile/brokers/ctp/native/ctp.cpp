@@ -327,13 +327,13 @@ int Broker::order(const AxOrderRequest &r, const AxCall &call) {
         throw std::invalid_argument("order type");
     req.Direction = side == "BUY" ? THOST_FTDC_D_Buy : THOST_FTDC_D_Sell;
     req.OrderPriceType = type == "LIMIT" ? THOST_FTDC_OPT_LimitPrice : THOST_FTDC_OPT_AnyPrice;
-    if (flag == "0" || flag == "open")
+    if (flag == "open")
         req.CombOffsetFlag[0] = THOST_FTDC_OF_Open;
-    else if (flag == "1" || flag == "close")
+    else if (flag == "close")
         req.CombOffsetFlag[0] = THOST_FTDC_OF_Close;
-    else if (flag == "3" || flag == "close_today")
+    else if (flag == "close_today")
         req.CombOffsetFlag[0] = THOST_FTDC_OF_CloseToday;
-    else if (flag == "4" || flag == "close_yesterday")
+    else if (flag == "close_yesterday")
         req.CombOffsetFlag[0] = THOST_FTDC_OF_CloseYesterday;
     else
         throw std::invalid_argument("offset");

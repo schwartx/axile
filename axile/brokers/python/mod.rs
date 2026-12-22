@@ -59,15 +59,8 @@ fn encode(value: &Bound<'_, PyAny>) -> PyResult<String> {
         .to_owned())
 }
 
-fn payload(value: &Bound<'_, PyAny>) -> PyResult<Value> {
-    serde_json::from_str(&encode(value)?).map_err(|e| PyValueError::new_err(e.to_string()))
-}
-
-fn json_to_py(py: Python<'_>, value: &Value) -> PyResult<Py<PyAny>> {
-    Ok(py
-        .import("msgspec.json")?
-        .call_method1("decode", (value.to_string(),))?
-        .unbind())
+fn decode<'py>(py: Python<'py>, data: &str) -> PyResult<Bound<'py, PyAny>> {
+    py.import("msgspec.json")?.call_method1("decode", (data,))
 }
 
 fn report(py: Python<'_>, call: &AxCall, error: PyErr) {
@@ -152,7 +145,7 @@ unsafe extern "C" fn create(host: *const AxHost, config: AxStr, call: *const AxC
         let plugin = py
             .import("axile.brokers")?
             .call_method1("get_broker_plugin", (kind,))?;
-        let data = json_to_py(py, &spec["account_config"])?;
+        let data = decode(py, &spec["account_config"].to_string())?;
         let adapter = if spec["market_only"] == true {
             let source = plugin
                 .call_method1("configure_market_data", (data,))?
@@ -162,7 +155,7 @@ unsafe extern "C" fn create(host: *const AxHost, config: AxStr, call: *const AxC
                 events: None,
             }
         } else {
-            data.bind(py).set_item("broker_type", kind)?;
+            data.set_item("broker_type", kind)?;
             let cfg = py.import("axile.shared.serialization")?.call_method1(
                 "parse_input",
                 (plugin.getattr("account_config_model")?, data),

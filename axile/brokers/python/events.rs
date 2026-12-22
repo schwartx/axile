@@ -17,22 +17,33 @@ impl Events {
         }
         Ok(())
     }
-    fn event(&self, name: &str, data: Value) -> PyResult<()> {
-        let data = data.to_string();
-        self.emit(|h| unsafe { (h.event.unwrap())(h.ctx, s(name), s(&data)) })
+    fn event(&self, name: &str, data: &str) -> PyResult<()> {
+        self.emit(|h| unsafe { (h.event.unwrap())(h.ctx, s(name), s(data)) })
     }
 }
 
 #[pymethods]
 impl Events {
     #[pyo3(signature=(id,status,details=None))]
-    fn step(&self, id: &str, status: &str, details: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
-        self.event(
-            "step",
-            json!({"id":id,"status":status,"details":details.map(payload).transpose()?}),
-        )
+    fn step(
+        &self,
+        py: Python<'_>,
+        id: &str,
+        status: &str,
+        details: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        let fields = PyDict::new(py);
+        fields.set_item("id", id)?;
+        fields.set_item("status", status)?;
+        fields.set_item("details", details)?;
+        self.event("step", &encode(&fields)?)
     }
-    fn lookup(&self, py: Python<'_>, name: &str, args: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    fn lookup<'py>(
+        &self,
+        py: Python<'py>,
+        name: &str,
+        args: &Bound<'_, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
         let args = encode(args)?;
         let (rc, data) = py.detach(|| -> PyResult<_> {
             let guard = self.0.read().unwrap();
@@ -43,30 +54,31 @@ impl Events {
                 host.lookup.unwrap()(host.ctx, s(name), s(&args), call)
             }))
         })?;
-        let value: Value =
-            serde_json::from_str(&data).map_err(|_| PyRuntimeError::new_err("账户资料响应无效"))?;
-        if rc != 0 {
-            return Err(PyRuntimeError::new_err(
-                value["message"]
-                    .as_str()
-                    .unwrap_or("账户资料查询失败")
-                    .to_owned(),
-            ));
+        if rc == 0 {
+            return decode(py, &data);
         }
-        json_to_py(py, &value)
+        let error: Value =
+            serde_json::from_str(&data).map_err(|_| PyRuntimeError::new_err("账户资料响应无效"))?;
+        Err(PyRuntimeError::new_err(
+            error["message"]
+                .as_str()
+                .unwrap_or("账户资料查询失败")
+                .to_owned(),
+        ))
     }
     fn observe(&self, observation: &Bound<'_, PyAny>) -> PyResult<()> {
-        self.event("observation", payload(&observation.getattr("__dict__")?)?)
+        self.event("observation", &encode(&observation.getattr("__dict__")?)?)
     }
     fn market(&self) -> PyResult<()> {
-        self.event("market_changed", Value::Null)
+        self.event("market_changed", "null")
     }
     #[pyo3(signature=(state,reason=""))]
     fn connection(&self, state: &str, reason: &str) -> PyResult<()> {
         match state {
-            "disconnected" => self.event("disconnected", json!({"message":reason})),
-            "uncertain" => self.event("uncertain", json!({"message":reason})),
-            "clear_books" => self.event("clear_books", Value::Null),
+            "disconnected" | "uncertain" => {
+                self.event(state, &json!({"message":reason}).to_string())
+            }
+            "clear_books" => self.event(state, "null"),
             _ => Ok(()),
         }
     }
@@ -100,11 +112,11 @@ impl Events {
     fn cancel_rejected(&self, symbol: &str, order_id: &str, message: &str) -> PyResult<()> {
         self.event(
             "cancel_rejected",
-            json!({"symbol":symbol,"order_id":order_id,"message":message}),
+            &json!({"symbol":symbol,"order_id":order_id,"message":message}).to_string(),
         )
     }
     fn invalidate(&self) -> PyResult<()> {
-        self.event("invalidate", Value::Null)
+        self.event("invalidate", "null")
     }
 }
 

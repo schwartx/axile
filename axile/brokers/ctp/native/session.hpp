@@ -55,8 +55,9 @@ struct Subscription {
 };
 
 inline string code(const string &key) {
-    auto split = key.find('.');
-    return split == string::npos ? key : key.substr(split + 1);
+    // 交易所名只含大写字母，期权行权价中的小数点属于本地合约代码。
+    const auto end = key.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+    return end != string::npos && key[end] == '.' ? key.substr(end + 1) : key;
 }
 
 struct Connection {

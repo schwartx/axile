@@ -14,10 +14,13 @@ extern "C" {
 typedef struct { const uint8_t *data; size_t len; } AxStr;
 
 typedef struct {
+    /* For Chinese futures and options symbol is the local contract code.
+       Preserve decimal strikes. Only instrument includes the exchange prefix. */
     AxStr symbol, direction, order_type; /* BUY/SELL, LIMIT/MARKET */
     double volume, price;
-    AxStr offset, position_side;
-    uint8_t reduce_only;
+    AxStr offset; /* open, close, close_today, close_yesterday */
+    AxStr position_side; /* LONG or SHORT in position-side mode, empty otherwise */
+    uint8_t reduce_only; /* closing intent in position-side mode */
     AxStr instrument; /* exchange-qualified key, when available */
     double tick;
     AxStr execution_id;
