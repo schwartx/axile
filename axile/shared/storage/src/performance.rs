@@ -613,7 +613,7 @@ pub struct PerformanceRequest {
     pub account_id: i64,
     pub range: Option<&'static str>,
     pub include_backtest: bool,
-    pub include_metadata: bool,
+    pub metadata_markets: Option<Value>,
     pub require_observation_facts: bool,
     pub expected_source_version: SourceVersionCheck,
     pub backtest_fee_rate: f64,
@@ -668,8 +668,8 @@ pub(crate) fn calculate(
                 point.difference = value["difference"].as_f64();
             }
             range.header["cash_flow_adjustment"] = adjustment;
-            if request.include_metadata {
-                crate::calendar::enrich(connection, request.account_id, &mut range.header)?;
+            if let Some(markets) = &request.metadata_markets {
+                crate::calendar::enrich(connection, request.account_id, markets, &mut range.header)?;
             }
             Ok(range)
         })

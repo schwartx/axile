@@ -21,6 +21,7 @@ from axile.shared.db.models import Account, AccountCreate, AccountUpdate
 from axile.shared.db.models.account import AccountControlConfigError, validate_scheduled_algorithm_brokers
 from axile.shared.db.models.account_validation import _check_algorithm_broker_compat
 from axile.shared.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATION_CODE
+from axile.shared.market import CN_STOCK
 from axile.shared.notification_function import validate_notification_function
 from axile.shared.protocol import account_pb2 as pb
 from axile.shared.protocol.transport import encode
@@ -35,10 +36,8 @@ def validate_preset(preset: str, broker_type: str) -> None:
 def validate_gm_schedule(broker_type: str, market: str, options: dict[str, Any]) -> None:
     """调仓信号的特殊阶段按市场校验，交易账户仍按交易接口校验。"""
     sessions = GMSessionSettings.from_broker_options(options)
-    if sessions is not None:
-        sessions.validate_broker(
-            signal_market_descriptor(market).broker_type if broker_type == SIGNAL_BROKER else broker_type
-        )
+    if sessions is not None and not (broker_type == SIGNAL_BROKER and market == CN_STOCK.id):
+        sessions.validate_broker(broker_type)
 
 
 async def validate_broker_account_config(
@@ -46,6 +45,8 @@ async def validate_broker_account_config(
 ) -> dict[str, object]:
     """按交易接口模型校验账户配置并返回可直接持久化的规范化结果。"""
     plugin = get_broker_plugin(broker_type)
+    if plugin.descriptor.market and market != plugin.descriptor.market.id:
+        raise ValueError(f"账户市场与交易接口不匹配，应为 {plugin.descriptor.market.id}")
     try:
         validated = parse_input(plugin.account_config_model, config)
         if isinstance(validated, SignalAccountConfig):
@@ -118,9 +119,20 @@ async def validate_update(account_id: int, payload: bytes) -> bytes:
         patch = parse_input(AccountUpdate, json.loads(request.patch_json))
         data = await prepare_patch(current, patch)
         # 依赖现有凭据或算法的校验结果只适用于这次读取的配置。
-        if data.keys() & {"broker_type", "market", "account_config", "broker_options", "algorithm",
-                          "empty_positions_algorithm", "algorithm_schedule", "product_algorithms", "account_control_preset",
-                          "forbidden_symbols", "risk_symbols", "feishu_key"}:
+        if data.keys() & {
+            "broker_type",
+            "market",
+            "account_config",
+            "broker_options",
+            "algorithm",
+            "empty_positions_algorithm",
+            "algorithm_schedule",
+            "product_algorithms",
+            "account_control_preset",
+            "forbidden_symbols",
+            "risk_symbols",
+            "feishu_key",
+        }:
             data["_expected_updated_at"] = current.updated_at
     except (AccountControlConfigError, ValueError, TypeError) as exc:
         data = {"_error": account_input_error_detail(exc, None)}

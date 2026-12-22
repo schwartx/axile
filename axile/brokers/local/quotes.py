@@ -68,7 +68,7 @@ def _read_broker_quotes(
         if source.kind == "tq":
             from datetime import datetime
 
-            from axile.brokers.schedule_clock import SCHEDULER_TIMEZONE
+            from axile.algorithms.utils.clock import SCHEDULER_TIMEZONE
             from axile.shared.trading_calendar import trading_day
 
             for key, quote in rows.items():

@@ -11,6 +11,7 @@ from msgspec import Meta
 
 from axile.algorithms.utils.clock import clock_now
 from axile.brokers import get_broker_plugin
+from axile.brokers.registry import market_schedules
 from axile.main.account_orders import query_repair_trades
 from axile.main.api.inputs import json_body, query_params
 from axile.main.api.routes.account_ctp_tools import local_statement_days, query_settlement_statement
@@ -24,10 +25,10 @@ from axile.shared._native import _core
 from axile.shared.connection_state import connection_config_key
 from axile.shared.core.db import database_path
 from axile.shared.db.models.performance import RangeKey
-from axile.shared.market_calendar import CalendarDecisionStatus, evaluate_broker_calendar_day
 from axile.shared.native_store import native_operation
 from axile.shared.protocol.transport import encode, rpc
 from axile.shared.serialization import to_payload
+from axile.shared.trading_calendar import is_trading_day
 
 router = APIRouter()
 AccountId = Annotated[int, Path(gt=0, le=2**63 - 1)]
@@ -61,6 +62,8 @@ class InputsQuery(AnalysisQuery, CostSelection):
 
 
 async def _query(account_id: int, command: str, **query):
+    if command == "chart":
+        query["markets"] = market_schedules()
     try:
         return await native_operation(
             "analysis_query",
@@ -97,11 +100,7 @@ def _settlement_days(start: date) -> list[str]:
     # 停止执行后仍可能有柜台成交，不能用最后一次执行截断结算单。
     today = clock_now(tz=ZoneInfo("Asia/Shanghai")).date()
     days = (today - timedelta(days=i) for i in range((today - start).days + 1))
-    return [
-        day.isoformat()
-        for day in days
-        if evaluate_broker_calendar_day("ctp", day).status == CalendarDecisionStatus.AVAILABLE_OPEN
-    ]
+    return [day.isoformat() for day in days if is_trading_day(day) is True]
 
 
 @dataclass(kw_only=True)

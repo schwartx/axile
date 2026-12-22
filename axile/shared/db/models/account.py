@@ -68,7 +68,7 @@ class AccountBase:
     backtest_weight_type: WeightType = field(default="cs")
     backtest_fee_rate: FeeRate = field(default=0.0)
     name: Annotated[str, Meta(description="账户名称, 必填")]
-    market: Annotated[str, Meta(description="交易市场标识, 例如: A股、期货等, 必填")]
+    market: Annotated[str, Meta(description="交易市场 ID，例如 cn_stock、cn_futures，必填")]
     broker_type: Annotated[str, Meta(description="实盘交易接口, 必填")]
     account_control_preset: Annotated[str, Meta(description="账户控制 preset 标识, 必填")]
     account_control_override: Annotated[

@@ -24,13 +24,13 @@ export type SignalQuoteSource =
   | { kind: 'custom'; code: string }
 
 export function signalQuoteOptions(market: string, brokers: BrokerCapability[]) {
-  const provider = brokers.find(item => item.market === market && item.signal_quotes)
+  const provider = brokers.find(item => item.market?.id === market && item.signal_quotes)
   const options = [
     ...(provider ? [{ market, value: 'broker' as const, label: provider.label }] : []),
-    { market: 'ashare', value: 'gm', label: '掘金' },
-    { market: 'ashare', value: 'tushare', label: 'Tushare' },
-    { market: 'ctp', value: 'ctp', label: 'CTP' },
-    { market: 'ctp', value: 'tq', label: '天勤' },
+    { market: 'cn_stock', value: 'gm', label: '掘金' },
+    { market: 'cn_stock', value: 'tushare', label: 'Tushare' },
+    { market: 'cn_futures', value: 'ctp', label: 'CTP' },
+    { market: 'cn_futures', value: 'tq', label: '天勤' },
     { market: null, value: 'custom', label: '自定义函数' },
   ] as const
   return options.filter((option) => option.market === null || (
@@ -272,13 +272,13 @@ export interface SignalAccountErrors {
 
 export function signalAccountErrors(draft: SignalDraft, market?: string): SignalAccountErrors {
   const errors: SignalAccountErrors = {}
-  const followLedger = market === 'A股'
+  const followLedger = market === 'cn_stock'
   if (!followLedger && !(amount(draft.equity) > 0)) errors.equity = '请填写有效的账户权益'
   if (!followLedger) {
-    if (market !== '期货' && draft.followAccountId == null) {
+    if (market !== 'cn_futures' && draft.followAccountId == null) {
       errors.contractSettings = '请选择合约参数账户'
     }
-    if (market === '期货' && executionTimeoutError(draft.executionTimeout)) errors.contractSettings = '执行超时须为正整数秒'
+    if (market === 'cn_futures' && executionTimeoutError(draft.executionTimeout)) errors.contractSettings = '执行超时须为正整数秒'
     if (draft.followLeverage !== null && (!Number.isSafeInteger(Number(draft.followLeverage)) || Number(draft.followLeverage) < 1)) {
       errors.contractSettings = '合约杠杆须为正整数'
     }
@@ -317,14 +317,14 @@ export function signalAccountConfig(draft: SignalDraft, market?: string): Omit<S
     symbol: row.symbol.trim(), direction: row.direction, volume: amount(row.volume),
     available_volume: amount(row.available), market_value: null,
   })) : null
-  const contracts = market !== 'A股'
+  const contracts = market !== 'cn_stock'
   const equity = amount(draft.equity)
   const cash = contracts ? equity : amount(draft.cash)
   return {
     account_code: null,
     ...(contracts ? {
       follow_hedge: draft.followHedge,
-      follow_account_id: market === '期货' ? null : draft.followAccountId,
+      follow_account_id: market === 'cn_futures' ? null : draft.followAccountId,
       follow_margin_mode: draft.followMarginMode,
       follow_leverage: draft.followLeverage == null ? null : Number(draft.followLeverage),
       follow_today_first: draft.followTodayFirst,

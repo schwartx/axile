@@ -8,6 +8,7 @@ from axile.brokers.rebalance_signal import SignalAccountConfig, signal_market_de
 from axile.shared._native._trading import AccountAssets, Position, PriceData
 from axile.shared.china_futures import axile_symbol
 from axile.shared.constants.trading import PositionDirection
+from axile.shared.market import CN_FUTURES
 from axile.shared.serialization import copy_data, encode_fields
 
 
@@ -155,7 +156,7 @@ class ContractSimulation:
         """仅覆盖模拟使用的选项，不修改来源账户及原始参数。"""
         config = self.config
         values = dict(params)
-        if self.plugin.descriptor.market == "ctp":
+        if self.plugin.descriptor.market == CN_FUTURES:
             values["today_first"] = config.follow_today_first
             values["single_side_margin"] = config.follow_single_margin
         else:

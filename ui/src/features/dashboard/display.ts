@@ -1,7 +1,7 @@
 /** 仪表盘展示层常量与小工具。 */
 import type { Integrity, StatusLevel } from '@/lib/derive'
 import type { BrokerCapability, BrokerType } from '@/types/api'
-import { getBrokerDescriptor } from '@/stores/brokers'
+import { getBrokerDescriptor, marketLabel } from '@/stores/brokers'
 
 /** 状态图标。 */
 export const STATUS_ICON: Record<StatusLevel, string> = {
@@ -97,5 +97,5 @@ export function positionValueLabelOf(
 /** 交易接口 + 市场的完整描述（hero 胶囊用）。 */
 export function brokerLabel(broker_type: BrokerType, market: string): string {
   const base = getBrokerDescriptor(broker_type)?.label ?? BROKER_TAG[broker_type] ?? broker_type
-  return market ? `${base} · ${market}` : base
+  return market ? `${base} · ${marketLabel(market)}` : base
 }

@@ -37,7 +37,7 @@ import {
 } from '@/features/portfolio/portfolioCardSummary'
 import { brokerLabel } from '@/features/dashboard/display'
 import { useDomainStore } from '@/stores/domain'
-import { useBrokerCatalogStore } from '@/stores/brokers'
+import { marketLabel, useBrokerCatalogStore } from '@/stores/brokers'
 import { useToastStore } from '@/stores/ui'
 import type { AccountLink, AccountOverview, PortfolioLite } from '@/types/api'
 
@@ -317,7 +317,7 @@ function PortfolioCard({
             </Link>
           </IdentityHover>
           <div className="mt-1 flex flex-wrap items-center gap-x-2 text-[12px] text-ink-3">
-            <span>{p.market}</span>
+            <span>{marketLabel(p.market)}</span>
             {accountsReady && !accountsError && followers.length === 0 && <span>未绑定</span>}
           </div>
         </div>

@@ -7,7 +7,7 @@ import { getBrokerDescriptor } from '@/stores/brokers'
 import type { BrokerType } from '@/types/api'
 import {
   defaultTimerEditorState,
-  type ScheduleKind,
+  type MarketSchedule,
   type GMSessions,
   type ScheduleRule,
   type TimerTab,
@@ -59,7 +59,7 @@ export function defaultLeveragesForBroker(broker_type: BrokerType) {
   }
 }
 
-export function initialTimerForSchedule(schedule: ScheduleKind) {
+export function initialTimerForSchedule(schedule: MarketSchedule) {
   return {
     ...defaultTimerEditorState(schedule),
     autoOn: true,

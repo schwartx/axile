@@ -104,7 +104,7 @@ function SignalDataEditor({ onExitEditor, id, account, section, market, initial,
   const functionEntry = !editorOnly && <SignalFunctionLink id={id} section={section} configured={configured} />
   return <section className="flex h-full min-h-0 flex-1 flex-col">
     {diff.modal}
-    <SignalSources editorOnly={editorOnly} functionEntry={functionEntry} market={market.market ?? ''} exampleSymbols={market.portfolio?.example_symbols}
+    <SignalSources editorOnly={editorOnly} functionEntry={functionEntry} market={account.market} exampleSymbols={market.portfolio?.example_symbols}
       quoteHeading={heading} quoteFooter={footer} quoteErrors={showErrors ? quoteErrors : undefined} onValidateQuotes={validate}
       value={draft} savedQuoteCode={baseline.quoteCode} onChange={update} identity={`signal:${id}`} />
   </section>

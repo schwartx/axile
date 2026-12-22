@@ -1,4 +1,5 @@
 //! 预览、交易计划和组合权重换算共用相同的账本输入。
+use axile_accounting::market::MarketSchedule;
 use super::planning::{volume_bounds, Bounds};
 use super::Ledger;
 use crate::{pb::Instrument, runtime::Account};
@@ -91,7 +92,7 @@ pub(in crate::runtime) fn price<'py>(
             (0., Some("缺少行情数据".to_owned()))
         } else {
             let q = quote.cast::<crate::runtime::price::PyPrice>()?.get();
-            let stock = crate::runtime::api::account(owner)?.descriptor()["session"] == "cn_stock";
+            let stock = crate::runtime::api::account(owner)?.market_schedule == MarketSchedule::CnStock;
             (
                 if stock { q.stock_reference_price() } else { q.row.1 },
                 super::context::quote_error(owner, symbol, Some(quote), "sizing")?,

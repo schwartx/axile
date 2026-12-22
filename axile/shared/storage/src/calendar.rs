@@ -1,10 +1,8 @@
-//! Assemble calendar and binding metadata from Python-written scalar facts.
-//!
-//! Calendar providers remain with Python's broker_type registry. Rust reads their
-//! frozen per-day decisions and never calls back across the process boundary.
+//! 按绩效实际覆盖区间读取绑定记录，直接从市场规则合并休市和未知日期。
 
+use axile_accounting::market::{CalendarStatus, MarketSchedule};
 use chrono::{DateTime, Duration, FixedOffset, NaiveDate, NaiveDateTime};
-use rusqlite::{functions::FunctionFlags, params, Connection, OptionalExtension};
+use rusqlite::{functions::FunctionFlags, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
 /// Apply the same Shanghai-local convention as performance.local_time.
@@ -70,82 +68,32 @@ fn append_day(ranges: &mut Vec<Value>, day: NaiveDate) {
     ranges.push(json!({"start":day_text,"end":day_text}));
 }
 
-fn read_calendar(
-    connection: &Connection,
-    broker_type: &str,
-    first: NaiveDate,
-    last: NaiveDate,
-) -> Result<Value, String> {
-    let first_text = first.format("%Y-%m-%d").to_string();
-    let last_text = last.format("%Y-%m-%d").to_string();
-    let mut statement = connection
-        .prepare(
-            "SELECT day,status,calendar_id,label FROM analysis_calendar_day \
-             WHERE broker_type=?1 AND day>=?2 AND day<=?3 ORDER BY day",
-        )
-        .map_err(|error| error.to_string())?;
-    let mut rows = statement
-        .query(params![broker_type, first_text, last_text])
-        .map_err(|error| error.to_string())?;
-    let mut row = rows.next().map_err(|error| error.to_string())?;
-    let mut current = first;
-    let mut calendar_id = None::<String>;
-    let mut label = None::<String>;
+fn read_calendar(schedule: MarketSchedule, first: NaiveDate, last: NaiveDate) -> Value {
+    let Some((calendar_id, label)) = schedule.calendar() else {
+        return empty_calendar("not_required");
+    };
     let mut closed = Vec::new();
     let mut unavailable = Vec::new();
     let mut unavailable_count = 0;
-    while current <= last {
-        let day = current.format("%Y-%m-%d").to_string();
-        let matches = row
-            .map(|row| row.get::<_, String>(0))
-            .transpose()
-            .map_err(|error| error.to_string())?
-            .is_some_and(|observed| observed == day);
-        if matches {
-            let fact = row.expect("matching calendar row");
-            let status: String = fact.get(1).map_err(|error| error.to_string())?;
-            for (column, previous) in [(2, &mut calendar_id), (3, &mut label)] {
-                if let Some(value) = fact
-                    .get::<_, Option<String>>(column)
-                    .map_err(|error| error.to_string())?
-                    .filter(|value| !value.is_empty())
-                {
-                    *previous = Some(value);
-                }
+    for day in first.iter_days().take_while(|day| *day <= last) {
+        match schedule.calendar_day(day) {
+            CalendarStatus::Closed => append_day(&mut closed, day),
+            CalendarStatus::Unavailable => {
+                unavailable_count += 1;
+                append_day(&mut unavailable, day);
             }
-            match status.as_str() {
-                "not_required" => return Ok(empty_calendar("not_required")),
-                "unregistered" => return Ok(empty_calendar("unavailable")),
-                "available_closed" => append_day(&mut closed, current),
-                "unavailable" => {
-                    unavailable_count += 1;
-                    append_day(&mut unavailable, current);
-                }
-                "available_open" => {}
-                _ => return Err(format!("INVALID_CALENDAR_FACT: unknown status {status:?}")),
-            }
-            row = rows.next().map_err(|error| error.to_string())?;
-        } else {
-            // A missing provider decision is unknown, never an assumed open day.
-            unavailable_count += 1;
-            append_day(&mut unavailable, current);
+            CalendarStatus::Open | CalendarStatus::NotRequired => {}
         }
-        current = current
-            .succ_opt()
-            .ok_or("calendar date exceeds supported range")?;
     }
-    let count = (last - first).num_days() + 1;
     let status = if unavailable_count == 0 {
         "available"
-    } else if unavailable_count == count {
+    } else if unavailable_count == (last - first).num_days() + 1 {
         "unavailable"
     } else {
         "partial"
     };
-    Ok(
-        json!({"status":status,"calendar_id":calendar_id,"label":label,
-        "closed_ranges":closed,"unavailable_ranges":unavailable}),
-    )
+    json!({"status":status,"calendar_id":calendar_id,"label":label,
+        "closed_ranges":closed,"unavailable_ranges":unavailable})
 }
 
 fn read_bindings(
@@ -181,6 +129,7 @@ fn read_bindings(
 pub fn enrich(
     connection: &Connection,
     account_id: i64,
+    markets: &Value,
     performance: &mut Value,
 ) -> Result<(), String> {
     let boundaries = performance
@@ -194,18 +143,21 @@ pub fn enrich(
     };
     let (start, end) = (local_time(start)?, local_time(end)?);
     let bindings = read_bindings(connection, account_id, start, end)?;
-    let broker_type: Option<String> = connection
+    let market: Option<String> = connection
         .query_row(
-            "SELECT broker_type FROM account WHERE id=?1",
+            "SELECT market FROM account WHERE id=?1",
             [account_id],
             |row| row.get(0),
         )
         .optional()
         .map_err(|error| error.to_string())?;
-    let calendar = if let Some(broker_type) = broker_type {
-        read_calendar(connection, &broker_type, start.date(), end.date())?
-    } else {
-        empty_calendar("unavailable")
+    let schedule = market
+        .as_deref()
+        .and_then(|id| markets[id].as_str())
+        .and_then(|s| s.parse().ok());
+    let calendar = match schedule {
+        Some(schedule) => read_calendar(schedule, start.date(), end.date()),
+        None => empty_calendar("unavailable"),
     };
     performance["bindings"] = Value::Array(bindings);
     performance["calendar"] = calendar;

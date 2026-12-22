@@ -14,9 +14,8 @@ import {
 import { TimerEditor } from '@/features/setup/TimerEditor'
 import { timerSettingsChange, useTimerSave } from '@/features/setup/timerSettings'
 import { timerEditorError } from '@/features/setup/cron'
-import { useBrokerCatalogStore, useBrokerDescriptor } from '@/stores/brokers'
+import { useBrokerCatalogStore, useMarket } from '@/stores/brokers'
 import { SIGNAL_BROKER } from '@/features/signal/signalData'
-import { portfolioMarketDescriptor } from '@/features/portfolio/portfolioMarkets'
 import {
   EditError,
   EditLoading,
@@ -32,18 +31,17 @@ export function AccountTimerSettings({ account: acc, onRefresh, onSavingChange }
   const toast = useToastStore((s) => s.toast)
   const { saving, error: saveError, setError: setSaveError, save: saveSettings } = useTimerSave(accountId)
   useLayoutEffect(() => { onSavingChange?.(saving) }, [saving, onSavingChange])
-  const broker_type = useBrokerDescriptor(acc?.broker_type)
+  const market = useMarket(acc.market)
   const brokers = useBrokerCatalogStore((state) => state.brokers)
   const catalogError = useBrokerCatalogStore((state) => state.error)
   const refreshCatalog = useBrokerCatalogStore((state) => state.refresh)
   const signal = acc?.broker_type === SIGNAL_BROKER
-  const descriptor = signal ? portfolioMarketDescriptor(brokers ?? [], acc.market) : broker_type
   const readTimer = useCallback(() => {
-    if (!descriptor) return null
-    const saved = parseSavedTimer(descriptor.schedule.kind, acc.cron_expr ?? '', descriptor.schedule.night,
+    if (!market) return null
+    const saved = parseSavedTimer(market.schedule, acc.cron_expr ?? '',
       acc.supplement, acc.broker_options.gm)
     return signal ? { ...saved, autoOn: acc.is_started && saved.autoOn } : saved
-  }, [acc, descriptor, signal])
+  }, [acc, market, signal])
   const [timer, setTimer] = useState(readTimer)
   const resetTimer = useCallback(() => {
     setTimer(readTimer())
@@ -51,30 +49,30 @@ export function AccountTimerSettings({ account: acc, onRefresh, onSavingChange }
   }, [readTimer, setSaveError])
 
   useEffect(() => {
-    if (!timer && descriptor) resetTimer()
-  }, [timer, descriptor, resetTimer])
+    if (!timer && market) resetTimer()
+  }, [timer, market, resetTimer])
 
-  if (signal && !descriptor && (catalogError || brokers))
+  if (!market && (catalogError || brokers))
     return <div className="px-4 pt-2 md:px-5"><EditError error={catalogError ?? new Error('所选市场未注册')} onRetry={refreshCatalog} /></div>
 
-  if (!timer || !descriptor)
+  if (!timer || !market)
     return <EditLoading bare />
 
-  const scheduleKind = descriptor.schedule.kind
-  const cronNext = timerStateToCronExpr(scheduleKind, timer, descriptor.schedule.night)
+  const schedule = market.schedule
+  const cronNext = timerStateToCronExpr(schedule, timer)
   const supplement = timerSupplement(timer)
-  const gmSessions = gmTimerSessions(descriptor.broker_type, timer)
-  const change = timerSettingsChange(signal, descriptor.broker_type, {
+  const gmSessions = gmTimerSessions(schedule, timer)
+  const change = timerSettingsChange(signal, schedule, {
     cronExpr: acc.cron_expr ?? '', isStarted: acc.is_started, supplement: acc.supplement, brokerOptions: acc.broker_options,
   }, { cronExpr: cronNext, autoOn: timer.autoOn, supplement, gmSessions })
-  const err = timerEditorError(timer) || (signal && timer.autoOn && !cronNext ? '请至少设置一个计算时点' : null)
+  const err = timerEditorError(timer, schedule) || (signal && timer.autoOn && !cronNext ? '请至少设置一个计算时点' : null)
   const changes = change ? [
     change.patch.is_started === false ? '暂停自动执行' : !signal && !cronNext ? '关闭自动调仓节奏' : '定时任务已改',
   ] : []
 
   // 与总览入口同构摘要（随草稿变）。
   const timerSummary = cronNext.trim()
-    ? describeCron(scheduleKind, cronNext, descriptor.schedule.night, gmSessions) ?? '自定义执行节奏'
+    ? describeCron(schedule, cronNext, gmSessions) ?? '自定义执行节奏'
     : undefined
 
   const save = () => {
@@ -91,9 +89,7 @@ export function AccountTimerSettings({ account: acc, onRefresh, onSavingChange }
       <div className="min-h-0 flex-1 overflow-auto">
         <TimerEditor
           brokerType={acc.broker_type}
-          scheduleBroker={descriptor.broker_type}
-          scheduleKind={scheduleKind}
-          nightSchedule={descriptor.schedule.night}
+          market={market}
           value={timer}
           layout="page"
           scheduleSummary={timerSummary}

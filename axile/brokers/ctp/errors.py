@@ -1,9 +1,6 @@
 """柜台请求与连接恢复错误。"""
 
-from datetime import datetime
-
 from axile.brokers.connection_presentation import connection_problem
-from axile.brokers.connection_state import ConnectionObservation
 
 
 def _session_problem(label, summary, facts):
@@ -50,31 +47,3 @@ class CtpTraderFrontDisconnected(CtpSessionRecoveryRequired):
     """交易前置报告链路断开，保留 SDK 原因码。"""
 
     trader_disconnected = True
-
-
-def post_close_trader_disconnect(observation: ConnectionObservation) -> bool:
-    """只标记已确认收盘的交易前置断线，执行中的通知仍由存储判断。"""
-    if (observation.error or {}).get("exception_type") != CtpTraderFrontDisconnected.__name__:
-        return False
-    from axile.brokers.schedule_clock import (
-        CN_FUTURES_DAY_PREPARE,
-        CN_FUTURES_NIGHT_PREPARE,
-        SCHEDULER_TIMEZONE,
-        day_windows,
-        overnight_windows,
-        parse_hhmm,
-    )
-    from axile.shared.market_calendar import CalendarDecisionStatus, evaluate_broker_calendar_day, schedule_windows
-
-    local = datetime.fromisoformat(observation.observed_at).astimezone(SCHEDULER_TIMEZONE)
-    windows = schedule_windows("ctp")
-    day_close = max(parse_hhmm(end) for _, end in day_windows(windows))
-    night_close = max(parse_hhmm(end) for _, end in overnight_windows(windows))
-    # 从盘前准备到整场收盘均需在线，包括日盘午休。
-    clock = local.time()
-    if not (night_close <= clock < CN_FUTURES_DAY_PREPARE or day_close <= clock < CN_FUTURES_NIGHT_PREPARE):
-        return False
-    return evaluate_broker_calendar_day("ctp", local.date()).status in {
-        CalendarDecisionStatus.AVAILABLE_OPEN,
-        CalendarDecisionStatus.AVAILABLE_CLOSED,
-    }

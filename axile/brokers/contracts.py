@@ -13,6 +13,7 @@ from axile.brokers.connection_progress import ConnectionStepDefinition as Connec
 from axile.brokers.market_data import MarketDataFactory
 from axile.brokers.simulation import SimulationAccount
 from axile.shared.futures_close_policy import FuturesCloseCapability
+from axile.shared.market import Market
 from axile.shared.models.account_config import BaseAccountConfig
 from axile.shared.order_param_model import OrderParamModel
 
@@ -28,7 +29,6 @@ DEFAULT_CLEAR_TIMEOUT_SECONDS = 120
 # 每批报告已核对的合约分钟数或委托数，包含查询后无法补齐的项。
 type HistoryAdvance = Callable[[int], None]
 type ExecutionBackend = Literal["process"]
-type ScheduleKind = Literal["continuous", "cn_stock", "cn_futures"]
 
 
 class ConnectionProgress(Protocol):
@@ -327,50 +327,9 @@ class BrokerAccountForm:
 
 
 @dataclass(kw_only=True, frozen=True)
-class BrokerCalendar:
-    """描述交易接口使用的共享交易日历。"""
-
-    calendar_id: Annotated[str, Meta(pattern="^[a-z][a-z0-9_-]*$")]
-    label: Annotated[str, Meta(min_length=1)]
-
-
-@dataclass(kw_only=True, frozen=True)
-class BrokerNightSchedule:
-    """描述交易接口快捷排程可合并的夜盘触发时点。"""
-
-    label: Annotated[str, Meta(min_length=1)]
-    range_label: Annotated[str, Meta(min_length=1)]
-    close: Annotated[tuple[str, ...], Meta(min_length=1)]
-    m15: Annotated[tuple[str, ...], Meta(min_length=1)]
-    m60: Annotated[tuple[str, ...], Meta(min_length=1)]
-
-
-@dataclass(kw_only=True, frozen=True)
-class BrokerSessionWindow:
-    """一条左闭右开的交易接口可报单窗，时刻为 ``HH:MM``."""
-
-    start: Annotated[str, Meta(pattern="^\\d{2}:\\d{2}$")]
-    end: Annotated[str, Meta(pattern="^\\d{2}:\\d{2}$")]
-
-
-@dataclass(kw_only=True, frozen=True)
-class BrokerSchedule:
-    """描述交易接口采用的公共定时规则类型与可报单窗.
-
-    ``windows`` 是调度市场钟：空元组表示连续交易；隔夜窗 ``start >= end``。
-    节奏 crontab 由频率在这些窗内对齐，真正能否下单还要看交易日历。
-    """
-
-    kind: ScheduleKind
-    night: BrokerNightSchedule | None = None
-    windows: tuple[BrokerSessionWindow, ...] = ()
-
-
-@dataclass(kw_only=True, frozen=True)
 class BrokerPortfolioPreset:
-    """描述组合向导中某市场的名称与示例标的."""
+    """描述组合向导的示例标的."""
 
-    market_label: Annotated[str, Meta(min_length=1)]
     example_symbols: Annotated[tuple[str, ...], Meta(min_length=1)]
 
 
@@ -406,8 +365,8 @@ class BrokerDescriptor:
         交易接口用途简述。
     icon : str
         前端图标目录中的图标标识。
-    market : str
-        交易接口所属市场类别。
+    market : Market | None
+        交易接口所属市场，调仓信号由账户选择市场。
     currency : str
         账户权益默认计价币种。
     units : BrokerUnits
@@ -420,22 +379,20 @@ class BrokerDescriptor:
         可配置杠杆范围。
     account_form : BrokerAccountForm
         账户连接表单定义。
-    schedule : BrokerSchedule
-        交易接口在公共前端采用的定时规则类型。
-    calendar : BrokerCalendar | None
-        交易接口使用的共享交易日历；为空表示无需交易日历。
+    valuation : str | None
+        实时权益估值方式，未声明时不估算。
     portfolio : BrokerPortfolioPreset
-        组合向导使用的市场名称与示例标的。
+        组合向导使用的示例标的。
     """
 
     broker_type: Annotated[str, Meta(pattern="^[a-z][a-z0-9_-]*$")]
     label: Annotated[str, Meta(min_length=1)]
     description: Annotated[str, Meta(min_length=1)]
     icon: Annotated[str, Meta(min_length=1)]
-    market: Annotated[str, Meta(min_length=1)] | None
+    market: Market | None
     currency: Annotated[str, Meta(min_length=1)]
     cash_flow_sync: bool = False
-    realtime_equity: bool = False
+    valuation: Literal["stock", "futures", "wallet"] | None = None
     equity_help: str = ""
     units: BrokerUnits = field(default_factory=BrokerUnits)
     ui: BrokerUi = field(default_factory=BrokerUi)
@@ -444,8 +401,6 @@ class BrokerDescriptor:
     defaults: BrokerDefaults
     leverage: BrokerLeverage
     account_form: BrokerAccountForm
-    schedule: BrokerSchedule
-    calendar: BrokerCalendar | None = None
     connection_steps: tuple[ConnectionStepDefinition, ...] = ()
     connection_validation: BrokerConnectionValidation | None = None
     portfolio: BrokerPortfolioPreset | None

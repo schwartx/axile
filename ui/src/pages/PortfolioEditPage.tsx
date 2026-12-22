@@ -46,7 +46,7 @@ import {
 import { SIGNAL_BROKER } from '@/features/signal/signalData'
 import { triggerExecute } from '@/lib/api/executions'
 import { useDomainStore } from '@/stores/domain'
-import { useBrokerCatalogStore } from '@/stores/brokers'
+import { marketLabel, useBrokerCatalogStore } from '@/stores/brokers'
 import { useLiveExecStore } from '@/stores/liveExec'
 import { useNavigationStore, useToastStore } from '@/stores/ui'
 
@@ -363,7 +363,7 @@ export function PortfolioEditPage() {
               event.currentTarget.blur()
             }}
           />
-          {head?.market && <Chip className="max-w-32 shrink-0 truncate">{head.market}</Chip>}
+          {head?.market && <Chip className="max-w-32 shrink-0 truncate">{marketLabel(head.market)}</Chip>}
           <Pencil size={13} aria-hidden className="shrink-0 text-ink-3" />
         </label>
       </nav>, pageHeader,

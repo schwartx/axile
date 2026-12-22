@@ -1,4 +1,4 @@
-import type { GMSessions } from '@/features/setup/cron'
+import type { GMSessions, MarketSchedule } from '@/features/setup/cron'
 import type { ConnectionRun } from '@/lib/api/connectionProgress'
 /**
  * 手写 API DTO —— 对齐后端 `axile/shared/db/models` 的 *Public 模型。
@@ -128,6 +128,12 @@ export interface SimulationAccount {
   short_leverage: number
 }
 
+export interface Market {
+  id: string
+  label: string
+  schedule: MarketSchedule
+}
+
 export interface BrokerCapability {
   realtime_equity?: boolean
   equity_help?: string
@@ -151,26 +157,10 @@ export interface BrokerCapability {
   missing_packages: string[]
   /** 安装该交易接口依赖所用 extra 名（`uv sync --extra <extra>`）。 */
   install_extra: string | null
-  calendar: {
-    calendar_id: string
-    label: string
-  } | null
   portfolio: {
-    market_label: string
     example_symbols: string[]
   } | null
-  market: string | null
-  schedule: {
-    kind: 'continuous' | 'cn_stock' | 'cn_futures'
-    windows?: { start: string; end: string }[]
-    night?: {
-      label: string
-      range_label: string
-      close: string[]
-      m15: string[]
-      m60: string[]
-    } | null
-  }
+  market: Market | null
   currency: string
   units: {
     quantity_kind: 'share' | 'contract' | 'base_asset' | 'custom'

@@ -8,7 +8,7 @@ import {
   portfolioTemplate,
 } from '@/features/portfolio/portfolioMarkets'
 import { createPortfolio, createPortfolioCopy } from '@/lib/api/portfolios'
-import { useBrokerCatalogStore } from '@/stores/brokers'
+import { marketLabel, useBrokerCatalogStore } from '@/stores/brokers'
 import { useDomainStore } from '@/stores/domain'
 import { useToastStore } from '@/stores/ui'
 import type { Portfolio, PortfolioLite } from '@/types/api'
@@ -23,12 +23,14 @@ export function CreatePortfolioModal({
   onClose,
   onCreated,
   duplicateFrom = null,
+  accountMarket,
 }: {
   open: boolean
   onClose: () => void
   /** 已创建的组合；由调用方决定去向（进编辑器 / 选入账户向导）。 */
   onCreated: (created: Portfolio) => void
   duplicateFrom?: PortfolioLite | null
+  accountMarket?: string
 }) {
   const brokers = useBrokerCatalogStore((state) => state.brokers)
   const loading = useBrokerCatalogStore((state) => state.loading)
@@ -37,7 +39,7 @@ export function CreatePortfolioModal({
   const refreshPortfolios = useDomainStore((state) => state.refreshPortfolios)
   const toast = useToastStore((state) => state.toast)
 
-  const markets = portfolioMarketOptions(brokers ?? [])
+  const markets = portfolioMarketOptions(brokers ?? []).filter(option => !accountMarket || option.value === accountMarket)
   const [name, setName] = useState('')
   const [market, setMarket] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -70,7 +72,7 @@ export function CreatePortfolioModal({
         ? await createPortfolioCopy(duplicateFrom, name.trim())
         : await createPortfolio({
             name: name.trim(),
-            market: selected!.label,
+            market: selected!.value,
             custom_calc_py_code: portfolioTemplate(selected!),
           })
       toast(duplicateFrom ? '组合已复制' : '组合已创建')
@@ -128,7 +130,7 @@ export function CreatePortfolioModal({
           <span className="text-xs text-ink-3">创建后固定，不可更改</span>
         </div>
         {duplicateFrom ? (
-          <div className="rounded-lg bg-field px-3 py-2 text-sm">{duplicateFrom.market}</div>
+          <div className="rounded-lg bg-field px-3 py-2 text-sm">{marketLabel(duplicateFrom.market)}</div>
         ) : (
           <>
             <MarketChoiceGroup value={market} options={markets} onChange={(value) => {

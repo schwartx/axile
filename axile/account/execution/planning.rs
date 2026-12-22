@@ -16,7 +16,8 @@ use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
 };
-pub(crate) type Market = (String, bool, i64, u16, Option<i64>);
+use crate::runtime::clock::Local;
+use axile_accounting::market::{MarketSession, ProductSession};
 pub(super) struct PreparedExecution {
     pub start: engine::Start,
     pub deadlines: Arc<engine::Deadlines>,
@@ -42,28 +43,11 @@ pub(super) struct Inputs {
     pub stock_session: Option<Py<super::context::StockSession>>,
 }
 
-pub(crate) fn deadlines(market: Market, symbols: Vec<String>) -> Result<engine::Deadlines, String> {
-    let (session, open, midnight, now, end) = market;
-    if !open {
-        return Ok(HashMap::new());
-    }
-    if session != "cn_futures" {
-        return Ok(symbols.into_iter().map(|s| (s, end)).collect());
-    }
+pub(crate) fn deadlines(market: &MarketSession, now: Local, symbols: Vec<String>) -> Result<engine::Deadlines, String> {
     let mut allowed = HashMap::new();
     for symbol in symbols {
-        let unknown = || format!("{symbol} 未配置合约交易时段");
-        // 风控范围可以写品种代码，报单窗口只接受带月份的合约。
-        let local = symbol.rsplit('.').next().unwrap_or_default();
-        axile_accounting::futures::contract_prefix(local).ok_or_else(unknown)?;
-        let (_, _, windows) =
-            axile_accounting::china_futures::scope(&symbol).ok_or_else(unknown)?;
-        if let Some(stop) = windows
-            .iter()
-            .find_map(|&(start, end)| engine::session_end(start, end, now))
-        {
-            let close = midnight + i64::from(stop) * 60;
-            allowed.insert(symbol, Some(close));
+        if let ProductSession::Open(end) = market.product_session(&symbol, now)? {
+            allowed.insert(symbol, end);
         }
     }
     Ok(allowed)
@@ -115,12 +99,13 @@ pub(super) fn prepare_plan(
     facts: &serde_json::Value,
     clearing: bool,
     product_controls: bool,
-    market: Market,
+    market: &MarketSession,
+    now: Local,
 ) -> crate::runtime::Result<PreparedExecution> {
     let mut targets = targets(facts, product_controls, codes(facts, "portfolio_closed_symbols"))?;
     let rows = targets.candidates(&held, |_| true);
     let symbols = rows.iter().filter(|r| !r.3).map(|r| r.0.clone()).collect();
-    let deadlines = Arc::new(deadlines(market, symbols).map_err(crate::runtime::Error::invalid)?);
+    let deadlines = Arc::new(deadlines(market, now, symbols).map_err(crate::runtime::Error::invalid)?);
     let all_closed = !rows.is_empty() && deadlines.is_empty();
     targets.restrict(deadlines.clone(), rows);
     Ok(PreparedExecution {
@@ -136,12 +121,13 @@ fn night_plan_excludes_day_only_holdings_and_stops_at_gold_close() {
         "curr_target": {"au2612": 1}, "last_target": {},
         "portfolio_closed_symbols": [], "forbidden_symbols": [], "risk_symbols": []
     });
-    let midnight = 86400;
-    let close = midnight + 95400;
-    let market = ("cn_futures".into(), true, midnight, 22 * 60, Some(close));
-    let plan = prepare_plan(HashSet::from(["IF2609".into()]), &facts, false, false, market).unwrap();
+    let now: Local = "2026-12-18T22:00:00+08:00".parse().unwrap();
+    let close = "2026-12-19T02:30:00+08:00".parse::<Local>().unwrap().timestamp();
+    let schedule = axile_accounting::market::MarketSchedule::CnFutures;
+    let market = schedule.market_session(now, &schedule.windows(|_| false));
+    let plan = prepare_plan(HashSet::from(["IF2609".into()]), &facts, false, false, &market, now).unwrap();
     assert_eq!(plan.start.targets.closed_symbols(), ["IF2609"]);
-    assert!(!allows(&plan.deadlines, "IF2609", (midnight + 22 * 3600) as f64));
+    assert!(!allows(&plan.deadlines, "IF2609", now.timestamp() as f64));
     assert!(allows(&plan.deadlines, "au2612", (close - 1) as f64));
     assert!(!allows(&plan.deadlines, "au2612", close as f64));
 }

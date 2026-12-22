@@ -7,6 +7,8 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from axile.brokers import CN_STOCK, find_market
+
 DEFAULT_ACCOUNT_NOTIFICATION_CODE = '''import os
 
 from axile.shared.feishu import push_feishu_card
@@ -273,13 +275,14 @@ def build_signal_feishu_card(
     title = f"{'【测试】' if is_test else ''}{account[:48]} · 调仓信号"
     timestamp = datetime.fromisoformat(at).astimezone(ZoneInfo("Asia/Shanghai")).strftime("%m-%d %H:%M") if at else ""
     trigger = {"manual": "手动生成", "scheduler": "定时生成"}.get(trigger_source)
-    subtitle = " · ".join(filter(None, (market, trigger, timestamp, status)))
+    selected = find_market(market)
+    subtitle = " · ".join(filter(None, (selected.label if selected else market, trigger, timestamp, status)))
     for limit in (30, 15, 5, 1):
         elements = _signal_elements(
             targets,
             unit,
             error=error,
-            lots=market == "A股",
+            lots=selected == CN_STOCK,
             adjustment=adjustment,
             node_change=node_change,
             ledger=follow_ledger,

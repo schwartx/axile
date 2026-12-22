@@ -1,15 +1,10 @@
-"""补发的日历判断、调度与提交后副作用；持久化由原生业务事务完成。"""
+"""补发组的配置指纹、取消和恢复。"""
 
 import hashlib
 import json
-from datetime import datetime
-from typing import Any
 
-from axile.algorithms.utils.clock import clock_now
-from axile.brokers.schedule_clock import SCHEDULER_TIMEZONE
+from axile.algorithms.utils.clock import SCHEDULER_TIMEZONE, clock_now
 from axile.shared.db.models import Account
-from axile.shared.db.models.base import new_execution_id
-from axile.shared.market_calendar import CalendarDecisionStatus
 from axile.shared.native_store import native_operation
 from axile.shared.serialization import to_payload
 
@@ -20,34 +15,6 @@ def fingerprint(account: Account) -> str:
     value = [account.cron_expr, to_payload(account.supplement), str(account.broker_type), account.portfolio_id]
     value.append(account.broker_options)
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
-
-
-def calendar_context(account, market) -> dict[str, Any]:
-    """受理和启动共用本次交易日判断，等待期间只比较截止时间。"""
-    now = clock_now(tz=SCHEDULER_TIMEZONE)
-    status = market.status if market.allows(now) else CalendarDecisionStatus.AVAILABLE_CLOSED
-    return {"now": now.isoformat(), "calendar_status_by_broker": {account.broker_type: str(status)}}
-
-
-async def create_group(account: Account, base: datetime, next_base: datetime | None, closes_at):
-    """保存最早补发时刻，原生事务重验配置并按主调仓点去重。"""
-    from axile.main.supplement_plan import plan_steps
-
-    assert account.supplement is not None
-    planned, expires = plan_steps(account.supplement, base, next_base, closes_at)
-    group = {
-        "id": new_execution_id(),
-        "fingerprint": fingerprint(account),
-        "base_scheduled_at": base.isoformat(),
-        "expires_at": expires.isoformat(),
-        "configured_count": account.supplement.count,
-        "effective_count": len(planned) - 1,
-    }
-    steps = [
-        {"id": new_execution_id(), "group_id": group["id"], "index": index, "scheduled_at": when.isoformat()}
-        for index, when in enumerate(planned)
-    ]
-    return await native_operation("supplement_create_group", {"account_id": account.id, "group": group, "steps": steps})
 
 
 async def cancel_groups(account_id: int, reason: str, *, pending_step: str | None = None) -> bool:

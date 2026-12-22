@@ -77,7 +77,7 @@ import { shortErrorReason } from '@/lib/errorInfo'
 import { displayCurrencyUnit, fmtMoney } from '@/lib/format'
 import { describeCron } from '@/features/setup/cron'
 import { useToastStore } from '@/stores/ui'
-import { useBrokerDescriptor } from '@/stores/brokers'
+import { useBrokerDescriptor, useMarket } from '@/stores/brokers'
 import type { Account, AccountOverview } from '@/types/api'
 import { TargetSnapshotControl } from '@/features/portfolio/TargetSnapshotControl'
 import { portfolioTargetSummary } from '@/features/portfolio/portfolioCardSummary'
@@ -128,8 +128,7 @@ export function AccountDetail({
   const [scope, setScope] = useState<Scope>({})
   const { ledger, estimate, toggle, estimateEnabled } = useEquityEstimate(accountId, brokerDescriptor, false, scope, item.ledger)
   const currentOrders = useCurrentOrders(accountId, ledger, setScope)
-  const brokerSchedule = brokerDescriptor?.schedule
-  const scheduleKind = brokerSchedule?.kind
+  const marketSchedule = useMarket(item.market)?.schedule
   // 组合名：领域 store 已在应用根加载（PortfolioLite 带 name），取名不增请求；未加载/找不到退回 #id。
   const portfolios = useDomainStore((s) => s.portfolios)
 
@@ -229,7 +228,7 @@ export function AccountDetail({
   // 定时任务：把存储的 crontab 反解成设置向导同款人话（命中预设时如「每 15 分钟 · 补发 2 次」）；
   // 命不中则退为「自定义执行节奏」。未来时刻统一使用服务端 CronTrigger 真源，不在此处近似推算。
   const cronExpr = account.data?.cron_expr ?? ''
-  const cronHuman = cronExpr && scheduleKind ? describeCron(scheduleKind, cronExpr, brokerSchedule?.night, account.data?.broker_options.gm) : null
+  const cronHuman = cronExpr && marketSchedule ? describeCron(marketSchedule, cronExpr, account.data?.broker_options.gm) : null
 
   // Hero 配置带（杠杆 / 品种控制 / 算法）：取自本组件已在轮询的账户详情，零新增请求。
   // 配置事实而非盈亏或偏离：中性色、零动效；每项兼作对应编辑分区的入口。

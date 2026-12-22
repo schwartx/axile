@@ -1,24 +1,20 @@
-/**
- * 定时任务 → crontab 编译（从原型移植为纯函数）。
- *
- * 第一性原理：执行时刻 = 账户节奏 ∩ 交易接口市场钟（左闭右开可报单窗）。
- * 每段开盘先打一枪，再按频率走；A 股不补临收点，期货保留收盘对齐。
- * 前台只给频率/补发，时刻从市场钟推出来再编成 crontab（北京时间）。
- * 多条规则用 ``|`` 拼接（后端 `parse_cron_expr` 支持）。
- */
+/** 账户快捷时点由原生调度器提供。这里仅编辑和回显已保存的五字段 Cron。 */
 
 export type GMSessions = Record<'opening_cancelable' | 'opening_locked' | 'closing_auction' | 'after_hours', { enabled: boolean; time: string }>
 
-export function defaultGMSessions(): GMSessions {
-  return {
-    opening_cancelable: { enabled: false, time: '09:15' },
-    opening_locked: { enabled: false, time: '09:20' },
-    closing_auction: { enabled: false, time: '14:57' },
-    after_hours: { enabled: false, time: '15:05' },
-  }
-}
+export type StockPhases = Record<keyof GMSessions, { start: string; last: string; end: string; label: string }>
 
-export type ScheduleKind = 'continuous' | 'cn_stock' | 'cn_futures'
+export type MarketSchedule = {
+  windows?: { start: string; end: string }[]
+  night?: NightSchedule | null
+  phases?: StockPhases
+} & (
+  | { kind: 'unrestricted' }
+  | { kind: 'cn_stock' | 'cn_futures'; day: Record<'open' | 'close' | 'm15' | 'm30' | 'm60' | 'm120', string[]> }
+)
+
+export const UNRESTRICTED: MarketSchedule = { kind: 'unrestricted' }
+export type ScheduleKind = MarketSchedule['kind']
 
 export interface NightSchedule {
   label: string
@@ -35,14 +31,14 @@ export type CustomFreq = 'm15' | 'm30' | 'm60' | 'm120' | 'm240' | 'd1'
 export type Anchor = 'open' | 'close'
 
 export const SCHEDULE_NAME: Record<ScheduleKind, string> = {
-  continuous: '全天候',
+  unrestricted: '无规则限制',
   cn_stock: 'A股',
   cn_futures: '期货',
 }
 
 /** 各调度类型默认预设 id。 */
 export const DEFAULT_PRESET: Record<ScheduleKind, string> = {
-  continuous: 'd1',
+  unrestricted: 'd1',
   cn_futures: 'close',
   cn_stock: 'open',
 }
@@ -53,145 +49,15 @@ export const DEFAULT_FUTURES_CRON = [
   '8,16,18,20,31,33,35,46,48,50 9,21 * * *',
 ].join(' | ')
 
-/** 期货快捷节奏默认并入夜盘；A 股 / 连续交易没有夜盘开关。 */
+/** 期货快捷节奏默认并入夜盘；A 股 / 无规则限制没有夜盘开关。 */
 export function defaultNightOn(market: ScheduleKind): boolean {
   return market === 'cn_futures'
 }
 
-/** 交易接口市场钟（左闭右开）。空数组 = 连续交易。 */
-export interface SessionWindow {
-  start: string
-  end: string
-}
-
-const CLOCK_WINDOWS: Record<ScheduleKind, SessionWindow[]> = {
-  continuous: [],
-  cn_stock: [
-    { start: '09:30', end: '11:30' },
-    { start: '13:00', end: '14:57' },
-  ],
-  cn_futures: [
-    { start: '09:00', end: '11:30' },
-    { start: '13:00', end: '15:15' },
-    { start: '21:00', end: '02:30' },
-  ],
-}
-
-const SESSION_OPEN: Record<Exclude<ScheduleKind, 'continuous'>, string> = {
-  cn_stock: '09:30',
-  cn_futures: '09:00',
-}
-const SESSION_CLOSE: Record<Exclude<ScheduleKind, 'continuous'>, string> = {
-  cn_stock: '14:50',
-  cn_futures: '14:55',
-}
-
-function parseHm(value: string): number {
-  const [hour, minute] = value.split(':').map(Number)
-  return hour * 60 + minute
-}
-
-function fromMinutes(total: number): string {
-  const wrapped = ((total % (24 * 60)) + 24 * 60) % (24 * 60)
-  return `${String(Math.floor(wrapped / 60)).padStart(2, '0')}:${String(wrapped % 60).padStart(2, '0')}`
-}
-
-function isOvernight(window: SessionWindow): boolean {
-  return parseHm(window.start) >= parseHm(window.end)
-}
-
-function spanMinutes(window: SessionWindow): number {
-  const start = parseHm(window.start)
-  const end = parseHm(window.end)
-  return start < end ? end - start : 24 * 60 - start + end
-}
-
-function windowContains(window: SessionWindow, label: string): boolean {
-  const clock = parseHm(label)
-  const start = parseHm(window.start)
-  const end = parseHm(window.end)
-  if (start < end) return start <= clock && clock < end
-  return clock >= start || clock < end
-}
-
-function hhmmInWindows(label: string, windows: SessionWindow[]): boolean {
-  return windows.length === 0 || windows.some((window) => windowContains(window, label))
-}
-
-function barWindows(kind: ScheduleKind, windows: SessionWindow[]): SessionWindow[] {
-  if (kind !== 'cn_futures') return windows
-  return windows.map((window) => (window.start === '13:00' && window.end === '15:15' ? { start: window.start, end: '15:00' } : window))
-}
-
-function rhythmTimes(kind: ScheduleKind, windows: SessionWindow[], freq: number, clock: SessionWindow[] = windows): string[] {
-  const seen: string[] = []
-  const known = new Set<string>()
-  for (const window of windows) {
-    const begin = parseHm(window.start)
-    const span = spanMinutes(window)
-    const bases: number[] = []
-    let step = 0
-    while (step < span) {
-      bases.push(step)
-      step += freq
-    }
-    if (kind === 'cn_futures' && step === span) {
-      const boundary = fromMinutes(begin + span)
-      bases.push(hhmmInWindows(boundary, clock) ? span : span - 1)
-    }
-    for (const base of bases) {
-      const label = fromMinutes(begin + base)
-      if (!hhmmInWindows(label, clock) || known.has(label)) continue
-      known.add(label)
-      seen.push(label)
-    }
-  }
-  return seen
-}
-
-function applyOffsets(times: string[], windows: SessionWindow[], offs: number[]): string[] {
-  const seen: string[] = []
-  const known = new Set<string>()
-  for (const time of times) {
-    for (const offset of offs) {
-      const [hour, minute] = time.split(':').map(Number)
-      const label = fromMinutes(hour * 60 + minute + offset)
-      if ((offset !== 0 && !hhmmInWindows(label, windows)) || known.has(label)) continue
-      known.add(label)
-      seen.push(label)
-    }
-  }
-  return seen
-}
-
-function sessionTimes(kind: Exclude<ScheduleKind, 'continuous'>, freq: 15 | 30 | 60 | 120): string[] {
-  const clock = CLOCK_WINDOWS[kind]
-  return rhythmTimes(
-    kind,
-    barWindows(kind, clock).filter((window) => !isOvernight(window)),
-    freq,
-    clock,
-  )
-}
-
-/** 补发偏移集合：0（到点）+ N 次每隔 M 分。 */
-function supOffsets(supN: number, supM: number): number[] {
-  return [0, ...Array.from({ length: supN }, (_, k) => (k + 1) * supM)]
-}
-
-/** 连续交易：分钟基点 + 偏移 → 同小时内分钟列表。 */
-function continuousMinutes(base: number[], offs: number[]): string {
-  return [...new Set(base.flatMap((b) => offs.map((o) => (b + o) % 60)))].sort((a, b) => a - b).join(',')
-}
-
-/** 一组 HH:MM × 偏移集 → 按分钟分组的 cron 列表。 */
-function timesToCron(times: string[], dow: string, offs: number[], windows: SessionWindow[] = []): string[] {
-  const points = windows.length ? applyOffsets(times, windows, offs) : times.flatMap((time) => {
-    const [hour, minute] = time.split(':').map(Number)
-    return offs.map((offset) => fromMinutes(hour * 60 + minute + offset))
-  })
+/** 按分钟合并时点。补发次数和间隔独立保存，不写入 Cron。 */
+function timesToCron(times: string[], dow = '*'): string[] {
   const byMin: Record<number, number[]> = {}
-  for (const point of points) {
+  for (const point of times) {
     const [hour, minute] = point.split(':').map(Number)
     ;(byMin[minute] = byMin[minute] || []).push(hour)
   }
@@ -201,54 +67,41 @@ function timesToCron(times: string[], dow: string, offs: number[], windows: Sess
     .map((minute) => `${minute} ${[...new Set(byMin[minute])].sort((a, b) => a - b).join(',')} * * ${dow}`)
 }
 
-export interface Preset {
+interface Preset {
   id: string
   label: string
   sub?: string
-  build: (offs: number[]) => string[]
+  cron: string[]
 }
 
-/** 市场感知的快捷预设。 */
-export const PRESETS: Record<ScheduleKind, Preset[]> = {
-  continuous: [
-    { id: 'm15', label: '每 15 分钟', sub: '每 15 分', build: (o) => [`${continuousMinutes([0, 15, 30, 45], o)} * * * *`] },
-    { id: 'h1', label: '每小时', sub: ':00 起', build: (o) => [`${continuousMinutes([0], o)} * * * *`] },
-    { id: 'h4', label: '每 4 小时', sub: '*/4 时', build: (o) => [`${continuousMinutes([0], o)} */4 * * *`] },
-    { id: 'd1', label: '每天', sub: '08:00', build: (o) => [`${continuousMinutes([0], o)} 8 * * *`] },
-  ],
-  cn_stock: [
-    { id: 'open', label: '每交易日 · 开盘', sub: '09:30', build: (o) => timesToCron([SESSION_OPEN.cn_stock], '*', o, CLOCK_WINDOWS.cn_stock) },
-    { id: 'close', label: '每交易日 · 临收', sub: '14:50', build: (o) => timesToCron([SESSION_CLOSE.cn_stock], '*', o, CLOCK_WINDOWS.cn_stock) },
-    { id: 'm15', label: '盘中每 15 分', build: (o) => timesToCron(sessionTimes('cn_stock', 15), '*', o, CLOCK_WINDOWS.cn_stock) },
-    { id: 'm30', label: '盘中每 30 分', build: (o) => timesToCron(sessionTimes('cn_stock', 30), '*', o, CLOCK_WINDOWS.cn_stock) },
-    { id: 'm60', label: '盘中每 60 分', build: (o) => timesToCron(sessionTimes('cn_stock', 60), '*', o, CLOCK_WINDOWS.cn_stock) },
-  ],
-  cn_futures: [
-    { id: 'close', label: '日盘收盘', sub: '14:55', build: (o) => timesToCron([SESSION_CLOSE.cn_futures], '*', o, CLOCK_WINDOWS.cn_futures) },
-    { id: 'm15', label: '日盘每 15 分', build: (o) => timesToCron(sessionTimes('cn_futures', 15), '*', o, CLOCK_WINDOWS.cn_futures) },
-    { id: 'm60', label: '日盘每 60 分', build: (o) => timesToCron(sessionTimes('cn_futures', 60), '*', o, CLOCK_WINDOWS.cn_futures) },
-  ],
-}
-
-/** 由所选预设 + 补发参数编译出 cron 列表。 */
-export function buildCronList(
-  market: ScheduleKind,
-  presetIds: string[],
-  supN: number,
-  supM: number,
-  night?: NightSchedule | null,
-  nightOn = false,
-): string[] {
-  const offs = supOffsets(supN, supM)
-  let out: string[] = []
-  for (const id of presetIds) {
-    const p = PRESETS[market].find((x) => x.id === id)
-    if (p) out = out.concat(p.build(offs))
-    if (nightOn && night && (id === 'close' || id === 'm15' || id === 'm60')) {
-      out = out.concat(timesToCron(night[id], '*', offs, CLOCK_WINDOWS.cn_futures))
-    }
+export function presets(schedule: MarketSchedule): Preset[] {
+  if (schedule.kind === 'unrestricted') {
+    return [
+      { id: 'm15', label: '每 15 分钟', sub: '每 15 分', cron: ['0,15,30,45 * * * *'] },
+      { id: 'h1', label: '每小时', sub: ':00 起', cron: ['0 * * * *'] },
+      { id: 'h4', label: '每 4 小时', sub: '*/4 时', cron: ['0 */4 * * *'] },
+      { id: 'd1', label: '每天', sub: '08:00', cron: ['0 8 * * *'] },
+    ]
   }
-  return [...new Set(out)]
+  const { day } = schedule
+  return schedule.kind === 'cn_stock' ? [
+    { id: 'open', label: '每交易日 · 开盘', sub: day.open[0], cron: timesToCron(day.open) },
+    { id: 'close', label: '每交易日 · 临收', sub: day.close[0], cron: timesToCron(day.close) },
+    { id: 'm15', label: '盘中每 15 分', cron: timesToCron(day.m15) },
+    { id: 'm30', label: '盘中每 30 分', cron: timesToCron(day.m30) },
+    { id: 'm60', label: '盘中每 60 分', cron: timesToCron(day.m60) },
+  ] : [
+    { id: 'close', label: '日盘收盘', sub: day.close[0], cron: timesToCron(day.close) },
+    { id: 'm15', label: '日盘每 15 分', cron: timesToCron(day.m15) },
+    { id: 'm60', label: '日盘每 60 分', cron: timesToCron(day.m60) },
+  ]
+}
+
+function presetCron(preset: Preset, night?: NightSchedule | null): string[] {
+  const { id, cron } = preset
+  return night && (id === 'close' || id === 'm15' || id === 'm60')
+    ? [...cron, ...timesToCron(night[id])]
+    : cron
 }
 
 /* ------------------ 高级：结构化时间规则 ------------------ */
@@ -266,7 +119,7 @@ export interface ScheduleRule {
   freq: CustomFreq
   /** HH:MM；日频必填，周期类可忽略。 */
   time: string
-  /** 周几掩码：0=日 … 6=六；空数组 = 调度默认（连续交易每天 / 时段市场工作日）。 */
+  /** 周几掩码：0=日 … 6=六；空数组 = 调度默认（无规则限制每天 / 时段市场工作日）。 */
   days: number[]
   /** 时段市场日频/4h 锚点（有合法 time 时优先用 time）。 */
   anchor: Anchor
@@ -313,35 +166,20 @@ export function daysToCronField(days: number[]): string {
 }
 
 /** 市场默认一条完整规则（进高级 / 重置用）。 */
-export function defaultScheduleRule(market: ScheduleKind): ScheduleRule {
-  if (market === 'continuous') {
-    return { id: newRuleId(), freq: 'd1', time: '08:00', days: [], anchor: 'open', draft: false }
-  }
-  if (market === 'cn_stock') {
-    return { id: newRuleId(), freq: 'd1', time: '09:30', days: [], anchor: 'open', draft: false }
-  }
-  return { id: newRuleId(), freq: 'd1', time: SESSION_CLOSE.cn_futures, days: [], anchor: 'close', draft: false }
+function defaultScheduleRule(schedule: MarketSchedule): ScheduleRule {
+  const anchor = schedule.kind === 'cn_futures' ? 'close' : 'open'
+  const time = schedule.kind === 'unrestricted' ? '08:00' : schedule.day[anchor][0]
+  return { id: newRuleId(), freq: 'd1', time, days: [], anchor, draft: false }
 }
 
-/** 由快捷预设 id 展开为一条高级规则。 */
-export function ruleFromPreset(market: ScheduleKind, presetId: string): ScheduleRule {
-  const base = defaultScheduleRule(market)
-  if (market === 'continuous') {
-    if (presetId === 'm15') return { ...base, id: newRuleId(), freq: 'm15', time: '00:00' }
-    if (presetId === 'h1') return { ...base, id: newRuleId(), freq: 'm60', time: '00:00' }
-    if (presetId === 'h4') return { ...base, id: newRuleId(), freq: 'm240', time: '00:00' }
-    return { ...base, id: newRuleId(), freq: 'd1', time: '08:00' }
+export function ruleFromPreset(schedule: MarketSchedule, presetId: string): ScheduleRule {
+  const rule = defaultScheduleRule(schedule)
+  if (schedule.kind !== 'unrestricted' && (presetId === 'open' || presetId === 'close')) {
+    return { ...rule, time: schedule.day[presetId][0], anchor: presetId }
   }
-  if (market === 'cn_stock') {
-    if (presetId === 'm15') return { ...base, id: newRuleId(), freq: 'm15', time: '00:00' }
-    if (presetId === 'm30') return { ...base, id: newRuleId(), freq: 'm30', time: '00:00' }
-    if (presetId === 'm60') return { ...base, id: newRuleId(), freq: 'm60', time: '00:00' }
-    if (presetId === 'close') return { ...base, id: newRuleId(), freq: 'd1', time: '14:50', anchor: 'close' }
-    return { ...base, id: newRuleId(), freq: 'd1', time: '09:30', anchor: 'open' }
-  }
-  if (presetId === 'm15') return { ...base, id: newRuleId(), freq: 'm15', time: '00:00' }
-  if (presetId === 'm60') return { ...base, id: newRuleId(), freq: 'm60', time: '00:00' }
-  return { ...base, id: newRuleId(), freq: 'd1', time: SESSION_CLOSE.cn_futures, anchor: 'close' }
+  const freq = presetId === 'h1' ? 'm60' : presetId === 'h4' ? 'm240' : presetId
+  return freq === 'm15' || freq === 'm30' || freq === 'm60' || freq === 'm240'
+    ? { ...rule, freq, time: '00:00' } : rule
 }
 
 /**
@@ -377,64 +215,16 @@ export function describeRule(rule: ScheduleRule): string {
   return dayBit ? `${core} · ${dayBit}` : core
 }
 
-/**
- * 将一条结构化规则编译为 crontab。
- *
- * 日频用 ``time``；周期类按市场 bar 表或连续交易整点表达式；``days`` 写入周字段。
- */
-export function compileScheduleRule(
-  market: ScheduleKind,
-  rule: ScheduleRule,
-  supN: number,
-  supM: number,
-): string[] {
+function compileScheduleRule(schedule: MarketSchedule, rule: ScheduleRule): string[] {
   if (!isRuleComplete(rule)) return []
-  const offs = supOffsets(supN, supM)
   const dow = daysToCronField(rule.days)
-
-  if (market === 'continuous') {
-    if (rule.freq === 'd1') {
-      return timesToCron([rule.time.trim()], dow, offs)
-    }
-    const base: Record<Exclude<CustomFreq, 'd1'>, number[]> = {
-      m15: [0, 15, 30, 45],
-      m30: [0, 30],
-      m60: [0],
-      m120: [0],
-      m240: [0],
-    }
-    const hr: Record<Exclude<CustomFreq, 'd1'>, string> = {
-      m15: '*',
-      m30: '*',
-      m60: '*',
-      m120: '*/2',
-      m240: '*/4',
-    }
-    const f = rule.freq as Exclude<CustomFreq, 'd1'>
-    return [`${continuousMinutes(base[f], offs)} ${hr[f]} * * ${dow}`]
+  if (rule.freq === 'd1') return timesToCron([rule.time.trim()], dow)
+  if (schedule.kind === 'unrestricted') {
+    const expression = { m15: '0,15,30,45 *', m30: '0,30 *', m60: '0 *', m120: '0 */2', m240: '0 */4' }
+    return [`${expression[rule.freq]} * * ${dow}`]
   }
-
-  const clock = CLOCK_WINDOWS[market]
-  const kind = market as Exclude<ScheduleKind, 'continuous'>
-  if (rule.freq === 'd1' || rule.freq === 'm240') {
-    if (rule.freq === 'd1' && isValidTime(rule.time)) {
-      return timesToCron([rule.time.trim()], dow, offs, clock)
-    }
-    const t = rule.anchor === 'close' ? SESSION_CLOSE[kind] : SESSION_OPEN[kind]
-    return timesToCron([t], dow, offs, clock)
-  }
-  const freq = rule.freq === 'm15' ? 15 : rule.freq === 'm30' ? 30 : rule.freq === 'm120' ? 120 : 60
-  return timesToCron(sessionTimes(kind, freq), dow, offs, clock)
-}
-
-/** 编译高级规则列表（跳过空槽）。 */
-export function compileScheduleRules(
-  market: ScheduleKind,
-  rules: ScheduleRule[],
-  supN: number,
-  supM: number,
-): string[] {
-  return rules.flatMap((r) => compileScheduleRule(market, r, supN, supM))
+  const key = rule.freq === 'm240' ? rule.anchor : rule.freq
+  return timesToCron(schedule.day[key], dow)
 }
 
 /**
@@ -460,33 +250,18 @@ export interface TimerIntent {
   selectedRuleId?: string
 }
 
-/**
- * 按当前 tab 收敛出 cron 列表。
-
- * Parameters
- * ----------
- * market : ScheduleKind
- *     目标市场。
- * t : TimerIntent
- *     定时意图。
- *
- * Returns
- * -------
- * string[]
- *     crontab 规则列表；均为空时返回空数组。
- */
-export function resolveCronList(market: ScheduleKind, t: TimerIntent, night?: NightSchedule | null): string[] {
-  const raw = t.rawCron.trim()
-  if (t.timerTab === 'custom') {
-    return raw
-      .split('|')
-      .map((s) => s.trim())
-      .filter(Boolean)
-  }
+/** 按当前编辑页签生成基础触发规则。 */
+export function resolveCronList(schedule: MarketSchedule, t: TimerIntent): string[] {
+  if (t.timerTab === 'custom') return t.rawCron.split('|').map((s) => s.trim()).filter(Boolean)
   if (t.timerTab === 'advanced' && t.scheduleRules?.length) {
-    return compileScheduleRules(market, t.scheduleRules, t.supN, t.supM)
+    return t.scheduleRules.flatMap(rule => compileScheduleRule(schedule, rule))
   }
-  return buildCronList(market, t.presetIds, t.supN, t.supM, night, Boolean(t.nightOn))
+  const choices = presets(schedule)
+  const out = t.presetIds.flatMap(id => {
+    const p = choices.find(choice => choice.id === id)
+    return p ? presetCron(p, t.nightOn ? schedule.night : null) : []
+  })
+  return [...new Set(out)]
 }
 
 /**
@@ -516,72 +291,6 @@ export function cronToExpr(list: string[]): string {
   return list.join(' | ')
 }
 
-/* ------------------ 下次触发预览 ------------------ */
-
-function matchField(expr: string, val: number): boolean {
-  if (expr === '*') return true
-  return expr.split(',').some((p) => {
-    if (p.includes('/')) {
-      const [rng, stp] = p.split('/')
-      const n = parseInt(stp, 10)
-      let lo = 0
-      let hi = 59
-      if (rng !== '*') {
-        if (rng.includes('-')) {
-          const a = rng.split('-')
-          lo = +a[0]
-          hi = +a[1]
-        } else lo = hi = +rng
-      }
-      return val >= lo && val <= hi && (val - lo) % n === 0
-    }
-    if (p.includes('-')) {
-      const a = p.split('-')
-      return val >= +a[0] && val <= +a[1]
-    }
-    return +p === val
-  })
-}
-
-function cronMatch(f: string[], d: Date): boolean {
-  const jsDay = d.getDay()
-  const cronDay = jsDay === 0 ? 6 : jsDay - 1
-  return (
-    matchField(f[0], d.getMinutes()) &&
-    matchField(f[1], d.getHours()) &&
-    matchField(f[2], d.getDate()) &&
-    matchField(f[3], d.getMonth() + 1) &&
-    matchField(f[4], cronDay)
-  )
-}
-
-/** 计算未来 count 个触发时刻（本地时钟近似，用于预览）。 */
-export function nextFires(list: string[], count: number): Date[] {
-  const F = list.map((c) => c.trim().split(/\s+/)).filter((a) => a.length === 5)
-  if (!F.length) return []
-  const res: Date[] = []
-  const d = new Date()
-  d.setSeconds(0, 0)
-  d.setMinutes(d.getMinutes() + 1)
-  for (let i = 0; i < 60 * 24 * 40 && res.length < count; i++) {
-    if (F.some((f) => cronMatch(f, d))) res.push(new Date(d))
-    d.setMinutes(d.getMinutes() + 1)
-  }
-  return res
-}
-
-/** 格式化触发时刻为「今天/明天 HH:MM」。 */
-export function fmtFire(d: Date): string {
-  const now = new Date()
-  const a = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-  const b = new Date(d.getFullYear(), d.getMonth(), d.getDate())
-  const diff = Math.round((b.getTime() - a.getTime()) / 864e5)
-  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-  const day =
-    diff === 0 ? '今天' : diff === 1 ? '明天' : diff === 2 ? '后天' : `周${'日一二三四五六'[d.getDay()]} ${d.getMonth() + 1}/${d.getDate()}`
-  return `${day} ${hm}`
-}
-
 /* ------------------ cron → 人话反解 ------------------ */
 
 /** 规范化单条 cron：把逗号列表排序去重，其余段原样，便于与正向编译产物字符串比对。 */
@@ -597,9 +306,6 @@ function normCronLine(line: string): string {
 function normCronSet(expr: string): string {
   return [...new Set(expr.split(/[|\n]/).map(normCronLine).filter(Boolean))].sort().join(' | ')
 }
-
-/** 补发档位（与设置向导下拉一致），用于穷举反解。 */
-const SUP_M = [1, 2, 3, 5]
 
 interface FixedCronTime {
   time: string
@@ -665,30 +371,19 @@ function describeCommonCron(expr: string): string | null {
  *
  * 仅匹配基础预设，其余尝试通用五段描述，不从偏移推断补发。
  *
- * @param market 目标市场，决定候选预设集。
+ * @param schedule 目标市场，决定候选预设集。
  * @param cronExpr 存储的 crontab（多条以 `|` 或换行分隔）。
  * @returns 人话短语；无法归类时为 ``null``。
  */
-export function describeCron(
-  market: ScheduleKind,
-  cronExpr: string,
-  night?: NightSchedule | null,
-  gmSessions?: GMSessions | null,
-): string | null {
+export function describeCron(schedule: MarketSchedule, cronExpr: string, gmSessions?: GMSessions | null): string | null {
   const target = normCronSet(cronExpr)
   if (!target) return null
-  for (const p of PRESETS[market]) {
-    for (const n of [0]) {
-      for (const m of SUP_M) {
-        for (const nightOn of night ? [false, true] : [false]) {
-          if (normCronSet(buildCronList(market, [p.id], n, m, night, nightOn).join(' | ')) !== target) continue
-          const time = p.sub && /^\d{1,2}:\d{2}$/.test(p.sub) ? ` ${p.sub}` : ''
-          const nightText = (nightOn ? ` · ${night?.label ?? '夜盘'}` : '')
-            + gmSessionsSummary(gmSessions)
-          return n > 0 ? `${p.label}${time}${nightText} · 补发 ${n} 次` : `${p.label}${time}${nightText}`
-        }
-      }
-    }
+  const hit = tryMatchPreset(schedule, target)
+  if (hit) {
+    const { label, sub } = hit.preset
+    const time = sub && /^\d{1,2}:\d{2}$/.test(sub) ? ` ${sub}` : ''
+    const night = hit.nightOn ? ` · ${schedule.night?.label}` : ''
+    return label + time + night + gmSessionsSummary(gmSessions)
   }
   const description = describeCommonCron(target)
   return description ? description + gmSessionsSummary(gmSessions) : null
@@ -711,8 +406,9 @@ export interface TimerEditorState extends TimerIntent {
 }
 
 /** 构造一份「关自动 + 市场默认节奏」草稿（打开开关后可立刻用）。 */
-export function defaultTimerEditorState(market: ScheduleKind): TimerEditorState {
-  const rule = defaultScheduleRule(market)
+export function defaultTimerEditorState(schedule: MarketSchedule): TimerEditorState {
+  const market = schedule.kind
+  const rule = defaultScheduleRule(schedule)
   return {
     autoOn: false,
     presetIds: [DEFAULT_PRESET[market]],
@@ -774,20 +470,11 @@ function tryParseDailyRules(cronExpr: string): ScheduleRule[] | null {
 /**
  * 仅匹配基础预设，不从旧 cron 推断补发。
  */
-function tryMatchPreset(
-  market: ScheduleKind,
-  target: string,
-  night?: NightSchedule | null,
-): Pick<TimerEditorState, 'presetIds' | 'nightOn' | 'supN' | 'supM'> | null {
-  for (const p of PRESETS[market]) {
-    for (const n of [0]) {
-      for (const m of SUP_M) {
-        for (const nightOn of night ? [false, true] : [false]) {
-          if (normCronSet(buildCronList(market, [p.id], n, m, night, nightOn).join(' | ')) === target) {
-            return { presetIds: [p.id], nightOn, supN: n, supM: m }
-          }
-        }
-      }
+function tryMatchPreset(schedule: MarketSchedule, target: string) {
+  for (const preset of presets(schedule)) {
+    for (const nightOn of schedule.night ? [false, true] : [false]) {
+      const cron = presetCron(preset, nightOn ? schedule.night : null)
+      if (normCronSet(cron.join(' | ')) === target) return { preset, nightOn }
     }
   }
   return null
@@ -800,8 +487,8 @@ function tryMatchPreset(
  *
  * Parameters
  * ----------
- * market : ScheduleKind
- *     账户市场，决定预设集与默认规则。
+ * schedule : MarketSchedule
+ *     市场时段、快捷时点与可选特殊阶段。
  * cronExpr : str
  *     后端存的 crontab（``|`` 或换行分隔）。
  *
@@ -810,21 +497,19 @@ function tryMatchPreset(
  * TimerEditorState
  *     可直接喂给 :component:`TimerEditor` 的完整状态。
  */
-export function parseTimerIntent(
-  market: ScheduleKind,
-  cronExpr: string,
-  night?: NightSchedule | null,
-): TimerEditorState {
-  const trimmed = (cronExpr ?? '').trim()
-  if (!trimmed) return defaultTimerEditorState(market)
-
-  const target = normCronSet(trimmed)
-  const hit = tryMatchPreset(market, target, night)
+function parseTimerIntent(schedule: MarketSchedule, cronExpr: string): TimerEditorState {
+  const market = schedule.kind
+  const trimmed = cronExpr.trim()
+  if (!trimmed) return defaultTimerEditorState(schedule)
+  const hit = tryMatchPreset(schedule, normCronSet(trimmed))
   if (hit) {
-    const rule = ruleFromPreset(market, hit.presetIds[0]!)
+    const rule = ruleFromPreset(schedule, hit.preset.id)
     return {
       autoOn: true,
-      ...hit,
+      presetIds: [hit.preset.id],
+      nightOn: hit.nightOn,
+      supN: 0,
+      supM: 1,
       rawCron: '',
       timerTab: 'quick',
       scheduleRules: [rule],
@@ -848,7 +533,7 @@ export function parseTimerIntent(
   }
 
   // 无法结构化：进高级自定义模式，保留原表达式（| 归一）。
-  const rule = defaultScheduleRule(market)
+  const rule = defaultScheduleRule(schedule)
   const raw = trimmed
     .split(/[|\n]/)
     .map((s) => s.trim())
@@ -870,13 +555,8 @@ export function parseTimerIntent(
 /**
  * 将编辑器状态编译为后端 ``cron_expr``；关自动返回空串。
  */
-export function timerStateToCronExpr(
-  market: ScheduleKind,
-  state: TimerEditorState,
-  night?: NightSchedule | null,
-): string {
-  if (!state.autoOn) return ''
-  return cronToExpr(resolveCronList(market, { ...state, supN: 0 }, night))
+export function timerStateToCronExpr(schedule: MarketSchedule, state: TimerEditorState): string {
+  return state.autoOn ? cronToExpr(resolveCronList(schedule, state)) : ''
 }
 
 /**
@@ -887,31 +567,34 @@ export function cronExprEqual(a: string, b: string): boolean {
 }
 
 /** 自定义模式的内容错误；无则 null。 */
-export function timerEditorError(state: TimerEditorState): string | null {
+export function timerEditorError(state: TimerEditorState, schedule: MarketSchedule): string | null {
   if (!state.autoOn) return null
-  const fixed = defaultGMSessions()
-  for (const [key, value] of Object.entries(state.gm_sessions ?? {})) {
-    const time = fixed[key as keyof GMSessions].time
-    if (key === 'opening_locked') {
-      if (!/^09:2[0-4]$/.test(value.time)) return '早盘不可撤单阶段触发时间须在 09:20–09:24。'
-      continue
+  if (schedule.phases) {
+    for (const [key, value] of Object.entries(state.gm_sessions ?? {})) {
+      const { start, last } = schedule.phases[key as keyof GMSessions]
+      if (key === 'opening_locked') {
+        if (!/^\d{2}:\d{2}$/.test(value.time) || value.time < start || value.time > last) {
+          return `早盘不可撤单阶段触发时间须在 ${start}–${last}。`
+        }
+      } else if (value.time !== start) return `特殊阶段触发时间固定为 ${start}。`
+      if (key === 'after_hours' && value.enabled) return '当前交易接口尚未验证盘后定价交易能力，暂不能启用。'
     }
-    if (value.time !== time) return `特殊阶段触发时间固定为 ${time}。`
-    if (key === 'after_hours' && value.enabled) return '当前交易接口尚未验证盘后定价交易能力，暂不能启用。'
   }
   return state.timerTab === 'custom' ? (state.rawCron.trim() ? cronError(state.rawCron) : '自定义节奏不能为空。') : null
 }
 
-
-export function gmTimerSessions(broker_type: string | null | undefined, state: Pick<TimerIntent, 'gm_sessions'>): GMSessions | null {
-  return broker_type === 'gm' ? state.gm_sessions ?? defaultGMSessions() : null
+export function gmTimerSessions(schedule: MarketSchedule, state: Pick<TimerIntent, 'gm_sessions'>): GMSessions | null {
+  if (!schedule.phases) return null
+  return state.gm_sessions ?? Object.fromEntries(
+    Object.entries(schedule.phases).map(([name, phase]) => [name, { enabled: false, time: phase.start }]),
+  ) as GMSessions
 }
 
 export type Supplement = { count: number; interval_minutes: number }
 
 /** 读取独立配置；旧表达式绝不反推补发关系。 */
-export function parseSavedTimer(market: ScheduleKind, cronExpr: string, night?: NightSchedule | null, supplement?: Supplement | null, gmSessions?: GMSessions | null): TimerEditorState {
-  const parsed = parseTimerIntent(market, cronExpr, night)
+export function parseSavedTimer(schedule: MarketSchedule, cronExpr: string, supplement?: Supplement | null, gmSessions?: GMSessions | null): TimerEditorState {
+  const parsed = parseTimerIntent(schedule, cronExpr)
   return { ...parsed, gm_sessions: gmSessions, supN: supplement?.count ?? 0, supM: supplement?.interval_minutes ?? 1 }
 }
 

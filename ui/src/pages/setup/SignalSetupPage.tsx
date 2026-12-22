@@ -46,9 +46,9 @@ export function SignalSetupPage() {
   const parameterName = useDomainStore(state => state.accounts?.find(item => item.account_id === data.followAccountId)?.name)
   const [showQuoteErrors, setShowQuoteErrors] = useState(false)
   const [showAccountErrors, setShowAccountErrors] = useState(false)
-  const schedule = descriptor?.schedule
-  const scheduleKind = schedule?.kind
-  const initialTimer = useMemo(() => scheduleKind ? defaultTimerEditorState(scheduleKind) : null, [scheduleKind])
+  const selectedMarket = descriptor?.market
+  const schedule = selectedMarket?.schedule
+  const initialTimer = useMemo(() => schedule ? defaultTimerEditorState(schedule) : null, [schedule])
   const [timerDraft, setTimerDraft] = useState<TimerEditorState | null>(null)
   const timer = timerDraft ?? initialTimer
   const [error, setError] = useState<Error | null>(null)
@@ -57,9 +57,9 @@ export function SignalSetupPage() {
     || leverageError(leverage.long, signalDescriptor.leverage) !== null
     || (showShort && leverageError(leverage.short, signalDescriptor.leverage) !== null)
     || (portfolioId !== null && !portfolio)
-  const cron = scheduleKind && timer ? timerStateToCronExpr(scheduleKind, timer, schedule.night) : ''
-  const gmSessions = descriptor?.broker_type === 'gm' ? timer?.gm_sessions : null
-  const timerBlocked = !scheduleKind || !timer || Boolean(timerEditorError(timer)) || (timer.autoOn && !cron)
+  const cron = schedule && timer ? timerStateToCronExpr(schedule, timer) : ''
+  const gmSessions = market === 'cn_stock' ? timer?.gm_sessions : null
+  const timerBlocked = !schedule || !timer || Boolean(timerEditorError(timer, schedule)) || (timer.autoOn && !cron)
 
   const chooseMarket = (nextMarket: string) => {
     if (nextMarket === market) return
@@ -67,11 +67,11 @@ export function SignalSetupPage() {
     if (!next?.market) return
     setMarket(nextMarket)
     setPortfolioId(null)
-    const broker_type = next.market === 'ctp' ? 'ctp' : next.broker_type
+    const broker_type = next.market.id === 'cn_futures' ? 'ctp' : next.broker_type
     const source = broker_type === 'ctp' || next.signal_parameters ? preferredSignalAccount(broker_type) : null
     setData({
       ...initialSignalDraft, currency: next.currency, quoteBroker: broker_type,
-      quoteKind: signalQuoteOptions(next.market, catalog ?? [])[0]!.value,
+      quoteKind: signalQuoteOptions(next.market.id, catalog ?? [])[0]!.value,
       quoteAccountId: broker_type === 'ctp' ? source : null, followAccountId: broker_type === 'ctp' ? null : source,
     })
     setTimerDraft(null)
@@ -115,7 +115,7 @@ export function SignalSetupPage() {
         portfolio_id: portfolioId,
         account_config: config,
         initial_deposit: { direction: 'deposit', amount: config.manual_assets?.total_asset, occurred_at: new Date().toISOString() },
-        ...(market === '期货'
+        ...(market === 'cn_futures'
           ? { execution_timeout: Number(data.executionTimeout) } : {}),
         account_control_preset: 'default',
         is_started: timer.autoOn,
@@ -173,8 +173,8 @@ export function SignalSetupPage() {
                 </div>
                 {markets.length > 0 && <Segmented radio size="md" className="justify-self-start" ariaLabel="市场"
                   value={market} onChange={chooseMarket}
-                  options={markets.toSorted((a, b) => Number(b.label === 'A股') - Number(a.label === 'A股'))
-                    .map(({ label }) => ({ value: label, label }))} />}
+                  options={markets.toSorted((a, b) => Number(b.value === 'cn_stock') - Number(a.value === 'cn_stock'))
+                    .map(({ value, label }) => ({ value, label }))} />}
                 <ErrorNotice intent="read" title="市场目录加载失败" error={catalogError} onRetry={refreshCatalog} />
                 {!catalog && !catalogError && <p className="text-[13px] text-ink-3">加载市场…</p>}
               </section>
@@ -206,7 +206,7 @@ export function SignalSetupPage() {
         <WizardPage kicker={kicker} title={steps[step].label}>
           <div className="wrap-break-word rounded-2xl bg-surface px-7 py-6 text-[20px] leading-loose">
             账户 <b className="font-[680]">{name.trim() || '（未命名）'}</b>，
-            {market && <>市场 <b className="font-[680]">{market}</b>，</>}
+            {market && <>市场 <b className="font-[680]">{selectedMarket?.label}</b>，</>}
             {portfolio
               ? <>已绑定组合 <b className="font-[680]">{portfolio.name}</b>。</>
               : '暂不绑定组合。'}
@@ -215,11 +215,11 @@ export function SignalSetupPage() {
             <dt>组合杠杆</dt>
             <dd>{describeLeverage(Number(leverage.long), Number(leverage.short), showShort)}</dd>
             <dt>本地模拟成交</dt>
-              <dd>{market === 'A股' ? `已开启 · 手续费率 ${data.followFeeBps} bp` : data.followHedge ? '已开启 · 双向持仓' : '已开启 · 单向持仓'}</dd>
-            {market !== 'A股' && <>
-              <dt>{market === '期货' ? '品种参数' : '参数账户'}</dt>
-              <dd>{market === '期货' ? '读取本地规则' : parameterName}</dd>
-              {market === '期货' ? <>
+              <dd>{market === 'cn_stock' ? `已开启 · 手续费率 ${data.followFeeBps} bp` : data.followHedge ? '已开启 · 双向持仓' : '已开启 · 单向持仓'}</dd>
+            {market !== 'cn_stock' && <>
+              <dt>{market === 'cn_futures' ? '品种参数' : '参数账户'}</dt>
+              <dd>{market === 'cn_futures' ? '读取本地规则' : parameterName}</dd>
+              {market === 'cn_futures' ? <>
                 <dt>平仓顺序</dt>
                 <dd>{data.followTodayFirst ? '先平今' : '先平昨'}</dd>
                 {data.followHedge && <><dt>双向保证金</dt><dd>{data.followSingleMargin ? '取较大一侧' : '双向相加'}</dd></>}
@@ -231,7 +231,7 @@ export function SignalSetupPage() {
               </>}
             </>}
             <dt>定时任务</dt>
-            <dd>{timer?.autoOn && scheduleKind ? describeCron(scheduleKind, cron, schedule.night, gmSessions) ?? cron : '已暂停'}</dd>
+            <dd>{timer?.autoOn && schedule ? describeCron(schedule, cron, gmSessions) ?? cron : '已暂停'}</dd>
           </dl>
           {errorNotice}
         </WizardPage>
@@ -250,11 +250,9 @@ export function SignalSetupPage() {
       {errorNotice}
       <WizardNav onPrev={previous} onNext={advance} nextDisabled={blocked} />
     </>}>
-      {descriptor && scheduleKind && timer ? <TimerEditor
+      {descriptor && schedule && timer ? <TimerEditor
         brokerType={SIGNAL_BROKER}
-        scheduleBroker={descriptor.broker_type}
-        scheduleKind={scheduleKind}
-        nightSchedule={schedule.night}
+        market={selectedMarket}
         value={timer}
         layout="page"
         leading={heading}
@@ -270,7 +268,7 @@ export function SignalSetupPage() {
   const assetStep = step === 3
   const workspaceStep = (quoteStep && Boolean(descriptor)) || assetStep
   const lead = quoteStep ? '选择组合计算使用的行情来源，可在右侧用指定标的测试。'
-    : assetStep ? market === 'A股'
+    : assetStep ? market === 'cn_stock'
       ? '填写期初可用资金、手续费率和计价币种。起始持仓可选填。'
       : '填写期初权益，选择合约参数来源和持仓模式。'
     : null
@@ -288,7 +286,7 @@ export function SignalSetupPage() {
     <div className={`min-w-0 gap-4 ${workspaceStep ? 'flex min-h-0 flex-col' : 'grid'}`}>
       {quoteStep && !descriptor && <p className="text-[15px] text-ink-2">请先在「账户与组合」选择市场。</p>}
       {quoteStep && descriptor && <SignalSources
-        market={descriptor.market ?? ''}
+        market={market}
         exampleSymbols={descriptor.portfolio?.example_symbols}
         quoteHeading={heading}
         quoteFooter={footer}

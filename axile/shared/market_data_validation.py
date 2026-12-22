@@ -9,6 +9,7 @@ from typing import Literal
 from axile.algorithms.utils.clock import get_default_clock
 from axile.shared._native._trading import DEFAULT_QUOTE_MAX_AGE_SECONDS, QUOTE_FUTURE_TOLERANCE_SECONDS, PriceData
 from axile.shared.china_stock import AUCTION_PHASES, SHANGHAI, stock_phase
+from axile.shared.market import CN_STOCK
 
 MarketDataPurpose = Literal["sizing", "order"]
 
@@ -94,6 +95,6 @@ def quote_error(
         now=get_default_clock().time() if now is None else now,
         max_age=DEFAULT_QUOTE_MAX_AGE_SECONDS,
         purpose=purpose,
-        stock=runtime.plugin.descriptor.schedule.kind == "cn_stock",
+        stock=runtime.config.market == CN_STOCK.id,
         future_tolerance=QUOTE_FUTURE_TOLERANCE_SECONDS if live_account else 0.0,
     )

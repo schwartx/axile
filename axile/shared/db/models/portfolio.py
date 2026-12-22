@@ -6,6 +6,7 @@ from typing import Annotated, Optional
 
 from msgspec import UNSET, Meta, UnsetType
 
+from axile.brokers.registry import get_market
 from axile.brokers.simulation import SimulationAccount
 from axile.shared.db.models.base import now_str
 from axile.shared.serialization import provided_fields
@@ -23,7 +24,7 @@ class PortfolioBase:
     """组合模型共用字段."""
 
     name: Annotated[str, Meta(description="投资组合名称, 必填")]
-    market: Annotated[str, Meta(description="交易市场标识, 例如: A股、期货等, 必填")]
+    market: Annotated[str, Meta(description="交易市场 ID，例如 cn_stock、cn_futures，必填")]
     description: Annotated[Optional[str], Meta(description="投资组合的描述信息, 用于介绍组合逻辑或目的, 非必填")] = (
         field(default=None)
     )
@@ -90,9 +91,9 @@ class PortfolioUpdate:
                 raise ValueError("组合名称和交易市场不可清空 - at `$.name`")
             object.__setattr__(self, "name", self.validate_required_text(self.name))
         if "market" in provided_fields(self):
-            if self.market is None:
+            if not isinstance(self.market, str):
                 raise ValueError("组合名称和交易市场不可清空 - at `$.market`")
-            object.__setattr__(self, "market", self.validate_required_text(self.market))
+            get_market(self.market)
         if "custom_calc_py_code" in provided_fields(self):
             object.__setattr__(self, "custom_calc_py_code", self.validate_custom_calc_py_code(self.custom_calc_py_code))
 
@@ -102,6 +103,11 @@ class PortfolioCreate(PortfolioBase):
     """创建组合时使用的载荷."""
 
     __forbid_unknown__ = True
+
+    def validate(self) -> None:
+        """市场名称仅用于展示，写入时使用已注册的市场 ID。"""
+        super().validate()
+        get_market(self.market)
 
 
 @dataclass(kw_only=True)

@@ -213,14 +213,15 @@ pub(crate) fn update(path: &str, request: &Value) -> Result<Value, AnalysisError
     let mut rebuilt = Vec::new();
     let mut processed = 0;
     let ready = crate::with_read_snapshot(Path::new(path), |source| {
-        let current: i64 = source
+        let current: Option<i64> = source
             .query_row(
                 "SELECT source_version FROM account_analysis WHERE account_id=?1",
                 [account],
                 |r| r.get(0),
             )
+            .optional()
             .map_err(sql)?;
-        if current != version {
+        if current != Some(version) {
             return Ok(false);
         }
         for range in ["30", "90", "all"] {
@@ -291,7 +292,7 @@ pub fn query(path: &str, q: &Value) -> Result<Value, AnalysisError> {
     let version = q["version"].as_str().unwrap_or("");
     crate::with_read_snapshot(Path::new(path), |c| match command {
         "status" => status(c, id),
-        "chart" => chart(c, id, version, key),
+        "chart" => chart(c, id, version, key, &q["markets"]),
         "repairs" => manual_quotes::repairs(c, &read::guard(c, id, version, key)?),
         "quote_gaps" => Ok(json!(manual_quotes::gaps(
             c,
