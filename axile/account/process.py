@@ -10,8 +10,6 @@ from pathlib import Path
 
 
 def _settings():
-    from shinny_calendar import CalendarUtility
-
     from axile.brokers import list_brokers
     from axile.brokers.rebalance_signal import SIGNAL_BROKER
     from axile.shared.account_fields import public_fields
@@ -50,7 +48,6 @@ def _settings():
         {
             "brokers": brokers,
             "markets": markets,
-            "holidays": sorted(day.isoformat() for day in CalendarUtility().holidays),
             "public_fields": public_fields(),
             "notify_timeout": settings.system_execution_notification_mode != "default"
             or bool(settings.exe_err_feishu_key),

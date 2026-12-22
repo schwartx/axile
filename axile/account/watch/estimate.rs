@@ -208,7 +208,7 @@ impl Account {
             |basis, symbol, q| {
                 let (_, _, windows) = axile_accounting::china_futures::scope(symbol)?;
                 let (closed, valid, next) =
-                    self.calendar.futures_valuation_window(point, date, windows);
+                    crate::runtime::schedule::futures_valuation_window(point, date, windows);
                 let mut market = Market {
                     unit: None,
                     closed,
@@ -219,8 +219,7 @@ impl Account {
                     market.valid
                         && q.timestamp > 0
                         && if q.trading_day.is_empty() {
-                            self.calendar
-                                .trading_day(local(q.timestamp * 1000))
+                            crate::runtime::schedule::trading_day(local(q.timestamp * 1000))
                                 .is_ok_and(|d| d == day)
                         } else {
                             q.trading_day == day

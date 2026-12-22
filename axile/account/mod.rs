@@ -73,7 +73,6 @@ pub(crate) struct Account {
     instrument_epoch: Mutex<String>,
     signals: Option<signal::Queries>,
     pub(crate) settings: Value,
-    calendar: schedule::Calendar,
     // 从受理到最终提交独占 slot。终止只等 admission，不等交易结束。
     slot: Gate,
     admission: Gate,
@@ -155,7 +154,6 @@ impl Account {
             config: Mutex::new(config),
             broker,
             clock,
-            calendar: schedule::Calendar::new(&settings)?,
             settings,
             ledger,
             quotes: Default::default(),

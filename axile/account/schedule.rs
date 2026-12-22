@@ -10,7 +10,7 @@ use super::{
 use chrono::Duration;
 pub(super) use cron::Cron;
 use market::{contains, midnight, minute, time};
-pub(super) use market::{Calendar, Market};
+pub(super) use market::{futures_valuation_window, trading_day, Market};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;

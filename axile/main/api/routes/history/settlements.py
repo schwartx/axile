@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Response
 
 from axile.main.api.routes.account_ctp_tools import _archive, _ctp_account, local_statement_days
 from axile.shared.market_calendar import CalendarDecisionStatus, evaluate_broker_calendar_day
+from axile.shared.trading_calendar import previous_trading_day as previous_open_day
 
 router = APIRouter()
 
@@ -13,14 +14,7 @@ router = APIRouter()
 @router.get("/ctp/previous-trading-day", response_model=None)
 async def previous_trading_day(before: date) -> date | None:
     """返回指定日期之前最近的 CTP 交易日，日历不可用时留空。"""
-    while before > date.min:
-        before -= timedelta(days=1)
-        status = evaluate_broker_calendar_day("ctp", before).status
-        if status == CalendarDecisionStatus.AVAILABLE_OPEN:
-            return before
-        if status != CalendarDecisionStatus.AVAILABLE_CLOSED:
-            break
-    return None
+    return previous_open_day(before)
 
 
 @router.get("/{account_id}/settlement-days", response_model=None)

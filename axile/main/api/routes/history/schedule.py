@@ -27,7 +27,7 @@ from axile.shared.market_calendar import (
 from axile.shared.models.account_config import prepare_broker_type
 from axile.shared.schedule import effective_cron
 from axile.shared.serialization import provided_fields
-from axile.shared.trading_calendar import SHINNY_COVERAGE_START, shinny_coverage_end
+from axile.shared.trading_calendar import CHINA_COVERAGE_END, CHINA_COVERAGE_START
 
 router = APIRouter()
 
@@ -85,7 +85,7 @@ def _next_schedule_times(
 
 
 def _calendar_summary(broker_type: str, current: datetime) -> dict[str, Any]:
-    """返回交易接口当前使用的 Shinny 日历摘要。"""
+    """返回交易接口当前使用的 交易日历摘要。"""
     declaration = get_broker_plugin(broker_type).descriptor.calendar
     if declaration is None:
         return {
@@ -104,8 +104,8 @@ def _calendar_summary(broker_type: str, current: datetime) -> dict[str, Any]:
         "unavailable_reason": decision.unavailable_reason,
         "calendar_id": declaration.calendar_id,
         "label": declaration.label,
-        "coverage_start": SHINNY_COVERAGE_START,
-        "coverage_end": shinny_coverage_end(),
+        "coverage_start": CHINA_COVERAGE_START,
+        "coverage_end": CHINA_COVERAGE_END,
     }
 
 

@@ -34,6 +34,8 @@ pub use market::{Quote, Side, SCALE};
 
 #[cfg(feature = "python")]
 mod python {
+    use axile_accounting::calendar;
+    use chrono::{NaiveDate, NaiveDateTime};
     use pyo3::types::{PyDict, PyDictMethods};
     use pyo3::{exceptions::PyValueError, prelude::*, IntoPyObjectExt};
     use serde::de::DeserializeOwned;
@@ -144,6 +146,27 @@ mod python {
     }
 
     #[pyfunction]
+    fn is_trading_day(day: NaiveDate) -> Option<bool> {
+        calendar::is_trading_day(day)
+    }
+
+    #[pyfunction]
+    fn trading_day(local: NaiveDateTime) -> PyResult<NaiveDate> {
+        calendar::trading_day(local)
+            .ok_or_else(|| PyValueError::new_err("交易日历不可用，无法确认交易日"))
+    }
+
+    #[pyfunction]
+    fn previous_trading_day(day: NaiveDate) -> Option<NaiveDate> {
+        calendar::previous_trading_day(day)
+    }
+
+    #[pyfunction]
+    fn night_session(start: NaiveDate) -> (NaiveDate, Option<bool>) {
+        calendar::night_session(start)
+    }
+
+    #[pyfunction]
     fn stock_phase(minute: u16) -> &'static str {
         axile_accounting::china_stock::phase(minute)
     }
@@ -158,6 +181,12 @@ mod python {
         m.add_function(wrap_pyfunction!(trace_drain, m)?)?;
         crate::runtime::api::register_trading(m)?;
         crate::futures_close::register(m)?;
+        m.add("CHINA_COVERAGE_START", calendar::START)?;
+        m.add("CHINA_COVERAGE_END", calendar::END)?;
+        m.add_function(wrap_pyfunction!(is_trading_day, m)?)?;
+        m.add_function(wrap_pyfunction!(trading_day, m)?)?;
+        m.add_function(wrap_pyfunction!(previous_trading_day, m)?)?;
+        m.add_function(wrap_pyfunction!(night_session, m)?)?;
         use axile_accounting::china_stock;
         m.add("STOCK_REGULAR", china_stock::REGULAR)?;
         m.add("STOCK_SPECIAL", china_stock::SPECIAL.map(|(name, start, end)| {

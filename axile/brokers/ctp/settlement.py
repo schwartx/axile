@@ -35,7 +35,6 @@ from axile.shared.ledger import AccountRevisionChanged
 from axile.shared.market_data_validation import (
     market_data_error as validate_quote,
 )
-from axile.shared.trading_calendar import is_trading_day
 
 
 def _require_ctp_order_ready(runtime, execution_id=None):
@@ -287,7 +286,7 @@ def query_repair_trades(runtime) -> list[dict]:
         trade_id = trade.trade_id.strip()
         instrument = instruments[symbol]
         sessions = get_product_sessions(exchange, instrument.product)
-        at, _, _ = resolve_quote_time(trade.trade_time, day, sessions, is_trading_day)
+        at, _, _ = resolve_quote_time(trade.trade_time, day, sessions)
         multiple = instrument.multiplier
         direction = trade.direction or None
         if (

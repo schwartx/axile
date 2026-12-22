@@ -1,17 +1,17 @@
 """CTP 夜盘日期兼容解析；不使用接收时刻猜测交易日期。"""
 
-from collections.abc import Callable, Sequence
-from datetime import date, datetime, time, timedelta
+from collections.abc import Sequence
+from datetime import datetime, time, timedelta
 
-from axile.shared.china_futures import ProductSession, get_product_sessions, is_regular_night_session_transition
-from axile.shared.trading_calendar import is_trading_day
+from axile.shared.china_futures import ProductSession, get_product_sessions
+from axile.shared.trading_calendar import is_trading_day, night_session, previous_trading_day
 
 
 def normalize_quote_time(update_time: str, native: str, product: tuple[str, str] | None) -> dict:
     """在构造行情前还原夜盘自然时间。"""
     sessions = get_product_sessions(*product) if product else ()
-    day = resolve_quote_trading_day(update_time, native, sessions, is_trading_day)
-    value, status, reason = resolve_quote_time(update_time, day, sessions, is_trading_day)
+    day = resolve_quote_trading_day(update_time, native, sessions)
+    value, status, reason = resolve_quote_time(update_time, day, sessions)
     return {
         "trading_day": day,
         "update_time": value,
@@ -26,7 +26,6 @@ def resolve_quote_trading_day(
     native_time: str,
     trading_day: str,
     sessions: Sequence[ProductSession],
-    calendar_is_open: Callable[[date], bool | None],
 ) -> str:
     """将郑商所晚盘的自然日字段转换为交易日；无法确认时返回空值。"""
     if not native_time or not sessions or sessions[0].exchange_id != "CZCE":
@@ -36,18 +35,14 @@ def resolve_quote_trading_day(
         return trading_day
     if not any(session.contains(parsed.time()) for session in sessions):
         return trading_day
-    # 沿用现有夜盘规则：只接受隔日或周五至周一，不跨长假推断。
-    following = parsed.date() + timedelta(days=3 if parsed.weekday() == 4 else 1)
-    if _previous_open_day(following, calendar_is_open) != parsed.date():
-        return ""
-    return following.strftime("%Y%m%d")
+    following, open_night = night_session(parsed.date())
+    return following.strftime("%Y%m%d") if open_night else ""
 
 
 def resolve_quote_time(
     native_time: str,
     trading_day: str,
     sessions: Sequence[ProductSession],
-    calendar_is_open: Callable[[date], bool | None],
 ) -> tuple[str, str, str]:
     """返回 ISO 时间、状态和原因；不确定的异常夜盘日期返回空时间。"""
     if not native_time:
@@ -71,29 +66,13 @@ def resolve_quote_time(
         return native_time, "native", ""
     if len(matches) != 1:
         return "", "unknown", "ambiguous_night_session"
-    start = _previous_open_day(parsed.date(), calendar_is_open)
+    start = previous_trading_day(parsed.date()) if is_trading_day(parsed.date()) else None
     if start is None:
         return "", "unknown", "calendar_unavailable"
-    if not is_regular_night_session_transition(start, parsed.date()):
+    if not night_session(start)[1]:
         return "", "unknown", "non_regular_night_transition"
     natural_day = start + timedelta(days=int(clock < matches[0].time_begin))
     normalized = parsed.replace(year=natural_day.year, month=natural_day.month, day=natural_day.day)
     if normalized == parsed:
         return native_time, "native", ""
     return normalized.isoformat(), "normalized", "action_day_is_trading_day"
-
-
-def _previous_open_day(day: date, calendar_is_open: Callable[[date], bool | None]) -> date | None:
-    try:
-        if calendar_is_open(day) is not True:
-            return None
-        for offset in range(1, 15):
-            candidate = day - timedelta(days=offset)
-            state = calendar_is_open(candidate)
-            if state is True:
-                return candidate
-            if state is not False:
-                return None
-    except Exception:  # noqa: BLE001 - 日历故障不允许推断日期
-        return None
-    return None

@@ -219,7 +219,7 @@ impl Account {
         let now = self.clock.shanghai();
         let day = match self.descriptor()["trading_day_source"].as_str() {
             Some("date") => now.format("%Y%m%d").to_string(),
-            Some("calendar") => self.calendar.trading_day(now)?,
+            Some("calendar") => crate::runtime::schedule::trading_day(now)?,
             _ => return Ok(()),
         };
         if self.ledger.trading_day(day)? {

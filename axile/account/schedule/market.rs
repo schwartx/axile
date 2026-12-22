@@ -2,116 +2,56 @@ use crate::runtime::{
     clock::{iso, Local},
     Account, Error, Result,
 };
-use axile_accounting::china_stock;
-use chrono::{Datelike, Duration, NaiveDate, Timelike};
+use axile_accounting::{calendar, china_stock};
+use chrono::{Duration, NaiveDate, Timelike};
 use serde_json::{json, Value};
-use std::collections::HashSet;
 
-pub struct Calendar {
-    holidays: HashSet<NaiveDate>,
-    end: i32,
+pub(in crate::runtime) fn trading_day(local: Local) -> Result<String> {
+    calendar::trading_day(local.naive_local())
+        .map(|day| day.format("%Y%m%d").to_string())
+        .ok_or_else(|| Error::unavailable("交易日历不可用，无法确认交易日"))
 }
 
-impl Calendar {
-    pub fn new(settings: &Value) -> Result<Self> {
-        let mut holidays = HashSet::new();
-        for date in settings["holidays"].as_array().into_iter().flatten() {
-            holidays.insert(
-                date.as_str()
-                    .unwrap()
-                    .parse::<NaiveDate>()
-                    .map_err(|e| Error::invalid(e.to_string()))?,
-            );
-        }
-        let end = holidays.iter().map(|d| d.year()).max().unwrap_or_default();
-        Ok(Self { holidays, end })
+fn day_status(open: Option<bool>) -> &'static str {
+    match open {
+        Some(true) => "available_open",
+        Some(false) => "available_closed",
+        None => "unavailable",
     }
-    fn day(&self, date: NaiveDate) -> &'static str {
-        if !(2003..=self.end).contains(&date.year()) {
-            "unavailable"
-        } else if self.holidays.contains(&date) || date.weekday().number_from_monday() > 5 {
-            "available_closed"
-        } else {
-            "available_open"
-        }
-    }
-    fn following(&self, start: NaiveDate) -> (NaiveDate, &'static str) {
-        for n in 1..=14 {
-            let day = start + Duration::days(n);
-            let status = self.day(day);
-            if status != "available_closed" {
-                return (day, status);
-            }
-        }
-        (start + Duration::days(1), "available_closed")
-    }
+}
 
-    fn regular_night(start: NaiveDate, day: NaiveDate) -> bool {
-        let gap = (day - start).num_days();
-        gap == 1 || (gap == 3 && start.weekday() == chrono::Weekday::Fri)
-    }
-
-    fn night(&self, start: NaiveDate) -> (NaiveDate, &'static str) {
-        match self.day(start) {
-            "available_closed" => return (start, "available_closed"),
-            "unavailable" => return (start + Duration::days(1), "unavailable"),
-            _ => (),
-        }
-        let (day, status) = self.following(start);
-        if status == "available_open" && !Self::regular_night(start, day) {
-            return (day, "available_closed");
-        }
-        (day, status)
-    }
-
-    /// 休市可以沿用同交易日的成交价，跨结算日则必须更新持仓基准。
-    pub(in crate::runtime) fn futures_valuation_window(
-        &self,
-        now: Local,
-        day: NaiveDate,
-        windows: axile_accounting::china_futures::Windows,
-    ) -> (bool, bool, Option<f64>) {
-        let minute = time(now);
-        let date = now.date_naive();
-        let night = windows.iter().find(|&&(start, _)| start >= 1260);
-        let next = windows
-            .iter()
-            .flat_map(|&(a, b)| [a, b])
-            .map(|m| if m > minute { m } else { m + 1440 })
-            .min()
-            .map(|m| (midnight(now).timestamp() + i64::from(m) * 60) as f64);
-        if date > day || (date == day && night.is_some_and(|&(start, _)| minute >= start)) {
-            let (following, status) = self.following(day);
-            if status != "available_open" {
-                return (false, true, next);
-            }
-            if date >= following || (night.is_some() && Self::regular_night(day, following)) {
-                return (false, false, None);
-            }
-        }
-        let closed = match windows.iter().find(|&&(a, b)| contains(minute, a, b)) {
-            None => true,
-            Some(&(start, _)) if start >= 1260 => {
-                let evening = date - Duration::days(i64::from(minute < start));
-                self.night(evening).1 == "available_closed"
-            }
-            Some(_) => self.day(date) == "available_closed",
+/// 休市可以沿用同交易日的成交价，跨结算日则必须更新持仓基准。
+pub(in crate::runtime) fn futures_valuation_window(
+    now: Local,
+    day: NaiveDate,
+    windows: axile_accounting::china_futures::Windows,
+) -> (bool, bool, Option<f64>) {
+    let minute = time(now);
+    let date = now.date_naive();
+    let night = windows.iter().find(|&&(start, _)| start >= 1260);
+    let next = windows
+        .iter()
+        .flat_map(|&(a, b)| [a, b])
+        .map(|m| if m > minute { m } else { m + 1440 })
+        .min()
+        .map(|m| (midnight(now).timestamp() + i64::from(m) * 60) as f64);
+    if date > day || (date == day && night.is_some_and(|&(start, _)| minute >= start)) {
+        let Some(following) = calendar::next_trading_day(day) else {
+            return (false, true, next);
         };
-        (closed, true, next)
-    }
-
-    pub fn trading_day(&self, local: Local) -> Result<String> {
-        let start = local.date_naive() + Duration::days(i64::from(local.hour() >= 20));
-        for n in 0..15 {
-            let day = start + Duration::days(n);
-            match self.day(day) {
-                "available_open" => return Ok(day.format("%Y%m%d").to_string()),
-                "unavailable" => break,
-                _ => (),
-            }
+        if date >= following || (night.is_some() && calendar::regular_night(day, following)) {
+            return (false, false, None);
         }
-        Err(Error::unavailable("交易日历不可用，无法确认交易日"))
     }
+    let closed = match windows.iter().find(|&&(a, b)| contains(minute, a, b)) {
+        None => true,
+        Some(&(start, _)) if start >= 1260 => {
+            let evening = date - Duration::days(i64::from(minute < start));
+            calendar::night_session(evening).1 == Some(false)
+        }
+        Some(_) => calendar::is_trading_day(date) == Some(false),
+    };
+    (closed, true, next)
 }
 
 pub struct Market {
@@ -212,7 +152,7 @@ impl Market {
 
 impl Account {
     pub(crate) fn stock_valuation_window(&self, now: Local) -> (bool, i64) {
-        let holiday = self.calendar.day(now.date_naive()) == "available_closed";
+        let holiday = calendar::is_trading_day(now.date_naive()) == Some(false);
         let (closed, next) = china_stock::valuation_window(time(now), holiday);
         (closed, midnight(now).timestamp() + i64::from(next) * 60)
     }
@@ -223,14 +163,14 @@ impl Account {
     pub(crate) fn stock_cancel_allowed(&self) -> bool {
         let now = self.clock.shanghai();
         china_stock::can_cancel(china_stock::phase(time(now)))
-            && self.calendar.day(now.date_naive()) == "available_open"
+            && calendar::is_trading_day(now.date_naive()) == Some(true)
     }
 
     pub(in crate::runtime) fn after_close(&self) -> bool {
         let now = self.clock.shanghai();
         self.descriptor()["settlement_queries"] == true
             && matches!(time(now),150..510|915..1230)
-            && self.calendar.day(now.date_naive()) != "unavailable"
+            && calendar::is_trading_day(now.date_naive()).is_some()
     }
     pub(in crate::runtime) fn market_broker(&self, config: &Value) -> Result<String> {
         let broker = if self.descriptor()["signal"] == true {
@@ -290,11 +230,13 @@ impl Account {
         }
         if !outside && descriptor["night"] == true && !(150..1260).contains(&minute) {
             let start = date - Duration::days(i64::from(minute < 150));
-            (market.day, market.status) = self.calendar.night(start);
+            let (day, open) = calendar::night_session(start);
+            market.day = day;
+            market.status = day_status(open);
             market.reason = "CALENDAR.NO_NIGHT_SESSION";
             return Ok(market);
         }
-        market.status = self.calendar.day(date);
+        market.status = day_status(calendar::is_trading_day(date));
         if outside && market.status == "available_open" {
             market.status = "available_closed";
         }
