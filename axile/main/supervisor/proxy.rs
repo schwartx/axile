@@ -182,7 +182,7 @@ impl RuntimeSocket {
         }
     }
 
-    pub fn receive(&self, data: &[u8], app: super::server::App) -> Option<u16> {
+    pub fn receive(&self, data: &[u8]) -> Option<u16> {
         if data.len() > (4 << 20) + 128 {
             return Some(1003);
         }
@@ -212,17 +212,6 @@ impl RuntimeSocket {
         };
         let owner = self.owner.clone();
         let task = tokio::spawn(async move {
-            let payload = if frame.method == "UpdateConfig" {
-                match app.validate_update(key.0, payload).await {
-                    Ok(bytes) => bytes,
-                    Err(code) => {
-                        reply.send(None, code, true);
-                        return;
-                    }
-                }
-            } else {
-                payload
-            };
             if let Err(status) = reply.route(owner, &frame.method, payload).await {
                 reply.send(None, status.code(), true);
             }

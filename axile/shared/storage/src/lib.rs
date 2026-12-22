@@ -101,7 +101,7 @@ pub mod account {
         account_returns, manual_quotes::save as save_corrections, query as analysis_query,
     };
     pub use crate::changes::{listen_database, unlisten_database};
-    pub use crate::control_policy::{parse_override, resolve, EffectiveAccountControlPolicy};
+    pub use crate::control_policy::{ensure_compatible, parse_override, resolve, EffectiveAccountControlPolicy};
     pub use crate::ctp_statements::operation as statements;
     pub use crate::portfolio_ops::portfolio_query;
 

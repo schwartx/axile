@@ -4,21 +4,19 @@ from dataclasses import fields
 from typing import Any, cast
 
 from axile.brokers.rebalance_signal import SIGNAL_BROKER
-from axile.main.account_config import (
+from axile.main.adapters import AdapterError, parse_body
+from axile.main.adapters.algorithms import ensure_algorithms
+from axile.shared.account_config import (
     account_input_error_detail,
     normalize_futures_controls,
     normalize_notification,
-    prepare_patch,
     validate_broker_account_config,
     validate_gm_schedule,
     validate_preset,
 )
-from axile.main.adapters import AdapterError, parse_body
-from axile.main.adapters.algorithms import ensure_algorithms
-from axile.shared.db.models import Account, AccountCreate, AccountUpdate
+from axile.shared.db.models import Account, AccountCreate
 from axile.shared.db.models.account import AccountControlConfigError
 from axile.shared.db.models.account_validation import _check_algorithm_broker_compat
-from axile.shared.protocol.transport import encode
 from axile.shared.serialization import from_payload, parse_input, to_payload
 
 
@@ -68,38 +66,3 @@ async def prepare_copy(source: dict, name: str) -> dict:
         raise AdapterError(422, exc.details) from exc
     except ValueError as exc:
         raise AdapterError(422, str(exc)) from exc
-
-
-async def prepare_update(source: dict, values: Any) -> bytes:
-    """在 Rust 传入的同一份账户快照上校验 Broker 配置、算法或通知函数。"""
-    current: Account = from_payload(Account, source)
-    try:
-        if isinstance(values, dict) and values.keys() & {
-            "broker_type",
-            "algorithm",
-            "algorithm_schedule",
-            "empty_positions_algorithm",
-            "product_algorithms",
-        }:
-            await ensure_algorithms()
-        patch = parse_input(AccountUpdate, values)
-        data = await prepare_patch(current, patch)
-        # 依赖现有凭据或算法的校验结果只适用于这次读取的配置。
-        if data.keys() & {
-            "broker_type",
-            "market",
-            "account_config",
-            "broker_options",
-            "algorithm",
-            "empty_positions_algorithm",
-            "algorithm_schedule",
-            "product_algorithms",
-            "account_control_preset",
-            "forbidden_symbols",
-            "risk_symbols",
-            "feishu_key",
-        }:
-            data["_expected_updated_at"] = current.updated_at
-    except (AccountControlConfigError, ValueError, TypeError) as exc:
-        data = {"_error": account_input_error_detail(exc, None)}
-    return encode(data)

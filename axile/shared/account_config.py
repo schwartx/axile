@@ -1,4 +1,4 @@
-"""账户配置校验、保存和运行中实例的变更处理。"""
+"""创建、复制和编辑共用的交易接口及算法插件校验。"""
 
 from __future__ import annotations
 
@@ -16,9 +16,10 @@ from axile.brokers.rebalance_signal import (
     signal_market_descriptor,
 )
 from axile.shared._native import _core
-from axile.shared.db.models import Account, AccountCreate, AccountUpdate
+from axile.shared.db.models import AccountCreate, AccountUpdate
 from axile.shared.db.models.account import AccountControlConfigError, validate_scheduled_algorithm_brokers
 from axile.shared.db.models.account_validation import _check_algorithm_broker_compat
+from axile.shared.db.models.algorithm_schedule import AlgorithmSchedule, ProductAlgorithm
 from axile.shared.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATION_CODE
 from axile.shared.market import CN_STOCK
 from axile.shared.notification_function import validate_notification_function
@@ -38,7 +39,7 @@ def validate_gm_schedule(broker_type: str, market: str, options: dict[str, Any])
 
 
 async def validate_broker_account_config(
-    broker_type: str, config: dict[str, object], market: str, *, check_sources: bool = True
+    broker_type: str, config: dict[str, object], market: str, check_sources: bool = True
 ) -> dict[str, object]:
     """按交易接口模型校验账户配置并返回可直接持久化的规范化结果。"""
     plugin = get_broker_plugin(broker_type)
@@ -76,9 +77,7 @@ def account_input_error_detail(
     return error.details if isinstance(error, AccountControlConfigError) else str(error)
 
 
-def normalize_notification(
-    data: dict[str, Any], source: AccountCreate | AccountUpdate, current: Account | None = None
-) -> None:
+def normalize_notification(data: dict[str, Any], source: AccountCreate) -> None:
     """仅在首次绑定飞书且未填写通知函数时启用默认值，显式留空表示停用。"""
     field = "execution_notification_code"
     if field in provided_fields(source):
@@ -89,60 +88,46 @@ def normalize_notification(
                 data["_notification_requires"] = names
         else:
             data[field] = None
-    elif data.get("feishu_key") and not (current and (current.feishu_key or current.execution_notification_code)):
+    elif data.get("feishu_key"):
         data[field] = DEFAULT_ACCOUNT_NOTIFICATION_CODE
 
 
-def normalize_futures_controls(data: dict[str, Any], broker_type: str, previous: Account | None = None) -> None:
-    """新增名单项使用分品种校验，保留原栏已有合约的精确范围。"""
+def normalize_futures_controls(data: dict[str, Any], broker_type: str) -> None:
+    """创建账户时按交易接口规范化品种。"""
     if broker_type not in {"ctp", "tq"}:
         return
     for field in ("forbidden_symbols", "risk_symbols"):
         if not (values := data.get(field)):
             continue
         plugin = get_broker_plugin(broker_type)
-        existing = set(getattr(previous, field, None) or [])
-        normalized = (code if code in existing else normalize_algorithm_scope(plugin, code) for code in values)
-        data[field] = list(dict.fromkeys(normalized))
+        data[field] = list(dict.fromkeys(normalize_algorithm_scope(plugin, code) for code in values))
 
 
-async def prepare_patch(current: Account, patch: AccountUpdate) -> dict[str, Any]:
-    """只校验变更涉及的组合约束。未提交的同交易接口凭证沿用原值。"""
-    data: dict[str, Any] = to_payload(patch, exclude_unset=True, mode="json")
-    broker_type = data.get("broker_type", current.broker_type)
-    market = data.get("market", current.market)
-    if data.keys() & {"broker_type", "account_control_preset"}:
-        validate_preset(data.get("account_control_preset", current.account_control_preset), broker_type)
-    if data.keys() & {"broker_type", "account_config", "market"}:
-        config = data.get("account_config", {})
-        if broker_type == current.broker_type:
-            config = {**current.account_config, **config}
-        normalized = await validate_broker_account_config(
-            broker_type, config, market, check_sources="account_config" in data
-        )
-        if data.keys() & {"account_config", "broker_type"}:
-            data["account_config"] = normalized
+def validate_trading_plugins(current: dict, fields: dict) -> dict:
+    """使用账户进程已注册的算法和交易接口参数模型。"""
+    patch = parse_input(AccountUpdate, fields)
+    data = to_payload(patch, exclude_unset=True, mode="json")
+    broker_type = data.get("broker_type", current["broker_type"])
+    market = data.get("market", current["market"])
     if data.keys() & {"broker_type", "broker_options", "market"}:
-        validate_gm_schedule(broker_type, market, data.get("broker_options", current.broker_options))
+        validate_gm_schedule(broker_type, market, data.get("broker_options", current["broker_options"]))
     if data.keys() & {"broker_type", "algorithm"}:
-        _check_algorithm_broker_compat(data.get("algorithm", current.algorithm), broker_type, market, "下单算法")
+        _check_algorithm_broker_compat(data.get("algorithm", current["algorithm"]), broker_type, market, "下单算法")
     if data.keys() & {"broker_type", "empty_positions_algorithm"}:
         _check_algorithm_broker_compat(
-            data.get("empty_positions_algorithm", current.empty_positions_algorithm), broker_type, market, "清仓算法"
+            data.get("empty_positions_algorithm", current["empty_positions_algorithm"]), broker_type, market, "清仓算法"
         )
     if data.keys() & {"broker_type", "algorithm_schedule", "product_algorithms"}:
         products = validate_scheduled_algorithm_brokers(
             broker_type,
             market,
-            current.algorithm_schedule if patch.algorithm_schedule is UNSET else patch.algorithm_schedule,
-            current.product_algorithms if patch.product_algorithms is UNSET else patch.product_algorithms,
+            from_payload(AlgorithmSchedule, current["algorithm_schedule"])
+            if patch.algorithm_schedule is UNSET
+            else patch.algorithm_schedule,
+            from_payload(dict[str, ProductAlgorithm], current["product_algorithms"])
+            if patch.product_algorithms is UNSET
+            else patch.product_algorithms,
         )
         if "product_algorithms" in data:
             data["product_algorithms"] = to_payload(products, mode="json")
-    if data.get("portfolio_id") == -1:
-        data["portfolio_id"] = None
-    normalize_futures_controls(data, broker_type, current)
-    if "supplement" in data and data["supplement"] is not None and "cron_expr" not in data:
-        raise ValueError("启用或修改补发时必须同时提交基础 cron_expr")
-    normalize_notification(data, patch, current)
     return data
