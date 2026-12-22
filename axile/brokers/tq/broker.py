@@ -10,12 +10,12 @@ from typing import cast
 from uuid import uuid4
 
 from axile.brokers.broker import Broker, planning_references
-from axile.brokers.cn_futures import axile_symbol, normalize_catalog_symbol
 from axile.brokers.market_data import MarketDataStatus
 from axile.brokers.tq.converters import to_account_assets, to_order, to_price_data, to_trade
 from axile.brokers.tq.runtime import TQRuntime, snapshot_entity
 from axile.shared._native import Instrument
 from axile.shared._native._trading import AccountAssets, Order, PriceData, Trade
+from axile.shared.china_futures import axile_symbol, normalize_catalog_symbol
 from axile.shared.constants.trading import OrderType
 from axile.shared.market_data_validation import MarketDataUnavailableError
 from axile.shared.models.account_config import TQAccountConfig
