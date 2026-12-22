@@ -61,9 +61,7 @@ pub(crate) struct Account {
     pub account_id: i64,
     pub instance: String,
     pub key: String,
-    pub broker_type: String,
-    broker_entry: std::path::PathBuf,
-    descriptor: Value,
+    plugin: crate::broker_registry::Plugin,
     pub market_schedule: axile_accounting::market::MarketSchedule,
     pub clock: Arc<clock::Clock>,
     runtime: tokio::runtime::Handle,
@@ -120,10 +118,6 @@ pub(crate) struct Startup {
 }
 
 impl Account {
-    pub(crate) fn descriptor(&self) -> &Value {
-        &self.descriptor
-    }
-
     pub fn start(startup: Startup, ledger: Ledger) -> Result<Option<Running>> {
         #[cfg(not(feature = "python"))]
         let strategy = startup.strategy;
@@ -144,17 +138,29 @@ impl Account {
         if config.is_null() || !config["archived_at"].is_null() {
             return Ok(None);
         }
-        let broker_type = config["broker_type"].as_str().unwrap().to_owned();
-        let (broker_entry, mut descriptor) = crate::broker_registry::resolve(&broker_type)?;
-        settings["public_fields"]["broker_fields"][&broker_type] =
-            descriptor["public_fields"].take();
+        let broker_type = config["broker_type"].as_str().unwrap();
+        let plugin = crate::broker_registry::resolve(broker_type)?;
+        let descriptor = plugin.descriptor();
+        settings["public_fields"]["broker_fields"][broker_type] = Value::Array(
+            descriptor["account_form"]["fields"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|field| field["kind"] != "secret")
+                .map(|field| field["name"].clone())
+                .collect(),
+        );
         let market_id = config["market"].as_str().unwrap();
-        let market_schedule = descriptor["markets"][market_id]
-            .as_str()
-            .ok_or_else(|| Error::invalid(format!("未注册市场 {market_id}")))?
-            .parse()
-            .map_err(Error::invalid)?;
-        let key = db::config_key(&broker_type, &config["account_config"])?;
+        let market = &descriptor["market"];
+        let market_schedule = match market["id"].as_str() {
+            Some(id) if id == market_id => market["schedule"].as_str(),
+            None => plugin.manifest["markets"][market_id].as_str(),
+            _ => None,
+        }
+        .ok_or_else(|| Error::invalid(format!("未注册市场 {market_id}")))?
+        .parse()
+        .map_err(Error::invalid)?;
+        let key = db::config_key(broker_type, &config["account_config"])?;
         let instance = id();
         let binding = json!({"account_id":account_id,"instance_id":instance,"config_key":key});
         if db::connection_begin(&database, &binding)?.is_null() {
@@ -172,10 +178,8 @@ impl Account {
             quota: quota::QuotaStream::new(instance.clone()),
             instance,
             key,
-            signals: (descriptor["signal"] == true).then(signal::Queries::new),
-            broker_type,
-            broker_entry,
-            descriptor,
+            signals: (plugin.manifest["signal"] == true).then(signal::Queries::new),
+            plugin,
             market_schedule,
             config: Mutex::new(config),
             broker: Default::default(),

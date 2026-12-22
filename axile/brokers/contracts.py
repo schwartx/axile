@@ -424,8 +424,8 @@ class BrokerPlugin:
     account_config_model: type[BaseAccountConfig]
     create_broker: Callable[[BaseAccountConfig], Broker] | None = None
     instrument_kind: Literal["spot", "stock", "futures", "integer_futures", "linear"] = "spot"
-    native: bool = False
-    installed: bool = True
+    # None 表示没有声明独立动态库。声明过但本机缺库的接口仍可展示交易表单。
+    library_installed: bool | None = None
     required_modules: tuple[str, ...] = ()
     install_extra: str | None = None
     max_parallel_symbols: int | None = 1

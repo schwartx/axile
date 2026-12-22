@@ -160,7 +160,7 @@ async fn dispatch(
 
 impl Account {
     fn require_settlement_queries(&self) -> Result<()> {
-        if self.descriptor()["settlement_queries"] != true {
+        if self.plugin.manifest["settlement_queries"] != true {
             return Err(Error::unsupported("此账户不支持该查询"));
         }
         Ok(())
@@ -174,13 +174,9 @@ impl Account {
                 let query: Value = serde_json::from_slice(&request.request_json)?;
                 match query["op"].as_str() {
                     Some("quotes" | "history" | "income")
-                        if query["broker_type"] == self.broker_type =>
+                        if query["broker_type"] == self.plugin.id() =>
                     {
-                        result(&super::broker::public::query(
-                            &self.broker_entry,
-                            self.descriptor(),
-                            &query,
-                        ))
+                        result(&super::broker::public::query(&self.plugin, &query))
                     }
                     #[cfg(feature = "python")]
                     Some("create" | "copy" | "signal") => CommandResult {

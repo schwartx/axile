@@ -98,9 +98,10 @@ fn validate(data: &mut Map<String, Value>, current: &Value, mut futures: bool) -
             .ok_or_else(|| Error::invalid("交易接口标识必须是非空字符串"))?;
         let name = name.to_lowercase();
         if controls && current["broker_type"] != name {
-            let (_, info) = crate::broker_registry::resolve(&name)?;
-            futures =
-                crate::instrument::is_domestic_future(info["instrument_kind"].as_str().unwrap());
+            let plugin = crate::broker_registry::resolve(&name)?;
+            futures = crate::instrument::is_domestic_future(
+                plugin.manifest["instrument_kind"].as_str().unwrap(),
+            );
         }
         *broker = name.into();
     }

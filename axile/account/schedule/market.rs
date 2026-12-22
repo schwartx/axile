@@ -100,7 +100,7 @@ impl Account {
         let [morning, afternoon, night] = MARKET_WINDOWS;
         let resting = (night.1..morning.0 - super::PREPARE).contains(&minute)
             || (afternoon.1..night.0 - super::PREPARE).contains(&minute);
-        self.descriptor()["settlement_queries"] == true
+        self.plugin.manifest["settlement_queries"] == true
             && resting
             && calendar::is_trading_day(now.date_naive()).is_some()
     }

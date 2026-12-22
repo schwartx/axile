@@ -324,7 +324,7 @@ impl Account {
     }
 
     fn balances(&self, assets: bool, flows: bool) -> Result<String> {
-        if flows && self.descriptor()["cash_flow_sync"] != true {
+        if flows && self.plugin.descriptor()["cash_flow_sync"] != true {
             return Err(Error::unsupported("该交易接口暂不支持流水同步，请手工录入"));
         }
         if assets {

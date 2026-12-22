@@ -175,8 +175,7 @@ def _native_plugins():
         yield BrokerPlugin(
             descriptor=descriptor,
             algorithm_scope_key=scope,
-            native=True,
-            installed=info["installed"],
+            library_installed=info["installed"],
             account_config_model=CTPAccountConfig if ctp else _form_model(descriptor),
             instrument_kind=info["instrument_kind"],
             trading_day_source=info.get("trading_day_source", "broker"),

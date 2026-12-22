@@ -42,7 +42,7 @@ def snapshot() -> dict[str, Any]:
 
 def _missing_packages(plugin: BrokerPlugin) -> list[str]:
     missing: list[str] = []
-    if not plugin.installed:
+    if plugin.library_installed is False:
         missing.append(plugin.descriptor.broker_type)
     for package in plugin.required_modules:
         try:
@@ -93,7 +93,7 @@ def _capabilities(plugin: BrokerPlugin) -> dict[str, Any]:
         ]
     missing = _missing_packages(plugin)
     public.update(available=not missing, missing_packages=missing, install_extra=plugin.install_extra)
-    public["supports_trading"] = plugin.native or plugin.create_broker is not None
+    public["supports_trading"] = plugin.library_installed is not None or plugin.create_broker is not None
     public["signal_quotes"] = plugin.signal_quotes
     public["signal_parameters"] = plugin.signal_parameters
     public["history_repair"] = [

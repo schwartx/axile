@@ -4,7 +4,7 @@ use crate::runtime::price::PriceData;
 use axile_accounting::engine::{Command, Intent};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
-type MarketTrade = (i64, f64, f64, Option<bool>);
+type MarketTrade = (i64, f64, f64, bool);
 
 enum Volume {
     Idle,
@@ -153,15 +153,19 @@ impl Feed {
     pub(super) fn pop_quote(&mut self, id: u64) -> Option<PriceData> {
         self.streams.get_mut(&id)?.pop_front()
     }
-    pub(super) fn market_open(&self) -> bool {
-        self.market.is_some()
+    pub(super) fn open_market(&mut self) -> bool {
+        if self.market.is_some() {
+            return false;
+        }
+        self.market = Some(VecDeque::new());
+        true
     }
-    pub(super) fn open_market(&mut self) {
-        self.market.get_or_insert_with(VecDeque::new);
+    pub(super) fn close_market(&mut self) {
+        self.market = None;
     }
     pub(super) fn close(&mut self) {
         self.streams.clear();
-        self.market = None;
+        self.close_market();
     }
     pub(super) fn pop_trade(&mut self) -> Option<MarketTrade> {
         self.market.as_mut()?.pop_front()
@@ -176,7 +180,7 @@ impl Feed {
     pub(super) fn market_ready(&self) -> bool {
         self.market.as_ref().is_some_and(|q| !q.is_empty())
     }
-    pub(super) fn abort_trades(&mut self) {
+    pub(super) fn abort_volume(&mut self) {
         self.volume = Volume::Idle;
     }
     pub(super) fn volume(&mut self) -> Result<Option<f64>, &'static str> {

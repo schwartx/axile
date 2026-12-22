@@ -37,7 +37,7 @@ impl<'a> Trade<'a> {
             Err(Error::invalid("交易日历不可用，无法确认交易时段"))
         } else if !market.allows(account.clock.shanghai()) {
             let (code, issue) = account.ledger.lock().closed_reason(false);
-            let result = json!({"execution_kind":self.row["kind"],"broker_type":account.broker_type,
+            let result = json!({"execution_kind":self.row["kind"],"broker_type":account.plugin.id(),
                 "status":if issue.is_some() {"BLOCKED"}else{"NOOP"},"success":issue.is_none(),"reason_code":code,
                 "outcome_reason":issue.unwrap_or(conclusion::CLOSED_MESSAGE),"symbol_results":{}});
             return account.finish(self.row, result, issue, None);
@@ -415,7 +415,7 @@ pub(crate) fn normalize(
 
 impl Account {
     pub(in crate::runtime) fn leverages(&self, config: &Value) -> (f64, f64) {
-        let defaults = &self.descriptor()["defaults"];
+        let defaults = &self.plugin.descriptor()["defaults"];
         let leverage = |field: &str| {
             config[field]
                 .as_f64()
@@ -429,7 +429,7 @@ impl Account {
         if !config["empty_positions_algorithm"].is_null() {
             return config["empty_positions_algorithm"].clone();
         }
-        let default = &self.descriptor()["defaults"]["empty_positions_algorithm"];
+        let default = &self.plugin.descriptor()["defaults"]["empty_positions_algorithm"];
         if default.is_null() {
             json!({"method":"SINGLE-MAKER","params":{}})
         } else {

@@ -162,7 +162,7 @@ impl Account {
         let control = Arc::new(Control::new(self.clock.clone()));
         let mut data = json!({
             "account_id":self.account_id,"instance_id":self.instance,"execution_id":key,
-            "command_id":request.command_id,"kind":command.kind,"created_at":timestamp,"broker_type":self.broker_type,
+            "command_id":request.command_id,"kind":command.kind,"created_at":timestamp,"broker_type":self.plugin.id(),
             "trigger_source":if clear {"empty_positions"} else {request.trigger_source.as_str()},
             "supplement_step_id":request.supplement_step_id,"algorithm":self.admission_algorithm(clear),
         });

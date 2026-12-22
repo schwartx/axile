@@ -173,7 +173,7 @@ impl StrategyAccount {
     }
     #[getter]
     fn broker_type(&self) -> PyResult<String> {
-        Ok(self.owner()?.broker_type.clone())
+        Ok(self.owner()?.plugin.id().to_owned())
     }
     fn trial_quotes(
         &self,
@@ -186,9 +186,7 @@ impl StrategyAccount {
             let _entered = account.runtime.enter();
             let config = account.config.lock().unwrap()["account_config"].clone();
             super::broker::public::read(
-                &account.broker_entry,
-                account.descriptor(),
-                &account.broker_type,
+                &account.plugin,
                 &config,
                 "subscribe",
                 &serde_json::json!({"symbols":symbols,"contracts":{},"timeout":timeout}),
@@ -436,8 +434,8 @@ fn public_data(
     let args = codec::payload(args)?;
     Ok(py.detach(|| {
         let _entered = pyo3_async_runtimes::tokio::get_runtime().enter();
-        let (entry, info) = crate::broker_registry::resolve(id)?;
-        super::broker::public::read(&entry, &info, id, &config, op, &args)
+        let plugin = crate::broker_registry::resolve(id)?;
+        super::broker::public::read(&plugin, &config, op, &args)
     })?)
 }
 #[pyfunction]
@@ -480,9 +478,9 @@ fn market_request(py: Python<'_>, data: &[u8]) -> PyResult<Vec<u8>> {
         let _entered = pyo3_async_runtimes::tokio::get_runtime().enter();
         let query: serde_json::Value = serde_json::from_slice(data)?;
         let id = query["broker_type"].as_str().unwrap_or_default();
-        let (entry, info) = crate::broker_registry::resolve(id)?;
+        let plugin = crate::broker_registry::resolve(id)?;
         Ok(super::encode(&super::broker::public::query(
-            &entry, &info, &query,
+            &plugin, &query,
         )))
     })
     .map_err(Into::into)

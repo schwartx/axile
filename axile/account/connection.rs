@@ -40,7 +40,7 @@ impl Account {
         let mut steps = if recovery {
             Vec::new()
         } else {
-            self.descriptor()["connection_steps"]
+            self.plugin.descriptor()["connection_steps"]
                 .as_array()
                 .cloned()
                 .unwrap_or_default()
@@ -56,7 +56,7 @@ impl Account {
             step["status"] = json!("pending");
         }
         let mut state = self.connection.lock().unwrap();
-        state.progress = json!({"broker_type":self.broker_type,"run_id":id(),"status":"running","created_at":self.clock.now(),
+        state.progress = json!({"broker_type":self.plugin.id(),"run_id":id(),"status":"running","created_at":self.clock.now(),
             "purpose":if recovery{"recovery"}else{"connect"},"steps":steps});
         state.sequence += 1;
         self.notify(Topic::Connection);
@@ -292,7 +292,7 @@ impl Account {
 
     fn advance_day(&self) -> Result<()> {
         let now = self.clock.shanghai();
-        let day = match self.descriptor()["trading_day_source"].as_str() {
+        let day = match self.plugin.manifest["trading_day_source"].as_str() {
             Some("date") => now.format("%Y%m%d").to_string(),
             Some("calendar") => crate::runtime::schedule::trading_day(now)?,
             _ => return Ok(()),
@@ -435,7 +435,7 @@ impl Account {
                     broker.reconcile_order(&row.0, None)?;
                 }
             }
-            if self.descriptor()["history_trades"] == true {
+            if self.plugin.manifest["history_trades"] == true {
                 for error in self.sync_activity("", false, true)? {
                     eprintln!("账户成交补查未完成 {error}");
                 }

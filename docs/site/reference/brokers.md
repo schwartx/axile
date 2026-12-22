@@ -31,15 +31,17 @@ uv run --extra ctp python -m axile.brokers.ctp.build /path/to/macOS_API_6.7.13
 
 1. 以 [axile_broker.h](https://github.com/schwartx/axile/blob/next/axile/brokers/abi/axile_broker.h) 为接口定义，导出 `axile_broker_init`。Rust 插件可以直接依赖仓库内的 `axile-broker-abi`，它在编译期用 bindgen 从同一头文件生成声明。
 2. 参考 [CTP 的 broker.json](https://github.com/schwartx/axile/blob/next/axile/brokers/ctp/broker.json) 声明账户表单、市场、合约类型和实际支持的能力。
-3. 在 `~/.axile/brokers/<id>/` 下放入 `broker.json`、动态库和随附依赖。若 `descriptor.broker_type` 为 `demo`，库名在 macOS、Linux、Windows 分别为 `libaxile_demo.dylib`、`libaxile_demo.so`、`axile_demo.dll`。重启账户进程加载新版本。
+3. 在 `~/.axile/brokers/<id>/` 下放入 `broker.json`、动态库和随附依赖。若 `descriptor.broker_type` 为 `demo`，库名在 macOS、Linux、Windows 分别为 `libaxile_demo.dylib`、`libaxile_demo.so`、`axile_demo.dll`。安装或更新后，重启主服务和使用该插件的账户进程。
 
-Rust 还会扫描 `AXILE_BROKER_PATH` 指定的绝对路径列表和安装前缀下的 `share/axile/brokers/`。每一项指向插件目录的**上一级**，路径之间在 Unix 用 `:`，在 Windows 用 `;`。只安装可信插件，同一标识只保留一份。账户配置只能选择标识。
+每个进程首次查找交易接口时，Rust 扫描上述目录、`AXILE_BROKER_PATH` 指定的绝对路径列表和安装前缀下的 `share/axile/brokers/`。清单在进程内复用，动态库按需加载。每一项指向插件目录的**上一级**，路径之间在 Unix 用 `:`，在 Windows 用 `;`。只安装可信插件，同一标识只保留一份。账户配置只能选择标识。
 
 ### 插件与账户的约定
 
 - `instrument_kind` 取 `stock`、`spot`、`linear`、`futures` 或 `integer_futures`。后两种使用国内期货合约目录，组合目标传本地代码（如 `rb2705`），下单的 `instrument` 携带交易所限定代码。`uppercase_symbols` 让完整交易对按大写匹配算法配置。
 - `max_parallel_symbols` 省略时串行执行，正整数限制同时执行的标的数，`null` 使用宿主的并发上限。`daily_limits` 要求按交易日核对合约和价格限制。
-- `market_fields` 仅列出独立行情所需的账户配置字段。无需凭据时填 `[]`，省略表示不提供独立行情。参与率算法可用累计成交量、推送的每帧增量或 `market_trade` 逐笔成交。行情或成交流中断时分别发送 `clear_books` 或 `clear_trades`。
+- `market_fields` 仅列出独立行情所需的账户配置字段。无需凭据时填 `[]`，省略表示不提供独立行情。
+- 账户用 `subscribe` 请求执行行情，带 `valuation: true` 时更新持仓估值需要的合约。空合约列表只释放相应用途。合约同时用于执行和估值时，两个用途都结束后再退订。
+- 参与率算法可用累计成交量、推送的每帧增量或 `market_trade` 逐笔成交。行情或成交流中断时分别发送 `clear_books` 或 `clear_trades`。
 - 回执、推送、查询和撤单共用同一 `order_id`。交易所单号单独填 `exchange_order_id`。撤单所需的原生字段保存在 `identity`，宿主会将它交还插件。发送前必须调用 `authorize` 并确认返回值为零。获准发送后超时，只有柜台明确拒绝时才能标记拒单。
 
 ## 嵌入 Rust 账户运行时
@@ -52,7 +54,7 @@ Rust 还会扫描 `AXILE_BROKER_PATH` 指定的绝对路径列表和安装前缀
 
 Python 策略由带 `python` 功能的宿主执行。天勤和掘金通过独立的 PyO3 动态库接入。官方 wheel 把它安装到 `share/axile/brokers/python/`，源码构建步骤见[安装与启动](/guide/install)。
 
-Rust 先按 `descriptor.broker_type` 查找交易接口。直接命中时只加载对应动态库。适配器的 `broker.json` 声明 `{"adapter":"python"}`，通过同一张函数表上的 `request(NULL, "manifest", ...)` 返回目标接口的描述。Python 插件注册和 SDK 调用都在适配器内完成，需要运行中的解释器。账户关闭时销毁实例，动态库保留到进程退出。
+Rust 先按 `descriptor.broker_type` 查找交易接口。直接命中时只加载对应动态库。适配器的 `broker.json` 声明 `{"adapter":"python"}`，通过同一张函数表上的 `request(NULL, "manifest", ...)` 返回目标接口的描述。适配器在运行中的解释器内创建 Python 交易接口并调用 SDK。管理界面通过 Rust 获取原生插件清单，Python 入口点只用于 Python 插件。账户关闭时销毁实例，动态库保留到进程退出。
 
 ## 账户连接模式
 

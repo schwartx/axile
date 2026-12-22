@@ -52,7 +52,7 @@ impl Account {
                 .to_string()
         };
         let ready = self.ready()?;
-        if !ready && (!request.trial || !self.descriptor()["market_fields"].is_array()) {
+        if !ready && (!request.trial || !self.plugin.manifest["market_fields"].is_array()) {
             return Err(Error::unavailable("账户账本尚未就绪"));
         }
         let deadline = self.clock.monotonic() + 30.;
@@ -155,7 +155,7 @@ impl Account {
                 let size = planning.preview(symbol, *weight, spec)?;
                 decisions.insert(
                     symbol.clone(),
-                    sizing_row(symbol, &size, conversion.as_deref(), &self.broker_type),
+                    sizing_row(symbol, &size, conversion.as_deref(), self.plugin.id()),
                 );
             }
             Ok(())

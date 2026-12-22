@@ -15,10 +15,10 @@ use super::{
     },
     Account, Error, Result,
 };
+use crate::broker_registry::{Installation, Plugin};
 use axile_accounting::activity::{OrderRow, TradeRow};
 use axile_broker_abi::*;
 use serde_json::{json, Value};
-use std::path::Path;
 use std::{
     ffi::c_void,
     sync::{Arc, Mutex, RwLock, Weak},
@@ -244,12 +244,12 @@ unsafe extern "C" fn error(ctx: Ptr, data: S) {
 
 impl Broker {
     pub fn open(
-        entry: &Path,
+        entry: &Installation,
         config: &Value,
         account: Weak<Account>,
         clock: Arc<Clock>,
     ) -> Result<Self> {
-        let api = crate::broker_registry::load(entry)?;
+        let api = entry.load()?;
         let mut host = Box::new(Host {
             account: RwLock::new(account),
             clock,
@@ -362,10 +362,10 @@ impl Account {
     pub(super) fn open_broker(&self) -> Result<Arc<Broker>> {
         let config = {
             let current = self.config.lock().unwrap();
-            json!({"broker_type":self.broker_type,"account_config":current["account_config"],"account_id":self.account_id,"market":current["market"]})
+            json!({"broker_type":self.plugin.id(),"account_config":current["account_config"],"account_id":self.account_id,"market":current["market"]})
         };
         let session = Broker::open(
-            &self.broker_entry,
+            self.plugin.installation,
             &config,
             self.owner.clone(),
             self.clock.clone(),

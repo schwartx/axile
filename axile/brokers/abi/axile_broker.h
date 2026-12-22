@@ -136,7 +136,8 @@ typedef struct {
    before create. Reply with the matching broker.json object or JSON null.
    Only result/error are available during this request.
 
-   connect {login,validation?} or market_connect null for a public session
+   connect {login,validation?} for a trading session. For a public session,
+   the host calls market_connect null once after create, before any queries.
    state null -> {connected,revision,recovering,market_status,account_mark,
                   split_positions,parameter_model}
    assets {refresh?,execution_id?} -> one of
@@ -179,8 +180,9 @@ typedef struct {
 typedef struct {
     uint32_t abi_version, struct_size;
     /* config is {broker_type,account_config,account_id?,market?,market_only?}.
-       Public sessions only receive the declared market_fields. Never resolve a
-       filename or module from account input. On failure return NULL. */
+       Public prices only receive the declared market_fields. income_start and
+       signal_contract use an empty account_config. Never resolve a filename
+       or module from account input. On failure return NULL. */
     void *(*create)(const AxHost *, AxStr config, const AxCall *);
     void (*destroy)(void *);
     int32_t (*request)(void *, AxStr name, AxStr params, const AxCall *);

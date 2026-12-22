@@ -252,7 +252,7 @@ impl<'a> Pricing<'a> {
         symbols: impl Iterator<Item = (&'s str, f64)>,
         quotes: &Quotes,
     ) -> crate::runtime::Result<Self> {
-        let signal = account.descriptor()["signal"] == true;
+        let signal = account.plugin.manifest["signal"] == true;
         let kind = account.instrument_kind();
         let mut session = HashMap::new();
         if kind == "linear" || kind == "spot" || (signal && kind == "futures") {
@@ -492,7 +492,7 @@ pub(in crate::runtime) fn size_weights<'py>(
             Price::Rejected(row, _) => {
                 return Err(PyValueError::new_err(format!(
                     "{symbol} 无法换算账户权重，{}",
-                    super::output::sizing_reason(&account.broker_type, row.values.8)
+                    super::output::sizing_reason(account.plugin.id(), row.values.8)
                 )))
             }
         }

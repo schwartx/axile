@@ -203,11 +203,12 @@ impl Leg {
 
     fn _market_trades(&self, py: Python<'_>) -> PyResult<()> {
         self.check()?;
-        if !self.feed.lock().unwrap().market_open() {
-            self.require_market_trades(py)?;
-            self.feed.lock().unwrap().open_market();
+        // 插件在确认订阅之前就可能推送首笔成交。
+        if !self.feed.lock().unwrap().open_market() {
+            return Ok(());
         }
-        Ok(())
+        self.require_market_trades(py)
+            .inspect_err(|_| self.feed.lock().unwrap().close_market())
     }
 
     fn _latest(&self, py: Python<'_>) -> PyResult<Option<PriceData>> {
@@ -229,7 +230,7 @@ impl Leg {
                 Ok(Some(total)) => return Ok(total),
                 Ok(None) => self
                     .require_market_trades(py)
-                    .inspect_err(|_| self.feed.lock().unwrap().abort_trades())?,
+                    .inspect_err(|_| self.feed.lock().unwrap().abort_volume())?,
                 Err(message) => return self.market_unavailable(py, message),
             }
         }

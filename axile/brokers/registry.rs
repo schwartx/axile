@@ -5,77 +5,96 @@ use axile_broker_abi::{json_reply, AxBrokerApi, AxBrokerInit, AxStr, AX_BROKER_A
 use libloading::Library;
 use serde_json::{json, Value};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashSet},
     env, fs,
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex},
 };
 
-// A plugin can publish callback types whose destructors outlive the last
-// account (for example an SDK retaining a Python event sink).
-static LIBRARIES: LazyLock<Mutex<BTreeMap<PathBuf, (Library, AxBrokerApi)>>> =
-    LazyLock::new(Default::default);
+type Catalog = BTreeMap<String, Installation>;
 
-pub(crate) fn load(path: &Path) -> Result<AxBrokerApi> {
-    let mut libraries = LIBRARIES.lock().unwrap();
-    if let Some((_, api)) = libraries.get(path) {
-        return Ok(*api);
-    }
-    let fail = |e: libloading::Error| {
-        Error::unavailable(format!("无法加载交易接口 {}: {e}", path.display()))
-    };
-    #[cfg(windows)]
-    let lib: Library = {
-        use libloading::os::windows::{
-            self, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
-        };
-        // The vendor DLLs are installed beside the plugin.
-        unsafe {
-            windows::Library::load_with_flags(
-                path,
-                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
-            )
-        }
-        .map_err(fail)?
-        .into()
-    };
-    #[cfg(unix)]
-    let lib: Library = {
-        use libloading::os::unix::{self, RTLD_LOCAL, RTLD_NOW};
-        unsafe { unix::Library::open(Some(path), RTLD_NOW | RTLD_LOCAL) }
-            .map_err(fail)?
-            .into()
-    };
-    let init = unsafe {
-        *lib.get::<AxBrokerInit>(b"axile_broker_init\0")
-            .map_err(fail)?
-    }
-    .ok_or_else(|| Error::invalid("交易接口入口为空"))?;
-    let api = unsafe {
-        let p = init();
-        if p.is_null()
-            || (*p).abi_version != AX_BROKER_ABI
-            || ((*p).struct_size as usize) < size_of::<AxBrokerApi>()
-        {
-            return Err(Error::invalid("交易接口 ABI 版本或函数表长度不匹配"));
-        }
-        *p
-    };
-    if api.create.is_none()
-        || api.destroy.is_none()
-        || api.request.is_none()
-        || api.send_order.is_none()
-        || api.send_cancel.is_none()
-    {
-        return Err(Error::invalid("交易接口函数表不完整"));
-    }
-    libraries.insert(path.to_owned(), (lib, api));
-    Ok(api)
+// 同一个适配器可以提供多种交易接口。解析后始终把清单和对应的库一起传递。
+pub(crate) struct Plugin {
+    pub installation: &'static Installation,
+    pub manifest: Cow<'static, Value>,
 }
 
-struct Installation {
+impl Plugin {
+    pub fn descriptor(&self) -> &Value {
+        &self.manifest["descriptor"]
+    }
+
+    pub fn id(&self) -> &str {
+        self.descriptor()["broker_type"].as_str().unwrap()
+    }
+}
+
+// 清单与动态库归同一条安装记录。插件回调类型可能比账户活得久，进程退出前不卸载库。
+pub(crate) struct Installation {
     library: PathBuf,
     metadata: Value,
+    loaded: Mutex<Option<(Library, AxBrokerApi)>>,
+}
+
+impl Installation {
+    pub(crate) fn load(&self) -> Result<AxBrokerApi> {
+        let mut loaded = self.loaded.lock().unwrap();
+        if let Some((_, api)) = &*loaded {
+            return Ok(*api);
+        }
+        let path = &self.library;
+        let fail = |e: libloading::Error| {
+            Error::unavailable(format!("无法加载交易接口 {}: {e}", path.display()))
+        };
+        #[cfg(windows)]
+        let lib: Library = {
+            use libloading::os::windows::{
+                self, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
+            };
+            // The vendor DLLs are installed beside the plugin.
+            unsafe {
+                windows::Library::load_with_flags(
+                    path,
+                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
+                )
+            }
+            .map_err(fail)?
+            .into()
+        };
+        #[cfg(unix)]
+        let lib: Library = {
+            use libloading::os::unix::{self, RTLD_LOCAL, RTLD_NOW};
+            unsafe { unix::Library::open(Some(path), RTLD_NOW | RTLD_LOCAL) }
+                .map_err(fail)?
+                .into()
+        };
+        let init = unsafe {
+            *lib.get::<AxBrokerInit>(b"axile_broker_init\0")
+                .map_err(fail)?
+        }
+        .ok_or_else(|| Error::invalid("交易接口入口为空"))?;
+        let api = unsafe {
+            let p = init();
+            if p.is_null()
+                || (*p).abi_version != AX_BROKER_ABI
+                || ((*p).struct_size as usize) < size_of::<AxBrokerApi>()
+            {
+                return Err(Error::invalid("交易接口 ABI 版本或函数表长度不匹配"));
+            }
+            *p
+        };
+        if api.create.is_none()
+            || api.destroy.is_none()
+            || api.request.is_none()
+            || api.send_order.is_none()
+            || api.send_cancel.is_none()
+        {
+            return Err(Error::invalid("交易接口函数表不完整"));
+        }
+        *loaded = Some((lib, api));
+        Ok(api)
+    }
 }
 
 fn roots() -> Vec<PathBuf> {
@@ -121,11 +140,7 @@ fn validate_profile(id: &str, metadata: &mut Value) -> Result<()> {
     Ok(())
 }
 
-fn install(
-    path: &Path,
-    mut metadata: Value,
-    plugins: &mut BTreeMap<String, Installation>,
-) -> Result<()> {
+fn install(path: &Path, mut metadata: Value, plugins: &mut Catalog) -> Result<()> {
     let adapter = !metadata["adapter"].is_null();
     let id = if adapter {
         &metadata["adapter"]
@@ -156,11 +171,18 @@ fn install(
     if plugins.contains_key(&id) {
         return Err(Error::invalid(format!("交易接口重复安装 {id}")));
     }
-    plugins.insert(id, Installation { library, metadata });
+    plugins.insert(
+        id,
+        Installation {
+            library,
+            metadata,
+            loaded: Mutex::default(),
+        },
+    );
     Ok(())
 }
 
-fn discover() -> Result<BTreeMap<String, Installation>> {
+fn discover() -> Result<Catalog> {
     let mut plugins = BTreeMap::new();
     let mut seen = HashSet::new();
     for root in roots() {
@@ -182,20 +204,25 @@ fn discover() -> Result<BTreeMap<String, Installation>> {
     Ok(plugins)
 }
 
-fn installation(target: &str) -> Result<Option<Installation>> {
-    let mut plugins = discover()?;
-    if let Some(plugin) = plugins
-        .remove(target)
-        .filter(|p| p.metadata["adapter"].is_null())
-    {
-        return Ok(Some(plugin));
+fn catalog() -> Result<&'static Catalog> {
+    static PLUGINS: LazyLock<Result<Catalog>> = LazyLock::new(discover);
+    PLUGINS.as_ref().map_err(Clone::clone)
+}
+
+fn find(target: &str) -> Result<Option<Plugin>> {
+    let plugins = catalog()?;
+    if let Some(plugin) = plugins.get(target) {
+        return Ok(plugin.metadata["adapter"].is_null().then_some(Plugin {
+            installation: plugin,
+            manifest: Cow::Borrowed(&plugin.metadata),
+        }));
     }
     let args = json!(target).to_string();
-    for mut adapter in plugins
-        .into_values()
+    for adapter in plugins
+        .values()
         .filter(|p| p.metadata["adapter"].is_string())
     {
-        let api = load(&adapter.library)?;
+        let api = adapter.load()?;
         let (rc, reply) = json_reply(|call| unsafe {
             api.request.unwrap()(
                 std::ptr::null_mut(),
@@ -217,47 +244,17 @@ fn installation(target: &str) -> Result<Option<Installation>> {
                 return Err(Error::invalid("适配器返回的交易接口标识不匹配"));
             }
             validate_profile(target, &mut metadata)?;
-            adapter.metadata = metadata;
-            return Ok(Some(adapter));
+            return Ok(Some(Plugin {
+                installation: adapter,
+                manifest: Cow::Owned(metadata),
+            }));
         }
     }
     Ok(None)
 }
 
-pub(crate) fn resolve(target: &str) -> Result<(PathBuf, Value)> {
-    let Installation {
-        library,
-        metadata: mut info,
-    } = installation(target)?.ok_or_else(|| Error::invalid(format!("未安装交易接口 {target}")))?;
-    let mut descriptor = info["descriptor"].take();
-    if let (Some(market), Some(schedule)) = (
-        descriptor["market"]["id"].as_str(),
-        descriptor["market"]["schedule"].as_str(),
-    ) {
-        info["markets"] = json!({(market):schedule});
-    }
-    info["public_fields"] = Value::Array(
-        descriptor["account_form"]["fields"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|f| f["kind"] != "secret")
-            .map(|f| f["name"].clone())
-            .collect(),
-    );
-    for key in [
-        "valuation",
-        "units",
-        "defaults",
-        "currency",
-        "cash_flow_sync",
-        "connection_steps",
-        "connection_validation",
-    ] {
-        info[key] = descriptor[key].take();
-    }
-    info.as_object_mut().unwrap().remove("descriptor");
-    Ok((library, info))
+pub(crate) fn resolve(target: &str) -> Result<Plugin> {
+    find(target)?.ok_or_else(|| Error::invalid(format!("未安装交易接口 {target}")))
 }
 
 #[cfg(feature = "python")]
@@ -270,9 +267,9 @@ fn ctp_profile() -> Result<Value> {
 pub(crate) fn product_controls(target: &str) -> Result<bool> {
     let info = match target {
         "" => return Ok(false),
-        "ctp" => ctp_profile()?,
-        _ => match installation(target)? {
-            Some(plugin) => plugin.metadata,
+        "ctp" => Cow::Owned(ctp_profile()?),
+        _ => match find(target)? {
+            Some(plugin) => plugin.manifest,
             None => return Ok(false),
         },
     };
@@ -283,19 +280,20 @@ pub(crate) fn product_controls(target: &str) -> Result<bool> {
 
 #[cfg(feature = "python")]
 pub(crate) fn manifests() -> Result<String> {
-    let mut items = discover()?
-        .into_iter()
+    let mut items = catalog()?
+        .iter()
         .filter(|(_, p)| p.metadata["adapter"].is_null())
-        .map(|(id, mut plugin)| {
-            plugin.metadata["installed"] = json!(plugin.library.is_file());
-            (id, plugin.metadata)
+        .map(|(id, plugin)| {
+            let mut metadata = plugin.metadata.clone();
+            metadata["installed"] = json!(plugin.library.is_file());
+            (id.as_str(), metadata)
         })
         .collect::<BTreeMap<_, _>>();
     // 安装 SDK 前仍展示 CTP 表单。未安装的接口不进入核心加载路径。
     if !items.contains_key("ctp") {
         let mut ctp = ctp_profile()?;
         ctp["installed"] = json!(false);
-        items.insert("ctp".into(), ctp);
+        items.insert("ctp", ctp);
     }
     Ok(serde_json::to_string(
         &items.into_values().collect::<Vec<_>>(),

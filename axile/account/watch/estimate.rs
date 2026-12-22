@@ -118,10 +118,10 @@ fn positions(
 
 impl Account {
     pub(super) fn estimate(&self, subscribed: bool) -> Result<Value> {
-        if self.descriptor()["valuation"].is_null() {
+        if self.plugin.descriptor()["valuation"].is_null() {
             return Ok(Value::Null);
         }
-        if self.descriptor()["select_equity"] == true {
+        if self.plugin.manifest["select_equity"] == true {
             let symbols = self.ledger.read(|book| {
                 (subscribed && book.valid())
                     .then(|| book.symbols().into_iter().map(String::from).collect())
@@ -134,7 +134,7 @@ impl Account {
             return Ok(Value::Null);
         }
         let quotes = self.quotes.lock().unwrap().clone();
-        match self.descriptor()["valuation"].as_str() {
+        match self.plugin.descriptor()["valuation"].as_str() {
             Some("futures") => return self.futures_estimate(&quotes),
             Some("wallet") => return wallet(&quotes, &self.ledger, self.clock.ms()),
             Some("stock") => {}

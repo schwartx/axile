@@ -217,7 +217,7 @@ pub(super) fn drive(
         .risk
         .primary()
         .ok_or_else(|| Error::internal("缺少账户额度"))?;
-    let limit = account.descriptor()["max_parallel_symbols"]
+    let limit = account.plugin.manifest["max_parallel_symbols"]
         .as_u64()
         .map(|n| n as usize);
     let n = (std::thread::available_parallelism().map_or(1, usize::from) * 4).clamp(8, 32);

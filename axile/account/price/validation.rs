@@ -135,7 +135,7 @@ impl Validation {
         Self {
             stock: account.market_schedule == MarketSchedule::CnStock,
             now: account.clock.time_us() as f64 / 1e6,
-            trading_day: (account.descriptor()["daily_limits"] == true)
+            trading_day: (account.plugin.manifest["daily_limits"] == true)
                 .then(|| account.ledger.lock().current_trading_day().to_owned()),
             disconnected: account.market_schedule == MarketSchedule::CnStock
                 && account

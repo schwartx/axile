@@ -221,7 +221,7 @@ pub(super) fn algorithm<'a>(run: &'a Run, symbol: &str) -> crate::runtime::Resul
                 ))
             })?;
         products.get(key)
-    } else if account.descriptor()["uppercase_symbols"] == true {
+    } else if account.plugin.manifest["uppercase_symbols"] == true {
         products.get(symbol.to_ascii_uppercase())
     } else {
         products.get(symbol)
@@ -300,7 +300,7 @@ pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<e
             Price::Rejected(row, issue) => {
                 errors.push(engine::pricing_rejection((
                     symbol.into(),
-                    super::output::sizing_reason(&account.broker_type, row.values.8).into_owned(),
+                    super::output::sizing_reason(account.plugin.id(), row.values.8).into_owned(),
                     row.mode.clone(),
                     issue.map(str::to_owned),
                 )));

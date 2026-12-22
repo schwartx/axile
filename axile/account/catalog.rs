@@ -21,8 +21,8 @@ fn lookup<'a>(rows: &'a Rows, key: &str) -> Result<Option<&'a Instrument>> {
 
 impl Account {
     pub(super) fn instrument_kind(&self) -> &str {
-        if self.descriptor()["signal"] != true {
-            return self.descriptor()["instrument_kind"].as_str().unwrap();
+        if self.plugin.manifest["signal"] != true {
+            return self.plugin.manifest["instrument_kind"].as_str().unwrap();
         }
         match self.market_schedule {
             MarketSchedule::CnStock => "stock",
@@ -32,7 +32,7 @@ impl Account {
     }
 
     pub(super) fn uses_catalog(&self) -> bool {
-        self.descriptor()["signal"] != true
+        self.plugin.manifest["signal"] != true
             && instrument::is_domestic_future(self.instrument_kind())
     }
 
@@ -73,7 +73,7 @@ impl Account {
                 && seen.insert(r.key())
         });
         let kept = if request.save_products && !rows.is_empty() {
-            instrument::save(&self.path, &rows, &self.broker_type, self.clock.time_us())?.len()
+            instrument::save(&self.path, &rows, self.plugin.id(), self.clock.time_us())?.len()
                 as u32
         } else {
             0
@@ -128,7 +128,7 @@ impl Account {
                 ));
             }
         }
-        let kept = instrument::save(&self.path, &fresh, &self.broker_type, self.clock.time_us())
+        let kept = instrument::save(&self.path, &fresh, self.plugin.id(), self.clock.time_us())
             .unwrap_or_else(|e| {
                 axile_storage::logging::native_event(
                     "instrument_catalog_save",

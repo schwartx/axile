@@ -152,7 +152,7 @@ impl Account {
         state.expression = expression;
         state.fee_preheat = (enabled
             && self.market_schedule == MarketSchedule::CnFutures
-            && self.descriptor()["settlement_queries"] == true)
+            && self.plugin.manifest["settlement_queries"] == true)
             .then(|| next_fee_preheat(now));
         state.step = None;
         state.refresh = !config["supplement"].is_null() && cron.scheduled();
@@ -328,7 +328,7 @@ impl Account {
         let (calendar_id, label) = market.schedule.calendar().unwrap();
         db::record_schedule_skip(
             &self.path,
-            &json!({"account_id":self.account_id,"broker_type":self.broker_type,
+            &json!({"account_id":self.account_id,"broker_type":self.plugin.id(),
             "triggered_at":iso(point),"calendar_id":calendar_id,"calendar_day":market.day.to_string(),
             "calendar_label":label,"reason_code":market.reason}),
         )?;
@@ -378,7 +378,7 @@ impl Account {
         let interval = supplement["interval_minutes"].as_i64().unwrap();
         let fingerprint = db::fingerprint(
             &json!({"schedule":{"cron_expr":config["cron_expr"],"supplement":supplement,
-            "broker_options":config["broker_options"]},"broker_type":self.broker_type,"portfolio_id":config["portfolio_id"]}),
+            "broker_options":config["broker_options"]},"broker_type":self.plugin.id(),"portfolio_id":config["portfolio_id"]}),
         )?;
         drop(config);
         let (expires, planned) = plan_steps(point, next, close, count, interval);

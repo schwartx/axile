@@ -28,7 +28,7 @@ impl Broker {
         if !a.uses_catalog() || keys.is_empty() {
             return Ok(Default::default());
         }
-        let day = if a.descriptor()["daily_limits"] == true {
+        let day = if a.plugin.manifest["daily_limits"] == true {
             a.ledger.lock().current_trading_day().to_owned()
         } else {
             String::new()
@@ -178,7 +178,7 @@ impl Broker {
 
     fn identify(&self, fills: &mut [Fill], symbol: Option<&str>) -> Result<()> {
         let a = self.account()?;
-        if a.descriptor()["settlement_queries"] != true {
+        if a.plugin.manifest["settlement_queries"] != true {
             return Ok(());
         }
         for fill in fills.iter_mut() {
@@ -488,7 +488,7 @@ impl Broker {
                         symbol,
                         &row,
                         None,
-                        &account.broker_type,
+                        account.plugin.id(),
                     );
                     rejected.insert(symbol.to_owned(), result);
                 }

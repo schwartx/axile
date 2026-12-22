@@ -199,7 +199,7 @@ impl Account {
             .ok_or_else(|| Error::invalid("缺少执行状态"))?
             .to_string();
         raw["execution_kind"] = row["kind"].clone();
-        raw["broker_type"] = json!(self.broker_type);
+        raw["broker_type"] = json!(self.plugin.id());
         raw["execution_time"] = json!(elapsed);
         raw["success"] = json!(conclusion::success(&status));
         raw["outcome"] = json!(conclusion::outcome_from_status(&status)

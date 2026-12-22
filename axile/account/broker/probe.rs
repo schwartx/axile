@@ -4,12 +4,14 @@ use crate::runtime::quota::session::Guard;
 
 impl Broker {
     pub(super) fn standalone(
-        entry: &Path,
-        broker_type: &str,
-        config: Value,
-        preset: &str,
+        plugin: &Plugin,
+        config: &Value,
         market_only: bool,
     ) -> Result<(Self, Session)> {
+        let broker_type = plugin.id();
+        let preset = plugin.descriptor()["defaults"]["account_control_preset"]
+            .as_str()
+            .unwrap_or("default");
         let policy = axile_storage::account::resolve(preset.into(), None)
             .map_err(|e| Error::invalid(e.to_string()))?;
         let clock = Clock::new(None);
@@ -22,11 +24,14 @@ impl Broker {
             tokio::runtime::Handle::current(),
         )?;
         let broker = Self::open(
-            entry,
+            plugin.installation,
             &json!({"broker_type":broker_type,"account_config":config,"market_only":market_only}),
             Weak::new(),
             clock,
         )?;
+        if market_only {
+            broker.request("market_connect", &Value::Null, Some(&session), None)?;
+        }
         Ok((broker, session))
     }
 
@@ -35,11 +40,8 @@ impl Broker {
         config: Value,
         progress: std::sync::mpsc::Sender<Value>,
     ) -> Result<Value> {
-        let (entry, info) = crate::broker_registry::resolve(id)?;
-        let preset = info["defaults"]["account_control_preset"]
-            .as_str()
-            .unwrap_or("default");
-        let (broker, session) = Self::standalone(&entry, id, config, preset, false)?;
+        let plugin = crate::broker_registry::resolve(id)?;
+        let (broker, session) = Self::standalone(&plugin, &config, false)?;
         *broker.host.progress.lock().unwrap() = Some(progress);
         let query = |name: &str, args: Value| broker.request(name, &args, Some(&session), None);
         query("connect", json!({"validation":true,"login":true}))?;
@@ -63,7 +65,7 @@ impl Broker {
             );
             Ok(())
         };
-        if info["settlement_queries"] == true {
+        if plugin.manifest["settlement_queries"] == true {
             for (step, op) in [
                 ("query_orders", "recent_orders"),
                 ("query_trades", "recent_trades"),

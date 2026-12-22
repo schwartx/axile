@@ -121,7 +121,7 @@ impl Account {
         let failures:Vec<_>=failures.into_iter().take(limit).map(|(id,operation,outcome,symbol,order_id,message,time)|json!({
             "event_id":id,"operation":operation,"outcome":outcome,"symbol":symbol,"order_id":order_id,"message":message,"time":time})).collect();
         Ok(
-            json!({"broker_type":self.broker_type,"orders":&rows[..split],"ended_orders":&rows[split..],"trades":trades,"failures":failures,
+            json!({"broker_type":self.plugin.id(),"orders":&rows[..split],"ended_orders":&rows[split..],"trades":trades,"failures":failures,
             "scope":scope,"started_at":started,"sampled_at":self.clock.now(),"queried_at":queried,"errors":errors,"symbols":symbols,
             "limit":limit,"truncated":truncated,"generation":self.generation.load(Ordering::Acquire),"instance_id":self.session_id()}),
         )

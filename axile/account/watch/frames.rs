@@ -197,7 +197,7 @@ impl Account {
                 frame.observation_json = Some(encode(&snapshot));
             }
             Topic::Performance => {
-                let follow = self.descriptor()["signal"] == true
+                let follow = self.plugin.manifest["signal"] == true
                     && self.config.lock().unwrap()["account_config"]["follow_target"] == true;
                 frame.performance_json = Some(encode(&db::account_returns(
                     &self.path,
@@ -255,15 +255,15 @@ impl Account {
 
     fn basic(&self) -> pb::AccountBasic {
         let data = self.config.lock().unwrap();
-        let currency = if self.descriptor()["signal"] == true {
+        let currency = if self.plugin.manifest["signal"] == true {
             &data["account_config"]["manual_assets"]["currency"]
         } else {
-            &self.descriptor()["currency"]
+            &self.plugin.descriptor()["currency"]
         };
         pb::AccountBasic {
             name: data["name"].as_str().unwrap_or_default().into(),
             remark: data["remark"].as_str().map(String::from),
-            broker_type: self.broker_type.clone(),
+            broker_type: self.plugin.id().to_owned(),
             market: data["market"].as_str().unwrap_or_default().into(),
             currency: currency.as_str().unwrap_or_default().into(),
             long_leverage: data["long_leverage"].as_f64(),
@@ -298,7 +298,7 @@ impl Account {
     fn project(&self, portfolio: &Value, snapshot: &Value) -> Result<Value> {
         Ok(db::account_target_view(
             &self.path,
-            &json!({"account_id":self.account_id,"broker_type":self.broker_type,
+            &json!({"account_id":self.account_id,"broker_type":self.plugin.id(),
             "portfolio_id":portfolio,"snapshot_id":snapshot["id"]}),
         )?)
     }
@@ -319,7 +319,7 @@ impl Account {
             return Ok(target);
         }
         let quotes = &snapshot["reference_quotes"];
-        if self.descriptor()["manual_quantities"] == true
+        if self.plugin.manifest["manual_quantities"] == true
             && target["source"] == "manual"
             && target["target_mode"] == "quantity"
         {

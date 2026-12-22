@@ -111,7 +111,7 @@ impl Broker {
         {
             return Ok(a.ledger.assets(None, Some(key))?);
         }
-        if a.descriptor()["check_orders"] == true && !a.ledger.lock().orders_idle(true) {
+        if a.plugin.manifest["check_orders"] == true && !a.ledger.lock().orders_idle(true) {
             self.sweep(&a)?;
             if !a.ledger.lock().orders_idle(true) {
                 return Err(Error::unavailable("上轮委托或成交尚未核清，已阻断本次下单"));
@@ -319,7 +319,7 @@ impl Broker {
             (
                 None,
                 None,
-                Some(format!("{}_last_price", a.broker_type)),
+                Some(format!("{}_last_price", a.plugin.id())),
                 reference,
                 Some(q.trading_day),
                 Some(q.timestamp),
@@ -455,7 +455,7 @@ impl Broker {
         }
         let funds = (
             raw.into(),
-            a.broker_type.clone(),
+            a.plugin.id().to_owned(),
             cash.trading_day,
             cash.commission,
             Some(cash.currency.clone()),

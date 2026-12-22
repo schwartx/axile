@@ -141,7 +141,7 @@ impl Risk {
             .map(|g| g.identity.instance_id.clone());
         let identity = Identity::new(
             Some(account.account_id as u128),
-            account.broker_type.clone(),
+            account.plugin.id().to_owned(),
             Some(run.into()),
             operation,
             &account.clock,

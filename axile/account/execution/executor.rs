@@ -85,7 +85,7 @@ impl Executor {
             &risk.lock().unwrap().flow,
             run,
             deadline,
-            account.descriptor()["check_orders"] == true,
+            account.plugin.manifest["check_orders"] == true,
             parallel,
             input,
             session.identity.instance_id.clone(),
@@ -185,7 +185,7 @@ pub(super) fn preview_weights<'py>(
                 symbol,
                 size,
                 conversion.as_deref(),
-                &account.broker_type,
+                account.plugin.id(),
             )?,
         )?;
     }

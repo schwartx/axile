@@ -68,16 +68,16 @@ pub(super) fn accept_trade(
     if let Some(o) = &order {
         check_day(&book, &o.2.trading_day)?;
     }
-    let terms = if a.descriptor()["valuation"] == "wallet" {
+    let terms = if a.plugin.descriptor()["valuation"] == "wallet" {
         TradeTerms::Wallet(quote_asset)
     } else {
-        if a.descriptor()["settlement_queries"] == true && fill.0 .2.is_empty() {
+        if a.plugin.manifest["settlement_queries"] == true && fill.0 .2.is_empty() {
             return Err(Error::invalid("成交缺少交易所编号"));
         }
         TradeTerms::Instrument {
             unit,
             cash_stock: a.market_schedule == axile_accounting::market::MarketSchedule::CnStock,
-            require_close_split: a.descriptor()["settlement_queries"] == true,
+            require_close_split: a.plugin.manifest["settlement_queries"] == true,
         }
     };
     let snapshot = a
@@ -100,7 +100,7 @@ pub(super) fn accept_quote(
     streams: Option<&crate::runtime::execution::Streams>,
 ) -> Result<Option<PriceData>> {
     let quotes = a.quotes.lock().unwrap().clone();
-    let settlement = a.descriptor()["settlement_queries"] == true;
+    let settlement = a.plugin.manifest["settlement_queries"] == true;
     if settlement {
         let day = a.ledger.lock().current_trading_day().to_owned();
         if q.trading_day != day {
@@ -247,8 +247,7 @@ unsafe extern "C" fn event(ctx: Ptr, name: S, data: S) -> i32 {
                 if let Some(r) = a.ledger.replay() {
                     r.observe(&format!("/market_trade/{symbol}"),|_|Some(json!({"symbol":symbol,"price":price,"quantity":quantity,"source_time_us":time.checked_mul(1000)?,"is_maker":maker})));
                 }
-                host.streams
-                    .trade(&symbol, (time, price, quantity, Some(maker)));
+                host.streams.trade(&symbol, (time, price, quantity, maker));
             }
             _ => return Err(Error::invalid("未知交易接口事件")),
         }

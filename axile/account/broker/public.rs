@@ -1,13 +1,11 @@
 //! 独立行情只接收清单声明的字段，不持有交易账户。
 use super::*;
-use std::{collections::HashMap, sync::LazyLock};
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, OnceLock},
+};
 
-struct Market {
-    broker: Broker,
-    session: Session,
-    connected: Mutex<bool>,
-}
-
+type Market = OnceLock<Result<(Broker, Session)>>;
 type Key = (String, Value);
 static MARKETS: LazyLock<Mutex<HashMap<Key, Arc<Market>>>> = LazyLock::new(Default::default);
 
@@ -17,65 +15,40 @@ pub(in crate::runtime) fn close() {
 }
 
 pub(in crate::runtime) fn read(
-    entry: &Path,
-    info: &Value,
-    id: &str,
+    plugin: &Plugin,
     source: &Value,
     operation: &str,
     args: &Value,
 ) -> Result<Response> {
-    if !matches!(
-        operation,
-        "subscribe" | "signal_quotes" | "history_prices" | "income_start" | "signal_contract"
-    ) {
-        return Err(Error::invalid("未知的公开行情查询"));
-    }
     let mut config = json!({});
-    for key in info["market_fields"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-    {
-        if let Some(v) = source.get(key) {
-            config[key] = v.clone();
-        }
-    }
-    let key = (id.to_owned(), config);
-    let cached = MARKETS.lock().unwrap().get(&key).cloned();
-    let market = if let Some(market) = cached {
-        market
-    } else {
-        let preset = info["defaults"]["account_control_preset"]
-            .as_str()
-            .unwrap_or("default");
-        // 插件初始化和销毁期间不能持有全局缓存锁。
-        let (broker, session) = Broker::standalone(entry, id, key.1.clone(), preset, true)?;
-        let market = Arc::new(Market {
-            broker,
-            session,
-            connected: Mutex::new(false),
-        });
-        let mut markets = MARKETS.lock().unwrap();
-        markets
-            .entry(key.clone())
-            .or_insert_with(|| market.clone())
-            .clone()
-    };
-    let request = |op, params: &Value| {
-        market
-            .broker
-            .request(op, params, Some(&market.session), None)
-    };
-    let result = (|| {
-        if operation == "subscribe" {
-            let mut connected = market.connected.lock().unwrap();
-            if !*connected {
-                request("market_connect", &Value::Null)?;
-                *connected = true;
+    match operation {
+        "income_start" | "signal_contract" => (),
+        "subscribe" | "signal_quotes" | "history_prices" => {
+            let fields = plugin.manifest["market_fields"]
+                .as_array()
+                .ok_or_else(|| Error::invalid("该交易接口不支持独立行情"))?;
+            for key in fields.iter().filter_map(Value::as_str) {
+                if let Some(v) = source.get(key) {
+                    config[key] = v.clone();
+                }
             }
         }
-        let mut response = request(operation, args)?;
+        _ => return Err(Error::invalid("未知的公开行情查询")),
+    }
+    let key = (plugin.id().to_owned(), config);
+    // 相同配置只创建一次会话，调用插件时不持有全局锁。
+    let market = MARKETS
+        .lock()
+        .unwrap()
+        .entry(key.clone())
+        .or_default()
+        .clone();
+    let result = (|| {
+        let (broker, session) = market
+            .get_or_init(|| Broker::standalone(plugin, &key.1, true))
+            .as_ref()
+            .map_err(Clone::clone)?;
+        let mut response = broker.request(operation, args, Some(session), None)?;
         if operation == "signal_quotes" {
             for q in &mut response.quotes {
                 q.follow_events = serde_json::from_value(response.value[&q.row.0].take())?;
@@ -92,40 +65,30 @@ pub(in crate::runtime) fn read(
     result
 }
 
-pub(in crate::runtime) fn query(entry: &Path, info: &Value, req: &Value) -> Value {
-    let id = req["broker_type"].as_str().unwrap_or_default();
+pub(in crate::runtime) fn query(plugin: &Plugin, req: &Value) -> Value {
     let op = req["op"].as_str().unwrap_or_default();
     let result = (|| -> Result<Value> {
-        if op == "income" {
-            return Ok(read(entry, info, id, &Value::Null, "income_start", &Value::Null)?.value);
-        }
-        let source = &req[if op == "quotes" {
-            "config"
-        } else {
-            "account_config"
-        }];
-        if !info["market_fields"].is_array() {
-            return Err(Error::invalid("该交易接口不支持独立行情"));
-        }
         match op {
+            "income" => Ok(read(plugin, &Value::Null, "income_start", &Value::Null)?.value),
             "quotes" => {
                 let args =
                     json!({"symbols":req["symbols"],"contracts":{},"timeout":req["timeout"]});
-                let response = read(entry, info, id, source, "subscribe", &args)?;
+                let response = read(plugin, &req["config"], "subscribe", &args)?;
                 let mut rows = json!({});
                 for row in response.quotes {
                     rows[&row.row.0] = row.payload();
                 }
                 Ok(rows)
             }
-            "history" if info["history_prices"] == true => {
+            "history" if plugin.manifest["history_prices"] == true => {
                 let mut rows = json!({});
                 let closes = req["closes"]
                     .as_object()
                     .ok_or_else(|| Error::invalid("缺少收盘时间"))?;
                 for (symbol, times) in closes {
                     let args = json!({"symbol":symbol,"closes":times,"currency":req["currency"]});
-                    let mut rates = read(entry, info, id, source, "history_prices", &args)?.value;
+                    let mut rates =
+                        read(plugin, &req["account_config"], "history_prices", &args)?.value;
                     rates
                         .as_object_mut()
                         .ok_or_else(|| Error::invalid("历史行情无效"))?

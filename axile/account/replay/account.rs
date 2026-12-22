@@ -115,8 +115,8 @@ impl Account {
 fn context(account: &Account) -> Value {
     let config = account.config.lock().unwrap();
     let data = &config["account_config"];
-    let descriptor = account.descriptor();
-    let mut ctx = json!({"schema_version":2,"broker_type":account.broker_type,"units":descriptor["units"],"currency":descriptor["currency"]});
+    let descriptor = account.plugin.descriptor();
+    let mut ctx = json!({"schema_version":2,"broker_type":account.plugin.id(),"units":descriptor["units"],"currency":descriptor["currency"]});
     if let Some(mode @ ("live" | "kq" | "sim")) = data["account_mode"].as_str() {
         ctx["account_mode"] = json!(mode);
         ctx["environment"] = json!(if mode == "live" { "live" } else { "demo" });

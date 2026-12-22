@@ -309,7 +309,7 @@ fn check_order(run: &Run, cmd: &Command, sub: &Submission, a: &Account, tick: f6
         return Err(Error::blocked("COMMON.MARKET_DATA.UNAVAILABLE", reason));
     }
     // 决策时的报价不能代替排队后的盘口，断流清空行情后尤其如此。
-    let limits = a.descriptor()["daily_limits"] == true;
+    let limits = a.plugin.manifest["daily_limits"] == true;
     let live = current_quote(
         a,
         &validation,
@@ -349,7 +349,7 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
     let (contract, multiplier) = if let Some((row, cap)) = &instrument {
         let now = a.clock.shanghai();
         if !row.current(&now.format("%Y%m%d").to_string())
-            || (a.descriptor()["daily_limits"] == true
+            || (a.plugin.manifest["daily_limits"] == true
                 && row.limits_day != crate::runtime::schedule::trading_day(now)?)
         {
             return Err(Error::invalid("合约资料已过期，请重新生成计划"));
