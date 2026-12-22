@@ -1,12 +1,14 @@
 //! 调度只保留一个到期点。交易结束后重新读取时钟，过期的点合并到最近一次。
 mod cron;
 mod market;
+pub(super) mod preview;
 use super::{
     clock::{iso, local, Local},
     db,
     execution::Command,
     id, pb, Account, Error, Permit, Result, Topic,
 };
+use axile_accounting::china_futures::{MARKET_WINDOWS, NIGHT};
 use chrono::Duration;
 pub(super) use cron::Cron;
 use market::{contains, midnight, minute, time};
@@ -72,11 +74,15 @@ impl Schedule {
     }
 }
 
+const PREPARE: u16 = 30;
+const OPENS: [u16; 2] = [MARKET_WINDOWS[0].0, NIGHT.0];
+
 fn next_fee_preheat(now: Local) -> Local {
     let day = midnight(now);
-    [510, 1230, 1950]
+    OPENS
         .into_iter()
-        .map(|m| day + Duration::minutes(m))
+        .chain([OPENS[0] + 1440])
+        .map(|m| day + Duration::minutes(i64::from(m - PREPARE)))
         .find(|t| *t > now)
         .unwrap()
 }
@@ -87,7 +93,7 @@ fn effective(config: &Value, broker: &str, stock: bool) -> Result<String> {
         .unwrap_or_default()
         .trim()
         .to_owned();
-    if text.is_empty() || config["is_started"] != true || config["portfolio_id"].is_null() {
+    if text.is_empty() {
         return Ok(String::new());
     }
     if stock {
@@ -106,20 +112,48 @@ fn effective(config: &Value, broker: &str, stock: bool) -> Result<String> {
     Ok(text)
 }
 
+// 基础点和每次补发都必须早于下一基础点及本场收盘。
+fn plan_steps(
+    point: Local,
+    next: Option<Local>,
+    close: Option<Local>,
+    count: i64,
+    interval: i64,
+) -> (Local, impl Iterator<Item = Local>) {
+    let expires = next
+        .into_iter()
+        .chain(close)
+        .min()
+        .unwrap_or_else(|| point + Duration::days(1));
+    let times = (0..=count)
+        .map(move |i| point + Duration::minutes(i * interval))
+        .take_while(move |&at| at < expires);
+    (expires, times)
+}
+
 impl Account {
     pub(super) fn configure(&self) -> Result<()> {
         let now = self.clock.shanghai();
         let config = self.config.lock().unwrap();
         let enabled = config["is_started"] == true;
         let broker = self.market_broker(&config)?;
-        let expression = effective(&config, &broker, self.settings["brokers"][&broker]["session"] == "cn_stock")?;
+        let expression = if enabled && !config["portfolio_id"].is_null() {
+            effective(
+                &config,
+                &broker,
+                self.settings["brokers"][&broker]["session"] == "cn_stock",
+            )?
+        } else {
+            String::new()
+        };
         let cron = Cron::parse(&expression)?;
         let mut state = self.schedule.lock().unwrap();
         if state.expression != expression {
             state.next = cron.next(now, false);
         }
         state.expression = expression;
-        state.fee_preheat = (enabled && self.descriptor()["session"] == "cn_futures"
+        state.fee_preheat = (enabled
+            && self.descriptor()["session"] == "cn_futures"
             && self.descriptor()["settlement_queries"] == true)
             .then(|| next_fee_preheat(now));
         state.step = None;
@@ -212,12 +246,13 @@ impl Account {
         match action {
             Some(Action::Refresh) => self.refresh_step(),
             Some(Action::PreheatFees) => {
-                let since = match time(now) {
-                    510..=537 => 540,
-                    1230..=1257 => 1260,
-                    _ => return Ok(()),
+                let Some(open) = OPENS
+                    .into_iter()
+                    .find(|&m| (m - PREPARE..m).contains(&time(now)))
+                else {
+                    return Ok(());
                 };
-                let start = midnight(now) + Duration::minutes(since);
+                let start = midnight(now) + Duration::minutes(i64::from(open));
                 if self.ready()?
                     && now <= start - Duration::minutes(3)
                     && self.market(start, false)?.allows(start)
@@ -347,14 +382,9 @@ impl Account {
             "broker_options":config["broker_options"]},"broker_type":self.broker_type,"portfolio_id":config["portfolio_id"]}),
         )?;
         drop(config);
-        let expires = next
-            .into_iter()
-            .chain(close)
-            .min()
-            .unwrap_or(point + Duration::days(1));
+        let (expires, planned) = plan_steps(point, next, close, count, interval);
         let key = id();
-        let steps:Vec<_>=(0..=count).map(|index|(index,point+Duration::minutes(index*interval)))
-            .take_while(|(_,at)|*at<expires)
+        let steps: Vec<_> = planned.enumerate()
             .map(|(index,at)|json!({"id":id(),"group_id":key,"index":index,"scheduled_at":iso(at)})).collect();
         let group = json!({"id":key,"fingerprint":fingerprint,"base_scheduled_at":iso(point),
             "expires_at":iso(expires),"configured_count":count,"effective_count":steps.len()-1});

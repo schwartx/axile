@@ -14,12 +14,16 @@ use crate::futures::contract_prefix;
 pub type Windows = &'static [(u16, u16)];
 pub type Product = (&'static str, &'static str, Windows);
 
+// 账户市场窗口覆盖所有品种。具体报单仍用下面的品种时段。
+pub const NIGHT: (u16, u16) = (1260, 150);
+pub const MARKET_WINDOWS: [(u16, u16); 3] = [(540, 690), (780, 915), NIGHT];
+
 const DAY: Windows = &[(540, 615), (630, 690), (810, 900)];
 const INDEX_DAY: Windows = &[(570, 690), (780, 900)];
 const BOND_DAY: Windows = &[(570, 690), (780, 915)];
-const NIGHT_23: Windows = &[(1260, 1380), DAY[0], DAY[1], DAY[2]];
-const NIGHT_01: Windows = &[(1260, 60), DAY[0], DAY[1], DAY[2]];
-const NIGHT_0230: Windows = &[(1260, 150), DAY[0], DAY[1], DAY[2]];
+const NIGHT_23: Windows = &[(NIGHT.0, 1380), DAY[0], DAY[1], DAY[2]];
+const NIGHT_01: Windows = &[(NIGHT.0, 60), DAY[0], DAY[1], DAY[2]];
+const NIGHT_0230: Windows = &[NIGHT, DAY[0], DAY[1], DAY[2]];
 
 const GROUPS: &[(&str, Windows, &[&str])] = &[
     ("CFFEX", INDEX_DAY, &["IC", "IF", "IH", "IM"]),

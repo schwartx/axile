@@ -1,11 +1,10 @@
 """中国股票原生交易阶段的时间转换和展示标签。"""
 
 from datetime import datetime
-from zoneinfo import ZoneInfo
 
+from axile.algorithms.utils.clock import SCHEDULER_TIMEZONE as SHANGHAI
 from axile.shared._native import _trading
 
-SHANGHAI = ZoneInfo("Asia/Shanghai")
 _LABELS = {
     "opening_cancelable": "早盘集合竞价 · 可撤单",
     "opening_locked": "早盘集合竞价 · 不可撤单",

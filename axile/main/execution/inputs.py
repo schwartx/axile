@@ -3,9 +3,9 @@
 from datetime import time
 from typing import Any
 
-from axile.algorithms.utils.clock import clock_now
+from axile.algorithms.utils.clock import SCHEDULER_TIMEZONE, clock_now
 from axile.brokers import get_broker_plugin
-from axile.brokers.schedule_clock import SCHEDULER_TIMEZONE, parse_hhmm, window_contains
+from axile.shared._native._trading import session_contains
 from axile.shared.db.models.account import Account
 from axile.shared.db.models.algorithm_schedule import AlgorithmSchedule
 from axile.shared.serialization import to_payload
@@ -16,7 +16,8 @@ def _select_algorithm(
 ) -> tuple[dict[str, Any], dict[str, object]]:
     """使用同一选择时刻解析完整配置，不合并其他范围的参数。"""
     for rule in schedule:
-        if window_contains(parse_hhmm(rule.start), parse_hhmm(rule.end), clock):
+        start, end = time.fromisoformat(rule.start), time.fromisoformat(rule.end)
+        if session_contains(start, end, clock):
             return rule.algorithm, {"start": rule.start, "end": rule.end}
     return algorithm, {"start": None, "end": None}
 

@@ -2,62 +2,19 @@
 
 from __future__ import annotations
 
-from datetime import datetime, time, timedelta
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Response
 
-from axile.algorithms.utils.clock import clock_now
-from axile.brokers.gm_sessions import GMSessionSettings
-from axile.brokers.rebalance_signal import schedule_broker as market_broker
-from axile.brokers.schedule_clock import SCHEDULER_TIMEZONE
+from axile.algorithms.utils.clock import SCHEDULER_TIMEZONE, clock_now
+from axile.brokers.rebalance_signal import schedule_broker
 from axile.main.api.routes.account_support import _account_operation, _account_read_request
+from axile.main.api.routes.history.schedule import preview_for
 from axile.shared.db.models import Account
-from axile.shared.market_calendar import CalendarDecisionStatus, evaluate_broker_calendar_moment, schedule_windows
-from axile.shared.schedule import account_cron
 from axile.shared.serialization import from_payload
 
 router = APIRouter()
-
-
-def _next_run_times(trigger, current, *, limit: int = 3) -> list[str]:
-    result: list[str] = []
-    while current is not None and len(result) < limit:
-        encoded = current.isoformat()
-        if not result or result[-1] != encoded:
-            result.append(encoded)
-        current = trigger.next(current, exclusive=True)
-    return result
-
-
-def _next_execution_times(
-    trigger, current, broker_type: str, *, gm_sessions: GMSessionSettings | None = None, limit: int = 3
-) -> list[str]:
-    """按轻量交易日历过滤未来真正会执行的触发时间。"""
-    if current is None:
-        return []
-
-    result: list[str] = []
-    first_day = current.astimezone(SCHEDULER_TIMEZONE).date()
-    last_day = first_day + timedelta(days=400)
-    while current is not None and len(result) < limit:
-        local_time = current.astimezone(SCHEDULER_TIMEZONE)
-        calendar_day = local_time.date()
-        if calendar_day > last_day:
-            break
-        decision = evaluate_broker_calendar_moment(
-            broker_type, local_time, windows=schedule_windows(broker_type, gm_sessions)
-        )
-        if decision.status not in {CalendarDecisionStatus.AVAILABLE_CLOSED, CalendarDecisionStatus.UNAVAILABLE}:
-            result.append(current.isoformat())
-            current = trigger.next(current, exclusive=True)
-            continue
-        if decision.reason_code == "CALENDAR.SESSION_CLOSED":
-            current = trigger.next(current, exclusive=True)
-            continue
-        next_day = datetime.combine(calendar_day + timedelta(days=1), time.min, tzinfo=SCHEDULER_TIMEZONE)
-        current = trigger.next(next_day)
-    return result
 
 
 @router.get(
@@ -100,48 +57,19 @@ async def account_next_run_time(
     """
     context = await _account_operation("account_next_run_context", {"account_id": account_id})
     account = from_payload(Account, context["account"])
-    trigger = account_cron(account)
-    first = trigger.next(clock_now(tz=SCHEDULER_TIMEZONE)) if trigger else None
-    next_run_times = _next_run_times(trigger, first)
-    schedule_broker = market_broker(account)
-    next_execution_times = (
-        _next_execution_times(
-            trigger,
-            first,
-            schedule_broker,
-            gm_sessions=GMSessionSettings.from_broker_options(account.broker_options),
-        )
-        if trigger is not None
-        else []
-    )
-    if account.supplement and trigger is not None:
-        from axile.main.api.routes.history.schedule import SchedulePreviewRequest, schedule_preview
-
-        preview = await schedule_preview(
-            SchedulePreviewRequest(
-                broker_type=schedule_broker,
-                cron_expr=account.cron_expr,
-                supplement=account.supplement,
-                broker_options=account.broker_options,
-                limit=30,
-            )
-        )
-        now = clock_now(tz=SCHEDULER_TIMEZONE)
-        times = {
-            item["scheduled_at"]
-            for item in preview["items"]
-            if item["action"] == "execute" and (item["base_scheduled_at"] is None or item["base_scheduled_at"] >= now)
-        }
-        times.update(
-            datetime.fromisoformat(scheduled_at)
-            for scheduled_at in context["pending_scheduled_at"]
-            if datetime.fromisoformat(scheduled_at) > now
-        )
-        next_execution_times = [value.isoformat() for value in sorted(times)[:3]]
+    now = clock_now(tz=SCHEDULER_TIMEZONE)
+    active = account.is_started and not account.archived_at and account.portfolio_id and account.cron_expr.strip()
+    runs, executions = [], []
+    if active:
+        preview = preview_for(schedule_broker(account), account.cron_expr, account.broker_options, account.supplement)
+        runs, executions = preview.next_times(now.replace(tzinfo=None))
+        if account.supplement:
+            pending = (datetime.fromisoformat(at) for at in context["pending_scheduled_at"])
+            executions = sorted(set(executions).union(at for at in pending if at > now))[:3]
     return {
         "account_id": account_id,
-        "is_scheduled": trigger is not None,
-        "next_run_time": next_run_times[0] if next_run_times else None,
-        "next_run_times": next_run_times,
-        "next_execution_times": next_execution_times,
+        "is_scheduled": bool(active),
+        "next_run_time": runs[0].isoformat() if runs else None,
+        "next_run_times": [at.isoformat() for at in runs],
+        "next_execution_times": [at.isoformat() for at in executions],
     }

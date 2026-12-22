@@ -8,8 +8,7 @@ from typing import Any, Literal
 
 from loguru import logger
 
-from axile.algorithms.utils.clock import clock_now
-from axile.brokers.schedule_clock import SCHEDULER_TIMEZONE
+from axile.algorithms.utils.clock import SCHEDULER_TIMEZONE, clock_now
 from axile.main.time_check.models import TimeCheckSettings
 from axile.main.time_check.probes import ntp_probe
 from axile.shared.cron import Cron

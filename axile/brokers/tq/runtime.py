@@ -15,9 +15,8 @@ from functools import partial
 from math import isfinite
 from typing import Literal, TypeVar, cast
 
-from axile.algorithms.utils.clock import RealClock, clock_monotonic, get_default_clock
+from axile.algorithms.utils.clock import SCHEDULER_TIMEZONE, RealClock, clock_monotonic, get_default_clock
 from axile.brokers.connection_state import ConnectionMonitor
-from axile.brokers.schedule_clock import SCHEDULER_TIMEZONE
 from axile.brokers.tq.connection import report_tq_failure
 from axile.shared._native import Instrument
 from axile.shared.china_futures import EXCHANGES, axile_symbol, normalize_catalog_symbol

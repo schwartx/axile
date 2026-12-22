@@ -2,7 +2,12 @@ use crate::runtime::{
     clock::{iso, Local},
     Account, Error, Result,
 };
-use axile_accounting::{calendar, china_stock};
+use axile_accounting::{
+    calendar,
+    china_futures::{MARKET_WINDOWS, NIGHT},
+    china_stock,
+    engine::session_end,
+};
 use chrono::{Duration, NaiveDate, Timelike};
 use serde_json::{json, Value};
 
@@ -28,7 +33,7 @@ pub(in crate::runtime) fn futures_valuation_window(
 ) -> (bool, bool, Option<f64>) {
     let minute = time(now);
     let date = now.date_naive();
-    let night = windows.iter().find(|&&(start, _)| start >= 1260);
+    let night = windows.iter().find(|&&(start, _)| start >= NIGHT.0);
     let next = windows
         .iter()
         .flat_map(|&(a, b)| [a, b])
@@ -45,7 +50,7 @@ pub(in crate::runtime) fn futures_valuation_window(
     }
     let closed = match windows.iter().find(|&&(a, b)| contains(minute, a, b)) {
         None => true,
-        Some(&(start, _)) if start >= 1260 => {
+        Some(&(start, _)) if start >= NIGHT.0 => {
             let evening = date - Duration::days(i64::from(minute < start));
             calendar::night_session(evening).1 == Some(false)
         }
@@ -82,11 +87,7 @@ pub(super) fn time(local: Local) -> u16 {
 }
 
 pub(super) fn contains(at: u16, start: u16, end: u16) -> bool {
-    if start < end {
-        (start..end).contains(&at)
-    } else {
-        at >= start || at < end
-    }
+    session_end(start, end, at).is_some()
 }
 
 pub(super) fn midnight(local: Local) -> Local {
@@ -98,13 +99,13 @@ pub(super) fn midnight(local: Local) -> Local {
         .unwrap()
 }
 
-fn windows(
+pub(super) fn windows(
     broker: &str,
     descriptor: &Value,
     options: &Value,
     clear: bool,
 ) -> Result<Vec<(u16, u16)>> {
-    if descriptor["session"] == "cn_stock" {
+    if broker == "gm" {
         let mut result = china_stock::REGULAR.to_vec();
         for (name, start, end) in china_stock::SPECIAL {
             if !clear && options[broker][name]["enabled"] == true {
@@ -127,6 +128,59 @@ fn windows(
 }
 
 impl Market {
+    pub(super) fn at(
+        broker: &str,
+        descriptor: &Value,
+        windows: &[(u16, u16)],
+        point: Local,
+    ) -> Self {
+        let minute = time(point);
+        let date = point.date_naive();
+        let closes = (!windows.is_empty()).then(|| {
+            windows
+                .iter()
+                .find_map(|&(start, end)| session_end(start, end, minute))
+                .map_or(point, |end| {
+                    midnight(point) + Duration::minutes(i64::from(end))
+                })
+        });
+        let outside = closes == Some(point);
+        let mut market = Market {
+            broker: broker.into(),
+            session: descriptor["session"].as_str().unwrap_or_default().into(),
+            day: date,
+            status: "not_required",
+            closes,
+            reason: "CALENDAR.SESSION_CLOSED",
+            calendar: descriptor["calendar"].as_str().unwrap_or_default().into(),
+            label: descriptor["label"].as_str().unwrap_or_default().into(),
+            phase: china_stock::phase(minute),
+        };
+        if market.calendar.is_empty() {
+            return market;
+        }
+        if market.calendar != "china" {
+            market.status = "unavailable";
+            return market;
+        }
+        if !outside && descriptor["night"] == true && contains(minute, NIGHT.0, NIGHT.1) {
+            let start = date - Duration::days(i64::from(minute < NIGHT.1));
+            let (day, open) = calendar::night_session(start);
+            market.day = day;
+            market.status = day_status(open);
+            market.reason = "CALENDAR.NO_NIGHT_SESSION";
+            return market;
+        }
+        market.status = day_status(calendar::is_trading_day(date));
+        if outside && market.status == "available_open" {
+            market.status = "available_closed";
+        }
+        if !outside && market.status == "available_closed" {
+            market.reason = "CALENDAR.CLOSED";
+        }
+        market
+    }
+
     pub fn allows(&self, now: Local) -> bool {
         matches!(self.status, "available_open" | "not_required")
             && self.closes.is_none_or(|end| now < end)
@@ -168,8 +222,13 @@ impl Account {
 
     pub(in crate::runtime) fn after_close(&self) -> bool {
         let now = self.clock.shanghai();
+        let minute = time(now);
+        // 午休仍需在线，盘前半小时开始准备。
+        let [morning, afternoon, night] = MARKET_WINDOWS;
+        let resting = (night.1..morning.0 - super::PREPARE).contains(&minute)
+            || (afternoon.1..night.0 - super::PREPARE).contains(&minute);
         self.descriptor()["settlement_queries"] == true
-            && matches!(time(now),150..510|915..1230)
+            && resting
             && calendar::is_trading_day(now.date_naive()).is_some()
     }
     pub(in crate::runtime) fn market_broker(&self, config: &Value) -> Result<String> {
@@ -192,58 +251,7 @@ impl Account {
         let descriptor = &self.settings["brokers"][&broker];
         let windows = windows(&broker, descriptor, &config["broker_options"], clear)?;
         drop(config);
-        let minute = time(point);
-        let date = point.date_naive();
-        let mut closes = None;
-        let mut outside = false;
-        if !windows.is_empty() {
-            closes = windows
-                .iter()
-                .find(|&&(a, b)| contains(minute, a, b))
-                .map(|&(_, end)| {
-                    midnight(point)
-                        + Duration::minutes(end as i64)
-                        + Duration::days(i64::from(end <= minute))
-                });
-            outside = closes.is_none();
-            if outside {
-                closes = Some(point);
-            }
-        }
-        let mut market = Market {
-            broker,
-            session: descriptor["session"].as_str().unwrap_or_default().into(),
-            day: date,
-            status: "not_required",
-            closes,
-            reason: "CALENDAR.SESSION_CLOSED",
-            calendar: descriptor["calendar"].as_str().unwrap_or_default().into(),
-            label: descriptor["label"].as_str().unwrap_or_default().into(),
-            phase: china_stock::phase(minute),
-        };
-        if market.calendar.is_empty() {
-            return Ok(market);
-        }
-        if market.calendar != "china" {
-            market.status = "unavailable";
-            return Ok(market);
-        }
-        if !outside && descriptor["night"] == true && !(150..1260).contains(&minute) {
-            let start = date - Duration::days(i64::from(minute < 150));
-            let (day, open) = calendar::night_session(start);
-            market.day = day;
-            market.status = day_status(open);
-            market.reason = "CALENDAR.NO_NIGHT_SESSION";
-            return Ok(market);
-        }
-        market.status = day_status(calendar::is_trading_day(date));
-        if outside && market.status == "available_open" {
-            market.status = "available_closed";
-        }
-        if !outside && market.status == "available_closed" {
-            market.reason = "CALENDAR.CLOSED";
-        }
-        Ok(market)
+        Ok(Market::at(&broker, descriptor, &windows, point))
     }
 
     pub(in crate::runtime) fn opening_delay(&self) -> Result<f64> {

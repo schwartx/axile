@@ -167,6 +167,13 @@ mod python {
     }
 
     #[pyfunction]
+    fn session_contains(start: chrono::NaiveTime, end: chrono::NaiveTime, clock: chrono::NaiveTime) -> bool {
+        use chrono::Timelike;
+        let minute = |t: chrono::NaiveTime| (t.num_seconds_from_midnight() / 60) as u16;
+        axile_accounting::engine::session_end(minute(start), minute(end), minute(clock)).is_some()
+    }
+
+    #[pyfunction]
     fn stock_phase(minute: u16) -> &'static str {
         axile_accounting::china_stock::phase(minute)
     }
@@ -192,6 +199,7 @@ mod python {
         m.add("STOCK_SPECIAL", china_stock::SPECIAL.map(|(name, start, end)| {
             (name, start, end, china_stock::is_auction(name))
         }))?;
+        m.add_function(wrap_pyfunction!(session_contains, m)?)?;
         m.add_function(wrap_pyfunction!(stock_phase, m)?)?;
         m.add_function(wrap_pyfunction!(stock_can_cancel, m)?)?;
         m.add_function(wrap_pyfunction!(settle_follow, m)?)?;

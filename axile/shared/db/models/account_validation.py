@@ -52,10 +52,10 @@ def _validate_leverage(value: Optional[float]) -> Optional[float]:
 
 def _validate_cron_expr(value: str) -> None:
     """空白表示仅手动触发，其余规则使用排程的解析器。"""
-    from axile.shared.cron import parse_cron_expr
+    from axile.shared._native._trading import validate_account_cron
 
     if value.strip():
-        parse_cron_expr(value)
+        validate_account_cron(value)
 
 
 def _validate_algorithm_config(config: dict[str, Any] | None, field_label: str) -> None:
