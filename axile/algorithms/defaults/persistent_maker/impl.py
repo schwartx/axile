@@ -1,8 +1,6 @@
 """挂本方限价，余单留到下次执行。"""
 
-from axile.algorithms.common.limits import best
-from axile.algorithms.core.base import ALL_ORDER_PARAM_MODELS, register_algorithm
-from axile.algorithms.core.context import AlgorithmContext
+from axile.algorithms.api import ALL_ORDER_PARAM_MODELS, AlgorithmContext, register_algorithm
 
 
 @register_algorithm(
@@ -14,6 +12,6 @@ from axile.algorithms.core.context import AlgorithmContext
 )
 async def persistent_maker(ctx: AlgorithmContext) -> None:
     """普通调仓保留未成交量，清仓使用对手价并在当轮收尾。"""
-    order = await ctx.submit(price=best(ctx.quote, ctx.buy, not ctx.clearing), retain=not ctx.clearing)
+    order = await ctx.limit(ctx.quote.active if ctx.clearing else ctx.quote.passive, retain=not ctx.clearing)
     if ctx.clearing:
         await order.wait(60.0)

@@ -332,7 +332,7 @@ export function SchemaEditor({ info, params, onChange, onValidationError }: {
 }) {
   const fields = info ? algorithmSchemaFields(info.params_schema) : null
   const effective = { ...algorithmSchemaDefaults(fields ?? []), ...info?.default_params, ...params }
-  const error = info && fields ? validateAlgorithmParams(effective, info.name) ?? validateAlgorithmSchemaParams(effective, info.params_schema) : null
+  const error = info && fields ? validateAlgorithmParams(effective, info) : null
   useEffect(() => { if (info && fields) onValidationError?.(error) }, [info, fields, error, onValidationError])
   if (!info || !fields) return <GenericEditor params={params} onChange={onChange} onValidationError={onValidationError} />
   const byName = new Map(fields.map((field) => [field.name, field]))

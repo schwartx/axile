@@ -4,9 +4,10 @@ from collections.abc import Awaitable, Callable
 from copy import copy
 from dataclasses import dataclass, fields, is_dataclass
 from enum import Enum
-from inspect import iscoroutinefunction
+from functools import wraps
+from inspect import Parameter, iscoroutinefunction, signature
 from types import MappingProxyType
-from typing import Literal
+from typing import Literal, get_type_hints
 
 from axile.algorithms.core.context import AlgorithmContext
 from axile.shared.order_param_model import OrderParamModel
@@ -28,7 +29,7 @@ def _readonly(value: object) -> object:
         return tuple(map(_readonly, value))
     if isinstance(value, set | frozenset):
         return frozenset(map(_readonly, value))
-    if is_dataclass(value) and value.__dataclass_params__.frozen:
+    if is_dataclass(value) and getattr(value, "__dataclass_params__").frozen:
         result = value
         for field in fields(value):
             item = getattr(value, field.name)
@@ -121,6 +122,35 @@ ALL_ORDER_PARAM_MODELS: list[OrderParamModel] = [
 """通用算法声明全模型适配的便捷常量;新模型出现时需重新评估算法兼容性."""
 
 
+def _bind_params(func: Callable[..., Awaitable[None]], model: type | None) -> tuple[AlgorithmFunc, type | None]:
+    """注册时确定参数类型，执行层始终只调用一次 func(ctx)。"""
+    args = list(signature(func).parameters.values())
+    if (
+        not iscoroutinefunction(func)
+        or len(args) not in (1, 2)
+        or any(arg.kind not in (Parameter.POSITIONAL_ONLY, Parameter.POSITIONAL_OR_KEYWORD) for arg in args)
+    ):
+        raise TypeError(f"{func.__name__} 需要 async def main(ctx) 或 async def main(ctx, params: Params)")
+    if len(args) == 1:
+        return func, model
+
+    declared = get_type_hints(func).get(args[1].name)
+    if (
+        not isinstance(declared, type)
+        or not is_dataclass(declared)
+        or not getattr(declared, "__dataclass_params__").frozen
+    ):
+        raise TypeError(f"{func.__name__} 的第二个参数需要标注 @parameters 或 frozen dataclass 类型")
+    if model is not None and model is not declared:
+        raise TypeError(f"{func.__name__} 的参数注解与 params_class 不一致")
+
+    @wraps(func)
+    async def invoke(ctx: AlgorithmContext) -> None:
+        await func(ctx, ctx.params)
+
+    return invoke, declared
+
+
 def register_algorithm(
     name: str,
     *,
@@ -132,7 +162,7 @@ def register_algorithm(
     label: str | None = None,
     description: str | None = None,
     default_params: dict[str, object] | None = None,
-) -> Callable[[AlgorithmFunc], AlgorithmFunc]:
+) -> Callable[[Callable[..., Awaitable[None]]], AlgorithmFunc]:
     """
     注册算法函数并写入全局注册表。
 
@@ -146,7 +176,7 @@ def register_algorithm(
         算法适配的订单参数模型列表；为空时表示全模型通用。
         供账户配置期与交易接口的 ``BrokerPlugin.order_param_model`` 配对校验。
     params_class : type | None, default=None
-        只读参数模型，使用 frozen=True 的 dataclass。省略时由算法读取只读配置。
+        单参数入口可显式指定只读参数模型。双参数入口从第二个参数的类型注解取得模型。
     slots : list[AlgorithmSlot] | None, default=None
         算法适用的槽位列表；``None`` 表示主交易与清仓两槽通用，
         空列表 ``[]`` 表示两槽都不适用。与 ``brokers`` 不同，此处空列表
@@ -172,9 +202,8 @@ def register_algorithm(
     槽位不参与执行期校验，仅供上层（如 UI）过滤候选算法。
     """
 
-    def decorator(func: AlgorithmFunc) -> AlgorithmFunc:
-        if not iscoroutinefunction(func):
-            raise TypeError(f"{name} 需要 async def main(ctx) 形式的算法")
+    def decorator(func: Callable[..., Awaitable[None]]) -> AlgorithmFunc:
+        entry, model = _bind_params(func, params_class)
         resolved_description = description
         if resolved_description is None:
             docstring = (func.__doc__ or "").strip()
@@ -182,29 +211,29 @@ def register_algorithm(
 
         resolved_defaults = dict(default_params or {})
         params_schema: dict[str, object] = {}
-        if params_class is not None:
-            params_schema = parameter_schema(params_class)
+        if model is not None:
+            params_schema = parameter_schema(model)
             if default_params is None:
                 try:
-                    resolved_defaults = dict(to_payload(params_class(), mode="json"))
+                    resolved_defaults = dict(to_payload(model(), mode="json"))
                 except Exception:
                     resolved_defaults = {}
 
         metadata = AlgorithmMetadata(
             name=name,
-            func=func,
+            func=entry,
             label=label or name,
             description=resolved_description,
             default_params=resolved_defaults,
             params_schema=params_schema,
             brokers=frozenset(str(broker_type) for broker_type in brokers) if brokers else None,
             order_param_models=frozenset(str(model) for model in order_param_models) if order_param_models else None,
-            params_class=params_class,
+            params_class=model,
             slots=frozenset(slots) if slots is not None else None,
             option_exercise=option_exercise,
         )
         _algorithm_registry[name] = metadata
-        return func
+        return entry
 
     return decorator
 
