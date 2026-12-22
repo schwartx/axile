@@ -322,6 +322,7 @@ impl Account {
             target["strategy_quantity"] = json!(true);
             target["quantities"] = snapshot["normalized_weights"].clone();
         }
+        let resolver = self.symbol_resolver()?;
         let mut aliases = json!({});
         for symbol in ["weights", "quantities"]
             .into_iter()
@@ -339,14 +340,14 @@ impl Account {
                     .filter_map(Value::as_str),
             )
         {
-            let alias = self.canonical(quotes[symbol]["symbol"].as_str().unwrap_or(symbol))?;
+            let alias = resolver.canonical(quotes[symbol]["symbol"].as_str().unwrap_or(symbol))?;
             if alias != symbol {
                 aliases[symbol] = json!(alias);
             }
         }
         let mut times = json!({});
         for quote in quotes.as_object().into_iter().flat_map(|v| v.values()) {
-            times[self.canonical(quote["symbol"].as_str().unwrap())?] =
+            times[resolver.canonical(quote["symbol"].as_str().unwrap())?] =
                 quote["update_time"].clone();
         }
         target["symbols"] = aliases;
@@ -356,19 +357,24 @@ impl Account {
                 .as_array()
                 .is_some_and(|r| !r.is_empty())
         {
-            target["previous"] = self.previous_target(&portfolio, &snapshot)?;
+            target["previous"] = self.previous_target(&portfolio, &snapshot, &resolver)?;
         }
         Ok(target)
     }
 
-    fn previous_target(&self, portfolio: &Value, snapshot: &Value) -> Result<Value> {
+    fn previous_target(
+        &self,
+        portfolio: &Value,
+        snapshot: &Value,
+        resolver: &crate::runtime::symbols::SymbolResolver,
+    ) -> Result<Value> {
         let closed = snapshot["portfolio_closed_symbols"]
             .as_array()
             .unwrap()
             .iter()
             .filter_map(Value::as_str)
-            .map(|s| self.canonical(s))
-            .collect::<Result<HashSet<_>>>()?;
+            .map(|s| resolver.canonical(s))
+            .collect::<pyo3::PyResult<HashSet<_>>>()?;
         let mut before = snapshot["id"].clone();
         loop {
             let rows = db::target_operation(
@@ -389,7 +395,7 @@ impl Account {
                 let projected = self.project(portfolio, item)?;
                 if let Some(sizes) = projected["quantities"].as_object() {
                     for symbol in sizes.keys() {
-                        if !closed.contains(&self.canonical(symbol)?) {
+                        if !closed.contains(&resolver.canonical(symbol)?) {
                             continue 'next;
                         }
                     }
