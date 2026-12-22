@@ -266,6 +266,14 @@ pub(super) fn conversion(row: &Conversion) -> Value {
     json!({"price_currency":row.0,"value_currency":row.1,"rate":number_value(row.2),"reference":reference})
 }
 
+/// 旧配置可能只保存了期初持仓的必填字段，回显时沿用账本的快照字段和默认值。
+pub(crate) fn position_defaults() -> (Value, Value) {
+    (
+        position(&Detail::default(), false, None),
+        fee_fields(&FeeRow::default()),
+    )
+}
+
 pub(super) fn position(row: &Detail, net: bool, isolated: Option<f64>) -> Value {
     let mut value = position_fields(row);
     value["direction"] = json!(if net { "净" } else if row.1 { "多头" } else { "空头" });

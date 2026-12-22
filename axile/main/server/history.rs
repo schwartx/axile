@@ -223,12 +223,92 @@ async fn signal_account(app: &App, id: i64) -> Result<Value> {
     Ok(account["account_config"].take())
 }
 
-async fn signal_config(State(app): State<App>, Path(id): Path<i64>) -> Result<Response> {
-    let config = signal_account(&app, id).await?;
-    app.python
-        .bytes("account_signal.signal_config", json!({"config":config}))
-        .await
-        .map(raw_json)
+// 只返回编辑页的字段。旧配置缺少可选项时补默认值，显式 null 和空列表分别保留。
+fn signal_fields(saved: &mut Value, defaults: &Value, required: &[&str]) -> Result<()> {
+    let fields = saved
+        .as_object_mut()
+        .ok_or_else(|| Error::internal("调仓信号配置无效"))?;
+    if let Some(key) = required.iter().find(|key| !fields.contains_key(**key)) {
+        return Err(Error::internal(format!("调仓信号配置缺少 {key}")));
+    }
+    let defaults = defaults.as_object().unwrap();
+    fields.retain(|key, _| required.contains(&key.as_str()) || defaults.contains_key(key));
+    for (key, value) in defaults {
+        if !fields.contains_key(key) {
+            fields.insert(key.clone(), value.clone());
+        }
+    }
+    Ok(())
+}
+
+async fn signal_config(State(app): State<App>, Path(id): Path<i64>) -> Result<Json<Value>> {
+    let mut config = signal_account(&app, id).await?;
+    signal_fields(
+        &mut config,
+        &json!({
+            "account_code":null, "follow_fee_bps":5, "follow_hedge":false,
+            "follow_account_id":null, "follow_margin_mode":"account", "follow_leverage":null,
+            "follow_today_first":false, "follow_single_margin":false
+        }),
+        &["manual_assets", "quote_source"],
+    )?;
+    config["follow_target"] = Value::Bool(true);
+    let source = &mut config["quote_source"];
+    signal_fields(
+        source,
+        &json!({
+            "broker_type":"", "account_id":null, "token":"", "connection_mode":"terminal",
+            "serv_addr":null, "terminal_path":null, "url":"https://api.tushare.pro",
+            "md_front":"", "tq_username":"", "tq_password":"", "code":""
+        }),
+        &["kind"],
+    )?;
+    if source["kind"] == "tushare" {
+        for key in ["token", "url"] {
+            if let Some(value) = source[key].as_str() {
+                source[key] = Value::String(value.trim().to_owned());
+            }
+        }
+    }
+    signal_assets(&mut config["manual_assets"])?;
+    let mut response = json!({});
+    response["account_config"] = config;
+    Ok(Json(response))
+}
+
+fn signal_assets(assets: &mut Value) -> Result<()> {
+    signal_fields(
+        assets,
+        &json!({"positions":null}),
+        &["total_asset", "available_cash", "currency"],
+    )?;
+    if assets["positions"].is_null() {
+        return Ok(());
+    }
+    let positions = assets["positions"]
+        .as_array_mut()
+        .ok_or_else(|| Error::internal("调仓信号期初持仓无效"))?;
+    let (position, fee) = crate::runtime::ledger::snapshot::position_defaults();
+    for row in positions {
+        signal_fields(
+            row,
+            &position,
+            &[
+                "symbol",
+                "direction",
+                "volume",
+                "available_volume",
+                "market_value",
+            ],
+        )?;
+        let fees = row["fee_rows"]
+            .as_array_mut()
+            .ok_or_else(|| Error::internal("调仓信号持仓费用无效"))?;
+        for item in fees {
+            signal_fields(item, &fee, &["symbol", "direction", "volume_multiple"])?;
+        }
+    }
+    Ok(())
 }
 
 fn amount(value: &Value) -> Result<Decimal> {

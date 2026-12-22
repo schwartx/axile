@@ -10,14 +10,10 @@ from msgspec import Meta
 from axile.brokers.local.quotes import _read_broker_quotes, read_custom_quotes
 from axile.brokers.local.sources import signal_market_config
 from axile.brokers.market_data import MarketDataConfiguration, MarketDataUnavailable
-from axile.brokers.rebalance_signal import (
-    SignalAccountConfig,
-    SignalQuoteSource,
-)
+from axile.brokers.rebalance_signal import SignalQuoteSource
 from axile.main.adapters import AdapterError, parse_body
 from axile.shared.error_details import exception_details
 from axile.shared.market_data import QUOTE_TIMEOUT
-from axile.shared.serialization import parse_input, to_payload
 from axile.shared.tushare_quotes import read_tushare_quotes
 
 
@@ -86,9 +82,3 @@ async def test_signal_quotes(request: dict) -> dict[str, Any]:
         return await asyncio.to_thread(_test_quotes, payload, market_config)
     except (ValueError, TimeoutError, MarketDataUnavailable) as exc:
         raise AdapterError(422, detail=exception_details(exc, "行情测试失败")) from exc
-
-
-def signal_config(config: dict) -> dict:
-    """按插件定义返回编辑页需要的行情与期初持仓字段。"""
-    account = parse_input(SignalAccountConfig, config)
-    return {"account_config": to_payload(account, mode="json", exclude={"broker_type"})}
