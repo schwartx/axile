@@ -2,6 +2,7 @@ use crate::runtime::{
     clock::{iso, Local},
     Account, Error, Result,
 };
+use axile_accounting::china_stock;
 use chrono::{Datelike, Duration, NaiveDate, Timelike};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -60,13 +61,6 @@ pub struct Market {
     phase: &'static str,
 }
 
-pub(super) const SPECIAL: [(&str, u16, u16); 4] = [
-    ("opening_cancelable", 555, 560),
-    ("opening_locked", 560, 565),
-    ("closing_auction", 897, 900),
-    ("after_hours", 905, 930),
-];
-
 pub(super) fn minute(value: &str) -> Result<u16> {
     let invalid = || Error::invalid("无效的市场时间");
     let (h, m) = value.split_once(':').ok_or_else(invalid)?;
@@ -106,8 +100,8 @@ fn windows(
     clear: bool,
 ) -> Result<Vec<(u16, u16)>> {
     if descriptor["session"] == "cn_stock" {
-        let mut result = vec![(570, 690), (780, 897)];
-        for (name, start, end) in SPECIAL {
+        let mut result = china_stock::REGULAR.to_vec();
+        for (name, start, end) in china_stock::SPECIAL {
             if !clear && options[broker][name]["enabled"] == true {
                 result.push((start, end));
             }
@@ -151,32 +145,14 @@ impl Market {
     }
 }
 
-fn stock_phase(minute: u16) -> &'static str {
-    match minute {
-        555..560 => "opening_cancelable",
-        560..565 => "opening_locked",
-        565..570 => "opening_wait",
-        570..690 => "continuous_0",
-        780..897 => "continuous_1",
-        897..900 => "closing_auction",
-        905..930 => "after_hours",
-        _ => "closed",
-    }
-}
-
 impl Account {
     pub(crate) fn stock_auction(&self) -> bool {
-        matches!(
-            stock_phase(time(self.clock.shanghai())),
-            "opening_cancelable" | "opening_locked" | "closing_auction"
-        )
+        china_stock::is_auction(china_stock::phase(time(self.clock.shanghai())))
     }
     pub(crate) fn stock_cancel_allowed(&self) -> bool {
         let now = self.clock.shanghai();
-        matches!(
-            stock_phase(time(now)),
-            "opening_cancelable" | "continuous_0" | "continuous_1"
-        ) && self.calendar.day(now.date_naive()) == "available_open"
+        china_stock::can_cancel(china_stock::phase(time(now)))
+            && self.calendar.day(now.date_naive()) == "available_open"
     }
 
     pub(in crate::runtime) fn after_close(&self) -> bool {
@@ -232,7 +208,7 @@ impl Account {
             reason: "CALENDAR.SESSION_CLOSED",
             calendar: descriptor["calendar"].as_str().unwrap_or_default().into(),
             label: descriptor["label"].as_str().unwrap_or_default().into(),
-            phase: stock_phase(minute),
+            phase: china_stock::phase(minute),
         };
         if market.calendar.is_empty() {
             return Ok(market);

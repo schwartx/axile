@@ -143,11 +143,28 @@ mod python {
         m.add_wrapped(pyo3::wrap_pymodule!(_trading))
     }
 
+    #[pyfunction]
+    fn stock_phase(minute: u16) -> &'static str {
+        axile_accounting::china_stock::phase(minute)
+    }
+
+    #[pyfunction]
+    fn stock_can_cancel(phase: &str) -> bool {
+        axile_accounting::china_stock::can_cancel(phase)
+    }
+
     #[pymodule]
     fn _trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(trace_drain, m)?)?;
         crate::runtime::api::register_trading(m)?;
         crate::futures_close::register(m)?;
+        use axile_accounting::china_stock;
+        m.add("STOCK_REGULAR", china_stock::REGULAR)?;
+        m.add("STOCK_SPECIAL", china_stock::SPECIAL.map(|(name, start, end)| {
+            (name, start, end, china_stock::is_auction(name))
+        }))?;
+        m.add_function(wrap_pyfunction!(stock_phase, m)?)?;
+        m.add_function(wrap_pyfunction!(stock_can_cancel, m)?)?;
         m.add_function(wrap_pyfunction!(settle_follow, m)?)?;
         m.add_function(wrap_pyfunction!(mark_contracts, m)?)
     }

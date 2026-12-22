@@ -12,14 +12,16 @@ from collections.abc import Sequence
 from datetime import datetime, time
 from zoneinfo import ZoneInfo
 
+from axile.shared.china_stock import STOCK_REGULAR_WINDOWS, STOCK_SPECIAL_WINDOWS
+
 SCHEDULER_TIMEZONE = ZoneInfo("Asia/Shanghai")
 
 type ClockWindow = tuple[str, str]
 
 CN_STOCK_WINDOWS: tuple[ClockWindow, ...] = (
-    ("09:15", "09:25"),
-    ("09:30", "11:30"),
-    ("13:00", "15:00"),
+    (STOCK_SPECIAL_WINDOWS["opening_cancelable"][0], STOCK_SPECIAL_WINDOWS["opening_locked"][1]),
+    STOCK_REGULAR_WINDOWS[0],
+    (STOCK_REGULAR_WINDOWS[1][0], STOCK_SPECIAL_WINDOWS["closing_auction"][1]),
 )
 CN_FUTURES_WINDOWS: tuple[ClockWindow, ...] = (
     ("09:00", "11:30"),

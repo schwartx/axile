@@ -9,7 +9,7 @@ use super::{
 };
 use chrono::Duration;
 pub(super) use cron::Cron;
-use market::{contains, midnight, minute, time, SPECIAL};
+use market::{contains, midnight, minute, time};
 pub(super) use market::{Calendar, Market};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -91,7 +91,7 @@ fn effective(config: &Value, broker: &str, stock: bool) -> Result<String> {
         return Ok(String::new());
     }
     if stock {
-        for (name, start, _) in SPECIAL {
+        for (name, start, _) in axile_accounting::china_stock::SPECIAL {
             let session = &config["broker_options"][broker][name];
             if session["enabled"] == true {
                 let at = session["time"]

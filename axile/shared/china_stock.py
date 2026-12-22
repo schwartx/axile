@@ -1,34 +1,32 @@
-"""中国股票交易阶段，不包含账户权限。"""
+"""中国股票原生交易阶段的时间转换和展示标签。"""
 
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from axile.shared._native import _trading
+
 SHANGHAI = ZoneInfo("Asia/Shanghai")
-STOCK_REGULAR_WINDOWS = (("09:30", "11:30"), ("13:00", "14:57"))
-STOCK_SPECIAL_WINDOWS = {
-    "opening_cancelable": ("09:15", "09:20", "早盘集合竞价 · 可撤单"),
-    "opening_locked": ("09:20", "09:25", "早盘集合竞价 · 不可撤单"),
-    "closing_auction": ("14:57", "15:00", "收盘集合竞价"),
-    "after_hours": ("15:05", "15:30", "盘后定价交易"),
+_LABELS = {
+    "opening_cancelable": "早盘集合竞价 · 可撤单",
+    "opening_locked": "早盘集合竞价 · 不可撤单",
+    "closing_auction": "收盘集合竞价",
+    "after_hours": "盘后定价交易",
 }
-AUCTION_PHASES = frozenset(STOCK_SPECIAL_WINDOWS) - {"after_hours"}
+
+
+def _hhmm(minute: int) -> str:
+    return f"{minute // 60:02d}:{minute % 60:02d}"
+
+
+STOCK_REGULAR_WINDOWS = tuple((_hhmm(start), _hhmm(end)) for start, end in _trading.STOCK_REGULAR)
+STOCK_SPECIAL_WINDOWS = {
+    name: (_hhmm(start), _hhmm(end), _LABELS[name]) for name, start, end, _ in _trading.STOCK_SPECIAL
+}
+AUCTION_PHASES = frozenset(name for name, _, _, auction in _trading.STOCK_SPECIAL if auction)
+can_cancel = _trading.stock_can_cancel
 
 
 def stock_phase(now: datetime) -> str:
-    """按北京时间返回左闭右开的交易阶段。"""
-    local = now.astimezone(SHANGHAI) if now.tzinfo else now.replace(tzinfo=SHANGHAI)
-    clock = local.strftime("%H:%M")
-    for phase, (start, end, _) in STOCK_SPECIAL_WINDOWS.items():
-        if start <= clock < end:
-            return phase
-    if "09:25" <= clock < "09:30":
-        return "opening_wait"
-    for index, (start, end) in enumerate(STOCK_REGULAR_WINDOWS):
-        if start <= clock < end:
-            return f"continuous_{index}"
-    return "closed"
-
-
-def can_cancel(phase: str) -> bool:
-    """仅早盘可撤阶段和连续竞价允许撤单。"""
-    return phase == "opening_cancelable" or phase.startswith("continuous_")
+    """无时区时间按上海时间理解。"""
+    local = now.astimezone(SHANGHAI) if now.tzinfo else now
+    return _trading.stock_phase(local.hour * 60 + local.minute)

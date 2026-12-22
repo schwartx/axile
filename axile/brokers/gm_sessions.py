@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from typing import Any
 
+from axile.brokers.schedule_clock import last_tradable_hhmm, rhythm_hhmm
 from axile.shared.china_stock import STOCK_SPECIAL_WINDOWS
 from axile.shared.serialization import from_payload
 
@@ -21,18 +22,19 @@ class GMSessionTime:
 class GMSessionSettings:
     """GM 自动调仓阶段；盘后专用委托尚未验证，禁止启用。"""
 
-    opening_cancelable: GMSessionTime = GMSessionTime(time="09:15")
-    opening_locked: GMSessionTime = GMSessionTime(time="09:20")
-    closing_auction: GMSessionTime = GMSessionTime(time="14:57")
-    after_hours: GMSessionTime = GMSessionTime(time="15:05")
+    opening_cancelable: GMSessionTime = GMSessionTime(time=STOCK_SPECIAL_WINDOWS["opening_cancelable"][0])
+    opening_locked: GMSessionTime = GMSessionTime(time=STOCK_SPECIAL_WINDOWS["opening_locked"][0])
+    closing_auction: GMSessionTime = GMSessionTime(time=STOCK_SPECIAL_WINDOWS["closing_auction"][0])
+    after_hours: GMSessionTime = GMSessionTime(time=STOCK_SPECIAL_WINDOWS["after_hours"][0])
 
     def validate_times(self) -> "GMSessionSettings":
         """校验阶段内触发时间，拒绝尚未验证的盘后能力。"""
-        for name, (start, _end, label) in STOCK_SPECIAL_WINDOWS.items():
+        for name, (start, end, label) in STOCK_SPECIAL_WINDOWS.items():
             value = getattr(self, name)
             if name == "opening_locked":
-                if value.time not in {f"09:{minute}" for minute in range(20, 25)}:
-                    raise ValueError("早盘不可撤单阶段触发时间须在 09:20–09:24")
+                if value.time not in rhythm_hhmm(((start, end),), 1):
+                    last = last_tradable_hhmm(start, end)
+                    raise ValueError(f"早盘不可撤单阶段触发时间须在 {start}–{last}")
                 continue
             if value.time != start:
                 raise ValueError(f"{label}触发时间固定为 {start}")
