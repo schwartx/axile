@@ -123,7 +123,7 @@ pub struct Market {
     pub reason: &'static str,
     pub calendar: String,
     pub label: String,
-    phase: &'static str,
+    pub phase: &'static str,
 }
 
 pub(super) fn minute(value: &str) -> Result<u16> {

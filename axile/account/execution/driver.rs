@@ -2,7 +2,7 @@
 use super::{
     algorithm::{AlgorithmState, ResolvedAlgorithm},
     assets::PyAssets,
-    context::{Leg, StockSession},
+    context::Leg,
     executor::Executor,
     planning::Inputs,
     Control, Ledger,
@@ -29,7 +29,6 @@ pub(super) struct Run {
     pub key: String,
     pub engine: Arc<Executor>,
     pub inputs: Inputs,
-    pub stock_session: pyo3::sync::PyOnceLock<Py<StockSession>>,
     pub control: Arc<Control>,
     pub session: Session,
     pub(super) completed: Mutex<Vec<(Arc<Command>, Response)>>,

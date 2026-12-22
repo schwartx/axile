@@ -39,7 +39,7 @@ pub(super) struct Inputs {
     pub trade_rules: Value,
     pub futures_close_policy: crate::futures_close::FuturesClosePolicy,
     pub trade_keys: HashMap<String, String>,
-    pub stock_session: Value,
+    pub stock_session: Option<Py<super::context::StockSession>>,
 }
 
 pub(crate) fn deadlines(market: Market, symbols: Vec<String>) -> Result<engine::Deadlines, String> {

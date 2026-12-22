@@ -11,7 +11,7 @@ use axile_accounting::engine::{Condition, Intent};
 use pyo3::{
     exceptions::{PyNotImplementedError, PyRuntimeError, PyValueError},
     prelude::*,
-    types::{PyDict, PyString},
+    types::PyDict,
 };
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -20,8 +20,8 @@ use std::sync::{
 
 #[pyclass(frozen, get_all, module = "axile.shared._native._trading")]
 pub(super) struct StockSession {
-    phase: Py<PyString>,
-    trading_day: Py<PyAny>,
+    pub phase: &'static str,
+    pub trading_day: chrono::NaiveDate,
 }
 
 #[pyclass(frozen, subclass, weakref, module = "axile.shared._native._trading")]
@@ -101,26 +101,8 @@ impl Leg {
     }
     /// 股票调仓开始时的交易阶段和交易日，同轮执行共享。
     #[getter]
-    fn stock_session(&self, py: Python<'_>) -> PyResult<Option<Py<StockSession>>> {
-        let run = self.run.get();
-        let snapshot = &run.inputs.stock_session;
-        if snapshot.is_null() {
-            return Ok(None);
-        }
-        let session = run.stock_session.get_or_try_init(py, || {
-            let day = py
-                .import("datetime")?
-                .getattr("date")?
-                .call_method1("fromisoformat", (snapshot["trading_day"].as_str().unwrap(),))?;
-            Py::new(
-                py,
-                StockSession {
-                    phase: PyString::new(py, snapshot["phase"].as_str().unwrap()).unbind(),
-                    trading_day: day.unbind(),
-                },
-            )
-        })?;
-        Ok(Some(session.clone_ref(py)))
+    fn stock_session(&self) -> Option<&Py<StockSession>> {
+        self.run.get().inputs.stock_session.as_ref()
     }
     #[new]
     fn new(py: Python<'_>, run: Py<Run>, cmd: &PyCommand) -> PyResult<Self> {

@@ -1,6 +1,7 @@
 //! 组合只交付原始目标。算法选择、精度、启动事务、输入冻结和结果提交由账户决定。
 use super::{db, Account, Control, Error, Market, Result};
-use super::{driver,planning};
+use super::{context::StockSession, driver, planning};
+use pyo3::{Py, Python};
 use axile_accounting::conclusion;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -364,7 +365,12 @@ impl<'a> Trade<'a> {
                 trade_rules: self.facts["trade_rules"].clone(),
                 futures_close_policy: Option::deserialize(&self.facts["futures_close_policy"])?
                     .unwrap_or_default(),
-                stock_session: self.facts["stock_session"].clone(),
+                stock_session: if !self.clear && market.session == "cn_stock" {
+                    let session = StockSession { phase: market.phase, trading_day: market.day };
+                    Some(Python::attach(|py| Py::new(py, session))?)
+                } else {
+                    None
+                },
             };
             let result = driver::drive(account, self.key, self.control.clone(), plan.start, inputs, snapshot)?;
             account.progress(self.key, "settling");

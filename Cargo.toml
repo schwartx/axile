@@ -38,7 +38,7 @@ axile-accounting = { path = "axile/shared/accounting" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 rust_decimal = { version = "1.42.1", default-features = false }
-pyo3 = { version = "0.29.3", features = ["abi3-py312", "extension-module"], optional = true }
+pyo3 = { version = "0.29.3", features = ["abi3-py312", "extension-module", "chrono"], optional = true }
 
 [build-dependencies]
 prost-build = { version = "0.14", optional = true }
