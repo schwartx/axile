@@ -33,6 +33,7 @@ function horizontalPadding(style: CSSStyleDeclaration) {
 
 export function HoldingsPreviewTable({
   observed = false,
+  planStale = false,
   holdings,
   estimate,
   estimateEnabled = false,
@@ -48,6 +49,7 @@ export function HoldingsPreviewTable({
   onNumericWidthsChange,
 }: {
   observed?: boolean
+  planStale?: boolean
   estimate?: Estimate | null
   estimateEnabled?: boolean
   /** `null` = 对照仍在加载，表结构在、单元格骨架占位。 */
@@ -213,7 +215,7 @@ export function HoldingsPreviewTable({
                 const signedVolume = holding.direction === 'short' && holding.volume != null ? -holding.volume : holding.volume
                 const volume = quantityMode ? quantityText(signedVolume) : formatHoldingQuantity(holding.volume)
                 const availableVolume = quantityMode ? targetQuantityText(holding.availableVolume) : formatHoldingQuantity(holding.availableVolume)
-                const needsAdjustment = quantityMode && !estimate?.projected && holding.quantityTarget?.aligned === false
+                const needsAdjustment = quantityMode && !planStale && holding.quantityTarget?.aligned === false
                 const quantities = showAvailableVolume ? `${volume}/${availableVolume}` : volume
                 const positionTone = quantityMode && signedVolume ? targetDirectionClass(signedVolume) : undefined
                 const quantitiesCell = <td className={`num h-8 ${PREVIEW_NUMBER} text-ink-2`}>

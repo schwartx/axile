@@ -1,4 +1,5 @@
-import type { Position } from '@/types/api'
+import { shanghaiTime } from '@/features/account/executionValues'
+import type { AccountAssetSnapshot, Position } from '@/types/api'
 
 export interface EstimatedPosition extends Position {
   symbol: string
@@ -24,6 +25,21 @@ export interface Estimate {
   available: number
   observed_at: string
   positions: EstimatedPosition[]
+}
+
+/** 柜台核对后 projected 会恢复为 false，新的观测未必已经写入资产快照。 */
+export function holdingObservation(frame: Estimate | null, snapshot?: AccountAssetSnapshot | null) {
+  const assets = snapshot?.assets
+  const saved = Array.isArray(assets?.positions) && !['assumed', 'error', 'unavailable'].includes(String(assets.source))
+    ? assets.positions : null
+  const savedAt = typeof assets?.update_time === 'string' ? assets.update_time : snapshot?.created_at
+  // 掘金的估值与资产分别采时，只有 CTP 和币安共用同一个观测时间。
+  const age = frame && saved && savedAt && frame.price_basis !== 'last'
+    ? shanghaiTime(savedAt) - shanghaiTime(frame.observed_at) : 0
+  const estimate = age > 0 ? null : frame
+  // 同一次观测保留柜台原生字段，估值表仍用实时行情。
+  const live = estimate && (estimate.projected || !saved || age < 0) ? estimate : null
+  return { estimate, live, records: live?.positions ?? saved, observedAt: live?.observed_at ?? savedAt ?? null }
 }
 
 export function holdingPnl(position: EstimatedPosition) {

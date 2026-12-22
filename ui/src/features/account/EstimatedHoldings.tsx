@@ -47,7 +47,9 @@ export function EstimatedHoldings({ estimate, symbol, currency }: { estimate: Es
   const pnlLabel = !estimate ? '持仓盈亏' : mark || shares ? '浮动盈亏' : '当日持仓盈亏'
   const positions = estimate?.positions ?? []
   const rows = symbol ? positions.filter(pos => sameHoldingSymbol(pos.symbol, symbol)) : positions
-  if (estimate && !rows.length) return estimate.projected ? <p className="my-3 text-xs text-ink-3">按账户回报估算 · {symbol ? '该合约已无持仓' : '当前空仓'}</p> : null
+  if (estimate && !rows.length) return <p className="my-3 text-xs text-ink-3">
+    {estimate.projected && '按账户回报估算 · '}{symbol ? '该合约已无持仓' : '当前空仓'}
+  </p>
   return <section className="my-3 min-w-0" aria-label="持仓实时估值">
     {estimate && <div className="mb-1 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs text-ink-3">
       {!symbol && <><span className="num text-sm text-ink-1">估算权益 {positionDecimalText(estimate.equity)} {displayCurrencyUnit(currency)}</span>

@@ -1,3 +1,4 @@
+import { holdingObservation } from '@/features/account/equityStream'
 import { EstimatedHoldings } from '@/features/account/EstimatedHoldings'
 import { useEquityEstimate } from '@/features/account/useEquityEstimate'
 import { useAccountConnection } from '@/stores/liveConnection'
@@ -88,7 +89,8 @@ function ActiveHoldings({ accountId }: { accountId: number }) {
   const refreshComparison = comparison.refresh
   const tradeChannel = item?.trade_channel ?? account.data?.trade_channel
   const descriptor = useChannelDescriptor(tradeChannel)
-  const { estimate, toggle, estimateEnabled } = useEquityEstimate(accountId, descriptor, connection.status === 'ready', !!running)
+  const { estimate: frame, toggle, estimateEnabled } = useEquityEstimate(accountId, descriptor, connection.status === 'ready', !!running)
+  const { estimate } = holdingObservation(frame, snapshots.data?.data[0])
   const connectedAssets = useConnectedAssets(accountId, tradeChannel, () => {
     void refreshSnapshots()
     void refreshComparison()
@@ -121,7 +123,7 @@ function ActiveHoldings({ accountId }: { accountId: number }) {
 
       {estimateEnabled && <EstimatedHoldings estimate={estimate} currency={currencyOf(item?.currency)} />}
       <div className="mt-3 min-w-0">
-        {estimateEnabled && <h4 className="mb-2 text-sm font-semibold">持仓与目标 · 按上次快照</h4>}
+        {estimateEnabled && <h4 className="mb-2 text-sm font-semibold">持仓与目标 · 按上次快照{comparison.data?.observed_at && `（${formatObservedAt(comparison.data.observed_at)}）`}</h4>}
         <div className="mb-3 border-b border-line pb-3">
           <TargetSnapshotControl
             evidence={accountEvidence}
