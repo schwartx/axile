@@ -7,22 +7,11 @@ use crate::runtime::{
 };
 
 use serde_json::{json, Value};
-use std::{
-    path::Path,
-    sync::{mpsc, Arc, Mutex, OnceLock, Weak},
-    thread,
-    time::Duration,
-};
-
-pub(crate) struct Replay {
-    weak: Weak<Replay>,
-    owner: OnceLock<Weak<Account>>,
-    state: Mutex<State>,
-    workers: Mutex<Vec<thread::JoinHandle<()>>>,
-}
+use std::{path::Path, sync::mpsc, thread, time::Duration};
 
 #[derive(Default)]
-struct State {
+pub(crate) struct Replay {
+    worker: Option<thread::JoinHandle<()>>,
     connected: bool,
     status: ReplayStatus,
     current: Option<Session>,
@@ -34,7 +23,7 @@ struct Session {
     stop: mpsc::Sender<()>,
 }
 
-impl State {
+impl Replay {
     fn stop(&mut self, account: &Account, failure: Option<&str>) {
         if let Some(session) = self.current.take() {
             account.ledger.set_replay(None);
@@ -55,8 +44,8 @@ impl State {
 
     fn record(&mut self, account: &Account, event: Value, end: Option<Vec<String>>) {
         if let Some(session) = &self.current {
-            let now = account.clock.time_us() as u64;
             let mut capture = session.capture.lock().unwrap();
+            let now = account.clock.time_us() as u64;
             let result = capture
                 .admit(now, "/execution", event)
                 .and_then(|_| match end {
@@ -71,86 +60,51 @@ impl State {
     }
 }
 
-impl Replay {
-    pub(crate) fn new() -> Arc<Self> {
-        Arc::new_cyclic(|weak| Self {
-            weak: weak.clone(),
-            owner: Default::default(),
-            state: Default::default(),
-            workers: Default::default(),
-        })
-    }
-}
-impl Replay {
-    pub(crate) fn bind(&self, account: &Arc<Account>) {
-        let _ = self.owner.set(Arc::downgrade(account));
-        let enabled = account.config.lock().unwrap()["replay_recording_enabled"] == true;
-        self.configure(account, enabled);
+impl Account {
+    pub(crate) fn replay_status(&self) -> ReplayStatus {
+        self.replay.lock().unwrap().status.clone()
     }
 
-    pub(crate) fn status(&self) -> ReplayStatus {
-        self.state.lock().unwrap().status.clone()
-    }
-    pub(crate) fn configure(&self, account: &Account, enabled: bool) {
-        let mut state = self.state.lock().unwrap();
-        state.status.desired = enabled;
-        if !enabled || !state.connected {
-            state.stop(account, None);
-        } else {
-            self.start(account, &mut state);
-        }
+    pub(crate) fn configure_replay(&self) {
+        let desired = self.config.lock().unwrap()["replay_recording_enabled"] == true;
+        let mut replay = self.replay.lock().unwrap();
+        replay.status.desired = desired;
+        replay.update(self);
     }
 
-    pub(crate) fn attach(&self, account: &Account) {
-        let mut state = self.state.lock().unwrap();
-        state.connected = true;
-        if state.status.desired {
-            self.start(account, &mut state);
-        }
+    pub(crate) fn replay_connection(&self, connected: bool) {
+        let mut replay = self.replay.lock().unwrap();
+        replay.connected = connected;
+        replay.update(self);
     }
 
-    pub(crate) fn detach(&self) {
-        let Some(account) = self.owner.get().and_then(Weak::upgrade) else {
-            return;
-        };
-        let mut state = self.state.lock().unwrap();
-        state.connected = false;
-        state.stop(&account, None);
-    }
-
-    pub(crate) fn close(&self) {
-        self.detach();
-        for worker in self.workers.lock().unwrap().drain(..) {
+    pub(crate) fn drain_replay(&self) {
+        let worker = self.replay.lock().unwrap().worker.take();
+        if let Some(worker) = worker {
             let _ = worker.join();
         }
     }
 
-    pub(crate) fn begin(&self, key: &str, symbols: Vec<&str>) {
-        let Some(account) = self.owner.get().and_then(Weak::upgrade) else {
-            return;
-        };
-        let mut state = self.state.lock().unwrap();
-        if !state.status.desired {
-            return;
-        }
-        let mut symbols: Vec<_> = symbols.into_iter().map(String::from).collect();
-        symbols.sort();
+    pub(crate) fn replay_begin(&self, key: &str, mut symbols: Vec<String>) {
+        let mut replay = self.replay.lock().unwrap();
+        symbols.sort_unstable();
         symbols.dedup();
-        state.record(
-            &account,
-            json!({"execution_id":key,"symbols":symbols,"phase":"start"}),
-            None,
-        );
-        state.execution = Some((key.to_owned(), symbols));
+        if replay.current.is_some() {
+            replay.record(
+                self,
+                json!({"execution_id":key,"symbols":symbols,"phase":"start"}),
+                None,
+            );
+        }
+        // 执行中开启录制或重连时，下一段仍需知道正在执行的品种。
+        replay.execution = Some((key.into(), symbols));
     }
-    pub(crate) fn end(&self, key: &str, reason: &str) {
-        let Some(account) = self.owner.get().and_then(Weak::upgrade) else {
-            return;
-        };
-        let mut state = self.state.lock().unwrap();
-        if let Some((_, symbols)) = state.execution.take() {
-            state.record(
-                &account,
+
+    pub(crate) fn replay_end(&self, reason: &str) {
+        let mut replay = self.replay.lock().unwrap();
+        if let Some((key, symbols)) = replay.execution.take() {
+            replay.record(
+                self,
                 json!({"execution_id":key,"phase":"end","ending_reason":reason}),
                 Some(symbols),
             );
@@ -177,7 +131,6 @@ fn context(account: &Account) -> Value {
 }
 
 fn write(
-    replay: &Replay,
     account: &Account,
     id: &str,
     capture: Shared,
@@ -202,7 +155,7 @@ fn write(
     };
     capture.lock().unwrap().start(writer)?;
     {
-        let mut state = replay.state.lock().unwrap();
+        let mut state = account.replay.lock().unwrap();
         if state.status.recording_id.as_deref() == Some(id) {
             state.status.state = "recording".into();
             account.notify(Topic::Recording);
@@ -223,57 +176,57 @@ fn write(
 }
 
 impl Replay {
-    fn start(&self, account: &Account, state: &mut State) {
-        if state.current.is_some() {
+    fn update(&mut self, account: &Account) {
+        if !self.connected || !self.status.desired {
+            self.stop(account, None);
+            return;
+        }
+        if self.current.is_some() {
             return;
         }
         let id = id();
-        let owner = self.owner.get().unwrap().clone();
+        let owner = account.owner.clone();
         let capture = Stream::new();
-        let clock = account.clock.clone();
-        let binding = Binding::new(
-            capture.clone(),
-            move || clock.time_us().try_into().ok(),
-            &account.ledger.lock(),
-        );
-        account.ledger.set_replay(Some(Arc::new(binding)));
+        account
+            .ledger
+            .set_replay(Some(Binding::new(capture.clone(), account.clock.clone())));
         let (stop, rx) = mpsc::channel();
-        state.current = Some(Session {
+        self.current = Some(Session {
             capture: capture.clone(),
             stop,
         });
-        state.status = ReplayStatus {
+        self.status = ReplayStatus {
             desired: true,
             state: "starting".into(),
             recording_id: Some(id.clone()),
             ..Default::default()
         };
-        if let Some((key, symbols)) = &state.execution {
+        if let Some((key, symbols)) = &self.execution {
             let carry = json!({"execution_id":key,"symbols":symbols,"phase":"carry_in","source":"worker_cache"});
-            state.record(account, carry, None);
+            self.record(account, carry, None);
         }
-        let replay = self.weak.upgrade().unwrap();
+        let previous = self.worker.take();
         let worker = thread::Builder::new()
             .name("axile-replay".into())
             .spawn(move || {
+                // 写入线程独占账户目录。交接在后台等待，不阻塞交易回调。
+                if let Some(worker) = previous {
+                    let _ = worker.join();
+                }
                 let Some(account) = owner.upgrade() else {
                     return;
                 };
-                if let Err(issue) = write(&replay, &account, &id, capture, rx) {
+                if let Err(issue) = write(&account, &id, capture, rx) {
                     eprintln!("录制失败 {issue}");
-                    let mut state = replay.state.lock().unwrap();
+                    let mut state = account.replay.lock().unwrap();
                     if state.status.recording_id.as_ref() == Some(&id) {
                         state.stop(&account, Some("replay_writer_error"));
                     }
                 }
             });
         match worker {
-            Ok(worker) => {
-                let mut workers = self.workers.lock().unwrap();
-                workers.retain(|w| !w.is_finished());
-                workers.push(worker);
-            }
-            Err(_) => state.stop(account, Some("replay_writer_start_error")),
+            Ok(worker) => self.worker = Some(worker),
+            Err(_) => self.stop(account, Some("replay_writer_start_error")),
         }
         account.notify(Topic::Recording);
     }

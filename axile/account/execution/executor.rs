@@ -7,7 +7,10 @@ use super::{
     facts::PyTrade,
     ledger::{error, views},
 };
-use crate::runtime::quota::counters::{Permit, Shared};
+use crate::runtime::quota::{
+    counters::{Permit, Shared},
+    session::Session,
+};
 #[cfg(feature = "python")]
 use axile_accounting::engine::Intent;
 use axile_accounting::engine::{self, Driver};
@@ -57,7 +60,7 @@ impl Executor {
     ) -> Result<bool, engine::Failure> {
         self.driver().authorize_command(
             &self.ledger.lock(),
-            &self.risk.lock().unwrap().0,
+            &self.risk.lock().unwrap().flow,
             run,
             cmd,
             now,
@@ -69,24 +72,23 @@ impl Executor {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn start(
         account: &crate::runtime::Account,
-        risk: Shared,
+        session: &Session,
         run: &str,
         deadline: Option<f64>,
-        flags: (bool, bool),
         parallel: usize,
         input: engine::Start,
-        control: String,
     ) -> LedgerResult<Self> {
         let ledger = account.ledger.clone();
+        let risk = session.risk.clone();
         let driver = Driver::start_engine(
             &mut ledger.lock(),
-            &risk.lock().unwrap().0,
+            &risk.lock().unwrap().flow,
             run,
             deadline,
-            flags,
+            account.descriptor()["check_orders"] == true,
             parallel,
             input,
-            control,
+            session.identity.instance_id.clone(),
         )?;
         Ok(Self {
             driver: Mutex::new(driver),
@@ -101,18 +103,6 @@ impl Executor {
         self.driver()
             .strategy_position(&self.ledger.lock(), run, leg)
             .map(|row| PyProgress { row })
-            .map_err(error)
-    }
-    #[cfg(feature = "python")]
-    pub(super) fn strategy_volume(
-        &self,
-        run: &str,
-        leg: u64,
-        volume: Option<f64>,
-        cumulative_at: Option<i64>,
-    ) -> PyResult<Option<f64>> {
-        self.driver()
-            .strategy_volume(run, leg, volume, cumulative_at)
             .map_err(error)
     }
     #[cfg(feature = "python")]
@@ -144,9 +134,6 @@ impl Executor {
             .strategy_order(&self.ledger.lock(), run, leg, handle)
             .map(|row| PyOrderState { row })
             .map_err(error)
-    }
-    pub(super) fn withdraw(&self, run: &str, leg: u64, ticket: u64) {
-        self.driver().withdraw(run, leg, ticket)
     }
     #[cfg(feature = "python")]
     pub(super) fn request_exercise(

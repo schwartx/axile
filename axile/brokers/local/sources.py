@@ -1,11 +1,11 @@
 """信号服务按需读取合约参数。私有参数只通过来源账户进程查询。"""
 
+from collections.abc import Mapping
+
 from axile.brokers import BrokerDescriptor, get_broker_plugin
-from axile.brokers.market_data import MarketDataConfiguration, MarketDataUnavailable
 from axile.brokers.rebalance_signal import SignalAccountConfig, SignalQuoteSource
 from axile.shared.db.models.account import Account
 from axile.shared.market import CN_FUTURES, CN_STOCK
-from axile.shared.market_data import market_config
 from axile.shared.repositories import get_account
 
 
@@ -36,22 +36,21 @@ async def validate_signal_sources(config: SignalAccountConfig, descriptor: Broke
         await _source(account_id, descriptor.broker_type)
 
 
-async def signal_market_config(
-    source: SignalQuoteSource, follow_account_id: int | None = None
-) -> MarketDataConfiguration | None:
-    """预置行情沿用所选账户的网络与代理，连接设置不传入组合进程。"""
-    if source.kind == "ctp":
-        broker_type, account_id = "ctp", source.account_id
-    elif source.kind == "broker":
-        broker_type, account_id = source.broker_type, follow_account_id
-    else:
-        return None
-    if account_id is None:
-        return None
-    account = await _source(account_id, broker_type)
-    try:
-        return market_config(broker_type, account.account_config)
-    except MarketDataUnavailable as exc:
-        raise ValueError(str(exc)) from exc
-    except ImportError as exc:
-        raise ValueError("当前服务未安装所选交易接口的行情依赖") from exc
+async def signal_market_config(source: SignalQuoteSource, follow_account_id: int | None = None) -> Mapping[str, object]:
+    """只提取行情凭据，交易账户配置不传给组合进程。"""
+    if source.kind == "ctp" and source.account_id is not None:
+        from axile.brokers.ctp_market_data import ctp_market
+
+        account = await _source(source.account_id, "ctp")
+        return ctp_market(account.account_config.get("md_front"), account.account_config)
+    if source.kind in ("ctp", "tq"):
+        return source.futures_config()
+    if source.kind == "gm":
+        return source.gm_values()
+    if source.kind == "broker" and follow_account_id is not None:
+        account = await _source(follow_account_id, source.broker_type)
+        fields = get_broker_plugin(source.broker_type).market_fields
+        if fields is None:
+            raise ValueError("该交易接口尚未接入独立行情")
+        return {key: account.account_config[key] for key in fields if key in account.account_config}
+    return {}

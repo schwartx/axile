@@ -1,8 +1,10 @@
 """在隔离库创建账户、补发组和受理记录。"""
 
 import asyncio
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 
+from axile.shared._native import _trading
 from axile.shared.db.models import Account
 from axile.shared.serialization import to_payload
 from tests.conftest import native_store_call
@@ -23,6 +25,33 @@ def create_account(path, *, broker_type="ctp", **overrides):
     )
     assert isinstance(result, dict)
     return result["account"]
+
+
+@contextmanager
+def account_reports(path):
+    """退出前写完所有成交，异常时也要释放记账线程。"""
+    ledger = _trading.StandaloneReports()
+    close = _trading.start_account_storage(ledger, path, 1)
+    try:
+        yield ledger
+    finally:
+        close()
+
+
+def signal_account(path, monkeypatch, *, portfolio_id=None):
+    from axile.shared.core import db
+
+    monkeypatch.setattr(db, "database_path", lambda: str(path))
+    create_account(
+        path,
+        portfolio_id=portfolio_id,
+        broker_type="rebalance_signal",
+        account_config=dict(
+            quote_source=dict(kind="custom", code="test"),
+            manual_assets=dict(total_asset=10000, available_cash=10000, currency="CNY", positions=[]),
+        ),
+        algorithm={"method": "SINGLE-MAKER", "params": {}},
+    )
 
 
 def scheduled_account(path):
@@ -79,3 +108,4 @@ def seed_execution(path, execution_id, now, *, supplement=False):
     native_store_call(path, "execution_accepted", request)
     if supplement:
         assert native_store_call(path, "execution_started", {**request, "started_at": now})
+    return request

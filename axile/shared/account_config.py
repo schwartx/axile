@@ -89,12 +89,12 @@ def normalize_notification(data: dict[str, Any], source: AccountCreate) -> None:
 
 def normalize_futures_controls(data: dict[str, Any], broker_type: str) -> None:
     """创建账户时按交易接口规范化品种。"""
-    if broker_type not in {"ctp", "tq"}:
+    plugin = get_broker_plugin(broker_type)
+    if plugin.instrument_kind not in {"futures", "integer_futures"}:
         return
     for field in ("forbidden_symbols", "risk_symbols"):
         if not (values := data.get(field)):
             continue
-        plugin = get_broker_plugin(broker_type)
         data[field] = list(dict.fromkeys(normalize_algorithm_scope(plugin, code) for code in values))
 
 

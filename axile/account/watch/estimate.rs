@@ -2,7 +2,10 @@
 use crate::runtime::{
     clock::{iso, local},
     ledger::Ledger,
-    price::PyPrice,
+    price::{
+        validation::{FUTURE, MAX_AGE},
+        PriceData,
+    },
     quotes::{Quotes, MARK_MAX_AGE_MS},
     Account, Error, Result,
 };
@@ -10,9 +13,6 @@ use axile_accounting::{assets::Basis, resident::Marked, Market};
 use chrono::NaiveDate;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-
-pub(in crate::runtime) const DEFAULT_QUOTE_MAX_AGE_SECONDS: f64 = 30.;
-pub(in crate::runtime) const QUOTE_FUTURE_TOLERANCE_SECONDS: f64 = 1.;
 
 fn direction(long: bool) -> &'static str {
     if long {
@@ -54,7 +54,7 @@ fn positions(
     stock: bool,
     revision: Option<u64>,
     mut until: Option<f64>,
-    select: impl Fn(&Basis, &str, Option<&PyPrice>) -> Option<(Market, Option<String>, Option<f64>)>,
+    select: impl Fn(&Basis, &str, Option<&PriceData>) -> Option<(Market, Option<String>, Option<f64>)>,
 ) -> Result<Value> {
     let mut book = ledger.lock();
     if revision.is_some_and(|r| r != book.revision()) {
@@ -142,8 +142,6 @@ impl Account {
         }
         let point = self.clock.shanghai();
         let now = point.timestamp_micros() as f64 / 1e6;
-        let age = DEFAULT_QUOTE_MAX_AGE_SECONDS;
-        let future = QUOTE_FUTURE_TOLERANCE_SECONDS;
         let (closed, end) = self.stock_valuation_window(point);
         positions(
             &quotes,
@@ -161,7 +159,8 @@ impl Account {
                     q.timestamp as f64 >= basis.observed_ms()
                         && (closed
                             || (q.timestamp > 0
-                                && (-future..=age).contains(&(now - q.timestamp as f64 / 1000.))))
+                                && (-FUTURE..=MAX_AGE)
+                                    .contains(&(now - q.timestamp as f64 / 1000.))))
                 }) else {
                     return Some((market, None, None));
                 };
@@ -176,7 +175,7 @@ impl Account {
                 Some((
                     market,
                     Some(q.update_time.clone()),
-                    (!closed).then_some(q.timestamp as f64 / 1000. + age),
+                    (!closed).then_some(q.timestamp as f64 / 1000. + MAX_AGE),
                 ))
             },
         )
@@ -189,13 +188,13 @@ impl Account {
         if day.is_empty() {
             return Ok(json!({"status":"refresh"}));
         }
-        let ready = self.market_status()?.as_deref() == Some("ready");
+        let ready = self
+            .broker_state()?
+            .is_some_and(|s| s.market_status.as_deref() == Some("ready"));
         let date = NaiveDate::parse_from_str(&day, "%Y%m%d")
             .map_err(|_| Error::invalid("无效的柜台交易日"))?;
         let point = self.clock.shanghai();
         let now = point.timestamp_micros() as f64 / 1e6;
-        let age = DEFAULT_QUOTE_MAX_AGE_SECONDS;
-        let future = QUOTE_FUTURE_TOLERANCE_SECONDS;
         let result = positions(
             quotes,
             &self.ledger,
@@ -225,16 +224,13 @@ impl Account {
                     return Some((market, None, next));
                 };
                 let time = q.timestamp as f64 / 1000.;
-                let fresh = ready
-                    && q.received_at > 0.
-                    && (-future..=age).contains(&(now - time))
-                    && (0. ..=age).contains(&(now - q.received_at));
+                let fresh = ready && q.freshness_error(now).is_none();
                 if !fresh && !(closed && time <= now) {
                     return Some((market, None, next));
                 }
                 market.price = Some(q.row.1);
                 market.unit = q.volume_multiple.filter(|m| m.is_finite() && *m != 0.);
-                let deadline = time.min(q.received_at) + age;
+                let deadline = time.min(q.received_at) + MAX_AGE;
                 let expires = if closed {
                     next
                 } else {
@@ -272,7 +268,7 @@ fn wallet(quotes: &Quotes, ledger: &Ledger, now: i64) -> Result<Value> {
                 .iter()
                 .map(|r| r.5 .1)
                 .min()
-                .map(|t| (t as f64 + age as f64) / 1000.);
+                .map(|t| (t as f64 + MAX_AGE as f64) / 1000.);
             let positions: Vec<_> = rows.into_iter().map(|row| {
                     let (s,long,volume,free,avg,(price,time),value,profit,converted) = row;
                     json!({"symbol":s,"direction":direction(long),"volume":volume,"available_volume":free,

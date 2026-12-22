@@ -2,6 +2,29 @@
 #include <algorithm>
 
 namespace ctp {
+struct Identity {
+    string id, json, system;
+    Identity(const string &day, int front, int session, const string &ref, const string &sys = "",
+             const string &exchange = "")
+        : system(trimmed(sys)) {
+        // 撤单保留原始系统号。成交关联使用去掉两端空格的系统号。
+        Json key{{"order_sys_id", sys}, {"exchange_id", exchange}};
+        auto local = trimmed(ref);
+        if (front > 0 && !local.empty()) {
+            // SessionID 是有符号整数，0 也是有效会话号。
+            key["front_id"] = std::to_string(front);
+            key["session_id"] = std::to_string(session);
+            key["order_ref"] = ref;
+            id = day + ":" + std::to_string(front) + ":" + std::to_string(session) + ":" + local;
+        } else {
+            if (exchange.empty() || system.empty())
+                throw Error("CTP 委托缺少可核对的会话或交易所身份");
+            id = day + ":sys:" + exchange + ":" + system;
+        }
+        json = key.dump();
+    }
+};
+
 struct Broker final : Connection, CThostFtdcTraderSpi {
     MdSpi md{*this};
     using Connection::Connection;
@@ -24,84 +47,90 @@ struct Broker final : Connection, CThostFtdcTraderSpi {
     }
     void OnFrontDisconnected(int) override { disconnect("CTP 交易前置已断开"); }
     void OnRspAuthenticate(CThostFtdcRspAuthenticateField *, Info *e, int id, bool last) override {
-        receive([&] { return notify(nullptr, e, id, last); });
+        receive([&] { return acknowledge(id, e, last); });
     }
     void OnRspError(Info *e, int id, bool last) override {
-        receive([&] { return notify(nullptr, e, id, last); });
+        receive([&] {
+            acknowledge(id, e, last);
+            return cancel_error(id, e);
+        });
     }
     void OnRspUserLogin(CThostFtdcRspUserLoginField *p, Info *e, int id, bool last) override {
         receive([&] {
-            if (p && (!e || !e->ErrorID) && !lost && day.empty()) {
+            if (!p || (e && e->ErrorID))
+                return acknowledge(id, e, last);
+            {
+                std::lock_guard lock(mutex);
+                if (!pending(id))
+                    return 0;
+                const auto trading = field(p->TradingDay);
+                const auto max = trimmed(field(p->MaxOrderRef));
+                if (trading.size() != 8 || max.size() > 12 ||
+                    max.find_first_not_of("0123456789") != string::npos)
+                    return -1;
                 front = p->FrontID;
                 session = p->SessionID;
-                day = field(p->TradingDay);
-                if (day.size() != 8 || event("trading_day", {{"day", day}}))
-                    return -1;
-                auto max = trimmed(field(p->MaxOrderRef));
-                if (max.size() > 12 || max.find_first_not_of("0123456789") != string::npos)
-                    return -1;
+                day = trading;
                 ref = (max.empty() ? 0 : std::stoll(max)) + 1;
             }
-            return notify(p ? fields(*p) : Json(nullptr), e, id, last);
+            // 先让宿主切换交易日，再唤醒登录请求或接收首批回报。
+            if (event("trading_day", {{"day", day}}))
+                return -1;
+            return acknowledge(id, e, last);
         });
     }
-    void OnRspSettlementInfoConfirm(CThostFtdcSettlementInfoConfirmField *p, Info *e, int id, bool last) override {
-        receive([&] { return notify(p ? fields(*p) : Json(nullptr), e, id, last); });
+    void OnRspSettlementInfoConfirm(CThostFtdcSettlementInfoConfirmField *, Info *e, int id, bool last) override {
+        receive([&] { return acknowledge(id, e, last); });
     }
 
-#define QUERY(name)                                                                                               \
-    void OnRspQry##name(CThostFtdc##name##Field *p, Info *e, int id, bool last) override {                        \
-        receive([&] { return notify(p ? fields(*p) : Json(nullptr), e, id, last); });                             \
-    }
-    QUERY(SettlementInfoConfirm)
-    QUERY(SettlementInfo)
-    QUERY(Instrument)
-    QUERY(InstrumentCommissionRate)
-    QUERY(InstrumentMarginRate)
-    QUERY(ExchangeMarginRate)
-    QUERY(TradingAccount)
-    QUERY(TransferSerial)
-    QUERY(InvestorPosition)
-#undef QUERY
-#define DATA(name, target)                                                                                        \
+#define QUERY(name, target, row)                                                                                  \
     void OnRspQry##name(CThostFtdc##name##Field *p, Info *e, int id, bool last) override {                        \
         receive([&] {                                                                                             \
             return complete(id, e, last, [&](Reply &r) {                                                          \
                 if (p)                                                                                            \
-                    r.target.push_back(*p);                                                                       \
+                    r.target.push_back(row);                                                                       \
             });                                                                                                   \
         });                                                                                                       \
     }
-    DATA(DepthMarketData, quotes)
-    DATA(Order, orders)
-    DATA(Trade, trades)
-#undef DATA
+    QUERY(SettlementInfoConfirm, rows, fields(*p))
+    QUERY(InstrumentCommissionRate, rows, fields(*p))
+    QUERY(InstrumentMarginRate, rows, fields(*p))
+    QUERY(ExchangeMarginRate, rows, fields(*p))
+    QUERY(TradingAccount, rows, fields(*p))
+    QUERY(TransferSerial, rows, fields(*p))
+    QUERY(InvestorPosition, rows, fields(*p))
+    QUERY(SettlementInfo, documents, *p)
+    QUERY(Instrument, instruments, *p)
+    QUERY(DepthMarketData, quotes, *p)
+    QUERY(Order, orders, *p)
+    QUERY(Trade, trades, *p)
+#undef QUERY
 
     void OnRtnOrder(Order *p) override {
         if (p)
             receive([&] { return report(*p); });
     }
     int report(const Order &r, const AxCall *call = nullptr, const string &target = "", bool pending = false) {
-        auto sys = trimmed(field(r.OrderSysID));
-        auto trading = r.TradingDay[0] ? field(r.TradingDay) : day;
-        Identity key(trading, r.FrontID, r.SessionID, field(r.OrderRef), sys, field(r.ExchangeID));
+        const auto trading = r.TradingDay[0] ? field(r.TradingDay) : day;
+        Identity key(trading, r.FrontID, r.SessionID, field(r.OrderRef), field(r.OrderSysID), field(r.ExchangeID));
         if (!target.empty() && key.id != target)
             return 0;
-        const string state = status(r);
+        const string_view state = status(r);
         if (pending && state != "SUBMITTED" && state != "PENDING" && state != "PARTIALLY_FILLED" &&
             state != "UNKNOWN")
             return 0;
         auto created = iso(field(r.InsertDate), field(r.InsertTime));
+        auto reason = utf8(field(r.StatusMsg));
         auto raw = Json{{"hedge_flag", field(r.CombHedgeFlag)},
                         {"native_order_type", field(r.OrderPriceType)},
                         {"submit_status", field(r.OrderSubmitStatus)},
-                        {"status_msg", utf8(field(r.StatusMsg))},
+                        {"status_msg", reason},
                         {"time_condition", field(r.TimeCondition)},
                         {"gtd_date", field(r.GTDDate)},
                         {"volume_condition", field(r.VolumeCondition)},
                         {"min_volume", r.MinVolume},
                         {"contingent_condition", field(r.ContingentCondition)},
-                        {"stop_price", r.StopPrice},
+                        {"stop_price", field(r.StopPrice)},
                         {"active_time", field(r.ActiveTime)},
                         {"suspend_time", field(r.SuspendTime)},
                         {"native_update_time", field(r.UpdateTime)},
@@ -113,16 +142,17 @@ struct Broker final : Connection, CThostFtdcTraderSpi {
         o.symbol = view(r.InstrumentID);
         o.order_id = view(key.id);
         o.identity = view(key.json);
-        o.direction = view(r.Direction == THOST_FTDC_D_Buy ? "BUY" : "SELL");
+        o.direction = direction(r.Direction);
         o.order_type = view(r.OrderPriceType == THOST_FTDC_OPT_LimitPrice ? "LIMIT" : "MARKET");
         o.volume = r.VolumeTotalOriginal;
         o.price = price(r.LimitPrice);
         o.filled_volume = r.VolumeTraded;
-        o.status = view(status(r));
+        o.status = view(state);
+        o.message = view(reason);
         o.offset = view(offset(r.CombOffsetFlag[0]));
         o.trading_day = view(trading);
         o.exchange_id = view(r.ExchangeID);
-        o.exchange_order_id = view(sys);
+        o.exchange_order_id = view(key.system);
         o.create_time = view(created);
         o.raw = view(raw);
         if (call) {
@@ -144,7 +174,7 @@ struct Broker final : Connection, CThostFtdcTraderSpi {
         AxTrade t{};
         t.symbol = view(r.InstrumentID);
         t.trade_id = view(r.TradeID);
-        t.direction = view(r.Direction == THOST_FTDC_D_Buy ? "BUY" : "SELL");
+        t.direction = direction(r.Direction);
         const auto exchange = field(r.ExchangeID);
         const bool yesterday = r.OffsetFlag == THOST_FTDC_OF_Close && (exchange == "SHFE" || exchange == "INE");
         t.offset = view(yesterday ? "CLOSEYESTERDAY" : offset(r.OffsetFlag));
@@ -168,19 +198,21 @@ struct Broker final : Connection, CThostFtdcTraderSpi {
             return 0;
         if (!p || !p->OrderRef[0] || !p->InstrumentID[0])
             return event("uncertain", {{"message", "CTP 拒单缺少委托身份"}});
-        Identity key(day, front, session, field(p->OrderRef), "");
-        auto raw = Json{{"error_id", e->ErrorID}, {"error_msg", message(e)}}.dump();
+        Identity key(day, front, session, field(p->OrderRef));
+        auto reason = message(e);
+        auto raw = Json{{"error_id", e->ErrorID}, {"error_msg", reason}}.dump();
         AxOrder o{};
         o.order_id = view(key.id);
         o.identity = view(key.json);
         o.symbol = view(p->InstrumentID);
         o.exchange_id = view(p->ExchangeID);
-        o.direction = view(p->Direction == THOST_FTDC_D_Buy ? "BUY" : "SELL");
+        o.direction = direction(p->Direction);
         o.order_type = view(p->OrderPriceType == THOST_FTDC_OPT_LimitPrice ? "LIMIT" : "MARKET");
         o.volume = p->VolumeTotalOriginal;
         o.price = price(p->LimitPrice);
         o.offset = view(offset(p->CombOffsetFlag[0]));
         o.status = view("REJECTED");
+        o.message = view(reason);
         o.trading_day = view(day);
         o.raw = view(raw);
         return host.order(host.ctx, &o);
@@ -194,17 +226,18 @@ struct Broker final : Connection, CThostFtdcTraderSpi {
     int cancel_error(int id, Info *e) {
         if (!e || !e->ErrorID)
             return 0;
-        Json failure;
+        Cancel request;
         {
             std::lock_guard guard(mutex);
-            auto it = cancellations.find(id);
-            if (it == cancellations.end())
+            auto it = cancellations.extract(id);
+            if (it.empty())
                 return 0;
-            failure = std::move(it->second);
-            cancellations.erase(it);
+            request = std::move(it.mapped());
         }
-        failure["message"] = message(e);
-        return event("cancel_rejected", failure);
+        return event("cancel_rejected", {{"event_id", request.event},
+                                         {"symbol", request.symbol},
+                                         {"order_id", request.order},
+                                         {"message", message(e)}});
     }
     void OnRspOrderAction(CThostFtdcInputOrderActionField *p, Info *e, int id, bool) override {
         receive([&] { return cancel_error(id ? id : (p ? p->RequestID : 0), e); });
@@ -217,16 +250,21 @@ struct Broker final : Connection, CThostFtdcTraderSpi {
         auto it = options.find(ref);
         if (it == options.end())
             return 0;
-        Json &item = it->second;
-        if (item["status"] != "submitted")
+        auto &item = it->second;
+        if (item.status != "submitted")
             return 0;
-        if (result == '0')
-            item["status"] = item["action"] == "abandon" ? "abandoned" : "executed";
-        else if (result == 'c')
-            item["status"] = "cancelled";
-        else if ((e && e->ErrorID) || submit == '4' || (result && result != 'n' && result != 'a'))
-            item["status"] = "failed";
+        if (result == THOST_FTDC_OER_OK)
+            item.status = item.abandon ? "abandoned" : "executed";
+        else if (result == THOST_FTDC_OER_Canceled)
+            item.status = "cancelled";
+        else if ((e && e->ErrorID) || submit == THOST_FTDC_OSS_InsertRejected ||
+                 (result && result != THOST_FTDC_OER_NoExec && result != THOST_FTDC_OER_Unknown))
+            item.status = "failed";
         return 0;
+    }
+    Json option_state(const string &reference) {
+        std::lock_guard guard(mutex);
+        return {{"order_ref", reference}, {"status", options.at(reference).status}};
     }
 #define OPTION(type)                                                                                              \
     void OnRsp##type##Insert(CThostFtdcInput##type##Field *p, Info *e, int, bool) override {                      \
@@ -240,6 +278,10 @@ struct Broker final : Connection, CThostFtdcTraderSpi {
     void OnRtn##type(CThostFtdc##type##Field *p) override {                                                       \
         if (p)                                                                                                    \
             receive([&] {                                                                                         \
+                if (event("invalidate", nullptr))                                                                  \
+                    return -1;                                                                                    \
+                if (p->FrontID != front || p->SessionID != session)                                               \
+                    return 0;                                                                                     \
                 return option_report(field(p->type##Ref), nullptr, p->ExecResult, p->OrderSubmitStatus);          \
             });                                                                                                   \
     }
@@ -251,105 +293,14 @@ struct Broker final : Connection, CThostFtdcTraderSpi {
         put(r.BrokerID, config.at("broker_id"));
         put(r.InvestorID, config.at("investor_id"));
     }
-    int request(const string &name, const Json &q);
-    Reply ask(const AxCall &, const string &, const string &, Json args = Json::object());
+    template <typename Request>
+    Reply ask(const AxCall &, const string &, int (Trader::*)(Request *, int), Request &, string_view symbol = {});
     void connect(const AxCall &, bool);
     Json prices(const AxCall &, const Json &, bool);
     Json handle(const AxCall &, const string &, const Json &);
     int order(const AxOrderRequest &r, const AxCall &call);
     int cancel(const AxCancelRequest &r, const AxCall &call);
 };
-
-int Broker::request(const string &name, const Json &q) {
-    if (closed || lost)
-        throw std::runtime_error("closed");
-    if (name == "connect") {
-        if (trader)
-            throw std::logic_error("already connected");
-        td_address = config.at("td_front");
-        trader = Trader::CreateFtdcTraderApi(path("trader").c_str());
-        if (!trader)
-            throw std::runtime_error("create trader");
-        trader->RegisterSpi(this);
-        trader->RegisterFront(td_address.data());
-        trader->SubscribePrivateTopic(THOST_TERT_QUICK);
-        trader->SubscribePublicTopic(THOST_TERT_QUICK);
-        trader->Init();
-        return 0;
-    }
-    if (name == "market") {
-        if (market)
-            throw std::logic_error("already connected");
-        md_address = config.at("md_front");
-        market = Market::CreateFtdcMdApi(path("market").c_str());
-        if (!market)
-            throw std::runtime_error("create md");
-        market->RegisterSpi(&md);
-        market->RegisterFront(md_address.data());
-        market->Init();
-        return 0;
-    }
-    const int id = q.at("id");
-    if (!trader)
-        throw std::logic_error("not connected");
-    if (name == "ReqAuthenticate") {
-        CThostFtdcReqAuthenticateField r{};
-        put(r.BrokerID, config.at("broker_id"));
-        put(r.UserID, config.at("investor_id"));
-        put(r.AppID, config.at("app_id"));
-        put(r.AuthCode, config.at("auth_code"));
-        return trader->ReqAuthenticate(&r, id);
-    }
-    if (name == "ReqUserLogin") {
-        CThostFtdcReqUserLoginField r{};
-        login(r);
-        if (config.contains("product_info") && !config.at("product_info").is_null())
-            put(r.UserProductInfo, config.at("product_info"));
-        return trader->ReqUserLogin(&r, id);
-    }
-    auto symbol = q.value("InstrumentID", "");
-    auto exchange = q.value("ExchangeID", "");
-#define SEND(method, type, ...)                                                                                   \
-    if (name == #method) {                                                                                        \
-        CThostFtdc##type##Field r{};                                                                              \
-        __VA_ARGS__;                                                                                              \
-        return trader->method(&r, id);                                                                            \
-    }
-    SEND(ReqSettlementInfoConfirm, SettlementInfoConfirm, investor(r))
-    SEND(ReqQrySettlementInfoConfirm, QrySettlementInfoConfirm, investor(r))
-    SEND(ReqQrySettlementInfo, QrySettlementInfo, investor(r); put(r.TradingDay, q.at("TradingDay")))
-    SEND(ReqQryTradingAccount, QryTradingAccount, investor(r))
-    SEND(ReqQryInvestorPosition, QryInvestorPosition, investor(r))
-    SEND(ReqQryOrder, QryOrder, investor(r); put(r.InstrumentID, symbol))
-    SEND(ReqQryTrade, QryTrade, investor(r); put(r.InstrumentID, symbol))
-    SEND(ReqQryDepthMarketData, QryDepthMarketData, put(r.ExchangeID, exchange); put(r.InstrumentID, symbol))
-    SEND(ReqQryInstrument, QryInstrument, put(r.ExchangeID, exchange); put(r.ProductID, q.value("ProductID", ""));
-         put(r.InstrumentID, symbol))
-    SEND(ReqQryInstrumentMarginRate, QryInstrumentMarginRate, investor(r); put(r.InstrumentID, symbol);
-         put(r.ExchangeID, exchange); r.HedgeFlag = THOST_FTDC_HF_Speculation)
-    SEND(ReqQryExchangeMarginRate, QryExchangeMarginRate, put(r.BrokerID, config.at("broker_id"));
-         put(r.InstrumentID, symbol); r.HedgeFlag = THOST_FTDC_HF_Speculation)
-    SEND(ReqQryInstrumentCommissionRate, QryInstrumentCommissionRate, investor(r); put(r.InstrumentID, symbol);
-         put(r.ExchangeID, exchange))
-    SEND(ReqQryTransferSerial, QryTransferSerial, put(r.BrokerID, config.at("broker_id"));
-         put(r.AccountID, config.at("investor_id")); put(r.CurrencyID, "CNY"))
-    SEND(ReqExecOrderInsert, InputExecOrder, investor(r); put(r.InstrumentID, symbol);
-         put(r.ExecOrderRef, q.at("ref")); r.Volume = q.at("volume"); r.HedgeFlag = THOST_FTDC_HF_Speculation;
-         r.ActionType = q.at("exercise").get<bool>() ? THOST_FTDC_ACTP_Exec : THOST_FTDC_ACTP_Abandon;
-         r.PosiDirection = THOST_FTDC_PD_Long; r.ReservePositionFlag = THOST_FTDC_EOPF_Reserve;
-         r.CloseFlag = THOST_FTDC_EOCF_NotToClose)
-    SEND(ReqOptionSelfCloseInsert, InputOptionSelfClose, investor(r); put(r.InstrumentID, symbol);
-         put(r.OptionSelfCloseRef, q.at("ref")); r.Volume = q.at("volume");
-         r.HedgeFlag = THOST_FTDC_HF_Speculation; r.OptSelfCloseFlag = THOST_FTDC_OSCF_CloseSelfOptionPosition)
-    SEND(ReqExecOrderAction, InputExecOrderAction, investor(r); put(r.InstrumentID, symbol);
-         put(r.ExecOrderRef, q.at("ref")); put(r.ExecOrderSysID, q.at("sys_id")); put(r.ExchangeID, exchange);
-         r.ActionFlag = THOST_FTDC_AF_Delete)
-    SEND(ReqOptionSelfCloseAction, InputOptionSelfCloseAction, investor(r); put(r.InstrumentID, symbol);
-         put(r.OptionSelfCloseRef, q.at("ref")); put(r.OptionSelfCloseSysID, q.at("sys_id"));
-         put(r.ExchangeID, exchange); r.ActionFlag = THOST_FTDC_AF_Delete)
-#undef SEND
-    throw std::invalid_argument("unsupported CTP request");
-}
 
 static int report_error(const AxCall &call, const Error &e) noexcept {
     try {
@@ -395,7 +346,7 @@ int Broker::order(const AxOrderRequest &r, const AxCall &call) {
     req.ContingentCondition = THOST_FTDC_CC_Immediately;
     req.ForceCloseReason = THOST_FTDC_FCC_NotForceClose;
     req.RequestID = ++sequence;
-    Identity key(day, front, session, order_ref, "");
+    Identity key(day, front, session, order_ref);
     AxOrder out{};
     out.order_id = view(key.id);
     out.identity = view(key.json);
@@ -426,31 +377,31 @@ int Broker::cancel(const AxCancelRequest &r, const AxCall &call) {
     investor(req);
     put(req.UserID, config.at("investor_id"));
     put(req.InstrumentID, code(str(r.symbol)));
-    put(req.OrderRef, key.at("order_ref"));
     req.ActionFlag = THOST_FTDC_AF_Delete;
-    req.FrontID = std::stoi(key.at("front_id").get<string>());
-    req.SessionID = std::stoi(key.at("session_id").get<string>());
-    req.RequestID = ++sequence;
-    if (!req.FrontID || !req.SessionID) {
-        if (key.value("exchange_id", "").empty() || key.value("order_sys_id", "").empty())
-            throw Error("CTP 撤单缺少交易所委托号");
+    if (key.contains("order_ref")) {
+        put(req.OrderRef, key.at("order_ref"));
+        req.FrontID = std::stoi(key.at("front_id").get<string>());
+        req.SessionID = std::stoi(key.at("session_id").get<string>());
+    } else {
         put(req.ExchangeID, key.at("exchange_id"));
         put(req.OrderSysID, key.at("order_sys_id"));
     }
     if (call.meter(call.ctx, view("cancel_order_ctp"), r.symbol))
         return -1;
-    if (call.authorize(call.ctx, {}))
-        return -1;
-    if (lost)
-        throw rejected(-1, "ReqOrderAction");
     {
         std::lock_guard guard(mutex);
-        cancellations[req.RequestID] = {
-            {"event_id", str(r.event_id)}, {"symbol", str(r.symbol)}, {"order_id", str(r.order_id)}};
-        if (cancellations.size() > 4096)
+        req.RequestID = ++sequence;
+        cancellations.emplace(req.RequestID, Cancel{str(r.event_id), str(r.symbol), str(r.order_id)});
+        // 撤成回报只有委托号，保留最近的请求供迟到的拒绝定位。
+        if (cancellations.size() > 512)
             cancellations.erase(cancellations.begin());
     }
-    const auto rc = trader->ReqOrderAction(&req, req.RequestID);
+    if (call.authorize(call.ctx, {})) {
+        std::lock_guard guard(mutex);
+        cancellations.erase(req.RequestID);
+        return -1;
+    }
+    const auto rc = lost ? -1 : trader->ReqOrderAction(&req, req.RequestID);
     if (rc) {
         {
             std::lock_guard guard(mutex);
@@ -458,7 +409,6 @@ int Broker::cancel(const AxCancelRequest &r, const AxCall &call) {
         }
         throw rejected(rc, "ReqOrderAction");
     }
-    call.result(call.ctx, view("true"));
     return 0;
 }
 

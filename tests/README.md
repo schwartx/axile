@@ -61,21 +61,25 @@ uv run python scripts/check_test_quality.py --base origin/main
 业务编排在 `workflows/`，迁移和原生事务在 `storage/`，交易接口、发行和公共边界在 `contracts/`。
 共用时钟、数据库和交易接口构造器在 `support/`。历史样本保存在 `fixtures/`。
 
+先按[源码安装](../docs/site/guide/install.md)构建核心和独立的 Python 适配器，再安装测试依赖。
+
 ```sh
-uv sync --locked --group dev --extra ctp --extra gm
+uv sync --locked --group dev --extra tqsdk --extra gm
 uv run --no-sync pytest tests/
 uv run --no-sync pytest tests/trading/
 uv run --no-sync pytest tests/storage/ tests/contracts/
 ```
 
-离线回归需要当前源码的原生扩展和 CTP SDK。GM SDK 不支持的平台会显示跳过，Linux CI 先验证两个 SDK 可用。
+离线回归使用本地数据和模拟交易接口。只有构建 CTP 插件时才需要官方 SDK。Linux CI 会导入天勤和掘金 SDK，macOS 跳过掘金。
 pytest 使用临时 config.toml、SQLite 库和日志目录，子进程共用 AXILE_CONFIG_TOML。
 测试不得读写工作目录中的 axile.db。
 
 Rust 测试按业务选择 crate，使用工作树外的任务专用 `CARGO_TARGET_DIR`，顺序运行。
-例如，以下命令分别检查分析、存储和原始回放。原始回放测试需要 `raw-only`。
+以下命令覆盖无 Python 账户、记账、分析、存储和原始回放。原始回放测试需要 `raw-only`。
 
 ```bash
+cargo test --locked --features runtime --lib
+cargo test --locked --manifest-path axile/shared/accounting/Cargo.toml --lib
 cargo test --locked --manifest-path axile/shared/analysis-core/Cargo.toml
 cargo test --locked --manifest-path axile/shared/storage/Cargo.toml
 cargo test --locked --manifest-path axile/shared/storage/Cargo.toml --features python

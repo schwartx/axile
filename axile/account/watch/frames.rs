@@ -208,7 +208,7 @@ impl Account {
                 frame.result_json = Some(encode(&db::last_execution(&self.path, &args)?))
             }
             Topic::Target => frame.target_json = Some(encode(&self.target()?)),
-            Topic::Recording => frame.recording = Some(self.replay.status()),
+            Topic::Recording => frame.recording = Some(self.replay_status()),
             Topic::Repair => {
                 frame.repair = Some(
                     self.repair

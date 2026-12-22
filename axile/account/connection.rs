@@ -1,5 +1,5 @@
 //! 登录、同代核对、断线冷却和恢复。SDK 观察不能直接把失效的账本重新置为就绪。
-use super::{db, encode, id, pb, Account, Error, Result, Topic};
+use super::{broker::BrokerState, db, encode, id, pb, Account, Error, Result, Topic};
 use serde_json::{json, Value};
 use std::sync::{atomic::Ordering, Arc};
 
@@ -120,16 +120,9 @@ impl Account {
     }
 
     pub fn session_changed(&self) {
-        for topic in [
-            Topic::Connection,
-            Topic::Orders,
-            Topic::Assets,
-            Topic::Activity,
-            Topic::Estimate,
-            Topic::Recording,
-        ] {
-            self.notify(topic);
-        }
+        self.notify(Topic::Connection);
+        self.notify(Topic::Recording);
+        self.orders_changed();
         self.maintenance.notify_one();
     }
 
@@ -181,7 +174,7 @@ impl Account {
             self.ledger
                 .invalidate_orders("账户连接异常，委托状态待确认");
             if status == "error" {
-                self.replay.detach();
+                self.replay_connection(false);
             }
         }
         if kind == "session" || matches!(status, "error" | "cooldown" | "recovering") {
@@ -195,11 +188,7 @@ impl Account {
     }
 
     fn session(&self, status: &str, message: Option<&str>, error: Option<&Error>) {
-        if status == "ok" {
-            self.replay.attach(self);
-        } else {
-            self.replay.detach();
-        }
+        self.replay_connection(status == "ok");
         let label = match status {
             "connecting" => Some("正在准备"),
             "recovering" => Some("正在恢复"),
@@ -237,11 +226,14 @@ impl Account {
     }
 
     pub(crate) fn connection_frame(&self) -> Result<pb::Connection> {
-        let ready = self.ready()?;
-        let market = self.market_status()?.map(|status| pb::MarketConnection {
-            status,
-            sampled_at_ms: self.clock.ms(),
-        });
+        let broker = self.broker_state()?;
+        let ready = self.ready_at(broker.as_ref());
+        let market = broker
+            .and_then(|s| s.market_status)
+            .map(|status| pb::MarketConnection {
+                status,
+                sampled_at_ms: self.clock.ms(),
+            });
         let state = self.connection.lock().unwrap();
         let status = state.status().to_string();
         let session = &state.session;
@@ -282,18 +274,20 @@ impl Account {
     }
 
     pub fn ready(&self) -> Result<bool> {
-        let Some((revision, recovering)) = self.broker_revision()? else {
-            return Ok(false);
-        };
-        let error = self.ledger.lock().error().is_some();
+        Ok(self.ready_at(self.broker_state()?.as_ref()))
+    }
+
+    fn ready_at(&self, broker: Option<&BrokerState>) -> bool {
+        let Some(broker) = broker else { return false };
+        if !self.active()
+            || !broker.connected
+            || broker.recovering
+            || self.ledger.lock().error().is_some()
+        {
+            return false;
+        }
         let state = self.connection.lock().unwrap();
-        Ok(self.active()
-            && state.status() != "disconnected"
-            && !recovering
-            && !state.reconcile()
-            && !error
-            && state.failure.is_none()
-            && state.revision == Some(revision))
+        state.status() == "ok" && state.failure.is_none() && state.revision == Some(broker.revision)
     }
 
     fn advance_day(&self) -> Result<()> {
@@ -303,10 +297,14 @@ impl Account {
             Some("calendar") => crate::runtime::schedule::trading_day(now)?,
             _ => return Ok(()),
         };
+        self.trading_day(day)
+    }
+
+    pub(super) fn trading_day(&self, day: String) -> Result<()> {
         if self.ledger.trading_day(day)? {
             self.connection.lock().unwrap().revision = None;
             self.disconnect_execution("交易日切换，等待账户同步".into());
-            self.risk.interrupt()?;
+            self.risk.interrupt();
             self.session_changed();
         }
         Ok(())
@@ -348,31 +346,21 @@ impl Account {
         issue
     }
 
-    fn confirm(&self) -> Result<()> {
-        let connected = self.broker()?.connected();
-        if !self.ready()? {
-            return Err(Error::unavailable("账户尚未完成核对"));
-        }
-        match connected {
-            Ok(true) => Ok(()),
-            e => {
-                self.ledger
-                    .invalidate_orders("账户连接异常，委托状态待确认");
-                self.failed(
-                    &e.err()
-                        .unwrap_or_else(|| Error::unavailable("账户交易连接已断开")),
-                );
-                Err(self.unavailable())
-            }
-        }
-    }
-
     pub(super) fn require_ready(&self) -> Result<()> {
         self.advance_day()?;
-        if !self.ready()? {
-            return Err(Error::unavailable("账户尚未完成核对"));
+        let broker = self.broker_state()?;
+        if self.ready_at(broker.as_ref()) {
+            return Ok(());
         }
-        self.confirm()
+        if broker.is_some_and(|s| !s.connected && !s.recovering)
+            && self.connection.lock().unwrap().failure.is_none()
+        {
+            self.ledger
+                .invalidate_orders("账户连接异常，委托状态待确认");
+            self.failed(&Error::unavailable("账户交易连接已断开"));
+            return Err(self.unavailable());
+        }
+        Err(Error::unavailable("账户尚未完成核对"))
     }
 
     pub(super) fn connect(&self, force: bool, login: bool) -> Result<()> {
@@ -381,22 +369,17 @@ impl Account {
         }
         let _resources = self.resources.lock().unwrap();
         self.advance_day()?;
-        if self.ready()? {
-            match self.confirm() {
-                Ok(()) => return Ok(()),
-                Err(e) if !force => return Err(e),
-                _ => (),
-            }
+        let current = self.broker_state()?;
+        if self.ready_at(current.as_ref()) {
+            return Ok(());
         }
         if !force && self.clock.monotonic() < self.connection.lock().unwrap().cooldown {
             return Err(self.unavailable());
         }
-        let current = self.broker_revision()?;
-        if current.is_some_and(|(_, recovering)| recovering) {
+        if current.as_ref().is_some_and(|s| s.recovering) {
             return Err(Error::unavailable("交易接口正在恢复连接"));
         }
-        let connected =
-            current.is_some() && self.broker()?.connected().inspect_err(|e| self.failed(e))?;
+        let connected = current.as_ref().is_some_and(|s| s.connected);
         if !connected && (current.is_some() || self.connection.lock().unwrap().failure.is_some()) {
             if !force {
                 let mut e = Error::unavailable("交易会话已失效，需重建账户进程");
@@ -421,42 +404,67 @@ impl Account {
     }
 
     fn establish(&self, connected: bool, login: bool) -> Result<()> {
-        if !connected {
-            self.open_broker()?;
-        }
-        let revision=self.operation("connection_prepare",|| {
-            if !connected {self.broker()?.connect(login)?;}
-            if !self.broker()?.connected()? {return Err(Error::unavailable("账户连接初始化结束，但交易通道尚未就绪"));}
-            let revision=self.broker_revision()?;
-            self.broker()?.step("account_assets","running",&Value::Null)?;
-            let assets=self.broker()?.assets(None,false)?;
-            if matches!(assets["source"].as_str(),Some("unavailable"|"degraded")) {
-                return Err(Error::unavailable("账户连接恢复后尚未取得有效资产快照"));
+        let broker = if connected {
+            self.broker()?
+        } else {
+            self.open_broker()?
+        };
+        let revision = self.operation("connection_prepare", || {
+            if !connected {
+                broker.connect(login)?;
             }
-            self.broker()?.step("account_assets","passed",&json!({"title":"账户资产核对","rows":[
-                {"key":"币种","value":assets["currency"]},{"key":"总资产","value":assets["total_asset"]},
-                {"key":"可用资金","value":assets["available_cash"]},{"key":"数据来源","value":assets["source"]}]}))?;
-            self.broker()?.step("pending_orders","running",&Value::Null)?;
-            if !self.ledger.read(|book|book.complete()){self.broker()?.refresh_orders(None,None)?;}
-            for (row,_) in self.ledger.read(|book|book.order_snapshot().0){
-                if !axile_accounting::activity::active(&row.1.4){self.broker()?.reconcile_order(&row.0,None)?;}
+            let initial = broker.state()?;
+            if !initial.connected || initial.recovering {
+                return Err(Error::unavailable("账户连接初始化结束，但交易通道尚未就绪"));
             }
-            if self.descriptor()["history_trades"]==true {
-                for error in self.sync_activity("",false,true)? {eprintln!("账户成交补查未完成 {error}");}
+            self.progress_step("account_assets", "running", &Value::Null);
+            let ((total, available, _, currency, _, source, _), _) = broker.assets(None, false)?;
+            self.progress_step(
+                "account_assets",
+                "passed",
+                &json!({"title":"账户资产核对","rows":[
+                {"key":"币种","value":currency},{"key":"总资产","value":total},
+                {"key":"可用资金","value":available},{"key":"数据来源","value":source}]}),
+            );
+            self.progress_step("pending_orders", "running", &Value::Null);
+            if !self.ledger.read(|book| book.complete()) {
+                broker.refresh_orders(None, None)?;
             }
-            let (orders,_,complete,error,..)=self.ledger.read(|book|book.order_snapshot());
-            if !complete || error.is_some() || !self.broker()?.connected()? {
+            for row in self.ledger.read(|book| book.session.active(None, true)) {
+                if !axile_accounting::activity::active(&row.1 .4) {
+                    broker.reconcile_order(&row.0, None)?;
+                }
+            }
+            if self.descriptor()["history_trades"] == true {
+                for error in self.sync_activity("", false, true)? {
+                    eprintln!("账户成交补查未完成 {error}");
+                }
+            }
+            let current = broker.state()?;
+            let (count, complete) = self.ledger.read(|book| {
+                let (orders, complete) = book.open_orders();
+                (orders.len(), complete && book.error().is_none())
+            });
+            if !complete
+                || !current.connected
+                || current.recovering
+                || initial.revision != current.revision
+            {
                 self.ledger.invalidate_orders("委托尚未完成核对");
                 return Err(Error::unavailable("订单回报通道或跨会话委托尚未核清"));
             }
-            self.broker()?.step("pending_orders","passed",&json!({"title":"委托核对","rows":[
-                {"key":"委托记录数","value":orders.len()},{"key":"快照完整","value":complete}]}))?;
-            if revision!=self.broker_revision()? {return Err(Error::unavailable("核对期间连接已变化，请重新核对"));}
-            Ok(revision.unwrap().0)
+            self.progress_step(
+                "pending_orders",
+                "passed",
+                &json!({"title":"委托核对","rows":[
+                {"key":"委托记录数","value":count},{"key":"快照完整","value":complete}]}),
+            );
+            Ok(current.revision)
         })?;
         let mut state = self.connection.lock().unwrap();
         if state.revision != Some(revision) {
-            *self.cancellations.lock().unwrap() = Default::default();
+            let mut cancellations = self.cancellations.lock().unwrap();
+            *cancellations = Default::default();
             self.generation.fetch_add(1, Ordering::Release);
         }
         state.revision = Some(revision);
@@ -498,8 +506,8 @@ impl Account {
 
     fn release_session(&self) -> Result<()> {
         self.close_broker();
-        self.replay.detach();
-        self.ledger.lock().disconnect(None, Some(self.clock.now()));
+        self.replay_connection(false);
+        self.ledger.disconnect(None, self.clock.now());
         self.connection.lock().unwrap().revision = None;
         let risk = self.risk.close(self);
         risk.inspect_err(|_| self.stop(false))
@@ -523,12 +531,12 @@ impl Account {
     pub(super) fn close(&self) -> Result<()> {
         let _guard = self.resources.lock().unwrap();
         let result = self.release_session();
-        self.replay.close();
+        self.drain_replay();
         result
     }
 
     fn recover_connection(&self) -> Result<Option<f64>> {
-        let broker = self.broker_revision()?;
+        let broker = self.broker_state()?;
         let deadline = {
             let state = self.connection.lock().unwrap();
             if (broker.is_none() && state.failure.is_none()) || state.status() == "disconnected" {
@@ -536,7 +544,7 @@ impl Account {
             }
             state.cooldown.max(state.retry)
         };
-        if self.ready()? || broker.is_some_and(|(_, recovering)| recovering) {
+        if self.ready_at(broker.as_ref()) || broker.is_some_and(|s| s.recovering) {
             return Ok(None);
         }
         let now = self.clock.monotonic();

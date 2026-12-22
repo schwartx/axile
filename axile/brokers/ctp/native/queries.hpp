@@ -1,31 +1,34 @@
 // Synchronous, call-scoped replies. SPI methods copy the vendor's row and
 // release it before returning. No callback holds a caller's AxCall pointer.
-Reply Broker::ask(const AxCall &call, const string &name, const string &operation, Json args) {
-    const auto symbol = args.value("InstrumentID", "");
+template <typename Request>
+Reply Broker::ask(const AxCall &call, const string &operation, int (Trader::*send)(Request *, int),
+                  Request &request, string_view symbol) {
     if (call.meter(call.ctx, view(operation), view(symbol)))
         throw Error("账户额度不足");
     const int id = ++sequence;
-    args["id"] = id;
+    if (!trader || closed || lost)
+        throw Error("CTP 交易会话不可用");
     {
         std::lock_guard guard(mutex);
         requests.try_emplace(id);
     }
     try {
-        auto rc = request(name, args);
+        auto rc = (trader->*send)(&request, id);
         if (rc)
-            throw rejected(rc, name);
+            throw rejected(rc, operation);
         std::unique_lock guard(mutex);
         auto &reply = requests.at(id);
         while (!reply.done && !lost) {
             auto count = reply.count();
             if (!updated.wait_for(guard, 15s, [&] { return reply.done || lost || reply.count() != count; })) {
-                throw Error("CTP " + name + " 等待柜台回报超时");
+                reply.done = true;
+                throw Error::timeout("CTP " + operation + " 等待柜台回报超时");
             }
         }
         if (lost)
             throw Error("CTP 会话中断");
         if (!reply.error.empty())
-            throw Error("CTP " + name + " " + reply.error);
+            throw Error("CTP " + operation + " " + reply.error);
         return std::move(requests.extract(id).mapped());
     } catch (...) {
         std::lock_guard guard(mutex);
@@ -35,38 +38,71 @@ Reply Broker::ask(const AxCall &call, const string &name, const string &operatio
 }
 
 void Broker::connect(const AxCall &call, bool market_only) {
+    if (market || trader || lost)
+        throw Error("CTP 会话不能重复连接");
     if (!market_only) {
         step("trader_connection", "running");
-        request("connect", nullptr);
+        td_address = config.at("td_front");
+        trader = Trader::CreateFtdcTraderApi(path("trader").c_str());
+        if (!trader)
+            throw Error("CTP 交易接口初始化失败");
+        trader->RegisterSpi(this);
+        trader->RegisterFront(td_address.data());
+        trader->SubscribePrivateTopic(THOST_TERT_QUICK);
+        trader->SubscribePublicTopic(THOST_TERT_QUICK);
+        trader->Init();
     }
     step("market_login", "running");
-    request("market", nullptr);
+    md_address = config.at("md_front");
+    market = Market::CreateFtdcMdApi(path("market").c_str());
+    if (!market)
+        throw Error("CTP 行情接口初始化失败");
+    market->RegisterSpi(&md);
+    market->RegisterFront(md_address.data());
+    market->Init();
     if (!market_only) {
         {
             std::unique_lock guard(mutex);
-            if (!updated.wait_for(guard, 15s, [&] { return trader_front || lost; }) || lost)
+            if (!updated.wait_for(guard, 15s, [&] { return trader_front || lost; }))
+                throw Error::timeout("CTP 交易前置连接超时");
+            if (lost)
                 throw Error("CTP 交易前置连接失败");
         }
         step("trader_connection", "passed");
         step("authenticate", "running");
-        ask(call, "ReqAuthenticate", "authenticate");
+        CThostFtdcReqAuthenticateField auth{};
+        put(auth.BrokerID, config.at("broker_id"));
+        put(auth.UserID, config.at("investor_id"));
+        put(auth.AppID, config.at("app_id"));
+        put(auth.AuthCode, config.at("auth_code"));
+        ask(call, "authenticate", &Trader::ReqAuthenticate, auth);
         step("authenticate", "passed");
         step("trader_login", "running");
-        auto login = ask(call, "ReqUserLogin", "trader_login");
-        if (login.rows.empty() || day.empty() || ref == 0)
+        CThostFtdcReqUserLoginField user{};
+        login(user);
+        if (config.contains("product_info") && !config.at("product_info").is_null())
+            put(user.UserProductInfo, config.at("product_info"));
+        ask(call, "trader_login", &Trader::ReqUserLogin, user);
+        if (day.empty() || ref == 0)
             throw Error("CTP 登录缺少交易日或委托号");
         step("trader_login", "passed");
         step("settlement", "running");
-        auto confirmed = ask(call, "ReqQrySettlementInfoConfirm", "query_settlement_status");
+        CThostFtdcQrySettlementInfoConfirmField status{};
+        investor(status);
+        auto confirmed = ask(call, "query_settlement_status", &Trader::ReqQrySettlementInfoConfirm, status);
         bool exists = std::any_of(confirmed.rows.begin(), confirmed.rows.end(),
                                   [this](auto &r) { return r.at("ConfirmDate") == day; });
-        if (!exists)
-            ask(call, "ReqSettlementInfoConfirm", "confirm_settlement");
+        if (!exists) {
+            CThostFtdcSettlementInfoConfirmField confirm{};
+            investor(confirm);
+            ask(call, "confirm_settlement", &Trader::ReqSettlementInfoConfirm, confirm);
+        }
         step("settlement", "passed");
     }
     {
         std::unique_lock guard(mutex);
-        updated.wait_for(guard, 15s, [&] { return market_up || lost || !market_error.empty(); });
+        if (!updated.wait_for(guard, 15s, [&] { return market_up || lost || !market_error.empty(); }))
+            throw Error::timeout("CTP 行情登录超时");
         if (!market_up || lost)
             throw Error("CTP 行情登录失败 " + market_error);
     }
@@ -76,116 +112,87 @@ void Broker::connect(const AxCall &call, bool market_only) {
 
 Json Broker::prices(const AxCall &call, const Json &q, bool stream) {
     std::vector<Contract> items;
-    std::vector<string> pending;
     for (const auto &key : q.at("symbols").get<std::vector<string>>()) {
-        auto spec = q.at("contracts").value(key, Json::object());
-        Contract item{key, spec.value("exchange", ""), spec.value("tick", 0.), spec.value("multiplier", 0.)};
-        auto local = code(key);
-        items.push_back(item);
-        if (stream) {
-            std::lock_guard lock(mutex);
-            contracts[local] = item;
-            if (subscribed.insert(local).second)
-                pending.push_back(local);
-        }
+        const auto spec = q.at("contracts").value(key, Json::object());
+        items.push_back({key, spec.value("exchange", ""), spec.value("tick", 0.), spec.value("multiplier", 0.)});
     }
-    if (stream) {
-        if (!market_up)
-            throw Error("CTP 行情未连接");
-        if (!pending.empty()) {
-            {
-                std::lock_guard lock(mutex);
-                market_error.clear();
-            }
-            if (auto rc = subscribe(pending)) {
-                {
-                    std::lock_guard lock(mutex);
-                    for (auto &s : pending)
-                        subscribed.erase(s);
-                }
-                throw rejected(rc, "SubscribeMarketData");
-            }
-        }
-        std::unique_lock lock(mutex);
-        updated.wait_for(lock, std::chrono::duration<double>(q.value("timeout", 3.0)), [&] {
-            return !market_up || lost || !market_error.empty() ||
-                   std::all_of(items.begin(), items.end(),
-                               [&](const auto &item) { return books.count(code(item.key)); });
-        });
-        if (lost || !market_up || !market_error.empty())
-            throw Error("CTP 行情订阅失败 " + market_error);
-    }
-    for (const auto &item : items) {
+    // 交易前置的快照一次只能查一个合约。批量取价共用一次行情订阅。
+    if (!stream && items.size() == 1) {
+        const auto &item = items.front();
         const auto local = code(item.key);
-        Depth book{};
-        bool found = false;
-        if (stream) {
-            std::lock_guard lock(mutex);
-            auto it = books.find(local);
-            if (it != books.end()) {
-                book = it->second;
-                found = true;
+        CThostFtdcQryDepthMarketDataField req{};
+        put(req.InstrumentID, local);
+        put(req.ExchangeID, item.exchange);
+        auto reply = ask(call, "query_depth_market_data", &Trader::ReqQryDepthMarketData, req, local);
+        for (const auto &row : reply.quotes) {
+            if (field(row.InstrumentID) == local) {
+                price_data(row, item, &call);
+                break;
             }
         }
-        if (!found && trader) {
-            auto reply = ask(call, "ReqQryDepthMarketData", "query_depth_market_data",
-                             {{"InstrumentID", local}, {"ExchangeID", item.exchange}});
-            for (auto &r : reply.quotes) {
-                if (field(r.InstrumentID) == local) {
-                    book = r;
-                    found = true;
-                    break;
-                }
+        return nullptr;
+    }
+
+    std::vector<string> pending;
+    {
+        std::lock_guard lock(mutex);
+        if (!market_up || lost)
+            throw Error("CTP 行情未连接");
+        for (const auto &item : items) {
+            auto [it, added] = subscriptions.try_emplace(code(item.key));
+            auto &sub = it->second;
+            sub.spec = item;
+            if (added || !sub.error.empty()) {
+                sub.error.clear();
+                pending.push_back(it->first);
             }
         }
-        if (found)
-            price_data(book, item, &call);
+    }
+    if (auto rc = subscribe(pending))
+        throw rejected(rc, "SubscribeMarketData");
+    std::unique_lock lock(mutex);
+    updated.wait_for(lock, std::chrono::duration<double>(q.value("timeout", 3.0)), [&] {
+        return !market_up || lost || std::all_of(items.begin(), items.end(), [&](const auto &item) {
+            const auto &sub = subscriptions.at(code(item.key));
+            return sub.book || !sub.error.empty();
+        });
+    });
+    if (lost || !market_up)
+        throw Error("CTP 行情已断开");
+    std::vector<std::pair<const Contract *, Depth>> books;
+    for (const auto &item : items) {
+        const auto &sub = subscriptions.at(code(item.key));
+        if (!sub.error.empty())
+            throw Error("CTP " + item.key + " 行情订阅失败 " + sub.error);
+        if (sub.book)
+            books.emplace_back(&item, *sub.book);
+    }
+    lock.unlock();
+    for (const auto &[item, row] : books) {
+        price_data(row, *item, &call);
     }
     return nullptr;
 }
 
-static Json instrument(const Json &r, const string &day) {
-    const bool option = r.at("ProductClass") == "2" || r.at("ProductClass") == "6";
-    if ((!option && r.at("ProductClass") != "1") || r.at("InstLifePhase") == "3")
+static Json instrument(const CThostFtdcInstrumentField &r, const string &day) {
+    const bool option = r.ProductClass == THOST_FTDC_PC_Options || r.ProductClass == THOST_FTDC_PC_SpotOption;
+    if ((!option && r.ProductClass != THOST_FTDC_PC_Futures) || r.InstLifePhase == THOST_FTDC_IP_Expired)
         return nullptr;
-    return {{"exchange", r.at("ExchangeID")},
-            {"symbol", r.at("InstrumentID")},
+    return {{"exchange", field(r.ExchangeID)},
+            {"symbol", field(r.InstrumentID)},
             {"kind", option ? "OPTION" : "FUTURE"},
-            {"product", r.at("ProductID")},
-            {"multiplier", r.at("VolumeMultiple")},
-            {"tick", r.at("PriceTick")},
-            {"expiry", r.at("ExpireDate")},
-            {"underlying", code(r.at("UnderlyingInstrID"))},
-            {"strike", option ? r.at("StrikePrice") : Json(nullptr)},
-            {"option_type", option ? r.at("OptionsType") : Json("")},
-            {"min_limit", r.at("MinLimitOrderVolume")},
-            {"max_limit", r.at("MaxLimitOrderVolume")},
-            {"min_market", r.at("MinMarketOrderVolume")},
-            {"max_market", r.at("MaxMarketOrderVolume")},
+            {"product", field(r.ProductID)},
+            {"multiplier", r.VolumeMultiple},
+            {"tick", field(r.PriceTick)},
+            {"expiry", field(r.ExpireDate)},
+            {"underlying", code(field(r.UnderlyingInstrID))},
+            {"strike", option ? field(r.StrikePrice) : Json(nullptr)},
+            {"option_type", option ? field(r.OptionsType) : ""},
+            {"min_limit", r.MinLimitOrderVolume},
+            {"max_limit", r.MaxLimitOrderVolume},
+            {"min_market", r.MinMarketOrderVolume},
+            {"max_market", r.MaxMarketOrderVolume},
             {"limits_day", day}};
-}
-
-static Json position(const Json &r) {
-    bool long_side = r.at("PosiDirection") == "2";
-    if (!long_side && r.at("PosiDirection") != "3")
-        throw Error("未知 CTP 持仓方向");
-    return {{"symbol", r.at("InstrumentID")},
-            {"long", long_side},
-            {"volume", r.at("Position")},
-            {"today", r.at("TodayPosition")},
-            {"frozen", r.at(long_side ? "ShortFrozen" : "LongFrozen")},
-            {"exchange_id", r.at("ExchangeID")},
-            {"trading_day", r.at("TradingDay")},
-            {"hedge_flag", r.at("HedgeFlag")},
-            {"commission", r.at("Commission")},
-            {"position_cost", r.at("PositionCost")},
-            {"previous_settlement_price", r.at("PreSettlementPrice")},
-            {"position_profit", r.at("PositionProfit")},
-            {"open_volume", r.at("OpenVolume")},
-            {"close_volume", r.at("CloseVolume")},
-            {"open_amount", r.at("OpenAmount")},
-            {"close_amount", r.at("CloseAmount")},
-            {"native", r}};
 }
 
 static Json transfers(const Json &rows) {
@@ -211,15 +218,12 @@ static Json transfers(const Json &rows) {
     return result;
 }
 
-static Json documents(Json rows) {
+static Json documents(std::vector<CThostFtdcSettlementInfoField> rows) {
     std::stable_sort(rows.begin(), rows.end(),
-                     [](auto &a, auto &b) { return a.at("SequenceNo") < b.at("SequenceNo"); });
+                     [](const auto &a, const auto &b) { return a.SequenceNo < b.SequenceNo; });
     std::map<std::tuple<string, int, string, string>, string> groups;
-    for (auto &r : rows) {
-        auto bytes = r.at("Content").get<std::vector<uint8_t>>();
-        groups[{r.at("TradingDay"), r.at("SettlementID"), r.at("CurrencyID"), r.at("AccountID")}].append(
-            bytes.begin(), bytes.end());
-    }
+    for (const auto &r : rows)
+        groups[{field(r.TradingDay), r.SettlementID, field(r.CurrencyID), field(r.AccountID)}] += field(r.Content);
     Json docs = Json::array();
     for (auto &[key, bytes] : groups) {
         const auto &[day, id, currency, account] = key;
@@ -275,8 +279,14 @@ static Json rates(const Json &rows, const string &symbol, bool commission) {
                   {"short_ratio", r.at("ShortMarginRatioByMoney")},
                   {"short_per_lot", r.at("ShortMarginRatioByVolume")}};
     for (auto &v : result)
-        if (!(std::abs(v.get<double>()) < std::numeric_limits<double>::max()))
+        if (v.is_null())
             throw Error("CTP 费率无效");
+    if (r.contains("IsRelative")) {
+        const int relative = r.at("IsRelative");
+        if (relative != 0 && relative != 1)
+            throw Error("CTP 保证金相对标记无效");
+        result["is_relative"] = bool(relative);
+    }
     return result;
 }
 
@@ -293,40 +303,43 @@ Json Broker::handle(const AxCall &call, const string &name, const Json &args) {
         connect(call, name == "market_connect");
         if (args.is_object() && args.value("validation", false)) {
             step("instruments", "running");
-            if (ask(call, "ReqQryInstrument", "query_instruments").rows.empty())
+            CThostFtdcQryInstrumentField req{};
+            if (ask(call, "query_instruments", &Trader::ReqQryInstrument, req).instruments.empty())
                 throw Error("CTP 未返回合约信息");
             step("instruments", "passed");
         }
         step("broker_ready", "passed");
         return nullptr;
     }
+    if (name == "subscribe" && args.at("symbols").empty())
+        return nullptr; // 持仓估值与执行共用行情连接。
     if (!ready || lost)
         throw Error("CTP 尚未登录或交易会话已断开");
     if (name == "quotes" || name == "subscribe")
         return prices(call, args, name == "subscribe");
     if (name == "assets") {
-        auto rows = ask(call, "ReqQryTradingAccount", "query_account").rows;
+        CThostFtdcQryTradingAccountField req{};
+        investor(req);
+        auto rows = ask(call, "query_account", &Trader::ReqQryTradingAccount, req).rows;
         for (auto &r : rows)
-            if (r.at("CurrencyID") == "CNY" || r.at("CurrencyID") == "") {
-                return {{"cash",
-                         {{"total", r.at("Balance")},
-                          {"available", r.at("Available")},
-                          {"currency", "CNY"},
-                          {"commission", r.at("Commission")},
-                          {"trading_day", r.at("TradingDay")}}}};
+            if (r.at("currency") == "CNY" || r.at("currency") == "") {
+                r["currency"] = "CNY";
+                return {{"cash", std::move(r)}};
             }
         throw Error("CTP 未返回人民币资金账户");
     }
     if (name == "positions") {
-        auto rows = ask(call, "ReqQryInvestorPosition", "query_positions").rows;
-        for (auto &r : rows)
-            r = position(r);
-        return rows;
+        CThostFtdcQryInvestorPositionField req{};
+        investor(req);
+        return ask(call, "query_positions", &Trader::ReqQryInvestorPosition, req).rows;
     }
     if (name == "open_orders" || name == "order" || name == "recent_orders") {
         auto symbol = args.at("symbol").is_null() ? string{} : code(args.at("symbol"));
         auto target = name == "order" ? args.at("order_id").get<string>() : string{};
-        auto reply = ask(call, "ReqQryOrder", "query_orders", {{"InstrumentID", symbol}});
+        CThostFtdcQryOrderField req{};
+        investor(req);
+        put(req.InstrumentID, symbol);
+        auto reply = ask(call, "query_orders", &Trader::ReqQryOrder, req, symbol);
         for (auto &r : reply.orders)
             if (symbol.empty() || symbol == field(r.InstrumentID))
                 report(r, &call, target, name == "open_orders");
@@ -334,16 +347,28 @@ Json Broker::handle(const AxCall &call, const string &name, const Json &args) {
     }
     if (name == "order_trades" || name == "recent_trades") {
         auto symbol = args.at("symbol").is_null() ? string{} : code(args.at("symbol"));
-        auto reply = ask(call, "ReqQryTrade", "ctp_query_trades", {{"InstrumentID", symbol}});
+        CThostFtdcQryTradeField req{};
+        investor(req);
+        put(req.InstrumentID, symbol);
+        auto reply = ask(call, "ctp_query_trades", &Trader::ReqQryTrade, req, symbol);
         for (auto &r : reply.trades)
             if (symbol.empty() || symbol == field(r.InstrumentID))
                 report(r, &call);
         return nullptr;
     }
-    if (name == "cash_flows")
-        return transfers(ask(call, "ReqQryTransferSerial", "query_account").rows);
-    if (name == "statement")
-        return documents(ask(call, "ReqQrySettlementInfo", "query_settlement_info", {{"TradingDay", args}}).rows);
+    if (name == "cash_flows") {
+        CThostFtdcQryTransferSerialField req{};
+        put(req.BrokerID, config.at("broker_id"));
+        put(req.AccountID, config.at("investor_id"));
+        put(req.CurrencyID, "CNY");
+        return transfers(ask(call, "query_account", &Trader::ReqQryTransferSerial, req).rows);
+    }
+    if (name == "statement") {
+        CThostFtdcQrySettlementInfoField req{};
+        investor(req);
+        put(req.TradingDay, args);
+        return documents(ask(call, "query_settlement_info", &Trader::ReqQrySettlementInfo, req).documents);
+    }
     if (name == "instruments") {
         const bool product = args.at("by_product");
         Json result = Json::array();
@@ -351,12 +376,16 @@ Json Broker::handle(const AxCall &call, const string &name, const Json &args) {
             auto local = code(key), exchange = key == local ? "" : key.substr(0, key.find('.'));
             if (local.empty())
                 throw Error("查询合约代码不能为空");
-            auto rows = ask(call, "ReqQryInstrument", "query_instruments",
-                            {{"ExchangeID", exchange}, {product ? "ProductID" : "InstrumentID", local}})
-                            .rows;
-            for (auto &r : rows) {
-                if (product && (!r.at("IsTrading").get<int>() || r.at("ProductClass") != "1" ||
-                                r.at("ProductID") != local || r.at("ExchangeID") != exchange))
+            CThostFtdcQryInstrumentField req{};
+            put(req.ExchangeID, exchange);
+            if (product)
+                put(req.ProductID, local);
+            else
+                put(req.InstrumentID, local);
+            auto rows = ask(call, "query_instruments", &Trader::ReqQryInstrument, req, field(req.InstrumentID));
+            for (const auto &r : rows.instruments) {
+                if (product && (!r.IsTrading || r.ProductClass != THOST_FTDC_PC_Futures ||
+                                field(r.ProductID) != local || field(r.ExchangeID) != exchange))
                     continue;
                 auto spec = instrument(r, day);
                 if (!spec.is_null())
@@ -367,53 +396,91 @@ Json Broker::handle(const AxCall &call, const string &name, const Json &args) {
     }
     if (name == "margin_rates" || name == "commission_rates" || name == "signal_rates") {
         const string symbol = args.at("symbol");
-        const Json input = {{"InstrumentID", symbol}, {"ExchangeID", args.at("exchange")}};
+        const string exchange = args.at("exchange");
         Json result = {{"instrument_id", symbol}};
         if (name != "commission_rates") {
-            auto rows = ask(call, "ReqQryInstrumentMarginRate", "query_margin_rates", input).rows;
-            auto margin = rates(rows, symbol, false);
-            auto it = std::find_if(rows.begin(), rows.end(), [&](auto &r) {
-                return upper(r.at("InstrumentID")) == upper(symbol) && r.at("HedgeFlag") == "1";
-            });
-            const int relative = it->at("IsRelative");
-            if (relative < 0 || relative > 1)
-                throw Error("CTP 保证金相对标记无效");
-            if (name == "margin_rates")
-                result["is_relative"] = bool(relative);
-            else if (relative) {
-                auto base =
-                    rates(ask(call, "ReqQryExchangeMarginRate", "query_margin_rates", input).rows, symbol, false);
-                for (auto &[key, v] : margin.items())
-                    v = v.get<double>() + base.at(key).get<double>();
+            CThostFtdcQryInstrumentMarginRateField req{};
+            investor(req);
+            put(req.InstrumentID, symbol);
+            put(req.ExchangeID, exchange);
+            req.HedgeFlag = THOST_FTDC_HF_Speculation;
+            auto reply = ask(call, "query_margin_rates", &Trader::ReqQryInstrumentMarginRate, req, symbol);
+            auto margin = rates(reply.rows, symbol, false);
+            const bool relative = margin.at("is_relative");
+            if (name == "signal_rates") {
+                margin.erase("is_relative");
+                if (relative) {
+                    CThostFtdcQryExchangeMarginRateField base{};
+                    put(base.BrokerID, config.at("broker_id"));
+                    put(base.InstrumentID, symbol);
+                    base.HedgeFlag = THOST_FTDC_HF_Speculation;
+                    auto reply = ask(call, "query_margin_rates", &Trader::ReqQryExchangeMarginRate, base, symbol);
+                    auto exchange_rates = rates(reply.rows, symbol, false);
+                    for (auto &[key, v] : margin.items())
+                        v = v.get<double>() + exchange_rates.at(key).get<double>();
+                }
             }
             result.update(margin);
         }
-        if (name != "margin_rates")
-            result.update(rates(ask(call, "ReqQryInstrumentCommissionRate", "query_commission_rates", input).rows,
-                                symbol, true));
+        if (name != "margin_rates") {
+            CThostFtdcQryInstrumentCommissionRateField req{};
+            investor(req);
+            put(req.InstrumentID, symbol);
+            put(req.ExchangeID, exchange);
+            auto reply = ask(call, "query_commission_rates", &Trader::ReqQryInstrumentCommissionRate, req, symbol);
+            result.update(rates(reply.rows, symbol, true));
+        }
         return result;
     }
     if (name == "exercise") {
-        const string reference = next_ref(), action = args.at("action");
-        const string method = action == "self_close" ? "ReqOptionSelfCloseInsert" : "ReqExecOrderInsert";
-        {
-            std::lock_guard lock(mutex);
-            options[reference] = {{"order_ref", reference}, {"status", "submitted"}, {"action", action}};
+        const auto reference = next_ref();
+        const string action = args.at("action");
+        const auto qty = args.at("volume").get<uint64_t>();
+        if (!qty || qty > INT32_MAX)
+            throw Error("期权指令数量无效");
+        auto send = [&](auto &req, auto submit, const char *method) {
+            investor(req);
+            put(req.ExchangeID, args.at("exchange"));
+            put(req.InstrumentID, code(args.at("symbol")));
+            req.Volume = int(qty);
+            req.HedgeFlag = THOST_FTDC_HF_Speculation;
+            req.RequestID = ++sequence;
+            {
+                std::lock_guard lock(mutex);
+                options.emplace(reference, OptionRequest{action == "abandon"});
+            }
+            if (call.authorize(call.ctx, view(reference))) {
+                std::lock_guard lock(mutex);
+                options.erase(reference);
+                throw Error("期权指令未获授权");
+            }
+            const auto rc = lost ? -1 : (trader->*submit)(&req, req.RequestID);
+            if (rc) {
+                {
+                    std::lock_guard lock(mutex);
+                    options.erase(reference);
+                }
+                throw rejected(rc, method);
+            }
+            return option_state(reference);
+        };
+        if (action == "self_close") {
+            CThostFtdcInputOptionSelfCloseField r{};
+            put(r.OptionSelfCloseRef, reference);
+            r.OptSelfCloseFlag = THOST_FTDC_OSCF_CloseSelfOptionPosition;
+            return send(r, &Trader::ReqOptionSelfCloseInsert, "ReqOptionSelfCloseInsert");
         }
-        auto rc = request(method, {{"id", ++sequence},
-                                   {"ref", reference},
-                                   {"InstrumentID", code(args.at("symbol"))},
-                                   {"volume", args.at("volume")},
-                                   {"ExchangeID", args.at("exchange")},
-                                   {"exercise", action == "exercise"}});
-        if (rc)
-            throw rejected(rc, method);
-        std::lock_guard lock(mutex);
-        return options.at(reference);
+        if (action != "exercise" && action != "abandon")
+            throw Error("未知期权指令");
+        CThostFtdcInputExecOrderField r{};
+        put(r.ExecOrderRef, reference);
+        r.ActionType = action == "exercise" ? THOST_FTDC_ACTP_Exec : THOST_FTDC_ACTP_Abandon;
+        r.PosiDirection = THOST_FTDC_PD_Long;
+        r.ReservePositionFlag = THOST_FTDC_EOPF_Reserve;
+        r.CloseFlag = THOST_FTDC_EOCF_NotToClose;
+        return send(r, &Trader::ReqExecOrderInsert, "ReqExecOrderInsert");
     }
-    if (name == "query_exercise") {
-        std::lock_guard lock(mutex);
-        return options.at(args.get<string>());
-    }
+    if (name == "query_exercise")
+        return option_state(args.get<string>());
     throw Error("CTP 不支持该请求");
 }

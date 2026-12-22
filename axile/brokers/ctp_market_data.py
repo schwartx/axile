@@ -1,58 +1,21 @@
-"""仅在打开行情源时加载 CTP 的原生 SDK。"""
-
-from __future__ import annotations
+"""CTP 账户行情与匿名行情共用原生接口。"""
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
 
-from axile.brokers.ctp_input_validation import validate_credential
-from axile.brokers.market_data import PublicMarket
-from axile.shared.models.account_config import validate_connection_endpoint
+from axile.shared.models.account_config import CTPAccountConfig
 
 
-@dataclass(frozen=True, slots=True)
-class CtpMarketDataConfig:
-    """行情连接的独立配置。"""
-
-    front: str
-    broker_id: str
-    investor_id: str
-    password: str = field(repr=False)
-
-    @staticmethod
-    def _validate_front(front: str) -> str:
-        return validate_connection_endpoint(
-            front, scheme="required", allowed_schemes=frozenset({"tcp"}), port="required"
-        )
-
-    @classmethod
-    def from_front(cls, front: str) -> CtpMarketDataConfig:
-        """使用空凭据登录允许匿名访问的行情前置。"""
-        return cls(cls._validate_front(front), "", "", "")
-
-    @classmethod
-    def from_account_config(cls, values: Mapping[str, object]) -> CtpMarketDataConfig:
-        """读取行情地址和行情登录字段。"""
-        front, password = values.get("md_front"), values.get("password")
-        if not isinstance(front, str):
-            raise ValueError("缺少 CTP 行情前置地址")
-        if not isinstance(password, str) or not password or any(char in password for char in "\r\n\0"):
-            raise ValueError("CTP 行情密码格式不正确")
-        return cls(
-            cls._validate_front(front),
-            validate_credential("broker_id", values.get("broker_id")),
-            validate_credential("investor_id", values.get("investor_id")),
-            password,
-        )
-
-    def open(self) -> PublicMarket:
-        """仅传行情前置和登录字段。"""
-        return PublicMarket(
-            "ctp",
-            (
-                ("md_front", self.front),
-                ("broker_id", self.broker_id),
-                ("investor_id", self.investor_id),
-                ("password", self.password),
-            ),
-        )
+def ctp_market(front: object, account: Mapping[str, object] | None = None) -> dict[str, str]:
+    """只有显式指定行情前置的信号源可使用空凭据。"""
+    if not isinstance(front, str):
+        raise ValueError("缺少 CTP 行情前置地址")
+    fields = {"md_front": CTPAccountConfig.validate_front(front)}
+    for name in ("broker_id", "investor_id", "password"):
+        value = ""
+        if account is not None:
+            value = account.get(name)
+            if not isinstance(value, str):
+                raise ValueError(f"缺少 CTP 行情字段 {name}")
+            CTPAccountConfig.validate_required_field(value, name)
+        fields[name] = value
+    return fields

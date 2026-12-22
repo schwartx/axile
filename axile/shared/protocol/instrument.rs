@@ -50,8 +50,8 @@ pub(crate) fn catalog_date() -> String {
     catalog_now().format("%Y%m%d").to_string()
 }
 
-pub(crate) fn domestic(broker: &str) -> bool {
-    matches!(broker, "ctp" | "tq")
+pub(crate) fn is_domestic_future(kind: &str) -> bool {
+    matches!(kind, "futures" | "integer_futures")
 }
 
 pub(crate) type Rows = HashMap<String, Instrument>;
@@ -164,16 +164,15 @@ impl Instrument {
         }
         Ok(())
     }
-
-    pub(crate) fn dependency(&self) -> Option<String> {
-        (self.kind == "OPTION" && !self.underlying.is_empty())
-            .then(|| format!("{}.{}", self.exchange, self.underlying))
-    }
 }
 
 #[cfg(feature = "python")]
 #[pymethods]
 impl Instrument {
+    fn _snapshot_json(&self) -> PyResult<String> {
+        serde_json::to_string(self).map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+
     // 独立行情与连接检测只解析 SDK 返回的在市代码，不构造缺少规格的合约。
     #[staticmethod]
     fn resolve_keys(symbols: Vec<String>, keys: Vec<String>) -> PyResult<Vec<String>> {

@@ -14,13 +14,13 @@ pub(super) mod output;
 #[cfg(not(feature = "python"))]
 mod strategy;
 pub(super) use feed::Streams;
+mod control;
 pub(crate) mod driver;
 pub(crate) mod planning;
 pub(crate) mod pricing;
 mod trade;
-pub(crate) use trade::normalize;
-mod control;
 pub(crate) use control::Control;
+pub(crate) use trade::normalize;
 mod records;
 
 #[cfg(feature = "python")]
@@ -338,7 +338,8 @@ impl Account {
     }
 
     pub(super) fn orders_changed(&self) {
-        self.changed("ORDER");
+        self.activity_changed();
+        self.balances_changed();
         if let Some(run) = self.execution.lock().unwrap().as_ref() {
             run.control.wake.notify_one();
         }

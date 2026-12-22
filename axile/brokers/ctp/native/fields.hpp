@@ -46,7 +46,10 @@ template <size_t N> void put(char (&out)[N], const string &value) {
 template <size_t N> string field(const char (&s)[N]) { return string(s, strnlen(s, N)); }
 inline string field(char c) { return c ? string(1, c) : ""; }
 inline int field(int v) { return v; }
-inline double field(double v) { return v; }
+// CTP uses DBL_MAX for an unavailable value, including in monetary fields.
+inline Json field(double v) {
+    return std::abs(v) < std::numeric_limits<double>::max() ? Json(v) : Json(nullptr);
+}
 inline double price(double v) { return v > 0 && v < std::numeric_limits<double>::max() ? v : 0; }
 
 // Decode GB18030 text only. Settlement fragments may split a multibyte character.
@@ -73,50 +76,57 @@ inline string utf8(string s) {
 }
 
 #define F(name) {#name, field(r.name)}
-#define TXT(name) {#name, utf8(field(r.name))}
-inline Json fields(const CThostFtdcRspInfoField &r) { return {F(ErrorID), TXT(ErrorMsg)}; }
-inline Json fields(const CThostFtdcRspUserLoginField &r) {
-    return {F(TradingDay),   F(LoginTime), F(BrokerID),  F(UserID),
-            TXT(SystemName), F(FrontID),   F(SessionID), F(MaxOrderRef)};
-}
-inline Json fields(const CThostFtdcSettlementInfoConfirmField &r) {
-    return {F(BrokerID),     F(InvestorID), F(ConfirmDate), F(ConfirmTime),
-            F(SettlementID), F(AccountID),  F(CurrencyID)};
-}
-inline Json fields(const CThostFtdcSettlementInfoField &r) {
-    const auto data = field(r.Content);
-    return {F(TradingDay), F(SettlementID), F(CurrencyID),
-            F(AccountID),  F(SequenceNo),   {"Content", std::vector<uint8_t>(data.begin(), data.end())}};
-}
-inline Json fields(const CThostFtdcInstrumentField &r) {
-    return {F(InstrumentID),        F(ExchangeID),           TXT(InstrumentName),
-            F(ProductID),           F(ProductClass),         F(VolumeMultiple),
-            F(PriceTick),           F(ExpireDate),           F(UnderlyingInstrID),
-            F(StrikePrice),         F(OptionsType),          F(InstLifePhase),
-            F(IsTrading),           F(MaxMarketOrderVolume), F(MinMarketOrderVolume),
-            F(MaxLimitOrderVolume), F(MinLimitOrderVolume),  F(DeliveryYear),
-            F(DeliveryMonth),       F(LongMarginRatio),      F(ShortMarginRatio),
-            F(PositionType),        F(PositionDateType),     F(OpenDate)};
-}
+inline Json fields(const CThostFtdcSettlementInfoConfirmField &r) { return {F(ConfirmDate)}; }
 inline Json fields(const CThostFtdcTradingAccountField &r) {
-    return {F(BrokerID),       F(AccountID),    F(TradingDay), F(CurrencyID),       F(Balance),    F(Available),
-            F(CurrMargin),     F(FrozenMargin), F(FrozenCash), F(FrozenCommission), F(Commission), F(CloseProfit),
-            F(PositionProfit), F(Deposit),      F(Withdraw),   F(PreBalance)};
+    return {{"total", field(r.Balance)}, {"available", field(r.Available)}, {"currency", field(r.CurrencyID)},
+            {"commission", field(r.Commission)}, {"trading_day", field(r.TradingDay)}};
 }
 inline Json fields(const CThostFtdcTransferSerialField &r) {
     return {F(ErrorID),   F(AvailabilityFlag), F(TradeCode),   F(CurrencyID), F(TradeDate),
-            F(TradeTime), F(PlateSerial),      F(TradeAmount), F(BankID),     F(FutureSerial)};
+            F(TradeTime), F(PlateSerial),      F(TradeAmount)};
 }
 inline Json fields(const CThostFtdcInvestorPositionField &r) {
-    return {F(InstrumentID),       F(ExchangeID),         F(TradingDay),         F(HedgeFlag),
-            F(PositionDate),       F(PosiDirection),      F(TodayPosition),      F(YdPosition),
-            F(Position),           F(PositionCost),       F(OpenCost),           F(PositionProfit),
-            F(CloseProfit),        F(CloseProfitByDate),  F(CloseProfitByTrade), F(UseMargin),
-            F(ExchangeMargin),     F(FrozenMargin),       F(FrozenCash),         F(FrozenCommission),
-            F(Commission),         F(LongFrozen),         F(ShortFrozen),        F(StrikeFrozen),
-            F(StrikeFrozenAmount), F(AbandonFrozen),      F(OpenVolume),         F(CloseVolume),
-            F(OpenAmount),         F(CloseAmount),        F(TasPosition),        F(TasPositionCost),
-            F(SettlementPrice),    F(PreSettlementPrice), F(MarginRateByMoney),  F(MarginRateByVolume)};
+    const bool is_long = r.PosiDirection == THOST_FTDC_PD_Long;
+    if (!is_long && r.PosiDirection != THOST_FTDC_PD_Short)
+        throw std::invalid_argument("未知 CTP 持仓方向");
+    // CTP names frozen quantities by order side. A sell closes a long position.
+    return {{"symbol", field(r.InstrumentID)},
+            {"exchange_id", field(r.ExchangeID)},
+            {"trading_day", field(r.TradingDay)},
+            {"hedge_flag", field(r.HedgeFlag)},
+            {"position_date", field(r.PositionDate)},
+            {"long", is_long},
+            {"volume", r.Position},
+            {"today_volume", r.TodayPosition},
+            {"previous_volume", r.YdPosition},
+            {"frozen", is_long ? r.ShortFrozen : r.LongFrozen},
+            {"long_frozen", r.LongFrozen},
+            {"short_frozen", r.ShortFrozen},
+            {"position_cost", field(r.PositionCost)},
+            {"open_cost", field(r.OpenCost)},
+            {"position_profit", field(r.PositionProfit)},
+            {"close_profit", field(r.CloseProfit)},
+            {"close_profit_by_date", field(r.CloseProfitByDate)},
+            {"close_profit_by_trade", field(r.CloseProfitByTrade)},
+            {"margin", field(r.UseMargin)},
+            {"exchange_margin", field(r.ExchangeMargin)},
+            {"frozen_margin", field(r.FrozenMargin)},
+            {"frozen_cash", field(r.FrozenCash)},
+            {"frozen_commission", field(r.FrozenCommission)},
+            {"commission", field(r.Commission)},
+            {"strike_frozen", r.StrikeFrozen},
+            {"strike_frozen_amount", field(r.StrikeFrozenAmount)},
+            {"abandon_frozen", r.AbandonFrozen},
+            {"open_volume", r.OpenVolume},
+            {"close_volume", r.CloseVolume},
+            {"open_amount", field(r.OpenAmount)},
+            {"close_amount", field(r.CloseAmount)},
+            {"tas_volume", r.TasPosition},
+            {"tas_cost", field(r.TasPositionCost)},
+            {"settlement_price", field(r.SettlementPrice)},
+            {"previous_settlement_price", field(r.PreSettlementPrice)},
+            {"margin_rate_money", field(r.MarginRateByMoney)},
+            {"margin_rate_volume", field(r.MarginRateByVolume)}};
 }
 template <class T> Json margin(const T &r) {
     return {F(InstrumentID),
@@ -137,7 +147,6 @@ inline Json fields(const CThostFtdcInstrumentCommissionRateField &r) {
             F(CloseRatioByVolume), F(CloseTodayRatioByMoney), F(CloseTodayRatioByVolume)};
 }
 #undef F
-#undef TXT
 
 inline string iso(const string &day, const string &time) {
     if (day.size() != 8 || time.size() != 8)
@@ -149,6 +158,13 @@ inline string trimmed(string id) {
     if (pos == string::npos)
         return {};
     return id.substr(pos, id.find_last_not_of(' ') - pos + 1);
+}
+inline AxStr direction(char side) {
+    if (side == THOST_FTDC_D_Buy)
+        return view("BUY");
+    if (side == THOST_FTDC_D_Sell)
+        return view("SELL");
+    return {};
 }
 inline const char *offset(char flag) {
     switch (flag) {
@@ -186,15 +202,4 @@ inline const char *status(const CThostFtdcOrderField &r) {
         return "UNKNOWN";
     }
 }
-struct Identity {
-    string id, json;
-    Identity(string day, int front, int session, string ref, string sys, string exchange = "")
-        : id(day + ":" + std::to_string(front) + ":" + std::to_string(session) + ":" + ref),
-          json(Json{{"front_id", std::to_string(front)},
-                    {"session_id", std::to_string(session)},
-                    {"order_ref", ref},
-                    {"order_sys_id", sys},
-                    {"exchange_id", exchange}}
-                   .dump()) {}
-};
 } // namespace ctp

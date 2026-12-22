@@ -397,9 +397,9 @@ class BrokerPlugin:
     descriptor : BrokerDescriptor
         API 与前端可见的静态描述。
     account_config_model : type[BaseAccountConfig]
-        用于验证交易接口账户配置的 Pydantic 模型。
-    create_broker : Callable
-        创建未登录的柜台实例。
+        用于验证交易接口账户配置的数据类。
+    create_broker : Callable | None
+        仅供 Python 适配器创建未登录的柜台实例。
     instrument_kind : str
         合约类型。账户按类型解释批量合约资料和交易规则。
     required_modules : tuple[str, ...]
@@ -437,7 +437,7 @@ class BrokerPlugin:
     connect_account: Callable[[BaseAccountConfig], None] | None = None
     schedule_settings_model: type | None = None
     configure_market_data: MarketDataFactory | None = None
-    market_fields: tuple[str, ...] = ()
+    market_fields: tuple[str, ...] | None = None
     income_history: bool = False
     history_prices: bool = False
     history_trades: bool = False

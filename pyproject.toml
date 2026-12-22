@@ -54,6 +54,9 @@ dev = [
 [project.scripts]
 axile = "axile.cli.main:main"
 
+[tool.uv]
+cache-keys = [{file = "pyproject.toml"}, {file = "hatch_build.py"}, {file = "axile/shared/_native/brokers/**/*"}]
+
 [[tool.uv.index]]
 name = "pypi"
 url = "https://pypi.org/simple/"
@@ -70,10 +73,14 @@ artifacts = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["axile"]
-exclude = ["**/*.rs", "**/Cargo.*", "**/target/**", "**/*.sql", "**/*.csv", "**/trading/**"]
+exclude = ["**/*.rs", "**/Cargo.*", "**/target/**", "**/*.sql", "**/*.csv", "**/trading/**", "axile/brokers/python/broker.json"]
 artifacts = [
     "axile/main/_static/**",
+    "share/axile/brokers/python/*",
 ]
+
+[tool.hatch.build.targets.wheel.shared-data]
+"axile/shared/_native/brokers" = "share/axile/brokers"
 
 [tool.hatch.build.targets.wheel.hooks.custom]
 path = "hatch_build.py"

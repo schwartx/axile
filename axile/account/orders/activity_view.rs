@@ -3,7 +3,7 @@ use super::{optional, public_order, Account, Result, Topic};
 use axile_accounting::activity::{TradeRow, CANCELED, EXPIRED, REJECTED};
 use axile_accounting::market::MarketSchedule;
 use serde_json::{json, Value};
-use std::{cmp::Reverse, collections::BTreeSet, sync::atomic::Ordering};
+use std::{cmp::Reverse, sync::atomic::Ordering};
 
 fn trade(
     ((symbol, day, exchange, id), (order, time, volume, price, value), info, raw): &TradeRow,
@@ -30,98 +30,41 @@ impl Account {
         orders: bool,
         trades: bool,
     ) -> Result<Vec<String>> {
+        let broker = self.broker()?;
+        let target = optional(symbol);
+        let name = target.unwrap_or("账户");
         let mut errors = Vec::new();
         let mut labels = Vec::new();
+        let mut record = |label: &'static str, result: Result<usize>, errors: &mut Vec<String>| {
+            labels.push(label);
+            match result {
+                Ok(n) if n >= 1000 => {
+                    errors.push(format!("{name}{label}记录较多，查询结果可能被交易接口截断"))
+                }
+                Ok(_) => {}
+                Err(_) => errors.push(format!("{name}{label}核对失败，保留最后观测记录")),
+            }
+        };
         if orders {
-            labels.push("委托");
+            let result = broker.recent_orders(target).map(|rows| {
+                let count = rows.len();
+                let mut book = self.ledger.lock();
+                for order in rows {
+                    book.observe_order(order);
+                }
+                count
+            });
+            record("委托", result, &mut errors);
         }
         if trades {
-            labels.push("成交");
+            let result = broker.sync_trades(target, &mut errors);
+            record("成交", result, &mut errors);
         }
-        let query = |target: &str, allow_missing: bool, errors: &mut Vec<String>| {
-            let mut supported = true;
-            let name = optional(target).unwrap_or("账户");
-            for label in &labels {
-                let result = if *label == "委托" {
-                    self.broker()
-                        .and_then(|b| b.recent_orders(optional(target)))
-                        .map(|rows| {
-                            let count = rows.len();
-                            self.ledger.write(|ledger| {
-                                for order in rows {
-                                    ledger.observe_order(order);
-                                }
-                            });
-                            count
-                        })
-                } else {
-                    self.broker()
-                        .and_then(|b| b.recent_trades(optional(target)))
-                        .and_then(|rows| {
-                            let count = rows.len();
-                            let specs = if self.uses_catalog() {
-                                let keys: Vec<_> = rows
-                                    .iter()
-                                    .map(|r| format!("{}.{}", r.0 .2, r.0 .0))
-                                    .collect();
-                                crate::instrument::load(&self.path, "", &keys)?
-                            } else {
-                                Default::default()
-                            };
-                            self.ledger.trades(rows, &specs, errors)?;
-                            Ok(count)
-                        })
-                };
-                match result {
-                    Ok(n) if n >= 1000 => {
-                        errors.push(format!("{name}{label}记录较多，查询结果可能被交易接口截断"))
-                    }
-                    Ok(_) => (),
-                    Err(e) if e.code == tonic::Code::Unimplemented => {
-                        supported = false;
-                        if !allow_missing {
-                            errors.push(format!("{name}{label}查询尚未支持，保留最后观测记录"));
-                        }
-                    }
-                    Err(_) => errors.push(format!("{name}{label}核对失败，保留最后观测记录")),
-                }
-            }
-            supported
-        };
         let scope = match self.market_schedule {
-            MarketSchedule::CnStock | MarketSchedule::CnFutures => {
-                query(symbol, false, &mut errors);
-                if self.market_schedule == MarketSchedule::CnStock {
-                    "股票账户当前可查询记录 + 本次连接观测"
-                } else {
-                    "柜台当前交易日记录 + 本次连接观测"
-                }
-            }
-            _ if symbol.is_empty() && query("", true, &mut errors) => {
-                "交易接口近期全账户记录，每类最多1000笔；时间范围由交易接口提供；另含本次连接观测"
-            }
-            _ if !symbol.is_empty() => {
-                query(symbol, false, &mut errors);
-                "交易接口近期指定品种记录，单品种最多1000笔；另含本次连接观测"
-            }
-            _ => {
-                let mut symbols: BTreeSet<_> = self
-                    .ledger
-                    .read(|book| book.activity_symbols())
-                    .into_iter()
-                    .collect();
-                match self.ledger.read(|book| book.held_symbols()) {
-                    Ok(held) => symbols.extend(held),
-                    Err(_) => errors.push("持仓品种读取失败，仅核对已观测品种".into()),
-                }
-                if symbols.len() > 8 {
-                    errors.push("品种较多，本次仅核对前8个品种；可指定品种继续核对".into());
-                }
-                for symbol in symbols.into_iter().take(8) {
-                    query(&symbol, false, &mut errors);
-                }
-                "交易接口近期指定品种记录，单品种最多1000笔；另含本次连接观测；全部视图仅覆盖已观测及持仓品种"
-            }
+            MarketSchedule::CnStock => "股票账户当前可查询记录 + 本次连接观测",
+            MarketSchedule::CnFutures => "柜台当前交易日记录 + 本次连接观测",
+            _ if target.is_some() => "指定品种近期记录 + 本次连接观测",
+            _ => "交易接口返回的近期账户记录 + 本次连接观测",
         };
         self.ledger.write(|book| {
             book.mark_query(

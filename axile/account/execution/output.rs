@@ -203,23 +203,18 @@ pub(in crate::runtime) fn sizing_row(
     })
 }
 
-pub(super) fn result(run: &Run, summary: Summary) -> crate::runtime::Result<Value> {
-    let mut result = {
-        let assets = run.snapshot.lock().unwrap();
-        let (header, rows) = &assets.0;
-        let mut result = summary_fields(&summary, rows.is_empty());
-        result["account_assets"] = if summary.unavailable {
-            snapshot::assets(
-                &snapshot::unavailable(run.control.clock.now()),
-                std::iter::empty(),
-            )
-        } else {
-            snapshot::assets(
-                header,
-                rows.iter().map(|p| snapshot::position(p, false, None)),
-            )
-        };
-        result
+pub(super) fn result(
+    run: &Run,
+    summary: Summary,
+    assets: Option<axile_accounting::assets::BasisRow>,
+) -> crate::runtime::Result<Value> {
+    let mut result = summary_fields(&summary, assets.as_ref().is_some_and(|a| a.1.is_empty()));
+    result["account_assets"] = match assets {
+        Some(row) => snapshot::basis_json(&row),
+        None => snapshot::assets(
+            &snapshot::unavailable(run.control.clock.now()),
+            std::iter::empty(),
+        ),
     };
     let strategies = std::mem::take(&mut *run.strategies.lock().unwrap());
     for (row, decision, sizing) in summary.rows {
@@ -246,22 +241,21 @@ pub(super) fn result(run: &Run, summary: Summary) -> crate::runtime::Result<Valu
                 fields["first_tick"] = initial.payload();
             }
             #[cfg(feature = "python")]
-            {
+            if let Some(memory) = &s.memory {
                 fields["memory"] = Python::attach(|py| {
                     let serialize = py
                         .import("axile.shared.serialization")?
                         .getattr("to_payload")?;
-                    payload(&serialize.call1((&s.memory,))?)
+                    payload(&serialize.call1((memory,))?)
                 })?;
             }
             if let Some((id, status)) = &s.option {
                 fields["memory"]["option_action"] = json!({"order_ref":id,"final_status":status});
             }
-            if let Some(reference) = s.reference.as_ref() {
-                if reference.reference_price() != 0.
-                    && !s.initial.as_ref().is_some_and(|q| q.book_valid())
-                {
-                    result["replay_reference_quotes"][symbol] = json!({"price": reference.reference_price(), "timestamp": reference.timestamp});
+            if let Some((price, timestamp)) = s.reference {
+                if price != 0. && !s.initial.as_ref().is_some_and(|q| q.book_valid()) {
+                    result["replay_reference_quotes"][symbol] =
+                        json!({"price": price, "timestamp": timestamp});
                 }
             }
         }

@@ -4,7 +4,7 @@ use crate::runtime::quota::session::Guard;
 
 impl Broker {
     pub(super) fn standalone(
-        entry: &Entry,
+        entry: &Path,
         broker_type: &str,
         config: Value,
         preset: &str,
@@ -19,6 +19,7 @@ impl Broker {
             None,
             policy.engine_policy(),
             clock.clone(),
+            tokio::runtime::Handle::current(),
         )?;
         let broker = Self::open(
             entry,
@@ -40,21 +41,27 @@ impl Broker {
             .unwrap_or("default");
         let (broker, session) = Self::standalone(&entry, id, config, preset, false)?;
         *broker.host.progress.lock().unwrap() = Some(progress);
-        let query = |name: &str, args: Value| broker.request(name, &args, Some(&session));
+        let query = |name: &str, args: Value| broker.request(name, &args, Some(&session), None);
         query("connect", json!({"validation":true,"login":true}))?;
         let probe = |step: &str, name: &str| -> Result<()> {
-            broker.step(step, "running", &Value::Null)?;
-            let response = query(name, json!({"symbol":null,"order_id":null}))?;
+            broker.host.step(step, "running", &Value::Null);
+            let args = match name {
+                "assets" => json!({}),
+                "positions" => Value::Null,
+                _ => json!({"symbol":null,"order_id":null}),
+            };
+            let response = query(name, args)?;
             let rows = match name {
                 "recent_orders" | "open_orders" => response.orders.len(),
-                "recent_trades" => response.trades.len(),
+                "recent_trades" => response.trades.as_ref().map_or(0, Vec::len),
                 _ => response.value.as_array().map_or(1, Vec::len),
             };
-            broker.step(
+            broker.host.step(
                 step,
                 "passed",
                 &json!({"title":"账户核对","rows":[{"key":"记录数","value":rows}]}),
-            )
+            );
+            Ok(())
         };
         if info["settlement_queries"] == true {
             for (step, op) in [
@@ -70,10 +77,10 @@ impl Broker {
             probe("pending_orders", "open_orders")?;
         }
         let state = broker.state()?;
-        if state["connected"] != true {
+        if !state.connected || state.recovering {
             return Err(Error::unavailable("核对期间账户已断开"));
         }
-        broker.step("ready", "passed", &Value::Null)?;
-        Ok(state)
+        broker.host.step("ready", "passed", &Value::Null);
+        Ok(json!(state))
     }
 }

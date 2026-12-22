@@ -225,22 +225,18 @@ def run_account_portfolio(owner: StrategyAccount, code, key, options):
 
     def checkpoint():
         if key:
-            owner.risk.primary.checkpoint()
+            owner.checkpoint()
         elif clock_monotonic() >= options["deadline"]:
             raise TimeoutError("组合函数执行超时")
 
     try:
         if not key and not options["ready"]:
-            from axile.brokers import get_broker_plugin
-            from axile.shared.connection_state import AccountConnectionUnavailable
-            from axile.shared.market_data import read_market_data
+            from axile.shared.market_data import QUOTE_TIMEOUT
 
-            if not options["trial"] or get_broker_plugin(owner.broker_type).configure_market_data is None:
-                raise AccountConnectionUnavailable("账户当前未就绪，无法读取组合资产")
             target = _run_portfolio(
                 code,
                 settings,
-                read_quotes=partial(read_market_data, owner.broker_type, owner.config.account_config),
+                read_quotes=partial(owner.trial_quotes, timeout=QUOTE_TIMEOUT),
                 output=output,
             )
         else:

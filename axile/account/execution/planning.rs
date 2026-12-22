@@ -1,19 +1,15 @@
 //! 执行目标、品种交易窗口和委托限制在同一轮计划上冻结。
-#[cfg(feature = "python")]
-use super::algorithm::ResolvedAlgorithm;
 use super::{
     driver::{AlgorithmState, Run},
     pricing::{self, Price},
 };
 use crate::runtime::clock::Local;
 use crate::runtime::Error;
-use axile_accounting::engine::{self, Plan, Rules};
+use axile_accounting::engine::{self, Candidate, Plan, Rules};
 use axile_accounting::market::{MarketSession, ProductSession};
 #[cfg(feature = "python")]
-use axile_storage::python::json_to_py;
-#[cfg(feature = "python")]
 use pyo3::{
-    exceptions::{PyTypeError, PyValueError},
+    exceptions::PyValueError,
     prelude::*,
     types::{PyBool, PyDict},
 };
@@ -45,18 +41,35 @@ pub(super) struct Inputs {
     pub trade_rules: Value,
     pub futures_close_policy: crate::futures_close::FuturesClosePolicy,
     #[cfg(feature = "python")]
-    pub stock_session: Option<Py<super::context::StockSession>>,
+    pub stock_session: Option<super::context::StockSession>,
 }
 
-pub(crate) fn deadlines(
+pub(in crate::runtime) fn tradable(
+    rows: &[Candidate],
+) -> impl Iterator<Item = (&str, f64)> + Clone {
+    rows.iter()
+        .filter(|(_, _, _, closed)| !closed)
+        .map(|(symbol, weight, ..)| (symbol.as_str(), *weight))
+}
+
+pub(in crate::runtime) fn apply_session(
     market: &MarketSession,
     now: Local,
-    symbols: Vec<String>,
-) -> Result<engine::Deadlines, String> {
+    rows: &mut [Candidate],
+) -> crate::runtime::Result<engine::Deadlines> {
     let mut allowed = HashMap::new();
-    for symbol in symbols {
-        if let ProductSession::Open(end) = market.product_session(&symbol, now)? {
-            allowed.insert(symbol, end);
+    for (symbol, _, _, closed) in rows {
+        if *closed {
+            continue;
+        }
+        match market
+            .product_session(symbol, now)
+            .map_err(Error::invalid)?
+        {
+            ProductSession::Open(end) => {
+                allowed.insert(symbol.clone(), end);
+            }
+            ProductSession::Closed => *closed = true,
         }
     }
     Ok(allowed)
@@ -84,13 +97,18 @@ pub(crate) fn position_targets<'py>(
             current.push((symbol.extract()?, weight));
         }
     }
+    let futures = forbidden_symbols
+        .iter()
+        .chain(&risk_symbols)
+        .any(|s| s.contains('.'))
+        && py.detach(|| crate::broker_registry::product_controls(broker_type))?;
     let plan = engine::Targets::from((
         current,
         Vec::new(),
         HashSet::new(),
         forbidden_symbols.into_iter().collect(),
         risk_symbols.into_iter().collect(),
-        crate::instrument::domestic(broker_type),
+        futures,
     ));
     let result = PyDict::new(py);
     for (symbol, weight, ..) in plan.candidates(&held, |_| true) {
@@ -136,7 +154,7 @@ pub(in crate::runtime) fn targets(
 }
 
 pub(super) fn prepare_plan(
-    held: HashSet<String>,
+    held: &HashSet<String>,
     facts: &serde_json::Value,
     clearing: bool,
     futures: bool,
@@ -144,10 +162,8 @@ pub(super) fn prepare_plan(
     now: Local,
 ) -> crate::runtime::Result<PreparedExecution> {
     let mut targets = targets(facts, futures, codes(facts, "portfolio_closed_symbols"))?;
-    let rows = targets.candidates(&held, |_| true);
-    let symbols = rows.iter().filter(|r| !r.3).map(|r| r.0.clone()).collect();
-    let deadlines =
-        Arc::new(deadlines(market, now, symbols).map_err(crate::runtime::Error::invalid)?);
+    let mut rows = targets.candidates(held, |_| true);
+    let deadlines = Arc::new(apply_session(market, now, &mut rows)?);
     let all_closed = !rows.is_empty() && deadlines.is_empty();
     targets.restrict(deadlines.clone(), rows);
     Ok(PreparedExecution {
@@ -164,28 +180,20 @@ fn night_plan_excludes_day_only_holdings_and_stops_at_gold_close() {
         "portfolio_closed_symbols": [], "forbidden_symbols": [], "risk_symbols": []
     });
     let now: Local = "2026-12-18T22:00:00+08:00".parse().unwrap();
-    let close = "2026-12-19T02:30:00+08:00"
-        .parse::<Local>()
-        .unwrap()
-        .timestamp();
+    let close: Local = "2026-12-19T02:30:00+08:00".parse().unwrap();
+    let close = close.timestamp();
     let schedule = axile_accounting::market::MarketSchedule::CnFutures;
     let market = schedule.market_session(now, &schedule.windows(|_| false));
-    let plan = prepare_plan(
-        HashSet::from(["IF2609".into()]),
-        &facts,
-        false,
-        true,
-        &market,
-        now,
-    )
-    .unwrap();
+    let held = HashSet::from(["IF2609".into()]);
+    let plan = prepare_plan(&held, &facts, false, true, &market, now).unwrap();
+    let rows = plan.start.targets.candidates(&held, |_| true);
+    assert_eq!(tradable(&rows).collect::<Vec<_>>(), [("au2612", 1.)]);
     assert_eq!(plan.start.targets.closed_symbols(), ["IF2609"]);
     assert!(!allows(&plan.deadlines, "IF2609", now.timestamp() as f64));
     assert!(allows(&plan.deadlines, "au2612", (close - 1) as f64));
     assert!(!allows(&plan.deadlines, "au2612", close as f64));
 }
 
-pub(crate) type ErrorRow = (String, String, bool, Option<f64>);
 pub(crate) type Bounds = (Option<u64>, Option<u64>);
 pub(crate) fn volume_bounds(bounds: Bounds, cap: Option<u64>) -> Result<Bounds, String> {
     let (min, max) = bounds;
@@ -198,21 +206,14 @@ pub(crate) fn volume_bounds(bounds: Bounds, cap: Option<u64>) -> Result<Bounds, 
     Ok((min, max))
 }
 
-pub(crate) fn failure((code, message, blocked, retry_after): ErrorRow) -> engine::Failure {
-    engine::Failure {
-        code,
-        message,
-        blocked,
-        retry_after,
-    }
-}
-
 pub(super) fn algorithm<'a>(run: &'a Run, symbol: &str) -> crate::runtime::Result<&'a Value> {
     let inputs = &run.inputs;
     let products = &inputs.product_algorithms;
-    let selected = if run.broker.account()?.uses_catalog()
-        && products.as_object().is_some_and(|items| !items.is_empty())
-    {
+    if !products.as_object().is_some_and(|items| !items.is_empty()) {
+        return Ok(&inputs.algorithm);
+    }
+    let account = run.broker.account()?;
+    let selected = if account.uses_catalog() {
         let key = engine::futures_scope(symbol)
             .filter(|name| !name.contains('_'))
             .ok_or_else(|| {
@@ -221,110 +222,68 @@ pub(super) fn algorithm<'a>(run: &'a Run, symbol: &str) -> crate::runtime::Resul
                 ))
             })?;
         products.get(key)
+    } else if account.descriptor()["uppercase_symbols"] == true {
+        products.get(symbol.to_ascii_uppercase())
     } else {
         products.get(symbol)
     };
     Ok(selected.unwrap_or(&inputs.algorithm))
 }
 
-// 重规划沿用本轮首次解析的配置。插件校验期间不持有锁。
-#[cfg(feature = "python")]
-fn resolve_algorithm(
-    run: &Run,
-    config: &Value,
-    name: &str,
-    model: &Bound<'_, PyAny>,
-) -> PyResult<Arc<ResolvedAlgorithm>> {
-    if let Some(algorithm) = run.algorithms.lock().unwrap().get(config) {
-        return Ok(algorithm.clone());
-    }
-    let py = model.py();
-    let meta = py.import("axile.algorithms.core.base")?.call_method1(
-        "resolve_algorithm_metadata",
-        (name, &run.session.identity.broker_type, model),
-    )?;
-    let params = meta
-        .call_method1("parse_params", (json_to_py(py, &config["params"])?,))
-        .map_err(|err| {
-            if err.is_instance_of::<PyValueError>(py) || err.is_instance_of::<PyTypeError>(py) {
-                if let Ok(exc) = py.import("axile.shared.request").and_then(|m| {
-                    m.call_method1(
-                        "AlgorithmParamsError",
-                        (format!("算法 '{name}' 的参数非法"),),
-                    )
-                }) {
-                    let error = PyErr::from_value(exc);
-                    error.set_cause(py, Some(err));
-                    return error;
-                }
-            }
-            err
-        })?;
-    let algorithm = Arc::new(ResolvedAlgorithm {
-        function: meta.getattr("func")?.unbind(),
-        params: params.unbind(),
-        option_exercise: meta.getattr("option_exercise")?.extract()?,
-    });
-    run.algorithms
-        .lock()
-        .unwrap()
-        .insert(config.clone(), algorithm.clone());
-    Ok(algorithm)
-}
-
-pub(super) fn plan(run: &Run, cmd: &engine::Command) -> crate::runtime::Result<engine::Reply> {
+pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<engine::Reply> {
     let broker = &run.broker;
-    let state = broker.state()?;
-    let model = state["parameter_model"]
-        .as_str()
-        .ok_or_else(|| Error::invalid("交易接口缺少委托参数模型"))?;
+    let model = broker.state()?.parameter_model;
     let offset = model == "offset";
     let dual = model == "position_side";
     let inputs = &run.inputs;
-    let header = run.snapshot.lock().unwrap().0 .0.clone();
+    let (_, header) = run.engine.ledger.lock().asset_basis(Some(&run.key))?;
     let account = broker.account()?;
-    let candidates = cmd.planning_inputs(inputs.quantity && offset);
-    let keys = candidates
-        .iter()
-        .map(|row| row.0.to_owned())
-        .collect::<Vec<_>>();
+    let candidates = tradable(targets);
+    let keys: Vec<_> = candidates.clone().map(|(s, _)| s.to_owned()).collect();
     let mut instruments = broker.specs(&keys)?;
-    let mut facts = HashMap::new();
+    let mut required = Vec::new();
     let mut rows = Vec::new();
-    for (symbol, weight, probe) in candidates {
-        let rule = pricing::rules(inputs.trade_rules.get(symbol), inputs.quantity);
-        let instrument = instruments.remove(symbol);
-        let spec = if probe {
-            let row = instrument
-                .as_ref()
-                .ok_or_else(|| Error::invalid(format!("缺少合约资料: {symbol}")))?;
-            Some(row.specification(account.instrument_kind(), &rule, 0.)?)
-        } else {
-            None
-        };
-        facts.insert(
-            symbol.to_owned(),
-            (rule["sizing_mode"].as_str().map(str::to_owned), spec),
-        );
-        rows.push((symbol, weight, rule, instrument));
+    {
+        let book = (offset && inputs.quantity).then(|| run.engine.ledger.lock());
+        let positions = book
+            .as_ref()
+            .map(|b| b.planning(keys.iter().map(String::as_str)));
+        for (symbol, weight) in candidates.clone() {
+            let rule = pricing::rules(inputs.trade_rules.get(symbol), inputs.quantity);
+            let unchanged = match &positions {
+                Some(pos) if weight != 0. && weight.fract() == 0. => {
+                    let instrument = instruments
+                        .get(symbol)
+                        .ok_or_else(|| Error::invalid(format!("缺少合约资料: {symbol}")))?;
+                    let spec = instrument.specification(account.instrument_kind(), &rule, 0.)?;
+                    pos.unchanged(symbol, weight, &spec)?
+                }
+                _ => false,
+            };
+            // 零目标无需换算。真正需要平仓的品种在执行前统一订阅。
+            if weight != 0. && !unchanged {
+                required.push(symbol);
+            }
+            rows.push((symbol, weight, rule, unchanged));
+        }
     }
-    let (blocking, refs, unchanged) = cmd.quote_requests(&run.engine.ledger.lock(), facts)?;
-    let mut quotes = broker.prices(
-        &blocking.iter().map(String::as_str).collect::<Vec<_>>(),
-        false,
-    )?;
-    let mut references =
-        broker.prices(&refs.iter().map(String::as_str).collect::<Vec<_>>(), true)?;
-    let pricing =
-        pricing::Pricing::new(&account, &header, rows.iter().map(|r| (r.0, r.1)), &quotes)?;
+    let mut quotes = broker.request_quotes(&required, false, &instruments)?;
+    let pricing = pricing::Pricing::new(&account, &header, candidates, &quotes)?;
+    let cache = account.quotes.lock().unwrap().clone();
     let mut plans = Vec::new();
     let mut errors = Vec::new();
-    for (symbol, weight, rule, instrument) in rows {
-        let quote = quotes.remove(symbol).flatten();
-        let reference = references.remove(symbol).flatten();
-        let fixed = unchanged
-            .contains(symbol)
-            .then(|| reference.as_ref().map_or(0., |q| q.reference_price()));
+    for (symbol, weight, rule, unchanged) in rows {
+        let instrument = instruments.remove(symbol);
+        let quote = quotes.remove(symbol);
+        let reference = quote
+            .as_ref()
+            .map(|q| (q.reference_price(), q.timestamp))
+            .or_else(|| {
+                cache
+                    .last(symbol)
+                    .map(|q| (q.reference_price(), q.timestamp))
+            });
+        let fixed = unchanged.then(|| reference.map_or(0., |r| r.0));
         let priced = pricing.price(
             symbol,
             weight,
@@ -355,17 +314,7 @@ pub(super) fn plan(run: &Run, cmd: &engine::Command) -> crate::runtime::Result<e
                 .entry(symbol.into())
                 .or_insert_with(|| AlgorithmState {
                     name: name.into(),
-                    #[cfg(feature = "python")]
-                    memory: Python::attach(|py| PyDict::new(py).unbind()),
-                    initial: None,
-                    reference: None,
-                    conversion: None,
-                    rejection: None,
-                    #[cfg(feature = "python")]
-                    algorithm: None,
-                    option: None,
-                    tick: None,
-                    instrument: None,
+                    ..Default::default()
                 });
             if spec.is_some() || (strategy.initial.is_none() && quote.is_some()) {
                 strategy.initial = quote;
@@ -381,13 +330,7 @@ pub(super) fn plan(run: &Run, cmd: &engine::Command) -> crate::runtime::Result<e
             None
         };
         #[cfg(feature = "python")]
-        let resolved = Python::attach(|py| {
-            let model = py
-                .import("axile.shared.order_param_model")?
-                .getattr("OrderParamModel")?
-                .call1((model,))?;
-            resolve_algorithm(run, config, name, &model)
-        })?;
+        let resolved = run.resolve_algorithm(config, name, &model)?;
         let mut rules = Rules {
             offset,
             dual,

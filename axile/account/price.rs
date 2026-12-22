@@ -12,7 +12,6 @@ use pyo3::{
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-pub(crate) use PriceData as PyPrice;
 type Levels = Vec<(f64, f64)>;
 
 fn valid_side(side: &Levels, descending: bool) -> bool {
@@ -88,7 +87,7 @@ pub(crate) struct PriceData {
 // Python 快照和内部 JSON 共用字段顺序，非有限价格保留原值。
 macro_rules! price_snapshot {
     ($($name:ident $(: $kind:ident)?),*; $($methods:tt)*) => {
-        impl PyPrice {
+        impl PriceData {
             pub(super) fn payload(&self) -> Value {
                 let (symbol, last, bids, asks, volume, turnover) = self.row.as_ref();
                 let levels = |side: &Levels| Value::Array(side.iter().map(|&(p, q)| {
@@ -105,7 +104,7 @@ macro_rules! price_snapshot {
             }
         }
 #[cfg(feature="python")]
-        snapshot! { PyPrice {
+        snapshot! { PriceData {
             symbol: str = (0),
             last_price: f64 = (1),
             bids: Levels = (2),

@@ -17,18 +17,35 @@ pub(super) struct Entry {
 }
 
 impl Entry {
-    fn update(&mut self, mut quote: PriceData, book: bool, last: bool) {
-        let current =
-            |old: &Option<PriceData>| old.as_ref().is_none_or(|p| quote.timestamp >= p.timestamp);
-        if last && quote.row.1.is_finite() && quote.row.1 > 0. && current(&self.last) {
+    // CTP 同一交易所时间只接收一次。其他柜台允许在同一毫秒补全盘口。
+    fn update(&mut self, quote: &mut PriceData, strict: bool) -> bool {
+        let ahead = |q: &PriceData| {
+            q.received_at > 0.
+                && q.timestamp as f64 > (q.received_at + super::price::validation::FUTURE) * 1000.
+        };
+        let newer = |old: &Option<PriceData>| {
+            old.as_ref().is_none_or(|previous| {
+                ahead(previous)
+                    || quote.timestamp > previous.timestamp
+                    || (!strict && quote.timestamp == previous.timestamp)
+            })
+        };
+        if !newer(&self.book) {
+            return false;
+        }
+        if quote.row.1.is_finite()
+            && quote.row.1 > 0.
+            && newer(&self.last)
+            && quote.timestamp > 0
+            && !ahead(quote)
+        {
             self.last = Some(quote.clone());
         }
-        if book && current(&self.book) {
-            if let Some((mark, _)) = self.mark {
-                quote.mark_price = Some(mark);
-            }
-            self.book = Some(quote);
+        if let Some((mark, _)) = self.mark {
+            quote.mark_price = Some(mark);
         }
+        self.book = Some(quote.clone());
+        true
     }
 
     fn merge_mark(&mut self) {
@@ -54,41 +71,12 @@ impl Quotes {
     pub(super) fn read(&self) -> std::sync::MutexGuard<'_, HashMap<String, Entry>> {
         self.0.lock().unwrap()
     }
-}
 
-impl Quotes {
-    // CTP 严格拒绝同时间戳的推送，快照和其他柜台允许同一时刻更新。
-    pub(super) fn update_ctp(&self, quote: &PriceData, keep_book: bool) -> (bool, bool, bool) {
-        let q = quote;
-        let limit =
-            (q.received_at + super::watch::estimate::QUOTE_FUTURE_TOLERANCE_SECONDS) * 1000.;
-        let newer = |old: &Option<PriceData>| {
-            old.as_ref()
-                .is_none_or(|p| q.timestamp > p.timestamp || p.timestamp as f64 > limit)
-        };
-        let mut rows = self.read();
-        let row = rows.entry(q.row.0.clone()).or_default();
-        if !newer(&row.book) {
-            return (false, false, true);
-        }
-        let last = q.timestamp > 0
-            && q.timestamp as f64 <= limit
-            && q.row.1.is_finite()
-            && q.row.1 > 0.
-            && newer(&row.last);
-        if last {
-            row.last = Some(quote.clone());
-        }
-        if !keep_book {
-            row.book = Some(quote.clone());
-        }
-        (!keep_book, last, false)
-    }
-    pub(super) fn update(&self, quote: &PriceData, book: bool, last: bool) {
+    pub(super) fn apply(&self, quote: &mut PriceData, strict: bool) -> bool {
         self.read()
             .entry(quote.row.0.clone())
             .or_default()
-            .update(quote.clone(), book, last);
+            .update(quote, strict)
     }
 
     pub(super) fn get(&self, symbol: &str) -> Option<PriceData> {
@@ -133,10 +121,10 @@ impl Quotes {
     fn new() -> Self {
         Self::default()
     }
-    pub(super) fn merge_snapshot(&self, quote: &PriceData) -> PriceData {
+    fn merge_snapshot(&self, mut quote: PriceData) -> PriceData {
         let mut rows = self.read();
         let row = rows.entry(quote.row.0.clone()).or_default();
-        row.update(quote.clone(), true, true);
+        row.update(&mut quote, false);
         row.book.clone().unwrap()
     }
 
@@ -164,9 +152,8 @@ impl Quotes {
         }
     }
 
-    #[pyo3(name="update", signature=(quote,*,book=true,last=true))]
-    fn py_update(&self, quote: &PriceData, book: bool, last: bool) {
-        self.update(quote, book, last)
+    fn update(&self, mut quote: PriceData) {
+        self.apply(&mut quote, false);
     }
     #[pyo3(name = "get")]
     fn py_get(&self, symbol: &str) -> Option<PriceData> {

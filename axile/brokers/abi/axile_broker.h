@@ -40,7 +40,7 @@ typedef struct {
 } AxOrder;
 
 typedef struct {
-    AxStr symbol, order_id, trade_id, direction, offset, trade_time;
+    AxStr symbol, order_id, trade_id, direction, offset, trade_time; /* trade_time required, ISO 8601 */
     double volume, price;
     AxStr trading_day, exchange_id, exchange_order_id, position_side, client_order_id;
     AxStr hedge_flag, offset_flag, commission_asset;
@@ -66,6 +66,8 @@ typedef struct {
     int32_t millisec;
     double price_tick, volume_multiple;
     AxStr source, time_basis, price_basis, native_symbol;
+    /* Known volume is cumulative or the increment on this push. The host
+       never counts a queried snapshot as a new increment. */
     uint8_t volume_unknown, cumulative;
     int64_t valid_until_us;
     double mark_price, last_trade_price, quote_to_base_rate;
@@ -76,12 +78,14 @@ typedef struct {
    strings are copied by the receiver. Times ending in _ms or _us are Unix
    timestamps. No allocator, exception or panic may cross this boundary.
 
-   Immediately before sending an order or cancellation invoke authorize once
+   Immediately before sending an order, cancellation or exercise invoke authorize once
    with the local order id if known. A nonzero result forbids sending. Emit a
-   single receipt for a submitted order. It need not be the final state.
-   On failure call error with {message} and return nonzero. Set order_rejected
-   only for a definite rejection. Otherwise a failed submission after authorize
-   is UNKNOWN. For rate limiting add limited_until (Unix milliseconds).
+   single receipt for a submitted order. A cancellation can return one receipt
+   or none. A receipt need not be the final state. On failure call error with
+   {message} and return nonzero. Set order_rejected or cancel_rejected only
+   for a definite rejection. Otherwise a failed submission after authorize
+   is UNKNOWN. Set timed_out for an expired request. For rate limiting add
+   limited_until (Unix milliseconds).
    Remove credentials and signatures from all error and raw fields. */
 typedef struct {
     void *ctx;
@@ -103,9 +107,9 @@ typedef struct {
    event names and JSON payloads
      step {id,status,details}     trading_day {day: "YYYYMMDD"}
      disconnected, uncertain {message}
-     cancel_rejected {event_id,symbol,order_id,message}
+     cancel_rejected {event_id?,symbol,order_id,message}
      observation {status,observed_at,kind,...}
-     invalidate, market_changed, clear_books null
+     invalidate, market_changed, clear_books, clear_trades null
      market_trade [symbol,timestamp_ms,price,volume,is_maker]
      mark [symbol,price,timestamp_ms]    clear_marks symbol or null
      wallet [balances,positions,timestamp_ms,is_order]
@@ -127,24 +131,44 @@ typedef struct {
    more batches. Use result once for a JSON return value. Unsupported requests
    must fail rather than reporting an empty position or order collection.
 
+   A broker.json with {"adapter":"<id>"} supplies multiple broker types.
+   Only such libraries receive request(NULL, "manifest", broker_type, call)
+   before create. Reply with the matching broker.json object or JSON null.
+   Only result/error are available during this request.
+
    connect {login,validation?} or market_connect null for a public session
    state null -> {connected,revision,recovering,market_status,account_mark,
                   split_positions,parameter_model}
    assets {refresh?,execution_id?} -> one of
      {cash:{total,available,currency,trading_day,commission?}} with a separate
      positions request, {snapshot:BasisRow} or {wallet:[snapshot,funds,details]}.
-     refresh allows a cash-only result. Include concurrent fills with trades.
+     refresh allows a cash-only result. With a full snapshot send all trades
+     for the trading day, including trades(ctx, NULL, 0) for a verified empty
+     set. Omit trades only for synchronous matching without a fill snapshot.
+   positions null -> [{symbol,long,volume,today_volume,frozen,exchange_id,
+     trading_day,hedge_flag?,position_cost?,position_profit?,commission?,
+     previous_settlement_price?,open_volume?,open_amount?,close_volume?,close_amount?}]
+     Include flat rows with today's fees or turnover. Missing numeric values
+     are null. Only send public business fields, never account identifiers.
    order, open_orders, recent_orders {symbol,order_id} -> orders
    order_trades, recent_trades {symbol,order_id} -> trades
      A null filter means all symbols or orders in the current session.
    quotes, subscribe {symbols,contracts,timeout?} -> quotes
      contracts maps symbols to {exchange,tick,multiplier}. timeout is in seconds.
+     A subscription may deliver the initial quotes via AxHost.quote before
+     returning. An empty subscribe ends execution demand, even after failure.
+     Keep any feeds still needed for account valuation. No metering on release.
+   require_market_trades symbol -> success only after subscription is confirmed.
+     Participation uses quote volume when known. For books without volume,
+     deliver market_trade events. Emit clear_books or clear_trades on loss
+     of the respective stream to invalidate incomplete increments.
    instruments {keys,by_product} -> Instrument[] (account.proto)
    instrument_rules [symbols] -> per-symbol rules
    Optional operations depend on the installed descriptor. Settlement venues
    can supply statement(day), cash_flows(null), margin_rates, commission_rates,
-   signal_rates({symbol,exchange}), exercise and query_exercise. Historical
-   venues can supply income_start(null), income(day), history_trades(orders),
+   signal_rates({symbol,exchange}), exercise({symbol,exchange,action,volume})
+   and query_exercise(order_ref). Both exercise requests return {order_ref,status}.
+   Historical venues can supply income_start(null), income(day), history_trades(orders),
    history_prices({symbol,closes,currency?}), signal_quotes and signal_contract.
 
    The API table lives for the library lifetime. Each handle owns one session.
@@ -167,7 +191,8 @@ typedef struct {
 #else
 #define AX_EXPORT __attribute__((visibility("default")))
 #endif
-AX_EXPORT const AxBrokerApi *axile_broker_init(void);
+typedef const AxBrokerApi *AxBrokerInit(void);
+AX_EXPORT AxBrokerInit axile_broker_init;
 
 #ifdef __cplusplus
 }

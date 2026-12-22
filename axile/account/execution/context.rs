@@ -1,23 +1,23 @@
 //! 算法通过执行腿提交意图，通过 runtime 访问同一账户。
 use super::{
-    driver::Run,
+    algorithm::Callbacks,
     engine::{PyCommand, PyOrderState, PyProgress},
     facts::PyQuantities,
-    feed::Feed,
-    price::PyPrice,
+    feed::{Feed, SharedFeed},
+    price::PriceData,
     PyTrade,
 };
 use axile_accounting::engine::{Condition, Intent, Watch};
-use pyo3::{
-    exceptions::{PyRuntimeError, PyValueError},
-    prelude::*,
-};
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc, Mutex,
-};
+use pyo3::{exceptions::PyRuntimeError, prelude::*};
+use std::sync::atomic::{AtomicBool, Ordering};
 
-#[pyclass(frozen, get_all, module = "axile.shared._native._trading")]
+#[derive(Clone, Copy)]
+#[pyclass(
+    frozen,
+    get_all,
+    skip_from_py_object,
+    module = "axile.shared._native._trading"
+)]
 pub(super) struct StockSession {
     pub phase: &'static str,
     pub trading_day: chrono::NaiveDate,
@@ -25,7 +25,7 @@ pub(super) struct StockSession {
 
 #[pyclass(frozen, subclass, weakref, module = "axile.shared._native._trading")]
 pub(super) struct Leg {
-    run: Py<Run>,
+    run: Py<Callbacks>,
     function: Py<PyAny>,
     id: u64,
     #[pyo3(get)]
@@ -36,7 +36,7 @@ pub(super) struct Leg {
     memory: Py<PyAny>,
     #[pyo3(get)]
     tick_size: Option<f64>,
-    feed: Arc<Mutex<Feed>>,
+    feed: SharedFeed,
     active: AtomicBool,
 }
 type Request = (Option<f64>, f64, bool, bool);
@@ -76,7 +76,7 @@ impl Leg {
                 let trade = trade.map(|row| PyTrade::from(*row));
                 Ok((status, 0, trade).into_pyobject(py)?.into_any())
             }
-            Watch::Pending(ticket) => Run::suspend(self.run.bind(py), ticket, self.id),
+            Watch::Pending(ticket) => Callbacks::suspend(self.run.bind(py), ticket, self.id),
         }
     }
     fn request<'py>(
@@ -84,16 +84,18 @@ impl Leg {
         py: Python<'py>,
         intent: Intent,
         deadline: Option<f64>,
-        quote: Option<Py<PyPrice>>,
+        quote: Option<Py<PriceData>>,
     ) -> PyResult<(u64, Bound<'py, PyAny>)> {
         self.check()?;
-        let ticket = self.feed.lock().unwrap().request(
-            &self.run.get().engine,
-            intent,
-            deadline,
-            quote.map(|p| p.get().clone()),
-        )?;
-        Ok((ticket, Run::suspend(self.run.bind(py), ticket, self.id)?))
+        let ticket =
+            self.feed
+                .lock()
+                .unwrap()
+                .request(intent, deadline, quote.map(|p| p.get().clone()))?;
+        Ok((
+            ticket,
+            Callbacks::suspend(self.run.bind(py), ticket, self.id)?,
+        ))
     }
 
     fn check(&self) -> PyResult<()> {
@@ -102,12 +104,19 @@ impl Leg {
         }
         Ok(())
     }
-    pub fn close(slf: &Bound<'_, Self>) -> PyResult<()> {
-        let leg = slf.get();
-        leg.active.store(false, Ordering::Release);
-        leg.run.get().broker.streams().remove(&leg.symbol, leg.id);
-        leg.feed.lock().unwrap().close();
+    fn require_market_trades(&self, py: Python<'_>) -> PyResult<()> {
+        py.detach(|| {
+            self.run
+                .get()
+                .broker
+                .query("require_market_trades", serde_json::json!(self.symbol))
+        })?;
         Ok(())
+    }
+
+    pub fn close(&self) {
+        self.active.store(false, Ordering::Release);
+        self.feed.lock().unwrap().close();
     }
 }
 
@@ -121,7 +130,10 @@ impl Leg {
     #[getter]
     fn rules<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let run = self.run.get();
-        let views = run.rule_views.bind(py);
+        let views = run
+            .rule_views
+            .get_or_init(py, || pyo3::types::PyDict::new(py).unbind())
+            .bind(py);
         let configured = run.inputs.trade_rules.get(&self.symbol);
         let key = configured.map(|_| self.symbol.as_str());
         if let Some(view) = views.get_item(key)? {
@@ -137,36 +149,34 @@ impl Leg {
     }
     /// 股票调仓开始时的交易阶段和交易日，同轮执行共享。
     #[getter]
-    fn stock_session(&self) -> Option<&Py<StockSession>> {
-        self.run.get().inputs.stock_session.as_ref()
+    fn stock_session(&self) -> Option<StockSession> {
+        self.run.get().inputs.stock_session
     }
     #[new]
-    fn new(py: Python<'_>, run: Py<Run>, cmd: &PyCommand) -> PyResult<Self> {
-        let id = cmd.0.leg;
-        let symbol = cmd.0.symbol.clone();
-        let strategies = run.get().strategies.lock().unwrap();
+    fn new(py: Python<'_>, run: Py<Callbacks>, cmd: &PyCommand) -> PyResult<Self> {
+        let id = cmd.command.leg;
+        let symbol = cmd.command.symbol.clone();
+        let mut strategies = run.get().strategies.lock().unwrap();
         let strategy = strategies
-            .get(&symbol)
+            .get_mut(&symbol)
             .ok_or_else(|| PyRuntimeError::new_err("品种未完成规划"))?;
         let algorithm = strategy
             .algorithm
             .as_ref()
             .ok_or_else(|| PyRuntimeError::new_err("品种未配置执行算法"))?;
-        let feed = Feed::new(
-            run.get().key.clone(),
-            id,
-            symbol.clone(),
-            run.get().engine.quotes.clone(),
-        );
         Ok(Self {
             run: run.clone_ref(py),
             function: algorithm.function.clone_ref(py),
             id,
             symbol,
-            feed: Arc::new(Mutex::new(feed)),
+            feed: cmd.feed.clone(),
             active: true.into(),
             params: algorithm.params.clone_ref(py),
-            memory: strategy.memory.clone_ref(py).into_any(),
+            memory: strategy
+                .memory
+                .get_or_insert_with(|| pyo3::types::PyDict::new(py).unbind())
+                .clone_ref(py)
+                .into_any(),
             tick_size: strategy.tick,
         })
     }
@@ -178,30 +188,24 @@ impl Leg {
             .lock()
             .unwrap()
             .insert(leg.id, slf.clone().unbind());
-        run.broker
-            .streams()
-            .register(run, &leg.symbol, leg.id, leg.feed.clone());
         leg.function.bind(py).call1((slf,))
     }
 
     fn _market_trades(&self, py: Python<'_>) -> PyResult<()> {
         self.check()?;
-        py.detach(|| {
-            self.run
-                .get()
-                .broker
-                .query("require_market_trades", serde_json::json!(self.symbol))
-        })?;
-        self.feed.lock().unwrap().open_market();
+        if !self.feed.lock().unwrap().market_open() {
+            self.require_market_trades(py)?;
+            self.feed.lock().unwrap().open_market();
+        }
         Ok(())
     }
 
-    fn _latest(&self, py: Python<'_>) -> PyResult<Option<Py<PyPrice>>> {
+    fn _latest(&self, py: Python<'_>) -> PyResult<Option<PriceData>> {
         self.check()?;
-        let data = self.feed.lock().unwrap().latest(py);
+        let data = self.feed.lock().unwrap().latest();
         let account = self.run.get().broker.account()?;
         let checks = super::price::validation::Validation::new(&account);
-        if let Some(error) = checks.error(&self.symbol, data.as_ref().map(Py::get), "sizing") {
+        if let Some(error) = checks.error(&self.symbol, data.as_ref(), "sizing") {
             return Err(unavailable(py, &self.symbol, error)?);
         }
         Ok(data)
@@ -209,27 +213,15 @@ impl Leg {
     #[getter]
     fn market_volume(&self, py: Python<'_>) -> PyResult<f64> {
         self.check()?;
-        let run = self.run.get();
-        let volume = self.feed.lock().unwrap().volume(&run.engine);
-        let (total, incremental) = match volume {
-            Err(e) if e.is_instance_of::<PyValueError>(py) => {
-                return Err(unavailable(py, &self.symbol, &e.value(py).to_string())?)
+        let observation = self.feed.lock().unwrap().volume();
+        match observation {
+            Ok(Some(total)) => Ok(total),
+            Ok(None) => {
+                self.require_market_trades(py)?;
+                self.feed.lock().unwrap().start_trades();
+                Ok(0.)
             }
-            other => other?,
-        };
-        if incremental {
-            py.detach(|| {
-                run.broker
-                    .query("require_market_trades", serde_json::json!(self.symbol))
-            })?;
-        }
-        match total {
-            Some(v) => Ok(v),
-            None => Err(unavailable(
-                py,
-                &self.symbol,
-                "市场成交量缺失或累计量已重置",
-            )?),
+            Err(message) => Err(unavailable(py, &self.symbol, message)?),
         }
     }
     #[getter]
@@ -290,7 +282,7 @@ impl Leg {
     fn _close_stream(&self, id: u64) {
         self.feed.lock().unwrap().close_stream(id)
     }
-    fn _pop_quote(&self, id: u64) -> Option<PyPrice> {
+    fn _pop_quote(&self, id: u64) -> Option<PriceData> {
         self.feed.lock().unwrap().pop_quote(id)
     }
     fn _pop_trade(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
@@ -346,7 +338,7 @@ impl Leg {
         &self,
         py: Python<'py>,
         q: Request,
-        quote: Py<PyPrice>,
+        quote: Py<PriceData>,
         deadline: Option<f64>,
     ) -> PyResult<(u64, Bound<'py, PyAny>)> {
         self.request(py, Intent::Submit(q), deadline, Some(quote))
@@ -356,7 +348,7 @@ impl Leg {
         py: Python<'py>,
         handle: u64,
         q: Request,
-        quote: Py<PyPrice>,
+        quote: Py<PriceData>,
         deadline: f64,
     ) -> PyResult<(u64, Bound<'py, PyAny>)> {
         self.request(py, Intent::Replace(handle, q), Some(deadline), Some(quote))
@@ -395,7 +387,7 @@ impl Leg {
         let ticket = r
             .engine
             .request_exercise(&r.key, self.id, request, deadline)?;
-        Run::suspend(self.run.bind(py), ticket, self.id)
+        Callbacks::suspend(self.run.bind(py), ticket, self.id)
     }
 }
 fn unavailable(py: Python<'_>, symbol: &str, message: &str) -> PyResult<PyErr> {

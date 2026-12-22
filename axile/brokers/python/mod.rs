@@ -1,11 +1,9 @@
-//! Built-in C ABI plugin for Python SDKs. No Python object crosses the ABI.
+//! The Python SDK adapter is a standalone broker plugin.
 mod events;
 mod request;
 mod rows;
 
-use crate::runtime::{codec, ledger::OrderData};
 use axile_broker_abi::*;
-use axile_storage::python::json_to_py;
 use events::{Events, Permit};
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
@@ -21,31 +19,13 @@ use std::{
 type Handle = *mut c_void;
 struct Adapter {
     broker: Py<PyAny>,
-    events: Py<Events>,
-    market_only: bool,
+    events: Option<Py<Events>>,
 }
 
-pub(crate) fn registration(
-    target: &str,
-) -> crate::runtime::Result<(crate::broker_registry::Entry, Value)> {
-    let info = Python::attach(|py| {
-        let data = py
-            .import("axile.brokers.python")?
-            .call_method1("manifest", (target,))?;
-        codec::payload(&data)
-    })?;
-    if info.is_null() {
-        return Err(crate::runtime::Error::invalid(format!(
-            "未安装交易接口 {target}"
-        )));
-    }
-    Ok((
-        crate::broker_registry::Entry::Linked(axile_broker_init),
-        info,
-    ))
-}
+const _: AxBrokerInit = Some(axile_broker_init);
 
-unsafe extern "C" fn axile_broker_init() -> *const AxBrokerApi {
+#[no_mangle]
+pub extern "C" fn axile_broker_init() -> *const AxBrokerApi {
     static TABLE: AxBrokerApi = AxBrokerApi {
         abi_version: AX_BROKER_ABI,
         struct_size: size_of::<AxBrokerApi>() as u32,
@@ -68,117 +48,163 @@ fn json_arg(value: &AxStr) -> PyResult<Value> {
     serde_json::from_str(text(value)?).map_err(|_| PyValueError::new_err("交易接口参数无效"))
 }
 
-fn report(_py: Python<'_>, call: &AxCall, error: PyErr) {
-    let mut info = crate::runtime::Error::from(error).details;
-    if info["message"].is_null() {
-        info["message"] = json!("Python 交易接口调用失败");
+fn encode(value: &Bound<'_, PyAny>) -> PyResult<String> {
+    let encoded = value
+        .py()
+        .import("msgspec.json")?
+        .call_method1("encode", (value,))?;
+    let bytes = encoded.cast::<pyo3::types::PyBytes>()?.as_bytes();
+    Ok(std::str::from_utf8(bytes)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?
+        .to_owned())
+}
+
+fn payload(value: &Bound<'_, PyAny>) -> PyResult<Value> {
+    serde_json::from_str(&encode(value)?).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+fn json_to_py(py: Python<'_>, value: &Value) -> PyResult<Py<PyAny>> {
+    Ok(py
+        .import("msgspec.json")?
+        .call_method1("decode", (value.to_string(),))?
+        .unbind())
+}
+
+fn report(py: Python<'_>, call: &AxCall, error: PyErr) {
+    let exc = error.value(py);
+    let details = || -> PyResult<String> {
+        let info = py
+            .import("axile.shared.error_details")?
+            .call_method1("exception_details", (exc,))?;
+        if error.is_instance_of::<pyo3::exceptions::PyTimeoutError>(py) {
+            info.set_item("timed_out", true)?;
+        }
+        for key in [
+            "not_initialized",
+            "trader_disconnected",
+            "execution_error",
+            "retry_after",
+            "observation",
+            "requires_session_recovery",
+            "order_rejected",
+            "cancel_rejected",
+            "limited_until",
+        ] {
+            if let Ok(value) = exc.getattr(key) {
+                info.set_item(key, value)?;
+            }
+        }
+        encode(&info)
+    };
+    let message = details().unwrap_or_else(|_| json!({"message":error.to_string()}).to_string());
+    unsafe { call.error.unwrap()(call.ctx, s(&message)) }
+}
+
+fn bind(
+    b: &Bound<'_, PyAny>,
+    sink: &Bound<'_, Events>,
+    plugin: &Bound<'_, PyAny>,
+    spec: &Value,
+) -> PyResult<()> {
+    let monitor = b.getattr("connection")?;
+    monitor.call_method1("bind", (sink.getattr("observe")?,))?;
+    monitor.setattr("progress", sink)?;
+    monitor.setattr("on_market_change", sink.getattr("market")?)?;
+    b.setattr("events", sink)?;
+    b.setattr("order_param_model", plugin.getattr("order_param_model")?)?;
+    b.setattr("login_account", plugin.getattr("connect_account")?)?;
+    for (target, method) in [
+        ("on_order", "order"),
+        ("on_trade", "trade"),
+        ("on_quote", "quote"),
+        ("on_connection", "connection"),
+        ("on_account_change", "invalidate"),
+    ] {
+        b.setattr(target, sink.getattr(method)?)?;
     }
-    unsafe {
-        call.error.unwrap()(call.ctx, s(&info.to_string()));
+    if b.hasattr("bind_account")? {
+        b.call_method1(
+            "bind_account",
+            (spec["account_id"].as_i64(), spec["market"].as_str()),
+        )?;
+    }
+    Ok(())
+}
+
+impl Adapter {
+    fn close(&self, py: Python<'_>) {
+        if let Some(events) = &self.events {
+            py.detach(|| *events.get().0.write().unwrap() = None);
+        }
+        if let Err(error) = self.broker.call_method0(py, "close") {
+            error.write_unraisable(py, None);
+        }
     }
 }
 
 unsafe extern "C" fn create(host: *const AxHost, config: AxStr, call: *const AxCall) -> Handle {
-    Python::attach(|py| {
-        let make = || -> PyResult<_> {
-            let events = Py::new(py, Events(RwLock::new(Some(*host))))?;
-            let spec = json_arg(&config)?;
-            let kind = spec["broker_type"]
-                .as_str()
-                .ok_or_else(|| PyValueError::new_err("缺少交易接口标识"))?;
-            let plugin = py
-                .import("axile.brokers")?
-                .call_method1("get_broker_plugin", (kind,))?;
-            let mut data = spec["account_config"].clone();
-            if spec["market_only"] == true {
-                let source = plugin
-                    .call_method1("configure_market_data", (json_to_py(py, &data)?,))?
-                    .call_method0("open")?;
-                return Ok(Box::into_raw(Box::new(Adapter {
-                    broker: source.unbind(),
-                    events,
-                    market_only: true,
-                }))
-                .cast::<c_void>());
+    let mut handle = std::ptr::null_mut();
+    invoke(call, |py, _| {
+        let spec = json_arg(&config)?;
+        let kind = spec["broker_type"]
+            .as_str()
+            .ok_or_else(|| PyValueError::new_err("缺少交易接口标识"))?;
+        let plugin = py
+            .import("axile.brokers")?
+            .call_method1("get_broker_plugin", (kind,))?;
+        let data = json_to_py(py, &spec["account_config"])?;
+        let adapter = if spec["market_only"] == true {
+            let source = plugin
+                .call_method1("configure_market_data", (data,))?
+                .call_method0("open")?;
+            Adapter {
+                broker: source.unbind(),
+                events: None,
             }
-            data["broker_type"] = json!(kind);
+        } else {
+            data.bind(py).set_item("broker_type", kind)?;
             let cfg = py.import("axile.shared.serialization")?.call_method1(
                 "parse_input",
-                (
-                    plugin.getattr("account_config_model")?,
-                    json_to_py(py, &data)?,
-                ),
+                (plugin.getattr("account_config_model")?, data),
             )?;
-            let b = plugin.call_method1("create_broker", (cfg,))?;
-            let wire = || -> PyResult<()> {
-                let sink = events.bind(py);
-                let monitor = b.getattr("connection")?;
-                monitor.call_method1("bind", (sink.getattr("observe")?,))?;
-                monitor.setattr("progress", sink)?;
-                monitor.setattr("on_market_change", sink.getattr("market")?)?;
-                b.setattr("events", sink)?;
-                b.setattr("order_param_model", plugin.getattr("order_param_model")?)?;
-                b.setattr("login_account", plugin.getattr("connect_account")?)?;
-                for (target, method) in [
-                    ("on_order", "order"),
-                    ("on_trade", "trade"),
-                    ("on_quote", "quote"),
-                    ("on_connection", "connection"),
-                    ("on_account_change", "invalidate"),
-                ] {
-                    b.setattr(target, sink.getattr(method)?)?;
-                }
-                if b.hasattr("bind_account")? {
-                    b.call_method1(
-                        "bind_account",
-                        (spec["account_id"].as_i64(), spec["market"].as_str()),
-                    )?;
-                }
-                Ok(())
+            let events = Py::new(py, Events(RwLock::new(Some(*host))))?;
+            let broker = plugin.call_method1("create_broker", (cfg,))?;
+            let result = bind(&broker, events.bind(py), &plugin, &spec);
+            let adapter = Adapter {
+                broker: broker.unbind(),
+                events: Some(events),
             };
-            let broker = wire().map(|_| b);
-            match broker {
-                Ok(b) => Ok(Box::into_raw(Box::new(Adapter {
-                    broker: b.unbind(),
-                    events,
-                    market_only: false,
-                }))
-                .cast()),
-                Err(error) => {
-                    *events.get().0.write().unwrap() = None;
-                    Err(error)
-                }
+            if let Err(error) = result {
+                adapter.close(py);
+                return Err(error);
             }
+            adapter
         };
-        make().unwrap_or_else(|e| {
-            report(py, &*call, e);
-            std::ptr::null_mut()
-        })
-    })
+        handle = Box::into_raw(Box::new(adapter)).cast::<c_void>();
+        Ok(())
+    });
+    handle
 }
+
 unsafe extern "C" fn destroy(handle: Handle) {
     let adapter = Box::from_raw(handle.cast::<Adapter>());
-    Python::attach(move |py| {
-        *adapter.events.get().0.write().unwrap() = None;
-        if let Err(error) = adapter.broker.call_method0(py, "close") {
-            error.write_unraisable(py, None);
-        }
+    Python::try_attach(move |py| {
+        adapter.close(py);
         drop(adapter);
     });
 }
 
-unsafe fn invoke(
-    handle: Handle,
-    call: *const AxCall,
-    f: impl FnOnce(&Bound<'_, PyAny>, &AxCall) -> PyResult<()>,
-) -> i32 {
-    let adapter = &*handle.cast::<Adapter>();
-    Python::attach(|py| match f(adapter.broker.bind(py), &*call) {
+unsafe fn invoke(call: *const AxCall, f: impl FnOnce(Python<'_>, &AxCall) -> PyResult<()>) -> i32 {
+    Python::try_attach(|py| match f(py, &*call) {
         Ok(()) => 0,
         Err(error) => {
             report(py, &*call, error);
             -1
         }
+    })
+    .unwrap_or_else(|| {
+        (*call).error.unwrap()((*call).ctx, s(r#"{"message":"Python 解释器未启动"}"#));
+        -1
     })
 }
 
@@ -199,16 +225,19 @@ unsafe extern "C" fn send_order(
     call: *const AxCall,
 ) -> i32 {
     let r = &*r;
-    invoke(handle, call, |broker, call| {
-        let py = broker.py();
+    invoke(call, |py, call| {
+        let broker = (&*handle.cast::<Adapter>()).broker.bind(py);
         let options = PyDict::new(py);
         options.set_item("instrument", text(&r.instrument)?)?;
         options.set_item("offset_flag", text(&r.offset)?)?;
         options.set_item("position_side", text(&r.position_side)?)?;
         options.set_item("reduce_only", r.reduce_only != 0)?;
         options.set_item("execution_id", text(&r.execution_id)?)?;
-        let direction = codec::member(py, "OrderDirection", text(&r.direction)?)?;
-        let kind = codec::member(py, "OrderType", text(&r.order_type)?)?;
+        let enums = py.import("axile.shared.constants.trading")?;
+        let direction = enums
+            .getattr("OrderDirection")?
+            .call1((text(&r.direction)?,))?;
+        let kind = enums.getattr("OrderType")?.call1((text(&r.order_type)?,))?;
         let value = authorized(py, call, |permit| {
             broker.call_method(
                 "send_order",
@@ -216,8 +245,9 @@ unsafe extern "C" fn send_order(
                 Some(&options),
             )
         })?;
-        rows::order(value.cast::<OrderData>()?.get(), |row| {
-            call.receipt.unwrap()(call.ctx, row)
+        rows::order(&value, |row| {
+            call.receipt.unwrap()(call.ctx, row);
+            Ok(())
         })
     })
 }
@@ -228,8 +258,9 @@ unsafe extern "C" fn send_cancel(
     call: *const AxCall,
 ) -> i32 {
     let r = &*r;
-    invoke(handle, call, |broker, call| {
-        let ok = authorized(broker.py(), call, |permit| {
+    invoke(call, |py, call| {
+        let broker = (&*handle.cast::<Adapter>()).broker.bind(py);
+        let ok = authorized(py, call, |permit| {
             broker
                 .call_method1(
                     "send_cancel",
@@ -243,10 +274,9 @@ unsafe extern "C" fn send_cancel(
                 .is_truthy()
         })?;
         if !ok {
-            call.error.unwrap()(
-                call.ctx,
-                s(r#"{"message":"柜台拒绝撤单","cancel_rejected":true}"#),
-            );
+            let error = PyRuntimeError::new_err("柜台拒绝撤单");
+            error.value(py).setattr("cancel_rejected", true)?;
+            return Err(error);
         }
         Ok(())
     })

@@ -62,17 +62,18 @@ pub(crate) struct Account {
     pub instance: String,
     pub key: String,
     pub broker_type: String,
-    broker_entry: crate::broker_registry::Entry,
+    broker_entry: std::path::PathBuf,
     descriptor: Value,
     pub market_schedule: axile_accounting::market::MarketSchedule,
     pub clock: Arc<clock::Clock>,
+    runtime: tokio::runtime::Handle,
     pub config: Mutex<Value>,
     broker: Mutex<Option<Arc<Broker>>>,
     pub owner: std::sync::Weak<Account>,
     pub ledger: Ledger,
     quotes: Mutex<quotes::Quotes>,
     pub risk: Risk,
-    pub replay: Arc<Replay>,
+    replay: Mutex<Replay>,
     resources: Mutex<()>,
     pub quota: quota::QuotaStream,
     instrument_epoch: Mutex<String>,
@@ -164,7 +165,6 @@ impl Account {
             &json!({"account_id":account_id,"now_ms":clock.ms()}),
         )?;
         clock.install();
-        let replay = Replay::new();
         let account = Arc::new_cyclic(|owner| Self {
             owner: owner.clone(),
             path: database,
@@ -179,6 +179,7 @@ impl Account {
             market_schedule,
             config: Mutex::new(config),
             broker: Default::default(),
+            runtime: tokio::runtime::Handle::current(),
             clock,
             settings,
             #[cfg(not(feature = "python"))]
@@ -186,7 +187,7 @@ impl Account {
             ledger,
             quotes: Default::default(),
             risk: Risk::default(),
-            replay,
+            replay: Mutex::default(),
             resources: Mutex::new(()),
             instrument_epoch: Mutex::default(),
             slot: Gate::default(),
@@ -207,7 +208,7 @@ impl Account {
             closing: AtomicBool::new(false),
             lost: AtomicBool::new(false),
         });
-        account.replay.bind(&account);
+        account.configure_replay();
 
         account.recover()?;
         if !diagnostic {
@@ -342,23 +343,14 @@ impl Account {
 }
 
 impl Account {
-    pub(super) fn changed(&self, source: &str) {
-        use pb::watch_request::Topic::*;
-        let topics: &[_] = match source {
-            "QUOTE" => &[Estimate],
-            "BALANCE" => &[Assets, Estimate],
-            "ORDER" => &[Orders, Activity, Assets, Estimate],
-            "FAILURE" => &[Activity, Orders],
-            "SESSION" => {
-                self.session_changed();
-                return;
-            }
-            "MARKET" => &[Connection, Estimate],
-            _ => return,
-        };
-        for topic in topics {
-            self.notify(*topic);
-        }
+    fn balances_changed(&self) {
+        self.notify(Topic::Assets);
+        self.notify(Topic::Estimate);
+    }
+
+    fn activity_changed(&self) {
+        self.notify(Topic::Orders);
+        self.notify(Topic::Activity);
     }
 }
 

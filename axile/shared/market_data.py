@@ -1,60 +1,28 @@
-"""管理服务内独立于交易 worker 的行情会话。"""
+"""独立行情由 Rust 按接口及行情配置复用会话。"""
 
 from collections.abc import Mapping, Sequence
-from threading import Lock
 
-from loguru import logger
-
-from axile.brokers import get_broker_plugin
-from axile.brokers.market_data import (
-    MarketDataConfiguration,
-    MarketDataSource,
-    MarketDataUnavailable,
-)
+from axile.brokers.market_data import MarketDataUnavailable
+from axile.shared._native import _core
 from axile.shared._native._trading import PriceData
 
 QUOTE_TIMEOUT = 5.0
 
-_sources: dict[tuple[str, MarketDataConfiguration], MarketDataSource] = {}
-_lock = Lock()
-
-
-def market_config(broker_type: str, values: Mapping[str, object]) -> MarketDataConfiguration:
-    """只把行情配置交给数据源，交易会话由账户进程持有。"""
-    configure = get_broker_plugin(broker_type).configure_market_data
-    if configure is None:
-        raise MarketDataUnavailable("该交易接口尚未接入独立行情")
-    return configure(values)
-
-
-def read_market_data(
-    broker_type: str, values: Mapping[str, object], symbols: Sequence[str], *, timeout: float = QUOTE_TIMEOUT
-) -> dict[str, PriceData]:
-    """仅使用行情配置获取快照。"""
-    return read_configured_market_data((broker_type, market_config(broker_type, values)), symbols, timeout=timeout)
-
 
 def read_configured_market_data(
-    key: tuple[str, MarketDataConfiguration], symbols: Sequence[str], *, timeout: float = QUOTE_TIMEOUT
+    broker_type: str, config: Mapping[str, object], symbols: Sequence[str], *, starts: dict[str, int] | None = None
 ) -> dict[str, PriceData]:
-    """使用调用方已构建的配置，从共用行情会话读取快照。"""
-    with _lock:
-        source = _sources.get(key)
-        if source is None:
-            source = _sources[key] = key[1].open()
-    return source.snapshot(symbols, timeout=timeout)
+    """普通行情订阅快照，信号行情还需要各腿的起始时间。"""
+    try:
+        if starts is not None:
+            return _core.public_quotes(broker_type, config, "signal_quotes", {"symbols": symbols, "starts": starts})
+        return _core.public_quotes(
+            broker_type, config, "subscribe", {"symbols": symbols, "contracts": {}, "timeout": QUOTE_TIMEOUT}
+        )
+    except (ConnectionError, RuntimeError) as exc:
+        raise MarketDataUnavailable(str(exc)) from exc
 
 
 def close_market_data() -> None:
-    """释放当前服务使用的独立行情会话。"""
-    from axile.shared._native import _core
-
+    """释放账户进程持有的独立行情源。"""
     _core.close_markets()
-    with _lock:
-        sources = tuple(_sources.values())
-        _sources.clear()
-    for source in sources:
-        try:
-            source.close()
-        except Exception:  # noqa: BLE001 - 单个交易接口失败不阻断其余资源退出
-            logger.warning("独立行情源关闭失败")

@@ -51,53 +51,38 @@ impl Broker {
     }
 
     pub fn quotes(&self, symbols: &[&str], subscribe: bool) -> Result<HashMap<String, PriceData>> {
+        let keys = symbols.iter().map(|&s| s.to_owned()).collect::<Vec<_>>();
+        self.request_quotes(symbols, subscribe, &self.specs(&keys)?)
+    }
+
+    pub fn request_quotes(
+        &self,
+        symbols: &[&str],
+        subscribe: bool,
+        specs: &crate::instrument::Rows,
+    ) -> Result<pricing::Quotes> {
         if symbols.is_empty() {
             return Ok(HashMap::new());
         }
         let a = self.account()?;
-        let keys = symbols
-            .iter()
-            .copied()
-            .map(String::from)
-            .collect::<Vec<_>>();
-        let specs = self.specs(&keys)?;
-        let contracts = specs
-            .iter()
-            .map(|(symbol, row)| {
-                (
-                    symbol,
-                    json!({"exchange":row.exchange,"tick":row.tick,"multiplier":row.multiplier}),
-                )
-            })
-            .collect::<HashMap<_, _>>();
+        let mut contracts = json!({});
+        for &symbol in symbols {
+            if let Some(row) = specs.get(symbol) {
+                contracts[symbol] =
+                    json!({"exchange":row.exchange,"tick":row.tick,"multiplier":row.multiplier});
+            }
+        }
         let out = self.query(
             if subscribe { "subscribe" } else { "quotes" },
             json!({"symbols":symbols,"contracts":contracts}),
         )?;
         let mut result = HashMap::new();
         for q in out.quotes {
-            events::accept_quote(&self.host, &a, &q)?;
-            result.insert(q.row.0.clone(), q);
+            if let Some(q) = events::accept_quote(&a, q, None)? {
+                result.insert(q.row.0.clone(), q);
+            }
         }
         Ok(result)
-    }
-
-    pub fn prices(
-        &self,
-        symbols: &[&str],
-        reference: bool,
-    ) -> Result<HashMap<String, Option<PriceData>>> {
-        let mut quotes = self.quotes(symbols, false)?;
-        Ok(symbols
-            .iter()
-            .map(|&s| {
-                let mut q = quotes.remove(s);
-                if let Some(data) = &mut q {
-                    data.valuation_reference = reference;
-                }
-                (s.to_owned(), q)
-            })
-            .collect())
     }
 
     pub fn reference_quote(&self, symbol: &str) -> Result<PriceData> {
@@ -131,9 +116,14 @@ impl Broker {
             "query_order"
         };
         with_session(&a, false, |s| {
-            let charge = Charge::acquire(s, op, symbol, order, ticket, &Value::Null)?;
+            let charge = Meter::new(s).acquire(op, symbol, order, ticket)?;
             let watermark = a.ledger.lock().order_version();
-            let r = self.request(name, &json!({"symbol":symbol,"order_id":order}), Some(s));
+            let r = self.request(
+                name,
+                &json!({"symbol":symbol,"order_id":order}),
+                Some(s),
+                None,
+            );
             charge.finish(r.as_ref().err(), None)?;
             Ok((r?, watermark))
         })
@@ -142,20 +132,23 @@ impl Broker {
     pub fn refresh_orders(&self, symbol: Option<&str>, ticket: Option<u64>) -> Result<()> {
         let a = self.account()?;
         let (r, watermark) = self.read("open_orders", symbol, None, ticket)?;
-        let before = a.ledger.cursor();
-        let snapshot = a.ledger.replay().map(|replay| (replay, r.orders.clone()));
+        let (mut book, before) = a.ledger.begin_report();
+        let snapshot = a.ledger.replay().map(|replay| {
+            let keys: Vec<_> = r.orders.iter().map(|row| row.0.clone()).collect();
+            (replay, keys)
+        });
+        for row in &r.orders {
+            events::check_day(&book, &row.2.trading_day)?;
+        }
         let (accepted, missing) =
-            a.ledger
-                .lock()
-                .reconcile_orders(r.orders, watermark, false, symbol, a.clock.now())?;
-        if let Some((replay, rows)) = snapshot {
-            let book = a.ledger.lock();
+            book.reconcile_orders(r.orders, watermark, false, symbol, a.clock.now())?;
+        if let Some((replay, keys)) = snapshot {
             for i in accepted {
-                replay.capture_order(&book, &rows[i].clone().into(), "report");
+                replay.capture_order(&book, &keys[i], None, "report");
             }
             replay.capture_invalidated(&missing);
         }
-        if a.ledger.finish(before)? {
+        if a.ledger.finish_report(book, before)? {
             a.orders_changed();
         }
         Ok(())
@@ -164,65 +157,42 @@ impl Broker {
     pub fn reconcile_order(&self, key: &Key, ticket: Option<u64>) -> Result<()> {
         let a = self.account()?;
         let (mut r, watermark) = self.read("order", Some(&key.0), Some(&key.1), ticket)?;
-        if r.orders.len() > 1 || r.orders.first().is_some_and(|o| o.0 != *key) {
+        let Some(row) = r.orders.pop() else {
+            return Ok(());
+        };
+        if !r.orders.is_empty() || row.0 != *key {
             return Err(Error::invalid("委托查询返回的身份不匹配"));
         }
-        let before = a.ledger.cursor();
-        let snapshot = a
-            .ledger
-            .replay()
-            .zip(r.orders.first())
-            .map(|(r, o)| (r, o.clone().into()));
-        let (accepted, _, _) = a.ledger.lock().confirm_order(
-            key.clone(),
-            r.orders.pop(),
-            watermark,
-            a.clock.now(),
-            ticket.is_none(),
-        )?;
-        if let Some((r, o)) = snapshot.filter(|_| accepted) {
-            r.capture_order(&a.ledger.lock(), &o, "report");
-        }
-        if a.ledger.finish(before)? {
-            a.orders_changed();
-        }
-        Ok(())
+        events::accept_order(&a, row, Some(watermark))
     }
 
-    pub fn recent(&self, name: &str, symbol: Option<&str>) -> Result<Response> {
-        let (mut r, _) = self.read(name, symbol, None, None)?;
-        if name == "recent_trades" {
-            self.identify(&mut r.trades, symbol)?;
-        }
-        Ok(r)
-    }
-
-    fn identify(&self, rows: &mut [TradeRow], symbol: Option<&str>) -> Result<()> {
+    fn identify(&self, fills: &mut [Fill], symbol: Option<&str>) -> Result<()> {
         let a = self.account()?;
         if a.descriptor()["settlement_queries"] != true {
             return Ok(());
         }
-        for row in rows.iter_mut() {
-            normalize_fill(row);
+        for fill in fills.iter_mut() {
+            normalize_fill(&mut fill.row);
         }
         let missing = {
             let book = a.ledger.lock();
-            rows.iter().any(|r| book.trade_order(r).is_none())
+            fills
+                .iter()
+                .any(|fill| book.trade_order(&fill.row).is_none())
         };
         if missing {
-            let orders = self.read("recent_orders", symbol, None, None)?.0.orders;
-            {
-                let mut book = a.ledger.lock();
-                for o in orders {
-                    book.session.associate_order(&o.0, &o.2)?;
-                }
-                book.settle_trades();
+            let orders = self.recent_orders(symbol)?;
+            let (mut book, before) = a.ledger.begin_report();
+            for o in orders {
+                events::check_day(&book, &o.2.trading_day)?;
+                book.session.associate_order(&o.0, &o.2)?;
             }
-            a.ledger.publish_trades()?;
+            book.settle_trades();
+            a.ledger.finish_report(book, before)?;
             a.orders_changed();
         }
         let book = a.ledger.lock();
-        for row in rows {
+        for Fill { row, .. } in fills {
             row.1 .0 = book
                 .trade_order(row)
                 .ok_or_else(|| Error::invalid("成交缺少唯一可验证的委托关联"))?;
@@ -230,12 +200,23 @@ impl Broker {
         Ok(())
     }
 
-    pub fn order_trades(&self, key: &Key) -> Result<Vec<TradeRow>> {
-        let (mut r, _) = self.read("order_trades", Some(&key.0), Some(&key.1), None)?;
-        self.identify(&mut r.trades, Some(&key.0))?;
-        r.trades.retain(|t| t.0 .0 == key.0 && t.1 .0 == key.1);
-        Ok(r.trades)
+    fn order_fills(&self, key: &Key, ticket: Option<u64>) -> Result<Vec<Fill>> {
+        let (response, _) = self.read("order_trades", Some(&key.0), Some(&key.1), ticket)?;
+        let mut fills = response.trades.unwrap_or_default();
+        self.identify(&mut fills, Some(&key.0))?;
+        fills.retain(|f| f.row.0 .0 == key.0 && f.row.1 .0 == key.1);
+        Ok(fills)
     }
+
+    #[cfg(feature = "python")]
+    pub fn order_trades(&self, key: &Key) -> Result<Vec<TradeRow>> {
+        Ok(self
+            .order_fills(key, None)?
+            .into_iter()
+            .map(|f| f.row)
+            .collect())
+    }
+
     pub fn rates(&self, name: &str, symbol: &str) -> Result<Value> {
         let spec = self
             .specs(&[symbol.into()])?
@@ -247,22 +228,22 @@ impl Broker {
     }
     pub fn repair_order_trades(&self, key: &Key, ticket: Option<u64>) -> Result<()> {
         let a = self.account()?;
-        let (mut r, _) = self.read("order_trades", Some(&key.0), Some(&key.1), ticket)?;
-        self.identify(&mut r.trades, Some(&key.0))?;
-        for (row, asset) in r.trades.into_iter().zip(r.trade_assets) {
-            if row.0 .0 == key.0 && row.1 .0 == key.1 {
-                events::accept_trade(&a, row, None, &asset, None)?;
-            }
+        for fill in self.order_fills(key, ticket)? {
+            events::accept_trade(&a, fill, None)?;
         }
         Ok(())
     }
 
     pub fn repair_trades(&self) -> Result<Vec<Value>> {
         let a = self.account()?;
-        let fills = self.read("recent_trades", None, None, None)?.0.trades;
+        let fills = self
+            .read("recent_trades", None, None, None)?
+            .0
+            .trades
+            .unwrap_or_default();
         let keys = fills
             .iter()
-            .map(|r| r.0 .0.clone())
+            .map(|r| r.row.0 .0.clone())
             .collect::<HashSet<_>>()
             .into_iter()
             .collect::<Vec<_>>();
@@ -270,8 +251,10 @@ impl Broker {
         let day = a.ledger.lock().current_trading_day().to_owned();
         let mut seen = HashSet::new();
         let mut result = Vec::new();
-        for ((symbol, date, exchange, id), (_, time, volume, price, _), info, _) in fills {
-            if day != date || date.is_empty() || exchange.is_empty() || time.is_empty() {
+        for ((symbol, date, exchange, id), (_, time, volume, price, _), info, _) in
+            fills.into_iter().map(|f| f.row)
+        {
+            if day != date || date.is_empty() || exchange.is_empty() {
                 return Err(Error::invalid("柜台成交信息不完整，无法补录"));
             }
             let key = format!("{exchange}:{date}:{symbol}:{id}");
@@ -287,60 +270,62 @@ impl Broker {
     pub fn cancel_order(
         &self,
         key: &Key,
-        event: &str,
+        manual_event: Option<&str>,
         ticket: Option<u64>,
         before: &mut (dyn FnMut() -> Result<()> + Send),
-    ) -> Result<bool> {
+    ) -> Result<()> {
         let a = self.account()?;
         let book = &a.ledger;
         if !book.begin_cancel(key.clone()) {
-            return if event.is_empty() {
-                Ok(false)
-            } else {
-                Err(Error::unavailable("该委托已有撤单请求在途"))
-            };
+            return Err(Error::unavailable("该委托已有撤单请求在途"));
         }
-        let result = with_session(&a, false, |s| {
-            let charge = Charge::acquire(
-                s,
-                "cancel_order",
-                Some(&key.0),
-                Some(&key.1),
-                ticket,
-                &Value::Null,
-            )?;
+        let event = manual_event.map_or_else(crate::runtime::id, str::to_owned);
+        let mut authorized = false;
+        let mut result = with_session(&a, false, |s| {
+            let charge =
+                Meter::new(s).acquire("cancel_order", Some(&key.0), Some(&key.1), ticket)?;
             let identity = book
                 .lock()
                 .session
                 .get(key)
-                .and_then(|o| o.row(key).2.native_identity);
+                .and_then(|o| o.info.native_identity.clone());
             let id = serde_json::to_string(&identity)?;
             let r = AxCancelRequest {
                 symbol: S::borrow(&key.0),
                 order_id: S::borrow(&key.1),
-                event_id: S::borrow(event),
+                event_id: S::borrow(&event),
                 identity: S::borrow(&id),
             };
             let mut send = || {
-                self.cancel(s, &r, &mut |_| {
+                let receipt = self.cancel(s, &r, &mut |_| {
                     before()?;
                     if a.market_schedule == axile_accounting::market::MarketSchedule::CnStock
                         && !a.stock_cancel_allowed()
                     {
-                        return Err(Error::unavailable(
+                        return Err(Error::blocked(
+                            "COMMON.CANCEL.RESTRICTED",
                             "当前股票交易阶段不允许撤单，保留原委托并继续核实终态",
                         ));
                     }
-                    charge.confirm()
-                })
+                    charge.confirm()?;
+                    authorized = true;
+                    Ok(())
+                })?;
+                if let Some(row) = receipt {
+                    if row.0 != *key {
+                        return Err(Error::invalid("撤单回执身份不匹配"));
+                    }
+                    events::accept_order(&a, row, None)?;
+                }
+                Ok(())
             };
             let result = if let Some(replay) = book.replay() {
                 let fields = json!({"operation":"cancel_order","symbol":key.0,"order_id":key.1});
-                let execution = if event.is_empty() {
-                    s.identity.execution_id.as_deref()
-                } else {
-                    None
-                };
+                let execution = s
+                    .identity
+                    .execution_id
+                    .as_deref()
+                    .filter(|_| manual_event.is_none());
                 replay.command(execution, fields, send, |fields, _| {
                     fields["success"] = json!(true)
                 })
@@ -348,32 +333,30 @@ impl Broker {
                 send()
             };
             charge.finish(result.as_ref().err(), Some(key.1.clone()))?;
-            let response = result?;
-            if let Some(row) = response.orders.into_iter().next() {
-                if row.0 != *key {
-                    return Err(Error::invalid("撤单回执身份不匹配"));
-                }
-                events::accept_order(&a, row)?;
-            }
+            result?;
             book.expire_orders();
-            Ok(true)
+            Ok(())
         });
         book.end_cancel(key);
-        if let Err(e) = &result {
-            let rejected = e.details["cancel_rejected"] == true;
+        if let Err(e) = &mut result {
+            let outcome = if e.details["cancel_rejected"] == true {
+                "rejected"
+            } else if authorized {
+                e.details["cancel_unknown"] = json!(true);
+                "unknown"
+            } else {
+                "blocked"
+            };
             book.lock().record_failure((
-                event.into(),
+                event,
                 "cancel_order".into(),
-                if rejected { "rejected" } else { "unknown" }.into(),
+                outcome.into(),
                 key.0.clone(),
                 Some(key.1.clone()),
                 e.message.clone(),
                 a.clock.now(),
             ));
-            a.changed("FAILURE");
-            if rejected {
-                return Ok(false);
-            }
+            a.activity_changed();
         }
         result
     }
@@ -384,9 +367,6 @@ use axile_accounting::assets::Header;
 type Prices = (Vec<pricing::PricedTarget>, HashMap<String, Value>);
 
 impl Broker {
-    pub fn connected(&self) -> Result<bool> {
-        Ok(self.state()?["connected"] == true)
-    }
     pub fn select_equity(&self, symbols: Option<HashSet<String>>) -> Result<bool> {
         Ok(self.query("select_equity", json!(symbols))?.value == true)
     }
@@ -403,10 +383,41 @@ impl Broker {
         Ok(self.reference_quote(symbol)?.payload())
     }
     pub(in crate::runtime) fn recent_orders(&self, symbol: Option<&str>) -> Result<Vec<OrderRow>> {
-        Ok(self.recent("recent_orders", symbol)?.orders)
+        Ok(self.read("recent_orders", symbol, None, None)?.0.orders)
     }
-    pub(in crate::runtime) fn recent_trades(&self, symbol: Option<&str>) -> Result<Vec<TradeRow>> {
-        Ok(self.recent("recent_trades", symbol)?.trades)
+    pub(super) fn recent_fills(&self, symbol: Option<&str>) -> Result<Vec<Fill>> {
+        let mut fills = self
+            .read("recent_trades", symbol, None, None)?
+            .0
+            .trades
+            .unwrap_or_default();
+        self.identify(&mut fills, symbol)?;
+        Ok(fills)
+    }
+
+    pub(in crate::runtime) fn sync_trades(
+        &self,
+        symbol: Option<&str>,
+        errors: &mut Vec<String>,
+    ) -> Result<usize> {
+        let a = self.account()?;
+        let mut fills = self.recent_fills(symbol)?;
+        let count = fills.len();
+        if a.uses_catalog() {
+            let keys = fills
+                .iter()
+                .map(|f| format!("{}.{}", f.row.0 .2, f.row.0 .0))
+                .collect::<Vec<_>>();
+            let specs = crate::instrument::load(&a.path, "", &keys)?;
+            for (fill, key) in fills.iter_mut().zip(keys) {
+                if let Some(spec) = specs.get(&key) {
+                    fill.unit = Some(spec.multiplier);
+                }
+            }
+        }
+        a.ledger
+            .trades(fills.into_iter().map(|f| (f.row, f.unit)), errors)?;
+        Ok(count)
     }
     pub(in crate::runtime) fn history_prices(
         &self,
@@ -422,12 +433,6 @@ impl Broker {
         Ok(serde_json::from_value(
             self.query("history_trades", json!(orders))?.value,
         )?)
-    }
-    pub(in crate::runtime) fn split_positions(&self) -> Result<bool> {
-        Ok(self.state()?["split_positions"] == true)
-    }
-    pub(in crate::runtime) fn account_mark(&self) -> Result<Value> {
-        Ok(self.state()?["account_mark"].take())
     }
     pub(in crate::runtime) fn plan_prices(
         &self,
@@ -447,7 +452,7 @@ impl Broker {
                 .map(|(s, _)| s.to_string())
                 .collect::<Vec<_>>(),
         )?;
-        let mut quotes = self.prices(&symbols, false)?;
+        let mut quotes = self.request_quotes(&symbols, false, &instruments)?;
         let pricing = pricing::Pricing::new(&account, assets, prices.iter().copied(), &quotes)?;
         let mut inputs = Vec::new();
         let mut rejected = HashMap::new();
@@ -456,7 +461,7 @@ impl Broker {
                 facts["trade_rules"].get(symbol),
                 facts["target_mode"] == "quantity",
             );
-            let quote = quotes.remove(symbol).flatten();
+            let quote = quotes.remove(symbol);
             match pricing.price(
                 symbol,
                 weight,

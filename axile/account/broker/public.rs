@@ -1,4 +1,4 @@
-//! Public data sessions share no trading credentials or account state.
+//! 独立行情只接收清单声明的字段，不持有交易账户。
 use super::*;
 use std::{collections::HashMap, sync::LazyLock};
 
@@ -17,10 +17,10 @@ pub(in crate::runtime) fn close() {
 }
 
 pub(in crate::runtime) fn read(
-    entry: &Entry,
+    entry: &Path,
     info: &Value,
     id: &str,
-    config: Value,
+    source: &Value,
     operation: &str,
     args: &Value,
 ) -> Result<Response> {
@@ -30,26 +30,43 @@ pub(in crate::runtime) fn read(
     ) {
         return Err(Error::invalid("未知的公开行情查询"));
     }
-    let key = (id.to_owned(), config);
-    let market = {
-        let mut markets = MARKETS.lock().unwrap();
-        if let Some(m) = markets.get(&key) {
-            m.clone()
-        } else {
-            let preset = info["defaults"]["account_control_preset"]
-                .as_str()
-                .unwrap_or("default");
-            let (broker, session) = Broker::standalone(entry, id, key.1.clone(), preset, true)?;
-            let market = Arc::new(Market {
-                broker,
-                session,
-                connected: Mutex::new(false),
-            });
-            markets.insert(key.clone(), market.clone());
-            market
+    let mut config = json!({});
+    for key in info["market_fields"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        if let Some(v) = source.get(key) {
+            config[key] = v.clone();
         }
+    }
+    let key = (id.to_owned(), config);
+    let cached = MARKETS.lock().unwrap().get(&key).cloned();
+    let market = if let Some(market) = cached {
+        market
+    } else {
+        let preset = info["defaults"]["account_control_preset"]
+            .as_str()
+            .unwrap_or("default");
+        // 插件初始化和销毁期间不能持有全局缓存锁。
+        let (broker, session) = Broker::standalone(entry, id, key.1.clone(), preset, true)?;
+        let market = Arc::new(Market {
+            broker,
+            session,
+            connected: Mutex::new(false),
+        });
+        let mut markets = MARKETS.lock().unwrap();
+        markets
+            .entry(key.clone())
+            .or_insert_with(|| market.clone())
+            .clone()
     };
-    let request = |op, params: &Value| market.broker.request(op, params, Some(&market.session));
+    let request = |op, params: &Value| {
+        market
+            .broker
+            .request(op, params, Some(&market.session), None)
+    };
     let result = (|| {
         if operation == "subscribe" {
             let mut connected = market.connected.lock().unwrap();
@@ -75,33 +92,26 @@ pub(in crate::runtime) fn read(
     result
 }
 
-// Account RPC and the setup process must apply the same public-field projection.
-pub(in crate::runtime) fn query(entry: &Entry, info: &Value, req: &Value) -> Value {
+pub(in crate::runtime) fn query(entry: &Path, info: &Value, req: &Value) -> Value {
     let id = req["broker_type"].as_str().unwrap_or_default();
     let op = req["op"].as_str().unwrap_or_default();
     let result = (|| -> Result<Value> {
         if op == "income" {
-            return Ok(read(entry, info, id, json!({}), "income_start", &Value::Null)?.value);
+            return Ok(read(entry, info, id, &Value::Null, "income_start", &Value::Null)?.value);
         }
         let source = &req[if op == "quotes" {
             "config"
         } else {
             "account_config"
         }];
-        let fields = info["market_fields"]
-            .as_array()
-            .ok_or_else(|| Error::invalid("该交易接口不支持独立行情"))?;
-        let mut config = json!({});
-        for key in fields.iter().filter_map(Value::as_str) {
-            if let Some(v) = source.get(key) {
-                config[key] = v.clone();
-            }
+        if !info["market_fields"].is_array() {
+            return Err(Error::invalid("该交易接口不支持独立行情"));
         }
         match op {
             "quotes" => {
                 let args =
                     json!({"symbols":req["symbols"],"contracts":{},"timeout":req["timeout"]});
-                let response = read(entry, info, id, config, "subscribe", &args)?;
+                let response = read(entry, info, id, source, "subscribe", &args)?;
                 let mut rows = json!({});
                 for row in response.quotes {
                     rows[&row.row.0] = row.payload();
@@ -115,8 +125,7 @@ pub(in crate::runtime) fn query(entry: &Entry, info: &Value, req: &Value) -> Val
                     .ok_or_else(|| Error::invalid("缺少收盘时间"))?;
                 for (symbol, times) in closes {
                     let args = json!({"symbol":symbol,"closes":times,"currency":req["currency"]});
-                    let mut rates =
-                        read(entry, info, id, config.clone(), "history_prices", &args)?.value;
+                    let mut rates = read(entry, info, id, source, "history_prices", &args)?.value;
                     rates
                         .as_object_mut()
                         .ok_or_else(|| Error::invalid("历史行情无效"))?

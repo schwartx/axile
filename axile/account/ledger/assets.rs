@@ -4,8 +4,7 @@ use crate::runtime::codec::{copy_dict, index_dict, index_row, observed};
 use axile_accounting::{
     assets::{self, BasisRow, Detail, FeeRow, Header, Index, Settlement},
     resident::PositionRow,
-    valuation::{self, FuturesQuote},
-    TotalsInput,
+    valuation, TotalsInput,
 };
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 use serde_json::Value;
@@ -307,6 +306,10 @@ assets_fields! { snapshot PyAssets [] |assets, py| {
     contract_state: assets.contract_state(py)?,
     raw: assets.raw(),
 }
+    fn _basis_json(&self) -> PyResult<String> {
+        let basis = axile_accounting::assets::map_payload(self.basis()?, |raw| raw.for_display().to_owned());
+        serde_json::to_string(&basis).map_err(|e| PyValueError::new_err(e.to_string()))
+    }
     #[new]
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature=(*, available_cash, total_asset, market_value, positions=None, currency="CNY",
@@ -434,24 +437,6 @@ assets_fields! { snapshot PyAssets [] |assets, py| {
             values.set_item(key, index_dict(py, row)?)?;
         }
         Ok(values)
-    }
-    #[pyo3(signature=(quotes, local=None))]
-    fn valued_futures(
-        &self,
-        py: Python<'_>,
-        quotes: HashMap<String, FuturesQuote>,
-        local: Option<(String, String, Option<String>)>,
-    ) -> PyResult<Self> {
-        let positions = self.positions.iter().map(|position| {
-            let pos = position.get();
-            let row = valuation::futures_position(&pos.row, &quotes).map_err(super::error)?;
-            pos.with_detail(py, row)
-        }).collect::<PyResult<_>>()?;
-        let mut next = self.with_positions(py, positions);
-        if let Some((source, day, stamp)) = local {
-            valuation::local_positions(&mut next.row, source, day, stamp);
-        }
-        Ok(next)
     }
     fn with_unit_values(
         slf: Py<Self>,

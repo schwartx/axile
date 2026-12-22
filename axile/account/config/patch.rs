@@ -87,22 +87,23 @@ fn symbols(value: &mut Value, old: &Value, futures: bool) -> Result<()> {
     Ok(())
 }
 
-fn validate(data: &mut Map<String, Value>, current: &Value) -> Result<Value> {
+fn validate(data: &mut Map<String, Value>, current: &Value, mut futures: bool) -> Result<Value> {
     let mut plugins = json!({});
+    let controls = data.contains_key("forbidden_symbols") || data.contains_key("risk_symbols");
     if let Some(broker) = data.get_mut("broker_type") {
         let name = broker
             .as_str()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| Error::invalid("交易接口标识必须是非空字符串"))?;
-        *broker = name.to_lowercase().into();
+        let name = name.to_lowercase();
+        if controls && current["broker_type"] != name {
+            let (_, info) = crate::broker_registry::resolve(&name)?;
+            futures =
+                crate::instrument::is_domestic_future(info["instrument_kind"].as_str().unwrap());
+        }
+        *broker = name.into();
     }
-    let futures = matches!(
-        data.get("broker_type")
-            .unwrap_or(&current["broker_type"])
-            .as_str(),
-        Some("ctp" | "tq")
-    );
     let cron = data.contains_key("cron_expr");
     for (key, value) in data {
         let valid = match key.as_str() {
@@ -235,11 +236,11 @@ fn py_settings(current: &Value) -> Value {
     settings
 }
 
-pub(super) fn prepare(current: &Value, patch: &mut Value) -> Result<bool> {
+pub(super) fn prepare(current: &Value, patch: &mut Value, futures: bool) -> Result<bool> {
     let data = patch
         .as_object_mut()
         .ok_or_else(|| Error::invalid("配置必须是对象"))?;
-    let fields = validate(data, current)?;
+    let fields = validate(data, current, futures)?;
     let has_plugins =
         !fields.as_object().unwrap().is_empty() || data.contains_key("account_config");
     let dependent = has_plugins

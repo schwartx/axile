@@ -1,86 +1,130 @@
-//! 原生交易接口与 Python 交易接口使用同一套账户额度、预留凭据和审计计数器。
+//! 每次柜台请求扣额一次。下单和撤单还须在实际发送前消费许可。
 use super::{counters::Counters, dispatch::current_command, session::Session};
-use crate::runtime::{Account, Error, Result};
-use serde_json::{json, Value};
+use crate::runtime::{execution::executor::Executor, Account, Error, Result};
+use axile_accounting::{control::Progress, engine::Command};
+use std::sync::Arc;
+use tokio::sync::Notify;
 
 pub(crate) struct Charge {
     session: Session,
     index: usize,
-    operation: String,
 }
 
-impl Charge {
-    pub fn acquire(
-        session: &Session,
+// 在发起请求的线程捕获来源和执行命令。柜台可在自己的线程上调用 meter。
+pub(crate) struct Meter<'a> {
+    session: &'a Session,
+    command: Option<(Arc<Executor>, Arc<Command>)>,
+    source: String,
+}
+
+impl<'a> Meter<'a> {
+    pub fn new(session: &'a Session) -> Self {
+        Self {
+            session,
+            command: current_command(&session.identity.instance_id),
+            source: session.operation_source(),
+        }
+    }
+
+    fn reserve(
+        &self,
         op: &str,
         symbol: Option<&str>,
         order: Option<&str>,
         ticket: Option<u64>,
-        fields: &Value,
-    ) -> Result<Self> {
-        let identity = &session.identity;
-        let id = &identity.instance_id;
-        let scope = current_command(id);
-        let validate = || match &scope {
+    ) -> Result<usize> {
+        if !axile_storage::operations().any(|name| name == op) {
+            return Err(Error::invalid(format!("未知账户指令: {op}")));
+        }
+        let session = self.session;
+        let id = &session.identity.instance_id;
+        let validate = || match &self.command {
             Some((engine, cmd)) => {
                 Ok(engine.authorize_request(cmd, id, op, symbol, ticket, order)?)
             }
             None if ticket.is_some() => Err(Error::invalid("缺少预留额度凭据")),
             None => Ok((None, false, None)),
         };
-        let index = Counters::acquire(
-            &session.risk,
-            id,
-            &session.operation_source(),
-            op,
-            symbol,
-            order,
-            validate()?,
-            |checkpoint, check| -> Result<()> {
-                if let Some(a) = session.account.as_ref().filter(|_| checkpoint) {
-                    if let Some(control) = &a.control {
-                        a.book
-                            .read(|book| control.checkpoint(book.interruption()))?;
-                    }
+        let (deadline, cleanup, reserved) = validate()?;
+        let mut ms = session.clock.ms();
+        let key = session
+            .risk
+            .lock()
+            .unwrap()
+            .flow
+            .enqueue_operation(id, reserved, op, symbol, ms, deadline)?;
+        let mut waiter = None;
+        let result = (|| loop {
+            if !cleanup {
+                session.checkpoint()?;
+            }
+            if reserved.is_some() {
+                validate()?;
+            }
+            ms = session.clock.ms();
+            let now = session.clock.monotonic();
+            let mut state = session.risk.lock().unwrap();
+            match state
+                .flow
+                .progress_operation(id, key, &self.source, order, ms, now)?
+            {
+                Progress::Timeout => {
+                    return Err(Error::new(
+                        tonic::Code::DeadlineExceeded,
+                        "等待账户流控额度超时",
+                    ))
                 }
-                if check {
-                    validate()?;
+                Progress::Complete(index) => return Ok(index),
+                Progress::Wait(delay) => {
+                    let event = waiter.get_or_insert_with(|| {
+                        let event = Arc::new(Notify::new());
+                        state.waiters.insert(key.1, event.clone());
+                        event
+                    });
+                    state.signal(state.flow.quota.next(ms));
+                    drop(state);
+                    session.runtime.block_on(Counters::wait(
+                        event,
+                        &session.clock,
+                        delay.map(|d| now + d),
+                    ));
                 }
-                Ok(())
-            },
-            &session.clock,
-            |event, until| {
-                tokio::runtime::Handle::current().block_on(Counters::wait(
-                    event,
-                    &session.clock,
-                    until,
-                ))
-            },
-        )?;
-        let input = fields
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(k, v)| (k.clone(), v.clone().into()))
-            .collect();
-        let mut risk = session.risk.lock().unwrap();
-        if let Some(message) = risk.control_fields(identity, index, input)? {
-            let mut error = Error::unavailable(message);
-            error.details["code"] = json!("COMMON.ACCOUNT_CONTROL.BLOCKED");
-            return Err(error);
+            }
+        })();
+        let mut state = session.risk.lock().unwrap();
+        let next = state.flow.quota.release(key, ms);
+        state.waiters.remove(&key.1);
+        state.signal(next);
+        result
+    }
+
+    pub fn acquire(
+        &self,
+        op: &str,
+        symbol: Option<&str>,
+        order: Option<&str>,
+        ticket: Option<u64>,
+    ) -> Result<Charge> {
+        let session = self.session;
+        let identity = &session.identity;
+        let index = self.reserve(op, symbol, order, ticket)?;
+        let risk = session.risk.lock().unwrap();
+        if let Some(message) = risk.blocked(identity, index)? {
+            return Err(Error::blocked("COMMON.ACCOUNT_CONTROL.BLOCKED", message));
         }
         if let Some(account) = &session.account {
             account
                 .stream
                 .publish(risk.control_mirror(identity, index)?);
         }
-        Ok(Self {
+        Ok(Charge {
             session: session.clone(),
             index,
-            operation: op.into(),
         })
     }
+}
 
+impl Charge {
     pub fn confirm(&self) -> Result<()> {
         let s = &self.session;
         s.risk.lock().unwrap().confirm(
@@ -92,27 +136,23 @@ impl Charge {
     }
 
     pub fn finish(self, error: Option<&Error>, order_id: Option<String>) -> Result<()> {
-        let s = &self.session;
         let limit = error
             .and_then(|e| e.details["limited_until"].as_i64())
             .map(|t| ("*", t));
-        let outcome = if error.is_some() {
-            "downstream_error"
-        } else {
-            match self.operation.as_str() {
-                "place_order" | "cancel_order" => "submitted",
-                "query_order" | "query_trades" | "query_positions" | "query_account" => "fetched",
-                _ => "accepted",
-            }
-        };
-        let result = s.risk.lock().unwrap().finish(
-            &s.identity.instance_id,
-            self.index,
-            outcome.into(),
-            order_id,
-            limit,
-        );
-        result
+        self.record(error.is_some(), order_id, limit)
+    }
+
+    pub(super) fn record(
+        &self,
+        failed: bool,
+        order_id: Option<String>,
+        limit: Option<(&str, i64)>,
+    ) -> Result<()> {
+        let s = &self.session;
+        s.risk
+            .lock()
+            .unwrap()
+            .finish(&s.identity.instance_id, self.index, failed, order_id, limit)
     }
 }
 

@@ -176,7 +176,7 @@ impl Resident {
         self.settle_trades();
         let delivered = self.book_trade(row, terms);
         if let Some((order, sampled)) = report {
-            self.accept_report(order, None, false, false, None, sampled)?;
+            self.accept_report(order, None, false, None, sampled)?;
         }
         Ok(delivered)
     }

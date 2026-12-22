@@ -1,8 +1,8 @@
 # Rust SQLite 存储边界
 
-Python CLI 通过 PyO3（`abi3-py312`）在主进程启动 Rust 服务。Axum 处理 HTTP、WebSocket、SSE 和静态资源。Tokio 运行后台任务和通知投递，Supervisor 管理各账户子进程。脚本校验、算法元数据、交易接口插件和自定义通知脚本按需调用 Python。首次需要交易接口信息时，Rust 缓存插件声明、市场和账户字段。启动监听、读取静态资源和健康检查均不依赖插件加载。
+Python CLI 通过 PyO3（`abi3-py312`）在主进程启动 Rust 服务。Axum 处理 HTTP、WebSocket、SSE 和静态资源。Tokio 运行后台任务和通知投递，Supervisor 管理各账户子进程。脚本校验、算法元数据、Python 交易接口和自定义通知脚本按需调用 Python。首次需要交易接口信息时，Rust 缓存插件声明、市场和账户字段。启动监听、读取静态资源和健康检查均不依赖插件加载。
 
-SQLite 初始化、迁移、查询和业务写入由 Rust 负责。`scripts/build_native_analysis.py` 构建一个 `_core` 扩展，其中的 `_trading` 子模块提供实盘与仿真共用的账户账本、执行引擎、流控、模拟撮合和跟随结算。
+SQLite 初始化、迁移、查询和业务写入由 Rust 负责。`scripts/build_native_analysis.py` 构建一个 `_core` 扩展，其中的 `_trading` 子模块提供独立账本、策略上下文和离线校验接口。账户进程由 Rust 核心管理账本、执行引擎、流控和回放，所有柜台通过 `axile_broker.h` 加载。Python 交易接口的 PyO3 适配器由 `scripts/build_python_adapter.sh` 单独构建。
 
 ## 调用与事务
 

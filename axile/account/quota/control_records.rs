@@ -2,31 +2,12 @@
 use super::*;
 
 impl Counters {
-    pub(super) fn remember_fields(
-        &mut self,
-        id: &str,
-        index: usize,
-        fields: MetadataFields,
-    ) -> Result<()> {
-        let state = self
-            .1
-            .get_mut(id)
-            .ok_or_else(|| Error::internal("流控会话已结束"))?;
-        for i in self.0.controls.get_mut(id).unwrap().expired.drain(..) {
-            state.fields.remove(&i);
-        }
-        if !fields.is_empty() {
-            state.fields.insert(index, fields);
-        }
-        Ok(())
-    }
-
     pub(super) fn deltas_for(
         session: &ControlSession,
         io: &Identity,
-        id: &str,
         index: Option<usize>,
     ) -> Result<Vec<wire::Delta>> {
+        let id = &io.instance_id;
         let execution = io.execution_id.as_deref().unwrap();
         let account = io.account_id.unwrap() as i64;
         Ok(session
@@ -64,9 +45,7 @@ impl Counters {
     }
 
     pub(super) fn event(
-        &self,
         io: &Identity,
-        id: &str,
         session: &ControlSession,
         i: usize,
         row: &AuditRow,
@@ -74,7 +53,6 @@ impl Counters {
         let (receipt, source, outcome, order) = row;
         let ((_, priority, op, symbol, entered), ms, waits, blocked, warning) = receipt;
         let mut data = wire::Metadata {
-            fields: self.1[id].fields.get(&i).cloned().unwrap_or_default(),
             order_id: order.clone(),
             ..Default::default()
         };
@@ -98,6 +76,7 @@ impl Counters {
             data.account_control_hit = Some(detail(io, session, op, symbol.as_deref(), *ms, h)?);
         }
         let (date, created) = session.control_timestamp(*ms)?;
+        let id = &io.instance_id;
         let execution = io.execution_id.as_ref().unwrap();
         let account = io.account_id.unwrap() as i64;
         if let Some((used, limit, percent, threshold)) = warning {

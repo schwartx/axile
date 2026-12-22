@@ -1,5 +1,5 @@
 //! 账本行的不可变 Python 视图。查询结果拥有该时点的数据，不能借用随后会更新的实体。
-pub(crate) use super::{OrderData as PyOrder, TradeData as PyTrade};
+pub(crate) use super::OrderData as PyOrder;
 use crate::runtime::codec::{conversion, evidence, member, observed, PriceValueConversion};
 use axile_accounting::activity::{self, NativeIdentity};
 use pyo3::prelude::*;
@@ -201,6 +201,20 @@ order_fields! { snapshot PyOrder [execution_id] |order, py| {
     fn __repr__(&self) -> String {
         let ((symbol, id), (direction, _, volume, price, status, ..), ..) = &self.row;
         format!("Order(id={id}, symbol={symbol}, {direction} {volume} @ {price}, status={status})")
+    }
+}
+
+#[pyclass(frozen, name = "Trade", module = "axile.shared._native._trading")]
+pub(crate) struct PyTrade {
+    pub row: activity::TradeRow,
+}
+
+impl From<activity::TradeRow> for PyTrade {
+    fn from(mut row: activity::TradeRow) -> Self {
+        if let Some(id) = row.2.native_trade_id.take() {
+            row.0 .3 = id;
+        }
+        Self { row }
     }
 }
 

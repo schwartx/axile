@@ -19,6 +19,17 @@ from axile.shared.protocol.account_pb2_grpc import AccountServiceStub
 from tests.support._execution_test_support import create_account
 
 
+async def shutdown(stub):
+    """终止请求返回后，账户可能仍在提交执行结果。"""
+    await stub.Terminate(pb.TerminateRequest(), timeout=3)
+    async with asyncio.timeout(5):
+        call = stub.Shutdown(pb.Empty())
+        while await call.code() == grpc.StatusCode.ABORTED:
+            await asyncio.sleep(0.01)
+            call = stub.Shutdown(pb.Empty())
+        await call
+
+
 @asynccontextmanager
 async def account_rpc(path, *, scheduled=False):
     """使用隔离的本机账户服务和可控交易时钟。"""
@@ -37,16 +48,7 @@ async def account_rpc(path, *, scheduled=False):
             try:
                 yield stub, runtime, clock, runtime.instance_id
             finally:
-                await stub.Terminate(pb.TerminateRequest(), timeout=3)
-                async with asyncio.timeout(5):
-                    while True:
-                        try:
-                            await stub.Shutdown(pb.Empty())
-                            break
-                        except grpc.aio.AioRpcError as exc:
-                            if exc.code() != grpc.StatusCode.ABORTED:
-                                raise
-                            await asyncio.sleep(0.01)
+                await shutdown(stub)
                 await asyncio.to_thread(runtime.wait)
     finally:
         set_default_clock(before)

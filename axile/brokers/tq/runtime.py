@@ -182,11 +182,6 @@ class TQRuntime:
                 self._connection.close()
                 raise
 
-    @property
-    def startup_pending(self) -> bool:
-        """判断 SDK 初始化是否仍在进行。"""
-        return not self._ready.is_set()
-
     def wait_ready(self, timeout: float) -> None:
         """有界等待已启动的 SDK 初始化，等待超时不重建会话。"""
         if not self._ready.wait(timeout):
@@ -224,11 +219,6 @@ class TQRuntime:
         if self._runtime_error is not None:
             return RuntimeError(f"TqSdk 运行时异常停止: {self._runtime_error}")
         return RuntimeError("TqSdk 运行时已经停止")
-
-    def subscription_keys(self) -> tuple[str, ...]:
-        """只返回当前会话已订阅的原生代码。"""
-        with self._quote_condition:
-            return tuple(self._subscriptions)
 
     def subscribe(self, symbols: list[str]) -> None:
         """登记共享订阅；SDK 协程由 owner 的事件泵驱动，不等待首笔行情。"""
@@ -360,7 +350,7 @@ class TQRuntime:
 
         return to_account_assets(self.call(query), {})
 
-    def instrument_specs(self, keys: list[str], by_product: bool) -> list[Instrument]:
+    def instrument_specs(self, keys: list[str], by_product: bool, *, deadline: float | None = None) -> list[Instrument]:
         """按品种或已解析的合约代码读取静态规格，不建立行情订阅。"""
 
         async def request(api: object, deadline: float) -> list[Instrument]:
@@ -377,7 +367,7 @@ class TQRuntime:
             frame = await self._sdk_result(getattr(api, "query_symbol_info")(list(symbols)))
             return [from_tq(row) for row in frame.to_dict(orient="records") if not row["expired"]]
 
-        return self._catalog_command(request, clock_monotonic() + 20)
+        return self._catalog_command(request, clock_monotonic() + 20 if deadline is None else deadline)
 
     def _catalog_command(self, operation: Callable[[object, float], Awaitable[list[T]]], deadline: float) -> list[T]:
         timeout = deadline - clock_monotonic()
@@ -409,9 +399,8 @@ class TQRuntime:
             return await value
         return value
 
-    def query_keys(self, symbols: list[str], timeout: float | None = None, *, send=None) -> list[str]:
-        """按类别查询在市代码，每次 SDK 请求独立计量。"""
-        deadline = clock_monotonic() + (self._command_timeout if timeout is None else timeout)
+    def query_keys(self, symbols: list[str], deadline: float) -> list[str]:
+        """在同一次查询的截止时间内按类别解析在市代码。"""
         requested = set(symbols)
         products = set()
         for symbol in requested:
@@ -436,8 +425,7 @@ class TQRuntime:
         for kind in ("FUTURE", "OPTION"):
             if not requested:
                 break
-            request = partial(self._catalog_command, partial(query, kind), deadline)
-            matches = send("query_instruments", request) if send else request()
+            matches = self._catalog_command(partial(query, kind), deadline)
             for key in matches:
                 requested.difference_update((key, key.split(".", 1)[1]))
             keys.extend(matches)

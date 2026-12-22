@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from threading import Lock
 
 from axile.algorithms.utils.clock import clock_monotonic
-from axile.brokers.market_data import MarketDataStatus, MarketDataUnavailable
+from axile.brokers.market_data import MarketDataUnavailable
 from axile.brokers.tq.converters import to_price_data
 from axile.brokers.tq.runtime import TQRuntime
 from axile.shared._native import Instrument
@@ -51,18 +51,7 @@ class TQMarketData:
         self._config = config
         self._io = Lock()
         self._runtime: TQRuntime | None = None
-        self._state: MarketDataStatus = "uninitialized"
-
-    def status(self) -> MarketDataStatus:
-        """只读行情前置就绪状态。"""
-        runtime = self._runtime
-        if runtime is not None:
-            if not runtime.is_alive():
-                return "unavailable"
-            if runtime.startup_pending:
-                return "connecting"
-            return "ready" if runtime.market_synchronized else "disconnected"
-        return self._state
+        self._closed = False
 
     def snapshot(self, symbols: Sequence[str], *, timeout: float) -> dict[str, PriceData]:
         """等待指定合约的行情快照。"""
@@ -76,7 +65,7 @@ class TQMarketData:
             self._io.release()
 
     def _get_runtime(self, deadline: float) -> TQRuntime:
-        if self._state == "disconnected":
+        if self._closed:
             raise MarketDataUnavailable("天勤行情源已关闭")
         if self._runtime is None or not self._runtime.is_alive():
             self._runtime = TQRuntime(self._config.build_api, market_only=True, wait_for_startup=False)
@@ -89,7 +78,7 @@ class TQMarketData:
     def _read(self, runtime: TQRuntime, symbols: Sequence[str], deadline: float) -> dict[str, PriceData]:
         requested = list(symbols)
         try:
-            keys = runtime.query_keys(requested, self._remaining(deadline))
+            keys = runtime.query_keys(requested, deadline)
             native = Instrument.resolve_keys(requested, keys)
             rows = runtime.quote_snapshots(native, timeout=self._remaining(deadline))
         except RuntimeError:
@@ -125,7 +114,7 @@ class TQMarketData:
     def close(self) -> None:
         """释放独立行情事件泵。"""
         with self._io:
-            self._state = "disconnected"
+            self._closed = True
             runtime, self._runtime = self._runtime, None
             if runtime is not None:
                 runtime.close()

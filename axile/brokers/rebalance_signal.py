@@ -13,11 +13,10 @@ from axile.brokers.contracts import (
     BrokerPlugin,
 )
 from axile.brokers.gm_market_data import GMMarketDataConfig
-from axile.brokers.market_data import MarketDataConfiguration
 from axile.brokers.registry import list_brokers
 from axile.shared._native._trading import Position
 from axile.shared.market import CN_FUTURES, CN_STOCK
-from axile.shared.models.account_config import BaseAccountConfig, validate_connection_endpoint
+from axile.shared.models.account_config import BaseAccountConfig, TQAccountConfig, validate_connection_endpoint
 from axile.shared.order_param_model import OrderParamModel
 
 SIGNAL_BROKER = "rebalance_signal"
@@ -103,26 +102,28 @@ class SignalQuoteSource:
 
     def gm_values(self) -> dict[str, object]:
         """使用与掘金独立行情相同的连接字段。"""
-        return {"token": self.token, "connection_mode": self.connection_mode, "serv_addr": self.serv_addr}
+        return {
+            "token": self.token,
+            "connection_mode": self.connection_mode,
+            "serv_addr": self.serv_addr,
+            "terminal_path": self.terminal_path,
+        }
 
     def gm_config(self) -> GMMarketDataConfig:
         """提取掘金行情终端设置。"""
         return GMMarketDataConfig.from_account_config(self.gm_values(), terminal_path=self.terminal_path)
 
-    def futures_config(self) -> MarketDataConfiguration:
+    def futures_config(self) -> dict[str, str]:
         """从行情草稿构建独立期货行情配置。"""
         if self.kind == "ctp":
-            try:
-                from axile.brokers.ctp_market_data import CtpMarketDataConfig
-            except ImportError as exc:
-                raise ValueError("当前服务未安装 CTP 行情依赖") from exc
-            return CtpMarketDataConfig.from_front(self.md_front)
+            from axile.brokers.ctp_market_data import ctp_market
 
-        from axile.brokers.tq.market_data import TQMarketDataConfig
+            return ctp_market(self.md_front)
 
-        return TQMarketDataConfig.from_account_config(
-            {"tq_username": self.tq_username, "tq_password": self.tq_password}
-        )
+        return {
+            "tq_username": TQAccountConfig.validate_tq_credential(self.tq_username, "tq_username"),
+            "tq_password": TQAccountConfig.validate_tq_credential(self.tq_password, "tq_password"),
+        }
 
     def validate(self) -> None:
         """在保存和试算时校验所选来源的配置。"""

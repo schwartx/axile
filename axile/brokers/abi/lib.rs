@@ -23,3 +23,20 @@ impl AxStr {
             .map_err(|_| "invalid UTF-8 in AxStr")
     }
 }
+
+/// Collect one synchronous JSON response (manifest or host lookup).
+pub fn json_reply(invoke: impl FnOnce(&AxCall) -> i32) -> (i32, String) {
+    unsafe extern "C" fn copy(ctx: *mut std::ffi::c_void, value: AxStr) {
+        if let Ok(s) = value.text() {
+            *ctx.cast::<String>() = s.to_owned();
+        }
+    }
+    let mut data = String::new();
+    let call = AxCall {
+        ctx: std::ptr::from_mut(&mut data).cast(),
+        result: Some(copy),
+        error: Some(copy),
+        ..Default::default()
+    };
+    (invoke(&call), data)
+}

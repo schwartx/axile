@@ -52,7 +52,7 @@ impl Account {
                 .to_string()
         };
         let ready = self.ready()?;
-        if !ready && !request.trial {
+        if !ready && (!request.trial || !self.descriptor()["market_fields"].is_array()) {
             return Err(Error::unavailable("账户账本尚未就绪"));
         }
         let deadline = self.clock.monotonic() + 30.;
@@ -104,12 +104,19 @@ impl Account {
             reply.planning_error = "请连接账户后预览调仓".into();
             return Ok(reply);
         }
-        let weights = normalize(
+        let weights = match normalize(
             &raw,
             long,
             short,
             config["weight_precision"].as_f64().unwrap(),
-        );
+            self.uses_catalog(),
+        ) {
+            Ok(weights) => weights,
+            Err(error) => {
+                reply.planning_error = error.message;
+                return Ok(reply);
+            }
+        };
         let facts = json!({"curr_target":weights,"last_target":{},"portfolio_closed_symbols":raw["closed_symbols"],
             "target_mode":raw["mode"],"forbidden_symbols":config["forbidden_symbols"],"risk_symbols":config["risk_symbols"],
             "product_algorithms":{},"trade_rules":config["trade_rules"]});
@@ -125,7 +132,7 @@ impl Account {
 
     fn preview_rows(&self, facts: &Value) -> Result<Value> {
         let held = self.ledger.read(|book| book.held_symbols())?;
-        let mut closed = planning::codes(facts, "portfolio_closed_symbols");
+        let closed = planning::codes(facts, "portfolio_closed_symbols");
         let futures = self.market_schedule == MarketSchedule::CnFutures;
         let mut others: BTreeSet<_> = held
             .iter()
@@ -133,24 +140,13 @@ impl Account {
             .chain(&closed)
             .cloned()
             .collect();
-        let plan = planning::targets(facts, self.uses_catalog(), Default::default())?;
-        let candidates = plan.candidates(&held, |_| true);
+        let plan = planning::targets(facts, self.uses_catalog(), closed.clone())?;
+        let mut candidates = plan.candidates(&held, |_| true);
         if futures {
             let now = self.clock.shanghai();
-            let symbols: Vec<_> = candidates
-                .iter()
-                .map(|c| c.0.clone())
-                .filter(|s| !closed.contains(s))
-                .collect();
-            let allowed = planning::deadlines(&self.market(now, false), now, symbols.clone())
-                .map_err(Error::invalid)?;
-            closed.extend(symbols.into_iter().filter(|s| !allowed.contains_key(s)));
+            planning::apply_session(&self.market(now, false), now, &mut candidates)?;
         }
-        let prices: Vec<_> = candidates
-            .iter()
-            .filter(|c| !closed.contains(&c.0))
-            .map(|c| (c.0.as_str(), c.1))
-            .collect();
+        let prices: Vec<_> = planning::tradable(&candidates).collect();
         let (assets, _) = self.ledger.assets(None, None)?;
         let (inputs, mut decisions) = self.broker()?.plan_prices(&assets, &prices, facts)?;
         self.ledger.read(|book| -> Result<()> {
@@ -168,9 +164,9 @@ impl Account {
             return Err(Error::invalid("预览期间持仓品种发生变化，请重新预览"));
         }
         let mut rows = Vec::new();
-        for (symbol, ..) in candidates {
+        for (symbol, _, _, paused) in candidates {
             others.remove(&symbol);
-            let mut row = if closed.contains(&symbol) {
+            let mut row = if paused {
                 json!({"symbol":symbol,"reason_code":conclusion::CLOSED,"error":"休市，保留原仓"})
             } else {
                 decisions

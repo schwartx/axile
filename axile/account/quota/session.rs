@@ -15,6 +15,7 @@ thread_local! {
 pub(crate) struct Guard {
     pub identity: Identity,
     pub clock: Arc<Clock>,
+    pub runtime: tokio::runtime::Handle,
     pub risk: Shared,
     pub account: Option<AccountSession>,
 }
@@ -55,6 +56,7 @@ impl Guard {
         execution_id: Option<String>,
         rules: axile_accounting::control::Policy,
         clock: Arc<Clock>,
+        runtime: tokio::runtime::Handle,
     ) -> Result<Session> {
         let identity = Identity::new(account_id, broker_type, execution_id, None, &clock);
         let risk = Shared::default();
@@ -62,9 +64,20 @@ impl Guard {
         Ok(Arc::new(Self {
             identity,
             clock,
+            runtime,
             risk,
             account: None,
         }))
+    }
+    pub fn checkpoint(&self) -> Result<()> {
+        if let Some(account) = &self.account {
+            if let Some(control) = &account.control {
+                account
+                    .book
+                    .read(|book| control.checkpoint(book.interruption()))?;
+            }
+        }
+        Ok(())
     }
     pub fn operation_source(&self) -> String {
         SCOPED.with_borrow(|scope| {
@@ -95,11 +108,10 @@ pub(crate) struct Risk {
 }
 
 impl Risk {
-    pub fn interrupt(&self) -> Result<()> {
+    pub fn interrupt(&self) {
         let mut native = self.native.lock().unwrap();
-        native.0.interrupt();
+        native.flow.interrupt();
         native.wake();
-        Ok(())
     }
     fn create(
         &self,
@@ -144,6 +156,7 @@ impl Risk {
         let guard = Arc::new(Guard {
             identity,
             clock: account.clock.clone(),
+            runtime: account.runtime.clone(),
             risk: self.native.clone(),
             account: Some(AccountSession {
                 policy,
@@ -329,7 +342,7 @@ impl Risk {
     }
 
     pub fn close(&self, account: &Account) -> Result<()> {
-        self.interrupt()?;
+        self.interrupt();
         let result = self.finish(account);
         let guard = self.state.lock().unwrap().background.take();
         if let Some(guard) = guard {

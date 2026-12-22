@@ -4,6 +4,7 @@ use super::{
     Account, Error, Result,
 };
 use crate::instrument::{self, Rows};
+use axile_accounting::market::MarketSchedule;
 #[cfg(feature = "python")]
 use pyo3::prelude::*;
 use std::{collections::HashSet, sync::Arc, time::Duration};
@@ -19,11 +20,20 @@ fn lookup<'a>(rows: &'a Rows, key: &str) -> Result<Option<&'a Instrument>> {
 }
 
 impl Account {
+    pub(super) fn instrument_kind(&self) -> &str {
+        if self.descriptor()["signal"] != true {
+            return self.descriptor()["instrument_kind"].as_str().unwrap();
+        }
+        match self.market_schedule {
+            MarketSchedule::CnStock => "stock",
+            MarketSchedule::CnFutures => "futures",
+            MarketSchedule::Unrestricted => "spot",
+        }
+    }
+
     pub(super) fn uses_catalog(&self) -> bool {
-        matches!(
-            self.descriptor()["instrument_kind"].as_str(),
-            Some("futures" | "integer_futures")
-        ) && self.descriptor()["signal"] != true
+        self.descriptor()["signal"] != true
+            && instrument::is_domestic_future(self.instrument_kind())
     }
 
     fn download(&self, keys: Vec<String>, products: bool) -> Result<Vec<Instrument>> {
@@ -144,22 +154,16 @@ impl Account {
 
     fn fetch(self: &Arc<Self>, keys: Vec<String>) -> Result<Vec<Instrument>> {
         let session = self.risk.primary();
-        let guard = session.as_ref().and_then(|s| s.account.as_ref());
-        let deadline = (self.broker_type == "tq").then(|| self.clock.monotonic() + 15.);
-        let result = tokio::runtime::Handle::current().block_on(async {
+        let result = self.runtime.block_on(async {
             let task = self.blocking(move |a| a.download(keys, false));
             tokio::pin!(task);
             loop {
                 self.require_active()?;
-                if let Some(guard) = guard {
-                    if let Some(control) = &guard.control {
-                        guard.book.read(|b| control.checkpoint(b.interruption()))?;
-                    }
+                if let Some(guard) = &session {
+                    guard.checkpoint()?;
                 }
                 tokio::select! {
-                    result = &mut task => return Ok(result),
-                    _ = self.clock.wait_deadline(deadline.unwrap_or_default()), if deadline.is_some() =>
-                        return Err(failure("CATALOG.TIMEOUT", "合约资料查询超时")),
+                    result = &mut task => return Ok::<_, Error>(result),
                     _ = tokio::time::sleep(Duration::from_millis(100)) => ()
                 }
             }
@@ -197,6 +201,11 @@ pub(crate) struct InstrumentRules {
 #[cfg(feature = "python")]
 #[pymethods]
 impl InstrumentRules {
+    fn _snapshot_json(&self) -> PyResult<String> {
+        serde_json::to_string(self)
+            .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))
+    }
+
     #[new]
     #[pyo3(signature=(*, tick, multiplier=1., quantity_step=None, min_quantity=None, min_notional=None, quote_asset=None))]
     fn new(

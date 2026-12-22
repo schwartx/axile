@@ -102,18 +102,17 @@ async fn source_account(app: &App, id: i64, source: &str) -> Result<Value> {
         .operation(account::account_get, json!({"account_id":id}))
         .await?;
     if account["broker_type"] != source || !account["archived_at"].is_null() {
-        let label = if source == "ctp" { "CTP" } else { "天勤" };
-        return Err(Error::invalid(format!("请选择有效的 {label} 账户")));
+        return Err(Error::invalid(format!("请选择有效的 {source} 账户")));
     }
     Ok(account)
 }
 
 async fn download(State(app): State<App>, Input(body): Input<Download>) -> Result<Json<Value>> {
     if body.account_id <= 0
-        || !instrument::domestic(&body.source)
+        || app.plugins().await?["scope_keys"][&body.source] != "futures"
         || !(1..=8).contains(&body.products.len())
     {
-        return Err(Error::invalid("请选择 CTP 或天勤账户和 1 至 8 个品种"));
+        return Err(Error::invalid("请选择期货账户和 1 至 8 个品种"));
     }
     let account = source_account(&app, body.account_id, &body.source).await?;
     let keys = instrument::product_keys(body.products).map_err(Error::invalid)?;

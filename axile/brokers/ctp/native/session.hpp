@@ -7,7 +7,7 @@
 #include <memory>
 #include <mutex>
 #include <random>
-#include <set>
+#include <optional>
 
 namespace ctp {
 using Info = CThostFtdcRspInfoField;
@@ -21,6 +21,11 @@ using namespace std::chrono_literals;
 struct Error {
     Json data;
     explicit Error(const string &message) : data{{"message", message}} {}
+    static Error timeout(const string &message) {
+        Error error(message);
+        error.data["timed_out"] = true;
+        return error;
+    }
 };
 
 struct Reply {
@@ -28,14 +33,24 @@ struct Reply {
     std::vector<Order> orders;
     std::vector<Trade> trades;
     std::vector<Depth> quotes;
+    std::vector<CThostFtdcInstrumentField> instruments;
+    std::vector<CThostFtdcSettlementInfoField> documents;
     string error;
     bool done = false;
-    size_t count() const { return rows.size() + orders.size() + trades.size() + quotes.size(); }
+    size_t count() const {
+        return rows.size() + orders.size() + trades.size() + quotes.size() + instruments.size() + documents.size();
+    }
 };
 
 struct Contract {
     string key, exchange;
     double tick = 0, unit = 0;
+};
+
+struct Subscription {
+    Contract spec;
+    std::optional<Depth> book;
+    string error;
 };
 
 inline string code(const string &key) {
@@ -58,11 +73,17 @@ struct Connection {
     std::mutex mutex;
     std::condition_variable updated;
     std::map<int, Reply> requests;
-    std::map<int, Json> cancellations;
-    std::map<string, Json> options;
-    std::map<string, Contract> contracts;
-    std::map<string, Depth> books;
-    std::set<string> subscribed;
+    // 同一委托可能多次报撤，迟到的拒绝只能按 RequestID 关联。
+    struct Cancel {
+        string event, symbol, order;
+    };
+    std::map<int, Cancel> cancellations;
+    struct OptionRequest {
+        bool abandon;
+        string status = "submitted";
+    };
+    std::map<string, OptionRequest> options;
+    std::map<string, Subscription> subscriptions;
     bool trader_front = false;
     int md_login = 0;
     string market_error;
@@ -93,13 +114,17 @@ struct Connection {
     }
     void step(const char *id, const char *status) { event("step", {{"id", id}, {"status", status}}); }
     void disconnect(const char *message) noexcept {
-        if (!lost.exchange(true) && !closed) {
+        {
+            std::lock_guard lock(mutex);
+            if (lost || closed)
+                return;
+            lost = true;
             ready = false;
-            updated.notify_all();
-            try {
-                event("disconnected", {{"message", message}});
-            } catch (...) {
-            }
+        }
+        updated.notify_all();
+        try {
+            event("disconnected", {{"message", message}});
+        } catch (...) {
         }
     }
     template <class F> void receive(F fn) noexcept {
@@ -130,25 +155,25 @@ struct Connection {
             error.data["cancel_rejected"] = true;
         return error;
     }
+    // 仅在持有 mutex 时访问。超时、断线或已结束的请求不再接收回报。
+    Reply *pending(int id) {
+        auto it = requests.find(id);
+        return it == requests.end() || it->second.done || lost ? nullptr : &it->second;
+    }
     template <class F> int complete(int id, const Info *e, bool last, F add) {
         std::lock_guard guard(mutex);
-        auto it = requests.find(id);
-        if (it == requests.end())
-            return 0; // Timed-out calls no longer own a response.
-        auto &reply = it->second;
-        if (e && e->ErrorID)
-            reply.error = message(e);
-        else
-            add(reply);
-        reply.done = last || !reply.error.empty();
-        updated.notify_all();
+        if (auto *reply = pending(id)) {
+            if (e && e->ErrorID)
+                reply->error = message(e);
+            else
+                add(*reply);
+            reply->done = last || !reply->error.empty();
+            updated.notify_all();
+        }
         return 0;
     }
-    int notify(const Json &row, const Info *e, int id, bool last) {
-        return complete(id, e, last, [&](Reply &r) {
-            if (!row.is_null())
-                r.rows.push_back(row);
-        });
+    int acknowledge(int id, const Info *e, bool last) {
+        return complete(id, e, last, [](Reply &) {});
     }
     void login(CThostFtdcReqUserLoginField &r) {
         put(r.BrokerID, config.at("broker_id"));
@@ -161,13 +186,20 @@ struct Connection {
             throw Error("CTP 委托号已超出范围");
         return std::to_string(n);
     }
-    int subscribe(std::vector<string> symbols) {
+    int subscribe(std::vector<string> &symbols) {
         if (symbols.empty())
             return 0;
         std::vector<char *> ptrs;
         for (auto &s : symbols)
             ptrs.push_back(s.data());
-        return market->SubscribeMarketData(ptrs.data(), int(ptrs.size()));
+        const int rc = market->SubscribeMarketData(ptrs.data(), int(ptrs.size()));
+        if (rc) {
+            std::lock_guard lock(mutex);
+            for (const auto &symbol : symbols)
+                subscriptions.at(symbol).error = std::to_string(rc);
+            updated.notify_all();
+        }
+        return rc;
     }
 
     int price_data(const Depth &r, const Contract &spec, const AxCall *reply = nullptr) {
@@ -182,15 +214,18 @@ struct Connection {
         asks[q.ask_count++] = {r.AskPrice##n, double(r.AskVolume##n)};
         BOOK(1)
         BOOK(2)
-        BOOK(3) BOOK(4) BOOK(5)
+        BOOK(3)
+        BOOK(4)
+        BOOK(5)
 #undef BOOK
-            q.symbol = view(spec.key);
+        q.symbol = view(spec.key);
         q.exchange_id = r.ExchangeID[0] ? view(r.ExchangeID) : view(spec.exchange);
         q.price_tick = spec.tick;
         q.volume_multiple = spec.unit;
         q.last_price = price(r.LastPrice);
         q.volume = r.Volume;
-        q.turnover = r.Turnover;
+        q.cumulative = 1;
+        q.turnover = price(r.Turnover);
         q.pre_settlement = price(r.PreSettlementPrice);
         q.upper_limit = price(r.UpperLimitPrice);
         q.lower_limit = price(r.LowerLimitPrice);
@@ -226,12 +261,13 @@ struct MdSpi final : CThostFtdcMdSpi {
         });
     }
     void OnFrontDisconnected(int) override {
-        c.market_up = false;
         c.receive([&] {
             {
                 std::lock_guard lock(c.mutex);
-                c.books.clear();
+                c.market_up = false;
                 c.md_login = 0;
+                for (auto &[_, sub] : c.subscriptions)
+                    sub.book.reset();
             }
             c.updated.notify_all();
             return c.event("clear_books", nullptr);
@@ -246,23 +282,44 @@ struct MdSpi final : CThostFtdcMdSpi {
                     return 0;
                 c.market_error = c.message(e);
                 c.market_up = c.market_error.empty();
-                symbols.assign(c.subscribed.begin(), c.subscribed.end());
+                for (const auto &[symbol, sub] : c.subscriptions)
+                    if (sub.error.empty())
+                        symbols.push_back(symbol);
             }
             c.updated.notify_all();
-            return c.market_up ? c.subscribe(std::move(symbols)) : 0;
+            if (c.market_up && c.subscribe(symbols))
+                return -1;
+            return c.event("market_changed", nullptr);
         });
     }
     void OnRspError(Info *e, int, bool) override {
         c.receive([&] {
             std::lock_guard lock(c.mutex);
-            c.market_error = c.message(e);
+            if (!c.market_up)
+                c.market_error = c.message(e);
+            else
+                for (auto &[_, sub] : c.subscriptions)
+                    if (!sub.book)
+                        sub.error = c.message(e);
             c.updated.notify_all();
             return 0;
         });
     }
-    void OnRspSubMarketData(CThostFtdcSpecificInstrumentField *, Info *e, int id, bool last) override {
-        if (e && e->ErrorID)
-            OnRspError(e, id, last);
+    void OnRspSubMarketData(CThostFtdcSpecificInstrumentField *p, Info *e, int id, bool last) override {
+        if (!e || !e->ErrorID)
+            return;
+        if (!p)
+            return OnRspError(e, id, last);
+        c.receive([&] {
+            std::lock_guard lock(c.mutex);
+            auto it = c.subscriptions.find(field(p->InstrumentID));
+            if (it != c.subscriptions.end()) {
+                it->second.error = c.message(e);
+                it->second.book.reset();
+                c.updated.notify_all();
+            }
+            return 0;
+        });
     }
     void OnRtnDepthMarketData(Depth *p) override {
         if (!p || !c.market_up)
@@ -271,12 +328,11 @@ struct MdSpi final : CThostFtdcMdSpi {
             Contract spec;
             {
                 std::lock_guard lock(c.mutex);
-                auto symbol = field(p->InstrumentID);
-                auto it = c.contracts.find(symbol);
-                if (it == c.contracts.end())
+                auto it = c.subscriptions.find(field(p->InstrumentID));
+                if (!c.market_up || it == c.subscriptions.end() || !it->second.error.empty())
                     return 0;
-                spec = it->second;
-                c.books[symbol] = *p;
+                spec = it->second.spec;
+                it->second.book = *p;
             }
             c.updated.notify_all();
             return c.price_data(*p, spec);

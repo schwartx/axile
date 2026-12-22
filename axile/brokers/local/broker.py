@@ -76,13 +76,6 @@ class LocalBroker(Broker):
         """返回本地账户标识。"""
         return f"本地模拟 {self.account_id}"
 
-    def market_data_status(self):
-        """本地柜台没有独立行情连接。"""
-        return "uninitialized"
-
-    def initialize_websocket(self, symbols=None):
-        """启用行情快照回调。"""
-
     def get_market_data(self, symbols):
         """仅从行情配置取数，缺失或过期不能成交。"""
         source = self.config.quote_source
@@ -111,11 +104,6 @@ class LocalBroker(Broker):
     def contract_parameters(self, symbols):
         """产品规则来自本地设置，分档参数由来源账户只读提供。"""
         return self.events.lookup("signal_parameters", {"account_id": self.parameter_account_id, "symbols": symbols})
-
-    def get_tick_size(self, symbol):
-        """读取盘口的最小价格变动单位。"""
-        self.ensure_quotes([symbol])
-        return self.quotes[symbol].price_tick or (0.01 if self.stock else None)
 
     def instrument_rules(self, symbols):
         """同批合约只读取一次参数和行情。"""
@@ -229,7 +217,7 @@ class LocalBroker(Broker):
         avg = sum(f["quantity"] * f["price"] for f in fills) / filled
         return assets, report["fee"], "", unit, filled, avg, fills[0]["open"]
 
-    def place_order(self, symbol, direction, order_type, volume, price=0, *, authorize, execution_id, **kwargs):
+    def send_order(self, authorize, symbol, direction, order_type, volume, price, *, execution_id, **kwargs):
         """按当前盘口撮合已授权的本地委托。"""
         with self.lock:
             if symbol not in self.quotes or any(p.symbol not in self.quotes for p in self.assets.positions):
@@ -239,7 +227,8 @@ class LocalBroker(Broker):
             levels = quote.asks if buy else quote.bids
             best, depth = levels[0] if levels else (0, 0)
             filled = min(volume, depth)
-            authorize()
+            key = uuid4().hex
+            authorize(key)
             side = str(kwargs.get("position_side", "")).upper()
             offset = ""
             error = ""
@@ -255,7 +244,6 @@ class LocalBroker(Broker):
                     offset = "OPEN" if opening else "CLOSE"
                     self._save(assets)
             now = now_str()
-            key = uuid4().hex
             status = OrderStatus.REJECTED if error else OrderStatus.FILLED if filled == volume else OrderStatus.CANCELED
             order = Order(
                 key,
@@ -316,23 +304,10 @@ class LocalBroker(Broker):
         """查询本地成交。"""
         return [row for row in self.trades.values() if not symbol or row.symbol == symbol]
 
-    def cancel_order(self, symbol, order_id):
-        """本地委托已经终结。"""
-        return False
-
-    @property
-    def parameter_model(self):
-        """返回当前柜台的报单参数类型。"""
-        return self.order_param_model
-
     def account_snapshot(self, refresh, execution):
         """本地撮合与快照读取共用同一把锁。"""
         with self.lock:
-            return (self.assets if refresh else self.get_account_assets(execution=execution)), ()
-
-    def send_order(self, authorize, symbol, direction, order_type, volume, price, **kwargs):
-        """在实际撮合前由宿主确认订单与最新报价。"""
-        return self.place_order(symbol, direction, order_type, volume, price, authorize=authorize, **kwargs)
+            return (self.assets if refresh else self.get_account_assets(execution=execution)), None
 
     def send_cancel(self, symbol, order_id, authorize, event_id):
         """本地撮合不保留活动委托。"""

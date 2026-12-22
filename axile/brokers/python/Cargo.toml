@@ -1,0 +1,21 @@
+[package]
+name = "axile-python"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "mod.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+axile-broker-abi = { path = "../abi" }
+pyo3 = { version = "0.29.3", features = ["abi3-py312", "extension-module"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[build-dependencies]
+pyo3-build-config = "0.29.3"
+
+[profile.release]
+strip = true
+panic = "abort"

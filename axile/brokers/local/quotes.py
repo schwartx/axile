@@ -1,11 +1,10 @@
 """虚拟柜台行情，用户提供的函数在独立进程运行。"""
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from functools import partial
 from multiprocessing.connection import Connection
 from typing import cast
 
-from axile.brokers.market_data import MarketDataConfiguration
 from axile.brokers.rebalance_signal import (
     SignalQuoteSource,
 )
@@ -53,24 +52,14 @@ def _read_broker_quotes(
     source: SignalQuoteSource,
     symbols: list[str],
     *,
-    market_config: MarketDataConfiguration | None = None,
+    market_config: Mapping[str, object],
     starts: dict[str, int] | None = None,
 ) -> dict[str, PriceData]:
     if source.kind == "broker":
-        from axile.shared._native import _core
-
-        values = market_config.values() if market_config else {}
-
-        def fetch(codes):
-            return _core.public_quotes(
-                source.broker_type, values, "signal_quotes", {"symbols": codes, "starts": starts or {}}
-            )
-
+        fetch = partial(read_configured_market_data, source.broker_type, market_config, starts=starts or {})
         return _custom_quotes(fetch, symbols)
-    if source.kind == "gm":
-        return read_configured_market_data(("gm", source.gm_config()), symbols)
-    if source.kind in ("ctp", "tq"):
-        rows = read_configured_market_data((source.kind, market_config or source.futures_config()), symbols)
+    if source.kind in ("ctp", "tq", "gm"):
+        rows = read_configured_market_data(source.kind, market_config, symbols)
         if source.kind == "tq":
             from datetime import datetime
 

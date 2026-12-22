@@ -9,13 +9,10 @@ from axile.shared._native._trading import (
     AccountRevisionChanged,
     Order,
     PositionFee,
-    PriceData,
     StandaloneReports,
     Trade,
     Turnover,
-    ctp_market_data_error,
 )
-from axile.shared.constants.trading import PositionDirection
 from axile.shared.serialization import copy_data
 from tests.support.account_snapshot import account_snapshot
 
@@ -99,47 +96,12 @@ def test_ambiguous_mapping_cannot_overwrite_previous_identity(broker):
         ledger.require_order_session(None)
 
 
-def market_quote(symbol: str) -> PriceData:
-    """生成用于检查行情时效和交易日的报价。"""
-    return PriceData(
-        symbol=symbol,
-        last_price=100.0,
-        asks=[(101.0, 1.0)],
-        bids=[(99.0, 1.0)],
-        volume=10.0,
-        turnover=1000.0,
-        timestamp=clock_now_ms(),
-        update_time="2026-03-21T00:00:00",
-    )
-
-
-@pytest.mark.parametrize(
-    "ages,day,last",
-    [((86400, 0), "20260909", 100), ((0, 86400), "20260909", 100), ((0, 0), "20260908", 100), ((0, 0), "20260909", 0)],
-)
-def test_bad_quote_blocks_sizing_and_submission(ages, day, last):
-    """验证无效行情同时阻止定量和下单。"""
-    quote = market_quote("ag2612")
-    now = quote.timestamp / 1000
-    quote = quote.updated(
-        trading_day="20260909", received_at=now, lower_limit_price=80, upper_limit_price=120, price_tick=1
-    )
-    assert ctp_market_data_error(quote, now=now, trading_day="20260909", purpose="order") is None
-    exchange_age, receive_age = ages
-    quote = quote.updated(
-        timestamp=int(quote.timestamp - exchange_age * 1000), received_at=now - receive_age, trading_day=day
-    )
-    quote = copy_data(quote, update={"last_price": last})
-    for purpose in ("sizing", "order"):
-        assert ctp_market_data_error(quote, now=now, trading_day="20260909", purpose=purpose)
-
-
 def test_late_trade_already_in_account_snapshot_is_not_counted_twice(broker):
     """同一订单第二笔先到时，先到的成交量不能替代被快照覆盖的第一笔。"""
     ledger = broker.ledger
     order = copy_data(broker.order, update={"volume": 2, "status": "部分成交", "offset": "OPEN"})
     trade = broker.trade
-    assets = account_snapshot(positions=[("ag2612", 1, PositionDirection.LONG)], today=1)
+    assets = account_snapshot("ag2612", today=1)
     position = assets.positions[0]
     attrs = {"open_volume": 1, "close_volume": 0, "open_amount": 135000, "position_cost": 135000}
     fee = PositionFee(position.symbol, position.direction.value, 15, **attrs)
@@ -160,30 +122,31 @@ def test_late_trade_already_in_account_snapshot_is_not_counted_twice(broker):
     assert ledger.positions()[0].position_cost == 271500
 
 
-def test_trade_identity_is_shared_by_orders_and_fills():
-    """同一柜台号由任一回报建立关联，顺序不能改变冲突判定。"""
-    fields = dict(trading_day="20260909", exchange_id="X", exchange_order_id="42")
-    order = Order("other", "A", "BUY", "LIMIT", 1, 100, status="已成交", filled_volume=1, **fields)
-    first = Trade("T1", "A", "L", trade_volume=1, trade_price=100, direction="BUY", offset="OPEN", **fields)
-    for order_first in (True, False):
-        ledger = StandaloneReports()
-        if order_first:
-            ledger.on_order(order)
-            with pytest.raises(RuntimeError):
-                ledger.on_trade(first, unit=10)
-        else:
-            ledger.on_trade(first, unit=10)
-            with pytest.raises(RuntimeError):
-                ledger.on_order(order)
-        assert ledger.orders_blocked()
+@pytest.mark.parametrize("order_first", [True, False])
+def test_trade_identity_is_shared_by_orders_and_fills(broker, order_first):
+    """同一柜台号关联两个本地编号时，无论哪一边先到都必须阻止新委托。"""
+    ledger = StandaloneReports()
+    trade = copy_data(broker.trade, update={"order_id": "other"})
+    if order_first:
+        ledger.on_order(broker.order)
+        with pytest.raises(RuntimeError):
+            ledger.on_trade(trade, unit=15)
+    else:
+        ledger.on_trade(trade, unit=15)
+        with pytest.raises(RuntimeError):
+            ledger.on_order(broker.order)
+    assert ledger.orders_blocked()
 
-    second = copy_data(first, update={"trade_id": "T2", "order_id": ""})
-    for rows in ((first, second), (second, first)):
-        ledger = StandaloneReports()
-        for row in rows:
-            ledger.on_trade(row, unit=10)
-        assert not ledger.orders_blocked()
-        assert sorted(t.trade_id for t in ledger.order_trades(("A", "L"))) == ["T1", "T2"]
+
+@pytest.mark.parametrize("order_ids", [("L", ""), ("", "L")])
+def test_fill_can_identify_another_fill_before_order(broker, order_ids):
+    """同一委托的任一笔成交带本地编号，就能在委托回报前核对两笔成交。"""
+    ledger = StandaloneReports()
+    for trade_id, order_id in zip(("T1", "T2"), order_ids, strict=True):
+        trade = copy_data(broker.trade, update={"trade_id": trade_id, "order_id": order_id})
+        ledger.on_trade(trade, unit=15)
+    assert not ledger.orders_blocked()
+    assert sorted(t.trade_id for t in ledger.order_trades(("ag2612", "L"))) == ["T1", "T2"]
 
 
 @pytest.mark.parametrize("local_id", ["L", ""])

@@ -1,50 +1,56 @@
 //! 额度桶、审计记录与等待者在账户内共享。持锁期间只读写内存。
-use crate::runtime::{Error,Result};
-use std::{collections::HashMap,sync::{Arc,Mutex}};
+use crate::runtime::{Error, Result};
+use axile_accounting::control::{AuditRow, ControlSession, Hit, Policy};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 use tokio::sync::Notify;
-use axile_accounting::control::{AuditRow,ControlSession,Hit,Policy};
-#[path="control_records.rs"]
+#[path = "control_records.rs"]
 mod control_records;
-#[path="projection.rs"]
+#[path = "projection.rs"]
 mod projection;
 use axile_storage::{quota as wire, QuotaMessage};
 use projection::*;
 use serde_json::json;
 
-pub(super) type MetadataFields = std::collections::BTreeMap<String, wire::Field>;
-
-#[derive(Default)]
-struct RequestFields {
+struct SnapshotState {
     seq: u64,
     incomplete: bool,
-    fields: HashMap<usize, MetadataFields>,
 }
 
-
-#[derive(Clone)]
 pub(crate) struct Identity {
-    pub account_id:Option<u128>,
-    pub broker_type:String,
-    pub execution_id:Option<String>,
-    pub instance_id:String,
-    pub context_kind:String,
-    pub source:String,
-    pub started_at_ms:i64,
+    pub account_id: Option<u128>,
+    pub broker_type: String,
+    pub execution_id: Option<String>,
+    pub instance_id: String,
+    pub context_kind: String,
+    pub source: String,
+    pub started_at_ms: i64,
 }
 #[derive(Default)]
-pub(crate) struct Counters(pub axile_accounting::control::Risk, HashMap<String,RequestFields>,pub HashMap<u64,Arc<Notify>>,pub Option<Arc<Notify>>);
-pub(crate) type Shared=Arc<Mutex<Counters>>;
+pub(crate) struct Counters {
+    pub flow: axile_accounting::control::Risk,
+    snapshots: HashMap<String, SnapshotState>,
+    pub waiters: HashMap<u64, Arc<Notify>>,
+    pub executor: Option<Arc<Notify>>,
+}
+pub(crate) type Shared = Arc<Mutex<Counters>>;
 impl Counters {
-    pub fn wake(&self){
-        for event in self.2.values(){event.notify_one();}
+    pub fn wake(&self) {
+        for event in self.waiters.values() {
+            event.notify_one();
+        }
     }
-    pub fn signal(&self,ticket:Option<u64>){
-        if let Some(id)=ticket {
-            if let Some(event)=self.2.get(&id).or(self.3.as_ref()){event.notify_one();}
+    pub fn signal(&self, ticket: Option<u64>) {
+        if let Some(id) = ticket {
+            if let Some(event) = self.waiters.get(&id).or(self.executor.as_ref()) {
+                event.notify_one();
+            }
         }
     }
     pub(crate) fn open_control(
-        shared:&Shared,
+        shared: &Shared,
         identity: &Identity,
         policy: Policy,
         path: Option<String>,
@@ -55,8 +61,10 @@ impl Counters {
         let session = ControlSession::from_policy(policy, identity.source.clone())?;
         let w = session.window(ms)?;
         let zone = session.timezone.name();
-        let cached = shared.lock().unwrap()
-            .0
+        let cached = shared
+            .lock()
+            .unwrap()
+            .flow
             .quota
             .baseline
             .as_ref()
@@ -67,7 +75,7 @@ impl Counters {
                 axile_storage::effective_window(ms, zone).map_err(Error::invalid)?;
             let request = json!({"account_id":identity.account_id,"control_date":day,"start_ms":start,"end_ms":end,"active_instance_id":active});
             Some(
-                axile_storage::load_baseline(&path,&request)
+                axile_storage::load_baseline(&path, &request)
                     .map_err(|e| Error::internal(e.to_string()))?,
             )
         } else {
@@ -75,12 +83,11 @@ impl Counters {
         };
         let mut risk = shared.lock().unwrap();
         if let Some(account) = identity.account_id {
-            risk.0
+            risk.flow
                 .quota
-                .bind((account.to_string(), identity.broker_type.clone()))
-                ?;
+                .bind((account.to_string(), identity.broker_type.clone()))?;
         }
-        risk.0.quota.prune(&w);
+        risk.flow.quota.prune(&w);
         let incomplete = baseline
             .as_ref()
             .map(|b| b.incomplete)
@@ -93,30 +100,25 @@ impl Counters {
             if baseline.control_date != w.0 {
                 return Err(Error::invalid("额度基线已跨日，请重新准备"));
             }
-            risk.0.quota.baseline = Some((w.0.clone(), zone.into(), incomplete));
-            baseline.restore(&mut risk.0.quota, &w);
+            risk.flow.quota.baseline = Some((w.0.clone(), zone.into(), incomplete));
+            baseline.restore(&mut risk.flow.quota, &w);
         }
-        risk.1.insert(
-            id.clone(),
-            RequestFields {
-                incomplete,
-                ..Default::default()
-            },
-        );
-        risk.0.controls.insert(id, session);
+        risk.snapshots
+            .insert(id.clone(), SnapshotState { seq: 0, incomplete });
+        risk.flow.controls.insert(id, session);
         Ok(())
     }
     pub(crate) fn open_message(&self, io: &Identity) -> Result<QuotaMessage> {
-        let id = io.instance_id.clone();
-        let session = self.0.control(&id)?;
+        let session = self.flow.control(&io.instance_id)?;
         Ok(QuotaMessage::Open(session_metadata(io, session)))
     }
     pub(crate) fn close_control(&mut self, id: &str) {
-        self.1.remove(id);
-        self.0.controls.remove(id);
+        self.snapshots.remove(id);
+        self.flow.controls.remove(id);
     }
     pub(crate) fn control_snapshot(
-        &mut self,policy:&axile_storage::account::EffectiveAccountControlPolicy,
+        &mut self,
+        policy: &axile_storage::account::EffectiveAccountControlPolicy,
         io: &Identity,
         ms: i64,
         display: bool,
@@ -133,19 +135,19 @@ impl Counters {
         Ok(frame)
     }
     pub(crate) fn flush_control(
-        shared:&Shared,path:&str,
+        shared: &Shared,
+        path: &str,
         io: &Identity,
         now: i64,
         created: &str,
         close: bool,
     ) -> Result<Option<String>> {
-        let id = io.instance_id.clone();
-        let slf=shared.lock().unwrap();
-        let session = slf.0.control(&id)?;
+        let counters = shared.lock().unwrap();
+        let session = counters.flow.control(&io.instance_id)?;
         let mut events = Vec::new();
         for (&i, row) in &session.events {
             if ControlSession::diagnostic(row) {
-                events.push(slf.event(io, &id, session, i, row)?);
+                events.push(Self::event(io, session, i, row)?);
             }
         }
         if !close && events.is_empty() {
@@ -153,26 +155,19 @@ impl Counters {
         }
         let mut request = json!({"events":events,"warning_created_at":created,"counter_deltas":[]});
         if close {
-            let deltas = Self::deltas_for(session, io, &id, None)?;
+            let deltas = Self::deltas_for(session, io, None)?;
             request["counter_deltas"] = json!(deltas);
             let mut metadata = session_metadata(io, session);
             metadata.finished_at_ms = Some(now);
             request["close_session"] = json!(metadata);
         }
-        drop(slf);
-        let result = axile_storage::flush_records(path,&request)
+        drop(counters);
+        let result = axile_storage::flush_records(path, &request)
             .map_err(|e| Error::internal(e.to_string()))?;
         Ok(result["warning_error"].as_str().map(str::to_owned))
     }
-    pub(crate) fn control_fields(
-        &mut self,
-        io: &Identity,
-        index: usize,
-        fields: MetadataFields,
-    ) -> Result<Option<String>> {
-        let id = io.instance_id.clone();
-        self.remember_fields(&id, index, fields)?;
-        let session = self.0.control(&id)?;
+    pub(crate) fn blocked(&self, io: &Identity, index: usize) -> Result<Option<String>> {
+        let session = self.flow.control(&io.instance_id)?;
         let (request, ms, _, blocked, _) = &session.events[&index].0;
         blocked
             .as_ref()
@@ -183,23 +178,22 @@ impl Counters {
             .transpose()
     }
     pub(crate) fn control_mirror(&self, io: &Identity, index: usize) -> Result<QuotaMessage> {
-        let id = io.instance_id.clone();
-        let session = self.0.control(&id)?;
+        let session = self.flow.control(&io.instance_id)?;
         let row = &session.events[&index];
         let warning = if row.0 .4.is_some() {
-            Some(Box::new(self.event(io, &id, session, index, row)?))
+            Some(Box::new(Self::event(io, session, index, row)?))
         } else {
             None
         };
-        let deltas = Self::deltas_for(session, io, &id, Some(index))?;
+        let deltas = Self::deltas_for(session, io, Some(index))?;
         Ok(QuotaMessage::Update {
-            session: id,
+            session: io.instance_id.clone(),
             deltas,
             warning,
         })
     }
     pub(crate) fn confirm(&mut self, id: &str, index: usize, ms: i64, now: f64) -> Result<()> {
-        let b = &mut self.0;
+        let b = &mut self.flow;
         let session = b
             .controls
             .get_mut(id)
@@ -210,19 +204,19 @@ impl Counters {
         &mut self,
         id: &str,
         index: usize,
-        outcome: String,
+        failed: bool,
         order: Option<String>,
         limit: Option<(&str, i64)>,
     ) -> Result<()> {
         if let Some((scope, until)) = limit {
-            self.0.quota.feedback(scope, until);
+            self.flow.quota.feedback(scope, until);
         }
         let session = self
-            .0
+            .flow
             .controls
             .get_mut(id)
             .ok_or_else(|| Error::internal("流控会话已结束"))?;
-        session.outcome(index, outcome, order).map_err(Into::into)
+        session.outcome(index, failed, order).map_err(Into::into)
     }
 }
 
@@ -239,52 +233,16 @@ fn session_metadata(io: &Identity, session: &ControlSession) -> wire::Session {
         finished_at_ms: None,
     }
 }
-use axile_accounting::control::{Ticket,Progress};
 use crate::runtime::clock::Clock;
-pub(crate) type Permit=(Option<f64>,bool,Option<Ticket>);
+use axile_accounting::control::Ticket;
+pub(crate) type Permit = (Option<f64>, bool, Option<Ticket>);
 
 impl Counters {
-    pub fn acquire<E:From<Error>>(
-        shared:&Shared, id:&str, source:&str, operation:&str, symbol:Option<&str>,order:Option<&str>,
-        (deadline,cleanup,reserved):Permit, mut check:impl FnMut(bool,bool)->std::result::Result<(),E>,
-        clock: &Clock,
-        wait: impl Fn(&Notify, Option<f64>)
-    )->std::result::Result<usize,E>{
-        if !axile_storage::operations().any(|op|op==operation){
-            return Err(Error::invalid(format!("未知账户指令: {operation}")).into());
+    pub async fn wait(event: &Notify, clock: &Clock, until: Option<f64>) {
+        if let Some(at) = until {
+            tokio::select! {_=event.notified()=>(),_=clock.wait_deadline(at)=>()}
+        } else {
+            event.notified().await;
         }
-        let mut ms = clock.ms();
-        let key=shared.lock().unwrap().0.enqueue_operation(id,reserved,operation,symbol,ms,deadline).map_err(Error::from)?;
-        let mut waiter=None;
-        let result=(||loop{
-            check(!cleanup,reserved.is_some())?;
-            ms = clock.ms();
-            let now = clock.monotonic();
-            let mut state=shared.lock().unwrap();
-            match state.0.progress_operation(id,key,source,order,ms,now).map_err(Error::from)? {
-                Progress::Timeout=>return Err(Error::new(tonic::Code::DeadlineExceeded,"等待账户流控额度超时").into()),
-                Progress::Complete(index)=>return Ok(index),
-                Progress::Wait(delay)=>{
-                    let event=waiter.get_or_insert_with(||{
-                        let event=Arc::new(Notify::new());
-                        state.2.insert(key.1,event.clone());
-                        event
-                    });
-                    state.signal(state.0.quota.next(ms));
-                    drop(state);
-                    wait(event, delay.map(|d| now + d));
-                }
-            }
-        })();
-        let mut state=shared.lock().unwrap();
-        let next=state.0.quota.release(key,ms);
-        state.2.remove(&key.1);
-        state.signal(next);
-        result
-    }
-    pub async fn wait(event:&Notify,clock:&Clock,until:Option<f64>){
-        if let Some(at)=until {
-            tokio::select!{_=event.notified()=>(),_=clock.wait_deadline(at)=>()}
-        }else{event.notified().await;}
     }
 }

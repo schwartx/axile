@@ -2,7 +2,7 @@
 use super::Ledger;
 use crate::runtime::{Error, Result};
 use axile_accounting::{
-    activity::{OrderRow, TradeRow},
+    activity::OrderRow,
     assets::{BasisRow, Conversion, Detail, FeeRow, Header, Index},
     conclusion,
     resident::{AssetView, LedgerResult, PositionRow, Resident},
@@ -144,6 +144,7 @@ macro_rules! order_fields {
 }
 order_fields! { native order_fields: OrderRow }
 
+#[cfg(feature = "python")]
 macro_rules! trade_fields {
     ($emit:ident $name:ident $($rest:tt)*) => {
         $emit! { $name {
@@ -173,9 +174,11 @@ macro_rules! trade_fields {
         } $($rest)* }
     };
 }
-trade_fields! { native trade_fields: TradeRow }
+#[cfg(feature = "python")]
+trade_fields! { native trade_fields: axile_accounting::activity::TradeRow }
 
-impl super::TradeData {
+#[cfg(feature = "python")]
+impl super::facts::PyTrade {
     pub(crate) fn payload(&self) -> Value {
         let mut value = trade_fields(&self.row);
         value["value_conversion"] = self
@@ -227,7 +230,7 @@ pub(super) fn live_position(
     )
 }
 
-pub(super) fn own_assets((header, mut details, live): AssetView<'_>) -> BasisRow {
+pub(in crate::runtime) fn own_assets((header, mut details, live): AssetView<'_>) -> BasisRow {
     details.extend(live.into_iter().map(live_position));
     (header, details)
 }
@@ -297,6 +300,10 @@ pub(in crate::runtime) fn position(row: &Detail, net: bool, isolated: Option<f64
     value
 }
 
+pub(in crate::runtime) fn basis_json((header, rows): &BasisRow) -> Value {
+    assets(header, rows.iter().map(|p| position(p, false, None)))
+}
+
 pub(in crate::runtime) fn assets(header: &Header, positions: impl Iterator<Item = Value>) -> Value {
     let mut value = assets_fields(header);
     let funds = &header.6;
@@ -358,11 +365,7 @@ impl Ledger {
     }
 
     pub fn assets_snapshot(&self) -> Result<Value> {
-        let (header, details) = self.assets(None, None)?;
-        Ok(assets(
-            &header,
-            details.iter().map(|p| position(p, false, None)),
-        ))
+        Ok(basis_json(&self.assets(None, None)?))
     }
 
     pub fn order_results(&self, key: &str) -> Option<Value> {

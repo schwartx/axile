@@ -1,146 +1,140 @@
-//! 将 SDK 的额度凭据绑定到当前原生会话。
-use crate::runtime::{Account, clock::{self, AccountClock, Clock}};
-use super::{counters::{Counters,Permit},session::{Guard,Session}};
-use axile_accounting::control::Quota as PublicQuota;
-use pyo3::{prelude::*,types::PyDict,exceptions::PyConnectionError};
-use std::{cell::RefCell,sync::{Arc,Weak}};
-// 公共端点按网络出口共享限流，签名请求使用各自的账户额度。
-#[pyclass(name = "PublicRequests", module = "axile.shared._native._trading")]
-#[derive(Default)]
-pub(in crate::runtime) struct PublicRequests(PublicQuota);
-#[pymethods]
-impl PublicRequests {
-    #[new]
-    fn new() -> Self {
-        Self::default()
-    }
-    fn available(&self, now: i64) -> bool {
-        self.0.restricted_until(now).is_none()
-    }
-    fn limited(&mut self, scope: &str, until: i64) -> i64 {
-        self.0.feedback(scope, until)
-    }
-}
+//! 独立额度校验和账户共用扣额逻辑，各自持有计数器。
+use super::{
+    charge::Meter,
+    session::{Guard, Session},
+};
+use crate::runtime::clock::{self, AccountClock, Clock};
+use pyo3::{
+    exceptions::PyRuntimeError,
+    prelude::*,
+    types::{PyCFunction, PyDict},
+};
+use std::sync::Arc;
+
+pyo3::create_exception!(_trading, AccountControlBlockedError, PyRuntimeError);
 
 #[pyclass(frozen, module = "axile.shared._native._trading")]
-pub(in crate::runtime) struct Quota {
-    pub(super) session: Session,
-    pub(super) check: Option<Py<PyAny>>,
-}
-thread_local! { static CATALOG: RefCell<Option<Py<Quota>>> = const { RefCell::new(None) }; }
-
-impl Quota {
-    pub(super) fn primary(py: Python<'_>, account: &Account) -> PyResult<Option<Py<Self>>> {
-        if let Some(guard) = CATALOG.with_borrow(|g| g.as_ref().map(|v| v.clone_ref(py))) {
-            return Ok(Some(guard));
-        }
-        account.risk.primary().map(|session| Py::new(py, Self { session, check: None })).transpose()
-    }
-
-    pub(super) fn acquire(
-        &self, py: Python<'_>, op: &str, symbol: Option<&str>, order: Option<&str>,
-        validate: impl Fn() -> PyResult<Permit>,
-    ) -> PyResult<usize> {
-        let s = &self.session;
-        let runtime = pyo3_async_runtimes::tokio::get_runtime();
-        Counters::acquire(
-            &s.risk, &s.identity.instance_id, &s.operation_source(), op, symbol, order, validate()?,
-            |checkpoint, check| {
-                if checkpoint { self.checkpoint(py)?; }
-                if check { validate()?; }
-                Ok(())
-            },
-            &s.clock,
-            |event, until| py.detach(|| runtime.block_on(Counters::wait(event, &s.clock, until))),
-        )
-    }
-}
+pub(in crate::runtime) struct Quota(Session);
 
 #[pymethods]
 impl Quota {
     #[new]
     #[pyo3(signature=(*,account_id,execution_id,broker_type,policy,wait_clock=None))]
     fn new(
-        py: Python<'_>, account_id: Option<u128>, execution_id: Option<String>,
-        broker_type: String, policy: &Bound<'_, PyAny>, wait_clock: Option<&AccountClock>,
+        py: Python<'_>,
+        account_id: Option<u128>,
+        execution_id: Option<String>,
+        broker_type: String,
+        policy: &Bound<'_, PyAny>,
+        wait_clock: Option<&AccountClock>,
     ) -> PyResult<Self> {
         let rules = axile_storage::flow_input(policy)?;
-        let clock = wait_clock.map(|c| c.0.clone()).or_else(clock::installed).unwrap_or_else(|| Clock::new(None));
-        let session = py.detach(|| Guard::standalone(account_id, broker_type, execution_id, rules, clock))?;
-        Ok(Self { session, check: None })
+        let clock = wait_clock
+            .map(|c| c.0.clone())
+            .or_else(clock::installed)
+            .unwrap_or_else(|| Clock::new(None));
+        Ok(Self(py.detach(|| {
+            Guard::standalone(
+                account_id,
+                broker_type,
+                execution_id,
+                rules,
+                clock,
+                pyo3_async_runtimes::tokio::get_runtime().handle().clone(),
+            )
+        })?))
     }
 
     #[staticmethod]
-    pub(super) fn standalone(broker_type: String) -> PyResult<Self> {
+    fn standalone(broker_type: String) -> PyResult<Self> {
         let clock = clock::installed().unwrap_or_else(|| Clock::new(None));
         let rules = ("UTC".into(), Default::default(), Default::default());
-        let session = Guard::standalone(None, broker_type, None, rules, clock)?;
-        Ok(Self { session, check: None })
+        Ok(Self(Guard::standalone(
+            None,
+            broker_type,
+            None,
+            rules,
+            clock,
+            pyo3_async_runtimes::tokio::get_runtime().handle().clone(),
+        )?))
     }
 
     #[getter]
-    fn execution_id(&self) -> Option<&str> { self.session.identity.execution_id.as_deref() }
+    fn execution_id(&self) -> Option<&str> {
+        self.0.identity.execution_id.as_deref()
+    }
     #[getter]
-    fn context_kind(&self) -> &str { &self.session.identity.context_kind }
+    fn context_kind(&self) -> &str {
+        &self.0.identity.context_kind
+    }
     #[getter]
-    fn operation_source(&self) -> String { self.session.operation_source() }
+    fn operation_source(&self) -> String {
+        self.0.operation_source()
+    }
 
     #[pyo3(signature=(operation,call,*,symbol=None,metadata=None))]
-    fn dispatch<'py>(slf: &Bound<'py, Self>, operation: &str, call: &Bound<'py, PyAny>,
-        symbol: Option<&str>, metadata: Option<&Bound<'py, PyDict>>) -> PyResult<Bound<'py, PyAny>> {
-        super::dispatch::request(slf, operation, call, symbol, None, metadata)
-    }
-
-    fn checkpoint(&self, py: Python<'_>) -> PyResult<()> {
-        if let Some(check) = &self.check { check.call0(py)?; }
-        if let Some(account) = &self.session.account {
-            if let Some(control) = &account.control {
-                account.book.read(|b| control.checkpoint(b.interruption()))?;
+    fn dispatch<'py>(
+        &self,
+        operation: &str,
+        call: &Bound<'py, PyAny>,
+        symbol: Option<&str>,
+        metadata: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let py = call.py();
+        let order: Option<String> = metadata
+            .map(|m| m.get_item("order_id"))
+            .transpose()?
+            .flatten()
+            .map(|v| v.extract::<Option<String>>())
+            .transpose()?
+            .flatten();
+        let charge = match py
+            .detach(|| Meter::new(&self.0).acquire(operation, symbol, order.as_deref(), None))
+        {
+            Err(e) if e.reason() == Some("COMMON.ACCOUNT_CONTROL.BLOCKED") => {
+                let err = AccountControlBlockedError::new_err(e.message.clone());
+                let exc = err.value(py);
+                let io = &self.0.identity;
+                exc.setattr("account_id", io.account_id)?;
+                exc.setattr("execution_id", io.execution_id.as_deref())?;
+                exc.setattr("broker_type", &io.broker_type)?;
+                exc.setattr("operation", operation)?;
+                exc.setattr("symbol", symbol)?;
+                exc.setattr("execution_error", e.message)?;
+                return Err(err);
+            }
+            other => Arc::new(other?),
+        };
+        let result = (|| {
+            let value = if matches!(operation, "place_order" | "cancel_order") {
+                let permit = charge.clone();
+                let confirm =
+                    PyCFunction::new_closure(py, None, None, move |args, _| -> PyResult<_> {
+                        permit.confirm()?;
+                        Ok(args.py().None())
+                    })?;
+                call.call1((confirm,))?
+            } else {
+                call.call0()?
+            };
+            let id = if operation == "place_order" && !value.is_none() {
+                Some(value.getattr("order_id")?.extract()?)
+            } else {
+                None
+            };
+            Ok::<_, PyErr>((value, id))
+        })();
+        match result {
+            Ok((value, order)) => {
+                charge.record(false, order, None)?;
+                Ok(value)
+            }
+            Err(err) => {
+                let limit = err.value(py).getattr("rate_limit_observation").ok();
+                let limit = limit.as_ref().map(|v| v.extract()).transpose()?.flatten();
+                charge.record(true, None, limit)?;
+                Err(err)
             }
         }
-        Ok(())
-    }
-}
-
-#[pyclass(frozen)]
-pub(in crate::runtime) struct CatalogLease {
-    account: Weak<Account>,
-    quota: Py<Quota>,
-}
-
-#[pymethods]
-impl CatalogLease {
-    fn __enter__(&self, py: Python<'_>) -> Py<Quota> {
-        CATALOG.set(Some(self.quota.clone_ref(py)));
-        self.quota.clone_ref(py)
-    }
-    fn __exit__(&self, py: Python<'_>, _kind: &Bound<'_, PyAny>, _error: &Bound<'_, PyAny>, _tb: &Bound<'_, PyAny>) -> PyResult<()> {
-        CATALOG.set(None);
-        let account = self.account.upgrade().ok_or_else(|| PyConnectionError::new_err("账户已关闭"))?;
-        let session = self.quota.get().session.clone();
-        Ok(py.detach(|| account.risk.release_lease(&account, session, true))?)
-    }
-}
-
-#[pyclass(frozen)]
-pub(in crate::runtime) struct AccountRisk(pub(in crate::runtime) Weak<Account>);
-impl AccountRisk {
-    pub(super) fn account(&self) -> PyResult<Arc<Account>> {
-        self.0.upgrade().ok_or_else(|| PyConnectionError::new_err("账户已关闭"))
-    }
-}
-
-#[pymethods]
-impl AccountRisk {
-    #[getter]
-    fn primary(&self, py: Python<'_>) -> PyResult<Option<Py<Quota>>> {
-        Quota::primary(py, self.account()?.as_ref())
-    }
-
-    fn catalog(&self, py: Python<'_>, check: Py<PyAny>) -> PyResult<CatalogLease> {
-        let account = self.account()?;
-        let session = py.detach(|| account.risk.lease(&account, true))?;
-        let quota = Py::new(py, Quota { session, check: Some(check) })?;
-        Ok(CatalogLease { account: self.0.clone(), quota })
     }
 }

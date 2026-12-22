@@ -1,4 +1,4 @@
-"""提供进程内交易接口插件注册表与入口点加载能力."""
+"""管理端读取交易接口描述。只有 Python 插件通过 Python 入口点注册。"""
 
 from __future__ import annotations
 
@@ -20,7 +20,6 @@ class BrokerPluginLoadError(RuntimeError):
 
 
 _registry: dict[str, BrokerPlugin] = {}
-_registered_entry_points: dict[str, metadata.EntryPoint] = {}
 _lock = RLock()
 _builtins_loaded = False
 _entry_points_loaded = False
@@ -90,21 +89,6 @@ def _load_builtins() -> None:
     _builtins_loaded = True
 
 
-def _consume_entry_point_result(result: object, *, source: str) -> BrokerPlugin | None:
-    """消费入口点加载结果并按约定完成注册."""
-    if isinstance(result, BrokerPlugin):
-        _register_unchecked(result, source=source)
-        return result
-    if callable(result):
-        returned = result()
-        if returned is None:
-            return None
-        if isinstance(returned, BrokerPlugin):
-            _register_unchecked(returned, source=source)
-            return returned
-    raise TypeError("入口点必须导出 BrokerPlugin，或导出返回 BrokerPlugin/None 的无参函数")
-
-
 def _load_entry_points() -> None:
     """从 ``axile.brokers`` 入口点加载当前环境安装的外部交易接口."""
     global _entry_points_loaded
@@ -114,14 +98,18 @@ def _load_entry_points() -> None:
     entry_points = metadata.entry_points().select(group=ENTRY_POINT_GROUP)
     ordered = sorted(entry_points, key=lambda item: (item.name, item.value))
     snapshot = dict(_registry)
-    origins: dict[str, metadata.EntryPoint] = {}
     try:
         for entry_point in ordered:
             source = f"entry point {entry_point.name}={entry_point.value}"
             try:
-                plugin = _consume_entry_point_result(entry_point.load(), source=source)
-                if plugin is not None:
-                    origins[plugin.descriptor.broker_type] = entry_point
+                plugin = entry_point.load()
+                if callable(plugin):
+                    plugin = plugin()
+                    if plugin is None:  # 工厂已调用 register_broker。
+                        continue
+                if not isinstance(plugin, BrokerPlugin):
+                    raise TypeError("入口点必须导出 BrokerPlugin 或返回 BrokerPlugin/None 的无参函数")
+                _register_unchecked(plugin, source=source)
             except DuplicateBrokerError:
                 raise
             except Exception as exc:
@@ -130,15 +118,7 @@ def _load_entry_points() -> None:
         _registry.clear()
         _registry.update(snapshot)
         raise
-    _registered_entry_points.update(origins)
     _entry_points_loaded = True
-
-
-def _ensure_loaded() -> None:
-    """确保当前进程已加载内置交易接口与所有交易接口入口点."""
-    with _lock:
-        _load_builtins()
-        _load_entry_points()
 
 
 def get_broker_plugin(broker_type: str) -> BrokerPlugin:
@@ -170,8 +150,12 @@ def find_broker_plugin(broker_type: str) -> BrokerPlugin | None:
     """未绑定账户的独立目标计算可省略交易接口。"""
     if not broker_type:
         return None
-    _ensure_loaded()
-    return _registry.get(str(broker_type).strip().lower())
+    key = str(broker_type).strip().lower()
+    with _lock:
+        _load_builtins()
+        if key not in _registry:
+            _load_entry_points()
+        return _registry.get(key)
 
 
 def list_brokers() -> tuple[BrokerPlugin, ...]:
@@ -183,8 +167,10 @@ def list_brokers() -> tuple[BrokerPlugin, ...]:
     tuple[BrokerPlugin, ...]
         内置交易接口在前，外部入口点按入口点名称排序后追加。
     """
-    _ensure_loaded()
-    return tuple(_registry.values())
+    with _lock:
+        _load_builtins()
+        _load_entry_points()
+        return tuple(_registry.values())
 
 
 def find_market(market_id: str | None) -> Market | None:
@@ -207,9 +193,3 @@ def get_market(market_id: str) -> Market:
 def market_schedules() -> dict[str, MarketSchedule]:
     """账户、预览和绩效使用相同的市场规则。"""
     return {market.id: market.schedule for plugin in list_brokers() if (market := plugin.descriptor.market)}
-
-
-def get_registered_broker_entry_point(broker_type: str) -> metadata.EntryPoint | None:
-    """查找已注册交易接口的入口点，供执行环境归属核验。"""
-    with _lock:
-        return _registered_entry_points.get(broker_type.strip().lower())

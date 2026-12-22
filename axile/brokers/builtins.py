@@ -1,4 +1,4 @@
-"""声明公开包内置的 CTP 与 GM 交易接口插件."""
+"""根据原生插件清单与内置 Python 插件生成管理端描述。"""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import MISSING, field, make_dataclass, replace
 from functools import partial
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal, cast
 
 from msgspec import Meta
 
@@ -38,6 +38,7 @@ from axile.brokers.contracts import (
     BrokerUi,
     BrokerUnits,
     ConnectionStepDefinition,
+    _symbol_scope,
 )
 from axile.brokers.gm_sessions import GMSessionSettings
 from axile.brokers.local.contracts import signal_contract_rules
@@ -75,13 +76,6 @@ _TQ_STEPS = tuple(
 )
 
 
-def _configure_ctp_market_data(values: Mapping[str, object]):
-    """从账户设置读取行情字段，延迟加载行情 SDK。"""
-    from axile.brokers.ctp_market_data import CtpMarketDataConfig
-
-    return CtpMarketDataConfig.from_account_config(values)
-
-
 def _configure_tq_market_data(values: Mapping[str, object]):
     """从账户设置提取快期登录，与期货资金账户无关。"""
     from axile.brokers.tq.market_data import TQMarketDataConfig
@@ -93,7 +87,7 @@ def _configure_gm_market_data(values: Mapping[str, object]):
     """配置隔离的掘金行情查询进程。"""
     from axile.brokers.gm_market_data import GMMarketDataConfig
 
-    return GMMarketDataConfig.from_account_config(values)
+    return GMMarketDataConfig.from_account_config(values, terminal_path=cast(str | None, values.get("terminal_path")))
 
 
 def _create_gm_broker(config: BaseAccountConfig):
@@ -136,14 +130,15 @@ def _form_model(descriptor: BrokerDescriptor) -> type[BaseAccountConfig]:
                         allow_path=endpoint.allow_path,
                     )
 
-    fields = [("broker_type", Literal[descriptor.broker_type], descriptor.broker_type)]
+    fields: list[tuple[str, Any, object]] = [("broker_type", Literal[descriptor.broker_type], descriptor.broker_type)]
     for item in descriptor.account_form.fields:
-        annotation = {"money": float, "boolean": bool}.get(item.kind, str)
+        annotation: Any = {"money": float, "boolean": bool}.get(item.kind, str)
         if item.options:
             annotation = Literal[tuple(option.value for option in item.options)]
         if item.constraints and item.constraints.number:
             bounds = item.constraints.number
-            annotation = Annotated[annotation, Meta(gt=bounds.gt, ge=bounds.gte)]
+            limit = Meta(gt=bounds.gt) if bounds.gt is not None else Meta(ge=bounds.gte)
+            annotation = Annotated[annotation, limit]
         default = item.default
         if not item.required:
             annotation = annotation | None
@@ -164,28 +159,31 @@ def _contract(broker_type, symbol, quote, params):
 
 def _native_plugins():
     """管理端仅读取 Rust 发现的公开元数据。"""
-    from axile.brokers.market_data import PublicMarket
     from axile.shared._native import _core
-    from axile.shared.serialization import from_payload
+    from axile.shared.serialization import from_payload, validate_input
 
     for info in json.loads(_core.broker_manifests()):
-        descriptor = from_payload(BrokerDescriptor, info["descriptor"])
+        descriptor = validate_input(from_payload(BrokerDescriptor, info["descriptor"]))
         kind = descriptor.broker_type
         ctp = kind == "ctp"
-        market = _configure_ctp_market_data if ctp else None
-        if not ctp and (fields := info.get("market_fields")):
-            market = partial(PublicMarket.configure, kind, fields)
+        fields = info.get("market_fields")
+        scope = _symbol_scope
+        if info["instrument_kind"] in {"futures", "integer_futures"}:
+            scope = futures_algorithm_scope
+        elif info.get("uppercase_symbols") is True:
+            scope = uppercase_algorithm_scope
         yield BrokerPlugin(
             descriptor=descriptor,
+            algorithm_scope_key=scope,
             native=True,
             installed=info["installed"],
             account_config_model=CTPAccountConfig if ctp else _form_model(descriptor),
             instrument_kind=info["instrument_kind"],
-            trading_day_source=info["trading_day_source"],
-            settlement_queries=info["settlement_queries"],
-            check_orders=info["check_orders"],
-            manual_quantities=info["manual_quantities"],
-            configure_market_data=market,
+            trading_day_source=info.get("trading_day_source", "broker"),
+            settlement_queries=info.get("settlement_queries", False),
+            check_orders=info.get("check_orders", False),
+            manual_quantities=info.get("manual_quantities", False),
+            market_fields=tuple(fields) if fields is not None else None,
             signal_quotes=info.get("signal_quotes", False),
             signal_parameters=info.get("signal_parameters", False),
             history_prices=info.get("history_prices", False),
@@ -193,7 +191,7 @@ def _native_plugins():
             income_history=info.get("income_history", False),
             install_extra="ctp" if ctp else None,
             max_parallel_symbols=info["max_parallel_symbols"],
-            order_param_model=OrderParamModel(info["order_param_model"]),
+            order_param_model=OrderParamModel(info.get("order_param_model", OrderParamModel.UNKNOWN)),
             signal_contract=signal_contract_rules
             if ctp
             else partial(_contract, kind)
@@ -319,7 +317,7 @@ def _gm_plugin() -> BrokerPlugin:
         create_broker=_create_gm_broker,
         trading_day_source="date",
         configure_market_data=_configure_gm_market_data,
-        market_fields=("token", "connection_mode", "serv_addr"),
+        market_fields=("token", "connection_mode", "serv_addr", "terminal_path"),
         required_modules=("gm",),
         install_extra="gm",
         max_parallel_symbols=None,

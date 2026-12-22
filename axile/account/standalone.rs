@@ -66,11 +66,15 @@ impl Running {
 impl Account {
     pub(super) fn portfolio(&self, _: &str, key: Option<&str>, settings: &Value) -> Result<Value> {
         let mut settings = settings.clone();
-        settings["assets"] = match key {
-            Some(key) => self.broker()?.initial_assets(key, false, false)?,
-            None if settings["ready"] == true => self.broker()?.assets(None, false)?,
-            None => Value::Null,
+        let assets = match key {
+            Some(key) => Some(self.broker()?.initial_assets(key, false)?),
+            None if settings["ready"] == true => Some(self.broker()?.assets(None, false)?),
+            None => None,
         };
+        settings["assets"] = assets
+            .as_ref()
+            .map(super::ledger::snapshot::basis_json)
+            .unwrap_or_default();
         let targets = (self.strategy.targets)(self.account_id, &settings)?;
         if targets.values().any(|v| !v.is_finite()) {
             return Err(super::Error::invalid("目标权重必须是有限数"));

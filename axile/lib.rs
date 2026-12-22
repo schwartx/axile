@@ -31,9 +31,6 @@ pub mod pb {
 #[cfg(feature = "runtime")]
 #[path = "brokers/registry.rs"]
 mod broker_registry;
-#[cfg(feature = "python")]
-#[path = "brokers/python/mod.rs"]
-mod python_broker;
 #[cfg(feature = "runtime")]
 #[path = "account/mod.rs"]
 mod runtime;

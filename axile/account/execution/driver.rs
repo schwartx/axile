@@ -14,17 +14,13 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tokio::task::JoinSet;
 
-#[cfg(feature = "python")]
-type Handle = Arc<Py<Run>>;
-#[cfg(not(feature = "python"))]
-type Handle = Arc<Run>;
-
+#[derive(Default)]
 pub(super) struct AlgorithmState {
     pub name: String,
     #[cfg(feature = "python")]
-    pub memory: Py<pyo3::types::PyDict>,
+    pub memory: Option<Py<pyo3::types::PyDict>>,
     pub initial: Option<super::price::PriceData>,
-    pub reference: Option<super::price::PriceData>,
+    pub reference: Option<(f64, i64)>,
     pub conversion: Option<Box<axile_accounting::assets::Conversion>>,
     pub rejection: Option<axile_accounting::sizing::Sizing>,
     #[cfg(feature = "python")]
@@ -34,13 +30,11 @@ pub(super) struct AlgorithmState {
     pub instrument: Option<(crate::pb::Instrument, Option<u64>)>,
 }
 
-pub(super) struct Snapshot(pub axile_accounting::assets::BasisRow);
 pub(crate) enum Response {
     Success(Reply),
     Failed(Error, Failure),
     Fatal(Error),
 }
-#[cfg_attr(feature = "python", pyclass(frozen))]
 pub(super) struct Run {
     pub broker: Arc<crate::runtime::broker::Broker>,
     pub key: String,
@@ -49,11 +43,10 @@ pub(super) struct Run {
     pub control: Arc<Control>,
     pub session: Session,
     pub(super) completed: Mutex<Vec<(Arc<Command>, Response)>>,
-    pub snapshot: Mutex<Snapshot>,
     #[cfg(feature = "python")]
     pub algorithms: Mutex<HashMap<Value, Arc<ResolvedAlgorithm>>>,
     #[cfg(feature = "python")]
-    pub rule_views: Py<pyo3::types::PyDict>,
+    pub rule_views: PyOnceLock<Py<pyo3::types::PyDict>>,
     pub strategies: Mutex<HashMap<String, AlgorithmState>>,
     #[cfg(feature = "python")]
     pub legs: Mutex<HashMap<u64, Py<Leg>>>,
@@ -73,10 +66,13 @@ impl Run {
             .read(|book| self.control.checkpoint(book.interruption()))
     }
     fn respond(&self, cmd: &Command, response: Response) -> Result<()> {
+        let launch = matches!(cmd.action, Action::Launch);
+        if launch {
+            self.broker.streams().remove(&cmd.symbol);
+        }
         let mut driver = self.engine.driver();
         let mut book = self.engine.ledger.lock();
         let mut risk = self.engine.risk.lock().unwrap();
-        let launch = matches!(cmd.action, Action::Launch);
         let reply = match response {
             Response::Success(reply) => reply,
             Response::Fatal(e) => return Err(e),
@@ -115,7 +111,7 @@ impl Run {
             }
             driver.respond(
                 &mut book,
-                &mut risk.0,
+                &mut risk.flow,
                 &self.key,
                 cmd,
                 reply,
@@ -138,8 +134,13 @@ impl Run {
         }
         let clock = &self.control.clock;
         let ms = clock.ms();
-        let batch = driver.advance(&mut book, &mut risk.0, &self.key, clock.monotonic(), ms)?;
-        if let Some(event) = risk.0.quota.next(ms).and_then(|id| risk.2.get(&id)) {
+        let batch = driver.advance(&mut book, &mut risk.flow, &self.key, clock.monotonic(), ms)?;
+        if let Some(event) = risk
+            .flow
+            .quota
+            .next(ms)
+            .and_then(|id| risk.waiters.get(&id))
+        {
             event.notify_one();
         }
         Ok(batch)
@@ -147,15 +148,14 @@ impl Run {
     fn discard(&self, ticket: u64) {
         let mut driver = self.engine.driver();
         let mut risk = self.engine.risk.lock().unwrap();
-        let next = driver.discard_operation(&mut risk.0, ticket, self.control.clock.ms());
+        let next = driver.discard_operation(&mut risk.flow, ticket, self.control.clock.ms());
         risk.signal(next);
     }
     async fn process(
-        handle: &Handle,
+        run: &Arc<Self>,
         account: &Account,
         workers: &mut JoinSet<(Arc<Command>, Response)>,
     ) -> Result<()> {
-        let run = handle.get();
         loop {
             let replies = std::mem::take(&mut *run.completed.lock().unwrap());
             for (cmd, reply) in replies {
@@ -168,24 +168,24 @@ impl Run {
             }
             let batch = run.advance()?;
             if !batch.completed.is_empty() {
-                Self::deliver(handle, batch.completed)?;
+                Self::deliver(run, batch.completed)?;
             }
             for cmd in batch.commands {
                 let cmd = Arc::new(cmd);
                 if matches!(cmd.action, Action::Launch) {
-                    Self::launch(handle, cmd)?;
+                    let feed = run.broker.streams().register(run, &cmd);
+                    Self::launch(run, cmd, feed)?;
                 } else {
                     if matches!(cmd.action, Action::Subscribe(_)) {
                         account.progress(&run.key, "executing");
                     }
-                    let worker = handle.clone();
+                    let run = run.clone();
                     workers.spawn_blocking(move || {
-                        let run = worker.get();
                         let reply = super::dispatch::with_command(
                             &run.session.identity.instance_id,
                             &run.engine,
                             &cmd,
-                            || super::commands::perform(run, &run.broker, &cmd),
+                            || super::commands::perform(&run, &cmd),
                         );
                         (cmd, reply)
                     });
@@ -223,16 +223,13 @@ pub(super) fn drive(
     let n = (std::thread::available_parallelism().map_or(1, usize::from) * 4).clamp(8, 32);
     let engine = Executor::start(
         account,
-        session.risk.clone(),
+        &session,
         key,
         control.deadline(),
-        (account.descriptor()["check_orders"] == true, true),
         limit.map_or(n, |v| v.min(n)),
         start,
-        session.identity.instance_id.clone(),
     )?;
-    let snapshot = Snapshot(account.ledger.assets(None, Some(key))?);
-    let run = Run {
+    let run = Arc::new(Run {
         broker: account.broker()?,
         key: key.into(),
         engine: Arc::new(engine),
@@ -240,29 +237,23 @@ pub(super) fn drive(
         session,
         control,
         completed: Default::default(),
-        snapshot: Mutex::new(snapshot),
         strategies: Default::default(),
         #[cfg(feature = "python")]
         algorithms: Default::default(),
         #[cfg(feature = "python")]
-        rule_views: Python::attach(|py| pyo3::types::PyDict::new(py).unbind()),
+        rule_views: PyOnceLock::new(),
         #[cfg(feature = "python")]
         legs: Default::default(),
         #[cfg(feature = "python")]
         runner: PyOnceLock::new(),
         #[cfg(not(feature = "python"))]
         intents: Default::default(),
-    };
-    #[cfg(feature = "python")]
-    let handle = Arc::new(Python::attach(|py| Py::new(py, run))?);
-    #[cfg(not(feature = "python"))]
-    let handle = Arc::new(run);
-    let run = handle.get();
+    });
     let engine = &run.engine;
-    engine.risk.lock().unwrap().3 = Some(run.control.wake.clone());
-    let outcome = tokio::runtime::Handle::current().block_on(async {
+    engine.risk.lock().unwrap().executor = Some(run.control.wake.clone());
+    let outcome = account.runtime.block_on(async {
         let mut workers = JoinSet::new();
-        let result = Run::process(&handle, account, &mut workers).await;
+        let result = Run::process(&run, account, &mut workers).await;
         if result.is_err() {
             let _ = engine.driver().stop_engine(key, false);
             engine.risk.lock().unwrap().wake();
@@ -275,17 +266,36 @@ pub(super) fn drive(
         }
         result
     });
+    #[cfg(feature = "python")]
     let closed = run.close();
-    let summary = {
+    if engine.driver().has_subscription() {
+        run.broker.streams().clear();
+        let args = serde_json::json!({"symbols": [], "contracts": {}});
+        if let Err(error) = run.broker.request("subscribe", &args, None, None) {
+            eprintln!("结束执行行情订阅失败 {error}");
+        }
+    }
+    let (summary, assets) = {
         let mut driver = engine.driver();
         {
             let mut risk = engine.risk.lock().unwrap();
-            risk.3 = None;
-            driver.release_queued(&mut risk.0);
+            risk.executor = None;
+            driver.release_queued(&mut risk.flow);
         }
         outcome?;
+        #[cfg(feature = "python")]
         closed?;
-        driver.engine_results(&engine.ledger.lock(), key)?
+        // 结算后的回报仍可能到达，委托结论与持仓必须取自同一份账本。
+        let book = engine.ledger.lock();
+        let summary = driver.engine_results(&book, key)?;
+        let assets = if summary.unavailable {
+            None
+        } else {
+            Some(super::ledger::snapshot::own_assets(
+                book.read_assets(None, Some(key))?,
+            ))
+        };
+        (summary, assets)
     };
-    super::output::result(run, summary)
+    super::output::result(&run, summary, assets)
 }

@@ -1,5 +1,5 @@
 //! 每个读者只记变化版本和内容摘要。取消订阅直接丢弃该编号的旧读者和迟到帧。
-pub(super) mod estimate;
+mod estimate;
 mod frames;
 use super::{
     orders,
@@ -154,8 +154,8 @@ fn subscribe(account: Arc<Account>, payload: Vec<u8>) -> Replies {
 }
 
 enum Event {
-    Input(Result<Option<Vec<u8>>,Status>),
-    Update(u32,Option<Result<Vec<u8>,Status>>),
+    Input(Result<Option<Vec<u8>>, Status>),
+    Update(u32, Option<Result<Vec<u8>, Status>>),
 }
 pub(super) fn serve(account: Arc<Account>, web: bool, mut input: Streaming<Vec<u8>>) -> Replies {
     Box::pin(async_stream::try_stream! {

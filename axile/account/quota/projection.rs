@@ -9,9 +9,9 @@ impl Counters {
         display: bool,
     ) -> Result<wire::Snapshot> {
         let id = io.instance_id.clone();
-        let session = self.0.control(&id)?;
+        let session = self.flow.control(&id)?;
         let w = session.window(ms)?;
-        let state = self.1.get_mut(&id).unwrap();
+        let state = self.snapshots.get_mut(&id).unwrap();
         state.seq += 1;
         let (seq, incomplete) = (state.seq, state.incomplete);
         let mut records = Vec::new();
@@ -23,7 +23,7 @@ impl Counters {
             if i < first && row.0 .4.is_none() {
                 continue;
             }
-            let event = self.event(io, &id, session, i, row)?;
+            let event = Self::event(io, session, i, row)?;
             if let Some(warning) = event
                 .metadata
                 .as_ref()
@@ -36,7 +36,7 @@ impl Counters {
             }
         }
         let waiting = if display {
-            self.0.quota.waiting()
+            self.flow.quota.waiting()
         } else {
             Vec::new()
         };
@@ -60,7 +60,7 @@ impl Counters {
             queue.push(item);
         }
         let rules = if display {
-            axile_storage::quota_rules(&self.0.quota, session, &w, &waiting)
+            axile_storage::quota_rules(&self.flow.quota, session, &w, &waiting)
         } else {
             Vec::new()
         };

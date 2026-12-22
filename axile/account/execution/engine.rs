@@ -1,6 +1,6 @@
 //! 执行命令在同一进程内传递。只有实际需要该命令的 I/O 适配器才提取载荷。
-use axile_accounting::engine::{self, Command};
 use super::facts::PyQuantities;
+use axile_accounting::engine::{self, Command};
 use pyo3::prelude::*;
 
 #[pyclass(frozen, name = "OrderState", module = "axile.shared._native._trading")]
@@ -43,6 +43,9 @@ super::facts::view! { PyProgress {
     }
 }
 
-// 仅供算法完成和行权授权回调传回原始命令。
+// 算法启动和完成回调共享同一个命令。
 #[pyclass(frozen)]
-pub(super) struct PyCommand(pub(super) std::sync::Arc<Command>);
+pub(super) struct PyCommand {
+    pub command: std::sync::Arc<Command>,
+    pub feed: super::feed::SharedFeed,
+}

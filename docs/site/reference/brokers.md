@@ -9,7 +9,7 @@ Axile 公共核心内置 CTP、掘金和天勤。使用前需要安装对应依�
 | 交易接口 | 命令 | 说明 |
 | --- | --- | --- |
 | 天勤 | `uv sync --extra tqsdk` | 本指南使用的连接表单；支持实盘、快期模拟、本地模拟 |
-| CTP | `uv sync --extra ctp` | 从官方 CTP SDK 构建并加载原生插件，见下文 |
+| CTP | `uv sync --extra ctp` | 安装头文件依赖，另需按下文从官方 SDK 构建插件 |
 | 掘金 | `uv sync --extra gm` | SDK 支持的平台运行；macOS 不安装 GM SDK |
 | 全部 extras | `uv sync --extra all` | 仍受平台与第三方 SDK 限制 |
 
@@ -30,16 +30,29 @@ uv run --extra ctp python -m axile.brokers.ctp.build /path/to/macOS_API_6.7.13
 ## 安装第三方原生插件
 
 1. 以 [axile_broker.h](https://github.com/schwartx/axile/blob/next/axile/brokers/abi/axile_broker.h) 为接口定义，导出 `axile_broker_init`。Rust 插件可以直接依赖仓库内的 `axile-broker-abi`，它在编译期用 bindgen 从同一头文件生成声明。
-2. 参考 [CTP 的 broker.json](https://github.com/schwartx/axile/blob/next/axile/brokers/ctp/broker.json) 声明账户表单、市场、合约类型和实际支持的能力。`market_fields` 只列出独立行情所需的字段。`daily_limits` 表示报单前必须核对当日合约限制。
+2. 参考 [CTP 的 broker.json](https://github.com/schwartx/axile/blob/next/axile/brokers/ctp/broker.json) 声明账户表单、市场、合约类型和实际支持的能力。
 3. 在 `~/.axile/brokers/<id>/` 下放入 `broker.json`、动态库和随附依赖。若 `descriptor.broker_type` 为 `demo`，库名在 macOS、Linux、Windows 分别为 `libaxile_demo.dylib`、`libaxile_demo.so`、`axile_demo.dll`。重启账户进程加载新版本。
 
 Rust 还会扫描 `AXILE_BROKER_PATH` 指定的绝对路径列表和安装前缀下的 `share/axile/brokers/`。每一项指向插件目录的**上一级**，路径之间在 Unix 用 `:`，在 Windows 用 `;`。只安装可信插件，同一标识只保留一份。账户配置只能选择标识。
+
+### 插件与账户的约定
+
+- `instrument_kind` 取 `stock`、`spot`、`linear`、`futures` 或 `integer_futures`。后两种使用国内期货合约目录，组合目标传本地代码（如 `rb2705`），下单的 `instrument` 携带交易所限定代码。`uppercase_symbols` 让完整交易对按大写匹配算法配置。
+- `max_parallel_symbols` 省略时串行执行，正整数限制同时执行的标的数，`null` 使用宿主的并发上限。`daily_limits` 要求按交易日核对合约和价格限制。
+- `market_fields` 仅列出独立行情所需的账户配置字段。无需凭据时填 `[]`，省略表示不提供独立行情。参与率算法可用累计成交量、推送的每帧增量或 `market_trade` 逐笔成交。行情或成交流中断时分别发送 `clear_books` 或 `clear_trades`。
+- 回执、推送、查询和撤单共用同一 `order_id`。交易所单号单独填 `exchange_order_id`。撤单所需的原生字段保存在 `identity`，宿主会将它交还插件。发送前必须调用 `authorize` 并确认返回值为零。获准发送后超时，只有柜台明确拒绝时才能标记拒单。
 
 ## 嵌入 Rust 账户运行时
 
 在仓库根目录运行 `cargo build --locked --features runtime --lib`。构建时需要 libclang。宿主在 Tokio 运行时中调用 `axile_trading::start_account`，传入已初始化的数据库路径、账户 ID、访问令牌、`AccountClock` 和 `Strategy`。策略提供组合目标和逐笔价格数量决策。账户连接、风控、限流、委托、回报、记账与回放均由 Rust 处理。
 
-`Running.port` 提供 [AccountService](https://github.com/schwartx/axile/blob/next/axile/shared/protocol/account.proto)，请求携带 `authorization: Bearer <令牌>`。退出时调用 `Running.stop()`，等待 `Running.worker` 完成。此构建无需 Python 解释器。使用 Python 策略或天勤、掘金时，选择带 `python` 功能的构建，Python 交易接口通过内置的 PyO3 适配器实现同一张 C 函数表。
+`Running.port` 提供 [AccountService](https://github.com/schwartx/axile/blob/next/axile/shared/protocol/account.proto)，请求携带 `authorization: Bearer <令牌>`。退出时调用 `Running.stop()`，等待 `Running.worker` 完成。此构建无需 Python 解释器。
+
+## Python 策略和交易接口
+
+Python 策略由带 `python` 功能的宿主执行。天勤和掘金通过独立的 PyO3 动态库接入。官方 wheel 把它安装到 `share/axile/brokers/python/`，源码构建步骤见[安装与启动](/guide/install)。
+
+Rust 先按 `descriptor.broker_type` 查找交易接口。直接命中时只加载对应动态库。适配器的 `broker.json` 声明 `{"adapter":"python"}`，通过同一张函数表上的 `request(NULL, "manifest", ...)` 返回目标接口的描述。Python 插件注册和 SDK 调用都在适配器内完成，需要运行中的解释器。账户关闭时销毁实例，动态库保留到进程退出。
 
 ## 账户连接模式
 

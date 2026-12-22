@@ -73,7 +73,7 @@ impl Account {
                 account_id,
                 symbols: batch.to_vec(),
             };
-            let reply = tokio::runtime::Handle::current().block_on(async {
+            let reply = self.runtime.block_on(async {
                 let (tx, rx) = oneshot::channel();
                 let query = async {
                     signals.sender.send((request, tx)).await.ok()?;

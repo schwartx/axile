@@ -33,7 +33,7 @@ pub use control_monitor::effective_window;
 pub use control_monitor::quota_rules;
 pub use control_policy::{is_cleanup_operation, operation_label, operations};
 #[cfg(feature = "python")]
-pub use control_policy_python::{flow_input, input as control_input};
+pub use control_policy_python::flow_input;
 pub use control_store::{flush_records, load_baseline};
 #[cfg(feature = "runtime")]
 pub use quota_mirror::{QuotaMessage, QuotaMirror};

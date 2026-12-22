@@ -275,19 +275,6 @@ impl Driver {
         self.job(leg)?.view(book)
     }
 
-    pub fn strategy_volume(
-        &mut self,
-        run: &str,
-        leg: u64,
-        volume: Option<f64>,
-        cumulative_at: Option<i64>,
-    ) -> LedgerResult<Option<f64>> {
-        self.require(run)?;
-        let leg = &mut self.job_mut(leg)?.leg;
-        leg.add_volume(volume, cumulative_at);
-        Ok(leg.market_volume)
-    }
-
     pub fn strategy_order(
         &self,
         book: &Resident,
@@ -361,14 +348,13 @@ impl Driver {
         }
     }
 
-    pub fn market_event(&mut self, run: &str, leg: u64, trade: bool, volume: Option<f64>) -> bool {
+    pub fn market_event(&mut self, run: &str, leg: u64, trade: bool) -> bool {
         if self.run != run {
             return false;
         }
         let Ok(job) = self.job_mut(leg) else {
             return false;
         };
-        job.leg.add_volume(volume, None);
         let mut wake = false;
         for w in &mut job.leg.waits {
             let ready = match (&mut w.condition, trade) {
@@ -402,7 +388,6 @@ impl Driver {
         let deadline = deadline
             .unwrap_or(f64::INFINITY)
             .min(self.deadline.unwrap_or(f64::INFINITY));
-        let allow_resting = self.allow_resting;
         let job = self.job_mut(leg)?;
         if job.leg.returned {
             return Err(runtime("策略已退出"));
@@ -428,38 +413,14 @@ impl Driver {
             {
                 return Err(invalid("委托意图价格或数量无效"));
             }
-            if *keep && (!allow_resting || job.rules.clear) {
-                return Err(runtime("保留挂单需要持久化审计，清仓不能保留挂单"));
+            if *keep && job.rules.clear {
+                return Err(runtime("清仓不能保留挂单"));
             }
         }
         job.leg
             .operations
             .push_back(Operation::new(ticket, intent, deadline));
         Ok(ticket)
-    }
-}
-
-impl Leg {
-    fn add_volume(&mut self, volume: Option<f64>, cumulative_at: Option<i64>) {
-        let Some(n) = volume.filter(|n| n.is_finite() && *n >= 0.) else {
-            self.market_volume = None;
-            return;
-        };
-        // 累计流只在策略取数时采样。首值是起点，迟到帧不能倒退起点，新帧回退说明区间无法核清。
-        let delta = if let Some(at) = cumulative_at {
-            let previous = self.market_counter;
-            if previous.is_some_and(|(last, amount)| at < last || (at == last && n <= amount)) {
-                return;
-            }
-            self.market_counter = Some((at, n));
-            previous.map_or(0., |(_, amount)| n - amount)
-        } else {
-            n
-        };
-        self.market_volume = self
-            .market_volume
-            .filter(|_| delta >= 0.)
-            .map(|v| v + delta);
     }
 }
 
@@ -527,7 +488,7 @@ impl Job {
             }
         }
         if let Some(order) = book.session.execution.reservations.get(&self.symbol) {
-            if order.state != crate::execution::SendState::Registered {
+            if !matches!(order.state, crate::execution::SendState::Registered(_)) {
                 pending += order.qty;
             }
             terminal = false;

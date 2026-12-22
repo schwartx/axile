@@ -4,6 +4,13 @@ use crate::resident::{invalid, runtime, LedgerResult};
 use chrono::{DateTime, Timelike, Utc};
 use chrono_tz::Tz;
 
+fn requires_authorization(op: &str) -> bool {
+    matches!(
+        op,
+        "place_order" | "cancel_order" | "option_exercise" | "option_abandon" | "option_self_close"
+    )
+}
+
 pub type Ticket = (i64, u64);
 pub type Operation = (i64, Rules, Option<Rules>, Option<i64>, Vec<String>);
 pub type Groups = BTreeMap<String, (Rules, Vec<String>)>;
@@ -31,7 +38,6 @@ pub struct ControlSession {
     pub source: String,
     pub events: BTreeMap<usize, AuditRow>,
     pub sequence: usize,
-    pub expired: Vec<usize>,
     issued: BTreeMap<usize, Option<f64>>,
 }
 
@@ -59,7 +65,6 @@ impl ControlSession {
             source,
             events: BTreeMap::new(),
             sequence: 0,
-            expired: Vec::new(),
             issued: Default::default(),
         })
     }
@@ -77,7 +82,7 @@ impl ControlSession {
         } else {
             "pending"
         };
-        if receipt.3.is_none() && matches!(receipt.0 .2.as_str(), "place_order" | "cancel_order") {
+        if receipt.3.is_none() && requires_authorization(&receipt.0 .2) {
             self.issued.insert(index, deadline);
         }
         self.events
@@ -93,7 +98,7 @@ impl ControlSession {
     pub fn outcome(
         &mut self,
         index: usize,
-        value: String,
+        failed: bool,
         order: Option<String>,
     ) -> LedgerResult<()> {
         self.issued.remove(&index);
@@ -103,7 +108,14 @@ impl ControlSession {
                 None => Ok(()),
             };
         };
-        row.2 = value;
+        let ((request, ..), _, outcome, _) = &mut *row;
+        *outcome = match (failed, request.2.as_str()) {
+            (true, _) => "downstream_error",
+            (_, op) if requires_authorization(op) => "submitted",
+            (_, "query_order" | "query_trades" | "query_positions" | "query_account") => "fetched",
+            _ => "accepted",
+        }
+        .into();
         if order.is_some() {
             row.3 = order;
         }
@@ -124,7 +136,6 @@ impl ControlSession {
                 .is_some_and(|row| row.2 != "pending" && !Self::diagnostic(row))
         {
             self.events.remove(&index);
-            self.expired.push(index);
         }
     }
     pub fn deltas(
@@ -154,6 +165,25 @@ impl ControlSession {
             }
         }
         Ok(rows)
+    }
+    // 已领到许可的报撤尚未送出，同一范围的下一笔最早也要再等一个发送间隔。
+    fn pending_interval(&self, op: &str, symbol: Option<&str>) -> Option<i64> {
+        if self.issued.is_empty() || !requires_authorization(op) {
+            return None;
+        }
+        self.scopes(op, symbol)
+            .into_iter()
+            .filter_map(|scope| {
+                let (ms, _) = scope.rules[2]?;
+                let pending = self.issued.keys().any(|i| {
+                    let (receipt, ..) = &self.events[i];
+                    let (_, _, prior, target, _) = &receipt.0;
+                    scope.members.contains(prior)
+                        && (scope.symbol.is_none() || scope.symbol == target.as_deref())
+                });
+                (pending && ms > 0).then_some(ms)
+            })
+            .max()
     }
     fn scopes<'a>(&'a self, op: &str, symbol: Option<&'a str>) -> Vec<Scope<'a>> {
         let Some((op, (_, account, local, _, groups))) = self.operations.get_key_value(op) else {
@@ -385,16 +415,22 @@ impl Quota {
         }
         let (_, _, op, symbol, _) = &self.queue[&key].request;
         let hit = self.evaluate(usage, op, symbol.as_deref(), w);
-        if let Some(h) = hit.as_ref().filter(|h| !h.2 .3) {
-            let delay = h.2 .4;
-            let entry = self.queue.get_mut(&key).unwrap();
-            if !entry
-                .hits
-                .iter()
-                .any(|(_, old)| old.0 == h.0 && old.1 == h.1 && old.2 .0 == h.2 .0)
-            {
-                entry.hits.push((w.3, h.clone()));
+        let wait = match &hit {
+            None => usage.pending_interval(op, symbol.as_deref()),
+            Some(h) if h.2 .3 => None,
+            Some(h) => {
+                let entry = self.queue.get_mut(&key).unwrap();
+                if !entry
+                    .hits
+                    .iter()
+                    .any(|(_, old)| old.0 == h.0 && old.1 == h.1 && old.2 .0 == h.2 .0)
+                {
+                    entry.hits.push((w.3, h.clone()));
+                }
+                Some(h.2 .4)
             }
+        };
+        if let Some(delay) = wait {
             self.schedule(key.0, key.1, w.3, Some(delay));
             return Ok(Admission::Wait(Some(delay)));
         }

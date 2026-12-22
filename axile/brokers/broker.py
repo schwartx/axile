@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import Any
+
 from loguru import logger as default_logger
 
-from axile.algorithms.utils.clock import get_default_clock
 from axile.brokers.connection_state import ConnectionMonitor
+from axile.brokers.market_data import MarketDataStatus
 from axile.shared._native._trading import AccountQuotes
 from axile.shared.order_param_model import OrderParamModel
 
@@ -16,6 +19,11 @@ def _ignore(*args, **kwargs):
 
 class Broker:
     """单个账户的交易接口。构造时不打开网络连接。"""
+
+    # PyO3 适配器在调用 bind_account 和 connect 前注入。
+    events: Any
+    login_account: Callable | None
+    order_param_model: OrderParamModel
 
     def __init__(
         self,
@@ -41,10 +49,6 @@ class Broker:
         self._closed = False
         self.connection = connection if connection is not None else ConnectionMonitor()
         self._setup()
-
-    def market_data_now(self) -> float:
-        """读取交易时钟。"""
-        return get_default_clock().time()
 
     def _setup(self) -> None:
         """初始化 SDK 的本地状态。"""
@@ -79,6 +83,13 @@ class Broker:
         if self.login_account is not None:
             self.login_account(self.account_config)
 
+    def initialize_websocket(self, symbols):
+        """仅在订阅和读取快照分开的 SDK 中显式增订。"""
+
+    def market_data_status(self) -> MarketDataStatus:
+        """没有独立行情连接的柜台不报告就绪。"""
+        return "uninitialized"
+
     def market_status(self):
         """读取行情链路状态。"""
         try:
@@ -86,11 +97,6 @@ class Broker:
         except Exception:
             return "unavailable"
 
-    @property
-    def parameter_model(self):
-        """返回当前柜台的报单参数类型。"""
-        return self.order_param_model
-
     def split_positions(self):
         """判断持仓是否区分多空方向。"""
-        return self.parameter_model in (OrderParamModel.OFFSET, OrderParamModel.POSITION_SIDE)
+        return self.order_param_model in (OrderParamModel.OFFSET, OrderParamModel.POSITION_SIDE)

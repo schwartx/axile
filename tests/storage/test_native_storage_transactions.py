@@ -10,7 +10,7 @@ from axile.shared._native import _core, _trading
 from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import rows as _rows
 from tests.support._business_facts_test_support import sql as _sql
-from tests.support._execution_test_support import scheduled_account, seed_execution
+from tests.support._execution_test_support import account_reports, scheduled_account, seed_execution
 from tests.support._native_read_views import persist_terminal, read_detail
 from tests.support.sqlite_oracle import online, snapshot
 
@@ -48,21 +48,16 @@ def database(native_database: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _freeze(path: Path, execution_id: str) -> str:
-    receipt = native_store_call(
-        path,
-        "freeze_execution_input",
-        {
-            "account_id": 1,
-            "execution_id": execution_id,
-            "input_id": f"input-{execution_id}",
-            "payload": _INPUT,
-            "before_assets": {"total_asset": 100.0, "positions": []},
-            "created_at": _NOW,
-        },
+    identity = {"account_id": 1, "execution_id": execution_id}
+    request = dict(
+        identity,
+        input_id=f"input-{execution_id}",
+        payload=_INPUT,
+        before_assets={"total_asset": 100.0, "positions": []},
+        created_at=_NOW,
     )
-    native_store_call(
-        path, "freeze_execution_after_assets", {"account_id": 1, "execution_id": execution_id, "payload": _RESULT}
-    )
+    receipt = native_store_call(path, "freeze_execution_input", request)
+    native_store_call(path, "freeze_execution_after_assets", {**identity, "payload": _RESULT})
     return receipt["input_id"]
 
 
@@ -97,9 +92,9 @@ def test_lost_worker_response_preserves_frozen_facts_and_first_terminal(database
 @pytest.mark.parametrize("stage", ["outbox_insert", "group_settlement", "asset_history", "facts_complete"])
 def test_terminal_transition_supplement_and_outbox_are_atomic(database: Path, stage: str) -> None:
     execution_id = "supplement-finish"
-    seed_execution(database, execution_id, _NOW, supplement=True)
+    accepted = seed_execution(database, execution_id, _NOW, supplement=True)
     # 迟到的唤醒不能撤销其他回调已认领、即将结算的步骤。
-    step_id = _rows(database, "supplement_step")[0]["id"]
+    step_id = accepted["supplement_step_id"]
     assert not asyncio.run(supplements.cancel_groups(1, "schedule_interrupted", pending_step=step_id))
     table, event = {
         "outbox_insert": ("notification_event", "INSERT"),
@@ -125,22 +120,22 @@ def test_terminal_transition_supplement_and_outbox_are_atomic(database: Path, st
     _terminal(database, execution_id)
     assert _snapshot(database) == committed
 
-    # 收尾不写成交。迟到回报改变详情，不能改写已提交的执行结果。
     if stage == "facts_complete":
-        record = _rows(database, "executerecord")[0]
-        fill = dict(_RESULT["symbol_results"]["A"]["trades"][0], symbol="A", trade_time=_LATER)
-        ledger = _trading.StandaloneReports()
-        close_storage = _trading.start_account_storage(ledger, database, 1)
-        try:
-            trade = _trading.Trade(**fill)
-            ledger.historical_trade(trade)
-            ledger.historical_trade(trade)
-        finally:
-            close_storage()
-        assert len(_rows(database, "account_trade")) == 1
-        assert _rows(database, "executerecord") == [record]
-        result = read_detail(database, 1, record["id"])["result"]
-        assert [row["trade_id"] for row in result["symbol_results"]["A"]["trades"]] == ["t1"]
+        assert_late_fill_preserves_result(database)
+
+
+def assert_late_fill_preserves_result(database):
+    """迟到的成交补入详情，不能改写已经提交的执行结果。"""
+    (record,) = _rows(database, "executerecord")
+    fill = _RESULT["symbol_results"]["A"]["trades"][0]
+    trade = _trading.Trade(**fill, symbol="A", trade_time=_LATER)
+    with account_reports(database) as ledger:
+        ledger.historical_trade(trade)
+        ledger.historical_trade(trade)
+    assert len(_rows(database, "account_trade")) == 1
+    assert _rows(database, "executerecord") == [record]
+    result = read_detail(database, 1, record["id"])["result"]
+    assert [row["trade_id"] for row in result["symbol_results"]["A"]["trades"]] == ["t1"]
 
 
 @pytest.mark.parametrize("interrupted_status", ["RUNNING", "TERMINATING"])
@@ -172,11 +167,7 @@ def test_failed_recovery_terminal_commit_remains_recoverable(database, interrupt
 
 
 def test_stale_process_cannot_start_after_replacement(database):
-    seed_execution(database, "old", _NOW)
+    accepted = seed_execution(database, "old", _NOW)
     with pytest.raises(_core.NativeError, match="ACCOUNT_CONFLICT"):
-        native_store_call(
-            database,
-            "execution_started",
-            {"account_id": 1, "execution_id": "old", "instance_id": "stale", "started_at": _NOW},
-        )
+        native_store_call(database, "execution_started", {**accepted, "instance_id": "stale", "started_at": _NOW})
     assert _rows(database, "execution_receipt")[0]["started_at_us"] is None

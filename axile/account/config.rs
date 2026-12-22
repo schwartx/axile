@@ -137,7 +137,7 @@ impl Account {
         self.require_active()?;
         let mut patch: Value = serde_json::from_slice(bytes)?;
         let current = self.config.lock().unwrap().clone();
-        let dependent = patch::prepare(&current, &mut patch)?;
+        let dependent = patch::prepare(&current, &mut patch, self.uses_catalog())?;
         let data = patch.as_object().unwrap();
         if data.contains_key("broker_type") || data.contains_key("account_control_preset") {
             let field = |key: &str| data.get(key).unwrap_or(&current[key]).as_str().unwrap();
@@ -177,13 +177,12 @@ impl Account {
 
     fn reload(&self, scheduling: bool, recording: bool, target: bool) -> Result<()> {
         let config = db::account_get(&self.path, &json!({"account_id":self.account_id}))?;
-        let enabled = config["replay_recording_enabled"] == true;
         *self.config.lock().unwrap() = config;
         if scheduling {
             self.configure()?;
         }
         if recording {
-            self.replay.configure(self, enabled);
+            self.configure_replay();
         }
         self.notify(Topic::Basic);
         if target {

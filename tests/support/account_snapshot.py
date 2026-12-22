@@ -4,28 +4,22 @@ from axile.shared._native._trading import AccountAssets, Position
 from axile.shared.constants.trading import PositionDirection
 
 
-def account_snapshot(
-    *,
-    total_asset: float = 1000.0,
-    positions: list[tuple[str, float, PositionDirection]] | None = None,
-    today: float = 0,
-    quote_trading_day: str | None = None,
-) -> AccountAssets:
-    """构造带持仓的账户资产快照。"""
+def account_snapshot(*symbols: str, total_asset=1000.0, today=0, quote_trading_day=None) -> AccountAssets:
+    """每个合约持一手多头，市值各 100。"""
     holdings = [
         Position(
             symbol=symbol,
-            volume=volume,
-            available_volume=volume,
-            market_value=volume * 100,
-            direction=direction,
+            volume=1,
+            available_volume=1,
+            market_value=100,
+            direction=PositionDirection.LONG,
             avg_price=100,
             last_price=100,
             quote_trading_day=quote_trading_day,
             today_volume=today,
             volume_multiple=1,
         )
-        for symbol, volume, direction in positions or []
+        for symbol in symbols
     ]
     value = sum(p.market_value for p in holdings)
     return AccountAssets(

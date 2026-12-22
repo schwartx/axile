@@ -222,7 +222,7 @@ fn copy_item<'py>(
     Ok(value)
 }
 
-use super::{price::PyPrice, ledger::{facts::PyOrder, assets::PyAssets}};
+use super::{price::PriceData, ledger::{facts::PyOrder, assets::PyAssets}};
 use serde_json::Value;
 // 委托沿用原生记录格式，不经 Python 序列化。
 pub(crate) fn payload(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
@@ -284,7 +284,7 @@ pub(crate) fn payload(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     if let Ok(assets) = obj.cast::<PyAssets>() {
         return assets.get().payload(obj.py());
     }
-    if let Ok(price) = obj.cast::<PyPrice>() {
+    if let Ok(price) = obj.cast::<PriceData>() {
         return Ok(price.get().payload());
     }
     if let Ok(position) = obj.cast::<super::ledger::assets::PyPosition>() {

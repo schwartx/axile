@@ -40,11 +40,21 @@ impl Error {
     pub fn unavailable(message: impl Into<String>) -> Self {
         Self::new(Code::FailedPrecondition, message)
     }
+    pub fn blocked(code: &str, message: impl Into<String>) -> Self {
+        let mut e = Self::unavailable(message);
+        e.details["code"] = json!(code);
+        e.details["blocked"] = json!(true);
+        e
+    }
     pub fn unsupported(message: impl Into<String>) -> Self {
         Self::new(Code::Unimplemented, message)
     }
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new(Code::Internal, message)
+    }
+    pub fn interrupts_execution(&self) -> bool {
+        self.details["requires_session_recovery"] == true
+            || self.details.get("termination").is_some()
     }
     pub fn reason(&self) -> Option<&str> {
         self.details["code"].as_str()
@@ -67,6 +77,24 @@ impl Error {
             MetadataValue::from_bytes(&super::encode(&self.details)),
         );
         status
+    }
+}
+
+impl From<&Error> for axile_accounting::engine::Failure {
+    fn from(e: &Error) -> Self {
+        let code = if e.details["order_rejected"] == true {
+            "COMMON.ORDER.REJECTED"
+        } else if e.details["cancel_rejected"] == true {
+            "COMMON.CANCEL.FAILED"
+        } else {
+            e.reason().unwrap_or("COMMON.EXECUTION.ERROR")
+        };
+        Self {
+            code: code.into(),
+            message: e.message.clone(),
+            blocked: e.details["blocked"] == true,
+            retry_after: e.details["retry_after"].as_f64(),
+        }
     }
 }
 

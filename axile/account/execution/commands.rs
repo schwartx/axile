@@ -1,10 +1,14 @@
 //! Broker commands execute on the worker that owns the quota reservation.
 //! Neither foreign calls nor synchronous reports run under a Python borrow.
 use super::{
-    driver::{Response, Run, Snapshot},
+    driver::{Response, Run},
     pricing,
 };
-use crate::runtime::{broker::Broker, price::validation, quota::charge::Charge, Error, Result};
+use crate::runtime::{
+    price::{validation, PriceData},
+    quota::charge::Meter,
+    Account, Error, Result,
+};
 use axile_accounting::{
     assets,
     engine::{Action, Cleanup, Command, Failure, Reply, Submission},
@@ -13,52 +17,35 @@ use axile_accounting::{
 use axile_broker_abi::{AxOrderRequest, AxStr as S};
 use serde_json::{json, Value};
 
-fn blocked(code: &str, msg: impl Into<String>) -> Error {
-    let mut e = Error::unavailable(msg);
-    e.details["code"] = json!(code);
-    e.details["blocked"] = json!(true);
-    e
-}
-
 fn authorize(run: &Run, cmd: &Command, valuable: Option<bool>) -> Result<bool> {
     let clock = &run.control.clock;
     run.engine
         .authorize(&run.key, cmd, clock.monotonic(), clock.ms(), valuable)
         .map_err(|f| {
-            let mut e = blocked(&f.code, f.message);
-            e.details["blocked"] = json!(f.blocked);
+            let mut e = Error::blocked(&f.code, f.message);
             e.details["retry_after"] = json!(f.retry_after);
             e
         })
 }
 
-pub(super) fn perform(run: &Run, b: &Broker, cmd: &Command) -> Response {
-    match execute(run, b, cmd) {
+pub(super) fn perform(run: &Run, cmd: &Command) -> Response {
+    match execute(run, cmd) {
         Ok(reply) => Response::Success(reply),
         Err(e) if e.details["requires_session_recovery"] == true => Response::Fatal(e),
         Err(e) => {
-            let code = if e.details["order_rejected"] == true {
-                "COMMON.ORDER.REJECTED"
-            } else {
-                e.reason().unwrap_or("COMMON.EXECUTION.ERROR")
-            };
-            let f = Failure {
-                code: code.into(),
-                message: e.message.clone(),
-                blocked: e.details["blocked"] == true || code == "COMMON.ACCOUNT_CONTROL.BLOCKED",
-                retry_after: e.details["retry_after"].as_f64(),
-            };
+            let f = Failure::from(&e);
             Response::Failed(e, f)
         }
     }
 }
 
-fn execute(run: &Run, b: &Broker, cmd: &Command) -> Result<Reply> {
+fn execute(run: &Run, cmd: &Command) -> Result<Reply> {
+    let b = &run.broker;
     let mut reply = Reply::default();
     let ticket = Some(cmd.ticket);
     match &cmd.action {
         Action::Subscribe(symbols) => {
-            let mut quotes = b.quotes(
+            b.quotes(
                 &symbols.iter().map(String::as_str).collect::<Vec<_>>(),
                 true,
             )?;
@@ -67,10 +54,10 @@ fn execute(run: &Run, b: &Broker, cmd: &Command) -> Result<Reply> {
                 let strategy = strategies
                     .get_mut(symbol)
                     .ok_or_else(|| Error::internal("未规划的订阅"))?;
-                strategy.initial = quotes.remove(symbol);
+                strategy.initial = run.engine.quotes.get(symbol);
             }
         }
-        Action::Submit(sub) => reply.id = Some(submit(run, b, cmd, sub)?),
+        Action::Submit(sub) => reply.id = Some(submit(run, cmd, sub)?),
         Action::Cancel(key, _) | Action::Cleanup(Cleanup::Cancel(key)) => {
             let reserved = matches!(cmd.action, Action::Cancel(..));
             if reserved && !authorize(run, cmd, None)? {
@@ -78,51 +65,49 @@ fn execute(run: &Run, b: &Broker, cmd: &Command) -> Result<Reply> {
             }
             let mut before = || {
                 if reserved && !authorize(run, cmd, None)? {
-                    return Err(blocked(
+                    return Err(Error::blocked(
                         "COMMON.EXECUTION.CANCELLED",
                         "原单已终态，无需撤销",
                     ));
                 }
                 Ok(())
             };
-            if !b.cancel_order(key, "", reserved.then_some(cmd.ticket), &mut before)? {
-                return Err(Error::unavailable("撤单失败，订单终态尚未确认"));
-            }
+            b.cancel_order(key, None, reserved.then_some(cmd.ticket), &mut before)?;
         }
         Action::CheckOrders => {
             run.checkpoint()?;
-            if b.state()?["connected"] != true || !run.engine.ledger.lock().orders_idle(false) {
+            if !b.state()?.connected || !run.engine.ledger.lock().orders_idle(false) {
                 return Err(Error::unavailable("规划后出现未决委托或成交，请重新执行"));
             }
         }
         Action::Exercise(..) | Action::QueryExercise(_) => {
-            let result = exercise(run, b, cmd)?;
-            if !result.is_null() {
-                let id = result["order_ref"]
-                    .as_str()
-                    .ok_or_else(|| Error::invalid("行权回报缺少编号"))?
-                    .to_owned();
-                let status = result["status"]
-                    .as_str()
-                    .ok_or_else(|| Error::invalid("行权回报缺少状态"))?
-                    .to_owned();
-                run.strategies
-                    .lock()
-                    .unwrap()
-                    .get_mut(&cmd.symbol)
-                    .unwrap()
-                    .option = Some((id.clone(), status.clone()));
-                reply.id = Some(id);
-                reply.exercise_status = Some(status);
+            let result = exercise(run, cmd)?;
+            let id = result["order_ref"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| Error::invalid("行权回报缺少编号"))?;
+            if matches!(&cmd.action, Action::QueryExercise(expected) if expected != id) {
+                return Err(Error::invalid("行权回报编号不匹配"));
             }
+            let status = result["status"]
+                .as_str()
+                .ok_or_else(|| Error::invalid("行权回报缺少状态"))?;
+            run.strategies
+                .lock()
+                .unwrap()
+                .get_mut(&cmd.symbol)
+                .unwrap()
+                .option = Some((id.to_owned(), status.to_owned()));
+            reply.id = Some(id.to_owned());
+            reply.exercise_status = Some(status.to_owned());
         }
-        Action::RefreshCash => refresh(run, b)?,
+        Action::RefreshCash => refresh(run)?,
         Action::QueryOrders => b.refresh_orders(None, ticket)?,
         Action::Reconcile(key) => b.reconcile_order(key, ticket)?,
         Action::Trades(key) => b.repair_order_trades(key, ticket)?,
         Action::Cleanup(Cleanup::Query(s)) => b.refresh_orders(Some(s), None)?,
         Action::Cleanup(Cleanup::Reconcile(key)) => b.reconcile_order(key, None)?,
-        Action::Plan(_) => return super::planning::plan(run, cmd),
+        Action::Plan(rows) => return super::planning::plan(run, rows),
         Action::Launch => unreachable!(),
         Action::Stop(unconfirmed, rows) => {
             let mut error = run.checkpoint().err().unwrap_or_else(|| {
@@ -155,101 +140,199 @@ fn execute(run: &Run, b: &Broker, cmd: &Command) -> Result<Reply> {
     Ok(reply)
 }
 
-fn refresh(run: &Run, b: &Broker) -> Result<()> {
+fn refresh(run: &Run) -> Result<()> {
+    let b = &run.broker;
     let ledger = &run.engine.ledger;
-    let basis = (|| {
-        if !ledger.lock().settled() {
-            return Err(Error::unavailable("委托与成交尚未核清，暂不可用整户持仓"));
-        }
-        b.assets(Some(&run.key), true)?;
-        let row = ledger.assets(None, Some(&run.key))?;
-        if !matches!(
-            assets::settlement(&row.0, row.1.iter()),
-            assets::Settlement::Confirmed
-        ) {
-            return Err(Error::unavailable("最终持仓尚未确认"));
-        }
-        Ok(row)
-    })();
-    match basis {
-        Ok(row) => {
-            *run.snapshot.lock().unwrap() = Snapshot(row);
-            Ok(())
-        }
-        Err(e) => {
-            let empty = super::ledger::snapshot::unavailable(run.control.clock.now());
-            *run.snapshot.lock().unwrap() = Snapshot((empty, Vec::new()));
-            if e.details["requires_session_recovery"] == true {
-                return Err(e);
-            }
-            Err(blocked("COMMON.POSITION.UNCONFIRMED", e.message))
-        }
+    if !ledger.lock().settled() {
+        return Err(Error::blocked(
+            "COMMON.POSITION.UNCONFIRMED",
+            "委托与成交尚未核清，暂不可用整户持仓",
+        ));
     }
+    let row = b.assets(Some(&run.key), true).map_err(|e| {
+        if e.interrupts_execution() {
+            e
+        } else {
+            Error::blocked("COMMON.POSITION.UNCONFIRMED", e.message)
+        }
+    })?;
+    if !matches!(
+        assets::settlement(&row.0, row.1.iter()),
+        assets::Settlement::Confirmed
+    ) {
+        return Err(Error::blocked(
+            "COMMON.POSITION.UNCONFIRMED",
+            "最终持仓尚未确认",
+        ));
+    }
+    Ok(())
 }
 
-fn exercise(run: &Run, b: &Broker, cmd: &Command) -> Result<Value> {
+fn current_quote(
+    account: &Account,
+    checks: &validation::Validation,
+    symbol: &str,
+    purpose: &str,
+) -> Result<PriceData> {
+    let quote = account.quotes.lock().unwrap().get(symbol);
+    if let Some(reason) = checks.error(symbol, quote.as_ref(), purpose) {
+        return Err(Error::blocked("COMMON.MARKET_DATA.UNAVAILABLE", reason));
+    }
+    Ok(quote.unwrap())
+}
+
+fn exercise(run: &Run, cmd: &Command) -> Result<Value> {
+    let b = &run.broker;
     let (action, qty) = match &cmd.action {
         Action::QueryExercise(id) => return Ok(b.query("query_exercise", json!(id))?.value),
         Action::Exercise(action, qty, _) => (action, *qty),
         _ => unreachable!(),
     };
     let symbol = &cmd.symbol;
-    let option = b
-        .specs(std::slice::from_ref(symbol))?
-        .remove(symbol)
+    let (option, _) = run.strategies.lock().unwrap()[symbol]
+        .instrument
+        .clone()
         .ok_or_else(|| Error::invalid("缺少期权合约"))?;
-    let underlying = option
-        .dependency()
-        .ok_or_else(|| Error::invalid("缺少期权标的"))?;
     let op = match action.as_str() {
         "exercise" => "option_exercise",
         "abandon" => "option_abandon",
         "self_close" => "option_self_close",
         _ => return Err(Error::invalid("未知期权指令")),
     };
-    let charge = Charge::acquire(&run.session, op, Some(symbol), None, None, &Value::Null)?;
-    let result = (|| {
+    run.checkpoint()?;
+    if option.kind != "OPTION" {
+        return Err(Error::invalid("期权指令只能使用期权合约"));
+    }
+    if cmd.requires_valuation() {
+        if option.underlying.is_empty() {
+            return Err(Error::invalid("缺少期权标的"));
+        }
+        b.quotes(&[symbol, &option.underlying], true)?;
+    }
+    let a = b.account()?;
+    let charge = Meter::new(&run.session).acquire(op, Some(symbol), None, None)?;
+    let mut reference = None;
+    let mut before = |id: &str| {
         run.checkpoint()?;
+        // 等待额度期间价格可能改变，发送前再按同一交易日的最新盘口判断。
         let valuable = if cmd.requires_valuation() {
-            let quotes = b.quotes(&[&underlying], false)?;
-            let price = quotes
-                .get(&underlying)
-                .map(|q| q.row.1)
-                .filter(|p| *p > 0.)
-                .ok_or_else(|| Error::unavailable("行权标的缺少行情"))?;
+            let checks = validation::Validation::new(&a);
+            current_quote(&a, &checks, symbol, "order")?;
+            let underlying = current_quote(&a, &checks, &option.underlying, "order")?;
+            if underlying.exchange_id != option.exchange {
+                return Err(Error::invalid("标的合约与期权交易所不符"));
+            }
             let strike = option
                 .strike
-                .filter(|v| *v > 0.)
+                .filter(|x| *x > 0.)
                 .ok_or_else(|| Error::invalid("期权行权价无效"))?;
             Some(match option.option_type.as_str() {
-                "1" => price > strike,
-                "2" => price < strike,
+                "1" => underlying.row.1 > strike,
+                "2" => underlying.row.1 < strike,
                 _ => return Err(Error::invalid("未知期权类型")),
             })
         } else {
             None
         };
         authorize(run, cmd, valuable)?;
-        let a = b.account()?;
-        a.ledger.lock().require_order_session(Some(&run.key))?;
-        a.ledger.lock().invalidate();
-        a.changed("BALANCE");
-        Ok(b.query(
+        {
+            let mut book = a.ledger.lock();
+            book.require_execution(Some(&run.key))?;
+            book.check_submission(symbol)?;
+            charge.confirm()?;
+            book.invalidate();
+        }
+        reference = Some(id.to_owned());
+        a.balances_changed();
+        Ok(())
+    };
+    let result = b
+        .request(
             "exercise",
-            json!({"symbol":symbol,"action":action,"volume":qty,"exchange":option.exchange}),
-        )?
-        .value)
-    })();
-    charge.finish(result.as_ref().err(), None)?;
+            &json!({"symbol":symbol,"action":action,"volume":qty,"exchange":option.exchange}),
+            Some(&run.session),
+            Some(&mut before),
+        )
+        .map(|response| response.value);
+    charge.finish(result.as_ref().err(), reference)?;
     result
 }
 
-fn submit(run: &Run, b: &Broker, cmd: &Command, sub: &Submission) -> Result<String> {
+fn check_order(run: &Run, cmd: &Command, sub: &Submission, a: &Account, tick: f64) -> Result<()> {
     let symbol = &cmd.symbol;
-    let quote = b
+    run.checkpoint()?;
+    if !super::planning::allows(
+        &run.inputs.deadlines,
+        symbol,
+        run.control.clock.time_us() as f64 / 1e6,
+    ) {
+        return Err(Error::blocked(
+            axile_accounting::conclusion::CLOSED,
+            axile_accounting::conclusion::CLOSED_MESSAGE,
+        ));
+    }
+    let validation = validation::Validation::new(a);
+    if validation.stock {
+        if sub.market && a.stock_auction() {
+            return Err(Error::blocked(
+                axile_accounting::conclusion::CLOSED,
+                "集合竞价仅允许限价委托",
+            ));
+        }
+        if !sub.buy {
+            let available = a
+                .ledger
+                .lock()
+                .execution_position(symbol, Some(&run.key))?
+                .ok_or_else(|| Error::unavailable("卖平前持仓未核清，请重新查询可平数量"))?
+                .3;
+            if available + 1e-9 < sub.quantity {
+                return Err(Error::invalid(format!(
+                    "{symbol} 卖出数量 {} 超过可卖数量 {available}",
+                    sub.quantity
+                )));
+            }
+        }
+    }
+    let quote = run
+        .broker
         .streams()
         .decision(symbol, cmd.leg, sub.intent)
-        .ok_or_else(|| blocked("COMMON.EXECUTION.CANCELLED", "发送请求已撤回"))?;
+        .ok_or_else(|| Error::blocked("COMMON.EXECUTION.CANCELLED", "发送请求已撤回"))?;
+    let purpose = if sub.market && sub.parent.is_none() {
+        "sizing"
+    } else {
+        "order"
+    };
+    if let Some(reason) = validation.error(symbol, Some(&quote), purpose) {
+        return Err(Error::blocked("COMMON.MARKET_DATA.UNAVAILABLE", reason));
+    }
+    // 决策时的报价不能代替排队后的盘口，断流清空行情后尤其如此。
+    let limits = a.descriptor()["daily_limits"] == true;
+    let live = current_quote(
+        a,
+        &validation,
+        symbol,
+        if limits { "order" } else { purpose },
+    )?;
+    if limits
+        && !sub.market
+        && !validation::price_in_bounds(
+            sub.price,
+            tick,
+            live.lower_limit_price,
+            live.upper_limit_price,
+        )
+    {
+        return Err(Error::invalid("委托价格不符合最小变价单位或涨跌停范围"));
+    }
+    authorize(run, cmd, None)?;
+    Ok(())
+}
+
+fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
+    let b = &run.broker;
+    let symbol = &cmd.symbol;
     let a = b.account()?;
     let ledger = &a.ledger;
     let (conversion, instrument, algorithm, tick) = {
@@ -262,9 +345,7 @@ fn submit(run: &Run, b: &Broker, cmd: &Command, sub: &Submission) -> Result<Stri
             s.tick,
         )
     };
-    let mut contract = String::new();
-    let mut multiplier = None;
-    if let Some((row, cap)) = &instrument {
+    let (contract, multiplier) = if let Some((row, cap)) = &instrument {
         let now = a.clock.shanghai();
         if !row.current(&now.format("%Y%m%d").to_string())
             || (a.descriptor()["daily_limits"] == true
@@ -273,9 +354,10 @@ fn submit(run: &Run, b: &Broker, cmd: &Command, sub: &Submission) -> Result<Stri
             return Err(Error::invalid("合约资料已过期，请重新生成计划"));
         }
         pricing::check_volume(row, sub.quantity, sub.market, *cap)?;
-        contract = row.key();
-        multiplier = Some(row.multiplier);
-    }
+        (row.key(), Some(row.multiplier))
+    } else {
+        (String::new(), None)
+    };
     let side = if sub.buy { "BUY" } else { "SELL" };
     let kind = if sub.market { "MARKET" } else { "LIMIT" };
     let request = AxOrderRequest {
@@ -292,96 +374,14 @@ fn submit(run: &Run, b: &Broker, cmd: &Command, sub: &Submission) -> Result<Stri
         execution_id: S::borrow(&run.key),
     };
     let ticket = Some(cmd.ticket);
-    let charge = Charge::acquire(
-        &run.session,
-        "place_order",
-        Some(symbol),
-        None,
-        ticket,
-        &Value::Null,
-    )?;
-    let session = match ledger.lock().begin_send(symbol.clone(), ticket) {
-        Ok(s) => s,
-        Err(e) => {
-            let e = Error::from(e);
-            charge.finish(Some(&e), None)?;
-            return Err(e);
-        }
-    };
-    let mut sent = false;
-    let mut registered = None;
+    let charge = Meter::new(&run.session).acquire("place_order", Some(symbol), None, ticket)?;
+    let mut authorized = false;
     let mut before = |id: &str| {
-        run.checkpoint()?;
-        authorize(run, cmd, None)?;
-        if !super::planning::allows(
-            &run.inputs.deadlines,
-            symbol,
-            run.control.clock.time_us() as f64 / 1e6,
-        ) {
-            return Err(blocked(
-                axile_accounting::conclusion::CLOSED,
-                axile_accounting::conclusion::CLOSED_MESSAGE,
-            ));
-        }
-        if a.market_schedule == axile_accounting::market::MarketSchedule::CnStock {
-            if sub.market && a.stock_auction() {
-                return Err(blocked(
-                    axile_accounting::conclusion::CLOSED,
-                    "集合竞价仅允许限价委托",
-                ));
-            }
-            if !sub.buy {
-                let available = ledger
-                    .lock()
-                    .execution_position(symbol, Some(&run.key))?
-                    .ok_or_else(|| Error::unavailable("卖平前持仓未核清，请重新查询可平数量"))?
-                    .3;
-                if available + 1e-9 < sub.quantity {
-                    return Err(Error::invalid(format!(
-                        "{symbol} 卖出数量 {} 超过可卖数量 {available}",
-                        sub.quantity
-                    )));
-                }
-            }
-        }
-        let purpose = if sub.market && sub.parent.is_none() {
-            "sizing"
-        } else {
-            "order"
-        };
-        if let Some(reason) = validation::Validation::new(&a).error(symbol, Some(&quote), purpose) {
-            return Err(blocked("COMMON.MARKET_DATA.UNAVAILABLE", reason));
-        }
-        if a.descriptor()["check_orders"] == true {
-            ledger.lock().require_order_session(Some(&run.key))?;
-            let current = a.quotes.lock().unwrap().get(symbol);
-            if let Some(reason) =
-                validation::Validation::new(&a).error(symbol, current.as_ref(), "order")
-            {
-                return Err(blocked("COMMON.MARKET_DATA.UNAVAILABLE", reason));
-            }
-            let q = current.unwrap();
-            if !sub.market
-                && !validation::price_in_bounds(
-                    sub.price,
-                    request.tick,
-                    q.lower_limit_price,
-                    q.upper_limit_price,
-                )
-            {
-                return Err(Error::invalid("委托价格不符合最小变价单位或涨跌停范围"));
-            }
-        }
-        ledger.lock().sending(symbol, cmd.ticket)?;
-        if !id.is_empty() {
-            let key = (symbol.clone(), id.to_owned());
-            if !ledger.lock().submit(key.clone(), sub.quantity, multiplier) {
-                return Err(Error::invalid("报单编号重复或补单额度不足"));
-            }
-            registered = Some(key);
-        }
+        check_order(run, cmd, sub, &a, request.tick)?;
+        let mut book = ledger.lock();
+        book.sending(symbol, cmd.ticket, id, multiplier)?;
         charge.confirm()?;
-        sent = true;
+        authorized = true;
         Ok(())
     };
     let mut send = || b.send(&run.session, &request, &mut before);
@@ -393,40 +393,33 @@ fn submit(run: &Run, b: &Broker, cmd: &Command, sub: &Submission) -> Result<Stri
     } else {
         send()
     };
-    let result = result.and_then(|mut row| {
-        if registered.as_ref().is_some_and(|key| *key != row.0) {
-            return Err(Error::invalid("报单回执编号不一致"));
-        }
-        let id = row.0 .1.clone();
+    let (mut book, cursor) = ledger.begin_report();
+    let result = result.and_then(|mut row| -> Result<String> {
+        let key = row.0.clone();
         row.2.conversion = conversion;
-        let before = ledger.cursor();
-        let snapshot = ledger.replay().map(|r| (r, row.clone().into()));
-        ledger
-            .lock()
-            .submitted(symbol, ticket, row, a.clock.now())?;
-        if let Some((r, row)) = snapshot {
-            r.capture_order(&ledger.lock(), &row, "submitted");
+        book.submitted(symbol, ticket, row, a.clock.now())?;
+        let context = json!({"trigger_source":run.inputs.trigger,"account_id":run.inputs.account_id,"algorithm":algorithm,"symbol":symbol});
+        book.remember_metadata(key.clone(), OrderMetadata {
+            execution_id: Some(run.key.clone()),
+            intent_id: Some(format!("{}:{}", run.key, sub.intent)),
+            parent_order_id: sub.parent.as_ref().map(|p| p.0.clone()),
+            position_side: sub.side.map(String::from),
+            context: (symbol.clone(), context.to_string()),
+        });
+        if let Some(r) = ledger.replay() {
+            r.capture_order(&book, &key, None, "submitted");
         }
-        ledger.finish(before)?;
-        Ok(id)
+        Ok(key.1)
     });
     let failure = if let Err(e) = &result {
-        let blocked = !sent || e.details["order_rejected"] == true;
-        if let Some(key) = registered {
-            if blocked {
-                ledger.lock().not_sent(key);
-            } else {
-                ledger.lock().invalidate();
-                a.changed("BALANCE");
-            }
-        }
-        let failure = ledger.lock().fail_send(symbol, cmd.ticket, blocked);
+        let rejected = !authorized || e.details["order_rejected"] == true;
+        let failure = book.fail_send(symbol, cmd.ticket, rejected);
         let outcome = if matches!(failure, Ok(false)) {
             "blocked"
         } else {
             "unknown"
         };
-        ledger.lock().record_failure((
+        book.record_failure((
             crate::runtime::id(),
             "place_order".into(),
             outcome.into(),
@@ -435,27 +428,16 @@ fn submit(run: &Run, b: &Broker, cmd: &Command, sub: &Submission) -> Result<Stri
             e.message.clone(),
             a.clock.now(),
         ));
-        a.changed("FAILURE");
-        failure.map(drop)
+        failure
     } else {
-        Ok(())
+        Ok(false)
     };
-    ledger.lock().end_send(symbol, session.as_deref());
+    let recorded = ledger.finish_report(book, cursor);
     a.orders_changed();
-    charge.finish(result.as_ref().err(), result.as_ref().ok().cloned())?;
+    // 柜台回执已经入账。写入失败不能再次撤销发送占用。
+    let charged = charge.finish(result.as_ref().err(), result.as_ref().ok().cloned());
+    recorded?;
+    charged?;
     failure?;
-    let id = result?;
-    let context = json!({"trigger_source":run.inputs.trigger,"account_id":run.inputs.account_id,"algorithm":algorithm,"symbol":symbol});
-    ledger.record_metadata(
-        (symbol.clone(), id.clone()),
-        OrderMetadata {
-            execution_id: Some(run.key.clone()),
-            intent_id: Some(format!("{}:{}", run.key, sub.intent)),
-            parent_order_id: sub.parent.as_ref().map(|p| p.0.clone()),
-            position_side: sub.side.map(String::from),
-            context: (symbol.clone(), context.to_string()),
-        },
-    )?;
-    a.changed("ORDER");
-    Ok(id)
+    result
 }

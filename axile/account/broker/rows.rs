@@ -78,17 +78,44 @@ pub(super) fn order(r: &AxOrder, clock: &Clock) -> Result<OrderRow> {
     ))
 }
 
-pub(super) fn trade(r: &AxTrade, clock: &Clock) -> Result<TradeRow> {
+// 历史补录和实时回报都用柜台时间，不能用查询时刻补齐。
+fn trade_time(r: &AxTrade, symbol: &str, day: &str, exchange: &str) -> Result<String> {
+    let time = text(&r.trade_time)?;
+    let us =
+        axile_storage::parse_time_us(time).map_err(|_| Error::invalid("柜台成交时间缺失或无效"))?;
+    if r.timestamp_ms > 0 || day.is_empty() {
+        return Ok(time.into());
+    }
+    let at = clock::local(us);
+    if (3..17).contains(&at.hour()) || at.format("%Y%m%d").to_string() != day {
+        return Ok(time.into());
+    }
+    let Some(product) = china_futures::scope(symbol).filter(|p| p.0 == exchange) else {
+        return Ok(time.into());
+    };
+    let date = session_date(product, at.date_naive(), at.time(), None)
+        .map_err(|e| Error::invalid(format!("{symbol} 夜盘成交日期无法还原: {e}")))?;
+    Ok(clock::iso(at + (date - at.date_naive())))
+}
+
+pub(super) fn trade(r: &AxTrade) -> Result<Fill> {
+    let id = text(&r.trade_id)?.trim();
     if r.symbol.len == 0
-        || r.trade_id.len == 0
+        || id.is_empty()
         || !r.price.is_finite()
         || r.price <= 0.
         || !r.volume.is_finite()
         || r.volume <= 0.
         || !r.commission.is_finite()
+        || !r.unit.is_finite()
+        || r.unit < 0.
     {
         return Err(Error::invalid("成交身份、价格或数量无效"));
     }
+    let symbol = text(&r.symbol)?;
+    let day = text(&r.trading_day)?;
+    let exchange = text(&r.exchange_id)?;
+    let time = trade_time(r, symbol, day, exchange)?;
     let info = a::TradeInfo {
         native_symbol: text(&r.native_symbol)?.into(),
         account_id: optional(&r.account_id)?,
@@ -106,23 +133,23 @@ pub(super) fn trade(r: &AxTrade, clock: &Clock) -> Result<TradeRow> {
         exchange_order_id: text(&r.exchange_order_id)?.into(),
         ..Default::default()
     };
-    Ok((
-        (
-            text(&r.symbol)?.into(),
-            text(&r.trading_day)?.into(),
-            text(&r.exchange_id)?.into(),
-            text(&r.trade_id)?.into(),
-        ),
+    let row = (
+        (symbol.into(), day.into(), exchange.into(), id.into()),
         (
             text(&r.order_id)?.into(),
-            optional(&r.trade_time)?.unwrap_or_else(|| clock.now()),
+            time,
             r.volume,
             r.price,
             r.volume * r.price,
         ),
         info,
         text(&r.raw)?.into(),
-    ))
+    );
+    Ok(Fill {
+        row,
+        quote_asset: text(&r.quote_asset)?.into(),
+        unit: (r.unit > 0.).then_some(r.unit),
+    })
 }
 
 unsafe fn levels(items: *const AxLevel, n: usize) -> Result<Vec<(f64, f64)>> {
@@ -171,13 +198,12 @@ pub(super) unsafe fn quote(r: &AxQuote, clock: &Clock) -> Result<PriceData> {
         price_tick: (r.price_tick > 0.).then_some(r.price_tick),
         ..Default::default()
     };
-    if r.timestamp_ms > 0 || r.action_day.len == 0 {
+    if r.timestamp_ms > 0 {
         q.timestamp = r.timestamp_ms;
         q.update_time = chrono::DateTime::from_timestamp_millis(q.timestamp)
             .ok_or_else(|| Error::invalid("行情时间无效"))?
             .to_rfc3339();
-    } else {
-        q.volume_is_cumulative = true;
+    } else if r.action_day.len != 0 || r.update_time.len != 0 {
         q.raw_trading_day = q.trading_day.clone();
         q.event_date = text(&r.action_day)?.into();
         q.event_clock = text(&r.update_time)?.into();
@@ -191,7 +217,50 @@ pub(super) unsafe fn quote(r: &AxQuote, clock: &Clock) -> Result<PriceData> {
     Ok(q)
 }
 
-// 夜盘以交易所日期和交易日历还原，不用本机日期补齐。
+// 柜台把自然日填成交易日时，按交易所的夜盘时段还原。成交和行情共用同一套日历。
+fn session_date(
+    (venue, _, windows): china_futures::Product,
+    date: NaiveDate,
+    time: NaiveTime,
+    quote_day: Option<&mut String>,
+) -> std::result::Result<NaiveDate, &'static str> {
+    let mut minute = (time.hour() * 60 + time.minute()) as u16;
+    if venue == "DCE" && minute == 1259 {
+        minute = 1260; // 20:59 撮合行情归入夜盘，保留实际时间。
+    }
+    let Some(&(start, _)) = windows.iter().find(|&&(start, end)| {
+        start >= 1020
+            && (axile_accounting::engine::session_end(start, end, minute).is_some()
+                || (venue == "DCE" && minute == end && time.second() == 0))
+    }) else {
+        return Ok(date);
+    };
+    // 郑商所夜盘的行情交易日字段可能是自然日。
+    if venue == "CZCE" && minute >= start {
+        if let Some(day) = quote_day {
+            let (next, open) = calendar::night_session(date);
+            *day = if open == Some(true) {
+                next.format("%Y%m%d").to_string()
+            } else {
+                String::new()
+            };
+            return Ok(date);
+        }
+    }
+    if calendar::is_trading_day(date) != Some(true) {
+        return Err("calendar_unavailable");
+    }
+    let previous = calendar::previous_trading_day(date).ok_or("calendar_unavailable")?;
+    if !calendar::regular_night(previous, date) {
+        return Err("non_regular_night_transition");
+    }
+    if minute < start {
+        previous.succ_opt().ok_or("calendar_unavailable")
+    } else {
+        Ok(previous)
+    }
+}
+
 fn futures_time(q: &mut PriceData) -> std::result::Result<(), &'static str> {
     let mut date =
         NaiveDate::parse_from_str(&q.event_date, "%Y%m%d").map_err(|_| "invalid_native_time")?;
@@ -200,50 +269,14 @@ fn futures_time(q: &mut PriceData) -> std::result::Result<(), &'static str> {
     if !(0..1000).contains(&q.event_millisec) {
         return Err("invalid_native_time");
     }
-    let minute = (time.hour() * 60 + time.minute()) as u16;
     q.event_time_status = "native".into();
-    if q.event_date == q.trading_day && !(180..1020).contains(&minute) {
-        let (venue, _, windows) =
-            china_futures::scope(&q.row.0).ok_or("missing_product_sessions")?;
-        let minute = if venue == "DCE" && minute == 1259 {
-            1260
-        } else {
-            minute
-        };
-        if let Some(&(start, _)) = windows.iter().find(|&&(a, b)| {
-            a >= 1020
-                && (minute >= a
-                    || (a > b && minute < b)
-                    || (venue == "DCE" && minute == b && time.second() == 0))
-                && (a > b || minute < b || (venue == "DCE" && minute == b && time.second() == 0))
-        }) {
-            if venue == "CZCE" && minute >= 1020 {
-                let (next, open) = calendar::night_session(date);
-                q.trading_day = if open == Some(true) {
-                    next.format("%Y%m%d").to_string()
-                } else {
-                    String::new()
-                };
-            } else {
-                if calendar::is_trading_day(date) != Some(true) {
-                    return Err("calendar_unavailable");
-                }
-                let previous =
-                    calendar::previous_trading_day(date).ok_or("calendar_unavailable")?;
-                if calendar::night_session(previous).1 != Some(true) {
-                    return Err("non_regular_night_transition");
-                }
-                let actual = if minute < start {
-                    previous.succ_opt().ok_or("calendar_unavailable")?
-                } else {
-                    previous
-                };
-                if actual != date {
-                    date = actual;
-                    q.event_time_status = "normalized".into();
-                    q.event_time_reason = "action_day_is_trading_day".into();
-                }
-            }
+    if q.event_date == q.trading_day && !(3..17).contains(&time.hour()) {
+        let product = china_futures::scope(&q.row.0).ok_or("missing_product_sessions")?;
+        let actual = session_date(product, date, time, Some(&mut q.trading_day))?;
+        if actual != date {
+            date = actual;
+            q.event_time_status = "normalized".into();
+            q.event_time_reason = "action_day_is_trading_day".into();
         }
     }
     let at = FixedOffset::east_opt(28800)

@@ -5,8 +5,6 @@ use super::{db, Account, Control, Error, Result};
 use super::{driver, planning};
 use axile_accounting::conclusion;
 use axile_accounting::market::{CalendarStatus, MarketSchedule, MarketSession};
-#[cfg(feature = "python")]
-use pyo3::{Py, Python};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -206,7 +204,7 @@ impl<'a> Trade<'a> {
             Err(error) if error.details.get("termination").is_some() => "terminated",
             Err(_) => "failed",
         };
-        account.replay.end(self.key, reason);
+        account.replay_end(reason);
         if let Err(error) = &outcome {
             if error.code == tonic::Code::DeadlineExceeded
                 || error
@@ -244,7 +242,7 @@ impl<'a> Trade<'a> {
         self.checkpoint()?;
         let mode = &raw["mode"];
         let precision = config["weight_precision"].as_f64().unwrap();
-        let normalized = normalize(&raw, long, short, precision);
+        let normalized = normalize(&raw, long, short, precision, account.uses_catalog())?;
         let previous = db::execution_read(
             &account.path,
             &json!({"op":"last_target","account_id":account.account_id,"target_mode":mode}),
@@ -288,21 +286,17 @@ impl<'a> Trade<'a> {
     ) -> Result<(Value, String)> {
         let account = self.account;
         let positions = self.facts["require_portfolio_positions"] == true;
-        let assets = account.broker()?.initial_assets(
-            self.key,
-            positions,
-            self.facts["target_mode"] == "quantity",
-        )?;
+        let assets = account.broker()?.initial_assets(self.key, positions)?;
         if self.clear {
             let (target, previous) = account
                 .ledger
-                .clear_targets(account.broker()?.split_positions()?)?;
+                .clear_targets(account.broker()?.state()?.split_positions)?;
             self.facts["curr_target"] = target;
             self.facts["last_target"] = previous;
         }
         let held = account.ledger.lock().held_symbols()?;
         let plan = planning::prepare_plan(
-            held,
+            &held,
             &self.facts,
             self.clear,
             account.uses_catalog(),
@@ -327,26 +321,21 @@ impl<'a> Trade<'a> {
         }
         self.facts["feishu_account"] = public;
         let symbols: Vec<_> = if self.clear {
-            assets["positions"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|p| p["symbol"].as_str())
-                .collect()
+            assets.1.iter().map(|p| p.0.clone()).collect()
         } else {
             self.facts["curr_target"]
                 .as_object()
                 .unwrap()
                 .keys()
-                .map(String::as_str)
+                .cloned()
                 .collect()
         };
-        account.replay.begin(self.key, symbols);
+        account.replay_begin(self.key, symbols);
         self.facts["portfolio_closed_symbols"] = json!(plan.start.targets.closed_symbols());
         db::freeze_execution_input(
             &account.path,
             &json!({"account_id":account.account_id,"execution_id":self.key,
-            "created_at":account.clock.now(),"input_id":Uuid::new_v4().to_string(),"payload":self.facts,"before_assets":assets}),
+            "created_at":account.clock.now(),"input_id":Uuid::new_v4().to_string(),"payload":self.facts,"before_assets":super::ledger::snapshot::basis_json(&assets)}),
         )?;
         self.checkpoint()?;
         account.progress(self.key, "planning");
@@ -368,15 +357,11 @@ impl<'a> Trade<'a> {
                 futures_close_policy: Option::deserialize(&self.facts["futures_close_policy"])?
                     .unwrap_or_default(),
                 #[cfg(feature = "python")]
-                stock_session: if !self.clear && market.schedule == MarketSchedule::CnStock {
-                    let session = StockSession {
+                stock_session: (!self.clear && market.schedule == MarketSchedule::CnStock)
+                    .then_some(StockSession {
                         phase: market.phase,
                         trading_day: market.day,
-                    };
-                    Some(Python::attach(|py| Py::new(py, session))?)
-                } else {
-                    None
-                },
+                    }),
             };
             let result =
                 driver::drive(account, self.key, self.control.clone(), plan.start, inputs)?;
@@ -393,8 +378,30 @@ impl<'a> Trade<'a> {
     }
 }
 
-pub(crate) fn normalize(raw: &Value, long: f64, short: f64, precision: f64) -> Value {
+pub(crate) fn normalize(
+    raw: &Value,
+    long: f64,
+    short: f64,
+    precision: f64,
+    local_symbols: bool,
+) -> Result<Value> {
     let mut targets = raw["targets"].clone();
+    // 交易目标与持仓必须共用本地键，否则同一合约会同时生成建仓和清仓两条指令。
+    if local_symbols {
+        let names = targets.as_object().unwrap().keys().map(String::as_str);
+        let closed = raw["closed_symbols"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str);
+        for symbol in names.chain(closed) {
+            if symbol.contains('.') || symbol.trim() != symbol {
+                return Err(Error::invalid(format!(
+                    "交易目标请使用不带交易所前缀的本地合约代码: {symbol}"
+                )));
+            }
+        }
+    }
     if raw["mode"] == "weight" {
         for value in targets.as_object_mut().unwrap().values_mut() {
             let weight = value.as_f64().unwrap();
@@ -403,7 +410,7 @@ pub(crate) fn normalize(raw: &Value, long: f64, short: f64, precision: f64) -> V
             *value = json!(format!("{amount:.6}").parse::<f64>().unwrap());
         }
     }
-    targets
+    Ok(targets)
 }
 
 impl Account {

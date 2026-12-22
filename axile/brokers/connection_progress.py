@@ -2,18 +2,15 @@
 
 from __future__ import annotations
 
-import threading
 import traceback
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from loguru import logger
 from msgspec import Meta
 
 from axile.algorithms.utils.clock import clock_now_iso
-from axile.shared.serialization import copy_data, from_payload, to_payload
+from axile.shared.serialization import from_payload, to_payload
 
 type ConnectionPurpose = Literal["connect", "recovery", "validation"]
 type ConnectionStepUpdate = Literal["running", "passed", "skipped"]
@@ -128,12 +125,13 @@ def connection_plan(broker_type: str, purpose: ConnectionPurpose = "connect") ->
         return RECOVERY_STEPS
     from axile.brokers import get_broker_plugin
 
-    descriptor = get_broker_plugin(broker_type).descriptor
+    plugin = get_broker_plugin(broker_type)
+    descriptor = plugin.descriptor
     steps = descriptor.connection_steps
     if purpose == "validation" and descriptor.connection_validation is not None:
         steps = descriptor.connection_validation.steps
-    if broker_type == "ctp" and purpose == "connect":
-        return (*steps, READY_STEP)
+        if plugin.settlement_queries:
+            return (*steps, READY_STEP)
     return (*steps, *ACCOUNT_STEPS)
 
 
@@ -157,18 +155,15 @@ def connection_step_error(error: BaseException) -> ConnectionStepError:
 
 
 class ConnectionProgressTracker:
-    """序列化原生回调；快照自包含，采样合并不会丢失已完成步骤。"""
+    """由连接验证进程串行更新步骤，完整表格单独发送。"""
 
     def __init__(
         self,
         broker_type: str,
         purpose: ConnectionPurpose = "connect",
-        observer: Callable[[dict], None] | None = None,
         *,
         run: ConnectionRun | None = None,
     ):
-        self._lock = threading.RLock()
-        self.observer = observer
         self.run = run or ConnectionRun(
             broker_type=broker_type,
             purpose=purpose,
@@ -176,76 +171,45 @@ class ConnectionProgressTracker:
         )
         self.tables: dict[str, ConnectionTable] = {}
 
-    def snapshot(self, *, tables: bool = False) -> dict:
-        """公开快照只带摘要；完整表格仅通过 IPC 和按需查询传递。"""
-        with self._lock:
-            data = to_payload(self.run, mode="json")
-            if tables:
-                data["tables"] = {key: to_payload(table, mode="json") for key, table in self.tables.items()}
-            return data
-
-    def publish(self) -> None:
-        """提交不可变副本，调用方无需持有记录器内部对象。"""
-        if self.observer is not None:
-            try:
-                self.observer(self.snapshot(tables=True))
-            except Exception:
-                logger.exception("连接进度观察者记录失败，不改变原始连接结果")
+    def snapshot(self) -> dict:
+        """返回发往管理端的完整进度。"""
+        return to_payload(self.run, mode="json")
 
     def step(self, step_id: str, status: ConnectionStepUpdate, details: dict | None = None) -> None:
         """只接受本次计划中的步骤；终结后忽略迟到事件。"""
-        with self._lock:
-            if self.run.status not in {"queued", "running"}:
-                return
-            step = next((row for row in self.run.steps if row.id == step_id), None)
-            if step is None or step.status in {"passed", "failed", "skipped"}:
-                return
-            if status not in {"running", "passed", "skipped"}:
-                raise ValueError(f"无效的连接步骤状态: {status}")
-            step.status = status
-            step.started_at = step.started_at or clock_now_iso()
-            if status != "running":
-                step.finished_at = clock_now_iso()
-            if details is not None:
-                if details.get("kind") == "table":
-                    table = from_payload(ConnectionTable, {**details, "row_count": len(details.get("rows", []))})
-                    self.tables[step_id] = table
-                    step.details = from_payload(ConnectionTableSummary, to_payload(table, exclude={"rows"}))
-                else:
-                    step.details = from_payload(ConnectionStepDetails, details)
-            self.publish()
+        if self.run.status not in {"queued", "running"}:
+            return
+        step = next((row for row in self.run.steps if row.id == step_id), None)
+        if step is None or step.status in {"passed", "failed", "skipped"}:
+            return
+        if status not in {"running", "passed", "skipped"}:
+            raise ValueError(f"无效的连接步骤状态: {status}")
+        step.status = status
+        step.started_at = step.started_at or clock_now_iso()
+        if status != "running":
+            step.finished_at = clock_now_iso()
+        if details is not None:
+            if details.get("kind") == "table":
+                table = from_payload(ConnectionTable, {**details, "row_count": len(details.get("rows", []))})
+                self.tables[step_id] = table
+                step.details = from_payload(ConnectionTableSummary, to_payload(table, exclude={"rows"}))
+            else:
+                step.details = from_payload(ConnectionStepDetails, details)
 
     def finish(self, status: ConnectionRunResult = "succeeded", error: ConnectionStepError | None = None) -> None:
         """失败或取消保留完成比例；成功必须完成所有必要步骤。"""
-        with self._lock:
-            if self.run.status == "failed" and status == "failed" and error is not None:
-                self._enrich_failure(error)
-                return
-            if self.run.status not in {"queued", "running"}:
-                return
-            if status == "succeeded" and any(s.status != "passed" for s in self.run.steps):
-                status = "failed"
-                error = ConnectionStepError(reason_code="CONNECTION.INCOMPLETE", message="连接未完成全部检查")
-            self.run.status = status
-            self.run.error = error
-            self.run.finished_at = clock_now_iso()
-            for step in self.run.steps:
-                if step.status == "running":
-                    step.status = "failed" if status == "failed" else "skipped"
-                    step.error = error
-                    step.finished_at = self.run.finished_at
-                elif step.status == "pending":
-                    step.status = "skipped"
-            self.publish()
-
-    def _enrich_failure(self, error: ConnectionStepError) -> None:
-        """异步回调先定位失败阶段，异常抛出后补齐传播栈，保留原始柜台原因。"""
-        previous = self.run.error
-        if previous is None or not error.traceback or previous.traceback == error.traceback:
+        if self.run.status not in {"queued", "running"}:
             return
-        enriched = copy_data(previous, update={"traceback": error.traceback})
-        self.run.error = enriched
+        if status == "succeeded" and any(s.status != "passed" for s in self.run.steps):
+            status = "failed"
+            error = ConnectionStepError(reason_code="CONNECTION.INCOMPLETE", message="连接未完成全部检查")
+        self.run.status = status
+        self.run.error = error
+        self.run.finished_at = clock_now_iso()
         for step in self.run.steps:
-            if step.status == "failed":
-                step.error = enriched
-        self.publish()
+            if step.status == "running":
+                step.status = "failed" if status == "failed" else "skipped"
+                step.error = error
+                step.finished_at = self.run.finished_at
+            elif step.status == "pending":
+                step.status = "skipped"

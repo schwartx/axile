@@ -10,22 +10,18 @@ mod rows;
 use super::{
     clock::Clock,
     quota::{
-        charge::{with_session, Charge},
+        charge::{with_session, Charge, Meter},
         session::Session,
     },
     Account, Error, Result,
 };
-use crate::broker_registry::Entry;
 use axile_accounting::activity::{OrderRow, TradeRow};
 use axile_broker_abi::*;
-use libloading::Library;
 use serde_json::{json, Value};
+use std::path::Path;
 use std::{
     ffi::c_void,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex, Weak,
-    },
+    sync::{Arc, Mutex, RwLock, Weak},
 };
 
 type Ptr = *mut c_void;
@@ -40,19 +36,29 @@ fn decode(data: &S) -> Result<Value> {
 }
 
 struct Host {
-    account: Weak<Account>,
+    // 断开连接取得写锁，等在途回报入账后再清除账本。
+    account: RwLock<Weak<Account>>,
     clock: Arc<Clock>,
-    active: AtomicBool,
     callbacks: AxHost,
     streams: crate::runtime::execution::Streams,
     progress: Mutex<Option<std::sync::mpsc::Sender<Value>>>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+pub(super) struct BrokerState {
+    pub connected: bool,
+    pub revision: u64,
+    pub recovering: bool,
+    pub market_status: Option<String>,
+    pub account_mark: String,
+    pub split_positions: bool,
+    pub parameter_model: String,
 }
 
 pub(in crate::runtime) struct Broker {
     api: AxBrokerApi,
     handle: Ptr,
     host: Box<Host>,
-    _library: Option<Library>,
 }
 
 // ABI v1 requires concurrent requests and synchronous, scoped AxCall replies.
@@ -61,17 +67,21 @@ unsafe impl Sync for Broker {}
 
 impl Drop for Broker {
     fn drop(&mut self) {
-        self.deactivate();
         unsafe { (self.api.destroy.unwrap())(self.handle) }
     }
+}
+
+struct Fill {
+    row: TradeRow,
+    quote_asset: String,
+    unit: Option<f64>,
 }
 
 #[derive(Default)]
 pub(in crate::runtime) struct Response {
     pub value: Value,
     pub orders: Vec<OrderRow>,
-    pub trades: Vec<TradeRow>,
-    trade_assets: Vec<String>,
+    trades: Option<Vec<Fill>>,
     pub quotes: Vec<crate::runtime::price::PriceData>,
 }
 
@@ -79,7 +89,7 @@ type Authorize<'a> = &'a mut (dyn FnMut(&str) -> Result<()> + Send);
 
 struct Call<'a> {
     host: &'a Host,
-    session: Option<&'a Session>,
+    meter: Option<Meter<'a>>,
     extra: Option<Charge>,
     authorize: Option<Authorize<'a>>,
     result: Response,
@@ -90,7 +100,7 @@ impl<'a> Call<'a> {
     fn new(host: &'a Host, session: Option<&'a Session>, authorize: Option<Authorize<'a>>) -> Self {
         Self {
             host,
-            session,
+            meter: session.map(Meter::new),
             authorize,
             extra: None,
             result: Response::default(),
@@ -141,24 +151,23 @@ unsafe extern "C" fn meter(ctx: Ptr, op: S, symbol: S) -> i32 {
         if let Some(extra) = call.extra.take() {
             extra.finish(None, None)?;
         }
-        let session = call
-            .session
+        let meter = call
+            .meter
+            .as_ref()
             .ok_or_else(|| Error::invalid("交易接口缺少额度会话"))?;
         let symbol = text(&symbol)?;
-        call.extra = Some(Charge::acquire(
-            session,
+        call.extra = Some(meter.acquire(
             text(&op)?,
             (!symbol.is_empty()).then_some(symbol),
             None,
             None,
-            &Value::Null,
         )?);
         Ok(())
     })
 }
 unsafe extern "C" fn authorize(ctx: Ptr, id: S) -> i32 {
     accept(ctx, |call| {
-        if !call.host.active.load(Ordering::Acquire) {
+        if call.host.account.read().unwrap().upgrade().is_none() {
             return Err(Error::unavailable("交易接口已关闭"));
         }
         let confirm = call
@@ -190,11 +199,9 @@ unsafe extern "C" fn orders(ctx: Ptr, items: *const AxOrder, n: usize) {
 }
 unsafe extern "C" fn trades(ctx: Ptr, items: *const AxTrade, n: usize) {
     accept(ctx, |call| {
+        let fills = call.result.trades.get_or_insert_default();
         for r in slice(items, n)? {
-            call.result.trades.push(rows::trade(r, &call.host.clock)?);
-            call.result
-                .trade_assets
-                .push(text(&r.quote_asset)?.to_owned());
+            fills.push(rows::trade(r)?);
         }
         Ok(())
     });
@@ -216,7 +223,12 @@ unsafe extern "C" fn result(ctx: Ptr, data: S) {
 unsafe extern "C" fn error(ctx: Ptr, data: S) {
     accept(ctx, |_| {
         let details = decode(&data)?;
-        let mut e = Error::unavailable(details["message"].as_str().unwrap_or("交易接口请求失败"));
+        let message = details["message"].as_str().unwrap_or("交易接口请求失败");
+        let mut e = if details["timed_out"] == true {
+            Error::new(tonic::Code::DeadlineExceeded, message)
+        } else {
+            Error::unavailable(message)
+        };
         if let Some(fields) = details.as_object() {
             e.details.as_object_mut().unwrap().extend(fields.clone());
         }
@@ -226,34 +238,15 @@ unsafe extern "C" fn error(ctx: Ptr, data: S) {
 
 impl Broker {
     pub fn open(
-        entry: &Entry,
+        entry: &Path,
         config: &Value,
         account: Weak<Account>,
         clock: Arc<Clock>,
     ) -> Result<Self> {
-        let (init, library) = entry.load()?;
-        let api = unsafe {
-            let p = init();
-            if p.is_null()
-                || (*p).abi_version != AX_BROKER_ABI
-                || ((*p).struct_size as usize) < size_of::<AxBrokerApi>()
-            {
-                return Err(Error::invalid("交易接口 ABI 版本或函数表长度不匹配"));
-            }
-            *p
-        };
-        if api.create.is_none()
-            || api.destroy.is_none()
-            || api.request.is_none()
-            || api.send_order.is_none()
-            || api.send_cancel.is_none()
-        {
-            return Err(Error::invalid("交易接口函数表不完整"));
-        }
+        let api = crate::broker_registry::load(entry)?;
         let mut host = Box::new(Host {
-            account,
+            account: RwLock::new(account),
             clock,
-            active: AtomicBool::new(true),
             callbacks: AxHost::default(),
             streams: Default::default(),
             progress: Mutex::default(),
@@ -272,27 +265,27 @@ impl Broker {
                 .error
                 .unwrap_or_else(|| Error::unavailable("交易接口初始化失败")));
         }
-        Ok(Self {
-            api,
-            handle,
-            host,
-            _library: library,
-        })
+        Ok(Self { api, handle, host })
     }
     pub fn streams(&self) -> &crate::runtime::execution::Streams {
         &self.host.streams
     }
-    pub fn deactivate(&self) {
-        self.host.active.store(false, Ordering::Release);
-    }
     pub fn account(&self) -> Result<Arc<Account>> {
         self.host
             .account
+            .read()
+            .unwrap()
             .upgrade()
             .ok_or_else(|| Error::unavailable("账户已关闭"))
     }
-    pub fn request(&self, name: &str, args: &Value, session: Option<&Session>) -> Result<Response> {
-        let mut call = Call::new(&self.host, session, None);
+    pub fn request<'a>(
+        &'a self,
+        name: &str,
+        args: &Value,
+        session: Option<&'a Session>,
+        confirm: Option<Authorize<'a>>,
+    ) -> Result<Response> {
+        let mut call = Call::new(&self.host, session, confirm);
         let code = unsafe {
             self.api.request.unwrap()(
                 self.handle,
@@ -306,14 +299,13 @@ impl Broker {
     pub fn query(&self, name: &str, args: Value) -> Result<Response> {
         let account = self.account()?;
         with_session(&account, name == "instruments", |s| {
-            self.request(name, &args, Some(s))
+            self.request(name, &args, Some(s), None)
         })
     }
-    pub fn state(&self) -> Result<Value> {
-        self.request("state", &Value::Null, None).map(|r| r.value)
-    }
-    pub fn step(&self, name: &str, status: &str, details: &Value) -> Result<()> {
-        self.host.step(name, status, details)
+    pub fn state(&self) -> Result<BrokerState> {
+        Ok(serde_json::from_value(
+            self.request("state", &Value::Null, None, None)?.value,
+        )?)
     }
     pub fn send(
         &self,
@@ -335,11 +327,15 @@ impl Broker {
         session: &Session,
         request: &AxCancelRequest,
         confirm: Authorize<'_>,
-    ) -> Result<Response> {
+    ) -> Result<Option<OrderRow>> {
         let mut call = Call::new(&self.host, Some(session), Some(confirm));
         let code =
             unsafe { self.api.send_cancel.unwrap()(self.handle, request, &call.callbacks()) };
-        call.finish(code)
+        let mut response = call.finish(code)?;
+        if response.orders.len() > 1 {
+            return Err(Error::invalid("柜台返回了多条撤单回执"));
+        }
+        Ok(response.orders.pop())
     }
 }
 
@@ -352,30 +348,12 @@ impl Account {
             .ok_or_else(|| Error::unavailable("交易账户未连接"))
     }
 
-    pub(super) fn broker_revision(&self) -> Result<Option<(u64, bool)>> {
+    pub(super) fn broker_state(&self) -> Result<Option<BrokerState>> {
         let broker = self.broker.lock().unwrap().clone();
-        broker
-            .map(|b| {
-                let state = b.state()?;
-                Ok((
-                    state["revision"]
-                        .as_u64()
-                        .ok_or_else(|| Error::invalid("连接版本缺失"))?,
-                    state["recovering"] == true,
-                ))
-            })
-            .transpose()
+        broker.map(|b| b.state()).transpose()
     }
 
-    pub(super) fn market_status(&self) -> Result<Option<String>> {
-        let broker = self.broker.lock().unwrap().clone();
-        broker
-            .map(|b| Ok(b.state()?["market_status"].as_str().map(String::from)))
-            .transpose()
-            .map(Option::flatten)
-    }
-
-    pub(super) fn open_broker(&self) -> Result<()> {
+    pub(super) fn open_broker(&self) -> Result<Arc<Broker>> {
         let config = {
             let current = self.config.lock().unwrap();
             json!({"broker_type":self.broker_type,"account_config":current["account_config"],"account_id":self.account_id,"market":current["market"]})
@@ -386,14 +364,15 @@ impl Account {
             self.owner.clone(),
             self.clock.clone(),
         )?;
-        *self.broker.lock().unwrap() = Some(Arc::new(session));
-        Ok(())
+        let broker = Arc::new(session);
+        *self.broker.lock().unwrap() = Some(broker.clone());
+        Ok(broker)
     }
 
     pub(super) fn close_broker(&self) {
         let broker = self.broker.lock().unwrap().take();
         if let Some(b) = broker {
-            b.deactivate();
+            *b.host.account.write().unwrap() = Weak::new();
         }
         self.instrument_epoch.lock().unwrap().clear();
         *self.quotes.lock().unwrap() = Default::default();

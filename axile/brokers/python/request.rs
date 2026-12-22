@@ -1,10 +1,4 @@
 use super::*;
-use crate::runtime::{
-    catalog::InstrumentRules,
-    ledger::{assets::PyAssets, TradeData},
-    price::PriceData,
-};
-use pyo3::types::PyTuple;
 
 pub(super) unsafe extern "C" fn query(
     handle: Handle,
@@ -12,13 +6,29 @@ pub(super) unsafe extern "C" fn query(
     args: AxStr,
     call: *const AxCall,
 ) -> i32 {
-    invoke(handle, call, |b, c| {
+    invoke(call, |py, c| {
+        let name = text(&name)?;
+        let args = json_arg(&args)?;
+        if handle.is_null() {
+            if name != "manifest" {
+                return Err(PyValueError::new_err("交易接口未初始化"));
+            }
+            let target = args
+                .as_str()
+                .ok_or_else(|| PyValueError::new_err("缺少交易接口标识"))?;
+            let metadata = py
+                .import("axile.brokers.python")?
+                .call_method1("manifest", (target,))?;
+            c.result.unwrap()(c.ctx, s(&encode(&metadata)?));
+            return Ok(());
+        }
+        let adapter = &*handle.cast::<Adapter>();
         let value = request(
-            b,
+            adapter.broker.bind(py),
             c,
-            text(&name)?,
-            json_arg(&args)?,
-            (*handle.cast::<Adapter>()).market_only,
+            name,
+            args,
+            adapter.events.is_none(),
         )?;
         if !value.is_null() {
             c.result.unwrap()(c.ctx, s(&value.to_string()));
@@ -27,19 +37,26 @@ pub(super) unsafe extern "C" fn query(
     })
 }
 
-fn meter(c: &AxCall, name: &str) -> PyResult<()> {
-    if unsafe { c.meter.unwrap()(c.ctx, s(name), AxStr::default()) } != 0 {
+fn snapshot(row: &Bound<'_, PyAny>, method: &str) -> PyResult<Value> {
+    let encoded = row.call_method0(method)?;
+    serde_json::from_str(encoded.extract::<&str>()?)
+        .map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+fn meter(py: Python<'_>, c: &AxCall, name: &str) -> PyResult<()> {
+    let callback = c.meter.unwrap();
+    let ctx = c.ctx as usize;
+    if py.detach(|| unsafe { callback(ctx as Handle, s(name), AxStr::default()) }) != 0 {
         return Err(PyRuntimeError::new_err("账户请求受限"));
     }
     Ok(())
 }
 fn trades(c: &AxCall, items: &Bound<'_, PyAny>) -> PyResult<()> {
     for t in items.try_iter()? {
-        let t = t?;
-        let row = rows::trade(t.cast::<TradeData>()?.get(), None);
-        unsafe {
-            c.trades.unwrap()(c.ctx, &row, 1);
-        }
+        rows::trade(&t?, None, |row| {
+            unsafe { c.trades.unwrap()(c.ctx, row, 1) };
+            Ok(())
+        })?;
     }
     Ok(())
 }
@@ -47,7 +64,7 @@ fn request(
     b: &Bound<'_, PyAny>,
     c: &AxCall,
     name: &str,
-    args: Value,
+    mut args: Value,
     market_only: bool,
 ) -> PyResult<Value> {
     let py = b.py();
@@ -55,12 +72,14 @@ fn request(
     let id = args["order_id"].as_str();
     match name {
         "state" => {
-            let read = |name: &str| codec::payload(&b.call_method0(name)?);
             return Ok(json!({
-                "connected":read("is_connected")?,"revision":read("connection_revision")?,
-                "recovering":read("connection_recovery_in_progress")?,"market_status":read("market_status")?,
-                "account_mark":read("account_mark")?,"split_positions":read("split_positions")?,
-                "parameter_model":b.getattr("parameter_model")?.getattr("value")?.extract::<String>()?,
+                "connected":b.call_method0("is_connected")?.extract::<bool>()?,
+                "revision":b.call_method0("connection_revision")?.extract::<u64>()?,
+                "recovering":b.call_method0("connection_recovery_in_progress")?.extract::<bool>()?,
+                "market_status":b.call_method0("market_status")?.extract::<Option<String>>()?,
+                "account_mark":b.call_method0("account_mark")?.extract::<String>()?,
+                "split_positions":b.call_method0("split_positions")?.extract::<bool>()?,
+                "parameter_model":b.getattr("order_param_model")?.getattr("value")?.extract::<String>()?,
             }));
         }
         "connect" => {
@@ -70,22 +89,27 @@ fn request(
             b.call_method0("connect")?;
         }
         "assets" => {
-            meter(c, "query_account")?;
+            meter(py, c, "query_account")?;
             let result = b.call_method1(
                 "account_snapshot",
                 (args["refresh"] == true, args["execution_id"].as_str()),
             )?;
-            let pair = result.cast::<PyTuple>()?;
-            let basis = pair.get_item(0)?.cast::<PyAssets>()?.get().basis()?;
-            trades(c, &pair.get_item(1)?)?;
-            return Ok(
-                json!({"snapshot":axile_accounting::assets::map_payload(basis,|p|p.for_display().to_owned())}),
-            );
+            let basis = snapshot(&result.get_item(0)?, "_basis_json")?;
+            let fills = result.get_item(1)?;
+            if !fills.is_none() && args["refresh"] != true {
+                if fills.is_empty()? {
+                    unsafe { c.trades.unwrap()(c.ctx, std::ptr::null(), 0) };
+                } else {
+                    trades(c, &fills)?;
+                }
+            }
+            return Ok(json!({"snapshot":basis}));
         }
         "order" | "open_orders" | "recent_orders" => {
             let emit = |item: &Bound<'_, PyAny>| {
-                rows::order(item.cast::<OrderData>()?.get(), |o| unsafe {
-                    c.orders.unwrap()(c.ctx, o, 1)
+                rows::order(item, |o| unsafe {
+                    c.orders.unwrap()(c.ctx, o, 1);
+                    Ok(())
                 })
             };
             if name == "order" {
@@ -113,9 +137,18 @@ fn request(
             trades(c, &rows)?;
         }
         "market_connect" => {}
+        "subscribe" if args["symbols"].as_array().is_some_and(Vec::is_empty) => {}
         "quotes" | "subscribe" => {
-            meter(c, "query_depth_market_data")?;
-            let symbols = json_to_py(py, &args["symbols"])?;
+            meter(py, c, "query_depth_market_data")?;
+            let mut symbols: Vec<String> = serde_json::from_value(args["symbols"].take())
+                .map_err(|_| PyValueError::new_err("行情合约列表无效"))?;
+            for key in &mut symbols {
+                if let Some(exchange) = args["contracts"][key.as_str()]["exchange"].as_str() {
+                    if !key.contains('.') {
+                        *key = format!("{exchange}.{key}");
+                    }
+                }
+            }
             let values = if market_only {
                 let timeout = args["timeout"]
                     .as_f64()
@@ -131,28 +164,37 @@ fn request(
             };
             for (_, item) in values.cast::<PyDict>()?.iter() {
                 if !item.is_none() {
-                    rows::quote(item.cast::<PriceData>()?.get(), |q| unsafe {
-                        c.quotes.unwrap()(c.ctx, q, 1)
-                    });
+                    rows::quote(&item, |q| unsafe {
+                        c.quotes.unwrap()(c.ctx, q, 1);
+                        Ok(())
+                    })?;
                 }
             }
         }
         "instruments" => {
-            meter(c, "query_instruments")?;
+            meter(py, c, "query_instruments")?;
             let items = b.call_method1(
                 "download_instruments",
                 (json_to_py(py, &args["keys"])?, args["by_product"] == true),
             )?;
-            return Ok(json!(items.extract::<Vec<crate::pb::Instrument>>()?));
+            let mut rows = Vec::new();
+            for item in items.try_iter()? {
+                rows.push(snapshot(&item?, "_snapshot_json")?);
+            }
+            return Ok(Value::Array(rows));
         }
         "instrument_rules" => {
             let items = b.call_method1("instrument_rules", (json_to_py(py, &args)?,))?;
-            return Ok(json!(items
-                .extract::<std::collections::HashMap<String, InstrumentRules>>(
-                )?));
+            let mut rules = serde_json::Map::new();
+            for (key, row) in items.cast::<PyDict>()?.iter() {
+                rules.insert(key.extract()?, snapshot(&row, "_snapshot_json")?);
+            }
+            return Ok(Value::Object(rules));
         }
         "select_equity" => {
-            return codec::payload(&b.call_method1("select_equity", (json_to_py(py, &args)?,))?)
+            return Ok(json!(b
+                .call_method1("select_equity", (json_to_py(py, &args)?,))?
+                .extract::<bool>()?))
         }
         _ => {
             return Err(pyo3::exceptions::PyNotImplementedError::new_err(format!(

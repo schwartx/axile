@@ -4,9 +4,7 @@ pub(crate) mod snapshot;
 #[cfg(feature = "python")]
 mod api;
 #[cfg(feature = "python")]
-pub(crate) use api::{
-    error, views, AccountRevisionChanged, CommandError, PyTurnover, StandaloneReports,
-};
+pub(crate) use api::{error, views, AccountRevisionChanged, PyTurnover, StandaloneReports};
 #[cfg(feature = "python")]
 pub(crate) mod assets;
 #[cfg(feature = "python")]
@@ -60,17 +58,22 @@ impl Ledger {
         Ok(TradeWriter(worker))
     }
     pub fn close_writer(&self, writer: TradeWriter) -> Result<()> {
-        let result = self.publish_trades();
-        self.inner.sender.lock().unwrap().take();
+        let result = {
+            let mut book = self.lock();
+            let result = self.publish_trades(&mut book);
+            self.inner.sender.lock().unwrap().take();
+            result
+        };
         writer
             .0
             .join()
             .map_err(|_| Error::internal("账户成交写入线程异常退出"))??;
         result
     }
-    pub fn publish_trades(&self) -> Result<()> {
+    // 在同一次账本更新内排队，跨日清账不能越过尚未交付的成交。写盘由接收端负责。
+    fn publish_trades(&self, book: &mut Resident) -> Result<()> {
         if let Some(send) = self.inner.sender.lock().unwrap().as_ref() {
-            let rows = self.write(Resident::take_account_trades);
+            let rows = book.take_account_trades();
             if !rows.is_empty() {
                 send.send((rows, None))
                     .map_err(|_| Error::internal("账户成交接收端已退出"))?;
@@ -79,37 +82,23 @@ impl Ledger {
         Ok(())
     }
     pub fn trading_day(&self, day: String) -> Result<bool> {
-        self.publish_trades()?;
-        Ok(self.lock().trading_day(day))
+        let mut book = self.lock();
+        self.publish_trades(&mut book)?;
+        Ok(book.trading_day(day))
     }
     pub fn trades(
         &self,
-        rows: Vec<TradeRow>,
-        specs: &crate::instrument::Rows,
+        rows: impl Iterator<Item = (TradeRow, Option<f64>)>,
         errors: &mut Vec<String>,
     ) -> Result<()> {
-        self.write(|ledger| {
-            for row in rows {
-                let unit = specs
-                    .get(&format!("{}.{}", row.0 .2, row.0 .0))
-                    .map(|r| r.multiplier);
-                if let Err(error) = ledger.historical_trade(row, unit) {
-                    errors.push(Error::from(error).message);
-                }
+        let mut book = self.lock();
+        for (row, unit) in rows {
+            if let Err(error) = book.historical_trade(row, unit) {
+                errors.push(Error::from(error).message);
             }
-        });
-        self.publish_trades()
+        }
+        self.publish_trades(&mut book)
     }
-    pub(crate) fn record_metadata(
-        &self,
-        key: Key,
-        metadata: axile_accounting::session::OrderMetadata,
-    ) -> Result<Option<axile_accounting::activity::OrderRow>> {
-        self.lock().remember_metadata(key.clone(), metadata);
-        self.publish_trades()?;
-        Ok(self.lock().terminal_order(key))
-    }
-
     pub(crate) fn begin_cancel(&self, key: Key) -> bool {
         self.inner.cancelling.lock().unwrap().insert(key)
     }
@@ -126,6 +115,12 @@ impl Ledger {
             Vec::new()
         }
     }
+    pub fn disconnect(&self, message: Option<String>, stamp: String) {
+        let mut book = self.lock();
+        book.disconnect(message, Some(stamp));
+        self.capture_invalidated(book);
+    }
+
     pub(crate) fn expire_orders(&self) {
         let mut book = self.lock();
         book.expire_orders();
@@ -198,41 +193,18 @@ impl From<OrderRow> for OrderData {
     }
 }
 
-#[cfg_attr(
-    feature = "python",
-    pyo3::pyclass(frozen, name = "Trade", module = "axile.shared._native._trading")
-)]
-pub(crate) struct TradeData {
-    pub row: TradeRow,
-}
-
-impl From<TradeRow> for TradeData {
-    fn from(mut row: TradeRow) -> Self {
-        if let Some(id) = row.2.native_trade_id.take() {
-            row.0 .3 = id;
-        }
-        Self { row }
-    }
-}
-
 pub(in crate::runtime) type Cursor = ((u64, u64, bool), replay::Cursor);
 
 impl Ledger {
-    // 回放只需检查本次调用前尚未归属的键，不保留第二份成交。
-    pub(in crate::runtime) fn cursor(&self) -> Cursor {
+    // 从读取变更前状态到录制回报都持有同一份账本，防止另一条回报提前覆盖它。
+    pub(in crate::runtime) fn begin_report(&self) -> (MutexGuard<'_, Resident>, Cursor) {
         let book = self.lock();
-        (
-            book.change_cursor(),
-            self.replay()
-                .map(|replay| replay.cursor(&book))
-                .unwrap_or_default(),
-        )
+        let pending = self.replay().map(|r| r.cursor(&book)).unwrap_or_default();
+        let before = (book.change_cursor(), pending);
+        (book, before)
     }
 
-    pub(in crate::runtime) fn capture_invalidated(
-        &self,
-        book: std::sync::MutexGuard<'_, Resident>,
-    ) {
+    fn capture_invalidated(&self, book: MutexGuard<'_, Resident>) {
         if let Some(replay) = self.replay() {
             let keys: Vec<_> = book.session.active_keys().cloned().collect();
             // 录制可能调用 Python 时钟，先释放账本锁。
@@ -245,14 +217,23 @@ impl Ledger {
         self.inner.replay.lock().unwrap().clone()
     }
 
-    pub(in crate::runtime) fn finish(&self, before: Cursor) -> crate::runtime::Result<bool> {
-        self.publish_trades()?;
+    pub(in crate::runtime) fn finish_report(
+        &self,
+        mut book: MutexGuard<'_, Resident>,
+        before: Cursor,
+    ) -> Result<bool> {
         if let Some(replay) = self.replay() {
-            replay.capture_resolved(&self.lock(), before.1);
+            replay.capture_resolved(&book, before.1);
         }
-        Ok(self.lock().change_cursor() != before.0)
+        self.publish_trades(&mut book)?;
+        Ok(book.change_cursor() != before.0)
     }
-    pub(in crate::runtime) fn set_replay(&self, binding: Option<Arc<replay::Binding>>) {
-        *self.inner.replay.lock().unwrap() = binding;
+
+    pub(in crate::runtime) fn set_replay(&self, binding: Option<replay::Binding>) {
+        let book = self.lock();
+        if let Some(replay) = &binding {
+            replay.seed(&book);
+        }
+        *self.inner.replay.lock().unwrap() = binding.map(Arc::new);
     }
 }

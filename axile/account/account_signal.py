@@ -36,13 +36,9 @@ def _test_quotes(source, symbols, market_config, standalone):
     elif source.kind == "tushare":
         quotes = read_tushare_quotes(source.url, source.token, symbols, QUOTE_TIMEOUT, allow_partial=True)
         missing = "Tushare 未返回该标的行情"
-    elif source.kind in ("ctp", "tq"):
-        with closing((market_config or source.futures_config()).open()) as market:
-            quotes = market.snapshot(symbols, timeout=QUOTE_TIMEOUT)
-        missing = "未返回该合约行情"
-    elif source.kind == "broker":
+    elif source.kind in ("ctp", "tq", "broker"):
         quotes = _read_broker_quotes(source, symbols, market_config=market_config)
-        missing = "交易接口未返回该标的行情"
+        missing = "交易接口未返回该标的行情" if source.kind == "broker" else "未返回该合约行情"
     else:
         if not standalone:
             raise ValueError("自定义行情测试必须在独立进程运行")

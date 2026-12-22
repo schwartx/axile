@@ -2,18 +2,17 @@
 #[cfg(feature = "python")]
 use super::assets::PyAssets;
 use super::planning::{volume_bounds, Bounds};
-use super::price::{validation::Validation, PyPrice};
+use super::price::{validation::Validation, PriceData};
 use crate::runtime::catalog::InstrumentRules;
 use crate::{pb::Instrument, runtime::Account};
 use axile_accounting::assets::{Conversion, Header};
-use axile_accounting::market::MarketSchedule;
 use axile_accounting::sizing::{Sizing, Specification};
 #[cfg(feature = "python")]
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 use serde_json::{json, Value};
 use std::{borrow::Cow, collections::HashMap, sync::LazyLock};
 
-pub(in crate::runtime) type Quotes = HashMap<String, Option<PyPrice>>;
+pub(in crate::runtime) type Quotes = HashMap<String, PriceData>;
 
 pub(in crate::runtime) type PricedTarget = (String, f64, Specification, Option<Box<Conversion>>);
 
@@ -244,19 +243,6 @@ fn rejected(
     )
 }
 
-impl Account {
-    pub(super) fn instrument_kind(&self) -> &str {
-        if self.descriptor()["signal"] != true {
-            return self.descriptor()["instrument_kind"].as_str().unwrap();
-        }
-        match self.market_schedule {
-            MarketSchedule::CnStock => "stock",
-            MarketSchedule::CnFutures => "futures",
-            MarketSchedule::Unrestricted => "spot",
-        }
-    }
-}
-
 impl<'a> Pricing<'a> {
     pub(in crate::runtime) fn new<'s>(
         account: &'a Account,
@@ -271,8 +257,7 @@ impl<'a> Pricing<'a> {
             // 缺行情的品种逐项拒绝，不让模拟合约再次查询或中断整批。
             let requested: Vec<_> = symbols
                 .filter_map(|(symbol, weight)| {
-                    (weight == 0. || quotes.get(symbol).is_some_and(Option::is_some))
-                        .then_some(symbol)
+                    (weight == 0. || quotes.contains_key(symbol)).then_some(symbol)
                 })
                 .collect();
             if !requested.is_empty() {
@@ -291,7 +276,7 @@ impl<'a> Pricing<'a> {
     fn reference(
         &self,
         symbol: &str,
-        quote: Option<&PyPrice>,
+        quote: Option<&PriceData>,
     ) -> Result<f64, (&'static str, &'static str)> {
         let Some(q) = quote else {
             return Err(("COMMON.SIZING.MISSING_MARKET_DATA", "缺少行情数据"));
@@ -318,7 +303,7 @@ impl<'a> Pricing<'a> {
         weight: f64,
         rule: &Value,
         instrument: Option<&Instrument>,
-        quote: Option<&PyPrice>,
+        quote: Option<&PriceData>,
         fixed: Option<f64>,
     ) -> crate::runtime::Result<Price> {
         let price = match fixed {
@@ -467,16 +452,23 @@ pub(in crate::runtime) fn size_weights<'py>(
             continue;
         }
         if let Some(tick) = cache.get_item((symbol, reference))? {
-            data.insert(symbol.clone(), tick.extract()?);
+            if !tick.is_none() {
+                data.insert(symbol.clone(), tick.extract()?);
+            }
         } else {
             pending.push(symbol.as_str());
         }
     }
     if !pending.is_empty() {
-        let fresh = py.detach(|| broker.prices(&pending, reference))?;
-        for (symbol, tick) in fresh {
-            cache.set_item((&symbol, reference), tick.clone())?;
-            data.insert(symbol, tick);
+        let mut fresh = py.detach(|| broker.request_quotes(&pending, false, &instruments))?;
+        for symbol in pending {
+            if let Some(mut tick) = fresh.remove(symbol) {
+                tick.valuation_reference = reference;
+                cache.set_item((symbol, reference), tick.clone())?;
+                data.insert(symbol.to_owned(), tick);
+            } else {
+                cache.set_item((symbol, reference), py.None())?;
+            }
         }
     }
     let mut inputs = Vec::new();
@@ -490,7 +482,7 @@ pub(in crate::runtime) fn size_weights<'py>(
         )
     })?;
     for (symbol, weight) in rows {
-        let tick = data.remove(&symbol).flatten();
+        let tick = data.remove(&symbol);
         let instrument = instruments.get(&symbol);
         match pricing.price(&symbol, weight, &empty, instrument, tick.as_ref(), None)? {
             Price::Ready(spec, conversion, _) => inputs.push((symbol, weight, spec, conversion)),

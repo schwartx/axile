@@ -221,12 +221,16 @@
           "label": "结算确认"
         },
         {
-          "id": "instruments",
-          "label": "合约查询（螺纹钢）"
-        },
-        {
           "id": "market_login",
           "label": "行情登录"
+        },
+        {
+          "id": "instruments",
+          "label": "合约查询"
+        },
+        {
+          "id": "broker_ready",
+          "label": "交易接口会话就绪"
         },
         {
           "id": "query_orders",
@@ -243,10 +247,6 @@
         {
           "id": "query_account",
           "label": "资金查询"
-        },
-        {
-          "id": "broker_ready",
-          "label": "交易接口会话就绪"
         }
       ],
       "notice": "使用当前凭据连接柜台，查询账户并确认当日结算；不创建账户、不下单。"
@@ -267,6 +267,11 @@
   "max_parallel_symbols": null,
   "order_param_model": "offset",
   "select_equity": false,
-  "market_fields": ["md_front", "broker_id", "investor_id", "password"],
+  "market_fields": [
+    "md_front",
+    "broker_id",
+    "investor_id",
+    "password"
+  ],
   "history_trades": false
 }

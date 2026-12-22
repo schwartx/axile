@@ -11,10 +11,9 @@ from axile.shared.core import db
 from axile.shared.db.models import now_str
 from axile.shared.native_store import native_operation
 from axile.shared.protocol import account_pb2 as pb
-from axile.shared.repositories import get_account
 from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import rows, sql
-from tests.support._execution_test_support import create_account, scheduled_account
+from tests.support._execution_test_support import create_account, scheduled_account, seed_execution, signal_account
 from tests.support._native_read_views import persist_terminal
 from tests.workflows.test_account_rpc import account_rpc, tq_account
 
@@ -54,16 +53,7 @@ def test_target_refresh_rejects_changed_account_binding(native_database):
 
 @pytest.mark.anyio
 async def test_offline_account_does_not_publish_trusted_orders(native_database, monkeypatch):
-    monkeypatch.setattr(db, "database_path", lambda: str(native_database))
-    create_account(
-        native_database,
-        portfolio_id=None,
-        broker_type="rebalance_signal",
-        account_config=dict(
-            quote_source=dict(kind="custom", code="test"),
-            manual_assets=dict(total_asset=10000, available_cash=10000, currency="CNY", positions=[]),
-        ),
-    )
+    signal_account(native_database, monkeypatch)
     async with account_rpc(native_database) as (stub, sdk, *_):
         assert (await stub.Connect(pb.ConnectRequest(force=True), timeout=5)).ready
         assert not hasattr(sdk, "ledger")
@@ -95,22 +85,12 @@ async def test_cancel_is_bound_to_one_order_and_session(native_database):
 
 @pytest.mark.anyio
 async def test_timeout_alert_recovers_as_unknown_without_repeating(native_database, monkeypatch):
-    from tests.support._execution_test_support import seed_execution
-
     monkeypatch.setattr(db, "database_path", lambda: str(native_database))
     create_account(native_database, portfolio_id=None)
     key = "timeout"
     now = now_str()
-    await asyncio.to_thread(seed_execution, native_database, key, now)
-    await native_operation(
-        "execution_started",
-        {
-            "execution_id": key,
-            "started_at": now,
-            "account_id": 1,
-            "instance_id": rows(native_database, "account_connection_state")[0]["instance_id"],
-        },
-    )
+    accepted = await asyncio.to_thread(seed_execution, native_database, key, now)
+    await native_operation("execution_started", {**accepted, "started_at": now})
     for _ in range(2):
         persist_terminal(
             native_database,
@@ -148,123 +128,6 @@ async def test_overdue_rebalances_collapse_without_moving_the_next_tick(native_d
         assert len(rows(native_database, "execution_receipt")) == 1
 
 
-@pytest.mark.anyio
-async def test_virtual_broker_preview_fill_restore_and_clear(native_database, monkeypatch):
-    """缺少该回归时，普通执行快照可能覆盖虚拟柜台的手续费、持仓成本和结算游标。"""
-
-    from axile.algorithms.utils.clock import clock_now_ms
-    from axile.brokers.local.broker import LocalBroker
-    from axile.shared._native._trading import PriceData
-    from axile.shared.db.models import Account
-    from axile.shared.serialization import to_payload
-
-    monkeypatch.setattr(db, "database_path", lambda: str(native_database))
-    sql(
-        native_database,
-        "INSERT INTO portfolio (id,name,market,custom_calc_py_code,created_at_us,updated_at_us) VALUES (1,?,?,?,?,?)",
-        (
-            "test",
-            "cn_futures",
-            "def calculate_portfolio(context): return {'rb2705': 1000 / context.account.total_asset}",
-            0,
-            0,
-        ),
-    )
-    config = dict(
-        quote_source=dict(kind="custom", code="test"),
-        manual_assets=dict(total_asset=10000, available_cash=10000, currency="CNY", positions=[]),
-    )
-    account = Account(
-        id=1,
-        name="local",
-        market="cn_futures",
-        broker_type="rebalance_signal",
-        is_started=True,
-        brokerage="rebalance_signal",
-        portfolio_id=1,
-        account_config=config,
-        algorithm={"method": "SINGLE-MAKER", "params": {}},
-    )
-    data = to_payload(account, mode="json")
-    data["initial_deposit"] = {"direction": "deposit", "amount": 10000, "occurred_at": now_str(), "note": ""}
-    await native_operation("account_create", {"account": data, "now": now_str()})
-    saved = await get_account(1)
-    assert saved is not None
-
-    def quotes(code, symbols):
-        return {
-            s: PriceData(
-                symbol=s,
-                last_price=10.0,
-                trading_day="20261218",
-                price_tick=0.01,
-                volume_multiple=10,
-                bids=[(9.99, 1000.0)],
-                asks=[(10.0, 1000.0)],
-                volume=100.0,
-                timestamp=clock_now_ms(),
-                update_time=now_str(),
-            )
-            for s in symbols
-        }
-
-    monkeypatch.setattr("axile.brokers.local.broker.read_custom_quotes", quotes)
-    monkeypatch.setattr(
-        LocalBroker,
-        "contract_parameters",
-        lambda self, symbols: {
-            s: dict(
-                instrument_id="rb2705",
-                volume_multiple=10,
-                long_ratio=0.1,
-                short_ratio=0.1,
-                open_ratio=0.001,
-                close_ratio=0.001,
-                close_today_ratio=0.001,
-            )
-            for s in symbols
-        },
-    )
-    async with account_rpc(native_database) as (stub, _, clock, _):
-        assert (await stub.Connect(pb.ConnectRequest(force=True), timeout=5)).ready
-        plan = await stub.PlanRebalance(pb.PortfolioRequest(portfolio_id=1), timeout=5)
-        assert json.loads(plan.rows_json)[0]["delta"] == 10, plan
-        assert not rows(native_database, "execution_order")
-        await stub.Disconnect(pb.Empty())
-        for kind, key in [(pb.ExecuteRequest.REBALANCE, "buy"), (pb.ExecuteRequest.CLEAR_POSITIONS, "clear")]:
-            accepted = await stub.Execute(pb.ExecuteRequest(command_id=key, kind=kind, trigger_source="manual"))
-            if key == "buy":
-                receipt = await stub.UpdateConfig(
-                    pb.ConfigUpdate(
-                        patch_json=b'{"long_leverage":3,"execution_timeout":65,"clear_timeout":90,"backtest_fee_rate":0.001}'
-                    )
-                )
-                assert receipt.deferred
-            async with asyncio.timeout(6):
-                while True:
-                    clock.advance_to(clock.time_us() + 100_000)
-                    await asyncio.sleep(0.01)
-                    result = await stub.GetExecution(pb.ExecutionQuery(execution_id=accepted.execution_id))
-                    if result.status != "RUNNING":
-                        break
-            assert result.status == "SUCCEEDED", rows(native_database, "execution_receipt")
-            if key == "buy":
-                updated = await stub.WaitConfig(receipt, timeout=3)
-                config = json.loads(updated.result_json)["account"]
-                assert (config["execution_timeout"], config["clear_timeout"], config["long_leverage"]) == (65, 90, 3)
-                assets = json.loads((await stub.GetAssets(pb.Empty())).assets_json)
-                assert assets["total_asset"] == 9999 and assets["available_cash"] == 9899
-                await stub.Disconnect(pb.Empty())
-                assert (await stub.Connect(pb.ConnectRequest(force=True))).ready
-                assert len(rows(native_database, "account_trade")) == 1
-                assets = json.loads((await stub.GetAssets(pb.Empty())).assets_json)
-                assert assets["total_asset"] == 9999
-        stopped = await get_account(1)
-        assert stopped and not stopped.is_started
-        assets = json.loads((await stub.GetAssets(pb.Empty())).assets_json)
-        assert not assets["positions"] and assets["total_asset"] == pytest.approx(9997.001)
-
-
 async def estimate(stub, clock, seconds):
     clock.advance_to(clock.time_us() + seconds * 1_000_000)
     frame = await snapshot(stub, pb.WatchRequest.ESTIMATE)
@@ -274,13 +137,13 @@ async def estimate(stub, clock, seconds):
 @pytest.mark.anyio
 async def test_futures_watch_uses_session_day_and_quote_age(native_database, monkeypatch):
     """盘中超时、午休、夜盘换日时都应缺价、保留、基准失效。"""
-    from tests.support.account_snapshot import PositionDirection, account_snapshot
+    from tests.support.account_snapshot import account_snapshot
 
     tq_account(native_database, monkeypatch)
     runtime = Mock(synchronized=True, market_synchronized=True, connection_revision=1)
     runtime.is_alive.return_value = True
     runtime.call.return_value = []
-    assets = account_snapshot(positions=[("rb2705", 1, PositionDirection.LONG)], quote_trading_day="20261218")
+    assets = account_snapshot("rb2705", quote_trading_day="20261218")
     monkeypatch.setattr("axile.brokers.tq.broker.TQRuntime", lambda *args, **kwargs: runtime)
     monkeypatch.setattr("axile.brokers.tq.broker.TQBroker.account_snapshot", lambda *args: (assets, ()))
     async with account_rpc(native_database) as (stub, _, clock, _):

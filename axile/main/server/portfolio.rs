@@ -197,21 +197,24 @@ struct Controls {
     risk_symbols: HashSet<String>,
 }
 
-async fn controls(Input(body): Input<Controls>) -> Json<BTreeMap<String, f64>> {
+async fn controls(
+    State(app): State<App>,
+    Input(body): Input<Controls>,
+) -> Result<Json<BTreeMap<String, f64>>> {
     let plan = Targets::from((
         body.target.into_iter().collect(),
         Vec::new(),
         HashSet::new(),
         body.forbidden_symbols,
         body.risk_symbols,
-        crate::instrument::domestic(&body.broker_type),
+        app.plugins().await?["scope_keys"][&body.broker_type] == "futures",
     ));
-    Json(
+    Ok(Json(
         plan.candidates(&HashSet::new(), |_| true)
             .into_iter()
             .map(|(s, w, ..)| (s, w))
             .collect(),
-    )
+    ))
 }
 
 fn existing(app: &App, account: &Value) -> Result<Arc<Process>> {
@@ -346,8 +349,9 @@ async fn calculate(
     if let Some(error) = script_error(&result)? {
         return Err(calculation_error(&error));
     }
-    let defaults =
-        &app.plugins().await?["brokers"][account["broker_type"].as_str().unwrap()]["defaults"];
+    let plugins = app.plugins().await?;
+    let broker = account["broker_type"].as_str().unwrap();
+    let defaults = &plugins["brokers"][broker]["defaults"];
     let leverage = |key: &str| {
         account[key]
             .as_f64()
@@ -360,13 +364,16 @@ async fn calculate(
     if result.targets.values().any(|n| !n.is_finite()) {
         return Err(Error::invalid("组合目标必须为有限数值"));
     }
-    let raw = json!({"targets":result.targets,"mode":result.mode});
+    let raw =
+        json!({"targets":result.targets,"mode":result.mode,"closed_symbols":result.closed_symbols});
     let normalized = normalize(
         &raw,
         leverage("long_leverage")?,
         leverage("short_leverage")?,
         precision,
-    );
+        plugins["scope_keys"][broker] == "futures",
+    )
+    .map_err(|e| calculation_error(&e.details))?;
     let mut fields = json!({
         "op":"append", "portfolio_id":portfolio_id, "account_id":account["id"], "source":"manual",
         "by_account":by_account, "calculated_at":now(), "target_mode":result.mode,

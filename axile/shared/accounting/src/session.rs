@@ -2,7 +2,7 @@
 use super::{
     activity::{Activity, Order, OrderRow, Recent},
     assets::Basis,
-    resident::{invalid, Key, LedgerResult, Resident},
+    resident::{Key, LedgerResult, Resident},
 };
 
 use crate::activity::Shared;
@@ -36,11 +36,17 @@ pub struct Execution {
     pub owned: HashMap<Key, Ownership>,
     pub(crate) reservations: HashMap<String, crate::execution::Reservation>,
     pub cancelling: HashMap<Key, f64>,
-    pub sending: HashMap<String, usize>,
     pub unclaimed: HashSet<Key>,
 }
 
 impl Execution {
+    pub(crate) fn finish_send(&mut self, symbol: &str) {
+        self.reservations.remove(symbol);
+        if let Some(key) = self.unclaimed.iter().find(|k| k.0 == symbol).cloned() {
+            self.external(key);
+        }
+    }
+
     pub fn external(&mut self, key: Key) -> bool {
         if self.id.is_none()
             || self.interruption.is_some()
@@ -49,7 +55,12 @@ impl Execution {
         {
             return false;
         }
-        if self.sending.contains_key(&key.0) {
+        // 未拿到同步回执前，无法区分本笔早到的回报和同品种的外部委托。
+        if self
+            .reservations
+            .get(&key.0)
+            .is_some_and(|r| r.state != crate::execution::SendState::Reserved)
+        {
             self.unclaimed.insert(key);
             return false;
         }
@@ -355,47 +366,15 @@ impl Resident {
 }
 
 impl Resident {
-    // 执行引擎自行下发成交查询命令，单独核对时随查询结果交付一次补查指令。
-    pub fn confirm_order(
-        &mut self,
-        key: Key,
-        row: Option<OrderRow>,
-        watermark: u64,
-        sampled: String,
-        project: bool,
-    ) -> LedgerResult<(bool, Option<OrderRow>, bool)> {
-        let accepted = if let Some(row) = row {
-            if row.0 != key {
-                return Err(invalid("柜台回报与查询委托身份不一致"));
-            }
-            self.accept_report(row, None, true, false, Some(watermark), sampled)?
-        } else {
-            false
-        };
-        let query_trades = self.session.execution.command_owner.is_none()
-            && !self.session.execution.cancelling.contains_key(&key)
-            && self.session.get(&key).is_some_and(|order| {
-                order.terminal() && order.gap() == Some(crate::reports::Gap::Trades)
-            });
-        let terminal = if project {
-            self.terminal_order(key)
-        } else {
-            None
-        };
-        Ok((accepted, terminal, query_trades))
-    }
-
-    #[allow(clippy::too_many_arguments)]
     pub fn accept_report(
         &mut self,
         row: OrderRow,
         closing: Option<bool>,
-        queried: bool,
         submitted: bool,
         watermark: Option<u64>,
         sampled: String,
     ) -> LedgerResult<bool> {
-        let accepted = self.merge_report(row, closing, queried, submitted, watermark, sampled)?;
+        let accepted = self.merge_report(row, closing, submitted, watermark, sampled)?;
         if accepted {
             self.settle_trades();
         }
@@ -406,11 +385,11 @@ impl Resident {
         &mut self,
         (key, fields, info, raw): OrderRow,
         closing: Option<bool>,
-        queried: bool,
         submitted: bool,
         watermark: Option<u64>,
         sampled: String,
     ) -> LedgerResult<bool> {
+        let queried = watermark.is_some();
         if watermark.is_some_and(|w| w < self.session.baseline.max(self.session.invalidated)) {
             return Ok(false);
         }

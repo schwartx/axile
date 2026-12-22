@@ -5,10 +5,8 @@ use super::{
     error::Busy,
     execution,
     ledger::{self, assets, facts, Ledger},
-    quota::{
-        dispatch,
-        risk::{self, AccountRisk},
-    },
+    price::PriceData,
+    quota::risk,
     replay, Account, Result, Startup,
 };
 use axile_storage::python::json_to_py;
@@ -19,6 +17,7 @@ use pyo3::{
 };
 
 use std::{
+    collections::HashMap,
     io::Read,
     sync::{mpsc, Arc, Mutex, Weak},
     time::Duration,
@@ -27,16 +26,13 @@ use tokio::task::JoinHandle;
 
 impl Account {
     pub(super) fn strategy_view(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let view = Bound::new(
+        Ok(Py::new(
             py,
             StrategyAccount {
                 owner: self.owner.clone(),
-                config: Default::default(),
-                clock: Py::new(py, AccountClock(self.clock.clone()))?,
             },
-        )?;
-        view.setattr("risk", AccountRisk(self.owner.clone()))?;
-        Ok(view.into_any().unbind())
+        )?
+        .into_any())
     }
 
     pub(super) fn portfolio(
@@ -55,12 +51,9 @@ impl Account {
     }
 }
 
-#[pyclass(frozen, dict, module = "axile.shared._native._core")]
+#[pyclass(frozen, module = "axile.shared._native._core")]
 struct StrategyAccount {
     owner: Weak<Account>,
-    config: Mutex<Option<(String, Py<PyAny>)>>,
-    #[pyo3(get)]
-    clock: Py<AccountClock>,
 }
 
 // The launcher can wait for shutdown but holds no Broker or strategy state.
@@ -161,75 +154,46 @@ impl AccountWorker {
 
 #[pymethods]
 impl StrategyAccount {
+    fn checkpoint(&self) -> PyResult<()> {
+        let session = self
+            .owner()?
+            .risk
+            .primary()
+            .ok_or_else(|| PyRuntimeError::new_err("执行额度会话已结束"))?;
+        Ok(session.checkpoint()?)
+    }
     #[getter]
     fn account_id(&self) -> PyResult<i64> {
         Ok(self.owner()?.account_id)
     }
     #[getter]
-    fn quotes(&self) -> PyResult<super::quotes::Quotes> {
-        Ok(self.owner()?.quotes.lock().unwrap().clone())
+    fn clock(&self) -> PyResult<AccountClock> {
+        Ok(AccountClock(self.owner()?.clock.clone()))
     }
     #[getter]
     fn broker_type(&self) -> PyResult<String> {
         Ok(self.owner()?.broker_type.clone())
     }
-    #[getter]
-    fn config(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let version = self.config_time()?;
-        if let Some((_, value)) = self
-            .config
-            .lock()
-            .unwrap()
-            .as_ref()
-            .filter(|(v, _)| *v == version)
-        {
-            return Ok(value.clone_ref(py));
-        }
-        let model = py.import("axile.shared.db.models")?.getattr("Account")?;
-        let value = py
-            .import("axile.shared.serialization")?
-            .call_method1("from_payload", (model, self.config_data(py)?))?
-            .unbind();
-        *self.config.lock().unwrap() = Some((version, value.clone_ref(py)));
-        Ok(value)
-    }
-    #[getter]
-    fn quota(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+    fn trial_quotes(
+        &self,
+        py: Python<'_>,
+        symbols: Vec<String>,
+        timeout: f64,
+    ) -> PyResult<HashMap<String, PriceData>> {
         let account = self.owner()?;
-        account
-            .risk
-            .snapshot(true)?
-            .map(|frame| json_to_py(py, &serde_json::json!(frame)))
-            .transpose()
-    }
-    #[getter]
-    fn execution(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        message(py, "Progress", self.owner()?.execution_frame())
-    }
-    #[getter]
-    fn schedule(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        message(py, "AccountSchedule", self.owner()?.schedule_frame())
-    }
-    #[getter]
-    fn connection(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        message(py, "Connection", self.owner()?.connection_frame()?)
-    }
-    #[getter]
-    fn replay(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        message(py, "ReplayStatus", self.owner()?.replay.status())
-    }
-
-    #[getter]
-    fn config_time(&self) -> PyResult<String> {
-        Ok(self.owner()?.config.lock().unwrap()["updated_at"]
-            .as_str()
-            .unwrap_or_default()
-            .into())
-    }
-    #[getter]
-    fn config_data(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let config = self.owner()?.config.lock().unwrap().clone();
-        json_to_py(py, &config)
+        let response = py.detach(|| {
+            let _entered = account.runtime.enter();
+            let config = account.config.lock().unwrap()["account_config"].clone();
+            super::broker::public::read(
+                &account.broker_entry,
+                account.descriptor(),
+                &account.broker_type,
+                &config,
+                "subscribe",
+                &serde_json::json!({"symbols":symbols,"contracts":{},"timeout":timeout}),
+            )
+        })?;
+        Ok(quote_map(response))
     }
     fn size_weights<'py>(
         &self,
@@ -256,13 +220,9 @@ impl StrategyAccount {
     ) -> PyResult<Py<assets::PyAssets>> {
         let a = self.owner()?;
         let b = a.broker()?;
-        let basis = py.detach(|| -> Result<_> {
-            if let Some(key) = key {
-                b.initial_assets(key, false, false)?;
-            } else {
-                b.assets(None, false)?;
-            }
-            Ok(a.ledger.assets(None, key)?)
+        let basis = py.detach(|| match key {
+            Some(key) => b.initial_assets(key, false),
+            None => b.assets(None, false),
         })?;
         Py::new(py, assets::PyAssets::view(py, basis)?)
     }
@@ -270,7 +230,7 @@ impl StrategyAccount {
         &self,
         py: Python<'_>,
         symbols: Vec<String>,
-    ) -> PyResult<std::collections::HashMap<String, super::price::PriceData>> {
+    ) -> PyResult<HashMap<String, PriceData>> {
         let a = self.owner()?;
         let b = a.broker()?;
         Ok(py.detach(|| {
@@ -280,7 +240,7 @@ impl StrategyAccount {
             )
         })?)
     }
-    fn reference_quote(&self, py: Python<'_>, symbol: &str) -> PyResult<super::price::PriceData> {
+    fn reference_quote(&self, py: Python<'_>, symbol: &str) -> PyResult<PriceData> {
         let a = self.owner()?;
         let b = a.broker()?;
         Ok(py.detach(|| b.reference_quote(symbol))?)
@@ -320,14 +280,6 @@ impl StrategyAccount {
                 .map_err(ledger::error)?,
         )
     }
-}
-
-fn message(py: Python<'_>, name: &str, data: impl prost::Message) -> PyResult<Py<PyAny>> {
-    Ok(py
-        .import("axile.shared.protocol.account_pb2")?
-        .getattr(name)?
-        .call_method1("FromString", (PyBytes::new(py, &data.encode_to_vec()),))?
-        .unbind())
 }
 
 fn closed() -> PyErr {
@@ -393,17 +345,16 @@ pub fn register_trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(codec::_bind, m)?)?;
     m.add_class::<replay::Capture>()?;
     m.add_class::<risk::Quota>()?;
+    m.add("dispatch", m.getattr("Quota")?.getattr("dispatch")?)?;
     m.add(
         "AccountControlBlockedError",
-        m.py().get_type::<dispatch::AccountControlBlockedError>(),
+        m.py().get_type::<risk::AccountControlBlockedError>(),
     )?;
-    m.add_function(wrap_pyfunction!(dispatch::dispatch, m)?)?;
-    m.add_function(wrap_pyfunction!(dispatch::get_control_session, m)?)?;
     m.add_function(wrap_pyfunction!(codec::index_row, m)?)?;
     m.add_function(wrap_pyfunction!(codec::decode_index, m)?)?;
     m.add_function(wrap_pyfunction!(codec::conversion, m)?)?;
     m.add_function(wrap_pyfunction!(codec::decode_conversion, m)?)?;
-    m.add_class::<super::price::PyPrice>()?;
+    m.add_class::<super::price::PriceData>()?;
     super::price::validation::register(m)?;
     m.add_class::<super::catalog::InstrumentRules>()?;
     m.add_class::<facts::PyOrder>()?;
@@ -420,9 +371,7 @@ pub fn register_trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
             axile_accounting::assets::DEGRADED_SOURCES.iter().copied(),
         )?,
     )?;
-    m.add("CommandError", m.py().get_type::<ledger::CommandError>())?;
     m.add_class::<ledger::PyTurnover>()?;
-    m.add_class::<risk::PublicRequests>()?;
     m.add_function(wrap_pyfunction!(start_account_storage, m)?)?;
     m.add_class::<ledger::StandaloneReports>()?;
     m.add(
@@ -430,15 +379,6 @@ pub fn register_trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.py().get_type::<ledger::AccountRevisionChanged>(),
     )?;
     m.add_class::<super::quotes::Quotes>()?;
-    use super::watch::estimate;
-    m.add(
-        "DEFAULT_QUOTE_MAX_AGE_SECONDS",
-        estimate::DEFAULT_QUOTE_MAX_AGE_SECONDS,
-    )?;
-    m.add(
-        "QUOTE_FUTURE_TOLERANCE_SECONDS",
-        estimate::QUOTE_FUTURE_TOLERANCE_SECONDS,
-    )?;
     execution::register(m)
 }
 
@@ -496,7 +436,7 @@ fn public_data(
     Ok(py.detach(|| {
         let _entered = pyo3_async_runtimes::tokio::get_runtime().enter();
         let (entry, info) = crate::broker_registry::resolve(id)?;
-        super::broker::public::read(&entry, &info, id, config, op, &args)
+        super::broker::public::read(&entry, &info, id, &config, op, &args)
     })?)
 }
 #[pyfunction]
@@ -506,13 +446,18 @@ fn public_quotes(
     config: &Bound<'_, PyAny>,
     op: &str,
     args: &Bound<'_, PyAny>,
-) -> PyResult<std::collections::HashMap<String, super::price::PriceData>> {
-    Ok(public_data(py, id, config, op, args)?
+) -> PyResult<HashMap<String, PriceData>> {
+    Ok(quote_map(public_data(py, id, config, op, args)?))
+}
+
+fn quote_map(response: super::broker::Response) -> HashMap<String, PriceData> {
+    response
         .quotes
         .into_iter()
         .map(|q| (q.row.0.clone(), q))
-        .collect())
+        .collect()
 }
+
 #[pyfunction]
 fn public_query(
     py: Python<'_>,
