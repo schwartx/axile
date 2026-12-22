@@ -42,7 +42,7 @@ def verify_trading(module):
         raise RuntimeError('Incompatible account synchronization')
     wallet = module.AccountLedger()
     wallet.wallet_snapshot(({}, "USD", {}, {"USD": 1}, None, set()), (1, 1, ("1970-01-01T00:00:00Z", 0), "", None), [], wallet.revision, (None, False))
-    if module.estimate_wallet(module.AccountQuotes(), wallet, 0, 1)["equity"] != 1:
+    if not wallet.valid or not wallet.has_basis:
         raise RuntimeError('Incompatible account ledger')
     valuation, session = module.mark_contracts({"wallet": 1, "legs": {}}, {}, False)
     if valuation["equity"] != 1 or session.settle({}, {})["equity"] != 1:
@@ -75,7 +75,7 @@ required = (
     'logging_invalid', 'logging_console_failed', 'logging_archive_failed',
     'ExecutionReplayWriter', 'ReplayReadOwner', 'ReplayIndex', 'execution_replay_rebuild',
     'AccountSupervisor', 'RpcError', 'recover_interrupted',
-    'InstrumentCatalog',
+    'catalog_products', 'normalize_catalog_symbol',
     'scan_algorithm_directory', 'transfer_data', 'EvidenceZip', 'account_target_view', 'project_target_view',
 )
 missing = [name for name in required if not callable(getattr(module, name, None))]

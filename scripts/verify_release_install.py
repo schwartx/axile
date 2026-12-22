@@ -69,10 +69,6 @@ def main() -> None:
             volume=0,
         )
     )
-    view = _trading.estimate_futures(
-        quotes, ledger, ledger.revision, "day", (0.001, 30, 1), True, {"A": (10, False, True)}, None
-    )
-    assert view["equity"] == 1020
     wallet = _trading.AccountLedger()
     funds = (1000, 900, ("1970-01-01T00:00:00Z", 0), "", None)
     detail = (("A", False, -2, 100, "USDC"), 0, None, -200, "{}")
@@ -82,8 +78,8 @@ def main() -> None:
     rates = ({}, "USDT", indices, {"USDT": 1, "USDC": 1.25}, None, {"USDC"})
     assert wallet.wallet_snapshot(rates, funds, [detail], wallet.revision, ("run", False))
     assert wallet.execution_position("A", "run").net == -2
-    quotes.mark("A", 96, 1, 1, 1)
-    assert _trading.estimate_wallet(quotes, wallet, 1, 1)["equity"] == 1010
+    quotes.mark("A", 96, 1, 1)
+    assert quotes["A"].mark_price == 96 and quotes["A"].last_price == 102
     assert not hasattr(_trading, "Risk")
     assert _trading.Quota.standalone("sim").dispatch("query_account", lambda: True)
     assert not hasattr(_trading, "Executor")
@@ -94,7 +90,7 @@ def main() -> None:
     assert _core.PUBLIC_HEAD == "0053"
     assert _core.ANALYSIS_FACT_SCHEMA == 42
     assert _core.EXECUTION_REPLAY_SCHEMA == 2
-    assert callable(_core.InstrumentCatalog)
+    assert callable(_core.catalog_products) and callable(_core.normalize_catalog_symbol)
     assert callable(_core.AccountSupervisor)
     assert callable(_core.execution_replay_rebuild)
     assert callable(_core.ReplayIndex)

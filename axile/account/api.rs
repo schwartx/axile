@@ -412,7 +412,5 @@ pub fn register_trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
     use super::watch::estimate;
     m.add("DEFAULT_QUOTE_MAX_AGE_SECONDS", estimate::DEFAULT_QUOTE_MAX_AGE_SECONDS)?;
     m.add("QUOTE_FUTURE_TOLERANCE_SECONDS", estimate::QUOTE_FUTURE_TOLERANCE_SECONDS)?;
-    m.add_function(wrap_pyfunction!(estimate::estimate_futures, m)?)?;
-    m.add_function(wrap_pyfunction!(estimate::estimate_wallet, m)?)?;
     execution::register(m)
 }

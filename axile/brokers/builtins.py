@@ -134,12 +134,6 @@ def _read_ctp(runtime, *, positions, execution):
     return settlement.sync_positions(runtime, execution)
 
 
-def _estimate_ctp(runtime, *, subscribed):
-    from axile.brokers.ctp.settlement import estimate_equity
-
-    return estimate_equity(runtime, subscribed=subscribed)
-
-
 def _configure_ctp_market_data(values: Mapping[str, object]):
     """从账户设置读取行情字段，延迟加载行情 SDK。"""
     from axile.brokers.ctp_market_data import CtpMarketDataConfig
@@ -328,7 +322,6 @@ def _ctp_plugin() -> BrokerPlugin:
         settlement_queries=True,
         check_orders=True,
         manual_quantities=True,
-        estimate_equity=_estimate_ctp,
         configure_market_data=_configure_ctp_market_data,
         validate_connection=_validate_ctp_connection,
         required_modules=("openctp_ctp",),

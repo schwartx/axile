@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import date, datetime, timedelta
 from functools import partial
-from zoneinfo import ZoneInfo
 
 from axile.algorithms.utils.clock import clock_now, clock_now_iso
 from axile.brokers.ctp import dispatch
@@ -29,15 +27,11 @@ from axile.shared._native._trading import (
     Trade,
     Turnover,
     cancel_all_orders,
-    estimate_futures,
 )
 from axile.shared.china_futures import (
-    contract_product,
     get_product_sessions,
-    valuation_session,
 )
 from axile.shared.ledger import AccountRevisionChanged
-from axile.shared.market_data_validation import DEFAULT_QUOTE_MAX_AGE_SECONDS, QUOTE_FUTURE_TOLERANCE_SECONDS
 from axile.shared.market_data_validation import (
     market_data_error as validate_quote,
 )
@@ -165,53 +159,6 @@ def read_execution_assets(
     symbols = list(dict.fromkeys(pos.symbol for pos in assets.positions))
     quotes, errors = valuation_quotes(runtime.broker, None, dict.fromkeys(symbols), cache_only=True)
     return value_positions(assets, quotes, errors, local=local)
-
-
-def estimate_equity(runtime, *, subscribed: bool = True) -> dict[str, object] | None:
-    """按事件读取行情和持仓，估值不取交易锁。"""
-    if not runtime.broker._trader_ready():
-        return {"status": "refresh"}
-    if not subscribed:
-        return None
-    broker, ledger = runtime.broker, runtime.ledger
-    revision = ledger.revision
-    if not ledger.valid or not ledger.has_basis:
-        return {"status": "refresh"}
-    now = clock_now(tz=ZoneInfo("Asia/Shanghai"))
-    day = broker._trading_day
-    trading_day = date.fromisoformat(day)
-    updates = {}
-    deadlines = []
-    for symbol in set(ledger.symbols):
-        product = contract_product(symbol)
-        if not product:
-            return {"status": "refresh"}
-        sessions = get_product_sessions(*product)
-        state = valuation_session(sessions, now, trading_day, is_trading_day)
-        updates[symbol] = (state == "closed", state != "expired")
-        if state != "expired":
-            for session in sessions:
-                for boundary in (session.time_begin, session.time_end):
-                    point = datetime.combine(now.date(), boundary, tzinfo=now.tzinfo)
-                    if point <= now:
-                        point += timedelta(days=1)
-                    deadlines.append(point.timestamp())
-    window = (now.timestamp(), DEFAULT_QUOTE_MAX_AGE_SECONDS, QUOTE_FUTURE_TOLERANCE_SECONDS)
-    result = estimate_futures(
-        broker.quotes,
-        ledger,
-        revision,
-        day,
-        window,
-        broker._market_status == "ready",
-        updates,
-        min(deadlines, default=None),
-    )
-    if not broker._trader_ready() or day != broker._trading_day or revision != ledger.revision:
-        return {"status": "quotes"}
-    if result["status"] == "ok":
-        result["observed_at"] = datetime.fromisoformat(result["observed_at"]).astimezone(now.tzinfo).isoformat()
-    return result
 
 
 def record_trade(broker, ledger, trade: Trade) -> bool:

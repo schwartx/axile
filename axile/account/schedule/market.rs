@@ -35,6 +35,71 @@ impl Calendar {
             "available_open"
         }
     }
+    fn following(&self, start: NaiveDate) -> (NaiveDate, &'static str) {
+        for n in 1..=14 {
+            let day = start + Duration::days(n);
+            let status = self.day(day);
+            if status != "available_closed" {
+                return (day, status);
+            }
+        }
+        (start + Duration::days(1), "available_closed")
+    }
+
+    fn regular_night(start: NaiveDate, day: NaiveDate) -> bool {
+        let gap = (day - start).num_days();
+        gap == 1 || (gap == 3 && start.weekday() == chrono::Weekday::Fri)
+    }
+
+    fn night(&self, start: NaiveDate) -> (NaiveDate, &'static str) {
+        match self.day(start) {
+            "available_closed" => return (start, "available_closed"),
+            "unavailable" => return (start + Duration::days(1), "unavailable"),
+            _ => (),
+        }
+        let (day, status) = self.following(start);
+        if status == "available_open" && !Self::regular_night(start, day) {
+            return (day, "available_closed");
+        }
+        (day, status)
+    }
+
+    /// 休市可以沿用同交易日的成交价，跨结算日则必须更新持仓基准。
+    pub(in crate::runtime) fn futures_valuation_window(
+        &self,
+        now: Local,
+        day: NaiveDate,
+        windows: axile_accounting::china_futures::Windows,
+    ) -> (bool, bool, Option<f64>) {
+        let minute = time(now);
+        let date = now.date_naive();
+        let night = windows.iter().find(|&&(start, _)| start >= 1260);
+        let next = windows
+            .iter()
+            .flat_map(|&(a, b)| [a, b])
+            .map(|m| if m > minute { m } else { m + 1440 })
+            .min()
+            .map(|m| (midnight(now).timestamp() + i64::from(m) * 60) as f64);
+        if date > day || (date == day && night.is_some_and(|&(start, _)| minute >= start)) {
+            let (following, status) = self.following(day);
+            if status != "available_open" {
+                return (false, true, next);
+            }
+            if date >= following || (night.is_some() && Self::regular_night(day, following)) {
+                return (false, false, None);
+            }
+        }
+        let closed = match windows.iter().find(|&&(a, b)| contains(minute, a, b)) {
+            None => true,
+            Some(&(start, _)) if start >= 1260 => {
+                let evening = date - Duration::days(i64::from(minute < start));
+                self.night(evening).1 == "available_closed"
+            }
+            Some(_) => self.day(date) == "available_closed",
+        };
+        (closed, true, next)
+    }
+
     pub fn trading_day(&self, local: Local) -> Result<String> {
         let start = local.date_naive() + Duration::days(i64::from(local.hour() >= 20));
         for n in 0..15 {
@@ -225,29 +290,8 @@ impl Account {
         }
         if !outside && descriptor["night"] == true && !(150..1260).contains(&minute) {
             let start = date - Duration::days(i64::from(minute < 150));
-            market.day = start;
-            market.status = self.calendar.day(start);
+            (market.day, market.status) = self.calendar.night(start);
             market.reason = "CALENDAR.NO_NIGHT_SESSION";
-            if market.status == "unavailable" {
-                market.day += Duration::days(1);
-            }
-            if market.status != "available_open" {
-                return Ok(market);
-            }
-            for n in 1..=14 {
-                market.day = start + Duration::days(n);
-                market.status = self.calendar.day(market.day);
-                if market.status == "unavailable" {
-                    return Ok(market);
-                }
-                if market.status == "available_open" {
-                    if n != 1 && !(n == 3 && start.weekday().number_from_monday() == 5) {
-                        market.status = "available_closed";
-                    }
-                    return Ok(market);
-                }
-            }
-            market.day = start + Duration::days(1);
             return Ok(market);
         }
         market.status = self.calendar.day(date);

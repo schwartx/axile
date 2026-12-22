@@ -467,8 +467,8 @@ class BrokerPlugin:
         创建未登录的柜台实例。
     bind_broker : BindBroker
         接线柜台与账本，返回本次连接使用的估值资源。
-    read_assets, estimate_equity : Callable
-        资产校准与只读估值。函数在注册时确定，连接资源随当前账户传入。
+    read_assets : Callable
+        读取并校准柜台资产。函数在注册时确定，连接资源随当前账户传入。
     read_income, sizing_inputs : Callable
         交易接口支持的流水查询和下单定量条件。
     cancel_returns_order : bool
@@ -502,7 +502,6 @@ class BrokerPlugin:
     create_broker: Callable[[BaseAccountConfig], Broker] | None = None
     bind_broker: BindBroker | None = None
     read_assets: Callable | None = None
-    estimate_equity: Callable | None = None
     read_income: Callable | None = None
     sizing_inputs: Callable | None = None
     cancel_returns_order: bool = False

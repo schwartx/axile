@@ -246,3 +246,66 @@ async def test_virtual_broker_preview_fill_restore_and_clear(native_database, mo
         stopped = await get_account(1)
         assert stopped and not stopped.is_started
         assert not sdk.broker.assets.positions and sdk.broker.assets.total_asset == pytest.approx(9997.001)
+
+
+@pytest.mark.anyio
+async def test_ctp_watch_uses_session_day_and_quote_age(native_database, monkeypatch):
+    """同一笔成交在盘中超时、午休、夜盘换日分别对应缺价、保留、基准失效。"""
+    from types import SimpleNamespace
+
+    from axile.algorithms.utils.clock import clock_now_ms
+    from axile.shared._native._trading import PriceData
+    from tests.support.account_snapshot import PositionDirection, account_snapshot
+
+    symbol = "rb2705"
+    day = "20261218"
+
+    def create(runtime):
+        def assets():
+            runtime.ledger.accept_orders([], runtime.ledger.order_version, drop_missing=True)
+            basis = account_snapshot(positions=[(symbol, 1, PositionDirection.LONG)])
+            return runtime.ledger.remember_assets(basis, None, trading_day=day)
+
+        return SimpleNamespace(
+            bind_account_runtime=lambda rt: None,
+            connect_account=lambda: None,
+            is_connected=lambda: True,
+            connection_revision=lambda: 0,
+            connection_recovery_in_progress=lambda: False,
+            connection=SimpleNamespace(step=lambda *args: None),
+            read_assets=assets,
+            release_account=lambda: None,
+            market_status=lambda: "ready",
+            market_session=lambda: (day, True),
+        )
+
+    monkeypatch.setattr(db, "database_path", lambda: str(native_database))
+    monkeypatch.setattr("axile.brokers.registry.create", create)
+    monkeypatch.setattr("axile.brokers.registry.history_trades", lambda *args: [])
+    create_account(native_database, portfolio_id=None)
+    async with account_rpc(native_database) as (stub, sdk, clock, _):
+        assert (await stub.Connect(pb.ConnectRequest(force=True), timeout=5)).ready
+        sdk.broker.quotes.update(
+            PriceData(
+                symbol=symbol,
+                last_price=103,
+                bids=[],
+                asks=[],
+                volume=1,
+                trading_day=day,
+                received_at=clock_now_ms() / 1000,
+                timestamp=clock_now_ms(),
+                update_time=now_str(),
+            )
+        )
+
+        async def estimate(seconds):
+            clock.advance_to(clock.time_us() + seconds * 1_000_000)
+            frame = await snapshot(stub, pb.WatchRequest.ESTIMATE)
+            return json.loads(frame.equity.estimate_json)
+
+        assert (await estimate(0))["equity"] == 1003
+        assert (await estimate(31))["positions"][0]["price"] is None
+        closed = (await estimate(3 * 3600))["positions"][0]
+        assert closed["closed"] and closed["price"] == 103
+        assert (await estimate(9 * 3600))["expired"]

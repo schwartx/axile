@@ -169,14 +169,14 @@ class GMBroker(Broker):
         bridge = self.bridge
         return bridge is not None and bridge.is_running() and bridge.is_ready()
 
-    def select_equity(self, symbols: set[str]) -> bool:
+    def select_equity(self, symbols: set[str] | None) -> bool:
         """只向本账户的策略线程提交估值订阅变更。"""
         from axile.brokers.gm.core.bridge_context import get_gm_strategy_runtime_context
 
         context = get_gm_strategy_runtime_context()
         if context is None or context.account_id != self.account_id:
             return False
-        context.equity.select(symbols)
+        context.equity.select(symbols or set())
         return True
 
     def market_data_status(self) -> MarketDataStatus:

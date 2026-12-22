@@ -1,4 +1,4 @@
-"""国内期货的交易日历与估值判断，静态品种时段来自原生目录。"""
+"""国内期货的交易日历与时段判断，静态品种时段来自原生目录。"""
 
 from __future__ import annotations
 
@@ -116,27 +116,6 @@ def next_trading_day(session_start_day: date, calendar_is_open: Callable[[date],
         if state:
             return candidate
     return None
-
-
-def valuation_session(
-    sessions: Sequence[ProductSession],
-    now: datetime,
-    trading_day: date,
-    calendar_is_open: Callable[[date], bool | None],
-) -> str:
-    """只供展示。夜盘开始即切换交易日，周末和长假不按自然日清零。"""
-    decision = decide_product_session(sessions, now=now, calendar_is_open=calendar_is_open)
-    if now.date() >= trading_day:
-        night = next((item for item in sessions if item.is_night), None)
-        if now.date() > trading_day or (night and now.time() >= night.time_begin):
-            following = next_trading_day(trading_day, calendar_is_open)
-            if following is None:
-                return "unknown"
-            if now.date() >= following or (night and is_regular_night_session_transition(trading_day, following)):
-                return "expired"
-    if decision is SessionStatus.CLOSED:
-        return "closed"
-    return "open" if decision is SessionStatus.OPEN else "unknown"
 
 
 def _decision_from_calendar(is_open: bool | None) -> SessionStatus:

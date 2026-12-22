@@ -236,12 +236,6 @@ class Broker(ABC):
         except Exception:
             return "unavailable"
 
-    def estimate(self, subscribed):
-        """按订阅行情估算账户权益。"""
-        if estimate := self.account.plugin.estimate_equity:
-            return estimate(self.account, subscribed=subscribed)
-        return None
-
     @property
     def parameter_model(self):
         """返回当前柜台的报单参数类型。"""

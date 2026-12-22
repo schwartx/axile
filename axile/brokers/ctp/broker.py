@@ -1254,6 +1254,11 @@ class CTPBroker(Broker):
             self._market_status = status
             self.connection.market_changed()
 
+    def market_session(self) -> tuple[str, bool] | None:
+        """在同一会话下读取柜台交易日与行情连接状态。"""
+        with self._lock:
+            return (self._trading_day, self._market_status == "ready") if self._trader_ready() else None
+
     def market_data_status(self) -> MarketDataStatus:
         """返回执行器行情会话的独立状态。"""
         with self._lock:

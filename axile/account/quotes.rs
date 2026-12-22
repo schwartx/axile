@@ -6,6 +6,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+pub(super) const MARK_MAX_AGE_MS: u64 = 3500;
+
 #[derive(Default)]
 pub(super) struct Entry {
     pub(super) book: Option<Py<PyPrice>>,
@@ -119,9 +121,8 @@ impl Quotes {
         price: f64,
         time: i64,
         now: i64,
-        age: u64,
     ) -> PyResult<()> {
-        if now.abs_diff(time) > age {
+        if now.abs_diff(time) > MARK_MAX_AGE_MS {
             return Ok(());
         }
         let mut rows = self.0.lock().unwrap();

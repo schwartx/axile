@@ -1,25 +1,18 @@
 //! 账户订阅从同一份行情选择价格，账本核算后在这里组装展示字段。
 use crate::runtime::{
     clock::{iso, local},
-    ledger::{error, Ledger},
+    ledger::Ledger,
     price::PyPrice,
-    quotes::Quotes,
-    Account, Result,
+    quotes::{Quotes, MARK_MAX_AGE_MS},
+    Account, Error, Result,
 };
-use axile_accounting::{
-    assets::Basis,
-    resident::{LedgerResult, Marked},
-    Market,
-};
-use axile_storage::python::json_to_py;
-use pyo3::prelude::*;
+use axile_accounting::{assets::Basis, resident::Marked, Market};
+use chrono::NaiveDate;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
 pub(in crate::runtime) const DEFAULT_QUOTE_MAX_AGE_SECONDS: f64 = 30.;
 pub(in crate::runtime) const QUOTE_FUTURE_TOLERANCE_SECONDS: f64 = 1.;
-
-type QuoteWindow = (f64, f64, f64);
 
 fn direction(long: bool) -> &'static str {
     if long {
@@ -67,22 +60,27 @@ fn positions(
     stock: bool,
     revision: Option<u64>,
     mut until: Option<f64>,
-    select: impl Fn(&Basis, &str, Option<&PyPrice>) -> (Market, Option<String>, Option<f64>),
-) -> LedgerResult<Value> {
+    select: impl Fn(&Basis, &str, Option<&PyPrice>) -> Option<(Market, Option<String>, Option<f64>)>,
+) -> Result<Value> {
     let mut book = ledger.lock();
     let ctp = revision.is_some();
-    if !book.valid() || revision.is_some_and(|r| r != book.revision()) {
-        return Ok(if ctp {
-            json!({"status":"quotes","valid_until":until})
-        } else {
-            json!({"status":"refresh"})
-        });
+    if revision.is_some_and(|r| r != book.revision()) {
+        return Ok(json!({"status":"quotes"}));
+    }
+    if !book.valid() {
+        return Ok(json!({"status":"refresh"}));
     }
     let Some(basis) = book.session.basis.as_ref() else {
         return Ok(json!({"status":"refresh"}));
     };
     let (base, observed) = basis.observation();
-    let observed = observed.to_owned();
+    let observed = if ctp {
+        iso(local(
+            axile_storage::parse_time_us(observed).map_err(Error::invalid)?,
+        ))
+    } else {
+        observed.to_owned()
+    };
     let available = book.cash().unwrap().1;
     let pending = book.reconciling() || !book.settled();
     let mut prices = HashMap::new();
@@ -99,7 +97,9 @@ fn positions(
                     }
                 })
                 .map(|p| p.get());
-            let (market, stamp, expires) = select(basis, symbol, q);
+            let Some((market, stamp, expires)) = select(basis, symbol, q) else {
+                return Ok(json!({"status":"refresh"}));
+            };
             if let Some(end) = expires {
                 until = Some(until.map_or(end, |v| v.min(end)));
             }
@@ -129,25 +129,28 @@ fn positions(
 impl Account {
     pub(super) fn estimate(&self, subscribed: bool) -> Result<Value> {
         match self.broker_type.as_str() {
-            "gm" => {
+            "gm" | "binance" => {
                 let symbols = self.ledger.read(|book| {
-                    if subscribed && book.valid() {
-                        book.symbols().into_iter().map(String::from).collect()
-                    } else {
-                        Default::default()
-                    }
+                    (subscribed && book.valid())
+                        .then(|| book.symbols().into_iter().map(String::from).collect())
                 });
                 if !self.broker.select_equity(symbols)? {
                     return Ok(Value::Null);
                 }
             }
-            "tq" => {}
-            _ => return self.broker.estimate(subscribed),
+            "tq" | "ctp" => {}
+            _ => return Ok(Value::Null),
         }
         if !subscribed {
             return Ok(Value::Null);
         }
         let quotes = self.quotes.lock().unwrap().clone();
+        if self.broker_type == "binance" {
+            return wallet(&quotes, &self.ledger, self.clock.ms());
+        }
+        if self.broker_type == "ctp" {
+            return self.futures_estimate(&quotes);
+        }
         let point = self.clock.shanghai();
         let now = point.timestamp_micros() as f64 / 1e6;
         let stock = self.descriptor()["session"] == "cn_stock";
@@ -159,7 +162,7 @@ impl Account {
         } else {
             (false, None)
         };
-        Ok(positions(
+        positions(
             &quotes,
             &self.ledger,
             stock,
@@ -177,7 +180,7 @@ impl Account {
                             || (q.timestamp > 0
                                 && (-future..=age).contains(&(now - q.timestamp as f64 / 1000.))))
                 }) else {
-                    return (market, None, None);
+                    return Some((market, None, None));
                 };
                 // GM 按单精度重估，比较快照时保留原始报价。
                 let price = if stock {
@@ -186,7 +189,7 @@ impl Account {
                     q.row.1
                 };
                 if !price.is_finite() || price <= 0. {
-                    return (market, None, None);
+                    return Some((market, None, None));
                 }
                 if market.price != Some(price) {
                     market.price = Some(if stock { price as f32 as f64 } else { price });
@@ -194,76 +197,76 @@ impl Account {
                 market.unit = q
                     .volume_multiple
                     .filter(|m| !stock && m.is_finite() && *m != 0.);
-                (
+                Some((
                     market,
                     Some(q.update_time.clone()),
                     (!closed).then_some(q.timestamp as f64 / 1000. + age),
-                )
+                ))
             },
-        )?)
+        )
+    }
+
+    fn futures_estimate(&self, quotes: &Quotes) -> Result<Value> {
+        let Some((day, ready)) = self.broker.market_session()? else {
+            return Ok(json!({"status":"refresh"}));
+        };
+        let date = NaiveDate::parse_from_str(&day, "%Y%m%d")
+            .map_err(|_| Error::invalid("无效的柜台交易日"))?;
+        let point = self.clock.shanghai();
+        let now = point.timestamp_micros() as f64 / 1e6;
+        let age = DEFAULT_QUOTE_MAX_AGE_SECONDS;
+        let future = QUOTE_FUTURE_TOLERANCE_SECONDS;
+        let revision = self.ledger.lock().revision();
+        let result = positions(
+            quotes,
+            &self.ledger,
+            false,
+            Some(revision),
+            None,
+            |basis, symbol, q| {
+                let prefix = axile_accounting::futures::contract_prefix(symbol)?;
+                let (_, _, windows) = axile_accounting::china_futures::local_product(prefix, "")?;
+                let (closed, valid, next) =
+                    self.calendar.futures_valuation_window(point, date, windows);
+                let mut market = Market {
+                    unit: None,
+                    closed,
+                    valid: valid && basis.matches_day(&day),
+                    price: None,
+                };
+                let Some(q) = q.filter(|q| market.valid && q.trading_day == day && q.timestamp > 0)
+                else {
+                    return Some((market, None, next));
+                };
+                let time = q.timestamp as f64 / 1000.;
+                let fresh = ready
+                    && q.received_at > 0.
+                    && (-future..=age).contains(&(now - time))
+                    && (0. ..=age).contains(&(now - q.received_at));
+                if !fresh && !(closed && time <= now) {
+                    return Some((market, None, next));
+                }
+                market.price = Some(q.row.1);
+                let deadline = time.min(q.received_at) + age;
+                let expires = if closed {
+                    next
+                } else {
+                    Some(next.map_or(deadline, |end| end.min(deadline)))
+                };
+                Some((market, Some(q.update_time.clone()), expires))
+            },
+        )?;
+        if self.broker.market_session()?.as_ref().map(|s| &s.0) != Some(&day)
+            || self.ledger.lock().revision() != revision
+        {
+            return Ok(json!({"status":"quotes"}));
+        }
+        Ok(result)
     }
 }
 
-#[pyfunction]
-#[allow(clippy::too_many_arguments)]
-pub(in crate::runtime) fn estimate_futures(
-    py: Python<'_>,
-    quotes: &Quotes,
-    ledger: &Ledger,
-    revision: u64,
-    day: String,
-    window: QuoteWindow,
-    ready: bool,
-    sessions: HashMap<String, (bool, bool)>,
-    until: Option<f64>,
-) -> PyResult<Py<PyAny>> {
-    let (now, age, future) = window;
-    let result = positions(
-        quotes,
-        ledger,
-        false,
-        Some(revision),
-        until,
-        |basis, symbol, q| {
-            let (closed, valid) = sessions.get(symbol).copied().unwrap_or_default();
-            let mut market = Market {
-                unit: None,
-                closed,
-                valid: valid && basis.matches_day(&day),
-                price: None,
-            };
-            let Some(q) = q.filter(|q| market.valid && q.trading_day == day && q.timestamp > 0)
-            else {
-                return (market, None, None);
-            };
-            let time = q.timestamp as f64 / 1000.;
-            let fresh = ready
-                && q.received_at > 0.
-                && (-future..=age).contains(&(now - time))
-                && (0. ..=age).contains(&(now - q.received_at));
-            if !fresh && !(closed && time <= now) {
-                return (market, None, None);
-            }
-            market.price = Some(q.row.1);
-            (
-                market,
-                Some(q.update_time.clone()),
-                (!closed).then_some(time.min(q.received_at) + age),
-            )
-        },
-    )
-    .map_err(error)?;
-    json_to_py(py, &result)
-}
-
-#[pyfunction]
-pub(in crate::runtime) fn estimate_wallet(
-    quotes: &Quotes,
-    py: Python<'_>,
-    ledger: &Ledger,
-    now: i64,
-    age: u64,
-) -> PyResult<Py<PyAny>> {
+fn wallet(quotes: &Quotes, ledger: &Ledger, now: i64) -> Result<Value> {
+    let age = MARK_MAX_AGE_MS;
     let mut book = ledger.lock();
     let marks = {
         let rows = quotes.read();
@@ -276,8 +279,7 @@ pub(in crate::runtime) fn estimate_wallet(
     let result = match book.estimate_wallet(&marks, now, age) {
         None => json!({"status":if valid {"quotes"} else {"refresh"}}),
         Some(((equity, rows, projected), (base, available, observed), pending)) => {
-            let observed = axile_storage::parse_time_us(observed)
-                .map_err(pyo3::exceptions::PyValueError::new_err)?;
+            let observed = axile_storage::parse_time_us(observed).map_err(Error::invalid)?;
             let until = rows
                 .iter()
                 .map(|r| r.5 .1)
@@ -294,6 +296,5 @@ pub(in crate::runtime) fn estimate_wallet(
                     "equity":equity,"observed_at":iso(local(observed)),"positions":positions,"projected":projected,"expired":false,"reconciling":pending})
         }
     };
-    drop(book);
-    json_to_py(py, &result)
+    Ok(result)
 }

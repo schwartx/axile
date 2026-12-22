@@ -187,12 +187,12 @@ def test_late_trade_already_in_account_snapshot_is_not_counted_twice(broker):
         assets, None, trading_day=runtime.broker._trading_day, settlement=ctp, confirmed=confirmed
     )
 
-    assert settlement.estimate_equity(runtime)["positions"][0]["volume"] == 1
+    assert runtime.ledger.positions()[0].volume == 1
     runtime.broker._on_trade(changed(trade, TradeID="T2", Price=9100))
     runtime.broker._on_trade(trade)
     runtime.broker._on_trade(trade)
     runtime.broker.on_order(changed(order, VolumeTraded=2, OrderStatus=td.THOST_FTDC_OST_AllTraded))
-    assert settlement.estimate_equity(runtime)["positions"][0]["volume"] == 2
+    assert runtime.ledger.positions()[0].volume == 2
     assert runtime.ledger.positions()[0].position_cost == 271500
 
 
