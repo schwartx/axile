@@ -14,7 +14,7 @@ import { OverflowText } from '@/components/ui/OverflowText'
 import { Segmented } from '@/components/ui/Segmented'
 import { CronSetting } from '@/features/setup/CronSetting'
 import { MOTION_LAYOUT, useRemountFade } from '@/lib/viewTransition'
-import type { ScheduleKind } from '@/features/setup/cron'
+import type { MarketSchedule } from '@/features/setup/cron'
 import {
   isRuleComplete,
   isValidTime,
@@ -48,7 +48,7 @@ const CHIP_T =
   'transition-colors duration-200 ease-[cubic-bezier(0.4,0,0.2,1)] motion-reduce:transition-none'
 
 export interface TimerAdvancedProps {
-  market: ScheduleKind
+  schedule: MarketSchedule
   rules: ScheduleRule[]
   selectedId: string
   onChangeRules: (rules: ScheduleRule[], selectedId: string) => void
@@ -148,12 +148,12 @@ function DayStrip({
 /**
  * 高级节奏编辑器。
  */
-export function TimerAdvanced({ market, rules, selectedId, onChangeRules }: TimerAdvancedProps) {
+export function TimerAdvanced({ schedule, rules, selectedId, onChangeRules }: TimerAdvancedProps) {
   const multi = rules.length >= 2
   const selected = rules.find((r) => r.id === selectedId) ?? rules[0]
   const showTime = selected?.freq === 'd1'
   const showAnchor =
-    market !== 'continuous' &&
+    schedule.kind !== 'continuous' &&
     selected != null &&
     (selected.freq === 'd1' || selected.freq === 'm240') &&
     !isValidTime(selected.time)
@@ -173,9 +173,9 @@ export function TimerAdvanced({ market, rules, selectedId, onChangeRules }: Time
     if (v === 'd1') {
       const time = isValidTime(selected.time)
         ? selected.time
-        : market === 'continuous'
+        : schedule.kind === 'continuous'
           ? '08:00'
-          : selected.time || '09:30'
+          : selected.time || schedule.day.open[0]
       replaceSelected({ freq: v, time, draft: !isValidTime(time) })
       return
     }

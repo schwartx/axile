@@ -105,7 +105,7 @@ pub(super) fn windows(
     options: &Value,
     clear: bool,
 ) -> Result<Vec<(u16, u16)>> {
-    if broker == "gm" {
+    if descriptor["session"] == "cn_stock" {
         let mut result = china_stock::REGULAR.to_vec();
         for (name, start, end) in china_stock::SPECIAL {
             if !clear && options[broker][name]["enabled"] == true {

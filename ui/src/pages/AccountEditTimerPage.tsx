@@ -40,7 +40,7 @@ export function AccountTimerSettings({ account: acc, onRefresh, onSavingChange }
   const descriptor = signal ? portfolioMarketDescriptor(brokers ?? [], acc.market) : broker_type
   const readTimer = useCallback(() => {
     if (!descriptor) return null
-    const saved = parseSavedTimer(descriptor.schedule.kind, acc.cron_expr ?? '', descriptor.schedule.night,
+    const saved = parseSavedTimer(descriptor.schedule, acc.cron_expr ?? '',
       acc.supplement, acc.broker_options.gm)
     return signal ? { ...saved, autoOn: acc.is_started && saved.autoOn } : saved
   }, [acc, descriptor, signal])
@@ -60,21 +60,21 @@ export function AccountTimerSettings({ account: acc, onRefresh, onSavingChange }
   if (!timer || !descriptor)
     return <EditLoading bare />
 
-  const scheduleKind = descriptor.schedule.kind
-  const cronNext = timerStateToCronExpr(scheduleKind, timer, descriptor.schedule.night)
+  const schedule = descriptor.schedule
+  const cronNext = timerStateToCronExpr(schedule, timer)
   const supplement = timerSupplement(timer)
-  const gmSessions = gmTimerSessions(descriptor.broker_type, timer)
-  const change = timerSettingsChange(signal, descriptor.broker_type, {
+  const gmSessions = gmTimerSessions(schedule, timer)
+  const change = timerSettingsChange(signal, schedule, {
     cronExpr: acc.cron_expr ?? '', isStarted: acc.is_started, supplement: acc.supplement, brokerOptions: acc.broker_options,
   }, { cronExpr: cronNext, autoOn: timer.autoOn, supplement, gmSessions })
-  const err = timerEditorError(timer) || (signal && timer.autoOn && !cronNext ? '请至少设置一个计算时点' : null)
+  const err = timerEditorError(timer, schedule) || (signal && timer.autoOn && !cronNext ? '请至少设置一个计算时点' : null)
   const changes = change ? [
     change.patch.is_started === false ? '暂停自动执行' : !signal && !cronNext ? '关闭自动调仓节奏' : '定时任务已改',
   ] : []
 
   // 与总览入口同构摘要（随草稿变）。
   const timerSummary = cronNext.trim()
-    ? describeCron(scheduleKind, cronNext, descriptor.schedule.night, gmSessions) ?? '自定义执行节奏'
+    ? describeCron(schedule, cronNext, gmSessions) ?? '自定义执行节奏'
     : undefined
 
   const save = () => {
@@ -92,8 +92,7 @@ export function AccountTimerSettings({ account: acc, onRefresh, onSavingChange }
         <TimerEditor
           brokerType={acc.broker_type}
           scheduleBroker={descriptor.broker_type}
-          scheduleKind={scheduleKind}
-          nightSchedule={descriptor.schedule.night}
+          schedule={schedule}
           value={timer}
           layout="page"
           scheduleSummary={timerSummary}

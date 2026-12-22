@@ -3,13 +3,13 @@ import { useState } from 'react'
 import { type AccountUpdatePayload } from '@/lib/api/accounts'
 import { useToastStore } from '@/stores/ui'
 import type { Account } from '@/types/api'
-import { cronExprEqual, gmTimerSessions, type GMSessions, type Supplement } from './cron'
+import { cronExprEqual, gmTimerSessions, type GMSessions, type MarketSchedule, type Supplement } from '@/features/setup/cron'
 
 type TimerSettingsChange = { patch: AccountUpdatePayload; message: string }
 
 export function timerSettingsChange(
   signal: boolean,
-  scheduleBroker: string,
+  schedule: MarketSchedule,
   current: { cronExpr: string; isStarted?: boolean; supplement?: Supplement | null; brokerOptions?: Account['broker_options'] },
   next: { cronExpr: string; autoOn: boolean; supplement: Supplement | null; gmSessions: GMSessions | null },
 ): TimerSettingsChange | null {
@@ -18,7 +18,7 @@ export function timerSettingsChange(
   const supplementChanged = (!signal || next.autoOn)
     && JSON.stringify(next.supplement) !== JSON.stringify(current.supplement ?? null)
   const sessionsChanged = JSON.stringify(next.gmSessions)
-    !== JSON.stringify(gmTimerSessions(scheduleBroker, { gm_sessions: current.brokerOptions?.gm }))
+    !== JSON.stringify(gmTimerSessions(schedule, { gm_sessions: current.brokerOptions?.gm }))
   if (!enabledChanged && !cronChanged && !supplementChanged && !sessionsChanged) return null
 
   const patch: AccountUpdatePayload = signal

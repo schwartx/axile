@@ -28,12 +28,10 @@ from axile.brokers.contracts import (
     BrokerDescriptor,
     BrokerEndpointConstraints,
     BrokerLeverage,
-    BrokerNightSchedule,
     BrokerNumberConstraints,
     BrokerPlugin,
     BrokerPortfolioPreset,
     BrokerSchedule,
-    BrokerSessionWindow,
     BrokerUi,
     BrokerUnits,
     ConnectionProgress,
@@ -44,32 +42,20 @@ from axile.brokers.ctp_input_validation import validate_cancel as validate_ctp_c
 from axile.brokers.gm import sizing_inputs as gm_sizing_inputs
 from axile.brokers.gm_sessions import GMSessionSettings
 from axile.brokers.local.contracts import signal_contract_rules
-from axile.brokers.schedule_clock import (
-    CN_FUTURES_WINDOWS,
-    CN_STOCK_WINDOWS,
-    close_lead_hhmm,
-    overnight_windows,
-    rhythm_hhmm,
-)
 from axile.brokers.simulation import simulation_account_preset
 from axile.brokers.tq import bind_broker as _bind_tq
+from axile.shared._native import _trading
 from axile.shared.china_futures import axile_symbol
 from axile.shared.futures_close_policy import close_capability
 from axile.shared.models.account_config import BaseAccountConfig, CTPAccountConfig, GMAccountConfig, TQAccountConfig
 from axile.shared.order_param_model import OrderParamModel
+from axile.shared.serialization import from_payload
 
 _LEVERAGE = BrokerLeverage(min=0, max=125, step=0.1)
 _SINGLE_MAKER = AlgorithmReference(method="SINGLE-MAKER", params={})
-_CN_STOCK_SESSION_WINDOWS = tuple(BrokerSessionWindow(start=start, end=end) for start, end in CN_STOCK_WINDOWS)
-_CN_FUTURES_SESSION_WINDOWS = tuple(BrokerSessionWindow(start=start, end=end) for start, end in CN_FUTURES_WINDOWS)
-_CN_FUTURES_NIGHT_WINDOWS = overnight_windows(CN_FUTURES_WINDOWS)
-_CHINA_FUTURES_NIGHT = BrokerNightSchedule(
-    label="夜盘",
-    range_label="21:00–次日 02:30",
-    close=(close_lead_hhmm(*_CN_FUTURES_NIGHT_WINDOWS[0]),),
-    m15=tuple(rhythm_hhmm(_CN_FUTURES_NIGHT_WINDOWS, 15)),
-    m60=tuple(rhythm_hhmm(_CN_FUTURES_NIGHT_WINDOWS, 60)),
-)
+_CHINA_CALENDAR = BrokerCalendar(calendar_id="china", label="中国交易日历")
+_STOCK_SCHEDULE = from_payload(BrokerSchedule, _trading.CN_STOCK_SCHEDULE)
+_FUTURES_SCHEDULE = from_payload(BrokerSchedule, _trading.CN_FUTURES_SCHEDULE)
 
 
 _CTP_STEPS = tuple(
@@ -224,11 +210,7 @@ def _ctp_plugin() -> BrokerPlugin:
             description="通过期货公司柜台连接国内期货市场",
             icon="chart-candlestick",
             market="ctp",
-            schedule=BrokerSchedule(
-                kind="cn_futures",
-                night=_CHINA_FUTURES_NIGHT,
-                windows=_CN_FUTURES_SESSION_WINDOWS,
-            ),
+            schedule=_FUTURES_SCHEDULE,
             currency="CNY",
             units=BrokerUnits(
                 quantity_kind="contract",
@@ -311,7 +293,7 @@ def _ctp_plugin() -> BrokerPlugin:
                     BrokerAccountField(name="auth_code", label="授权码", kind="secret", width="half"),
                 )
             ),
-            calendar=BrokerCalendar(calendar_id="china", label="中国交易日历"),
+            calendar=_CHINA_CALENDAR,
         ),
         account_config_model=CTPAccountConfig,
         create_broker=_create_ctp_broker,
@@ -368,7 +350,7 @@ def _gm_plugin() -> BrokerPlugin:
             description="通过本机终端或 RPC 服务连接掘金量化",
             icon="landmark",
             market="ashare",
-            schedule=BrokerSchedule(kind="cn_stock", windows=_CN_STOCK_SESSION_WINDOWS),
+            schedule=_STOCK_SCHEDULE,
             currency="CNY",
             units=BrokerUnits(
                 quantity_kind="share",
@@ -448,7 +430,7 @@ def _gm_plugin() -> BrokerPlugin:
                     ),
                 ),
             ),
-            calendar=BrokerCalendar(calendar_id="china", label="中国交易日历"),
+            calendar=_CHINA_CALENDAR,
         ),
         account_config_model=GMAccountConfig,
         create_broker=_create_gm_broker,
@@ -492,11 +474,7 @@ def _tq_plugin() -> BrokerPlugin:
             description="通过天勤连接国内期货、期权与组合市场",
             icon="radio-tower",
             market="ctp",
-            schedule=BrokerSchedule(
-                kind="cn_futures",
-                night=_CHINA_FUTURES_NIGHT,
-                windows=_CN_FUTURES_SESSION_WINDOWS,
-            ),
+            schedule=_FUTURES_SCHEDULE,
             currency="CNY",
             units=BrokerUnits(
                 quantity_kind="contract",
@@ -576,7 +554,7 @@ def _tq_plugin() -> BrokerPlugin:
                     ),
                 ),
             ),
-            calendar=BrokerCalendar(calendar_id="china", label="中国交易日历"),
+            calendar=_CHINA_CALENDAR,
         ),
         account_config_model=TQAccountConfig,
         create_broker=_create_tq_broker,

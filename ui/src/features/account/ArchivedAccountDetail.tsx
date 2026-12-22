@@ -25,7 +25,7 @@ export function ArchivedAccountDetail({ account, onChanged }: {
   const broker = useBrokerDescriptor(account.broker_type)
   const cron = account.cron_expr.trim()
   const schedule = cron && broker?.schedule
-    ? describeCron(broker.schedule.kind, cron, broker.schedule.night, account.broker_options.gm)
+    ? describeCron(broker.schedule, cron, account.broker_options.gm)
     : null
   const portfolio = useRead(useCallback((signal: AbortSignal) => getPortfolio(account.portfolio_id!, signal), [account.portfolio_id]), {
     queryKey: `archived-account:${account.id}:portfolio:${account.portfolio_id}`,

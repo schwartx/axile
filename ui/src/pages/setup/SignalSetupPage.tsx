@@ -47,8 +47,7 @@ export function SignalSetupPage() {
   const [showQuoteErrors, setShowQuoteErrors] = useState(false)
   const [showAccountErrors, setShowAccountErrors] = useState(false)
   const schedule = descriptor?.schedule
-  const scheduleKind = schedule?.kind
-  const initialTimer = useMemo(() => scheduleKind ? defaultTimerEditorState(scheduleKind) : null, [scheduleKind])
+  const initialTimer = useMemo(() => schedule ? defaultTimerEditorState(schedule) : null, [schedule])
   const [timerDraft, setTimerDraft] = useState<TimerEditorState | null>(null)
   const timer = timerDraft ?? initialTimer
   const [error, setError] = useState<Error | null>(null)
@@ -57,9 +56,9 @@ export function SignalSetupPage() {
     || leverageError(leverage.long, signalDescriptor.leverage) !== null
     || (showShort && leverageError(leverage.short, signalDescriptor.leverage) !== null)
     || (portfolioId !== null && !portfolio)
-  const cron = scheduleKind && timer ? timerStateToCronExpr(scheduleKind, timer, schedule.night) : ''
+  const cron = schedule && timer ? timerStateToCronExpr(schedule, timer) : ''
   const gmSessions = descriptor?.broker_type === 'gm' ? timer?.gm_sessions : null
-  const timerBlocked = !scheduleKind || !timer || Boolean(timerEditorError(timer)) || (timer.autoOn && !cron)
+  const timerBlocked = !schedule || !timer || Boolean(timerEditorError(timer, schedule)) || (timer.autoOn && !cron)
 
   const chooseMarket = (nextMarket: string) => {
     if (nextMarket === market) return
@@ -231,7 +230,7 @@ export function SignalSetupPage() {
               </>}
             </>}
             <dt>定时任务</dt>
-            <dd>{timer?.autoOn && scheduleKind ? describeCron(scheduleKind, cron, schedule.night, gmSessions) ?? cron : '已暂停'}</dd>
+            <dd>{timer?.autoOn && schedule ? describeCron(schedule, cron, gmSessions) ?? cron : '已暂停'}</dd>
           </dl>
           {errorNotice}
         </WizardPage>
@@ -250,11 +249,10 @@ export function SignalSetupPage() {
       {errorNotice}
       <WizardNav onPrev={previous} onNext={advance} nextDisabled={blocked} />
     </>}>
-      {descriptor && scheduleKind && timer ? <TimerEditor
+      {descriptor && schedule && timer ? <TimerEditor
         brokerType={SIGNAL_BROKER}
         scheduleBroker={descriptor.broker_type}
-        scheduleKind={scheduleKind}
-        nightSchedule={schedule.night}
+        schedule={schedule}
         value={timer}
         layout="page"
         leading={heading}

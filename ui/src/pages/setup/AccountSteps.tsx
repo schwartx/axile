@@ -23,12 +23,13 @@ import {
   normalizeMoneyValue,
   type ConnectionValidationContext,
 } from '@/components/ui/connectionFieldValue'
-import { createAccount } from '@/lib/api/accounts'
+import { createAccount, previewSchedule } from '@/lib/api/accounts'
 import { useDomainStore } from '@/stores/domain'
 import { useBrokerCatalogStore, useBrokerDescriptor } from '@/stores/brokers'
 import { initialTimerForSchedule, useWizardStore } from '@/stores/wizard'
 import { useToastStore } from '@/stores/ui'
-import { resolveCronList, cronToExpr, describeCron, fmtFire, nextFires } from '@/features/setup/cron'
+import { formatPlannedAt } from '@/lib/scheduleTime'
+import { resolveCronList, cronToExpr, describeCron } from '@/features/setup/cron'
 import { TimerEditor, type TimerEditorState } from '@/features/setup/TimerEditor'
 import { ACCT_STEPS, SIGNAL_STEPS } from '@/features/setup/steps'
 import { SIGNAL_BROKER } from '@/features/signal/signalData'
@@ -85,7 +86,7 @@ function brokerDraft(broker: BrokerCapability) {
     shortLeverage: String(broker.defaults.short_leverage),
     executionTimeout: String(broker.defaults.execution_timeout),
     clearTimeout: String(broker.defaults.clear_timeout),
-    ...initialTimerForSchedule(broker.schedule.kind),
+    ...initialTimerForSchedule(broker.schedule),
   }
 }
 
@@ -626,7 +627,7 @@ export function AcctTrade() {
 export function AcctTimer() {
   const { acct, setAcct } = useWizardStore()
   const descriptor = useBrokerDescriptor(acct.broker_type)
-  const scheduleKind = descriptor?.schedule.kind
+  const schedule = descriptor?.schedule
 
   const timerValue: TimerEditorState = {
     autoOn: acct.autoOn,
@@ -650,12 +651,11 @@ export function AcctTimer() {
   )
 
   return (
-    <WizardTimerPage footer={<WizardNav prevTo="/setup/acct/trade" nextTo="/setup/acct/confirm" nextDisabled={!scheduleKind} />}>
-      {scheduleKind ? (
+    <WizardTimerPage footer={<WizardNav prevTo="/setup/acct/trade" nextTo="/setup/acct/confirm" nextDisabled={!schedule} />}>
+      {schedule ? (
         <TimerEditor
           brokerType={acct.broker_type}
-          scheduleKind={scheduleKind}
-          nightSchedule={descriptor?.schedule.night}
+          schedule={schedule}
           value={timerValue}
           layout="page"
           leading={heading}
@@ -676,19 +676,34 @@ export function AcctConfirm() {
   const navigate = useNavigate()
   const toast = useToastStore((s) => s.toast)
   const descriptor = useBrokerDescriptor(acct.broker_type)
-  const scheduleKind = descriptor?.schedule.kind
+  const schedule = descriptor?.schedule
   const showShortLeverage = descriptor?.ui.show_short_leverage ?? true
   const [createError, setCreateError] = useState<Error | null>(null)
 
-  const cronList = scheduleKind ? resolveCronList(scheduleKind, { ...acct, supN: 0 }, descriptor?.schedule.night) : []
+  const cronList = schedule ? resolveCronList(schedule, acct) : []
   const cronExpr = cronToExpr(cronList)
-  const scheduleDescription = scheduleKind
-    ? describeCron(scheduleKind, cronExpr, descriptor?.schedule.night, acct.broker_type === 'gm' ? acct.gm_sessions : null)
+  const scheduleDescription = schedule
+    ? describeCron(schedule, cronExpr, acct.broker_type === 'gm' ? acct.gm_sessions : null)
     : null
   const scheduleText = !acct.autoOn
     ? '已关闭'
     : scheduleDescription ?? '自定义执行节奏'
-  const scheduleFires = acct.autoOn && !scheduleDescription ? nextFires(cronList, 3) : []
+  const [scheduleFires, setScheduleFires] = useState<string[]>([])
+  useEffect(() => {
+    if (!acct.autoOn || scheduleDescription || !cronExpr) return
+    const controller = new AbortController()
+    const gm_sessions = acct.broker_type === 'gm' ? acct.gm_sessions : null
+    void previewSchedule(acct.broker_type, cronExpr, { limit: 3, gm_sessions }, controller.signal)
+      .then(({ items, evaluated_at }) => {
+        if (controller.signal.aborted) return
+        const now = Date.parse(evaluated_at)
+        setScheduleFires(items.map(item =>
+          formatPlannedAt(item.scheduled_at, now) + (item.action === 'skip' ? '（跳过）' : ''),
+        ))
+      })
+      .catch(() => { if (!controller.signal.aborted) setScheduleFires([]) })
+    return () => controller.abort()
+  }, [acct.autoOn, acct.broker_type, acct.gm_sessions, cronExpr, scheduleDescription])
 
   const intentText = algorithmSummary(acct.algorithm)
   const levText = showShortLeverage
@@ -773,9 +788,9 @@ export function AcctConfirm() {
           <div className="mt-2 text-xs text-ink-3">
             自动执行：{scheduleText} · 执行超时 {formatDuration(Number(acct.executionTimeout))} · 清仓超时 {formatDuration(Number(acct.clearTimeout))}
           </div>
-          {scheduleFires.length > 0 && (
+          {acct.autoOn && !scheduleDescription && scheduleFires.length > 0 && (
             <div className="mt-1 text-xs text-ink-3">
-              接下来：{scheduleFires.map(fmtFire).join(' · ')}
+              接下来：{scheduleFires.join(' · ')}
             </div>
           )}
           <ErrorNotice intent="mutation" title="创建账户失败" error={createError} variant="mutation" onRetry={submit} />

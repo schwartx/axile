@@ -17,9 +17,9 @@ def _hhmm(minute: int) -> str:
     return f"{minute // 60:02d}:{minute % 60:02d}"
 
 
-STOCK_REGULAR_WINDOWS = tuple((_hhmm(start), _hhmm(end)) for start, end in _trading.STOCK_REGULAR)
 STOCK_SPECIAL_WINDOWS = {
-    name: (_hhmm(start), _hhmm(end), _LABELS[name]) for name, start, end, _ in _trading.STOCK_SPECIAL
+    name: {"start": _hhmm(start), "end": _hhmm(end), "last": _hhmm(end - 1), "label": _LABELS[name]}
+    for name, start, end, _ in _trading.STOCK_SPECIAL
 }
 AUCTION_PHASES = frozenset(name for name, _, _, auction in _trading.STOCK_SPECIAL if auction)
 can_cancel = _trading.stock_can_cancel

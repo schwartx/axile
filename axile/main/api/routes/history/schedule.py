@@ -14,7 +14,7 @@ from axile.brokers import get_broker_plugin
 from axile.brokers.gm_sessions import GMSessionSettings
 from axile.brokers.schedule_settings import validate_schedule_options
 from axile.main.api.inputs import json_body
-from axile.shared._native._trading import SchedulePreview
+from axile.shared._native import _trading
 from axile.shared.china_stock import STOCK_SPECIAL_WINDOWS
 from axile.shared.db.models.account_settings import SupplementSettings
 from axile.shared.market_calendar import market_settings
@@ -66,7 +66,7 @@ def _local(value: datetime) -> datetime:
 
 def preview_for(
     broker_type: str, cron_expr: str, options: dict, supplement: SupplementSettings | None
-) -> SchedulePreview:
+) -> _trading.SchedulePreview:
     """使用与账户相同的插件市场声明和已校验的调度参数。"""
     try:
         descriptor = get_broker_plugin(broker_type).descriptor
@@ -75,7 +75,7 @@ def preview_for(
     except (KeyError, ValueError) as exc:
         raise _field_error("broker_type", str(exc)) from exc
     try:
-        return SchedulePreview(
+        return _trading.SchedulePreview(
             broker_type,
             market_settings(descriptor),
             {"cron_expr": cron_expr, "broker_options": options},
@@ -102,7 +102,9 @@ async def schedule_preview(
     for item in items:
         phase = item.pop("phase")
         item["phase_label"] = (
-            STOCK_SPECIAL_WINDOWS[phase][2] if payload.broker_type == "gm" and phase in STOCK_SPECIAL_WINDOWS else None
+            STOCK_SPECIAL_WINDOWS[phase]["label"]
+            if payload.broker_type == "gm" and phase in STOCK_SPECIAL_WINDOWS
+            else None
         )
     return {
         "timezone": str(SCHEDULER_TIMEZONE),

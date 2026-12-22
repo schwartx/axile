@@ -19,14 +19,13 @@ import { ScheduleTimeRow } from '@/components/ui/ScheduleTimeRow'
 import { MOTION_LAYOUT, useRemountFade } from '@/lib/viewTransition'
 import { executionReasonText } from '@/features/account/executionReason'
 import {
-  PRESETS,
+  presets,
   timerEditorError,
   gmTimerSessions,
   cronToExpr,
   defaultTimerEditorState,
   resolveCronList,
-  type NightSchedule,
-  type ScheduleKind,
+  type MarketSchedule,
   type TimerEditorState,
 } from '@/features/setup/cron'
 import { ScheduleFields } from '@/features/setup/ScheduleFields'
@@ -72,8 +71,7 @@ function ScheduleSwitchRow({ label, description, checked, onChange }: {
 export interface TimerEditorProps {
   brokerType: BrokerType
   scheduleBroker?: BrokerType
-  scheduleKind: ScheduleKind
-  nightSchedule?: NightSchedule | null
+  schedule: MarketSchedule
   value: TimerEditorState
   onChange: (next: TimerEditorState | ((prev: TimerEditorState) => TimerEditorState)) => void
   /**
@@ -96,7 +94,7 @@ export interface TimerEditorProps {
  *
  * Parameters
  * ----------
- * scheduleKind : ScheduleKind
+ * schedule : MarketSchedule
  *     交易接口调度类型（决定预设与高级默认）。
  * value : TimerEditorState
  *     当前意图状态。
@@ -118,7 +116,8 @@ function calendarSummary(preview: SchedulePreview | null): { text: string; warni
   }
 }
 
-export function TimerEditor({ brokerType, scheduleBroker = brokerType, scheduleKind, nightSchedule, value, onChange, layout = 'step', leading, scheduleSummary }: TimerEditorProps) {
+export function TimerEditor({ brokerType, scheduleBroker = brokerType, schedule, value, onChange, layout = 'step', leading, scheduleSummary }: TimerEditorProps) {
+  const { kind: scheduleKind, night: nightSchedule } = schedule
   const v = value
   const signalBroker = brokerType === SIGNAL_BROKER
   const autoLabel = signalBroker ? '自动执行' : '自动调仓'
@@ -155,10 +154,10 @@ export function TimerEditor({ brokerType, scheduleBroker = brokerType, scheduleK
   // 市场切换时若当前预设不合法，重置到该市场默认（编辑页市场不可改，向导切交易接口会触发）。
   const previousScheduleKind = useRef(scheduleKind)
   useEffect(() => {
-    const valid = PRESETS[scheduleKind].some((p) => v.presetIds.includes(p.id))
+    const valid = presets(schedule).some((p) => v.presetIds.includes(p.id))
     if (previousScheduleKind.current !== scheduleKind || !valid) {
       previousScheduleKind.current = scheduleKind
-      const defaults = defaultTimerEditorState(scheduleKind)
+      const defaults = defaultTimerEditorState(schedule)
       onChange({
         ...v,
         presetIds: defaults.presetIds,
@@ -174,10 +173,10 @@ export function TimerEditor({ brokerType, scheduleBroker = brokerType, scheduleK
   }, [scheduleKind])
 
   const customEmpty = v.timerTab === 'custom' && !v.rawCron.trim()
-  const rawErr = timerEditorError(v)
-  const cronList = v.autoOn ? resolveCronList(scheduleKind, { ...v, supN: 0 }, nightSchedule) : []
+  const rawErr = timerEditorError(v, schedule)
+  const cronList = v.autoOn ? resolveCronList(schedule, v) : []
   const cronExpr = rawErr ? '' : cronToExpr(cronList)
-  const gmSessions = useMemo(() => gmTimerSessions(scheduleBroker, { gm_sessions: v.gm_sessions }), [scheduleBroker, v.gm_sessions])
+  const gmSessions = useMemo(() => gmTimerSessions(schedule, { gm_sessions: v.gm_sessions }), [schedule, v.gm_sessions])
   const sessionsKey = JSON.stringify(gmSessions)
   const previewKey = scheduleBroker && cronExpr ? `${scheduleBroker}\u0000${cronExpr}\u0000${sessionsKey}` : ''
   // 是否会发起预览请求（与下方 effect 的提前返回条件一致）：首帧据此直接上骨架，
@@ -427,7 +426,7 @@ export function TimerEditor({ brokerType, scheduleBroker = brokerType, scheduleK
   /** 编辑区列：tabs + 当前 tab 内容 + 补发。 */
   const editorColumn = (
     <>
-      <ScheduleFields value={v} patch={patch} scheduleKind={scheduleKind} nightSchedule={nightSchedule}
+      <ScheduleFields value={v} patch={patch} schedule={schedule}
         rawErr={rawErr} tabFade={tabFade} nightControls={nightSchedule ? (
           <div className="mt-3">
             <ScheduleSwitchRow label={nightSchedule.label} description={nightSchedule.range_label}
@@ -435,8 +434,10 @@ export function TimerEditor({ brokerType, scheduleBroker = brokerType, scheduleK
           </div>
         ) : undefined} />
 
-      <GMSessionControls broker_type={scheduleBroker} signalOnly={signalBroker} value={gmSessions}
-        onChange={(gm_sessions) => patch({ gm_sessions })} />
+      {schedule.kind === 'cn_stock' && schedule.phases && gmSessions && (
+        <GMSessionControls phases={schedule.phases} open={schedule.day.open[0]} signalOnly={signalBroker}
+          value={gmSessions} onChange={(gm_sessions) => patch({ gm_sessions })} />
+      )}
 
       <div className={`grid grid-rows-[1fr] transition-[grid-template-rows] ${MOTION_LAYOUT}`}>
         <div className="min-h-0 overflow-hidden">

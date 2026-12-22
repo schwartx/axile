@@ -5,7 +5,7 @@ from typing import Any
 
 from axile.algorithms.utils.clock import SCHEDULER_TIMEZONE, clock_now
 from axile.brokers import get_broker_plugin
-from axile.shared._native._trading import session_contains
+from axile.shared._native import _trading
 from axile.shared.db.models.account import Account
 from axile.shared.db.models.algorithm_schedule import AlgorithmSchedule
 from axile.shared.serialization import to_payload
@@ -17,7 +17,7 @@ def _select_algorithm(
     """使用同一选择时刻解析完整配置，不合并其他范围的参数。"""
     for rule in schedule:
         start, end = time.fromisoformat(rule.start), time.fromisoformat(rule.end)
-        if session_contains(start, end, clock):
+        if _trading.session_contains(start, end, clock):
             return rule.algorithm, {"start": rule.start, "end": rule.end}
     return algorithm, {"start": None, "end": None}
 

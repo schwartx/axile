@@ -2,6 +2,7 @@
 mod cron;
 mod market;
 pub(super) mod preview;
+pub(super) mod templates;
 use super::{
     clock::{iso, local, Local},
     db,

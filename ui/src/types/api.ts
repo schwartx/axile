@@ -1,4 +1,4 @@
-import type { GMSessions } from '@/features/setup/cron'
+import type { GMSessions, MarketSchedule } from '@/features/setup/cron'
 import type { ConnectionRun } from '@/lib/api/connectionProgress'
 /**
  * 手写 API DTO —— 对齐后端 `axile/shared/db/models` 的 *Public 模型。
@@ -160,17 +160,7 @@ export interface BrokerCapability {
     example_symbols: string[]
   } | null
   market: string | null
-  schedule: {
-    kind: 'continuous' | 'cn_stock' | 'cn_futures'
-    windows?: { start: string; end: string }[]
-    night?: {
-      label: string
-      range_label: string
-      close: string[]
-      m15: string[]
-      m60: string[]
-    } | null
-  }
+  schedule: MarketSchedule
   currency: string
   units: {
     quantity_kind: 'share' | 'contract' | 'base_asset' | 'custom'

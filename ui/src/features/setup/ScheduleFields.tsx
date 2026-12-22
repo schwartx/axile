@@ -3,23 +3,23 @@ import { useId, type ReactNode } from 'react'
 import { Check } from 'lucide-react'
 import { Segmented } from '@/components/ui/Segmented'
 import { TimerAdvanced, TimerCustom } from '@/features/setup/TimerAdvanced'
-import { DEFAULT_PRESET, PRESETS, cronToExpr, resolveCronList, ruleFromPreset, type ScheduleKind, type NightSchedule, type TimerEditorState } from '@/features/setup/cron'
+import { DEFAULT_PRESET, presets, cronToExpr, resolveCronList, ruleFromPreset, type MarketSchedule, type TimerEditorState } from '@/features/setup/cron'
 
-export function ScheduleFields({ value: v, patch, scheduleKind, nightSchedule, nightControls, rawErr, tabFade = false }: {
+export function ScheduleFields({ value: v, patch, schedule, nightControls, rawErr, tabFade = false }: {
   value: TimerEditorState
   patch: (value: Partial<TimerEditorState>) => void
-  scheduleKind: ScheduleKind
-  nightSchedule?: NightSchedule | null
+  schedule: MarketSchedule
   nightControls?: ReactNode
   rawErr: string | null
   tabFade?: boolean
 }) {
+  const scheduleKind = schedule.kind
   const panelId = useId()
   const setTab = (tab: 'quick' | 'advanced' | 'custom') => {
     if (tab === 'custom') {
       const rawCron = v.rawCron.trim()
         ? v.rawCron
-        : cronToExpr(resolveCronList(scheduleKind, { ...v, supN: 0 }, nightSchedule))
+        : cronToExpr(resolveCronList(schedule, v))
       patch({ timerTab: 'custom', rawCron })
       return
     }
@@ -31,7 +31,7 @@ export function ScheduleFields({ value: v, patch, scheduleKind, nightSchedule, n
         })
         return
       }
-      const rule = ruleFromPreset(scheduleKind, v.presetIds[0] ?? DEFAULT_PRESET[scheduleKind])
+      const rule = ruleFromPreset(schedule, v.presetIds[0] ?? DEFAULT_PRESET[scheduleKind])
       patch({ timerTab: 'advanced', scheduleRules: [rule], selectedRuleId: rule.id })
       return
     }
@@ -43,7 +43,7 @@ export function ScheduleFields({ value: v, patch, scheduleKind, nightSchedule, n
       patch({ presetIds: [id] })
       return
     }
-    const rule = ruleFromPreset(scheduleKind, id)
+    const rule = ruleFromPreset(schedule, id)
     patch({ presetIds: [id], scheduleRules: [rule], selectedRuleId: rule.id })
   }
 
@@ -69,7 +69,7 @@ export function ScheduleFields({ value: v, patch, scheduleKind, nightSchedule, n
             <div id={`${panelId}-cadence`} className="mb-2 text-sm font-medium text-ink-1">节奏</div>
             <div role="group" aria-labelledby={`${panelId}-cadence`}
               className="grid auto-rows-fr grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] gap-2">
-              {PRESETS[scheduleKind].map((p) => {
+              {presets(schedule).map((p) => {
                 const on = v.presetIds.includes(p.id)
                 return (
                   <button
@@ -92,7 +92,7 @@ export function ScheduleFields({ value: v, patch, scheduleKind, nightSchedule, n
           </div>
         ) : v.timerTab === 'advanced' ? (
           <TimerAdvanced
-            market={scheduleKind}
+            schedule={schedule}
             rules={v.scheduleRules}
             selectedId={v.selectedRuleId}
             onChangeRules={(scheduleRules, selectedRuleId) => patch({ scheduleRules, selectedRuleId })}

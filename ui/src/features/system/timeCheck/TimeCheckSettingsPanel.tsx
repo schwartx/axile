@@ -5,6 +5,7 @@ import { ParameterNumberInput } from '@/components/ui/ParameterNumberInput'
 import { Select } from '@/components/ui/Select'
 import { StepperNumberInput } from '@/components/ui/StepperNumberInput'
 import { Tooltip } from '@/components/ui/Tooltip'
+import { CONTINUOUS } from '@/features/setup/cron'
 import { ScheduleFields } from '@/features/setup/ScheduleFields'
 import type { TimerEditorState } from '@/features/setup/cron'
 import type { TimeCheckSettings } from '@/lib/api/timeCheck'
@@ -95,7 +96,7 @@ export function TimeCheckSettingsPanel({ draft, onChange, timer, onTimerChange, 
       </div>
       <div className={`grid transition-[grid-template-rows] ${MOTION_LAYOUT} ${draft.enabled ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`} inert={!draft.enabled}>
         <div className="min-h-0 overflow-hidden"><div className="space-y-4 pt-1">
-          <ScheduleFields value={timer} patch={patch => onTimerChange({ ...timer, ...patch })} scheduleKind="continuous" rawErr={rawError} tabFade={false} />
+          <ScheduleFields value={timer} patch={patch => onTimerChange({ ...timer, ...patch })} schedule={CONTINUOUS} rawErr={rawError} tabFade={false} />
           {rawError && <p className="text-sm text-warn">{rawError}</p>}
         </div></div>
       </div>
