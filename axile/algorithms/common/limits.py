@@ -20,12 +20,12 @@ async def execute_slice(ctx: AlgorithmContext, quantity: float, price: float, de
     if quantity <= 0 or ctx.now >= deadline:
         return {"skipped": True}
     try:
-        order = await ctx.submit(quantity=quantity, price=price, deadline=deadline)
+        order = await ctx.limit(price, quantity=quantity, deadline=deadline)
     except ExecutionError as exc:
         if exc.code not in {"COMMON.SIZING.BELOW_MIN_QUANTITY", "COMMON.SIZING.BELOW_MIN_NOTIONAL"}:
             raise
         return {"skipped": True, "reason": str(exc)}
-    if await order.wait(timeout=deadline - ctx.now) == "timeout":
+    if await order.wait_until(deadline) == "timeout":
         await order.cancel()
     state = order.snapshot()
     return {"price": price, "volume": state.quantity, "order_ids": state.ids, "order_id": state.ids[0]}
@@ -39,7 +39,7 @@ def _improves(ctx: AlgorithmContext, price: float, current: float, ticks: int) -
     return (change if ctx.buy else -change) >= ticks * Decimal(str(tick))
 
 
-async def reprice(
+async def _replace(
     ctx: AlgorithmContext,
     order: OrderHandle,
     deadline: float,
@@ -47,47 +47,63 @@ async def reprice(
     *,
     market: bool = False,
 ) -> bool:
-    """先核清原单，再按新盘口决定是否补报。只有额度递延时保留原单重试。"""
-    end = min(deadline, ctx.now + 3)
+    """仅在额度递延且原单仍在时允许重新判断。"""
     try:
-        status = await order.cancel(for_replace=True, timeout=end - ctx.now)
+        await order.replace(price=price, market=market, timeout=min(3, deadline - ctx.now))
     except ExecutionError as exc:
         if exc.code != "COMMON.ACCOUNT_CONTROL.REPLACE_DEFERRED" or exc.retry_after is None:
             raise
-        await order.wait(timeout=min(exc.retry_after, deadline - ctx.now))
+        await order.wait_until(min(deadline, ctx.now + exc.retry_after))
         return False
-    if status == "cancelled" and ctx.now < end:
-        value = price(ctx.quote)
-        if value is not None:
-            await order.replace(price=value, market=market, timeout=end - ctx.now)
     return True
 
 
-async def follow(ctx: AlgorithmContext, order: OrderHandle, params: ChaseParamsMixin, passive: bool, deadline: float) -> None:
-    """到达最小追价间隔后，仅在新盘口或委托终态时恢复。"""
-    count = 0
-    while params.chase_enabled and count < params.max_chase_count and ctx.now < deadline:
-        if await order.wait(min(params.chase_interval, deadline - ctx.now)) != "timeout":
-            return
-        while ctx.now < deadline and (state := order.snapshot()).pending:
-            quote = ctx.quote
-            if quote.book_valid:
-                price = best(quote, ctx.buy, passive)
-                if _improves(ctx, price, state.price, params.chase_ticks):
-                    if await reprice(ctx, order, deadline, lambda q: best(q, ctx.buy, passive)):
-                        count += 1
-                        break
-                    continue
-            if await order.wait(deadline - ctx.now, or_quote=True) != "quote":
+async def reprice_when(
+    ctx: AlgorithmContext,
+    order: OrderHandle,
+    deadline: float,
+    *,
+    when: Callable[[Quote], bool],
+    price: Callable[[Quote], float | None],
+) -> bool:
+    """先观察盘口决定要不要撤，额度递延后从当前盘口重新判断。"""
+    while ctx.now < deadline:
+        async for quote in order.quotes(until=deadline):
+            if when(quote):
+                break
+        else:
+            return False
+        if await _replace(ctx, order, deadline, price):
+            return True
+    return False
+
+
+async def follow(
+    ctx: AlgorithmContext, order: OrderHandle, params: ChaseParamsMixin, passive: bool, deadline: float
+) -> None:
+    """按最小间隔追价，次数用尽后按配置决定是否转市价。"""
+
+    def price(quote: Quote) -> float:
+        return quote.passive if passive else quote.active
+
+    def should_chase(quote: Quote) -> bool:
+        return quote.book_valid and _improves(ctx, price(quote), current, params.chase_ticks)
+
+    if params.chase_enabled:
+        for _ in range(params.max_chase_count):
+            if await order.wait_until(min(deadline, ctx.now + params.chase_interval)) != "timeout":
                 return
-    if params.chase_enabled and params.market_fallback_enabled and count == params.max_chase_count:
-        await _market_finish(ctx, order, deadline)
+            current = order.price
+            if not await reprice_when(ctx, order, deadline, when=should_chase, price=price):
+                return
+        if params.market_fallback_enabled:
+            await _market_finish(ctx, order, deadline)
     if ctx.now < deadline:
-        await order.wait(deadline - ctx.now)
+        await order.wait_until(deadline)
 
 
 async def _market_finish(ctx: AlgorithmContext, order: OrderHandle, deadline: float) -> None:
-    if ctx.now < deadline - 30 and await order.wait(deadline - 30 - ctx.now) != "timeout":
+    if ctx.now < deadline - 30 and await order.wait_until(deadline - 30) != "timeout":
         return
     state = order.snapshot()
     original = state.initial_price
@@ -95,11 +111,11 @@ async def _market_finish(ctx: AlgorithmContext, order: OrderHandle, deadline: fl
     def safe_price(quote: Quote) -> float | None:
         if not quote.book_valid or original <= 0:
             return None
-        price = best(quote, ctx.buy, False)
+        price = quote.active
         adverse = price - original if ctx.buy else original - price
         return price if adverse / original <= 0.005 else None
 
     while ctx.now < deadline and state.pending:
-        if safe_price(ctx.quote) is None or await reprice(ctx, order, deadline, safe_price, market=True):
+        if safe_price(ctx.quote) is None or await _replace(ctx, order, deadline, safe_price, market=True):
             return
         state = order.snapshot()

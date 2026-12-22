@@ -24,28 +24,23 @@ PATCH 对象用 `msgspec.UNSET` 区分省略字段与显式 `null`。`to_payload
 参数默认值、字段约束和表单说明保持在同一份 dataclass 声明中：
 
 ```python
-from dataclasses import dataclass
-from typing import Annotated
-
-from msgspec import Meta
-
-from axile import BaseAlgorithmParams, register_algorithm
+from axile.algorithms.api import Number, parameters, register_algorithm
 
 
-@dataclass(kw_only=True, frozen=True)
-class SliceParams(BaseAlgorithmParams):
-    slices: Annotated[int, Meta(ge=1, le=100, title="分片数")] = 4
+@parameters
+class SliceParams:
+    slices: int = Number("分片数", default=4, min=1, max=100)
 
 
-@register_algorithm("MY-SLICES", params_class=SliceParams)
-async def execute(ctx):
-    ctx.memory["slices"] = ctx.params.slices
+@register_algorithm("MY-SLICES")
+async def execute(ctx, params: SliceParams):
+    ctx.memory["slices"] = params.slices
 ```
 
-注册时从参数类型生成 JSON Schema 和默认值，前端继续消费现有 `params_schema`、`default_params`。同一轮执行的相同配置共享只读参数对象，按标的变化的数据放在 `ctx.memory`。追单组合等业务规则保留为 `validate()` 方法，在参数入口调用。
+`@parameters` 把声明转换为带 `msgspec.Meta` 的只读 dataclass。注册时根据第二个形参的注解生成 `params_schema` 和 `default_params`，将执行入口绑定为 `func(ctx)`。单参数入口也可以显式指定 `params_class`。前端从注册表读取默认值、范围与选项，在编辑时额外提示跨字段约束。参数类的 `validate()` 在保存和执行入口检查组合约束。同一轮执行的相同配置共享只读参数对象，按标的变化的数据放在 `ctx.memory`。
 
 ## SDK 调用迁移
 
-原来的 `model_validate()`、`model_dump()`、`model_copy()` 不再是 Python 数据对象的方法。对应入口为 `parse_input()` 或 `from_payload()`、`to_payload()`、`copy_data()`。构造 dataclass 时应传入已经确定类型的字段；嵌套字典需要先恢复对象，不能依赖构造器隐式转换。用户算法的参数子类也必须显式使用 `@dataclass(kw_only=True, frozen=True)`。
+原来的 `model_validate()`、`model_dump()`、`model_copy()` 不再是 Python 数据对象的方法。对应入口为 `parse_input()` 或 `from_payload()`、`to_payload()`、`copy_data()`。构造 dataclass 时应传入已经确定类型的字段；嵌套字典需要先恢复对象，不能依赖构造器隐式转换。用户算法的参数子类使用 `@parameters` 或 `@dataclass(kw_only=True, frozen=True)`。
 
 账户控制配置的 Rust 快照继续保留其原生 `model_validate()`、`model_dump()` 和 `model_copy()` 接口；这些类型本来就不继承 Pydantic。此改动不迁移数据库，也不修改外部 SDK 的模型实现。

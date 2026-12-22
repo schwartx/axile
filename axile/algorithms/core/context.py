@@ -8,12 +8,13 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import partial
+from math import isfinite
 from threading import Thread
 from typing import Any, NamedTuple, Self
 
 from axile.shared._native._trading import Leg, OrderState, PositionQuantities, PriceData, Trade
 from axile.shared._native._trading import Progress as Progress
-from axile.shared.order_input_validation import validate_order_numbers
+from axile.shared.order_input_validation import OrderInputValidationError, validate_order_numbers
 
 # 模型和 SDK 分开排队。取消策略时，未完成的同步推理不阻塞账户循环关闭。
 _models = ThreadPoolExecutor(thread_name_prefix="axile-model")
@@ -43,6 +44,39 @@ class Quote:
     """只读盘口。单档访问不构造整份深度。"""
 
     _data: PriceData
+    buy: bool | None = None
+
+    def _check_book(self) -> None:
+        if not self.book_valid:
+            raise ExecutionError("COMMON.MARKET_DATA.UNAVAILABLE", "缺少有效双边盘口", True)
+
+    def _side(self, passive: bool) -> float:
+        self._check_book()
+        if self.buy is None:
+            raise ValueError("取本方或对手价需要买卖方向，请使用 ctx.quote")
+        return self.bid if self.buy == passive else self.ask
+
+    @property
+    def passive(self) -> float:
+        """本方一档，买入取买一，卖出取卖一。"""
+        return self._side(True)
+
+    @property
+    def active(self) -> float:
+        """对手一档，买入取卖一，卖出取买一。"""
+        return self._side(False)
+
+    @property
+    def mid(self) -> float:
+        """同一帧买一、卖一的中间价。"""
+        self._check_book()
+        return (self.bid + self.ask) / 2
+
+    @property
+    def spread(self) -> float:
+        """卖一与买一的价差，以价格为单位。"""
+        self._check_book()
+        return self.ask - self.bid
 
     @property
     def bid(self) -> float:
@@ -107,6 +141,21 @@ class OrderHandle:
         return self.snapshot().status
 
     @property
+    def quantity(self) -> float:
+        """首批委托的合计数量，改价补单不重复计算。"""
+        return self.snapshot().quantity
+
+    @property
+    def price(self) -> float:
+        """当前逻辑委托最近一次报单价格。"""
+        return self.snapshot().price
+
+    @property
+    def initial_price(self) -> float:
+        """首次报单价格，改价后仍保留。"""
+        return self.snapshot().initial_price
+
+    @property
     def filled(self) -> bool:
         """该组订单已完全成交并核清。"""
         return self.snapshot().filled
@@ -128,13 +177,25 @@ class OrderHandle:
 
     async def wait(self, timeout: float | None = None, *, or_quote: bool = False) -> str:
         """已核清的 filled、cancelled、rejected 优先。or_quote 允许未读行情返回 quote，timeout 不撤单。"""
-        deadline = self._ctx._deadline(timeout)
+        return await self.wait_until(self._ctx._deadline(timeout), or_quote=or_quote)
+
+    async def wait_until(self, deadline: float | None, *, or_quote: bool = False) -> str:
+        """等到执行时钟的绝对截止时间，超时保留委托。"""
         outcome, _, _ = await self._ctx._wait_order(self._handle, or_quote, deadline)
         return outcome
 
+    async def quotes(self, *, until: float) -> AsyncIterator[Quote]:
+        """有余量时先取当前盘口，随后合并行情更新，委托核清或截止即结束。"""
+        while self._ctx.now < until and self.pending:
+            yield self._ctx.quote
+            if await self.wait_until(until, or_quote=True) != "quote":
+                return
+
     async def cancel(self, *, timeout: float = 10, for_replace: bool = False) -> str:
         """等到撤单核清或已成交。准备改价时先检查下单额度，未确认时保留占用。"""
-        deadline = self._ctx.now + timeout
+        return await self._cancel_until(self._ctx.now + timeout, for_replace)
+
+    async def _cancel_until(self, deadline: float, for_replace: bool) -> str:
         if for_replace:
             self._ctx._evidence.set(None)
             await self._ctx._prepare_replace(self._handle, deadline)
@@ -143,10 +204,25 @@ class OrderHandle:
         return self.status
 
     async def replace(
-        self, *, price: float | None = None, market: bool = False, quantity: float | None = None, timeout: float = 10
+        self,
+        *,
+        price: float | Callable[[Quote], float | None] | None = None,
+        market: bool = False,
+        quantity: float | None = None,
+        timeout: float = 10,
     ) -> Self:
-        """撤单核清后仅补可替换余量。若额度在期限内不可用，保留原单并抛出带等待提示的异常。"""
+        """仅补可替换余量。定价函数在撤单核清后读取新盘口，返回 None 就不补报。"""
         deadline = self._ctx.now + timeout
+        if callable(price):
+            # 动态改价会先撤单，必须在旧单仍有效时拦下已知无效的数量。
+            if quantity is not None and (isinstance(quantity, bool) or not isfinite(quantity) or quantity <= 0):
+                raise OrderInputValidationError("改价数量必须为正数")
+            status = await self._cancel_until(deadline, for_replace=True)
+            if status != "cancelled" or self._ctx.now >= deadline:
+                return self
+            price = price(self._ctx.quote)
+            if price is None:
+                return self
         request, quote = self._ctx._order_input(quantity, price, market, False)
         await self._ctx._receipt(self._ctx._replace(self._handle, request, quote, deadline))
         return self
@@ -213,7 +289,7 @@ class AlgorithmContext(Leg):
         """读取最新行情，缺失或无效时拒绝用其报价。"""
         data = self._latest()
         self._evidence.set(data)
-        return Quote(data)
+        return Quote(data, self.buy)
 
     def _deadline(self, timeout: float | None) -> float | None:
         return None if timeout is None else self.now + timeout
@@ -244,7 +320,7 @@ class AlgorithmContext(Leg):
                 while (data := self._pop_quote(stream)) is None:
                     await self._wait_quote(None, stream)
                 self._evidence.set(data)
-                yield Quote(data)
+                yield Quote(data, self.buy)
         finally:
             self._close_stream(stream)
 
@@ -275,6 +351,16 @@ class AlgorithmContext(Leg):
             return handle
         finally:
             self._forget(ident)
+
+    async def limit(
+        self, price: float, *, quantity: float | None = None, deadline: float | None = None, retain: bool = False
+    ) -> OrderHandle:
+        """按指定限价报单，省略数量时使用本腿可用量。"""
+        return await self.submit(price=price, quantity=quantity, deadline=deadline, retain=retain)
+
+    async def market(self, *, quantity: float | None = None, deadline: float | None = None) -> OrderHandle:
+        """请求市价单，仍须通过交易接口的行情与下单校验。"""
+        return await self.submit(market=True, quantity=quantity, deadline=deadline)
 
     async def submit(
         self,
