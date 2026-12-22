@@ -235,31 +235,7 @@ impl From<TradeRow> for PyTrade {
     }
 }
 
-snapshot! { PyTrade {
-    symbol: str = (0,0),
-    account_id: Option<String> = (2,account_id),
-    trading_day: str = (0,1),
-    exchange_id: str = (0,2),
-    trade_id: str = (0,3),
-    weak_identity: bool = (2,weak_identity),
-    order_id: str = (1,0),
-    trade_time: str = (1,1),
-    trade_volume: f64 = (1,2),
-    trade_price: f64 = (1,3),
-    trade_value: f64 = (1,4),
-    native_symbol: str = (2,native_symbol),
-    exchange_order_id: str = (2,exchange_order_id),
-    direction: str = (2,direction),
-    offset: str = (2,offset),
-    position_side: str = (2,position_side),
-    timestamp: Option<i64> = (2,timestamp),
-    client_order_id: str = (2,client_order_id),
-    commission: Option<f64> = (2,commission),
-    commission_asset: str = (2,commission_asset),
-    hedge_flag: str = (2,hedge_flag),
-    order_sys_id: str = (2,order_sys_id),
-    offset_flag: str = (2,offset_flag),
-} [] |trade, py| {
+trade_fields! { snapshot PyTrade [] |trade, py| {
     value_conversion: crate::runtime::codec::conversion_dict(py, &trade.row.2.conversion)?,
     raw: trade.raw(),
 }

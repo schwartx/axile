@@ -7,7 +7,6 @@ from uuid import uuid4
 
 from axile.algorithms.utils.clock import clock_now_us
 from axile.shared._native import _trading as quota
-from axile.shared.market_data_validation import DEFAULT_QUOTE_MAX_AGE_SECONDS
 
 
 def replay_observer(owner):
@@ -28,32 +27,11 @@ def replay_observer(owner):
 
 def record_quote(owner, quote):
     """只记录公共行情入口交付的标准报价。"""
-    observe = replay_observer(owner)
+    observe = getattr(owner, "observer", None)
     if observe is None:
         return
     try:
-        bids, asks = ([{"price": p, "quantity": q} for p, q in side] for side in (quote.bids, quote.asks))
-        depth = {"bid": len(bids), "ask": len(asks)}
-        received = clock_now_us()
-        observe(
-            f"/quote/{quote.symbol}",
-            {
-                "symbol": quote.symbol,
-                "source": quote.source or "executor",
-                "source_time_us": quote.timestamp * 1000 if quote.timestamp else None,
-                "bids": bids,
-                "asks": asks,
-                "available_depth": depth,
-                "depth_coverage": {"kind": "top_n", **depth, "unlisted": "unknown"},
-                "book_valid": quote.book_valid,
-                "received_time_us": received,
-                "valid_until_us": quote.valid_until_us or received + int(DEFAULT_QUOTE_MAX_AGE_SECONDS * 1_000_000),
-                "last_price": quote.last_price,
-                "last_price_kind": quote.price_basis or "trade",
-                "volume": quote.known_volume,
-                "volume_kind": "cumulative" if quote.volume_is_cumulative else "delta",
-            },
-        )
+        observe(f"/quote/{quote.symbol}", quote, clock_now_us())
     except Exception:  # 录制失败不能中断策略回调
         return
 

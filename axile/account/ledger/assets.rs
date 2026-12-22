@@ -8,11 +8,18 @@ use axile_accounting::{
     TotalsInput,
 };
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
+use serde_json::Value;
 use std::collections::HashMap;
 
 #[pyclass(frozen, name = "PositionFee", module = "axile.shared._native._trading")]
 pub(crate) struct PyFee {
     row: FeeRow,
+}
+
+impl PyFee {
+    pub(crate) fn payload(&self) -> Value {
+        super::snapshot::fee_fields(&self.row)
+    }
 }
 
 fee_fields! { snapshot PyFee [] |_fee, _py| {}
@@ -68,6 +75,10 @@ pub(crate) struct PyPosition {
 }
 
 impl PyPosition {
+    pub(crate) fn payload(&self) -> Value {
+        super::snapshot::position(&self.row, self.net, self.isolated)
+    }
+
     fn with_detail(&self, py: Python<'_>, row: Detail) -> PyResult<Py<Self>> {
         Py::new(
             py,
@@ -224,6 +235,15 @@ pub(crate) struct PyAssets {
 }
 
 impl PyAssets {
+    pub(crate) fn payload(&self, py: Python<'_>) -> PyResult<Value> {
+        let positions = self.positions.iter().map(|p| p.get().payload());
+        let mut value = super::snapshot::assets(&self.row, positions);
+        if let Some(contract) = &self.contract {
+            value["contract_state"] = crate::runtime::codec::payload(contract.bind(py))?;
+        }
+        Ok(value)
+    }
+
     pub(crate) fn empty(&self) -> bool {
         self.positions.is_empty()
     }

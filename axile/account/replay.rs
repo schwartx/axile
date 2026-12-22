@@ -75,8 +75,19 @@ impl Capture {
     fn sequence(&self) -> u64 {
         self.queue.as_ref().map_or(0, Recorder::sequence)
     }
-    fn observe(&mut self, time: u64, topic: &str, data: &Bound<'_, PyDict>) -> PyResult<()> {
-        self.admit(time, topic, primitive(data.as_any(), 0)?)
+    #[pyo3(signature = (time, topic, data, received=None))]
+    fn observe(&mut self, time: u64, topic: &str, data: &Bound<'_, PyAny>, received: Option<i64>) -> PyResult<()> {
+        let value = if let Some(received) = received {
+            let quote = data.cast::<super::price::PyPrice>()?.get();
+            if topic.strip_prefix("/quote/") != Some(quote.row.0.as_str()) {
+                return Err(PyValueError::new_err("replay_invalid_quote"));
+            }
+            let Some(value) = input::quote(quote, received) else { return Ok(()) };
+            value
+        } else {
+            primitive(data.cast::<PyDict>()?.as_any(), 0)?
+        };
+        self.admit(time, topic, value)
     }
     fn relevant(&self, symbol: &str, time: u64) -> bool {
         self.policy.relevant(symbol, time)

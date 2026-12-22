@@ -2,7 +2,7 @@
 use super::Ledger;
 use crate::runtime::{Error, Result};
 use axile_accounting::{
-    activity::OrderRow,
+    activity::{OrderRow, TradeRow},
     assets::{BasisRow, Conversion, Detail, FeeRow, Header, Index},
     conclusion,
     resident::{AssetView, LedgerResult, PositionRow, Resident},
@@ -18,6 +18,11 @@ macro_rules! field {
     (Option<f64>, $value:expr) => {
         $value.map_or(Value::Null, number_value)
     };
+    (Option<(Option<f64>, Option<f64>)>, $value:expr) => {
+        $value.map_or(Value::Null, |(a, b)| Value::Array(vec![
+            a.map_or(Value::Null, number_value), b.map_or(Value::Null, number_value),
+        ]))
+    };
     ($other:ty, $value:expr) => {
         json!($value)
     };
@@ -25,7 +30,7 @@ macro_rules! field {
 
 macro_rules! native {
     ($name:ident { $($key:ident: $ty:ident $(<$param:tt>)? = ($i:tt $(,$j:tt)*),)* } : $row:ty) => {
-        fn $name(row: &$row) -> Value {
+        pub(super) fn $name(row: &$row) -> Value {
             let mut fields = Map::new();
             $(fields.insert(stringify!($key).into(),field!($ty $(<$param>)?,row.$i $(.$j)*));)*
             Value::Object(fields)
@@ -136,6 +141,46 @@ macro_rules! order_fields {
 }
 order_fields! { native order_fields: OrderRow }
 
+macro_rules! trade_fields {
+    ($emit:ident $name:ident $($rest:tt)*) => {
+        $emit! { $name {
+            symbol: str = (0,0),
+            account_id: Option<String> = (2,account_id),
+            trading_day: str = (0,1),
+            exchange_id: str = (0,2),
+            trade_id: str = (0,3),
+            weak_identity: bool = (2,weak_identity),
+            order_id: str = (1,0),
+            trade_time: str = (1,1),
+            trade_volume: f64 = (1,2),
+            trade_price: f64 = (1,3),
+            trade_value: f64 = (1,4),
+            native_symbol: str = (2,native_symbol),
+            exchange_order_id: str = (2,exchange_order_id),
+            direction: str = (2,direction),
+            offset: str = (2,offset),
+            position_side: str = (2,position_side),
+            timestamp: Option<i64> = (2,timestamp),
+            client_order_id: str = (2,client_order_id),
+            commission: Option<f64> = (2,commission),
+            commission_asset: str = (2,commission_asset),
+            hedge_flag: str = (2,hedge_flag),
+            order_sys_id: str = (2,order_sys_id),
+            offset_flag: str = (2,offset_flag),
+        } $($rest)* }
+    };
+}
+trade_fields! { native trade_fields: TradeRow }
+
+impl super::facts::PyTrade {
+    pub(crate) fn payload(&self) -> Value {
+        let mut value = trade_fields(&self.row);
+        value["value_conversion"] = self.row.2.conversion.as_ref().map_or(Value::Null, conversion);
+        value["raw"] = json!(self.row.3.for_display());
+        value
+    }
+}
+
 pub(crate) const INDEX_FIELDS: [&str; 8] = [
     "symbol",
     "index",
@@ -211,7 +256,7 @@ fn index(row: &Index) -> Value {
     )
 }
 
-fn conversion(row: &Conversion) -> Value {
+pub(super) fn conversion(row: &Conversion) -> Value {
     let reference = match &row.3 {
         Some((quote, base, generation)) => json!({
             "quote_index": index(quote), "base_index": index(base), "generation":generation
@@ -221,19 +266,19 @@ fn conversion(row: &Conversion) -> Value {
     json!({"price_currency":row.0,"value_currency":row.1,"rate":number_value(row.2),"reference":reference})
 }
 
-fn position(row: &Detail) -> Value {
+pub(super) fn position(row: &Detail, net: bool, isolated: Option<f64>) -> Value {
     let mut value = position_fields(row);
-    value["direction"] = json!(if row.1 { "多头" } else { "空头" });
-    value["isolated"] = Value::Null;
+    value["direction"] = json!(if net { "净" } else if row.1 { "多头" } else { "空头" });
+    value["isolated"] = isolated.map_or(Value::Null, number_value);
     value["fee_rows"] = Value::Array(row.9 .5.iter().map(fee_fields).collect());
     value["raw"] = json!(row.6.for_display());
     value
 }
 
-fn assets(header: &Header, positions: &[Detail]) -> Value {
+pub(super) fn assets(header: &Header, positions: impl Iterator<Item = Value>) -> Value {
     let mut value = assets_fields(header);
     let funds = &header.6;
-    value["positions"] = Value::Array(positions.iter().map(position).collect());
+    value["positions"] = Value::Array(positions.collect());
     value["closed_position_fees"] = Value::Array(funds.5.iter().map(fee_fields).collect());
     value["asset_indices"] =
         Value::Object(funds.7.iter().map(|(k, v)| (k.clone(), index(v))).collect());
@@ -292,7 +337,7 @@ impl Ledger {
 
     pub fn assets_snapshot(&self) -> Result<Value> {
         let (header, details) = self.assets(None, None)?;
-        Ok(assets(&header, &details))
+        Ok(assets(&header, details.iter().map(|p| position(p, false, None))))
     }
 
     pub fn order_results(&self, key: &str) -> Option<Value> {
@@ -319,7 +364,7 @@ impl Ledger {
             "reason_code":code,"error":issue,"outcome_reason":issue.unwrap_or(conclusion::CLOSED_MESSAGE),
             "memory":{"message":conclusion::CLOSED_MESSAGE}
         });
-        result["account_assets"] = assets(&unavailable(time), &[]);
+        result["account_assets"] = assets(&unavailable(time), std::iter::empty());
         result["symbol_results"] = symbols;
         Ok(result)
     }

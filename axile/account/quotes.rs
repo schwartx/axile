@@ -47,24 +47,40 @@ impl Quotes {
     fn new() -> Self {
         Self::default()
     }
-    // CTP 的盘口与成交可能只有一项有效。不同来源分别判断时间，不能刷新另一项的时间戳。
-    #[pyo3(signature=(quote, *, book=true, last=true, latest_allowed=None))]
+    // CTP 严格拒绝同时间戳的推送，快照和其他柜台允许同一时刻更新。
+    fn update_ctp(&self, py: Python<'_>, quote: Py<PyPrice>, keep_book: bool) -> (bool, bool, bool) {
+        let q = quote.get();
+        let limit = (q.received_at + super::watch::estimate::QUOTE_FUTURE_TOLERANCE_SECONDS) * 1000.;
+        let newer = |old: &Option<Py<PyPrice>>| {
+            old.as_ref().is_none_or(|p| q.timestamp > p.get().timestamp || p.get().timestamp as f64 > limit)
+        };
+        let mut rows = self.read();
+        let row = rows.entry(q.row.0.clone()).or_default();
+        if !newer(&row.book) {
+            return (false, false, true);
+        }
+        let last = q.row.1.is_finite() && q.row.1 > 0. && newer(&row.last);
+        if last {
+            row.last = Some(quote.clone_ref(py));
+        }
+        if !keep_book {
+            row.book = Some(quote);
+        }
+        (!keep_book, last, false)
+    }
+    #[pyo3(signature=(quote, *, book=true, last=true))]
     fn update(
         &self,
         py: Python<'_>,
         quote: Py<PyPrice>,
         book: bool,
         last: bool,
-        latest_allowed: Option<f64>,
     ) -> PyResult<()> {
         let mut rows = self.0.lock().unwrap();
         let q = quote.get();
         let row = rows.entry(q.row.0.clone()).or_default();
         let current = |old: &Option<Py<PyPrice>>| {
-            old.as_ref().is_none_or(|p| {
-                q.timestamp >= p.get().timestamp
-                    || latest_allowed.is_some_and(|limit| p.get().timestamp as f64 > limit)
-            })
+            old.as_ref().is_none_or(|p| q.timestamp >= p.get().timestamp)
         };
         if last && q.row.1.is_finite() && q.row.1 > 0. && current(&row.last) {
             row.last = Some(quote.clone_ref(py));

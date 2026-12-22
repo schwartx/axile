@@ -3,29 +3,23 @@
 from collections.abc import Callable, Sequence
 from datetime import date, datetime, time, timedelta
 
-from axile.shared._native._trading import PriceData
 from axile.shared.china_futures import ProductSession, get_product_sessions, is_regular_night_session_transition
 from axile.shared.trading_calendar import is_trading_day
 
 
-def normalize_quote_time(quote: PriceData, product: tuple[str, str] | None) -> PriceData:
-    """把柜台交易日期和夜盘时间还原为自然时间，供账户与独立行情共用。"""
+def normalize_quote_time(update_time: str, native: str, product: tuple[str, str] | None) -> dict:
+    """在构造行情前还原夜盘自然时间。"""
     sessions = get_product_sessions(*product) if product else ()
-    native = quote.trading_day
-    day = resolve_quote_trading_day(quote.update_time, native, sessions, is_trading_day)
-    value, status, reason = resolve_quote_time(quote.update_time, day, sessions, is_trading_day)
-    timestamp = quote.timestamp if value else 0
-    if status == "normalized":
-        timestamp = int(datetime.fromisoformat(value).timestamp() * 1000)
-    return quote.updated(
-        raw_trading_day=native if day != native else quote.raw_trading_day,
-        trading_day=day,
-        update_time=value,
-        timestamp=timestamp,
-        event_time_status=status,
-        normalized_date=value[:10] if value else "",
-        event_time_reason=reason,
-    )
+    day = resolve_quote_trading_day(update_time, native, sessions, is_trading_day)
+    value, status, reason = resolve_quote_time(update_time, day, sessions, is_trading_day)
+    return {
+        "trading_day": day,
+        "update_time": value,
+        "timestamp": int(datetime.fromisoformat(value).timestamp() * 1000) if value else 0,
+        "event_time_status": status,
+        "normalized_date": value[:10] if value else "",
+        "event_time_reason": reason,
+    }
 
 
 def resolve_quote_trading_day(

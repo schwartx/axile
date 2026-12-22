@@ -2,6 +2,8 @@
 use super::ledger::facts::snapshot;
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 use std::sync::Arc;
+use axile_storage::number_value;
+use serde_json::{json, Value};
 
 type Levels = Vec<(f64, f64)>;
 
@@ -44,7 +46,7 @@ pub(crate) struct PyPrice {
     #[pyo3(get)]
     pub(super) volume_is_cumulative: bool,
     #[pyo3(get)]
-    source: String,
+    pub(super) source: String,
     #[pyo3(get)]
     time_basis: String,
     #[pyo3(get)]
@@ -86,7 +88,7 @@ pub(crate) struct PyPrice {
     #[pyo3(get)]
     normalized_date: String,
     #[pyo3(get)]
-    price_basis: String,
+    pub(super) price_basis: String,
     #[pyo3(get)]
     last_trade_price: Option<f64>,
     #[pyo3(get)]
@@ -100,7 +102,7 @@ pub(crate) struct PyPrice {
     #[pyo3(get)]
     sim_seq: Option<i64>,
     #[pyo3(get)]
-    valid_until_us: Option<i64>,
+    pub(super) valid_until_us: Option<i64>,
     #[pyo3(get)]
     field_quality: Option<std::collections::HashMap<String, String>>,
     #[pyo3(get)]
@@ -124,20 +126,54 @@ impl PyPrice {
     }
 }
 
-snapshot! { PyPrice {
-    symbol: str = (0),
-    last_price: f64 = (1),
-    bids: Levels = (2),
-    asks: Levels = (3),
-    volume: f64 = (4),
-    turnover: f64 = (5),
-} [timestamp, update_time, volume_known, volume_is_cumulative, source,
-    time_basis, native_symbol, exchange_id, trading_day, received_at,
-    lower_limit_price, upper_limit_price, pre_settlement_price, volume_multiple, price_tick,
-    valuation_reference, valuation_source, event_date, event_clock, event_millisec,
-    event_time_source, event_time_status, event_time_reason, raw_trading_day, normalized_date,
-    price_basis, last_trade_price, mark_price, quote_to_base_rate, follow_events,
-    sim_time_us, sim_seq, valid_until_us, field_quality, error] |_price, _py| {}
+// Python 快照和内部 JSON 共用字段顺序，非有限价格保留原值。
+macro_rules! price_snapshot {
+    ($($name:ident $(: $kind:ident)?),*; $($methods:tt)*) => {
+        impl PyPrice {
+            pub(super) fn payload(&self) -> Value {
+                let (symbol, last, bids, asks, volume, turnover) = self.row.as_ref();
+                let levels = |side: &Levels| Value::Array(side.iter().map(|&(p, q)| {
+                    Value::Array(vec![number_value(p), number_value(q)])
+                }).collect());
+                let mut value = json!({"symbol": symbol});
+                value["last_price"] = number_value(*last);
+                value["bids"] = levels(bids);
+                value["asks"] = levels(asks);
+                value["volume"] = number_value(*volume);
+                value["turnover"] = number_value(*turnover);
+                $(value[stringify!($name)] = price_snapshot!(@value self.$name $(, $kind)?);)*
+                value
+            }
+        }
+        snapshot! { PyPrice {
+            symbol: str = (0),
+            last_price: f64 = (1),
+            bids: Levels = (2),
+            asks: Levels = (3),
+            volume: f64 = (4),
+            turnover: f64 = (5),
+        } [$($name),*] |_price, _py| {} $($methods)* }
+    };
+    (@value $v:expr, number) => { number_value($v) };
+    (@value $v:expr, optional) => { $v.map_or(Value::Null, number_value) };
+    (@value $v:expr, events) => {
+        $v.as_ref().map_or(Value::Null, |rows| Value::Array(rows.iter().map(|&(t, p, rate)| {
+            Value::Array(vec![t.into(), number_value(p), rate.map_or(Value::Null, number_value)])
+        }).collect()))
+    };
+    (@value $v:expr) => { json!($v) };
+}
+
+price_snapshot! {
+    timestamp, update_time, volume_known, volume_is_cumulative,
+    source, time_basis, native_symbol, exchange_id,
+    trading_day, received_at: number, lower_limit_price: number, upper_limit_price: number,
+    pre_settlement_price: optional, volume_multiple: optional, price_tick: optional, valuation_reference,
+    valuation_source, event_date, event_clock, event_millisec,
+    event_time_source, event_time_status, event_time_reason, raw_trading_day,
+    normalized_date, price_basis, last_trade_price: optional, mark_price: optional,
+    quote_to_base_rate: optional, follow_events: events, sim_time_us, sim_seq,
+    valid_until_us, field_quality, error;
     #[new]
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature=(*, symbol, last_price, bids, asks, volume, timestamp, update_time, turnover=0.,

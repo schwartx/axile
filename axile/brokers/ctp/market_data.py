@@ -11,13 +11,12 @@ from openctp_ctp import thostmduserapi as md
 
 from axile.algorithms.utils.clock import clock_monotonic, get_default_clock
 from axile.brokers.cn_futures import EXCHANGES, normalize_catalog_symbol
-from axile.brokers.ctp.converters import to_price_data
-from axile.brokers.ctp.quote_time import normalize_quote_time
+from axile.brokers.ctp.converters import quote_symbol, to_price_data
 from axile.brokers.ctp_input_validation import validate_instrument
 from axile.brokers.ctp_market_data import CtpMarketDataConfig as CtpMarketDataConfig
 from axile.brokers.market_data import MarketDataStatus, MarketDataUnavailable
 from axile.shared._native._trading import PriceData
-from axile.shared.china_futures import contract_product, native_contract
+from axile.shared.china_futures import native_contract
 from axile.shared.serialization import copy_data
 
 
@@ -240,13 +239,12 @@ class CtpMarketData(md.CThostFtdcMdSpi):
             if self._status != "ready" or self._closed:
                 return
             generation = self._generation
-        quote = to_price_data(row)
-        if not quote.symbol or not isfinite(quote.last_price) or quote.last_price <= 0:
+        symbol = quote_symbol(row)
+        if not symbol:
             return
-        previous = getattr(row, "PreSettlementPrice", 0)
-        if previous and 0 < previous < 1.7976931348623157e308:
-            quote = quote.updated(pre_settlement_price=previous)
-        quote = self._normalize_quote(quote)
+        quote = to_price_data(row, symbol, get_default_clock().time())
+        if not isfinite(quote.last_price) or quote.last_price <= 0:
+            return
         with self._state:
             if generation != self._generation or quote.symbol not in self._subscriptions:
                 return
@@ -254,15 +252,3 @@ class CtpMarketData(md.CThostFtdcMdSpi):
             if previous is None or quote.timestamp >= previous.timestamp:
                 self._quotes[quote.symbol] = quote
                 self._state.notify_all()
-
-    def _normalize_quote(self, quote: PriceData) -> PriceData:
-        exchange = quote.exchange_id
-        key = contract_product(quote.symbol, exchange or "")
-        if key:
-            exchange = key[0]
-        return normalize_quote_time(quote, key).updated(
-            exchange_id=exchange,
-            raw_trading_day=quote.trading_day,
-            source="ctp.market_data",
-            received_at=get_default_clock().time(),
-        )

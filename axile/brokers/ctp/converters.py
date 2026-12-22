@@ -15,10 +15,11 @@ from axile.brokers.broker_fields import field_float as _float
 from axile.brokers.broker_fields import field_value as _value
 from axile.brokers.ctp.order_identity import native_identity, stable_order_id
 from axile.brokers.ctp.position_attributes import ctp_position_fields, ctp_position_totals
+from axile.brokers.ctp.quote_time import normalize_quote_time
 from axile.brokers.ctp.requests import OFFSETS
 from axile.brokers.position_attributes import closeable_volume, native_number, native_position_attributes
 from axile.shared._native._trading import AccountAssets, Order, Position, PositionFee, PriceData, Trade
-from axile.shared.china_futures import fill_offset
+from axile.shared.china_futures import contract_product, fill_offset
 from axile.shared.constants.order_status import OrderStatus
 from axile.shared.constants.trading import OrderDirection, OrderType, PositionDirection
 from axile.shared.serialization import encode_fields
@@ -174,7 +175,11 @@ def to_trade(row: object, *, trading_day: str) -> Trade:
     )
 
 
-def to_price_data(row: object) -> PriceData:
+def quote_symbol(row: object) -> str:
+    return str(_value(row, "InstrumentID", "") or "")
+
+
+def to_price_data(row: object, symbol: str, received_at: float, instrument=None, *, valuation_source=None) -> PriceData:
     """转换原生深度行情帧。"""
     day = str(_value(row, "ActionDay", "") or "")
     clock = str(_value(row, "UpdateTime", "") or "")
@@ -183,10 +188,19 @@ def to_price_data(row: object) -> PriceData:
     except (TypeError, ValueError, OverflowError):
         millisec = -1
     update_time = _time(day, clock, millisec)
-    timestamp = int(datetime.fromisoformat(update_time).timestamp() * 1000) if update_time else 0
+    exchange = str(_value(row, "ExchangeID", "") or "")
+    native = str(_value(row, "TradingDay", "") or "")
+    if instrument is None:
+        product = contract_product(symbol, exchange)
+        if product:
+            exchange = product[0]
+    else:
+        product = (instrument.exchange, instrument.product) if instrument.product else None
+        exchange = exchange or instrument.exchange
+    timing = normalize_quote_time(update_time, native, product)
     volume = native_number(_value(row, "Volume", None))
     return PriceData(
-        symbol=str(_value(row, "InstrumentID", "") or ""),
+        symbol=symbol,
         last_price=price_field(row, "LastPrice"),
         bids=[
             (price, _float(row, f"BidVolume{level}"))
@@ -200,19 +214,23 @@ def to_price_data(row: object) -> PriceData:
         ],
         volume=volume if volume is not None else 0.0,
         turnover=_float(row, "Turnover"),
-        timestamp=timestamp,
-        update_time=update_time,
+        **timing,
+        received_at=received_at,
+        price_tick=instrument.tick if instrument is not None else None,
+        volume_multiple=instrument.multiplier if instrument is not None else None,
+        source="ctp.market_data" if instrument is None else "",
+        pre_settlement_price=(price_field(row, "PreSettlementPrice") or None) if instrument is None else None,
+        valuation_source=valuation_source,
         volume_is_cumulative=True,
         volume_known=volume is not None,
         lower_limit_price=price_field(row, "LowerLimitPrice"),
         upper_limit_price=price_field(row, "UpperLimitPrice"),
-        exchange_id=str(_value(row, "ExchangeID", "") or ""),
-        trading_day=str(_value(row, "TradingDay", "") or ""),
+        exchange_id=exchange,
+        raw_trading_day=native if instrument is None or native != timing["trading_day"] else "",
         event_millisec=millisec,
         event_date=day,
         event_clock=clock,
         event_time_source="ActionDay",
-        event_time_status="native" if update_time else "unknown",
     )
 
 

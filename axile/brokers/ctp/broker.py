@@ -33,6 +33,7 @@ from axile.brokers.ctp import control_request, settlement
 from axile.brokers.ctp.connection import initialization_problem, report_ctp_failure, report_ctp_stage
 from axile.brokers.ctp.connection_details import step_details
 from axile.brokers.ctp.converters import (
+    quote_symbol,
     to_account_assets,
     to_order,
     to_price_data,
@@ -58,7 +59,6 @@ from axile.brokers.ctp.options import (
 )
 from axile.brokers.ctp.order_identity import insert_error_detail, native_identity, stable_order_id
 from axile.brokers.ctp.query_wait import QueryIdleClock
-from axile.brokers.ctp.quote_time import normalize_quote_time
 from axile.brokers.ctp.quote_validation import (
     fresh_valuation_quote_error,
     price_in_bounds,
@@ -101,7 +101,6 @@ from axile.shared.constants.order_status import OrderStatus
 from axile.shared.constants.trading import OrderType
 from axile.shared.market_data_validation import (
     DEFAULT_QUOTE_MAX_AGE_SECONDS,
-    QUOTE_FUTURE_TOLERANCE_SECONDS,
 )
 from axile.shared.models.account_config import CTPAccountConfig
 
@@ -783,12 +782,14 @@ class CTPBroker(Broker):
                 timeout=min(self._timeout, 3.0),
             )
             for row in reversed(rows):
-                quote = to_price_data(row)
-                if quote.symbol != symbol or valuation_quote_error(quote) is not None:
+                if quote_symbol(row) != symbol:
                     continue
-                quote = self._normalize_quote_time(quote, instrument).updated(
-                    received_at=clock_now().timestamp(), valuation_source="ctp_snapshot_last_price"
+                quote = to_price_data(
+                    row, symbol, clock_now().timestamp(), instrument, valuation_source="ctp_snapshot_last_price"
                 )
+                if valuation_quote_error(quote) is not None:
+                    continue
+                self._log_quote_time(quote)
                 with self._lock:
                     previous = self.quotes.last(symbol)
                     if previous is None or quote.timestamp >= previous.timestamp:
@@ -1397,11 +1398,12 @@ class CTPBroker(Broker):
             if self._closed or self._invalid_reason or self._market_status != "ready":
                 return
             received_at = clock_now().timestamp()
-            q = to_price_data(row)
-            subscription = self._subscriptions.get(q.symbol)
+            symbol = quote_symbol(row)
+            subscription = self._subscriptions.get(symbol)
             if subscription is None:
                 return
-            q = self._normalize_quote_time(q, subscription)
+            q = to_price_data(row, symbol, received_at, subscription)
+            self._log_quote_time(q)
             quote_day = q.trading_day
             if quote_day != self._trading_day:
                 try:
@@ -1434,11 +1436,10 @@ class CTPBroker(Broker):
                     ),
                 )
                 return
-            q = q.updated(received_at=received_at)
             error = self._snapshot_quote_error(q, now=received_at)
-            previous = self.quotes.get(q.symbol)
-            latest_allowed_time = received_at + QUOTE_FUTURE_TOLERANCE_SECONDS
-            out_of_order = previous is not None and q.timestamp <= previous.timestamp <= latest_allowed_time * 1000
+            # 坏盘口不能覆盖仍可用的旧盘口，但最新成交价可以独立更新。
+            keep_book = bool(error and self._snapshot_quote_error(self.quotes.get(symbol), now=received_at) is None)
+            book, last, out_of_order = self.quotes.update_ctp(q, keep_book)
             if not hasattr(self, "_quote_diagnostics"):
                 self._quote_diagnostics = QuoteDiagnostics()
             self._quote_diagnostics.observe(
@@ -1447,39 +1448,18 @@ class CTPBroker(Broker):
                 received_at=received_at,
                 reason=error or ("out_of_order" if out_of_order else None),
             )
-            previous_last = self.quotes.last(q.symbol)
-            last = (
-                not out_of_order
-                and valuation_quote_error(q) is None
-                and (
-                    previous_last is None
-                    or q.timestamp > previous_last.timestamp
-                    or previous_last.timestamp > latest_allowed_time * 1000
-                )
-            )
             if error or out_of_order:
                 self._quote_rejections[q.symbol] = {
                     "reason": error or "out_of_order",
                     **_quote_time_evidence(q, received_at),
                 }
-            book = not out_of_order and not (
-                error and previous is not None and self._snapshot_quote_error(previous, now=received_at) is None
-            )
-            self.quotes.update(q, book=book, last=last, latest_allowed=latest_allowed_time * 1000)
             if last:
                 self.on_quote()
             if not book:
                 return
         self.on_quote(q, notify=False)
 
-    def _normalize_quote_time(self, quote, instrument):
-        product = (instrument.exchange, instrument.product) if instrument.product else None
-        quote = quote.updated(
-            price_tick=instrument.tick,
-            volume_multiple=instrument.multiplier,
-            exchange_id=quote.exchange_id or instrument.exchange,
-        )
-        quote = normalize_quote_time(quote, product)
+    def _log_quote_time(self, quote):
         status = quote.event_time_status
         key = (quote.symbol, status)
         if status != "native" and key not in self._quote_time_logged:
@@ -1488,8 +1468,6 @@ class CTPBroker(Broker):
                 f"CTP 行情时间: symbol={quote.symbol} status={status} reason={quote.event_time_reason} "
                 f"original={quote.event_date} normalized={quote.update_time}"
             )
-
-        return quote
 
     def _market_subscribed(self, row, info):
         """保留订阅失败，禁止以缓存行情掩盖异步拒绝。"""

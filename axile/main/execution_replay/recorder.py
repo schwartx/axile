@@ -10,7 +10,7 @@ from typing import Any
 from uuid import uuid4
 
 from axile.algorithms.utils.clock import RealClock, clock_monotonic, clock_now_us, get_default_clock
-from axile.shared._native._trading import ReplayCapture
+from axile.shared._native._trading import PriceData, ReplayCapture
 from axile.shared.replay_contracts import encode_json, freeze_data, freeze_json
 
 MAX_IDENTITIES = 4_096
@@ -164,10 +164,10 @@ class ReplayRecorder:
             return
         self._session = session
 
-        def observe_session(topic: str, data: Mapping[str, object]) -> None:
+        def observe_session(topic: str, data: Mapping[str, object] | PriceData, received: int | None = None) -> None:
             with self._condition:
                 if self._session is session and not session.stopping:
-                    self.observe(topic, data)
+                    self.observe(topic, data, received)
 
         self.observer = observe_session
         for execution_id, symbols in self._executions.items():
@@ -201,7 +201,7 @@ class ReplayRecorder:
             self._condition.notify_all()
         self._changed()
 
-    def observe(self, topic: str, data: Mapping[str, object]) -> None:
+    def observe(self, topic: str, data: Mapping[str, object] | PriceData, received: int | None = None) -> None:
         """检查公共事件并交给原生录制器。"""
         with self._condition:
             session = self._session
@@ -214,11 +214,17 @@ class ReplayRecorder:
                 if session.last_time_us is not None and timestamp < session.last_time_us:
                     raise ValueError("replay_clock_rollback")
                 if topic.startswith(("/quote/", "/market_trade/")):
-                    symbol = str(data.get("symbol") or topic.rsplit("/", 1)[-1])
+                    symbol = (
+                        data.symbol
+                        if isinstance(data, PriceData)
+                        else str(data.get("symbol") or topic.rsplit("/", 1)[-1])
+                    )
                     if not session.capture.relevant(symbol, timestamp):
                         return
-                frozen = freeze_data(topic, data)
-                session.capture.observe(timestamp, topic, frozen)
+                if isinstance(data, PriceData):
+                    session.capture.observe(timestamp, topic, data, received)
+                else:
+                    session.capture.observe(timestamp, topic, freeze_data(topic, data))
                 session.last_time_us = timestamp
             except Exception as error:  # noqa: BLE001 - 采集旁路不得改变业务结果
                 code = (

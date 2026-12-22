@@ -5,7 +5,7 @@ use crate::runtime::{
     pb::{watch_request::Topic, ReplayStatus},
     Account,
 };
-use pyo3::{prelude::*, types::PyDict};
+use pyo3::prelude::*;
 use serde_json::{json, Value};
 use std::{
     path::Path,
@@ -44,7 +44,8 @@ struct Observer {
 
 #[pymethods]
 impl Observer {
-    fn __call__(&self, py: Python<'_>, topic: &str, data: &Bound<'_, PyDict>) {
+    #[pyo3(signature = (topic, data, received=None))]
+    fn __call__(&self, py: Python<'_>, topic: &str, data: &Bound<'_, PyAny>, received: Option<i64>) {
         let Some(account) = self.account.upgrade() else {
             return;
         };
@@ -68,7 +69,7 @@ impl Observer {
         } else if topic != "/command" {
             return;
         }
-        let failed = capture.observe(now, topic, data).is_err();
+        let failed = capture.observe(now, topic, data, received).is_err();
         drop(capture);
         if failed {
             state.stop(py, &account, Some("replay_capture_error"));

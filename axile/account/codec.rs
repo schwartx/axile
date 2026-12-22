@@ -237,6 +237,10 @@ pub(crate) fn payload(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
         return Ok(axile_storage::number_value(f.value()));
     }
     if let Ok(n) = obj.cast::<PyInt>() {
+        if let Ok(value) = n.extract::<i64>() {
+            return Ok(value.into());
+        }
+        // 超出 i64 的 Python 整数仍需逐位保留。
         return n
             .str()?
             .to_str()?
@@ -271,22 +275,24 @@ pub(crate) fn payload(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
         return decision.try_borrow()?.payload(obj.py());
     }
     if let Ok(order) = obj.cast::<PyOrder>() {
-        return payload(order.get().to_dict(obj.py())?.as_any());
+        let order = order.get();
+        return Ok(super::ledger::snapshot::order(&order.row, order.execution_id.clone()));
     }
-    macro_rules! snapshot {
-        ($($kind:ty),*) => {
-            $(if let Ok(view) = obj.cast::<$kind>() {
-                return payload(view.get()._snapshot(obj.py())?.as_any());
-            })*
-        };
+    if let Ok(assets) = obj.cast::<PyAssets>() {
+        return assets.get().payload(obj.py());
     }
-    snapshot!(
-        PyPrice,
-        PyAssets,
-        super::ledger::assets::PyPosition,
-        super::ledger::assets::PyFee,
-        super::ledger::facts::PyTrade
-    );
+    if let Ok(price) = obj.cast::<PyPrice>() {
+        return Ok(price.get().payload());
+    }
+    if let Ok(position) = obj.cast::<super::ledger::assets::PyPosition>() {
+        return Ok(position.get().payload());
+    }
+    if let Ok(fee) = obj.cast::<super::ledger::assets::PyFee>() {
+        return Ok(fee.get().payload());
+    }
+    if let Ok(trade) = obj.cast::<super::ledger::facts::PyTrade>() {
+        return Ok(trade.get().payload());
+    }
     Err(pyo3::exceptions::PyTypeError::new_err(
         "无法转换交易扩展字段",
     ))

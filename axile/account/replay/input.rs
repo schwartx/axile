@@ -3,6 +3,46 @@ use super::*;
 use axile_accounting::session::FillKey;
 use serde::Serializer;
 
+pub(super) fn quote(q: &crate::runtime::price::PyPrice, received: i64) -> Option<Value> {
+    use crate::runtime::watch::estimate::DEFAULT_QUOTE_MAX_AGE_SECONDS;
+    let (symbol, last, bids, asks, ..) = q.row.as_ref();
+    let volume = q.known_volume();
+    let source = if q.source.is_empty() { "executor" } else { &q.source };
+    let kind = if q.price_basis.is_empty() { "trade" } else { &q.price_basis };
+    let volume_kind = if q.volume_is_cumulative { "cumulative" } else { "delta" };
+    let stamp = q.timestamp.checked_mul(1000)?;
+    let until = match q.valid_until_us {
+        None | Some(0) => received.checked_add((DEFAULT_QUOTE_MAX_AGE_SECONDS * 1e6) as i64)?,
+        Some(t) => t,
+    };
+    // 与 freeze_json 相同的预算：固定字段 21 节点、451 字节，每档 3 节点、73 字节。
+    let depth = bids.len() + asks.len();
+    let bytes = 451 + depth * 73 + symbol.len() + source.len() + kind.len() + volume_kind.len()
+        + 24 * (usize::from(stamp != 0) + usize::from(volume.is_some()));
+    if symbol.is_empty() || symbol.ends_with('/') || symbol.len() > 1024
+        || 21 + depth * 3 > 16_384 || bytes > 512 * 1024
+        || [received, stamp, until].iter().any(|t| t.unsigned_abs() >= 1 << 53)
+        || !last.is_finite() || volume.is_some_and(|v| !v.is_finite())
+        || bids.iter().chain(asks).any(|(p, q)| !p.is_finite() || !q.is_finite())
+    {
+        return None;
+    }
+    let levels = |side: &[(f64, f64)]| Value::Array(side.iter().map(|(p, q)| {
+        json!({"price": p, "quantity": q})
+    }).collect());
+    let mut value = json!({
+        "symbol": symbol, "source": source, "source_time_us": (stamp != 0).then_some(stamp),
+        "bids": null, "asks": null,
+        "available_depth": {"bid": bids.len(), "ask": asks.len()},
+        "depth_coverage": {"kind": "top_n", "bid": bids.len(), "ask": asks.len(), "unlisted": "unknown"},
+        "book_valid": q.book_valid(), "received_time_us": received, "valid_until_us": until,
+        "last_price": last, "last_price_kind": kind, "volume": volume, "volume_kind": volume_kind,
+    });
+    value["bids"] = levels(bids);
+    value["asks"] = levels(asks);
+    Some(value)
+}
+
 #[derive(Serialize)]
 #[serde(untagged)]
 pub(super) enum Fact {
