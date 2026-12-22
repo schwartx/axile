@@ -64,6 +64,9 @@ def resolve_quote_time(
     if sessions[0].exchange_id == "DCE" and time(20, 59) <= clock < time(21):
         clock = time(21)
     matches = [s for s in sessions if s.is_night and s.contains(clock)]
+    # 大商所收盘快照可能带毫秒。只匹配日期，报单窗口仍右开。
+    if not matches and sessions[0].exchange_id == "DCE":
+        matches = [s for s in sessions if s.is_night and clock.replace(microsecond=0) == s.time_end]
     if not matches:
         return native_time, "native", ""
     if len(matches) != 1:

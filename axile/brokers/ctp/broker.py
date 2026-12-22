@@ -101,6 +101,7 @@ from axile.shared.constants.order_status import OrderStatus
 from axile.shared.constants.trading import OrderType
 from axile.shared.market_data_validation import (
     DEFAULT_QUOTE_MAX_AGE_SECONDS,
+    QUOTE_FUTURE_TOLERANCE_SECONDS,
 )
 from axile.shared.models.account_config import CTPAccountConfig
 
@@ -788,6 +789,8 @@ class CTPBroker(Broker):
                     row, symbol, clock_now().timestamp(), instrument, valuation_source="ctp_snapshot_last_price"
                 )
                 if valuation_quote_error(quote) is not None:
+                    continue
+                if not 0 < quote.timestamp <= (quote.received_at + QUOTE_FUTURE_TOLERANCE_SECONDS) * 1000:
                     continue
                 self._log_quote_time(quote)
                 with self._lock:
