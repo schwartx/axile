@@ -20,6 +20,7 @@ from axile.server.execution.worker_backend.manager import (
     WorkerBackendTimeoutError,
     get_worker_backend_manager,
 )
+from axile.server.repositories import get_account_snapshot
 
 _refreshes: dict[int, tuple[str, asyncio.Task[dict[str, Any]]]] = {}
 
@@ -38,6 +39,25 @@ async def query_account_assets(account: AccountContext) -> UnifiedAccountAssets:
         return await get_worker_backend_manager().get_account_assets(account)
     except WorkerBackendTimeoutError as exc:
         raise TimeoutError("账户资产查询超时") from exc
+
+
+async def refresh_terminated_ctp_assets(account_id: int, execution_id: str) -> None:
+    """终止命令退出后独立查柜台，不把规划持仓或后续账户变化归到本次执行。"""
+    if not try_register_account_asset_refresh(account_id):
+        return
+    try:
+        account = await get_account_snapshot(account_id)
+        if account is None or account.trade_channel != "ctp":
+            return
+        assets = await query_account_assets(account)
+        payload = to_payload(assets, mode="json")
+        if assets.source != "real" or not is_asset_observation(payload):
+            raise ValueError("CTP 未返回真实柜台资产")
+        await save_manual_asset_snapshot(account_id, payload)
+    except Exception:
+        logger.exception("CTP 终止后持仓核对失败 account_id={} execution_id={}", account_id, execution_id)
+    finally:
+        clear_account_asset_refresh(account_id)
 
 
 async def _refresh_and_save(account: AccountContext) -> dict[str, Any]:

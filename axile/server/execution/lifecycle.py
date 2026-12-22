@@ -394,6 +394,7 @@ async def _run_execution_task(
         return
 
     keep_queued = False
+    refresh_ctp = False
     try:
         try:
             record = await runner(execution_id)
@@ -413,6 +414,12 @@ async def _run_execution_task(
                 finished_at=finished_at,
                 termination=termination,
             )
+            refresh_ctp = (
+                state.channel == "ctp"
+                and state.started_at is not None
+                and not termination.forced
+                and record["status"] == ExecutionTaskStatus.TERMINATED
+            )
         except Exception as e:
             from axile.server.execution.records import append_error_execute_record
 
@@ -425,6 +432,12 @@ async def _run_execution_task(
         if not keep_queued:
             _release_execution_slots(account_id, execution_id)
         sync_account_live(account_id)
+
+    # 终态先可见，释放执行槽后再占用互斥的资产查询槽。
+    if refresh_ctp:
+        from axile.server.account_assets import refresh_terminated_ctp_assets
+
+        await refresh_terminated_ctp_assets(account_id, execution_id)
 
 
 async def run_queued_execution(intent: IntentSnapshot) -> None:
