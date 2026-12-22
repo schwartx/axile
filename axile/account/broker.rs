@@ -328,13 +328,13 @@ impl Broker {
         assets: BasisRow,
         prices: &[(&str, f64)],
         facts: &Value,
-        kind: &str,
         keys: &HashMap<String, String>,
     ) -> Result<Prices> {
         self.call(|broker| {
             let py = broker.py();
             let owner = self.runtime.get().unwrap().bind(py);
             let assets = Bound::new(py, PyAssets::view(py, assets)?)?;
+            let pricing = pricing::Pricing::new(owner, assets.as_any())?;
             let candidates: Vec<_> = prices.iter().map(|row| row.0).collect();
             let instruments = self.catalog.get().unwrap().prepare(py, &candidates, keys)?;
             let symbols = prices
@@ -348,9 +348,7 @@ impl Broker {
             for &(symbol, weight) in prices {
                 let rule = pricing::rules(&facts["trade_rules"], symbol, facts["target_mode"] == "quantity");
                 let quote = quotes.call_method1("get", (symbol,))?;
-                let pricing = pricing::price(owner, kind, symbol, weight, assets.as_any(),
-                    &rule, instruments.get(symbol), &quote, None)?;
-                match pricing {
+                match pricing.price(symbol, weight, &rule, instruments.get(symbol), &quote, None)? {
                     Price::Ready(spec, converted) => {
                         let conversion = if let Some(item) = converted {
                             payload(&item.getattr("conversion")?)?

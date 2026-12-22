@@ -68,112 +68,215 @@ pub(in crate::runtime) fn check_volume(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(in crate::runtime) fn price<'py>(
-    owner: &Bound<'py, PyAny>,
-    broker: &str,
-    symbol: &str,
-    weight: f64,
-    assets: &Bound<'py, PyAny>,
-    rule: &Value,
-    instrument: Option<&Instrument>,
-    quote: &Bound<'py, PyAny>,
-    fixed: Option<f64>,
-) -> PyResult<Price<'py>> {
-    let py = owner.py();
-    let mode = rule["sizing_mode"].as_str().unwrap_or("weight");
-    let price = if let Some(price) = fixed {
-        price
-    } else if weight == 0. {
-        0.
-    } else {
-        let (price, error) = if quote.is_none() {
-            (0., Some("缺少行情数据".to_owned()))
-        } else {
-            let q = quote.cast::<crate::runtime::price::PyPrice>()?.get();
-            let stock = crate::runtime::api::account(owner)?.descriptor()["session"] == "cn_stock";
-            (
-                if stock { q.stock_reference_price() } else { q.row.1 },
-                super::context::quote_error(owner, symbol, Some(quote), "sizing")?,
-            )
+// 柜台决定参考价来源，本地股票只沿用整手定量，不套用 GM 的竞价参考价。
+pub(in crate::runtime) struct Pricing<'a, 'py> {
+    owner: &'a Bound<'py, PyAny>,
+    assets: &'a Bound<'py, PyAny>,
+    stock_reference: bool,
+    stock: Option<Stock>,
+    integer_futures: bool,
+}
+
+enum Stock {
+    Gm,
+    Local,
+}
+
+impl Stock {
+    fn specification(&self, symbol: &str, rule: &Value, price: f64) -> PyResult<Specification> {
+        let lot = match self {
+            Self::Gm => rule.get("一手数量"),
+            Self::Local => rule.get("最小交易单位"),
         };
-        if let Some(error) = error {
-            let code = if quote.is_none() {
-                "COMMON.SIZING.MISSING_MARKET_DATA"
-            } else if !price.is_finite() || price <= 0. {
-                "COMMON.SIZING.INVALID_PRICE"
+        let step = match lot {
+            None => 100.,
+            Some(Value::Number(n)) => n.as_f64().unwrap(),
+            Some(Value::Bool(b)) => f64::from(*b),
+            Some(_) if matches!(self, Self::Gm) => 100.,
+            Some(v) => v
+                .as_str()
+                .and_then(|s| s.trim().parse().ok())
+                .ok_or_else(|| PyValueError::new_err("最小交易单位必须是数字"))?,
+        };
+        let kind = match symbol.rsplit_once('.') {
+            Some((_, "SH" | "SZ" | "BJ")) => "stock",
+            _ => "board_lot",
+        };
+        let mode = if rule["sizing_mode"] == "quantity" {
+            "quantity"
+        } else {
+            "weight"
+        };
+        Ok((
+            kind.into(),
+            mode.into(),
+            price,
+            1.,
+            Some(step),
+            None,
+            None,
+            None,
+            None,
+        ))
+    }
+}
+
+impl<'a, 'py> Pricing<'a, 'py> {
+    pub(in crate::runtime) fn new(
+        owner: &'a Bound<'py, PyAny>,
+        assets: &'a Bound<'py, PyAny>,
+    ) -> PyResult<Self> {
+        let account = crate::runtime::api::account(owner)?;
+        let descriptor = account.descriptor();
+        let stock = if account.broker_type == "gm" {
+            Some(Stock::Gm)
+        } else if descriptor["signal"] == true
+            && owner.getattr("broker")?.getattr("stock")?.is_truthy()?
+        {
+            Some(Stock::Local)
+        } else {
+            None
+        };
+        Ok(Self {
+            owner,
+            assets,
+            stock_reference: descriptor["session"] == "cn_stock",
+            stock,
+            integer_futures: account.broker_type == "tq",
+        })
+    }
+
+    pub(in crate::runtime) fn price(
+        &self,
+        symbol: &str,
+        weight: f64,
+        rule: &Value,
+        instrument: Option<&Instrument>,
+        quote: &Bound<'py, PyAny>,
+        fixed: Option<f64>,
+    ) -> PyResult<Price<'py>> {
+        let owner = self.owner;
+        let assets = self.assets;
+        let py = owner.py();
+        let mode = rule["sizing_mode"].as_str().unwrap_or("weight");
+        let price = if let Some(price) = fixed {
+            price
+        } else if weight == 0. {
+            0.
+        } else {
+            let (price, error) = if quote.is_none() {
+                (0., Some("缺少行情数据".to_owned()))
             } else {
-                "COMMON.MARKET_DATA.UNAVAILABLE"
+                let q = quote.cast::<crate::runtime::price::PyPrice>()?.get();
+                (
+                    if self.stock_reference {
+                        q.stock_reference_price()
+                    } else {
+                        q.row.1
+                    },
+                    super::context::quote_error(owner, symbol, Some(quote), "sizing")?,
+                )
             };
-            let equity = assets.getattr("total_asset")?.extract()?;
-            let size = Sizing {
-                mode: mode.into(),
-                weight: if mode == "quantity" { 0. } else { weight },
-                price: None,
-                multiplier: None,
-                minimum: None,
-                values: (
-                    equity,
-                    (mode == "quantity").then_some(weight),
+            if let Some(error) = error {
+                let code = if quote.is_none() {
+                    "COMMON.SIZING.MISSING_MARKET_DATA"
+                } else if !price.is_finite() || price <= 0. {
+                    "COMMON.SIZING.INVALID_PRICE"
+                } else {
+                    "COMMON.MARKET_DATA.UNAVAILABLE"
+                };
+                let equity = assets.getattr("total_asset")?.extract()?;
+                let size = Sizing {
+                    mode: mode.into(),
+                    weight: if mode == "quantity" { 0. } else { weight },
+                    price: None,
+                    multiplier: None,
+                    minimum: None,
+                    values: (
+                        equity,
+                        (mode == "quantity").then_some(weight),
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        code,
+                    ),
+                };
+                let rejection = super::output::TargetSizingDecision::from_sizing(py, symbol, size)?;
+                return Ok(Price::Rejected(
+                    Bound::new(py, rejection)?.into_any(),
+                    Some(error),
+                ));
+            }
+            price
+        };
+        if let Some(row) = instrument {
+            let (kind, mode, step, precision) = if self.integer_futures {
+                ("integer_futures", mode, 1., None)
+            } else {
+                let step = rule["最小交易单位"].as_f64().unwrap_or(1.);
+                let precision = rule["quantity_precision"]
+                    .as_i64()
+                    .map(i32::try_from)
+                    .transpose()
+                    .map_err(|_| PyValueError::new_err("数量精度超出范围"))?;
+                (
+                    "futures",
+                    if mode == "quantity" { mode } else { "weight" },
+                    step,
+                    precision,
+                )
+            };
+            return Ok(Price::Ready(
+                (
+                    kind.into(),
+                    mode.into(),
+                    price,
+                    row.multiplier,
+                    Some(step),
+                    precision,
                     None,
                     None,
                     None,
-                    None,
-                    None,
-                    None,
-                    code,
                 ),
-            };
-            let rejection = super::output::TargetSizingDecision::from_sizing(py, symbol, size)?;
-            return Ok(Price::Rejected(
-                Bound::new(py, rejection)?.into_any(),
-                Some(error),
+                None,
             ));
         }
-        price
-    };
-    if let Some(row) = instrument {
-        let (kind, mode, step, precision) = if broker == "tq" {
-            ("integer_futures", mode, 1., None)
-        } else {
-            let step = rule["最小交易单位"].as_f64().unwrap_or(1.);
-            let precision = rule["quantity_precision"]
-                .as_i64()
-                .map(i32::try_from)
-                .transpose()
-                .map_err(|_| PyValueError::new_err("数量精度超出范围"))?;
-            (
-                "futures",
-                if mode == "quantity" { mode } else { "weight" },
-                step,
-                precision,
-            )
-        };
-        return Ok(Price::Ready(
-            (
-                kind.into(),
-                mode.into(),
-                price,
-                row.multiplier,
-                Some(step),
-                precision,
+        if let Some(stock) = &self.stock {
+            return Ok(Price::Ready(
+                stock.specification(symbol, rule, price)?,
                 None,
-                None,
-                None,
-            ),
-            None,
-        ));
+            ));
+        }
+        let plugin = py.import("axile.shared.pricing")?;
+        let spec = plugin.call_method1(
+            "sizing_inputs",
+            (owner, symbol, weight, price, assets, json_to_py(py, rule)?),
+        )?;
+        if !spec.is_instance(&plugin.getattr("Pricing")?)? {
+            return Ok(Price::Rejected(spec, None));
+        }
+        let conversion = spec.is_instance(&plugin.getattr("ConvertedPricing")?)?;
+        Ok(Price::Ready(spec.extract()?, conversion.then_some(spec)))
     }
-    let plugin = py.import("axile.shared.pricing")?;
-    let spec = plugin.call_method1(
-        "sizing_inputs",
-        (owner, symbol, weight, price, assets, json_to_py(py, rule)?),
-    )?;
-    if !spec.is_instance(&plugin.getattr("Pricing")?)? {
-        return Ok(Price::Rejected(spec, None));
-    }
-    let conversion = spec.is_instance(&plugin.getattr("ConvertedPricing")?)?;
-    Ok(Price::Ready(spec.extract()?, conversion.then_some(spec)))
+}
+
+#[test]
+fn stock_sizing_keeps_broker_lots_and_target_mode() {
+    let rules = json!({"一手数量": 200, "最小交易单位": "50", "sizing_mode": "quantity"});
+    let gm = Stock::Gm.specification("920000.BJ", &rules, 10.).unwrap();
+    let local = Stock::Local
+        .specification("600000.SH", &rules, 10.)
+        .unwrap();
+    assert_eq!((&*gm.0, &*gm.1, gm.4), ("stock", "quantity", Some(200.)));
+    assert_eq!(local.4, Some(50.));
+    let other = Stock::Local.specification("other", &json!({}), 0.).unwrap();
+    assert_eq!(
+        (&*other.0, &*other.1, other.4),
+        ("board_lot", "weight", Some(100.))
+    );
 }
 
 pub(in crate::runtime) fn quotes<'py>(
@@ -236,21 +339,12 @@ pub(in crate::runtime) fn size_weights<'py>(
     let mut inputs = Vec::new();
     let mut conversions = Vec::new();
     let empty = json!({});
+    let pricing = Pricing::new(owner, assets)?;
     for (raw, symbol, weight, instrument) in &rows {
         let quote = cache
             .get_item((*symbol, reference.is_some()))?
             .unwrap_or_else(|| py.None().into_bound(py));
-        match price(
-            owner,
-            &account.broker_type,
-            symbol,
-            *weight,
-            assets,
-            &empty,
-            *instrument,
-            &quote,
-            None,
-        )? {
+        match pricing.price(symbol, *weight, &empty, *instrument, &quote, None)? {
             Price::Ready(spec, converted) => {
                 if let Some(item) = converted {
                     conversions.push((raw.to_string(), item));

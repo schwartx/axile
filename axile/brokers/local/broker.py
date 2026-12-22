@@ -155,11 +155,8 @@ class LocalBroker(Broker):
         return self.quotes[symbol].price_tick or (0.01 if self.stock else None)
 
     def sizing_inputs(self, symbol, price, rule):
-        """按交易市场提供委托手数和合约乘数。"""
+        """为本地合约模拟提供交易单位和合约乘数。"""
         mode = "quantity" if rule.get("sizing_mode") == "quantity" else "weight"
-        if self.stock:
-            kind = "stock" if symbol.endswith((".SH", ".SZ", ".BJ")) else "board_lot"
-            return Pricing(kind, mode, price, step=float(rule.get("最小交易单位", 100)))
         simulation = self._contracts()
         simulation.prepare([symbol])
         contract = simulation.contract(symbol)

@@ -45,7 +45,6 @@ from axile.brokers.contracts import (
 )
 from axile.brokers.ctp import bind_broker as _bind_ctp
 from axile.brokers.ctp_input_validation import validate_cancel as validate_ctp_cancel
-from axile.brokers.gm import sizing_inputs as gm_sizing_inputs
 from axile.brokers.gm_sessions import GMSessionSettings
 from axile.brokers.schedule_clock import (
     CN_FUTURES_WINDOWS,
@@ -457,7 +456,6 @@ def _gm_plugin() -> BrokerPlugin:
         bind_broker=_bind_gm,
         read_assets=_read_gm,
         trading_day_source="date",
-        sizing_inputs=gm_sizing_inputs,
         configure_market_data=_configure_gm_market_data,
         required_modules=("gm",),
         install_extra="gm",

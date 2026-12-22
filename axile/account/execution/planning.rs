@@ -271,7 +271,7 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
     let offset = model.eq("offset")?;
     let inputs = &run.inputs;
     let assets = run.snapshot.lock().unwrap().clone_ref(py);
-    let kind = &run.session.identity.broker_type;
+    let pricing = pricing::Pricing::new(owner, assets.bind(py).as_any())?;
     let candidates = cmd.planning_inputs(inputs.quantity && offset);
     let symbols: Vec<_> = candidates.iter().map(|row| row.0).collect();
     let mut instruments = run.catalog.prepare(py, &symbols, &inputs.trade_keys)?;
@@ -281,7 +281,7 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
         let rule = pricing::rules(&inputs.trade_rules, symbol, inputs.quantity);
         let instrument = instruments.remove(symbol);
         let spec = if probe {
-            match pricing::price(owner, kind, symbol, weight, assets.bind(py).as_any(), &rule,
+            match pricing.price(symbol, weight, &rule,
                 instrument.as_ref(), py.None().bind(py), Some(0.))? {
                 Price::Ready(spec, _) => Some(spec),
                 Price::Rejected(..) => None,
@@ -306,7 +306,7 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
         } else {
             None
         };
-        let priced = pricing::price(owner, kind, symbol, weight, assets.bind(py).as_any(), &rule,
+        let priced = pricing.price(symbol, weight, &rule,
             instrument.as_ref(), &quote, fixed)?;
         let config = algorithm(py, run, symbol)?;
         let name = config["method"]
