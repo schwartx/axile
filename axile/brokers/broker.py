@@ -298,8 +298,6 @@ class Broker(ABC):
 
     def pending_orders(self, symbol=None):
         """核对委托后返回对应品种的账本视图。"""
-        if symbol is not None:
-            symbol = self.account.plugin.canonicalize_symbol(symbol)
         self.refresh_orders(symbol)
         return self.account.ledger.pending(symbol)
 
@@ -315,7 +313,7 @@ class Broker(ABC):
 
     def order_trades(self, symbol, order_id, reservation=None):
         """按规范标的和委托号读取逐笔。"""
-        return self._query_trades(self.account.plugin.canonicalize_symbol(symbol), order_id, reservation)
+        return self._query_trades(symbol, order_id, reservation)
 
     def _query_trades(self, symbol, order_id, reservation):
         return dispatch(

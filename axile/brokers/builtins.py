@@ -51,7 +51,6 @@ from axile.brokers.schedule_clock import (
 )
 from axile.brokers.simulation import simulation_account_preset
 from axile.brokers.tq import bind_broker as _bind_tq
-from axile.shared.china_futures import axile_symbol
 from axile.shared.futures_close_policy import close_capability
 from axile.shared.models.account_config import BaseAccountConfig, CTPAccountConfig, GMAccountConfig, TQAccountConfig
 from axile.shared.order_param_model import OrderParamModel
@@ -324,7 +323,6 @@ def _ctp_plugin() -> BrokerPlugin:
         install_extra="ctp",
         max_parallel_symbols=None,
         order_param_model=OrderParamModel.OFFSET,
-        canonicalize_symbol=axile_symbol,
         signal_contract=signal_contract_rules,
     )
 
@@ -581,7 +579,6 @@ def _tq_plugin() -> BrokerPlugin:
         install_extra="tqsdk",
         max_parallel_symbols=None,
         order_param_model=OrderParamModel.OFFSET,
-        canonicalize_symbol=axile_symbol,
         signal_contract=signal_contract_rules,
     )
 

@@ -328,15 +328,17 @@ impl Broker {
         assets: BasisRow,
         prices: &[(&str, f64)],
         facts: &Value,
-        keys: &HashMap<String, String>,
     ) -> Result<Prices> {
         self.call(|broker| {
             let py = broker.py();
             let owner = self.runtime.get().unwrap().bind(py);
             let assets = Bound::new(py, PyAssets::view(py, assets)?)?;
             let pricing = pricing::Pricing::new(owner, assets.as_any())?;
-            let candidates: Vec<_> = prices.iter().map(|row| row.0).collect();
-            let instruments = self.catalog.get().unwrap().prepare(py, &candidates, keys)?;
+            let instruments = self
+                .catalog
+                .get()
+                .unwrap()
+                .prepare(py, prices.iter().map(|row| row.0))?;
             let symbols = prices
                 .iter()
                 .filter(|(_, w)| *w != 0.)

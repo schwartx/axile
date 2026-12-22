@@ -7,7 +7,7 @@ use axile_accounting::sizing::{Sizing, Specification};
 use axile_storage::python::json_to_py;
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 use serde_json::{json, Value};
-use std::{borrow::Cow, collections::HashMap, sync::LazyLock};
+use std::{borrow::Cow, sync::LazyLock};
 
 pub(in crate::runtime) enum Price<'py> {
     Ready(Specification, Option<Bound<'py, PyAny>>),
@@ -322,28 +322,25 @@ pub(in crate::runtime) fn size_weights<'py>(
     reference: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let owner = account.broker.runtime.get().unwrap().bind(py);
-    let names: Vec<String> = weights.keys().extract()?;
-    let keys: Vec<_> = names.iter().map(String::as_str).collect();
+    let rows = weights
+        .iter()
+        .map(|(symbol, weight)| Ok((symbol.extract::<String>()?, weight.extract::<f64>()?)))
+        .collect::<PyResult<Vec<_>>>()?;
     let instruments = account
         .broker
         .catalog
         .get()
         .unwrap()
-        .prepare(py, &keys, &HashMap::new())?;
+        .prepare(py, rows.iter().map(|(symbol, _)| symbol.as_str()))?;
     let mut pending = Vec::new();
-    let mut rows = Vec::new();
-    for raw in &names {
-        let instrument = instruments.get(raw);
-        let symbol = instrument.map_or(raw.as_str(), |row| row.symbol.as_str());
-        let weight: f64 = weights.get_item(raw)?.unwrap().extract()?;
-        if weight != 0. && !cache.contains((symbol, reference.is_some()))? {
+    for (symbol, weight) in &rows {
+        if *weight != 0. && !cache.contains((symbol, reference.is_some()))? {
             if let Some(read) = reference {
                 cache.set_item((symbol, true), read.call1((symbol,))?)?;
             } else {
-                pending.push(symbol);
+                pending.push(symbol.as_str());
             }
         }
-        rows.push((raw, symbol, weight, instrument));
     }
     if !pending.is_empty() {
         for (symbol, quote) in
@@ -356,14 +353,15 @@ pub(in crate::runtime) fn size_weights<'py>(
     let mut conversions = Vec::new();
     let empty = json!({});
     let pricing = Pricing::new(owner, assets)?;
-    for (raw, symbol, weight, instrument) in &rows {
-        let tick = quote(cache, (*symbol, reference.is_some()))?;
-        match pricing.price(symbol, *weight, &empty, *instrument, tick.as_ref(), None)? {
+    for (symbol, weight) in rows {
+        let tick = quote(cache, (&symbol, reference.is_some()))?;
+        let instrument = instruments.get(&symbol);
+        match pricing.price(&symbol, weight, &empty, instrument, tick.as_ref(), None)? {
             Price::Ready(spec, converted) => {
                 if let Some(item) = converted {
-                    conversions.push((raw.to_string(), item));
+                    conversions.push((symbol.clone(), item));
                 }
-                inputs.push((symbol.to_string(), *weight, spec));
+                inputs.push((symbol, weight, spec));
             }
             Price::Rejected(row, _) => {
                 return Err(PyValueError::new_err(format!(
@@ -374,7 +372,7 @@ pub(in crate::runtime) fn size_weights<'py>(
         }
     }
     let book = account.broker.ledger.bind(py).cast::<Ledger>()?;
-    let result = super::executor::weight_decisions(book, inputs, names)?;
+    let result = super::executor::preview_weights(book, inputs)?;
     for (symbol, spec) in conversions {
         spec.call_method1("annotate", (result.get_item(symbol)?.unwrap(),))?;
     }

@@ -6,7 +6,7 @@ from importlib import metadata
 from threading import RLock
 
 from axile.brokers.connection_progress import connection_progress_scope
-from axile.brokers.contracts import BrokerPlugin, CanonicalizeSymbol, _identity_symbol
+from axile.brokers.contracts import BrokerPlugin
 from axile.shared.serialization import from_payload, parse_input
 
 ENTRY_POINT_GROUP = "axile.brokers"
@@ -167,14 +167,6 @@ def find_broker_plugin(broker_type: str) -> BrokerPlugin | None:
         return None
     _ensure_loaded()
     return _registry.get(str(broker_type).strip().lower())
-
-
-def symbol_converter(broker_type: str) -> CanonicalizeSymbol | None:
-    """一批目标只查询一次插件，仅向原生规划器返回有实际转换的函数。"""
-    plugin = find_broker_plugin(broker_type)
-    if plugin is None or plugin.canonicalize_symbol is _identity_symbol:
-        return None
-    return plugin.canonicalize_symbol
 
 
 def list_brokers() -> tuple[BrokerPlugin, ...]:

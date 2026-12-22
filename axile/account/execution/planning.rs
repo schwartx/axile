@@ -9,7 +9,7 @@ use axile_storage::python::json_to_py;
 use pyo3::{
     exceptions::{PyTypeError, PyValueError},
     prelude::*,
-    types::{PyDict, PyTuple},
+    types::{PyBool, PyDict, PyTuple},
 };
 use serde_json::Value;
 use std::{
@@ -38,7 +38,6 @@ pub(super) struct Inputs {
     pub product_algorithms: Value,
     pub trade_rules: Value,
     pub futures_close_policy: crate::futures_close::FuturesClosePolicy,
-    pub trade_keys: HashMap<String, String>,
     pub stock_session: Option<Py<super::context::StockSession>>,
 }
 
@@ -54,8 +53,7 @@ pub(crate) fn deadlines(market: Market, symbols: Vec<String>) -> Result<engine::
     for symbol in symbols {
         let unknown = || format!("{symbol} 未配置合约交易时段");
         // 风控范围可以写品种代码，报单窗口只接受带月份的合约。
-        let local = symbol.rsplit('.').next().unwrap_or_default();
-        axile_accounting::futures::contract_prefix(local).ok_or_else(unknown)?;
+        axile_accounting::futures::contract_prefix(&symbol).ok_or_else(unknown)?;
         let (_, _, windows) =
             axile_accounting::china_futures::scope(&symbol).ok_or_else(unknown)?;
         if let Some(stop) = windows
@@ -79,12 +77,25 @@ pub(crate) fn position_targets<'py>(
     risk_symbols: Vec<String>,
     broker_type: &str,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let target = target.map(|t| super::payload(t.as_any())).transpose()?;
-    let mut fields = serde_json::json!({"curr_target":target,"held":held,
-        "forbidden_symbols":forbidden_symbols,"risk_symbols":risk_symbols});
-    let (controls, _) = crate::runtime::symbols::resolve(broker_type, &mut fields, None)?;
-    let held = codes(&fields, "held");
-    let plan = targets(&fields, controls, HashSet::new())?;
+    let mut current = Vec::new();
+    if let Some(target) = target {
+        for (symbol, value) in target.iter() {
+            let weight = value
+                .extract::<f64>()
+                .ok()
+                .filter(|n| n.is_finite() && !value.is_instance_of::<PyBool>())
+                .ok_or_else(|| PyValueError::new_err("目标数量无效"))?;
+            current.push((symbol.extract()?, weight));
+        }
+    }
+    let plan = engine::Targets::from((
+        current,
+        Vec::new(),
+        HashSet::new(),
+        forbidden_symbols.into_iter().collect(),
+        risk_symbols.into_iter().collect(),
+        crate::instrument::domestic(broker_type),
+    ));
     let result = PyDict::new(py);
     for (symbol, weight, ..) in plan.candidates(&held, |_| true) {
         result.set_item(symbol, weight)?;
@@ -93,20 +104,31 @@ pub(crate) fn position_targets<'py>(
 }
 
 pub(in crate::runtime) fn codes(fields: &Value, name: &str) -> HashSet<String> {
-    fields[name].as_array().unwrap().iter()
-        .map(|v| v.as_str().unwrap().to_owned()).collect()
+    fields[name]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|v| v.as_str().unwrap().to_owned())
+        .collect()
 }
 
-pub(in crate::runtime) fn targets(facts: &Value, controls: bool, closed: HashSet<String>) -> crate::runtime::Result<engine::Targets> {
+pub(in crate::runtime) fn targets(
+    facts: &Value,
+    futures: bool,
+    closed: HashSet<String>,
+) -> crate::runtime::Result<engine::Targets> {
     let mut current = Vec::new();
     for (symbol, value) in facts["curr_target"].as_object().unwrap() {
         let weight = value.as_f64().ok_or_else(|| crate::runtime::Error::invalid("目标数量无效"))?;
         current.push((symbol.clone(), weight));
     }
     Ok(engine::Targets::from((
-        current, facts["last_target"].as_object().unwrap().keys().cloned().collect(),
-        closed, codes(facts, "forbidden_symbols"),
-        codes(facts, "risk_symbols"), controls,
+        current,
+        facts["last_target"].as_object().unwrap().keys().cloned().collect(),
+        closed,
+        codes(facts, "forbidden_symbols"),
+        codes(facts, "risk_symbols"),
+        futures,
     )))
 }
 
@@ -114,10 +136,10 @@ pub(super) fn prepare_plan(
     held: HashSet<String>,
     facts: &serde_json::Value,
     clearing: bool,
-    product_controls: bool,
+    futures: bool,
     market: Market,
 ) -> crate::runtime::Result<PreparedExecution> {
-    let mut targets = targets(facts, product_controls, codes(facts, "portfolio_closed_symbols"))?;
+    let mut targets = targets(facts, futures, codes(facts, "portfolio_closed_symbols"))?;
     let rows = targets.candidates(&held, |_| true);
     let symbols = rows.iter().filter(|r| !r.3).map(|r| r.0.clone()).collect();
     let deadlines = Arc::new(deadlines(market, symbols).map_err(crate::runtime::Error::invalid)?);
@@ -139,7 +161,7 @@ fn night_plan_excludes_day_only_holdings_and_stops_at_gold_close() {
     let midnight = 86400;
     let close = midnight + 95400;
     let market = ("cn_futures".into(), true, midnight, 22 * 60, Some(close));
-    let plan = prepare_plan(HashSet::from(["IF2609".into()]), &facts, false, false, market).unwrap();
+    let plan = prepare_plan(HashSet::from(["IF2609".into()]), &facts, false, true, market).unwrap();
     assert_eq!(plan.start.targets.closed_symbols(), ["IF2609"]);
     assert!(!allows(&plan.deadlines, "IF2609", (midnight + 22 * 3600) as f64));
     assert!(allows(&plan.deadlines, "au2612", (close - 1) as f64));
@@ -244,8 +266,7 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
     let assets = run.snapshot.lock().unwrap().clone_ref(py);
     let pricing = pricing::Pricing::new(owner, assets.bind(py).as_any())?;
     let candidates = cmd.planning_inputs(inputs.quantity && offset);
-    let symbols: Vec<_> = candidates.iter().map(|row| row.0).collect();
-    let mut instruments = run.catalog.prepare(py, &symbols, &inputs.trade_keys)?;
+    let mut instruments = run.catalog.prepare(py, candidates.iter().map(|row| row.0))?;
     let mut facts = HashMap::new();
     let mut rows = Vec::new();
     for (symbol, weight, probe) in candidates {
