@@ -352,11 +352,7 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
         } else {
             None
         };
-        let rule = json_to_py(py, &rule)?.into_bound(py);
-        let session = &inputs.stock_session;
-        if !session.is_null() {
-            rule.set_item("stock_session", json_to_py(py, session)?)?;
-        }
+        let rule = json_to_py(py, &rule)?;
         let resolved = resolve_algorithm(run, config, name, &model)?;
         let option_exercise = resolved.option_exercise;
         let (tick, policy, bounds) = if offset {
@@ -378,7 +374,7 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
             strategy.tick = tick;
             strategy.instrument = instrument.map(|row| (row, cap));
             strategy.algorithm = Some(resolved);
-            strategy.rules = rule.clone().unbind();
+            strategy.rules = rule;
         }
         plans.push(
             build_plan((

@@ -157,6 +157,7 @@ impl Run {
                     engine: Arc::new(engine),
                     key: key.into(),
                     inputs,
+                    stock_session: pyo3::sync::PyOnceLock::new(),
                     session,
                     control,
                     completed: Default::default(),
