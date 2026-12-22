@@ -2,6 +2,7 @@
 use super::codec::member;
 use super::{assets::PyAssets, driver::Run, ledger::snapshot, payload};
 use axile_accounting::{
+    assets::Conversion,
     conclusion,
     engine::{ResultRow, Summary},
     sizing::Sizing,
@@ -66,7 +67,7 @@ pub(crate) struct TargetSizingDecision {
 
 impl TargetSizingDecision {
     pub(in crate::runtime) fn payload(&self, py: Python<'_>) -> PyResult<Value> {
-        let mut row = sizing_row(&self.symbol, &self.sizing, Value::Null);
+        let mut row = sizing_row(&self.symbol, &self.sizing, None, "");
         row["status"] = payload(self.status.bind(py))?;
         row["reason_code"] = self.reason_code().into();
         if let Some(conversion) = &self.value_conversion {
@@ -75,14 +76,25 @@ impl TargetSizingDecision {
         Ok(row)
     }
 
-    pub(super) fn from_sizing(py: Python<'_>, symbol: &str, sizing: Sizing) -> PyResult<Self> {
+    pub(super) fn from_sizing(
+        py: Python<'_>, symbol: &str, sizing: Sizing, conversion: Option<&Conversion>, broker: &str,
+    ) -> PyResult<Self> {
         let status = if sizing.values.2.is_some() { "SIZED" } else { "UNAVAILABLE" };
+        let value_conversion = if sizing.values.2.is_some() {
+            super::codec::evidence(py, conversion)?.map(Py::into_any)
+        } else {
+            None
+        };
+        let reason = match sizing_reason(broker, sizing.values.8) {
+            std::borrow::Cow::Owned(code) => Some(code),
+            _ => None,
+        };
         Ok(Self {
             sizing,
             symbol: symbol.to_owned(),
             status: member(py, "TargetSizingStatus", status)?.unbind(),
-            value_conversion: None,
-            reason: None,
+            value_conversion,
+            reason,
         })
     }
 }
@@ -137,7 +149,17 @@ sizing_fields! {
     min_notional, set_min_notional: Option<f64> = values.7;
 }
 
-pub(in crate::runtime) fn sizing_row(symbol: &str, size: &Sizing, conversion: Value) -> Value {
+pub(in crate::runtime) fn sizing_reason<'a>(broker: &str, code: &'a str) -> std::borrow::Cow<'a, str> {
+    match code {
+        "MISSING_QUANTITY_STEP" | "PURE_REDUCE_BELOW_MIN_NOTIONAL" | "BELOW_MIN_NOTIONAL" =>
+            format!("{}.SIZING.{code}", broker.to_ascii_uppercase()).into(),
+        _ => code.into(),
+    }
+}
+
+pub(in crate::runtime) fn sizing_row(
+    symbol: &str, size: &Sizing, conversion: Option<&Conversion>, broker: &str,
+) -> Value {
     let (equity, raw, target, current, step, unit, value, minimum, reason) = size.values;
     json!({
         "symbol":symbol, "sizing_mode":size.mode, "account_weight":number_value(size.weight),
@@ -145,9 +167,9 @@ pub(in crate::runtime) fn sizing_row(symbol: &str, size: &Sizing, conversion: Va
         "unit_multiplier":number(size.multiplier), "unit_notional":number(unit),
         "target_notional":number(value), "raw_quantity":number(raw), "target_quantity":number(target),
         "current_quantity":number(current), "quantity_step":number(step), "min_quantity":number(size.minimum),
-        "min_notional":number(minimum), "reason_code":reason,
+        "min_notional":number(minimum), "reason_code":sizing_reason(broker, reason),
         "status":if target.is_some() {"SIZED"} else {"UNAVAILABLE"},
-        "value_conversion":if target.is_some() {conversion} else {Value::Null}
+        "value_conversion":conversion.filter(|_| target.is_some()).map(snapshot::conversion)
     })
 }
 
@@ -200,16 +222,11 @@ pub(super) fn result(
                 }
             }
         }
+        let broker = &run.session.identity.broker_type;
         fields["sizing"] = if let Some(rejection) = strategy.and_then(|s| s.rejection.as_ref()) {
-            payload(rejection.bind(py))?
+            sizing_row(symbol, rejection, None, broker)
         } else if let Some(size) = sizing {
-            let conversion = strategy
-                .and_then(|s| s.conversion.as_ref())
-                .filter(|_| size.values.2.is_some())
-                .map(|item| payload(item.bind(py)))
-                .transpose()?
-                .unwrap_or(Value::Null);
-            sizing_row(symbol, &size, conversion)
+            sizing_row(symbol, &size, strategy.and_then(|s| s.conversion.as_deref()), broker)
         } else {
             Value::Null
         };

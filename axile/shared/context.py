@@ -134,7 +134,7 @@ class Context:
             PortfolioTarget.validate_targets(weights),
             self.account,
             self._quotes,
-            self._reference_quote_reader if self._use_reference_quotes else None,
+            self._use_reference_quotes and self._reference_quote_reader is not None,
         )
 
     @property

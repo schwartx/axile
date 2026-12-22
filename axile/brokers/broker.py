@@ -15,7 +15,7 @@ from axile.brokers.connection_progress import connection_progress_scope
 from axile.brokers.connection_state import ConnectionMonitor
 from axile.brokers.orders import deliver_trades, sync_orders
 from axile.brokers.replay_actions import record_quote
-from axile.shared._native._trading import AccountQuotes, dispatch
+from axile.shared._native._trading import AccountQuotes, InstrumentRules, dispatch
 from axile.shared.order_param_model import OrderParamModel
 from axile.shared.serialization import to_payload
 from axile.shared.termination import ExecutionTerminated
@@ -256,9 +256,12 @@ class Broker(ABC):
         """分别读取必要行情和参考行情。"""
         return (self.read_quotes(symbols) if symbols else {}), {}
 
-    def tick_size(self, symbol, quote):
-        """读取当前合约的最小价格步长。"""
-        return self.get_tick_size(symbol)
+    def instrument_rules(self, symbols: list[str]) -> dict[str, InstrumentRules]:
+        """按批读取合约规格，不接收目标、账户资产或调仓参数。"""
+        return {
+            symbol: InstrumentRules(tick=self.get_tick_size(symbol), min_notional=self.get_min_notional(symbol))
+            for symbol in symbols
+        }
 
     def subscribe_quotes(self, symbols):
         """订阅行情并取得首帧。"""

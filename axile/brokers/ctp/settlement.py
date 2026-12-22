@@ -309,7 +309,7 @@ def query_repair_trades(runtime) -> list[dict]:
     return list(trades.values())
 
 
-def get_valuation_quote(runtime, symbol: str) -> PriceData:
+def get_valuation_quote(runtime, symbol: str, instrument=None) -> PriceData:
     """读取最近有效的参考价格，缓存缺价时限时查询柜台快照。"""
     broker = runtime.broker
     validate_instrument(symbol)
@@ -317,7 +317,8 @@ def get_valuation_quote(runtime, symbol: str) -> PriceData:
         broker._require_session_ready()
         quote = broker.quotes.last(symbol)
     if validate_quote(quote, now=broker.market_data_now(), max_age=float("inf"), purpose="sizing"):
-        instrument = broker.instruments([symbol])[symbol]
+        if instrument is None:
+            instrument = broker.instruments([symbol])[symbol]
         quote = dispatch(
             runtime,
             "ReqQryDepthMarketData",
@@ -327,7 +328,7 @@ def get_valuation_quote(runtime, symbol: str) -> PriceData:
         if error := validate_quote(quote, now=broker.market_data_now(), max_age=float("inf"), purpose="sizing"):
             raise ValueError(f"无法获取 CTP 参考行情: {symbol}，{error}")
     assert quote is not None
-    quote_exchange = quote.exchange_id or broker.instruments([symbol])[symbol].exchange
+    quote_exchange = quote.exchange_id or (instrument or broker.instruments([symbol])[symbol]).exchange
     return quote.updated(valuation_reference=True, **({"exchange_id": quote_exchange} if quote_exchange else {}))
 
 

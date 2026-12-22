@@ -110,13 +110,13 @@ pub(super) fn perform(slf: &Bound<'_, Run>, cmd: &Arc<Command>) -> PyResult<Repl
     match action {
         Action::Plan(_) => return planning::plan(py, run, cmd),
         Action::Subscribe(symbols) => {
-            let quotes = owner
+            let mut quotes = owner
                 .getattr("broker")?
                 .call_method1("subscribe_quotes", (symbols,))?
-                .cast_into::<PyDict>()?;
+                .extract::<pricing::Quotes>()?;
+            let mut strategies = run.strategies.lock().unwrap();
             for symbol in symbols {
-                let initial = pricing::quote(&quotes, symbol)?;
-                let mut strategies = run.strategies.lock().unwrap();
+                let initial = quotes.remove(symbol).flatten();
                 let strategy = strategies.get_mut(symbol)
                     .ok_or_else(|| pyo3::exceptions::PyKeyError::new_err(symbol.clone()))?;
                 strategy.initial = initial;

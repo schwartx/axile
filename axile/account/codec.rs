@@ -139,10 +139,10 @@ pub(super) fn decode_index(py: Python<'_>, row: Index) -> PyResult<Py<PyDict>> {
 
 #[pyfunction]
 pub(super) fn decode_conversion(py: Python<'_>, value: Option<Conversion>) -> PyResult<Option<Py<PriceValueConversion>>> {
-    evidence(py, &value)
+    evidence(py, value.as_ref())
 }
 
-pub(crate) fn evidence(py: Python<'_>, value: &Option<Conversion>) -> PyResult<Option<Py<PriceValueConversion>>> {
+pub(crate) fn evidence(py: Python<'_>, value: Option<&Conversion>) -> PyResult<Option<Py<PriceValueConversion>>> {
     let Some(value) = value else { return Ok(None) };
     Ok(Some(Py::new(py, PriceValueConversion {
         price_currency: value.0.clone(),

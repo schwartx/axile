@@ -8,10 +8,9 @@ use super::{
     pb, Error, Result,
 };
 use axile_accounting::engine::{Action, Cleanup};
-use axile_accounting::sizing::Specification;
 use axile_accounting::{
     activity::{OrderRow, TradeRow},
-    assets::BasisRow,
+    assets::Header,
     resident::Key,
 };
 use axile_storage::python::json_to_py;
@@ -44,10 +43,7 @@ impl Progress {
     }
 }
 
-pub(crate) type Prices = (
-    Vec<(String, f64, Specification, Value)>,
-    HashMap<String, Value>,
-);
+pub(super) type Prices = (Vec<pricing::PricedTarget>, HashMap<String, Value>);
 
 impl Broker {
     pub fn new() -> Self {
@@ -323,17 +319,16 @@ impl Broker {
     pub(super) fn account_mark(&self) -> Result<Value> {
         self.call(|broker| payload(&broker.getattr("account_mark")?))
     }
-    pub(super) fn sizing_inputs(
+    pub(super) fn plan_prices(
         &self,
-        assets: BasisRow,
+        assets: &Header,
         prices: &[(&str, f64)],
         facts: &Value,
     ) -> Result<Prices> {
         self.call(|broker| {
             let py = broker.py();
             let owner = self.runtime.get().unwrap().bind(py);
-            let assets = Bound::new(py, PyAssets::view(py, assets)?)?;
-            let pricing = pricing::Pricing::new(owner, assets.as_any())?;
+            let account = super::api::account(owner)?;
             let instruments = self
                 .catalog
                 .get()
@@ -344,7 +339,8 @@ impl Broker {
                 .filter(|(_, w)| *w != 0.)
                 .map(|(s, _)| *s)
                 .collect::<Vec<_>>();
-            let quotes = pricing::quotes(broker, symbols, !instruments.is_empty())?;
+            let mut quotes = pricing::quotes(broker, symbols, !instruments.is_empty())?;
+            let pricing = pricing::Pricing::new(&account, broker, assets, prices.iter().copied(), &quotes)?;
             let mut inputs = Vec::new();
             let mut rejected = HashMap::new();
             for &(symbol, weight) in prices {
@@ -352,7 +348,7 @@ impl Broker {
                     facts["trade_rules"].get(symbol),
                     facts["target_mode"] == "quantity",
                 );
-                let quote = pricing::quote(&quotes, symbol)?;
+                let quote = quotes.remove(symbol).flatten();
                 match pricing.price(
                     symbol,
                     weight,
@@ -361,16 +357,10 @@ impl Broker {
                     quote.as_ref(),
                     None,
                 )? {
-                    Price::Ready(spec, converted) => {
-                        let conversion = if let Some(item) = converted {
-                            payload(&item.getattr("conversion")?)?
-                        } else {
-                            Value::Null
-                        };
-                        inputs.push((symbol.to_owned(), weight, spec, conversion));
-                    }
+                    Price::Ready(spec, conversion, _) => inputs.push((symbol.to_owned(), weight, spec, conversion)),
                     Price::Rejected(row, _) => {
-                        rejected.insert(symbol.to_owned(), payload(&row)?);
+                        let result = super::execution::output::sizing_row(symbol, &row, None, &account.broker_type);
+                        rejected.insert(symbol.to_owned(), result);
                     }
                 }
             }

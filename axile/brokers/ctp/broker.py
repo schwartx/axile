@@ -58,12 +58,6 @@ from axile.brokers.ctp.options import (
 )
 from axile.brokers.ctp.order_identity import insert_error_detail, native_identity, stable_order_id
 from axile.brokers.ctp.query_wait import QueryIdleClock
-from axile.brokers.ctp.quote_validation import (
-    fresh_valuation_quote_error,
-    price_in_bounds,
-    quote_error,
-    valuation_quote_error,
-)
 from axile.brokers.ctp.requests import (
     OFFSETS,
     _margin_fields,
@@ -92,7 +86,14 @@ from axile.brokers.ctp_input_validation import (
 from axile.brokers.market_data import MarketDataStatus
 from axile.brokers.quote_diagnostics import QuoteDiagnostics
 from axile.shared._native import Instrument, _trading
-from axile.shared._native._trading import Order, PriceData
+from axile.shared._native._trading import (
+    Order,
+    PriceData,
+    ctp_quote_error,
+    fresh_valuation_quote_error,
+    price_in_bounds,
+    valuation_quote_error,
+)
 from axile.shared.china_futures import EXCHANGES
 from axile.shared.constants.order_status import OrderStatus
 from axile.shared.constants.trading import OrderType
@@ -812,27 +813,9 @@ class CTPBroker(Broker):
 
     def market_data_error(self, quote, *, purpose="order", now=None):
         """复用 CTP 已有交易日、时效与涨跌停检查。"""
-        now = self.market_data_now() if now is None else now
-        if purpose == "sizing":
-            error = fresh_valuation_quote_error(
-                quote, now=now, trading_day=self._trading_day, max_age=DEFAULT_QUOTE_MAX_AGE_SECONDS
-            )
-        else:
-            error = "missing_quote" if quote is None else self._snapshot_quote_error(quote, now=now)
-        if error is None:
-            return None
-        return {
-            "missing_quote": "行情未就绪",
-            "trading_day_mismatch": "行情交易日不匹配",
-            "invalid_receive_time": "行情接收时间无效",
-            "stale_exchange_time": "交易所行情时间过期或超前",
-            "stale_receive_time": "行情接收时间过期或超前",
-            "missing_two_sided_book": "缺少有效双边盘口",
-            "invalid_price_limits": "涨跌停或最小变价单位无效",
-            "missing_price_limits_or_tick": "缺少涨跌停或最小变价单位",
-            "invalid_book_price": "盘口价格无效",
-            "invalid_last_price": "参考价格无效",
-        }.get(error, "行情校验未通过")
+        return _trading.ctp_market_data_error(
+            quote, now=self.market_data_now() if now is None else now, trading_day=self._trading_day, purpose=purpose
+        )
 
     def get_account_assets(self):
         """直接读取交易账户和持仓。"""
@@ -1332,7 +1315,7 @@ class CTPBroker(Broker):
         )
 
     def _snapshot_quote_error(self, quote, *, tick=None, now=None):
-        return quote_error(
+        return ctp_quote_error(
             quote,
             now=get_default_clock().time() if now is None else now,
             trading_day=self._trading_day,
@@ -1610,6 +1593,13 @@ class CTPBroker(Broker):
     def valuation_quote(self, symbol):
         """获取持仓估值行情。"""
         return settlement.get_valuation_quote(self.account, symbol)
+
+    def valuation_references(self, instruments):
+        """组合试算复用同批合约资料，缺价时按柜台要求逐笔查询。"""
+        return {
+            symbol: settlement.get_valuation_quote(self.account, symbol, instrument)
+            for symbol, instrument in instruments.items()
+        }
 
     def check_orders(self):
         """核对规划期间新增的回报。"""

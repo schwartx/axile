@@ -266,7 +266,7 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
     let dual = model.eq("position_side")?;
     let inputs = &run.inputs;
     let assets = run.snapshot.lock().unwrap().clone_ref(py);
-    let pricing = pricing::Pricing::new(owner, assets.bind(py).as_any())?;
+    let account = crate::runtime::api::account(owner)?;
     let candidates = cmd.planning_inputs(inputs.quantity && offset);
     let mut instruments = run
         .catalog
@@ -277,10 +277,8 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
         let rule = pricing::rules(inputs.trade_rules.get(symbol), inputs.quantity);
         let instrument = instruments.remove(symbol);
         let spec = if probe {
-            match pricing.price(symbol, weight, &rule, instrument.as_ref(), None, Some(0.))? {
-                Price::Ready(spec, _) => Some(spec),
-                Price::Rejected(..) => None,
-            }
+            let row = instrument.as_ref().ok_or_else(|| PyValueError::new_err(format!("缺少合约资料: {symbol}")))?;
+            Some(row.specification(account.instrument_kind(), &rule, 0.)?)
         } else {
             None
         };
@@ -290,14 +288,17 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
     let (blocking, refs, unchanged) = cmd
         .quote_requests(&run.engine.ledger.lock(), facts)
         .map_err(super::ledger::error)?;
-    let (quotes, references): (Bound<'_, PyDict>, Bound<'_, PyDict>) = broker
+    let (mut quotes, mut references): (pricing::Quotes, pricing::Quotes) = broker
         .call_method1("planning_quotes", (blocking, PyTuple::new(py, refs)?))?
         .extract()?;
+    let pricing = pricing::Pricing::new(
+        &account, &broker, &assets.get().row, rows.iter().map(|r| (r.0, r.1)), &quotes,
+    )?;
     let mut plans = Vec::new();
     let mut errors = Vec::new();
     for (symbol, weight, rule, instrument) in rows {
-        let quote = pricing::quote(&quotes, symbol)?;
-        let reference = pricing::quote(&references, symbol)?;
+        let quote = quotes.remove(symbol).flatten();
+        let reference = references.remove(symbol).flatten();
         let fixed = unchanged
             .contains(symbol)
             .then(|| reference.as_ref().map_or(0., |q| q.get().reference_price()));
@@ -313,21 +314,16 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
         let name = config["method"]
             .as_str()
             .ok_or_else(|| PyValueError::new_err("缺少算法名称"))?;
-        let (spec, conversion, rejection) = match priced {
-            Price::Ready(spec, converted) => (Some(spec),
-                converted.map(|p| p.getattr("conversion").map(Bound::unbind)).transpose()?, None),
+        let (spec, conversion, rejection, tick) = match priced {
+            Price::Ready(spec, conversion, tick) => (Some(spec), conversion, None, tick),
             Price::Rejected(row, issue) => {
                 errors.push(engine::pricing_rejection((
-                    symbol.into(), row.getattr("reason_code")?.extract()?,
-                    row.getattr("sizing_mode")?.extract()?, issue,
+                    symbol.into(), super::output::sizing_reason(&account.broker_type, row.values.8).into_owned(),
+                    row.mode.clone(), issue.map(str::to_owned),
                 )));
-                (None, None, Some(row.unbind()))
+                (None, None, Some(row), None)
             }
         };
-        let tick_quote = quote
-            .as_ref()
-            .or(reference.as_ref())
-            .map(|q| q.clone_ref(py));
         {
             let mut strategies = run.strategies.lock().unwrap();
             let strategy = strategies.entry(symbol.into()).or_insert_with(|| AlgorithmState {
@@ -358,22 +354,16 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
         let mut rules = Rules {
             offset,
             dual,
+            tick,
             ..Rules::default()
         };
         if offset {
             let row = instrument.as_ref().ok_or_else(|| {
                 PyValueError::new_err(format!("缺少合约资料: {symbol}"))
             })?;
-            rules.tick = Some(row.tick);
             rules.close = Some(inputs.futures_close_policy.resolve(symbol, &row.exchange));
             rules.limit = row.bounds(false);
             rules.market = row.bounds(true);
-        } else if run.session.identity.broker_type == "gm" {
-            rules.tick = crate::gm::gm_tick_size(symbol);
-        } else {
-            rules.tick = broker
-                .call_method1("tick_size", (symbol, tick_quote))?
-                .extract()?;
         }
         rules.limit = volume_bounds(rules.limit, cap).map_err(PyValueError::new_err)?;
         rules.market = volume_bounds(rules.market, cap).map_err(PyValueError::new_err)?;

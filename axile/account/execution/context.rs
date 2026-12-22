@@ -11,7 +11,6 @@ use axile_accounting::engine::{Condition, Intent};
 use pyo3::{
     exceptions::{PyNotImplementedError, PyRuntimeError, PyValueError},
     prelude::*,
-    types::PyDict,
 };
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -332,22 +331,10 @@ pub(super) fn validate_quote(
     quote: Option<&Py<PyPrice>>,
     purpose: &str,
 ) -> PyResult<()> {
-    if let Some(error) = quote_error(owner, symbol, quote, purpose)? {
-        return Err(unavailable(owner.py(), symbol, &error)?);
+    let account = crate::runtime::api::account(owner)?;
+    let checks = super::price::validation::Validation::new(&account, &owner.getattr("broker")?)?;
+    if let Some(error) = checks.error(symbol, quote.map(Py::get), purpose) {
+        return Err(unavailable(owner.py(), symbol, error)?);
     }
     Ok(())
-}
-
-pub(super) fn quote_error(
-    owner: &Bound<'_, PyAny>,
-    symbol: &str,
-    quote: Option<&Py<PyPrice>>,
-    purpose: &str,
-) -> PyResult<Option<String>> {
-    let py = owner.py();
-    let kw = PyDict::new(py);
-    kw.set_item("symbol", symbol)?;
-    kw.set_item("purpose", purpose)?;
-    py.import("axile.shared.market_data_validation")?
-        .call_method("quote_error", (owner, quote), Some(&kw))?.extract()
 }

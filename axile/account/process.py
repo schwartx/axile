@@ -23,6 +23,7 @@ def _settings():
         descriptor = plugin.descriptor
         brokers[descriptor.broker_type] = {
             "valuation": descriptor.valuation,
+            "instrument_kind": plugin.instrument_kind,
             "signal": descriptor.broker_type == SIGNAL_BROKER,
             "trading_day_source": plugin.trading_day_source,
             "settlement_queries": plugin.settlement_queries,

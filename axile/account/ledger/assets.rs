@@ -229,7 +229,7 @@ impl PyPosition {
     module = "axile.shared._native._trading"
 )]
 pub(crate) struct PyAssets {
-    row: Header,
+    pub(in crate::runtime) row: Header,
     positions: Vec<Py<PyPosition>>,
     contract: Option<Py<PyDict>>,
 }

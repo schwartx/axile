@@ -19,7 +19,6 @@ from axile.shared.constants.trading import OrderDirection, OrderType, PositionDi
 from axile.shared.db.models.base import now_str
 from axile.shared.native_store import native_operation_sync
 from axile.shared.order_param_model import OrderParamModel
-from axile.shared.pricing import Pricing
 from axile.shared.serialization import copy_data, encode_fields, from_payload, to_payload
 
 
@@ -152,19 +151,17 @@ class LocalBroker(Broker):
         self.ensure_quotes([symbol])
         return self.quotes[symbol].price_tick or (0.01 if self.stock else None)
 
-    def sizing_inputs(self, symbol, price, rule):
-        """为本地合约模拟提供交易单位和合约乘数。"""
-        mode = "quantity" if rule.get("sizing_mode") == "quantity" else "weight"
+    def instrument_rules(self, symbols):
+        """同批合约只读取一次参数和行情。"""
         simulation = self._contracts()
-        simulation.prepare([symbol])
-        contract = simulation.contract(symbol)
-        return Pricing(
-            "futures" if self.parameter_account_id is None else "spot",
-            mode,
-            price,
-            contract["unit"],
-            step=contract["step"],
-        )
+        simulation.prepare(symbols)
+        rows = {}
+        for symbol in symbols:
+            contract = simulation.contract(symbol)
+            rows[symbol] = _trading.InstrumentRules(
+                tick=self.quotes[symbol].price_tick, multiplier=contract["unit"], quantity_step=contract["step"]
+            )
+        return rows
 
     def _contracts(self):
         return ContractSimulation(self, self.market, self.config, self.assets.contract_state, {})

@@ -1,4 +1,5 @@
 //! 盘口与来源时间属于同一次观测。交易接口更正时间、补齐字段时保留原快照。
+pub(super) mod validation;
 use super::ledger::facts::snapshot;
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 use std::sync::Arc;
@@ -66,7 +67,7 @@ pub(crate) struct PyPrice {
     #[pyo3(get)]
     pub(super) volume_multiple: Option<f64>,
     #[pyo3(get)]
-    price_tick: Option<f64>,
+    pub(super) price_tick: Option<f64>,
     #[pyo3(get)]
     valuation_reference: bool,
     #[pyo3(get)]

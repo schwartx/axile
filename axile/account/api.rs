@@ -248,9 +248,9 @@ impl AccountRuntime {
         &self,
         py: Python<'py>,
         weights: &Bound<'py, pyo3::types::PyDict>,
-        assets: &Bound<'py, PyAny>,
+        assets: &assets::PyAssets,
         quotes: &Bound<'py, pyo3::types::PyDict>,
-        reference: Option<&Bound<'py, PyAny>>,
+        reference: bool,
     ) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
         let account = self.owner()?;
         execution::pricing::size_weights(py, &account, weights, assets, quotes, reference)
@@ -386,6 +386,8 @@ pub fn register_trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(codec::conversion, m)?)?;
     m.add_function(wrap_pyfunction!(codec::decode_conversion, m)?)?;
     m.add_class::<super::price::PyPrice>()?;
+    super::price::validation::register(m)?;
+    m.add_class::<super::catalog::InstrumentRules>()?;
     m.add_class::<facts::PyOrder>()?;
     m.add_class::<facts::PyTrade>()?;
     m.add_class::<facts::PyQuantities>()?;

@@ -175,6 +175,34 @@ impl Account {
     }
 }
 
+/// 仅在本轮使用的交易所规格。价格和名义金额保留合约计价币。
+#[derive(Clone)]
+#[pyclass(frozen, from_py_object, get_all, module = "axile.shared._native._trading")]
+pub(super) struct InstrumentRules {
+    pub tick: Option<f64>,
+    pub multiplier: f64,
+    pub quantity_step: Option<f64>,
+    pub min_quantity: Option<f64>,
+    pub min_notional: Option<f64>,
+    pub quote_asset: Option<String>,
+}
+
+#[pymethods]
+impl InstrumentRules {
+    #[new]
+    #[pyo3(signature=(*, tick, multiplier=1., quantity_step=None, min_quantity=None, min_notional=None, quote_asset=None))]
+    fn new(
+        tick: Option<f64>,
+        multiplier: f64,
+        quantity_step: Option<f64>,
+        min_quantity: Option<f64>,
+        min_notional: Option<f64>,
+        quote_asset: Option<String>,
+    ) -> Self {
+        Self { tick, multiplier, quantity_step, min_quantity, min_notional, quote_asset }
+    }
+}
+
 #[derive(Clone)]
 #[pyclass(frozen, skip_from_py_object)]
 pub(super) struct Instruments {

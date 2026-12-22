@@ -195,10 +195,6 @@ def _read_local(runtime, *, positions, execution):
     return read_account(runtime, positions=positions, execution=execution)
 
 
-def _local_sizing(broker, symbol, weight, price, assets, rule):
-    return broker.sizing_inputs(symbol, price, rule)
-
-
 def _bind_local(runtime):
     from axile.brokers.local.broker import bind_reports
 
@@ -232,5 +228,4 @@ def signal_plugin() -> BrokerPlugin:
         create_broker=_local_broker,
         bind_broker=_bind_local,
         read_assets=_read_local,
-        sizing_inputs=_local_sizing,
     )
