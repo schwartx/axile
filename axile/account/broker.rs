@@ -30,7 +30,6 @@ struct Session {
 pub(crate) struct Broker {
     pub(super) catalog: OnceLock<super::catalog::Instruments>,
     pub(super) runtime: OnceLock<Py<PyAny>>,
-    pub(super) ledger: Py<PyAny>,
     session: Mutex<Option<Session>>,
 }
 
@@ -51,9 +50,8 @@ pub(crate) type Prices = (
 );
 
 impl Broker {
-    pub fn new(ledger: Py<PyAny>) -> Self {
+    pub fn new() -> Self {
         Self {
-            ledger,
             runtime: OnceLock::new(),
             catalog: OnceLock::new(),
             session: Mutex::new(None),
@@ -114,6 +112,8 @@ impl Broker {
                 .py()
                 .import("axile.brokers.registry")?
                 .call_method1("create", (rt,))?;
+            let account = super::api::account(rt)?;
+            broker.setattr("reports", super::ledger::BrokerReports::new(&account))?;
             broker.setattr("quotes", rt.getattr("quotes")?)?;
             *self.session.lock().unwrap() = Some(Session {
                 select_equity: broker.hasattr("select_equity")?,

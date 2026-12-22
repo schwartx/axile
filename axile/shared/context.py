@@ -39,7 +39,7 @@ class Context:
         use_reference_quotes: bool = False,
     ) -> None:
         """初始化组合上下文."""
-        self.runtime = runtime
+        self._runtime = runtime
         self._read_assets = read_assets
         self._read_quotes = read_quotes
         self._settings = settings if settings is not None else ContextSettings()
@@ -51,20 +51,20 @@ class Context:
     @property
     def executor(self) -> Context:
         """旧脚本仍可通过 context.executor 调用查询方法。"""
-        if self.runtime is None and self._read_quotes is None:
+        if self._runtime is None and self._read_quotes is None:
             raise ValueError("读取账户、持仓、行情或订单数据需要先选择账户")
         return self
 
     def _require_account(self, data: str) -> AccountRuntime:
-        if self.runtime is None:
+        if self._runtime is None:
             if self._read_quotes is None:
                 raise ValueError("读取账户、持仓、行情或订单数据需要先选择账户")
             raise ValueError(f"读取{data}需要先连接交易账户")
-        return self.runtime
+        return self._runtime
 
     def get_account_assets(self) -> AccountAssets:
         """预览只读已核对的账本，试跑和执行使用交易接口资产入口。"""
-        if self.runtime is None and self._account is not None:
+        if self._runtime is None and self._account is not None:
             return self._account
         sdk = self._require_account("资产或持仓")
         if self._read_assets is not None:
@@ -128,9 +128,9 @@ class Context:
 
     def size_weights(self, weights: dict[str, float]) -> dict[str, TargetSizingDecision]:
         """在一次只读账本访问中换算账户权重，不应用杠杆或权重精度，不更改执行计划。"""
-        if self.runtime is None:
+        if self._runtime is None:
             raise ValueError("按账户权重换算数量需要已连接的交易账户")
-        return self.runtime.size_weights(
+        return self._runtime.size_weights(
             PortfolioTarget.validate_targets(weights),
             self.account,
             self._quotes,
@@ -152,13 +152,13 @@ class Context:
 
     def get_pending_orders(self, symbol: str | None = None) -> list[Order]:
         """返回当前账户的未完成订单."""
-        if self.runtime is None and self._account is not None:
+        if self._runtime is None and self._account is not None:
             return []
         return self._require_account("委托").broker.pending_orders(symbol)
 
     def query_trades(self, symbol: str, order_id: str) -> list[Trade]:
         """返回指定订单的成交明细."""
-        if self.runtime is None and self._account is not None:
+        if self._runtime is None and self._account is not None:
             return []
         return self._require_account("成交").broker.order_trades(symbol, order_id)
 

@@ -204,7 +204,7 @@ def _bind_local(runtime):
 
     broker = runtime.broker
     broker.bind_account(runtime.account_id, runtime.config.market)
-    bind_reports(broker, runtime.ledger)
+    bind_reports(broker, runtime.broker.reports)
     broker.on_quote = runtime._callback_dispatcher.dispatch_price_data
 
 

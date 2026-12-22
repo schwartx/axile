@@ -1691,7 +1691,7 @@ class CTPBroker(Broker):
             try:
                 return self._cancel_order(symbol, order_id, key, event_id)
             except Exception:
-                self.account.ledger.invalidate_assets()
+                self.reports.invalidate_assets()
                 raise
 
         return ctp.dispatch(self.account, "ReqOrderAction", cancel, symbol=symbol)

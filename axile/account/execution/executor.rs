@@ -164,13 +164,12 @@ pub(super) fn futures_scope(symbol: &str) -> Option<String> {
     axile_accounting::engine::futures_scope(symbol)
 }
 // A portfolio preview is one read of the resident ledger. It cannot start or alter a plan.
-#[pyfunction]
 pub(super) fn preview_weights<'py>(
-    book: &Bound<'py, Ledger>,
+    py: Python<'py>,
+    ledger: &Ledger,
     inputs: Vec<(String, f64, Specification)>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let rows = {
-        let ledger = book.try_borrow()?;
         let book = ledger.lock();
         let planning = book.planning(inputs.iter().map(|row| row.0.as_str()));
         inputs
@@ -182,11 +181,11 @@ pub(super) fn preview_weights<'py>(
             })
             .collect::<PyResult<Vec<_>>>()?
     };
-    let out = PyDict::new(book.py());
+    let out = PyDict::new(py);
     for ((symbol, ..), size) in inputs.iter().zip(rows) {
         out.set_item(
             symbol,
-            super::output::TargetSizingDecision::from_sizing(book.py(), symbol, size)?,
+            super::output::TargetSizingDecision::from_sizing(py, symbol, size)?,
         )?;
     }
     Ok(out)

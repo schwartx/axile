@@ -26,12 +26,6 @@ use std::sync::{
 pyo3::create_exception!(_trading, CancelNotAllowedError, PyRuntimeError);
 
 impl Run {
-    fn orders_changed(&self, account: &Account) {
-        account.changed("ORDER");
-        self.control.wake.notify_one();
-    }
-
-
     fn authorize(&self, cmd: &Command, valuable: Option<bool>) -> PyResult<bool> {
         let clock = &self.control.clock;
         self.engine.authorize(&self.key, cmd, clock.monotonic(), clock.ms(), valuable).map_err(ledger::command_error)
@@ -172,16 +166,15 @@ impl Request {
         if let Some(conversion) = conversion {
             order = order.call_method1("with_conversion", (conversion,))?;
         }
-        let run = run.get();
-        let wake = self.ledger.submitted(
+        let changed = self.ledger.submitted(
             py,
             &self.symbol,
             self.ticket,
             order.cast::<PyOrder>()?.get(),
             observed(py, None)?,
         )?;
-        if wake.is_some() {
-            run.orders_changed(account);
+        if changed {
+            account.orders_changed();
         }
         Ok(order)
     }
@@ -340,7 +333,7 @@ impl Request {
             Ok(_) => Ok(()),
         };
         req.ledger.lock().end_send(&req.symbol, session.as_deref());
-        req.execution.as_ref().unwrap().0.get().orders_changed(&account);
+        account.orders_changed();
         fail?;
         result
     }

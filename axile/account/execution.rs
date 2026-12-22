@@ -324,6 +324,13 @@ impl Account {
         Ok(reply)
     }
 
+    pub(super) fn orders_changed(&self) {
+        self.changed("ORDER");
+        if let Some(run) = self.execution.lock().unwrap().as_ref() {
+            run.control.wake.notify_one();
+        }
+    }
+
     pub fn disconnect_execution(&self, reason: String) {
         if let Some(run) = self.execution.lock().unwrap().as_ref() {
             run.control.disconnect(reason);
@@ -355,7 +362,6 @@ pub(super) fn register(m: &pyo3::Bound<'_, pyo3::types::PyModule>) -> pyo3::PyRe
     m.add_function(wrap_pyfunction!(planning::position_targets, m)?)?;
     m.add_class::<engine::PyOrderState>()?;
     m.add_class::<engine::PyProgress>()?;
-    m.add_function(wrap_pyfunction!(executor::preview_weights, m)?)?;
     m.add_function(wrap_pyfunction!(executor::futures_scope, m)?)?;
     m.add_class::<context::Leg>()?;
     m.add_class::<context::StockSession>()?;

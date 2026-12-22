@@ -22,6 +22,7 @@ from axile.brokers.ctp.quote_time import resolve_quote_time
 from axile.brokers.ctp_input_validation import validate_instrument
 from axile.shared._native._trading import (
     AccountAssets,
+    AccountRevisionChanged,
     Order,
     PriceData,
     Trade,
@@ -31,7 +32,6 @@ from axile.shared._native._trading import (
 from axile.shared.china_futures import (
     get_product_sessions,
 )
-from axile.shared.ledger import AccountRevisionChanged
 from axile.shared.market_data_validation import (
     market_data_error as validate_quote,
 )
@@ -40,7 +40,7 @@ from axile.shared.market_data_validation import (
 def _require_ctp_order_ready(runtime, execution_id=None):
     """未归属成交只阻止新增委托，不阻止健康会话撤销已知订单。"""
     try:
-        runtime.ledger.require_order_session(execution_id)
+        runtime.broker.reports.require_order_session(execution_id)
     except ValueError as exc:
         raise CtpRequestError(f"CTP {exc}") from exc
     except RuntimeError as exc:
@@ -50,7 +50,7 @@ def _require_ctp_order_ready(runtime, execution_id=None):
 def orders_idle(runtime, *, reconciling: bool = False) -> bool:
     """确认交易在线且无未决委托，核对持仓前允许成交尚未结清。"""
     with runtime.broker._lock:
-        return runtime.broker.is_connected() and runtime.ledger.orders_idle(reconciling)
+        return runtime.broker.is_connected() and runtime.broker.reports.orders_idle(reconciling)
 
 
 def check_orders(runtime):
@@ -63,7 +63,7 @@ def _index_order_identities(runtime, orders: list[Order]) -> None:
     """历史查询只补充成交关联，不覆盖实时委托状态。"""
     with runtime.broker._lock:
         try:
-            runtime.ledger.index_order_identities(orders)
+            runtime.broker.reports.index_order_identities(orders)
         except RuntimeError as exc:
             raise CtpRequestError(str(exc)) from exc
 
@@ -76,7 +76,7 @@ def initial_assets(runtime, expected, require_positions):
     """首次校准前清理上轮委托，执行中只读本轮持仓。"""
     runtime.broker._require_session_ready()
     try:
-        execution = runtime.ledger.initial_execution(expected, require_positions)
+        execution = runtime.broker.reports.initial_execution(expected, require_positions)
     except RuntimeError as exc:
         if require_positions:
             raise CtpRequestError(str(exc)) from exc
@@ -92,23 +92,23 @@ def initial_assets(runtime, expected, require_positions):
 
 def sync_positions(runtime, execution=None):
     """柜台分别查询持仓和资金时，按账本版本核对查询期间收到的回报。"""
-    ledger = runtime.ledger
-    if not ledger.complete:
+    sink = runtime.broker.reports
+    if not sink.complete:
         runtime.broker.refresh_orders()
-    revision = ledger.revision
+    revision = sink.revision
     broker = runtime.broker
     account = _query_cash(runtime)
     positions = dispatch(runtime, "ReqQryInvestorPosition", broker.query_positions)
     instruments = broker.instruments(broker.position_symbols(positions))
     quotes, errors = valuation_quotes(
-        broker, partial(dispatch, runtime), instruments, cache_only=ledger.execution is not None
+        broker, partial(dispatch, runtime), instruments, cache_only=sink.execution is not None
     )
     assets = to_account_assets(account, positions, instruments, quotes=quotes, quote_errors=errors)
     totals = Turnover.aggregate(assets)
-    fills = query_recent_trades(runtime) if totals is None or ledger.needs_fills(totals) else None
+    fills = query_recent_trades(runtime) if totals is None or sink.needs_fills(totals) else None
     with broker._lock:
         broker._require_session_ready()
-        return ledger.remember_assets(
+        return sink.on_assets(
             assets,
             trading_day=broker._trading_day,
             settlement=(totals, clock_now().timestamp() * 1000),
@@ -121,7 +121,7 @@ def sync_positions(runtime, execution=None):
 def _require_execution_ledger(runtime, execution: str | None) -> int:
     runtime.broker._require_session_ready()
     try:
-        return runtime.ledger.execution_revision(execution)
+        return runtime.broker.reports.execution_revision(execution)
     except RuntimeError as exc:
         raise CtpSessionRecoveryRequired(str(exc)) from exc
 
@@ -135,7 +135,7 @@ def _execution_book(runtime, execution: str | None):
         except AccountRevisionChanged as exc:
             raise CtpRequestError(str(exc)) from exc
         except RuntimeError as exc:
-            runtime.ledger.invalidate_assets()
+            runtime.broker.reports.invalidate_assets()
             raise CtpSessionRecoveryRequired(str(exc)) from exc
 
 
@@ -149,38 +149,35 @@ def read_execution_assets(
         account = _query_cash(runtime)
     with _execution_book(runtime, execution):
         if account is None:
-            assets = runtime.ledger.read_assets(symbol, execution)
-            if runtime.ledger.basis_current:
+            assets = runtime.broker.reports.read_assets(symbol, execution)
+            if runtime.broker.reports.basis_current:
                 return assets
         else:
-            assets = runtime.ledger.apply_cash(revision, account.Balance, account.Available, **account_fields(account))
+            assets = runtime.broker.reports.on_cash(
+                revision, account.Balance, account.Available, **account_fields(account)
+            )
     local = (runtime.broker._trading_day, clock_now_iso() if account is None else None)
     symbols = list(dict.fromkeys(pos.symbol for pos in assets.positions))
     quotes, errors = valuation_quotes(runtime.broker, None, dict.fromkeys(symbols), cache_only=True)
     return value_positions(assets, quotes, errors, local=local)
 
 
-def record_trade(broker, ledger, trade: Trade) -> bool:
+def record_trade(broker, sink, trade: Trade) -> bool:
     """按柜台关联的订单、交易所和成交编号记账。"""
     with broker._lock:
         if not trade.exchange_id:
-            ledger.invalidate_assets()
+            sink.invalidate_assets()
             return False
-        return ledger.apply_trade(
-            trade,
-            None,
-            cash_stock=False,
-            require_close_split=True,
-        )
+        return sink.on_trade(trade, require_close_split=True)
 
 
 def cancel_order_key(runtime, symbol: str, order_id: str) -> dict[str, object]:
     """原单缺失时先补查，再提取 CTP 撤单需要的会话号和交易所标识。"""
     key = (symbol, order_id)
-    order = runtime.ledger.order(key)
+    order = runtime.broker.reports.order(key)
     if order is None or not order.native_identity:
         runtime.broker.refresh_orders(symbol)
-        order = runtime.ledger.order(key)
+        order = runtime.broker.reports.order(key)
     if order is None or not order.native_identity:
         raise ValueError(f"找不到订单撤单键: {order_id}")
     fields = order.native_identity
@@ -193,17 +190,17 @@ def cancel_order_key(runtime, symbol: str, order_id: str) -> dict[str, object]:
     )
 
 
-def _accept_report(broker, ledger, row):
+def _accept_report(broker, sink, row):
     with broker._lock:
         if broker._closed or broker._invalid_reason:
             return
         try:
-            ledger.accept_order(broker._convert_order(row))
+            sink.on_order(broker._convert_order(row))
         except RuntimeError as exc:
             broker._invalidate_connection(str(exc))
 
 
-def _reject_report(broker, ledger, row, info, *, source: str) -> None:
+def _reject_report(broker, sink, row, info, *, source: str) -> None:
     """把异步报单拒绝关联到稳定订单身份，并推进 REJECTED 终态。"""
     detail = insert_error_detail(info)
     if detail is None:
@@ -228,30 +225,30 @@ def _reject_report(broker, ledger, row, info, *, source: str) -> None:
             row,
             key=key,
             trading_day=broker._trading_day,
-            previous=ledger.order(key),
+            previous=sink.order(key),
             identity=identity,
             error=detail,
             source=source,
         )
         broker.logger.error(f"报单拒绝已关联订单 {order_id}: ErrorID={error_id}, {error_msg}, source={source}")
-        ledger.accept_order(rejected)
+        sink.on_order(rejected)
 
 
-def on_order(broker, ledger, row, *, cancel_error=None, event_id=None, insert_error=None, source=None):
+def on_order(broker, sink, row, *, cancel_error=None, event_id=None, insert_error=None, source=None):
     """柜台提供委托及撤单身份，账本独立处理回报。"""
     if cancel_error is not None:
         (symbol, order_id), (_, message) = cancel_error
-        ledger.report_failure("cancel_order", symbol, order_id, message, event_id=event_id, outcome="rejected")
+        sink.report_failure("cancel_order", symbol, order_id, message, event_id=event_id, outcome="rejected")
     elif source is not None:
-        _reject_report(broker, ledger, row, insert_error, source=source)
+        _reject_report(broker, sink, row, insert_error, source=source)
     else:
-        _accept_report(broker, ledger, row)
+        _accept_report(broker, sink, row)
 
 
-def identify_trade(ledger, trade):
+def identify_trade(sink, trade):
     """成交必须由交易所委托键解析，不能以当前会话代替。"""
     try:
-        return ledger.identify_trade(trade)
+        return sink.identify_trade(trade)
     except RuntimeError as exc:
         raise CtpRequestError(str(exc)) from exc
 
@@ -262,7 +259,7 @@ def query_recent_trades(runtime, symbol=None):
     trades = dispatch(runtime, "ReqQryTrade", lambda: broker.query_recent_trades(symbol))
 
     def identified():
-        return [identify_trade(runtime.ledger, trade) for trade in trades]
+        return [identify_trade(runtime.broker.reports, trade) for trade in trades]
 
     try:
         return identified()

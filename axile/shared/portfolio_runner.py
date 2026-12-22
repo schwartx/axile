@@ -246,7 +246,7 @@ def run_account_portfolio(owner: AccountRuntime, code, key, options):
         else:
             read_assets = partial(owner.broker.initial_assets, key) if key else None
             if options.get("preview"):
-                read_assets = partial(owner.ledger.read_assets, None, execution=None)
+                read_assets = owner.preview_assets
             reference = owner.broker.valuation_quote if owner.broker_type == "ctp" and not key else None
             context = Context(
                 owner,

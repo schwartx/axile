@@ -105,7 +105,7 @@ def _create_ctp_broker(config: BaseAccountConfig):
 def _read_ctp(runtime, *, positions, execution):
     from axile.brokers.ctp import settlement
 
-    if positions == "local" or runtime.ledger.execution is not None:
+    if positions == "local" or runtime.broker.reports.execution is not None:
         return settlement.read_execution_assets(runtime, execution, refresh_cash=positions == "local")
     return settlement.sync_positions(runtime, execution)
 
@@ -156,7 +156,7 @@ def _read_gm(runtime, *, positions, execution):
 def _bind_gm(runtime):
     from axile.brokers.gm import bind_reports
 
-    bind_reports(runtime.broker, runtime.ledger, closed=runtime._callback_dispatcher.clear_all_callbacks)
+    bind_reports(runtime.broker, runtime.broker.reports, closed=runtime._callback_dispatcher.clear_all_callbacks)
 
 
 def _create_tq_broker(config: BaseAccountConfig):

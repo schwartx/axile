@@ -221,11 +221,6 @@ impl Resident {
         )
     }
 
-    pub fn changed_since(&self, before: (u64, u64, bool)) -> Option<bool> {
-        let after = self.change_cursor();
-        (after != before).then_some(after.2 && !before.2)
-    }
-
     pub fn missing_orders(&self) -> Vec<(&str, &str)> {
         self.account
             .missing_orders()

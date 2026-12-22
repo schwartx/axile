@@ -130,7 +130,7 @@ def test_terminal_transition_supplement_and_outbox_are_atomic(database: Path, st
     if stage == "facts_complete":
         record = _rows(database, "executerecord")[0]
         fill = dict(_RESULT["symbol_results"]["A"]["trades"][0], symbol="A", trade_time=_LATER)
-        ledger = _trading.AccountLedger()
+        ledger = _trading.StandaloneReports()
         close_storage = _trading.start_account_storage(ledger, database, 1)
         try:
             trade = _trading.Trade(**fill)

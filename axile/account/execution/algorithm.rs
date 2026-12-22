@@ -1,6 +1,6 @@
 //! 一轮算法共享 Rust 驱动和账本。只有策略协程和 Future 回调在 asyncio 线程运行。
 use super::{
-    commands, context::Leg, dispatch, engine::PyCommand, executor::Executor, Ledger, PyTrade,
+    commands, context::Leg, dispatch, engine::PyCommand, executor::Executor, PyTrade,
 };
 use crate::runtime::{
     broker::Broker,
@@ -95,10 +95,6 @@ impl Run {
         }
         Ok(())
     }
-    #[pyo3(signature=(_interrupted=false))]
-    fn signal(&self, _interrupted: bool) {
-        self.control.wake.notify_one();
-    }
     fn finished(&self, cmd: &PyCommand, task: &Bound<'_, PyAny>) {
         let py = task.py();
         let response = match self.close_leg(py, cmd.0.leg) {
@@ -140,10 +136,6 @@ impl Run {
         Python::attach(|py| {
             let catalog = broker.catalog.get().unwrap().clone();
             let broker = broker.runtime.get().unwrap().bind(py);
-            let book = broker
-                .getattr("ledger")?
-                .cast_into::<Ledger>()
-                .map_err(PyErr::from)?;
             let runner = py
                 .import("axile.algorithms.core.context")?
                 .call_method0("_AlgorithmLoop")?;
@@ -152,7 +144,6 @@ impl Run {
                 Run {
                     catalog,
                     owner: broker.clone().unbind(),
-                    book: book.clone().unbind(),
                     engine: Arc::new(engine),
                     key: key.into(),
                     inputs,
@@ -169,7 +160,6 @@ impl Run {
                     runner: runner.unbind(),
                 },
             )?;
-            book.setattr("on_change", run.getattr("signal")?)?;
             Ok(Arc::new(run.unbind()))
         })
     }
@@ -220,7 +210,6 @@ impl Run {
     }
     pub(super) fn close(&self) -> Result<()> {
         Python::attach(|py| {
-            self.book.setattr(py, "on_change", py.None())?;
             self.runner.call_method0(py, "close")?;
             let legs: Vec<_> = self.legs.lock().unwrap().keys().copied().collect();
             for leg in legs {

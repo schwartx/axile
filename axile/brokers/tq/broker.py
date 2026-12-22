@@ -391,8 +391,8 @@ class TQBroker(Broker):
 
     def read_assets(self, *, positions="broker", execution=None):
         """读取账户资产及持仓。"""
-        if positions == "broker" and self.account.ledger.execution is not None:
-            return self.account.ledger.read_assets(None, execution=execution)
+        if positions == "broker" and self.reports.execution is not None:
+            return self.reports.read_assets(None, execution=execution)
         return super().read_assets(positions=positions, execution=execution)
 
     def initial_assets(self, expected, require_positions=False, quantity=False):
@@ -401,10 +401,10 @@ class TQBroker(Broker):
             return super().initial_assets(expected, require_positions)
         from axile.brokers.tq import fills
 
-        ledger = self.account.ledger
-        execution = ledger.initial_execution(expected, require_positions)
+        sink = self.reports
+        execution = sink.initial_execution(expected, require_positions)
         if execution is not None:
-            return ledger.read_assets(None, execution=execution)
+            return sink.read_assets(None, execution=execution)
         return fills.get_account_assets(self.account, execution=expected, valuation_cache_only=True)
 
     order_error = ValueError

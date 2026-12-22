@@ -1,8 +1,8 @@
-//! 每个账户持有一份常驻账本。Rust 与 Python 共享同一份持仓、委托和成交记录。
+//! 每个账户持有一份常驻账本。交易接口只交付回报，账户负责变更通知。
 #[macro_use]
 pub(crate) mod snapshot;
 mod api;
-pub(crate) use api::{command_error, error, views, CommandError, PyTurnover};
+pub(crate) use api::{command_error, error, views, AccountRevisionChanged, BrokerReports, CommandError, PyTurnover, StandaloneReports};
 pub(crate) mod assets;
 pub(crate) mod facts;
 use super::{Error, Result};
@@ -12,12 +12,6 @@ use serde_json::{json, Value};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 #[derive(Clone)]
-#[pyo3::pyclass(
-        subclass,
-        skip_from_py_object,
-        name = "AccountLedger",
-        module = "axile.shared._native._trading"
-)]
 pub(crate) struct Ledger {
     inner: Arc<State>,
 }

@@ -1,7 +1,7 @@
 //! 逐条处理原生引擎发出的命令。调用 SDK 期间释放账本借用。
 use super::{
     assets::PyAssets, driver::Run, engine::PyCommand, orders, planning, planning::ErrorRow,
-    pricing, Ledger,
+    pricing,
 };
 use crate::runtime::broker::query;
 use axile_accounting::{
@@ -256,7 +256,7 @@ fn stop(py: Python<'_>, run: &Run, unconfirmed: bool, rows: &[Cancellation]) -> 
 pub(super) fn cancel_all_orders(owner: &Bound<'_, PyAny>) -> PyResult<HashMap<Key, f64>> {
     let py = owner.py();
     query(owner, &Action::QueryOrders, None)?;
-    let book = owner.getattr("ledger")?.cast_into::<Ledger>()?.try_borrow()?.clone();
+    let book = crate::runtime::api::account(owner)?.ledger.clone();
     let mut sweep = Sweep::begin(&mut book.lock()).map_err(super::ledger::error)?;
     let result = (|| -> PyResult<()> {
         loop {

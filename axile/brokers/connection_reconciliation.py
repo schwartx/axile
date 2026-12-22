@@ -21,16 +21,16 @@ def report_assets(monitor, snapshot):
     monitor.step("pending_orders", "running")
 
 
-def confirm_orders(broker, ledger) -> bool:
+def confirm_orders(broker, sink) -> bool:
     """补查结束后，用当前连接和完整委托快照确认就绪。"""
-    current = ledger.order_view()
-    if not current["complete"] or not broker.is_connected() or ledger.error:
+    active, _, complete, error, _, _ = sink.order_snapshot()
+    if not complete or not broker.is_connected() or error:
         return False
     order_details = {
         "title": "委托核对",
         "rows": [
-            {"key": "委托记录数", "value": len(current["data"])},
-            {"key": "快照完整", "value": current["complete"]},
+            {"key": "委托记录数", "value": len(active)},
+            {"key": "快照完整", "value": complete},
         ],
     }
     broker.connection.step("pending_orders", "passed", order_details)

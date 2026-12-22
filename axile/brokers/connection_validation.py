@@ -12,8 +12,7 @@ from axile.brokers.connection_progress import (
 from axile.brokers.connection_reconciliation import confirm_orders, report_assets
 from axile.brokers.contracts import ConnectionProgress
 from axile.brokers.orders import sync_orders
-from axile.shared._native._trading import Quota
-from axile.shared.ledger import Ledger
+from axile.shared._native._trading import Quota, StandaloneReports
 from axile.shared.models.account_config import BaseAccountConfig
 
 
@@ -50,12 +49,12 @@ def validate_broker_connection(broker_type: str, config: BaseAccountConfig, repo
     with validation_progress(broker_type, report):
         broker = plugin.create_broker(config)
         try:
-            ledger = Ledger()
+            sink = StandaloneReports()
             guard = ctp.validation_quota() if broker_type == "ctp" else Quota.standalone(broker_type)
             monitor = broker.connection
-            report_assets(monitor, probe(broker, ledger, guard))
-            sync_orders(ledger, guard.dispatch, broker.get_pending_orders)
-            if not confirm_orders(broker, ledger):
+            report_assets(monitor, probe(broker, sink, guard))
+            sync_orders(sink, guard.dispatch, broker.get_pending_orders)
+            if not confirm_orders(broker, sink):
                 raise ConnectionError("订单回报通道或跨会话委托尚未核清")
         finally:
             broker.close()

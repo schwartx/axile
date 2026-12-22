@@ -5,7 +5,7 @@ use super::{
     context::Leg,
     executor::Executor,
     planning::Inputs,
-    Control, Ledger,
+    Control,
 };
 use crate::runtime::{
     quota::{counters::Counters, session::Session},
@@ -33,7 +33,6 @@ pub(super) struct Run {
     pub session: Session,
     pub(super) completed: Mutex<Vec<(Arc<Command>, Response)>>,
     pub owner: Py<PyAny>,
-    pub book: Py<Ledger>,
     pub snapshot: Mutex<Py<PyAssets>>,
     pub algorithms: Mutex<HashMap<Value, Arc<ResolvedAlgorithm>>>,
     pub rule_views: Py<pyo3::types::PyDict>,

@@ -1,7 +1,6 @@
 //! 预览、交易计划和组合权重换算共用相同的账本输入。
 use super::planning::{volume_bounds, Bounds};
 use super::price::PyPrice;
-use super::Ledger;
 use crate::{pb::Instrument, runtime::Account};
 use axile_accounting::market::MarketSchedule;
 use axile_accounting::sizing::{Sizing, Specification};
@@ -372,8 +371,7 @@ pub(in crate::runtime) fn size_weights<'py>(
             }
         }
     }
-    let book = account.broker.ledger.bind(py).cast::<Ledger>()?;
-    let result = super::executor::preview_weights(book, inputs)?;
+    let result = super::executor::preview_weights(py, &account.ledger, inputs)?;
     for (symbol, spec) in conversions {
         spec.call_method1("annotate", (result.get_item(symbol)?.unwrap(),))?;
     }
