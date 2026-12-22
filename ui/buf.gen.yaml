@@ -1,6 +1,8 @@
 version: v2
 inputs:
-  - directory: ../axile/shared/protocol
+  - directory: ..
+    paths: [../axile/shared/protocol]
+    exclude_types: [axile.account.v1.AccountService.GetQuota, axile.account.v1.AccountService.MirrorQuota]
     types:
       - axile.account.v1.AccountService
       - axile.account.v1.WatchRequest

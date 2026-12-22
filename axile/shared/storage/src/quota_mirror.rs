@@ -1,33 +1,26 @@
 //! 每个快照包含当前账户全部未提交的额度会话，按累计值覆盖，落库后移除。
-use serde::{Deserialize, Serialize};
+use crate::quota::{Delta, Deposit, Record, Session, State};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-#[derive(Clone, Default, Serialize, Deserialize)]
-pub struct QuotaState {
-    sessions: BTreeMap<String, Deposit>,
-}
-
 pub enum QuotaMessage {
-    Open(Value),
+    Open(Session),
     Update {
         session: String,
-        deltas: Vec<Value>,
-        warning: Option<Value>,
+        deltas: Vec<Delta>,
+        warning: Option<Box<Record>>,
     },
     Commit(String),
 }
 
-impl QuotaState {
+impl State {
     pub fn apply(&mut self, message: QuotaMessage) {
         match message {
             QuotaMessage::Open(metadata) => {
-                let id = metadata["instance_id"].as_str().unwrap().to_owned();
                 self.sessions.insert(
-                    id,
+                    metadata.instance_id.clone(),
                     Deposit {
-                        metadata,
+                        metadata: Some(metadata),
                         ..Default::default()
                     },
                 );
@@ -44,19 +37,16 @@ impl QuotaState {
                     return;
                 };
                 for row in deltas {
-                    let uid = row["delta_uid"].as_str().unwrap();
                     if deposit
                         .deltas
-                        .get(uid)
-                        .is_none_or(|old| old["delta_count"].as_i64() < row["delta_count"].as_i64())
+                        .get(&row.delta_uid)
+                        .is_none_or(|old| old.delta_count < row.delta_count)
                     {
-                        deposit.deltas.insert(uid.to_owned(), row);
+                        deposit.deltas.insert(row.delta_uid.clone(), row);
                     }
                 }
                 if let Some(event) = warning {
-                    deposit
-                        .warnings
-                        .insert(event["event_uid"].as_str().unwrap().to_owned(), event);
+                    deposit.warnings.insert(event.event_uid.clone(), *event);
                 }
             }
         }
@@ -66,7 +56,7 @@ impl QuotaState {
 #[derive(Clone)]
 pub struct QuotaMirror {
     account: i64,
-    state: Arc<Mutex<QuotaState>>,
+    state: Arc<Mutex<State>>,
 }
 
 impl QuotaMirror {
@@ -77,38 +67,47 @@ impl QuotaMirror {
         }
     }
 
-    pub fn accept(&self, payload: &[u8]) -> Result<(), &'static str> {
-        let snapshot: QuotaState = serde_json::from_slice(payload).map_err(|_| "无效额度快照")?;
+    pub fn accept(&self, snapshot: State) -> Result<(), &'static str> {
         for (id, deposit) in &snapshot.sessions {
-            let metadata = &deposit.metadata;
-            let execution = key(metadata, "execution_id")?;
-            for field in ["context_kind", "source", "timezone"] {
-                key(metadata, field)?;
-            }
-            if key(metadata, "instance_id")? != id
-                || metadata["account_id"] != self.account
-                || !metadata["started_at_ms"].is_i64()
-                || metadata["status"] != "active"
+            let metadata = deposit.metadata.as_ref().ok_or("缺少额度会话")?;
+            let execution = &metadata.execution_id;
+            if id.is_empty()
+                || execution.is_empty()
+                || metadata.context_kind.is_empty()
+                || metadata.source.is_empty()
+                || metadata.timezone.is_empty()
+                || &metadata.instance_id != id
+                || metadata.account_id != self.account
+                || metadata.started_at_ms.is_none()
+                || metadata.status != "active"
             {
                 return Err("额度会话身份无效");
             }
             let prefix = format!("{execution}:{id}:");
             for (uid, row) in &deposit.deltas {
-                count(row)?;
-                if row["account_id"] != self.account
-                    || row["execution_id"] != execution
-                    || key(row, "delta_uid")? != uid
+                if row.delta_count <= 0 {
+                    return Err("额度计数无效");
+                }
+                if row.account_id != self.account
+                    || &row.execution_id != execution
+                    || &row.delta_uid != uid
                     || !uid.starts_with(&prefix)
                 {
                     return Err("额度增量不属于当前会话");
                 }
             }
             for (uid, event) in &deposit.warnings {
-                if event["account_id"] != self.account
-                    || event["execution_id"] != execution
-                    || key(event, "event_uid")? != uid
+                let warning = event
+                    .metadata
+                    .as_ref()
+                    .and_then(|m| m.quota_warning.as_ref());
+                if event.account_id != self.account
+                    || &event.execution_id != execution
+                    || &event.event_uid != uid
                     || !uid.starts_with(&prefix)
-                    || event["metadata"]["quota_warning"]["account_id"] != self.account
+                    || warning.is_none_or(|w| {
+                        w.account_id != self.account || &w.execution_id != execution
+                    })
                 {
                     return Err("额度预警不属于当前会话");
                 }
@@ -119,15 +118,12 @@ impl QuotaMirror {
     }
 
     pub(crate) fn active_sessions(&self) -> Value {
-        Value::Array(
-            self.state
-                .lock()
-                .unwrap()
-                .sessions
-                .values()
-                .map(|s| s.metadata.clone())
-                .collect(),
-        )
+        let state = self.state.lock().unwrap();
+        json!(state
+            .sessions
+            .values()
+            .map(|s| &s.metadata)
+            .collect::<Vec<_>>())
     }
 
     pub fn recover(
@@ -140,7 +136,7 @@ impl QuotaMirror {
     }
 }
 
-impl QuotaState {
+impl State {
     fn recover(
         &mut self,
         path: &str,
@@ -154,8 +150,8 @@ impl QuotaState {
         let mut deltas = Vec::new();
         let mut events = Vec::new();
         for deposit in self.sessions.values() {
-            let mut session = deposit.metadata.clone();
-            session["finished_at_ms"] = json!(now);
+            let mut session = deposit.metadata.as_ref().unwrap().clone();
+            session.finished_at_ms = Some(now);
             sessions.push(session);
             deltas.extend(deposit.deltas.values());
             events.extend(deposit.warnings.values());
@@ -168,25 +164,4 @@ impl QuotaState {
         self.sessions.clear();
         Ok(())
     }
-}
-
-#[derive(Clone, Default, Serialize, Deserialize)]
-struct Deposit {
-    metadata: Value,
-    deltas: BTreeMap<String, Value>,
-    warnings: BTreeMap<String, Value>,
-}
-
-fn key<'a>(row: &'a Value, field: &str) -> Result<&'a str, &'static str> {
-    row[field]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or("额度字段无效")
-}
-
-fn count(row: &Value) -> Result<i64, &'static str> {
-    row["delta_count"]
-        .as_i64()
-        .filter(|n| *n > 0)
-        .ok_or("额度计数无效")
 }

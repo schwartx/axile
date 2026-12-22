@@ -96,12 +96,22 @@ pub(crate) fn request<'py>(
         None => Ok((None, false, None)),
     };
     let index = quota.acquire(py, operation, symbol, order.as_deref(), validate)?;
-    let input = axile_storage::control_input(fields.as_any())?;
+    let mut input = super::counters::MetadataFields::new();
+    if !fields.is_empty() {
+        let serde_json::Value::Object(values) = axile_storage::control_input(fields.as_any())? else {
+            unreachable!("metadata is a Python dict")
+        };
+        for (key, value) in values {
+            if !matches!(key.as_str(), "account_control_hit" | "account_control_wait_hits" | "quota_warning") {
+                input.insert(key, value.into());
+            }
+        }
+    }
     let blocked =
         counters
             .lock()
             .unwrap()
-            .control_fields(identity, index, input.as_object().unwrap())?;
+            .control_fields(identity, index, input)?;
     if let Some(message) = blocked {
         let err = AccountControlBlockedError::new_err(message.clone());
         let exc = err.value(py);

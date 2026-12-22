@@ -7,7 +7,7 @@ impl Counters {
         io: &Identity,
         ms: i64,
         display: bool,
-    ) -> Result<Value> {
+    ) -> Result<wire::Snapshot> {
         let id = io.instance_id.clone();
         let session = self.0.control(&id)?;
         let w = session.window(ms)?;
@@ -24,8 +24,12 @@ impl Counters {
                 continue;
             }
             let event = self.event(io, &id, session, i, row)?;
-            if row.0 .4.is_some() {
-                warnings.push(event["metadata"]["quota_warning"].clone());
+            if let Some(warning) = event
+                .metadata
+                .as_ref()
+                .and_then(|m| m.quota_warning.as_ref())
+            {
+                warnings.push(warning.clone());
             }
             if i >= first {
                 records.push(event);
@@ -38,15 +42,20 @@ impl Counters {
         };
         let mut queue = Vec::new();
         for ((ticket, priority, op, symbol, entered), hit) in waiting.iter().take(100) {
-            let mut item = json!({
-                "id":ticket,"priority":priority,"operation":op,"symbol":symbol,
-                "entered_at_ms":entered,"waited_ms":(ms-entered).max(0),
-                "kind":(if hit.is_some() {"quota"} else {"queue"}),"hits":[],
-            });
+            let mut item = wire::Waiting {
+                id: *ticket,
+                priority: *priority,
+                operation: op.clone(),
+                symbol: symbol.clone(),
+                entered_at_ms: *entered,
+                waited_ms: (ms - entered).max(0),
+                kind: if hit.is_some() { "quota" } else { "queue" }.into(),
+                ..Default::default()
+            };
             if let Some((at, h)) = hit {
-                item["estimated_wait_ms"] = json!((h.2 .4 - (ms - at)).max(0));
-                item["hits"] =
-                    Value::Array(vec![detail(io, session, op, symbol.as_deref(), *at, h)?]);
+                item.estimated_wait_ms = Some((h.2 .4 - (ms - at)).max(0));
+                item.hits
+                    .push(detail(io, session, op, symbol.as_deref(), *at, h)?);
             }
             queue.push(item);
         }
@@ -55,16 +64,25 @@ impl Counters {
         } else {
             Vec::new()
         };
-        let run = io.execution_id.clone();
-        Ok(json!({
-            "account_id":io.account_id.clone(),
-            "execution_id":run,"instance_id":id,"seq":seq,"incomplete":incomplete,
-            "risk_operations_blocked":false,"sampled_at_ms":ms,
-            "status":(if run.is_none() {"disabled"} else {"running"}),
-            "timezone":session.timezone.name(),"control_date":w.0,"minute_start":w.2,
-            "rules":rules,"waiting":queue,"waiting_total":waiting.len(),"records":records,
-            "quota_warnings":warnings,
-        }))
+        let run = &io.execution_id;
+        Ok(wire::Snapshot {
+            account_id: io.account_id.unwrap() as i64,
+            execution_id: run.clone(),
+            instance_id: id,
+            seq,
+            incomplete,
+            sampled_at_ms: ms,
+            status: if run.is_none() { "disabled" } else { "running" }.into(),
+            timezone: session.timezone.name().into(),
+            control_date: w.0,
+            minute_start: w.2,
+            rules,
+            waiting: queue,
+            waiting_total: waiting.len() as u64,
+            records,
+            quota_warnings: warnings,
+            ..Default::default()
+        })
     }
 }
 
@@ -75,7 +93,7 @@ pub(super) fn detail(
     symbol: Option<&str>,
     ms: i64,
     hit: &Hit,
-) -> Result<Value> {
+) -> Result<wire::Hit> {
     let (scope, key, (rule, limit, value, blocked, delay)) = hit;
     let interval = matches!(*rule, "min_interval_ms" | "broker");
     let (date, at) = session.control_timestamp(ms)?;
@@ -91,12 +109,7 @@ pub(super) fn detail(
         let start = ms - elapsed;
         (
             Some(session.control_timestamp(start)?.1),
-            Some(
-                session
-                    .control_timestamp(start + duration)
-                    ?
-                    .1,
-            ),
+            Some(session.control_timestamp(start + duration)?.1),
         )
     };
     let account = io.account_id.clone();
@@ -161,24 +174,24 @@ pub(super) fn detail(
     } else {
         "；等待后重新评估额度"
     });
-    Ok(json!({
-        "rule_kind": rule,
-        "scope_type": scope,
-        "scope_key": key,
-        "scope_symbol": (if *scope == "symbol" { symbol } else { None }),
-        "operation": operation,
-        "current_value": value,
-        "limit": limit,
-        "unit": (if interval{"milliseconds"}else{"count"}),
-        "action": action,
-        "evaluated_at": at,
-        "account_id": account,
-        "symbol": symbol,
-        "control_date": ((!interval).then_some(date)),
-        "timezone": (session.timezone.name()),
-        "window_start": start,
-        "window_end": end,
-        "retry_after_ms": ((*limit!=0).then_some(*delay)),
-        "message": message,
-    }))
+    Ok(wire::Hit {
+        rule_kind: (*rule).into(),
+        scope_type: (*scope).into(),
+        scope_key: key.clone(),
+        scope_symbol: symbol.filter(|_| *scope == "symbol").map(str::to_owned),
+        operation: operation.into(),
+        current_value: *value,
+        limit: *limit,
+        unit: if interval { "milliseconds" } else { "count" }.into(),
+        action: action.into(),
+        evaluated_at: at,
+        account_id: account.map(|id| id as i64),
+        symbol: symbol.map(str::to_owned),
+        control_date: (!interval).then_some(date),
+        timezone: session.timezone.name().into(),
+        window_start: start,
+        window_end: end,
+        retry_after_ms: (*limit != 0).then_some(*delay),
+        message,
+    })
 }

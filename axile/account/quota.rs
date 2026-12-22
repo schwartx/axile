@@ -5,23 +5,31 @@ pub(super) mod risk;
 pub(super) mod session;
 
 use super::{pb::QuotaPacket, server::Replies};
-use axile_storage::{QuotaMessage, QuotaState};
+use axile_storage::QuotaMessage;
 use prost::Message;
 use std::sync::Arc;
 use tokio::sync::watch;
 
 #[derive(Clone)]
-pub(crate) struct QuotaStream(watch::Sender<Option<Arc<QuotaState>>>);
+pub(crate) struct QuotaStream(watch::Sender<Option<Arc<QuotaPacket>>>);
 
 impl QuotaStream {
-    pub(super) fn new() -> Self {
-        Self(watch::Sender::new(Some(Arc::default())))
+    pub(super) fn new(instance_id: String) -> Self {
+        let packet = QuotaPacket {
+            instance_id,
+            state: Some(Default::default()),
+        };
+        Self(watch::Sender::new(Some(Arc::new(packet))))
     }
 
     pub fn publish(&self, message: QuotaMessage) {
         self.0.send_modify(|state| {
             if let Some(snapshot) = state {
-                Arc::make_mut(snapshot).apply(message);
+                Arc::make_mut(snapshot)
+                    .state
+                    .as_mut()
+                    .unwrap()
+                    .apply(message);
             }
         });
     }
@@ -30,15 +38,15 @@ impl QuotaStream {
         self.0.send_replace(None);
     }
 
-    pub(super) fn serve(&self, instance_id: String) -> Replies {
+    pub(super) fn serve(&self) -> Replies {
         let mut rx = self.0.subscribe();
         Box::pin(async_stream::stream! {
             loop {
                 let snapshot = rx.borrow_and_update().clone();
                 let Some(snapshot) = snapshot else { break };
-                let payload = serde_json::to_vec(&*snapshot).expect("额度快照");
+                let bytes = snapshot.encode_to_vec();
                 drop(snapshot);
-                yield Ok(QuotaPacket { instance_id: instance_id.clone(), payload }.encode_to_vec());
+                yield Ok(bytes);
                 if rx.changed().await.is_err() { break; }
             }
         })

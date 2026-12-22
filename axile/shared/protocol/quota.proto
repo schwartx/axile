@@ -1,0 +1,189 @@
+syntax = "proto3";
+
+package axile.quota.v1;
+
+// GetQuota reports one execution, including its final sample after release.
+message Snapshot {
+  int64 account_id = 1;
+  optional string execution_id = 2;
+  string instance_id = 3;
+  uint64 seq = 4;
+  bool incomplete = 5;
+  bool risk_operations_blocked = 6;
+  int64 sampled_at_ms = 7;
+  string status = 8;
+  string timezone = 9;
+  string control_date = 10;
+  string minute_start = 11;
+  repeated Rule rules = 12;
+  repeated Waiting waiting = 13;
+  uint64 waiting_total = 14;
+  repeated Record records = 15;
+  repeated Warning quota_warnings = 16;
+  Policy actual_policy = 17;
+  optional bool committed = 18;
+}
+
+message Rule {
+  string id = 1;
+  string operation = 2;
+  string scope = 3;
+  optional string symbol = 4;
+  string rule = 5;
+  optional int64 value = 6;
+  optional int64 limit = 7;
+  optional int64 remaining = 8;
+  int64 estimated_wait_ms = 9;
+  optional string on_trigger = 10;
+}
+
+message Waiting {
+  uint64 id = 1;
+  int64 priority = 2;
+  string operation = 3;
+  optional string symbol = 4;
+  int64 entered_at_ms = 5;
+  int64 waited_ms = 6;
+  string kind = 7;
+  repeated Hit hits = 8;
+  optional int64 estimated_wait_ms = 9;
+}
+
+message Hit {
+  string rule_kind = 1;
+  string scope_type = 2;
+  string scope_key = 3;
+  optional string scope_symbol = 4;
+  string operation = 5;
+  int64 current_value = 6;
+  int64 limit = 7;
+  string unit = 8;
+  string action = 9;
+  string evaluated_at = 10;
+  optional int64 account_id = 11;
+  optional string symbol = 12;
+  optional string control_date = 13;
+  string timezone = 14;
+  optional string window_start = 15;
+  optional string window_end = 16;
+  optional int64 retry_after_ms = 17;
+  string message = 18;
+}
+
+message Policy {
+  string preset_key = 1;
+  string timezone = 2;
+  map<string, Operation> operations = 3;
+  map<string, Scope> groups = 4;
+  map<string, Members> operation_groups = 5;
+}
+message Members { repeated string names = 1; }
+message Operation {
+  int64 priority = 1;
+  optional int64 daily_warning_percent = 2;
+  Scope account = 3;
+  Scope symbol = 4;
+}
+message Scope {
+  Limit per_minute = 1;
+  Limit per_day = 2;
+  Limit min_interval_ms = 3;
+}
+message Limit {
+  int64 limit = 1;
+  string on_trigger = 2;
+}
+
+// MirrorQuota replaces all uncommitted sessions, including an empty state.
+message State { map<string, Deposit> sessions = 1; }
+message Deposit {
+  Session metadata = 1;
+  map<string, Delta> deltas = 2;
+  map<string, Record> warnings = 3;
+}
+message Session {
+  int64 account_id = 1;
+  string execution_id = 2;
+  string instance_id = 3;
+  string context_kind = 4;
+  string source = 5;
+  optional int64 started_at_ms = 6;
+  string timezone = 7;
+  string status = 8;
+  optional int64 finished_at_ms = 9;
+}
+message Delta {
+  int64 account_id = 1;
+  string execution_id = 2;
+  string context_kind = 3;
+  string source = 4;
+  string control_date = 5;
+  string bucket_type = 6;
+  string bucket_start = 7;
+  string scope_type = 8;
+  optional string symbol = 9;
+  string operation = 10;
+  int64 delta_count = 11;
+  int64 last_allowed_ms = 12;
+  string delta_uid = 13;
+}
+message Record {
+  int64 account_id = 1;
+  string execution_id = 2;
+  string context_kind = 3;
+  string broker_type = 4;
+  string source = 5;
+  uint64 seq = 6;
+  string control_date = 7;
+  string created_at = 8;
+  int64 occurred_at_ms = 9;
+  string event_uid = 10;
+  string outcome = 11;
+  string operation = 12;
+  optional string symbol = 13;
+  string decision = 14;
+  bool counted = 15;
+  Metadata metadata = 16;
+}
+message Warning {
+  int64 account_id = 1;
+  string execution_id = 2;
+  string operation = 3;
+  string control_date = 4;
+  string timezone = 5;
+  int64 occurred_at_ms = 6;
+  int64 used = 7;
+  int64 limit = 8;
+  int64 warning_percent = 9;
+  int64 threshold_count = 10;
+  int64 remaining = 11;
+  string source = 12;
+}
+message Metadata {
+  map<string, Field> fields = 1;
+  Hit account_control_hit = 2;
+  repeated Hit account_control_wait_hits = 3;
+  Warning quota_warning = 4;
+  WaitDetails wait = 5;
+  optional string order_id = 6;
+}
+message WaitDetails {
+  int64 waited_ms = 1;
+  repeated string rules = 2;
+  int64 priority = 3;
+  repeated string groups = 4;
+}
+
+// Broker metadata can contain nested values and exact signed 64-bit identifiers.
+message Field {
+  oneof kind {
+    bool flag = 1;
+    sint64 integer = 2;
+    double decimal = 3;
+    string text = 4;
+    List list = 5;
+    Object object = 6;
+  }
+}
+message List { repeated Field items = 1; }
+message Object { map<string, Field> fields = 1; }

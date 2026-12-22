@@ -44,8 +44,9 @@ pub(super) async fn mirror(process: &Process, owner: &Manager) {
         if let Ok(mut stream) = process.client.mirror_quota().await {
             while let Ok(Some(data)) = stream.message().await {
                 let Ok(packet) = QuotaPacket::decode(data) else { break };
+                let Some(state) = packet.state else { break };
                 if packet.instance_id != process.identity.instance_id
-                    || process.mirror.accept(&packet.payload).is_err()
+                    || process.mirror.accept(state).is_err()
                 {
                     break;
                 }

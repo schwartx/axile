@@ -25,14 +25,18 @@ pub(crate) mod control_policy;
 mod control_policy_python;
 pub(crate) mod control_store;
 #[cfg(feature = "runtime")]
+pub mod quota;
+#[cfg(feature = "runtime")]
 mod quota_mirror;
 pub use control_policy::{is_cleanup_operation, operation_label, operations};
-pub use control_monitor::{effective_window, quota_rules};
+pub use control_monitor::effective_window;
+#[cfg(feature = "runtime")]
+pub use control_monitor::quota_rules;
 #[cfg(feature = "python")]
 pub use control_policy_python::{flow_input, input as control_input};
 pub use control_store::{flush_records, load_baseline};
 #[cfg(feature = "runtime")]
-pub use quota_mirror::{QuotaMessage, QuotaMirror, QuotaState};
+pub use quota_mirror::{QuotaMessage, QuotaMirror};
 pub(crate) mod cost_summary;
 mod ctp_fees;
 mod ctp_settlement;
@@ -50,7 +54,7 @@ mod changes;
 #[cfg(feature = "runtime")]
 pub use changes::{listen_database,unlisten_database};
 #[cfg(feature = "python")]
-pub use control_monitor::{QuotaFrames, QuotaMonitor};
+pub use control_monitor::{QuotaFrames, QuotaMonitor, QuotaSample};
 pub use connection_state::{connection_end,connection_recover};
 pub use control_monitor::control_monitor_recover;
 pub use receipts::{lock_account,recover_interrupted};

@@ -200,7 +200,7 @@ impl AccountRuntime {
         account
             .risk
             .snapshot(true)?
-            .map(|frame| json_to_py(py, &frame))
+            .map(|frame| json_to_py(py, &serde_json::json!(frame)))
             .transpose()
     }
     #[getter]

@@ -13,7 +13,7 @@
     "dev": "bun run build:heat && vite",
     "build": "bun run build:heat && bun run typecheck && vite build",
     "typecheck": "tsrs -b --noEmit",
-    "generate:runtime": "buf generate",
+    "generate:runtime": "buf generate && mv src/lib/api/runtime/axile/shared/protocol/account_pb.ts src/lib/api/runtime/",
     "test": "bun test",
     "lint": "oxlint",
     "preview": "vite preview",

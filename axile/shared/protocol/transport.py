@@ -9,7 +9,7 @@ import grpc
 from axile.shared._native import _core
 from axile.shared.connection_state import AccountConnectionUnavailable
 
-PROTOCOL_VERSION = 34
+PROTOCOL_VERSION = 35
 Busy = _core.Busy
 
 

@@ -4,7 +4,7 @@ fn main() {
         build_presets();
         let proto = "axile/shared/protocol/account.proto";
         println!("cargo:rerun-if-changed={proto}");
-        let mut compiler = protox::Compiler::new(["axile/shared/protocol"]).unwrap();
+        let mut compiler = protox::Compiler::new(["."]).unwrap();
         compiler.include_imports(true).open_file(proto).unwrap();
         let pool = compiler.descriptor_pool();
         let service = pool
@@ -31,6 +31,7 @@ fn main() {
         std::fs::write(out.join("web.rs"), format!("&{web:?}")).unwrap();
         std::fs::write(out.join("runtime_access.rs"), access).unwrap();
         let mut config = prost_build::Config::new();
+        config.extern_path(".axile.quota.v1", "::axile_storage::quota");
         #[cfg(feature = "python")]
         {
             config.type_attribute(".axile.account.v1.Income", "#[derive(pyo3::IntoPyObject)]");

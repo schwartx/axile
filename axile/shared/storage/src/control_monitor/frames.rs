@@ -1,6 +1,7 @@
 //! 同一监控实例持有去重水位和历史缓存，避免 Python 逐条重建业务数据。
 use super::*;
 use crate::control_policy::{parse_override, resolve, EffectiveAccountControlPolicy};
+use crate::quota::Snapshot;
 use crate::quota_mirror::QuotaMirror;
 use sha2::{Digest, Sha256};
 
@@ -35,12 +36,17 @@ fn latest(sessions: &Value) -> Option<&Value> {
         .find(|s| s["effective_context_kind"] != "account_operation")
 }
 
-fn live<'a>(sources: &'a [Value], session: Option<&Value>) -> Option<&'a Value> {
-    sources.iter().find(|s| {
-        !s[0].is_null()
-            && (session.is_none_or(|row| s[0]["instance_id"] == row["instance_id"])
-                || s[0]["incomplete"] == true)
-    })
+pub struct QuotaSample {
+    pub snapshot: Option<Snapshot>,
+    pub sampled_at_ms: i64,
+    pub stale: bool,
+}
+
+fn live<'a>(sample: Option<&'a QuotaSample>, session: Option<&Value>) -> Option<&'a Snapshot> {
+    sample?
+        .snapshot
+        .as_ref()
+        .filter(|s| session.is_none_or(|row| row["instance_id"] == s.instance_id) || s.incomplete)
 }
 
 fn warning_key(source: &Value, row: &Value) -> Result<(String, String), AnalysisError> {
@@ -64,7 +70,7 @@ impl Cache {
     fn request(
         &self,
         account: &Value,
-        sources: &[Value],
+        sample: Option<&QuotaSample>,
         now: i64,
         policy: &EffectiveAccountControlPolicy,
     ) -> Result<Value, AnalysisError> {
@@ -78,26 +84,32 @@ impl Cache {
             .format("%Y-%m-%dT%H:%M:00")
             .to_string();
         let session = latest(&account["sessions"]);
-        let source = live(sources, session);
-        let frame = source.map(|s| &s[0]).unwrap_or(&Value::Null);
-        let failed = source.map_or_else(|| sources.iter().any(|s| s[2] == true), |s| s[2] == true);
+        let frame = live(sample, session);
+        let failed = sample.is_some_and(|s| s.stale);
         let mark = session
             .filter(|s| {
                 s["id"].is_i64()
                     && s["status"] == "active"
-                    && (failed || frame["status"] == "incomplete")
+                    && (failed || frame.is_some_and(|s| s.status == "incomplete"))
             })
             .map(|s| &s["instance_id"]);
         let mut warnings = Vec::new();
-        for source in sources.iter().rev().map(|s| &s[0]) {
-            let mut pending = Vec::new();
-            for warning in source["quota_warnings"].as_array().into_iter().flatten() {
-                if !self.warnings.contains(&warning_key(source, warning)?) {
-                    pending.push(warning);
-                }
-            }
+        if let Some(source) = sample.and_then(|s| s.snapshot.as_ref()) {
+            let pending: Vec<_> = source
+                .quota_warnings
+                .iter()
+                .filter(|warning| {
+                    let id = warning_id(
+                        warning.account_id,
+                        &warning.timezone,
+                        &warning.control_date,
+                        &warning.operation,
+                    );
+                    !self.warnings.contains(&(source.instance_id.clone(), id))
+                })
+                .collect();
             if !pending.is_empty() {
-                warnings.push(json!({"instance_id":source["instance_id"],"warnings":pending}));
+                warnings.push(json!({"instance_id":source.instance_id,"warnings":pending}));
             }
         }
         let saved = json!(policy);
@@ -105,7 +117,7 @@ impl Cache {
         Ok(json!({
             "account_id":id,"broker_type":account["broker_type"],"control_date":day,
             "timezone":policy.timezone,"start_ms":start,"end_ms":end,"now_ms":now,
-            "active_instance_id":frame["instance_id"],"mark_incomplete":mark,
+            "active_instance_id":frame.map(|s| &s.instance_id),"mark_incomplete":mark,
             "live_sessions":account["live_sessions"],
             "warning_sources":warnings,
             "read_history":self.window!=window,"history_sessions":self.signature,
@@ -179,15 +191,16 @@ impl Cache {
         &self,
         request: &Value,
         state: &Value,
-        sources: &[Value],
+        sample: Option<&QuotaSample>,
         rules: Value,
     ) -> Result<Value, AnalysisError> {
         let now = integer(request, "now_ms")?;
         let sessions = &state["sessions"];
         let session = latest(sessions);
-        let source = live(sources, session);
-        let sampled = source.and_then(|s| s[1].as_i64());
-        let current = source.map(|s| &s[0]).unwrap_or(&Value::Null);
+        let current = live(sample, session);
+        let sampled = sample
+            .filter(|_| current.is_some())
+            .map(|s| s.sampled_at_ms);
         let mut gaps = gaps(state, request)?;
         let total = gaps.len();
         gaps.truncate(100);
@@ -202,15 +215,15 @@ impl Cache {
                 .count()
                 > 1;
         let active = session.is_some_and(|s| s["status"] == "active")
-            || (current["status"] == "running" && current["incomplete"] == true);
+            || current.is_some_and(|s| s.status == "running" && s.incomplete);
         let mut frame = json!({
             "account_id":request["account_id"],"execution_id":null,"instance_id":null,"seq":0,
             "sampled_at_ms":now,"timezone":request["timezone"],"control_date":request["control_date"],
             "minute_start":request["window"][1],"status":"idle","rules":rules,"records":self.history["records"],
             "waiting":[],"waiting_total":0,"incomplete":false
         });
-        if source.is_some() && (active || current["committed"] == false) {
-            frame = current.clone();
+        if let Some(snapshot) = current.filter(|s| active || s.committed == Some(false)) {
+            frame = json!(snapshot);
             frame["sampled_at_ms"] = json!(sampled);
         } else if active {
             if !self.previous.is_null() {
@@ -218,11 +231,8 @@ impl Cache {
             }
             frame["status"] = json!("unknown");
         } else if incomplete {
-            let previous = if source.is_some() {
-                current
-            } else {
-                &self.previous
-            };
+            let previous = current.map(|s| json!(s));
+            let previous = previous.as_ref().unwrap_or(&self.previous);
             if previous["control_date"] == request["control_date"]
                 && !previous["instance_id"].is_null()
             {
@@ -233,7 +243,7 @@ impl Cache {
             }
         }
         let stale = active && sampled.is_none_or(|ms| now - ms > 5000);
-        let unknown = state["incomplete"] == true || current["incomplete"] == true;
+        let unknown = state["incomplete"] == true || current.is_some_and(|s| s.incomplete);
         let actual = if active {
             frame["actual_policy"].clone()
         } else {
@@ -282,7 +292,7 @@ impl Cache {
             )
         });
         let fields = json!({
-            "history_incomplete":incomplete,"snapshot_stale":stale || (active && source.is_some_and(|s|s[2]==true)),
+            "history_incomplete":incomplete,"snapshot_stale":stale || (active && current.is_some() && sample.is_some_and(|s| s.stale)),
             "counter_integrity":if unknown{"unknown"}else{"known"},"risk_operations_blocked":false,
             "incomplete_instances":gaps,"incomplete_instances_total":total,
             "counter_recovery":unknown.then_some("historical_gap_retained"),
@@ -320,7 +330,7 @@ impl QuotaMonitor {
     pub fn refresh(
         &mut self,
         path: &str,
-        sources: BTreeMap<i64, Vec<(Option<Vec<u8>>, i64, bool)>>,
+        sources: BTreeMap<i64, QuotaSample>,
         now: i64,
         created_at: String,
         display: bool,
@@ -331,19 +341,6 @@ impl QuotaMonitor {
         for (id, mirror) in mirrors {
             sessions[id.to_string()] = mirror.active_sessions();
         }
-        let mut decoded = BTreeMap::new();
-        for (id, samples) in sources {
-            let mut rows = Vec::new();
-            for (data, sampled, stale) in samples {
-                let frame: Option<Value> = data
-                    .map(|bytes| serde_json::from_slice(&bytes))
-                    .transpose()
-                    .map_err(|e| invalid(e.to_string()))?;
-                rows.push(json!([frame, sampled, stale]));
-            }
-            decoded.insert(id, rows);
-        }
-        let rows = |id: &i64| decoded.get(id).map(Vec::as_slice).unwrap_or_default();
         let inputs = control_monitor_inputs(path, &sessions)?;
         let mut requests = Vec::new();
         let mut policies = BTreeMap::new();
@@ -355,7 +352,7 @@ impl QuotaMonitor {
                 .map_err(|e| invalid(e.message))?;
             requests.push(self.accounts.entry(id).or_default().request(
                 account,
-                rows(&id),
+                sources.get(&id),
                 now,
                 &policy,
             )?);
@@ -381,7 +378,7 @@ impl QuotaMonitor {
             let active = latest(&state["sessions"]).is_some_and(|s| s["status"] == "active");
             let rules = if active
                 && (!cache.previous.is_null()
-                    || live(rows(&id), latest(&state["sessions"])).is_some())
+                    || live(sources.get(&id), latest(&state["sessions"])).is_some())
             {
                 Value::Null
             } else {
@@ -394,9 +391,9 @@ impl QuotaMonitor {
                         .map_err(|e| invalid(e.to_string()))?;
                 let mut quota = Quota::default();
                 baseline.restore(&mut quota, &window);
-                Value::Array(quota_rules(&quota, &session, &window, &[]))
+                json!(quota_rules(&quota, &session, &window, &[]))
             };
-            let frame = cache.render(request, state, rows(&id), rules)?;
+            let frame = cache.render(request, state, sources.get(&id), rules)?;
             if frame.as_object().unwrap().iter().any(|(key, val)| {
                 !matches!(key.as_str(), "seq" | "sampled_at_ms") && &cache.previous[key] != val
             }) {
