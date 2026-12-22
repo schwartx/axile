@@ -37,3 +37,33 @@ pub fn can_cancel(phase: &str) -> bool {
         "opening_cancelable" | "continuous_0" | "continuous_1"
     )
 }
+
+/// 竞价期间只有买卖一相同才有虚拟匹配价，不能拿上一笔成交代替。
+pub fn reference_price(minute: u16, last: f64, bid: Option<f64>, ask: Option<f64>) -> f64 {
+    if !is_auction(phase(minute)) {
+        return last;
+    }
+    bid.filter(|p| p.is_finite() && *p > 0. && Some(*p) == ask)
+        .unwrap_or(0.)
+}
+
+/// 返回估值休市标志和下一阶段边界。次日分钟数从 1440 起算。
+pub fn valuation_window(minute: u16, holiday: bool) -> (bool, u16) {
+    let closed = holiday || matches!(phase(minute), "closed" | "opening_wait" | "after_hours");
+    let next = REGULAR
+        .into_iter()
+        .chain(SPECIAL.map(|(_, start, end)| (start, end)))
+        .flat_map(|(start, end)| [start, end])
+        .map(|m| if m > minute { m } else { m + 1440 })
+        .min()
+        .unwrap();
+    (closed, next)
+}
+
+#[test]
+fn valuation_tracks_session_boundaries() {
+    assert_eq!(valuation_window(559, false), (false, 560));
+    assert_eq!(valuation_window(565, false), (true, 570));
+    assert_eq!(valuation_window(570, true), (true, 690));
+    assert_eq!(valuation_window(930, false), (true, 1440 + 555));
+}

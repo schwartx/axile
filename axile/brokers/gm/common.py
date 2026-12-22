@@ -20,37 +20,22 @@ from loguru import logger
 from axile.brokers.gm.symbols import GM_SYMBOL_RESOLVER
 from axile.brokers.position_attributes import native_number
 from axile.shared._native._trading import Order, PriceData, Trade
-from axile.shared.china_stock import AUCTION_PHASES, SHANGHAI, stock_phase
 from axile.shared.constants.order_status import OrderStatus
 from axile.shared.constants.trading import OrderDirection, OrderType
 from axile.shared.serialization import encode_fields
 
 
 def from_gm_price(tick: dict[str, Any]) -> PriceData:
-    """竞价时买卖一一致才采用虚拟匹配价，单独保留最新成交价。"""
+    """保留柜台原始成交价和盘口。"""
     bid_prices: list[Any] = tick["bid_price"] if tick["bid_price"] else []
     ask_prices: list[Any] = tick["ask_price"] if tick["ask_price"] else []
     bid_volumes: list[Any] = tick["bid_volume"] if tick["bid_volume"] else []
     ask_volumes: list[Any] = tick["ask_volume"] if tick["ask_volume"] else []
     gm_symbol = str(tick["symbol"])
-    price_basis = ""
-    last_trade_price = None
     volume = native_number(tick.get("volume"))
-    last_price = float(tick["price"])
-    if (
-        tick["timestamp"] > 0
-        and stock_phase(datetime.fromtimestamp(tick["timestamp"] / 1000, SHANGHAI)) in AUCTION_PHASES
-    ):
-        bid = float(bid_prices[0]) if bid_prices else 0.0
-        ask = float(ask_prices[0]) if ask_prices else 0.0
-        last_trade_price = last_price
-        price_basis = "auction_indicative"
-        # 未成交时 price 无效；没有明确匹配价则留零，让定量校验阻断。
-        last_price = bid if math.isfinite(bid) and bid > 0 and bid == ask else 0.0
-
     return PriceData(
         symbol=GM_SYMBOL_RESOLVER.to_axile(gm_symbol),
-        last_price=last_price,
+        last_price=float(tick["price"]),
         bids=[(float(price), float(quantity)) for price, quantity in zip(bid_prices, bid_volumes) if float(price) > 0],
         asks=[(float(price), float(quantity)) for price, quantity in zip(ask_prices, ask_volumes) if float(price) > 0],
         volume=volume if volume is not None else 0.0,
@@ -59,13 +44,11 @@ def from_gm_price(tick: dict[str, Any]) -> PriceData:
         update_time=tick["dt"],
         native_symbol=gm_symbol,
         volume_known=volume is not None,
-        price_basis=price_basis,
-        last_trade_price=last_trade_price,
     )
 
 
 def from_gm_current(tick: dict[str, Any]) -> PriceData:
-    """将 current 快照转换为与订阅一致的价量和交易时段语义。"""
+    """将 current 快照转换为与订阅一致的价量格式。"""
     created = tick["created_at"]
     quotes = tick.get("quotes", [])
     data = {

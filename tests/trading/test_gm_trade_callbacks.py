@@ -52,3 +52,32 @@ def test_early_native_trade_callback_replays_after_canonical_order_is_added(monk
     assert trades[0].symbol == query_trade.symbol == "600000.SH"
     assert trades[0].trade_time == query_trade.trade_time
     assert trades[0].trade_volume == 40 and trades[0].trade_price == 12.3
+
+
+def test_gm_auction_keeps_last_trade_and_validates_reference_at_use():
+    """跨阶段的报价仍原样交付，由使用方拒绝。"""
+    from axile.brokers.gm.common import from_gm_current
+    from axile.shared.market_data_validation import market_data_error
+
+    at = datetime.fromisoformat("2026-12-22T09:19:59+08:00")
+    tick = {
+        "symbol": "SHSE.600000",
+        "created_at": at,
+        "price": 0.0,
+        "quotes": [{"bid_p": 10.05, "ask_p": 10.05, "bid_v": 100, "ask_v": 100}],
+    }
+    q = from_gm_current(tick)
+    assert q.last_price == 0 and q.stock_reference_price == 10.05
+    assert market_data_error(q, now=at.timestamp(), max_age=30, purpose="sizing", stock=True) is None
+    assert (
+        market_data_error(q, now=at.timestamp() + 2, max_age=30, purpose="order", stock=True)
+        == "行情不属于当前竞价阶段"
+    )
+
+    tick["price"] = 10.0
+    tick["quotes"][0]["ask_p"] = 10.06
+    q = from_gm_current(tick)
+    assert q.last_price == 10.0 and q.stock_reference_price == 0
+    assert market_data_error(q, now=at.timestamp(), max_age=30, purpose="sizing", stock=True) == "参考价格无效"
+    tick["created_at"] = at.replace(hour=10)
+    assert from_gm_current(tick).stock_reference_price == 10.0

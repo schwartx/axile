@@ -295,6 +295,16 @@ snapshot! { PyPrice {
         valid(&bids, &asks)
     }
     #[getter]
+    pub(super) fn stock_reference_price(&self) -> f64 {
+        let minute = (self.timestamp.div_euclid(60_000) + 8 * 60).rem_euclid(1440) as u16;
+        axile_accounting::china_stock::reference_price(
+            minute,
+            self.row.1,
+            self.row.2.first().map(|x| x.0),
+            self.row.3.first().map(|x| x.0),
+        )
+    }
+    #[getter]
     pub(super) fn reference_price(&self)->f64 {
         if self.timestamp>0 && self.row.1.is_finite() && self.row.1>0. {self.row.1} else {0.}
     }

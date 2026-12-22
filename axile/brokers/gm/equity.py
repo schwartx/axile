@@ -1,15 +1,10 @@
 """GM 行情订阅仅在策略线程执行。"""
 
-from datetime import datetime, time, timedelta
-
 from gm.api import subscribe, unsubscribe
 
-from axile.algorithms.utils.clock import clock_now
 from axile.brokers.gm.symbols import GM_SYMBOL_RESOLVER
 from axile.shared._native._trading import estimate_last
-from axile.shared.china_stock import SHANGHAI, STOCK_REGULAR_WINDOWS, STOCK_SPECIAL_WINDOWS, stock_phase
 from axile.shared.market_data_validation import DEFAULT_QUOTE_MAX_AGE_SECONDS, QUOTE_FUTURE_TOLERANCE_SECONDS
-from axile.shared.trading_calendar import is_trading_day
 
 
 class GMEquity:
@@ -55,20 +50,6 @@ def estimate_equity(executor, *, subscribed: bool = True) -> dict[str, object] |
 
     if not subscribed:
         return None
-    now = clock_now(tz=SHANGHAI)
-    closed = stock_phase(now) in {"closed", "opening_wait", "after_hours"} or is_trading_day(now.date()) is False
-    deadlines = []
-    if wanted:
-        for start, end, *_ in (*STOCK_REGULAR_WINDOWS, *STOCK_SPECIAL_WINDOWS.values()):
-            for boundary in (start, end):
-                point = datetime.combine(now.date(), time.fromisoformat(boundary), tzinfo=SHANGHAI)
-                if point <= now:
-                    point += timedelta(days=1)
-                deadlines.append(point.timestamp())
-    window = (now.timestamp(), DEFAULT_QUOTE_MAX_AGE_SECONDS, QUOTE_FUTURE_TOLERANCE_SECONDS)
-    result = estimate_last(executor.broker.quotes, executor.ledger, True, closed, window)
-    if result.get("valid_until") is not None:
-        deadlines.append(result["valid_until"])
-    if deadlines:
-        result["valid_until"] = min(deadlines)
-    return result
+    return estimate_last(
+        executor.broker.quotes, executor, DEFAULT_QUOTE_MAX_AGE_SECONDS, QUOTE_FUTURE_TOLERANCE_SECONDS
+    )

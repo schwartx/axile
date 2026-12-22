@@ -2,21 +2,16 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 from functools import partial
 from typing import Literal
 
-from axile.algorithms.utils.clock import get_default_clock
 from axile.brokers.orders import sync_orders
-from axile.shared import market_data_validation
 from axile.shared._native._trading import (
     AccountAssets,
     Order,
     Trade,
     dispatch,
 )
-from axile.shared.china_stock import AUCTION_PHASES, SHANGHAI, stock_phase
-from axile.shared.market_data_validation import MarketDataPurpose
 from axile.shared.serialization import copy_data, encode_fields
 
 
@@ -144,21 +139,3 @@ def query_trades(runtime, symbol, order_id):
 def reconcile_terminal_order(runtime, symbol, order_id):
     """只采纳柜台返回的委托终态。"""
     return next((o for o in query_recent_orders(runtime, symbol) if o.order_id == order_id), None)
-
-
-def market_data_error(runtime, quote, *, purpose: MarketDataPurpose = "order", now=None):
-    """竞价行情必须来自本交易日、本阶段，再检查公共时效和所需价格。"""
-    if runtime.broker.market_data_status() == "disconnected":
-        return "掘金行情通道已断开"
-    now = get_default_clock().time() if now is None else now
-    error = market_data_validation._default_market_data_error(runtime, quote, purpose=purpose, now=now)
-    if error or quote is None:
-        return error
-    current = datetime.fromtimestamp(now, SHANGHAI)
-    quoted = datetime.fromtimestamp(quote.timestamp / 1000, SHANGHAI)
-    if quoted.date() != current.date():
-        return "行情不属于当前交易日"
-    phase = stock_phase(current)
-    if phase in AUCTION_PHASES and stock_phase(quoted) != phase:
-        return "行情不属于当前竞价阶段"
-    return None

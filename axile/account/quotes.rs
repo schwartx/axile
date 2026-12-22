@@ -8,7 +8,7 @@ use std::{
 
 #[derive(Default)]
 pub(super) struct Entry {
-    book: Option<Py<PyPrice>>,
+    pub(super) book: Option<Py<PyPrice>>,
     pub(super) last: Option<Py<PyPrice>>,
     pub(super) mark: Option<(f64, i64)>,
 }

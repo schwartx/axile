@@ -146,6 +146,12 @@ impl Market {
 }
 
 impl Account {
+    pub(crate) fn stock_valuation_window(&self, now: Local) -> (bool, i64) {
+        let holiday = self.calendar.day(now.date_naive()) == "available_closed";
+        let (closed, next) = china_stock::valuation_window(time(now), holiday);
+        (closed, midnight(now).timestamp() + i64::from(next) * 60)
+    }
+
     pub(crate) fn stock_auction(&self) -> bool {
         china_stock::is_auction(china_stock::phase(time(self.clock.shanghai())))
     }

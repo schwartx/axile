@@ -5,7 +5,6 @@ from __future__ import annotations
 from functools import partial
 from typing import Literal
 
-from axile.algorithms.utils.clock import clock_now
 from axile.brokers.tq.converters import to_order
 from axile.shared._native import Instrument
 from axile.shared._native._trading import AccountAssets, Trade, dispatch, estimate_last
@@ -16,8 +15,7 @@ def estimate_equity(runtime, *, subscribed: bool = True):
     """只读已接收的行情。"""
     if not subscribed:
         return None
-    window = (clock_now().timestamp(), DEFAULT_QUOTE_MAX_AGE_SECONDS, QUOTE_FUTURE_TOLERANCE_SECONDS)
-    return estimate_last(runtime.broker.quotes, runtime.ledger, False, False, window)
+    return estimate_last(runtime.broker.quotes, runtime, DEFAULT_QUOTE_MAX_AGE_SECONDS, QUOTE_FUTURE_TOLERANCE_SECONDS)
 
 
 def get_account_assets(

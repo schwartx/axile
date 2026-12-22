@@ -83,7 +83,7 @@ fn positions(
         for symbol in book.symbols() {
             let q = rows
                 .get(symbol)
-                .and_then(|r| r.last.as_ref())
+                .and_then(|r| if stock { r.book.as_ref() } else { r.last.as_ref() })
                 .map(|p| p.get());
             let (market, stamp, expires) = select(basis, symbol, q);
             if let Some(end) = expires {
@@ -116,13 +116,22 @@ fn positions(
 pub(in crate::runtime) fn estimate_last(
     py: Python<'_>,
     quotes: &Quotes,
-    ledger: &Ledger,
-    stock: bool,
-    closed: bool,
-    window: QuoteWindow,
+    runtime: &Bound<'_, PyAny>,
+    age: f64,
+    future: f64,
 ) -> PyResult<Py<PyAny>> {
-    let (now, age, future) = window;
-    let result = positions(quotes, ledger, stock, None, None, |basis, symbol, q| {
+    let account = crate::runtime::api::account(runtime)?;
+    let ledger = account.broker.ledger.bind(py).cast::<Ledger>()?.borrow();
+    let point = account.clock.shanghai();
+    let now = point.timestamp_micros() as f64 / 1e6;
+    let stock = account.descriptor()["session"] == "cn_stock";
+    let (closed, until) = if stock {
+        let (closed, end) = account.stock_valuation_window(point);
+        (closed, Some(end as f64))
+    } else {
+        (false, None)
+    };
+    let result = positions(quotes, &ledger, stock, None, until, |basis, symbol, q| {
         let mut market = Market {
             price: basis.snapshot_price(symbol),
             closed,
@@ -137,12 +146,12 @@ pub(in crate::runtime) fn estimate_last(
             return (market, None, None);
         };
         // GM 按单精度重估，比较快照时保留原始报价。
-        if market.price != Some(q.row.1) {
-            market.price = Some(if stock {
-                q.row.1 as f32 as f64
-            } else {
-                q.row.1
-            });
+        let price = if stock { q.stock_reference_price() } else { q.row.1 };
+        if !price.is_finite() || price <= 0. {
+            return (market, None, None);
+        }
+        if market.price != Some(price) {
+            market.price = Some(if stock { price as f32 as f64 } else { price });
         }
         market.unit = q
             .volume_multiple

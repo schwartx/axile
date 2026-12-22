@@ -90,8 +90,10 @@ pub(in crate::runtime) fn price<'py>(
         let (price, error) = if quote.is_none() {
             (0., Some("缺少行情数据".to_owned()))
         } else {
+            let q = quote.cast::<crate::runtime::price::PyPrice>()?.get();
+            let stock = crate::runtime::api::account(owner)?.descriptor()["session"] == "cn_stock";
             (
-                quote.cast::<crate::runtime::price::PyPrice>()?.get().row.1,
+                if stock { q.stock_reference_price() } else { q.row.1 },
                 super::context::quote_error(owner, symbol, Some(quote), "sizing")?,
             )
         };

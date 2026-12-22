@@ -72,7 +72,9 @@ def _gm_quotes_worker(pipe: Connection, config: GMMarketDataConfig) -> None:
             for row in rows or ():
                 try:
                     quote = from_gm_current(dict(row))
-                    if isfinite(quote.last_price) and quote.last_price > 0 and quote.timestamp > 0:
+                    if quote.timestamp > 0 and (
+                        (isfinite(quote.last_price) and quote.last_price > 0) or quote.book_valid
+                    ):
                         quotes[str(quote.native_symbol)] = quote
                 except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
                     continue
