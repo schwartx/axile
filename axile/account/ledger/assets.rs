@@ -134,11 +134,6 @@ position_fields! { snapshot PyPosition [] |position, py| {
 impl PyPosition {
     fn from_fields(fields: &Bound<'_, PyDict>, require_value: bool) -> PyResult<Self> {
         use pyo3::exceptions::PyTypeError;
-        for key in fields.keys().iter() {
-            if !Self::SNAPSHOT_FIELDS.contains(&key.extract::<&str>()?) {
-                return Err(PyTypeError::new_err(format!("未知持仓字段 {key}")));
-            }
-        }
         macro_rules! required {
             ($key:literal) => {
                 fields
