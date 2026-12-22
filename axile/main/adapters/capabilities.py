@@ -2,14 +2,11 @@
 
 from typing import Any
 
-from axile.brokers import (
-    get_broker_plugin,
-    list_brokers,
-)
-from axile.brokers.algorithm_scopes import normalize_algorithm_scope
+from axile.brokers import list_brokers
+from axile.brokers.algorithm_scopes import futures_algorithm_scope, uppercase_algorithm_scope
 from axile.brokers.connection_progress import connection_plan
+from axile.brokers.contracts import _symbol_scope
 from axile.brokers.registry import market_schedules
-from axile.main.adapters import AdapterError
 from axile.main.broker_capabilities import install_extra, missing_packages
 from axile.shared._native import _trading
 from axile.shared.account_fields import public_fields
@@ -21,8 +18,10 @@ from axile.shared.serialization import to_payload
 def snapshot() -> dict[str, Any]:
     """一次交付市场、账户字段及插件声明，由原生服务缓存。"""
     brokers = list_broker_capabilities()
+    keys = {futures_algorithm_scope: "futures", uppercase_algorithm_scope: "uppercase", _symbol_scope: "symbol"}
     return {
         "brokers": {b["broker_type"]: b for b in brokers},
+        "scope_keys": {p.descriptor.broker_type: keys.get(p.algorithm_scope_key) for p in list_brokers()},
         "broker_order": [b["broker_type"] for b in brokers],
         "cash_flow_brokers": {
             p.descriptor.broker_type: {
@@ -34,19 +33,6 @@ def snapshot() -> dict[str, Any]:
         "markets": market_schedules(),
         "public_fields": public_fields(include_secrets=True),
     }
-
-
-def validate_algorithm_scope(broker_type: str, code: str) -> dict[str, str]:
-    """使用与账户保存相同的交易接口规则校验并规范化品种代码。"""
-    try:
-        plugin = get_broker_plugin(broker_type)
-    except KeyError as error:
-        raise AdapterError(status_code=404, detail="交易接口不存在") from error
-    try:
-        normalized = normalize_algorithm_scope(plugin, code)
-    except ValueError as error:
-        raise AdapterError(status_code=422, detail=str(error)) from error
-    return {"code": normalized}
 
 
 def list_broker_capabilities() -> list[dict[str, Any]]:

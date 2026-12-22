@@ -156,14 +156,34 @@ async fn scope(
     if !(1..=80).contains(&code.chars().count()) {
         return Err(Error::invalid("品种代码长度须为 1 至 80 个字符"));
     }
-    Ok(raw_json(
-        app.python
-            .bytes(
-                "capabilities.validate_algorithm_scope",
-                json!({"broker_type":broker_type,"code":code}),
-            )
-            .await?,
-    ))
+    let plugins = app.plugins().await?;
+    let broker = broker_type.trim().to_lowercase();
+    let descriptor = plugins["brokers"]
+        .get(&broker)
+        .ok_or_else(|| Error::new(404, "交易接口不存在"))?;
+    let label = descriptor["label"].as_str().unwrap();
+    let pattern = descriptor["algorithm_scope"]["pattern"]
+        .as_str()
+        .ok_or_else(|| Error::invalid(format!("{label} 尚未声明品种算法代码格式")))?;
+    // 先检查品种格式，防止 futures_scope 将月份合约扩大到整个品种。
+    let allowed = regex::Regex::new(&format!(r"(?i)\A(?:{pattern})\z")).map_err(Error::internal)?;
+    if !allowed.is_match(code.trim()) {
+        return Err(Error::invalid(format!(
+            "品种代码格式不符合 {label} 交易接口: {code}"
+        )));
+    }
+    let normalized = match plugins["scope_keys"][&broker].as_str() {
+        Some("futures") => axile_accounting::engine::futures_scope(code)
+            .ok_or_else(|| Error::invalid(format!("期货品种未知或交易所不明确: {code}")))?,
+        Some("uppercase") => code.trim().to_uppercase(),
+        Some("symbol") => code.to_owned(),
+        _ => {
+            return Err(Error::invalid(format!(
+                "{label} 的品种代码转换规则未受支持"
+            )))
+        }
+    };
+    Ok(Json(json!({"code":normalized})).into_response())
 }
 
 // 预压缩文件小于全局压缩阈值，单独协商。质量相同时沿用 Zstd 预设。

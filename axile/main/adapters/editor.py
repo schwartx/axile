@@ -21,14 +21,3 @@ def contract(payload: dict) -> dict[str, list[dict[str, object]]]:
     """返回入口函数诊断与类型标注修复。"""
     request = parse_body(ContractRequest, payload)
     return check_editor_contract(request.code, request.kind)
-
-
-def executable(tool: str) -> str:
-    """在当前 Python 环境查找工具，避免 Windows 模块启动器额外创建孙进程。"""
-    if tool == "ty":
-        from ty import find_ty_bin
-
-        return find_ty_bin()
-    from ruff import find_ruff_bin
-
-    return find_ruff_bin()

@@ -1,4 +1,4 @@
-//! 组合配置、试跑与目标刷新。只有模拟脚本与 Broker 模型校验需要 Python。
+//! 组合配置、试跑与目标刷新。模拟账户试跑使用 Python。
 use crate::supervisor::server::params::Input;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -442,6 +442,78 @@ async fn trial(State(app): State<App>, Input(body): Input<Value>) -> Result<Json
         .await?
 }
 
+fn value_type(value: &Value) -> &'static str {
+    match value {
+        Value::Bool(_) => "bool",
+        Value::String(_) => "str",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+        Value::Number(n) if n.is_f64() => "float",
+        Value::Number(_) => "int",
+        Value::Null => "null",
+    }
+}
+
+fn validate_overrides(values: &Value, limits: &Value) -> Result<()> {
+    const FIELDS: [&str; 2] = ["long_leverage", "short_leverage"];
+    let invalid = |loc: Value, kind: &str, msg: String| {
+        Error::invalid(json!([{
+            "type":kind, "loc":loc, "msg":msg, "input":null
+        }]))
+    };
+    let fields = values.as_object().ok_or_else(|| {
+        invalid(
+            json!(["body"]),
+            "value_error",
+            format!("Expected `object`, got `{}`", value_type(values)),
+        )
+    })?;
+    let unknown: Vec<_> = fields
+        .keys()
+        .map(String::as_str)
+        .filter(|k| !FIELDS.contains(k))
+        .collect();
+    if !unknown.is_empty() {
+        return Err(invalid(
+            json!(["body"]),
+            "extra_forbidden",
+            format!("extra_forbidden: 不支持的字段: {}", unknown.join(", ")),
+        ));
+    }
+    let min = limits["min"].as_f64().unwrap();
+    let max = limits["max"].as_f64().unwrap();
+    let step = limits["step"].as_f64().unwrap();
+    for name in FIELDS {
+        let raw = &values[name];
+        if raw.is_null() {
+            continue;
+        }
+        let error = |msg: String| {
+            invalid(
+                json!(["body", name]),
+                "value_error",
+                format!("{msg} - at `$.{name}`"),
+            )
+        };
+        let value = raw.as_f64().ok_or_else(|| {
+            error(format!(
+                "Expected `float | null`, got `{}`",
+                value_type(raw)
+            ))
+        })?;
+        if value < 0. {
+            return Err(error("Expected `float` >= 0.0".into()));
+        }
+        let steps = (value - min) / step;
+        if !(min..=max).contains(&value) || (steps - steps.round()).abs() > 1e-9 {
+            return Err(Error::invalid(format!(
+                "{name} 需在 {min}..{max} 之间，步进 {step}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 // 客户端断开时，账户进程仍在试跑，等 RPC 结束再释放刷新锁。
 async fn live_trial(app: App, input: LiveTrial) -> Result<Json<Value>> {
     if input.simulation_broker.is_some() || input.simulation_account.is_some() {
@@ -454,16 +526,18 @@ async fn live_trial(app: App, input: LiveTrial) -> Result<Json<Value>> {
             json!({"op":"validation_context","account_id":id}),
         )
         .await?;
-    let overrides = if let Some(values) = input.leverage_overrides {
-        app.python
-            .call(
-                "portfolio.overrides",
-                json!({"broker_type":account["broker_type"],"values":values}),
-            )
-            .await?
-    } else {
-        Value::Null
-    };
+    let overrides = input.leverage_overrides.unwrap_or_default();
+    if !overrides.is_null() {
+        let broker = account["broker_type"]
+            .as_str()
+            .unwrap()
+            .trim()
+            .to_lowercase();
+        let descriptor = app.plugins().await?["brokers"]
+            .get(&broker)
+            .ok_or_else(|| Error::invalid(format!("'未注册交易接口: {broker}'")))?;
+        validate_overrides(&overrides, &descriptor["leverage"])?;
+    }
     let _guard = app
         .try_refresh(Some(id), None)
         .await?

@@ -1,6 +1,7 @@
 //! Each editor session owns its ty process and exposes only its draft and navigation previews.
 use crate::supervisor::server::params::Input;
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -51,15 +52,38 @@ async fn contract(State(app): State<App>, Input(payload): Input<Value>) -> Resul
     ))
 }
 
-async fn command(app: &App, tool: &str) -> Result<Command> {
-    let path = app
-        .python
-        .call("editor.executable", json!({"tool":tool}))
-        .await?;
-    Ok(Command::new(
-        path.as_str()
-            .ok_or_else(|| Error::internal("无效工具路径"))?,
-    ))
+fn command(app: &App, tool: &str) -> Result<Command> {
+    let config = &app.config;
+    let package = config["editor_packages"][tool].as_str().map(Path::new);
+    // 保持 Ruff 和 ty 的查找顺序，不从工作目录或 PATH 启动同名程序。
+    let prefix = package.and_then(|p| {
+        if cfg!(windows) {
+            p.ends_with("Lib/site-packages")
+                .then(|| p.ancestors().nth(2).unwrap().join("Scripts"))
+        } else {
+            let version = p.parent()?;
+            let lib = version.parent()?;
+            (p.ends_with("site-packages")
+                && version.file_name()?.to_str()?.starts_with("python")
+                && lib.ends_with("lib"))
+            .then(|| lib.with_file_name("bin"))
+        }
+    });
+    let dirs = [
+        config["scripts"].as_str().map(PathBuf::from),
+        config["base_scripts"].as_str().map(PathBuf::from),
+        prefix,
+        package.map(|p| p.join("bin")),
+        config["user_scripts"].as_str().map(PathBuf::from),
+    ];
+    let exe = format!("{tool}{}", std::env::consts::EXE_SUFFIX);
+    let path = dirs
+        .into_iter()
+        .flatten()
+        .map(|dir| dir.join(&exe))
+        .find(|p| p.is_file())
+        .ok_or_else(|| Error::internal(format!("找不到编辑器工具 {tool}")))?;
+    Ok(Command::new(path))
 }
 
 #[derive(Deserialize)]
@@ -74,8 +98,7 @@ async fn format_python(
     if doc.code.chars().count() > MAX_MESSAGE {
         return Err(Error::invalid("文档过大"));
     }
-    let mut process = command(&app, "ruff")
-        .await?
+    let mut process = command(&app, "ruff")?
         .args([
             "format",
             "--isolated",
@@ -115,7 +138,7 @@ async fn language_server(
     let permit = SESSIONS
         .try_acquire()
         .map_err(|_| Error::new(503, "语言服务会话已满"))?;
-    let ty = command(&app, "ty").await?;
+    let ty = command(&app, "ty")?;
     Ok(ws
         .max_message_size(MAX_MESSAGE)
         .on_upgrade(move |mut socket| async move {

@@ -3,8 +3,10 @@
 import asyncio
 import json
 import sys
+import sysconfig
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import asdict
+from importlib.util import find_spec
 from pathlib import Path
 
 from axile.algorithms.algorithm_loading import get_algorithm_directories
@@ -33,6 +35,14 @@ def _configuration(headless: bool) -> bytes:
             "headless": headless,
             "executable": sys.executable,
             "prefix": sys.prefix,
+            "scripts": sysconfig.get_path("scripts"),
+            "base_scripts": sysconfig.get_path("scripts", vars={"base": sys.base_prefix}),
+            "user_scripts": sysconfig.get_path("scripts", scheme=sysconfig.get_preferred_scheme("user")),
+            "editor_packages": {
+                tool: str(Path(spec.origin).parent.parent)
+                for tool in ("ruff", "ty")
+                if (spec := find_spec(tool)) and spec.origin
+            },
             "package_root": str(Path(__file__).resolve().parents[2]),
             "trace_root": str(trace_root()) if is_configured() else None,
             "time_check_first_run": settings.time_check_first_run,
