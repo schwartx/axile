@@ -25,7 +25,7 @@ pub(super) struct Topics {
     revision: AtomicU64,
     pending: Mutex<BTreeSet<&'static str>>,
     committed: Notify,
-    estimates: Mutex<()>,
+    equity_revision: Mutex<Option<u64>>,
 }
 
 impl Default for Topics {
@@ -35,12 +35,16 @@ impl Default for Topics {
             revision: AtomicU64::new(0),
             pending: Mutex::default(),
             committed: Notify::new(),
-            estimates: Mutex::default(),
+            equity_revision: Mutex::default(),
         }
     }
 }
 
 impl Topics {
+    fn estimating(&self) -> bool {
+        self.channels[Topic::Estimate as usize].receiver_count() != 0
+    }
+
     pub fn notify(&self, topic: Topic) {
         let channel = &self.channels[topic as usize];
         if channel.receiver_count() != 0 {
@@ -94,13 +98,14 @@ struct Reader {
 impl Drop for Reader {
     fn drop(&mut self) {
         self.changed.take();
-        if self.topic == Topic::Estimate && self.account.active() {
+        if self.topic == Topic::Estimate
+            && self.account.plugin.manifest["select_equity"] == true
+            && self.account.active()
+            && !self.account.watch.estimating()
+        {
             let account = self.account.clone();
             tokio::task::spawn_blocking(move || {
-                let _guard = account.watch.estimates.lock().unwrap();
-                if account.watch.channels[Topic::Estimate as usize].receiver_count() == 0 {
-                    let _ = account.estimate(false);
-                }
+                let _ = account.estimate();
             });
         }
     }

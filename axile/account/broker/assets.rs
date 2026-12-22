@@ -296,7 +296,7 @@ impl Broker {
         if !specs.get(symbol).is_some_and(|s| s.multiplier > 0.) {
             return missing("missing_multiplier");
         }
-        let cache = a.quotes.lock().unwrap().clone();
+        let cache = &self.host.quotes;
         let now = || a.clock.time_us() as f64 / 1e6;
         let mut quote = cache.last(symbol);
         if !cache_only
@@ -336,7 +336,7 @@ impl Broker {
         raw: &str,
         cache_only: bool,
     ) -> Result<(BasisRow, Option<Turnover>)> {
-        let rows: Vec<Value> = serde_json::from_value(self.query("positions", Value::Null)?.value)?;
+        let rows: Vec<Value> = self.query_json("positions", Value::Null)?;
         let mut groups = BTreeMap::<(String, bool), Vec<(Position, Value)>>::new();
         for value in rows {
             let row = Position::deserialize(&value)?;

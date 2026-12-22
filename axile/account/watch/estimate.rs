@@ -12,7 +12,10 @@ use crate::runtime::{
 use axile_accounting::{assets::Basis, resident::Marked, Market};
 use chrono::NaiveDate;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+// 估值与其有效截止时间（Unix 秒）。截止时间只用于唤醒订阅者。
+type Estimate = (Value, Option<f64>);
 
 fn direction(long: bool) -> &'static str {
     if long {
@@ -55,16 +58,16 @@ fn positions(
     revision: Option<u64>,
     mut until: Option<f64>,
     select: impl Fn(&Basis, &str, Option<&PriceData>) -> Option<(Market, Option<String>, Option<f64>)>,
-) -> Result<Value> {
+) -> Result<Estimate> {
     let mut book = ledger.lock();
     if revision.is_some_and(|r| r != book.revision()) {
-        return Ok(json!({"status":"quotes"}));
+        return Ok((json!({"status":"quotes"}), None));
     }
     if !book.valid() {
-        return Ok(json!({"status":"refresh"}));
+        return Ok((json!({"status":"refresh"}), None));
     }
     let Some(basis) = book.session.basis.as_ref() else {
-        return Ok(json!({"status":"refresh"}));
+        return Ok((json!({"status":"refresh"}), None));
     };
     let (base, observed) = basis.observation();
     let observed = if !stock {
@@ -78,7 +81,7 @@ fn positions(
     let pending = book.reconciling() || !book.settled();
     let mut prices = HashMap::new();
     {
-        let rows = quotes.read();
+        let rows = quotes.lock();
         for symbol in book.symbols() {
             let q = rows.get(symbol).and_then(|r| {
                 if stock {
@@ -88,7 +91,7 @@ fn positions(
                 }
             });
             let Some((market, stamp, expires)) = select(basis, symbol, q) else {
-                return Ok(json!({"status":"refresh"}));
+                return Ok((json!({"status":"refresh"}), None));
             };
             if let Some(end) = expires {
                 until = Some(until.map_or(end, |v| v.min(end)));
@@ -109,42 +112,64 @@ fn positions(
         .collect();
     let mut result = json!({"status":"ok","base":base,"observed_at":observed,"available":available,
         "equity":equity,"expired":expired,"projected":projected || (!stock && pending),
-        "reconciling":pending,"valid_until":until,"positions":positions});
+        "reconciling":pending,"positions":positions});
     if stock {
         result["price_basis"] = json!("last");
     }
-    Ok(result)
+    Ok((result, until))
 }
 
 impl Account {
-    pub(super) fn estimate(&self, subscribed: bool) -> Result<Value> {
-        if self.plugin.descriptor()["valuation"].is_null() {
-            return Ok(Value::Null);
-        }
+    pub(super) fn estimate(&self) -> Result<Estimate> {
+        let mut selected = self.watch.equity_revision.lock().unwrap();
+        let Ok(broker) = self.broker() else {
+            return Ok(Estimate::default());
+        };
+        // 排队期间读者可能已经离开或重新订阅，以拿到锁时的需求为准。
+        let ready = self
+            .watch
+            .estimating()
+            .then(|| broker.state())
+            .transpose()?
+            .filter(|s| self.ready_at(Some(s)));
         if self.plugin.manifest["select_equity"] == true {
-            let symbols = self.ledger.read(|book| {
-                (subscribed && book.valid())
-                    .then(|| book.symbols().into_iter().map(String::from).collect())
-            });
-            if !self.broker()?.select_equity(symbols)? {
-                return Ok(Value::Null);
+            let book = self.ledger.lock();
+            let revision = (ready.is_some() && book.valid()).then_some(book.revision());
+            if *selected != revision {
+                let symbols =
+                    json!(revision.map(|_| book.symbols().into_iter().collect::<HashSet<_>>()));
+                drop(book);
+                if !broker
+                    .query_json::<bool>("select_equity", symbols)
+                    .unwrap_or(false)
+                {
+                    *selected = None;
+                    return Ok(Estimate::default());
+                }
+                *selected = revision;
             }
         }
-        if !subscribed {
-            return Ok(Value::Null);
-        }
-        let quotes = self.quotes.lock().unwrap().clone();
-        match self.plugin.descriptor()["valuation"].as_str() {
-            Some("futures") => return self.futures_estimate(&quotes),
-            Some("wallet") => return wallet(&quotes, &self.ledger, self.clock.ms()),
-            Some("stock") => {}
-            _ => return Ok(Value::Null),
-        }
+        let Some(state) = ready else {
+            return Ok(Estimate::default());
+        };
+        let quotes = &broker.host.quotes;
+        let value = match self.plugin.descriptor()["valuation"].as_str() {
+            Some("futures") => {
+                self.futures_estimate(quotes, state.market_status.as_deref() == Some("ready"))
+            }
+            Some("wallet") => wallet(quotes, &self.ledger, self.clock.ms()),
+            Some("stock") => self.stock_estimate(quotes),
+            _ => return Ok(Estimate::default()),
+        };
+        Ok(value.unwrap_or_default())
+    }
+
+    fn stock_estimate(&self, quotes: &Quotes) -> Result<Estimate> {
         let point = self.clock.shanghai();
         let now = point.timestamp_micros() as f64 / 1e6;
         let (closed, end) = self.stock_valuation_window(point);
         positions(
-            &quotes,
+            quotes,
             &self.ledger,
             true,
             None,
@@ -181,16 +206,13 @@ impl Account {
         )
     }
 
-    fn futures_estimate(&self, quotes: &Quotes) -> Result<Value> {
+    fn futures_estimate(&self, quotes: &Quotes, ready: bool) -> Result<Estimate> {
         let (day, revision) = self
             .ledger
             .read(|book| (book.current_trading_day().to_owned(), book.revision()));
         if day.is_empty() {
-            return Ok(json!({"status":"refresh"}));
+            return Ok((json!({"status":"refresh"}), None));
         }
-        let ready = self
-            .broker_state()?
-            .is_some_and(|s| s.market_status.as_deref() == Some("ready"));
         let date = NaiveDate::parse_from_str(&day, "%Y%m%d")
             .map_err(|_| Error::invalid("无效的柜台交易日"))?;
         let point = self.clock.shanghai();
@@ -243,42 +265,44 @@ impl Account {
             .ledger
             .read(|book| book.current_trading_day() != day || book.revision() != revision)
         {
-            return Ok(json!({"status":"quotes"}));
+            return Ok((json!({"status":"quotes"}), None));
         }
         Ok(result)
     }
 }
 
-fn wallet(quotes: &Quotes, ledger: &Ledger, now: i64) -> Result<Value> {
-    let age = MARK_MAX_AGE_MS;
+fn wallet(quotes: &Quotes, ledger: &Ledger, now: i64) -> Result<Estimate> {
     let mut book = ledger.lock();
     let marks = {
-        let rows = quotes.read();
+        let rows = quotes.lock();
         book.symbols()
             .into_iter()
             .filter_map(|s| Some((s.to_owned(), rows.get(s)?.mark?)))
             .collect()
     };
     let valid = book.valid();
-    let result = match book.estimate_wallet(&marks, now, age) {
-        None => json!({"status":if valid {"quotes"} else {"refresh"}}),
-        Some(((equity, rows, projected), (base, available, observed), pending)) => {
-            let observed = axile_storage::parse_time_us(observed).map_err(Error::invalid)?;
-            let until = rows
-                .iter()
-                .map(|r| r.5 .1)
-                .min()
-                .map(|t| (t as f64 + MAX_AGE as f64) / 1000.);
-            let positions: Vec<_> = rows.into_iter().map(|row| {
-                    let (s,long,volume,free,avg,(price,time),value,profit,converted) = row;
-                    json!({"symbol":s,"direction":direction(long),"volume":volume,"available_volume":free,
-                        "avg_price":avg,"price":price,"market_value":value,"quote_time":iso(local(time * 1000)),
-                        "unrealized_pnl":converted,"closed":false,"pnl":null,"open_price":avg,"mark_price":price,
-                        "native_unrealized_pnl":profit})
-                }).collect();
-            json!({"status":"ok","valid_until":until,"price_basis":"mark","base":base,"available":available,
-                    "equity":equity,"observed_at":iso(local(observed)),"positions":positions,"projected":projected,"expired":false,"reconciling":pending})
-        }
+    let Some(((equity, rows, projected), (base, available, observed), pending)) =
+        book.estimate_wallet(&marks, now, MARK_MAX_AGE_MS)
+    else {
+        return Ok((json!({"status":if valid {"quotes"} else {"refresh"}}), None));
     };
-    Ok(result)
+    let observed = axile_storage::parse_time_us(observed).map_err(Error::invalid)?;
+    let until = marks
+        .values()
+        .map(|m| m.1)
+        .min()
+        .map(|ms| (ms + MARK_MAX_AGE_MS as i64) as f64 / 1000.);
+    let positions: Vec<_> = rows
+        .into_iter()
+        .map(|(s, long, volume, free, avg, (price, time), value, profit, converted)| {
+            json!({"symbol":s,"direction":direction(long),"volume":volume,"available_volume":free,
+                "avg_price":avg,"price":price,"market_value":value,"quote_time":iso(local(time * 1000)),
+                "unrealized_pnl":converted,"closed":false,"pnl":null,"open_price":avg,"mark_price":price,
+                "native_unrealized_pnl":profit})
+        })
+        .collect();
+    let result = json!({"status":"ok","price_basis":"mark","base":base,"available":available,
+        "equity":equity,"observed_at":iso(local(observed)),"positions":positions,
+        "projected":projected,"expired":false,"reconciling":pending});
+    Ok((result, until))
 }

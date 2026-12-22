@@ -37,12 +37,12 @@ impl Account {
     }
 
     fn download(&self, keys: Vec<String>, products: bool) -> Result<Vec<Instrument>> {
-        let epoch = self.instrument_epoch.lock().unwrap().clone();
-        if epoch.is_empty() {
-            return Err(Error::unavailable("合约查询会话不可用"));
-        }
-        let rows = self.broker()?.instruments(keys, products)?;
-        if *self.instrument_epoch.lock().unwrap() != epoch {
+        let broker = self.broker()?;
+        let rows = broker.query_json(
+            "instruments",
+            serde_json::json!({"keys":keys, "by_product":products}),
+        )?;
+        if !Arc::ptr_eq(&broker, &self.broker()?) {
             return Err(Error::unavailable("合约查询会话已失效"));
         }
         Ok(rows)

@@ -25,7 +25,7 @@ typedef struct {
 
 typedef struct {
     AxStr symbol, order_id, event_id;
-    AxStr identity; /* optional JSON object returned with the order */
+    AxStr identity; /* order identity as JSON, or the literal null */
 } AxCancelRequest;
 
 typedef struct {
@@ -89,7 +89,9 @@ typedef struct {
    Remove credentials and signatures from all error and raw fields. */
 typedef struct {
     void *ctx;
-    /* Before each separately metered API request within a composite operation. */
+    /* Call before each separately metered subrequest. Stop on nonzero.
+       Omit the host's own charge for submission, cancellation, exercise or
+       a single order/trade query. Retain any venue-specific limits. */
     int32_t (*meter)(void *, AxStr operation, AxStr symbol);
     int32_t (*authorize)(void *, AxStr order_id);
     void (*receipt)(void *, const AxOrder *);
@@ -121,8 +123,8 @@ typedef struct {
     int32_t (*trade)(void *, const AxTrade *, const AxOrder *optional_order);
     int32_t (*quote)(void *, const AxQuote *);
     int32_t (*event)(void *, AxStr name, AxStr json);
-    /* Scoped read of catalog or signal_parameters for a simulated account.
-       Only result/error callbacks on the supplied call are used. */
+    /* Simulated accounts may request catalog {symbols} or signal_parameters
+       {account_id,symbols}. Supply result/error callbacks on the scoped call. */
     int32_t (*lookup)(void *, AxStr name, AxStr params, const AxCall *call);
 } AxHost;
 
@@ -140,6 +142,7 @@ typedef struct {
    the host calls market_connect null once after create, before any queries.
    state null -> {connected,revision,recovering,market_status,account_mark,
                   split_positions,parameter_model}
+     Increment revision on reconnection so the host can reconcile again.
    assets {refresh?,execution_id?} -> one of
      {cash:{total,available,currency,trading_day,commission?}} with a separate
      positions request, {snapshot:BasisRow} or {wallet:[snapshot,funds,details]}.
@@ -156,23 +159,37 @@ typedef struct {
      A null filter means all symbols or orders in the current session.
    quotes, subscribe {symbols,contracts,timeout?,valuation?} -> quotes
      contracts maps symbols to {exchange,tick,multiplier}. timeout is in seconds.
-     A subscription may deliver the initial quotes via AxHost.quote before
-     returning. A subscribe with valuation:true replaces the symbols needed
+     Public sessions must return quotes via AxCall.quotes. A trading session
+     may push initial books via AxHost.quote before subscribe returns.
+     A subscribe with valuation:true replaces the symbols needed
      for position valuation. Other account subscriptions request execution feeds.
      An empty list releases the corresponding demand, even after failure.
      Keep any feeds needed by the other use. No metering on release.
+   select_equity [symbols] or null -> bool. Replace the set of symbols needed
+     for real-time equity. Null clears it. Return true if updates are active.
+     For mark-based valuation, send positive mark prices, clear_marks for
+     removed symbols and clear_marks null on stream loss. On reconnect
+     restore subscriptions without waiting for the host to repeat them.
    require_market_trades symbol -> success only after subscription is confirmed.
+     Trades pushed during confirmation count from the first read.
      Participation uses quote volume when known. For books without volume,
      deliver market_trade events. Emit clear_books or clear_trades on loss
      of the respective stream to invalidate incomplete increments.
    instruments {keys,by_product} -> Instrument[] (account.proto)
-   instrument_rules [symbols] -> per-symbol rules
+   instrument_rules [symbols] -> {symbol:{multiplier,tick?,quantity_step?,
+     min_quantity?,min_notional?,quote_asset?}}
    Optional operations depend on the installed descriptor. Settlement venues
    can supply statement(day), cash_flows(null), margin_rates, commission_rates,
    signal_rates({symbol,exchange}), exercise({symbol,exchange,action,volume})
    and query_exercise(order_ref). Both exercise requests return {order_ref,status}.
-   Historical venues can supply income_start(null), income(day), history_trades(orders),
-   history_prices({symbol,closes,currency?}), signal_quotes and signal_contract.
+   income_start null -> earliest date, income day -> Income[] (account.proto)
+   history_trades [orders] -> fills
+   history_prices {symbol,closes,currency?} -> {close_ms:price}, closes in ms
+   signal_parameters [symbols] -> {symbol:parameters} on a trading session
+   signal_quotes {symbols,starts} -> quotes via AxCall.quotes, plus a JSON
+     object {symbol:[[timestamp_ms,mark_price,funding_rate_or_null],...]}.
+     starts maps symbols to the first requested time in milliseconds.
+   signal_contract {symbol,mark,rate,params} -> simulation contract terms
 
    The API table lives for the library lifetime. Each handle owns one session.
    Requests can overlap. The host drains calls before destroy, which must stop

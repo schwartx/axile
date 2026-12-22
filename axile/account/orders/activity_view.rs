@@ -1,5 +1,5 @@
 //! 订阅只读本地记录。显式同步才查询交易接口，不以查询失败覆盖原有事实。
-use super::{optional, public_order, Account, Result, Topic};
+use super::{optional, public_order, Account, Broker, Result, Topic};
 use axile_accounting::activity::{TradeRow, CANCELED, EXPIRED, REJECTED};
 use axile_accounting::market::MarketSchedule;
 use serde_json::{json, Value};
@@ -26,11 +26,11 @@ fn time(s: &str) -> i64 {
 impl Account {
     pub(in crate::runtime) fn sync_activity(
         &self,
+        broker: &Broker,
         symbol: &str,
         orders: bool,
         trades: bool,
     ) -> Result<Vec<String>> {
-        let broker = self.broker()?;
         let target = optional(symbol);
         let name = target.unwrap_or("账户");
         let mut errors = Vec::new();

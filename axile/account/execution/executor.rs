@@ -69,15 +69,18 @@ impl Executor {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn start(
         account: &crate::runtime::Account,
+        quotes: crate::runtime::quotes::Quotes,
         session: &Session,
         run: &str,
         deadline: Option<f64>,
-        parallel: usize,
         input: engine::Start,
     ) -> LedgerResult<Self> {
+        let limit = account.plugin.manifest["max_parallel_symbols"]
+            .as_u64()
+            .map(|n| n as usize);
+        let n = (std::thread::available_parallelism().map_or(1, usize::from) * 4).clamp(8, 32);
         let ledger = account.ledger.clone();
         let risk = session.risk.clone();
         let driver = Driver::start_engine(
@@ -86,13 +89,13 @@ impl Executor {
             run,
             deadline,
             account.plugin.manifest["check_orders"] == true,
-            parallel,
+            limit.map_or(n, |v| v.min(n)),
             input,
             session.identity.instance_id.clone(),
         )?;
         Ok(Self {
             driver: Mutex::new(driver),
-            quotes: account.quotes.lock().unwrap().clone(),
+            quotes,
             ledger,
             risk,
         })

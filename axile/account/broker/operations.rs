@@ -1,28 +1,16 @@
 use super::*;
-use crate::runtime::{catalog::InstrumentRules, pb, price::PriceData};
+use crate::runtime::{
+    execution::pricing::{self, Price},
+    pb,
+    price::PriceData,
+};
+use axile_accounting::assets::Header;
 use axile_accounting::{activity::normalize_fill, resident::Key};
 use std::collections::{HashMap, HashSet};
 
+type Prices = (Vec<pricing::PricedTarget>, HashMap<String, Value>);
+
 impl Broker {
-    pub fn connect(&self, login: bool) -> Result<()> {
-        self.query("connect", json!({"login":login}))?;
-        *self.account()?.instrument_epoch.lock().unwrap() = crate::runtime::id();
-        Ok(())
-    }
-
-    pub fn income(&self, day: &str) -> Result<Vec<pb::Income>> {
-        Ok(serde_json::from_value(
-            self.query("income", json!(day))?.value,
-        )?)
-    }
-
-    pub fn instruments(&self, keys: Vec<String>, by_product: bool) -> Result<Vec<pb::Instrument>> {
-        Ok(serde_json::from_value(
-            self.query("instruments", json!({"keys":keys,"by_product":by_product}))?
-                .value,
-        )?)
-    }
-
     pub fn specs(&self, keys: &[String]) -> Result<crate::instrument::Rows> {
         let a = self.account()?;
         if !a.uses_catalog() || keys.is_empty() {
@@ -44,12 +32,6 @@ impl Broker {
             .collect()
     }
 
-    pub fn rules(&self, symbols: &[&str]) -> Result<HashMap<String, InstrumentRules>> {
-        Ok(serde_json::from_value(
-            self.query("instrument_rules", json!(symbols))?.value,
-        )?)
-    }
-
     pub fn quotes(
         &self,
         symbols: &[&str],
@@ -68,7 +50,6 @@ impl Broker {
         if symbols.is_empty() && matches!(purpose, QuoteUse::Snapshot) {
             return Ok(HashMap::new());
         }
-        let a = self.account()?;
         let mut contracts = json!({});
         for &symbol in symbols {
             if let Some(row) = specs.get(symbol) {
@@ -86,9 +67,10 @@ impl Broker {
             }
         };
         let out = self.query(operation, args)?;
+        let a = self.account()?;
         let mut result = HashMap::new();
         for q in out.quotes {
-            if let Some(q) = events::accept_quote(&a, q, None)? {
+            if let Some(q) = self.host.accept_quote(&a, q, false)? {
                 result.insert(q.row.0.clone(), q);
             }
         }
@@ -96,8 +78,7 @@ impl Broker {
     }
 
     pub fn reference_quote(&self, symbol: &str) -> Result<PriceData> {
-        let a = self.account()?;
-        let cached = a.quotes.lock().unwrap().last(symbol);
+        let cached = self.host.quotes.last(symbol);
         let mut quote = match cached.filter(|q| q.row.1 > 0.) {
             Some(q) => q,
             None => self
@@ -370,28 +351,7 @@ impl Broker {
         }
         result
     }
-}
 
-use crate::runtime::execution::pricing::{self, Price};
-use axile_accounting::assets::Header;
-type Prices = (Vec<pricing::PricedTarget>, HashMap<String, Value>);
-
-impl Broker {
-    pub fn select_equity(&self, symbols: Option<HashSet<String>>) -> Result<bool> {
-        Ok(self.query("select_equity", json!(symbols))?.value == true)
-    }
-    pub(in crate::runtime) fn cash_flows(&self) -> Result<Value> {
-        Ok(self.query("cash_flows", json!(()))?.value)
-    }
-    pub(in crate::runtime) fn signal_parameters(&self, symbols: Vec<String>) -> Result<Value> {
-        Ok(self.query("signal_parameters", json!(symbols))?.value)
-    }
-    pub(in crate::runtime) fn statement(&self, day: &str) -> Result<Value> {
-        Ok(self.query("statement", json!(day))?.value)
-    }
-    pub(in crate::runtime) fn valuation_quote(&self, symbol: &str) -> Result<Value> {
-        Ok(self.reference_quote(symbol)?.payload())
-    }
     pub(in crate::runtime) fn recent_orders(&self, symbol: Option<&str>) -> Result<Vec<OrderRow>> {
         Ok(self.read("recent_orders", symbol, None, None)?.0.orders)
     }
@@ -428,21 +388,6 @@ impl Broker {
         a.ledger
             .trades(fills.into_iter().map(|f| (f.row, f.unit)), errors)?;
         Ok(count)
-    }
-    pub(in crate::runtime) fn history_prices(
-        &self,
-        symbol: &str,
-        closes: Vec<i64>,
-    ) -> Result<HashMap<i64, f64>> {
-        Ok(serde_json::from_value(
-            self.query("history_prices", json!({"symbol":symbol,"closes":closes}))?
-                .value,
-        )?)
-    }
-    pub(in crate::runtime) fn history_trades(&self, orders: &[Value]) -> Result<Vec<Value>> {
-        Ok(serde_json::from_value(
-            self.query("history_trades", json!(orders))?.value,
-        )?)
     }
     pub(in crate::runtime) fn plan_prices(
         &self,

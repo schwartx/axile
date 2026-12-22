@@ -2,7 +2,10 @@
 #[cfg(feature = "python")]
 use super::db;
 use super::{encode, pb, Account, Error, Result};
-use crate::runtime::execution::{normalize, output::sizing_row, planning};
+use crate::runtime::{
+    execution::{normalize, output::sizing_row, planning},
+    Broker,
+};
 use axile_accounting::conclusion;
 use axile_accounting::market::MarketSchedule;
 use rust_decimal::{prelude::ToPrimitive, Decimal};
@@ -65,7 +68,7 @@ impl Account {
             "capture_output":request.capture_output,"trial":request.trial,"preview":plan,"ready":ready,"deadline":deadline});
         let calculate = || self.portfolio(&code, None, &parameters);
         let raw = if ready {
-            self.query(calculate)?
+            self.with_query(|_| calculate())?
         } else {
             calculate()?
         };
@@ -120,7 +123,7 @@ impl Account {
         let facts = json!({"curr_target":weights,"last_target":{},"portfolio_closed_symbols":raw["closed_symbols"],
             "target_mode":raw["mode"],"forbidden_symbols":config["forbidden_symbols"],"risk_symbols":config["risk_symbols"],
             "product_algorithms":{},"trade_rules":config["trade_rules"]});
-        match self.query(|| self.preview_rows(&facts)) {
+        match self.with_query(|broker| self.preview_rows(broker, &facts)) {
             Ok(_) if self.clock.monotonic() >= deadline => {
                 reply.planning_error = "组合计算超时".into()
             }
@@ -130,7 +133,7 @@ impl Account {
         Ok(reply)
     }
 
-    fn preview_rows(&self, facts: &Value) -> Result<Value> {
+    fn preview_rows(&self, broker: &Broker, facts: &Value) -> Result<Value> {
         let held = self.ledger.read(|book| book.held_symbols())?;
         let closed = planning::codes(facts, "portfolio_closed_symbols");
         let futures = self.market_schedule == MarketSchedule::CnFutures;
@@ -148,7 +151,7 @@ impl Account {
         }
         let prices: Vec<_> = planning::tradable(&candidates).collect();
         let (assets, _) = self.ledger.assets(None, None)?;
-        let (inputs, mut decisions) = self.broker()?.plan_prices(&assets, &prices, facts)?;
+        let (inputs, mut decisions) = broker.plan_prices(&assets, &prices, facts)?;
         self.ledger.read(|book| -> Result<()> {
             let planning = book.planning(inputs.iter().map(|(s, ..)| s.as_str()));
             for (symbol, weight, spec, conversion) in &inputs {

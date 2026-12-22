@@ -41,12 +41,13 @@ pub(super) enum QuoteUse {
     Valuation,
 }
 
-struct Host {
+pub(super) struct Host {
     // 断开连接取得写锁，等在途回报入账后再清除账本。
     account: RwLock<Weak<Account>>,
     clock: Arc<Clock>,
     callbacks: AxHost,
-    streams: crate::runtime::execution::Streams,
+    pub(super) quotes: crate::runtime::quotes::Quotes,
+    pub(super) streams: crate::runtime::execution::Streams,
     progress: Mutex<Option<std::sync::mpsc::Sender<Value>>>,
 }
 
@@ -64,7 +65,7 @@ pub(super) struct BrokerState {
 pub(in crate::runtime) struct Broker {
     api: AxBrokerApi,
     handle: Ptr,
-    host: Box<Host>,
+    pub(super) host: Box<Host>,
 }
 
 // ABI v1 requires concurrent requests and synchronous, scoped AxCall replies.
@@ -254,6 +255,7 @@ impl Broker {
             account: RwLock::new(account),
             clock,
             callbacks: AxHost::default(),
+            quotes: Default::default(),
             streams: Default::default(),
             progress: Mutex::default(),
         });
@@ -272,9 +274,6 @@ impl Broker {
                 .unwrap_or_else(|| Error::unavailable("交易接口初始化失败")));
         }
         Ok(Self { api, handle, host })
-    }
-    pub fn streams(&self) -> &crate::runtime::execution::Streams {
-        &self.host.streams
     }
     pub fn account(&self) -> Result<Arc<Account>> {
         self.host
@@ -307,6 +306,9 @@ impl Broker {
         with_session(&account, name == "instruments", |s| {
             self.request(name, &args, Some(s), None)
         })
+    }
+    pub fn query_json<T: serde::de::DeserializeOwned>(&self, name: &str, args: Value) -> Result<T> {
+        Ok(serde_json::from_value(self.query(name, args)?.value)?)
     }
     pub fn state(&self) -> Result<BrokerState> {
         Ok(serde_json::from_value(
@@ -359,7 +361,7 @@ impl Account {
         broker.map(|b| b.state()).transpose()
     }
 
-    pub(super) fn open_broker(&self) -> Result<Arc<Broker>> {
+    pub(super) fn open_broker(&self, login: bool) -> Result<Arc<Broker>> {
         let config = {
             let current = self.config.lock().unwrap();
             json!({"broker_type":self.plugin.id(),"account_config":current["account_config"],"account_id":self.account_id,"market":current["market"]})
@@ -370,6 +372,8 @@ impl Account {
             self.owner.clone(),
             self.clock.clone(),
         )?;
+        // 连接完成前不对外提供实例，避免合约查询与登录交错。
+        session.query("connect", json!({"login":login}))?;
         let broker = Arc::new(session);
         *self.broker.lock().unwrap() = Some(broker.clone());
         Ok(broker)
@@ -380,7 +384,5 @@ impl Account {
         if let Some(b) = broker {
             *b.host.account.write().unwrap() = Weak::new();
         }
-        self.instrument_epoch.lock().unwrap().clear();
-        *self.quotes.lock().unwrap() = Default::default();
     }
 }

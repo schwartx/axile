@@ -170,12 +170,12 @@ fn refresh(run: &Run) -> Result<()> {
 }
 
 fn current_quote(
-    account: &Account,
+    run: &Run,
     checks: &validation::Validation,
     symbol: &str,
     purpose: &str,
 ) -> Result<PriceData> {
-    let quote = account.quotes.lock().unwrap().get(symbol);
+    let quote = run.engine.quotes.get(symbol);
     if let Some(reason) = checks.error(symbol, quote.as_ref(), purpose) {
         return Err(Error::blocked("COMMON.MARKET_DATA.UNAVAILABLE", reason));
     }
@@ -218,8 +218,8 @@ fn exercise(run: &Run, cmd: &Command) -> Result<Value> {
         // 等待额度期间价格可能改变，发送前再按同一交易日的最新盘口判断。
         let valuable = if cmd.requires_valuation() {
             let checks = validation::Validation::new(&a);
-            current_quote(&a, &checks, symbol, "order")?;
-            let underlying = current_quote(&a, &checks, &option.underlying, "order")?;
+            current_quote(run, &checks, symbol, "order")?;
+            let underlying = current_quote(run, &checks, &option.underlying, "order")?;
             if underlying.exchange_id != option.exchange {
                 return Err(Error::invalid("标的合约与期权交易所不符"));
             }
@@ -297,7 +297,8 @@ fn check_order(run: &Run, cmd: &Command, sub: &Submission, a: &Account, tick: f6
     }
     let quote = run
         .broker
-        .streams()
+        .host
+        .streams
         .decision(symbol, cmd.leg, sub.intent)
         .ok_or_else(|| Error::blocked("COMMON.EXECUTION.CANCELLED", "发送请求已撤回"))?;
     let purpose = if sub.market && sub.parent.is_none() {
@@ -311,7 +312,7 @@ fn check_order(run: &Run, cmd: &Command, sub: &Submission, a: &Account, tick: f6
     // 决策时的报价不能代替排队后的盘口，断流清空行情后尤其如此。
     let limits = a.plugin.manifest["daily_limits"] == true;
     let live = current_quote(
-        a,
+        run,
         &validation,
         symbol,
         if limits { "order" } else { purpose },

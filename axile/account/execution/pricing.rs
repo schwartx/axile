@@ -263,7 +263,9 @@ impl<'a> Pricing<'a> {
                 })
                 .collect();
             if !requested.is_empty() {
-                session = account.broker()?.rules(&requested)?;
+                session = account
+                    .broker()?
+                    .query_json("instrument_rules", json!(requested))?;
             }
         }
         Ok(Self {

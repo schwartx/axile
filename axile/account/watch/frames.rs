@@ -139,18 +139,9 @@ impl Account {
                 frame.execution = Some(self.execution_frame());
             }
             Topic::Estimate => {
-                let _guard = self.watch.estimates.lock().unwrap();
-                let active = self.ready()?;
-                let mut value = self.estimate(active).unwrap_or_default();
-                if let Some(until) = value
-                    .as_object_mut()
-                    .and_then(|row| row.remove("valid_until"))
-                    .and_then(|v| v.as_f64())
-                {
-                    expires = Some((until * 1e6) as i64 + 1000);
-                }
-                let estimate_json =
-                    (active && !value.is_null() && self.ready()?).then(|| encode(&value));
+                let (value, until) = self.estimate()?;
+                expires = until.map(|end| (end * 1e6).round() as i64 + 1000);
+                let estimate_json = (!value.is_null() && self.ready()?).then(|| encode(&value));
                 frame.equity = Some(pb::Equity {
                     sampled_at_ms: 0,
                     estimate_json,

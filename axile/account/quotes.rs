@@ -1,4 +1,4 @@
-//! 每个账户连接共享一份不可变行情。盘口、成交和标记价有各自的观测时间。
+//! 同一账户连接共用行情缓存。盘口、成交和标记价有各自的观测时间。
 use super::price::PriceData;
 #[cfg(feature = "python")]
 use pyo3::{exceptions::PyKeyError, prelude::*};
@@ -68,36 +68,38 @@ impl Entry {
 pub(super) struct Quotes(Arc<Mutex<HashMap<String, Entry>>>);
 
 impl Quotes {
-    pub(super) fn read(&self) -> std::sync::MutexGuard<'_, HashMap<String, Entry>> {
+    pub(super) fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Entry>> {
         self.0.lock().unwrap()
     }
 
     pub(super) fn apply(&self, quote: &mut PriceData, strict: bool) -> bool {
-        self.read()
+        self.lock()
             .entry(quote.row.0.clone())
             .or_default()
             .update(quote, strict)
     }
 
     pub(super) fn get(&self, symbol: &str) -> Option<PriceData> {
-        self.read().get(symbol)?.book.clone()
+        self.lock().get(symbol)?.book.clone()
     }
     pub(super) fn last(&self, symbol: &str) -> Option<PriceData> {
-        self.read().get(symbol)?.last.clone()
+        self.lock().get(symbol)?.last.clone()
     }
-    pub(super) fn mark(&self, symbol: String, price: f64, time: i64, now: i64) {
+    pub(super) fn mark(&self, symbol: String, price: f64, time: i64, now: i64) -> bool {
         if now.abs_diff(time) > MARK_MAX_AGE_MS {
-            return;
+            return false;
         }
-        let mut rows = self.0.lock().unwrap();
+        let mut rows = self.lock();
         let row = rows.entry(symbol).or_default();
-        if row.mark.is_none_or(|m| time > m.1) {
-            row.mark = Some((price, time));
-            row.merge_mark();
+        if row.mark.is_some_and(|m| time <= m.1) {
+            return false;
         }
+        row.mark = Some((price, time));
+        row.merge_mark();
+        true
     }
     pub(super) fn clear_marks(&self, symbol: Option<&str>) {
-        let mut rows = self.0.lock().unwrap();
+        let mut rows = self.lock();
         for (s, r) in rows.iter_mut() {
             if symbol.is_none_or(|k| k == s) && r.mark.take().is_some() {
                 r.merge_mark();
@@ -106,7 +108,7 @@ impl Quotes {
         rows.retain(|_, r| r.mark.is_some() || r.book.is_some() || r.last.is_some());
     }
     pub(super) fn clear_books(&self) {
-        self.0.lock().unwrap().retain(|_, r| {
+        self.lock().retain(|_, r| {
             r.book = None;
             r.last = None;
             r.mark.is_some()
@@ -122,7 +124,7 @@ impl Quotes {
         Self::default()
     }
     fn merge_snapshot(&self, mut quote: PriceData) -> PriceData {
-        let mut rows = self.read();
+        let mut rows = self.lock();
         let row = rows.entry(quote.row.0.clone()).or_default();
         row.update(&mut quote, false);
         row.book.clone().unwrap()
@@ -133,18 +135,18 @@ impl Quotes {
             .ok_or_else(|| PyKeyError::new_err(symbol.to_owned()))
     }
     fn __contains__(&self, symbol: &str) -> bool {
-        self.read().get(symbol).is_some_and(|r| r.book.is_some())
+        self.lock().get(symbol).is_some_and(|r| r.book.is_some())
     }
     pub(super) fn snapshot(&self, symbols: Vec<String>) -> HashMap<String, PriceData> {
-        let rows = self.read();
+        let rows = self.lock();
         symbols
             .into_iter()
-            .filter_map(|s| Some((s.clone(), rows.get(&s)?.book.clone()?)))
+            .filter_map(|s| rows.get(&s)?.book.clone().map(|quote| (s, quote)))
             .collect()
     }
     #[pyo3(signature=(symbol=None))]
     fn clear(&self, symbol: Option<&str>) {
-        let mut rows = self.0.lock().unwrap();
+        let mut rows = self.lock();
         if let Some(s) = symbol {
             rows.remove(s);
         } else {

@@ -235,7 +235,7 @@ impl Account {
             } else {
                 let rows = self
                     .broker()?
-                    .history_trades(&scope)
+                    .query_json("history_trades", json!(scope))
                     .map_err(|e| history_error(e, "成交"))?;
                 self.advance_repair(scope.len() as u32);
                 rows
@@ -275,7 +275,10 @@ impl Account {
         for (symbol, closes) in groups {
             let prices = self
                 .broker()?
-                .history_prices(symbol, closes.keys().copied().collect())
+                .query_json::<HashMap<i64, f64>>(
+                    "history_prices",
+                    json!({"symbol":symbol,"closes":closes.keys().collect::<Vec<_>>()}),
+                )
                 .map_err(|e| history_error(e, "行情"))?;
             self.advance_repair(closes.len() as u32);
             for (at, times) in closes {

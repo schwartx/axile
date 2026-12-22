@@ -49,9 +49,11 @@ pub(in crate::runtime) fn read(
             .as_ref()
             .map_err(Clone::clone)?;
         let mut response = broker.request(operation, args, Some(session), None)?;
-        if operation == "signal_quotes" {
+        if operation == "signal_quotes" && !response.value.is_null() {
+            let mut events: HashMap<String, Option<_>> =
+                serde_json::from_value(response.value.take())?;
             for q in &mut response.quotes {
-                q.follow_events = serde_json::from_value(response.value[&q.row.0].take())?;
+                q.follow_events = events.remove(&q.row.0).flatten();
             }
         }
         Ok(response)

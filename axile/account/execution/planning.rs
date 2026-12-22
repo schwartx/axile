@@ -268,7 +268,6 @@ pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<e
     }
     let mut quotes = broker.request_quotes(&required, QuoteUse::Snapshot, &instruments)?;
     let pricing = pricing::Pricing::new(&account, &header, candidates, &quotes)?;
-    let cache = account.quotes.lock().unwrap().clone();
     let mut plans = Vec::new();
     let mut errors = Vec::new();
     for (symbol, weight, rule, unchanged) in rows {
@@ -278,7 +277,8 @@ pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<e
             .as_ref()
             .map(|q| (q.reference_price(), q.timestamp))
             .or_else(|| {
-                cache
+                run.engine
+                    .quotes
                     .last(symbol)
                     .map(|q| (q.reference_price(), q.timestamp))
             });

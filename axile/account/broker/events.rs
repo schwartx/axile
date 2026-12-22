@@ -4,6 +4,39 @@ use crate::runtime::{price::PriceData, Topic};
 use axile_accounting::resident::TradeTerms;
 
 impl Host {
+    pub(super) fn accept_quote(
+        &self,
+        a: &Account,
+        mut q: PriceData,
+        pushed: bool,
+    ) -> Result<Option<PriceData>> {
+        let settlement = a.plugin.manifest["settlement_queries"] == true;
+        if settlement {
+            let day = a.ledger.lock().current_trading_day().to_owned();
+            if q.trading_day != day {
+                if !day.is_empty() && q.trading_day > day {
+                    return Err(Error::unavailable("行情交易日变化，需要重建会话"));
+                }
+                return Ok(None);
+            }
+        }
+        if !self.quotes.apply(&mut q, settlement) {
+            return Ok(self.quotes.get(&q.row.0));
+        }
+        if let Some(r) = a.ledger.replay() {
+            r.quote(&q);
+        }
+        // 查询快照可以更新参考价，不能重复推送或重复计入市场增量。
+        if pushed {
+            self.streams.quote(&q);
+        }
+        // 钱包按标记价估值，盘口推送不会改变权益。
+        if a.plugin.descriptor()["valuation"] != "wallet" {
+            a.notify(Topic::Estimate);
+        }
+        Ok(Some(q))
+    }
+
     pub(super) fn step(&self, name: &str, status: &str, details: &Value) {
         if let Some(account) = self.account.read().unwrap().upgrade() {
             account.progress_step(name, status, details);
@@ -94,36 +127,6 @@ pub(super) fn accept_trade(
     Ok(())
 }
 
-pub(super) fn accept_quote(
-    a: &Account,
-    mut q: PriceData,
-    streams: Option<&crate::runtime::execution::Streams>,
-) -> Result<Option<PriceData>> {
-    let quotes = a.quotes.lock().unwrap().clone();
-    let settlement = a.plugin.manifest["settlement_queries"] == true;
-    if settlement {
-        let day = a.ledger.lock().current_trading_day().to_owned();
-        if q.trading_day != day {
-            if !day.is_empty() && q.trading_day > day {
-                return Err(Error::unavailable("行情交易日变化，需要重建会话"));
-            }
-            return Ok(None);
-        }
-    }
-    if !quotes.apply(&mut q, settlement) {
-        return Ok(quotes.get(&q.row.0));
-    }
-    if let Some(r) = a.ledger.replay() {
-        r.quote(&q);
-    }
-    // 查询快照可以更新参考价，不能重复推送或重复计入市场增量。
-    if let Some(streams) = streams {
-        streams.quote(&q);
-    }
-    a.notify(Topic::Estimate);
-    Ok(Some(q))
-}
-
 unsafe extern "C" fn on_order(ctx: Ptr, r: *const AxOrder) -> i32 {
     deliver(ctx, |host, a| {
         let row = r.as_ref().ok_or_else(|| Error::invalid("缺少委托回报"))?;
@@ -145,7 +148,8 @@ unsafe extern "C" fn on_trade(ctx: Ptr, r: *const AxTrade, o: *const AxOrder) ->
 unsafe extern "C" fn on_quote(ctx: Ptr, r: *const AxQuote) -> i32 {
     deliver(ctx, |host, a| {
         let q = r.as_ref().ok_or_else(|| Error::invalid("缺少行情回报"))?;
-        accept_quote(a, rows::quote(q, &host.clock)?, Some(&host.streams)).map(drop)
+        host.accept_quote(a, rows::quote(q, &host.clock)?, true)
+            .map(drop)
     })
 }
 unsafe extern "C" fn event(ctx: Ptr, name: S, data: S) -> i32 {
@@ -221,18 +225,16 @@ unsafe extern "C" fn event(ctx: Ptr, name: S, data: S) -> i32 {
             }
             "mark" => {
                 let (symbol, price, time) = serde_json::from_value(data)?;
-                a.quotes
-                    .lock()
-                    .unwrap()
-                    .mark(symbol, price, time, a.clock.ms());
-                a.notify(Topic::Estimate);
+                if host.quotes.mark(symbol, price, time, a.clock.ms()) {
+                    a.notify(Topic::Estimate);
+                }
             }
             "clear_marks" => {
-                a.quotes.lock().unwrap().clear_marks(data.as_str());
+                host.quotes.clear_marks(data.as_str());
                 a.notify(Topic::Estimate);
             }
             "clear_books" => {
-                a.quotes.lock().unwrap().clear_books();
+                host.quotes.clear_books();
                 host.streams.volume_lost(false);
                 a.notify(Topic::Connection);
                 a.notify(Topic::Estimate);
@@ -280,8 +282,8 @@ unsafe extern "C" fn lookup(ctx: Ptr, name: S, data: S, reply: *const AxCall) ->
             .unwrap()
             .upgrade()
             .ok_or_else(|| Error::unavailable("账户已关闭"))?;
-        let mut args = decode(&data)?;
-        let symbols = serde_json::from_value::<Vec<String>>(args["symbols"].take())?;
+        let args = decode(&data)?;
+        let symbols: Vec<String> = serde::Deserialize::deserialize(&args["symbols"])?;
         match text(&name)? {
             "catalog" => Ok(json!(a.resolve(&symbols, "", true)?)),
             "signal_parameters" => a.contract_parameters(args["account_id"].as_i64(), symbols),

@@ -68,7 +68,7 @@ impl Run {
     fn respond(&self, cmd: &Command, response: Response) -> Result<()> {
         let launch = matches!(cmd.action, Action::Launch);
         if launch {
-            self.broker.streams().remove(&cmd.symbol);
+            self.broker.host.streams.remove(&cmd.symbol);
         }
         let mut driver = self.engine.driver();
         let mut book = self.engine.ledger.lock();
@@ -173,7 +173,7 @@ impl Run {
             for cmd in batch.commands {
                 let cmd = Arc::new(cmd);
                 if matches!(cmd.action, Action::Launch) {
-                    let feed = run.broker.streams().register(run, &cmd);
+                    let feed = run.broker.host.streams.register(run, &cmd);
                     Self::launch(run, cmd, feed)?;
                 } else {
                     if matches!(cmd.action, Action::Subscribe(_)) {
@@ -217,20 +217,17 @@ pub(super) fn drive(
         .risk
         .primary()
         .ok_or_else(|| Error::internal("缺少账户额度"))?;
-    let limit = account.plugin.manifest["max_parallel_symbols"]
-        .as_u64()
-        .map(|n| n as usize);
-    let n = (std::thread::available_parallelism().map_or(1, usize::from) * 4).clamp(8, 32);
+    let broker = account.broker()?;
     let engine = Executor::start(
         account,
+        broker.host.quotes.clone(),
         &session,
         key,
         control.deadline(),
-        limit.map_or(n, |v| v.min(n)),
         start,
     )?;
     let run = Arc::new(Run {
-        broker: account.broker()?,
+        broker,
         key: key.into(),
         engine: Arc::new(engine),
         inputs,
@@ -269,7 +266,7 @@ pub(super) fn drive(
     #[cfg(feature = "python")]
     let closed = run.close();
     if engine.driver().has_subscription() {
-        run.broker.streams().clear();
+        run.broker.host.streams.clear();
         let args = serde_json::json!({"symbols": [], "contracts": {}});
         if let Err(error) = run.broker.request("subscribe", &args, None, None) {
             eprintln!("结束执行行情订阅失败 {error}");

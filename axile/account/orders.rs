@@ -1,5 +1,5 @@
 //! 人工操作与策略共享额度和账本。提交成功只表示已发出，终态以委托回报为准。
-use super::{db, pb, Account, Error, Result, Topic};
+use super::{db, pb, Account, Broker, Error, Result, Topic};
 use axile_accounting::{
     activity::{self, OrderRow},
     resident::{Key, Resident},
@@ -195,8 +195,7 @@ impl Account {
         )
     }
 
-    fn verify_orders(&self) -> Result<()> {
-        let broker = self.broker()?;
+    fn verify_orders(&self, broker: &Broker) -> Result<()> {
         broker.refresh_orders(None, None)?;
         let tracked: Vec<_> = {
             let mut commands = self.cancellations.lock().unwrap();
@@ -220,9 +219,8 @@ impl Account {
     }
 
     fn send_cancel(&self, key: &Key, event: &str) -> Result<(&'static str, &'static str, Value)> {
-        self.require_ready()?;
+        let broker = self.require_ready()?;
         self.risk.scoped(self, "manual_cancel", || {
-            let broker = self.broker()?;
             if !self.ledger.read(|ledger| ledger.complete()) {
                 broker.refresh_orders(None, None)?;
             }
@@ -328,7 +326,7 @@ impl Account {
             return Err(Error::unsupported("该交易接口暂不支持流水同步，请手工录入"));
         }
         if assets {
-            let data = self.query(|| self.broker()?.assets(None, false))?;
+            let data = self.with_query(|broker| broker.assets(None, false))?;
             db::asset_snapshot_write(
                 &self.path,
                 &json!({"account_id":self.account_id,"created_at":self.clock.now(),"account_assets":super::ledger::snapshot::basis_json(&data)}),
@@ -337,8 +335,13 @@ impl Account {
         if !flows {
             return Ok(String::new());
         }
-        let result=self.query(||self.broker()?.cash_flows()).and_then(|rows|Ok(db::cash_flows(&self.path,&json!({
-            "op":"sync","account_id":self.account_id,"rows":rows,"now":self.clock.now(),"config_key":self.key}))?));
+        let result = self
+            .with_query(|broker| broker.query("cash_flows", Value::Null))
+            .and_then(|response| {
+                let request = json!({"op":"sync","account_id":self.account_id,"rows":response.value,
+                    "now":self.clock.now(),"config_key":self.key});
+                Ok(db::cash_flows(&self.path, &request)?)
+            });
         match result {
             Ok(_) => Ok("updated".into()),
             Err(e) if assets => {
@@ -382,13 +385,13 @@ impl Account {
                 .map_err(|_| Error::busy("账户正在处理委托"))?;
             self.current()?;
             let _guard = self.resources.lock().unwrap();
-            self.require_ready()?;
+            let broker = self.require_ready()?;
             result.errors = self.risk.scoped(self, "order_query", || {
                 if open {
-                    self.verify_orders()?;
+                    self.verify_orders(&broker)?;
                 }
                 if orders || trades {
-                    self.sync_activity(symbol, orders, trades)
+                    self.sync_activity(&broker, symbol, orders, trades)
                 } else {
                     Ok(Vec::new())
                 }

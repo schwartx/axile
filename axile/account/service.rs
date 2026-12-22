@@ -108,15 +108,15 @@ async fn dispatch(
                 .blocking(move |a| {
                     let _slot = permit;
                     a.require_settlement_queries()?;
-                    a.query(|| {
+                    a.with_query(|broker| {
                         let mut quotes = Quotes::default();
                         for symbol in request.symbols {
                             if cancelled.is_closed() {
                                 break;
                             }
-                            match a.broker()?.valuation_quote(&symbol) {
+                            match broker.reference_quote(&symbol) {
                                 Ok(quote) => {
-                                    quotes.quotes_json.insert(symbol, encode(&quote));
+                                    quotes.quotes_json.insert(symbol, encode(&quote.payload()));
                                 }
                                 Err(e)
                                     if e.code == tonic::Code::InvalidArgument
@@ -223,11 +223,14 @@ impl Account {
             "GetRepairTrades" => {
                 read::<Empty>(input)?;
                 self.current()?;
+                if !self.uses_catalog() {
+                    return Err(Error::unsupported("柜台成交补录需要期货合约资料"));
+                }
                 let _guard = self.resources.lock().unwrap();
-                self.require_ready()?;
+                let broker = self.require_ready()?;
                 let rows = self
                     .risk
-                    .scoped(self, "order_query", || self.broker()?.repair_trades())?;
+                    .scoped(self, "order_query", || broker.repair_trades())?;
                 Trades {
                     trades_json: rows.iter().map(encode).collect(),
                 }
@@ -257,14 +260,17 @@ impl Account {
             }
             "GetIncomeStatement" => {
                 let date: StatementDate = read(input)?;
-                let rows = self.query(|| self.broker()?.income(&date.day))?;
+                let rows =
+                    self.with_query(|broker| broker.query_json("income", json!(date.day)))?;
                 Ok(IncomeStatement { rows }.encode_to_vec())
             }
             "GetSignalParameters" => {
                 let request: Symbols = read(input)?;
-                let values = self.query(|| self.broker()?.signal_parameters(request.symbols))?;
+                let response = self.with_query(|broker| {
+                    broker.query("signal_parameters", json!(request.symbols))
+                })?;
                 Ok(SignalParameters {
-                    parameters_json: encode(&values),
+                    parameters_json: encode(&response.value),
                     ..Default::default()
                 }
                 .encode_to_vec())
@@ -283,11 +289,12 @@ impl Account {
                     }
                 }
                 self.require_settlement_queries()?;
-                let rates = self.query(|| match method {
-                    "GetMarginRates" => self.broker()?.rates("margin_rates", &symbol),
-                    "GetCommissionRates" => self.broker()?.rates("commission_rates", &symbol),
-                    _ => self.broker()?.rates("signal_rates", &symbol),
-                })?;
+                let operation = match method {
+                    "GetMarginRates" => "margin_rates",
+                    "GetCommissionRates" => "commission_rates",
+                    _ => "signal_rates",
+                };
+                let rates = self.with_query(|broker| broker.rates(operation, &symbol))?;
                 Ok(Rates {
                     rates_json: encode(&rates),
                 }
@@ -318,7 +325,9 @@ impl Account {
     }
 
     fn statement(&self, day: &str) -> Result<Value> {
-        let mut result = self.query(|| self.broker()?.statement(day))?;
+        let mut result = self
+            .with_query(|broker| broker.query("statement", json!(day)))?
+            .value;
         let documents = result["documents"]
             .as_array_mut()
             .ok_or_else(|| Error::invalid("结算单缺少文档"))?;
