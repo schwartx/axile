@@ -13,7 +13,7 @@ from axile.algorithms.core.context import AlgorithmContext
 ALGORITHM_NAME = "TWAP"
 
 
-@dataclass(kw_only=True)
+@dataclass(kw_only=True, frozen=True)
 class TwapParams(BaseAlgorithmParams):
     """
     TWAP 算法参数.

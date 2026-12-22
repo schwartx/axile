@@ -10,7 +10,7 @@ from enum import Enum
 from functools import cache
 from math import isfinite
 from pathlib import Path
-from types import UnionType
+from types import MappingProxyType, UnionType
 from typing import Annotated, Any, Literal, Union, get_args, get_origin, get_type_hints
 
 import msgspec
@@ -152,7 +152,7 @@ def to_payload(
                 else to_payload(item, mode=mode, exclude=nested, exclude_none=exclude_none)
             )
         return result
-    if isinstance(value, dict):
+    if isinstance(value, dict | MappingProxyType):
         omitted = (
             set()
             if exclude is None

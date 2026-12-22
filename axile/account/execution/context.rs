@@ -103,8 +103,8 @@ impl Leg {
         let strategy = strategies
             .get(&symbol)
             .ok_or_else(|| PyRuntimeError::new_err("品种未完成规划"))?;
-        let function = strategy
-            .function
+        let algorithm = strategy
+            .algorithm
             .as_ref()
             .ok_or_else(|| PyRuntimeError::new_err("品种未配置执行算法"))?;
         let feed = Feed::new(
@@ -115,13 +115,13 @@ impl Leg {
         );
         Ok(Self {
             run: run.clone_ref(py),
-            function: function.clone_ref(py),
+            function: algorithm.function.clone_ref(py),
             id,
             symbol,
             dispatcher,
             feed: Mutex::new(feed),
             active: true.into(),
-            params: strategy.params.clone_ref(py),
+            params: algorithm.params.clone_ref(py),
             memory: strategy.memory.clone_ref(py).into_any(),
             rules: strategy.rules.clone_ref(py),
             tick_size: strategy.tick,

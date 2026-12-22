@@ -1,5 +1,9 @@
 //! 执行目标、品种交易窗口和委托限制在同一轮计划上冻结。
-use super::{algorithm::AlgorithmState, driver::Run, pricing::{self, Price}};
+use super::{
+    algorithm::{AlgorithmState, ResolvedAlgorithm},
+    driver::Run,
+    pricing::{self, Price},
+};
 use axile_accounting::engine::{self, Plan, Rules};
 use axile_storage::python::json_to_py;
 use pyo3::{
@@ -222,6 +226,47 @@ pub(super) fn algorithm<'a>(py: Python<'_>, run: &'a Run, symbol: &str) -> PyRes
         .unwrap_or(&inputs.algorithm))
 }
 
+// 重规划沿用本轮首次解析的配置。插件校验期间不持有锁。
+fn resolve_algorithm(
+    run: &Run,
+    config: &Value,
+    name: &str,
+    model: &Bound<'_, PyAny>,
+) -> PyResult<Arc<ResolvedAlgorithm>> {
+    if let Some(algorithm) = run.algorithms.lock().unwrap().get(config) {
+        return Ok(algorithm.clone());
+    }
+    let py = model.py();
+    let meta = py.import("axile.algorithms.core.base")?.call_method1(
+        "resolve_algorithm_metadata",
+        (name, &run.session.identity.broker_type, model),
+    )?;
+    let params = meta
+        .call_method1("parse_params", (json_to_py(py, &config["params"])?,))
+        .map_err(|err| {
+            if err.is_instance_of::<PyValueError>(py) || err.is_instance_of::<PyTypeError>(py) {
+                if let Ok(exc) = py.import("axile.shared.request").and_then(|m| {
+                    m.call_method1(
+                        "AlgorithmParamsError",
+                        (format!("算法 '{name}' 的参数非法"),),
+                    )
+                }) {
+                    let error = PyErr::from_value(exc);
+                    error.set_cause(py, Some(err));
+                    return error;
+                }
+            }
+            err
+        })?;
+    let algorithm = Arc::new(ResolvedAlgorithm {
+        function: meta.getattr("func")?.unbind(),
+        params: params.unbind(),
+        option_exercise: meta.getattr("option_exercise")?.extract()?,
+    });
+    run.algorithms.lock().unwrap().insert(config.clone(), algorithm.clone());
+    Ok(algorithm)
+}
+
 pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult<engine::Reply> {
     let owner = run.owner.bind(py);
     let broker = owner.getattr("broker")?;
@@ -292,13 +337,12 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
                 reference: None,
                 conversion: None,
                 rejection: None,
-                function: None,
-                params: py.None(),
+                algorithm: None,
                 rules: py.None(),
                 tick: None,
                 instrument: None,
             });
-            if spec.is_some() || (strategy.function.is_none() && !quote.is_none()) {
+            if spec.is_some() || (strategy.algorithm.is_none() && !quote.is_none()) {
                 strategy.initial = initial;
             }
             strategy.conversion = conversion;
@@ -316,27 +360,8 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
         if !session.is_null() {
             rule.set_item("stock_session", json_to_py(py, session)?)?;
         }
-        let meta = py.import("axile.algorithms.core.base")?.call_method1(
-            "resolve_algorithm_metadata",
-            (name, owner.getattr("broker_type")?, &model),
-        )?;
-        let params = meta
-            .call_method1("parse_params", (json_to_py(py, &config["params"])?,))
-            .map_err(|err| {
-                if err.is_instance_of::<PyValueError>(py) || err.is_instance_of::<PyTypeError>(py) {
-                    if let Ok(exc) = py.import("axile.shared.request").and_then(|m| {
-                        m.call_method1(
-                            "AlgorithmParamsError",
-                            (format!("算法 '{name}' 的参数非法"),),
-                        )
-                    }) {
-                        let error = PyErr::from_value(exc);
-                        error.set_cause(py, Some(err));
-                        return error;
-                    }
-                }
-                err
-            })?;
+        let resolved = resolve_algorithm(run, config, name, &model)?;
+        let option_exercise = resolved.option_exercise;
         let tick: Option<f64> = if let Some(row) = &instrument {
             Some(row.tick)
         } else {
@@ -365,14 +390,12 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
                 broker.call_method1("futures_volume_bounds", (symbol,))?.extract()?
             };
         }
-        let function = meta.getattr("func")?.unbind();
         {
             let mut strategies = run.strategies.lock().unwrap();
             let strategy = strategies.get_mut(symbol).unwrap();
             strategy.tick = tick;
             strategy.instrument = instrument.map(|row| (row, cap));
-            strategy.function = Some(function);
-            strategy.params = params.unbind();
+            strategy.algorithm = Some(resolved);
             strategy.rules = rule.clone().unbind();
         }
         plans.push(
@@ -380,7 +403,7 @@ pub(super) fn plan(py: Python<'_>, run: &Run, cmd: &engine::Command) -> PyResult
                 symbol.into(),
                 spec,
                 model.extract()?,
-                meta.getattr("option_exercise")?.extract()?,
+                option_exercise,
                 tick,
                 bounds.0,
                 bounds.1,

@@ -10,7 +10,7 @@ from typing import Annotated
 from msgspec import Meta
 
 
-@dataclass(kw_only=True)
+@dataclass(kw_only=True, frozen=True)
 class BaseAlgorithmParams:
     """
     定义所有算法共享的基础参数。
@@ -37,7 +37,7 @@ class BaseAlgorithmParams:
         return f"BaseAlgorithmParams(max_wait_seconds={self.max_wait_seconds})"
 
 
-@dataclass(kw_only=True)
+@dataclass(kw_only=True, frozen=True)
 class ChaseParamsMixin:
     """
     为算法参数补充追单相关配置。

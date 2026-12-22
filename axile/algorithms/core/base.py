@@ -1,8 +1,11 @@
 """异步执行策略注册表。"""
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from copy import copy
+from dataclasses import dataclass, fields, is_dataclass
+from enum import Enum
 from inspect import iscoroutinefunction
+from types import MappingProxyType
 from typing import Literal
 
 from axile.algorithms.core.context import AlgorithmContext
@@ -13,6 +16,29 @@ AlgorithmFunc = Callable[[AlgorithmContext], Awaitable[None]]
 
 AlgorithmSlot = Literal["trade", "empty"]
 """算法可用槽位：``trade`` 为主交易（调仓到目标），``empty`` 为清仓（目标清空时平仓）."""
+
+
+def _readonly(value: object) -> object:
+    """配置由同一轮执行的多个标的共享，冻结嵌套容器时保留参数模型及其方法。"""
+    if isinstance(value, (str, int, float, bool, Enum, type(None))):
+        return value
+    if isinstance(value, dict | MappingProxyType):
+        return MappingProxyType({k: _readonly(v) for k, v in value.items()})
+    if isinstance(value, list | tuple):
+        return tuple(map(_readonly, value))
+    if isinstance(value, set | frozenset):
+        return frozenset(map(_readonly, value))
+    if is_dataclass(value) and value.__dataclass_params__.frozen:
+        result = value
+        for field in fields(value):
+            item = getattr(value, field.name)
+            frozen = _readonly(item)
+            if frozen is not item:
+                if result is value:
+                    result = copy(value)
+                object.__setattr__(result, field.name, frozen)
+        return result
+    raise TypeError(f"算法参数必须只读，{type(value).__name__} 请使用 @dataclass(frozen=True)")
 
 
 @dataclass(slots=True, frozen=True)
@@ -67,10 +93,10 @@ class AlgorithmMetadata:
             raise ValueError(f"{label} {self.name} 不支持委托模型 {model.value}")
 
     def parse_params(self, params: object) -> object:
-        """参数缺省时用模型默认值，未声明模型的算法自行解释原始参数。"""
-        if self.params_class is None or isinstance(params, self.params_class):
-            return params
-        return parse_input(self.params_class, {} if params is None else params)
+        """解析本轮共享的只读参数，未声明模型时按原有键名读取。"""
+        if self.params_class is not None and not isinstance(params, self.params_class):
+            params = parse_input(self.params_class, {} if params is None else params)
+        return _readonly(params)
 
     def __str__(self) -> str:
         """返回紧凑的算法元数据字符串表示."""
@@ -120,7 +146,7 @@ def register_algorithm(
         算法适配的订单参数模型列表；为空时表示全模型通用。
         供账户配置期与交易接口的 ``BrokerPlugin.order_param_model`` 配对校验。
     params_class : type | None, default=None
-        算法参数模型类型；为空时表示算法自行解释参数对象。
+        只读参数模型，使用 frozen=True 的 dataclass。省略时由算法读取只读配置。
     slots : list[AlgorithmSlot] | None, default=None
         算法适用的槽位列表；``None`` 表示主交易与清仓两槽通用，
         空列表 ``[]`` 表示两槽都不适用。与 ``brokers`` 不同，此处空列表

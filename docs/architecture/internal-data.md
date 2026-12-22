@@ -32,20 +32,20 @@ from msgspec import Meta
 from axile import BaseAlgorithmParams, register_algorithm
 
 
-@dataclass(kw_only=True)
+@dataclass(kw_only=True, frozen=True)
 class SliceParams(BaseAlgorithmParams):
     slices: Annotated[int, Meta(ge=1, le=100, title="分片数")] = 4
 
 
 @register_algorithm("MY-SLICES", params_class=SliceParams)
-def execute(executor, algorithm_input):
-    ...
+async def execute(ctx):
+    ctx.memory["slices"] = ctx.params.slices
 ```
 
-注册时从参数类型生成 JSON Schema 和默认值，前端继续消费现有 `params_schema`、`default_params`。运行时得到普通参数对象。追单组合等业务规则保留为 `validate()` 方法，在参数入口调用。
+注册时从参数类型生成 JSON Schema 和默认值，前端继续消费现有 `params_schema`、`default_params`。同一轮执行的相同配置共享只读参数对象，按标的变化的数据放在 `ctx.memory`。追单组合等业务规则保留为 `validate()` 方法，在参数入口调用。
 
 ## SDK 调用迁移
 
-原来的 `model_validate()`、`model_dump()`、`model_copy()` 不再是 Python 数据对象的方法。对应入口为 `parse_input()` 或 `from_payload()`、`to_payload()`、`copy_data()`。构造 dataclass 时应传入已经确定类型的字段；嵌套字典需要先恢复对象，不能依赖构造器隐式转换。用户算法的参数子类也必须显式使用 `@dataclass(kw_only=True)`。
+原来的 `model_validate()`、`model_dump()`、`model_copy()` 不再是 Python 数据对象的方法。对应入口为 `parse_input()` 或 `from_payload()`、`to_payload()`、`copy_data()`。构造 dataclass 时应传入已经确定类型的字段；嵌套字典需要先恢复对象，不能依赖构造器隐式转换。用户算法的参数子类也必须显式使用 `@dataclass(kw_only=True, frozen=True)`。
 
 账户控制配置的 Rust 快照继续保留其原生 `model_validate()`、`model_dump()` 和 `model_copy()` 接口；这些类型本来就不继承 Pydantic。此改动不迁移数据库，也不修改外部 SDK 的模型实现。

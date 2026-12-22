@@ -15,7 +15,7 @@ from axile.shared.order_param_model import OrderParamModel
 _OFFSET_DESCRIPTION = "填 2 表示买入比昨收高 2%，卖出比昨收低 2%。"
 
 
-@dataclass(kw_only=True)
+@dataclass(kw_only=True, frozen=True)
 class PrevCloseAuctionParams:
     """相对昨收的最大报价偏离，单位为百分比。"""
 

@@ -12,7 +12,7 @@ from axile.algorithms.core.base import ALL_ORDER_PARAM_MODELS, register_algorith
 from axile.algorithms.core.context import AlgorithmContext, Quote
 
 
-@dataclass(kw_only=True)
+@dataclass(kw_only=True, frozen=True)
 class FillProbabilityParams(BaseAlgorithmParams):
     """距对手价的指数成交强度及落空成本。"""
 

@@ -10,7 +10,7 @@ from axile.algorithms.core.base import register_algorithm
 from axile.algorithms.core.context import AlgorithmContext
 
 
-@dataclass(kw_only=True)
+@dataclass(kw_only=True, frozen=True)
 class CTPOptionExerciseParams(BaseAlgorithmParams):
     """``CTP_OPTION_EXERCISE`` 参数."""
 

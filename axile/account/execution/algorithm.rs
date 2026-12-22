@@ -18,6 +18,12 @@ use axile_accounting::engine::{Command, Notice, Reply};
 use pyo3::{exceptions::PyMemoryError, prelude::*, types::PyDict};
 use std::sync::{Arc, Mutex};
 
+pub(super) struct ResolvedAlgorithm {
+    pub function: Py<PyAny>,
+    pub params: Py<PyAny>,
+    pub option_exercise: bool,
+}
+
 pub(super) struct AlgorithmState {
     pub name: String,
     pub memory: Py<PyDict>,
@@ -25,8 +31,7 @@ pub(super) struct AlgorithmState {
     pub reference: Option<Py<super::price::PyPrice>>,
     pub conversion: Option<Py<PyAny>>,
     pub rejection: Option<Py<PyAny>>,
-    pub function: Option<Py<PyAny>>,
-    pub params: Py<PyAny>,
+    pub algorithm: Option<Arc<ResolvedAlgorithm>>,
     pub rules: Py<PyAny>,
     pub tick: Option<f64>,
     pub instrument: Option<(crate::pb::Instrument, Option<u64>)>,
@@ -156,6 +161,7 @@ impl Run {
                     control,
                     completed: Default::default(),
                     snapshot: Mutex::new(snapshot),
+                    algorithms: Mutex::default(),
                     strategies: Mutex::default(),
                     legs: Mutex::default(),
                     waiting: Mutex::default(),

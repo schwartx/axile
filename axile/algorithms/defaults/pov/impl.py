@@ -13,7 +13,7 @@ from axile.algorithms.core.context import AlgorithmContext
 ALGORITHM_NAME = "POV"
 
 
-@dataclass(kw_only=True)
+@dataclass(kw_only=True, frozen=True)
 class PovParams(BaseAlgorithmParams):
     """
     POV 算法参数.

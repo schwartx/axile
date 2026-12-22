@@ -127,6 +127,12 @@ async def main(ctx):
 
 确认目录后保存并重启，系统加载当前层声明算法的脚本，并检查注册结果及来源。静态发现不代表脚本已成功加载，依赖缺失或运行时注册错误会明确报错。界面根据实际注册元数据中的参数模型、交易接口和槽位显示参数并筛选可选算法。
 
+### 参数和运行状态
+
+`ctx.params` 只读。同一轮执行中，使用相同算法配置的标的共享参数，重新规划也沿用这份参数。每个标的的进度单独保存在 `ctx.memory`，例如用 `ctx.memory["remaining"] = ctx.params.slices - 1` 记录剩余片数。
+
+自定义参数类及其嵌套模型使用 `@dataclass(kw_only=True, frozen=True)`。继承 `BaseAlgorithmParams` 或 `ChaseParamsMixin` 的旧脚本也要加上 `frozen=True`。未声明参数类时，可以按键读取传入的配置。执行时字典变为只读映射，数组变为元组，集合变为 `frozenset`。账户中保存的 JSON 格式不变。
+
 ### 数量和方向
 
 `ctx.target` 是当前阶段的净仓目标。反向调仓、双向清仓或锁今解锁可能多次调用同一个算法。`ctx.buy` 表示买入，`ctx.closing` 表示平仓。`ctx.position` 包含净仓、多空与各自可平量。持仓尚未核清时读取会抛出 `ExecutionError`。

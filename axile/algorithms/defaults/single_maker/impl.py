@@ -13,7 +13,7 @@ from axile.algorithms.core.base import ALL_ORDER_PARAM_MODELS, register_algorith
 from axile.algorithms.core.context import AlgorithmContext, ExecutionError, OrderHandle, OrderState, Quote
 
 
-@dataclass(kw_only=True)
+@dataclass(kw_only=True, frozen=True)
 class SingleMakerParams(BaseAlgorithmParams, ChaseParamsMixin):
     """SINGLE-MAKER 算法参数."""
 
@@ -78,12 +78,12 @@ class SingleMakerParams(BaseAlgorithmParams, ChaseParamsMixin):
         ),
     ] = False
     order_scope: Annotated[
-        list[Literal["open", "close"]],
+        tuple[Literal["open", "close"], ...],
         Meta(
             title="适用订单",
             extra_json_schema={"x-enum-labels": {"open": "开仓（含加仓）", "close": "平仓（含减仓）"}},
         ),
-    ] = field(default_factory=lambda: ["close"])
+    ] = field(default_factory=lambda: ("close",))
     lead_seconds: Annotated[
         int, Meta(ge=1, title="提前多久改报", extra_json_schema={"x-unit": "秒", "x-control": "stepper"})
     ] = 10

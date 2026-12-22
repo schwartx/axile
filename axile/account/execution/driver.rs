@@ -1,6 +1,7 @@
 //! 账户的阻塞工作线程推进引擎。插件只接收命令和完成通知，不参与定时和额度调度。
 use super::{
-    algorithm::AlgorithmState, assets::PyAssets, context::Leg, executor::Executor, planning::Inputs,
+    algorithm::{AlgorithmState, ResolvedAlgorithm},
+    assets::PyAssets, context::Leg, executor::Executor, planning::Inputs,
     Control, Ledger,
 };
 use crate::runtime::{
@@ -31,6 +32,7 @@ pub(super) struct Run {
     pub owner: Py<PyAny>,
     pub book: Py<Ledger>,
     pub snapshot: Mutex<Py<PyAssets>>,
+    pub algorithms: Mutex<HashMap<Value, Arc<ResolvedAlgorithm>>>,
     pub strategies: Mutex<HashMap<String, AlgorithmState>>,
     pub legs: Mutex<HashMap<u64, Py<Leg>>>,
     pub(super) waiting: Mutex<HashMap<u64, (u64, Py<PyAny>)>>,
