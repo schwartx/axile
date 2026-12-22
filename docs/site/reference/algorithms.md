@@ -93,16 +93,16 @@ algorithm = {
 
 ## 继续阅读现有实现
 
-- [单边挂单](https://github.com/zengbin93/axile/blob/main/axile/executor/algorithms/defaults/single_maker/README.md)
-- [TWAP](https://github.com/zengbin93/axile/blob/main/axile/executor/algorithms/defaults/twap/README.md)
-- [POV](https://github.com/zengbin93/axile/blob/main/axile/executor/algorithms/defaults/pov/README.md)
+- [单边挂单](https://github.com/zengbin93/axile/blob/main/axile/algorithms/defaults/single_maker/README.md)
+- [TWAP](https://github.com/zengbin93/axile/blob/main/axile/algorithms/defaults/twap/README.md)
+- [POV](https://github.com/zengbin93/axile/blob/main/axile/algorithms/defaults/pov/README.md)
 
 ## 开发自定义下单算法
 
 一个文件即可声明策略。每次调用处理一个品种的一个执行阶段。以下算法使用本方报价，等五秒后按当时盘口改价，再等五秒撤余单。
 
 ```python
-from axile.executor.algorithms.api import ALL_ORDER_PARAM_MODELS, register_algorithm
+from axile.algorithms.api import ALL_ORDER_PARAM_MODELS, register_algorithm
 
 
 @register_algorithm("TWO-QUOTES", order_param_models=ALL_ORDER_PARAM_MODELS)

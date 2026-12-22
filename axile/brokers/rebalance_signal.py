@@ -13,13 +13,12 @@ from axile.brokers.contracts import (
     BrokerPlugin,
     BrokerSchedule,
 )
+from axile.brokers.gm_market_data import GMMarketDataConfig
 from axile.brokers.market_data import MarketDataConfiguration
 from axile.brokers.registry import list_brokers
-from axile.common.broker_type import BrokerType
-from axile.common.order_param_model import OrderParamModel
-from axile.executor.gm_market_data import GMMarketDataConfig
-from axile.executor.models.account_config import BaseAccountConfig, validate_connection_endpoint
-from axile.server._native._trading import Position
+from axile.shared._native._trading import Position
+from axile.shared.models.account_config import BaseAccountConfig, validate_connection_endpoint
+from axile.shared.order_param_model import OrderParamModel
 
 SIGNAL_BROKER = "rebalance_signal"
 SIGNAL_EVENT = "signal.calculated"
@@ -121,12 +120,12 @@ class SignalQuoteSource:
         """从行情草稿构建独立期货行情配置。"""
         if self.kind == "ctp":
             try:
-                from axile.executor.ctp_market_data import CtpMarketDataConfig
+                from axile.brokers.ctp_market_data import CtpMarketDataConfig
             except ImportError as exc:
                 raise ValueError("当前服务未安装 CTP 行情依赖") from exc
             return CtpMarketDataConfig.from_front(self.md_front)
 
-        from axile.executor.tq.market_data import TQMarketDataConfig
+        from axile.brokers.tq.market_data import TQMarketDataConfig
 
         return TQMarketDataConfig.from_account_config(
             {"tq_username": self.tq_username, "tq_password": self.tq_password}
@@ -163,7 +162,7 @@ class SignalQuoteSource:
 class SignalAccountConfig(BaseAccountConfig):
     """账户数据和行情来源。"""
 
-    broker_type: BrokerType = BrokerType(SIGNAL_BROKER)
+    broker_type: str = SIGNAL_BROKER
     manual_assets: SignalAssets | None = None
     account_code: str | None = None
     follow_target: bool = True
@@ -192,13 +191,13 @@ class SignalAccountConfig(BaseAccountConfig):
 
 
 def _local_broker(config):
-    from axile.executor.local.broker import LocalBroker
+    from axile.brokers.local.broker import LocalBroker
 
     return LocalBroker(config)
 
 
 def _read_local(runtime, *, positions, execution):
-    from axile.executor.local.broker import read_account
+    from axile.brokers.local.broker import read_account
 
     return read_account(runtime, positions=positions, execution=execution)
 
@@ -208,10 +207,10 @@ def _local_sizing(broker, symbol, weight, price, assets, rule):
 
 
 def _bind_local(runtime):
-    from axile.executor.local.broker import bind_reports
+    from axile.brokers.local.broker import bind_reports
 
     broker = runtime.broker
-    broker.bind_account(runtime.account_id, runtime.config.market, runtime.catalog)
+    broker.bind_account(runtime.account_id, runtime.config.market)
     bind_reports(broker, runtime.ledger)
     broker.on_quote = runtime._callback_dispatcher.dispatch_price_data
 

@@ -3,8 +3,8 @@
 from dataclasses import dataclass
 from typing import Any
 
-from axile.common.china_stock import STOCK_SPECIAL_WINDOWS
-from axile.common.serialization import from_payload
+from axile.shared.china_stock import STOCK_SPECIAL_WINDOWS
+from axile.shared.serialization import from_payload
 
 
 @dataclass(kw_only=True, frozen=True)

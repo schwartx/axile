@@ -25,7 +25,7 @@ def runtime_config(runtime: PurePath) -> str:
 def main() -> None:
     """断言 wheel 内容和运行能力与构建源码一致。"""
     import axile
-    from axile.server._native import _core, _trading
+    from axile.shared._native import _core, _trading
 
     repository = Path(__file__).resolve().parents[1]
     expected = tomllib.loads((repository / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
@@ -55,10 +55,26 @@ def main() -> None:
     restored, fill = pickle.loads(pickle.dumps((snapshot, trade)))
     assert isinstance(restored, _trading.AccountAssets) and isinstance(restored.positions[0], _trading.Position)
     assert restored.positions[0].volume == 1 and fill == trade
-    quote = (10, (102, 1, None), False, True, True)
-    assert ledger.estimate_ctp(ledger.revision, "day", 1, {"A": quote})[0][0] == 1020
+    quotes = _trading.AccountQuotes()
+    quotes.update(
+        _trading.PriceData(
+            symbol="A",
+            last_price=102,
+            timestamp=1,
+            update_time="",
+            trading_day="day",
+            received_at=0.001,
+            bids=[],
+            asks=[],
+            volume=0,
+        )
+    )
+    view = _trading.estimate_futures(
+        quotes, ledger, ledger.revision, "day", (0.001, 30, 1), True, {"A": (10, False, True)}, None
+    )
+    assert view["equity"] == 1020
     wallet = _trading.AccountLedger()
-    funds = (1000, 900, ("", 0), "", None)
+    funds = (1000, 900, ("1970-01-01T00:00:00Z", 0), "", None)
     detail = (("A", False, -2, 100, "USDC"), 0, None, -200, "{}")
     indices = {
         asset: (asset, rate, None, None, None, "fixture", "", None) for asset, rate in (("USDT", 1), ("USDC", 1.25))
@@ -66,13 +82,11 @@ def main() -> None:
     rates = ({}, "USDT", indices, {"USDT": 1, "USDC": 1.25}, None, {"USDC"})
     assert wallet.wallet_snapshot(rates, funds, [detail], wallet.revision, ("run", False))
     assert wallet.execution_position("A", "run").net == -2
-    wallet.wallet_mark("A", 96, 1, 1, 1)
-    assert wallet.estimate_wallet(1, 1)[0][0] == 1010
-    risk = _trading.Risk()
-    risk.open_control("local", (None, "sim"), "algorithm", _core.AccountControlPolicy(timezone="UTC").flow_input(), 0)
-    engine = _trading.Executor(wallet, risk, "run", None, (False, False), 1, [("A", 0.0)], "local")
-    commands, _, _, _, _ = engine.advance("run", 0.0, 0)
-    assert commands[0].kind == "plan" and commands[0].planning_inputs(False)[0][0] == "A"
+    quotes.mark("A", 96, 1, 1, 1)
+    assert _trading.estimate_wallet(quotes, wallet, 1, 1)["equity"] == 1010
+    assert not hasattr(_trading, "Risk")
+    assert _trading.Quota.standalone("sim").dispatch("query_account", lambda: True)
+    assert not hasattr(_trading, "Executor")
     assert callable(_trading.settle_follow) and callable(_trading.mark_contracts)
     assert callable(_core.ExecutionReplayWriter.append_bytes)
     assert callable(_core.transfer_data)
@@ -80,12 +94,12 @@ def main() -> None:
     assert _core.PUBLIC_HEAD == "0053"
     assert _core.ANALYSIS_FACT_SCHEMA == 42
     assert _core.EXECUTION_REPLAY_SCHEMA == 2
-    assert callable(_core.instrument_specs_load)
-    assert callable(_core.instrument_specs_save)
+    assert callable(_core.InstrumentCatalog)
+    assert callable(_core.AccountSupervisor)
     assert callable(_core.execution_replay_rebuild)
     assert callable(_core.ReplayIndex)
     assert callable(_trading.ReplayCapture) and callable(_trading.AccountLedger.bind_replay)
-    static = package / "server" / "_static"
+    static = package / "main" / "_static"
     assert (static / "index.html").is_file()
     assert list(static.rglob("*.wasm")), "wheel 缺少回放 WASM"
     assert (static / "editor-sw.js").is_file(), "wheel 缺少离线编辑器入口"
@@ -104,7 +118,7 @@ def main() -> None:
 
         from fastapi.testclient import TestClient
 
-        from axile.server.app import _app
+        from axile.main.app import _app
 
         with TestClient(_app, raise_server_exceptions=True) as client:
             response = client.get("/")

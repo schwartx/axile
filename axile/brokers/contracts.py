@@ -9,23 +9,22 @@ from typing import TYPE_CHECKING, Annotated, Literal, Protocol
 
 from msgspec import Meta
 
+from axile.brokers.connection_progress import ConnectionStepDefinition as ConnectionStepDefinition
 from axile.brokers.market_data import MarketDataFactory
 from axile.brokers.simulation import SimulationAccount
-from axile.common.order_param_model import OrderParamModel
-from axile.executor.connection_progress import ConnectionStepDefinition as ConnectionStepDefinition
-from axile.executor.futures_close_policy import FuturesCloseCapability
-from axile.executor.models.account_config import BaseAccountConfig
+from axile.shared.futures_close_policy import FuturesCloseCapability
+from axile.shared.models.account_config import BaseAccountConfig
+from axile.shared.order_param_model import OrderParamModel
 
 if TYPE_CHECKING:
+    from axile.brokers.broker import Broker
     from axile.brokers.market_data import MarketDataConfiguration
-    from axile.executor.broker import Broker
-    from axile.server._native._trading import PriceData
-    from axile.server.account_runtime.runtime import AccountRuntime
+    from axile.shared._native._core import AccountRuntime
+    from axile.shared._native._trading import PriceData
 
 DEFAULT_EXECUTION_TIMEOUT_SECONDS = 180
 DEFAULT_CLEAR_TIMEOUT_SECONDS = 120
 
-type BrokerId = str
 # 每批报告已核对的合约分钟数或委托数，包含查询后无法补齐的项。
 type HistoryAdvance = Callable[[int], None]
 type ExecutionBackend = Literal["process"]
@@ -531,6 +530,12 @@ class BrokerPlugin:
         Callable[[MarketDataConfiguration, str, list[int], str | None, HistoryAdvance | None], dict[int, float]] | None
     ) = None
     history_trades: Callable[[dict, list[dict], HistoryAdvance], list[dict]] | None = None
+    trading_day_source: Literal["broker", "calendar", "date"] = "broker"
+    settlement_queries: bool = False
+    check_orders: bool = False
+    manual_quantities: bool = False
+    # 手动撤单受理时可能尚未连接柜台。
+    validate_cancel: Callable[[str, str], None] | None = None
 
     @property
     def trading_broker_factory(self) -> Callable[[BaseAccountConfig], Broker] | None:

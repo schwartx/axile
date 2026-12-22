@@ -15,7 +15,7 @@ def _source_text(path, relative):
     text = re.sub(rf"\b{re.escape(_DIGEST_API)}(?=\.(?:randomuuid|subtle\.digest)\b)", "", text)
     if relative in {"ui/scripts/build-replay-heat.ts", "ui/scripts/editorOffline.ts"}:
         text = text.replace("from 'node:" + _DIGEST_API + "'", "")
-    if relative in {"rust/storage/Cargo.lock", "rust/replay/Cargo.lock", "rust/trading/Cargo.lock"}:
+    if relative in {"axile/shared/storage/Cargo.lock", "axile/shared/replay/Cargo.lock", "Cargo.lock"}:
         # 通用摘要算法依赖只按 Cargo 的完整包名或依赖项识别，其余文本继续扫描。
         digest_dependency = re.escape(_DIGEST_API + "-common")
         text = re.sub(rf'(?m)^(?:name = "{digest_dependency}"| "{digest_dependency}",)$', "", text)
@@ -37,7 +37,7 @@ def response_models():
     """定位路由装饰器显式指定或通过返回类型推导的响应模型。"""
     methods = {"get", "post", "put", "patch", "delete", "head", "options", "trace", "api_route"}
     responses = {"Response", "StreamingResponse", "FileResponse", "JSONResponse", "PlainTextResponse"}
-    for path in Path("axile/server/api/routes").rglob("*.py"):
+    for path in Path("axile/main/api/routes").rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text())):
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue

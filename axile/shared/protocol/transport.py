@@ -1,0 +1,51 @@
+"""本机 gRPC 参数和每次启动独立的调用凭证。"""
+
+from __future__ import annotations
+
+import json
+
+import grpc
+
+from axile.shared._native import _core
+from axile.shared.connection_state import AccountConnectionUnavailable
+
+PROTOCOL_VERSION = 34
+Busy = _core.Busy
+
+
+def encode(value) -> bytes:
+    """保留现有公开 JSON 的整数、可选字段及原始时间精度。"""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+
+
+class AccountRPCError(RuntimeError):
+    """保留柜台的机器码、原始诊断和重试时间。"""
+
+    def __init__(self, error):
+        _, self.execution_error, detail = error.args
+        fields = json.loads(detail or b"{}")
+        self.reason_code = fields.get("code")
+        self.technical_detail = fields.get("technical_detail")
+        self.formatted_traceback = fields.get("traceback")
+        self.retry_after = fields.get("retry_after", 0)
+        self.error_scope = fields.get("error_scope")
+        self.diagnostics = fields.get("diagnostics")
+        self.retryable = fields.get("retryable", False)
+        self.error_id = fields.get("error_id")
+        self.exception_type = fields.get("exception_type")
+        super().__init__(self.execution_error)
+
+
+async def rpc(operation):
+    """将只读和管理 RPC 的原生状态转换为已有 HTTP 业务异常，不重试。"""
+    try:
+        return await operation
+    except _core.RpcError as exc:
+        if exc.args[0] == grpc.StatusCode.DEADLINE_EXCEEDED.value[0]:
+            raise TimeoutError(exc.args[1]) from exc
+        error = AccountRPCError(exc)
+        if exc.args[0] == grpc.StatusCode.FAILED_PRECONDITION.value[0] and not error.reason_code:
+            raise AccountConnectionUnavailable(
+                error.execution_error, cause=error, retry_after=error.retry_after
+            ) from exc
+        raise error from exc

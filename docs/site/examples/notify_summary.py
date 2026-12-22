@@ -2,7 +2,7 @@
 
 import json
 
-from axile.common.notification_context import AccountNotificationContext
+from axile.shared.notification_context import AccountNotificationContext
 
 
 def notify(context: AccountNotificationContext) -> None:

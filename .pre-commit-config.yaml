@@ -27,7 +27,7 @@ repos:
 
       - id: ruff-complexity
         name: ruff complexity gate
-        entry: uv run ruff check axile/executor/algorithms --select C901
+        entry: uv run ruff check axile/algorithms --select C901
         language: system
         pass_filenames: false
         always_run: true

@@ -1,0 +1,288 @@
+"""异步执行策略注册表。"""
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from inspect import iscoroutinefunction
+from typing import Literal
+
+from axile.algorithms.core.context import AlgorithmContext
+from axile.shared.order_param_model import OrderParamModel
+from axile.shared.serialization import parameter_schema, parse_input, to_payload
+
+AlgorithmFunc = Callable[[AlgorithmContext], Awaitable[None]]
+
+AlgorithmSlot = Literal["trade", "empty"]
+"""算法可用槽位：``trade`` 为主交易（调仓到目标），``empty`` 为清仓（目标清空时平仓）."""
+
+
+@dataclass(slots=True, frozen=True)
+class AlgorithmMetadata:
+    """
+    描述已注册算法的静态元数据。
+
+    Attributes
+    ----------
+    name : str
+        算法名称。
+    func : AlgorithmFunc
+        算法实现函数。
+    label : str
+        面向用户的算法名称。
+    description : str
+        面向用户的算法说明。
+    default_params : dict[str, object]
+        新建算法配置时使用的默认参数。
+    params_schema : dict[str, object]
+        参数模型对应的 JSON Schema。
+    brokers : frozenset[str] | None
+        支持的交易接口集合；为 ``None`` 时表示全交易接口通用。
+    order_param_models : frozenset[str] | None
+        算法适配的订单参数模型集合；为 ``None`` 时表示全模型通用。
+        与 ``brokers`` 正交:brokers 约束"能不能跑",本字段约束"跑的时候
+        下单参数语义能不能被交易接口满足",供配置期配对校验。
+    params_class : type | None
+        参数模型类型；为 ``None`` 时表示算法自行处理原始参数对象。
+    slots : frozenset[AlgorithmSlot] | None
+        算法可用的槽位集合；为 ``None`` 时表示主交易与清仓两槽通用，
+        为空集合时表示两槽都不适用（如期权行权等特种任务）。
+    """
+
+    name: str
+    func: AlgorithmFunc
+    label: str
+    description: str
+    default_params: dict[str, object]
+    params_schema: dict[str, object]
+    brokers: frozenset[str] | None
+    order_param_models: frozenset[str] | None = None
+    params_class: type | None = None
+    slots: frozenset[AlgorithmSlot] | None = None
+    option_exercise: bool = False
+
+    def check_broker(self, broker_type: str, model: OrderParamModel | None, label: str = "算法") -> None:
+        """保存和执行共用交易接口限制，尚未声明的委托模型留到执行时核对。"""
+        if self.brokers is not None and broker_type not in self.brokers:
+            raise ValueError(f"{label} {self.name} 不支持交易接口 {broker_type}，仅支持 {sorted(self.brokers)}")
+        if model is not None and self.order_param_models is not None and model.value not in self.order_param_models:
+            raise ValueError(f"{label} {self.name} 不支持委托模型 {model.value}")
+
+    def parse_params(self, params: object) -> object:
+        """参数缺省时用模型默认值，未声明模型的算法自行解释原始参数。"""
+        if self.params_class is None or isinstance(params, self.params_class):
+            return params
+        return parse_input(self.params_class, {} if params is None else params)
+
+    def __str__(self) -> str:
+        """返回紧凑的算法元数据字符串表示."""
+        brokers_str = "all" if self.brokers is None else sorted(self.brokers)
+        slots_str = "all" if self.slots is None else sorted(self.slots)
+        return (
+            f"AlgorithmMetadata(name={self.name}, "
+            f"brokers={brokers_str}, "
+            f"slots={slots_str}, "
+            f"params_class={self.params_class.__name__ if self.params_class else None})"
+        )
+
+
+_algorithm_registry: dict[str, AlgorithmMetadata] = {}
+_algorithms_loaded: bool = False
+
+ALL_ORDER_PARAM_MODELS: list[OrderParamModel] = [
+    OrderParamModel.POSITION_SIDE,
+    OrderParamModel.DIRECTIONAL,
+    OrderParamModel.OFFSET,
+]
+"""通用算法声明全模型适配的便捷常量;新模型出现时需重新评估算法兼容性."""
+
+
+def register_algorithm(
+    name: str,
+    *,
+    brokers: list[str] | None = None,
+    order_param_models: list[OrderParamModel] | None = None,
+    params_class: type | None = None,
+    slots: list[AlgorithmSlot] | None = None,
+    option_exercise: bool = False,
+    label: str | None = None,
+    description: str | None = None,
+    default_params: dict[str, object] | None = None,
+) -> Callable[[AlgorithmFunc], AlgorithmFunc]:
+    """
+    注册算法函数并写入全局注册表。
+
+    Parameters
+    ----------
+    name : str
+        算法名称。
+    brokers : list[str] | None, default=None
+        支持的交易接口列表；为空时表示所有交易接口都可使用。
+    order_param_models : list[OrderParamModel] | None, default=None
+        算法适配的订单参数模型列表；为空时表示全模型通用。
+        供账户配置期与交易接口的 ``BrokerPlugin.order_param_model`` 配对校验。
+    params_class : type | None, default=None
+        算法参数模型类型；为空时表示算法自行解释参数对象。
+    slots : list[AlgorithmSlot] | None, default=None
+        算法适用的槽位列表；``None`` 表示主交易与清仓两槽通用，
+        空列表 ``[]`` 表示两槽都不适用。与 ``brokers`` 不同，此处空列表
+        不等价于 ``None``，用于把特种任务（如期权行权）排除在两槽之外。
+    option_exercise : bool, default=False
+        行权类算法按期权指令核对执行结果。
+    label : str | None, default=None
+        面向用户的算法名称；为空时使用注册名称。
+    description : str | None, default=None
+        面向用户的算法说明；为空时取函数 docstring 首行。
+    default_params : dict[str, object] | None, default=None
+        默认参数；为空且参数模型可无参构造时从参数模型生成。
+
+    Returns
+    -------
+    Callable[[AlgorithmFunc], AlgorithmFunc]
+        用于包裹算法函数的装饰器。
+
+    Notes
+    -----
+    装饰器执行时只登记元数据，不做兼容性校验；真正的交易接口校验延后到
+    ``resolve_algorithm``，这样模块导入阶段不会因为当前上下文缺失而失败。
+    槽位不参与执行期校验，仅供上层（如 UI）过滤候选算法。
+    """
+
+    def decorator(func: AlgorithmFunc) -> AlgorithmFunc:
+        if not iscoroutinefunction(func):
+            raise TypeError(f"{name} 需要 async def main(ctx) 形式的算法")
+        resolved_description = description
+        if resolved_description is None:
+            docstring = (func.__doc__ or "").strip()
+            resolved_description = docstring.splitlines()[0].strip() if docstring else ""
+
+        resolved_defaults = dict(default_params or {})
+        params_schema: dict[str, object] = {}
+        if params_class is not None:
+            params_schema = parameter_schema(params_class)
+            if default_params is None:
+                try:
+                    resolved_defaults = dict(to_payload(params_class(), mode="json"))
+                except Exception:
+                    resolved_defaults = {}
+
+        metadata = AlgorithmMetadata(
+            name=name,
+            func=func,
+            label=label or name,
+            description=resolved_description,
+            default_params=resolved_defaults,
+            params_schema=params_schema,
+            brokers=frozenset(str(broker_type) for broker_type in brokers) if brokers else None,
+            order_param_models=frozenset(str(model) for model in order_param_models) if order_param_models else None,
+            params_class=params_class,
+            slots=frozenset(slots) if slots is not None else None,
+            option_exercise=option_exercise,
+        )
+        _algorithm_registry[name] = metadata
+        return func
+
+    return decorator
+
+
+def _ensure_algorithms_loaded() -> None:
+    """
+    确保默认算法与插件算法都已完成注册。
+
+    Notes
+    -----
+    这里采用惰性加载，是为了避免单纯导入算法注册表模块就触发整棵默认算法包和
+    entry point 插件的副作用。
+    """
+    global _algorithms_loaded
+    if _algorithms_loaded:
+        return
+
+    from axile.algorithms.core.loader import load_default_algorithms, load_entrypoint_algorithms
+
+    load_default_algorithms()
+    load_entrypoint_algorithms()
+    _algorithms_loaded = True
+
+
+def get_algorithm(name: str) -> AlgorithmFunc:
+    """
+    读取已注册的算法函数，不做交易接口兼容性验证。
+
+    Parameters
+    ----------
+    name : str
+        算法名称。
+
+    Returns
+    -------
+    AlgorithmFunc
+        对应的算法函数。
+
+    Raises
+    ------
+    ValueError
+        指定算法不存在时抛出。
+    """
+    return get_algorithm_metadata(name).func
+
+
+def get_algorithm_metadata(name: str) -> AlgorithmMetadata:
+    """
+    读取已注册算法的元数据。
+
+    Parameters
+    ----------
+    name : str
+        算法名称。
+
+    Returns
+    -------
+    AlgorithmMetadata
+        对应的算法元数据。
+
+    Raises
+    ------
+    ValueError
+        指定算法不存在时抛出。
+    """
+    _ensure_algorithms_loaded()
+    if name not in _algorithm_registry:
+        raise ValueError(f"未找到算法: {name}")
+    return _algorithm_registry[name]
+
+
+def resolve_algorithm_metadata(name: str, broker_type: str, model: OrderParamModel) -> AlgorithmMetadata:
+    """按交易接口与委托模型检查算法，执行函数和参数取自同一份注册信息。"""
+    meta = get_algorithm_metadata(name)
+    meta.check_broker(broker_type, model)
+    return meta
+
+
+def resolve_algorithm(name: str, broker_type: str, model: OrderParamModel) -> AlgorithmFunc:
+    """返回适用于当前交易接口和委托参数模型的算法函数。"""
+    return resolve_algorithm_metadata(name, broker_type, model).func
+
+
+def list_algorithms() -> list[str]:
+    """
+    列出所有已注册算法名称。
+
+    Returns
+    -------
+    list[str]
+        当前注册表中的算法名称列表。
+    """
+    _ensure_algorithms_loaded()
+    return list(_algorithm_registry.keys())
+
+
+def list_algorithms_metadata() -> list[AlgorithmMetadata]:
+    """
+    列出所有已注册算法的元数据。
+
+    Returns
+    -------
+    list[AlgorithmMetadata]
+        当前注册表中的算法元数据列表。
+    """
+    _ensure_algorithms_loaded()
+    return list(_algorithm_registry.values())

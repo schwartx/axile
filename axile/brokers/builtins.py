@@ -12,8 +12,7 @@ from axile.brokers.algorithm_scopes import (
     gm_algorithm_scope,
 )
 from axile.brokers.cn_futures import (
-    canonicalize_cn_futures_symbol,
-    quantize_cn_futures_quantity,
+    axile_symbol,
     signal_contract_rules,
 )
 from axile.brokers.contracts import (
@@ -44,6 +43,9 @@ from axile.brokers.contracts import (
     ConnectionProgress,
     ConnectionStepDefinition,
 )
+from axile.brokers.ctp import bind_broker as _bind_ctp
+from axile.brokers.ctp_input_validation import validate_cancel as validate_ctp_cancel
+from axile.brokers.gm import sizing_inputs as gm_sizing_inputs
 from axile.brokers.gm_sessions import GMSessionSettings
 from axile.brokers.schedule_clock import (
     CN_FUTURES_WINDOWS,
@@ -53,11 +55,10 @@ from axile.brokers.schedule_clock import (
     rhythm_hhmm,
 )
 from axile.brokers.simulation import simulation_account_preset
-from axile.common.order_param_model import OrderParamModel
-from axile.executor.ctp import bind_broker as _bind_ctp
-from axile.executor.futures_close_policy import close_capability
-from axile.executor.models.account_config import BaseAccountConfig, CTPAccountConfig, GMAccountConfig, TQAccountConfig
-from axile.executor.tq import bind_broker as _bind_tq
+from axile.brokers.tq import bind_broker as _bind_tq
+from axile.shared.futures_close_policy import close_capability
+from axile.shared.models.account_config import BaseAccountConfig, CTPAccountConfig, GMAccountConfig, TQAccountConfig
+from axile.shared.order_param_model import OrderParamModel
 
 _LEVERAGE = BrokerLeverage(min=0, max=125, step=0.1)
 _SINGLE_MAKER = AlgorithmReference(method="SINGLE-MAKER", params={})
@@ -103,22 +104,22 @@ _TQ_STEPS = tuple(
 
 def _validate_gm_connection(config: BaseAccountConfig, report: ConnectionProgress) -> None:
     """在临时会话中复用 GM 工厂及真实账户核对。"""
-    from axile.executor.connection_validation import validate_broker_connection
-    from axile.executor.gm.reports import probe
+    from axile.brokers.connection_validation import validate_broker_connection
+    from axile.brokers.gm.reports import probe
 
     validate_broker_connection("gm", config, report, probe)
 
 
 def _validate_tq_connection(config: BaseAccountConfig, report: ConnectionProgress) -> None:
     """在临时会话中复用 TQ 工厂及真实账户核对。"""
-    from axile.executor.connection_validation import validate_broker_connection
-    from axile.executor.tq.fills import probe
+    from axile.brokers.connection_validation import validate_broker_connection
+    from axile.brokers.tq.fills import probe
 
     validate_broker_connection("tq", config, report, probe)
 
 
 def _create_ctp_broker(config: BaseAccountConfig):
-    from axile.executor.ctp.broker import CTPBroker
+    from axile.brokers.ctp.broker import CTPBroker
 
     if not isinstance(config, CTPAccountConfig):
         raise TypeError("CTP 交易接口需要 CTPAccountConfig")
@@ -126,7 +127,7 @@ def _create_ctp_broker(config: BaseAccountConfig):
 
 
 def _read_ctp(runtime, *, positions, execution):
-    from axile.executor.ctp import settlement
+    from axile.brokers.ctp import settlement
 
     if positions == "local" or runtime.ledger.execution is not None:
         return settlement.read_execution_assets(runtime, execution, refresh_cash=positions == "local")
@@ -134,42 +135,42 @@ def _read_ctp(runtime, *, positions, execution):
 
 
 def _estimate_ctp(runtime, *, subscribed):
-    from axile.executor.ctp.settlement import estimate_equity
+    from axile.brokers.ctp.settlement import estimate_equity
 
     return estimate_equity(runtime, subscribed=subscribed)
 
 
 def _configure_ctp_market_data(values: Mapping[str, object]):
     """从账户设置读取行情字段，延迟加载行情 SDK。"""
-    from axile.executor.ctp_market_data import CtpMarketDataConfig
+    from axile.brokers.ctp_market_data import CtpMarketDataConfig
 
     return CtpMarketDataConfig.from_account_config(values)
 
 
 def _configure_tq_market_data(values: Mapping[str, object]):
     """从账户设置提取快期登录，与期货资金账户无关。"""
-    from axile.executor.tq.market_data import TQMarketDataConfig
+    from axile.brokers.tq.market_data import TQMarketDataConfig
 
     return TQMarketDataConfig.from_account_config(values)
 
 
 def _configure_gm_market_data(values: Mapping[str, object]):
     """配置隔离的掘金行情查询进程。"""
-    from axile.executor.gm_market_data import GMMarketDataConfig
+    from axile.brokers.gm_market_data import GMMarketDataConfig
 
     return GMMarketDataConfig.from_account_config(values)
 
 
 def _validate_ctp_connection(config: BaseAccountConfig, report: ConnectionProgress) -> None:
     """延迟加载 SDK，并通过正常执行器验证一个临时会话。"""
-    from axile.executor.connection_validation import validate_broker_connection
-    from axile.executor.ctp.connection_validation import probe
+    from axile.brokers.connection_validation import validate_broker_connection
+    from axile.brokers.ctp.connection_validation import probe
 
     validate_broker_connection("ctp", config, report, probe)
 
 
 def _create_gm_broker(config: BaseAccountConfig):
-    from axile.executor.gm.broker import GMBroker
+    from axile.brokers.gm.broker import GMBroker
 
     if not isinstance(config, GMAccountConfig):
         raise TypeError("GM 交易接口需要 GMAccountConfig")
@@ -177,25 +178,25 @@ def _create_gm_broker(config: BaseAccountConfig):
 
 
 def _read_gm(runtime, *, positions, execution):
-    from axile.executor.gm.reports import get_account_assets
+    from axile.brokers.gm.reports import get_account_assets
 
     return get_account_assets(runtime, positions=positions, execution=execution)
 
 
 def _estimate_gm(runtime, *, subscribed):
-    from axile.executor.gm.equity import estimate_equity
+    from axile.brokers.gm.equity import estimate_equity
 
     return estimate_equity(runtime, subscribed=subscribed)
 
 
 def _bind_gm(runtime):
-    from axile.executor.gm import bind_reports
+    from axile.brokers.gm import bind_reports
 
     bind_reports(runtime.broker, runtime.ledger, closed=runtime._callback_dispatcher.clear_all_callbacks)
 
 
 def _create_tq_broker(config: BaseAccountConfig):
-    from axile.executor.tq.broker import TQBroker
+    from axile.brokers.tq.broker import TQBroker
 
     if not isinstance(config, TQAccountConfig):
         raise TypeError("TQ 交易接口需要 TQAccountConfig")
@@ -203,13 +204,13 @@ def _create_tq_broker(config: BaseAccountConfig):
 
 
 def _read_tq(runtime, *, positions, execution):
-    from axile.executor.tq.fills import get_account_assets
+    from axile.brokers.tq.fills import get_account_assets
 
     return get_account_assets(runtime, positions=positions, execution=execution)
 
 
 def _estimate_tq(runtime, *, subscribed):
-    from axile.executor.tq.fills import estimate_equity
+    from axile.brokers.tq.fills import estimate_equity
 
     return estimate_equity(runtime, subscribed=subscribed)
 
@@ -217,6 +218,7 @@ def _estimate_tq(runtime, *, subscribed):
 def _ctp_plugin() -> BrokerPlugin:
     """构造 CTP 内置交易接口插件."""
     return BrokerPlugin(
+        validate_cancel=validate_ctp_cancel,
         algorithm_scope_key=futures_algorithm_scope,
         descriptor=BrokerDescriptor(
             broker_type="ctp",
@@ -335,6 +337,9 @@ def _ctp_plugin() -> BrokerPlugin:
         create_broker=_create_ctp_broker,
         bind_broker=_bind_ctp,
         read_assets=_read_ctp,
+        settlement_queries=True,
+        check_orders=True,
+        manual_quantities=True,
         estimate_equity=_estimate_ctp,
         configure_market_data=_configure_ctp_market_data,
         validate_connection=_validate_ctp_connection,
@@ -342,22 +347,21 @@ def _ctp_plugin() -> BrokerPlugin:
         install_extra="ctp",
         max_parallel_symbols=None,
         order_param_model=OrderParamModel.OFFSET,
-        canonicalize_symbol=canonicalize_cn_futures_symbol,
-        quantize_target_quantity=quantize_cn_futures_quantity,
+        canonicalize_symbol=axile_symbol,
         signal_contract=signal_contract_rules,
     )
 
 
 def _connect_gm_account(config: BaseAccountConfig) -> None:
     """仅在显式连接账户时加载可选的 GM 模块。"""
-    from axile.executor.gm.account_connection import connect_account
+    from axile.brokers.gm.account_connection import connect_account
 
     connect_account(config)
 
 
 def _gm_plugin() -> BrokerPlugin:
     """构造掘金内置交易接口插件."""
-    from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
+    from axile.brokers.gm.symbols import GM_SYMBOL_RESOLVER
 
     return BrokerPlugin(
         algorithm_scope_key=gm_algorithm_scope,
@@ -471,6 +475,8 @@ def _gm_plugin() -> BrokerPlugin:
         create_broker=_create_gm_broker,
         bind_broker=_bind_gm,
         read_assets=_read_gm,
+        trading_day_source="date",
+        sizing_inputs=gm_sizing_inputs,
         estimate_equity=_estimate_gm,
         configure_market_data=_configure_gm_market_data,
         required_modules=("gm",),
@@ -598,14 +604,14 @@ def _tq_plugin() -> BrokerPlugin:
         create_broker=_create_tq_broker,
         bind_broker=_bind_tq,
         read_assets=_read_tq,
+        trading_day_source="calendar",
         estimate_equity=_estimate_tq,
         configure_market_data=_configure_tq_market_data,
         required_modules=("tqsdk",),
         install_extra="tqsdk",
         max_parallel_symbols=None,
         order_param_model=OrderParamModel.OFFSET,
-        canonicalize_symbol=canonicalize_cn_futures_symbol,
-        quantize_target_quantity=quantize_cn_futures_quantity,
+        canonicalize_symbol=axile_symbol,
         signal_contract=signal_contract_rules,
     )
 

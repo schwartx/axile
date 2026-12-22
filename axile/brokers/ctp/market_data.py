@@ -1,0 +1,268 @@
+"""独立连接 CTP 行情前置，订阅并读取行情快照。"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from math import isfinite
+from tempfile import TemporaryDirectory
+from threading import Condition, Lock
+
+from openctp_ctp import thostmduserapi as md
+
+from axile.algorithms.utils.clock import clock_monotonic, get_default_clock
+from axile.brokers.cn_futures import EXCHANGES, normalize_catalog_symbol
+from axile.brokers.ctp.converters import to_price_data
+from axile.brokers.ctp.quote_time import normalize_quote_time
+from axile.brokers.ctp_input_validation import validate_instrument
+from axile.brokers.ctp_market_data import CtpMarketDataConfig as CtpMarketDataConfig
+from axile.brokers.market_data import MarketDataStatus, MarketDataUnavailable
+from axile.shared._native._trading import PriceData
+from axile.shared.china_futures import contract_product, native_contract
+from axile.shared.serialization import copy_data
+
+
+def quote_request(raw: str) -> tuple[str, str]:
+    """参考行情和独立订阅使用相同的 CTP 合约代码，保留交易所供回报核对。"""
+    prefix, dot, code = raw.partition(".")
+    exchange = prefix.upper() if dot and prefix.upper() in EXCHANGES else ""
+    symbol = validate_instrument(code if exchange else raw)
+    return exchange, normalize_catalog_symbol(native_contract(symbol, exchange))
+
+
+class CtpMarketData(md.CThostFtdcMdSpi):
+    """由行情 SDK 自行重连，并在每个连接代次重新确认订阅。"""
+
+    def __init__(self, config: CtpMarketDataConfig) -> None:
+        super().__init__()
+        self._config = config
+        self._io = Lock()
+        self._state = Condition()
+        self._api = None
+        self._flow: TemporaryDirectory[str] | None = None
+        self._status: MarketDataStatus = "uninitialized"
+        self._closed = False
+        self._generation = 0
+        self._login_request: int | None = None
+        self._login_error: str | None = None
+        self._subscriptions: set[str] = set()
+        self._confirmed: set[str] = set()
+        self._errors: dict[str, int] = {}
+        self._quotes: dict[str, PriceData] = {}
+
+    def status(self) -> MarketDataStatus:
+        """返回行情状态，不发起连接。"""
+        with self._state:
+            return self._status
+
+    def snapshot(self, symbols: Sequence[str], *, timeout: float) -> dict[str, PriceData]:
+        """在共享登录和订阅会话中读取指定合约。"""
+        requests = {raw: quote_request(raw) for raw in symbols}
+        requested = {symbol for _, symbol in requests.values()}
+        if not requested:
+            return {}
+        deadline = clock_monotonic() + timeout
+        if not self._io.acquire(timeout=max(0.0, timeout)):
+            raise TimeoutError("等待 CTP 行情查询超时")
+        try:
+            rows = self._read(requested, deadline)
+            result = {}
+            for raw, (exchange, symbol) in requests.items():
+                quote = rows[symbol]
+                if exchange and quote.exchange_id != exchange:
+                    raise MarketDataUnavailable(f"无法确认 {raw} 的行情归属该交易所")
+                result[raw] = quote
+            return result
+        finally:
+            self._io.release()
+
+    def _read(self, symbols: set[str], deadline: float) -> dict[str, PriceData]:
+        if self._closed:
+            raise MarketDataUnavailable("CTP 行情源已关闭")
+        if self._api is None:
+            self._start()
+        with self._state:
+            if not self._state.wait_for(
+                lambda: self._status == "ready" or self._login_error is not None, self._remaining(deadline)
+            ):
+                raise TimeoutError("等待 CTP 行情登录超时")
+            if self._login_error:
+                raise MarketDataUnavailable(self._login_error)
+            generation = self._generation
+            new = symbols - self._subscriptions
+            self._subscriptions.update(new)
+        if new:
+            self._subscribe(new)
+        with self._state:
+            if not self._state.wait_for(
+                lambda: (
+                    self._generation != generation
+                    or bool(symbols.intersection(self._errors))
+                    or symbols <= self._confirmed
+                    and symbols <= self._quotes.keys()
+                ),
+                self._remaining(deadline),
+            ):
+                self._subscriptions.difference_update(symbols - self._confirmed)
+                raise TimeoutError("等待 CTP 行情回报超时")
+            if self._generation != generation:
+                raise MarketDataUnavailable("查询期间 CTP 行情连接已切换")
+            if rejected := {symbol: self._errors.pop(symbol) for symbol in symbols if symbol in self._errors}:
+                self._subscriptions.difference_update(rejected)
+                raise MarketDataUnavailable(f"CTP 行情订阅遭拒：{rejected}")
+            return {symbol: copy_data(self._quotes[symbol], deep=True) for symbol in symbols}
+
+    @staticmethod
+    def _remaining(deadline: float) -> float:
+        return max(0.0, deadline - clock_monotonic())
+
+    def _start(self) -> None:
+        flow = TemporaryDirectory(prefix="axile-market-ctp-")
+        self._flow = flow
+        try:
+            api = md.CThostFtdcMdApi.CreateFtdcMdApi(f"{flow.name}/")
+            self._api = api
+            with self._state:
+                self._status = "connecting"
+                self._login_error = None
+            api.RegisterSpi(self)
+            api.RegisterFront(self._config.front)
+            api.Init()
+        except Exception:
+            self._release()
+            with self._state:
+                self._status = "unavailable"
+            raise MarketDataUnavailable("CTP 行情前置初始化失败") from None
+
+    def _subscribe(self, symbols: set[str]) -> None:
+        api = self._api
+        assert api is not None
+        encoded = [symbol.encode("ascii") for symbol in sorted(symbols)]
+        try:
+            code = api.SubscribeMarketData(encoded, len(encoded))
+        except Exception:
+            with self._state:
+                self._subscriptions.difference_update(symbols)
+            raise MarketDataUnavailable("CTP 行情订阅发送失败") from None
+        if code:
+            with self._state:
+                self._subscriptions.difference_update(symbols)
+            raise MarketDataUnavailable(f"CTP 行情订阅未受理（{code}）")
+
+    def _release(self) -> None:
+        api, self._api = self._api, None
+        flow, self._flow = self._flow, None
+        try:
+            if api is not None:
+                api.Release()
+        finally:
+            if flow is not None:
+                flow.cleanup()
+
+    def close(self) -> None:
+        """关闭行情前置及其流目录。"""
+        with self._io:
+            with self._state:
+                self._closed = True
+                self._status = "disconnected"
+            self._release()
+
+    # ruff: noqa: D102, N802 - OpenCTP SPI 回调签名
+    def OnFrontConnected(self):
+        with self._state:
+            if self._closed or self._api is None:
+                return
+            self._generation += 1
+            api = self._api
+            request_id = self._login_request = self._generation
+            self._status = "connecting"
+            self._login_error = None
+            self._clear_subscriptions()
+        req = md.CThostFtdcReqUserLoginField()
+        req.BrokerID, req.UserID, req.Password = self._config.broker_id, self._config.investor_id, self._config.password
+        try:
+            code = api.ReqUserLogin(req, request_id)
+        except Exception:
+            self._finish_login(request_id, "CTP 行情登录发送失败")
+        else:
+            if code:
+                self._finish_login(request_id, f"CTP 行情登录未受理（{code}）")
+
+    def _finish_login(self, request_id: int, error: str | None) -> None:
+        with self._state:
+            if self._closed or self._login_request is None or request_id not in (0, self._login_request):
+                return
+            self._login_request = None
+            self._login_error = error
+            self._status = "unavailable" if error else "ready"
+            self._state.notify_all()
+
+    def OnRspUserLogin(self, row, info, request_id, is_last):
+        code = int(getattr(info, "ErrorID", 0) or 0)
+        self._finish_login(request_id, f"CTP 行情登录被拒绝（{code}）" if code else None)
+
+    def OnRspError(self, info, request_id, is_last):
+        code = int(getattr(info, "ErrorID", 0) or 0)
+        if code:
+            self._finish_login(request_id, f"CTP 行情登录被拒绝（{code}）")
+
+    def OnFrontDisconnected(self, reason):
+        with self._state:
+            if self._closed:
+                return
+            self._generation += 1
+            self._login_request = None
+            self._login_error = None
+            self._status = "disconnected"
+            self._clear_subscriptions()
+            self._state.notify_all()
+
+    def _clear_subscriptions(self) -> None:
+        self._subscriptions.clear()
+        self._confirmed.clear()
+        self._errors.clear()
+        self._quotes.clear()
+
+    def OnRspSubMarketData(self, row, info, request_id, is_last):
+        symbol = str(getattr(row, "InstrumentID", "") or "")
+        code = int(getattr(info, "ErrorID", 0) or 0)
+        with self._state:
+            if self._status != "ready":
+                return
+            if code:
+                rejected = {symbol} if symbol else self._subscriptions - self._confirmed
+                self._errors.update(dict.fromkeys(rejected, code))
+            elif symbol in self._subscriptions:
+                self._confirmed.add(symbol)
+            self._state.notify_all()
+
+    def OnRtnDepthMarketData(self, row):
+        with self._state:
+            if self._status != "ready" or self._closed:
+                return
+            generation = self._generation
+        quote = to_price_data(row)
+        if not quote.symbol or not isfinite(quote.last_price) or quote.last_price <= 0:
+            return
+        previous = getattr(row, "PreSettlementPrice", 0)
+        if previous and 0 < previous < 1.7976931348623157e308:
+            quote = quote.updated(pre_settlement_price=previous)
+        quote = self._normalize_quote(quote)
+        with self._state:
+            if generation != self._generation or quote.symbol not in self._subscriptions:
+                return
+            previous = self._quotes.get(quote.symbol)
+            if previous is None or quote.timestamp >= previous.timestamp:
+                self._quotes[quote.symbol] = quote
+                self._state.notify_all()
+
+    def _normalize_quote(self, quote: PriceData) -> PriceData:
+        exchange = quote.exchange_id
+        key = contract_product(quote.symbol, exchange or "")
+        if key:
+            exchange = key[0]
+        return normalize_quote_time(quote, key).updated(
+            exchange_id=exchange,
+            raw_trading_day=quote.trading_day,
+            source="ctp.market_data",
+            received_at=get_default_clock().time(),
+        )

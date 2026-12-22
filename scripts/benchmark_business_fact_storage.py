@@ -16,7 +16,7 @@ python scripts/benchmark_business_fact_storage.py run fixture.jsonl new.sqlite n
 
 from __future__ import annotations
 
-from axile.common.serialization import to_payload
+from axile.shared.serialization import to_payload
 
 # The driver and isolated arms share this source-only evidence oracle.
 try:
@@ -388,11 +388,11 @@ def no_network():
 
 def prepare_database(path: Path, checkout: Path) -> None:
     """Install the checkout's full Alembic schema, indexes and triggers."""
-    from axile.server._native import _core
+    from axile.shared._native import _core
 
     if callable(getattr(_core, "migration_upgrade", None)):
-        from axile.server.db.models import Account, Portfolio
-        from axile.server.native_store import native_operation_sync
+        from axile.shared.db.models import Account, Portfolio
+        from axile.shared.native_store import native_operation_sync
 
         initialize_benchmark_database(path)
         portfolio = Portfolio(
@@ -429,12 +429,12 @@ def prepare_database(path: Path, checkout: Path) -> None:
     from sqlalchemy.orm import Session
 
     # Only historical SQLAlchemy checkouts reach this branch.
-    from axile.server.db.models import Account, Portfolio
+    from axile.shared.db.models import Account, Portfolio
 
     engine = sa.create_engine(f"sqlite:///{path}")
     try:
         config = Config(str(checkout / "alembic.ini"))
-        config.set_main_option("script_location", str(checkout / "axile/server/alembic"))
+        config.set_main_option("script_location", str(checkout / "axile/main/alembic"))
         with engine.begin() as connection:
             config.attributes["connection"] = connection
             command.upgrade(config, "head")
@@ -472,7 +472,7 @@ def prepare_database(path: Path, checkout: Path) -> None:
 
 def write_input(item: dict) -> None:
     """Freeze the same inputs and initial assets as the execution worker."""
-    from axile.server.execution.input_persistence import persist_pre_execute_input_sync
+    from axile.main.execution.input_persistence import persist_pre_execute_input_sync
 
     persist_pre_execute_input_sync(
         account_id=1,
@@ -484,13 +484,13 @@ def write_input(item: dict) -> None:
 
 def write_assets(item: dict) -> None:
     """Persist final account observations without creating audit artifacts."""
-    from axile.server.execution.input_persistence import persist_post_execute_assets_sync
+    from axile.main.execution.input_persistence import persist_post_execute_assets_sync
 
     persist_post_execute_assets_sync(account_id=1, execution_id=item["execution_id"], payload=item["raw_result"])
 
 
 async def _write_target(item: dict, sessions) -> None:
-    from axile.server.target_weight_snapshots import append_target_weight_snapshot
+    from axile.main.target_weight_snapshots import append_target_weight_snapshot
 
     options = {
         "portfolio_id": 1,
@@ -515,8 +515,8 @@ def _timestamp_us(value: str) -> int:
 
 async def _verify_records(sessions, items: list[dict], layout: str) -> str:
     if sessions is None:
-        from axile.server._native import _core
-        from axile.server.core.db import database_path
+        from axile.shared._native import _core
+        from axile.shared.core.db import database_path
 
         with sqlite3.connect(database_path()) as connection:
             microseconds = any(
@@ -542,7 +542,7 @@ async def _verify_records(sessions, items: list[dict], layout: str) -> str:
 
     import sqlalchemy as sa
 
-    from axile.server.db.models import ExecuteRecord
+    from axile.shared.db.models import ExecuteRecord
 
     digest = hashlib.sha256()
     async with sessions() as session:
@@ -555,7 +555,7 @@ async def _verify_records(sessions, items: list[dict], layout: str) -> str:
             if layout == "legacy":
                 evidence = {"input": record.raw_input, "result": record.raw_result}
             else:
-                from axile.server.business_facts.repository import read_execution_detail
+                from axile.main.business_facts.repository import read_execution_detail
 
                 detail = await read_execution_detail(session, record)
                 evidence = {"input": detail["input"], "result": detail["result"]}
@@ -570,8 +570,7 @@ def source_manifest(checkout: Path) -> dict[str, str]:
     """Freeze Python, Rust, SQL, Cargo inputs and packaged native artifacts."""
     paths = {
         path
-        for directory in (checkout / "axile", checkout / "rust/storage/src")
-        for path in directory.rglob("*")
+        for path in (checkout / "axile").rglob("*")
         if path.is_file()
         and "__pycache__" not in path.parts
         and (path.suffix in (".py", ".rs", ".sql", ".json", ".toml", ".ini") or "_native" in path.parts)
@@ -583,9 +582,11 @@ def source_manifest(checkout: Path) -> dict[str, str]:
             "uv.lock",
             "alembic.ini",
             "hatch_build.py",
-            "rust/storage/Cargo.toml",
-            "rust/storage/Cargo.lock",
-            "rust/storage/build.rs",
+            "axile/shared/storage/Cargo.toml",
+            "axile/shared/storage/Cargo.lock",
+            "Cargo.toml",
+            "Cargo.lock",
+            "build.rs",
         )
         if (checkout / name).is_file()
     )
@@ -605,7 +606,7 @@ def harness_manifest(script: Path) -> dict[str, str]:
 
 def initialize_benchmark_database(path: Path) -> None:
     """Initialize only the candidate's isolated copy, before measured requests."""
-    from axile.server.core import db
+    from axile.shared.core import db
 
     engine = getattr(db, "engine", None)
     configured = engine.url.database if engine is not None else db.database_path()
@@ -617,7 +618,7 @@ def initialize_benchmark_database(path: Path) -> None:
 
 def native_artifact(root: Path) -> dict:
     """Record the loaded extension, including its embedded bundled SQLite ID."""
-    from axile.server._native import _core
+    from axile.shared._native import _core
 
     loaded_path = Path(_core.__file__).absolute()
     if not loaded_path.is_relative_to(root.resolve() / "axile"):
@@ -767,7 +768,7 @@ def source_identity(checkout: Path, expected_commit: str, *, allow_dirty_smoke: 
 
 def _run_writes(items: list[dict], sessions, path: Path, scope: str) -> tuple[dict, int]:
     """Measure the unchanged lifecycle transaction sequence for every fixture row."""
-    from axile.executor.algorithms.utils.clock import get_default_clock
+    from axile.algorithms.utils.clock import get_default_clock
 
     phases = {name: [] for name in ("target", "input", "assets", "terminal", "complete")}
     wal_peak = 0
@@ -784,7 +785,7 @@ def _run_writes(items: list[dict], sessions, path: Path, scope: str) -> tuple[di
 
 
 def _write_fixture_row(item: dict, sessions, scope: str, phases: dict) -> None:
-    from axile.server.execution import records
+    from axile.main.execution import records
 
     start = time.perf_counter()
     if scope == "lifecycle":
@@ -822,7 +823,7 @@ def _verify_lifecycle_counts(connection: sqlite3.Connection, records: int) -> No
 @contextmanager
 def writer_connections(items: list[dict], path: Path, layout: str):
     """Adapt only the benchmark harness to each checkout's actual write API."""
-    from axile.server.core import db
+    from axile.shared.core import db
 
     commits, settings = Counter(), []
     if not hasattr(db, "SessionLocal"):
@@ -833,7 +834,7 @@ def writer_connections(items: list[dict], path: Path, layout: str):
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
     # Only historical SQLAlchemy checkouts reach this branch.
-    from axile.server.db.models import ExecuteRecord, TargetWeightSnapshot
+    from axile.shared.db.models import ExecuteRecord, TargetWeightSnapshot
 
     engine = create_async_engine(f"sqlite+aiosqlite:///{path}")
     db.register_sqlite_concurrency_pragmas(engine)
@@ -856,7 +857,7 @@ def writer_connections(items: list[dict], path: Path, layout: str):
     )
     sa.event.listen(engine.sync_engine, "commit", committed)
     if layout == "typed":
-        from axile.server.execution import input_persistence
+        from axile.main.execution import input_persistence
 
         input_persistence.SessionLocal = sessions
     try:
@@ -892,9 +893,9 @@ def run_measurement(args) -> dict:
     manifest = json.loads(args.fixture.with_suffix(args.fixture.suffix + ".manifest.json").read_text())
     prepare_database(args.database, checkout)
 
-    from axile.server.execution import records  # noqa: F401
+    from axile.main.execution import records  # noqa: F401
 
-    actual_module = Path(sys.modules["axile.server.execution.records"].__file__).resolve()
+    actual_module = Path(sys.modules["axile.main.execution.records"].__file__).resolve()
     if not actual_module.is_relative_to(checkout):
         raise AssertionError("editable installation imported a different checkout")
     artifact = native_artifact(checkout)

@@ -41,11 +41,11 @@ export function CatalogDownload({ open, load, toggle, browseSearch, onSaved, onB
   const account = options.find(option => option.value === selectedAccountId) ?? (options.length === 1 ? options[0] : undefined)
   const missingSources = sources.filter(({ value }) => !options.some(option => option.source === value))
 
-  const connectionAccount = account?.source === 'ctp' ? account.value : null
+  const connectionAccount = account?.value ?? null
   const connection = useAccountConnection(connectionAccount ?? -1)
   const connectionBusy = useConnectionOperation(connectionAccount ?? -1).pending !== null
   const ready = connection.status === 'ready' && connection.worker_alive !== false && !connectionBusy
-  const canDownload = !!account && selected.length > 0 && !busy && (connectionAccount === null || ready)
+  const canDownload = !!account && selected.length > 0 && !busy && ready
 
   const download = async () => {
     if (!account || !canDownload) return
@@ -54,7 +54,7 @@ export function CatalogDownload({ open, load, toggle, browseSearch, onSaved, onB
     setError(null)
     try {
       const result = await downloadSpecs({ source: account.source, account_id: account.value, products: selected })
-      onSaved(`下载完成 · 新增 ${result.added} 条 · 更新 ${result.updated} 条${result.kept ? ` · 保留柜台资料 ${result.kept} 条` : ''}${result.missing.length ? ` · 未取得 ${result.missing.join('、')}` : ''}`)
+      onSaved(`下载完成 · 已保存 ${result.saved} 条${result.kept ? ` · 保留柜台资料 ${result.kept} 条` : ''}${result.missing.length ? ` · 未取得 ${result.missing.join('、')}` : ''}`)
     } catch (cause) {
       setError(cause)
     } finally { setBusy(false); onBusy(false) }

@@ -5,8 +5,6 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, TypeVar
 
-from axile.common.china_futures import FUTURES_PRODUCTS
-
 if TYPE_CHECKING:
     from axile.brokers.contracts import BrokerPlugin
 
@@ -17,7 +15,7 @@ GM_SCOPE_PATTERN = r"(?:[0-9]{6}\.(?:SH|SZ|BJ)|(?:SHSE|SZSE|BJSE)\.[0-9]{6})"
 
 def futures_algorithm_scope(symbol: str) -> str:
     """将期货品种或月份合约归入交易所限定的品种，排除期权和组合。"""
-    from axile.server._native import _trading
+    from axile.shared._native import _trading
 
     key = _trading.futures_scope(symbol)
     if key is None:
@@ -25,15 +23,9 @@ def futures_algorithm_scope(symbol: str) -> str:
     return key
 
 
-def is_futures_product_scope(code: str) -> bool:
-    """识别分品种校验返回的规范键，旧月份代码仍按合约处理。"""
-    exchange, _, product = code.partition(".")
-    return (exchange, product) in FUTURES_PRODUCTS
-
-
 def gm_algorithm_scope(symbol: str) -> str:
     """复用掘金代码转换，统一使用 Axile 的完整证券代码。"""
-    from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
+    from axile.brokers.gm.symbols import GM_SYMBOL_RESOLVER
 
     return GM_SYMBOL_RESOLVER.normalize(symbol.strip().upper())
 
@@ -67,3 +59,16 @@ def normalize_algorithm_scopes(plugin: BrokerPlugin, values: dict[str, _Value]) 
             raise ValueError(f"品种算法配置重复: {raw} 对应 {key}")
         result[key] = value
     return result
+
+
+def product_key(broker_type, symbol):
+    """在启用品种覆盖时由交易接口解析合约，未知品种禁止回退。"""
+    from axile.brokers import get_broker_plugin
+
+    plugin = get_broker_plugin(broker_type)
+    try:
+        scope = plugin.algorithm_scope_key(symbol)
+        check_algorithm_scope(plugin, scope)
+        return scope
+    except ValueError as error:
+        raise ValueError(f"无法识别 {symbol} 的算法品种，已阻止使用账户默认算法：{error}") from error

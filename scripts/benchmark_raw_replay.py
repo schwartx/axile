@@ -7,7 +7,7 @@ import json
 import statistics
 from pathlib import Path
 
-from axile.server.execution_replay.reader import index, metadata
+from axile.main.execution_replay.reader import index, metadata
 
 
 def main() -> None:

@@ -28,11 +28,11 @@ def main() -> None:
     args = parser.parse_args()
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
-    target_dir = args.target_dir or ROOT / "rust" / "trading" / "target"
+    target_dir = args.target_dir or ROOT / "target"
     target_dir = target_dir.expanduser()
     if not target_dir.is_absolute():
         target_dir = ROOT / target_dir
-    native = ROOT / "axile" / "server" / "_native"
+    native = ROOT / "axile" / "shared" / "_native"
     native.mkdir(parents=True, exist_ok=True)
     verify = runpy.run_path(str(ROOT / "hatch_build.py"))["verify_native_extension"]
     profile = "debug" if args.debug else "release"
@@ -40,7 +40,7 @@ def main() -> None:
     temporary_dir.mkdir()
     try:
         if not args.no_build:
-            manifest = ROOT / "rust" / "trading" / "Cargo.toml"
+            manifest = ROOT / "Cargo.toml"
             command = [
                 "cargo",
                 "build",

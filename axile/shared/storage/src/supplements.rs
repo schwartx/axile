@@ -1,0 +1,599 @@
+//! 补发需求、receipt 关联与通知在业务事务内一起持久化。
+
+use std::path::Path;
+
+use axile_accounting::conclusion::CLOSED;
+use rusqlite::{params, Connection, OptionalExtension, Params};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+
+use crate::business_facts_ops::encode::is_truthy as truthy;
+use crate::error::AnalysisError;
+
+fn database(error: rusqlite::Error) -> AnalysisError {
+    AnalysisError::new("DATABASE_SUPPLEMENT", error.to_string())
+}
+
+fn invalid(message: impl Into<String>) -> AnalysisError {
+    AnalysisError::new("INVALID_REQUEST", message)
+}
+
+fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, AnalysisError> {
+    value[key]
+        .as_str()
+        .ok_or_else(|| invalid(format!("{key} must be a string")))
+}
+
+fn integer(value: &Value, key: &str) -> Result<i64, AnalysisError> {
+    value[key]
+        .as_i64()
+        .ok_or_else(|| invalid(format!("{key} must be an integer")))
+}
+
+fn rows(
+    connection: &Connection,
+    sql: &str,
+    args: impl Params,
+    table: &str,
+) -> Result<Vec<Value>, AnalysisError> {
+    let mut statement = connection.prepare(sql).map_err(database)?;
+    let mut cursor = statement.query(args).map_err(database)?;
+    let mut values = Vec::new();
+    while let Some(row) = cursor.next().map_err(database)? {
+        values.push(Value::Object(
+            crate::business_detail::decode(row, table).map_err(AnalysisError::from)?,
+        ));
+    }
+    Ok(values)
+}
+
+fn load(
+    connection: &Connection,
+    table: &str,
+    column: &str,
+    value: &Value,
+) -> Result<Option<Value>, AnalysisError> {
+    Ok(
+        crate::business_detail::load(connection, table, column, value)
+            .map_err(AnalysisError::from)?
+            .into_iter()
+            .next()
+            .map(Value::Object),
+    )
+}
+
+fn write(
+    path: &str,
+    task: impl FnOnce(&Connection) -> Result<Value, AnalysisError>,
+) -> Result<Value, AnalysisError> {
+    let connection = crate::writer_scope::open_writer(Path::new(path))?;
+    crate::writer_scope::immediate(&connection, || task(&connection))
+}
+
+fn moment(value: &str) -> Result<i64, AnalysisError> {
+    crate::time_us::parse(value).map_err(invalid)
+}
+
+fn account_schedule(
+    connection: &Connection,
+    account_id: i64,
+) -> Result<Option<Value>, AnalysisError> {
+    let row = connection.query_row(
+        "SELECT a.broker_type,a.portfolio_id,s.schedule FROM account a JOIN account_settings s ON s.account_id=a.id WHERE a.id=?1",
+        [account_id],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?, row.get::<_, String>(2)?)),
+    ).optional().map_err(database)?;
+    row.map(|(broker_type, portfolio, schedule)| {
+        let mut schedule: Value =
+            serde_json::from_str(&schedule).map_err(|error| invalid(error.to_string()))?;
+        crate::accounts::normalize_schedule(
+            schedule
+                .as_object_mut()
+                .ok_or_else(|| invalid("排程配置必须是对象"))?,
+        )?;
+        Ok(json!({"broker_type":broker_type,"portfolio_id":portfolio,"schedule":schedule}))
+    })
+    .transpose()
+}
+
+pub fn fingerprint(account: &Value) -> Result<String, AnalysisError> {
+    let mut value = json!([
+        account["schedule"]["cron_expr"],
+        account["schedule"]["supplement"],
+        account["broker_type"],
+        account["portfolio_id"],
+        account["schedule"]["broker_options"]
+    ]);
+    value.sort_all_objects();
+    let wire = crate::json_codec::dumps(&value).map_err(AnalysisError::from)?;
+    // 既有补发指纹使用 json.dumps 默认的 ensure_ascii=True。
+    let mut ascii = String::with_capacity(wire.len());
+    for unit in wire.encode_utf16() {
+        if unit < 0x7f {
+            ascii.push(unit as u8 as char);
+        } else {
+            ascii.push_str(&format!("\\u{unit:04x}"));
+        }
+    }
+    Ok(format!("{:x}", Sha256::digest(ascii.as_bytes())))
+}
+
+fn enabled(account: &Value) -> bool {
+    truthy(&account["schedule"]["is_started"])
+        && truthy(&account["schedule"]["supplement"])
+        && truthy(&account["portfolio_id"])
+}
+
+fn steps_for_group(connection: &Connection, group_id: &str) -> Result<Vec<Value>, AnalysisError> {
+    rows(
+        connection,
+        "SELECT * FROM supplement_step WHERE group_id=?1 ORDER BY \"index\"",
+        [group_id],
+        "supplement_step",
+    )
+}
+
+fn linked_steps(connection: &Connection, execution_id: &str) -> Result<Vec<Value>, AnalysisError> {
+    rows(
+        connection,
+        "SELECT * FROM supplement_step WHERE execution_id=?1 ORDER BY rowid",
+        [execution_id],
+        "supplement_step",
+    )
+}
+
+fn pending_at(step: &Value, now: &str) -> Result<bool, AnalysisError> {
+    Ok(step["status"] == "pending" && moment(text(step, "scheduled_at")?)? <= moment(now)?)
+}
+
+fn runnable_group(
+    connection: &Connection,
+    step: &Value,
+    request: &Value,
+    pending: bool,
+) -> Result<Option<Value>, AnalysisError> {
+    let Some(group) = load(connection, "supplement_group", "id", &step["group_id"])? else {
+        return Ok(None);
+    };
+    let now = text(request, "now")?;
+    if group["status"] != "active" || (pending && !pending_at(step, now)?) {
+        return Ok(None);
+    }
+    let Some(account) = account_schedule(connection, integer(&group, "account_id")?)? else {
+        return Ok(None);
+    };
+    if !enabled(&account)
+        || fingerprint(&account)? != text(&group, "fingerprint")?
+        || moment(now)? >= moment(text(&group, "expires_at")?)?
+    {
+        return Ok(None);
+    }
+    let broker_type = text(&account, "broker_type")?;
+    Ok(matches!(
+        request["calendar_status_by_broker"][broker_type].as_str(),
+        Some("available_open" | "not_required")
+    )
+    .then_some(group))
+}
+
+pub fn create_group(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    write(path, |connection| {
+        let account_id = integer(request, "account_id")?;
+        let Some(account) = account_schedule(connection, account_id)? else {
+            return Ok(Value::Null);
+        };
+        let group = &request["group"];
+        if !enabled(&account) || fingerprint(&account)? != text(group, "fingerprint")? {
+            return Ok(Value::Null);
+        }
+        let planned = request["steps"]
+            .as_array()
+            .ok_or_else(|| invalid("steps must be an array"))?;
+        if planned.is_empty() || integer(group, "effective_count")? != planned.len() as i64 - 1 {
+            return Err(invalid("invalid supplement plan"));
+        }
+        let changed = connection.execute(
+            "INSERT INTO supplement_group(id,account_id,fingerprint,base_scheduled_at_us,expires_at_us,configured_count,effective_count,status,end_reason,cancel_requested_at_us) VALUES (?1,?2,?3,?4,?5,?6,?7,'active',NULL,NULL) ON CONFLICT(account_id,fingerprint,base_scheduled_at_us) DO NOTHING",
+            params![text(group,"id")?,account_id,text(group,"fingerprint")?,moment(text(group,"base_scheduled_at")?)?,moment(text(group,"expires_at")?)?,integer(group,"configured_count")?,integer(group,"effective_count")?],
+        ).map_err(database)?;
+        if changed == 0 {
+            return Ok(Value::Null);
+        }
+        for (index, step) in planned.iter().enumerate() {
+            if integer(step, "index")? != index as i64 || step["group_id"] != group["id"] {
+                return Err(invalid("invalid supplement step identity"));
+            }
+            connection.execute("INSERT INTO supplement_step(id,group_id,\"index\",scheduled_at_us,status,execution_id) VALUES (?1,?2,?3,?4,'pending',NULL)", params![text(step,"id")?,text(group,"id")?,index as i64,moment(text(step,"scheduled_at")?)?]).map_err(database)?;
+        }
+        Ok(
+            json!({"group":load(connection,"supplement_group","id",&group["id"])? ,"steps":steps_for_group(connection,text(group,"id")?)?}),
+        )
+    })
+}
+
+pub(crate) fn attach_step(
+    connection: &Connection,
+    execution_id: &str,
+    step_id: &str,
+    request: &Value,
+) -> Result<(), AnalysisError> {
+    let step = load(connection, "supplement_step", "id", &json!(step_id))?
+        .ok_or_else(|| invalid("missing supplement step"))?;
+    let group = runnable_group(connection, &step, request, true)?
+        .ok_or_else(|| AnalysisError::new("SUPPLEMENT_NOT_RUNNABLE", "补发需求已取消或过期"))?;
+    if group["account_id"] != request["account_id"] {
+        return Err(invalid("supplement and receipt accounts differ"));
+    }
+    // 从本次实际受理时间起算间隔。后续步骤整体平移，组截止时间仍由下一调仓点或收盘决定。
+    let delay = moment(text(request, "now")?)? - moment(text(&step, "scheduled_at")?)?;
+    connection
+        .execute(
+            r#"UPDATE supplement_step SET scheduled_at_us=scheduled_at_us+?1
+           WHERE group_id=?2 AND "index">?3 AND status='pending'"#,
+            params![delay, text(&step, "group_id")?, integer(&step, "index")?],
+        )
+        .map_err(database)?;
+    connection
+        .execute(
+            "UPDATE supplement_step SET execution_id=?2,status='queued' WHERE id=?1",
+            params![step_id, execution_id],
+        )
+        .map_err(database)?;
+    Ok(())
+}
+
+fn revoke_cancelled_receipts(
+    connection: &Connection,
+    account_id: i64,
+    reason: &str,
+    now: &str,
+) -> Result<(), AnalysisError> {
+    connection
+        .execute(
+            "UPDATE execution_receipt AS r
+             SET outcome='TERMINATED', finished_at_us=?2, cancel_requested_at_us=?2, cancel_reason=?3
+             WHERE account_id=?1 AND started_at_us IS NULL AND outcome IS NULL
+               AND independent_request=0
+               AND EXISTS (SELECT 1 FROM supplement_step WHERE execution_id=r.execution_id)
+               AND NOT EXISTS (SELECT 1 FROM supplement_step
+                               WHERE execution_id=r.execution_id AND status!='cancelled')",
+            params![account_id, moment(now)?, reason],
+        )
+        .map_err(database)?;
+    Ok(())
+}
+
+fn supplement_context(group: &Value, step: &Value) -> Value {
+    json!({"group_id":group["id"],"base_scheduled_at":group["base_scheduled_at"],"scheduled_at":step["scheduled_at"],"index":step["index"],"configured_count":group["configured_count"],"effective_count":group["effective_count"],"is_last":step["index"]==group["effective_count"],"group_status":group["status"],"end_reason":group["end_reason"]})
+}
+
+fn settle_groups(connection: &Connection, account_id: i64, now: &str) -> Result<(), AnalysisError> {
+    let groups = rows(connection,"SELECT * FROM supplement_group WHERE account_id=?1 AND status IN ('active','cancelling') ORDER BY rowid",[account_id],"supplement_group")?;
+    for mut group in groups {
+        let group_id = text(&group, "id")?.to_owned();
+        let steps = steps_for_group(connection, &group_id)?;
+        if steps.iter().any(|step| {
+            matches!(
+                step["status"].as_str(),
+                Some("pending" | "queued" | "running")
+            )
+        }) {
+            continue;
+        }
+        if group["status"] == "active" {
+            group["status"] = json!("completed")
+        } else {
+            group["status"] = json!("cancelled");
+        }
+        if group["status"] == "cancelled" {
+            let event_id = format!("supplement:{group_id}:cancelled");
+            let last = rows(connection,"SELECT n.* FROM notification_event n WHERE n.account_id=?1 AND EXISTS (SELECT 1 FROM supplement_step s WHERE s.group_id=?2 AND n.id='execution:'||s.execution_id) ORDER BY n.sequence DESC LIMIT 1",params![account_id,group_id],"notification_event")?.into_iter().next();
+            let snapshot = last.as_ref().filter(|last| {
+                steps.iter().any(|step| {
+                    !step["execution_id"].is_null()
+                        && step["execution_id"] == last["context"]["execution"]["id"]
+                })
+            });
+            let cancelled: Vec<_> = steps
+                .iter()
+                .filter(|step| step["status"] == "cancelled")
+                .map(|step| {
+                    let mut context = supplement_context(&group, step);
+                    context["status"] = step["status"].clone();
+                    context["execution_id"] = step["execution_id"].clone();
+                    context
+                })
+                .collect();
+            crate::notifications::enqueue_in_connection(
+                connection,
+                &json!({"id":event_id,"account_id":account_id,"event_type":"supplement.cancelled","created_at":now,"context":{"event_id":event_id,"event_type":"supplement.cancelled","execution":null,"is_test":false,"supplement":{"group_id":group_id,"base_scheduled_at":group["base_scheduled_at"],"reason":group["end_reason"],"cancel_requested_at":group["cancel_requested_at"],"steps":cancelled},"last_execution":snapshot.map(|last| &last["context"]),"last_execution_at":snapshot.map(|last| &last["created_at"])}}),
+            )?;
+        }
+        connection
+            .execute(
+                "UPDATE supplement_group SET status=?2 WHERE id=?1",
+                params![group_id, text(&group, "status")?],
+            )
+            .map_err(database)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn cancel_groups_in_connection(
+    connection: &Connection,
+    account_id: i64,
+    reason: &str,
+    group_id: Option<&str>,
+    now: &str,
+) -> Result<bool, AnalysisError> {
+    let groups = rows(connection,"SELECT * FROM supplement_group WHERE account_id=?1 AND status='active' AND (?2 IS NULL OR id=?2)",params![account_id,group_id],"supplement_group")?;
+    for group in &groups {
+        let id = text(group, "id")?;
+        connection.execute("UPDATE supplement_group SET status='cancelling',end_reason=?2,cancel_requested_at_us=?3 WHERE id=?1",params![id,reason,moment(now)?]).map_err(database)?;
+        connection.execute("UPDATE supplement_step SET status='cancelled' WHERE group_id=?1 AND (status='pending' OR (status='queued' AND EXISTS (SELECT 1 FROM execution_receipt i WHERE i.execution_id=supplement_step.execution_id AND i.started_at_us IS NULL AND i.outcome IS NULL)))",[id]).map_err(database)?;
+    }
+    revoke_cancelled_receipts(connection, account_id, reason, now)?;
+    settle_groups(connection, account_id, now)?;
+    Ok(!groups.is_empty())
+}
+
+pub fn cancel_groups(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    write(path, |connection| {
+        // 读取排程后可能已有另一次唤醒完成认领。检查和取消必须共用写事务。
+        let now = text(request, "now")?;
+        let group_id = match request.get("pending_step") {
+            Some(Value::Null) => None,
+            Some(id @ Value::String(_)) => match load(connection, "supplement_step", "id", id)? {
+                Some(step) if pending_at(&step, now)? => Some(text(&step, "group_id")?.to_owned()),
+                _ => return Ok(json!(false)),
+            },
+            _ => return Err(invalid("pending_step must be a step id or null")),
+        };
+        Ok(json!(cancel_groups_in_connection(
+            connection,
+            integer(request, "account_id")?,
+            text(request, "reason")?,
+            group_id.as_deref(),
+            now
+        )?))
+    })
+}
+
+pub(crate) fn validate_on(
+    connection: &Connection,
+    request: &Value,
+    execution_id: &str,
+    account_id: i64,
+    independent: bool,
+) -> Result<bool, AnalysisError> {
+    let steps = linked_steps(connection, execution_id)?;
+    let mut valid = independent || steps.is_empty();
+    let mut invalid_groups = Vec::new();
+    for step in steps {
+        if step["status"] != "cancelled"
+            && runnable_group(connection, &step, request, false)?.is_some()
+        {
+            valid = true;
+            continue;
+        }
+        connection
+            .execute(
+                "UPDATE supplement_step SET status='cancelled' WHERE id=?1",
+                [text(&step, "id")?],
+            )
+            .map_err(database)?;
+        invalid_groups.push(text(&step, "group_id")?.to_owned());
+    }
+    for group_id in invalid_groups {
+        cancel_groups_in_connection(
+            connection,
+            account_id,
+            "schedule_interrupted",
+            Some(&group_id),
+            text(request, "now")?,
+        )?;
+    }
+    Ok(valid)
+}
+
+pub fn recover_supplements(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    write(path, |connection| {
+        recover_in_connection(connection, request)
+    })
+}
+
+fn recover_in_connection(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
+    let now = text(request, "now")?;
+    let account_id = integer(request, "account_id")?;
+    let groups = rows(
+        connection,
+        "SELECT * FROM supplement_group WHERE account_id=?1 AND status IN ('active','cancelling') ORDER BY rowid",
+        [account_id],
+        "supplement_group",
+    )?;
+    if groups.is_empty() {
+        return Ok(json!([]));
+    }
+    let now_us = moment(now)?;
+    revoke_cancelled_receipts(connection, account_id, "schedule_interrupted", now)?;
+    let mut scheduled = Vec::new();
+    for group in groups {
+        let group_id = text(&group, "id")?;
+        // 信号步骤没有交易 receipt，重启后已认领的旧计算无法继续。
+        connection.execute(
+            "UPDATE supplement_step SET status='cancelled' WHERE group_id=?1 AND status='running' AND execution_id IS NULL",
+            [group_id],
+        ).map_err(database)?;
+        // 已受理的交易由进程退出恢复收尾。未受理的补发仍可在组到期前继续。
+        let steps = steps_for_group(connection, group_id)?;
+        let last_missed = steps
+            .iter()
+            .any(|step| step["status"] == "cancelled" && step["index"] == group["effective_count"]);
+        let pending: Vec<_> = steps
+            .into_iter()
+            .filter(|step| step["status"] == "pending")
+            .collect();
+        let expires = moment(text(&group, "expires_at")?)?;
+        let next = pending
+            .first()
+            .map(|step| moment(text(step, "scheduled_at")?))
+            .transpose()?;
+        if group["status"] == "active"
+            && (last_missed || expires <= now_us || next.is_some_and(|due| due >= expires))
+        {
+            cancel_groups_in_connection(
+                connection,
+                account_id,
+                "schedule_interrupted",
+                Some(group_id),
+                now,
+            )?;
+        } else if group["status"] == "active" {
+            scheduled.push(json!({"group":group,"steps":pending}));
+        } else {
+            settle_groups(connection, account_id, now)?;
+        }
+    }
+    Ok(json!(scheduled))
+}
+
+fn session_closed_all(result: &Value) -> bool {
+    fn closed(row: &Value) -> bool {
+        row["reason_code"] == CLOSED
+            && matches!(row["status"].as_str(), Some("BLOCKED" | "NOOP"))
+            && !truthy(&row["orders"])
+            && !truthy(&row["trades"])
+    }
+    result["task_status"] != "TERMINATED"
+        && closed(result)
+        && match result.get("symbol_results") {
+            None => true,
+            Some(Value::Object(symbols)) => symbols.values().all(closed),
+            _ => false,
+        }
+}
+
+fn finish_steps(
+    connection: &Connection,
+    execution_id: &str,
+    steps: &[Value],
+) -> Result<Map<String, Value>, AnalysisError> {
+    connection.execute("UPDATE supplement_step SET status='finished' WHERE execution_id=?1 AND status!='cancelled'",[execution_id]).map_err(database)?;
+    let mut groups = Map::new();
+    for step in steps {
+        let Some(mut group) = load(connection, "supplement_group", "id", &step["group_id"])? else {
+            continue;
+        };
+        let id = text(&group, "id")?.to_owned();
+        if group["status"] == "active"
+            && steps_for_group(connection, &id)?
+                .iter()
+                .all(|step| matches!(step["status"].as_str(), Some("finished" | "cancelled")))
+        {
+            connection
+                .execute(
+                    "UPDATE supplement_group SET status='completed' WHERE id=?1",
+                    [&id],
+                )
+                .map_err(database)?;
+            group["status"] = json!("completed");
+        }
+        groups.insert(id, group);
+    }
+    Ok(groups)
+}
+
+fn enqueue_execution_finished(
+    connection: &Connection,
+    row: &Value,
+    account: &Value,
+    steps: &[Value],
+    groups: &Map<String, Value>,
+    request: &Value,
+) -> Result<bool, AnalysisError> {
+    let execution_id = text(row, "execution_id")?;
+    let account_id = integer(row, "account_id")?;
+    let now = text(request, "now")?;
+    let ran = !row["started_at"].is_null() || row["status"] == "FAILED";
+    let event_id = format!("execution:{execution_id}");
+    let existing = if ran {
+        load(connection, "notification_event", "id", &json!(event_id))?
+    } else {
+        None
+    };
+    let needs_result = (ran && existing.is_none())
+        || matches!(row["status"].as_str(), Some("SKIPPED" | "SUCCEEDED"));
+    let detail = if needs_result {
+        Some(crate::notifications::execution_detail(
+            connection,
+            account_id,
+            integer(request, "record_id")?,
+        )?)
+    } else {
+        None
+    };
+    let session_closed = matches!(row["status"].as_str(), Some("SKIPPED" | "SUCCEEDED"))
+        && detail
+            .as_ref()
+            .is_some_and(|detail| session_closed_all(&detail["result"]));
+    if !ran {
+        return Ok(session_closed);
+    }
+    if let Some(event) = existing {
+        if event["account_id"] != row["account_id"] || event["event_type"] != "execution.finished" {
+            return Err(invalid("notification and receipt identities differ"));
+        }
+        return Ok(session_closed);
+    }
+    let mut context = crate::notification_context::execution_context(
+        row,
+        account,
+        detail,
+        now,
+        &request["notification"],
+    );
+    if !steps.is_empty() {
+        context["execution"]["supplements"] = json!(steps
+            .iter()
+            .filter(|step| step["status"] != "cancelled")
+            .filter_map(|step| groups
+                .get(step["group_id"].as_str().unwrap_or(""))
+                .map(|group| supplement_context(group, step)))
+            .collect::<Vec<_>>());
+    }
+    let mut notification = json!({"id":event_id,"account_id":account_id,"event_type":"execution.finished","context":null,"created_at":now});
+    notification["context"] = context;
+    crate::notifications::enqueue_in_connection(connection, &notification)?;
+    Ok(session_closed)
+}
+
+/// 补发终态的步骤、通知、引用与组结算沿用同一个调用方事务。
+pub(crate) fn finish_supplement_execution(
+    connection: &Connection,
+    row: &Value,
+    request: &Value,
+) -> Result<(), AnalysisError> {
+    let execution_id = text(row, "execution_id")?;
+    let steps = linked_steps(connection, execution_id)?;
+    if steps.is_empty() && request["server_notification"] != true {
+        return Ok(());
+    }
+    let account_id = integer(row, "account_id")?;
+    let account = connection.query_row("SELECT id,name,broker_type FROM account WHERE id=?1",[account_id],|row| Ok(json!({"id":row.get::<_,i64>(0)?,"name":row.get::<_,String>(1)?,"broker_type":row.get::<_,String>(2)?}))).optional().map_err(database)?;
+    let Some(account) = account else {
+        return Ok(());
+    };
+    let now = text(request, "now")?;
+    let groups = finish_steps(connection, execution_id, &steps)?;
+    let session_closed =
+        enqueue_execution_finished(connection, row, &account, &steps, &groups, request)?;
+    if steps.is_empty() {
+        return Ok(());
+    }
+    if session_closed {
+        for group_id in groups.keys() {
+            cancel_groups_in_connection(connection, account_id, CLOSED, Some(group_id), now)?;
+        }
+    }
+    settle_groups(connection, account_id, now)
+}

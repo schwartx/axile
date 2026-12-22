@@ -8,10 +8,10 @@ import pytest
 pytest.importorskip("gm.api")
 from gm.api import ExecType_Trade
 
-from axile.executor.gm.common import convert_gm_trade_to_trade_record
-from axile.executor.gm.core import gm_strategy
-from axile.ledger import Ledger
-from axile.server._native._trading import Order
+from axile.brokers.gm.common import convert_gm_trade_to_trade_record
+from axile.brokers.gm.core import gm_strategy
+from axile.shared._native._trading import Order
+from axile.shared.ledger import Ledger
 
 
 @pytest.fixture

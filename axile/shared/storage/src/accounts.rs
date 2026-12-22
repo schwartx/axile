@@ -1,0 +1,1010 @@
+//! 账户配置与关联状态按业务操作提交，内部 helper 复用调用方连接。
+
+pub(crate) mod changes;
+use std::path::Path;
+
+use rusqlite::{
+    params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension, Row,
+};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+
+use crate::{error::AnalysisError, writer_scope};
+
+const IDENTITY: &[&str] = &[
+    "id",
+    "name",
+    "market",
+    "broker_type",
+    "brokerage",
+    "remark",
+    "portfolio_id",
+    "copied_from_account_id",
+    "copied_from_account_name",
+    "updated_at",
+    "created_at",
+    "archived_at",
+];
+const EDITABLE_IDENTITY: [&str; 6] = [
+    "name",
+    "market",
+    "broker_type",
+    "brokerage",
+    "remark",
+    "portfolio_id",
+];
+const DEFAULT_CLEAR_TIMEOUT: u64 = 120;
+const EXECUTION: &[&str] = &[
+    "account_control_preset",
+    "account_control_override",
+    "weight_precision",
+    "long_leverage",
+    "short_leverage",
+    "algorithm",
+    "algorithm_schedule",
+    "product_algorithms",
+    "empty_positions_algorithm",
+    "trade_rules",
+    "futures_close_policy",
+    "forbidden_symbols",
+    "risk_symbols",
+    "write_empty_record",
+    "replay_recording_enabled",
+    "execution_timeout",
+    "clear_timeout",
+];
+const SCHEDULE: &[&str] = &["is_started", "cron_expr", "broker_options", "supplement"];
+const NOTIFICATION: &[&str] = &["feishu_key", "execution_notification_code"];
+const BACKTEST: &[&str] = &["backtest_weight_type", "backtest_fee_rate"];
+const GROUPS: &[(&str, &[&str])] = &[
+    ("execution", EXECUTION),
+    ("schedule", SCHEDULE),
+    ("notification", NOTIFICATION),
+    ("backtest", BACKTEST),
+];
+const ACCOUNT_SELECT: &str = "SELECT a.id,a.name,a.market,a.broker_type,a.brokerage,a.remark,
+    a.portfolio_id,a.copied_from_account_id,a.copied_from_account_name,a.updated_at_us,a.created_at_us,
+    a.archived_at_us,s.connection,s.execution,s.schedule,s.notification,s.backtest";
+const ACCOUNT_FROM: &str = " FROM account a LEFT JOIN account_settings s ON s.account_id=a.id";
+const STATE_SELECT: &str = ",
+    CASE WHEN n.account_id IS NOT NULL THEN json_object(
+        'account_id',n.account_id,'last_success_at_us',n.last_success_at_us,'execution_id',n.execution_id,
+        'last_attempt_event_type',n.last_attempt_event_type,'last_attempt_at_us',n.last_attempt_at_us,
+        'last_attempt_execution_id',n.last_attempt_execution_id,'last_attempt_ok',n.last_attempt_ok,
+        'last_attempt_error',n.last_attempt_error) END,
+    CASE WHEN c.account_id IS NOT NULL THEN json_object(
+        'account_id',c.account_id,'config_key',c.config_key,'instance_id',c.instance_id,
+        'sequence',c.sequence,'status',c.status,'observed_at_us',c.observed_at_us,'message',c.message,
+        'error',json(c.error),'label',c.label,'presentation',json(c.presentation),
+        'last_success_at_us',c.last_success_at_us,'last_failure',json(c.last_failure)) END,
+    EXISTS(SELECT 1 FROM supplement_group g WHERE g.account_id=a.id AND g.status IN ('active','cancelling'))";
+const STATE_FROM: &str = " LEFT JOIN account_notification_state n ON n.account_id=a.id
+    LEFT JOIN account_connection_state c ON c.account_id=a.id";
+
+fn sql(error: rusqlite::Error) -> AnalysisError {
+    AnalysisError::new("ACCOUNT_SQL", error.to_string())
+}
+
+fn invalid(message: impl Into<String>) -> AnalysisError {
+    AnalysisError::new("ACCOUNT_INPUT", message)
+}
+
+fn validate_replay_recording(value: Option<&Value>, code: &str) -> Result<(), AnalysisError> {
+    if value.is_some_and(|value| !value.is_boolean()) {
+        return Err(AnalysisError::new(
+            code,
+            "replay_recording_enabled 必须是布尔值",
+        ));
+    }
+    Ok(())
+}
+
+fn id(request: &Value) -> Result<i64, AnalysisError> {
+    request
+        .get("account_id")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| invalid("缺少账户 ID"))
+}
+
+fn now(request: &Value) -> Result<&str, AnalysisError> {
+    request
+        .get("now")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("缺少操作时间"))
+}
+
+fn value(row: &Row<'_>, index: usize) -> Result<Value, AnalysisError> {
+    use rusqlite::types::ValueRef;
+    Ok(match row.get_ref(index).map_err(sql)? {
+        ValueRef::Null => Value::Null,
+        ValueRef::Integer(value) => json!(value),
+        ValueRef::Real(value) => json!(value),
+        ValueRef::Text(value) => {
+            json!(std::str::from_utf8(value)
+                .map_err(|error| AnalysisError::caused_by("ACCOUNT_DATA", error))?)
+        }
+        ValueRef::Blob(_) => {
+            return Err(AnalysisError::new(
+                "ACCOUNT_DATA",
+                "账户配置包含非法二进制字段",
+            ))
+        }
+    })
+}
+
+fn object(text: &str) -> Result<Map<String, Value>, AnalysisError> {
+    let data = serde_json::from_str(text)
+        .map_err(|error| AnalysisError::caused_by("ACCOUNT_DATA", error))?;
+    match data {
+        Value::Object(values) => Ok(values),
+        _ => Err(AnalysisError::new("ACCOUNT_DATA", "账户配置必须是对象")),
+    }
+}
+
+pub(crate) fn normalize_schedule(values: &mut Map<String, Value>) -> Result<(), AnalysisError> {
+    let options = match values.remove("broker_options") {
+        None | Some(Value::Null) => Map::new(),
+        Some(Value::Object(options)) => options,
+        Some(_) => return Err(invalid("broker_options 必须是对象")),
+    };
+    if options.values().any(|value| !value.is_object()) {
+        return Err(invalid("交易接口调度配置必须是对象"));
+    }
+    values.insert("broker_options".into(), Value::Object(options));
+    Ok(())
+}
+
+fn account_row(row: &Row<'_>, states: bool) -> Result<Value, AnalysisError> {
+    let mut data = Map::new();
+    for (index, name) in IDENTITY.iter().enumerate() {
+        data.insert(
+            (*name).into(),
+            if *name == "archived_at" {
+                json!(crate::time_us::read_optional(row, index).map_err(sql)?)
+            } else if matches!(*name, "created_at" | "updated_at") {
+                json!(crate::time_us::read(row, index).map_err(sql)?)
+            } else {
+                value(row, index)?
+            },
+        );
+    }
+    let connection: String = row.get(IDENTITY.len()).map_err(sql)?;
+    data.insert("account_config".into(), Value::Object(object(&connection)?));
+    for offset in 1..=GROUPS.len() {
+        let group: String = row.get(IDENTITY.len() + offset).map_err(sql)?;
+        data.extend(object(&group)?);
+    }
+    // 只转换旧账户的运行配置，历史执行记录保留当时的决策。
+    if let Some(policy) = data.get_mut("futures_close_policy") {
+        if policy["mode"] == "fee" {
+            policy["mode"] = json!("rules");
+        }
+    }
+    // 账户资金权重始终使用求和口径，由当前引擎定义。
+    data.insert("backtest_weight_type".into(), json!("cs"));
+    if data.get("algorithm_schedule").is_none_or(Value::is_null) {
+        data.insert("algorithm_schedule".into(), json!([]));
+    }
+    if data.get("product_algorithms").is_none_or(Value::is_null) {
+        data.insert("product_algorithms".into(), json!({}));
+    }
+    normalize_schedule(&mut data)?;
+    data.entry("clear_timeout")
+        .or_insert(json!(DEFAULT_CLEAR_TIMEOUT));
+    data.entry("replay_recording_enabled")
+        .or_insert(json!(false));
+    validate_replay_recording(data.get("replay_recording_enabled"), "ACCOUNT_DATA")?;
+    if states {
+        for (offset, name, table) in [
+            (0, "notification_state", "account_notification_state"),
+            (1, "connection_state", "account_connection_state"),
+        ] {
+            let raw: Option<String> = row.get(IDENTITY.len() + 5 + offset).map_err(sql)?;
+            let mut state = raw
+                .map(|text| object(&text).map(Value::Object))
+                .transpose()?
+                .unwrap_or(Value::Null);
+            if let Some(columns) = state.as_object_mut() {
+                crate::time_us::decode_columns(table, columns).map_err(invalid)?;
+            }
+            if let Some(number) = state.get("last_attempt_ok").and_then(Value::as_i64) {
+                state["last_attempt_ok"] = json!(number != 0);
+            }
+            data.insert(name.into(), state);
+        }
+        data.insert(
+            "has_pending_supplement".into(),
+            json!(row.get::<_, bool>(IDENTITY.len() + 7).map_err(sql)?),
+        );
+    }
+    Ok(Value::Object(data))
+}
+
+fn select_account(
+    connection: &Connection,
+    account_id: i64,
+    states: bool,
+) -> Result<Option<Value>, AnalysisError> {
+    let query = format!(
+        "{ACCOUNT_SELECT}{}{ACCOUNT_FROM}{} WHERE a.id=?1",
+        if states { STATE_SELECT } else { "" },
+        if states { STATE_FROM } else { "" }
+    );
+    let mut statement = connection.prepare(&query).map_err(sql)?;
+    let mut rows = statement.query([account_id]).map_err(sql)?;
+    rows.next()
+        .map_err(sql)?
+        .map(|row| account_row(row, states))
+        .transpose()
+}
+
+fn snapshot_on(connection: &Connection, account_id: i64) -> Result<Option<Value>, AnalysisError> {
+    select_account(connection, account_id, false)
+}
+
+pub(crate) fn current_snapshot_on(
+    connection: &Connection,
+    account_id: i64,
+) -> Result<Option<Value>, AnalysisError> {
+    let account = snapshot_on(connection, account_id)?;
+    if let Some(row) = &account {
+        ensure_not_archived(!row["archived_at"].is_null())?;
+    }
+    Ok(account)
+}
+
+pub(crate) fn load_on(
+    connection: &Connection,
+    account_id: i64,
+) -> Result<Option<Value>, AnalysisError> {
+    select_account(connection, account_id, true)
+}
+
+pub(crate) fn ensure_current_on(
+    connection: &Connection,
+    account_id: i64,
+) -> Result<(), AnalysisError> {
+    ensure_not_archived(require_archive_state_on(connection, account_id)?)
+}
+
+pub(crate) fn require_archive_state_on(
+    connection: &Connection,
+    account_id: i64,
+) -> Result<bool, AnalysisError> {
+    connection
+        .query_row(
+            "SELECT archived_at_us IS NOT NULL FROM account WHERE id=?1",
+            [account_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql)?
+        .ok_or_else(|| AnalysisError::new("ACCOUNT_NOT_FOUND", "账户不存在"))
+}
+
+fn ensure_not_archived(archived: bool) -> Result<(), AnalysisError> {
+    if archived {
+        return Err(AnalysisError::new(
+            "ACCOUNT_CONFLICT",
+            "账户已归档，请先恢复",
+        ));
+    }
+    Ok(())
+}
+
+fn require_on(connection: &Connection, account_id: i64) -> Result<Value, AnalysisError> {
+    load_on(connection, account_id)?
+        .ok_or_else(|| AnalysisError::new("ACCOUNT_NOT_FOUND", "账户不存在"))
+}
+
+pub(crate) fn latest_account_on(
+    connection: &Connection,
+    portfolio_id: i64,
+) -> Result<Option<i64>, AnalysisError> {
+    connection.query_row("SELECT a.id FROM account a WHERE a.portfolio_id=?1
+        ORDER BY (SELECT max(id) FROM account_change WHERE account_id=a.id AND field='portfolio_id') DESC,a.id DESC LIMIT 1", [portfolio_id], |row| row.get(0)).optional().map_err(sql)
+}
+
+fn validate_portfolio_on(
+    connection: &Connection,
+    portfolio_id: Option<i64>,
+    signal_market: Option<&Value>,
+) -> Result<(), AnalysisError> {
+    let market = signal_market
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|market| !market.trim().is_empty())
+                .ok_or_else(|| invalid("请选择调仓信号账户市场"))
+        })
+        .transpose()?;
+    if let Some(portfolio_id) = portfolio_id {
+        let portfolio = connection
+            .query_row(
+                "SELECT archived_at_us IS NOT NULL,market FROM portfolio WHERE id=?1",
+                [portfolio_id],
+                |row| Ok((row.get::<_, bool>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()
+            .map_err(sql)?;
+        match portfolio {
+            None => return Err(AnalysisError::new("PORTFOLIO_NOT_FOUND", "组合不存在")),
+            Some((true, _)) => {
+                return Err(AnalysisError::new(
+                    "ACCOUNT_CONFLICT",
+                    "组合已归档，请先恢复或改绑",
+                ))
+            }
+            Some((false, portfolio_market))
+                if market.is_some_and(|market| market != portfolio_market) =>
+            {
+                return Err(invalid("调仓信号账户只能绑定同市场的组合"));
+            }
+            Some(_) => (),
+        }
+    }
+    Ok(())
+}
+
+fn argument(value: &Value) -> SqlValue {
+    match value {
+        Value::Null => SqlValue::Null,
+        Value::Bool(value) => SqlValue::Integer(i64::from(*value)),
+        Value::Number(value) => value
+            .as_i64()
+            .map(SqlValue::Integer)
+            .unwrap_or_else(|| SqlValue::Real(value.as_f64().unwrap_or_default())),
+        Value::String(value) => SqlValue::Text(value.clone()),
+        _ => SqlValue::Text(value.to_string()),
+    }
+}
+
+fn settings(data: &Value, fields: &[&str]) -> Value {
+    Value::Object(
+        fields
+            .iter()
+            .map(|name| {
+                (
+                    (*name).into(),
+                    data.get(*name).cloned().unwrap_or_else(|| match *name {
+                        "replay_recording_enabled" => json!(false),
+                        "clear_timeout" => json!(DEFAULT_CLEAR_TIMEOUT),
+                        _ => Value::Null,
+                    }),
+                )
+            })
+            .collect(),
+    )
+}
+
+pub(crate) const SIGNAL_BROKER: &str = "rebalance_signal";
+
+fn insert_on(connection: &Connection, data: &Value, now: &str) -> Result<i64, AnalysisError> {
+    validate_replay_recording(data.get("replay_recording_enabled"), "ACCOUNT_INPUT")?;
+    crate::control_policy::parse_override(data["account_control_override"].clone())
+        .map_err(|error| AnalysisError::caused_by("ACCOUNT_INPUT", error))?;
+    let portfolio_id = data["portfolio_id"].as_i64();
+    let signal_market = (data["broker_type"] == SIGNAL_BROKER).then_some(&data["market"]);
+    validate_portfolio_on(connection, portfolio_id, signal_market)?;
+    let mut arguments = EDITABLE_IDENTITY
+        .into_iter()
+        .chain(["copied_from_account_id", "copied_from_account_name"])
+        .map(|name| argument(&data[name]))
+        .collect::<Vec<_>>();
+    arguments.push(SqlValue::Integer(
+        crate::time_us::parse(now).map_err(invalid)?,
+    ));
+    connection.execute("INSERT INTO account(name,market,broker_type,brokerage,remark,portfolio_id,copied_from_account_id,copied_from_account_name,created_at_us,updated_at_us)
+        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?9)", params_from_iter(arguments)).map_err(sql)?;
+    let account_id = connection.last_insert_rowid();
+    let mut arguments = vec![
+        SqlValue::Integer(account_id),
+        argument(&data["account_config"]),
+    ];
+    for (group, fields) in GROUPS {
+        let mut values = settings(data, fields);
+        if *group == "schedule" {
+            let values = values.as_object_mut().expect("settings object");
+            normalize_schedule(values)?;
+        }
+        arguments.push(argument(&values));
+    }
+    connection.execute("INSERT INTO account_settings(account_id,connection,execution,schedule,notification,backtest) VALUES(?1,?2,?3,?4,?5,?6)", params_from_iter(arguments)).map_err(sql)?;
+    changes::record(
+        connection,
+        account_id,
+        now,
+        &Value::Null,
+        &json!({"portfolio_id":portfolio_id}),
+        ["portfolio_id"],
+    )?;
+    if data["broker_type"] == SIGNAL_BROKER {
+        let mut assets = data["account_config"]["manual_assets"].clone();
+        if assets.is_object() {
+            if !assets["positions"].is_array() {
+                assets["positions"] = json!([]);
+            }
+            assets["source"] = json!("signal_opening");
+            assets["update_time"] = json!(now);
+            assets["positions_known"] = json!(true);
+            crate::asset_ops::write_manual_snapshot(
+                connection,
+                account_id,
+                now,
+                &json!({"account_assets": assets}),
+            )?;
+        }
+    }
+    Ok(account_id)
+}
+
+pub fn account_get(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    let account_id = id(request)?;
+    crate::with_read_snapshot(Path::new(path), |connection| {
+        Ok(load_on(connection, account_id)?.unwrap_or(Value::Null))
+    })
+}
+
+fn public_account(mut account: Value, request: &Value) -> Result<Value, AnalysisError> {
+    account["account_control_override"] =
+        crate::control_policy::public_override(&account["account_control_override"])
+            .map_err(|error| AnalysisError::caused_by("ACCOUNT_DATA", error))?;
+    let broker_type = account["broker_type"]
+        .as_str()
+        .ok_or_else(|| invalid("交易接口不能为空"))?;
+    let fields = request
+        .get("broker_fields")
+        .and_then(|brokers| brokers.get(broker_type))
+        .and_then(Value::as_array)
+        .ok_or_else(|| invalid(format!("未注册的交易接口: {broker_type}")))?;
+    let config = account["account_config"]
+        .as_object()
+        .ok_or_else(|| invalid("account_config 必须是对象"))?;
+    let connection_values: Map<String, Value> = fields
+        .iter()
+        .filter_map(Value::as_str)
+        .filter_map(|name| config.get(name).map(|value| (name.into(), value.clone())))
+        .collect();
+    let configured = !config.is_empty();
+    let feishu_configured = account["feishu_key"]
+        .as_str()
+        .is_some_and(|value| !value.is_empty());
+    let code = account["execution_notification_code"]
+        .as_str()
+        .unwrap_or_default()
+        .trim();
+    let notification_status = if code.is_empty() {
+        "none"
+    } else {
+        let hash = format!("{:x}", Sha256::digest(code.as_bytes()));
+        if request["default_notification_hash"].as_str() == Some(hash.as_str()) {
+            "default"
+        } else {
+            "function"
+        }
+    };
+    let connection =
+        crate::connection_state::public_connection(&account, &request["live_sessions"], false)?;
+    let data = account.as_object_mut().unwrap();
+    for name in ["account_config", "feishu_key", "connection_state"] {
+        data.remove(name);
+    }
+    if let Some(state) = data
+        .get_mut("notification_state")
+        .and_then(Value::as_object_mut)
+    {
+        state.remove("account_id");
+    }
+    data.insert("connection_values".into(), Value::Object(connection_values));
+    data.insert("account_configured".into(), json!(configured));
+    data.insert("feishu_configured".into(), json!(feishu_configured));
+    data.insert(
+        "execution_notification_status".into(),
+        json!(notification_status),
+    );
+    data.insert("connection".into(), connection);
+    Ok(account)
+}
+
+fn json_bytes(value: &Value) -> Result<Vec<u8>, AnalysisError> {
+    serde_json::to_vec(value).map_err(|error| invalid(error.to_string()))
+}
+
+pub fn account_public(_path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    public_account(request["account"].clone(), request)
+}
+
+pub fn account_info_json(path: &str, request: &Value) -> Result<Vec<u8>, AnalysisError> {
+    let account_id = id(request)?;
+    crate::with_read_snapshot(Path::new(path), |connection| {
+        json_bytes(&public_account(
+            require_on(connection, account_id)?,
+            request,
+        )?)
+    })
+}
+
+pub fn account_connection_json(path: &str, request: &Value) -> Result<Vec<u8>, AnalysisError> {
+    let account_id = id(request)?;
+    crate::with_read_snapshot(Path::new(path), |connection| {
+        let account = require_on(connection, account_id)?;
+        json_bytes(&crate::connection_state::public_connection(
+            &account,
+            &request["live_sessions"],
+            true,
+        )?)
+    })
+}
+
+pub fn account_create_replay(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    let key = request
+        .get("idempotency_key")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("缺少创建请求键"))?;
+    crate::with_read_snapshot(Path::new(path), |connection| {
+        let account_id: Option<i64> = connection
+            .query_row(
+                "SELECT account_id FROM accountruntimesync WHERE create_request_key=?1",
+                [key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql)?;
+        account_id
+            .map(|account_id| require_on(connection, account_id))
+            .transpose()
+            .map(|account| account.unwrap_or(Value::Null))
+    })
+}
+
+pub fn account_create(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    let now = now(request)?;
+    let connection = writer_scope::open_writer(Path::new(path))?;
+    writer_scope::immediate(&connection, || {
+        let key = request
+            .get("idempotency_key")
+            .and_then(Value::as_str)
+            .filter(|key| !key.is_empty());
+        if let Some(key) = key {
+            let existing: Option<i64> = connection
+                .query_row(
+                    "SELECT account_id FROM accountruntimesync WHERE create_request_key=?1",
+                    [key],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(sql)?;
+            if let Some(account_id) = existing {
+                return Ok(
+                    json!({"account": require_on(&connection, account_id)?, "replayed": true}),
+                );
+            }
+        }
+        let data = request
+            .get("account")
+            .filter(|data| data.is_object())
+            .ok_or_else(|| invalid("缺少账户配置"))?;
+        let account_id = insert_on(&connection, data, now)?;
+        if data["broker_type"] == SIGNAL_BROKER && data["initial_deposit"].is_object() {
+            crate::cash_flows::create(
+                &connection,
+                account_id,
+                &data["initial_deposit"],
+                crate::time_us::parse(now).map_err(invalid)?,
+            )?;
+        }
+        if let Some(key) = key {
+            // 旧表仍承载创建幂等键，其余必填列只在创建时填充。
+            let at = crate::time_us::parse(now).map_err(AnalysisError::from)?;
+            connection.execute("INSERT INTO accountruntimesync
+                (account_id,revision,status,reset_worker,create_request_key,attempts,requested_at_us)
+                VALUES (?1,1,'synchronized',0,?2,0,?3)", params![account_id,key,at]).map_err(sql)?;
+        }
+        Ok(json!({"account": require_on(&connection, account_id)?, "replayed": false}))
+    })
+}
+
+pub fn account_copy(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    let source_id = id(request)?;
+    let name = request
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| invalid("新账户名称不能为空"))?;
+    let now = now(request)?;
+    let connection = writer_scope::open_writer(Path::new(path))?;
+    writer_scope::immediate(&connection, || {
+        let mut source = require_on(&connection, source_id)?;
+        ensure_not_archived(!source["archived_at"].is_null())?;
+        if source["is_started"] == true {
+            return Err(AnalysisError::new(
+                "ACCOUNT_CONFLICT",
+                "请先暂停来源账户的自动调度",
+            ));
+        }
+        if crate::receipts::busy(&connection, source_id)? {
+            return Err(AnalysisError::new(
+                "ACCOUNT_CONFLICT",
+                "来源账户仍有未结束的执行，请等待结束",
+            ));
+        }
+        source["copied_from_account_id"] = json!(source_id);
+        source["copied_from_account_name"] = source["name"].clone();
+        source["name"] = json!(name);
+        source["is_started"] = json!(false);
+        source["replay_recording_enabled"] = json!(false);
+        if source["execution_notification_code"]
+            .as_str()
+            .is_some_and(|code| code.trim().is_empty())
+        {
+            source["execution_notification_code"] = Value::Null;
+        }
+        if let Some(config) = request.get("account_config") {
+            if request["source_updated_at"] != source["updated_at"] {
+                return Err(AnalysisError::new(
+                    "ACCOUNT_CONFLICT",
+                    "来源账户配置已更改，请刷新后重试",
+                ));
+            }
+            if !config.is_object() {
+                return Err(invalid("account_config 必须是对象"));
+            }
+            source["account_config"] = config.clone();
+        }
+        let account_id = insert_on(&connection, &source, now)?;
+        Ok(require_on(&connection, account_id)?)
+    })
+}
+
+fn patch_on(
+    connection: &Connection,
+    account_id: i64,
+    data: &Map<String, Value>,
+    now: &str,
+) -> Result<(), AnalysisError> {
+    validate_replay_recording(data.get("replay_recording_enabled"), "ACCOUNT_INPUT")?;
+    let mut columns = vec!["updated_at_us=?1".to_owned()];
+    let mut arguments = vec![SqlValue::Integer(
+        crate::time_us::parse(now).map_err(invalid)?,
+    )];
+    for name in EDITABLE_IDENTITY {
+        if let Some(value) = data.get(name) {
+            arguments.push(argument(value));
+            columns.push(format!("{name}=?{}", arguments.len()));
+        }
+    }
+    arguments.push(SqlValue::Integer(account_id));
+    connection
+        .execute(
+            &format!(
+                "UPDATE account SET {} WHERE id=?{}",
+                columns.join(","),
+                arguments.len()
+            ),
+            params_from_iter(arguments),
+        )
+        .map_err(sql)?;
+    if let Some(config) = data.get("account_config") {
+        if !config.is_object() {
+            return Err(invalid("account_config 必须是对象"));
+        }
+        connection
+            .execute(
+                "UPDATE account_settings SET connection=?1 WHERE account_id=?2",
+                params![config.to_string(), account_id],
+            )
+            .map_err(sql)?;
+    }
+    for (group, fields) in GROUPS {
+        let changes: Map<String, Value> = fields
+            .iter()
+            .filter_map(|name| data.get(*name).map(|value| ((*name).into(), value.clone())))
+            .collect();
+        if changes.is_empty() {
+            continue;
+        }
+        let raw: String = connection
+            .query_row(
+                &format!("SELECT {group} FROM account_settings WHERE account_id=?1"),
+                [account_id],
+                |row| row.get(0),
+            )
+            .map_err(sql)?;
+        let mut values = object(&raw)?;
+        values.extend(changes);
+        if *group == "schedule" {
+            normalize_schedule(&mut values)?;
+        }
+        connection
+            .execute(
+                &format!("UPDATE account_settings SET {group}=?1 WHERE account_id=?2"),
+                params![Value::Object(values).to_string(), account_id],
+            )
+            .map_err(sql)?;
+    }
+    Ok(())
+}
+
+pub fn account_update(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    let account_id = id(request)?;
+    let now = now(request)?;
+    let data = request
+        .get("patch")
+        .and_then(Value::as_object)
+        .ok_or_else(|| invalid("缺少账户更新配置"))?;
+    let connection = writer_scope::open_writer(Path::new(path))?;
+    writer_scope::immediate(&connection, || {
+        let previous = require_on(&connection, account_id)?;
+        ensure_not_archived(!previous["archived_at"].is_null())?;
+        if crate::receipts::busy(&connection, account_id)? {
+            return Err(AnalysisError::new(
+                "ACCOUNT_CONFLICT",
+                "账户正在执行，暂时无法修改配置",
+            ));
+        }
+        if previous["connection_state"]["instance_id"] != request["instance_id"]
+            || request["instance_id"].is_null()
+        {
+            return Err(AnalysisError::new("ACCOUNT_CONFLICT", "账户进程已失效"));
+        }
+        if request.get("expected_updated_at").is_some_and(|v| !v.is_null() && v != &previous["updated_at"]) {
+            return Err(AnalysisError::new("ACCOUNT_CONFLICT", "账户配置已变化，请刷新后重新保存"));
+        }
+        let (override_, code) = match data.get("account_control_override") {
+            Some(value) => (value, "ACCOUNT_INPUT"),
+            None => (&previous["account_control_override"], "ACCOUNT_DATA"),
+        };
+        crate::control_policy::parse_override(override_.clone())
+            .map_err(|error| AnalysisError::caused_by(code, error))?;
+        let runtime_changed = ["account_config", "broker_type"].iter().any(|name| {
+            data.get(*name)
+                .is_some_and(|value| value != &previous[*name])
+        });
+        let schedule_changed = [
+            "cron_expr",
+            "supplement",
+            "broker_options",
+            "broker_type",
+            "portfolio_id",
+        ]
+        .iter()
+        .any(|name| {
+            data.get(*name)
+                .is_some_and(|value| value != &previous[*name])
+        });
+        if (!previous["supplement"].is_null() || previous["has_pending_supplement"] == true)
+            && (schedule_changed || data.get("is_started") == Some(&json!(false)))
+        {
+            let reason = if data.get("is_started") == Some(&json!(false)) {
+                "account_stopped"
+            } else {
+                "configuration_changed"
+            };
+            crate::supplements::cancel_groups_in_connection(
+                &connection,
+                account_id,
+                reason,
+                None,
+                now,
+            )?;
+        }
+        let is_signal = previous["broker_type"] == SIGNAL_BROKER;
+        let becomes_signal =
+            data.get("broker_type").unwrap_or(&previous["broker_type"]) == SIGNAL_BROKER;
+        if is_signal != becomes_signal {
+            return Err(invalid("调仓信号账户与交易账户不能互换交易接口"));
+        }
+        if is_signal
+            && data
+                .get("market")
+                .is_some_and(|market| market != &previous["market"])
+        {
+            return Err(invalid("调仓信号账户创建后不可更改市场"));
+        }
+        let changed_binding = data
+            .get("portfolio_id")
+            .filter(|id| *id != &previous["portfolio_id"]);
+        if data.get("is_started") == Some(&json!(true)) || changed_binding.is_some() {
+            validate_portfolio_on(
+                &connection,
+                changed_binding
+                    .unwrap_or(&previous["portfolio_id"])
+                    .as_i64(),
+                is_signal.then_some(&previous["market"]),
+            )?;
+        }
+        patch_on(&connection, account_id, data, now)?;
+        if runtime_changed {
+            let broker_type = data
+                .get("broker_type")
+                .unwrap_or(&previous["broker_type"])
+                .as_str()
+                .ok_or_else(|| invalid("交易接口不能为空"))?;
+            let config = data
+                .get("account_config")
+                .unwrap_or(&previous["account_config"]);
+            let key = crate::connection_state::config_key(broker_type, config)?;
+            crate::connection_state::reset_connection_for_config(&connection, account_id, &key)?;
+        }
+        let current = require_on(&connection, account_id)?;
+        changes::record(
+            &connection,
+            account_id,
+            now,
+            &previous,
+            &current,
+            data.keys().map(String::as_str),
+        )?;
+        let instance_changed = current["connection_state"]["instance_id"] != request["instance_id"];
+        Ok(json!({
+            "account": public_account(current, request)?,
+            "instance_changed": instance_changed,
+        }))
+    })
+}
+
+pub fn account_delete(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    let account_id = id(request)?;
+    let connection = crate::storage_connection::open_writer(Path::new(path), true)?;
+    writer_scope::immediate(&connection, || {
+        require_on(&connection, account_id)?;
+        if crate::receipts::busy(&connection, account_id)? {
+            return Err(AnalysisError::new(
+                "ACCOUNT_CONFLICT",
+                "账户正在执行，暂时无法删除",
+            ));
+        }
+        // 先将独立摘要与执行记录解绑，再由外键级联清理账户拥有的全部状态。
+        crate::execution_ops::delete_account_executions(&connection, account_id)?;
+        connection
+            .execute("DELETE FROM account WHERE id=?1", [account_id])
+            .map_err(sql)?;
+        Ok(Value::Null)
+    })
+}
+
+pub fn account_archive(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    let account_id = id(request)?;
+    let now = now(request)?;
+    let archive = request["archived"]
+        .as_bool()
+        .ok_or_else(|| invalid("缺少归档动作"))?;
+    let connection = writer_scope::open_writer(Path::new(path))?;
+    writer_scope::immediate(&connection, || {
+        let account = require_on(&connection, account_id)?;
+        if !account["archived_at"].is_null() == archive {
+            return Ok(account);
+        }
+        if archive
+            && (account["is_started"] == true
+                || account["has_pending_supplement"] == true
+                || crate::receipts::busy(&connection, account_id)?)
+        {
+            return Err(AnalysisError::new(
+                "ACCOUNT_CONFLICT",
+                "请先暂停账户并处理完执行中、排队中和补单任务，再归档",
+            ));
+        }
+        let stamp = crate::time_us::parse(now).map_err(invalid)?;
+        connection
+            .execute(
+                "UPDATE account SET archived_at_us=?2,updated_at_us=?3 WHERE id=?1",
+                params![account_id, archive.then_some(stamp), stamp],
+            )
+            .map_err(sql)?;
+        if account["is_started"] == true {
+            patch_on(
+                &connection,
+                account_id,
+                json!({"is_started":false}).as_object().unwrap(),
+                now,
+            )?;
+        }
+        let current = require_on(&connection, account_id)?;
+        changes::record(
+            &connection,
+            account_id,
+            now,
+            &account,
+            &current,
+            ["archived_at", "is_started"],
+        )?;
+        Ok(current)
+    })
+}
+
+/// 只读取已提交的最后一次执行结果。运行进度由账户进程发布。
+pub fn last_execution(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    let account = id(request)?;
+    let connection = crate::storage_connection::open_reader(Path::new(path))?;
+    connection.query_row(
+        "SELECT created_at_us,is_success,display_status FROM executerecord
+         WHERE account_id=?1 AND result_staged=0 ORDER BY id DESC LIMIT 1",
+        [account],
+        |row| {
+            let status: Option<String> = row.get(2)?;
+            Ok(json!({"last_exec_at":crate::time_us::read(row, 0)?,
+                "last_is_success":row.get::<_, i64>(1)?,
+                "last_output_status":status.filter(|s| !s.trim().is_empty()).map(|s| s.trim().to_owned())}))
+        }
+    ).optional().map(|v| v.unwrap_or(json!({"last_exec_at":null,"last_is_success":null,"last_output_status":null}))).map_err(sql)
+}
+
+pub fn account_next_run_context(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    let account_id = id(request)?;
+    crate::with_read_snapshot(Path::new(path), |connection| {
+        let account = require_on(connection, account_id)?;
+        let mut statement = connection.prepare("SELECT s.scheduled_at_us FROM supplement_step s JOIN supplement_group g ON g.id=s.group_id
+            WHERE g.account_id=?1 AND g.status='active' AND s.status='pending' AND s.scheduled_at_us<g.expires_at_us ORDER BY s.scheduled_at_us").map_err(sql)?;
+        let times = statement
+            .query_map([account_id], |row| crate::time_us::read(row, 0))
+            .map_err(sql)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sql)?;
+        Ok(json!({"account": account, "pending_scheduled_at": times}))
+    })
+}
+
+/// 运行中仅核对归档状态、连接实例和组合绑定，不重新加载账户配置。
+pub fn account_runtime_valid(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    let account_id = id(request)?;
+    crate::with_read_snapshot(Path::new(path), |connection| {
+        connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM account a JOIN account_connection_state s ON s.account_id=a.id
+             WHERE a.id=?1 AND a.archived_at_us IS NULL AND s.instance_id=?2 AND s.config_key=?3
+             AND a.portfolio_id IS ?4)",
+            params![account_id, request["instance_id"].as_str(), request["config_key"].as_str(), request["portfolio_id"].as_i64()],
+            |row| row.get::<_, bool>(0),
+        ).map(Value::Bool).map_err(sql)
+    })
+}
+
+pub(crate) fn stop_for_clear(
+    connection: &Connection,
+    account_id: i64,
+    now: &str,
+) -> Result<(), AnalysisError> {
+    crate::supplements::cancel_groups_in_connection(
+        connection,
+        account_id,
+        "account_stopped",
+        None,
+        now,
+    )?;
+    let old: String = connection
+        .query_row(
+            "SELECT schedule FROM account_settings WHERE account_id=?1",
+            [account_id],
+            |r| r.get(0),
+        )
+        .map_err(sql)?;
+    let old = Value::Object(object(&old)?);
+    let stopped = json!({"is_started":false});
+    patch_on(connection, account_id, stopped.as_object().unwrap(), now)?;
+    changes::record(connection, account_id, now, &old, &stopped, ["is_started"])
+}
+
+pub fn latest_execution_event(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    let account = id(request)?;
+    let connection = crate::storage_connection::open_reader(Path::new(path))?;
+    connection
+        .query_row(
+            "SELECT coalesce(max(id), 0) FROM execution_event WHERE account_id=?1",
+            [account],
+            |row| row.get::<_, i64>(0).map(Value::from),
+        )
+        .map_err(crate::analysis::sql)
+}
+
+pub fn latest_cash_flow_change(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    let account = id(request)?;
+    let connection = crate::storage_connection::open_reader(Path::new(path))?;
+    connection
+        .query_row(
+            "SELECT coalesce(max(updated_at_us), 0) FROM account_cash_flow WHERE account_id=?1",
+            [account],
+            |row| row.get::<_, i64>(0).map(Value::from),
+        )
+        .map_err(crate::analysis::sql)
+}

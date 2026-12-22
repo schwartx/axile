@@ -150,11 +150,11 @@ def worker(case: str, directory: Path) -> dict:
     sys.path.insert(0, str(ROOT))
     time.tzset()
     started = time.perf_counter()
-    from axile.common import log_files
+    from axile.shared import log_files
 
     if case == "evidence":
-        from axile.server.evidence.logs import collect_logs
-        from axile.server.evidence.models import ExportBudget
+        from axile.main.evidence.logs import collect_logs
+        from axile.main.evidence.models import ExportBudget
     imported = time.perf_counter()
     assert Path(log_files.__file__).resolve().is_relative_to(ROOT)
     paths = sorted((directory / ("gzip" if case == "read_gzip" else "raw")).iterdir())
@@ -202,15 +202,15 @@ def source_hashes() -> dict[str, str]:
     files = [
         ROOT / name
         for name in (
-            "axile/common/log_files.py",
-            "axile/server/evidence/logs.py",
-            "axile/server/evidence/archive.py",
-            "axile/server/evidence/models.py",
-            "axile/executor/algorithms/utils/clock.py",
+            "axile/shared/log_files.py",
+            "axile/main/evidence/logs.py",
+            "axile/main/evidence/archive.py",
+            "axile/main/evidence/models.py",
+            "axile/algorithms/utils/clock.py",
         )
     ]
-    files += sorted((ROOT / "rust/storage/src").glob("log*.rs"))
-    files += [path for path in (ROOT / "axile/server/_native").glob("_core.*") if path.suffix in (".so", ".pyd")]
+    files += sorted((ROOT / "axile/shared/storage/src").glob("log*.rs"))
+    files += [path for path in (ROOT / "axile/shared/_native").glob("_core.*") if path.suffix in (".so", ".pyd")]
     return {str(path.relative_to(ROOT)): digest(path) for path in files}
 
 

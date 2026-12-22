@@ -1,0 +1,102 @@
+"""天勤逐笔与持仓的同批核对。"""
+
+from __future__ import annotations
+
+from functools import partial
+from typing import Literal
+
+from axile.algorithms.utils.clock import clock_now
+from axile.brokers.tq.converters import to_order
+from axile.shared._native import Instrument
+from axile.shared._native._trading import AccountAssets, Trade, dispatch, estimate_last
+from axile.shared.market_data_validation import DEFAULT_QUOTE_MAX_AGE_SECONDS, QUOTE_FUTURE_TOLERANCE_SECONDS
+
+
+def estimate_equity(runtime, *, subscribed: bool = True):
+    """只读已接收的行情。"""
+    if not subscribed:
+        return None
+    window = (clock_now().timestamp(), DEFAULT_QUOTE_MAX_AGE_SECONDS, QUOTE_FUTURE_TOLERANCE_SECONDS)
+    return estimate_last(runtime.broker.quotes, runtime.ledger, False, False, window)
+
+
+def get_account_assets(
+    runtime, *, execution=None, valuation_cache_only=False, positions: Literal["local", "broker"] = "broker"
+) -> AccountAssets:
+    """执行期复用本轮持仓，单独更新资金时核对查询版本。"""
+    if positions == "local":
+        revision = runtime.ledger.revision
+        sdk = runtime.broker._require_runtime()
+        cash = dispatch(runtime, "query_account", sdk.query_cash)
+        return runtime.ledger.apply_cash(revision, cash.total_asset, cash.available_cash)
+    return _observe(
+        runtime.broker,
+        runtime.ledger,
+        partial(dispatch, runtime),
+        runtime.broker.instruments,
+        execution,
+        valuation_cache_only,
+    )
+
+
+def probe(broker, ledger, guard):
+    """登录并核对本次持仓的在市代码。"""
+    send = guard.dispatch
+    from axile.brokers.tq import bind_reports
+
+    bind_reports(broker, ledger)
+    broker.connect(request=send)
+
+    broker.connection.step("account_assets", "running")
+
+    def ensure(symbols):
+        if symbols:
+            keys = broker._require_runtime().query_keys(symbols, send=send)
+            Instrument.resolve_keys(symbols, keys)
+        return {}
+
+    return _observe(broker, ledger, send, ensure, None, False)
+
+
+def _observe(broker, ledger, send, ensure, execution, valuation_cache_only):
+    def read(api):
+        with ledger.order_set() as watermark:
+            account, positions, fills, orders = broker.query_account(api, include_orders=watermark is not None)
+            if watermark is not None:
+                ledger.accept_orders(orders, watermark, drop_missing=True)
+        return account, positions, fills, ledger.revision
+
+    sdk = broker._require_runtime()
+    account, positions, fills, revision = send("query_account", lambda: sdk.call(read))
+    instruments = ensure(list(positions))
+    assets = broker.value_positions(account, positions, instruments, valuation_cache_only=valuation_cache_only)
+    return ledger.remember_assets(assets, execution, revision=revision, confirmed=fills)
+
+
+def record_trade(broker, ledger, trade: Trade) -> bool:
+    """用合约乘数将当日成交写入账户账本。"""
+    return ledger.apply_trade(
+        trade,
+        None,
+        cash_stock=False,
+        require_close_split=True,
+    )
+
+
+def on_order(broker, ledger, report, *, reset=False, cancel_error=None):
+    """处理委托、重连后的完整委托集合和撤单拒绝。"""
+    if cancel_error is not None:
+        ledger.report_failure(
+            "cancel_order",
+            report["symbol"],
+            str(report["order_id"]) if report.get("order_id") else None,
+            cancel_error,
+            outcome="rejected",
+            event_id=f"tq-notify-{report.get('notification_id')}",
+        )
+    elif reset:
+        with ledger.order_set(reset=True) as watermark:
+            orders = [to_order(value) for value in report]
+            ledger.accept_orders(orders, watermark, drop_missing=True)
+    else:
+        ledger.accept_order(report)

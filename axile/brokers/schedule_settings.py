@@ -3,7 +3,7 @@
 from typing import Any
 
 from axile.brokers.registry import get_broker_plugin
-from axile.common.serialization import parse_input, to_payload
+from axile.shared.serialization import parse_input, to_payload
 
 
 def validate_schedule_options(options: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:

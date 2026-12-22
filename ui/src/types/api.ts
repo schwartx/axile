@@ -1,7 +1,7 @@
 import type { GMSessions } from '@/features/setup/cron'
 import type { ConnectionRun } from '@/lib/api/connectionProgress'
 /**
- * 手写 API DTO —— 对齐后端 `axile/server/db/models` 的 *Public 模型。
+ * 手写 API DTO —— 对齐后端 `axile/shared/db/models` 的 *Public 模型。
  *
  * 这是前端的类型真源。字段命名保持 snake_case
  * 与后端一致，避免映射层。
@@ -735,7 +735,6 @@ export interface AccountAssetSnapshotList {
 
 /** 单个持仓（字段随交易接口而异，容错处理）。 */
 export interface Position {
-  canonical_symbol?: string
   net_position?: number
   raw?: string
   symbol?: string

@@ -121,7 +121,7 @@ export const initialSignalDraft: SignalDraft = {
   followTodayFirst: false, followSingleMargin: false, quoteBroker: '', quoteAccountId: null,
   quoteKind: 'gm', gmToken: '', gmMode: 'service', gmTerminalPath: '', gmAddress: '', tushareToken: '', tushareUrl: TUSHARE_API_URL,
   md_front: '', tq_username: '', tq_password: '',
-  quoteCode: `from axile.executor.algorithms.utils.clock import clock_now
+  quoteCode: `from axile.algorithms.utils.clock import clock_now
 from axile import PriceData
 
 def fetch_quotes(symbols: list[str]) -> dict[str, PriceData]:

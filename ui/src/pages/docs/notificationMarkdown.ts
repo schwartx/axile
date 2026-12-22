@@ -34,7 +34,7 @@ export const EXECUTION_FIELDS: NotificationField[] = [
 export const NOTIFY_CODE = `import json
 import os
 from urllib import request
-from axile.common.notification_context import AccountNotificationContext
+from axile.shared.notification_context import AccountNotificationContext
 
 
 def notify(context: AccountNotificationContext) -> None:
@@ -57,7 +57,7 @@ def notify(context: AccountNotificationContext) -> None:
 export const ASYNC_NOTIFY_CODE = `import os
 
 import aiohttp
-from axile.common.notification_context import AccountNotificationContext
+from axile.shared.notification_context import AccountNotificationContext
 
 
 async def notify(context: AccountNotificationContext) -> None:

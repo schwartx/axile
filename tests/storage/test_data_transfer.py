@@ -7,8 +7,8 @@ from contextlib import closing
 
 import pytest
 
-from axile.server import data_transfer as transfer
-from axile.server._native import _core
+from axile.main import data_transfer as transfer
+from axile.shared._native import _core
 
 
 @pytest.fixture

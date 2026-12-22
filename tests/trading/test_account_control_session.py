@@ -4,9 +4,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from axile.executor.algorithms.utils import clock as clock_module
-from axile.executor.quota import AccountControlBlockedError, Quota
-from axile.server._native import _core
+from axile.shared._native import _core
+from axile.shared._native._trading import AccountControlBlockedError, Quota
 
 
 def order_guard(limits, clock):
@@ -22,8 +21,11 @@ def order_guard(limits, clock):
 
 
 def _reserve(guard):
+    def submit(confirm):
+        confirm()
+
     try:
-        guard.dispatch("place_order", lambda confirm: confirm(), symbol="rb2610")
+        guard.dispatch("place_order", submit, symbol="rb2610")
     except AccountControlBlockedError:
         return "blocked"
     return "allowed"
@@ -32,9 +34,7 @@ def _reserve(guard):
 @pytest.fixture
 def quota_guard():
     """提供共享的账户额度。"""
-    io = order_guard({"per_day": {"limit": 1, "on_trigger": "block"}}, clock_module.get_default_clock())
-    io.bind()
-    return io
+    return order_guard({"per_day": {"limit": 1, "on_trigger": "block"}}, _core.AccountClock(0))
 
 
 def test_guard_atomically_checks_and_reserves_concurrent_account_quota(quota_guard):

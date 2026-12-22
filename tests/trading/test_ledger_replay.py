@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from axile.common.serialization import copy_data
-from axile.server._native import _core, _trading
+from axile.shared._native import _core, _trading
+from axile.shared.serialization import copy_data
 from tests.support._business_facts_test_support import rows
 from tests.support._execution_test_support import create_account
 

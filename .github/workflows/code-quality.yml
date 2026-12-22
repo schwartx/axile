@@ -48,8 +48,9 @@ jobs:
         components: rustfmt
     - name: Check Rust formatting
       run: |
-        for crate in analysis-core storage accounting trading replay replay-heat; do
-          cargo fmt --manifest-path "rust/$crate/Cargo.toml" -- --check
+        cargo fmt --manifest-path Cargo.toml -- --check
+        for crate in analysis-core storage accounting replay replay-heat; do
+          cargo fmt --manifest-path "axile/shared/$crate/Cargo.toml" -- --check
         done
 
   lint:
@@ -84,7 +85,7 @@ jobs:
 
     - name: Run Ruff complexity gate
       run: |
-        uv run --no-sync ruff check axile/executor/algorithms --select C901
+        uv run --no-sync ruff check axile/algorithms --select C901
       continue-on-error: false
 
     - uses: oven-sh/setup-bun@v2

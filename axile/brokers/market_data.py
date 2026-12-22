@@ -3,7 +3,7 @@
 from collections.abc import Callable, Mapping, Sequence
 from typing import Literal, Protocol
 
-from axile.server._native._trading import PriceData
+from axile.shared._native._trading import PriceData
 
 type MarketDataStatus = Literal["uninitialized", "connecting", "ready", "unavailable", "disconnected"]
 

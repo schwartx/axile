@@ -1,0 +1,190 @@
+//! 已受理的配置依次落库。浏览器关闭不撤销保存，交易和人工撤单都结束后才切换配置。
+use super::{db, id, pb, Account, Error, Result, Topic};
+use serde_json::{json, Value};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::sync::watch;
+
+#[derive(Default)]
+struct Queue {
+    waiting: VecDeque<(String, Vec<u8>)>,
+    receipts: HashMap<String, watch::Sender<Option<Value>>>,
+    running: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Updates(Mutex<Queue>);
+
+impl Updates {
+    pub fn pending(&self) -> bool {
+        self.0.lock().unwrap().running
+    }
+}
+
+impl Account {
+    pub(super) fn update_config(
+        self: &Arc<Self>,
+        request: pb::ConfigUpdate,
+    ) -> Result<pb::ConfigReceipt> {
+        let repair = self.repair.lock().unwrap();
+        if !self.active() || repair.active() {
+            return Err(Error::busy("账户正在停止或修复历史数据"));
+        }
+        let mut queue = self.updates.0.lock().unwrap();
+        let deferred = queue.running
+            || self.slot.try_lock().is_err()
+            || self.orders.try_lock().is_err()
+            || self.terminating.try_lock().is_err();
+        let request_id = id();
+        queue
+            .receipts
+            .insert(request_id.clone(), watch::channel(None).0);
+        queue
+            .waiting
+            .push_back((request_id.clone(), request.patch_json));
+        if !queue.running {
+            queue.running = true;
+            tokio::spawn(self.clone().apply_updates());
+        }
+        Ok(pb::ConfigReceipt {
+            request_id,
+            deferred,
+        })
+    }
+
+    async fn apply_updates(self: Arc<Self>) {
+        loop {
+            let (key, data) = {
+                let mut queue = self.updates.0.lock().unwrap();
+                let Some(job) = queue.waiting.pop_front() else {
+                    queue.running = false;
+                    self.wake();
+                    return;
+                };
+                job
+            };
+            let slot = self.slot.clone().lock_owned().await;
+            let orders = self.orders.clone().lock_owned().await;
+            let termination = self.terminating.clone().lock_owned().await;
+            let saved = self
+                .blocking(move |a| {
+                    let _locks = (slot, orders, termination);
+                    a.save_config(&data)
+                })
+                .await;
+            let (result, retire) = match saved {
+                Ok(result) => result,
+                Err(e)
+                    if e.code == tonic::Code::InvalidArgument
+                        || matches!(
+                            e.reason(),
+                            Some("ACCOUNT_CONFLICT" | "PORTFOLIO_NOT_FOUND")
+                        ) =>
+                {
+                    (json!({"error":e.message}), false)
+                }
+                Err(e) => {
+                    eprintln!("账户配置保存异常 {e}");
+                    (json!({"error":"保存结果未确认，请刷新账户核对"}), false)
+                }
+            };
+            self.updates.0.lock().unwrap().receipts[&key].send_replace(Some(result));
+            let account = Arc::downgrade(&self);
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                if let Some(account) = account.upgrade() {
+                    account.updates.0.lock().unwrap().receipts.remove(&key);
+                }
+            });
+            if retire {
+                self.stop(false);
+            }
+        }
+    }
+
+    pub(super) async fn wait_config(&self, request: pb::ConfigReceipt) -> Result<Value> {
+        let expired = || Error::missing("账户配置回执已失效");
+        let mut receipt = self
+            .updates
+            .0
+            .lock()
+            .unwrap()
+            .receipts
+            .get(&request.request_id)
+            .ok_or_else(expired)?
+            .subscribe();
+        let result = receipt
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|_| expired())?
+            .clone()
+            .unwrap();
+        self.updates
+            .0
+            .lock()
+            .unwrap()
+            .receipts
+            .remove(&request.request_id);
+        Ok(result)
+    }
+
+    fn save_config(&self, bytes: &[u8]) -> Result<(Value, bool)> {
+        self.require_active()?;
+        let mut patch: Value = serde_json::from_slice(bytes)?;
+        let data = patch
+            .as_object_mut()
+            .ok_or_else(|| Error::invalid("配置必须是对象"))?;
+        if let Some(error) = data.remove("_error") {
+            return Ok((json!({"error":error}), false));
+        }
+        let version = data.remove("_expected_updated_at");
+        if let Some(expr) = data.get("cron_expr").and_then(Value::as_str) {
+            super::schedule::Cron::parse(expr)?;
+        }
+        let changed = |names: &[&str]| names.iter().any(|k| data.contains_key(*k));
+        let scheduling = changed(&[
+            "is_started",
+            "cron_expr",
+            "supplement",
+            "broker_options",
+            "portfolio_id",
+            "market",
+        ]);
+        let recording = changed(&["replay_recording_enabled"]);
+        let target = changed(&["portfolio_id", "market", "account_config"]);
+        let mut request = self.settings["public_fields"].clone();
+        request["account_id"] = json!(self.account_id);
+        request["instance_id"] = json!(self.instance);
+        request["now"] = json!(self.clock.now());
+        request["expected_updated_at"] = json!(version);
+        request["patch"] = patch;
+        let result = db::account_update(&self.path, &request)?;
+        let retire = result["instance_changed"] == true;
+        if !retire {
+            self.reload(scheduling, recording, target)
+                .inspect_err(|_| self.stop(false))?;
+        }
+        Ok((json!({"account":result["account"]}), retire))
+    }
+
+    fn reload(&self, scheduling: bool, recording: bool, target: bool) -> Result<()> {
+        let config = db::account_get(&self.path, &json!({"account_id":self.account_id}))?;
+        let enabled = config["replay_recording_enabled"] == true;
+        *self.config.lock().unwrap() = config;
+        if scheduling {
+            self.configure()?;
+        }
+        if recording {
+            self.replay.configure(self, enabled);
+        }
+        self.notify(Topic::Basic);
+        if target {
+            self.notify(Topic::Target);
+            self.notify(Topic::Performance);
+        }
+        Ok(())
+    }
+}

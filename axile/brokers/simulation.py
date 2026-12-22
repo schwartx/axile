@@ -6,8 +6,8 @@ from dataclasses import dataclass, fields, is_dataclass
 from math import isfinite
 from typing import TYPE_CHECKING
 
-from axile.executor.constants.trading import PositionDirection
-from axile.server._native._trading import AccountAssets, Position, PriceData
+from axile.shared._native._trading import AccountAssets, Position, PriceData
+from axile.shared.constants.trading import PositionDirection
 
 if TYPE_CHECKING:
     from axile.brokers.contracts import BrokerDescriptor

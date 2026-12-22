@@ -2,7 +2,7 @@
 
 第一方生产代码的 SQLite 查询、业务写入、初始化和迁移由 Rust 负责。Python 保留 HTTP 鉴权与参数校验、普通 dataclass 数据对象、策略、交易接口 SDK、Clock 和调度编排。`db/models/` 中的模型保留业务字段、默认值和验证规则，不持有 ORM 会话。
 
-存储层通过 `_core` 提供账户快照的持久化。`rust/trading` 通过 `_trading` 暴露 `rust/accounting` 的账户账本、执行引擎和流控，供实盘与仿真共用。模拟撮合和跟随结算也由 `rust/trading` 提供。`scripts/build_native_analysis.py` 同时构建这两个扩展。
+存储层通过 `_core` 提供账户快照的持久化。`axile/lib.rs` 通过 `_trading` 暴露 `axile/shared/accounting` 的账户账本、执行引擎和流控，供实盘与仿真共用。模拟撮合和跟随结算也由 `axile/lib.rs` 提供。`scripts/build_native_analysis.py` 同时构建这两个扩展。
 
 ## 调用与事务
 
@@ -68,4 +68,4 @@ Rust 业务入口拥有连接和事务，内部辅助函数接收同一个 `&Con
 
 异步调用被取消后，桥接层会等待原生线程结束，再传播取消，调用方的锁也须保留到这一步。取消、回执丢失或调用进程退出都不能证明事务已回滚；恢复依据数据库已提交状态和本次操作身份，不能仅因缺少回执而重发。
 
-迁移目标及兼容检查见 [Rust 迁移入口](../../rust/storage/src/migrations.rs)，备份与恢复见[升级与回退](../performance/business-facts.md#升级与回退)。
+迁移目标及兼容检查见 [Rust 迁移入口](../../axile/shared/storage/src/migrations.rs)，备份与恢复见[升级与回退](../performance/business-facts.md#升级与回退)。

@@ -2,7 +2,7 @@
 
 import json
 
-from axile.server._native import _core
+from axile.shared._native import _core
 
 
 def read_detail(path, account_id, record_id):

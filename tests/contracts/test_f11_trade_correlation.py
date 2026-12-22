@@ -5,23 +5,23 @@ from types import SimpleNamespace
 import pytest
 from openctp_ctp import thosttraderapi as td
 
-from axile.common.serialization import copy_data
-from axile.executor import pricing
-from axile.executor.algorithms.utils.clock import clock_now_ms
-from axile.executor.commands import _require_ctp_order_ready
-from axile.executor.constants.trading import PositionDirection
-from axile.executor.ctp import settlement
-from axile.executor.ctp.broker import CTPBroker
-from axile.executor.ctp.errors import CtpRequestError
-from axile.ledger import AccountRevisionChanged, Ledger
-from axile.server._native._trading import AccountLedger, Order, PositionFee, PriceData, Trade, Turnover
+from axile.algorithms.utils.clock import clock_now_ms
+from axile.brokers.ctp import settlement
+from axile.brokers.ctp.broker import CTPBroker
+from axile.brokers.ctp.errors import CtpRequestError
+from axile.brokers.ctp.settlement import _require_ctp_order_ready
+from axile.shared._native._trading import AccountLedger, Order, PositionFee, PriceData, Trade, Turnover
+from axile.shared.constants.trading import PositionDirection
+from axile.shared.ledger import AccountRevisionChanged, Ledger
+from axile.shared.market_data_validation import quote_error
+from axile.shared.serialization import copy_data
 from tests.support.account_snapshot import account_snapshot
 
 
 @pytest.fixture
 def broker():
     """创建无网络的 CTP 会话和原生委托成交样本。"""
-    from axile.executor.ctp import bind_reports
+    from axile.brokers.ctp import bind_reports
 
     session = CTPBroker(None)
     runtime = SimpleNamespace(broker=session, ledger=Ledger(), broker_type="ctp")
@@ -143,21 +143,23 @@ def market_quote(symbol: str) -> PriceData:
 def test_bad_quote_blocks_sizing_and_submission(broker, ages, day, last):
     """验证无效行情同时阻止定量和下单。"""
     runtime = broker.runtime
-    runtime.broker._instruments["ag2612"] = SimpleNamespace(PriceTick=1, VolumeMultiple=15)
     quote = market_quote("ag2612")
     now = quote.timestamp / 1000
-    quote = quote.updated(trading_day="20260909", received_at=now, lower_limit_price=80, upper_limit_price=120)
-    runtime.broker._quotes["ag2612"] = quote
+    quote = quote.updated(
+        trading_day="20260909", received_at=now, lower_limit_price=80, upper_limit_price=120, price_tick=1
+    )
+    runtime.broker.quotes.update(quote)
     assert runtime.broker._quote_error("ag2612") is None
     exchange_age, receive_age = ages
     quote = quote.updated(
         timestamp=int(quote.timestamp - exchange_age * 1000), received_at=now - receive_age, trading_day=day
     )
     quote = copy_data(quote, update={"last_price": last})
-    runtime.broker._quotes["ag2612"] = quote
-    assert pricing.pricing(runtime, "ag2612", 0.5, account_snapshot(), quote, {}).status == "UNAVAILABLE"
+    runtime.broker.quotes.clear("ag2612")
+    runtime.broker.quotes.update(quote)
+    assert quote_error(runtime, quote, symbol="ag2612", purpose="sizing")
     with pytest.raises(CtpRequestError, match="行情不可用于新单"):
-        runtime.broker._validate_order_quote("ag2612", 100, td.THOST_FTDC_OPT_LimitPrice)
+        runtime.broker._validate_order_quote("ag2612", 100, td.THOST_FTDC_OPT_LimitPrice, 1)
 
 
 def test_late_trade_already_in_account_snapshot_is_not_counted_twice(broker):
@@ -179,9 +181,11 @@ def test_late_trade_already_in_account_snapshot_is_not_counted_twice(broker):
     runtime.broker.on_order(order)
     ctp = (Turnover.aggregate(assets), clock_now_ms())
     with pytest.raises(AccountRevisionChanged):
-        runtime.ledger.remember_assets(assets, None, trading_day=runtime.broker._trading_day, ctp=ctp)
+        runtime.ledger.remember_assets(assets, None, trading_day=runtime.broker._trading_day, settlement=ctp)
     confirmed = [settlement.identify_trade(runtime.ledger, runtime.broker._convert_trade(trade))]
-    runtime.ledger.remember_assets(assets, None, trading_day=runtime.broker._trading_day, ctp=ctp, confirmed=confirmed)
+    runtime.ledger.remember_assets(
+        assets, None, trading_day=runtime.broker._trading_day, settlement=ctp, confirmed=confirmed
+    )
 
     assert settlement.estimate_equity(runtime)["positions"][0]["volume"] == 1
     runtime.broker._on_trade(changed(trade, TradeID="T2", Price=9100))

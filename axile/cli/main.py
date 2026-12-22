@@ -42,7 +42,7 @@ def create_app(migration_runner: Callable[[], None] | None = None) -> typer.Type
     ) -> None:
         """处理根命令，未指定子命令时启动 API 服务器。"""
         if ctx.invoked_subcommand is None:
-            from axile.server.main import run_server
+            from axile.main.main import run_server
 
             kwargs = _ServerOptions(
                 host=host,
@@ -63,7 +63,7 @@ def create_app(migration_runner: Callable[[], None] | None = None) -> typer.Type
         stats: Annotated[bool, typer.Option("--stats", help="显示各运行最后保存的累计丢弃计数")] = False,
     ) -> None:
         """读取日志时间线、过程树或计数；无需启动服务或加载原生扩展。"""
-        from axile.common.log_files import LogDecodeError, format_logs
+        from axile.shared.log_files import LogDecodeError, format_logs
 
         try:
             mode = "stats" if stats else "tree" if tree else "timeline"
