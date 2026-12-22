@@ -14,6 +14,7 @@ from axile.main.broker_capabilities import install_extra, missing_packages
 from axile.main.compression import preferred_encoding
 from axile.shared._native import _trading
 from axile.shared.china_stock import STOCK_SPECIAL_WINDOWS
+from axile.shared.market import CN_STOCK
 from axile.shared.serialization import to_payload
 
 router = APIRouter(prefix="/capabilities", tags=["capabilities"])
@@ -67,7 +68,6 @@ def list_broker_capabilities() -> list[dict[str, Any]]:
             descriptor,
             mode="json",
             include={
-                "realtime_equity",
                 "equity_help",
                 "futures_close",
                 "algorithm_scope",
@@ -83,18 +83,18 @@ def list_broker_capabilities() -> list[dict[str, Any]]:
                 "defaults",
                 "leverage",
                 "account_form",
-                "calendar",
-                "schedule",
                 "portfolio",
                 "simulation_account",
                 "connection_steps",
                 "connection_validation",
             },
         )
-        if descriptor.schedule.kind in _trading.DAY_SCHEDULES:
-            public["schedule"]["day"] = _trading.DAY_SCHEDULES[descriptor.schedule.kind]
-        if descriptor.broker_type == "gm":
-            public["schedule"]["phases"] = STOCK_SPECIAL_WINDOWS
+        public["realtime_equity"] = descriptor.valuation is not None
+        if market := descriptor.market:
+            schedule = dict(_trading.MARKET_SCHEDULES[market.schedule])
+            if market == CN_STOCK:
+                schedule["phases"] = STOCK_SPECIAL_WINDOWS
+            public["market"]["schedule"] = schedule
         if descriptor.connection_validation is not None:
             public["connection_validation"]["steps"] = [
                 to_payload(step, mode="json") for step in connection_plan(descriptor.broker_type, "validation")

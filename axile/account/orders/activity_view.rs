@@ -1,4 +1,5 @@
 //! 订阅只读本地记录。显式同步才查询交易接口，不以查询失败覆盖原有事实。
+use axile_accounting::market::MarketSchedule;
 use super::{optional, public_order, Account, Result, Topic};
 use axile_accounting::activity::{TradeRow, CANCELED, EXPIRED, REJECTED};
 use serde_json::{json, Value};
@@ -80,10 +81,10 @@ impl Account {
             }
             supported
         };
-        let scope = match self.descriptor()["session"].as_str() {
-            Some("cn_stock" | "cn_futures") => {
+        let scope = match self.market_schedule {
+            MarketSchedule::CnStock | MarketSchedule::CnFutures => {
                 query(symbol, false, &mut errors);
-                if self.descriptor()["session"] == "cn_stock" {
+                if self.market_schedule == MarketSchedule::CnStock {
                     "股票账户当前可查询记录 + 本次连接观测"
                 } else {
                     "柜台当前交易日记录 + 本次连接观测"

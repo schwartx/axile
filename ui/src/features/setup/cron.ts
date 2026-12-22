@@ -9,11 +9,11 @@ export type MarketSchedule = {
   night?: NightSchedule | null
   phases?: StockPhases
 } & (
-  | { kind: 'continuous' }
+  | { kind: 'unrestricted' }
   | { kind: 'cn_stock' | 'cn_futures'; day: Record<'open' | 'close' | 'm15' | 'm30' | 'm60' | 'm120', string[]> }
 )
 
-export const CONTINUOUS: MarketSchedule = { kind: 'continuous' }
+export const UNRESTRICTED: MarketSchedule = { kind: 'unrestricted' }
 export type ScheduleKind = MarketSchedule['kind']
 
 export interface NightSchedule {
@@ -31,14 +31,14 @@ export type CustomFreq = 'm15' | 'm30' | 'm60' | 'm120' | 'm240' | 'd1'
 export type Anchor = 'open' | 'close'
 
 export const SCHEDULE_NAME: Record<ScheduleKind, string> = {
-  continuous: '全天候',
+  unrestricted: '无规则限制',
   cn_stock: 'A股',
   cn_futures: '期货',
 }
 
 /** 各调度类型默认预设 id。 */
 export const DEFAULT_PRESET: Record<ScheduleKind, string> = {
-  continuous: 'd1',
+  unrestricted: 'd1',
   cn_futures: 'close',
   cn_stock: 'open',
 }
@@ -49,7 +49,7 @@ export const DEFAULT_FUTURES_CRON = [
   '8,16,18,20,31,33,35,46,48,50 9,21 * * *',
 ].join(' | ')
 
-/** 期货快捷节奏默认并入夜盘；A 股 / 连续交易没有夜盘开关。 */
+/** 期货快捷节奏默认并入夜盘；A 股 / 无规则限制没有夜盘开关。 */
 export function defaultNightOn(market: ScheduleKind): boolean {
   return market === 'cn_futures'
 }
@@ -75,7 +75,7 @@ interface Preset {
 }
 
 export function presets(schedule: MarketSchedule): Preset[] {
-  if (schedule.kind === 'continuous') {
+  if (schedule.kind === 'unrestricted') {
     return [
       { id: 'm15', label: '每 15 分钟', sub: '每 15 分', cron: ['0,15,30,45 * * * *'] },
       { id: 'h1', label: '每小时', sub: ':00 起', cron: ['0 * * * *'] },
@@ -119,7 +119,7 @@ export interface ScheduleRule {
   freq: CustomFreq
   /** HH:MM；日频必填，周期类可忽略。 */
   time: string
-  /** 周几掩码：0=日 … 6=六；空数组 = 调度默认（连续交易每天 / 时段市场工作日）。 */
+  /** 周几掩码：0=日 … 6=六；空数组 = 调度默认（无规则限制每天 / 时段市场工作日）。 */
   days: number[]
   /** 时段市场日频/4h 锚点（有合法 time 时优先用 time）。 */
   anchor: Anchor
@@ -168,13 +168,13 @@ export function daysToCronField(days: number[]): string {
 /** 市场默认一条完整规则（进高级 / 重置用）。 */
 function defaultScheduleRule(schedule: MarketSchedule): ScheduleRule {
   const anchor = schedule.kind === 'cn_futures' ? 'close' : 'open'
-  const time = schedule.kind === 'continuous' ? '08:00' : schedule.day[anchor][0]
+  const time = schedule.kind === 'unrestricted' ? '08:00' : schedule.day[anchor][0]
   return { id: newRuleId(), freq: 'd1', time, days: [], anchor, draft: false }
 }
 
 export function ruleFromPreset(schedule: MarketSchedule, presetId: string): ScheduleRule {
   const rule = defaultScheduleRule(schedule)
-  if (schedule.kind !== 'continuous' && (presetId === 'open' || presetId === 'close')) {
+  if (schedule.kind !== 'unrestricted' && (presetId === 'open' || presetId === 'close')) {
     return { ...rule, time: schedule.day[presetId][0], anchor: presetId }
   }
   const freq = presetId === 'h1' ? 'm60' : presetId === 'h4' ? 'm240' : presetId
@@ -219,7 +219,7 @@ function compileScheduleRule(schedule: MarketSchedule, rule: ScheduleRule): stri
   if (!isRuleComplete(rule)) return []
   const dow = daysToCronField(rule.days)
   if (rule.freq === 'd1') return timesToCron([rule.time.trim()], dow)
-  if (schedule.kind === 'continuous') {
+  if (schedule.kind === 'unrestricted') {
     const expression = { m15: '0,15,30,45 *', m30: '0,30 *', m60: '0 *', m120: '0 */2', m240: '0 */4' }
     return [`${expression[rule.freq]} * * ${dow}`]
   }

@@ -8,7 +8,6 @@ from typing import Any
 from fastapi import APIRouter, Response
 
 from axile.algorithms.utils.clock import SCHEDULER_TIMEZONE, clock_now
-from axile.brokers.rebalance_signal import schedule_broker
 from axile.main.api.routes.account_support import _account_operation, _account_read_request
 from axile.main.api.routes.history.schedule import preview_for
 from axile.shared.db.models import Account
@@ -61,7 +60,7 @@ async def account_next_run_time(
     active = account.is_started and not account.archived_at and account.portfolio_id and account.cron_expr.strip()
     runs, executions = [], []
     if active:
-        preview = preview_for(schedule_broker(account), account.cron_expr, account.broker_options, account.supplement)
+        preview = preview_for(account.market, account.cron_expr, account.broker_options, account.supplement)
         runs, executions = preview.next_times(now.replace(tzinfo=None))
         if account.supplement:
             pending = (datetime.fromisoformat(at) for at in context["pending_scheduled_at"])

@@ -1,6 +1,7 @@
 //! 只读预览与账户共享 Cron、市场判断及补发截止时间，不创建账户或持久化任务。
-use super::{effective, market, midnight, plan_steps, time, Cron, Local, Market};
+use super::{effective, market, midnight, plan_steps, time, Cron, Local};
 use crate::runtime::{clock::iso, codec::payload, Error};
+use axile_accounting::market::{CalendarStatus, MarketSchedule, MarketSession};
 use axile_storage::python::json_to_py;
 use chrono::{Duration, FixedOffset, NaiveDateTime};
 use pyo3::{exceptions::PyValueError, prelude::*};
@@ -24,19 +25,18 @@ fn validate_account_cron(expr: &str) -> PyResult<()> {
 
 #[pyclass(frozen, module = "axile.shared._native._trading")]
 struct SchedulePreview {
-    broker: String,
-    descriptor: Value,
+    schedule: MarketSchedule,
     windows: Vec<(u16, u16)>,
     cron: Cron,
     supplement: Option<(u8, u8)>,
 }
 
 impl SchedulePreview {
-    fn market(&self, point: Local) -> Market {
-        Market::at(&self.broker, &self.descriptor, &self.windows, point)
+    fn market(&self, point: Local) -> MarketSession {
+        self.schedule.market_session(point, &self.windows)
     }
 
-    fn points(&self, base: Local, next: Option<Local>, market: &Market) -> Vec<Local> {
+    fn points(&self, base: Local, next: Option<Local>, market: &MarketSession) -> Vec<Local> {
         if let Some((count, interval)) = self.supplement.filter(|_| market.allows(base)) {
             return plan_steps(base, next, market.closes, count.into(), interval.into())
                 .1
@@ -45,10 +45,17 @@ impl SchedulePreview {
         vec![base]
     }
 
-    fn item(&self, market: &Market, points: &[Local], index: usize, selected: bool) -> Value {
+    fn item(
+        &self,
+        market: &MarketSession,
+        points: &[Local],
+        index: usize,
+        selected: bool,
+    ) -> Value {
         let point = points[index];
         let allowed = market.allows(point);
-        let unavailable = market.status == "unavailable";
+        let unavailable = market.status == CalendarStatus::Unavailable;
+        let calendar = self.schedule.calendar();
         json!({
             "scheduled_at": iso(point),
             "base_scheduled_at": (selected || self.supplement.is_some()).then(|| iso(points[0])),
@@ -56,12 +63,12 @@ impl SchedulePreview {
             "effective_count": points.len() - 1,
             "is_last": index + 1 == points.len(),
             "calendar_day": market.day.to_string(),
-            "calendar_status": market.status,
+            "calendar_status": market.status.as_str(),
             "action": if allowed { "execute" } else { "skip" },
             "unavailable_reason": unavailable.then_some("uncovered"),
-            "reason_code": (!allowed).then_some(if unavailable { "CALENDAR.UNAVAILABLE" } else { market.reason }),
-            "calendar_id": self.descriptor["calendar"],
-            "label": self.descriptor["label"],
+            "reason_code": (!allowed).then_some(market.reason),
+            "calendar_id": calendar.map(|c| c.0),
+            "label": calendar.map(|c| c.1),
             "phase": market.phase,
         })
     }
@@ -71,21 +78,17 @@ impl SchedulePreview {
 impl SchedulePreview {
     #[new]
     fn new(
-        broker: String,
-        descriptor: &Bound<'_, PyAny>,
+        schedule: &str,
         config: &Bound<'_, PyAny>,
         supplement: Option<(u8, u8)>,
     ) -> PyResult<Self> {
-        let descriptor = payload(descriptor)?;
+        let schedule = schedule.parse().map_err(PyValueError::new_err)?;
         let config = payload(config)?;
-        let windows = market::windows(&broker, &descriptor, &config["broker_options"], false)
-            .map_err(invalid)?;
-        let expr =
-            effective(&config, &broker, descriptor["session"] == "cn_stock").map_err(invalid)?;
+        let windows = market::windows(schedule, &config["broker_options"], false);
+        let expr = effective(&config, schedule).map_err(invalid)?;
         let cron = Cron::parse(&expr).map_err(invalid)?;
         Ok(Self {
-            broker,
-            descriptor,
+            schedule,
             windows,
             cron,
             supplement,
@@ -97,8 +100,13 @@ impl SchedulePreview {
         self.cron.scheduled()
     }
 
+    #[getter]
+    fn calendar(&self) -> Option<(&'static str, &'static str)> {
+        self.schedule.calendar()
+    }
+
     fn status(&self, point: NaiveDateTime) -> &'static str {
-        self.market(shanghai(point)).status
+        self.market(shanghai(point)).status.as_str()
     }
 
     fn page(

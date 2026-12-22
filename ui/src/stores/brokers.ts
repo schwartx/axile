@@ -46,16 +46,13 @@ export function useBrokerDescriptor(broker_type: BrokerType | null | undefined):
   return useBrokerCatalogStore((state) => state.brokers?.find((item) => item.broker_type === broker_type))
 }
 
-/** 返回指定市场首个可用交易接口；无兼容交易接口时返回 ``undefined``。 */
-export function getBrokerForMarket(market: string | null | undefined): BrokerType | undefined {
-  if (!market) return undefined
-  return useBrokerCatalogStore
-    .getState()
-    .brokers?.find(
-      (broker) =>
-        broker.available &&
-        (broker.market === market || broker.portfolio?.market_label === market),
-    )?.broker_type
+/** 同一市场的交易接口共享市场定义，信号账户按所选 ID 查找。 */
+export function useMarket(id: string) {
+  return useBrokerCatalogStore((state) => state.brokers?.find((item) => item.market?.id === id)?.market)
+}
+
+export function marketLabel(id: string): string {
+  return useBrokerCatalogStore.getState().brokers?.find((item) => item.market?.id === id)?.market?.label ?? id
 }
 
 /** 在应用根加载一次交易接口目录，并使目录更新触发页面重渲染。 */

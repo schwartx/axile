@@ -5,7 +5,7 @@ from datetime import date, timedelta
 from fastapi import APIRouter, HTTPException, Response
 
 from axile.main.api.routes.account_ctp_tools import _archive, _ctp_account, local_statement_days
-from axile.shared.market_calendar import CalendarDecisionStatus, evaluate_broker_calendar_day
+from axile.shared.trading_calendar import is_trading_day
 from axile.shared.trading_calendar import previous_trading_day as previous_open_day
 
 router = APIRouter()
@@ -32,10 +32,10 @@ async def settlement_days(account_id: int, response: Response, start: date | Non
             day = end - timedelta(days=offset)
             if day.isoformat() in saved:
                 continue
-            status = evaluate_broker_calendar_day("ctp", day).status
-            if status == CalendarDecisionStatus.UNAVAILABLE:
+            status = is_trading_day(day)
+            if status is None:
                 raise HTTPException(422, detail=f"{day} 缺少交易日历，请缩小日期范围")
-            if status == CalendarDecisionStatus.AVAILABLE_OPEN:
+            if status is True:
                 missing.append(day.isoformat())
     return {"local": local, "missing": missing}
 

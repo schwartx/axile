@@ -467,7 +467,7 @@ impl Account {
             return Ok(Some(deadline));
         }
         if !self.ledger.lock().session.has_outstanding() {
-            let delay = self.opening_delay()?;
+            let delay = self.opening_delay();
             if delay > 0. {
                 return Ok(Some(now + delay));
             }

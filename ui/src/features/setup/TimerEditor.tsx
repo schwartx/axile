@@ -25,7 +25,6 @@ import {
   cronToExpr,
   defaultTimerEditorState,
   resolveCronList,
-  type MarketSchedule,
   type TimerEditorState,
 } from '@/features/setup/cron'
 import { ScheduleFields } from '@/features/setup/ScheduleFields'
@@ -43,7 +42,7 @@ import {
 } from '@/features/setup/previewTimeline'
 import { previewSchedule, type SchedulePreview } from '@/lib/api/accounts'
 import { SIGNAL_BROKER } from '@/features/signal/signalData'
-import type { BrokerType } from '@/types/api'
+import type { BrokerType, Market } from '@/types/api'
 
 export type { TimerEditorState }
 
@@ -70,8 +69,7 @@ function ScheduleSwitchRow({ label, description, checked, onChange }: {
 
 export interface TimerEditorProps {
   brokerType: BrokerType
-  scheduleBroker?: BrokerType
-  schedule: MarketSchedule
+  market: Market
   value: TimerEditorState
   onChange: (next: TimerEditorState | ((prev: TimerEditorState) => TimerEditorState)) => void
   /**
@@ -94,8 +92,8 @@ export interface TimerEditorProps {
  *
  * Parameters
  * ----------
- * schedule : MarketSchedule
- *     交易接口调度类型（决定预设与高级默认）。
+ * market : Market
+ *     选定市场及其调度规则。
  * value : TimerEditorState
  *     当前意图状态。
  * onChange : fn
@@ -104,7 +102,7 @@ export interface TimerEditorProps {
 function calendarSummary(preview: SchedulePreview | null): { text: string; warning: boolean } {
   if (!preview) return { text: '交易日历 · 正在判断', warning: false }
   const calendar = preview.calendar
-  if (calendar.requirement === 'not_required') return { text: '无需交易日历 · 24/7', warning: false }
+  if (calendar.requirement === 'not_required') return { text: '无规则限制', warning: false }
   if (calendar.availability === 'available') {
     const coverage = calendar.coverage_end ? ` · 覆盖至 ${calendar.coverage_end}` : ''
     return { text: `${calendar.label ?? '中国交易日历'} · 可用${coverage}`, warning: false }
@@ -116,7 +114,8 @@ function calendarSummary(preview: SchedulePreview | null): { text: string; warni
   }
 }
 
-export function TimerEditor({ brokerType, scheduleBroker = brokerType, schedule, value, onChange, layout = 'step', leading, scheduleSummary }: TimerEditorProps) {
+export function TimerEditor({ brokerType, market, value, onChange, layout = 'step', leading, scheduleSummary }: TimerEditorProps) {
+  const { id: marketId, schedule } = market
   const { kind: scheduleKind, night: nightSchedule } = schedule
   const v = value
   const signalBroker = brokerType === SIGNAL_BROKER
@@ -178,7 +177,7 @@ export function TimerEditor({ brokerType, scheduleBroker = brokerType, schedule,
   const cronExpr = rawErr ? '' : cronToExpr(cronList)
   const gmSessions = useMemo(() => gmTimerSessions(schedule, { gm_sessions: v.gm_sessions }), [schedule, v.gm_sessions])
   const sessionsKey = JSON.stringify(gmSessions)
-  const previewKey = scheduleBroker && cronExpr ? `${scheduleBroker}\u0000${cronExpr}\u0000${sessionsKey}` : ''
+  const previewKey = marketId && cronExpr ? `${marketId}\u0000${cronExpr}\u0000${sessionsKey}` : ''
   // 是否会发起预览请求（与下方 effect 的提前返回条件一致）：首帧据此直接上骨架，
   // 避免「占位文案 → 骨架 → 列表」三段跳闪。
   const expectPreview = Boolean(brokerType) && v.autoOn && !rawErr && Boolean(cronExpr)
@@ -261,7 +260,7 @@ export function TimerEditor({ brokerType, scheduleBroker = brokerType, schedule,
     const controller = new AbortController()
     const timer = window.setTimeout(() => {
       const limit = layout === 'page' ? previewLimitRef.current : PREVIEW_MIN_ITEMS
-      void previewSchedule(scheduleBroker, cronExpr, { limit, gm_sessions: gmSessions }, controller.signal)
+      void previewSchedule(marketId, cronExpr, { limit, gm_sessions: gmSessions }, controller.signal)
         .then((next) => {
           if (requestId !== previewRequestId.current) return
           previewResultKey.current = previewKey
@@ -281,7 +280,7 @@ export function TimerEditor({ brokerType, scheduleBroker = brokerType, schedule,
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [brokerType, scheduleBroker, v.autoOn, rawErr, cronExpr, layout, previewKey, previewRetry, gmSessions])
+  }, [brokerType, marketId, v.autoOn, rawErr, cronExpr, layout, previewKey, previewRetry, gmSessions])
 
   // 基础时间线独立于补发配置。仅为已显示的有效基础触发补算摘要，保留旧值直至结果就绪。
   useEffect(() => {
@@ -304,7 +303,7 @@ export function TimerEditor({ brokerType, scheduleBroker = brokerType, schedule,
       void (async () => {
         try {
           for (let start = 0; start < missing.length; start += 100) {
-            const response = await previewSchedule(scheduleBroker, cronExpr, {
+            const response = await previewSchedule(marketId, cronExpr, {
               gm_sessions: gmSessions,
               scheduled_ats: missing.slice(start, start + 100).map((item) => item.scheduled_at),
               supplement: { count: v.supN, interval_minutes: v.supM },
@@ -322,7 +321,7 @@ export function TimerEditor({ brokerType, scheduleBroker = brokerType, schedule,
       })()
     }, 250)
     return () => { window.clearTimeout(timer); controller.abort() }
-  }, [schedulePreview, previewKey, expectPreview, scheduleBroker, cronExpr, v.supN, v.supM, supplementPreviewRetry, gmSessions])
+  }, [schedulePreview, previewKey, expectPreview, marketId, cronExpr, v.supN, v.supM, supplementPreviewRetry, gmSessions])
 
   const loadMore = useCallback(() => {
     const cursor = previewCursor
@@ -345,7 +344,7 @@ export function TimerEditor({ brokerType, scheduleBroker = brokerType, schedule,
     setPreviewLoadingMore(true)
     setPreviewMoreError(null)
     void previewSchedule(
-      scheduleBroker,
+      marketId,
       cronExpr,
       { after: cursor, limit: previewTargetRows, gm_sessions: gmSessions },
       controller.signal,
@@ -370,7 +369,7 @@ export function TimerEditor({ brokerType, scheduleBroker = brokerType, schedule,
     rawErr,
     cronExpr,
     previewKey,
-    scheduleBroker,
+    marketId,
     gmSessions,
     previewTargetRows,
     previewCursor,

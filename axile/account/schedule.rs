@@ -12,8 +12,9 @@ use super::{
 use axile_accounting::china_futures::{MARKET_WINDOWS, NIGHT};
 use chrono::Duration;
 pub(super) use cron::Cron;
-use market::{contains, midnight, minute, time};
-pub(super) use market::{futures_valuation_window, trading_day, Market};
+use market::{contains, minute};
+use axile_accounting::market::{midnight, time, MarketSchedule, MarketSession};
+pub(super) use market::{futures_valuation_window, trading_day};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -88,7 +89,7 @@ fn next_fee_preheat(now: Local) -> Local {
         .unwrap()
 }
 
-fn effective(config: &Value, broker: &str, stock: bool) -> Result<String> {
+fn effective(config: &Value, schedule: MarketSchedule) -> Result<String> {
     let mut text = config["cron_expr"]
         .as_str()
         .unwrap_or_default()
@@ -97,9 +98,9 @@ fn effective(config: &Value, broker: &str, stock: bool) -> Result<String> {
     if text.is_empty() {
         return Ok(String::new());
     }
-    if stock {
+    if schedule == MarketSchedule::CnStock {
         for (name, start, _) in axile_accounting::china_stock::SPECIAL {
-            let session = &config["broker_options"][broker][name];
+            let session = &config["broker_options"]["gm"][name];
             if session["enabled"] == true {
                 let at = session["time"]
                     .as_str()
@@ -137,13 +138,8 @@ impl Account {
         let now = self.clock.shanghai();
         let config = self.config.lock().unwrap();
         let enabled = config["is_started"] == true;
-        let broker = self.market_broker(&config)?;
         let expression = if enabled && !config["portfolio_id"].is_null() {
-            effective(
-                &config,
-                &broker,
-                self.settings["brokers"][&broker]["session"] == "cn_stock",
-            )?
+            effective(&config, self.market_schedule)?
         } else {
             String::new()
         };
@@ -154,7 +150,7 @@ impl Account {
         }
         state.expression = expression;
         state.fee_preheat = (enabled
-            && self.descriptor()["session"] == "cn_futures"
+            && self.market_schedule == MarketSchedule::CnFutures
             && self.descriptor()["settlement_queries"] == true)
             .then(|| next_fee_preheat(now));
         state.step = None;
@@ -256,7 +252,7 @@ impl Account {
                 let start = midnight(now) + Duration::minutes(i64::from(open));
                 if self.ready()?
                     && now <= start - Duration::minutes(3)
-                    && self.market(start, false)?.allows(start)
+                    && self.market(start, false).allows(start)
                 {
                     self.preheat_fees()?;
                 }
@@ -305,7 +301,7 @@ impl Account {
         self: &Arc<Self>,
         permits: (Permit, Permit),
         point: Local,
-        market: Market,
+        market: MarketSession,
         step: Option<String>,
     ) -> Result<()> {
         let command = step.clone().unwrap_or_else(|| {
@@ -323,16 +319,17 @@ impl Account {
         }
     }
 
-    fn scheduled_market(&self, point: Local, now: Local) -> Result<Option<Market>> {
-        let market = self.market(point, false)?;
+    fn scheduled_market(&self, point: Local, now: Local) -> Result<Option<MarketSession>> {
+        let market = self.market(point, false);
         if market.allows(now) {
             return Ok(Some(market));
         }
+        let (calendar_id, label) = market.schedule.calendar().unwrap();
         db::record_schedule_skip(
             &self.path,
-            &json!({"account_id":self.account_id,"broker_type":market.broker,
-            "triggered_at":iso(point),"calendar_id":market.calendar,"calendar_day":market.day.to_string(),
-            "calendar_label":market.label,"reason_code":if market.status=="unavailable" {"CALENDAR.UNAVAILABLE"}else{market.reason}}),
+            &json!({"account_id":self.account_id,"broker_type":self.broker_type,
+            "triggered_at":iso(point),"calendar_id":calendar_id,"calendar_day":market.day.to_string(),
+            "calendar_label":label,"reason_code":market.reason}),
         )?;
         Ok(None)
     }

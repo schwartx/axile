@@ -128,6 +128,12 @@ export interface SimulationAccount {
   short_leverage: number
 }
 
+export interface Market {
+  id: string
+  label: string
+  schedule: MarketSchedule
+}
+
 export interface BrokerCapability {
   realtime_equity?: boolean
   equity_help?: string
@@ -151,16 +157,10 @@ export interface BrokerCapability {
   missing_packages: string[]
   /** 安装该交易接口依赖所用 extra 名（`uv sync --extra <extra>`）。 */
   install_extra: string | null
-  calendar: {
-    calendar_id: string
-    label: string
-  } | null
   portfolio: {
-    market_label: string
     example_symbols: string[]
   } | null
-  market: string | null
-  schedule: MarketSchedule
+  market: Market | null
   currency: string
   units: {
     quantity_kind: 'share' | 'contract' | 'base_asset' | 'custom'

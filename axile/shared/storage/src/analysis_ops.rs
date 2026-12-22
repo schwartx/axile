@@ -1,9 +1,8 @@
-//! 分析准备和提交确认；交易接口 SDK 计算在 Python、数据库事务之外完成。
+//! 按账户、源版本和计算版本核对分析提交。
 
 use std::path::Path;
 
-use chrono::NaiveDate;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 
 use crate::error::AnalysisError;
@@ -28,122 +27,6 @@ fn text<'a>(request: &'a Value, key: &str) -> Result<&'a str, AnalysisError> {
         .get(key)
         .and_then(Value::as_str)
         .ok_or_else(|| invalid(&format!("{key} must be a string")))
-}
-
-fn read_context(connection: &Connection, account: i64) -> Result<Value, AnalysisError> {
-    let metadata = connection
-        .query_row(
-            "SELECT a.broker_type,s.backtest FROM account a
-             LEFT JOIN account_settings s ON s.account_id=a.id WHERE a.id=?1",
-            [account],
-            |row| {
-                Ok((
-                    row.get::<_, Option<String>>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                ))
-            },
-        )
-        .optional()
-        .map_err(database_error)?;
-    let Some((broker_type, settings)) = metadata else {
-        return Ok(Value::Null);
-    };
-    let settings: Value = settings
-        .as_deref()
-        .map(serde_json::from_str)
-        .transpose()
-        .map_err(|error| AnalysisError::new("ANALYSIS_DATABASE", error.to_string()))?
-        .unwrap_or(Value::Null);
-    let (first, last) = crate::performance::bounds(connection, account).map_err(database_error)?;
-    let day = |time: i64| crate::time_us::local_datetime(time).map(|v| v.date());
-    let mut first = first.map(day).transpose().map_err(AnalysisError::from)?;
-    let last = last.map(day).transpose().map_err(AnalysisError::from)?;
-    if let Some(state) = crate::analysis::state(connection, account, "all")? {
-        let dirty: Option<i64> = connection
-            .query_row(
-                "SELECT dirty_record FROM account_analysis WHERE account_id=?1",
-                [account],
-                |r| r.get(0),
-            )
-            .map_err(database_error)?;
-        if dirty.is_none_or(|id| id > state.max_id) {
-            if let Some(day) = state.current_day {
-                first = Some(
-                    NaiveDate::parse_from_str(&day, "%Y-%m-%d")
-                        .map_err(|e| invalid(&e.to_string()))?,
-                );
-            }
-        }
-    }
-    Ok(json!({"broker_type": broker_type, "settings": settings,
-        "first_day": first, "last_day": last}))
-}
-
-pub fn context(path: &str, request: &Value) -> Result<Value, AnalysisError> {
-    let account = integer(request, "account_id")?;
-    crate::with_read_snapshot(Path::new(path), |connection| {
-        read_context(connection, account)
-    })
-}
-
-fn save_days(
-    connection: &Connection,
-    broker_type: &str,
-    days: &[Value],
-) -> Result<Value, AnalysisError> {
-    let mut statement = connection
-        .prepare(
-            "INSERT INTO analysis_calendar_day(broker_type,day,status,calendar_id,label)
-             VALUES(?1,?2,?3,?4,?5) ON CONFLICT(broker_type,day) DO UPDATE SET
-             status=excluded.status,calendar_id=excluded.calendar_id,label=excluded.label",
-        )
-        .map_err(database_error)?;
-    for row in days {
-        let day = text(row, "day")?;
-        if NaiveDate::parse_from_str(day, "%Y-%m-%d")
-            .map(|date| date.to_string() != day)
-            .unwrap_or(true)
-        {
-            return Err(invalid("day must be YYYY-MM-DD"));
-        }
-        let status = text(row, "status")?;
-        if ![
-            "available_open",
-            "available_closed",
-            "unavailable",
-            "not_required",
-            "unregistered",
-        ]
-        .contains(&status)
-        {
-            return Err(invalid("invalid calendar status"));
-        }
-        let optional = |key| match row.get(key) {
-            None | Some(Value::Null) => Ok(None),
-            Some(Value::String(value)) => Ok(Some(value.as_str())),
-            _ => Err(invalid(&format!("{key} must be a string or null"))),
-        };
-        statement
-            .execute(params![
-                broker_type,
-                day,
-                status,
-                optional("calendar_id")?,
-                optional("label")?
-            ])
-            .map_err(database_error)?;
-    }
-    Ok(json!(days.len()))
-}
-
-pub fn save_calendar(path: &str, request: &Value) -> Result<Value, AnalysisError> {
-    let broker_type = text(request, "broker_type")?;
-    let days = request
-        .get("days")
-        .and_then(Value::as_array)
-        .ok_or_else(|| invalid("days must be an array"))?;
-    let connection = crate::writer_scope::open_writer(Path::new(path))?;
-    crate::writer_scope::immediate(&connection, || save_days(&connection, broker_type, days))
 }
 
 fn committed(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {

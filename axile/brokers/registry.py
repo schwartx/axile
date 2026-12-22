@@ -7,6 +7,7 @@ from threading import RLock
 
 from axile.brokers.connection_progress import connection_progress_scope
 from axile.brokers.contracts import BrokerPlugin
+from axile.shared.market import Market, MarketSchedule
 from axile.shared.serialization import from_payload, parse_input
 
 ENTRY_POINT_GROUP = "axile.brokers"
@@ -35,6 +36,12 @@ def _register_unchecked(plugin: BrokerPlugin, *, source: str) -> None:
         raise DuplicateBrokerError(
             f"交易接口 {broker_type!r} 重复注册：已有 {existing.bind_broker!r}，新来源为 {source}"
         )
+    market = plugin.descriptor.market
+    if market is not None:
+        for registered in _registry.values():
+            other = registered.descriptor.market
+            if other and other.id == market.id and other != market:
+                raise ValueError(f"市场 {market.id!r} 的名称或交易时段规则不一致")
     _registry[broker_type] = plugin
 
 
@@ -180,6 +187,28 @@ def list_brokers() -> tuple[BrokerPlugin, ...]:
     """
     _ensure_loaded()
     return tuple(_registry.values())
+
+
+def find_market(market_id: str | None) -> Market | None:
+    """展示历史记录时，原市场插件可能已卸载。"""
+    for plugin in list_brokers():
+        market = plugin.descriptor.market
+        if market and market.id == market_id:
+            return market
+    return None
+
+
+def get_market(market_id: str) -> Market:
+    """按稳定 ID 查找市场，未注册的市场不能按无规则限制处理。"""
+    market = find_market(market_id)
+    if market is None:
+        raise ValueError(f"未注册市场 {market_id!r}")
+    return market
+
+
+def market_schedules() -> dict[str, MarketSchedule]:
+    """账户、预览和绩效使用相同的市场规则。"""
+    return {market.id: market.schedule for plugin in list_brokers() if (market := plugin.descriptor.market)}
 
 
 def get_registered_broker_entry_point(broker_type: str) -> metadata.EntryPoint | None:

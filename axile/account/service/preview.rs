@@ -1,4 +1,5 @@
 //! 试算和正式执行使用同一套目标精度、合约窗口和账本定量。
+use axile_accounting::market::MarketSchedule;
 use super::{db, encode, pb, Account, Error, Result};
 use crate::runtime::execution::{normalize, output::sizing_row, planning};
 use axile_accounting::conclusion;
@@ -121,7 +122,7 @@ impl Account {
         let (product_controls, trade_keys) = self.resolve_symbols(facts)?;
         let held = self.ledger.read(|book| book.held_symbols())?;
         let mut closed = planning::codes(facts, "portfolio_closed_symbols");
-        let futures = self.descriptor()["session"] == "cn_futures";
+        let futures = self.market_schedule == MarketSchedule::CnFutures;
         let mut others: BTreeSet<_> = held
             .iter()
             .chain(facts["curr_target"].as_object().unwrap().keys())
@@ -138,7 +139,7 @@ impl Account {
                 .filter(|s| !closed.contains(s))
                 .collect();
             let allowed =
-                planning::deadlines(self.market(now, false)?.window(now), symbols.clone())
+                planning::deadlines(&self.market(now, false), now, symbols.clone())
                     .map_err(Error::invalid)?;
             closed.extend(symbols.into_iter().filter(|s| !allowed.contains_key(s)));
         }
@@ -170,7 +171,7 @@ impl Account {
                     .remove(&symbol)
                     .ok_or_else(|| Error::invalid("定量结果缺失"))?
             };
-            delta(&mut row, self.descriptor()["session"] == "cn_stock");
+            delta(&mut row, self.market_schedule == MarketSchedule::CnStock);
             rows.push(row);
         }
         for symbol in others {

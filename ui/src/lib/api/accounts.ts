@@ -197,13 +197,13 @@ export function getNextRun(id: number, signal?: AbortSignal): Promise<AccountNex
 
 /** 只读预览未来原始 Cron 触发点及其日历动作；after 严格续接其后的时间线。 */
 export function previewSchedule(
-  brokerType: string,
+  market: string,
   cronExpr: string,
   params: { after?: string | null; limit?: number; scheduled_ats?: string[]; gm_sessions?: GMSessions | null; supplement?: { count: number; interval_minutes: number } | null } = {},
   signal?: AbortSignal,
 ): Promise<SchedulePreview> {
   return apiSend<SchedulePreview>('POST', '/account/schedule-preview', {
-    broker_type: brokerType,
+    market,
     cron_expr: cronExpr,
     broker_options: params.gm_sessions ? { gm: params.gm_sessions } : {},
     supplement: params.supplement ?? null,

@@ -347,8 +347,6 @@ business_operations! { register_business_operations, business_operation, PyAny;
     persist_execution_state => crate::execution_ops::persist_execution_state,
     asset_snapshot_write => crate::asset_ops::asset_snapshot_write,
     asset_snapshot_latest => crate::asset_ops::asset_snapshot_latest,
-    analysis_context => crate::analysis_ops::context,
-    analysis_calendar_save => crate::analysis_ops::save_calendar,
     analysis_commit_confirmed => crate::analysis_ops::commit_confirmed,
     settlement_fees => crate::analysis::settlement::save,
     income_statement => crate::analysis::income::operation,
@@ -441,9 +439,10 @@ macro_rules! detached_operations {
 
 store_operations! { register_store_bytes, json_bytes, PyBytes;
     /// 同步计算账户绩效;费率从账户行读取，资金权重使用固定的 cs 口径。
-    #[pyo3(signature = (store, account_id, range=None, include_backtest=true, verify_source=false, expected_source_version=None))]
+    #[pyo3(signature = (store, account_id, markets, range=None, include_backtest=true, verify_source=false, expected_source_version=None))]
     account_performance(
         account_id: i64,
+        markets: std::collections::HashMap<String, String>,
         range: Option<&str>,
         include_backtest: bool,
         verify_source: bool,
@@ -473,7 +472,7 @@ store_operations! { register_store_bytes, json_bytes, PyBytes;
                 range,
                 include_backtest,
                 // 响应契约包含 bindings 与 calendar,同步计算按带元数据口径返回。
-                include_metadata: true,
+                metadata_markets: Some(serde_json::json!(markets)),
                 require_observation_facts: false,
                 expected_source_version: if verify_source {
                     SourceVersionCheck::Version(expected_source_version)

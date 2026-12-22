@@ -4,6 +4,7 @@ pub mod calendar;
 pub mod china_futures;
 pub mod china_stock;
 pub mod futures;
+pub mod market;
 mod holding;
 pub use holding::{Holding, Quote};
 mod ledger;

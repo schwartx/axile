@@ -428,7 +428,7 @@ mod tests {
                 account_id: 1,
                 range: None,
                 include_backtest: true,
-                include_metadata: false,
+                metadata_markets: None,
                 require_observation_facts: true,
                 expected_source_version: SourceVersionCheck::Skip,
                 backtest_fee_rate: 0.0,

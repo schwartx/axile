@@ -168,12 +168,7 @@ fn runnable_group(
     {
         return Ok(None);
     }
-    let broker_type = text(&account, "broker_type")?;
-    Ok(matches!(
-        request["calendar_status_by_broker"][broker_type].as_str(),
-        Some("available_open" | "not_required")
-    )
-    .then_some(group))
+    Ok((request["market_open"] == true).then_some(group))
 }
 
 pub fn create_group(path: &str, request: &Value) -> Result<Value, AnalysisError> {

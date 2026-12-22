@@ -14,7 +14,7 @@ export function SignalAssetsSetup({ value, errors, showErrors, market, heading, 
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
     {heading}
     <div className="min-h-0 flex-1 overflow-y-auto">
-      <SignalManualAssets value={value} stockFollow={market === 'A股'} domestic={market === '期货'} errors={showErrors ? errors : undefined} onChange={onChange} />
+      <SignalManualAssets value={value} stockFollow={market === 'cn_stock'} domestic={market === 'cn_futures'} errors={showErrors ? errors : undefined} onChange={onChange} />
     </div>
     {footer}
   </div>

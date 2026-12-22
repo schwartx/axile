@@ -304,23 +304,27 @@ fn is_receiver(c: &Connection) -> Result<bool, AnalysisError> {
     Ok(receiver)
 }
 
-// 主键随表变化。只更新与上次接收内容一致的校验记录，独立修改仍会触发冲突。
 pub(crate) fn ownership_hashes(c: &Connection, before: bool) -> Result<(), AnalysisError> {
+    migration_hashes(c, before, &[
+        ("account_trade", "account_id,trade_key"),
+        ("account_income_adjustment", "account_id,external_id"),
+        ("execution_extension", "record_id"),
+    ])
+}
+
+// 只更新与上次接收内容一致的校验记录，独立修改仍会触发冲突。
+pub(crate) fn migration_hashes(c: &Connection, before: bool, tables: &[(&str, &str)]) -> Result<(), AnalysisError> {
     if !is_receiver(c)? {
         return Ok(());
     }
     register_transfer_hash(c)?;
     if before {
         c.execute_batch(
-            "CREATE TEMP TABLE trade_receipts(name TEXT,k TEXT, PRIMARY KEY(name,k)) WITHOUT ROWID",
+            "CREATE TEMP TABLE migration_receipts(receipt_table TEXT,receipt_key TEXT, PRIMARY KEY(receipt_table,receipt_key)) WITHOUT ROWID",
         )
         .map_err(err)?;
     }
-    for (table, key) in [
-        ("account_trade", "account_id,trade_key"),
-        ("account_income_adjustment", "account_id,external_id"),
-        ("execution_extension", "record_id"),
-    ] {
+    for &(table, key) in tables {
         let cols: String = c
             .query_row(
                 "SELECT group_concat(name,',' ORDER BY cid) FROM pragma_table_info(?1)",
@@ -329,14 +333,14 @@ pub(crate) fn ownership_hashes(c: &Connection, before: bool) -> Result<(), Analy
             )
             .map_err(err)?;
         let query = if before {
-            format!("INSERT INTO trade_receipts SELECT ?1,row_key FROM {table} JOIN transfer_rows ON table_name=?1 AND row_key=json_array({key}) WHERE row_hash=transfer_hash(json_array({cols}))")
+            format!("INSERT INTO migration_receipts SELECT ?1,row_key FROM {table} JOIN transfer_rows ON table_name=?1 AND row_key=json_array({key}) WHERE row_hash=transfer_hash(json_array({cols}))")
         } else {
-            format!("UPDATE transfer_rows SET row_hash=transfer_hash(json_array({cols})) FROM {table} JOIN trade_receipts ON name=?1 AND k=json_array({key}) WHERE table_name=name AND row_key=k")
+            format!("UPDATE transfer_rows SET row_hash=transfer_hash(json_array({cols})) FROM {table} JOIN migration_receipts ON receipt_table=?1 AND receipt_key=json_array({key}) WHERE table_name=receipt_table AND row_key=receipt_key")
         };
         c.execute(&query, [table]).map_err(err)?;
     }
     if !before {
-        c.execute_batch("DROP TABLE trade_receipts").map_err(err)?;
+        c.execute_batch("DROP TABLE migration_receipts").map_err(err)?;
     }
     Ok(())
 }

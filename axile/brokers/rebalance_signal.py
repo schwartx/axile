@@ -11,40 +11,33 @@ from axile.brokers.contracts import (
     BrokerDescriptor,
     BrokerLeverage,
     BrokerPlugin,
-    BrokerSchedule,
 )
 from axile.brokers.gm_market_data import GMMarketDataConfig
 from axile.brokers.market_data import MarketDataConfiguration
 from axile.brokers.registry import list_brokers
 from axile.shared._native._trading import Position
+from axile.shared.market import CN_FUTURES, CN_STOCK
 from axile.shared.models.account_config import BaseAccountConfig, validate_connection_endpoint
 from axile.shared.order_param_model import OrderParamModel
 
 SIGNAL_BROKER = "rebalance_signal"
 SIGNAL_EVENT = "signal.calculated"
 TUSHARE_API_URL = "https://api.tushare.pro"
-_QUOTE_MARKETS = {"gm": "ashare", "tushare": "ashare", "ctp": "ctp", "tq": "ctp"}
+_QUOTE_MARKETS = {"gm": CN_STOCK, "tushare": CN_STOCK, "ctp": CN_FUTURES, "tq": CN_FUTURES}
 
 
 def signal_market_descriptor(market: str) -> BrokerDescriptor:
-    """按组合使用的市场名称获取交易接口声明的市场规则。"""
+    """按信号市场取得行情和合约参数能力。"""
     for plugin in list_brokers():
         descriptor = plugin.descriptor
-        if descriptor.market and descriptor.portfolio and descriptor.portfolio.market_label == market:
+        if descriptor.market and descriptor.portfolio and descriptor.market.id == market:
             return descriptor
     raise ValueError("请选择已注册的调仓信号市场")
 
 
 def signal_order_model(descriptor: BrokerDescriptor) -> OrderParamModel:
     """股票按买卖方向下单，合约按持仓方向下单。"""
-    return OrderParamModel.DIRECTIONAL if descriptor.market == "ashare" else OrderParamModel.POSITION_SIDE
-
-
-def schedule_broker(account) -> str:
-    """本地柜台按所选市场的交易日和时段执行。"""
-    if account.broker_type == SIGNAL_BROKER:
-        return signal_market_descriptor(account.market).broker_type
-    return account.broker_type
+    return OrderParamModel.DIRECTIONAL if descriptor.market == CN_STOCK else OrderParamModel.POSITION_SIDE
 
 
 class SignalAccountContext(TypedDict):
@@ -233,7 +226,6 @@ def signal_plugin() -> BrokerPlugin:
             ),
             leverage=BrokerLeverage(min=0, max=125, step=0.1),
             account_form=BrokerAccountForm(),
-            schedule=BrokerSchedule(kind="continuous"),
             portfolio=None,
         ),
         account_config_model=SignalAccountConfig,

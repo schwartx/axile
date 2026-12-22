@@ -1,3 +1,4 @@
+import { marketLabel } from '@/stores/brokers'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { python } from '@codemirror/lang-python'
 import { Copy, X } from 'lucide-react'
@@ -67,7 +68,7 @@ export function PortfolioCodePreview({ portfolio, selected, onClose, onSelect }:
         <div className="flex flex-none items-center gap-3 border-b border-line px-5 py-4">
           <div className="min-w-0 flex-1">
             <h2 id="portfolio-code-title" className="text-[17px] font-[620]"><OverflowText text={portfolio.name} /></h2>
-            <p className="mt-1 text-[13px] text-ink-3">{portfolio.market} · 策略代码 · 只读</p>
+            <p className="mt-1 text-[13px] text-ink-3">{marketLabel(portfolio.market)} · 策略代码 · 只读</p>
           </div>
           <button type="button" onClick={() => void copy()} disabled={!code.trim()} className="inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-2 text-sm text-ink-2 focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-45"><Copy size={15} aria-hidden />复制</button>
           <button type="button" autoFocus aria-label="关闭代码预览" onClick={() => dismiss()} className="rounded-lg p-2 text-ink-2 hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"><X size={20} aria-hidden /></button>

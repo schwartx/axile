@@ -1,4 +1,4 @@
-//! 交易接口描述中的快捷时点。界面只负责选择模板及拼装 Cron。
+//! 市场规则生成的快捷时点。界面只负责选择模板及拼装 Cron。
 use axile_accounting::{
     china_futures::{MARKET_WINDOWS, NIGHT},
     china_stock::{REGULAR, SPECIAL},
@@ -62,6 +62,7 @@ pub(in crate::runtime) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ];
     let futures = json!({
         "kind": "cn_futures",
+        "day": day(&MARKET_WINDOWS[..2], FUTURES_BAR_CLOSE - 5, true),
         "windows": windows(&MARKET_WINDOWS),
         "night": {
             "label": "夜盘",
@@ -71,19 +72,13 @@ pub(in crate::runtime) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
             "m60": rhythm(&[NIGHT], 60, true)
         }
     });
-    let days = json!({
-        "cn_stock": day(&REGULAR, SPECIAL[2].2 - 10, false),
-        "cn_futures": day(&MARKET_WINDOWS[..2], FUTURES_BAR_CLOSE - 5, true)
+    let schedules = json!({
+        "cn_stock": {
+            "kind": "cn_stock", "windows": windows(&stock),
+            "day": day(&REGULAR, SPECIAL[2].2 - 10, false),
+        },
+        "cn_futures": futures,
+        "unrestricted": {"kind": "unrestricted"},
     });
-    m.add("CN_FUTURES_SCHEDULE", json_to_py(m.py(), &futures)?)?;
-    m.add(
-        "CN_STOCK_SCHEDULE",
-        json_to_py(
-            m.py(),
-            &json!({
-                "kind": "cn_stock", "windows": windows(&stock),
-            }),
-        )?,
-    )?;
-    m.add("DAY_SCHEDULES", json_to_py(m.py(), &days)?)
+    m.add("MARKET_SCHEDULES", json_to_py(m.py(), &schedules)?)
 }

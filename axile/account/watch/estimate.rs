@@ -121,7 +121,7 @@ fn positions(
 
 impl Account {
     pub(super) fn estimate(&self, subscribed: bool) -> Result<Value> {
-        if self.descriptor()["realtime_equity"] != true {
+        if self.descriptor()["valuation"].is_null() {
             return Ok(Value::Null);
         }
         if self.broker.selects_equity() {
@@ -137,10 +137,10 @@ impl Account {
             return Ok(Value::Null);
         }
         let quotes = self.quotes.lock().unwrap().clone();
-        match self.descriptor()["session"].as_str() {
-            Some("cn_futures") => return self.futures_estimate(&quotes),
-            Some("continuous") => return wallet(&quotes, &self.ledger, self.clock.ms()),
-            Some("cn_stock") => {}
+        match self.descriptor()["valuation"].as_str() {
+            Some("futures") => return self.futures_estimate(&quotes),
+            Some("wallet") => return wallet(&quotes, &self.ledger, self.clock.ms()),
+            Some("stock") => {}
             _ => return Ok(Value::Null),
         }
         let point = self.clock.shanghai();

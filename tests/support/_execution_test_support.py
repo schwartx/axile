@@ -12,7 +12,7 @@ def create_account(path, *, broker_type="ctp", **overrides):
     account = Account(
         id=1,
         name=f"{broker_type}-sim",
-        market="期货",
+        market="cn_futures",
         broker_type=broker_type,
         is_started=True,
         brokerage=broker_type,
@@ -31,7 +31,7 @@ def scheduled_account(path):
     sql(
         path,
         "INSERT INTO portfolio (id,name,market,custom_calc_py_code,created_at_us,updated_at_us) VALUES (1,?,?,?,?,?)",
-        ("test", "期货", "def calculate_portfolio(context): return {}", 0, 0),
+        ("test", "cn_futures", "def calculate_portfolio(context): return {}", 0, 0),
     )
     create_account(path, portfolio_id=1, cron_expr="*/15 * * * *", supplement={"count": 1, "interval_minutes": 1})
 
@@ -74,7 +74,7 @@ def seed_execution(path, execution_id, now, *, supplement=False):
         "supplement_step_id": step_id,
         "created_at": now,
         "now": now,
-        "calendar_status_by_broker": {"ctp": "available_open"},
+        "market_open": True,
     }
     native_store_call(path, "execution_accepted", request)
     if supplement:

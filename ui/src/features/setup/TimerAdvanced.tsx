@@ -153,7 +153,7 @@ export function TimerAdvanced({ schedule, rules, selectedId, onChangeRules }: Ti
   const selected = rules.find((r) => r.id === selectedId) ?? rules[0]
   const showTime = selected?.freq === 'd1'
   const showAnchor =
-    schedule.kind !== 'continuous' &&
+    schedule.kind !== 'unrestricted' &&
     selected != null &&
     (selected.freq === 'd1' || selected.freq === 'm240') &&
     !isValidTime(selected.time)
@@ -173,7 +173,7 @@ export function TimerAdvanced({ schedule, rules, selectedId, onChangeRules }: Ti
     if (v === 'd1') {
       const time = isValidTime(selected.time)
         ? selected.time
-        : schedule.kind === 'continuous'
+        : schedule.kind === 'unrestricted'
           ? '08:00'
           : selected.time || schedule.day.open[0]
       replaceSelected({ freq: v, time, draft: !isValidTime(time) })

@@ -23,7 +23,8 @@ use super::{
     price,
     quota::dispatch,
 };
-use super::{db, id, pb, schedule::Market, Account, Error, Permit, Result, Topic};
+use super::{db, id, pb, Account, Error, Permit, Result, Topic};
+use axile_accounting::market::MarketSession;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -116,7 +117,7 @@ impl Account {
         self: &Arc<Self>,
         command: Command,
         permits: Result<(Permit, Permit)>,
-        scheduled: Option<Market>,
+        scheduled: Option<MarketSession>,
     ) -> Result<pb::ExecutionAccepted> {
         let request = command.request;
         let previous = self.receipt(&request.command_id)?;
@@ -134,7 +135,7 @@ impl Account {
         let key = id();
         let market = match scheduled {
             Some(m) => m,
-            None => self.market(self.clock.shanghai(), clear)?,
+            None => self.market(self.clock.shanghai(), clear),
         };
         let timestamp = self.clock.now();
         let progress = pb::Progress {
@@ -153,7 +154,7 @@ impl Account {
             "supplement_step_id":request.supplement_step_id,"algorithm":self.admission_algorithm(clear),
         });
         if request.supplement_step_id.is_some() {
-            market.stamp(self, &mut data);
+            self.stamp_market(&market, &mut data);
             data["created_at"] = data["now"].clone();
         }
         match db::accept(&self.path, &data) {
@@ -332,7 +333,7 @@ impl Account {
     fn run_execution(
         &self,
         key: &str,
-        market: Market,
+        market: MarketSession,
         control: Arc<Control>,
     ) -> Result<()> {
         let row = self.receipt(key)?;

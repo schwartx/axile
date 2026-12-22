@@ -86,7 +86,7 @@ function brokerDraft(broker: BrokerCapability) {
     shortLeverage: String(broker.defaults.short_leverage),
     executionTimeout: String(broker.defaults.execution_timeout),
     clearTimeout: String(broker.defaults.clear_timeout),
-    ...initialTimerForSchedule(broker.schedule),
+    ...(broker.market && initialTimerForSchedule(broker.market.schedule)),
   }
 }
 
@@ -102,7 +102,8 @@ export function AcctBroker() {
   const refresh = useBrokerCatalogStore((state) => state.refresh)
 
   const selectBroker = (broker: BrokerCapability) => {
-    setAcct(brokerDraft(broker))
+    const sameMarket = selected?.market?.id === broker.market?.id
+    setAcct({ ...brokerDraft(broker), portfolioId: sameMarket ? acct.portfolioId : null })
   }
 
   // 目录就绪后，为空草稿或失效选择落到第一个可用交易接口。
@@ -477,7 +478,8 @@ export function AcctConnect() {
 export function AcctPortfolio() {
   const { acct, setAcct } = useWizardStore()
   const portfolios = useDomainStore((s) => s.portfolios)
-  const list = portfolios ?? []
+  const marketId = useBrokerDescriptor(acct.broker_type)?.market?.id
+  const list = portfolios?.filter((item) => item.market === marketId) ?? []
   const [createOpen, setCreateOpen] = useState(false)
 
   return (
@@ -488,7 +490,7 @@ export function AcctPortfolio() {
             <NoPortfolioButton selected={acct.portfolioId == null} onSelect={() => setAcct({ portfolioId: null })} />
           </div>
           <div className="grid grid-cols-1 gap-3">
-            <PortfolioChoiceList selectedId={acct.portfolioId} onSelect={(portfolioId) => setAcct({ portfolioId })} />
+            <PortfolioChoiceList market={marketId} selectedId={acct.portfolioId} onSelect={(portfolioId) => setAcct({ portfolioId })} />
             <button
               type="button"
               onClick={() => setCreateOpen(true)}
@@ -505,6 +507,7 @@ export function AcctPortfolio() {
       </div>
       <WizardNav prevTo="/setup/acct/connect" nextTo="/setup/acct/trade" nextDisabled={acct.portfolioId != null && !list.some((p) => p.id === acct.portfolioId)} />
       <CreatePortfolioModal
+        accountMarket={marketId}
         open={createOpen}
         onClose={() => setCreateOpen(false)}
         onCreated={(created) => {
@@ -627,7 +630,8 @@ export function AcctTrade() {
 export function AcctTimer() {
   const { acct, setAcct } = useWizardStore()
   const descriptor = useBrokerDescriptor(acct.broker_type)
-  const schedule = descriptor?.schedule
+  const market = descriptor?.market
+  const schedule = market?.schedule
 
   const timerValue: TimerEditorState = {
     autoOn: acct.autoOn,
@@ -655,7 +659,7 @@ export function AcctTimer() {
       {schedule ? (
         <TimerEditor
           brokerType={acct.broker_type}
-          schedule={schedule}
+          market={market}
           value={timerValue}
           layout="page"
           leading={heading}
@@ -676,7 +680,8 @@ export function AcctConfirm() {
   const navigate = useNavigate()
   const toast = useToastStore((s) => s.toast)
   const descriptor = useBrokerDescriptor(acct.broker_type)
-  const schedule = descriptor?.schedule
+  const market = descriptor?.market
+  const schedule = market?.schedule
   const showShortLeverage = descriptor?.ui.show_short_leverage ?? true
   const [createError, setCreateError] = useState<Error | null>(null)
 
@@ -690,10 +695,10 @@ export function AcctConfirm() {
     : scheduleDescription ?? '自定义执行节奏'
   const [scheduleFires, setScheduleFires] = useState<string[]>([])
   useEffect(() => {
-    if (!acct.autoOn || scheduleDescription || !cronExpr) return
+    if (!market || !acct.autoOn || scheduleDescription || !cronExpr) return
     const controller = new AbortController()
     const gm_sessions = acct.broker_type === 'gm' ? acct.gm_sessions : null
-    void previewSchedule(acct.broker_type, cronExpr, { limit: 3, gm_sessions }, controller.signal)
+    void previewSchedule(market.id, cronExpr, { limit: 3, gm_sessions }, controller.signal)
       .then(({ items, evaluated_at }) => {
         if (controller.signal.aborted) return
         const now = Date.parse(evaluated_at)
@@ -703,7 +708,7 @@ export function AcctConfirm() {
       })
       .catch(() => { if (!controller.signal.aborted) setScheduleFires([]) })
     return () => controller.abort()
-  }, [acct.autoOn, acct.broker_type, acct.gm_sessions, cronExpr, scheduleDescription])
+  }, [acct.autoOn, acct.broker_type, acct.gm_sessions, cronExpr, scheduleDescription, market])
 
   const intentText = algorithmSummary(acct.algorithm)
   const levText = showShortLeverage
@@ -713,7 +718,7 @@ export function AcctConfirm() {
   const submit = async () => {
     setCreateError(null)
     try {
-      if (!descriptor) {
+      if (!market || !descriptor) {
         toast('交易接口描述尚未加载，请稍后重试')
         return
       }
@@ -742,7 +747,7 @@ export function AcctConfirm() {
       }
       const account = await createAccount({
         name: acct.name,
-        market: descriptor.portfolio?.market_label ?? '',
+        market: market.id,
         broker_type: acct.broker_type,
         account_control_preset: descriptor.defaults.account_control_preset,
         account_control_override: null,

@@ -1,5 +1,6 @@
 //! 组合只交付原始目标。算法选择、精度、启动事务、输入冻结和结果提交由账户决定。
-use super::{db, Account, Control, Error, Market, Result};
+use super::{db, Account, Control, Error, Result};
+use axile_accounting::market::{MarketSession, MarketSchedule, CalendarStatus};
 use super::{context::StockSession, driver, planning};
 use pyo3::{Py, Python};
 use axile_accounting::conclusion;
@@ -29,9 +30,9 @@ impl<'a> Trade<'a> {
         }
     }
 
-    pub fn run(&mut self, market: Market) -> Result<()> {
+    pub fn run(&mut self, market: MarketSession) -> Result<()> {
         let account = self.account;
-        let outcome = if market.status == "unavailable" {
+        let outcome = if market.status == CalendarStatus::Unavailable {
             Err(Error::invalid("交易日历不可用，无法确认交易时段"))
         } else if !market.allows(account.clock.shanghai()) {
             let (code, issue) = account.ledger.lock().closed_reason(false);
@@ -64,7 +65,7 @@ impl<'a> Trade<'a> {
         }
     }
 
-    fn connected(&mut self, market: &Market) -> Result<Option<Value>> {
+    fn connected(&mut self, market: &MarketSession) -> Result<Option<Value>> {
         let account = self.account;
         account.current()?;
         account.connect(false, false)?;
@@ -129,7 +130,7 @@ impl<'a> Trade<'a> {
     fn prepare(
         &mut self,
         config: &Value,
-        market: &Market,
+        market: &MarketSession,
     ) -> Result<Option<Value>> {
         let account = self.account;
         let snapshot = if self.clear {
@@ -185,7 +186,7 @@ impl<'a> Trade<'a> {
             return Err(Error::unavailable("账户未就绪"));
         }
         let mut start = json!({"execution_id":self.key,"account_id":account.account_id,"instance_id":account.instance,"algorithm":label});
-        market.stamp(account, &mut start);
+        account.stamp_market(market, &mut start);
         start["started_at"] = start["now"].clone();
         if db::start(&account.path, &start)? != true {
             return Ok(None);
@@ -218,7 +219,7 @@ impl<'a> Trade<'a> {
     fn rebalance(
         &mut self,
         config: &Value,
-        market: &Market,
+        market: &MarketSession,
     ) -> Result<Value> {
         let account = self.account;
         let context = db::portfolio_operation(
@@ -270,8 +271,8 @@ impl<'a> Trade<'a> {
             snapshot["portfolio_closed_symbols"] = raw["closed_symbols"].clone();
             self.facts["portfolio_closed_symbols"] = raw["closed_symbols"].clone();
         }
-        if market.session == "cn_stock" {
-            self.facts["stock_session"] = market.stock_session();
+        if market.schedule == MarketSchedule::CnStock {
+            self.facts["stock_session"] = json!({"phase":market.phase,"trading_day":market.day.to_string()});
         }
         Ok(snapshot)
     }
@@ -279,7 +280,7 @@ impl<'a> Trade<'a> {
     fn execute(
         &mut self,
         config: &Value,
-        market: &Market,
+        market: &MarketSession,
         notification: Value,
     ) -> Result<(Value, String)> {
         let account = self.account;
@@ -304,7 +305,7 @@ impl<'a> Trade<'a> {
             &self.facts,
             self.clear,
             product_controls,
-            market.window(account.clock.shanghai()),
+            market, account.clock.shanghai(),
         )?;
         self.checkpoint()?;
         let mut public = json!({});
@@ -365,7 +366,7 @@ impl<'a> Trade<'a> {
                 trade_rules: self.facts["trade_rules"].clone(),
                 futures_close_policy: Option::deserialize(&self.facts["futures_close_policy"])?
                     .unwrap_or_default(),
-                stock_session: if !self.clear && market.session == "cn_stock" {
+                stock_session: if !self.clear && market.schedule == MarketSchedule::CnStock {
                     let session = StockSession { phase: market.phase, trading_day: market.day };
                     Some(Python::attach(|py| Py::new(py, session))?)
                 } else {
