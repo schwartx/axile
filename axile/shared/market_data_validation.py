@@ -7,14 +7,10 @@ from datetime import datetime
 from typing import Literal
 
 from axile.algorithms.utils.clock import get_default_clock
-from axile.shared._native._trading import PriceData
+from axile.shared._native._trading import DEFAULT_QUOTE_MAX_AGE_SECONDS, QUOTE_FUTURE_TOLERANCE_SECONDS, PriceData
 from axile.shared.china_stock import AUCTION_PHASES, SHANGHAI, stock_phase
 
 MarketDataPurpose = Literal["sizing", "order"]
-DEFAULT_QUOTE_MAX_AGE_SECONDS = 30.0
-"""默认报价时效三十秒；交易接口已有配置时覆盖此默认值。"""
-
-QUOTE_FUTURE_TOLERANCE_SECONDS = 1.0
 
 
 class MarketDataUnavailableError(ValueError):

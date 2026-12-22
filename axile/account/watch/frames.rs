@@ -136,7 +136,7 @@ impl Account {
             Topic::Estimate => {
                 let _guard = self.watch.estimates.lock().unwrap();
                 let active = self.ready()?;
-                let mut value = self.broker.estimate(active).unwrap_or_default();
+                let mut value = self.estimate(active).unwrap_or_default();
                 if let Some(until) = value
                     .as_object_mut()
                     .and_then(|row| row.remove("valid_until"))

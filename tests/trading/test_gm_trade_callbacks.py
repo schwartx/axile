@@ -81,3 +81,26 @@ def test_gm_auction_keeps_last_trade_and_validates_reference_at_use():
     assert market_data_error(q, now=at.timestamp(), max_age=30, purpose="sizing", stock=True) == "参考价格无效"
     tick["created_at"] = at.replace(hour=10)
     assert from_gm_current(tick).stock_reference_price == 10.0
+
+
+def test_gm_equity_subscription_only_tracks_its_own_account(monkeypatch):
+    """关闭估值订阅时只撤掉监控订阅，不动交易正在使用的行情。"""
+    from axile.brokers.gm import equity
+    from axile.brokers.gm.broker import GMBroker
+    from axile.brokers.gm.core import bridge_context
+
+    broker = GMBroker(None)
+    broker.account_id = "gm-1"
+    context = SimpleNamespace(account_id="gm-2", equity=equity.GMEquity())
+    monkeypatch.setattr(bridge_context, "get_gm_strategy_runtime_context", lambda: context)
+    removed = []
+    monkeypatch.setattr(equity, "unsubscribe", lambda *, symbols, frequency: removed.extend(symbols))
+    assert not broker.select_equity({"600000.SH"})
+    assert not context.equity.requested
+    context.account_id = broker.account_id
+    assert broker.select_equity({"600000.SH", "600001.SH"})
+    assert context.equity.requested == {"600000.SH", "600001.SH"}
+    context.equity.symbols = {"SHSE.600000", "SHSE.600001"}
+    assert broker.select_equity(set())
+    context.equity.update(["SHSE.600000"])
+    assert removed == ["SHSE.600001"]

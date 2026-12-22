@@ -4,12 +4,20 @@ use crate::runtime::{
     ledger::{error, Ledger},
     price::PyPrice,
     quotes::Quotes,
+    Account, Result,
 };
-use axile_accounting::{assets::Basis, resident::Marked, Market};
+use axile_accounting::{
+    assets::Basis,
+    resident::{LedgerResult, Marked},
+    Market,
+};
 use axile_storage::python::json_to_py;
 use pyo3::prelude::*;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+
+pub(in crate::runtime) const DEFAULT_QUOTE_MAX_AGE_SECONDS: f64 = 30.;
+pub(in crate::runtime) const QUOTE_FUTURE_TOLERANCE_SECONDS: f64 = 1.;
 
 type QuoteWindow = (f64, f64, f64);
 
@@ -60,7 +68,7 @@ fn positions(
     revision: Option<u64>,
     mut until: Option<f64>,
     select: impl Fn(&Basis, &str, Option<&PyPrice>) -> (Market, Option<String>, Option<f64>),
-) -> PyResult<Value> {
+) -> LedgerResult<Value> {
     let mut book = ledger.lock();
     let ctp = revision.is_some();
     if !book.valid() || revision.is_some_and(|r| r != book.revision()) {
@@ -83,7 +91,13 @@ fn positions(
         for symbol in book.symbols() {
             let q = rows
                 .get(symbol)
-                .and_then(|r| if stock { r.book.as_ref() } else { r.last.as_ref() })
+                .and_then(|r| {
+                    if stock {
+                        r.book.as_ref()
+                    } else {
+                        r.last.as_ref()
+                    }
+                })
                 .map(|p| p.get());
             let (market, stamp, expires) = select(basis, symbol, q);
             if let Some(end) = expires {
@@ -92,7 +106,7 @@ fn positions(
             prices.insert(symbol.to_owned(), (market, stamp));
         }
     }
-    let (equity, rows, expired, projected) = book.mark_updates(|s| prices[s].0).map_err(error)?;
+    let (equity, rows, expired, projected) = book.mark_updates(|s| prices[s].0)?;
     let positions: Vec<_> = rows
         .into_iter()
         .map(|(_, row)| {
@@ -112,57 +126,82 @@ fn positions(
     Ok(result)
 }
 
-#[pyfunction]
-pub(in crate::runtime) fn estimate_last(
-    py: Python<'_>,
-    quotes: &Quotes,
-    runtime: &Bound<'_, PyAny>,
-    age: f64,
-    future: f64,
-) -> PyResult<Py<PyAny>> {
-    let account = crate::runtime::api::account(runtime)?;
-    let ledger = account.broker.ledger.bind(py).cast::<Ledger>()?.borrow();
-    let point = account.clock.shanghai();
-    let now = point.timestamp_micros() as f64 / 1e6;
-    let stock = account.descriptor()["session"] == "cn_stock";
-    let (closed, until) = if stock {
-        let (closed, end) = account.stock_valuation_window(point);
-        (closed, Some(end as f64))
-    } else {
-        (false, None)
-    };
-    let result = positions(quotes, &ledger, stock, None, until, |basis, symbol, q| {
-        let mut market = Market {
-            price: basis.snapshot_price(symbol),
-            closed,
-            ..Default::default()
-        };
-        let Some(q) = q.filter(|q| {
-            q.timestamp as f64 >= basis.observed_ms()
-                && (closed
-                    || (q.timestamp > 0
-                        && (-future..=age).contains(&(now - q.timestamp as f64 / 1000.))))
-        }) else {
-            return (market, None, None);
-        };
-        // GM 按单精度重估，比较快照时保留原始报价。
-        let price = if stock { q.stock_reference_price() } else { q.row.1 };
-        if !price.is_finite() || price <= 0. {
-            return (market, None, None);
+impl Account {
+    pub(super) fn estimate(&self, subscribed: bool) -> Result<Value> {
+        match self.broker_type.as_str() {
+            "gm" => {
+                let symbols = self.ledger.read(|book| {
+                    if subscribed && book.valid() {
+                        book.symbols().into_iter().map(String::from).collect()
+                    } else {
+                        Default::default()
+                    }
+                });
+                if !self.broker.select_equity(symbols)? {
+                    return Ok(Value::Null);
+                }
+            }
+            "tq" => {}
+            _ => return self.broker.estimate(subscribed),
         }
-        if market.price != Some(price) {
-            market.price = Some(if stock { price as f32 as f64 } else { price });
+        if !subscribed {
+            return Ok(Value::Null);
         }
-        market.unit = q
-            .volume_multiple
-            .filter(|m| !stock && m.is_finite() && *m != 0.);
-        (
-            market,
-            Some(q.update_time.clone()),
-            (!closed).then_some(q.timestamp as f64 / 1000. + age),
-        )
-    })?;
-    json_to_py(py, &result)
+        let quotes = self.quotes.lock().unwrap().clone();
+        let point = self.clock.shanghai();
+        let now = point.timestamp_micros() as f64 / 1e6;
+        let stock = self.descriptor()["session"] == "cn_stock";
+        let age = DEFAULT_QUOTE_MAX_AGE_SECONDS;
+        let future = QUOTE_FUTURE_TOLERANCE_SECONDS;
+        let (closed, until) = if stock {
+            let (closed, end) = self.stock_valuation_window(point);
+            (closed, Some(end as f64))
+        } else {
+            (false, None)
+        };
+        Ok(positions(
+            &quotes,
+            &self.ledger,
+            stock,
+            None,
+            until,
+            |basis, symbol, q| {
+                let mut market = Market {
+                    price: basis.snapshot_price(symbol),
+                    closed,
+                    ..Default::default()
+                };
+                let Some(q) = q.filter(|q| {
+                    q.timestamp as f64 >= basis.observed_ms()
+                        && (closed
+                            || (q.timestamp > 0
+                                && (-future..=age).contains(&(now - q.timestamp as f64 / 1000.))))
+                }) else {
+                    return (market, None, None);
+                };
+                // GM 按单精度重估，比较快照时保留原始报价。
+                let price = if stock {
+                    q.stock_reference_price()
+                } else {
+                    q.row.1
+                };
+                if !price.is_finite() || price <= 0. {
+                    return (market, None, None);
+                }
+                if market.price != Some(price) {
+                    market.price = Some(if stock { price as f32 as f64 } else { price });
+                }
+                market.unit = q
+                    .volume_multiple
+                    .filter(|m| !stock && m.is_finite() && *m != 0.);
+                (
+                    market,
+                    Some(q.update_time.clone()),
+                    (!closed).then_some(q.timestamp as f64 / 1000. + age),
+                )
+            },
+        )?)
+    }
 }
 
 #[pyfunction]
@@ -212,7 +251,8 @@ pub(in crate::runtime) fn estimate_futures(
                 (!closed).then_some(time.min(q.received_at) + age),
             )
         },
-    )?;
+    )
+    .map_err(error)?;
     json_to_py(py, &result)
 }
 

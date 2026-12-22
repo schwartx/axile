@@ -99,7 +99,7 @@ impl Drop for Reader {
             tokio::task::spawn_blocking(move || {
                 let _guard = account.watch.estimates.lock().unwrap();
                 if account.watch.channels[Topic::Estimate as usize].receiver_count() == 0 {
-                    let _ = account.broker.estimate(false);
+                    let _ = account.estimate(false);
                 }
             });
         }

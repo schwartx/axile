@@ -169,6 +169,9 @@ impl Broker {
             None => Ok(None),
         })
     }
+    pub(super) fn select_equity(&self, symbols: std::collections::HashSet<String>) -> Result<bool> {
+        self.call(|broker| broker.call_method1("select_equity", (symbols,))?.extract())
+    }
     pub(super) fn estimate(&self, subscribed: bool) -> Result<Value> {
         self.account(|rt| match self.current(rt.py()) {
             Some(b) => payload(&b.bind(rt.py()).call_method1("estimate", (subscribed,))?),

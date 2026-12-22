@@ -183,12 +183,6 @@ def _read_gm(runtime, *, positions, execution):
     return get_account_assets(runtime, positions=positions, execution=execution)
 
 
-def _estimate_gm(runtime, *, subscribed):
-    from axile.brokers.gm.equity import estimate_equity
-
-    return estimate_equity(runtime, subscribed=subscribed)
-
-
 def _bind_gm(runtime):
     from axile.brokers.gm import bind_reports
 
@@ -207,12 +201,6 @@ def _read_tq(runtime, *, positions, execution):
     from axile.brokers.tq.fills import get_account_assets
 
     return get_account_assets(runtime, positions=positions, execution=execution)
-
-
-def _estimate_tq(runtime, *, subscribed):
-    from axile.brokers.tq.fills import estimate_equity
-
-    return estimate_equity(runtime, subscribed=subscribed)
 
 
 def _ctp_plugin() -> BrokerPlugin:
@@ -477,7 +465,6 @@ def _gm_plugin() -> BrokerPlugin:
         read_assets=_read_gm,
         trading_day_source="date",
         sizing_inputs=gm_sizing_inputs,
-        estimate_equity=_estimate_gm,
         configure_market_data=_configure_gm_market_data,
         required_modules=("gm",),
         install_extra="gm",
@@ -605,7 +592,6 @@ def _tq_plugin() -> BrokerPlugin:
         bind_broker=_bind_tq,
         read_assets=_read_tq,
         trading_day_source="calendar",
-        estimate_equity=_estimate_tq,
         configure_market_data=_configure_tq_market_data,
         required_modules=("tqsdk",),
         install_extra="tqsdk",

@@ -7,15 +7,7 @@ from typing import Literal
 
 from axile.brokers.tq.converters import to_order
 from axile.shared._native import Instrument
-from axile.shared._native._trading import AccountAssets, Trade, dispatch, estimate_last
-from axile.shared.market_data_validation import DEFAULT_QUOTE_MAX_AGE_SECONDS, QUOTE_FUTURE_TOLERANCE_SECONDS
-
-
-def estimate_equity(runtime, *, subscribed: bool = True):
-    """只读已接收的行情。"""
-    if not subscribed:
-        return None
-    return estimate_last(runtime.broker.quotes, runtime, DEFAULT_QUOTE_MAX_AGE_SECONDS, QUOTE_FUTURE_TOLERANCE_SECONDS)
+from axile.shared._native._trading import AccountAssets, Trade, dispatch
 
 
 def get_account_assets(
