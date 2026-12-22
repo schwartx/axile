@@ -15,16 +15,7 @@ from axile.brokers.ctp_input_validation import validate_instrument
 from axile.brokers.ctp_market_data import CtpMarketDataConfig as CtpMarketDataConfig
 from axile.brokers.market_data import MarketDataStatus, MarketDataUnavailable
 from axile.shared._native._trading import PriceData
-from axile.shared.china_futures import EXCHANGES, native_contract, normalize_catalog_symbol
 from axile.shared.serialization import copy_data
-
-
-def quote_request(raw: str) -> tuple[str, str]:
-    """参考行情和独立订阅使用相同的 CTP 合约代码，保留交易所供回报核对。"""
-    prefix, dot, code = raw.partition(".")
-    exchange = prefix.upper() if dot and prefix.upper() in EXCHANGES else ""
-    symbol = validate_instrument(code if exchange else raw)
-    return exchange, normalize_catalog_symbol(native_contract(symbol, exchange))
 
 
 class CtpMarketData(md.CThostFtdcMdSpi):
@@ -54,22 +45,14 @@ class CtpMarketData(md.CThostFtdcMdSpi):
 
     def snapshot(self, symbols: Sequence[str], *, timeout: float) -> dict[str, PriceData]:
         """在共享登录和订阅会话中读取指定合约。"""
-        requests = {raw: quote_request(raw) for raw in symbols}
-        requested = {symbol for _, symbol in requests.values()}
+        requested = {validate_instrument(symbol) for symbol in symbols}
         if not requested:
             return {}
         deadline = clock_monotonic() + timeout
         if not self._io.acquire(timeout=max(0.0, timeout)):
             raise TimeoutError("等待 CTP 行情查询超时")
         try:
-            rows = self._read(requested, deadline)
-            result = {}
-            for raw, (exchange, symbol) in requests.items():
-                quote = rows[symbol]
-                if exchange and quote.exchange_id != exchange:
-                    raise MarketDataUnavailable(f"无法确认 {raw} 的行情归属该交易所")
-                result[raw] = quote
-            return result
+            return self._read(requested, deadline)
         finally:
             self._io.release()
 

@@ -93,10 +93,7 @@ from axile.brokers.market_data import MarketDataStatus
 from axile.brokers.quote_diagnostics import QuoteDiagnostics
 from axile.shared._native import Instrument, _trading
 from axile.shared._native._trading import Order, PriceData
-from axile.shared.china_futures import (
-    axile_symbol,
-    native_contract,
-)
+from axile.shared.china_futures import EXCHANGES
 from axile.shared.constants.order_status import OrderStatus
 from axile.shared.constants.trading import OrderType
 from axile.shared.market_data_validation import (
@@ -593,11 +590,11 @@ class CTPBroker(Broker):
         """一次查询一个合约或一个品种。"""
         request: Any = td.CThostFtdcQryInstrumentField()
         exchange, separator, local = symbol.partition(".")
-        if separator:
-            if exchange not in {"SHFE", "DCE", "CZCE", "CFFEX", "INE", "GFEX"}:
-                raise ValueError("不支持的交易所代码")
+        if separator and exchange in EXCHANGES:
             request.ExchangeID = exchange
-        code = local if separator else symbol
+            code = local
+        else:
+            code = symbol
         validate_instrument(code)
         if by_product:
             request.ProductID = code
@@ -669,7 +666,7 @@ class CTPBroker(Broker):
         req.BrokerID, req.InvestorID, req.InstrumentID = config.broker_id, config.investor_id, symbol
         req.ExchangeID = exchange
         rows = self._query("ReqQryInstrumentCommissionRate", req, timeout=min(self._timeout, 3.0))
-        product = _trading.futures_product(symbol) if "." not in symbol else None
+        product = _trading.futures_product(symbol)
         candidates = [row for row in rows if str(getattr(row, "InstrumentID", "")).upper() in {symbol.upper(), product}]
         exact = [row for row in candidates if str(row.InstrumentID).upper() == symbol.upper()]
         selected = exact or candidates
@@ -1270,10 +1267,6 @@ class CTPBroker(Broker):
     def _rate_instrument(self, symbol: str) -> Instrument:
         """先取得合约，避免在费率请求额度内嵌套查询。"""
         validate_instrument(symbol)
-        symbol = native_contract(symbol)
-        trading_day = str(getattr(self, "_trading_day", ""))
-        reference_year = int(trading_day[:4]) if len(trading_day) >= 4 and trading_day[:4].isdigit() else None
-        symbol = axile_symbol(symbol, reference_year=reference_year)
         return self.instruments([symbol])[symbol]
 
     def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:

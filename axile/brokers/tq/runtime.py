@@ -20,7 +20,8 @@ from axile.brokers.connection_state import ConnectionMonitor
 from axile.brokers.schedule_clock import SCHEDULER_TIMEZONE
 from axile.brokers.tq.connection import report_tq_failure
 from axile.shared._native import Instrument
-from axile.shared.china_futures import EXCHANGES, axile_symbol, normalize_catalog_symbol
+from axile.shared._native._core import tq_to_axile
+from axile.shared.china_futures import EXCHANGES
 
 T = TypeVar("T")
 
@@ -36,13 +37,13 @@ def from_tq(row: dict) -> Instrument:
     option = row["ins_class"] == "OPTION"
     return Instrument(
         row["exchange_id"],
-        axile_symbol(row["instrument_id"]),
+        tq_to_axile(row["instrument_id"]),
         row["ins_class"],
         float(row["volume_multiple"]),
         float(row["price_tick"]),
         datetime.fromtimestamp(delivery, SCHEDULER_TIMEZONE).strftime("%Y%m%d") if isfinite(delivery) else "",
         product=row["product_id"],
-        underlying=axile_symbol(row["underlying_symbol"]) if option else "",
+        underlying=tq_to_axile(row["underlying_symbol"]) if option else "",
         strike=float(row["strike_price"]) if option else None,
         option_type={"CALL": "1", "PUT": "2"}[row["option_class"]] if option else "",
         min_limit=lots("min_limit_order_volume") or 1,
@@ -412,10 +413,10 @@ class TQRuntime:
     def query_keys(self, symbols: list[str], timeout: float | None = None, *, send=None) -> list[str]:
         """按类别查询在市代码，每次 SDK 请求独立计量。"""
         deadline = clock_monotonic() + (self._command_timeout if timeout is None else timeout)
-        requested = {normalize_catalog_symbol(symbol) for symbol in symbols}
+        requested = set(symbols)
         products = set()
         for symbol in requested:
-            match = re.search(r"[A-Za-z_]+(?=\d)", symbol.split(".", 1)[-1])
+            match = re.search(r"[A-Za-z_]+(?=\d)", symbol)
             if match is None:
                 raise ValueError(f"无法解析天勤合约代码: {symbol}")
             products.add(match.group())

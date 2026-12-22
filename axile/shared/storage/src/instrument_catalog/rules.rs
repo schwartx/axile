@@ -82,17 +82,8 @@ pub fn parameters(path: &str, symbols: Vec<String>) -> Result<Value> {
     let snapshot = saved(path)?;
     let mut result = json!({});
     for symbol in symbols {
-        let (exchange, contract) = symbol
-            .split_once('.')
-            .filter(|(prefix, _)| {
-                axile_accounting::china_futures::products()
-                    .any(|(venue, ..)| venue.eq_ignore_ascii_case(prefix))
-            })
-            .unwrap_or(("", &symbol));
-        let (venue, product, _) = axile_accounting::futures::contract_prefix(contract)
-            .and_then(|code| {
-                axile_accounting::china_futures::local_product(code, &exchange.to_uppercase())
-            })
+        let (venue, product, _) = axile_accounting::futures::contract_prefix(&symbol)
+            .and_then(|code| axile_accounting::china_futures::local_product(code, ""))
             .filter(|(_, p, _)| p.bytes().all(|c| c.is_ascii_alphabetic()))
             .ok_or_else(|| {
                 Error::new(
@@ -110,7 +101,7 @@ pub fn parameters(path: &str, symbols: Vec<String>) -> Result<Value> {
                     format!("{key} 缺少本地模拟参数，请先下载或手工填写"),
                 )
             })?;
-        values.insert("instrument_id".into(), json!(contract));
+        values.insert("instrument_id".into(), json!(symbol));
         result[symbol] = Value::Object(values);
     }
     Ok(result)

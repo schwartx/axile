@@ -73,10 +73,9 @@ pub(super) async fn enrich(
     deadline: tokio::time::Instant,
 ) -> PyResult<HashMap<String, PyPrice>> {
     let date = instrument::catalog_date();
-    let year = date[..4].parse().unwrap();
     let keys: HashMap<_, _> = quotes
         .iter()
-        .filter_map(|(k, q)| q.instrument_key(year).map(|s| (k.clone(), s)))
+        .filter_map(|(k, q)| q.instrument_key().map(|s| (k.clone(), s)))
         .collect();
     let requested: Vec<_> = keys.values().cloned().collect();
     let mut rows = tokio::task::spawn_blocking(move || instrument::load(&path, &date, &requested))

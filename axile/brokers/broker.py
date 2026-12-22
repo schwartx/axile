@@ -172,13 +172,9 @@ class Broker(ABC):
         """外部交易接口未实现历史查询时明确报告能力缺失。"""
         raise NotImplementedError
 
-    def _market_data_order_symbols(self, symbol: str):
-        """返回公开下单行情的查询代码和统一代码。"""
-        return symbol, symbol
-
     def _market_data_matches_order_symbol(self, symbol: str, quote: PriceData):
         """检查报价是否属于公开下单品种。"""
-        return quote.symbol == self._market_data_order_symbols(symbol)[1]
+        return quote.symbol == symbol
 
     def get_min_notional(self, symbol: str):
         """获取交易品种下单的最小名义价值."""

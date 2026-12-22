@@ -18,6 +18,9 @@ mod product_index;
 #[path = "brokers/gm/symbols.rs"]
 mod gm;
 #[cfg(feature = "python")]
+#[path = "brokers/tq/symbols.rs"]
+mod tq;
+#[cfg(feature = "python")]
 #[path = "shared/protocol/instrument.rs"]
 mod instrument;
 #[cfg(feature = "runtime")]
@@ -139,8 +142,7 @@ mod python {
         axile_storage::python::register(m)?;
         m.add_class::<crate::pb::Instrument>()?;
         m.add_function(pyo3::wrap_pyfunction!(crate::instrument::catalog_products,m)?)?;
-        m.add_function(pyo3::wrap_pyfunction!(crate::instrument::normalize_catalog_symbol,m)?)?;
-        m.add_function(pyo3::wrap_pyfunction!(crate::instrument::axile_symbol,m)?)?;
+        m.add_function(wrap_pyfunction!(crate::tq::tq_to_axile, m)?)?;
         m.add_function(wrap_pyfunction!(crate::gm::to_gm, m)?)?;
         m.add_function(wrap_pyfunction!(crate::gm::gm_to_axile, m)?)?;
         m.add_function(wrap_pyfunction!(crate::gm::gm_tick_size, m)?)?;

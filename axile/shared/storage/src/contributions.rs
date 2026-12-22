@@ -19,23 +19,12 @@ pub(crate) fn product(broker_type: &str, symbol: &str, extra: &Value) -> String 
     if !matches!(broker_type, "tq" | "ctp") {
         return symbol.into();
     }
-    let native = extra
-        .get("native_symbol")
-        .filter(|s| s.as_str() != Some(""))
-        .or_else(|| extra.get("tq_symbol"))
+    let exchange = extra
+        .pointer("/position_attributes/exchange_id")
+        .or_else(|| extra.get("exchange_id"))
         .and_then(Value::as_str)
-        .unwrap_or(symbol);
-    let (exchange, contract) = native.split_once('.').unwrap_or(("", native));
-    let exchange = if exchange.is_empty() {
-        extra
-            .pointer("/position_attributes/exchange_id")
-            .or_else(|| extra.get("exchange_id"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-    } else {
-        exchange
-    };
-    match axile_accounting::futures::contract_prefix(contract) {
+        .unwrap_or("");
+    match axile_accounting::futures::contract_prefix(symbol) {
         Some(code) if !exchange.is_empty() && code.bytes().all(|c| c.is_ascii_alphabetic()) => {
             format!("{exchange}.{code}")
         }

@@ -10,8 +10,9 @@ from axile.algorithms.utils.clock import clock_now
 from axile.brokers.broker_fields import field_float as _float
 from axile.brokers.broker_fields import field_value as _value
 from axile.brokers.position_attributes import closeable_volume, native_number, native_position_attributes
+from axile.shared._native._core import tq_to_axile
 from axile.shared._native._trading import AccountAssets, Order, Position, PriceData, Trade
-from axile.shared.china_futures import axile_symbol, fill_offset
+from axile.shared.china_futures import fill_offset
 from axile.shared.constants.order_status import OrderStatus
 from axile.shared.constants.trading import OrderDirection, OrderType, PositionDirection
 from axile.shared.serialization import encode_fields
@@ -45,7 +46,7 @@ def _quote_time(value: object) -> tuple[str, int]:
 def _native_code(row: object) -> tuple[str, str]:
     exchange = str(_value(row, "exchange_id", "") or "")
     local = str(_value(row, "instrument_id", "") or _value(row, "symbol", "") or "")
-    return exchange, f"{exchange}.{local}" if exchange and "." not in local else local
+    return exchange, f"{exchange}.{local}" if exchange and not local.startswith(f"{exchange}.") else local
 
 
 def to_price_data(row: object, *, source: str = "", **prices: float) -> PriceData:
@@ -56,7 +57,7 @@ def to_price_data(row: object, *, source: str = "", **prices: float) -> PriceDat
     last = _float(row, "last_price")
     volume = native_number(_value(row, "volume", None))
     return PriceData(
-        symbol=axile_symbol(full_symbol),
+        symbol=tq_to_axile(full_symbol),
         last_price=last,
         bids=[
             (price, _float(row, f"bid_volume{level}"))
@@ -111,7 +112,7 @@ def to_order(row: object) -> Order:
     left = _float(row, "volume_left")
     return Order(
         order_id=str(_value(row, "order_id", "") or ""),
-        symbol=axile_symbol(full_symbol),
+        symbol=tq_to_axile(full_symbol),
         direction=OrderDirection.BUY.value if _value(row, "direction") == "BUY" else OrderDirection.SELL.value,
         order_type=OrderType.MARKET.value if _value(row, "price_type") == "ANY" else OrderType.LIMIT.value,
         volume=volume,
@@ -139,7 +140,7 @@ def to_trade(row: object) -> Trade:
     exchange, full_symbol = _native_code(row)
     return Trade(
         trade_id=str(_value(row, "trade_id", "") or _value(row, "exchange_trade_id", "")),
-        symbol=axile_symbol(full_symbol),
+        symbol=tq_to_axile(full_symbol),
         order_id=str(_value(row, "order_id", "") or ""),
         trade_time=_iso_from_nano(_value(row, "trade_date_time", 0)),
         trade_volume=_float(row, "volume"),
@@ -162,7 +163,7 @@ def to_account_assets(
     positions: list[Position] = []
     quotes = quotes or {}
     for full_symbol, row in position_rows.items():
-        symbol = axile_symbol(str(full_symbol))
+        symbol = tq_to_axile(str(full_symbol))
         quote = quotes.get(full_symbol)
         price = _positive_number(_value(quote, "last_price", None)) if quote is not None else None
         multiplier = (

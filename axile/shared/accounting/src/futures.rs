@@ -215,7 +215,7 @@ pub fn contract_prefix(local: &str) -> Option<&str> {
 }
 
 pub fn product(symbol: &str) -> Option<String> {
-    contract_prefix(symbol.rsplit('.').next()?)
+    contract_prefix(symbol)
         .filter(|code| code.bytes().all(|b| b.is_ascii_alphabetic()))
         .map(str::to_ascii_uppercase)
 }
