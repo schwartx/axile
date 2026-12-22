@@ -1,243 +1,87 @@
-"""FastAPI 应用组装与启动生命周期钩子."""
+"""把 CLI 配置与按需调用 Python 的入口交给原生服务器。"""
 
 import asyncio
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+import json
+import sys
+import sysconfig
+from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import asdict
+from importlib.util import find_spec
 from pathlib import Path
 
-from fastapi import FastAPI, Request
-from fastapi.encoders import jsonable_encoder
-from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
-from fastapi.staticfiles import StaticFiles
-from loguru import logger
-
-from axile.algorithms.algorithm_loading import (
-    ALGORITHM_DIRECTORIES_ENV,
-    get_algorithm_directories,
-    get_directory_algorithm_modules,
-    load_configured_algorithm_directories,
-    load_configured_algorithm_modules,
-    set_algorithm_directories,
-)
-from axile.main.api.main import api_router
-from axile.main.compression import CompressionMiddleware
+from axile.algorithms.algorithm_loading import get_algorithm_directories
+from axile.main.adapters import invoke
+from axile.main.execution.environment import package_version
+from axile.main.execution_trace import trace_root
 from axile.main.supervisor import account_services
-from axile.main.supervisor.recovery import recover_executions_on_startup
-from axile.shared.config import API_V1_STR, PROJECT_NAME, is_configured, settings
+from axile.shared._native import _core
+from axile.shared.china_stock import STOCK_SPECIAL_WINDOWS
+from axile.shared.config import CONFIG_TOML_PATH, is_configured, settings
+from axile.shared.core.db import database_path, initialize_database
 from axile.shared.core.log_config import setup_logging
 from axile.shared.core.single_worker import ensure_single_worker
-from axile.shared.db.models.account import AccountControlConfigError
-from axile.shared.error_details import json_error_value
-
-__all__ = [
-    "ALGORITHM_DIRECTORIES_ENV",
-    "set_algorithm_directories",
-    "_app",
-    "settings",
-    "get_algorithm_directories",
-    "get_directory_algorithm_modules",
-    "load_configured_algorithm_modules",
-]
+from axile.shared.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATION_CODE
+from axile.shared.default_system_notification import DEFAULT_SYSTEM_NOTIFICATION_CODE
+from axile.shared.native_store import native_call
 
 
-async def _recover_accounts_in_background() -> None:
-    """账户连接属于账户运行态，恢复失败不能阻止 API 提供服务。"""
-    try:
-        from axile.main.supervisor import get_supervisor
-
-        await get_supervisor().restore()
-    except Exception:  # noqa: BLE001 - 后台恢复入口必须记录异常而非传播到服务生命周期
-        logger.exception("后台恢复账户运行态失败")
+def _configuration(headless: bool) -> bytes:
+    return json.dumps(
+        {
+            "init": {**asdict(settings), "app_log_dir": str(settings.app_log_dir)},
+            "config_path": str(CONFIG_TOML_PATH.resolve()),
+            "app_log_dir": str(settings.app_log_dir),
+            "version": package_version("axile"),
+            "headless": headless,
+            "executable": sys.executable,
+            "prefix": sys.prefix,
+            "scripts": sysconfig.get_path("scripts"),
+            "base_scripts": sysconfig.get_path("scripts", vars={"base": sys.base_prefix}),
+            "user_scripts": sysconfig.get_path("scripts", scheme=sysconfig.get_preferred_scheme("user")),
+            "editor_packages": {
+                tool: str(Path(spec.origin).parent.parent)
+                for tool in ("ruff", "ty")
+                if (spec := find_spec(tool)) and spec.origin
+            },
+            "package_root": str(Path(__file__).resolve().parents[2]),
+            "trace_root": str(trace_root()) if is_configured() else None,
+            "time_check_first_run": settings.time_check_first_run,
+            "algorithm_directories": [str(path.expanduser().resolve()) for path in get_algorithm_directories()],
+            "stock_special_windows": STOCK_SPECIAL_WINDOWS,
+            "default_account_notification_code": DEFAULT_ACCOUNT_NOTIFICATION_CODE,
+            "default_system_notification_code": DEFAULT_SYSTEM_NOTIFICATION_CODE,
+        },
+        ensure_ascii=False,
+        allow_nan=False,
+    ).encode()
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    """
-    在启动时拉起后台服务，并在关闭时停止它们.
-
-    Notes
-    -----
-    未完成初始化配置（见 :func:`axile.shared.config.is_configured`）时进入
-    「初始化向导模式」：跳过算法加载、调度器启动与账户初始化（``recover_account_runtime_on_startup``
-    会读取数据库），仅由前端展示初始化向导并调用 ``/api/v1/init`` 接口；
-    待配置写入并重启后再进入正常模式。
-
-    启动最开始会强制校验单 worker 部署（见
-    :func:`axile.shared.core.single_worker.ensure_single_worker`）。该校验放在
-    lifespan 而非仅 CLI，是为了让 ``uvicorn --workers N`` /
-    ``gunicorn -w N`` 这类绕过 CLI 的启动方式同样被拦下。
-    """
-    # 多 worker 会让账户执行互斥锁、调度器与实盘进度镜像（均为进程内内存态）失效，
-    # 可能重复调度与重复下单，因此在做任何事之前先拒绝启动，而不是带病运行。
+async def serve(host="127.0.0.1", port=0, *, migration_runner=None, diagnostic=False, headless=False):
+    """在同一进程启动 Axum，结束时先排空请求和账户任务，再关闭数据库。"""
     ensure_single_worker()
     setup_logging()
-
-    if not is_configured():
-        logger.warning("axile 未完成初始化配置，进入初始化向导模式（跳过调度与账户加载）。")
-        yield
-        return
-    from axile.main.performance_analysis import AnalysisManager, ensure_native_capabilities
-    from axile.shared._native import _core
-    from axile.shared.core.db import database_path, initialize_database
-    from axile.shared.native_store import native_call
-
-    ensure_native_capabilities()
-    await asyncio.to_thread(initialize_database)
-    analysis = AnalysisManager()
-    try:
-        async with account_services(
-            analysis, process_module=getattr(_.state, "account_process_module", "axile.account.process")
-        ):
-            load_configured_algorithm_directories()
-            load_configured_algorithm_modules()
-            from axile.main import data_transfer
-
-            data_transfer.configure_cleanup_schedule()
-            data_transfer.configure_schedule()
-            from axile.main.execution import notification_outbox
-
-            async with notification_outbox.recover_notifications():
-                from axile.main.time_check.service import service as time_check_service
-
-                await time_check_service.start(first_run=settings.time_check_first_run)
-                await recover_executions_on_startup()
-            timers = [
-                asyncio.create_task(time_check_service.timer.run(time_check_service.automatic), name="time-check"),
-                asyncio.create_task(data_transfer.pull_timer.run(data_transfer.scheduled_pull), name="data-transfer"),
-                asyncio.create_task(data_transfer.cleanup_timer.run(data_transfer.scheduled_cleanup), name="cleanup"),
-            ]
-            # 核心服务先就绪；每个账户独立恢复，不等待柜台登录、合约查询或账户限流。
-            account_recovery = asyncio.create_task(_recover_accounts_in_background(), name="axile-account-recovery")
-            _.state.account_recovery = account_recovery
-            try:
-                await analysis.start()
-                logger.warning("axile已经成功运行!")
-                yield
-            finally:
-                from axile.main.connection_validation import service as validation_service
-                from axile.shared.market_data import close_market_data
-
-                for task in [account_recovery, *timers]:
-                    task.cancel()
-                await asyncio.gather(account_recovery, *timers, return_exceptions=True)
-                await analysis.stop()
-                await validation_service.close()
-                await time_check_service.close()
-                await asyncio.to_thread(close_market_data)
-    finally:
-        await native_call(_core.close_database, database_path())
-        logger.warning("axile已经关闭!")
+    async with AsyncExitStack() as stack:
+        supervisor = None
+        if is_configured():
+            if not diagnostic:
+                await native_call(initialize_database, migration_runner)
+            stack.push_async_callback(native_call, _core.close_database, database_path())
+            supervisor = await stack.enter_async_context(account_services(diagnostic=diagnostic))
+        server = await _core.Server.start(
+            host, port, Path(__file__).with_name("_static"), _configuration(headless), invoke, supervisor
+        )
+        address = f"http://{'[' + host + ']' if ':' in host else host}:{server.port}"
+        running = server.wait()
+        try:
+            yield server, running, address
+        finally:
+            server.stop()
+            await asyncio.shield(running)
 
 
-_app = FastAPI(
-    title=PROJECT_NAME,
-    openapi_url=None,
-    docs_url=None,
-    redoc_url=None,
-    lifespan=lifespan,
-)
-
-_app.add_middleware(CompressionMiddleware, minimum_size=4096)
-
-
-_app.include_router(api_router, prefix=API_V1_STR)
-
-
-def _validation_errors(exc: RequestValidationError) -> list[dict[str, object]]:
-    """保留全部字段校验信息，包括 input 与 ctx。"""
-    return json_error_value(exc.errors())
-
-
-@_app.exception_handler(RequestValidationError)
-async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
-    """返回完整请求校验错误，异常类型值转换为原始字符串."""
-    errors = _validation_errors(exc)
-    logger.error(
-        "422 Unprocessable Entity\nURL: {}\nErrors: {}",
-        request.url,
-        errors,
-    )
-    return JSONResponse(
-        status_code=422,
-        content=jsonable_encoder({"detail": errors}),
-    )
-
-
-@_app.exception_handler(AccountControlConfigError)
-async def control_config_exception_handler(_request: Request, exc: AccountControlConfigError) -> JSONResponse:
-    """未在请求边界处理的配置错误来自已保存配置，返回结构化服务端错误。"""
-    return JSONResponse(status_code=500, content={"detail": exc.details})
-
-
-# 内嵌前端静态资源目录（由 ./ui 构建产物拷贝至此）。
-_STATIC_DIR = Path(__file__).parent / "_static"
-
-# 这些前缀属于后端接口与文档，绝不能被 SPA 回退逻辑接管。
-_RESERVED_PREFIXES: tuple[str, ...] = (
-    API_V1_STR.strip("/") + "/",
-    "redoc",
-    "openapi.json",
-    "ws/",
-)
-
-
-def _is_reserved_path(path: str) -> bool:
-    """
-    判断给定路径是否属于后端接口或文档，不应由前端 SPA 接管。
-
-    Parameters
-    ----------
-    path : str
-        去除前导斜杠后的请求路径。
-
-    Returns
-    -------
-    bool
-        命中任一保留前缀时返回 ``True``。
-    """
-    # /docs 下还有前端开发文档，只保留 Swagger 的两个入口。
-    return path.rstrip("/") in {"docs", "docs/oauth2-redirect"} or path.startswith(_RESERVED_PREFIXES)
-
-
-def _mount_embedded_frontend() -> None:
-    """
-    将 ``./ui`` 的构建产物挂载为内嵌实盘前端。
-
-    Notes
-    -----
-    仅当 ``_static`` 目录存在时才注册前端路由，因此未构建前端时后端 API 行为不变。
-    静态资源通过 ``/assets`` 提供，其余未命中后端接口的路径统一回退到
-    ``index.html``，交由前端路由处理。
-    """
-    if not _STATIC_DIR.exists():
-        logger.info("未发现内嵌前端构建产物，跳过前端挂载: {}", _STATIC_DIR)
-        return
-
-    index_file = _STATIC_DIR / "index.html"
-    assets_dir = _STATIC_DIR / "assets"
-    if assets_dir.exists():
-        _app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
-
-    @_app.get("/", tags=["frontend"], include_in_schema=False, response_model=None)
-    async def serve_index() -> FileResponse:
-        """返回内嵌前端入口页面."""
-        return FileResponse(index_file)
-
-    @_app.get("/{path:path}", tags=["frontend"], include_in_schema=False, response_model=None)
-    async def spa_fallback(path: str) -> FileResponse | JSONResponse:
-        """对未命中后端接口的路径回退到前端入口页或静态文件."""
-        if _is_reserved_path(path):
-            return JSONResponse(status_code=404, content={"detail": "Not Found"})
-
-        candidate = (_STATIC_DIR / path).resolve()
-        if candidate.is_file() and _STATIC_DIR.resolve() in candidate.parents:
-            return FileResponse(candidate)
-
-        return FileResponse(index_file)
-
-    _ = (serve_index, spa_fallback)  # 由装饰器注册，显式引用以满足静态检查。
-    logger.info("已挂载内嵌实盘前端: {}", _STATIC_DIR)
-
-
-_mount_embedded_frontend()
+@asynccontextmanager
+async def running_server(host="127.0.0.1", port=0, *, diagnostic=False):
+    """为隔离验收和只读基准提供真实回环服务。"""
+    async with serve(host, port, diagnostic=diagnostic) as (_, _, address):
+        yield address

@@ -1,9 +1,9 @@
 """股票（GM）阶段边界，供调度与集合竞价算法共用。"""
 
-import re
 from dataclasses import dataclass
 from typing import Any
 
+from axile.shared._native import _trading
 from axile.shared.china_stock import STOCK_SPECIAL_WINDOWS
 from axile.shared.serialization import from_payload
 
@@ -29,16 +29,9 @@ class GMSessionSettings:
 
     def validate_times(self) -> "GMSessionSettings":
         """校验阶段内触发时间，拒绝尚未验证的盘后能力。"""
-        for name, window in STOCK_SPECIAL_WINDOWS.items():
-            start, last = window["start"], window["last"]
+        for name in STOCK_SPECIAL_WINDOWS:
             value = getattr(self, name)
-            if name == "opening_locked":
-                if not re.fullmatch(r"[0-9]{2}:[0-9]{2}", value.time) or not start <= value.time <= last:
-                    raise ValueError(f"早盘不可撤单阶段触发时间须在 {start}–{last}")
-            elif value.time != start:
-                raise ValueError(f"{window['label']}触发时间固定为 {start}")
-        if self.after_hours.enabled:
-            raise ValueError("当前交易接口尚未验证盘后定价交易能力，暂不能启用")
+            _trading.validate_stock_phase(name, value.time, value.enabled)
         return self
 
     @classmethod

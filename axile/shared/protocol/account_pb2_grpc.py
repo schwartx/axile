@@ -127,6 +127,11 @@ class AccountServiceStub(object):
                 request_serializer=axile_dot_shared_dot_protocol_dot_account__pb2.StatementDate.SerializeToString,
                 response_deserializer=axile_dot_shared_dot_protocol_dot_account__pb2.Settlement.FromString,
                 )
+        self.QueryPlugin = channel.unary_unary(
+                '/axile.account.v1.AccountService/QueryPlugin',
+                request_serializer=axile_dot_shared_dot_protocol_dot_account__pb2.PluginQuery.SerializeToString,
+                response_deserializer=axile_dot_shared_dot_protocol_dot_account__pb2.CommandResult.FromString,
+                )
         self.GetValuationQuotes = channel.unary_unary(
                 '/axile.account.v1.AccountService/GetValuationQuotes',
                 request_serializer=axile_dot_shared_dot_protocol_dot_account__pb2.Symbols.SerializeToString,
@@ -317,6 +322,12 @@ class AccountServiceServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def QueryPlugin(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def GetValuationQuotes(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
@@ -489,6 +500,11 @@ def add_AccountServiceServicer_to_server(servicer, server):
                     servicer.GetSettlementInfo,
                     request_deserializer=axile_dot_shared_dot_protocol_dot_account__pb2.StatementDate.FromString,
                     response_serializer=axile_dot_shared_dot_protocol_dot_account__pb2.Settlement.SerializeToString,
+            ),
+            'QueryPlugin': grpc.unary_unary_rpc_method_handler(
+                    servicer.QueryPlugin,
+                    request_deserializer=axile_dot_shared_dot_protocol_dot_account__pb2.PluginQuery.FromString,
+                    response_serializer=axile_dot_shared_dot_protocol_dot_account__pb2.CommandResult.SerializeToString,
             ),
             'GetValuationQuotes': grpc.unary_unary_rpc_method_handler(
                     servicer.GetValuationQuotes,
@@ -924,6 +940,23 @@ class AccountService(object):
         return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/GetSettlementInfo',
             axile_dot_shared_dot_protocol_dot_account__pb2.StatementDate.SerializeToString,
             axile_dot_shared_dot_protocol_dot_account__pb2.Settlement.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def QueryPlugin(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/QueryPlugin',
+            axile_dot_shared_dot_protocol_dot_account__pb2.PluginQuery.SerializeToString,
+            axile_dot_shared_dot_protocol_dot_account__pb2.CommandResult.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 

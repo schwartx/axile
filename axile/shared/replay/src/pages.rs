@@ -1,5 +1,11 @@
 //! Identity, dependency and block pages over one frozen replay index snapshot.
 
+mod market;
+mod metadata;
+mod range;
+mod seek;
+pub(crate) use metadata::{metadata, METADATA_BYTES};
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{types::Value as Sql, Connection};
@@ -71,8 +77,18 @@ fn key_part(row: &Value, index: usize) -> ReplayResult<String> {
 
 fn row_bytes(row: &Value) -> usize {
     // The existing per-entry budget includes the default Python JSON separator spaces.
-    let fields = row.as_object().expect("index row").len();
-    serde_json::to_vec(row).expect("index row serializes").len() + fields * 2 - 1
+    fn spaces(value: &Value) -> usize {
+        match value {
+            Value::Object(map) => {
+                map.len() + map.len().saturating_sub(1) + map.values().map(spaces).sum::<usize>()
+            }
+            Value::Array(items) => {
+                items.len().saturating_sub(1) + items.iter().map(spaces).sum::<usize>()
+            }
+            _ => 0,
+        }
+    }
+    serde_json::to_vec(row).expect("index row serializes").len() + spaces(row)
 }
 
 struct Source<'a> {
@@ -92,32 +108,33 @@ struct BlockPage {
 
 type Scope = (String, String);
 
-impl Source<'_> {
-    fn lookup(&self, name: &str, params: Vec<Value>) -> ReplayResult<Vec<Value>> {
-        let (columns, rows) = lookup_rows(self.db, name, params)?;
-        rows.into_iter()
-            .map(|row| {
-                let values = row.into_iter().map(|value| match value {
-                    Sql::Null => Ok(Value::Null),
-                    Sql::Integer(v) => Ok(json!(v)),
-                    Sql::Real(v) => Ok(json!(v)),
-                    Sql::Text(v) => Ok(Value::String(v)),
-                    Sql::Blob(_) => Err(failure("INDEX", "unexpected binary value in replay page")),
-                });
-                Ok(Value::Object(
-                    columns
-                        .iter()
-                        .cloned()
-                        .zip(values)
-                        .map(|(key, value)| Ok((key, value?)))
-                        .collect::<ReplayResult<_>>()?,
-                ))
-            })
-            .collect()
-    }
+fn lookup(db: &Connection, name: &str, params: Vec<Value>) -> ReplayResult<Vec<Value>> {
+    let (columns, rows) = lookup_rows(db, name, params)?;
+    rows.into_iter()
+        .map(|row| {
+            let values = row.into_iter().map(|value| match value {
+                Sql::Null => Ok(Value::Null),
+                Sql::Integer(v) => Ok(json!(v)),
+                Sql::Real(v) => Ok(json!(v)),
+                Sql::Text(v) => Ok(Value::String(v)),
+                Sql::Blob(_) => Err(failure("INDEX", "unexpected binary value in replay page")),
+            });
+            Ok(Value::Object(
+                columns
+                    .iter()
+                    .cloned()
+                    .zip(values)
+                    .map(|(key, value)| Ok((key, value?)))
+                    .collect::<ReplayResult<_>>()?,
+            ))
+        })
+        .collect()
+}
 
+impl Source<'_> {
     fn rows(&self, name: &str, tail: impl IntoIterator<Item = Value>) -> ReplayResult<Vec<Value>> {
-        self.lookup(
+        lookup(
+            self.db,
             name,
             std::iter::once(json!(self.recording)).chain(tail).collect(),
         )
@@ -621,7 +638,7 @@ impl Source<'_> {
                     .chain(subjects.iter().map(|r| r["id"].clone()))
                     .chain([json!(self.cutoff), json!(start), json!(seq), json!(id)])
                     .collect();
-                let rows = self.lookup("identity_links", params)?;
+                let rows = lookup(self.db, "identity_links", params)?;
                 let total = rows.len();
                 let page: Vec<_> = rows
                     .into_iter()

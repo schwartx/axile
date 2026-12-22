@@ -114,17 +114,6 @@ pub(crate) struct PyPrice {
     error: Option<String>,
 }
 
-impl PyPrice {
-    pub(crate) fn instrument_key(&self) -> Option<String> {
-        (!self.exchange_id.is_empty()).then(|| format!("{}.{}", self.exchange_id, self.row.0))
-    }
-
-    pub(crate) fn use_specs(&mut self, row: &crate::pb::Instrument) {
-        self.volume_multiple = Some(row.multiplier);
-        self.price_tick = Some(row.tick);
-    }
-}
-
 // Python 快照和内部 JSON 共用字段顺序，非有限价格保留原值。
 macro_rules! price_snapshot {
     ($($name:ident $(: $kind:ident)?),*; $($methods:tt)*) => {

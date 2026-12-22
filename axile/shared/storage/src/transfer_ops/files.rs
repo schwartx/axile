@@ -7,7 +7,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub(super) type Result<T> = std::result::Result<T, AnalysisError>;
-pub(super) const MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+pub const MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 pub(super) const MAX_FILES: usize = 100_000;
 
 pub(super) fn invalid(error: impl std::fmt::Display) -> AnalysisError {
@@ -20,13 +20,13 @@ pub(super) fn base(database: &str) -> Result<PathBuf> {
         .ok_or_else(|| invalid("数据库缺少目录"))?
         .to_owned())
 }
-pub(super) fn root(database: &str) -> Result<PathBuf> {
+pub fn root(database: &str) -> Result<PathBuf> {
     let directory = base(database)?.join("transfer");
     mkdir(&directory)?;
     sync_directory(directory.parent().unwrap())?;
     Ok(directory)
 }
-pub(super) fn reject_links(path: &Path) -> Result<()> {
+pub fn reject_links(path: &Path) -> Result<()> {
     for parent in path.ancestors() {
         match fs::symlink_metadata(parent) {
             Ok(metadata) if metadata.file_type().is_symlink() => {
@@ -39,7 +39,7 @@ pub(super) fn reject_links(path: &Path) -> Result<()> {
     }
     Ok(())
 }
-pub(super) fn mkdir(path: &Path) -> Result<()> {
+pub fn mkdir(path: &Path) -> Result<()> {
     reject_links(path)?;
     let missing = path
         .ancestors()
@@ -69,7 +69,7 @@ pub(super) fn archive_name(path: &Path) -> Result<String> {
 pub(super) fn sync_directory(path: &Path) -> Result<()> {
     axile_replay::sync_directory(path).map_err(invalid)
 }
-pub(super) fn write_json(path: &Path, value: &Value) -> Result<()> {
+pub fn write_json(path: &Path, value: &Value) -> Result<()> {
     reject_links(path)?;
     let parent = path.parent().ok_or_else(|| invalid("状态文件缺少目录"))?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(invalid)?;
@@ -78,7 +78,7 @@ pub(super) fn write_json(path: &Path, value: &Value) -> Result<()> {
     temporary.persist(path).map_err(invalid)?;
     sync_directory(parent)
 }
-pub(super) fn read_json(path: &Path) -> Result<Value> {
+pub fn read_json(path: &Path) -> Result<Value> {
     reject_links(path)?;
     let file = File::open(path).map_err(invalid)?;
     if file.metadata().map_err(invalid)?.len() > 16 * 1024 * 1024 {
@@ -86,7 +86,7 @@ pub(super) fn read_json(path: &Path) -> Result<Value> {
     }
     serde_json::from_reader(file).map_err(invalid)
 }
-pub(super) fn remove_file(path: &Path) -> Result<()> {
+pub fn remove_file(path: &Path) -> Result<()> {
     reject_links(path)?;
     match fs::remove_file(path) {
         Ok(()) => sync_directory(path.parent().unwrap()),
@@ -108,7 +108,7 @@ pub(super) fn digest(path: &Path) -> Result<String> {
     }
     Ok(format!("{:x}", hash.finalize()))
 }
-pub(super) fn identity(value: &str) -> Result<()> {
+pub fn identity(value: &str) -> Result<()> {
     if value.len() != 32
         || !value
             .bytes()

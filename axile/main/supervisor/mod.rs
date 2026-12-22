@@ -5,6 +5,8 @@ mod process;
 mod proxy;
 mod quota;
 mod rpc;
+#[path = "../server/mod.rs"]
+mod server;
 mod streams;
 
 use crate::pb as proto;
@@ -184,12 +186,17 @@ impl Manager {
         let owner = self.clone();
         transaction(async move {
             let _guard = guard;
-            owner.start(id, &slot).await
+            owner.start(id, &slot, None).await
         })
         .await
     }
 
-    async fn start(self: &Arc<Self>, id: i64, slot: &Arc<Slot>) -> Result<Arc<Process>> {
+    async fn start(
+        self: &Arc<Self>,
+        id: i64,
+        slot: &Arc<Slot>,
+        prepared: Option<tokio::process::Child>,
+    ) -> Result<Arc<Process>> {
         if !self.open() {
             return Err(Status::unavailable("账户主管已关闭"));
         }
@@ -199,7 +206,7 @@ impl Manager {
         if let Some(old) = slot.resident() {
             self.retire(slot, old).await?;
         }
-        let (process, child) = self.options.launch(id).await?;
+        let (process, child) = self.options.launch(id, prepared).await?;
         slot.cancel_retry();
         *slot.active.lock().unwrap() = Some(process.clone());
         self.monitor(id, slot.clone(), process.clone(), child);
@@ -245,13 +252,18 @@ impl Manager {
             sleep(Duration::from_secs(seconds)).await;
             let _gate = pending.gate.lock().await;
             pending.retry.lock().unwrap().take();
-            owner.ensure(id, &pending).await;
+            owner.ensure(id, &pending, None).await;
         });
         *slot.retry.lock().unwrap() = Some(retry.abort_handle());
     }
 
-    async fn ensure(self: &Arc<Self>, id: i64, slot: &Arc<Slot>) {
-        if let Err(err) = self.start(id, slot).await {
+    async fn ensure(
+        self: &Arc<Self>,
+        id: i64,
+        slot: &Arc<Slot>,
+        prepared: Option<tokio::process::Child>,
+    ) {
+        if let Err(err) = self.start(id, slot, prepared).await {
             if self.open() && err.code() != Code::NotFound {
                 self.events.failed(id, err);
                 self.retry(id, slot, 5);
@@ -277,7 +289,7 @@ impl Manager {
             tasks.spawn(async move {
                 let slot = owner.slot(id);
                 let _gate = slot.gate.lock().await;
-                owner.ensure(id, &slot).await;
+                owner.ensure(id, &slot, None).await;
             });
         }
         while let Some(result) = tasks.join_next().await {
@@ -340,6 +352,9 @@ async fn transaction<T: Send + 'static>(
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<api::AccountSupervisor>()?;
+    m.add_class::<server::Server>()?;
+    server::evidence::register(m)?;
+    m.add_function(pyo3::wrap_pyfunction!(server::trace::trace_collect, m)?)?;
     m.add("CatalogError", m.py().get_type::<catalog::CatalogError>())?;
     m.add("RpcError", m.py().get_type::<rpc::RpcError>())
 }

@@ -1,11 +1,9 @@
 """Compare isolated complete-service HTTP reads and fact writes on frozen fixtures.
 
-Both arms import their complete FastAPI application but disable its trading,
-scheduler and analysis lifespans. Benchmark-only loopback endpoints invoke the
-production previous-target reader and terminal writer without an executor.
-An independent client measures transfer latency; a separate observer samples
-simultaneous service-plus-descendant RSS in fresh runs. This is a synthetic
-service benchmark, not production or live-counter acceptance.
+Each arm starts the real Axum listener in read-only diagnostic mode. A sibling
+process times HTTP transfers and writes to the isolated SQLite copy through the
+native execution and ledger APIs. Timings are grouped by transport. The RSS
+observer samples the server and its descendants, excluding the writer.
 
 Database preparation and migration are deliberately outside measured windows.
 Supply baseline/candidate databases produced from the same JSONL fixture by
@@ -20,6 +18,8 @@ try:
         harness_manifest,
         initialize_benchmark_database,
         native_artifact,
+        native_target,
+        native_terminal,
         source_manifest,
         sqlite_settings,
     )
@@ -29,6 +29,8 @@ except ModuleNotFoundError:
         harness_manifest,
         initialize_benchmark_database,
         native_artifact,
+        native_target,
+        native_terminal,
         source_manifest,
         sqlite_settings,
     )
@@ -50,9 +52,10 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
+from copy import deepcopy
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 SAMPLE_SECONDS = 0.005
 HEAD_FIELDS = ("id", "execution_id", "created_at", "is_success")
@@ -115,20 +118,28 @@ def common_semantics(endpoint: str, body: dict, arm: str) -> object:
 def network_guard(port: int | None = None):
     """Allow only the independent client's exact loopback listener."""
     connect = socket.socket.connect
+    connect_ex = socket.socket.connect_ex
 
-    def guarded(connection, address):
+    def allow_loopback(listener: int):
+        nonlocal port
+        port = listener
+
+    def check(connection, address):
         if connection.family in (socket.AF_INET, socket.AF_INET6) and (
             port is None or address[:2] != ("127.0.0.1", port)
         ):
             raise AssertionError("Benchmark outbound connection forbidden")
+
+    def guarded(connection, address):
+        check(connection, address)
         return connect(connection, address)
 
     def guarded_ex(connection, address):
-        guarded(connection, address)
-        return 0
+        check(connection, address)
+        return connect_ex(connection, address)
 
     with patch.object(socket.socket, "connect", guarded), patch.object(socket.socket, "connect_ex", guarded_ex):
-        yield
+        yield allow_loopback
 
 
 def imported_sources(root: Path) -> dict[str, str]:
@@ -147,128 +158,51 @@ def imported_sources(root: Path) -> dict[str, str]:
     return paths
 
 
-def prioritize_benchmark_routes(routes: list) -> None:
-    """Keep isolated adapters reachable when the app includes its SPA catchall."""
-    prefix = "/__business_fact_benchmark/"
-    adapters = [route for route in routes if getattr(route, "path", "").startswith(prefix)]
-    routes[:] = adapters + [route for route in routes if route not in adapters]
-
-
 async def serve(config: dict) -> None:
-    """Serve the actual application and isolated adapters without its lifespan."""
+    """Run the production read routes with background activity disabled."""
     deadline = time.monotonic() + config["timeout"]
-    import uvicorn
-    from fastapi import Body
-    from loguru import logger
-
-    from axile.shared.core import db
 
     initialize_benchmark_database(Path(config["database"]))
-    from axile.main.app import _app
-    from axile.main.execution import rebalance, records
+    from axile.main.app import running_server
 
-    sessions = getattr(db, "SessionLocal", None)
-    engine = getattr(db, "engine", None)
     root = Path(config["root"]).resolve()
     imported_sources(root)
     artifact = native_artifact(root)
     with closing(sqlite3.connect(config["database"])) as monitor:
         monitor_settings = sqlite_settings(monitor)
-    writer_settings = []
-    if engine is not None and hasattr(engine, "sync_engine"):
-        from sqlalchemy import event
-
-        event.listen(
-            engine.sync_engine,
-            "connect",
-            lambda connection, _record: writer_settings.append(sqlite_settings(connection)),
-        )
-    logger.remove()
-    if sessions is not None:
-        rebalance.SessionLocal = sessions
-    _app.state.analysis_manager = SimpleNamespace(wake=asyncio.Event())
-
-    @_app.get("/__business_fact_benchmark/last-target", tags=["benchmark"])
-    async def last_target():
-        return await rebalance._load_last_target_snapshot(SimpleNamespace(id=config["account_id"]))
-
-    @_app.post("/__business_fact_benchmark/write", tags=["benchmark"])
-    async def write(payload: dict = Body()):
-        options = {"session_factory": sessions} if sessions is not None else {}
-        record = await records._persist_execute_record(
-            account_id=config["account_id"],
-            execution_id=payload["execution_id"],
-            raw_input=payload["raw_input"],
-            raw_result=payload["raw_result"],
-            is_success=payload["is_success"],
-            **options,
-        )
-        if isinstance(record, dict):
-            return {
-                "id": record["record_id"],
-                "execution_id": record["execution_id"],
-                "is_success": record["is_success"],
-            }
-        return {"id": record.id, "execution_id": record.execution_id, "is_success": record.is_success}
-
-    prioritize_benchmark_routes(_app.router.routes)
 
     def reject_subprocess(event, _arguments):
         if event == "subprocess.Popen":
-            raise AssertionError("Native analysis and broker_type subprocesses are disabled in this benchmark")
+            raise AssertionError("Benchmark service may not start child processes")
 
     sys.addaudithook(reject_subprocess)
-    listener = socket.socket()
-    listener.bind(("127.0.0.1", 0))
-    server = uvicorn.Server(uvicorn.Config(_app, lifespan="off", log_level="error", access_log=False))
-    task = asyncio.create_task(server.serve(sockets=[listener]))
-    try:
-        async with asyncio.timeout(15):
-            while not server.started:
-                if task.done():
-                    await task
-                    raise RuntimeError("HTTP listener failed to start")
-                await asyncio.sleep(0.01)
+    async with running_server(diagnostic=True) as address:
         readiness = Path(config["ready"])
         pending = readiness.with_suffix(".pending")
-        pending.write_text(json.dumps({"port": listener.getsockname()[1]}))
+        pending.write_text(json.dumps({"port": urlsplit(address).port}))
         pending.replace(readiness)
         while not Path(config["stop"]).exists():
             if time.monotonic() >= deadline:
                 raise TimeoutError("Service self-watchdog exceeded the worker deadline")
-            if task.done():
-                await task
-                raise RuntimeError("HTTP service stopped unexpectedly")
             await asyncio.sleep(0.01)
-    finally:
-        server.should_exit = True
-        try:
-            await asyncio.wait_for(task, 5)
-        finally:
-            listener.close()
-            if engine is not None:
-                await engine.dispose()
-        paths = imported_sources(root)
-        source_evidence = {
-            "root": str(root),
-            "module_count": len(paths),
-            "verified_all_axile_imports": True,
-            "key_modules": {
-                name: paths[name]
-                for name in ("axile.main.app", "axile.main.execution.records", "axile.main.execution.rebalance")
-            },
-            "module_paths_sha256": semantic_hash(paths),
-            "frozen_source_tree_sha256": config["source_tree_sha256"],
-            "native_analysis": "background lifecycle off; subprocesses rejected; in-process native reads and writes enabled",
-            "native_artifact": artifact,
-            "sqlite_settings": {
-                "monitor_connection": monitor_settings,
-                "sqlalchemy_connections": writer_settings,
-                "native_connections": None,
-                "native_scope": "connection-local native PRAGMAs are unobserved",
-            },
-        }
-        Path(config["sources"]).write_text(json.dumps(source_evidence, indent=2))
+
+    paths = imported_sources(root)
+    source_evidence = {
+        "root": str(root),
+        "module_count": len(paths),
+        "verified_all_axile_imports": True,
+        "key_modules": {name: paths[name] for name in ("axile.main.app", "axile.shared._native._core")},
+        "module_paths_sha256": semantic_hash(paths),
+        "frozen_source_tree_sha256": config["source_tree_sha256"],
+        "native_analysis": "background lifecycle disabled, subprocesses rejected",
+        "native_artifact": artifact,
+        "sqlite_settings": {
+            "monitor_connection": monitor_settings,
+            "native_connections": None,
+            "native_scope": "connection-local native PRAGMAs are unobserved",
+        },
+    }
+    Path(config["sources"]).write_text(json.dumps(source_evidence, indent=2))
 
 
 def endpoint_paths(config: dict) -> dict[str, str]:
@@ -281,52 +215,75 @@ def endpoint_paths(config: dict) -> dict[str, str]:
         else f"{history}/{config['record_id']}"
     )
     return {
-        "accounts": base + "/",
+        "accounts": f"{base}/{config['account_id']}",
         "history": history + "?limit=20",
         "detail": detail,
-        "last_target": "/__business_fact_benchmark/last-target",
-        "write": "/__business_fact_benchmark/write",
     }
 
 
-def request(config: dict, endpoint: str, phase: str, payload: dict | None = None) -> tuple[dict, dict]:
-    """Measure request through complete transfer; JSON decoding follows timing."""
-    connection = http.client.HTTPConnection("127.0.0.1", config["port"], timeout=10)
-    encoded = None if payload is None else json.dumps(payload, allow_nan=False).encode()
-    started = time.monotonic()
-    try:
-        connection.request(
-            "GET" if encoded is None else "POST",
-            endpoint_paths(config)[endpoint],
-            encoded,
-            {} if encoded is None else {"Content-Type": "application/json"},
-        )
-        response = connection.getresponse()
-        body = response.read()
+def write_payload(template: dict, execution_id: str) -> dict:
+    """Give each execution distinct order and fill identities in the account ledger."""
+    item = deepcopy(template)
+    item["execution_id"] = execution_id
+    for symbol in item["raw_result"]["symbol_results"].values():
+        for order in symbol["orders"]:
+            order["order_id"] = f"{execution_id}-{order['order_id']}"
+        for trade in symbol["trades"]:
+            trade["order_id"] = f"{execution_id}-{trade['order_id']}"
+            trade["trade_id"] = f"{execution_id}-{trade['trade_id']}"
+    return item
+
+
+def request(config: dict, endpoint: str, phase: str, payload: dict | None = None) -> tuple[dict, object]:
+    """Time a native operation or an HTTP transfer, excluding HTTP JSON decoding."""
+    from axile.shared.native_store import native_operation_sync
+
+    sample = {"endpoint": endpoint, "phase": phase}
+    if endpoint == "write":
+        started = time.monotonic()
+        native_target(payload)
+        result = native_terminal(payload)
         ended = time.monotonic()
-        if response.status != 200:
-            raise RuntimeError(f"Benchmark {endpoint} returned HTTP {response.status}")
-        sample = {
-            "endpoint": endpoint,
-            "phase": phase,
-            "start": started,
-            "end": ended,
-            "seconds": ended - started,
-            "bytes": len(body),
-        }
-        return sample, json.loads(body)
-    finally:
-        connection.close()
+        body = {"id": result["record_id"], "execution_id": result["execution_id"], "is_success": result["is_success"]}
+        sample["transport"] = "native"
+    elif endpoint == "last_target":
+        started = time.monotonic()
+        result = native_operation_sync(
+            "execution_read", {"op": "last_target", "account_id": config["account_id"], "target_mode": "weight"}
+        )
+        ended = time.monotonic()
+        body = result["target"]
+        sample["transport"] = "native"
+    else:
+        with closing(http.client.HTTPConnection("127.0.0.1", config["port"], timeout=10)) as connection:
+            started = time.monotonic()
+            connection.request("GET", endpoint_paths(config)[endpoint])
+            response = connection.getresponse()
+            data = response.read()
+            ended = time.monotonic()
+            if response.status != 200:
+                raise RuntimeError(f"Benchmark {endpoint} returned HTTP {response.status}")
+            sample.update(transport="http", bytes=len(data))
+            body = json.loads(data)
+    sample.update(start=started, end=ended, seconds=ended - started)
+    return sample, body
 
 
 def run_client(config: dict) -> dict:
     """Drive reads, terminal writes and mixed read/write from a sibling process."""
+    from axile.shared.core.db import database_path
+
+    imported_sources(Path(config["root"]).resolve())
+    if Path(database_path()).resolve() != Path(config["database"]).resolve():
+        raise RuntimeError("Client config points outside its isolated database copy")
     fixture = Path(config["fixture"])
     seed = fixture_manifest(fixture)
     if seed["sha256"] != config["fixture_sha256"]:
         raise AssertionError("Fixture changed before the independent client started")
     with fixture.open() as stream:
         template = json.loads(next(line for line in stream if line.strip()))
+    if template["account_id"] != config["account_id"]:
+        raise ValueError("Fixture account differs from the requested account")
     samples, semantics, writes = [], {}, []
     initial_count, initial_target = None, None
     for repeat in range(config["repeats"] + 1):
@@ -345,10 +302,7 @@ def run_client(config: dict) -> dict:
                 raise AssertionError(f"Read changed without writes: {endpoint}")
             semantics[endpoint] = digest
     for index in range(config["writes"]):
-        payload = {
-            "execution_id": f"benchmark-service-write-{index}",
-            **{key: template[key] for key in ("raw_input", "raw_result", "is_success")},
-        }
+        payload = write_payload(template, f"benchmark-service-write-{index}")
         sample, written = request(config, "write", "write", payload)
         if written["execution_id"] != payload["execution_id"] or written["is_success"] != payload["is_success"]:
             raise AssertionError("Terminal writer returned mismatched identity/outcome")
@@ -356,10 +310,7 @@ def run_client(config: dict) -> dict:
         writes.append(written)
     with ThreadPoolExecutor(max_workers=3) as executor:
         for index in range(config["mixed"]):
-            payload = {
-                "execution_id": f"benchmark-service-mixed-{index}",
-                **{key: template[key] for key in ("raw_input", "raw_result", "is_success")},
-            }
+            payload = write_payload(template, f"benchmark-service-mixed-{index}")
             jobs = [
                 (endpoint, executor.submit(request, config, endpoint, "mixed", body))
                 for endpoint, body in (("write", payload), ("accounts", None), ("detail", None))
@@ -378,32 +329,36 @@ def run_client(config: dict) -> dict:
                 ):
                     raise AssertionError(f"Concurrent read changed stable evidence: {endpoint}")
     verified = verify_writes(config, template, writes, initial_count, initial_target)
+    imported_sources(Path(config["root"]).resolve())
     return {"samples": samples, "semantics": semantics, "verified_writes": verified}
 
 
 def verify_writes(config: dict, template: dict, writes: list, initial_count: int, initial_target: object) -> dict:
-    """Reread committed evidence outside timed POST windows instead of trusting 200."""
+    """Verify committed native writes through untimed HTTP reads."""
     identities = [row["id"] for row in writes]
     if len(set(identities)) != len(writes):
         raise AssertionError("Distinct source writes reused a terminal record")
     _, history = request(config, "history", "verification")
     if history["count"] != initial_count + len(writes):
         raise AssertionError("Terminal writes did not produce the expected committed count")
-    expected = semantic_hash({"input": template["raw_input"], "result": template["raw_result"]})
+    hashes = []
     for written in writes:
+        payload = write_payload(template, written["execution_id"])
+        expected = semantic_hash({"input": payload["raw_input"], "result": payload["raw_result"]})
+        hashes.append(expected)
         _, body = request({**config, "record_id": written["id"]}, "detail", "verification")
         detail = common_semantics("detail", body, config.get("response_layout", config["arm"]))
         if detail["head"]["execution_id"] != written["execution_id"]:
             raise AssertionError("Committed detail points to a different execution")
         if semantic_hash({"input": detail["input"], "result": detail["result"]}) != expected:
             raise AssertionError("Committed source write changed input/result evidence")
-    expected_target = template["raw_input"].get("curr_target", {}) if template["is_success"] == 1 else initial_target
+    expected_target = template["raw_input"]["curr_target"] if writes and template["is_success"] == 1 else initial_target
     _, target = request(config, "last_target", "verification")
     if semantic_hash(target) != semantic_hash(expected_target):
         raise AssertionError("Committed source writes changed previous-target semantics")
     return {
         "committed_records": len(writes),
-        "detail_evidence_sha256": expected,
+        "detail_evidence_sha256": semantic_hash(hashes),
         "last_target_sha256": semantic_hash(target),
     }
 
@@ -431,6 +386,8 @@ def sample_rss(pid: int, stop: threading.Event, samples: list) -> None:
 def memory_evidence(samples: list, requests: list) -> dict:
     """Do not add independent child high-water marks or invent unsampled peaks."""
     for request_sample in requests:
+        if request_sample["transport"] != "http":
+            continue
         window = [rss for when, rss, _ in samples if request_sample["start"] <= when <= request_sample["end"]]
         request_sample["sampled_combined_peak_bytes"] = max(window) if window else None
     return {
@@ -554,18 +511,20 @@ def aggregate(runs: list[dict]) -> dict:
     for arm in ("baseline", "candidate"):
         items = [run for run in runs if run["arm"] == arm]
         rows = [sample for run in items if run["mode"] == "timing" for sample in run["samples"]]
-        grouped = {}
+        grouped = {"http": {}, "native": {}}
         for key in sorted({(row["phase"], row["endpoint"]) for row in rows}):
             selected = [row for row in rows if (row["phase"], row["endpoint"]) == key]
             latencies = sorted(row["seconds"] for row in selected)
-            grouped["/".join(key)] = {
+            transport = selected[0]["transport"]
+            metrics = grouped[transport]["/".join(key)] = {
                 "sample_count": len(selected),
                 "p50_seconds": statistics.median(latencies),
                 "p95_seconds": latencies[max(0, (95 * len(latencies) + 99) // 100 - 1)],
-                "response_bytes": sorted({row["bytes"] for row in selected}),
             }
+            if transport == "http":
+                metrics["response_bytes"] = sorted({row["bytes"] for row in selected})
         result[arm] = {
-            "http": grouped,
+            **grouped,
             "sampled_combined_process_peak_bytes": max(
                 (run["sampled_combined_process_peak_bytes"] for run in items if run["mode"] == "rss"), default=None
             ),
@@ -616,7 +575,7 @@ def compare(args) -> None:
                 measured = observe(config, args.output / f"{mode}-{iteration}-{arm}", mode)
                 semantic_evidence = {**measured["semantics"], "verified_writes": measured["verified_writes"]}
                 if expected is not None and semantic_evidence != expected:
-                    raise AssertionError("Baseline/candidate HTTP evidence semantics differ")
+                    raise AssertionError("Baseline/candidate evidence semantics differ")
                 expected = semantic_evidence
                 runs.append({"arm": arm, "mode": mode, "iteration": iteration, **measured})
                 (args.output / "runs.json").write_text(json.dumps(runs, indent=2))
@@ -646,8 +605,8 @@ def compare(args) -> None:
         "harness_files": harness_files,
         "summary": aggregate(runs),
         "semantic_hashes": expected,
-        "measurement_scope": "actual complete FastAPI app, loopback HTTP, production terminal writer/last-target reader",
-        "rss_scope": "simultaneous sampled service plus descendants; sibling client/observer excluded; shared pages may count twice; short peaks may be missed",
+        "measurement_scope": "Axum diagnostic reads over loopback HTTP, native target and execution writes including ledger fills, native previous-target reads",
+        "rss_scope": "simultaneous sampled service plus descendants; sibling client including writer and observer excluded; shared pages may count twice; short peaks may be missed",
         "sample_seconds": SAMPLE_SECONDS,
         "native_analysis": "disabled equally",
         "limits": [
@@ -667,8 +626,8 @@ def main() -> None:
     """Dispatch isolated workers or an explicitly scheduled comparison."""
     if len(sys.argv) == 3 and sys.argv[1] in {"--server", "--client"}:
         config = json.loads(Path(sys.argv[2]).read_text())
+        sys.path.insert(0, str(Path(config["root"])))
         if sys.argv[1] == "--server":
-            sys.path.insert(0, str(Path(config["root"])))
             with network_guard():
                 asyncio.run(serve(config))
         else:

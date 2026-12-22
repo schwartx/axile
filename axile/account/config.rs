@@ -1,4 +1,5 @@
 //! 已受理的配置依次落库。浏览器关闭不撤销保存，交易和人工撤单都结束后才切换配置。
+mod patch;
 use super::{db, id, pb, Account, Error, Result, Topic};
 use serde_json::{json, Value};
 use std::{
@@ -10,7 +11,7 @@ use tokio::sync::watch;
 
 #[derive(Default)]
 struct Queue {
-    waiting: VecDeque<(String, Vec<u8>)>,
+    waiting: VecDeque<(String, Vec<u8>, Value)>,
     receipts: HashMap<String, watch::Sender<Option<Value>>>,
     running: bool,
 }
@@ -33,6 +34,7 @@ impl Account {
         if !self.active() || repair.active() {
             return Err(Error::busy("账户正在停止或修复历史数据"));
         }
+        let version = self.config.lock().unwrap()["updated_at"].clone();
         let mut queue = self.updates.0.lock().unwrap();
         let deferred = queue.running
             || self.slot.try_lock().is_err()
@@ -44,7 +46,7 @@ impl Account {
             .insert(request_id.clone(), watch::channel(None).0);
         queue
             .waiting
-            .push_back((request_id.clone(), request.patch_json));
+            .push_back((request_id.clone(), request.patch_json, version));
         if !queue.running {
             queue.running = true;
             tokio::spawn(self.clone().apply_updates());
@@ -57,7 +59,7 @@ impl Account {
 
     async fn apply_updates(self: Arc<Self>) {
         loop {
-            let (key, data) = {
+            let (key, data, version) = {
                 let mut queue = self.updates.0.lock().unwrap();
                 let Some(job) = queue.waiting.pop_front() else {
                     queue.running = false;
@@ -72,7 +74,7 @@ impl Account {
             let saved = self
                 .blocking(move |a| {
                     let _locks = (slot, orders, termination);
-                    a.save_config(&data)
+                    a.save_config(&data, version)
                 })
                 .await;
             let (result, retire) = match saved {
@@ -131,18 +133,19 @@ impl Account {
         Ok(result)
     }
 
-    fn save_config(&self, bytes: &[u8]) -> Result<(Value, bool)> {
+    fn save_config(&self, bytes: &[u8], version: Value) -> Result<(Value, bool)> {
         self.require_active()?;
         let mut patch: Value = serde_json::from_slice(bytes)?;
-        let data = patch
-            .as_object_mut()
-            .ok_or_else(|| Error::invalid("配置必须是对象"))?;
-        if let Some(error) = data.remove("_error") {
-            return Ok((json!({"error":error}), false));
-        }
-        let version = data.remove("_expected_updated_at");
-        if let Some(expr) = data.get("cron_expr").and_then(Value::as_str) {
-            super::schedule::Cron::parse(expr)?;
+        let current = self.config.lock().unwrap().clone();
+        let dependent = patch::prepare(&current, &mut patch)?;
+        let data = patch.as_object().unwrap();
+        if data.contains_key("broker_type") || data.contains_key("account_control_preset") {
+            let field = |key: &str| data.get(key).unwrap_or(&current[key]).as_str().unwrap();
+            if let Err(error) =
+                db::ensure_compatible(field("account_control_preset"), field("broker_type"))
+            {
+                return Ok((json!({"error":error}), false));
+            }
         }
         let changed = |names: &[&str]| names.iter().any(|k| data.contains_key(*k));
         let scheduling = changed(&[
@@ -159,7 +162,9 @@ impl Account {
         request["account_id"] = json!(self.account_id);
         request["instance_id"] = json!(self.instance);
         request["now"] = json!(self.clock.now());
-        request["expected_updated_at"] = json!(version);
+        if dependent {
+            request["expected_updated_at"] = version;
+        }
         request["patch"] = patch;
         let result = db::account_update(&self.path, &request)?;
         let retire = result["instance_changed"] == true;

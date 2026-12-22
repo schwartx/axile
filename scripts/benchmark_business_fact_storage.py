@@ -16,8 +16,6 @@ python scripts/benchmark_business_fact_storage.py run fixture.jsonl new.sqlite n
 
 from __future__ import annotations
 
-from axile.shared.serialization import to_payload
-
 # The driver and isolated arms share this source-only evidence oracle.
 try:
     from business_facts_contract import business_evidence
@@ -111,7 +109,19 @@ def _symbol_result(index: int, number: int, when: str, spec: DatasetSpec) -> dic
                     "trade_volume": 1.0,
                     "trade_price": price + 0.01,
                     "trade_value": price + 0.01,
-                    "extra": {"commission": 0.0 if trade_number == 0 else 0.01, "commission_asset": "CNY"},
+                    "commission": 0.0 if trade_number == 0 else 0.01,
+                    "commission_asset": "CNY",
+                    "trading_day": "",
+                    "exchange_id": "",
+                    "native_symbol": "",
+                    "exchange_order_id": "",
+                    "direction": "",
+                    "offset": "",
+                    "position_side": "",
+                    "client_order_id": "",
+                    "hedge_flag": "",
+                    "order_sys_id": "",
+                    "raw": "",
                 }
             )
     return {
@@ -393,6 +403,7 @@ def prepare_database(path: Path, checkout: Path) -> None:
     if callable(getattr(_core, "migration_upgrade", None)):
         from axile.shared.db.models import Account, Portfolio
         from axile.shared.native_store import native_operation_sync
+        from axile.shared.serialization import to_payload
 
         initialize_benchmark_database(path)
         portfolio = Portfolio(
@@ -468,6 +479,57 @@ def prepare_database(path: Path, checkout: Path) -> None:
             session.commit()
     finally:
         engine.dispose()
+
+
+def native_target(item: dict) -> None:
+    """Store the target in the synthetic account's portfolio."""
+    from axile.shared.native_store import native_operation_sync
+
+    native_operation_sync(
+        "target_operation",
+        {
+            "op": "append",
+            "source": "execution",
+            "portfolio_id": 1,
+            "account_id": item["account_id"],
+            "execution_id": item["execution_id"],
+            "calculated_at": item["created_at"],
+            "raw_weights": item["raw_input"]["strategy_target"],
+            "normalized_weights": item["raw_input"]["curr_target"],
+        },
+    )
+
+
+def native_terminal(item: dict) -> dict:
+    """Commit execution results and submit fills to the independent account ledger."""
+    from axile.shared._native import _trading
+    from axile.shared.core.db import database_path
+    from axile.shared.native_store import native_operation_sync
+
+    execution_id = item["execution_id"]
+    result = native_operation_sync(
+        "persist_execution_state",
+        {
+            "account_id": item["account_id"],
+            "execution_id": execution_id,
+            "created_at": item["created_at"],
+            "input_id": f"input-{execution_id}",
+            "result_input_id": f"result-{execution_id}",
+            "is_success": item["is_success"],
+            "raw_input": item["raw_input"],
+            "raw_result": item["raw_result"],
+        },
+    )
+    # 成交按账户和委托号关联，执行结果写入后才有可供关联的委托。
+    ledger = _trading.AccountLedger()
+    close_storage = _trading.start_account_storage(ledger, database_path(), item["account_id"])
+    try:
+        for symbol in item["raw_result"]["symbol_results"].values():
+            for trade in symbol["trades"]:
+                ledger.historical_trade(_trading.Trade(**trade))
+    finally:
+        close_storage()
+    return result
 
 
 def write_input(item: dict) -> None:
@@ -768,20 +830,52 @@ def source_identity(checkout: Path, expected_commit: str, *, allow_dirty_smoke: 
 
 def _run_writes(items: list[dict], sessions, path: Path, scope: str) -> tuple[dict, int]:
     """Measure the unchanged lifecycle transaction sequence for every fixture row."""
-    from axile.algorithms.utils.clock import get_default_clock
-
     phases = {name: [] for name in ("target", "input", "assets", "terminal", "complete")}
     wal_peak = 0
     for item in items:
-        fixed_us = _timestamp_us(item["created_at"])
-        with (
-            patch.object(get_default_clock(), "time", return_value=fixed_us / 1_000_000),
-            patch.object(time, "time_ns", return_value=fixed_us * 1000),
-        ):
-            _write_fixture_row(item, sessions, scope, phases)
+        if sessions is None:
+            _write_native_row(item, scope, phases)
+        else:
+            from axile.algorithms.utils.clock import get_default_clock
+
+            fixed_us = _timestamp_us(item["created_at"])
+            with (
+                patch.object(get_default_clock(), "time", return_value=fixed_us / 1_000_000),
+                patch.object(time, "time_ns", return_value=fixed_us * 1000),
+            ):
+                _write_fixture_row(item, sessions, scope, phases)
         wal = Path(str(path) + "-wal")
         wal_peak = max(wal_peak, wal.stat().st_size if wal.exists() else 0)
     return phases, wal_peak
+
+
+def _write_native_row(item: dict, scope: str, phases: dict) -> None:
+    from axile.shared.native_store import native_operation_sync
+
+    start = time.perf_counter()
+    if scope == "lifecycle":
+        identity = {"account_id": item["account_id"], "execution_id": item["execution_id"]}
+        native_target(item)
+        phases["target"].append(time.perf_counter() - start)
+        phase_start = time.perf_counter()
+        native_operation_sync(
+            "freeze_execution_input",
+            {
+                **identity,
+                "input_id": f"input-{item['execution_id']}",
+                "created_at": item["created_at"],
+                "payload": item["raw_input"],
+                "before_assets": item["before_account_assets"],
+            },
+        )
+        phases["input"].append(time.perf_counter() - phase_start)
+        phase_start = time.perf_counter()
+        native_operation_sync("freeze_execution_after_assets", {**identity, "payload": item["raw_result"]})
+        phases["assets"].append(time.perf_counter() - phase_start)
+    terminal_start = time.perf_counter()
+    native_terminal(item)
+    phases["terminal"].append(time.perf_counter() - terminal_start)
+    phases["complete"].append(time.perf_counter() - start)
 
 
 def _write_fixture_row(item: dict, sessions, scope: str, phases: dict) -> None:
@@ -893,9 +987,14 @@ def run_measurement(args) -> dict:
     manifest = json.loads(args.fixture.with_suffix(args.fixture.suffix + ".manifest.json").read_text())
     prepare_database(args.database, checkout)
 
-    from axile.main.execution import records  # noqa: F401
+    from axile.shared.core import db
 
-    actual_module = Path(sys.modules["axile.main.execution.records"].__file__).resolve()
+    if hasattr(db, "SessionLocal"):
+        from axile.main.execution import records
+    else:
+        from axile.shared import native_store as records
+
+    actual_module = Path(records.__file__).resolve()
     if not actual_module.is_relative_to(checkout):
         raise AssertionError("editable installation imported a different checkout")
     artifact = native_artifact(checkout)

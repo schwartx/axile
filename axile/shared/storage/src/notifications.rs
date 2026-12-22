@@ -334,6 +334,19 @@ pub fn pending(path: &str, _: &Value) -> Result<Value, AnalysisError> {
     })
 }
 
+pub fn scripts(path: &str) -> Result<Vec<String>, AnalysisError> {
+    crate::with_read_snapshot(Path::new(path), |connection| {
+        let mut query = connection
+            .prepare(
+                "SELECT DISTINCT json_extract(notification,'$.execution_notification_code') AS code
+             FROM account_settings WHERE instr(code,'NOTIFICATION_REQUIRES') > 0",
+            )
+            .map_err(database)?;
+        let rows = query.query_map([], |row| row.get(0)).map_err(database)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(database)
+    })
+}
+
 pub fn recover(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let finished = crate::time_us::parse(text(request, "finished_at")?).map_err(invalid)?;
     let connection = open_writer(Path::new(path))?;
@@ -408,26 +421,52 @@ pub(crate) fn execution_detail(
     Ok(Value::Object(detail))
 }
 
-/// Read only the data requested by the server-side notification runner.
-pub fn context_data(path: &str, request: &Value) -> Result<Value, AnalysisError> {
-    let account = id(request, "account_id")?;
-    let execution = text(request, "execution_id")?;
+/// 仅为声明了附加数据的执行通知打开读快照。
+pub fn context_data(
+    path: &str,
+    account: i64,
+    mut context: Value,
+    daily: bool,
+    history: bool,
+) -> Result<Value, AnalysisError> {
+    if daily {
+        context["performance"] = json!({"daily_return":null});
+    }
+    if history {
+        context["supplement_history"] = json!([]);
+    }
+    let Some(execution) = context["execution"]["id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+    else {
+        return Ok(context);
+    };
+    let assets = &context["assets"];
+    let daily = daily && assets["total_assets"].is_number() && assets["update_time"].is_string();
+    let groups: Vec<_> = context["execution"]["supplements"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|group| history && group["is_last"] == true)
+        .cloned()
+        .collect();
+    if !daily && groups.is_empty() {
+        return Ok(context);
+    }
+    let mut additions = Map::new();
     crate::with_read_snapshot(Path::new(path), |connection| {
-        let mut data = Map::new();
-        if request["assets"].is_object() {
-            let daily_return =
-                notification_daily_return(connection, account, execution, &request["assets"])?;
-            data.insert("performance".into(), json!({"daily_return": daily_return}));
+        if daily {
+            let value = notification_daily_return(connection, account, execution, assets)?;
+            additions.insert("performance".into(), json!({"daily_return":value}));
         }
-        if let Some(groups) = request["groups"]
-            .as_array()
-            .filter(|groups| !groups.is_empty())
-        {
-            let history = supplement_history(connection, account, execution, groups)?;
-            data.insert("supplement_history".into(), Value::Array(history));
+        if !groups.is_empty() {
+            let values = supplement_history(connection, account, execution, &groups)?;
+            additions.insert("supplement_history".into(), Value::Array(values));
         }
-        Ok(Value::Object(data))
-    })
+        Ok(())
+    })?;
+    context.as_object_mut().unwrap().extend(additions);
+    Ok(context)
 }
 
 fn notification_daily_return(

@@ -1,6 +1,7 @@
 """启动 Axile API 服务的 CLI 入口."""
 
 import argparse
+import asyncio
 import ipaddress
 import os
 import signal
@@ -8,35 +9,16 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-import uvicorn
-from loguru import logger
-
-from axile.main.app import (  # pyright: ignore[reportPrivateUsage]
-    ALGORITHM_DIRECTORIES_ENV,
-    _app,
-    set_algorithm_directories,
-)
-from axile.shared.config import is_configured, settings
-from axile.shared.core.db import initialize_database
-from axile.shared.core.log_config import setup_logging, shutdown_logging
+from axile.algorithms.algorithm_loading import ALGORITHM_DIRECTORIES_ENV, set_algorithm_directories
+from axile.shared.config import settings
+from axile.shared.core.log_config import shutdown_logging
 from axile.shared.core.single_worker import MultiWorkerNotSupportedError, validate_workers_option
 
-__all__ = ["build_arg_parser", "run_server", "main", "uvicorn"]
+__all__ = ["build_arg_parser", "run_server", "main"]
 
 # 仅允许绑定回环地址，防止服务对外网暴露（尤其禁止 0.0.0.0 / :: 等通配地址）。
 _WILDCARD_HOSTS = frozenset({"", "0", "0.0.0.0", "::", "*"})
 _LOOPBACK_ALIASES = frozenset({"localhost"})
-
-if sys.platform == "win32":
-    import asyncio
-
-    # 保留 Windows 上服务端现有的 Selector 事件循环策略。
-    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-
-
-def _force_exit(_signum: int, _frame: object) -> None:
-    """终止信号回到 CLI 后退出，不再等待残留线程。"""
-    os._exit(0)
 
 
 def _validate_host(host: str) -> str:
@@ -88,7 +70,7 @@ def _validate_host(host: str) -> str:
 
 def build_arg_parser() -> argparse.ArgumentParser:
     """构建服务器启动命令的参数解析器."""
-    parser = argparse.ArgumentParser(description="启动基于Uvicorn的FastAPI应用")
+    parser = argparse.ArgumentParser(description="启动 Axile 主服务")
     parser.add_argument(
         "--host",
         type=str,
@@ -125,7 +107,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 def _get_reload_dirs(algorithm_dir: Path, reload_dirs: list[Path] | None) -> list[Path]:
     """
-    生成 Uvicorn 热重载监听目录.
+    生成开发模式热重载监听目录.
 
     Parameters
     ----------
@@ -164,99 +146,59 @@ def run_server(
     reload_dirs: list[Path] | None = None,
     migration_runner: Callable[[], None] | None = None,
 ) -> None:
-    """
-    根据给定参数启动 Uvicorn 服务器.
-
-    Parameters
-    ----------
-    host : str
-        监听地址；仅允许回环地址，传入 ``0.0.0.0`` 等通配地址会直接退出。
-    port : int
-        监听端口。
-    algorithm_dir : Path, default=Path("user_algorithms")
-        用户算法目录。
-    workers : int | None, default=None
-        工作进程数；当前仅支持单 worker，大于 1 会直接拒绝启动。
-    reload : bool, default=False
-        是否启用 Uvicorn 热重载；仅用于本地开发。
-    reload_dirs : list[Path] | None, optional
-        额外热重载监听目录。
-    migration_runner : Callable[[], None] | None, optional
-        发行层迁移回调；完成初始化后、启动服务前调用，异常会阻止启动。
-        缺省时仅升级公共 Axile 迁移链。
-
-    Raises
-    ------
-    SystemExit
-        当 ``host`` 非回环地址，或 ``workers`` 大于 1 时退出进程。
-
-    Notes
-    -----
-    ``--workers`` 此前是**无效参数**：本函数用 ``Server.run()`` 直接启动，绕过了
-    Uvicorn 的多进程 supervisor，取值从不被消费，却给运维「可以横向扩容」的错觉。
-    现在显式拒绝大于 1 的取值，让 CLI 行为与实际能力一致。
-    """
-    # 与 _validate_host 一致：CLI 入口把护栏异常转成友好提示 + 非零退出码，
-    # 而不是甩一段 traceback 给运维。
+    """验证启动选项，发行层可以注入双链数据库迁移。"""
     try:
         validate_workers_option(workers)
     except MultiWorkerNotSupportedError as exc:
         print(f"[ERROR] {exc}")
         sys.exit(1)
-
-    if not reload:
-        # Uvicorn 先接管信号并清理，结束后重放信号再由 CLI 退出。
-        # reload 模式由 Uvicorn supervisor 处理，避免 worker 子进程残留。
-        signal.signal(signal.SIGINT, _force_exit)
-        signal.signal(signal.SIGTERM, _force_exit)
-
-    host = _validate_host(host)
-    # 启动器传入的目录与界面保存的目录都要加载，并传给热重载子进程。
-    algorithm_directories = list(
+    host = _validate_host(host).lower().strip("[]")
+    algorithms = list(
         dict.fromkeys(
             [algorithm_dir, *(Path(item).expanduser() for item in settings.algorithm_directories if item.strip())]
         )
     )
-    set_algorithm_directories(algorithm_directories)
     if reload:
-        os.environ[ALGORITHM_DIRECTORIES_ENV] = os.pathsep.join(str(path) for path in algorithm_directories)
+        from watchfiles import PythonFilter, run_process
 
-    uvicorn_config = uvicorn.Config(
-        "axile.main.app:_app" if reload else _app,
-        host=host,
-        port=port,
-        workers=None if reload else workers,
-        reload=reload,
-        # SSE 不会自行结束；限时排空连接后进入 lifespan 清理。
-        timeout_graceful_shutdown=5,
-        reload_dirs=[
-            str(path) for path in _get_reload_dirs(algorithm_dir, [*algorithm_directories, *(reload_dirs or [])])
-        ]
-        if reload
-        else None,
-    )
-
-    # Uvicorn 会在 Config 构造阶段准备自己的日志对象；自定义日志桥接若提前安装，
-    # 很容易被后续配置覆盖，因此这里明确放在 Config 之后执行。
-    setup_logging()
-
-    # 进程真正开始接收请求前先追平 schema，避免 API 入口和后台任务看到不一致的表结构。
-    # 未完成初始化配置时跳过迁移：此时数据库地址尚未由向导最终确定，触达数据库会生成无用的库文件。
-    if is_configured():
-        initialize_database(migration_runner)
+        dirs = _get_reload_dirs(algorithm_dir, [*algorithms, *(reload_dirs or [])])
+        run_process(
+            *(d for d in dirs if d.is_dir()),
+            target=_launch,
+            args=(host, port, algorithms, migration_runner),
+            watch_filter=PythonFilter(),
+            sigint_timeout=15,
+        )
     else:
-        logger.warning("axile 未完成初始化配置，跳过数据库迁移，进入初始化向导模式。")
+        _launch(host, port, algorithms, migration_runner)
 
-    server = uvicorn.Server(config=uvicorn_config)
 
+def _launch(host, port, algorithms, migration_runner):
+    set_algorithm_directories(algorithms)
+    os.environ[ALGORITHM_DIRECTORIES_ENV] = os.pathsep.join(map(str, algorithms))
     try:
-        server.run()
-    except KeyboardInterrupt:
-        pass  # pragma: full coverage
+        asyncio.run(_run(host, port, migration_runner))
     finally:
         shutdown_logging()
-        if uvicorn_config.uds and os.path.exists(uvicorn_config.uds):
-            os.remove(uvicorn_config.uds)  # pragma: py-win32
+
+
+async def _run(host, port, migration_runner, *, headless=False):
+    from axile.main.app import serve
+
+    async with serve(host, port, migration_runner=migration_runner, headless=headless) as (server, running, address):
+        loop = asyncio.get_running_loop()
+
+        def stop(signum, frame):
+            loop.call_soon_threadsafe(server.stop)
+
+        signals = {sig: signal.signal(sig, stop) for sig in (signal.SIGINT, signal.SIGTERM)}
+        try:
+            if not headless:
+                print(address, flush=True)
+            await asyncio.shield(running)
+        finally:
+            for sig, handler in signals.items():
+                signal.signal(sig, handler)
 
 
 def main() -> None:

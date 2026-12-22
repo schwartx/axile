@@ -11,6 +11,16 @@ mod package;
 mod raw;
 mod state;
 
+/// 主服务的在线接收与离线包共用路径、清单校验及持久化规则。
+#[cfg(feature = "python")]
+pub mod server {
+    pub use super::files::{
+        identity, mkdir, read_json, reject_links, remove_file, root, write_json, MAX_BYTES,
+    };
+    pub use super::package::Manifest;
+    pub use super::transfer as run;
+}
+
 fn err(e: impl std::fmt::Display) -> AnalysisError {
     AnalysisError::new("TRANSFER", e.to_string())
 }

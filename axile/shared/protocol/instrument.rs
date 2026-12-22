@@ -11,20 +11,24 @@ use std::collections::HashMap;
 
 #[pyfunction]
 pub(crate) fn catalog_products(py: Python<'_>) -> PyResult<Py<PyAny>> {
+    json_to_py(py, &products())
+}
+
+pub(crate) fn products() -> Value {
     let rows = axile_storage::instrument_catalog::PRODUCTS
         .iter()
         .map(|p| json!({"code":p.0,"name":p.3}))
         .collect();
-    json_to_py(py, &Value::Array(rows))
+    Value::Array(rows)
 }
 
-pub(crate) fn product_keys(codes: Vec<String>) -> PyResult<Vec<String>> {
+pub(crate) fn product_keys(codes: Vec<String>) -> Result<Vec<String>, &'static str> {
     let mut keys = Vec::new();
     for code in codes {
         let p = axile_storage::instrument_catalog::PRODUCTS
             .iter()
             .find(|p| p.0.eq_ignore_ascii_case(code.trim()))
-            .ok_or_else(|| PyValueError::new_err("请选择有效的期货品种"))?;
+            .ok_or("请选择有效的期货品种")?;
         let key = format!("{}.{}", p.1, p.2);
         if !keys.contains(&key) {
             keys.push(key);

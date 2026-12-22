@@ -4,15 +4,14 @@ import asyncio
 import json
 
 import pytest
-from fastapi import HTTPException
 
-from axile.main.api.routes.portfolio import refresh_portfolio_target_snapshot
-from axile.main.execution import runtime_locks
+from axile.shared._native._core import NativeError
 from axile.shared.core import db
 from axile.shared.db.models import now_str
 from axile.shared.native_store import native_operation
 from axile.shared.protocol import account_pb2 as pb
 from axile.shared.repositories import get_account
+from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import rows, sql
 from tests.support._execution_test_support import create_account, scheduled_account
 from tests.support._native_read_views import persist_terminal
@@ -30,26 +29,25 @@ async def snapshot(stub, topic):
         watch.cancel()
 
 
-async def _bind_second_account_during_busy_check(account_id):
-    assert account_id == 1
-    sql(db.database_path(), "UPDATE account SET portfolio_id=1 WHERE id=2")
-    return False
-
-
-@pytest.mark.anyio
-async def test_target_refresh_rejects_changed_account_binding(native_database, monkeypatch):
+def test_target_refresh_rejects_changed_account_binding(native_database):
     """等待刷新期间组合换绑，不能将第二个账户算出的持仓目标记在第一个账户名下。"""
-    monkeypatch.setattr(db, "database_path", lambda: str(native_database))
     scheduled_account(native_database)
-    account = await native_operation("account_get", {"account_id": 1})
-    account.update(id=2, name="second", portfolio_id=None)
-    await native_operation("account_create", {"account": account, "now": now_str()})
-    monkeypatch.setattr(runtime_locks, "busy", _bind_second_account_during_busy_check)
+    request = {"op": "context", "portfolio_id": 1}
+    context = native_store_call(native_database, "portfolio_operation", request)
+    account = {**context["account"], "id": 2, "name": "second", "portfolio_id": None}
+    native_store_call(native_database, "account_create", {"account": account, "now": now_str()})
+    sql(native_database, "UPDATE account SET portfolio_id=1 WHERE id=2")
 
-    with pytest.raises(HTTPException) as conflict:
-        await refresh_portfolio_target_snapshot(1)
+    request["expected_binding"] = context["account_id"]
+    with pytest.raises(NativeError, match="ACCOUNT_CONFLICT"):
+        native_store_call(native_database, "portfolio_operation", request)
 
-    assert conflict.value.status_code == 409
+    binding = dict(portfolio_id=1, account_id=context["account_id"], by_account=False)
+    weights = {"rb2705": 0.1}
+    snapshot = dict(binding, op="append", source="manual", calculated_at=now_str())
+    snapshot.update(raw_weights=weights, normalized_weights=weights)
+    with pytest.raises(NativeError, match="ACCOUNT_CONFLICT"):
+        native_store_call(native_database, "target_operation", snapshot)
     assert not rows(native_database, "target_weight_snapshot")
 
 

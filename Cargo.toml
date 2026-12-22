@@ -9,7 +9,10 @@ path = "axile/lib.rs"
 crate-type = ["rlib", "cdylib"]
 
 [features]
-python = ["runtime", "dep:pyo3", "dep:pyo3-async-runtimes", "axile-storage/python"]
+python = ["runtime", "dep:pyo3", "dep:pyo3-async-runtimes", "axile-storage/python",
+    "dep:axum", "dep:tower-http", "dep:futures-util", "dep:tokio-util", "dep:form_urlencoded", "dep:tempfile",
+    "dep:regex", "dep:zip", "dep:chrono-tz", "dep:flate2", "dep:toml_edit",
+    "dep:reqwest", "dep:url", "dep:libc", "dep:base64", "dep:hmac", "dep:rusqlite"]
 runtime = [
     "dep:axile-storage", "dep:axile-replay", "dep:serde_json", "dep:zstd",
     "dep:chrono", "dep:uuid", "dep:sha2", "dep:tonic", "dep:tokio", "dep:tokio-stream", "dep:getrandom", "dep:tower", "dep:async-stream",
@@ -17,13 +20,30 @@ runtime = [
 ]
 
 [dependencies]
+toml_edit = { version = "0.25", features = ["serde"], optional = true }
+regex = { version = "1", optional = true }
+zip = { version = "=9.0.5", default-features = false, features = ["deflate-flate2-zlib-rs"], optional = true }
+chrono-tz = { version = "0.10", optional = true }
+flate2 = { version = "=1.1.10", default-features = false, features = ["zlib-rs"], optional = true }
+rusqlite = { version = "0.31", optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "system-proxy"], optional = true }
+url = { version = "2", optional = true }
+libc = { version = "0.2", optional = true }
+base64 = { version = "0.22", optional = true }
+hmac = { version = "0.12", optional = true }
+axum = { version = "0.8", features = ["ws", "multipart"], optional = true }
+tower-http = { version = "0.6", features = ["fs", "compression-gzip", "compression-zstd"], optional = true }
+futures-util = { version = "0.3", features = ["sink"], optional = true }
+tokio-util = { version = "0.7", features = ["io", "rt"], optional = true }
+form_urlencoded = { version = "1", optional = true }
+tempfile = { version = "3", optional = true }
 chrono = { version = "0.4", default-features = false, features = ["std"], optional = true }
 uuid = { version = "1", features = ["v4", "v5"], optional = true }
 sha2 = { version = "0.10", optional = true }
 getrandom = { version = "0.4", optional = true }
 http = { version = "1", optional = true }
 tonic = { version = "0.14", default-features = false, features = ["server", "channel"], optional = true }
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net", "process", "io-util"], optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "fs", "time", "macros", "net", "process", "io-util"], optional = true }
 tokio-stream = { version = "0.1", features = ["net"], optional = true }
 tower = { version = "0.5", features = ["util"], optional = true }
 async-stream = { version = "0.3", optional = true }

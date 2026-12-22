@@ -29,10 +29,7 @@ def _initial_algorithm_directories() -> list[Path]:
 
     Notes
     -----
-    Uvicorn 热重载模式会在 worker 子进程中重新 import 本模块，无法继承父进程
-    调用 :func:`set_algorithm_directories` 后的模块级状态。因此 reload 启动器会用
-    ``AXILE_ALGORITHM_DIRECTORIES`` 把目录传给 worker。持久化目录则由向导/配置页写入
-    ``config.toml`` 的 ``algorithm_directories``，进程重启后经此读回。
+    CLI 通过 AXILE_ALGORITHM_DIRECTORIES 将本次启动选择的目录传给账户子进程。
     """
     raw = os.getenv(ALGORITHM_DIRECTORIES_ENV, "")
     env_directories = [Path(item).expanduser() for item in raw.split(os.pathsep) if item.strip()]
@@ -55,10 +52,6 @@ def set_algorithm_directories(directories: Iterable[Path | str]) -> None:
     directories : Iterable[Path | str]
         需要参与算法模块发现的目录列表；空字符串会被忽略。
 
-    Notes
-    -----
-    目录配置保存在模块级状态中，是因为 CLI 会在 FastAPI 应用对象已经构造后，
-    再根据命令行参数覆写这份启动配置。
     """
     global _algorithm_directories
     _algorithm_directories = [Path(directory).expanduser() for directory in directories if str(directory).strip()]

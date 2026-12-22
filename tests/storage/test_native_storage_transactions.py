@@ -5,8 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from axile.main.execution import notification_outbox, receipts, supplements
-from axile.main.supervisor import recovery
+from axile.main.execution import receipts, supplements
 from axile.shared._native import _core, _trading
 from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import rows as _rows
@@ -145,7 +144,7 @@ def test_terminal_transition_supplement_and_outbox_are_atomic(database: Path, st
 
 
 @pytest.mark.parametrize("interrupted_status", ["RUNNING", "TERMINATING"])
-def test_failed_recovery_terminal_commit_remains_recoverable(database, monkeypatch, interrupted_status):
+def test_failed_recovery_terminal_commit_remains_recoverable(database, interrupted_status):
     seed_execution(database, "interrupted", _NOW, supplement=True)
     if interrupted_status == "TERMINATING":
         _sql(database, "UPDATE execution_receipt SET cancel_requested_at_us=started_at_us,terminate_mode='graceful'")
@@ -154,7 +153,6 @@ def test_failed_recovery_terminal_commit_remains_recoverable(database, monkeypat
         database,
         "INSERT INTO execution_receipt(execution_id,account_id,kind,trigger_source,created_at_us) VALUES('waiting',1,'rebalance','manual',1)",
     )
-    monkeypatch.setattr(notification_outbox, "wake_notifications", lambda _: None)
     _sql(
         database,
         "CREATE TRIGGER fail_recovery BEFORE INSERT ON executerecord "
@@ -162,14 +160,14 @@ def test_failed_recovery_terminal_commit_remains_recoverable(database, monkeypat
     )
     before = _snapshot(database)
     with pytest.raises(_core.NativeError, match="recovery-terminal"):
-        asyncio.run(recovery.recover_executions_on_startup())
+        native_store_call(database, "recover_executions_on_startup", {"created_at": _NOW})
     assert _snapshot(database) == before
     _sql(database, "DROP TRIGGER fail_recovery")
-    asyncio.run(recovery.recover_executions_on_startup())
+    native_store_call(database, "recover_executions_on_startup", {"created_at": _NOW})
     assert asyncio.run(receipts.open_receipts(1)) == []
     assert {row["execution_id"] for row in _rows(database, "executerecord")} == {"interrupted", "waiting"}
     committed = _snapshot(database)
-    asyncio.run(recovery.recover_executions_on_startup())
+    native_store_call(database, "recover_executions_on_startup", {"created_at": _NOW})
     assert _snapshot(database) == committed
 
 

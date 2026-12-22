@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Default)]
-pub(super) struct Repair {
+pub(crate) struct Repair {
     pub progress: Option<pb::RepairProgress>,
     version: Value,
     trades: HashMap<String, Value>,
@@ -72,7 +72,7 @@ impl Repair {
         Ok(())
     }
 
-    fn selected(&self, data: &mut Value, now: String) -> Result<()> {
+    pub(crate) fn selected(&self, data: &mut Value, now: String) -> Result<()> {
         let trades = keys(data, "trades")?;
         let settlements = keys(data, "settlements")?;
         let removals = keys(data, "remove_trades")?;

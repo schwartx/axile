@@ -13,10 +13,9 @@ import os
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-import tomlkit
 from msgspec import Meta
 
 from axile.shared.serialization import parse_input
@@ -61,7 +60,7 @@ class Settings:
     algorithm_modules : list[str]
         需要额外加载的算法模块列表（显式的可导入模块名，如 ``pkg.mod``）。
     algorithm_directories : list[str]
-        用户算法目录列表；启动时逐个扫描目录内的 ``.py`` 模块并加载其中注册的算法。
+        用户算法目录列表。主进程按需读取元数据，账户进程在启动时加载算法。
         为空时回退到默认目录 ``user_algorithms``。
 
     Notes
@@ -121,39 +120,6 @@ def is_configured() -> bool:
 
     Notes
     -----
-    判据是「向导的产物是否已生成」——向导保存的终点动作即写出 :data:`CONFIG_TOML_PATH`
-    （见 :func:`write_config_toml`），因此文件存在等价于「至少完成过一次初始化」。
+    初始化向导保存时由主进程写出 :data:`CONFIG_TOML_PATH`。
     """
     return CONFIG_TOML_PATH.exists()
-
-
-def write_config_toml(values: dict[str, Any]) -> None:
-    """
-    将初始化向导收集的配置写入 ``config.toml``.
-
-    Parameters
-    ----------
-    values : dict[str, Any]
-        以 :class:`Settings` 字段名（大写）为键的配置项；值须为 TOML 可序列化的
-        原始类型（字符串或字符串列表）。
-
-    Notes
-    -----
-    使用 tomlkit 写出，文件顶部保留告警注释以提示该文件由初始化向导托管、
-    不应手工编辑。写入的键名与 :class:`Settings` 字段名保持一致（小写），
-    以便 TOML 配置读取在下次启动时正确匹配（键名大小写须与字段一致）。
-    """
-    document = tomlkit.document()
-    document.add(tomlkit.comment(" 本文件由 axile 初始化向导生成并维护，请勿手工编辑。"))
-    document.add(tomlkit.comment(" 如需修改配置，请通过 Web 初始化向导重新保存。"))
-    for key, value in values.items():
-        document[key] = value
-    CONFIG_TOML_PATH.write_text(tomlkit.dumps(document), encoding="utf-8")
-
-
-def update_config_toml_values(values: dict[str, Any]) -> None:
-    """将一组运行期配置一起写入配置文件。"""
-    document = tomlkit.parse(CONFIG_TOML_PATH.read_text(encoding="utf-8"))
-    for key, value in values.items():
-        document[key] = value
-    CONFIG_TOML_PATH.write_text(tomlkit.dumps(document), encoding="utf-8")

@@ -44,7 +44,7 @@ fn sql(error: rusqlite::Error) -> AnalysisError {
     AnalysisError::caused_by("INSTRUMENT_CATALOG_SQL", error)
 }
 
-pub(crate) fn list(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+pub fn list(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let search = request["search"].as_str().unwrap_or_default();
     let needle = search.to_lowercase();
     let products = json!(PRODUCTS

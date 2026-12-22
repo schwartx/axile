@@ -3,7 +3,7 @@ use crate::runtime::{clock::Local, Error, Result};
 use chrono::{Datelike, Duration, Timelike};
 
 #[derive(Default)]
-pub(in crate::runtime) struct Cron(Vec<Rule>);
+pub(crate) struct Cron(Vec<Rule>);
 struct Rule {
     minutes: u64,
     hours: u64,

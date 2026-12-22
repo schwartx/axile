@@ -204,7 +204,9 @@ def source_hashes() -> dict[str, str]:
         for name in (
             "axile/shared/log_files.py",
             "axile/main/evidence/logs.py",
-            "axile/main/evidence/archive.py",
+            "axile/main/server/evidence.rs",
+            "axile/main/server/evidence/logs.rs",
+            "axile/main/server/evidence/bindings.rs",
             "axile/main/evidence/models.py",
             "axile/algorithms/utils/clock.py",
         )

@@ -1,4 +1,4 @@
-"""账户子进程。标准输入只用于一次启动凭证和父进程 EOF，不承载业务请求。"""
+"""账户子进程。启动前可校验一次草稿，取得账户 ID 后进入常驻握手。"""
 
 from __future__ import annotations
 
@@ -69,15 +69,23 @@ def start(account_id, handshake, *, clock=None, parent=False):
 def main():
     """隔离启动通道和所有 SDK 标准输出。"""
     parser = argparse.ArgumentParser()
-    parser.add_argument("--account-id", type=int, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--account-id", type=int)
+    mode.add_argument("--prepare", action="store_true")
     args = parser.parse_args()
     with os.fdopen(os.dup(1), "w", encoding="ascii") as output:
         os.dup2(2, 1)
-        handshake = json.loads(sys.stdin.buffer.readline(4096))
-        from axile.algorithms.algorithm_loading import (
-            load_configured_algorithm_directories,
-            load_configured_algorithm_modules,
-        )
+        if args.prepare:
+            from axile.account.queries import query
+
+            output.buffer.write(query(sys.stdin.buffer.readline(), standalone=True) + b"\n")
+            output.flush()
+            line = sys.stdin.buffer.readline(4096)
+            if not line:
+                return
+            handshake = json.loads(line)
+        else:
+            handshake = json.loads(sys.stdin.buffer.readline(4096))
         from axile.shared.core.db import database_path
         from axile.shared.core.log_config import setup_logging
 
@@ -85,15 +93,22 @@ def main():
         if str(database) != handshake["database"]:
             raise RuntimeError("主进程和账户数据库不一致")
         setup_logging()
-        load_configured_algorithm_directories()
-        load_configured_algorithm_modules()
-        runtime = start(args.account_id, handshake, parent=True)
+        if not args.prepare:
+            from axile.account.queries import load_algorithms
+
+            load_algorithms()
+        runtime = start(handshake["account_id"] if args.prepare else args.account_id, handshake, parent=True)
         if runtime is None:
             output.write("missing\n")
             return
         output.write(f"{runtime.port} {runtime.instance_id} {runtime.config_key}\n")
         output.close()
-        runtime.wait()
+        try:
+            runtime.wait()
+        finally:
+            from axile.shared.market_data import close_market_data
+
+            close_market_data()
 
 
 if __name__ == "__main__":

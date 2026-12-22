@@ -14,10 +14,9 @@ async def _run(args):
     from axile.shared.native_store import native_call
 
     if args.serve:
-        from axile.main.app import _app, lifespan
+        from axile.main.main import _run as run_server
 
-        async with lifespan(_app):
-            await asyncio.Event().wait()
+        await run_server("127.0.0.1", 0, None, headless=True)
         return
     setup_logging()
     await native_call(initialize_database)

@@ -5,9 +5,15 @@ from __future__ import annotations
 import argparse
 import json
 import statistics
+from contextlib import closing
 from pathlib import Path
 
-from axile.main.execution_replay.reader import index, metadata
+from axile.shared._native import _core
+
+
+def metadata(db, request):
+    """复用回放服务的原生索引预算与冻结视图校验。"""
+    return json.loads(db.metadata(json.dumps(request, ensure_ascii=False)))
 
 
 def main() -> None:
@@ -25,13 +31,13 @@ def main() -> None:
     targets = source["targets"]
     if len(targets) > 1024 or not measured["done"] or measured["error"] or len(measured["results"]) != len(targets):
         raise ValueError("benchmark_incomplete")
-    with index(args.root, args.account, lambda: None) as (db, _, _):
+    with closing(_core.ReplayIndex(str(args.root), args.account)) as db:
         manifest = metadata(db, {"operation": "manifest", "execution_id": source["execution"]})
         recording = next(row for row in manifest["recordings"] if row["id"] == args.recording)
         stream = next(row["id"] for row in recording["streams"] if row["topic"] == source["quote_topic"])
     unique_blocks: dict[int, int] = {}
     for target in targets:
-        with index(args.root, args.account, lambda: None) as (db, _, _):
+        with closing(_core.ReplayIndex(str(args.root), args.account)) as db:
             view = {
                 "operation": "plan",
                 "execution_id": source["execution"],

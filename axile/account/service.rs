@@ -42,7 +42,7 @@ async fn dispatch(
         "Identify" => {
             read::<Empty>(input)?;
             Identity {
-                protocol: 35,
+                protocol: 36,
                 signal_account: account.signals.is_some(),
                 account_id: account.account_id,
                 instance_id: account.instance.clone(),
@@ -172,6 +172,16 @@ impl Account {
     fn rpc(self: &Arc<Self>, method: &str, input: &[u8]) -> Result<Vec<u8>> {
         use pb::*;
         let response = match method {
+            "QueryPlugin" => {
+                use pyo3::{prelude::*, types::PyBytes};
+                let request = read::<PluginQuery>(input)?;
+                let result_json = Python::attach(|py| -> PyResult<Vec<u8>> {
+                    py.import("axile.account.queries")?
+                        .call_method1("query", (PyBytes::new(py, &request.request_json),))?
+                        .extract()
+                })?;
+                CommandResult { result_json }.encode_to_vec()
+            }
             "GetExecution" => self.status(read(input)?)?.encode_to_vec(),
             "GetConnectionTable" => self.connection_table(read(input)?)?.encode_to_vec(),
             "GetInstruments" => self.instruments(read(input)?)?.encode_to_vec(),

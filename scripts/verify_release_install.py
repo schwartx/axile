@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import pickle
 import re
+import sys
 import tempfile
 import tomllib
 from importlib.metadata import version
@@ -20,6 +22,53 @@ def runtime_config(runtime: PurePath) -> str:
         f"app_log_dir = {json.dumps(str(runtime / 'logs'))}\n"
         'environment = "local"\n'
     )
+
+
+async def verify_server(runtime: Path, static: Path) -> None:
+    """从当前解释器启动已安装的 CLI，核验内核就绪和实际返回的页面资源。"""
+    import httpx
+
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-I",
+        "-u",
+        "-m",
+        "axile.main.main",
+        "--port",
+        "0",
+        cwd=runtime,
+        stdout=asyncio.subprocess.PIPE,
+    )
+    try:
+        async with asyncio.timeout(20):
+            while line := await process.stdout.readline():
+                address = re.search(rb"http://127[.]0[.]0[.]1:[0-9]+", line)
+                if address:
+                    break
+            else:
+                raise RuntimeError("CLI 未启动本机 HTTP 服务")
+            async with httpx.AsyncClient(base_url=address[0].decode(), trust_env=False) as client:
+                assert (await client.get("/api/v1/utils/health-check/")).json() is True
+                response = await client.get("/")
+                assert response.status_code == 200 and response.content == (static / "index.html").read_bytes()
+                resources = re.findall(r'(?:src|href)="(/[^"#]+)"', response.text)
+                assert resources, "页面未引用内嵌资源"
+                for resource in [*resources, "/editor-sw.js"]:
+                    url = httpx.URL(resource)
+                    fetched = await client.get(url.path)
+                    assert fetched.status_code == 200, resource
+                    assert fetched.content == (static / url.path.lstrip("/")).read_bytes(), resource
+                    if resource == "/editor-sw.js":
+                        assert "javascript" in fetched.headers["content-type"]
+    finally:
+        if process.returncode is None:
+            process.terminate()
+        try:
+            await asyncio.wait_for(process.wait(), 5)
+        except TimeoutError:
+            process.kill()
+            await process.wait()
+            raise
 
 
 def main() -> None:
@@ -94,7 +143,7 @@ def main() -> None:
     assert _core.ANALYSIS_FACT_SCHEMA == 42
     assert _core.EXECUTION_REPLAY_SCHEMA == 2
     assert callable(_core.catalog_products) and callable(_core.tq_to_axile)
-    assert callable(_core.AccountSupervisor)
+    assert callable(_core.AccountSupervisor) and callable(_core.Server)
     assert callable(_core.execution_replay_rebuild)
     assert callable(_core.ReplayIndex)
     assert callable(_trading.ReplayCapture) and callable(reports.bind_replay)
@@ -115,21 +164,8 @@ def main() -> None:
         _core.migration_upgrade(database, "{}")
         assert _core.migration_current(database, "{}")["public"] == "0054"
 
-        from fastapi.testclient import TestClient
-
-        from axile.main.app import _app
-
-        with TestClient(_app, raise_server_exceptions=True) as client:
-            response = client.get("/")
-            assert response.status_code == 200
-            resources = re.findall(r'(?:src|href)="(/[^"#]+)"', response.text)
-            assert resources, "页面未引用内嵌资源"
-            for resource in resources:
-                assert client.get(resource).status_code == 200, resource
-            worker = client.get("/editor-sw.js")
-            assert worker.status_code == 200
-            assert "javascript" in worker.headers["content-type"]
         _core.close_database(database)
+        asyncio.run(verify_server(runtime, static))
     print(f"Verified axile=={expected}: {package}; native schemas, migrations, UI and WASM")
 
 

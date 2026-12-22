@@ -376,7 +376,7 @@ impl<'a> Trade<'a> {
     }
 }
 
-pub(in crate::runtime) fn normalize(raw: &Value, long: f64, short: f64, precision: f64) -> Value {
+pub(crate) fn normalize(raw: &Value, long: f64, short: f64, precision: f64) -> Value {
     let mut targets = raw["targets"].clone();
     if raw["mode"] == "weight" {
         for value in targets.as_object_mut().unwrap().values_mut() {

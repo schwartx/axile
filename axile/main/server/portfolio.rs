@@ -1,0 +1,595 @@
+//! 组合配置、试跑与目标刷新。模拟账户试跑使用 Python。
+use crate::supervisor::server::params::Input;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use axile_accounting::engine::Targets;
+use axile_storage::account::{
+    account_target_view, config_key, portfolio_operation, portfolio_query, target_operation,
+};
+use axum::{
+    extract::{FromRequestParts, Path, State},
+    http::StatusCode,
+    routing::{get, post},
+    Json, Router,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use super::{now, App, Error, Params, Result};
+use crate::pb::{Portfolio, PortfolioRequest, RebalancePlan};
+use crate::runtime::execution::normalize;
+use crate::supervisor::process::Process;
+
+const LIMIT: Option<Duration> = Some(Duration::from_secs(35));
+
+pub(super) fn routes() -> Router<App> {
+    Router::new()
+        .route("/portfolio/", get(list).post(create))
+        .route(
+            "/portfolio/{portfolio_id}",
+            get(info).patch(update).delete(delete),
+        )
+        .route("/portfolio/{portfolio_id}/archive", post(archive))
+        .route("/portfolio/{portfolio_id}/restore", post(restore))
+        .route("/portfolio/{portfolio_id}/target_snapshot", get(snapshot))
+        .route(
+            "/portfolio/{portfolio_id}/target_snapshot/refresh",
+            post(refresh_portfolio),
+        )
+        .route("/portfolio/preview_symbol_controls", post(controls))
+        .route("/portfolio/validate_custom_calc", post(trial))
+        .route("/account/{account_id}/rebalance_preview", post(preview))
+        .route(
+            "/account/{account_id}/target_snapshot/refresh",
+            post(refresh_account),
+        )
+}
+
+// 组合路径只匹配十进制 ID，其他名称留给同前缀的独立操作。
+struct PortfolioId(i64);
+
+impl FromRequestParts<App> for PortfolioId {
+    type Rejection = Error;
+
+    async fn from_request_parts(parts: &mut http::request::Parts, app: &App) -> Result<Self> {
+        let Path(id) = Path::<String>::from_request_parts(parts, app)
+            .await
+            .map_err(|_| Error::new(404, "Not Found"))?;
+        super::params::decimal_id(&id)
+            .map(Self)
+            .ok_or_else(|| Error::new(404, "Not Found"))
+    }
+}
+
+async fn list(State(app): State<App>, q: Params) -> Result<Json<Value>> {
+    let request = json!({
+        "op": "list", "archived": q.boolean("archived", false)?,
+        "include_archived": q.boolean("include_archived", false)?
+    });
+    app.operation(portfolio_query, request).await.map(Json)
+}
+
+async fn info(State(app): State<App>, PortfolioId(id): PortfolioId) -> Result<Json<Value>> {
+    app.operation(portfolio_query, json!({"op":"get","portfolio_id":id}))
+        .await
+        .map(Json)
+}
+
+async fn snapshot(State(app): State<App>, PortfolioId(id): PortfolioId) -> Result<Json<Value>> {
+    app.operation(
+        portfolio_query,
+        json!({"op":"target_snapshot","portfolio_id":id}),
+    )
+    .await
+    .map(Json)
+}
+
+// PATCH 需区分未提供和显式 null；只允许介绍、状态、标签清空。
+async fn validate(app: &App, body: &Value, creating: bool) -> Result<()> {
+    let fields = body
+        .as_object()
+        .ok_or_else(|| Error::invalid("组合载荷必须是对象"))?;
+    let error = |name: &str, kind: &str, msg: &str| {
+        Error::invalid(json!([{
+            "type": kind, "loc":["body", name], "msg":msg, "input":null
+        }]))
+    };
+    if creating {
+        for name in ["name", "market", "custom_calc_py_code"] {
+            if !fields.contains_key(name) {
+                return Err(error(name, "missing", "缺少必填字段"));
+            }
+        }
+    }
+    for (name, value) in fields {
+        match name.as_str() {
+            "name" | "market" | "custom_calc_py_code" => (),
+            "description" | "status" | "tag" if value.is_null() => continue,
+            "description" | "status" | "tag" => (),
+            _ => return Err(error(name, "extra_forbidden", "组合包含未知字段")),
+        }
+        let text = value
+            .as_str()
+            .ok_or_else(|| error(name, "value_error", "组合字段必须是文本"))?;
+        if name == "custom_calc_py_code" && text.trim().is_empty() {
+            return Err(error(name, "value_error", "自定义组合计算函数不能为空"));
+        }
+        if name == "market" && app.plugins().await?["markets"].get(text).is_none() {
+            return Err(error(name, "value_error", &format!("未注册市场 '{text}'")));
+        }
+    }
+    Ok(())
+}
+
+async fn create(
+    State(app): State<App>,
+    Input(mut body): Input<Value>,
+) -> Result<(StatusCode, Json<Value>)> {
+    validate(&app, &body, true).await?;
+    let stamp = now();
+    body["created_at"] = json!(stamp);
+    body["updated_at"] = json!(stamp);
+    let saved = app
+        .operation(
+            portfolio_operation,
+            json!({"op":"create", "portfolio":body}),
+        )
+        .await?;
+    Ok((StatusCode::CREATED, Json(saved)))
+}
+
+async fn update(
+    State(app): State<App>,
+    PortfolioId(id): PortfolioId,
+    Input(body): Input<Value>,
+) -> Result<Json<Value>> {
+    validate(&app, &body, false).await?;
+    let request = json!({"op":"update", "portfolio_id":id, "changes":body, "updated_at":now()});
+    app.operation(portfolio_operation, request).await.map(Json)
+}
+
+async fn archive(State(app): State<App>, PortfolioId(id): PortfolioId) -> Result<Json<Value>> {
+    app.jobs
+        .in_flight
+        .clone()
+        .spawn(set_archived(app, id, "archive"))
+        .await?
+}
+
+async fn restore(State(app): State<App>, PortfolioId(id): PortfolioId) -> Result<Json<Value>> {
+    app.jobs
+        .in_flight
+        .clone()
+        .spawn(set_archived(app, id, "restore"))
+        .await?
+}
+
+async fn set_archived(app: App, id: i64, op: &str) -> Result<Json<Value>> {
+    let _guard = app
+        .try_refresh(None, Some(id))
+        .await?
+        .ok_or_else(|| Error::new(409, "组合正在刷新，请结束后再归档或恢复"))?;
+    app.operation(
+        portfolio_operation,
+        json!({"op":op,"portfolio_id":id,"updated_at":now()}),
+    )
+    .await
+    .map(Json)
+}
+
+async fn delete(State(app): State<App>, PortfolioId(id): PortfolioId) -> Result<Json<Value>> {
+    app.operation(
+        portfolio_operation,
+        json!({"op":"delete","portfolio_id":id}),
+    )
+    .await
+    .map(Json)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Controls {
+    broker_type: String,
+    target: BTreeMap<String, f64>,
+    forbidden_symbols: HashSet<String>,
+    risk_symbols: HashSet<String>,
+}
+
+async fn controls(Input(body): Input<Controls>) -> Json<BTreeMap<String, f64>> {
+    let plan = Targets::from((
+        body.target.into_iter().collect(),
+        Vec::new(),
+        HashSet::new(),
+        body.forbidden_symbols,
+        body.risk_symbols,
+        crate::instrument::domestic(&body.broker_type),
+    ));
+    Json(
+        plan.candidates(&HashSet::new(), |_| true)
+            .into_iter()
+            .map(|(s, w, ..)| (s, w))
+            .collect(),
+    )
+}
+
+fn existing(app: &App, account: &Value) -> Result<Arc<Process>> {
+    let key = config_key(
+        account["broker_type"].as_str().unwrap(),
+        &account["account_config"],
+    )?;
+    let id = account["id"].as_i64().unwrap();
+    Ok(app.manager()?.existing((id, key))?)
+}
+
+fn preview_rows(plan: &RebalancePlan) -> Result<Value> {
+    let rows: Value = if plan.rows_json.is_empty() {
+        json!([])
+    } else {
+        serde_json::from_slice(&plan.rows_json).map_err(Error::internal)?
+    };
+    Ok(
+        json!({"rows":rows, "error":(!plan.planning_error.is_empty()).then_some(&plan.planning_error)}),
+    )
+}
+
+fn script_error(result: &Portfolio) -> Result<Option<Value>> {
+    result
+        .validation_error_json
+        .as_deref()
+        .map(serde_json::from_slice)
+        .transpose()
+        .map_err(Error::internal)
+}
+
+async fn preview(State(app): State<App>, Path(id): Path<i64>) -> Result<Json<Value>> {
+    let account = app.account(id).await?;
+    if !account["archived_at"].is_null() {
+        return Err(Error::new(409, "账户已归档，请先恢复"));
+    }
+    let plan: RebalancePlan = existing(&app, &account)?
+        .call("PlanRebalance", PortfolioRequest::default(), LIMIT)
+        .await
+        .map_err(|e| Error::new(409, e.message()))?;
+    if let Some(result) = &plan.portfolio {
+        if let Some(error) = script_error(result)? {
+            return Err(Error::invalid(error["message"].clone()));
+        }
+    }
+    preview_rows(&plan).map(Json)
+}
+
+async fn refresh_portfolio(
+    State(app): State<App>,
+    PortfolioId(id): PortfolioId,
+) -> Result<Json<Value>> {
+    app.jobs
+        .in_flight
+        .clone()
+        .spawn(refresh(app, id, false))
+        .await?
+}
+
+async fn refresh_account(State(app): State<App>, Path(id): Path<i64>) -> Result<Json<Value>> {
+    app.jobs
+        .in_flight
+        .clone()
+        .spawn(refresh(app, id, true))
+        .await?
+}
+
+async fn refresh(app: App, id: i64, by_account: bool) -> Result<Json<Value>> {
+    let (mut request, binding, busy) = if by_account {
+        (
+            json!({"op":"bound_context","account_id":id}),
+            "portfolio_id",
+            "账户正在执行或刷新，请稍后再试",
+        )
+    } else {
+        (
+            json!({"op":"context","portfolio_id":id}),
+            "account_id",
+            "组合或上下文账户正在执行或刷新，请稍后再试",
+        )
+    };
+    let first = app.operation(portfolio_operation, request.clone()).await?;
+    if by_account && first["account"].is_null() {
+        return Err(Error::new(404, "账户不存在"));
+    }
+    let (portfolio, account) = if by_account {
+        let portfolio = first["portfolio_id"]
+            .as_i64()
+            .ok_or_else(|| Error::new(409, "账户未绑定组合"))?;
+        if first["portfolio"].is_null() {
+            return Err(Error::new(409, "账户绑定的组合不存在"));
+        }
+        (portfolio, Some(id))
+    } else {
+        (id, first["account_id"].as_i64())
+    };
+    let _guard = app
+        .try_refresh(account, Some(portfolio))
+        .await?
+        .ok_or_else(|| Error::new(409, busy))?;
+    // 等锁期间可能换绑，不能借第二个账户计算后按第一次读取的账户保存。
+    request["expected_binding"] = first[binding].clone();
+    let context = app.operation(portfolio_operation, request).await?;
+    let account_id = account
+        .ok_or_else(|| Error::invalid("保存或刷新生效目标需要真实账户，请先绑定或选择账户"))?;
+    let account = &context["account"];
+    let snapshot = calculate(&app, account, portfolio, by_account).await?;
+    if !by_account {
+        return Ok(Json(snapshot));
+    }
+    let view = json!({"broker_type":account["broker_type"],"account_id":account_id,
+        "portfolio_id":portfolio,"snapshot_id":snapshot["id"]});
+    app.operation(account_target_view, view).await.map(Json)
+}
+
+async fn calculate(
+    app: &App,
+    account: &Value,
+    portfolio_id: i64,
+    by_account: bool,
+) -> Result<Value> {
+    let process =
+        existing(app, account).map_err(|err| calculation_error(&json!({"message":err.1})))?;
+    let request = PortfolioRequest {
+        portfolio_id,
+        ..Default::default()
+    };
+    let result: Portfolio = process
+        .call("CalculatePortfolio", request, LIMIT)
+        .await
+        .map_err(|status| calculation_error(&rpc_error(status)))?;
+    if let Some(error) = script_error(&result)? {
+        return Err(calculation_error(&error));
+    }
+    let defaults =
+        &app.plugins().await?["brokers"][account["broker_type"].as_str().unwrap()]["defaults"];
+    let leverage = |key: &str| {
+        account[key]
+            .as_f64()
+            .or_else(|| defaults[key].as_f64())
+            .ok_or_else(|| Error::invalid("缺少账户杠杆设置"))
+    };
+    let precision = account["weight_precision"]
+        .as_f64()
+        .ok_or_else(|| Error::invalid("缺少账户权重精度"))?;
+    if result.targets.values().any(|n| !n.is_finite()) {
+        return Err(Error::invalid("组合目标必须为有限数值"));
+    }
+    let raw = json!({"targets":result.targets,"mode":result.mode});
+    let normalized = normalize(
+        &raw,
+        leverage("long_leverage")?,
+        leverage("short_leverage")?,
+        precision,
+    );
+    let mut fields = json!({
+        "op":"append", "portfolio_id":portfolio_id, "account_id":account["id"], "source":"manual",
+        "by_account":by_account, "calculated_at":now(), "target_mode":result.mode,
+        "raw_weights":raw["targets"], "normalized_weights":normalized
+    });
+    if !result.closed_symbols.is_empty() {
+        fields["portfolio_closed_symbols"] = json!(result.closed_symbols);
+    }
+    if !result.reference_quotes_json.is_empty() {
+        let quotes: Value =
+            serde_json::from_slice(&result.reference_quotes_json).map_err(Error::internal)?;
+        if quotes.as_object().is_some_and(|q| !q.is_empty()) {
+            fields["reference_quotes"] = quotes;
+        }
+    }
+    app.operation(target_operation, fields).await
+}
+
+fn calculation_error(error: &Value) -> Error {
+    let message = error["message"].as_str().unwrap_or_default();
+    let mut detail = json!({"message":format!("自定义组合函数执行失败：{message}"),
+        "technical_detail":message, "traceback":error["formatted_traceback"],
+        "exception_type":"PortfolioFunctionError"});
+    for field in ["error_scope", "diagnostics"] {
+        if !error[field].is_null() {
+            detail[field] = error[field].clone();
+        }
+    }
+    Error::new(400, detail)
+}
+
+fn rpc_error(status: tonic::Status) -> Value {
+    let data: Value = status
+        .metadata()
+        .get_bin("axile-error-bin")
+        .and_then(|item| item.to_bytes().ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let msg = data["technical_detail"]
+        .as_str()
+        .unwrap_or_else(|| status.message());
+    let kind = match status.code() {
+        tonic::Code::DeadlineExceeded => "TimeoutError",
+        tonic::Code::FailedPrecondition if data["code"].is_null() => "AccountConnectionUnavailable",
+        _ => "AccountRPCError",
+    };
+    json!({"message":msg,"error_type":kind, "error_message":msg, "error_scope":data["error_scope"],
+        "formatted_traceback":data["traceback"], "diagnostics":data["diagnostics"]})
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LiveTrial {
+    account_id: i64,
+    custom_calc_py_code: String,
+    leverage_overrides: Option<Value>,
+    simulation_broker: Option<String>,
+    simulation_account: Option<Value>,
+}
+
+async fn trial(State(app): State<App>, Input(body): Input<Value>) -> Result<Json<Value>> {
+    if body["account_id"].is_null() {
+        let result = app
+            .python
+            .call("portfolio.sample", json!({"body":body}))
+            .await?;
+        return Ok(trial_result(&result, Value::Null));
+    }
+    app.jobs
+        .in_flight
+        .clone()
+        .spawn(live_trial(app, serde_json::from_value(body)?))
+        .await?
+}
+
+fn value_type(value: &Value) -> &'static str {
+    match value {
+        Value::Bool(_) => "bool",
+        Value::String(_) => "str",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+        Value::Number(n) if n.is_f64() => "float",
+        Value::Number(_) => "int",
+        Value::Null => "null",
+    }
+}
+
+fn validate_overrides(values: &Value, limits: &Value) -> Result<()> {
+    const FIELDS: [&str; 2] = ["long_leverage", "short_leverage"];
+    let invalid = |loc: Value, kind: &str, msg: String| {
+        Error::invalid(json!([{
+            "type":kind, "loc":loc, "msg":msg, "input":null
+        }]))
+    };
+    let fields = values.as_object().ok_or_else(|| {
+        invalid(
+            json!(["body"]),
+            "value_error",
+            format!("Expected `object`, got `{}`", value_type(values)),
+        )
+    })?;
+    let unknown: Vec<_> = fields
+        .keys()
+        .map(String::as_str)
+        .filter(|k| !FIELDS.contains(k))
+        .collect();
+    if !unknown.is_empty() {
+        return Err(invalid(
+            json!(["body"]),
+            "extra_forbidden",
+            format!("extra_forbidden: 不支持的字段: {}", unknown.join(", ")),
+        ));
+    }
+    let min = limits["min"].as_f64().unwrap();
+    let max = limits["max"].as_f64().unwrap();
+    let step = limits["step"].as_f64().unwrap();
+    for name in FIELDS {
+        let raw = &values[name];
+        if raw.is_null() {
+            continue;
+        }
+        let error = |msg: String| {
+            invalid(
+                json!(["body", name]),
+                "value_error",
+                format!("{msg} - at `$.{name}`"),
+            )
+        };
+        let value = raw.as_f64().ok_or_else(|| {
+            error(format!(
+                "Expected `float | null`, got `{}`",
+                value_type(raw)
+            ))
+        })?;
+        if value < 0. {
+            return Err(error("Expected `float` >= 0.0".into()));
+        }
+        let steps = (value - min) / step;
+        if !(min..=max).contains(&value) || (steps - steps.round()).abs() > 1e-9 {
+            return Err(Error::invalid(format!(
+                "{name} 需在 {min}..{max} 之间，步进 {step}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+// 客户端断开时，账户进程仍在试跑，等 RPC 结束再释放刷新锁。
+async fn live_trial(app: App, input: LiveTrial) -> Result<Json<Value>> {
+    if input.simulation_broker.is_some() || input.simulation_account.is_some() {
+        return Err(Error::invalid("真实账户与模拟账户不能同时指定"));
+    }
+    let id = input.account_id;
+    let account = app
+        .operation(
+            portfolio_operation,
+            json!({"op":"validation_context","account_id":id}),
+        )
+        .await?;
+    let overrides = input.leverage_overrides.unwrap_or_default();
+    if !overrides.is_null() {
+        let broker = account["broker_type"]
+            .as_str()
+            .unwrap()
+            .trim()
+            .to_lowercase();
+        let descriptor = app.plugins().await?["brokers"]
+            .get(&broker)
+            .ok_or_else(|| Error::invalid(format!("'未注册交易接口: {broker}'")))?;
+        validate_overrides(&overrides, &descriptor["leverage"])?;
+    }
+    let _guard = app
+        .try_refresh(Some(id), None)
+        .await?
+        .ok_or_else(|| Error::new(409, "账户正在执行或刷新，请稍后再试"))?;
+    let request = PortfolioRequest {
+        trial: true,
+        capture_output: true,
+        draft_source: Some(input.custom_calc_py_code),
+        long_leverage: overrides["long_leverage"].as_f64(),
+        short_leverage: overrides["short_leverage"].as_f64(),
+        ..Default::default()
+    };
+    let owner = app.manager()?;
+    let trial = async {
+        let process = owner.resolve(id, true).await?;
+        process
+            .call::<RebalancePlan>("PlanRebalance", request, LIMIT)
+            .await
+    }
+    .await;
+    let plan = match trial {
+        Ok(plan) => plan,
+        Err(error) => {
+            return Ok(trial_result(
+                &json!({"error":rpc_error(error),"output":{}}),
+                Value::Null,
+            ))
+        }
+    };
+    let rows = preview_rows(&plan)?;
+    let portfolio = plan
+        .portfolio
+        .ok_or_else(|| Error::internal("账户未返回试跑结果"))?;
+    let result = json!({"targets":portfolio.targets,"mode":portfolio.mode,"output":portfolio.output,
+        "error":script_error(&portfolio)?});
+    Ok(trial_result(&result, rows))
+}
+
+fn trial_result(result: &Value, preview: Value) -> Json<Value> {
+    let error = &result["error"];
+    let mut data = json!({
+        "valid":error.is_null(), "target":result["targets"],
+        "target_mode":if error.is_null() { result["mode"].as_str().unwrap_or("weight") } else { "weight" },
+        "error":error["message"],"traceback":error["formatted_traceback"],
+        "error_line":error["error_line"],"error_offset":error["error_offset"],
+        "error_type":error["error_type"],"error_message":error["error_message"],
+        "output":result["output"],
+    });
+    if error.is_null() {
+        data["preview"] = preview;
+    } else {
+        data["target"] = Value::Null;
+    }
+    Json(data)
+}

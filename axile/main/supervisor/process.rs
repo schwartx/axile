@@ -43,15 +43,27 @@ pub(super) struct Process {
 }
 
 impl Options {
-    pub async fn launch(&self, id: i64) -> Result<(Arc<Process>, Child), Status> {
-        let mut child = Command::new(&self.executable)
-            .args(["-m", &self.module, "--account-id", &id.to_string()])
+    pub fn spawn(&self, args: &[&str]) -> std::io::Result<Child> {
+        Command::new(&self.executable)
+            .args(["-m", &self.module])
+            .args(args)
             .env_clear()
             .envs(&self.env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
-            .spawn()?;
+            .spawn()
+    }
+
+    pub async fn launch(
+        &self,
+        id: i64,
+        prepared: Option<Child>,
+    ) -> Result<(Arc<Process>, Child), Status> {
+        let mut child = match prepared {
+            Some(child) => child,
+            None => self.spawn(&["--account-id", &id.to_string()])?,
+        };
         let result = timeout(Duration::from_secs(15), self.bootstrap(&mut child, id))
             .await
             .unwrap_or_else(|_| Err(Status::deadline_exceeded("账户进程启动超时")));
@@ -69,7 +81,7 @@ impl Options {
         let mut bytes = [0_u8; 32];
         getrandom::fill(&mut bytes).map_err(|e| Status::internal(e.to_string()))?;
         let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-        let mut hello = json!({"token": token, "database": self.database});
+        let mut hello = json!({"token": token, "database": self.database, "account_id": id});
         if self.diagnostic {
             hello["diagnostic"] = json!(true);
         }
@@ -177,25 +189,21 @@ impl Process {
     }
 
     pub async fn run(self: &Arc<Self>, mut child: Child, owner: &Arc<Manager>, slot: &Slot) {
-        let code = tokio::select! {
-            code = self.wait_child(&mut child) => code,
+        // Child::wait 会关闭自己持有的 stdin。停止时先释放常驻流，否则子进程会等它们退出。
+        let stdin = child.stdin.take();
+        let mut stop = self.stop.subscribe();
+        let status = tokio::select! {
+            result = child.wait() => Some(result),
+            _ = stop.wait_for(Option::is_some) => None,
             _ = streams::mirror(self, owner) => unreachable!(),
             _ = slot.watch.run(self, &owner.events) => unreachable!(),
             _ = streams::signal_parameters(self, owner), if self.identity.signal_account => unreachable!(),
         };
-        slot.watch.disconnect();
-        self.exit.send_replace(Some(code));
-    }
-
-    async fn wait_child(&self, child: &mut Child) -> i32 {
-        // Child::wait 会关闭自己持有的 stdin。父进程存活期间必须单独保留该管道。
-        let stdin = child.stdin.take();
-        let mut stop = self.stop.subscribe();
-        let status = tokio::select! {
-            result = child.wait() => result,
-            force = async { *stop.wait_for(Option::is_some).await.unwrap() == Some(true) } => {
-                drop(stdin);
-                if force {
+        drop(stdin);
+        let status = match status {
+            Some(result) => result,
+            None => {
+                if *stop.borrow() == Some(true) {
                     let _ = child.start_kill();
                 }
                 match timeout(Duration::from_secs(20), child.wait()).await {
@@ -207,6 +215,8 @@ impl Process {
                 }
             }
         };
-        status.ok().and_then(|s| s.code()).unwrap_or(-1)
+        let code = status.ok().and_then(|s| s.code()).unwrap_or(-1);
+        slot.watch.disconnect();
+        self.exit.send_replace(Some(code));
     }
 }

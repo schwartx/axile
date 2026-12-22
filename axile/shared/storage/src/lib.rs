@@ -28,10 +28,10 @@ pub(crate) mod control_store;
 pub mod quota;
 #[cfg(feature = "runtime")]
 mod quota_mirror;
-pub use control_policy::{is_cleanup_operation, operation_label, operations};
 pub use control_monitor::effective_window;
 #[cfg(feature = "runtime")]
 pub use control_monitor::quota_rules;
+pub use control_policy::{is_cleanup_operation, operation_label, operations};
 #[cfg(feature = "python")]
 pub use control_policy_python::{flow_input, input as control_input};
 pub use control_store::{flush_records, load_baseline};
@@ -44,20 +44,18 @@ mod ctp_statements;
 pub(crate) mod database_probe;
 pub mod error;
 pub(crate) mod evidence_ops;
-#[cfg(feature = "python")]
-mod evidence_zip;
 pub(crate) mod execution_ops;
 pub use execution_ops::stage_execution;
 pub use json_codec::number_value;
 #[cfg(feature = "runtime")]
 mod changes;
 #[cfg(feature = "runtime")]
-pub use changes::{listen_database,unlisten_database};
+pub use changes::{listen_database, unlisten_database};
+pub use connection_state::{connection_end, connection_recover};
+pub use control_monitor::control_monitor_recover;
 #[cfg(feature = "python")]
 pub use control_monitor::{QuotaFrames, QuotaMonitor, QuotaSample};
-pub use connection_state::{connection_end,connection_recover};
-pub use control_monitor::control_monitor_recover;
-pub use receipts::{lock_account,recover_interrupted};
+pub use receipts::{lock_account, recover_interrupted};
 pub use schedule::{account_directory, resident_accounts};
 pub(crate) mod execution_reads;
 #[cfg(feature = "python")]
@@ -94,13 +92,17 @@ pub mod python;
 pub(crate) mod receipts;
 #[cfg(feature = "runtime")]
 pub mod account {
-    pub use crate::changes::{listen_database, unlisten_database};
-    pub use crate::control_policy::{parse_override,resolve,EffectiveAccountControlPolicy};
-    pub use crate::accounts::{account_get, account_runtime_valid, account_update, last_execution,
-        latest_cash_flow_change, latest_execution_event};
-    pub use crate::analysis::{account_returns,manual_quotes::save as save_corrections,query as analysis_query};
-    pub use crate::ctp_statements::operation as statements;
+    pub use crate::accounts::{
+        account_get, account_runtime_valid, account_update, last_execution,
+        latest_cash_flow_change, latest_execution_event,
+    };
     pub use crate::analysis::settlement::save as settlement_fees;
+    pub use crate::analysis::{
+        account_returns, manual_quotes::save as save_corrections, query as analysis_query,
+    };
+    pub use crate::changes::{listen_database, unlisten_database};
+    pub use crate::control_policy::{ensure_compatible, parse_override, resolve, EffectiveAccountControlPolicy};
+    pub use crate::ctp_statements::operation as statements;
     pub use crate::portfolio_ops::portfolio_query;
 
     pub use crate::asset_ops::{asset_snapshot_latest, asset_snapshot_write};
@@ -115,6 +117,57 @@ pub mod account {
     pub use crate::schedule::record_schedule_skip;
     pub use crate::supplements::{cancel_groups, create_group, fingerprint, recover_supplements};
     pub use crate::target_ops::{account_target_view, target_operation};
+}
+#[cfg(feature = "python")]
+pub mod history;
+#[cfg(feature = "python")]
+pub mod server {
+    pub use crate::evidence_ops::{
+        collect_evidence_with_control, evidence_local_time, evidence_naive_time,
+    };
+    pub use crate::notification_context::build as execution_notification_context;
+
+    pub fn evidence_reconciliation(
+        result: &serde_json::Value,
+        before: &serde_json::Value,
+    ) -> serde_json::Value {
+        crate::execution_view::build(
+            result,
+            before,
+            crate::execution_view::OrderPrices::Confirmed,
+        )["reconciliation"]
+            .take()
+    }
+
+    pub fn evidence_json(value: &serde_json::Value) -> Result<String, String> {
+        crate::json_codec::dumps(value)
+    }
+
+    pub use crate::accounts::{
+        account_archive, account_copy, account_create, account_create_replay, account_delete,
+        account_info_json, account_next_run_context, account_public,
+    };
+    pub use crate::algorithm_discovery::scan_directory as scan_algorithm_directory;
+    pub use crate::analysis::{
+        income::operation as income_statement, update as analysis_update, LOGIC_VERSION,
+    };
+    pub use crate::analysis_ops::commit_confirmed;
+    pub use crate::browser_feed::batch as browser_notification_batch;
+    pub use crate::control_monitor::save_call_limits;
+    pub use crate::control_policy::{ensure_compatible, ConfigError};
+    pub use crate::database_probe::probe as database_probe;
+    pub use crate::notifications::{
+        claim as notification_claim, context_data as notification_context_data,
+        finish as notification_finish, get_system as system_notification,
+        preview as notification_preview, record_system as notification_record_system,
+        recover as notification_recover, scripts as notification_scripts,
+    };
+    pub use crate::receipts::{lock_supervisor, recover_on_startup};
+    pub use crate::time_check::{
+        claim as time_check_claim, persist as time_check_persist, save as time_check_save,
+        start as time_check_start,
+    };
+    pub use crate::transfer_ops::server as transfer;
 }
 pub mod replay;
 pub(crate) mod result_reader;
